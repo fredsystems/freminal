@@ -32,6 +32,7 @@ pub mod io;
 #[cfg(test)]
 pub(crate) mod log_capture;
 pub mod recording;
+pub mod reflow_log;
 pub mod snapshot;
 pub mod state;
 pub mod terminal_handler;
@@ -55,6 +56,14 @@ pub use freminal_buffer::placement_store::{
     PlaceholderRun, Placement, PlacementAnchor, PlacementError, PlacementInstance, PlacementKey,
     PlacementSize, PlacementStore, PlacementsGeneration, ResolvedPlacement, RowClip,
     VirtualInsertOutcome, VirtualPlacement,
+};
+
+// The row translation a reflow produces, and the bounded log of recent ones
+// every snapshot carries, so the GUI can follow its row anchors through a
+// reflow without depending on `freminal-buffer` directly.
+pub use freminal_buffer::buffer::ReflowRemap;
+pub use reflow_log::{
+    MAX_REFLOW_LOG_ENTRIES, ReflowEntry, ReflowGeneration, ReflowLog, ReflowSince,
 };
 
 // The usage hint stored on images and frames; re-exported alongside them.

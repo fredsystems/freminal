@@ -18,6 +18,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+use crate::reflow_log::ReflowLog;
 use freminal_buffer::{
     image_store::InlineImage,
     placement_store::{PlaceholderRun, ResolvedPlacement},
@@ -551,6 +552,20 @@ pub struct TerminalSnapshot {
     /// this to apply 2× horizontal scaling for DECDWL rows and 2× scaling in
     /// both dimensions (with top/bottom clipping) for DECDHL rows.
     pub visible_line_widths: Arc<Vec<freminal_buffer::row::LineWidth>>,
+
+    /// The recent width-changing reflows, oldest first, each stamped with a
+    /// [`ReflowGeneration`](crate::reflow_log::ReflowGeneration).
+    ///
+    /// A reflow renumbers buffer rows. A consumer that holds row anchors of
+    /// its own (the GUI's selection, for one) translates them through the
+    /// entries newer than the generation it last applied
+    /// ([`ReflowLog::since`]); it may have skipped any number of snapshots in
+    /// between, which is why the log carries several reflows and not just the
+    /// latest.
+    ///
+    /// Shared, not copied, per snapshot: every snapshot built without a reflow
+    /// in between holds the same allocation.
+    pub reflow_log: Arc<ReflowLog>,
 }
 
 impl TerminalSnapshot {
@@ -666,6 +681,7 @@ impl TerminalSnapshot {
             image_placements: None,
             image_placeholder_runs: None,
             visible_line_widths: Arc::new(Vec::new()),
+            reflow_log: Arc::default(),
             cursor_color_override: None,
             pointer_shape: PointerShape::Default,
             progress: ProgressReport::default(),
@@ -680,6 +696,16 @@ mod tests {
     #[test]
     fn empty_snapshot_shows_the_primary_screen() {
         assert_eq!(TerminalSnapshot::empty().active_screen, BufferType::Primary);
+    }
+
+    #[test]
+    fn empty_snapshot_has_no_reflows() {
+        let snapshot = TerminalSnapshot::empty();
+        assert_eq!(
+            snapshot.reflow_log.latest(),
+            crate::reflow_log::ReflowGeneration::ZERO
+        );
+        assert_eq!(snapshot.reflow_log.entries().len(), 0);
     }
 
     #[test]

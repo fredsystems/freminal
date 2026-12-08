@@ -122,6 +122,7 @@ impl TerminalHandler {
             allow_column_mode_switch,
             allow_alt_screen: _, // xterm does not reset it: survives both
             pre_deccolm_width,
+            reflow_log: _, // consumers' anchor history: `full_reset` invalidates it, soft keeps it
             host_capabilities: _, // host facts (config + platform), not terminal state: survives both
             term_name: _,         // the spawned child's TERM, not terminal state: survives both
             pointer_shape_stack,

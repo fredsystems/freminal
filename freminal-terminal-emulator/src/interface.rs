@@ -1107,6 +1107,7 @@ impl TerminalEmulator {
             image_placements,
             image_placeholder_runs,
             visible_line_widths,
+            reflow_log: Arc::clone(self.internal.handler.reflow_log()),
             cursor_color_override: self.internal.handler.cursor_color_override(),
             pointer_shape: self.internal.handler.pointer_shape(),
             progress: self.internal.handler.progress(),

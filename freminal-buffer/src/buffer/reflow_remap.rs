@@ -195,11 +195,8 @@ impl ReflowRemap {
     /// that re-wraps into several rows maps each of its cells to the piece
     /// that now holds it. The column is not clamped to the new width. `None`
     /// under the same conditions as [`Self::map_start`].
-    pub(in crate::buffer) fn map_cell(
-        &self,
-        row: RowNumber,
-        x: usize,
-    ) -> Option<(RowNumber, usize)> {
+    #[must_use]
+    pub fn map_cell(&self, row: RowNumber, x: usize) -> Option<(RowNumber, usize)> {
         let mut current = (row, x);
         for stage in &self.stages {
             if !stage.covers_namespace(current.0) {

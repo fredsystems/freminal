@@ -31,7 +31,7 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | Planned     | None (Phase 2: its Phase 1)    |
 | 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | Complete    | 155 (windowing scheduler)      |
 | 158 | Hidden-Tab Sizing (first-switch flash)   | v0.13.1   | M     | Complete    | 154 (shared files)             |
-| 159 | GUI Anchors Through Reflow               | v0.13.1   | S     | Planned     | 158 (same lane)                |
+| 159 | GUI Anchors Through Reflow               | v0.13.1   | S     | In progress | 158 (same lane)                |
 
 ## Activation record (2026-11-21)
 
@@ -12383,6 +12383,151 @@ Task 137 has merged by then, otherwise a window-creation seam. 158.C9: no test p
 `central_body` calls hidden-pane sizing (after the active pane loop). Task 137 merged first, so 158.C7 uses
 137.5's `ShowHarness`. 137.C18: broadcast input skips a `--hold` pane whose program has ended
 (maintainer ruling, option 2; see that entry).
+
+### Activation recon (2026-12-08, at `529b14cd`)
+
+Two READ-ONLY passes. Facts the breakdown rests on:
+
+- `ReflowRemap` (`freminal-buffer/src/buffer/reflow_remap.rs`) is a list of stages, O(rows) each
+  (about 330–400 KB per stage at a full 10,000-row scrollback). `map_cell` is
+  `pub(in crate::buffer)`; the GUI crate reaches buffer types only through the emulator's
+  re-exports, and `ReflowRemap` is not one. The handler takes and drops the pending remap after
+  every resize, DECCOLM and RIS (`discard_reflow_remap`); nothing reaches a snapshot.
+- The PTY thread publishes any number of snapshots between two GUI frames. A hidden tab's panes
+  reflow in the background (Task 158) but their snapshots are loaded only for their grid, and
+  their selection is reconciled only when drawn, so a hidden pane can miss many reflows. Only the
+  latest remap is therefore not enough: every stage since the GUI's last application is needed.
+- GUI-held logical anchors: `SelectionState` anchor and end, `last_click_pos`,
+  `context_menu_cell`, and the held selection copy in `SelectionAfterCopy::ClearIfUnchanged`.
+  `InputEvent::ExtractSelection` carries row numbers in flight. Not needing the remap: search
+  matches (re-run when the extent changes, which every reflow does), `previous_selection` in the
+  render cache (a remapped selection reads as changed and rebuilds, and a reflow repaints fully
+  anyway), the hover and gutter caches (screen space), `folded_blocks` (keyed by block id; the
+  buffer remaps the blocks), `CopyCommandOutput` (within one frame).
+- `ShowHarness` drives one widget's `show`; it cannot reach `central_body` (a closure in
+  `App::update`, which needs a GL context and a `WindowHandle`) or
+  `build_window_from_pending_layout` (needs a `WindowHandle` only for its event-loop proxy).
+
+### Decisions (proposed 2026-12-08; ruled by the maintainer 2026-12-08)
+
+**Ruling:** D1 option (c) (log plus acknowledgement, cap 8 as a backstop, so the log stays
+bounded on the PTY side even if the GUI never acknowledges); D2, D3 and D4 as recommended; the
+158.C7 seam (an optional event-loop proxy argument) accepted. The acknowledgement is a GUI→PTY
+`InputEvent` on the same channel as resizes, so it stays ordered with them.
+
+- **D1 — remaps across skipped snapshots.** Options: (a) the snapshot carries only the latest
+  remap (loses stages; rejected); (b) the emulator keeps a bounded log of generation-stamped
+  remaps, the snapshot carries an `Arc` of it, the GUI applies every stage newer than what it
+  last applied; capped by count, so each pane keeps up to K O(rows) stages for good;
+  (c) as (b), plus an acknowledgement: the GUI sends `InputEvent::ReflowApplied(generation)`
+  after applying and the PTY thread drops the stages up to it, with a cap of 8 as a backstop; a
+  gap (the GUI is behind the oldest kept stage) drops the anchors, which is today's behaviour;
+  (d) compose stages into one cumulative stage (new O(rows) composition code, still needs to know
+  where the consumer is). **Recommended: (c).** Memory returns to nothing once applied, and the
+  same generation lets the PTY thread translate an in-flight `ExtractSelection`.
+- **D2 — anchors in scope.** Selection (with its `SelectionAfterCopy` copy), last click,
+  context-menu cell, and in-flight `ExtractSelection` (tagged with the generation the GUI had
+  applied). The others listed in the recon need no remap; search gets a test that proves it.
+- **D3 — when the GUI applies it.** Every frame, for every pane of every tab of the window (one
+  generation compare per pane when nothing reflowed), right after the snapshot load and before
+  input handling; again at the active-pane load site (idempotent by generation).
+- **D4 — 158.C9 seam.** Extract the sizing phase of `central_body` (each laid-out active pane's
+  `send_size_if_changed`, then `HiddenSizing::frame`, from one `HiddenGeometry`) into one
+  method called once before the drawing loop; tests pin the order and the shared geometry.
+  The resizes are then sent before any pane is drawn instead of interleaved with drawing, still
+  before each pane's snapshot load, so nothing observable changes. Alternative: a headless
+  `update` (much larger, out of scope).
+- **158.C7 seam (decided).** `build_window_from_pending_layout` takes the event-loop proxy as an
+  input instead of the `WindowHandle`; tests pass none.
+
+### Subtasks
+
+Strictly sequential, one implementer at a time, one commit each. 159.0 runs first and needs a
+quiet machine.
+
+#### 159.0 — Baseline bench capture
+
+Scope: no source change. What: capture `bench_build_snapshot`,
+`bench_build_snapshot_with_scrollback`, `render_terminal_text_snapshot`,
+`render_terminal_text_arcswap`, `damage_decision`, `hidden_sizing` and `buffer_resize` /
+`reflow_full_depth` at `529b14cd` (baseline name `before_159`). Gate: 5% on the affected IDs.
+Stop: numbers recorded here.
+
+**Done (2026-12-08).** Criterion baseline `before_159` saved in the worktree's `target/` (each
+group behind a PSI/vmstat quiet check; idle 96–97%). Headline means: `bench_build_snapshot`
+clean 105 ns, 80x24 dirty 12.4 µs, with scrollback 3.78 ms; `render_terminal_text_snapshot`
+24–39 µs (the noisiest group); `render_terminal_text_arcswap` 38 ns / 8.8 ns;
+`hidden_sizing` steady/16x4 1.43 µs, drag/16x4 313 µs; `reflow_full_depth` 11.8–27.3 ms. The
+per-ID comparison is reported in 159.4.
+
+#### 159.1 — Reflow log in the emulator, carried by the snapshot
+
+Scope: `freminal-buffer/src/buffer/reflow_remap.rs` (`map_cell` public), the emulator's
+`lib.rs` re-exports, the handler (`terminal_handler/mod.rs`, `scroll_ops.rs`), a new
+`freminal-terminal-emulator/src/reflow_log.rs`, `snapshot.rs`, `interface.rs`, tests.
+What: `ReflowGeneration(u64)`; `ReflowLog` (generation-stamped `Arc<ReflowRemap>` entries, cap
+8, `prune_through(gen)`, `stages_after(gen) -> ReflowSince` that is `Stages(..)` or `Gap`); the
+handler pushes each taken remap instead of discarding it (RIS clears the entries and keeps the
+generation counter); `TerminalSnapshot.reflow: Arc<ReflowLog>` cloned per build (no copy).
+Deliverable: tests for push, prune, cap, gap, RIS, narrowing and widening via the emulator.
+Prohibitions: no GUI change.
+
+**Done (2026-12-08).** `reflow_log.rs` (`ReflowGeneration`, `ReflowEntry`, `ReflowLog`,
+`ReflowSince`, cap 8); the handler records each taken remap (resize, DECCOLM), RIS invalidates,
+`acknowledge_reflow` prunes without unsharing when there is nothing to drop;
+`TerminalSnapshot.reflow_log` shares the handler's `Arc`. 23 tests. `reset.rs` gained the field
+in its exhaustive destructure (compile-forced).
+
+#### 159.2 — Acknowledgement and in-flight copy requests
+
+Scope: `freminal-terminal-emulator/src/io/mod.rs`, `interface.rs`, `freminal/src/gui/pty.rs`,
+tests. What: `InputEvent::ReflowApplied(ReflowGeneration)` prunes the log (no repaint);
+`ExtractSelection` gains `reflow: ReflowGeneration` and the PTY thread maps its cells through
+the stages after it before extracting (a gap extracts nothing: the request no longer names
+known text).
+Deliverable: tests for pruning and for a copy request formed before a reflow.
+
+#### 159.3 — GUI anchors follow the log
+
+Scope: a new `freminal/src/gui/panes/reflow_anchors.rs`, `view_state.rs`, `copy_request.rs`,
+the load sites in `app_impl.rs` / `hidden_sizing.rs`, the `ExtractSelection` senders, tests.
+What: per pane `applied_reflow: ReflowGeneration`; `follow_reflow(pane, &snapshot)` maps the
+selection ends, the held copy, last click and context-menu cell through `map_cell` (a gap or a
+lost cell clears that anchor), records the generation and sends the acknowledgement. Called per
+D3. Deliverable: tests that each anchor lands on the same text after a narrowing and a
+widening, with scrollback present, for a block selection, for a pane in a hidden tab across
+several background reflows, and after a gap; a search test that matches still land right.
+
+#### 159.4 — After capture and docs
+
+Same benches as 159.0 on the branch; the `freminal-row-addressing` skill text and
+`DESIGN_DECISIONS.md` (the RowStore section) say the GUI follows the log.
+
+#### 159.5 — 158.C7: first-pane hand-off test
+
+Scope: `freminal/src/gui/layout_ops.rs`, its two callers in `app_impl.rs`. What: the proxy seam
+above; a test in `spawn_site_tests` drives the first and a later layout window and reads the
+spawn recorder. Verification: the test fails with either constant at the call site.
+
+#### 159.6 — 158.C9: sizing-phase order test
+
+Scope: `app_impl.rs` (`central_body`), `hidden_sizing.rs` or a new `gui/window_sizing.rs`,
+tests. What: per D4. Verification: the test fails if hidden sizing runs before the active
+resizes or with another rect.
+
+#### 159.7 — 137.C18: broadcast skips held destinations
+
+Scope: `app_impl.rs` (broadcast target list, extracted into a tested function),
+`actions.rs` (`paste_destinations`), `panes/pane_life.rs` and `key_input.rs` comments, tests.
+What: destinations other than the source are kept only when `life == PaneLife::Running`.
+Deliverable: tests that a held destination receives no key and no paste, running ones are
+unaffected, a held source still closes and sends nothing; the existing
+`a_held_broadcast_destination_is_not_gated_by_a_paste_into_another_pane` is rewritten.
+
+#### 159.8 — Final review and branch checks
+
+Adversarial reviewer over the branch; every finding fixed or a numbered 159.CN; machete,
+check-windows, check-docs, check-gl-pixel, lint-markdown, fmt, fuzz-replay.
 
 ## Release sequence (maintainer decision, 2026-12-07)
 
