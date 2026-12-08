@@ -11373,6 +11373,51 @@ damage decision, vertex rebuild, egui, GL submission and idle wakeups; frames an
 application update; the same at a pinned low CPU frequency, to bring laptop-scale costs within
 reach on this machine. Compare against the peers' frame and wakeup counts.
 
+Findings so far (2026-12-08). These are attribution runs, not matched timing. Task 159's
+builds were running alongside, so absolute CPU figures here are not comparable with the
+harness. The build is release with frame pointers and `frame-profiling`, at `59dfb5d2`.
+Each run was 20 s in one freminal window running the workload as its own command, with a
+steady cursor. Wakeups were counted with `sched:sched_waking` on freminal's threads, then
+classified by the waker and its kernel callchain.
+
+The spinner costs about 17 wakeups per update (10 Hz); the status line about 20 per update
+(2 Hz). Per spinner update:
+
+| Wakes | Thread woken                 | Source                                                      |
+| ----- | ---------------------------- | ----------------------------------------------------------- |
+| 2.9   | `smithay-clipboard` worker   | Hyprland socket write (compositor events)                   |
+| 2.8   | main                         | Hyprland socket write                                       |
+| 3.1   | main and clipboard, each way | futex ping-pong between the two                             |
+| 1.8   | main                         | timerfd (the 16 ms `WaitUntil` and the follow-up frame)     |
+| 1.0   | main                         | eventfd from the PTY consumer (`RequestRepaintAfter`)       |
+| 2.0   | main and `cs0`               | Mesa command-submission thread, one round trip per frame    |
+| 1.0   | PTY consumer                 | channel from the reader                                     |
+| ~0.8  | PTY consumer                 | the 100 ms idle compaction tick, re-armed after each update |
+| 1.0   | PTY reader                   | the tty                                                     |
+
+Causes, largest first:
+
+- **The clipboard worker, about 6 of 17.** `smithay-clipboard`, created through
+  egui-winit, shares winit's Wayland connection. Every compositor event batch wakes both
+  threads, and libwayland's read coordination then wakes them across to each other. It
+  costs little CPU (about 1% of samples) but the most wakeups. WezTerm has no such thread.
+- **Two frames per update.** The `frame-profiling` counters show about 20 frames run per
+  second at 10 updates per second. About half resolve to `FrameDamage::None`: the 16 ms
+  follow-up repaint requested at `app_impl.rs:4224` because the snapshot was new. Each such
+  frame still runs the full egui pass. The compositor events per frame (frame done, buffer
+  release) double with them.
+- **Two main-thread wakes before every frame.** The PTY's `RequestRepaintAfter` only arms a
+  16 ms timer, and the frame runs on the timer wake.
+- **The idle compaction tick.** It is re-armed after every update even with nothing to
+  compact, and scans scrollback each time.
+
+CPU profile (spinner, `cycles:u`, frame pointers): the main thread is 95% of samples. Of
+these, `run_frame` is 80% and the egui pass 48%. `App::update` is 34%, made up of the menu bar
+about 12%, the tab bar panel about 15%, and the terminal panel about 13%. Swap and Mesa flush
+are 20%. Halving the frames, and so dropping the `None` follow-up's egui pass, is the largest
+lever; skipping unchanged chrome layout is next. The idle run wakes 2.4 times a second (main
+1.1, clipboard 1.3).
+
 #### 156.4 — Damage extent and present cost
 
 Scope: profiling and the `gl-pixel` / call-recording harnesses.
