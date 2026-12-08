@@ -1521,6 +1521,7 @@ dependencies = [
  "harfrust",
  "image",
  "libc",
+ "nix",
  "open",
  "regex",
  "rustc-hash",
@@ -2470,6 +2471,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

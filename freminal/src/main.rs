@@ -45,7 +45,7 @@ use tracing_subscriber::{
 // (`lib.rs`). Declaring them again here with `mod` would compile the whole GUI
 // module tree a second time into the binary and run its unit tests twice.
 use anyhow::Result;
-use freminal::{gui, shell_integration};
+use freminal::{fd_passing_probe, gui, shell_integration};
 use freminal_common::{args::Args, config, config::load_config_with_warnings};
 use freminal_terminal_emulator::recording::{
     RecordingMetadata, RecordingSwap, TopologySnapshot, empty_recording_swap, start_recording,
@@ -340,7 +340,18 @@ fn main() {
     let res = normal_run(args, cfg);
 
     if let Err(e) = res {
-        error!("Failed to run terminal emulator: {}", e);
+        // The probe runs only when the windowing event loop itself failed:
+        // winit reports a failed Wayland send only as a bare exit code, so
+        // the cause has to be probed. Every other error is logged as before.
+        let message = if matches!(
+            e.downcast_ref::<freminal_windowing::Error>(),
+            Some(freminal_windowing::Error::EventLoopCreation(_))
+        ) {
+            fd_passing_probe::diagnose_run_failure(&e.to_string())
+        } else {
+            format!("Failed to run terminal emulator: {e}")
+        };
+        error!("{message}");
     }
 
     info!("Shutting down freminal");

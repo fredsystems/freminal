@@ -12267,6 +12267,10 @@ scheduled.
     message; any other outcome leaves the original error), and the existing error path
     unchanged.
   - **Scheduled:** Task 156 Phase 2, now; maintainer approved 2026-12-08.
+  - **Done:** `freminal/src/fd_passing_probe.rs` holds `FdPassOutcome` and the probe, which
+    uses nix's safe `socketpair` and `sendmsg` with `ScmRights` and needs no `unsafe`.
+    `main.rs` probes only when the windowing run fails with its event-loop error; `run.rs`
+    now keeps the typed error. Four tests.
 - **156.C5 — the harness can push the user's in-flight fds to the limit.**
   - **Surface:** the same two episodes. Each `wtype` invocation creates a virtual keyboard
     and uploads a keymap. That was about 540 per latency pass and about 600 per 30 s

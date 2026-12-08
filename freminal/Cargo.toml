@@ -217,6 +217,11 @@ sysinfo.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+# Safe `socketpair` / `sendmsg(SCM_RIGHTS)` for the in-flight descriptor probe
+# (`fd_passing_probe`), run after a failed windowing run.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"))'.dependencies]
+nix = { workspace = true, features = ["socket", "uio"] }
+
 [features]
 default = []
 validation = []

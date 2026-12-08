@@ -76,5 +76,5 @@ pub fn run(
     );
     app.icon = Some(icon);
 
-    freminal_windowing::run(window_config, app).map_err(|e| anyhow::anyhow!(e.to_string()))
+    freminal_windowing::run(window_config, app).map_err(anyhow::Error::from)
 }
