@@ -134,6 +134,262 @@ parity_pty_path() {
 	return 1
 }
 
+# ---------------------------------------------------------------------------
+# Equal PTY grids
+#
+# Hyprland tiles every window and ignores a terminal's own size request, and
+# Freminal has no cells-based size option, so the three terminals otherwise get
+# different grids from the same tile. Before a window is measured the runner
+# floats only that window and resizes it, by exact pixels, until the PTY grid
+# equals the target (PARITY_TARGET_ROWS x PARITY_TARGET_COLS, default 31x124).
+# No window rule or global setting is changed.
+# ---------------------------------------------------------------------------
+
+# Resize attempts before the sample is failed.
+readonly PARITY_GRID_MAX_ATTEMPTS=10
+# Hyprland 0.55 and later evaluate `hyprctl dispatch` arguments as Lua; earlier
+# versions (and hyprlang configs) take the legacy dispatcher syntax. The first
+# dispatch that succeeds records which: lua, legacy, or unknown until then.
+PARITY_HYPR_DISPATCH_SYNTAX=unknown
+
+# `equalise` unless PARITY_EQUAL_GRID=0 (`off`).
+parity_equal_grid_mode() {
+	case "${PARITY_EQUAL_GRID:-1}" in
+	1) printf 'equalise\n' ;;
+	0) printf 'off\n' ;;
+	*)
+		printf 'PARITY_EQUAL_GRID must be 1 or 0, not %q\n' "${PARITY_EQUAL_GRID}" >&2
+		return 2
+		;;
+	esac
+}
+
+# The target grid as `ROWS COLS`.
+parity_target_grid() {
+	local rows=${PARITY_TARGET_ROWS:-31} cols=${PARITY_TARGET_COLS:-124}
+	if [[ ! ${rows} =~ ^[1-9][0-9]*$ || ! ${cols} =~ ^[1-9][0-9]*$ ]]; then
+		printf 'PARITY_TARGET_ROWS and PARITY_TARGET_COLS must be positive integers\n' >&2
+		return 2
+	fi
+	printf '%s %s\n' "${rows}" "${cols}"
+}
+
+# The next pixel size to try along one axis (width against columns, height
+# against rows). Arguments: the target cell count, then every observation so
+# far as PIXELS:CELLS. The cell count is a non-decreasing step function of the
+# pixel size, so:
+#   - an observation that already hits the target is the answer;
+#   - once a size below the target and one above it are both known, bisect;
+#   - until then, extrapolate proportionally from the latest observation, which
+#     slightly over-estimates the cell size (the window has chrome beyond the
+#     grid) and so only has to be right to within a cell or two.
+# Fails (status 1) when the bracket has closed without hitting the target, and
+# (status 2) when called without observations.
+parity_grid_next_px() {
+	local target=$1 observation px cells lo=0 hi=0 last_px='' last_cells='' next
+	shift
+	(($# > 0)) || return 2
+	for observation in "$@"; do
+		px=${observation%%:*}
+		cells=${observation##*:}
+		if ((cells == target)); then
+			printf '%s\n' "${px}"
+			return 0
+		fi
+		if ((cells < target)); then
+			if ((px > lo)); then
+				lo=${px}
+			fi
+		elif ((hi == 0 || px < hi)); then
+			hi=${px}
+		fi
+		last_px=${px}
+		last_cells=${cells}
+	done
+	if ((lo > 0 && hi > 0)); then
+		if ((hi - lo <= 1)); then
+			return 1
+		fi
+		printf '%s\n' "$(((lo + hi) / 2))"
+		return 0
+	fi
+	if ((last_cells <= 0)); then
+		next=$((last_px * 2))
+	else
+		next=$(((last_px * target + last_cells / 2) / last_cells))
+		if ((next == last_px)); then
+			if ((last_cells < target)); then
+				next=$((last_px + 1))
+			else
+				next=$((last_px - 1))
+			fi
+		fi
+	fi
+	if ((lo > 0 && next <= lo)); then
+		next=$((lo + 1))
+	fi
+	if ((hi > 0 && next >= hi)); then
+		next=$((hi - 1))
+	fi
+	if ((next < 1)); then
+		next=1
+	fi
+	printf '%s\n' "${next}"
+}
+
+# Run one `hyprctl dispatch`: the Lua form first, then the legacy form, and
+# remember which worked. Success is the exact reply `ok`. Arguments: the Lua
+# expression, the legacy dispatcher name and the legacy argument string (which
+# may be empty). Call it directly, not in a command substitution, so the
+# remembered syntax survives.
+parity_hypr_dispatch() {
+	local lua=$1 legacy_name=$2 legacy_args=$3 lua_out='' legacy_out=''
+	if [[ ${PARITY_HYPR_DISPATCH_SYNTAX} != legacy ]]; then
+		if lua_out=$(hyprctl dispatch "${lua}" 2>&1) && [[ ${lua_out} == ok ]]; then
+			PARITY_HYPR_DISPATCH_SYNTAX=lua
+			return 0
+		fi
+	fi
+	if [[ ${PARITY_HYPR_DISPATCH_SYNTAX} != lua ]]; then
+		if legacy_out=$(hyprctl dispatch "${legacy_name}" ${legacy_args:+"${legacy_args}"} 2>&1) &&
+			[[ ${legacy_out} == ok ]]; then
+			PARITY_HYPR_DISPATCH_SYNTAX=legacy
+			return 0
+		fi
+	fi
+	printf 'hyprctl dispatch failed (syntax %s): lua form -> %s; legacy form (%s %s) -> %s\n' \
+		"${PARITY_HYPR_DISPATCH_SYNTAX}" "${lua_out:-<not tried>}" \
+		"${legacy_name}" "${legacy_args}" "${legacy_out:-<not tried>}" >&2
+	return 1
+}
+
+# `WIDTH HEIGHT FLOATING` of a client, from Hyprland's own view of it.
+parity_client_state() {
+	local state
+	state=$(hyprctl clients -j | jq -r --arg address "$1" \
+		'.[] | select(.address == $address) | "\(.size[0]) \(.size[1]) \(.floating)"') || return 1
+	if [[ -z ${state} ]]; then
+		printf 'window %s is not in the Hyprland client list\n' "$1" >&2
+		return 1
+	fi
+	printf '%s\n' "${state}"
+}
+
+parity_wait_floating() {
+	local address=$1 state w h floating _
+	for _ in {1..30}; do
+		state=$(parity_client_state "${address}") || return 1
+		read -r w h floating <<<"${state}"
+		[[ ${floating} == true ]] && return 0
+		sleep "${PARITY_GRID_POLL_INTERVAL:-0.1}"
+	done
+	printf 'window %s did not become floating\n' "${address}" >&2
+	return 1
+}
+
+# The PTY grid as `ROWS COLS`, read once the terminal has reacted to a resize:
+# a short delay (the terminal needs a frame or two to reconfigure and signal
+# the shell), then polling until two consecutive reads agree, bounded.
+parity_settled_grid() {
+	local pty=$1 previous='' current _
+	sleep "${PARITY_GRID_SETTLE_DELAY:-0.4}"
+	for _ in {1..40}; do
+		current=$(stty -F "${pty}" size) || return 1
+		if [[ ${current} == "${previous}" ]]; then
+			printf '%s\n' "${current}"
+			return 0
+		fi
+		previous=${current}
+		sleep "${PARITY_GRID_POLL_INTERVAL:-0.1}"
+	done
+	printf 'PTY grid of %s did not settle (last read %s)\n' "${pty}" "${current}" >&2
+	return 1
+}
+
+# Float the window at ADDRESS and resize it to the target grid, recording the
+# attempts, the final pixel size and the final grid in RECORD. Does nothing but
+# write the record when PARITY_EQUAL_GRID=0. Only this window is touched. Every
+# dispatch is preceded by a check that it is the active window, because a
+# dispatcher that cannot find its window acts on the active one.
+parity_equalise_grid() {
+	local address=$1 pty=$2 record=$3
+	local mode target target_rows target_cols state w h floating rows cols grid attempt=0
+	local history='' line
+	local -a observed_w=() observed_h=()
+	mode=$(parity_equal_grid_mode) || return 1
+	if [[ ${mode} == off ]]; then
+		printf 'mode=off\n' >"${record}"
+		return 0
+	fi
+	target=$(parity_target_grid) || return 1
+	read -r target_rows target_cols <<<"${target}"
+	printf 'mode=equalise\ntarget_grid=%sx%s\n' "${target_rows}" "${target_cols}" >"${record}"
+
+	parity_focus_guard || return 1
+	parity_hypr_dispatch \
+		"hl.dsp.window.float({ action = \"enable\", window = \"address:${address}\" })" \
+		setfloating "address:${address}" || return 1
+	parity_wait_floating "${address}" || return 1
+
+	state=$(parity_client_state "${address}") || return 1
+	read -r w h floating <<<"${state}"
+	grid=$(parity_settled_grid "${pty}") || return 1
+	read -r rows cols <<<"${grid}"
+	while :; do
+		line="attempt ${attempt}: window ${w}x${h} px -> grid ${rows}x${cols} (rows x cols)"
+		printf '%s\n' "${line}" >>"${record}"
+		history+="${line}"$'\n'
+		observed_w+=("${w}:${cols}")
+		observed_h+=("${h}:${rows}")
+		if ((rows == target_rows && cols == target_cols)); then
+			break
+		fi
+		if ((attempt >= PARITY_GRID_MAX_ATTEMPTS)); then
+			printf 'could not reach grid %sx%s after %s resize attempts:\n%s' \
+				"${target_rows}" "${target_cols}" "${attempt}" "${history}" >&2
+			return 1
+		fi
+		if ! w=$(parity_grid_next_px "${target_cols}" "${observed_w[@]}") ||
+			! h=$(parity_grid_next_px "${target_rows}" "${observed_h[@]}"); then
+			printf 'no pixel size gives grid %sx%s (the size bracket closed):\n%s' \
+				"${target_rows}" "${target_cols}" "${history}" >&2
+			return 1
+		fi
+		attempt=$((attempt + 1))
+		parity_focus_guard || return 1
+		parity_hypr_dispatch \
+			"hl.dsp.window.resize({ x = ${w}, y = ${h}, relative = false, window = \"address:${address}\" })" \
+			resizewindowpixel "exact ${w} ${h},address:${address}" || return 1
+		# Hyprland may clamp a request; observe the size it actually applied.
+		state=$(parity_client_state "${address}") || return 1
+		read -r w h floating <<<"${state}"
+		grid=$(parity_settled_grid "${pty}") || return 1
+		read -r rows cols <<<"${grid}"
+	done
+
+	parity_focus_guard || return 1
+	parity_hypr_dispatch \
+		"hl.dsp.window.center({ window = \"address:${address}\" })" centerwindow '' || return 1
+
+	# The grid the runner records must be the final one: read it again after
+	# the move, and refuse a sample whose grid changed under it.
+	grid=$(parity_settled_grid "${pty}") || return 1
+	read -r rows cols <<<"${grid}"
+	if ((rows != target_rows || cols != target_cols)); then
+		printf 'grid changed to %sx%s after reaching %sx%s\n%s' \
+			"${rows}" "${cols}" "${target_rows}" "${target_cols}" "${history}" >&2
+		return 1
+	fi
+	state=$(parity_client_state "${address}") || return 1
+	read -r w h floating <<<"${state}"
+	{
+		printf 'dispatch_syntax=%s\n' "${PARITY_HYPR_DISPATCH_SYNTAX}"
+		printf 'attempts=%s\n' "${attempt}"
+		printf 'final_pixels=%sx%s\n' "${w}" "${h}"
+		printf 'final_grid=%sx%s\n' "${rows}" "${cols}"
+	} >>"${record}"
+}
+
 parity_wait_ready() {
 	local ready_file=$1 pid=$2 timeout_seconds=${3:-15}
 	local end=$((SECONDS + timeout_seconds))

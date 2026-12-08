@@ -611,6 +611,37 @@ class GridTests(unittest.TestCase):
             {"freminal": (31, 124), "wezterm": (29, 137), "ghostty": (None, None)},
         )
 
+    def per_kcell(self, task_clock: list[float], grids: list[tuple[int, int] | None]):
+        samples = steady_samples("w", "ghostty", task_clock, grids=grids)
+        return row_for(summarize.steady_rows(samples, []), "w", "ghostty")[
+            "cpu_ms_per_second_per_kilocell"
+        ]
+
+    def test_cpu_per_kilocell_divides_the_rate_by_the_cell_count(self) -> None:
+        # 300 ms over 30 s is 10 ms/s; 10 / 4000 cells * 1000 = 2.5.
+        self.assertAlmostEqual(
+            self.per_kcell([300.0] * 3, [(40, 100)] * 3), 2.5
+        )
+
+    def test_cpu_per_kilocell_is_normalised_per_repeat_when_the_grid_is_mixed(
+        self,
+    ) -> None:
+        # Repeat rates 10, 10, 20 ms/s over 4000, 2000, 4000 cells give
+        # 2.5, 5.0 and 5.0 per kcell; the median is 5.0. Normalising the median
+        # rate by the median cell count would give 10 / 4000 * 1000 = 2.5.
+        value = self.per_kcell(
+            [300.0, 300.0, 600.0], [(40, 100), (20, 100), (40, 100)]
+        )
+        self.assertAlmostEqual(value, 5.0)
+
+    def test_cpu_per_kilocell_skips_repeats_with_no_grid(self) -> None:
+        self.assertAlmostEqual(
+            self.per_kcell([300.0, 300.0], [None, (40, 100)]), 2.5
+        )
+
+    def test_cpu_per_kilocell_is_none_without_any_grid(self) -> None:
+        self.assertIsNone(self.per_kcell([300.0, 300.0], [None, None]))
+
     def test_table_shows_each_terminals_own_grid(self) -> None:
         samples = (
             steady_samples("w", "freminal", [30.0], grids=[(29, 123)])
@@ -640,9 +671,9 @@ class SteadyTableFormatTests(unittest.TestCase):
             lines,
             [
                 "steady table: medians across repeats, per wall-second",
-                "workload  terminal       grid   cells     cpu_ms/s    user_ms/s  system_ms/s    wakeups/s     frames/s    commits/s",
-                "spinner   freminal     29x123    3567       10.000        5.000        1.000        2.000       10.000       11.000",
-                "spinner   wezterm         n/a     n/a        2.000          n/a          n/a          n/a          n/a          n/a",
+                "workload  terminal       grid   cells     cpu_ms/s    cpu/kcell    user_ms/s  system_ms/s    wakeups/s     frames/s    commits/s",
+                "spinner   freminal     29x123    3567       10.000        2.803        5.000        1.000        2.000       10.000       11.000",
+                "spinner   wezterm         n/a     n/a        2.000          n/a          n/a          n/a          n/a          n/a          n/a",
             ],
         )
 

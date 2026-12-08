@@ -52,10 +52,9 @@ export BASH_COMPAT=""
 # Never interpreted as a command; purely informational.
 export PARITY_SESSION="@PARITY_MARKER@"
 
-# Report the kernel-visible PTY window size. Hyprland supplies the same tiled
-# pixel bounds to every terminal, but backend font metrics produce different
-# row/column counts; the driver records those counts rather than forcing an
-# unequal font size (see "Terminal parity fixtures" in PROFILING.md).
+# Report the kernel-visible PTY window size at shell start. The driver then
+# floats and resizes each window to one target cell grid (the fonts stay equal)
+# and records the final grid itself (see "Equal PTY grids" in PROFILING.md).
 if [ -n "${PARITY_GRID_REPORT_FILE:-}" ]; then
     stty size >"${PARITY_GRID_REPORT_FILE}" 2>/dev/null || true
 fi

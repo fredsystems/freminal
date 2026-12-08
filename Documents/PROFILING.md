@@ -397,8 +397,8 @@ that bit, a deliberately fresh XDG state opens the welcome modal and measures
 onboarding chrome instead of the requested workload. No other application
 state is reused or seeded.
 
-The controlled terminal state is a matched PTY grid in Hyprland's stable tiled
-allocation, CaskaydiaCove Nerd Font at 12
+The controlled terminal state is a matched PTY grid (see "Equal PTY grids"
+below), CaskaydiaCove Nerd Font at 12
 points, 1.05 line height, enabled ligatures, opaque background, block cursor,
 no cursor trail, no background image, and no custom shader. Blink and steady
 cursor modes are separate fixtures. Scrollback capacity has headroom above the
@@ -407,22 +407,70 @@ cursor modes are separate fixtures. Scrollback capacity has headroom above the
 limit is the only bound; its older `scrollback-limit` key is only accepted
 through a compatibility handler that converts it to bytes).
 
-Hyprland controls geometry. Every test window spawns into the same tiled slot
-with the pointer left at the same position, so outer pixel bounds are stable
-between runs. The driver persists the first sample's Hyprland monitor,
-workspace, position, and size tuple and rejects any later sample in that series
-that differs. `stty` against the spawned shell's PTY records each terminal's
-actual grid. CaskaydiaCove's integer-pixel metrics differ by backend, so forcing
-an exact common grid would require unequal font sizes or coarse cell-width
-steps; that is a worse confound than recording the difference. The fixtures
-request 124x31, but the grid a terminal actually delivers is whatever fits the
-tile: one recorded run delivered 123x29 (Freminal), 137x29 (WezTerm) and
-139x31 (Ghostty). Synthetic workloads therefore stay within the narrowest grid
-observed rather than a fixed 124x31 region (the 100-character status line and
-the one-cell spinner fit in every observed grid), and the steady summary prints
-each row's grid so a per-cell comparison is visibly qualified. `btop` and `htop`
-remain product-level same-window-size workloads and are not claimed to be
-cell-count-normalized: they fill whatever grid they get.
+### Equal PTY grids
+
+Every sample is measured at the same PTY grid in all three terminals, 31 rows
+by 124 columns by default, so `btop` and `htop` (which fill whatever grid they
+get) compare like for like. Earlier runs let Hyprland tile each window, which
+ignores the peers' 124x31 requests, and Freminal has no cells-based size option;
+the first steady smoke delivered 123x29 (Freminal), 137x29 (WezTerm) and 139x31
+(Ghostty), a cell-count skew of about 17% in Freminal's favour. The method that
+replaces recording the difference:
+
+1. After the window maps, its shell is ready and it has focus, and before the
+   first grid read or anything is typed, the runner floats only that window
+   (`setfloating` on its address) and resizes it by exact pixels
+   (`resizewindowpixel exact W H` on its address), then centres it. No window
+   rule, `hyprctl keyword` or other compositor setting changes, and the window
+   is killed at the end of the sample like any other.
+2. It reads the PTY grid with `stty -F <pty> size` after a settle delay, polling
+   until two consecutive reads agree (bounded). It starts from the window's
+   current pixel size and grid and adjusts width against columns and height
+   against rows independently: a proportional estimate first (slightly high,
+   because a window has chrome beyond its grid), then bisection once a size
+   below the target and a size above it are both known. The cell count is a step
+   function of the pixel size, so this converges in a handful of attempts. After
+   10 attempts, or if the bracket closes without a size giving the target, the
+   sample fails with every attempt listed.
+3. Once the target is reached and the window centred, the grid is read again and
+   must still equal the target; that final read is the one recorded in `grid`.
+   After the warm-up the shell's grid is compared with the recorded one and a
+   sample whose grid changed is rejected (the chrome workloads, which open tabs
+   and splits on purpose, are exempt). Every sample's grid must equal the target.
+4. `equal-grid.txt` in each sample directory records the mode, target, every
+   attempt (pixel size and resulting grid), the final pixel size and grid, and
+   which dispatcher syntax worked.
+
+Hyprland 0.55 and later evaluate `hyprctl dispatch` arguments as Lua
+(`hl.dsp.window.float`, `hl.dsp.window.resize`, `hl.dsp.window.center`, each
+taking `window = "address:0x..."`), while earlier versions and hyprlang configs
+take the legacy dispatcher names. The runner tries the Lua form first, falls
+back to the legacy form, remembers which succeeded, and requires the reply `ok`.
+Because a dispatcher that cannot find its window acts on the active one, the
+runner checks that the window is the active window before every dispatch. The
+runner's `hyprctl dispatch` calls were checked against Hyprland 0.57.2 by
+constructing the dispatchers with `hyprctl repl` (which builds but does not run
+them) and by reading the 0.57 and 0.54 dispatcher references.
+
+Window geometry is compared per terminal: pixel sizes now legitimately differ
+between terminals, so each terminal's samples are compared with that terminal's
+own first sample (monitor, workspace, position and size) and any drift is
+rejected.
+
+- `PARITY_EQUAL_GRID=0` turns equalisation off (default `1`). With it off the
+  windows are tiled and the grids differ as before; the grid is still recorded.
+- `PARITY_TARGET_ROWS` and `PARITY_TARGET_COLS` set the target (defaults 31 and
+  124, the fixtures' request). `run-matrix.sh preflight` rejects malformed
+  values.
+
+CaskaydiaCove's integer-pixel metrics still differ by backend, so the pixel
+sizes differ; no font or size setting is changed to force equality. Freminal is
+measured as shipped: its menu bar stays (`hide_menu_bar = false` in the
+fixture), so its window is taller than the peers' for the same grid. Synthetic
+workloads stay within the target grid (the 100-character status line and the
+one-cell spinner fit), and `btop` and `htop` fill it. With equalisation off,
+`btop` and `htop` are product-level same-window-size workloads and are not
+cell-count-normalized.
 
 ### Window-spawn discipline
 
@@ -571,10 +619,13 @@ mixing sequential runs.
 Terminal order rotates by repeat to reduce thermal/order bias. The deterministic
 summary uses seed 125 and 10,000 bootstrap resamples (`summarize.py`, covered
 by `test_summarize.py`; `wayland_frames.py` is covered by
-`test_wayland_frames.py`; the scripted workloads by `test_workloads.py`:
-`python3 -m unittest assets/profiling/parity/test_summarize.py
+`test_wayland_frames.py`; the scripted workloads by `test_workloads.py`; the
+grid equalisation, against fake `hyprctl` and `stty` executables injected on
+`PATH`, by `test_grid.py`: `python3 -m unittest
+assets/profiling/parity/test_summarize.py
 assets/profiling/parity/test_wayland_frames.py
-assets/profiling/parity/test_workloads.py`). Screening selects work; a
+assets/profiling/parity/test_workloads.py
+assets/profiling/parity/test_grid.py`). Screening selects work; a
 material final gap is declared only from confirmation when the paired median
 task-clock delta is at least 0.5 ms per wall-second and its bootstrap 95%
 confidence interval excludes zero. A bootstrap percentile interval over fewer
@@ -673,11 +724,15 @@ per-workload, per-terminal medians across repeats, per wall-second: `cpu_ms/s`
 (`toplevel_commits / wall_seconds`). A metric that was not collected, or a frame
 row that is missing, prints as `n/a`, never as zero. Each row also shows the PTY
 `grid` the terminal delivered (`ROWSxCOLS`, or `mixed` when the repeats
-differed) and its `cells` count (median across repeats). Compare per-cell cost
-only between rows with comparable cell counts: `btop` and `htop` fill whatever
-grid they get, so a larger grid costs the peer more (in the recorded run
-Freminal's grid had about 17% fewer cells than Ghostty's). The table and the
-paired lines are written to `steady-summary.txt`.
+differed) and its `cells` count (median across repeats). With equal grids (the
+default) every row shows the target grid. `cpu/kcell` is task-clock ms/s divided
+by the grid's cell count, times 1,000, beside the raw `cpu_ms/s`: a fallback and
+cross-check for runs with equalisation off (where `btop` and `htop` fill
+whatever grid they get, so a larger grid costs the peer more) or a host that
+could not reach the target. It is computed per repeat from that repeat's own
+grid and then medianed, so a `mixed` grid is still normalised correctly; it is
+`n/a` when no grid was recorded. The table and the paired lines are written to
+`steady-summary.txt`.
 
 ### Laptop / other-host capture
 
@@ -808,8 +863,8 @@ The sample CSV therefore ends with `gpu_status` and `exited_tids` columns after
 `grid_cols`; `summarize.py` reads only the columns it needs and ignores the
 rest. `environment.txt` records the resolved path and SHA-256 of the Freminal,
 WezTerm, Ghostty, `btop`, `htop` and `watch` binaries, the nixpkgs revision, the
-GPU PCI address, the Freminal `RUST_LOG` filter, and the expected renderer
-string. WezTerm and Ghostty stderr go to `wezterm.stderr.log` and
+GPU PCI address, the grid mode and target, the Freminal `RUST_LOG` filter, and
+the expected renderer string. WezTerm and Ghostty stderr go to `wezterm.stderr.log` and
 `ghostty.stderr.log` beside each sample (Freminal's already went to
 `freminal.stderr.log`), so a terminal's own diagnostics are kept with the run.
 

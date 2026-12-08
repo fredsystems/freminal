@@ -51,8 +51,11 @@ readonly PARITY_FREMINAL_RUST_LOG='none,freminal::frame_profiling=debug,freminal
 SAMPLE_WARMUP=${SCREEN_WARMUP}
 SAMPLE_DURATION=${SCREEN_DURATION}
 SAMPLE_REPEATS=${SCREEN_REPEATS}
+# Window geometry is compared per terminal: with equal PTY grids the pixel sizes
+# legitimately differ between terminals, so each terminal's samples are compared
+# with that terminal's own first sample.
 GEOMETRY_BASELINE_FILE=
-GEOMETRY_BASELINE_INITIALIZED=false
+declare -A GEOMETRY_BASELINE_SEEN=()
 
 declare -a OWNED_PIDS=()
 declare -A OWNED_START_TIMES=()
@@ -196,6 +199,8 @@ record_metadata() {
 		printf 'expected_renderer=%s\n' "${PARITY_EXPECTED_RENDERER}"
 		printf 'allow_gpu_unavailable=%s\n' "${PARITY_ALLOW_GPU_UNAVAILABLE}"
 		printf 'gpu_pci=%s\n' "${PARITY_GPU_PCI}"
+		printf 'equal_grid=%s\n' "$(parity_equal_grid_mode)"
+		printf 'target_grid_rows_cols=%s\n' "$(parity_target_grid)"
 		printf 'nixpkgs_rev=%s\n' "${PARITY_NIXPKGS_REV}"
 		printf 'wezterm_bin=%s\n' "$(realpath -m "${WEZTERM_BIN}")"
 		printf 'wezterm_bin_sha256=%s\n' "$(sha256sum "${WEZTERM_BIN}" | cut -d' ' -f1)"
@@ -419,6 +424,9 @@ preflight() {
 	if parity_gpu_enabled; then
 		require_command amdgpu_top
 	fi
+	# Reject a malformed grid setting before any window spawns.
+	parity_equal_grid_mode >/dev/null
+	parity_target_grid >/dev/null
 	[[ -x "${WEZTERM_BIN}" ]] || {
 		printf 'missing pinned WezTerm: %s\n' "${WEZTERM_BIN}" >&2
 		printf 'realise it with: %s\n' "$(parity_pin_build_command "${PARITY_WEZTERM_ATTR}")" >&2
@@ -473,6 +481,10 @@ interaction_notice() {
 		printf '%s\n' 'Interaction required: after warm-up, move the physical pointer continuously over inert terminal content until told to stop.'
 	else
 		printf '%s\n' 'Interaction required: none. Leave the window focused; do not type, click, resize, or move the pointer over it.'
+	fi
+	if [[ $(parity_equal_grid_mode) == equalise ]]; then
+		printf '%s\n' \
+			"The runner floats this one window and resizes it to a $(parity_target_grid | awk '{ print $2 "x" $1 }') grid (columns x rows) before measuring."
 	fi
 	if [[ ${ASSUME_READY} == false ]]; then
 		read -r -p 'Press Enter when the desktop is ready, or Ctrl-C to cancel. '
@@ -598,23 +610,55 @@ launch_terminal() {
 		OWNED_PIDS+=("${shell_pid}")
 	fi
 	parity_wait_focused "${PARITY_NEW_WINDOW_ADDRESS}"
+	pty=$(parity_pty_path "${shell_pid}")
+	# Float and resize this one window to the target grid before anything is
+	# typed and before the grid is read; then insist it still has focus.
+	parity_equalise_grid "${PARITY_NEW_WINDOW_ADDRESS}" "${pty}" "${run_dir}/equal-grid.txt"
+	parity_wait_focused "${PARITY_NEW_WINDOW_ADDRESS}"
 	hyprctl clients -j | jq --arg address "${PARITY_NEW_WINDOW_ADDRESS}" \
 		'.[] | select(.address == $address)' >"${run_dir}/hyprland-client.json"
-	pty=$(parity_pty_path "${shell_pid}")
 	stty -F "${pty}" size >"${run_dir}/grid"
 	LAUNCHED_PID=${pid}
 	LAUNCHED_SHELL_PID=${shell_pid}
 }
 
 verify_grid() {
-	local run_dir=$1 grid rows cols
+	local run_dir=$1 grid rows cols target target_rows target_cols
 	grid=$(<"${run_dir}/grid")
 	read -r rows cols <<<"${grid}"
 	if ((rows <= 0 || cols <= 0)); then
 		printf 'invalid PTY grid: %s\n' "${grid}" >&2
 		return 1
 	fi
+	if [[ $(parity_equal_grid_mode) == equalise ]]; then
+		target=$(parity_target_grid)
+		read -r target_rows target_cols <<<"${target}"
+		if ((rows != target_rows || cols != target_cols)); then
+			printf 'PTY grid %sx%s (rows x cols) is not the target %sx%s; sample is invalid\n' \
+				"${rows}" "${cols}" "${target_rows}" "${target_cols}" >&2
+			return 1
+		fi
+	fi
 	printf 'Observed PTY grid: %sx%s\n' "${cols}" "${rows}"
+}
+
+# After the warm-up the shell's PTY must still have the grid recorded at launch:
+# a terminal that re-laid itself out late would otherwise be measured at a size
+# the recorded grid does not describe. The chrome workloads open tabs and splits
+# on purpose, which resizes the original pane, so they are exempt.
+verify_grid_stable() {
+	local run_dir=$1 workload=$2 recorded current pty
+	case "${workload}" in
+	chrome-blink | chrome-steady) return 0 ;;
+	esac
+	pty=$(parity_pty_path "${LAUNCHED_SHELL_PID}")
+	recorded=$(<"${run_dir}/grid")
+	current=$(stty -F "${pty}" size)
+	if [[ ${current} != "${recorded}" ]]; then
+		printf 'PTY grid changed from %s to %s (rows cols) after launch; sample is invalid\n' \
+			"${recorded}" "${current}" >&2
+		return 1
+	fi
 }
 
 ensure_external_output() {
@@ -627,19 +671,22 @@ ensure_external_output() {
 	esac
 }
 
+# Compare a sample's Hyprland geometry (monitor, workspace, position, size) with
+# the first sample of the same terminal in this series, and reject drift.
 verify_series_geometry() {
-	local run_dir=$1 current
+	local run_dir=$1 terminal=$2 current baseline
 	[[ -n ${GEOMETRY_BASELINE_FILE} ]] || return 0
+	baseline="${GEOMETRY_BASELINE_FILE%.tsv}-${terminal}.tsv"
 	current="${run_dir}/hyprland-geometry.tsv"
 	jq -r '[.monitor, .workspace.id, .at[0], .at[1], .size[0], .size[1]] | @tsv' \
 		"${run_dir}/hyprland-client.json" >"${current}"
-	if [[ ${GEOMETRY_BASELINE_INITIALIZED} == false ]]; then
-		cp "${current}" "${GEOMETRY_BASELINE_FILE}"
-		GEOMETRY_BASELINE_INITIALIZED=true
-	elif ! cmp -s "${current}" "${GEOMETRY_BASELINE_FILE}"; then
-		printf 'Hyprland geometry differs from the first sample; refusing incomparable capture\n' >&2
-		printf 'expected: %s\nactual:   %s\n' \
-			"$(<"${GEOMETRY_BASELINE_FILE}")" "$(<"${current}")" >&2
+	if [[ -z ${GEOMETRY_BASELINE_SEEN[${terminal}]:-} ]]; then
+		cp "${current}" "${baseline}"
+		GEOMETRY_BASELINE_SEEN[${terminal}]=1
+	elif ! cmp -s "${current}" "${baseline}"; then
+		printf 'Hyprland geometry of %s differs from its first sample; refusing incomparable capture\n' \
+			"${terminal}" >&2
+		printf 'expected: %s\nactual:   %s\n' "$(<"${baseline}")" "$(<"${current}")" >&2
 		return 1
 	fi
 }
@@ -906,10 +953,11 @@ capture_one() {
 	mkdir -p "${run_dir}"
 	launch_terminal "${terminal}" "${cursor}" "${workload}-${repeat}-${terminal}" "${run_dir}"
 	pid=${LAUNCHED_PID}
-	verify_series_geometry "${run_dir}"
+	verify_series_geometry "${run_dir}" "${terminal}"
 	prepare_workload_before_warmup "${workload}" "${run_dir}"
 	sleep "${SAMPLE_WARMUP}"
 	verify_grid "${run_dir}"
+	verify_grid_stable "${run_dir}" "${workload}"
 	record_gpu_status "${pid}" "${run_dir}"
 	if [[ ${terminal} == freminal ]]; then
 		verify_freminal_renderer "${run_dir}"
@@ -952,7 +1000,7 @@ run_series_capture() {
 	done
 	mkdir -p "${output_dir}/raw"
 	GEOMETRY_BASELINE_FILE="${output_dir}/${label}-hyprland-geometry.tsv"
-	GEOMETRY_BASELINE_INITIALIZED=false
+	GEOMETRY_BASELINE_SEEN=()
 	csv="${output_dir}/${label}-samples.csv"
 	printf '%s\n' "${SAMPLE_CSV_HEADER}" >"${csv}"
 
@@ -1023,10 +1071,11 @@ capture_frames_one() {
 	launch_terminal "${terminal}" "${cursor}" "${workload}-frames-${terminal}" "${run_dir}"
 	pid=${LAUNCHED_PID}
 	log="${run_dir}/${terminal}.stderr.log"
-	verify_series_geometry "${run_dir}"
+	verify_series_geometry "${run_dir}" "${terminal}"
 	prepare_workload_before_warmup "${workload}" "${run_dir}"
 	sleep "${SAMPLE_WARMUP}"
 	verify_grid "${run_dir}"
+	verify_grid_stable "${run_dir}" "${workload}"
 	if [[ ${terminal} == freminal ]]; then
 		verify_freminal_renderer "${run_dir}"
 	fi
@@ -1116,7 +1165,7 @@ run_collector_smoke_one() {
 	ensure_external_output "${output_dir}"
 	mkdir -p "${output_dir}/raw"
 	GEOMETRY_BASELINE_FILE="${output_dir}/collector-smoke-one-hyprland-geometry.tsv"
-	GEOMETRY_BASELINE_INITIALIZED=false
+	GEOMETRY_BASELINE_SEEN=()
 	csv="${output_dir}/collector-smoke-one-samples.csv"
 	printf '%s\n' "${SAMPLE_CSV_HEADER}" >"${csv}"
 	SAMPLE_WARMUP=5

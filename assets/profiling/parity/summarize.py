@@ -248,6 +248,22 @@ def grid_summary(group: list[Sample]) -> tuple[str, float | None]:
     return "mixed", cells
 
 
+def cpu_per_kilocell(group: list[Sample]) -> float | None:
+    """Median across repeats of task-clock ms/s per 1,000 grid cells.
+
+    Computed per repeat from that repeat's own grid, so a terminal whose grid
+    differed between repeats (``mixed``) is still normalised correctly. Repeats
+    with no recorded grid are skipped; None when none has one.
+    """
+    return median_or_none(
+        [
+            s.task_clock_ms_per_second / (s.grid_rows * s.grid_cols) * 1000.0
+            for s in group
+            if s.grid_rows and s.grid_cols
+        ]
+    )
+
+
 def steady_rows(
     samples: list[Sample], frames: list[FrameCount]
 ) -> list[dict[str, object]]:
@@ -283,6 +299,7 @@ def steady_rows(
                     "cpu_ms_per_second": statistics.median(
                         s.task_clock_ms_per_second for s in group
                     ),
+                    "cpu_ms_per_second_per_kilocell": cpu_per_kilocell(group),
                     "user_ms_per_second": median_or_none(
                         [
                             s.user_task_clock_ms / s.wall_seconds
@@ -321,6 +338,9 @@ CELLS_WIDTH = 6
 
 STEADY_COLUMNS = (
     ("cpu_ms_per_second", "cpu_ms/s"),
+    # task-clock ms/s divided by the grid's cell count, times 1,000: the
+    # per-cell cross-check beside the raw figure.
+    ("cpu_ms_per_second_per_kilocell", "cpu/kcell"),
     ("user_ms_per_second", "user_ms/s"),
     ("system_ms_per_second", "system_ms/s"),
     ("wakeups_per_second", "wakeups/s"),
