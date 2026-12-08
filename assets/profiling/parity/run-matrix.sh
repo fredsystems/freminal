@@ -1132,8 +1132,13 @@ run_confirmation() {
 
 parse_args() {
 	local arg
+	# An `if`, not `[[ ]] && ...`: a false test as the function's last command
+	# would return 1 and end the script under `set -e` whenever the final
+	# argument is not --assume-ready.
 	for arg in "$@"; do
-		[[ ${arg} == --assume-ready ]] && ASSUME_READY=true
+		if [[ ${arg} == --assume-ready ]]; then
+			ASSUME_READY=true
+		fi
 	done
 }
 
