@@ -11787,6 +11787,62 @@ condition.
   - keeping today's behaviour.
 - **Stop:** report the options to the maintainer. No change ships from this subtask.
 
+**Findings (2026-12-08, from source reading; no prototype built).**
+
+Why the worker wakes:
+
+- **The worker shares the display fd.** smithay-clipboard's worker polls winit's display fd
+  through its own calloop `WaylandSource`. It has to track keyboard focus, serials and
+  selection offers continuously, so it cannot poll only on demand: idle wakes are inherent
+  to any second thread on that fd.
+- **One worker per window.** egui-winit builds a `Clipboard` for each window, so N windows
+  run N workers.
+- **winit exposes nothing better.** It has no `Connection`, queue or serial, so any clipboard
+  on winit's connection needs one `unsafe` call (`Backend::from_foreign_display`), as
+  egui-winit makes today.
+- **Mutter sends no selection to a late-bound data device.** A data device bound while the
+  client already has focus gets no selection event. This is the cause of the existing
+  second-window paste workaround (`event_loop.rs:1205-1214`), and it rules out a lazily
+  started worker on GNOME.
+
+The options:
+
+| # | Option | Wakes saved | GNOME / KDE / wlroots / PRIMARY kept | `unsafe` | Size, risk |
+| - | ------ | ----------- | ------------------------------------ | -------- | ---------- |
+| 1 | **Hybrid.** Probe for a data-control global (`wl_clipboard_rs::utils::is_primary_selection_supported`). If one exists, egui-winit gets a display-handle wrapper so it uses arboard and wl-clipboard-rs, which use their own connections and need no focus or serials. Otherwise (GNOME) the smithay path runs as today. | ~6 of 17 per update on Hyprland, Sway, KWin, niri and COSMIC; none on GNOME | GNOME unchanged; KDE and wlroots keep copy, paste and PRIMARY over data-control | No | ~100-200 lines plus tests; low-medium risk |
+| 2 | **Shared single-instance clipboard dispatched on the main thread** ("guest mode": its own queue on winit's connection, `dispatch_pending` from an `App` hook; sctk `data_device` and primary selection, adapted from MIT smithay-clipboard code) | ~6 of 17 on every compositor, and no per-window multiplication | Yes, the same protocols; it also removes the second-window paste quirk | Yes, one call | ~500 lines plus three egui-winit seams plus a `ControlFlow` change (winit swallows a socket wake that dispatches nothing for winit under `Wait`, so a `send` for our own selection would stall); medium-high risk |
+| 3 | Option 2, upstreamed to smithay-clipboard as a guest mode | As 2 | Yes | Yes | Depends on upstream; no existing upstream issue found |
+| 4 | arboard only, on every compositor | All | **No.** GNOME falls back to the XWayland X11 clipboard; PRIMARY depends on data-control | No | One line |
+| 5 | Lazy worker | Partial | **No** on GNOME (late-bound device) | Yes | - |
+| 6 | Own connection with the core protocols | All | **No.** No focus or serial, so copies are dropped | Yes | - |
+
+Differences of the hybrid on data-control compositors:
+
+- **Unfocused copy and paste work too**, which goes beyond today's behaviour.
+- **Each paste opens a connection and round-trips** (about 1-3 ms, as OSC 52 reads already
+  do).
+- **A copy leaves a serving thread** that idles until the selection is replaced.
+- **Newline normalisation is already freminal's own**, so behaviour is unchanged there.
+
+Unverified:
+
+- whether KWin gates ext-data-control behind a desktop-file privilege;
+- whether sandboxed sessions hide the global (the probe would then fall back to smithay).
+
+Manual checks needed before relying on any option:
+
+- GNOME: copy and paste in a second window, and another app pasting after freminal copies
+  while freminal is idle;
+- KDE: the probe result and a paste;
+- Hyprland and Sway: middle-click PRIMARY.
+
+**Recommendation:** option 1 now. Whether GNOME also gets option 2 is a separate decision,
+because it needs `unsafe` approval. If it does, it sits behind the same probe as the
+non-data-control path.
+
+**Process note:** the read-only investigator's `curl` created an empty file in
+`/tmp/opencode`, a breach of its read-only class. It deleted the file at once.
+
 #### 156.9 — P3: run a PTY-requested frame without the fixed 16 ms wait
 
 - **Scope:**

@@ -891,6 +891,21 @@ What it changes:
   Completed samples are kept; the result file's `failure` section carries the
   runner's output tail.
 
+The run never depends on the calling shell's inherited session environment
+(an agent shell can lose `WAYLAND_DISPLAY` and `HYPRLAND_INSTANCE_SIGNATURE`
+part-way). Every mode that touches the session, and every `run-matrix.sh`
+command that does, first verifies or derives `XDG_RUNTIME_DIR` (`/run/user/<uid>`
+if unset and owned by you), `WAYLAND_DISPLAY` (a set value must be a socket; an
+unset one is derived only when exactly one `wayland-N` socket exists, ignoring
+lock files and other applications' sockets) and `HYPRLAND_INSTANCE_SIGNATURE` (a
+set value must have `hypr/<sig>/.socket.sock` and answer `hyprctl version`; an
+unset one is derived only when exactly one instance under `hypr/` answers, and
+stale instance directories are skipped). It exports the results, fails with the
+candidates listed when a value is ambiguous or wrong, and records each value and
+whether it was inherited or derived (`session_*` lines in the capture header,
+and in the runner's `environment.txt`). A `--live-reading` run, which can go on
+without a compositor, only loses its window and monitor sections if this fails.
+
 It records `unattended=yes` (or `no`) in the result file's `capture-header`,
 `idle_inhibitor=...` there, and `unattended=` in the runner's `environment.txt`.
 `PARITY_PROC_ROOT` and `PARITY_PSI_FILE` replace `/proc` and

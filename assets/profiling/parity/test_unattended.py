@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import stat
 import subprocess
 import tempfile
@@ -44,6 +45,29 @@ def write_executable(path: Path, text: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
+def make_socket(path: Path) -> None:
+    """A real unix socket file at PATH (bound, then closed: the file remains)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.bind(str(path))
+    finally:
+        sock.close()
+
+
+def make_runtime_dir(
+    root: Path, wayland: tuple[str, ...] = ("wayland-1",), hypr: tuple[str, ...] = ("sigA",)
+) -> Path:
+    """A fake XDG_RUNTIME_DIR holding compositor sockets, as a real one does."""
+    runtime = root / "xdg"
+    runtime.mkdir(parents=True)
+    for name in wayland:
+        make_socket(runtime / name)
+    for signature in hypr:
+        make_socket(runtime / "hypr" / signature / ".socket.sock")
+    return runtime
+
+
 class FakeSession:
     """Fake `hyprctl`, `loginctl` and `sudo` plus a fake /proc, in one temp dir."""
 
@@ -60,7 +84,7 @@ class FakeSession:
                 #!{BASH}
                 case "$*" in
                 "monitors all -j") cat {root}/monitors.json; exit "$(cat {root}/hyprctl_rc)" ;;
-                "version") echo "Hyprland fake" ;;
+                "version") grep -qx "$HYPRLAND_INSTANCE_SIGNATURE" {root}/live_sigs || exit 1; echo "Hyprland fake" ;;
                 "monitors -j") cat {root}/monitors.json ;;
                 "clients -j") echo '[]' ;;
                 *) exit 1 ;;
@@ -89,6 +113,8 @@ class FakeSession:
                 """
             ),
         )
+        (root / "live_sigs").write_text("sigA\n", encoding="utf-8")
+        self.runtime = make_runtime_dir(root)
         self.set_monitors(HEALTHY_MONITORS)
         self.set_locked_hint("no")
         self.set_sudo_rc(0)
@@ -114,6 +140,9 @@ class FakeSession:
         env["PATH"] = f"{self.bin}:{env['PATH']}"
         env["PARITY_PROC_ROOT"] = str(self.proc)
         env["XDG_SESSION_ID"] = "7"
+        env["XDG_RUNTIME_DIR"] = str(self.runtime)
+        env["WAYLAND_DISPLAY"] = "wayland-1"
+        env["HYPRLAND_INSTANCE_SIGNATURE"] = "sigA"
         return env
 
 
@@ -351,6 +380,208 @@ class RunnerArgumentTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             lines = (out / "environment.txt").read_text(encoding="utf-8").splitlines()
             self.assertIn(expected, lines)
+            self.assertIn("wayland_display=wayland-1", lines)
+            self.assertIn("hyprland_instance_signature=sigA", lines)
+
+
+@unittest.skipUnless(BASH, "needs bash")
+class SessionEnvironmentTests(unittest.TestCase):
+    """parity_resolve_session_env: verify what is set, derive what is not."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        # hyprctl succeeds only for the signatures listed in live_sigs.
+        write_executable(
+            self.bin / "hyprctl",
+            f"#!{BASH}\n"
+            f'[[ $1 == version ]] && grep -qx "$HYPRLAND_INSTANCE_SIGNATURE" {self.root}/live_sigs\n',
+        )
+        (self.root / "live_sigs").write_text("sigA\nsigB\n", encoding="utf-8")
+
+    def live(self, *signatures: str) -> None:
+        (self.root / "live_sigs").write_text("".join(f"{s}\n" for s in signatures), encoding="utf-8")
+
+    def resolve(
+        self,
+        runtime: Path | None,
+        wayland: str | None = None,
+        signature: str | None = None,
+        **extra: str,
+    ) -> subprocess.CompletedProcess:
+        env = {k: v for k, v in os.environ.items() if k not in ("XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE")}
+        env["PATH"] = f"{self.bin}:{env['PATH']}"
+        if runtime is not None:
+            env["XDG_RUNTIME_DIR"] = str(runtime)
+        if wayland is not None:
+            env["WAYLAND_DISPLAY"] = wayland
+        if signature is not None:
+            env["HYPRLAND_INSTANCE_SIGNATURE"] = signature
+        env.update(extra)
+        return run_bash(
+            f"source '{WORKLOADS}'; parity_resolve_session_env && parity_session_env_report",
+            env,
+        )
+
+    def report(self, result: subprocess.CompletedProcess) -> dict[str, str]:
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return dict(line.split("=", 1) for line in result.stdout.splitlines())
+
+    def test_inherited_and_valid_values_are_verified_and_kept(self) -> None:
+        runtime = make_runtime_dir(self.root)
+        values = self.report(self.resolve(runtime, "wayland-1", "sigA"))
+        self.assertEqual(values["xdg_runtime_dir"], str(runtime))
+        self.assertEqual(values["wayland_display"], "wayland-1")
+        self.assertEqual(values["hyprland_instance_signature"], "sigA")
+        for key in ("xdg_runtime_dir_source", "wayland_display_source", "hyprland_instance_signature_source"):
+            self.assertTrue(values[key].startswith("inherited"), values[key])
+
+    def test_unset_wayland_display_and_signature_are_derived(self) -> None:
+        runtime = make_runtime_dir(self.root)
+        values = self.report(self.resolve(runtime))
+        self.assertEqual(values["wayland_display"], "wayland-1")
+        self.assertEqual(values["hyprland_instance_signature"], "sigA")
+        self.assertTrue(values["wayland_display_source"].startswith("derived"))
+        self.assertTrue(values["hyprland_instance_signature_source"].startswith("derived"))
+        self.assertTrue(values["xdg_runtime_dir_source"].startswith("inherited"))
+
+    def test_the_resolved_values_are_exported_to_child_processes(self) -> None:
+        runtime = make_runtime_dir(self.root)
+        env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE")}
+        env["PATH"] = f"{self.bin}:{env['PATH']}"
+        env["XDG_RUNTIME_DIR"] = str(runtime)
+        result = run_bash(
+            f"source '{WORKLOADS}'; parity_resolve_session_env; "
+            "bash -c 'echo \"$WAYLAND_DISPLAY $HYPRLAND_INSTANCE_SIGNATURE\"'",
+            env,
+        )
+        self.assertEqual(result.stdout.strip(), "wayland-1 sigA")
+
+    def test_an_unset_runtime_dir_is_derived_from_the_user_id_when_it_is_ours(self) -> None:
+        user_dir = self.root / "run-user" / str(os.getuid())
+        make_socket(user_dir / "wayland-1")
+        make_socket(user_dir / "hypr" / "sigA" / ".socket.sock")
+        values = self.report(self.resolve(None, PARITY_RUN_USER_ROOT=str(self.root / "run-user")))
+        self.assertEqual(values["xdg_runtime_dir"], str(user_dir))
+        self.assertTrue(values["xdg_runtime_dir_source"].startswith("derived"))
+        self.assertEqual(values["wayland_display"], "wayland-1")
+
+    def test_an_unset_runtime_dir_with_no_user_directory_fails_clearly(self) -> None:
+        result = self.resolve(None, PARITY_RUN_USER_ROOT=str(self.root / "nowhere"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("XDG_RUNTIME_DIR is unset", result.stderr)
+
+    def test_a_set_runtime_dir_that_is_not_a_directory_fails(self) -> None:
+        result = self.resolve(self.root / "missing")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is not a directory", result.stderr)
+
+    def test_no_wayland_socket_fails_and_says_what_to_set(self) -> None:
+        runtime = make_runtime_dir(self.root, wayland=())
+        result = self.resolve(runtime)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("0 wayland-N sockets", result.stderr)
+        self.assertIn("set WAYLAND_DISPLAY", result.stderr)
+
+    def test_several_wayland_sockets_fail_and_are_listed(self) -> None:
+        runtime = make_runtime_dir(self.root, wayland=("wayland-1", "wayland-2"))
+        result = self.resolve(runtime)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("2 wayland-N sockets", result.stderr)
+        self.assertIn("wayland-1 wayland-2", result.stderr)
+        self.assertIn("set WAYLAND_DISPLAY", result.stderr)
+
+    def test_other_files_in_the_runtime_dir_are_not_wayland_candidates(self) -> None:
+        runtime = make_runtime_dir(self.root)
+        (runtime / "wayland-1.lock").write_text("", encoding="utf-8")  # a lock file
+        (runtime / "wayland-7").write_text("", encoding="utf-8")  # right name, not a socket
+        make_socket(runtime / "noctalia-wayland-1.sock")  # another application's socket
+        make_socket(runtime / "wayland-1.sock")  # not the compositor's naming
+        values = self.report(self.resolve(runtime))
+        self.assertEqual(values["wayland_display"], "wayland-1")
+
+    def test_a_set_but_wrong_wayland_display_fails(self) -> None:
+        runtime = make_runtime_dir(self.root)
+        (runtime / "wayland-9").write_text("", encoding="utf-8")
+        for wrong in ("wayland-3", "wayland-9"):
+            with self.subTest(wrong=wrong):
+                result = self.resolve(runtime, wrong, "sigA")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"WAYLAND_DISPLAY={wrong} is set but", result.stderr)
+
+    def test_an_absolute_wayland_display_is_checked_where_it_points(self) -> None:
+        runtime = make_runtime_dir(self.root)
+        values = self.report(self.resolve(runtime, str(runtime / "wayland-1"), "sigA"))
+        self.assertEqual(values["wayland_display"], str(runtime / "wayland-1"))
+
+    def test_no_hyprland_instance_fails_and_says_what_to_set(self) -> None:
+        runtime = make_runtime_dir(self.root, hypr=())
+        result = self.resolve(runtime)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("0 live Hyprland instances", result.stderr)
+        self.assertIn("set HYPRLAND_INSTANCE_SIGNATURE", result.stderr)
+
+    def test_several_live_instances_fail_and_are_listed(self) -> None:
+        runtime = make_runtime_dir(self.root, hypr=("sigA", "sigB"))
+        result = self.resolve(runtime)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("2 live Hyprland instances", result.stderr)
+        self.assertIn("sigA sigB", result.stderr)
+
+    def test_stale_instances_are_skipped(self) -> None:
+        runtime = make_runtime_dir(self.root, hypr=("sigA", "sigB"))
+        (runtime / "hypr" / "sigDir").mkdir()  # directory with no socket at all
+        (runtime / "hypr" / "sigFile").mkdir()
+        (runtime / "hypr" / "sigFile" / ".socket.sock").write_text("", encoding="utf-8")  # not a socket
+        # hyprctl would answer for the two socket-less directories, so only the
+        # socket check can exclude them; sigB has a socket but hyprctl cannot reach it.
+        self.live("sigA", "sigDir", "sigFile")
+        values = self.report(self.resolve(runtime))
+        self.assertEqual(values["hyprland_instance_signature"], "sigA")
+
+    def test_stale_instances_are_named_when_nothing_is_live(self) -> None:
+        runtime = make_runtime_dir(self.root, hypr=("sigB",))
+        self.live()
+        result = self.resolve(runtime)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("stale, skipped: sigB", result.stderr)
+
+    def test_a_set_but_wrong_signature_fails(self) -> None:
+        runtime = make_runtime_dir(self.root, hypr=("sigA", "sigB"))
+        self.live("sigA")
+        missing = self.resolve(runtime, "wayland-1", "sigZ")
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("sigZ/.socket.sock is not a socket", missing.stderr)
+        dead = self.resolve(runtime, "wayland-1", "sigB")
+        self.assertEqual(dead.returncode, 1)
+        self.assertIn("hyprctl cannot reach that instance", dead.stderr)
+
+    def test_a_missing_hyprctl_fails(self) -> None:
+        runtime = make_runtime_dir(self.root)
+        (self.bin / "hyprctl").unlink()
+        # Keep every other real tool; only a hyprctl-free PATH is needed.
+        result = run_bash(
+            f"PATH='{self.bin}':$(dirname \"$(command -v bash)\"):$(dirname \"$(command -v id)\"):$(dirname \"$(command -v stat)\") ; "
+            f"export XDG_RUNTIME_DIR='{runtime}'; source '{WORKLOADS}'; parity_resolve_session_env",
+            dict(os.environ),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("hyprctl was not found", result.stderr)
+
+    def test_an_earlier_scripts_provenance_is_kept_for_values_it_already_derived(self) -> None:
+        runtime = make_runtime_dir(self.root)
+        values = self.report(
+            self.resolve(
+                runtime,
+                "wayland-1",
+                "sigA",
+                PARITY_WAYLAND_DISPLAY_SOURCE="derived: by the capture script",
+            )
+        )
+        self.assertEqual(values["wayland_display_source"], "derived: by the capture script")
 
 
 FAKE_RUNNER = """#!{bash}
@@ -424,6 +655,7 @@ class CaptureSteadyTests(unittest.TestCase):
         self.log = self.root / "log"
         self.log.mkdir()
         shutil.copy(CAPTURE, self.parity / "capture-steady.sh")
+        shutil.copy(WORKLOADS, self.parity / "workloads.sh")
         # The `watch` pin's out path is where the quiet check finds vmstat.
         procps = self.store / "procps-4.0.7"
         (procps / "bin").mkdir(parents=True)
@@ -444,7 +676,13 @@ class CaptureSteadyTests(unittest.TestCase):
         write_executable(self.bin / "nix", FAKE_NIX.format(bash=BASH))
         write_executable(self.bin / "git", FAKE_GIT.format(bash=BASH))
         write_executable(self.bin / "systemd-inhibit", FAKE_INHIBIT.format(bash=BASH))
-        write_executable(self.bin / "hyprctl", f"#!{BASH}\n[[ $1 == version ]] && echo fake\nexit 0\n")
+        write_executable(
+            self.bin / "hyprctl",
+            f"#!{BASH}\n"
+            '[[ $1 == version ]] && { [[ $HYPRLAND_INSTANCE_SIGNATURE == sigA ]] || exit 1; echo fake; }\n'
+            "exit 0\n",
+        )
+        self.runtime = make_runtime_dir(self.root)
         write_executable(self.bin / "fc-list", f"#!{BASH}\necho 'CaskaydiaCove Nerd Font'\n")
         freminal = self.root / "freminal"
         write_executable(freminal, f"#!{BASH}\n:\n")
@@ -458,9 +696,9 @@ class CaptureSteadyTests(unittest.TestCase):
             PATH=f"{self.bin}:{os.environ['PATH']}",
             HOME=str(self.root),
             TMPDIR=str(self.root),
-            WAYLAND_DISPLAY="wayland-fake",
-            XDG_RUNTIME_DIR=str(self.root),
-            HYPRLAND_INSTANCE_SIGNATURE="fake",
+            WAYLAND_DISPLAY="wayland-1",
+            XDG_RUNTIME_DIR=str(self.runtime),
+            HYPRLAND_INSTANCE_SIGNATURE="sigA",
             FREMINAL_BIN=str(freminal),
             PARITY_GPU_PCI="none",
             PARITY_PSI_FILE=str(self.root / "psi"),
@@ -470,9 +708,13 @@ class CaptureSteadyTests(unittest.TestCase):
             FAKE_ROOT=str(self.root),
         )
 
-    def capture(self, *args: str, **extra_env: str) -> subprocess.CompletedProcess:
+    def capture(
+        self, *args: str, unset: tuple[str, ...] = (), **extra_env: str
+    ) -> subprocess.CompletedProcess:
         env = dict(self.env)
         env.update(extra_env)
+        for name in unset:
+            env.pop(name, None)
         return subprocess.run(
             [str(self.parity / "capture-steady.sh"), *args, str(self.output)],
             capture_output=True,
@@ -556,6 +798,40 @@ class CaptureSteadyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("--unattended applies to the steady capture", result.stderr)
         self.assertEqual(self.runner_calls(), [])
+
+    def test_a_shell_without_the_session_variables_still_runs_and_records_how_they_were_found(self) -> None:
+        result = self.capture(
+            "--unattended", unset=("WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE")
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        header = self.header()
+        self.assertIn("session_wayland_display=wayland-1", header)
+        self.assertIn("session_hyprland_instance_signature=sigA", header)
+        self.assertTrue(any(line.startswith("session_wayland_display_source=derived") for line in header))
+        self.assertTrue(
+            any(line.startswith("session_hyprland_instance_signature_source=derived") for line in header)
+        )
+        self.assertTrue(any(line.startswith("session_xdg_runtime_dir_source=inherited") for line in header))
+        self.assertEqual(len(self.steady_calls()), 1)
+
+    def test_inherited_values_are_recorded_as_inherited(self) -> None:
+        self.assertEqual(self.capture().returncode, 0)
+        header = self.header()
+        self.assertTrue(any(line.startswith("session_wayland_display_source=inherited") for line in header))
+        self.assertTrue(
+            any(line.startswith("session_hyprland_instance_signature_source=inherited") for line in header)
+        )
+
+    def test_an_unresolvable_session_stops_every_mode_but_the_live_reading(self) -> None:
+        make_socket(self.runtime / "wayland-2")  # a second compositor socket: ambiguous
+        for args in ((), ("--unattended",), ("--prepare-only",)):
+            with self.subTest(args=args):
+                result = self.capture(*args, unset=("WAYLAND_DISPLAY",))
+                self.assertNotEqual(result.returncode, 0)
+                text = self.output.read_text(encoding="utf-8")
+                self.assertIn("set WAYLAND_DISPLAY", text)
+                self.assertIn("wayland-1 wayland-2", text)
+                self.assertEqual(self.steady_calls(), [])
 
     def test_unattended_alone_is_rejected_for_unknown_combinations_only(self) -> None:
         # `--pid` without --live-reading was already rejected; unattended must not hide that.

@@ -878,3 +878,134 @@ parity_session_guard() {
 	fi
 	printf 'unattended session guard passed: session unlocked, every monitor enabled with DPMS on, sudo non-interactive\n'
 }
+
+# ---------------------------------------------------------------------------
+# Session environment
+#
+# `hyprctl` and every Wayland client find the compositor through three
+# environment variables. A shell that was started without them, or that lost
+# them part-way (an agent shell, an ssh login, a service), must not decide
+# whether a run can go ahead: each one is verified when it is set and derived
+# when it is not, and the result is exported so every child process sees it.
+# How each value was obtained is kept in PARITY_*_SOURCE for the run's record.
+# ---------------------------------------------------------------------------
+
+PARITY_XDG_RUNTIME_DIR_SOURCE=${PARITY_XDG_RUNTIME_DIR_SOURCE:-}
+PARITY_WAYLAND_DISPLAY_SOURCE=${PARITY_WAYLAND_DISPLAY_SOURCE:-}
+PARITY_HYPRLAND_INSTANCE_SIGNATURE_SOURCE=${PARITY_HYPRLAND_INSTANCE_SIGNATURE_SOURCE:-}
+declare -gx PARITY_SESSION_ENV_ERROR=''
+
+# Record and print one failure, return 1.
+parity_session_env_fail() {
+	PARITY_SESSION_ENV_ERROR=$1
+	printf '%s\n' "$1" >&2
+	return 1
+}
+
+# True when `hyprctl version` succeeds against the instance named by $1.
+parity_hyprland_instance_alive() {
+	local signature=$1
+	if command -v timeout >/dev/null 2>&1; then
+		HYPRLAND_INSTANCE_SIGNATURE=${signature} timeout 5 hyprctl version >/dev/null 2>&1
+	else
+		HYPRLAND_INSTANCE_SIGNATURE=${signature} hyprctl version >/dev/null 2>&1
+	fi
+}
+
+# The source text to keep for a variable that is already set: an earlier script
+# in the same run (capture-steady.sh calling run-matrix.sh) may have derived it,
+# and that provenance is the true one.
+parity_session_env_source() {
+	local prior=$1 verified_as=$2
+	if [[ -n ${prior} ]]; then
+		printf '%s\n' "${prior}"
+	else
+		printf '%s\n' "${verified_as}"
+	fi
+}
+
+# Verify or derive XDG_RUNTIME_DIR, WAYLAND_DISPLAY and HYPRLAND_INSTANCE_SIGNATURE.
+# Call it directly (not in a command substitution) so the exports survive.
+# PARITY_RUN_USER_ROOT replaces /run/user in tests.
+parity_resolve_session_env() {
+	local uid base socket entry name list
+	local -a candidates=() live=() stale=()
+	PARITY_SESSION_ENV_ERROR=
+	uid=$(id -u)
+
+	if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+		[[ -d ${XDG_RUNTIME_DIR} ]] ||
+			parity_session_env_fail "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR} is set but is not a directory" || return 1
+		PARITY_XDG_RUNTIME_DIR_SOURCE=$(parity_session_env_source "${PARITY_XDG_RUNTIME_DIR_SOURCE}" 'inherited, verified to be a directory')
+	else
+		base="${PARITY_RUN_USER_ROOT:-/run/user}/${uid}"
+		if [[ -d ${base} && $(stat -c %u "${base}" 2>/dev/null) == "${uid}" ]]; then
+			XDG_RUNTIME_DIR=${base}
+			PARITY_XDG_RUNTIME_DIR_SOURCE="derived from the user id: ${base} exists and is owned by you"
+		else
+			parity_session_env_fail "XDG_RUNTIME_DIR is unset and ${base} is not a directory owned by user ${uid}; set XDG_RUNTIME_DIR" || return 1
+		fi
+	fi
+	export XDG_RUNTIME_DIR PARITY_XDG_RUNTIME_DIR_SOURCE
+
+	if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
+		socket=${WAYLAND_DISPLAY}
+		[[ ${socket} == /* ]] || socket="${XDG_RUNTIME_DIR}/${socket}"
+		[[ -S ${socket} ]] ||
+			parity_session_env_fail "WAYLAND_DISPLAY=${WAYLAND_DISPLAY} is set but ${socket} is not a socket" || return 1
+		PARITY_WAYLAND_DISPLAY_SOURCE=$(parity_session_env_source "${PARITY_WAYLAND_DISPLAY_SOURCE}" 'inherited, verified to be a socket')
+	else
+		# The compositor's own naming only: wayland-N. Lock files and the sockets
+		# other applications keep here (noctalia-wayland-1.sock, ...) do not match.
+		for entry in "${XDG_RUNTIME_DIR}"/wayland-*; do
+			name=${entry##*/}
+			if [[ ${name} =~ ^wayland-[0-9]+$ && -S ${entry} ]]; then
+				candidates+=("${name}")
+			fi
+		done
+		if ((${#candidates[@]} != 1)); then
+			list=${candidates[*]:-none}
+			parity_session_env_fail "WAYLAND_DISPLAY is unset and ${#candidates[@]} wayland-N sockets were found in ${XDG_RUNTIME_DIR} (${list}); set WAYLAND_DISPLAY to the compositor's socket" || return 1
+		fi
+		WAYLAND_DISPLAY=${candidates[0]}
+		PARITY_WAYLAND_DISPLAY_SOURCE="derived: the only wayland-N socket in ${XDG_RUNTIME_DIR}"
+	fi
+	export WAYLAND_DISPLAY PARITY_WAYLAND_DISPLAY_SOURCE
+
+	command -v hyprctl >/dev/null 2>&1 ||
+		parity_session_env_fail 'hyprctl was not found on PATH' || return 1
+	if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+		[[ -S "${XDG_RUNTIME_DIR}/hypr/${HYPRLAND_INSTANCE_SIGNATURE}/.socket.sock" ]] ||
+			parity_session_env_fail "HYPRLAND_INSTANCE_SIGNATURE=${HYPRLAND_INSTANCE_SIGNATURE} is set but ${XDG_RUNTIME_DIR}/hypr/${HYPRLAND_INSTANCE_SIGNATURE}/.socket.sock is not a socket" || return 1
+		parity_hyprland_instance_alive "${HYPRLAND_INSTANCE_SIGNATURE}" ||
+			parity_session_env_fail "HYPRLAND_INSTANCE_SIGNATURE=${HYPRLAND_INSTANCE_SIGNATURE} is set but hyprctl cannot reach that instance" || return 1
+		PARITY_HYPRLAND_INSTANCE_SIGNATURE_SOURCE=$(parity_session_env_source "${PARITY_HYPRLAND_INSTANCE_SIGNATURE_SOURCE}" 'inherited, verified with hyprctl version')
+	else
+		for entry in "${XDG_RUNTIME_DIR}"/hypr/*; do
+			[[ -d ${entry} ]] || continue
+			name=${entry##*/}
+			if [[ -S ${entry}/.socket.sock ]] && parity_hyprland_instance_alive "${name}"; then
+				live+=("${name}")
+			else
+				stale+=("${name}")
+			fi
+		done
+		if ((${#live[@]} != 1)); then
+			list=${live[*]:-none}
+			parity_session_env_fail "HYPRLAND_INSTANCE_SIGNATURE is unset and ${#live[@]} live Hyprland instances were found in ${XDG_RUNTIME_DIR}/hypr (live: ${list}; stale, skipped: ${stale[*]:-none}); set HYPRLAND_INSTANCE_SIGNATURE" || return 1
+		fi
+		HYPRLAND_INSTANCE_SIGNATURE=${live[0]}
+		PARITY_HYPRLAND_INSTANCE_SIGNATURE_SOURCE="derived: the only live instance in ${XDG_RUNTIME_DIR}/hypr, verified with hyprctl version"
+	fi
+	export HYPRLAND_INSTANCE_SIGNATURE PARITY_HYPRLAND_INSTANCE_SIGNATURE_SOURCE
+}
+
+# The resolved values and where each came from, as `key=value` lines.
+parity_session_env_report() {
+	printf 'xdg_runtime_dir=%s\n' "${XDG_RUNTIME_DIR:-unset}"
+	printf 'xdg_runtime_dir_source=%s\n' "${PARITY_XDG_RUNTIME_DIR_SOURCE:-not resolved}"
+	printf 'wayland_display=%s\n' "${WAYLAND_DISPLAY:-unset}"
+	printf 'wayland_display_source=%s\n' "${PARITY_WAYLAND_DISPLAY_SOURCE:-not resolved}"
+	printf 'hyprland_instance_signature=%s\n' "${HYPRLAND_INSTANCE_SIGNATURE:-unset}"
+	printf 'hyprland_instance_signature_source=%s\n' "${PARITY_HYPRLAND_INSTANCE_SIGNATURE_SOURCE:-not resolved}"
+}

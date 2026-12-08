@@ -47,6 +47,8 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 readonly SCRIPT_DIR
 # shellcheck source=assets/profiling/parity/pins.sh
 source "${SCRIPT_DIR}/pins.sh"
+# shellcheck source=assets/profiling/parity/workloads.sh
+source "${SCRIPT_DIR}/workloads.sh"
 
 readonly NIX_FEATURES='nix-command flakes'
 readonly NIXPKGS_REF="github:NixOS/nixpkgs/${PARITY_NIXPKGS_REV}"
@@ -119,7 +121,7 @@ parse_args() {
 		shift
 		case "${arg}" in
 		--prepare-only) MODE=prepare-only ;;
-		--live-reading) MODE=live-reading ;;
+		--live-reading) MODE='live-reading' ;;
 		--unattended) ATTENDANCE=unattended ;;
 		--pid | --seconds)
 			(($# > 0)) || {
@@ -323,7 +325,7 @@ build_runner_tools() {
 # ---------------------------------------------------------------------------
 
 detect_gpu() {
-	local node dev driver pci first=
+	local node dev driver pci first_pci=
 	{
 		for node in /sys/class/drm/renderD*; do
 			[[ -e ${node} ]] || continue
@@ -334,17 +336,17 @@ detect_gpu() {
 			fi
 			pci=$(basename "${dev:-unknown}")
 			printf '%s device=%s driver=%s\n' "${node##*/}" "${pci}" "${driver}"
-			if [[ -z ${first} && ${driver} == amdgpu && ${pci} =~ ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f]$ ]]; then
-				first=${pci}
+			if [[ -z ${first_pci} && ${driver} == amdgpu && ${pci} =~ ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f]$ ]]; then
+				first_pci=${pci}
 			fi
 		done
-		printf 'first_amdgpu_pci=%s\n' "${first:-none}"
+		printf 'first_amdgpu_pci=%s\n' "${first_pci:-none}"
 	} >"${RAW_DIR}/gpu-render-nodes.txt"
 	if [[ -n ${PARITY_GPU_PCI:-} ]]; then
 		GPU_PCI=${PARITY_GPU_PCI}
 		note gpu_pci_source "PARITY_GPU_PCI override"
 	else
-		GPU_PCI=${first:-none}
+		GPU_PCI=${first_pci:-none}
 		note gpu_pci_source "detected: first amdgpu render node (see gpu-render-nodes section)"
 	fi
 	export PARITY_GPU_PCI=${GPU_PCI}
@@ -366,12 +368,29 @@ detect_gpu() {
 # Preflight
 # ---------------------------------------------------------------------------
 
+# Verify or derive XDG_RUNTIME_DIR, WAYLAND_DISPLAY and HYPRLAND_INSTANCE_SIGNATURE
+# so the run never depends on what the calling shell happened to inherit, and
+# record how each was obtained. A live reading can go on without a compositor,
+# so there a failure only turns the window and monitor sections off.
+resolve_session() {
+	local key value
+	if parity_resolve_session_env 2>/dev/null; then
+		while IFS='=' read -r key value; do
+			note "session_${key}" "${value}"
+		done < <(parity_session_env_report)
+		return 0
+	fi
+	if [[ ${MODE} == live-reading ]]; then
+		log "WARNING: ${PARITY_SESSION_ENV_ERROR}"
+		log '         Continuing without a compositor: the window and monitor sections will read unavailable.'
+		note session_environment "unresolved: ${PARITY_SESSION_ENV_ERROR}"
+		return 0
+	fi
+	fail "${PARITY_SESSION_ENV_ERROR}"
+}
+
 preflight_session() {
 	command -v nix >/dev/null 2>&1 || fail 'nix is required'
-	[[ -n ${WAYLAND_DISPLAY:-} && -n ${XDG_RUNTIME_DIR:-} ]] ||
-		fail 'no Wayland session: run this from a terminal inside the Hyprland session'
-	[[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] ||
-		fail 'HYPRLAND_INSTANCE_SIGNATURE is unset: this must run inside a Hyprland session'
 	command -v hyprctl >/dev/null 2>&1 || fail 'hyprctl not found'
 	hyprctl version >/dev/null 2>&1 || fail 'hyprctl cannot reach the compositor'
 	[[ -x /run/current-system/sw/bin/bash ]] ||
@@ -1113,6 +1132,7 @@ main() {
 	note raw_dir "${RAW_DIR}"
 	note result_file "${OUTPUT_FILE}"
 	record_overrides
+	resolve_session
 
 	if [[ ${MODE} == live-reading ]]; then
 		note script_commit "$(git -C "${ROOT}" rev-parse HEAD)"

@@ -211,6 +211,7 @@ record_metadata() {
 		printf 'expected_renderer=%s\n' "${PARITY_EXPECTED_RENDERER}"
 		printf 'allow_gpu_unavailable=%s\n' "${PARITY_ALLOW_GPU_UNAVAILABLE}"
 		printf 'unattended=%s\n' "${unattended}"
+		parity_session_env_report
 		printf 'gpu_pci=%s\n' "${PARITY_GPU_PCI}"
 		printf 'equal_grid=%s\n' "$(parity_equal_grid_mode)"
 		printf 'target_grid_rows_cols=%s\n' "$(parity_target_grid)"
@@ -1246,6 +1247,14 @@ main() {
 	local command=$1 terminal
 	shift
 	parse_args "$@"
+	# Every command that touches the session resolves its environment first, so
+	# a shell without WAYLAND_DISPLAY or HYPRLAND_INSTANCE_SIGNATURE still works.
+	case "${command}" in
+	preflight | collector-preflight | session-guard | smoke | profile-smoke | screen | steady | \
+		pointer-screen | collector-smoke | collector-smoke-one | confirm)
+		parity_resolve_session_env || return 1
+		;;
+	esac
 	case "${command}" in
 	preflight)
 		preflight
