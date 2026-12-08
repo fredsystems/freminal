@@ -11,11 +11,20 @@
 //! thread loads the snapshot with a single atomic pointer load — no lock, no
 //! blocking.
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    hash::{Hash, Hasher},
+    path::PathBuf,
+    sync::{Arc, LazyLock},
+};
 
-use freminal_buffer::image_store::{ImagePlacement, InlineImage};
+use freminal_buffer::{
+    image_store::InlineImage,
+    placement_store::{PlaceholderRun, ResolvedPlacement},
+};
 use freminal_common::{
     buffer_states::{
+        buffer_type::BufferType,
         cluster_table::ClusterTableView,
         command_block::CommandBlock,
         cursor::CursorPos,
@@ -62,6 +71,53 @@ pub struct BufferExtent {
     pub row_base: RowNumber,
     /// Number of retained rows (scrollback + visible).
     pub total_rows: usize,
+}
+
+/// Names one image of a pane: the screen it lives on and its client image id.
+///
+/// A pane's primary and alternate screens keep separate image stores, so a
+/// client may use the same `i=` id on both. A GUI cache or clock keyed by the
+/// id alone would carry one screen's image state (texture, current frame, loop
+/// count) over to the other on a screen switch; keying by this pair keeps each
+/// image's state its own. `TerminalSnapshot::images` holds the images of
+/// [`TerminalSnapshot::active_screen`] only, so a key for the other screen is
+/// never present in the current snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageKey {
+    /// The screen the image lives on.
+    pub screen: BufferType,
+    /// The client image id on that screen.
+    pub id: u64,
+}
+
+/// The bit of the folded hash input that carries the alternate screen.
+const ALTERNATE_SCREEN_HASH_BIT: u64 = 1 << 63;
+
+/// Feeds the hasher one `u64`: the id with the screen folded into its top bit.
+///
+/// Image keys are looked up once per animated image per frame, and the derived
+/// impl hashes the screen and the id as two separate writes. Equal keys hash
+/// equal because `Eq` compares both fields and the fold is a function of both.
+/// Distinct keys may collide (an id with its top bit set on the primary screen
+/// folds to the same value as the alternate screen's id without it), which a
+/// `HashMap` allows: equality, not the hash, decides a match.
+impl Hash for ImageKey {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let screen_bit = match self.screen {
+            BufferType::Primary => 0,
+            BufferType::Alternate => ALTERNATE_SCREEN_HASH_BIT,
+        };
+        state.write_u64(self.id ^ screen_bit);
+    }
+}
+
+impl ImageKey {
+    /// The key of image `id` on `screen`.
+    #[must_use]
+    pub const fn new(screen: BufferType, id: u64) -> Self {
+        Self { screen, id }
+    }
 }
 
 /// A point-in-time snapshot of the terminal state, ready for the GUI to render.
@@ -122,8 +178,7 @@ pub struct TerminalSnapshot {
     /// command-block fold support.
     ///
     /// `visible_chars` / `visible_tags` / `row_offsets` / `visible_line_widths`
-    /// / `visible_image_placements` describe `term_height + window_extra_rows`
-    /// rows. The first `window_extra_rows` rows sit above the normal visible
+    /// describe `term_height + window_extra_rows` rows. The first `window_extra_rows` rows sit above the normal visible
     /// window (i.e. the buffer-absolute window start is
     /// `total_rows - term_height - scroll_offset - window_extra_rows`).
     ///
@@ -146,8 +201,13 @@ pub struct TerminalSnapshot {
     /// Current cursor shape / blink style.
     pub cursor_visual_style: CursorVisualStyle,
 
-    /// `true` when the alternate screen buffer is currently active.
-    pub is_alternate_screen: bool,
+    /// The screen the pane is showing: the primary screen or the alternate
+    /// screen.
+    ///
+    /// Anything the GUI keeps per screen (the image texture cache, the
+    /// animation clocks, the damage baselines) is keyed by this, since the
+    /// two screens of one pane may hold the same client image id.
+    pub active_screen: BufferType,
 
     /// Whether the screen is displayed in normal or reverse video (DECSCNM
     /// `?5`).
@@ -436,22 +496,54 @@ pub struct TerminalSnapshot {
 
     /// All inline images referenced by the visible window.
     ///
-    /// The map contains only the images that appear in `visible_image_placements`
-    /// — images that have scrolled completely out of the visible window are not
-    /// included.  Wrapped in `Arc` so cloning a snapshot is a refcount bump, not
-    /// a deep copy of the pixel data.
-    pub images: Arc<HashMap<u64, InlineImage>>,
+    /// The map contains the images of every entry in `image_placements` and of
+    /// every run in `image_placeholder_runs` — images that have scrolled
+    /// completely out of the visible window are not included.
+    /// Wrapped in `Arc` so cloning a snapshot is a refcount bump, and each
+    /// image is itself an `Arc` shared with the image store, so building a
+    /// snapshot copies no frames. An image is never changed behind its `Arc`:
+    /// an edit puts a new image in the store, and an older snapshot keeps the
+    /// data it was built from.
+    ///
+    /// `None` exactly when the map is empty, so a snapshot of a terminal
+    /// without images neither allocates nor reference-counts for it. Read it
+    /// through [`TerminalSnapshot::images()`]; a writer must keep the invariant.
+    pub images: Option<Arc<HashMap<u64, Arc<InlineImage>>>>,
 
-    /// Per-cell image placement data for the visible window.
+    /// The active screen's image placements that show at least one row of the
+    /// snapshot window, oldest first.
     ///
-    /// One entry per cell, in row-major order (row 0 col 0, row 0 col 1, …,
-    /// row N-1 col W-1).  `None` means the cell carries no image; `Some`
-    /// means the cell is part of an inline image and identifies which portion.
+    /// A sparse list: only placements whose still-visible rows (after any scroll
+    /// clip) intersect the window (`term_height + window_extra_rows` rows) are
+    /// present, so a terminal without images carries an empty list. Origins are
+    /// stable [`freminal_common::buffer_states::row_number::RowNumber`]s, not
+    /// window positions; the consumer translates them into window rows the way
+    /// it translates every other row reference in the snapshot.
     ///
-    /// Parallel to `visible_chars` — the same cell index addresses both vectors.
+    /// Shared across snapshots for as long as the placements and the window are
+    /// unchanged, so consecutive snapshots of an idle terminal hold the same
+    /// allocation.
     ///
-    /// Wrapped in `Arc` so the clean-path snapshot reuse is cheap.
-    pub visible_image_placements: Arc<Vec<Option<ImagePlacement>>>,
+    /// `None` exactly when the list is empty (see [`Self::images()`]). Read it
+    /// through [`TerminalSnapshot::image_placements()`].
+    pub image_placements: Option<Arc<[ResolvedPlacement]>>,
+
+    /// The runs of Unicode placeholder cells in the snapshot window, row by row
+    /// and left to right.
+    ///
+    /// Each run is cells of one row, side by side, that show consecutive tiles
+    /// of one image through one virtual placement; a placeholder whose image has
+    /// no virtual placement is in no run. Origins are stable
+    /// [`freminal_common::buffer_states::row_number::RowNumber`]s, translated by
+    /// the consumer like every other row reference here. Always drawn below
+    /// text. The images the runs name are in `images`.
+    ///
+    /// Shared across snapshots for as long as the placements, the window and the
+    /// window's rows are unchanged.
+    ///
+    /// `None` exactly when there are no runs (see [`Self::images()`]). Read it
+    /// through [`TerminalSnapshot::image_placeholder_runs()`].
+    pub image_placeholder_runs: Option<Arc<[PlaceholderRun]>>,
 
     /// Per-row line-width attribute for the visible window.
     ///
@@ -491,6 +583,28 @@ impl TerminalSnapshot {
             .filter(|&index| index < self.total_rows)
     }
 
+    /// The inline images the visible window shows, by image id; empty when the
+    /// snapshot has none. Allocates nothing.
+    #[must_use]
+    pub fn images(&self) -> &HashMap<u64, Arc<InlineImage>> {
+        static NO_IMAGES: LazyLock<HashMap<u64, Arc<InlineImage>>> = LazyLock::new(HashMap::new);
+        self.images.as_deref().unwrap_or(&NO_IMAGES)
+    }
+
+    /// The active screen's image placements that show at least one row of the
+    /// snapshot window, oldest first; empty when there are none.
+    #[must_use]
+    pub fn image_placements(&self) -> &[ResolvedPlacement] {
+        self.image_placements.as_deref().unwrap_or(&[])
+    }
+
+    /// The runs of Unicode placeholder cells in the snapshot window; empty when
+    /// there are none.
+    #[must_use]
+    pub fn image_placeholder_runs(&self) -> &[PlaceholderRun] {
+        self.image_placeholder_runs.as_deref().unwrap_or(&[])
+    }
+
     /// Construct a blank snapshot suitable as the initial value for an
     /// `ArcSwap<TerminalSnapshot>` before the PTY thread has produced any
     /// real data.
@@ -508,7 +622,7 @@ impl TerminalSnapshot {
             cursor_pos: CursorPos { x: 0, y: 0 },
             show_cursor: false,
             cursor_visual_style: CursorVisualStyle::default(),
-            is_alternate_screen: false,
+            active_screen: BufferType::Primary,
             screen_inversion: ScreenInversion::Normal,
             term_width: 0,
             term_height: 0,
@@ -548,8 +662,9 @@ impl TerminalSnapshot {
                 &ColorPalette::default(),
                 &DynamicColorOverrides::default(),
             )),
-            images: Arc::new(HashMap::new()),
-            visible_image_placements: Arc::new(Vec::new()),
+            images: None,
+            image_placements: None,
+            image_placeholder_runs: None,
             visible_line_widths: Arc::new(Vec::new()),
             cursor_color_override: None,
             pointer_shape: PointerShape::Default,
@@ -561,6 +676,83 @@ impl TerminalSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_snapshot_shows_the_primary_screen() {
+        assert_eq!(TerminalSnapshot::empty().active_screen, BufferType::Primary);
+    }
+
+    #[test]
+    fn image_keys_on_different_screens_are_distinct() {
+        let primary = ImageKey::new(BufferType::Primary, 7);
+        let alternate = ImageKey::new(BufferType::Alternate, 7);
+        assert_ne!(primary, alternate, "same id, different screen");
+        assert_eq!(primary, ImageKey::new(BufferType::Primary, 7));
+        assert_ne!(primary, ImageKey::new(BufferType::Primary, 8));
+
+        let mut map = HashMap::new();
+        map.insert(primary, "primary");
+        map.insert(alternate, "alternate");
+        assert_eq!(map.len(), 2, "both screens' image 7 coexist as map keys");
+        assert_eq!(map.get(&primary), Some(&"primary"));
+        assert_eq!(map.get(&alternate), Some(&"alternate"));
+    }
+
+    #[test]
+    fn equal_image_keys_hash_equal() {
+        use std::hash::BuildHasher;
+
+        let state = std::collections::hash_map::RandomState::new();
+        for screen in [BufferType::Primary, BufferType::Alternate] {
+            for id in [0, 1, 7, u64::MAX, 1 << 63] {
+                let a = ImageKey::new(screen, id);
+                let b = ImageKey::new(screen, id);
+                assert_eq!(a, b);
+                assert_eq!(state.hash_one(a), state.hash_one(b));
+            }
+        }
+    }
+
+    #[test]
+    fn image_key_map_holds_both_screens_and_finds_each() {
+        let mut map = HashMap::new();
+        for id in 1..=8_u64 {
+            map.insert(
+                ImageKey::new(BufferType::Primary, id),
+                (BufferType::Primary, id),
+            );
+            map.insert(
+                ImageKey::new(BufferType::Alternate, id),
+                (BufferType::Alternate, id),
+            );
+        }
+        assert_eq!(map.len(), 16);
+        for id in 1..=8_u64 {
+            for screen in [BufferType::Primary, BufferType::Alternate] {
+                assert_eq!(
+                    map.get(&ImageKey::new(screen, id)),
+                    Some(&(screen, id)),
+                    "{screen:?} image {id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn colliding_image_keys_remain_distinct_map_keys() {
+        // Primary with the top bit set and alternate without it fold to the
+        // same hash input; equality must still tell them apart.
+        let primary = ImageKey::new(BufferType::Primary, 1 << 63);
+        let alternate = ImageKey::new(BufferType::Alternate, 0);
+        assert_ne!(primary, alternate);
+
+        let mut map = HashMap::new();
+        map.insert(primary, "primary");
+        map.insert(alternate, "alternate");
+        assert_eq!(map.len(), 2);
+        assert_eq!(map.get(&primary), Some(&"primary"));
+        assert_eq!(map.get(&alternate), Some(&"alternate"));
+    }
 
     #[test]
     fn empty_modify_other_keys_is_zero() {

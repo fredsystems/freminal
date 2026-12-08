@@ -562,6 +562,30 @@ pub struct TabChannels {
     /// redundant `Resize` (and the child no redundant `SIGWINCH`) on its first
     /// frame.  `(0, 0)` means "nothing sent yet" and forces a resend.
     pub spawn_grid: (usize, usize),
+
+    /// The pixel size `(width, height)` of one cell the pane was spawned at.
+    ///
+    /// The cell size the spawn was measured at, not a quotient of the PTY's
+    /// pixel size: it is the very value the frame loop compares against, so a
+    /// pane spawned at its real cell size is not sent a `Resize` for a rounding
+    /// difference. [`crate::gui::panes::Pane::from_channels`] seeds the pane's
+    /// last-sent cell size from it. `(0, 0)` when `spawn_grid` is `(0, 0)`.
+    pub spawn_cell_px: (usize, usize),
+}
+
+/// What a pane is spawned at: the size its child and model start with, and the
+/// cell pixel size that size was measured from.
+///
+/// The two travel together because the PTY size alone does not say what the
+/// cell size was (a pixel size is the grid at the cell size, and is `0` before
+/// the font is measured). The GUI measures the cell once per spawn and the
+/// frame loop compares against that same measurement.
+#[derive(Debug, Clone)]
+pub struct SpawnSize {
+    /// The size the child process and the terminal model start at.
+    pub terminal: FreminalTerminalSize,
+    /// The pixel size `(width, height)` of one cell the size was measured at.
+    pub cell_px: (usize, usize),
 }
 
 /// Most Report-class window commands that may be outstanding (sent by the PTY
@@ -992,6 +1016,20 @@ const fn reported_spawn_grid(initial_size: &FreminalTerminalSize) -> (usize, usi
     }
 }
 
+/// The grid and the cell pixel size a freshly spawned pane reports as sent.
+///
+/// The cell size is the one the spawn was given. A zero axis means no grid was
+/// sent, so no cell size was sent either: both are `(0, 0)`, which forces the
+/// first frame to send them.
+const fn reported_spawn(spawn_size: &SpawnSize) -> ((usize, usize), (usize, usize)) {
+    let grid = reported_spawn_grid(&spawn_size.terminal);
+    if grid.0 == 0 {
+        ((0, 0), (0, 0))
+    } else {
+        (grid, spawn_size.cell_px)
+    }
+}
+
 /// Spawn a new PTY-backed terminal and its consumer thread.
 ///
 /// Creates a `TerminalEmulator`, sets the given theme and initial cursor
@@ -1010,16 +1048,16 @@ pub fn spawn_pty_tab(
     scrollback_limit: usize,
     initial_state: PtyTabInitialState,
     repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
-    initial_size: FreminalTerminalSize,
+    spawn_size: SpawnSize,
     tab_cfg: PtyTabConfig<'_>,
 ) -> Result<TabChannels> {
     #[cfg(test)]
     spawn_recorder::record(&tab_cfg.spawn);
-    let spawn_grid = reported_spawn_grid(&initial_size);
+    let (spawn_grid, spawn_cell_px) = reported_spawn(&spawn_size);
     let (mut terminal, pty_read_rx) = TerminalEmulator::new(
         args,
         Some(scrollback_limit),
-        initial_size,
+        spawn_size.terminal,
         tab_cfg.recording_pane_id,
         PaneSpawnEnv {
             program: tab_cfg.spawn.program,
@@ -1125,6 +1163,7 @@ pub fn spawn_pty_tab(
 
     Ok(TabChannels {
         spawn_grid,
+        spawn_cell_px,
         arc_swap: arc_swap_gui,
         input_tx,
         window_cmd_rx,
@@ -3546,9 +3585,9 @@ mod tests {
     }
 
     /// Spawns a trivial child through `spawn_pty_tab` at `initial_size` and
-    /// returns the grid the tab reports.
+    /// returns the grid and the cell pixel size the tab reports.
     #[cfg(unix)]
-    fn spawn_grid_for(initial_size: FreminalTerminalSize) -> (usize, usize) {
+    fn spawn_report_for(initial_size: SpawnSize) -> ((usize, usize), (usize, usize)) {
         let command = [
             String::from("/bin/sh"),
             String::from("-c"),
@@ -3583,7 +3622,18 @@ mod tests {
             },
         )
         .expect("spawn a PTY child");
-        channels.spawn_grid
+        (channels.spawn_grid, channels.spawn_cell_px)
+    }
+
+    /// Spawns a trivial child at `initial_size` and returns the grid the tab
+    /// reports.
+    #[cfg(unix)]
+    fn spawn_grid_for(initial_size: FreminalTerminalSize) -> (usize, usize) {
+        spawn_report_for(SpawnSize {
+            terminal: initial_size,
+            cell_px: (7, 15),
+        })
+        .0
     }
 
     /// `spawn_pty_tab` records the grid it starts the child at, as columns then
@@ -3622,5 +3672,44 @@ mod tests {
 
         assert_eq!(zero_width, (0, 0));
         assert_eq!(zero_height, (0, 0));
+    }
+
+    /// The reported cell size is the one the spawn was given, not a quotient of
+    /// the pixel size: the two differ here (a pixel size that is not a whole
+    /// multiple of the grid) so a division could not pass.
+    #[cfg(unix)]
+    #[test]
+    fn spawn_pty_tab_reports_the_cell_size_it_was_given() {
+        let (grid, cell_px) = spawn_report_for(SpawnSize {
+            terminal: FreminalTerminalSize {
+                width: 132,
+                height: 43,
+                pixel_width: 1000,
+                pixel_height: 700,
+            },
+            cell_px: (7, 16),
+        });
+
+        assert_eq!(grid, (132, 43));
+        assert_eq!(cell_px, (7, 16));
+    }
+
+    /// A zero axis reports no grid, so it reports no cell size either: the
+    /// first frame sends both.
+    #[cfg(unix)]
+    #[test]
+    fn spawn_pty_tab_reports_no_cell_size_when_it_reports_no_grid() {
+        let (grid, cell_px) = spawn_report_for(SpawnSize {
+            terminal: FreminalTerminalSize {
+                width: 0,
+                height: 43,
+                pixel_width: 0,
+                pixel_height: 43 * 15,
+            },
+            cell_px: (7, 15),
+        });
+
+        assert_eq!(grid, (0, 0));
+        assert_eq!(cell_px, (0, 0));
     }
 }

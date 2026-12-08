@@ -60,8 +60,8 @@ re-decomposed at activation.
 | 150 | Desktop Notification Backend Extraction     | v0.13.0   | L     | Complete    | 149                                |
 | 151 | Own TERM & Terminfo Distribution            | v0.13.0   | M     | Complete    | 140                                |
 | 134 | Unicode Width & Segmentation Conformance    | v0.13.1   | XL    | Complete    | None                               |
-| 135 | Graphics Protocol Conformance               | v0.13.1   | L     | In progress | 126.2, 129, 130, 131               |
-| 136 | Graphics Placement Model & Z-Layers         | v0.13.1   | XL    | In progress | 134, 135 part A                    |
+| 135 | Graphics Protocol Conformance               | v0.13.1   | L     | Complete    | 126.2, 129, 130, 131               |
+| 136 | Graphics Placement Model & Z-Layers         | v0.13.1   | XL    | Complete    | 134, 135 part A                    |
 | 137 | Keyboard Protocol Conformance               | v0.13.1   | XL    | Complete    | 128, 131; option (b) decided       |
 | 152 | macOS Option as Alt & Per-Side Alt          | v0.13.1   | M     | Complete    | 147; 137.3–137.4                   |
 | 153 | Cursor-Trail Damage (#592)                  | v0.13.1   | M     | Complete    | 134 (merge order)                  |

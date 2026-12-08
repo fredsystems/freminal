@@ -797,11 +797,12 @@ pub(super) fn evaluate_frame_dirty_state(
     // `full_pane_rebuild_damage_rect` (`widget.rs`), not
     // `PaneFrameDamage::Full`; siblings and chrome are unaffected.
     let screen_inversion_changed = cache.previous_screen_inversion != Some(snap.screen_inversion);
-    // The background opacity picks the pane base colour under DECSCNM
-    // (`pane_base_color`), which decides which cell backgrounds are baked
-    // into the instance buffer, so a change stales every vertex of THIS pane
-    // Compared by bits: the value is copied from config,
-    // never computed, so equal means bit-identical.
+    // The pane's stored `RenderState.bg_opacity` is the alpha of the base
+    // fill (`PaneBackground::opacity`), and the full-rebuild block is what
+    // refreshes it, so a change must take that path. No cell background
+    // depends on the opacity: default-background cells emit no instance and
+    // every other background is opaque. Compared by bits: the value is copied
+    // from config, never computed, so equal means bit-identical.
     //
     // Damage classification (`freminal-damage-model`): BOUNDABLE-NOW at pane
     // level, same shape as `screen_inversion_changed`: the pane full-rebuild
@@ -1150,12 +1151,12 @@ pub(super) fn evaluate_frame_dirty_state(
     // the full-rebuild path below (via `image_frame_changed`) so the
     // cloned `snap_images` picks up the newly-selected frame's pixels
     // before `sync_image_textures` runs.
-    let anim_tick = view_state.tick_image_animations(&snap.images);
+    let anim_tick = view_state.tick_image_animations(snap.active_screen, snap.images());
     let image_frame_changed = !anim_tick.changed.is_empty();
 
     // ── Store-level image pixel mutation detection ────
     // A Kitty `a=c` animation compose overwrites an existing frame's
-    // pixels in place (a new `Arc<Vec<u8>>` for that frame) without
+    // pixels in place (a new `Arc<[u8]>` for that frame) without
     // touching any cell or `run_mode`, so `content_changed` and
     // `image_frame_changed` both stay false and the full-rebuild path
     // (the only path that refreshes `snap_images` and therefore
@@ -1170,8 +1171,9 @@ pub(super) fn evaluate_frame_dirty_state(
     // below), so the comparison always reflects what the GPU last
     // saw.
     let image_pixels_changed = image_pixels_changed(
-        &snap.images,
-        |id| view_state.selected_frame(id),
+        snap.active_screen,
+        snap.images(),
+        |id| view_state.selected_frame(snap.active_screen, id),
         &cache.last_rendered_image_pixel_ptrs,
     );
 
@@ -1207,7 +1209,7 @@ pub(super) fn evaluate_frame_dirty_state(
             snap.cursor_color_override,
         ))
         && snap
-            .images
+            .images()
             .values()
             .any(|img| img.pixel_format.is_indexed());
 
@@ -1384,14 +1386,15 @@ mod evaluate_frame_dirty_state_tests {
         CursorAppearanceInputs, CursorVisibility, EchoState, resolve_cursor_appearance,
     };
     use crate::gui::view_state::SearchState;
+    use freminal_common::buffer_states::buffer_type::BufferType;
     use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::config::CommandBlocksConfig;
     use freminal_common::config::UnfocusedCursorStyle;
     use freminal_common::cursor::CursorVisualStyle;
-    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use freminal_terminal_emulator::snapshot::{ImageKey, TerminalSnapshot};
     use freminal_terminal_emulator::{
-        AnimationControl, AnimationRunMode, ImageFrame, ImageSizeMode, ImageUsageHint, InlineImage,
+        AnimationControl, AnimationRunMode, ImageFrame, ImageUsageHint, InlineImage,
     };
 
     /// The appearance of an ordinary focused, visible cursor: the default
@@ -2762,21 +2765,18 @@ mod evaluate_frame_dirty_state_tests {
         let mut snap = base_snapshot();
         let image = InlineImage {
             id: 1,
-            pixels: Arc::new(vec![1u8; 4]),
+            pixels: Arc::from(vec![1u8; 4]),
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
             usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
-        images.insert(1, image);
-        snap.images = Arc::new(images);
+        images.insert(1, Arc::new(image));
+        snap.images = Some(Arc::new(images));
         let cache = settled_cache(&snap, true, solid());
 
         let mut changed = snap;
@@ -2819,17 +2819,14 @@ mod evaluate_frame_dirty_state_tests {
     #[test]
     fn image_frame_change_alongside_a_row_change_still_yields_reevaluate_not_rows() {
         let mut snap = base_snapshot();
-        let frame2_pixels = Arc::new(vec![2u8; 4]);
-        let frame3_pixels = Arc::new(vec![3u8; 4]);
+        let frame2_pixels = Arc::<[u8]>::from(vec![2u8; 4]);
+        let frame3_pixels = Arc::<[u8]>::from(vec![3u8; 4]);
         let image = InlineImage {
             id: 1,
-            pixels: Arc::new(vec![1u8; 4]),
+            pixels: Arc::from(vec![1u8; 4]),
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: vec![
                 ImageFrame {
                     pixels: Arc::clone(&frame2_pixels),
@@ -2851,13 +2848,14 @@ mod evaluate_frame_dirty_state_tests {
             usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
-        images.insert(1, image);
-        snap.images = Arc::new(images);
+        images.insert(1, Arc::new(image));
+        snap.images = Some(Arc::new(images));
 
         let mut cache = settled_cache(&snap, true, solid());
-        cache
-            .last_rendered_image_pixel_ptrs
-            .insert(1, Arc::as_ptr(&frame2_pixels).addr());
+        cache.last_rendered_image_pixel_ptrs.insert(
+            ImageKey::new(BufferType::Primary, 1),
+            Arc::as_ptr(&frame2_pixels).addr(),
+        );
 
         let mut changed = snap;
         bump_one_row_epoch(&mut changed);
@@ -4084,21 +4082,18 @@ mod evaluate_frame_dirty_state_tests {
         let mut snap = base_snapshot();
         let image = InlineImage {
             id: 1,
-            pixels: Arc::new(vec![1u8; 4]),
+            pixels: Arc::from(vec![1u8; 4]),
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
             usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
-        images.insert(1, image);
-        snap.images = Arc::new(images);
+        images.insert(1, Arc::new(image));
+        snap.images = Some(Arc::new(images));
         let cache = settled_cache(&snap, true, solid());
         let mut view_state = ViewState::new();
         let render_state = render_state_with_deco_verts(true);
@@ -4126,17 +4121,14 @@ mod evaluate_frame_dirty_state_tests {
         // pixel pointer so the pixel-mutation detector agrees with what
         // the tick lands on and only `image_frame_changed` fires.
         let mut snap = base_snapshot();
-        let frame2_pixels = Arc::new(vec![2u8; 4]);
-        let frame3_pixels = Arc::new(vec![3u8; 4]);
+        let frame2_pixels = Arc::<[u8]>::from(vec![2u8; 4]);
+        let frame3_pixels = Arc::<[u8]>::from(vec![3u8; 4]);
         let image = InlineImage {
             id: 1,
-            pixels: Arc::new(vec![1u8; 4]),
+            pixels: Arc::from(vec![1u8; 4]),
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: vec![
                 ImageFrame {
                     pixels: Arc::clone(&frame2_pixels),
@@ -4158,13 +4150,14 @@ mod evaluate_frame_dirty_state_tests {
             usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
-        images.insert(1, image);
-        snap.images = Arc::new(images);
+        images.insert(1, Arc::new(image));
+        snap.images = Some(Arc::new(images));
 
         let mut cache = settled_cache(&snap, true, solid());
-        cache
-            .last_rendered_image_pixel_ptrs
-            .insert(1, Arc::as_ptr(&frame2_pixels).addr());
+        cache.last_rendered_image_pixel_ptrs.insert(
+            ImageKey::new(BufferType::Primary, 1),
+            Arc::as_ptr(&frame2_pixels).addr(),
+        );
 
         let mut view_state = ViewState::new();
         view_state.seed_anim_clock_for_test(1, 1, Duration::from_millis(50), 0);
@@ -4191,13 +4184,10 @@ mod evaluate_frame_dirty_state_tests {
     fn still_image(format: freminal_terminal_emulator::ImagePixelFormat) -> InlineImage {
         InlineImage {
             id: 1,
-            pixels: Arc::new(vec![5u8; format.bytes_per_pixel()]),
+            pixels: Arc::from(vec![5u8; format.bytes_per_pixel()]),
             pixel_format: format,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
@@ -4215,11 +4205,86 @@ mod evaluate_frame_dirty_state_tests {
         let image = still_image(format);
         let ptr = Arc::as_ptr(&image.pixels).addr();
         let mut images = std::collections::HashMap::new();
-        images.insert(1, image);
-        snap.images = Arc::new(images);
+        images.insert(1, Arc::new(image));
+        snap.images = Some(Arc::new(images));
         let mut cache = settled_cache(&snap, true, solid());
-        cache.last_rendered_image_pixel_ptrs.insert(1, ptr);
+        cache
+            .last_rendered_image_pixel_ptrs
+            .insert(ImageKey::new(BufferType::Primary, 1), ptr);
         (snap, cache)
+    }
+
+    #[test]
+    fn a_screen_switch_to_a_same_id_image_sharing_its_pixels_forces_a_full_rebuild() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        // The cache has uploaded image 1 of the primary screen. The pane now
+        // shows the alternate screen, whose image 1 is (as far as the pixel
+        // pointer goes) indistinguishable: the very same buffer. Nothing else
+        // changed, so the image signal alone has to carry the repaint.
+        let (snap, cache) = snapshot_and_cache_with_image(ImagePixelFormat::Rgba8);
+        let render_state = render_state_with_deco_verts(true);
+
+        let mut view_state = ViewState::new();
+        let steady = call(
+            &snap,
+            &mut view_state,
+            &cache,
+            &render_state,
+            false,
+            solid(),
+        );
+        assert!(
+            !steady.observations.image_pixels_changed,
+            "precondition: the settled primary screen raises no image signal"
+        );
+
+        let mut switched = snap.clone();
+        switched.active_screen = BufferType::Alternate;
+        let mut view_state = ViewState::new();
+        let outcome = call(
+            &switched,
+            &mut view_state,
+            &cache,
+            &render_state,
+            false,
+            solid(),
+        );
+
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+        assert!(outcome.observations.image_pixels_changed);
+    }
+
+    #[test]
+    fn a_screen_switch_between_same_id_images_with_different_pixels_forces_a_full_rebuild() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (snap, cache) = snapshot_and_cache_with_image(ImagePixelFormat::Rgba8);
+        let mut switched = snap;
+        switched.active_screen = BufferType::Alternate;
+        let mut images = std::collections::HashMap::new();
+        images.insert(
+            1,
+            Arc::new(InlineImage {
+                pixels: Arc::from(vec![9u8; 4]),
+                ..still_image(ImagePixelFormat::Rgba8)
+            }),
+        );
+        switched.images = Some(Arc::new(images));
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(
+            &switched,
+            &mut view_state,
+            &cache,
+            &render_state,
+            false,
+            solid(),
+        );
+
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+        assert!(outcome.observations.image_pixels_changed);
     }
 
     /// `snap` with its OSC 12 cursor colour set, nothing else touched.

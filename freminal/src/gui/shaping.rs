@@ -23,6 +23,7 @@ use freminal_common::buffer_states::{
     format_tag::FormatTag,
     tchar::TChar,
     unicode_cells::{CodepointWidth, codepoint_width},
+    unicode_placeholder::is_placeholder,
 };
 use freminal_terminal_emulator::LineWidth;
 
@@ -398,7 +399,9 @@ impl ShapingCache {
         ligatures: LigatureShaping,
         visible_line_widths: &[LineWidth],
     ) -> Vec<Arc<ShapedLine>> {
-        let lines = split_into_lines(visible_chars, visible_widths);
+        // The cache holds one entry per line of the previous call, which is
+        // the right size whenever the screen height has not changed.
+        let lines = split_into_lines(visible_chars, visible_widths, self.entries.len());
         let line_count = lines.len();
 
         // Resize cache to match line count.
@@ -581,14 +584,24 @@ type LineSlices<'a> = (&'a [TChar], &'a [u8]);
 /// a caller bug (debug assertion); in release the affected lines get a short
 /// or empty span slice and the run builder falls back to one column per
 /// missing entry.
-#[inline]
-fn split_into_lines<'a>(chars: &'a [TChar], widths: &'a [u8]) -> Vec<LineSlices<'a>> {
+///
+/// `expected_lines` is only the capacity the result is allocated with, so
+/// that a screen of the same height as last time is split without growing
+/// the vector; a wrong value never changes the lines returned.  Kept out of
+/// line so the loop over the flat array is compiled on its own rather than
+/// inside the much larger `shape_visible`.
+#[inline(never)]
+fn split_into_lines<'a>(
+    chars: &'a [TChar],
+    widths: &'a [u8],
+    expected_lines: usize,
+) -> Vec<LineSlices<'a>> {
     debug_assert_eq!(
         chars.len(),
         widths.len(),
         "visible_widths must be parallel to visible_chars"
     );
-    let mut lines = Vec::new();
+    let mut lines = Vec::with_capacity(expected_lines);
     let mut start = 0;
 
     for (i, ch) in chars.iter().enumerate() {
@@ -897,20 +910,45 @@ fn segment_line(
     runs
 }
 
+/// Whether `tch` is a kitty Unicode placeholder cell: a cluster that starts
+/// with U+10EEEE.
+///
+/// The cell holds that text so its marks and colours can name an image, but it
+/// has no glyph of its own: no font has one, and the image is drawn in its own
+/// pass. Shaping therefore sees such a cell as a space of the same width.
+fn is_placeholder_cell(tch: &TChar, clusters: &impl ClusterLookup) -> bool {
+    matches!(tch, TChar::Utf8(..) | TChar::Cluster(_))
+        && is_placeholder(tch.as_bytes_with(clusters))
+}
+
 /// Convert a `TChar` to a `char`: the cell's first code point, which picks the
-/// font face for the whole cell.
+/// font face for the whole cell. A Unicode placeholder cell is a space (see
+/// [`is_placeholder_cell`]).
 fn tchar_to_char(tch: &TChar, clusters: &impl ClusterLookup) -> char {
     match tch {
         TChar::Ascii(b) => char::from(*b),
         TChar::Space => ' ',
         TChar::NewLine => '\n',
-        TChar::Utf8(..) | TChar::Cluster(_) => {
-            std::str::from_utf8(tch.as_bytes_with(clusters))
-                .ok()
-                .and_then(|s| s.chars().next())
-                .unwrap_or('\u{FFFD}') // replacement character
-        }
+        TChar::Utf8(..) | TChar::Cluster(_) => non_ascii_cell_char(tch, clusters),
     }
+}
+
+/// The first code point of a `Utf8` or `Cluster` cell, or a space for a
+/// Unicode placeholder cell, or U+FFFD for bytes that are not valid UTF-8.
+///
+/// Out of line so [`tchar_to_char`], called once per cell, stays a few
+/// instructions for ASCII, spaces and newlines.  Deliberately not `#[cold]`:
+/// non-ASCII text (CJK, accents, symbols) is ordinary output, and only the
+/// placeholder test's taken branch is rare.
+#[inline(never)]
+fn non_ascii_cell_char(tch: &TChar, clusters: &impl ClusterLookup) -> char {
+    if is_placeholder_cell(tch, clusters) {
+        return ' ';
+    }
+    std::str::from_utf8(tch.as_bytes_with(clusters))
+        .ok()
+        .and_then(|s| s.chars().next())
+        .unwrap_or('\u{FFFD}') // replacement character
 }
 
 /// Append every code point of one cell to the run text and its column widths.
@@ -919,6 +957,8 @@ fn tchar_to_char(tch: &TChar, clusters: &impl ClusterLookup) -> char {
 /// further one, so the widths still sum to the cell's columns and the shaper
 /// sees the base together with its marks. A cell whose bytes are not valid
 /// UTF-8 (or are empty) contributes one U+FFFD, as [`tchar_to_char`] reports.
+/// A Unicode placeholder cell contributes one space, however many marks it
+/// holds, so it takes its columns and draws no glyph.
 #[inline]
 fn push_cell_to_run(
     text: &mut String,
@@ -929,22 +969,40 @@ fn push_cell_to_run(
 ) {
     match tch {
         TChar::Utf8(..) | TChar::Cluster(_) => {
-            let cell = std::str::from_utf8(tch.as_bytes_with(clusters))
-                .ok()
-                .filter(|s| !s.is_empty());
-            if let Some(cell) = cell {
-                text.push_str(cell);
-                widths.push(width);
-                widths.extend(cell.chars().skip(1).map(|_| 0));
-            } else {
-                text.push('\u{FFFD}');
-                widths.push(width);
-            }
+            push_non_ascii_cell_to_run(text, widths, tch, width, clusters);
         }
         TChar::Ascii(_) | TChar::Space | TChar::NewLine => {
             text.push(tchar_to_char(tch, clusters));
             widths.push(width);
         }
+    }
+}
+
+/// The `Utf8` / `Cluster` case of [`push_cell_to_run`].
+///
+/// Out of line for the same reason as [`non_ascii_cell_char`]: the ASCII path
+/// stays small, and this is not `#[cold]` because non-ASCII text is ordinary.
+#[inline(never)]
+fn push_non_ascii_cell_to_run(
+    text: &mut String,
+    widths: &mut Vec<usize>,
+    tch: &TChar,
+    width: usize,
+    clusters: &impl ClusterLookup,
+) {
+    let cell = std::str::from_utf8(tch.as_bytes_with(clusters))
+        .ok()
+        .filter(|s| !s.is_empty());
+    if is_placeholder_cell(tch, clusters) {
+        text.push(' ');
+        widths.push(width);
+    } else if let Some(cell) = cell {
+        text.push_str(cell);
+        widths.push(width);
+        widths.extend(cell.chars().skip(1).map(|_| 0));
+    } else {
+        text.push('\u{FFFD}');
+        widths.push(width);
     }
 }
 
@@ -1253,7 +1311,7 @@ mod tests {
     fn split_empty() {
         let chars: Vec<TChar> = vec![];
         let widths = natural_widths(&chars);
-        let lines = split_into_lines(&chars, &widths);
+        let lines = split_into_lines(&chars, &widths, 0);
         assert_eq!(lines.len(), 1); // One empty trailing line.
         assert_eq!(lines[0].0, [] as [TChar; 0]);
         assert_eq!(lines[0].1, [] as [u8; 0]);
@@ -1263,7 +1321,7 @@ mod tests {
     fn split_single_line() {
         let chars = vec![TChar::Ascii(b'A'), TChar::Ascii(b'B')];
         let widths = natural_widths(&chars);
-        let lines = split_into_lines(&chars, &widths);
+        let lines = split_into_lines(&chars, &widths, 0);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].0.len(), 2);
     }
@@ -1272,7 +1330,7 @@ mod tests {
     fn split_two_lines() {
         let chars = vec![TChar::Ascii(b'A'), TChar::NewLine, TChar::Ascii(b'B')];
         let widths = natural_widths(&chars);
-        let lines = split_into_lines(&chars, &widths);
+        let lines = split_into_lines(&chars, &widths, 0);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].0.len(), 1);
         assert_eq!(lines[1].0.len(), 1);
@@ -1288,7 +1346,7 @@ mod tests {
             TChar::Ascii(b'b'),
         ];
         let widths: Vec<u8> = vec![1, 2, 0, 0, 1];
-        let lines = split_into_lines(&chars, &widths);
+        let lines = split_into_lines(&chars, &widths, 0);
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0].1, [1, 2]);
         assert!(lines[1].0.is_empty() && lines[1].1.is_empty());
@@ -1296,6 +1354,28 @@ mod tests {
         for (line_chars, line_widths) in &lines {
             assert_eq!(line_chars.len(), line_widths.len());
         }
+    }
+
+    /// The expected line count only sets the allocation: a too-small, exact or
+    /// too-large hint returns the same lines, and an exact one never grows.
+    #[test]
+    fn split_lines_do_not_depend_on_the_expected_line_count() {
+        let chars = vec![
+            TChar::Ascii(b'a'),
+            TChar::NewLine,
+            TChar::from('中'),
+            TChar::NewLine,
+            TChar::Ascii(b'b'),
+        ];
+        let widths: Vec<u8> = vec![1, 0, 2, 0, 1];
+        let reference = split_into_lines(&chars, &widths, 0);
+        assert_eq!(reference.len(), 3);
+        for hint in [1, 3, 50] {
+            let lines = split_into_lines(&chars, &widths, hint);
+            assert_eq!(lines, reference, "hint {hint}");
+            assert!(lines.capacity() >= hint, "hint {hint}");
+        }
+        assert_eq!(split_into_lines(&chars, &widths, 3).capacity(), 3);
     }
 
     // -- Run segmentation --
@@ -2196,7 +2276,7 @@ mod tests {
         // "-\n>" — the '-' and '>' are on different lines so they cannot ligate.
         let chars = vec![TChar::Ascii(b'-'), TChar::NewLine, TChar::Ascii(b'>')];
         let widths = natural_widths(&chars);
-        let lines = split_into_lines(&chars, &widths);
+        let lines = split_into_lines(&chars, &widths, 0);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].0.len(), 1, "first line has just '-'");
         assert_eq!(lines[1].0.len(), 1, "second line has just '>'");
@@ -3157,6 +3237,125 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A Unicode placeholder cell, with or without marks and whether its text
+    /// is inline or in the cluster table, shapes as a space of its own width:
+    /// the neighbours keep their columns and no glyph is drawn for it.
+    #[test]
+    fn a_placeholder_cell_shapes_as_a_blank_of_the_same_width() {
+        let mut fm = test_font_manager();
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let mut table = ClusterTable::new();
+        let tags = vec![make_tag(0, 3)];
+        let widths: Vec<u8> = vec![1, 1, 1];
+
+        let shape = |middle: TChar, table: &ClusterTable, fm: &mut FontManager| {
+            let chars = vec![TChar::Ascii(b'a'), middle, TChar::Ascii(b'b')];
+            let mut cache = ShapingCache::new();
+            let lines = cache.shape_visible(
+                &chars,
+                &widths,
+                &tags,
+                table,
+                80,
+                fm,
+                cell_w,
+                LigatureShaping::Disabled,
+                &[],
+            );
+            lines[0]
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter())
+                .map(|g| (g.glyph_id, g.x_px.to_bits(), g.cell_width, g.face_id))
+                .collect::<Vec<_>>()
+        };
+
+        let blank = shape(TChar::Space, &table, &mut fm);
+        assert_eq!(blank.len(), 3, "the blank keeps its own glyph slot");
+
+        // Inline: the placeholder alone, then with two marks (10 bytes).
+        for text in ["\u{10EEEE}", "\u{10EEEE}\u{0305}\u{030D}"] {
+            let cell = TChar::from_cluster(text, &mut table);
+            assert!(is_placeholder_cell(&cell, &table));
+            assert_eq!(
+                shape(cell, &table, &mut fm),
+                blank,
+                "{text:?} must shape like a blank"
+            );
+        }
+
+        // In the cluster table: three four-byte marks make 16 bytes.
+        let long = TChar::from_cluster("\u{10EEEE}\u{1D242}\u{1D243}\u{1D244}", &mut table);
+        assert!(matches!(long, TChar::Cluster(_)));
+        assert!(is_placeholder_cell(&long, &table));
+        assert_eq!(shape(long, &table, &mut fm), blank);
+    }
+
+    /// Only a cluster that starts with U+10EEEE is a placeholder: the same
+    /// private-use character after a base is part of that base's text, and
+    /// other text is untouched.
+    #[test]
+    fn only_a_cluster_starting_with_the_placeholder_character_is_blank() {
+        let mut table = ClusterTable::new();
+        let after_base = TChar::from_cluster("a\u{10EEEE}", &mut table);
+        let other = TChar::from_cluster("\u{00E9}", &mut table);
+        assert!(!is_placeholder_cell(&after_base, &table));
+        assert!(!is_placeholder_cell(&other, &table));
+        assert!(!is_placeholder_cell(&TChar::Ascii(b'a'), &table));
+        assert!(!is_placeholder_cell(&TChar::Space, &table));
+        assert_eq!(tchar_to_char(&other, &table), '\u{00E9}');
+    }
+
+    /// Every kind of cell through both per-cell functions: the text a cell adds
+    /// to a run and the widths recorded for it, for ASCII, a space, a newline,
+    /// wide CJK text, an accented cluster, a Unicode placeholder (with marks,
+    /// inline and in the cluster table) and an unresolvable cluster.
+    #[test]
+    fn cells_of_every_kind_push_the_same_text_and_widths_as_their_first_char() {
+        // Each check: the cell, its cluster lookup, the first char, the text
+        // pushed and the widths pushed for a stored width of 2.
+        fn check(
+            cell: &TChar,
+            clusters: &impl ClusterLookup,
+            first: char,
+            text: &str,
+            widths: &[usize],
+        ) {
+            assert_eq!(tchar_to_char(cell, clusters), first, "{cell:?}");
+            let (mut got_text, mut got_widths) = (String::new(), Vec::new());
+            push_cell_to_run(&mut got_text, &mut got_widths, cell, 2, clusters);
+            assert_eq!(got_text, text, "{cell:?}");
+            assert_eq!(got_widths, widths, "{cell:?}");
+        }
+
+        let mut table = ClusterTable::new();
+        let accented = TChar::from_cluster("e\u{0301}", &mut table);
+        let placeholder = TChar::from_cluster("\u{10EEEE}\u{0305}\u{030D}", &mut table);
+        let long_placeholder =
+            TChar::from_cluster("\u{10EEEE}\u{1D242}\u{1D243}\u{1D244}", &mut table);
+        assert!(matches!(long_placeholder, TChar::Cluster(_)));
+        let unresolvable = TChar::from_cluster(
+            "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+            &mut table,
+        );
+        assert!(matches!(unresolvable, TChar::Cluster(_)));
+
+        check(&TChar::Ascii(b'a'), &table, 'a', "a", &[2]);
+        check(&TChar::Space, &table, ' ', " ", &[2]);
+        check(&TChar::NewLine, &table, '\n', "\n", &[2]);
+        check(&TChar::from('中'), &table, '中', "中", &[2]);
+        check(&accented, &table, 'e', "e\u{0301}", &[2, 0]);
+        check(&placeholder, &table, ' ', " ", &[2]);
+        check(&long_placeholder, &table, ' ', " ", &[2]);
+        check(
+            &unresolvable,
+            &ClusterTableView::default(),
+            '\u{FFFD}',
+            "\u{FFFD}",
+            &[2],
+        );
     }
 
     /// A grapheme of more than 14 bytes is a `Cluster`; shaping must see its

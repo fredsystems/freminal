@@ -44,9 +44,17 @@ extern crate tracing;
 // Re-export image types so the `freminal` binary crate can use them without
 // taking a direct dependency on `freminal-buffer`.
 pub use freminal_buffer::image_store::{
-    AnimationControl, AnimationRunMode, ImageFrame, ImagePixelFormat, ImagePlacement,
-    ImageProtocol, ImageSizeMode, InlineImage, SourceCrop, SubCellOffset,
-    next_placement_instance_id,
+    AnimationControl, AnimationRunMode, ImageFrame, ImagePixelFormat, ImageProtocol, ImageSizeMode,
+    InlineImage, SourceCrop, SubCellOffset, next_placement_instance_id,
+};
+
+// The placement model's public types, re-exported the same way.
+pub use freminal_buffer::placement_store::{
+    BELOW_BACKGROUND_Z_THRESHOLD, ImageLayer, InsertOutcome, MAX_PLACEMENT_EXTENT,
+    MAX_PLACEMENTS_PER_SCREEN, MAX_RELATIVE_PLACEMENT_DEPTH, MAX_VIRTUAL_PLACEMENTS_PER_SCREEN,
+    PlaceholderRun, Placement, PlacementAnchor, PlacementError, PlacementInstance, PlacementKey,
+    PlacementSize, PlacementStore, PlacementsGeneration, ResolvedPlacement, RowClip,
+    VirtualInsertOutcome, VirtualPlacement,
 };
 
 // The usage hint stored on images and frames; re-exported alongside them.

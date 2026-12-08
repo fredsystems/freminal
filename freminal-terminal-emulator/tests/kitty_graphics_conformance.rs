@@ -305,32 +305,44 @@ impl Term {
         self.image(id)
             .frame_pixels(frame)
             .unwrap_or_else(|| panic!("image {id} has no frame {frame}"))
-            .as_ref()
-            .clone()
+            .to_vec()
     }
 
-    /// Whether any screen cell shows an image.
-    const fn has_cells(&self) -> bool {
-        self.state.handler.buffer().has_any_image_cell()
+    /// Whether the active screen holds any placement. A kitty placement
+    /// stamps no cell, so the store is where it is.
+    fn has_cells(&self) -> bool {
+        !self.state.handler.buffer().placements().is_empty()
     }
 
-    /// `(row, column)` of every cell that shows an image.
+    /// `(row, column)` of every retained cell some placement covers, in
+    /// retained row indices: the rows and columns of each placement's
+    /// rectangle after its clip, as far as they are on the buffer.
     fn image_cells(&self) -> Vec<(usize, usize)> {
-        self.state
-            .handler
-            .buffer()
-            .rows()
-            .iter()
-            .enumerate()
-            .flat_map(|(row, cells)| {
-                cells
-                    .cells_for_image_scan()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, cell)| cell.image_placement().is_some())
-                    .map(move |(column, _)| (row, column))
-            })
-            .collect()
+        let buffer = self.state.handler.buffer();
+        let mut cells: Vec<(usize, usize)> = Vec::new();
+        for placement in buffer.resolved_placements().iter() {
+            let first = usize::try_from(placement.clip.top).unwrap_or(usize::MAX);
+            let end = usize::try_from(placement.size.rows.saturating_sub(placement.clip.bottom))
+                .unwrap_or(usize::MAX);
+            for offset in first..end {
+                let Some(row) = buffer.row_index_of(placement.origin_row.saturating_add(offset))
+                else {
+                    continue;
+                };
+                for column in 0..usize::try_from(placement.size.cols).unwrap_or(0) {
+                    let column = i64::try_from(column)
+                        .unwrap_or(i64::MAX)
+                        .saturating_add(placement.origin_col);
+                    if let Ok(column) = usize::try_from(column)
+                        && column < buffer.terminal_width()
+                    {
+                        cells.push((row, column));
+                    }
+                }
+            }
+        }
+        cells.sort_unstable();
+        cells
     }
 
     /// `(column, row)` of the cursor.
@@ -535,7 +547,7 @@ mod response_matrix {
             "i=3,I=4",
             "EINVAL",
         );
-        assert_eq!(term.image(3).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(3).pixels[..], PIXEL);
     }
 
     #[test]
@@ -692,7 +704,7 @@ mod response_matrix {
         assert_ok(&term.send("a=T,i=31,f=32,s=1,v=1", &PIXEL), "i=31");
         assert_ok(&term.send("a=q,i=31,f=32,s=1,v=1", &px(&[RED])), "i=31");
         assert_eq!(term.image_count(), 1);
-        assert_eq!(term.image(31).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(31).pixels[..], PIXEL);
         assert!(term.has_cells(), "its placement survives the query");
 
         let mut empty = Term::refusing();
@@ -798,6 +810,143 @@ mod response_matrix {
         );
     }
 
+    /// Image 20 is a root with a chain of `links` relative placements below it
+    /// (images 21 and up); image 30 is a separate root with images 31 and 32
+    /// one and two links below it. Every placement is named 1.
+    fn re_put_tree(links: u32) -> Term {
+        let mut term = Term::refusing();
+        for id in (20..=20 + links).chain(30..=32) {
+            assert_ok(
+                &term.send(&format!("a=t,i={id},f=32,s=1,v=1"), &PIXEL),
+                &format!("i={id}"),
+            );
+        }
+        assert_ok(&term.command("a=p,i=20,p=1"), "i=20,p=1");
+        for id in 21..=20 + links {
+            let parent = id - 1;
+            assert_ok(
+                &term.command(&format!("a=p,i={id},p=1,P={parent},Q=1")),
+                &format!("i={id},p=1"),
+            );
+        }
+        assert_ok(&term.command("a=p,i=30,p=1"), "i=30,p=1");
+        assert_ok(&term.command("a=p,i=31,p=1,P=30,Q=1"), "i=31,p=1");
+        assert_ok(&term.command("a=p,i=32,p=1,P=31,Q=1"), "i=32,p=1");
+        term
+    }
+
+    /// How many placements of the active screen still resolve to a position.
+    fn resolved_count(term: &Term) -> usize {
+        term.state.handler.buffer().resolved_placements().len()
+    }
+
+    #[test]
+    fn a_re_put_that_pushes_a_descendant_past_the_eighth_link_is_etoodeep_and_changes_nothing() {
+        // Image 30 would sit on the seventh link below image 20, image 31 on
+        // the eighth and image 32 on the ninth.
+        let mut term = re_put_tree(6);
+        let generation = term.state.handler.buffer().placements().generation();
+        let resolved = resolved_count(&term);
+
+        assert_error(
+            &term.command("a=p,i=30,p=1,P=26,Q=1"),
+            "i=30,p=1",
+            "ETOODEEP",
+        );
+
+        assert_eq!(
+            term.state.handler.buffer().placements().generation(),
+            generation,
+            "the refused re-put leaves the placements alone"
+        );
+        assert_eq!(
+            resolved_count(&term),
+            resolved,
+            "image 30 keeps its subtree where it was"
+        );
+    }
+
+    #[test]
+    fn a_re_put_that_leaves_its_deepest_descendant_on_the_eighth_link_is_accepted() {
+        let mut term = re_put_tree(5);
+        let resolved = resolved_count(&term);
+
+        assert_ok(&term.command("a=p,i=30,p=1,P=25,Q=1"), "i=30,p=1");
+
+        assert_eq!(
+            resolved_count(&term),
+            resolved,
+            "image 32, on the eighth link, still resolves"
+        );
+    }
+
+    #[test]
+    fn a_re_put_is_checked_for_a_cycle_before_the_depth_of_its_descendants() {
+        let mut term = re_put_tree(6);
+        // Image 32 is a descendant of image 30, so this is a cycle; it is also
+        // too deep, but a cycle is named first.
+        assert_error(&term.command("a=p,i=30,p=1,P=32,Q=1"), "i=30,p=1", "ECYCLE");
+    }
+
+    #[test]
+    fn a_relative_placement_that_is_its_own_parent_is_einval() {
+        let mut term = Term::refusing();
+        assert_ok(&term.send("a=t,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
+        assert_ok(&term.command("a=p,i=1,p=1"), "i=1,p=1");
+        assert_error(&term.command("a=p,i=1,p=1,P=1,Q=1"), "i=1,p=1", "EINVAL");
+    }
+
+    #[test]
+    fn a_relative_placement_naming_a_parent_that_does_not_exist_yet_is_enoparent() {
+        let mut term = Term::refusing();
+        assert_ok(&term.send("a=t,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
+        // (1, 1) is not a placement yet, so the parent lookup fails before the
+        // placement could be recognised as its own parent.
+        assert_error(&term.command("a=p,i=1,p=1,P=1,Q=1"), "i=1,p=1", "ENOPARENT");
+    }
+
+    #[test]
+    fn a_parent_image_without_placements_is_enoparent() {
+        let mut term = Term::refusing();
+        for id in 1..=2 {
+            assert_ok(
+                &term.send(&format!("a=t,i={id},f=32,s=1,v=1"), &PIXEL),
+                &format!("i={id}"),
+            );
+        }
+        assert_error(&term.command("a=p,i=2,P=1"), "i=2", "ENOPARENT");
+    }
+
+    #[test]
+    fn a_virtual_relative_placement_is_einval_before_the_image_is_looked_up() {
+        let mut term = Term::refusing();
+        // Neither image 7 nor image 99 exists: the `U=1` with `P=` refusal
+        // does not depend on either.
+        assert_error(&term.command("a=p,i=7,U=1,P=99,Q=1"), "i=7", "EINVAL");
+    }
+
+    #[test]
+    fn a_cycle_is_reported_before_the_chain_is_too_deep() {
+        let mut term = Term::refusing();
+        for id in 1..=9 {
+            assert_ok(
+                &term.send(&format!("a=t,i={id},f=32,s=1,v=1"), &PIXEL),
+                &format!("i={id}"),
+            );
+        }
+        assert_ok(&term.command("a=p,i=1,p=1"), "i=1,p=1");
+        for id in 2..=9 {
+            let parent = id - 1;
+            assert_ok(
+                &term.command(&format!("a=p,i={id},p=1,P={parent},Q=1")),
+                &format!("i={id},p=1"),
+            );
+        }
+        // Image 9 is eight links below image 1, so putting image 1 under it
+        // both closes a loop and would be a ninth link: the loop is named.
+        assert_error(&term.command("a=p,i=1,p=1,P=9,Q=1"), "i=1,p=1", "ECYCLE");
+    }
+
     #[test]
     fn transmit_and_display_acknowledges_the_transmit_even_when_placing_fails() {
         let mut term = Term::refusing();
@@ -856,7 +1005,7 @@ mod response_matrix {
                 assert_ok(&reply, "i=1");
             }
         }
-        assert_eq!(term.image(1).pixels.as_slice(), data.as_slice());
+        assert_eq!(&term.image(1).pixels[..], data.as_slice());
     }
 
     #[test]
@@ -1000,7 +1149,7 @@ mod image_ids {
     fn a_client_image_id_is_the_key_the_image_is_stored_under() {
         let mut term = Term::refusing();
         assert_ok(&term.send("a=t,i=7,f=32,s=1,v=1", &PIXEL), "i=7");
-        assert_eq!(term.image(7).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(7).pixels[..], PIXEL);
         assert!(!term.has_image(1));
     }
 
@@ -1040,8 +1189,8 @@ mod image_ids {
         assert_ok(&term.send("a=t,I=13,f=32,s=1,v=1", &PIXEL), "i=1,I=13");
         assert_ok(&term.send("a=t,I=13,f=32,s=1,v=1", &px(&[RED])), "i=2,I=13");
         assert_eq!(term.image_count(), 2);
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
-        assert_eq!(term.image(2).pixels.as_slice(), RED);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
+        assert_eq!(&term.image(2).pixels[..], RED);
     }
 
     #[test]
@@ -1078,7 +1227,7 @@ mod image_ids {
         assert!(term.has_cells());
         assert_ok(&term.send("a=t,i=1,f=32,s=1,v=1", &px(&[RED])), "i=1");
         assert!(!term.has_cells(), "the old placements are gone");
-        assert_eq!(term.image(1).pixels.as_slice(), RED);
+        assert_eq!(&term.image(1).pixels[..], RED);
     }
 
     #[test]
@@ -1087,7 +1236,7 @@ mod image_ids {
         assert_ok(&term.send("a=T,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
         assert_ok(&term.send("a=T,i=1,f=32,s=1,v=1", &px(&[RED])), "i=1");
         assert_eq!(term.image_cells().len(), 1);
-        assert_eq!(term.image(1).pixels.as_slice(), RED);
+        assert_eq!(&term.image(1).pixels[..], RED);
     }
 
     #[test]
@@ -1129,7 +1278,7 @@ mod image_ids {
         assert_ok(&term.send("a=T,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
         assert_silent(&term.send("a=t,i=1,f=32,s=1,v=1,m=1", &[1, 2, 3]));
         assert_ok(&term.send("m=0", &[4]), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 4]);
         assert_eq!(term.image_count(), 1);
         assert!(!term.has_cells(), "the old placements stay deleted");
     }
@@ -1141,7 +1290,7 @@ mod image_ids {
         assert_silent(&term.send("a=q,i=1,f=32,s=1,v=1,m=1", &[1, 2, 3]));
         assert!(term.has_image(1));
         assert_ok(&term.send("m=0", &[4]), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
         assert!(term.has_cells());
     }
 
@@ -1180,7 +1329,7 @@ mod transmission {
         let image = term.image(1);
         assert_eq!((image.width_px, image.height_px), (2, 1));
         assert_eq!(image.pixel_format, ImagePixelFormat::Rgba8);
-        assert_eq!(image.pixels.as_slice(), px(&[RED, BLUE]));
+        assert_eq!(&image.pixels[..], px(&[RED, BLUE]));
     }
 
     #[test]
@@ -1190,10 +1339,7 @@ mod transmission {
             &term.send("a=t,i=1,f=24,s=2,v=1", &[1, 2, 3, 4, 5, 6]),
             "i=1",
         );
-        assert_eq!(
-            term.image(1).pixels.as_slice(),
-            [1, 2, 3, 255, 4, 5, 6, 255]
-        );
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 255, 4, 5, 6, 255]);
     }
 
     #[test]
@@ -1202,7 +1348,7 @@ mod transmission {
         assert_ok(&term.send("a=t,i=1,f=100", &png_bytes(2, 1, RED)), "i=1");
         let image = term.image(1);
         assert_eq!((image.width_px, image.height_px), (2, 1));
-        assert_eq!(image.pixels.as_slice(), px(&[RED, RED]));
+        assert_eq!(&image.pixels[..], px(&[RED, RED]));
 
         assert_ok(
             &term.send("a=t,i=2,f=100,s=9,v=9", &png_bytes(3, 2, BLUE)),
@@ -1220,10 +1366,7 @@ mod transmission {
         let mut term = Term::refusing();
         let data = [1, 2, 3, 4, 5, 6];
         assert_ok(&term.send("a=t,i=1,f=24,s=2,v=1,o=z", &zlib(&data)), "i=1");
-        assert_eq!(
-            term.image(1).pixels.as_slice(),
-            [1, 2, 3, 255, 4, 5, 6, 255]
-        );
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 255, 4, 5, 6, 255]);
     }
 
     #[test]
@@ -1232,7 +1375,7 @@ mod transmission {
         let png = png_bytes(2, 1, GREEN);
         let control = format!("a=t,i=1,f=100,o=z,S={}", png.len());
         assert_ok(&term.send(&control, &zlib(&png)), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), px(&[GREEN, GREEN]));
+        assert_eq!(&term.image(1).pixels[..], px(&[GREEN, GREEN]));
     }
 
     #[test]
@@ -1268,7 +1411,7 @@ mod transmission {
         assert_silent(&term.send("a=t,i=1,f=32,s=2,v=2,m=1", &data[..6]));
         assert_silent(&term.send("m=1", &data[6..12]));
         assert_ok(&term.send("m=0", &data[12..]), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), data.as_slice());
+        assert_eq!(&term.image(1).pixels[..], data.as_slice());
     }
 
     #[test]
@@ -1288,7 +1431,7 @@ mod transmission {
         let (head, tail) = compressed.split_at(6);
         assert_silent(&term.send("a=t,i=1,f=32,s=2,v=1,o=z,m=1", head));
         assert_ok(&term.send("m=0", tail), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), px(&[RED, GREEN]));
+        assert_eq!(&term.image(1).pixels[..], px(&[RED, GREEN]));
     }
 
     #[test]
@@ -1354,7 +1497,7 @@ mod transmission {
         assert_ok(&term.send("a=t,i=1,f=8,s=2,v=2", &[0, 1, 248, 255]), "i=1");
         let image = term.image(1);
         assert_eq!(image.pixel_format, ImagePixelFormat::Indexed8);
-        assert_eq!(image.pixels.as_slice(), [0, 1, 248, 255]);
+        assert_eq!(&image.pixels[..], [0, 1, 248, 255]);
         assert_eq!((image.width_px, image.height_px), (2, 2));
     }
 
@@ -1365,7 +1508,7 @@ mod transmission {
         assert_ok(&term.send("a=t,i=1,f=16,s=2,v=2", &data), "i=1");
         let image = term.image(1);
         assert_eq!(image.pixel_format, ImagePixelFormat::IndexedAlpha16);
-        assert_eq!(image.pixels.as_slice(), data);
+        assert_eq!(&image.pixels[..], data);
     }
 
     #[test]
@@ -1397,11 +1540,11 @@ mod transmission {
     fn indexed_data_can_be_compressed_and_chunked() {
         let mut term = Term::refusing();
         assert_ok(&term.send("a=t,i=1,f=8,s=2,v=1,o=z", &zlib(&[3, 4])), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), [3, 4]);
+        assert_eq!(&term.image(1).pixels[..], [3, 4]);
 
         assert_silent(&term.send("a=t,i=2,f=16,s=2,v=1,m=1", &[1, 2, 3]));
         assert_ok(&term.send("m=0", &[4]), "i=2");
-        assert_eq!(term.image(2).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(2).pixels[..], [1, 2, 3, 4]);
     }
 
     #[test]
@@ -1566,7 +1709,7 @@ mod limits {
         let file = TempFile::with_contents(&PIXEL);
         let control = "a=t,i=1,t=f,f=32,s=1,v=1,S=4000000000";
         assert_ok(&term.send(control, file.path_bytes()), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
     }
 }
 
@@ -1709,7 +1852,7 @@ mod host_media {
             &term.send("a=t,i=1,t=f,f=32,s=1,v=1", file.path_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
         assert!(file.exists());
     }
 
@@ -1718,7 +1861,7 @@ mod host_media {
         let mut term = Term::allowing();
         let file = TempFile::with_contents(&png_bytes(2, 1, GREEN));
         assert_ok(&term.send("a=t,i=1,t=f,f=100", file.path_bytes()), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), px(&[GREEN, GREEN]));
+        assert_eq!(&term.image(1).pixels[..], px(&[GREEN, GREEN]));
     }
 
     #[test]
@@ -1756,7 +1899,7 @@ mod host_media {
             &term.send("a=t,i=1,t=f,f=32,s=1,v=1,O=4,S=4", file.path_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 4]);
     }
 
     #[test]
@@ -1767,7 +1910,7 @@ mod host_media {
             &term.send("a=t,i=1,t=f,f=32,s=1,v=1,O=4", file.path_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 4]);
     }
 
     #[test]
@@ -1780,7 +1923,7 @@ mod host_media {
             &term.send("a=t,i=1,t=f,f=100,O=4,S=0", file.path_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), px(&[BLUE, BLUE]));
+        assert_eq!(&term.image(1).pixels[..], px(&[BLUE, BLUE]));
     }
 
     #[test]
@@ -1925,7 +2068,7 @@ mod host_media {
         std::os::unix::fs::symlink(file.path(), &link).or_panic("creating a symlink");
         let payload = link.to_str().or_panic("a UTF-8 path").as_bytes().to_vec();
         assert_ok(&term.send("a=t,i=1,t=f,f=32,s=1,v=1", &payload), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
     }
 
     #[test]
@@ -1936,7 +2079,7 @@ mod host_media {
             &term.send("a=t,i=1,t=t,f=32,s=1,v=1", file.path_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
         assert!(!file.exists(), "a marked temporary file is consumed");
     }
 
@@ -2096,7 +2239,7 @@ mod shared_memory {
             &term.send("a=t,i=1,t=s,f=32,s=1,v=1", object.name.as_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
         assert!(!object.exists(), "the object is unlinked after the read");
     }
 
@@ -2108,7 +2251,7 @@ mod shared_memory {
             &term.send("a=t,i=1,t=s,f=32,s=1,v=1", object.name.as_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
     }
 
     #[test]
@@ -2119,7 +2262,7 @@ mod shared_memory {
             &term.send("a=t,i=1,t=s,f=32,s=1,v=1,O=2,S=4", object.name.as_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 4]);
     }
 
     #[test]
@@ -2130,7 +2273,7 @@ mod shared_memory {
             &term.send("a=t,i=1,t=s,f=32,s=1,v=1", object.name.as_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 4]);
         assert!(!object.exists());
     }
 
@@ -2142,7 +2285,7 @@ mod shared_memory {
             &term.send("a=t,i=1,t=s,f=32,s=1,v=1,S=6", object.name.as_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 4]);
     }
 
     #[test]
@@ -2153,7 +2296,7 @@ mod shared_memory {
             &term.send("a=t,i=1,t=s,f=32,s=2,v=1,S=0", object.name.as_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), px(&[RED, BLUE]));
+        assert_eq!(&term.image(1).pixels[..], px(&[RED, BLUE]));
     }
 
     #[test]
@@ -2347,7 +2490,7 @@ mod feature_query {
         let mut term = Term::refusing();
         assert_ok(&term.send("a=T,i=31,f=32,s=1,v=1", &PIXEL), "i=31");
         assert_features(&term.command("a=q,i=31,e=t"), &[("i", "31"), ("e", "t")]);
-        assert_eq!(term.image(31).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(31).pixels[..], PIXEL);
         assert!(term.has_cells());
     }
 
@@ -2361,7 +2504,7 @@ mod feature_query {
         );
         assert!(term.image_count() == 0, "nothing is stored before the end");
         assert_ok(&term.send("m=0", &[4]), "i=5");
-        assert_eq!(term.image(5).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(5).pixels[..], [1, 2, 3, 4]);
     }
 
     #[test]
@@ -2442,8 +2585,8 @@ mod feature_query {
     }
 
     #[test]
-    fn placement_queries_report_the_placement_keys_and_never_z() {
-        let keys = "x=1,y=2,w=3,h=4,X=5,Y=6,C=1,p=7,c=8,r=9,U=1,P=10,Q=11,H=-1,V=-2,z=5,N=1";
+    fn placement_queries_report_the_placement_keys_and_z() {
+        let keys = "x=1,y=2,w=3,h=4,X=5,Y=6,C=1,p=7,c=8,r=9,U=1,P=10,Q=11,H=-1,V=-2,z=-5,N=1";
         let expected_placement = [
             ("x", "1"),
             ("y", "2"),
@@ -2460,6 +2603,7 @@ mod feature_query {
             ("Q", "11"),
             ("H", "-1"),
             ("V", "-2"),
+            ("z", "-5"),
         ];
         let mut put = vec![("i", "31"), ("e", "p")];
         put.extend_from_slice(&expected_placement);
@@ -2474,6 +2618,31 @@ mod feature_query {
             &Term::refusing().command(&format!("a=q,i=31,e=T,{keys}")),
             &display,
         );
+    }
+
+    #[test]
+    fn a_placement_query_reports_z_in_every_layer_and_not_a_zero() {
+        let mut term = Term::refusing();
+        for target in ["p", "T"] {
+            // Below backgrounds, below text, above text, and the 32-bit extremes.
+            for z in [
+                "-2147483648",
+                "-1073741825",
+                "-1073741824",
+                "-1",
+                "1",
+                "2147483647",
+            ] {
+                assert_features(
+                    &term.command(&format!("a=q,i=31,e={target},z={z}")),
+                    &[("i", "31"), ("e", target), ("z", z)],
+                );
+            }
+            assert_features(
+                &term.command(&format!("a=q,i=31,e={target},z=0")),
+                &[("i", "31"), ("e", target)],
+            );
+        }
     }
 
     #[test]
@@ -2825,7 +2994,7 @@ mod animation {
         assert_silent(&add_frame(&mut term, "q=2", &[WHITE, WHITE]));
         assert_eq!(term.image(1).frames.len(), 1);
         assert_eq!(term.image_count(), 2, "no other image was evicted");
-        assert_eq!(term.image(2).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(2).pixels[..], PIXEL);
     }
 
     #[test]
@@ -3409,5 +3578,793 @@ mod framing_and_ordering {
         assert!(replies[1].status.starts_with("ENODATA:"));
         assert_eq!(replies[2].status, "OK");
         assert!(replies[3].status.starts_with("ENOENT:"));
+    }
+}
+
+/// Where the cursor goes after a placement: right by the rectangle's columns
+/// and down by its rows (the specification's rule), wrapping to column 0 past
+/// the last column, with room made first when the rows run past the bottom of
+/// the scroll region or the screen. `C=1` and relative placements leave it.
+mod cursor_after_placement {
+    use super::*;
+
+    /// A terminal `width` x `height` cells large.
+    fn sized(width: usize, height: usize) -> Term {
+        let mut term = Term::refusing();
+        term.state.set_win_size(width, height, 8, 16);
+        term
+    }
+
+    /// `ESC [ row ; col H` for 1-based coordinates.
+    fn cup(row: usize, col: usize) -> Vec<u8> {
+        format!("\x1b[{row};{col}H").into_bytes()
+    }
+
+    /// Fill the screen with one letter per row, so every row exists.
+    fn fill(term: &mut Term, height: usize) {
+        let text: Vec<String> = (0..height)
+            .map(|row| char::from(b'A' + u8::try_from(row).unwrap_or(0)).to_string())
+            .collect();
+        term.feed(text.join("\r\n").as_bytes());
+    }
+
+    const fn row_count(term: &Term) -> usize {
+        term.state.handler.buffer().rows().len()
+    }
+
+    /// The distinct rows that show an image, in order.
+    fn image_rows(term: &Term) -> Vec<usize> {
+        let mut rows: Vec<usize> = term.image_cells().iter().map(|&(row, _)| row).collect();
+        rows.dedup();
+        rows
+    }
+
+    #[test]
+    fn the_cursor_moves_right_by_the_columns_and_down_by_the_rows() {
+        let mut term = sized(20, 10);
+        term.feed(&cup(3, 4));
+        assert_eq!(term.cursor(), (3, 2));
+
+        assert_ok(&term.send("a=T,i=1,c=3,r=2,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(term.cursor(), (6, 4));
+    }
+
+    #[test]
+    fn a_put_moves_the_cursor_by_the_same_rule() {
+        let mut term = sized(20, 10);
+        assert_ok(&term.send("a=t,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
+        term.feed(&cup(3, 4));
+
+        assert_ok(&term.command("a=p,i=1,c=2,r=3"), "i=1");
+
+        assert_eq!(term.cursor(), (5, 5));
+    }
+
+    #[test]
+    fn a_rectangle_past_the_last_column_wraps_to_column_zero_of_the_row_below_it() {
+        let mut term = sized(20, 10);
+        term.feed(&cup(3, 18));
+        assert_eq!(term.cursor(), (17, 2));
+
+        assert_ok(&term.send("a=T,i=1,c=3,r=2,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(term.cursor(), (0, 4));
+    }
+
+    #[test]
+    fn a_rectangle_ending_on_the_last_column_leaves_the_cursor_on_it() {
+        let mut term = sized(20, 10);
+        term.feed(&cup(3, 18));
+
+        assert_ok(&term.send("a=T,i=1,c=2,r=2,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(term.cursor(), (19, 4));
+    }
+
+    #[test]
+    fn at_the_bottom_the_screen_scrolls_and_the_cursor_ends_on_the_last_row() {
+        let mut term = sized(20, 5);
+        term.feed(&cup(4, 1));
+
+        // Rows 3..=6, the cursor row below them is 7: three past the bottom.
+        assert_ok(&term.send("a=T,i=1,c=2,r=4,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(row_count(&term), 8, "three rows went into scrollback");
+        assert_eq!(term.cursor(), (2, 7));
+        assert_eq!(image_rows(&term), vec![3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn inside_a_scroll_region_the_region_scrolls_and_the_cursor_ends_on_the_bottom_margin() {
+        let mut term = sized(20, 8);
+        fill(&mut term, 8);
+        term.feed(b"\x1b[3;6r");
+        term.feed(&cup(5, 1));
+        assert_eq!(term.cursor(), (0, 4));
+
+        // Rows 4..=6 would end on row 7; the bottom margin is row 5.
+        assert_ok(&term.send("a=T,i=1,c=1,r=3,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(row_count(&term), 8, "the region scrolled in place");
+        assert_eq!(term.cursor(), (1, 5));
+        assert_eq!(image_rows(&term), vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn below_the_scroll_region_the_screen_scrolls_instead() {
+        let mut term = sized(20, 8);
+        fill(&mut term, 8);
+        term.feed(b"\x1b[3;6r");
+        term.feed(&cup(7, 1));
+
+        assert_ok(&term.send("a=T,i=1,c=1,r=3,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(row_count(&term), 10, "two rows went into scrollback");
+        assert_eq!(term.cursor(), (1, 9));
+        assert_eq!(image_rows(&term), vec![6, 7, 8]);
+    }
+
+    #[test]
+    fn a_relative_placement_leaves_the_cursor_where_the_parent_put_it() {
+        let mut term = sized(20, 10);
+        term.feed(&cup(3, 4));
+        assert_ok(
+            &term.send("a=T,i=1,p=1,c=2,r=2,f=32,s=1,v=1", &PIXEL),
+            "i=1,p=1",
+        );
+        let after_parent = term.cursor();
+        assert_eq!(after_parent, (5, 4));
+        assert_ok(&term.send("a=t,i=2,f=32,s=1,v=1", &PIXEL), "i=2");
+
+        assert_ok(&term.command("a=p,i=2,p=1,P=1,Q=1,c=1,r=1"), "i=2,p=1");
+
+        assert_eq!(term.cursor(), after_parent);
+    }
+
+    #[test]
+    fn c_one_makes_no_room_when_the_image_runs_past_the_bottom() {
+        let mut term = sized(20, 5);
+        fill(&mut term, 5);
+        term.feed(&cup(4, 3));
+        let before = term.cursor();
+        let rows_before = row_count(&term);
+
+        // Rows 3..=6 on a screen that ends at row 4.
+        assert_ok(
+            &term.send("a=T,i=1,C=1,c=2,r=4,f=32,s=1,v=1", &PIXEL),
+            "i=1",
+        );
+
+        assert_eq!(term.cursor(), before, "the cursor did not move");
+        assert_eq!(row_count(&term), rows_before, "nothing scrolled");
+        assert_eq!(image_rows(&term), vec![3, 4], "clipped at the screen's end");
+    }
+}
+
+/// Deleting images: every `d=` target acts on the placements of the screen,
+/// by geometry or by identity, and what becomes of the image data follows the
+/// case of the key.
+///
+/// Positional targets judge a placement at every cell of its rectangle, not
+/// only its origin, and never touch a virtual placement. `d=a` takes every
+/// placement not wholly in the scrollback. Lowercase keeps the data of an
+/// image the client can name; uppercase frees an image once it has no
+/// placement left, virtual placements and the scrollback included.
+mod delete_targets {
+    use super::*;
+
+    /// A terminal `width` x `height` cells large.
+    fn sized(width: usize, height: usize) -> Term {
+        let mut term = Term::refusing();
+        term.state.set_win_size(width, height, 8, 16);
+        term
+    }
+
+    /// `ESC [ row ; col H` for 1-based coordinates.
+    fn cup(row: usize, col: usize) -> Vec<u8> {
+        format!("\x1b[{row};{col}H").into_bytes()
+    }
+
+    /// The `(image, placement id)` of every stored placement, sorted.
+    fn placements(term: &Term) -> Vec<(u64, u32)> {
+        let mut keys: Vec<(u64, u32)> = term
+            .state
+            .handler
+            .buffer()
+            .placements()
+            .iter()
+            .map(|p| (p.key.image_id, p.key.placement_id))
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    /// The `(image, placement id)` of every virtual placement, sorted.
+    fn virtuals(term: &Term) -> Vec<(u64, u32)> {
+        let mut keys: Vec<(u64, u32)> = term
+            .state
+            .handler
+            .buffer()
+            .placements()
+            .virtuals()
+            .map(|v| (v.key.image_id, v.key.placement_id))
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    /// Store a one-pixel image `id` without displaying it.
+    fn store(term: &mut Term, id: u32) {
+        assert_ok(
+            &term.send(&format!("a=t,i={id},f=32,s=1,v=1"), &PIXEL),
+            &format!("i={id}"),
+        );
+    }
+
+    /// A 20 x 10 terminal holding image 1 with three placements: `p=1`, 3 x 2
+    /// cells at (col 3, row 2) with z 2; `p=2`, one cell at (col 15, row 8)
+    /// with z 0; and the virtual placement `p=9`. The cursor is left at the
+    /// start of row 9.
+    fn three_placements() -> Term {
+        let mut term = sized(20, 10);
+        store(&mut term, 1);
+        term.feed(&cup(3, 4));
+        term.command("a=p,i=1,p=1,c=3,r=2,z=2,C=1");
+        term.feed(&cup(9, 16));
+        term.command("a=p,i=1,p=2,c=1,r=1,z=0,C=1");
+        term.command("a=p,i=1,p=9,U=1,c=3,r=2");
+        term.feed(&cup(10, 1));
+        assert_eq!(placements(&term), vec![(1, 1), (1, 2)], "setup");
+        assert_eq!(virtuals(&term), vec![(1, 9)], "setup");
+        term
+    }
+
+    /// Every positional target, with the cursor on a cell of placement 1 that
+    /// is not its origin (col 5, row 3).
+    const POSITIONAL: [&str; 6] = [
+        "a=d,d=c",
+        "a=d,d=p,x=6,y=4",
+        "a=d,d=q,x=6,y=4,z=2",
+        "a=d,d=x,x=5",
+        "a=d,d=y,y=4",
+        "a=d,d=z,z=2",
+    ];
+
+    #[test]
+    fn each_positional_target_removes_the_placements_it_meets_and_never_a_virtual_one() {
+        for control in POSITIONAL {
+            let mut term = three_placements();
+            term.feed(&cup(4, 6));
+
+            assert_silent(&term.command(control));
+
+            assert_eq!(
+                placements(&term),
+                vec![(1, 2)],
+                "{control}: only the placement it meets goes"
+            );
+            assert_eq!(
+                virtuals(&term),
+                vec![(1, 9)],
+                "{control}: a virtual placement has no position"
+            );
+            assert!(term.has_image(1), "{control}: lowercase keeps the data");
+        }
+    }
+
+    #[test]
+    fn each_uppercase_positional_target_keeps_an_image_that_still_has_a_placement() {
+        for control in POSITIONAL {
+            let upper = control
+                .replace("d=c", "d=C")
+                .replace("d=p", "d=P")
+                .replace("d=q", "d=Q")
+                .replace("d=x", "d=X")
+                .replace("d=y", "d=Y")
+                .replace("d=z", "d=Z");
+            let mut term = three_placements();
+            term.feed(&cup(4, 6));
+
+            assert_silent(&term.command(&upper));
+
+            assert_eq!(placements(&term), vec![(1, 2)], "{upper}");
+            assert!(
+                term.has_image(1),
+                "{upper}: placement 2 and the virtual placement still show the image"
+            );
+        }
+    }
+
+    #[test]
+    fn a_positional_target_that_meets_nothing_removes_nothing() {
+        for control in [
+            // A cell, column, row and z that no real placement has.
+            "a=d,d=p,x=1,y=1",
+            "a=d,d=q,x=6,y=4,z=7",
+            "a=d,d=x,x=12",
+            "a=d,d=y,y=6",
+            "a=d,d=z,z=9",
+            // x and y are 1-based: 0 names nothing.
+            "a=d,d=p,x=0,y=4",
+            "a=d,d=x,x=0",
+            "a=d,d=y,y=0",
+        ] {
+            let mut term = three_placements();
+            assert_silent(&term.command(control));
+            assert_eq!(placements(&term), vec![(1, 1), (1, 2)], "{control}");
+            assert_eq!(virtuals(&term), vec![(1, 9)], "{control}");
+        }
+    }
+
+    #[test]
+    fn a_placement_with_text_written_over_it_is_still_found_by_d_p() {
+        let mut term = three_placements();
+        // Text over the covered cell (col 5, row 3).
+        term.feed(&cup(4, 6));
+        term.feed(b"x");
+        assert!(
+            term.image_cells().contains(&(3, 5)),
+            "the placement still covers the cell the text was written to"
+        );
+        assert_eq!(placements(&term), vec![(1, 1), (1, 2)]);
+
+        assert_silent(&term.command("a=d,d=p,x=6,y=4"));
+
+        assert_eq!(placements(&term), vec![(1, 2)]);
+    }
+
+    #[test]
+    fn d_a_takes_what_touches_the_screen_or_lies_below_it_and_leaves_the_scrollback() {
+        let mut term = sized(20, 4);
+        store(&mut term, 1);
+        // Scrollback first, so there are rows above the window.
+        term.feed("pad\r\n".repeat(8).as_bytes());
+        // Three images at the top of the screen; two newlines scroll them up.
+        term.feed(&cup(1, 1));
+        term.command("a=p,i=1,p=1,c=1,r=1,C=1"); // 1 row: ends in the scrollback
+        term.feed(&cup(2, 1));
+        term.command("a=p,i=1,p=2,c=1,r=3,C=1"); // 3 rows: straddles the top
+        term.feed(&cup(4, 1));
+        term.feed(b"\n\n");
+        term.feed(&cup(4, 5));
+        term.command("a=p,i=1,p=3,c=1,r=1,C=1"); // on the last row
+        assert_eq!(placements(&term), vec![(1, 1), (1, 2), (1, 3)], "setup");
+
+        assert_silent(&term.command("a=d,d=a"));
+
+        assert_eq!(
+            placements(&term),
+            vec![(1, 1)],
+            "only the placement wholly in the scrollback stays"
+        );
+        assert!(term.has_image(1), "lowercase keeps the data");
+    }
+
+    #[test]
+    fn d_a_takes_a_placement_pushed_below_the_screen() {
+        let mut term = sized(20, 4);
+        store(&mut term, 1);
+        term.feed("pad\r\n".repeat(8).as_bytes());
+        term.feed(&cup(4, 1));
+        term.command("a=p,i=1,p=1,c=1,r=1,C=1");
+        // SD: the text and the placement move down by two rows, off the screen.
+        term.feed(b"\x1b[2T");
+        assert_eq!(placements(&term), vec![(1, 1)], "kept below the screen");
+
+        assert_silent(&term.command("a=d,d=a"));
+
+        assert_eq!(placements(&term), vec![]);
+    }
+
+    #[test]
+    fn d_a_judges_a_relative_child_by_its_resolved_position() {
+        for (control, child_image_kept) in [("a=d,d=a", true), ("a=d,d=A", false)] {
+            let mut term = sized(20, 4);
+            store(&mut term, 1);
+            store(&mut term, 2);
+            term.feed("pad\r\n".repeat(8).as_bytes());
+            term.feed(&cup(1, 1));
+            term.command("a=p,i=1,p=1,c=1,r=1,C=1");
+            term.command("a=p,i=2,p=2,P=1,Q=1,V=2,c=1,r=1");
+            // One scroll: the parent is wholly in the scrollback, its child,
+            // two rows below it, is on screen.
+            term.feed(&cup(4, 1));
+            term.feed(b"\n");
+            assert_eq!(placements(&term), vec![(1, 1), (2, 2)], "setup");
+
+            assert_silent(&term.command(control));
+
+            assert_eq!(
+                placements(&term),
+                vec![(1, 1)],
+                "{control}: the parent stays"
+            );
+            assert_eq!(
+                term.has_image(2),
+                child_image_kept,
+                "{control}: the child was selected, not cascaded"
+            );
+            assert!(
+                term.has_image(1),
+                "{control}: the parent keeps its placement"
+            );
+        }
+    }
+
+    #[test]
+    fn d_i_with_p_removes_one_placement_and_without_p_every_placement_virtual_included() {
+        let mut term = three_placements();
+
+        assert_silent(&term.command("a=d,d=i,i=1,p=9"));
+        assert_eq!(placements(&term), vec![(1, 1), (1, 2)]);
+        assert_eq!(virtuals(&term), vec![], "p=9 names the virtual one");
+
+        assert_silent(&term.command("a=d,d=i,i=1,p=1"));
+        assert_eq!(placements(&term), vec![(1, 2)]);
+
+        let mut term = three_placements();
+        assert_silent(&term.command("a=d,d=i,i=1"));
+        assert_eq!(placements(&term), vec![]);
+        assert_eq!(virtuals(&term), vec![]);
+        assert!(term.has_image(1), "lowercase keeps the data of a client id");
+    }
+
+    #[test]
+    fn d_n_acts_on_the_newest_image_with_the_number_and_honours_p() {
+        let mut term = sized(20, 10);
+        assert_ok(&term.send("a=t,I=13,f=32,s=1,v=1", &PIXEL), "i=1,I=13");
+        assert_ok(&term.send("a=t,I=13,f=32,s=1,v=1", &PIXEL), "i=2,I=13");
+        for id in [1, 2] {
+            term.command(&format!("a=p,i={id},p=1,c=1,r=1,C=1"));
+            term.command(&format!("a=p,i={id},p=2,c=1,r=1,C=1"));
+        }
+
+        // With `p`: one placement of the newest image only.
+        assert_silent(&term.command("a=d,d=n,I=13,p=1"));
+        assert_eq!(placements(&term), vec![(1, 1), (1, 2), (2, 2)]);
+
+        // Without: every placement of the newest image.
+        assert_silent(&term.command("a=d,d=n,I=13"));
+        assert_eq!(placements(&term), vec![(1, 1), (1, 2)]);
+    }
+
+    #[test]
+    fn deleting_the_newest_image_with_a_number_leaves_the_older_one_placeable() {
+        let mut term = sized(20, 10);
+        assert_ok(&term.send("a=t,I=7,f=32,s=1,v=1", &PIXEL), "i=1,I=7");
+        assert_ok(&term.send("a=t,I=7,f=32,s=1,v=1", &PIXEL), "i=2,I=7");
+
+        assert_silent(&term.command("a=d,d=N,I=7"));
+        assert!(!term.has_image(2));
+        assert!(term.has_image(1));
+
+        assert_ok(&term.command("a=p,I=7,c=1,r=1,C=1"), "i=1,I=7");
+        assert_eq!(placements(&term), vec![(1, 0)], "the older image is placed");
+    }
+
+    #[test]
+    fn d_r_takes_every_placement_of_the_images_in_the_range_virtual_ones_included() {
+        for (control, freed) in [("a=d,d=r,x=1,y=2", false), ("a=d,d=R,x=1,y=2", true)] {
+            let mut term = sized(20, 10);
+            for id in 1..=3 {
+                store(&mut term, id);
+                term.command(&format!("a=p,i={id},p=1,c=1,r=1,C=1"));
+                term.command(&format!("a=p,i={id},p=2,U=1,c=1,r=1"));
+            }
+
+            assert_silent(&term.command(control));
+
+            assert_eq!(placements(&term), vec![(3, 1)], "{control}");
+            assert_eq!(virtuals(&term), vec![(3, 2)], "{control}");
+            assert_eq!(term.has_image(1), !freed, "{control}");
+            assert_eq!(term.has_image(2), !freed, "{control}");
+            assert!(term.has_image(3), "{control}: outside the range");
+        }
+    }
+
+    #[test]
+    fn lowercase_frees_an_image_the_client_cannot_name_and_keeps_one_it_can() {
+        let mut term = sized(20, 10);
+        // No `i`, no `I`: an id from the terminal's own counter.
+        assert_silent(&term.send("a=T,f=32,s=1,v=1,C=1", &PIXEL));
+        assert_ok(&term.send("a=T,i=1,f=32,s=1,v=1,C=1", &PIXEL), "i=1");
+        assert_eq!(term.image_count(), 2, "setup");
+
+        assert_silent(&term.command("a=d,d=a"));
+
+        assert!(term.has_image(1), "a client id stays addressable");
+        assert_eq!(term.image_count(), 1, "the unnameable image is freed");
+    }
+
+    #[test]
+    fn uppercase_frees_an_image_only_when_no_placement_is_left() {
+        let mut term = sized(20, 10);
+        store(&mut term, 1);
+        store(&mut term, 2);
+        store(&mut term, 3);
+        term.feed(&cup(3, 1));
+        term.command("a=p,i=1,p=1,c=1,r=1,C=1");
+        // Image 2 keeps a virtual placement, image 3 a second real one.
+        term.command("a=p,i=2,p=1,c=1,r=1,C=1");
+        term.command("a=p,i=2,p=2,U=1,c=1,r=1");
+        term.command("a=p,i=3,p=1,c=1,r=1,C=1");
+        term.feed(&cup(9, 1));
+        term.command("a=p,i=3,p=2,c=1,r=1,C=1");
+
+        assert_silent(&term.command("a=d,d=Y,y=3"));
+
+        assert!(!term.has_image(1), "no placement left");
+        assert!(term.has_image(2), "a virtual placement is left");
+        assert!(term.has_image(3), "its other placement is left");
+    }
+
+    #[test]
+    fn uppercase_keeps_an_image_whose_other_placement_is_in_the_scrollback() {
+        let mut term = sized(20, 4);
+        store(&mut term, 1);
+        term.feed("pad\r\n".repeat(8).as_bytes());
+        term.feed(&cup(1, 1));
+        term.command("a=p,i=1,p=1,c=1,r=1,C=1");
+        term.feed(&cup(4, 1));
+        term.feed(b"\n\n\n\n");
+        term.feed(&cup(2, 1));
+        term.command("a=p,i=1,p=2,c=1,r=1,C=1");
+        assert_eq!(placements(&term), vec![(1, 1), (1, 2)], "setup");
+
+        assert_silent(&term.command("a=d,d=A"));
+
+        assert_eq!(placements(&term), vec![(1, 1)]);
+        assert!(
+            term.has_image(1),
+            "the scrollback still references the image"
+        );
+    }
+
+    #[test]
+    fn d_i_names_an_image_with_no_placement_and_only_uppercase_frees_it() {
+        let mut term = sized(20, 10);
+        store(&mut term, 1);
+
+        assert_silent(&term.command("a=d,d=i,i=1"));
+        assert!(term.has_image(1), "lowercase never frees a nameable image");
+
+        assert_silent(&term.command("a=d,d=I,i=1"));
+        assert!(!term.has_image(1));
+    }
+
+    #[test]
+    fn a_relative_child_that_loses_its_parent_frees_its_image_even_for_lowercase() {
+        let mut term = sized(20, 10);
+        store(&mut term, 1);
+        store(&mut term, 2);
+        term.command("a=p,i=1,p=1,c=1,r=1,C=1");
+        term.command("a=p,i=2,p=2,P=1,Q=1,H=1,V=1,c=1,r=1");
+        assert_eq!(placements(&term), vec![(1, 1), (2, 2)], "setup");
+
+        assert_silent(&term.command("a=d,d=i,i=1,p=1"));
+
+        assert!(
+            placements(&term).is_empty(),
+            "the child went with its parent"
+        );
+        assert!(term.has_image(1), "the parent's image keeps its data");
+        assert!(
+            !term.has_image(2),
+            "the child's last placement went through a cascade"
+        );
+    }
+
+    #[test]
+    fn a_child_image_with_another_placement_is_not_freed_by_a_cascade() {
+        let mut term = sized(20, 10);
+        store(&mut term, 1);
+        store(&mut term, 2);
+        term.command("a=p,i=1,p=1,c=1,r=1,C=1");
+        term.command("a=p,i=2,p=2,P=1,Q=1,H=1,V=1,c=1,r=1");
+        term.feed(&cup(8, 8));
+        term.command("a=p,i=2,p=3,c=1,r=1,C=1");
+
+        assert_silent(&term.command("a=d,d=i,i=1,p=1"));
+
+        assert_eq!(placements(&term), vec![(2, 3)]);
+        assert!(term.has_image(2), "image 2 still has a placement");
+    }
+
+    #[test]
+    fn a_retransmit_frees_the_image_of_a_child_that_loses_its_parent() {
+        let mut term = sized(20, 10);
+        store(&mut term, 1);
+        store(&mut term, 2);
+        term.command("a=p,i=1,p=1,c=1,r=1,C=1");
+        term.command("a=p,i=2,p=2,P=1,Q=1,H=1,V=1,c=1,r=1");
+        assert_eq!(placements(&term), vec![(1, 1), (2, 2)], "setup");
+
+        assert_ok(&term.send("a=t,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(placements(&term), vec![], "the child went with its parent");
+        assert!(term.has_image(1), "the replacement is stored");
+        assert!(
+            !term.has_image(2),
+            "the child's last placement went through a cascade"
+        );
+    }
+
+    #[test]
+    fn a_retransmit_keeps_a_child_image_that_has_another_placement() {
+        let mut term = sized(20, 10);
+        store(&mut term, 1);
+        store(&mut term, 2);
+        term.command("a=p,i=1,p=1,c=1,r=1,C=1");
+        term.command("a=p,i=2,p=2,P=1,Q=1,H=1,V=1,c=1,r=1");
+        term.feed(&cup(8, 8));
+        term.command("a=p,i=2,p=3,c=1,r=1,C=1");
+
+        assert_ok(&term.send("a=t,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(placements(&term), vec![(2, 3)]);
+        assert!(term.has_image(2), "image 2 still has an absolute placement");
+    }
+
+    /// A 20 x 10 terminal holding image 1 with the virtual placement `p=1`
+    /// and image 2 with the placement `p=2` relative to it.
+    fn virtual_parent_with_child() -> Term {
+        let mut term = sized(20, 10);
+        store(&mut term, 1);
+        store(&mut term, 2);
+        term.command("a=p,i=1,p=1,U=1,c=1,r=1");
+        term.command("a=p,i=2,p=2,P=1,Q=1,H=1,V=1,c=1,r=1");
+        assert_eq!(
+            placements(&term),
+            vec![(2, 2)],
+            "setup: the child is stored"
+        );
+        assert_eq!(
+            virtuals(&term),
+            vec![(1, 1)],
+            "setup: its parent is virtual"
+        );
+        term
+    }
+
+    #[test]
+    fn deleting_a_virtual_placement_by_id_takes_its_relative_child_and_frees_its_image() {
+        for (control, parent_data_freed) in [
+            ("a=d,d=i,i=1,p=1", false),
+            ("a=d,d=i,i=1", false),
+            ("a=d,d=I,i=1,p=1", true),
+            ("a=d,d=I,i=1", true),
+        ] {
+            let mut term = virtual_parent_with_child();
+
+            assert_silent(&term.command(control));
+
+            assert_eq!(virtuals(&term), vec![], "{control}");
+            assert_eq!(placements(&term), vec![], "{control}: the child went too");
+            assert_eq!(
+                term.has_image(1),
+                !parent_data_freed,
+                "{control}: the parent image follows the usual case rule"
+            );
+            assert!(
+                !term.has_image(2),
+                "{control}: the child's last placement went through a cascade"
+            );
+        }
+    }
+
+    #[test]
+    fn deleting_another_placement_id_leaves_a_virtual_placements_child() {
+        let mut term = virtual_parent_with_child();
+
+        assert_silent(&term.command("a=d,d=i,i=1,p=9"));
+
+        assert_eq!(placements(&term), vec![(2, 2)]);
+        assert_eq!(virtuals(&term), vec![(1, 1)]);
+        assert!(term.has_image(2));
+    }
+
+    #[test]
+    fn deleting_by_id_range_takes_the_relative_child_of_a_virtual_placement() {
+        let mut term = virtual_parent_with_child();
+
+        assert_silent(&term.command("a=d,d=r,x=1,y=1"));
+
+        assert_eq!(virtuals(&term), vec![]);
+        assert_eq!(placements(&term), vec![]);
+        assert!(!term.has_image(2));
+    }
+
+    #[test]
+    fn a_child_image_with_another_placement_survives_the_loss_of_its_virtual_parent() {
+        let mut term = virtual_parent_with_child();
+        term.feed(&cup(8, 8));
+        term.command("a=p,i=2,p=3,c=1,r=1,C=1");
+
+        assert_silent(&term.command("a=d,d=i,i=1,p=1"));
+
+        assert_eq!(placements(&term), vec![(2, 3)]);
+        assert!(term.has_image(2), "image 2 still has a placement");
+    }
+
+    #[test]
+    fn a_retransmit_takes_the_relative_children_of_the_images_virtual_placements() {
+        let mut term = virtual_parent_with_child();
+
+        assert_ok(&term.send("a=t,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(virtuals(&term), vec![]);
+        assert_eq!(placements(&term), vec![], "the child went with its parent");
+        assert!(term.has_image(1), "the replacement is stored");
+        assert!(
+            !term.has_image(2),
+            "the child's last placement went through a cascade"
+        );
+    }
+
+    #[test]
+    fn a_child_of_a_deleted_virtual_placement_is_not_taken_over_by_a_new_one_with_its_name() {
+        let mut term = virtual_parent_with_child();
+        assert_silent(&term.command("a=d,d=i,i=1,p=1"));
+        store(&mut term, 2);
+
+        term.command("a=p,i=1,p=1,U=1,c=1,r=1");
+
+        assert_eq!(virtuals(&term), vec![(1, 1)], "the name is in use again");
+        assert_eq!(placements(&term), vec![], "but it has no children");
+        assert!(
+            term.state.handler.buffer().resolved_placements().is_empty(),
+            "nothing is drawn from the new virtual placement's placeholders"
+        );
+    }
+
+    #[test]
+    fn evicting_a_virtual_placement_over_the_cap_takes_its_relative_child() {
+        use freminal_buffer::placement_store::MAX_VIRTUAL_PLACEMENTS_PER_SCREEN;
+
+        let mut term = sized(20, 10);
+        store(&mut term, 1);
+        store(&mut term, 2);
+        // `Q` is absent, so the child follows the image's oldest placement:
+        // the first unnamed virtual placement, the one eviction takes first.
+        term.command("a=p,i=1,U=1,c=1,r=1");
+        term.command("a=p,i=2,p=2,P=1,H=1,V=1,c=1,r=1");
+        assert_eq!(
+            placements(&term),
+            vec![(2, 2)],
+            "setup: the child is stored"
+        );
+        for _ in 1..MAX_VIRTUAL_PLACEMENTS_PER_SCREEN {
+            term.command("a=p,i=1,U=1,c=1,r=1");
+        }
+        assert_eq!(
+            placements(&term),
+            vec![(2, 2)],
+            "setup: the cap is reached, not passed"
+        );
+
+        term.command("a=p,i=1,U=1,c=1,r=1");
+
+        assert_eq!(placements(&term), vec![], "the child went with its parent");
+        assert_eq!(virtuals(&term).len(), MAX_VIRTUAL_PLACEMENTS_PER_SCREEN);
+    }
+
+    #[test]
+    fn a_delete_aborts_a_partial_upload() {
+        // Without a delete the two chunks complete image 5.
+        let mut control = sized(20, 10);
+        assert_silent(&control.send("a=t,i=5,f=32,s=1,v=1,m=1", &[1, 2, 3]));
+        control.send("m=0", &[4]);
+        assert!(control.has_image(5), "setup: the upload completes");
+
+        let mut term = sized(20, 10);
+        assert_silent(&term.send("a=t,i=5,f=32,s=1,v=1,m=1", &[1, 2, 3]));
+        assert_silent(&term.command("a=d,d=a"));
+        term.send("m=0", &[4]);
+
+        assert!(
+            !term.has_image(5),
+            "the partial upload was aborted by the delete"
+        );
     }
 }

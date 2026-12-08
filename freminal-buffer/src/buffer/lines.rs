@@ -20,7 +20,10 @@ use freminal_common::buffer_states::{
 
 use crate::row::{Row, RowJoin, RowOrigin};
 
-use crate::buffer::Buffer;
+use crate::buffer::{
+    Buffer,
+    images::{IndexDirection, TouchedCells},
+};
 
 impl Buffer {
     /// Handle ANSI Backspace (BS, 0x08).
@@ -127,10 +130,13 @@ impl Buffer {
             self.rows.push(crate::row::Row::new(self.width));
         }
 
+        // Every visible cell is overwritten, so a sixel or iTerm2 placement
+        // over the screen goes whole, as it does for any text write.
+        self.delete_overwritten_placements(&TouchedCells::whole_rows(visible_start..visible_end));
+
         let default_tag = FormatTag::default();
         let e_chars: Vec<TChar> = vec![TChar::Ascii(b'E'); self.width];
         for i in visible_start..visible_end.min(self.rows.len()) {
-            self.image_cell_count -= self.rows[i].count_image_cells();
             self.rows[i].clear();
             self.rows[i].insert_text(0, &e_chars, &default_tag);
             // Invalidate row cache
@@ -220,10 +226,15 @@ impl Buffer {
                             // next slot already has content from old scrollback — this
                             // is the newly-scrolled-in line, so wipe it.  Use default
                             // background (no BCE) — same rationale as `push_row`.
-                            self.image_cell_count -= row.count_image_cells();
                             row.origin = RowOrigin::HardBreak;
                             row.join = RowJoin::NewLogicalLine;
                             row.clear();
+                            // The row's cells are gone, so a sixel or iTerm2
+                            // placement that covers it goes whole.
+                            let wiped = self.cursor.pos.y;
+                            self.delete_overwritten_placements(&TouchedCells::whole_rows(
+                                wiped..wiped + 1,
+                            ));
                         }
                         // Otherwise (cursor was above the bottom, row has real
                         // content): leave the row completely untouched.
@@ -304,6 +315,7 @@ impl Buffer {
                             self.scroll_region_top,
                             self.scroll_region_bottom,
                         );
+                        self.scroll_placements_up(1);
                     }
                 } else if self.cursor.pos.y + 1 < self.height {
                     self.cursor.pos.y += 1;
@@ -380,6 +392,7 @@ impl Buffer {
                             self.scroll_region_top,
                             self.scroll_region_bottom,
                         );
+                        self.scroll_placements_down(1);
                     }
                 } else if self.cursor.pos.y > 0 {
                     self.cursor.pos.y -= 1;
@@ -387,6 +400,25 @@ impl Buffer {
                 self.debug_assert_invariants();
             }
         }
+    }
+
+    /// Move or delete the sixel and iTerm2 placements for an IL or DL that
+    /// shifted the text of the retained rows `range` by `count` rows (see
+    /// [`Self::shift_placements_with_lines`]).
+    ///
+    /// With DECLRMM enabled the shift was confined to the margin columns, and
+    /// the column-confined scroll has already deleted the placements over
+    /// those columns, so there is nothing left to move.
+    fn shift_placements_for_lines(
+        &mut self,
+        range: (usize, usize),
+        direction: IndexDirection,
+        count: usize,
+    ) {
+        if self.declrmm_enabled == Declrmm::Enabled {
+            return;
+        }
+        self.shift_placements_with_lines(range, direction, count);
     }
 
     /// IL – Insert Lines within DECSTBM region.
@@ -409,6 +441,11 @@ impl Buffer {
                 let count = n.min(max_lines);
 
                 self.scroll_slice_down_confined_n(y, self.scroll_region_bottom, count);
+                self.shift_placements_for_lines(
+                    (y, self.scroll_region_bottom),
+                    IndexDirection::Down,
+                    count,
+                );
 
                 self.debug_assert_invariants();
             }
@@ -425,6 +462,7 @@ impl Buffer {
 
                 let count = n.min(b - row + 1);
                 self.scroll_slice_down_confined_n(row, b, count);
+                self.shift_placements_for_lines((row, b), IndexDirection::Down, count);
 
                 self.debug_assert_invariants();
             }
@@ -452,6 +490,11 @@ impl Buffer {
                 for _ in 0..count {
                     self.scroll_slice_up_confined(y, self.scroll_region_bottom);
                 }
+                self.shift_placements_for_lines(
+                    (y, self.scroll_region_bottom),
+                    IndexDirection::Up,
+                    count,
+                );
 
                 self.debug_assert_invariants();
             }
@@ -470,6 +513,7 @@ impl Buffer {
                 for _ in 0..count {
                     self.scroll_slice_up_confined(row, b);
                 }
+                self.shift_placements_for_lines((row, b), IndexDirection::Up, count);
 
                 self.debug_assert_invariants();
             }
@@ -485,23 +529,15 @@ impl Buffer {
             return;
         }
 
-        // Sweep any image cells in the range that will be shifted off the right
-        // edge before the insert happens.  Cells shifted past the right margin
-        // are discarded, so we must update image_cell_count now.
-        let remaining_images = if self.image_cell_count > 0 {
-            let right = if self.declrmm_enabled == Declrmm::Enabled {
-                self.scroll_region_right + 1
-            } else {
-                self.width
-            };
-            self.collect_and_clear_image_ids_in_rows(row, row + 1, Some(col), Some(right));
-            // Count Kitty images that survived the sweep in the cells that
-            // will overflow past the right edge when we insert `n` blanks.
-            let overflow_start = right.saturating_sub(n).max(col);
-            self.rows[row].count_image_cells_in_range(overflow_start, right)
+        // Delete the sixel and iTerm2 placements over the cells that shift
+        // (and the ones that fall off the right edge): from the cursor to the
+        // right margin.
+        let right = if self.declrmm_enabled == Declrmm::Enabled {
+            self.scroll_region_right + 1
         } else {
-            0
+            self.width
         };
+        self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, col..right));
 
         let tag = self.erase_tag();
         if self.declrmm_enabled == Declrmm::Enabled {
@@ -517,7 +553,6 @@ impl Buffer {
             self.rows[row].insert_spaces_at(col, n, &tag);
         }
 
-        self.image_cell_count -= remaining_images;
         // Cursor does NOT move for ICH
     }
 
@@ -542,20 +577,14 @@ impl Buffer {
             return;
         }
 
-        // Sweep image cells in the range being deleted before the row-level
-        // operation removes them without updating image_cell_count.
-        let remaining_images = if self.image_cell_count > 0 {
-            let end_col = if self.declrmm_enabled == Declrmm::Enabled {
-                col.saturating_add(n).min(self.scroll_region_right + 1)
-            } else {
-                col.saturating_add(n)
-            };
-            self.collect_and_clear_image_ids_in_rows(row, row + 1, Some(col), Some(end_col));
-            // Count Kitty images that survived the sweep in the deleted range.
-            self.rows[row].count_image_cells_in_range(col, end_col)
+        // Delete the sixel and iTerm2 placements over the cells being
+        // deleted.
+        let end_col = if self.declrmm_enabled == Declrmm::Enabled {
+            col.saturating_add(n).min(self.scroll_region_right + 1)
         } else {
-            0
+            col.saturating_add(n)
         };
+        self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, col..end_col));
 
         let tag = self.erase_tag();
         if self.declrmm_enabled == Declrmm::Enabled {
@@ -569,7 +598,6 @@ impl Buffer {
             self.rows[row].delete_cells_at(col, n, &tag);
         }
 
-        self.image_cell_count -= remaining_images;
         self.debug_assert_invariants();
     }
 }

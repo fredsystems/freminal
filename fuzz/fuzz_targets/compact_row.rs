@@ -80,9 +80,7 @@ fn row_of_clusters(text: &str, table: &mut ClusterTable) -> Row {
 fn assert_cluster_row_round_trips(text: &str) {
     let mut table = ClusterTable::new();
     let row = row_of_clusters(text, &mut table);
-    let Some(compact) = CompactRow::from_row(&row) else {
-        panic!("a row without images must be compactable");
-    };
+    let compact = CompactRow::from_row(&row);
     let encoded = compact.to_bytes();
     let Some((decoded, consumed)) = CompactRow::from_bytes(&encoded) else {
         panic!("a row produced by to_bytes failed to decode");

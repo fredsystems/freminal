@@ -21,8 +21,8 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | #   | Task                                     | Milestone | Scope | Status      | Depends on                     |
 | --- | ---------------------------------------- | --------- | ----- | ----------- | ------------------------------ |
 | 134 | Unicode Width & Segmentation Conformance | v0.13.1   | XL    | Complete    | None                           |
-| 135 | Graphics Protocol Conformance            | v0.13.1   | L     | In progress | 126.2, 129, 130, 131           |
-| 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | In progress | 134, 135 part A                |
+| 135 | Graphics Protocol Conformance            | v0.13.1   | L     | Complete    | 126.2, 129, 130, 131           |
+| 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | Complete    | 134, 135 part A                |
 | 137 | Keyboard Protocol Conformance            | v0.13.1   | XL    | Complete    | 128, 131; option (b) (decided) |
 | 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | Complete    | 147; 137.3–137.4 (the seam)    |
 | 153 | Cursor-Trail Damage (#592)               | v0.13.1   | M     | Complete    | 134 (merge order only)         |
@@ -1397,6 +1397,8 @@ in "134 benchmark record": the diagnosis, the user rulings for candidates A–D 
 - **Verification:** Task 136's placeholder tests; 134.10's test pinning today's behaviour is
   updated when the behaviour changes.
 - **Schedule:** Task 136 (placeholder re-stamping and inheritance), which follows 134.
+- **Closed in 136.12b:** placeholder cells keep their text, so a later diacritic attaches and
+  changes the cell's tile.
 
 #### 134.C10 — Previous cell at the soft-wrap start column under DECLRMM
 
@@ -3764,7 +3766,7 @@ report).** Keys never echoed: `a`, `i`, `I`, `m`, `q`, and default-valued keys.
 | `d`      | `d` (all eleven targets, both cases), `x`, `y`, `z`                                                                                                  |
 
 Placement `z` is withheld: layering against text is not implemented until Task 136 (images
-always draw over text). The `d=` docstring in `GK` that calls some targets unsupported is
+always draw over text). (**Superseded by 136.17:** `z` is reported for `e=p` and `e=T`.) The `d=` docstring in `GK` that calls some targets unsupported is
 stale (every target is implemented) and is corrected in 135.14.
 
 Ruling (orchestrator, 2026-11-21, option (a)): `c`/`r`, `U=1` and `P`/`Q`/`H`/`V` are
@@ -3851,6 +3853,7 @@ numerics.
   id and checks each keeps its own frame; a texture re-upload test across the switch.
 - **Scheduling:** Task 136 (not Task 135), which rewrites the placement model and the image
   snapshot and is the next task to touch both GUI files.
+- **Closed in 136.9c:** textures, clocks and pixel pointers keyed by screen and id.
 
 #### 135.C2 — `format_kitty_response_body` takes a bare `bool`
 
@@ -3987,6 +3990,9 @@ numerics.
 - **Verification:** place via placeholders, re-transmit the id, add a new `a=p,U=1`, and the
   old placeholder cells show the new image.
 - **Scheduling:** Task 136 (not Task 135); it replaces placeholder stamping.
+
+- **Closed in 136.12b:** placeholders are text; deleting or re-transmitting the image leaves them,
+  and a new virtual placement shows them again (tested).
 
 #### 135.C10 — An abandoned transfer's spec-shaped tail chunks are not swallowed
 
@@ -4436,6 +4442,8 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** a test for `a=p,i=1,p=1,P=1,Q=1` answering `EINVAL`.
 - **Scheduling:** Task 136 (not Task 135), with the placement model rewrite; 135.11 does not pin
   this case.
+- **Done in 136.11:** a self-parent answers `EINVAL` before the cycle walk, pinned in the
+  conformance suite (closed by 136.C23).
 
 #### 135.C31 — Background-instance build regressed about 8% at the 135.C28 commit
 
@@ -4538,6 +4546,7 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** two images with `I=7`; delete the newer; `a=p,I=7` places the older.
 - **Scheduling:** Task 136 (not Task 135): it rewrites the delete family (`d=n/N`) and the
   placement lookups that depend on this.
+- **Closed in 136.13.**
 
 ### Final review (2026-11-23)
 
@@ -4549,7 +4558,11 @@ final-review commit; R5 (closing notes for C7, C8, C14, C21, C26) and R8 (headin
 section; R9 linked in Task 136's activation note (orchestrator-authorised); R10 is 135.C34
 (Task 136).
 
-## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
+## Task 136 — Graphics Placement Model & Z-Layers (v0.13.1)
+
+**Status:** In progress. Decomposed 2026-12-06 on `task-136/placement-model` (cut from
+`v0.13.1-conformance` at `2eb2e1da`); the maintainer ruled D1–D6 on 2026-12-06 (see
+"Maintainer rulings" below) and implementation started from 136.1. Absorbs Task 135 part B.
 
 **Goal.** Give kitty placements a first-class model, independent of text cells, so that
 text and images coexist, erases leave images alone, z-index layering works and placements
@@ -4636,7 +4649,2268 @@ recorded in Task 135's section and scheduled here (added with orchestrator autho
 - `RowRenderBasis` already folds per-row image cells into the row epoch (`flatten.rs`); a
   placement store must keep bumping covered rows or feed an equivalent basis.
 - Nothing benchmarks `build_image_verts`, `collect_visible_images` with images, or
-  `place_image`; 136's first subtask adds those benchmarks.
+  `place_image`; 136's first subtask adds those benchmarks. (**Corrected** below: a
+  `build_image_verts` group exists.)
+
+### Corrections to the stub found by decomposition recon (2026-12-06, code at `2eb2e1da`)
+
+Three read-only recon passes (buffer, handler, snapshot and GUI) checked every stub claim.
+The stub's premise holds; these details were wrong or incomplete. Abbreviations: `B/` is
+`freminal-buffer/src/`, `T/` is `freminal-terminal-emulator/src/`, `GK` is
+`T/terminal_handler/graphics_kitty.rs`, `MOD` is `T/terminal_handler/mod.rs`.
+
+- **Text and erase.** For **kitty**, text, EL, ED 0/1/2, ECH and DCH remove only the cells
+  they cover; the rest of the placement stays. For **sixel and iTerm2** the same operations
+  delete the whole image, buffer-wide (`collect_and_clear_image_ids_in_rows`,
+  `B/buffer/erase.rs:356-404`). ICH/DCH shift kitty cells with the text. IL/DL and SU/SD
+  move image cells with their rows.
+- **The placement pre-clear is wider than stated.** `place_image` (`B/buffer/images.rs:773-911`)
+  clears image cells of **every protocol** in the placement's columns from the cursor row
+  to the end of the buffer, not only "rows below the cursor" of unrelated images.
+- **Display size.** Per image, at `B/image_store.rs:377-387` (`display_cols`,
+  `display_rows`, `size_mode` on `InlineImage`), not 158-168. An `a=p` with `c`/`r`
+  rewrites the stored image's size (`GK` `apply_put_display_overrides`, 2120-2161), and the
+  renderer reads it from the image (`vertex.rs:1043-1050`).
+- **DECSTBM.** `place_image` never consults the scroll region: it grows the row store
+  (`push_row`) and, on the alternate screen, trims with `evict_front_rows`.
+- **Placement id 0 on a placeholder** looks up only the exact key `(id, 0)`; a non-zero
+  underline id falls back to `(id, 0)`. So pid 0 never matches a virtual placement made with
+  `p=N` (MOD 1225-1236). The stub's "matches no virtual placement" is too strong.
+- **16-colour ids.** `38;5;0`–`38;5;15` are accepted (`PaletteIndex`); SGR 30–37 / 90–97
+  (named colours) decode to id 0 (`color_to_image_id`, `freminal-common/.../unicode_placeholder.rs`).
+- **Self-parent** answers `ECYCLE` only when `(i, p)` already exists; otherwise `ENOPARENT`.
+- **`d=n` / `d=N`** clears cells of **every** image stamped with that number
+  (`clear_image_placements_by_number`, `B/buffer/images.rs:463`), not only the newest, and
+  never clears placeholder cells. **`d=i,p=N`** still drops every virtual placement of the
+  image. **`d=z,z=0`** erases placeholder cells (they carry `z_index: 0`).
+- **`VirtualPlacement.cols` / `rows` are never read** in production: placeholder tiles are
+  stretched over the image's `display_cols × display_rows`, not over the virtual placement's.
+- **Benchmarks.** `render_loop_bench.rs` has `build_image_verts/8_images_4x4_cells` (2050-2138,
+  per-cell input) and `image_animation_tick`. Not benchmarked: `build_snapshot` /
+  `collect_visible_images` with images visible, a timed `place_image`.
+- **Production renderer code never sets GL blend state**; it inherits egui's premultiplied
+  blend inside the paint callback, and `gl_facade` has no blend, stencil or depth entry
+  (`gl_facade/surface.rs:40-97`). B9 cannot be fixed with blend control without a reviewed
+  facade extension (decision D4).
+- **Image-bearing logical lines are never rewrapped by reflow** (`B/buffer/resize_and_alt.rs:603-678`):
+  they are clipped and carried one row per row. Placement reflow (decision D2) replaces this.
+
+New defects found by recon are cleanup entries 136.C1–136.C9 below.
+
+### Design (decided at decomposition, subject to D1–D6)
+
+- **One placement store per screen, in the buffer.** New module
+  `B/placement_store.rs`. `Buffer` owns a `PlacementStore` next to its `ImageStore`; it is
+  parked and swapped with the screen (`ParkedScreen`), cleared by RIS and the `?1049` clear,
+  and pruned by eviction. It replaces the handler's `real_placements` / `virtual_placements`
+  maps (`MOD` 196-240, 411-422) and the per-cell `Cell::image` field. The handler keeps the
+  protocol logic (validation, delete targets, replies) and calls the store through `Buffer`.
+- **Types** (in `B/placement_store.rs`, re-exported by the emulator like `ImagePlacement`):
+  - `PlacementInstance(u64)`: from the existing `next_placement_instance_id()`.
+  - `PlacementKey { image_id: u64, placement_id: u32 }` (`placement_id` 0 = unnamed;
+    unnamed placements never collide, they are told apart by instance).
+  - `PlacementAnchor`: `Absolute { origin_row: RowNumber, origin_col: u32 }`,
+    `RelativeToPlacement { parent: PlacementInstance, h: i32, v: i32 }`,
+    `RelativeToVirtual { parent: PlacementKey, h: i32, v: i32 }`.
+  - `PlacementSize { cols: u32, rows: u32, mode: ImageSizeMode }` (moved off `InlineImage`).
+  - `ImageLayer { BelowBackground, BelowText, AboveText }` with `ImageLayer::from_z(i32)`:
+    `z < -1_073_741_824` is `BelowBackground`, other negative `z` is `BelowText`, `z >= 0` is
+    `AboveText` (spec, "Controlling displayed image layout").
+  - `Placement { key, instance, protocol, image_number, anchor, size, z_index, source_crop,
+    subcell_offset, revision: PlacementsGeneration }`; `revision` is set from the store's
+    generation by every mutation of that placement. A margin clip is permanent (136.1), but the
+    buffer knows no cell pixel size, so it cannot rewrite a pixel crop the way kitty does: it
+    records `clip: RowClip { top: u32, bottom: u32 }`, the rectangle's rows cut from the top and
+    bottom (136.6), and the GUI crops the source to the remaining rows.
+  - `VirtualPlacement { key, instance, size, z_index }`.
+  - `PlacementsGeneration`: a process-global monotonic counter stamped on every store
+    mutation (the `command_block_log.rs` `CommandBlocksGeneration` pattern).
+  - `ResolvedPlacement { instance, image_id, layer, z_index, origin_row: RowNumber,
+    origin_col: i64, size, source_crop, subcell_offset, clip }`: an absolute placement after
+    relative anchors are followed; the snapshot and the row basis are built from these.
+- **Every input is capped** (`freminal-trust-boundary`): `MAX_PLACEMENTS_PER_SCREEN` and
+  `MAX_VIRTUAL_PLACEMENTS_PER_SCREEN` (values and over-cap policy: decision D3), each with a
+  test at the cap and one past it.
+- **Snapshot.** `TerminalSnapshot::image_placements: Arc<[SnapshotPlacement]>`, the resolved
+  placements that intersect the extended window (`window_extra_rows` included), each carrying
+  its `origin_row: RowNumber` so the GUI translates through the same row mapping as text
+  (folds, `render_skip`, extra rows). It is cached behind `(PlacementsGeneration, window
+  start, window rows)`. Placeholder-derived images are entries of the same list. The dense
+  `visible_image_placements` vector is deleted. `snapshot.images` holds `Arc<InlineImage>`
+  values so neither the snapshot nor the GUI deep-clones `frames` (136.C7).
+- **Damage** (durable decision kept). `RowRenderBasis` gains a per-row placement basis: the
+  sorted `(PlacementInstance, revision, resolved origin, size)` of every resolved placement
+  covering the row (its cell rows, plus one row when a `Y` sub-cell offset spills). A
+  placement change therefore changes the epoch of every row it covers, old and new
+  (BOUNDABLE-NOW, `freminal-damage-model` §6). Rows whose cache records a placeholder cell are
+  re-flattened when the virtual placements change. Pixel and frame changes keep the existing
+  `image_pixels_changed` / `image_frame_changed` signals (unchanged classification).
+- **Draw order** (`gpu.rs` full and cursor-only paths): base fill, background image,
+  `BelowBackground` images, cell backgrounds, `BelowText` images, decorations (selection,
+  cursor, underlines), foreground glyphs, `AboveText` images. Within a layer the sort key is
+  `(z_index, image_id, instance)` (spec: equal z, lower id is lower). `draw_images` takes a
+  range of the draw order so each pass binds its state once.
+- **Spec rules adopted without a decision** (spec text, "Interaction with other terminal
+  actions" and "Unicode placeholders"): only ED 2 (and RIS, the `?1049` clear) remove
+  placements among the text commands; every other erase leaves graphics alone. Scrolling moves
+  placements with the text; with margins, only placements entirely inside the page area
+  scroll, clipped as they leave it. Virtual placements are touched only by `d=` `i I r R n N`.
+  A placeholder's missing diacritics inherit from the placeholder cell to its left on the same
+  row. Placeholders aspect-fit and centre in the virtual placement's rectangle, in the
+  `BelowText` layer (136.1).
+- **Unicode placeholders are text** (134.C9, 135.C9). A U+10EEEE cell keeps its cluster
+  (U+10EEEE plus diacritics) as ordinary text with its SGR colours, so a later diacritic
+  attaches through the 134 path. The images are resolved when a row is flattened, from the
+  row's own cells (fg, underline colour, diacritics, the cell to the left) and the virtual
+  placements; `TerminalHandler::prev_placeholder` and `resolve_placeholder_diacritics` are
+  deleted. The GUI draws no glyph for U+10EEEE.
+
+### Decisions needed before implementation
+
+Each needs the maintainer. Options, spec text, and the recommendation are given. 136.1's
+audit supplies the kitty behaviour where marked; a kitty finding that contradicts the
+recommendation is reported back before implementation.
+
+- **D1, sixel and iTerm2 on the placement model** (stub open question 1). (a) All protocols
+  use the store; sixel and iTerm2 keep today's observable rule through a per-protocol policy:
+  text or an erase over any cell of their placement deletes the whole placement (and frees
+  its data, as today). `Cell::image` is then deleted outright (`size_of::<Cell>()` 72 → 64,
+  pinned in `B/compact_row.rs:911-917`). (b) Kitty only; sixel and iTerm2 stay cell tiles,
+  keeping `Cell::image`, the sweep and a second draw input. **Recommend (a)**: one model,
+  one snapshot list, no behaviour change for sixel and iTerm2, and an 8-byte smaller cell.
+- **D2, reflow of placements** (stub open question 2; the spec is silent). (a) The anchor
+  follows its origin cell through `ReflowRemap::map_cell`; text rewraps freely; the image
+  keeps its size and is clipped at the right edge when drawn. (b) Keep today's rule (lines
+  under an image are not rewrapped), now driven by the store's covered rows. (c) kitty's
+  behaviour, which 136.1 reports. **Recommend (a)** unless 136.1 shows kitty does something
+  materially different, in which case (c).
+- **D3, placement caps and over-cap policy** (new; trust boundary; spec silent). Today one
+  placement per cell bounds the count; a store needs a cap, since `p=0` puts accumulate.
+  (a) Cap and evict the oldest placement (no reply change, `debug!` log). (b) Cap and refuse
+  with `ENOSPC`. **Recommend (a)**, with `MAX_PLACEMENTS_PER_SCREEN = 4096` and
+  `MAX_VIRTUAL_PLACEMENTS_PER_SCREEN = 4096`: refusing breaks long-running viewers that
+  re-put with `p=0`, and quota eviction is already the store's model for image data.
+- **D4, B9** (routed from the Task 147 review). (a) Add a blend entry to `gl_facade` (a
+  reviewed 57th surface entry) and draw explicit-background cells so they replace, not
+  re-composite over, the base fill. (b) Per-cell base fill: the full-viewport base fill is
+  drawn only outside the cell grid and under default-background cells, from the background
+  instance pass; no facade change. (c) Take B9 out of 136 to a later task. **Recommend
+  (b)**, after 136.1 reports how kitty applies `background_opacity` to non-default cell
+  backgrounds (if kitty leaves them opaque, the option text is revised before 136.16).
+- **D5, cursor after a placement.** Spec: "moved to the right by the number of cols in the
+  image placement rectangle and down by the number of rows"; leaving the screen or scroll
+  area is undefined. The stub records kitty as right by cols and down by rows − 1 (the
+  cursor ends right of the image on its last row). (a) kitty's rule (differs from the spec
+  prose). (b) The spec prose (the row below the image, column `x + cols`). **Recommend (a)**
+  for compatibility with programs written against kitty; 136.1 confirms kitty's exact rule,
+  including the right-edge and bottom-margin cases. Room below the scroll area is made by
+  scrolling the scroll region (DECSTBM-aware) by the overflow, as line feeds at the bottom
+  margin would (131.C5).
+- **D6, DECLRMM as page area** (freminal-only; kitty has no left/right margins). (a) The
+  page area for scroll containment and clipping is the DECSTBM rows intersected with the
+  DECLRMM columns when DECLRMM is set. (b) Rows only. **Recommend (a)**, which matches how
+  freminal already confines SU/SD/IND/RI to DECSLRM columns (Task 117).
+
+### Maintainer rulings (2026-12-06, binding)
+
+- **D1:** (a). Sixel and iTerm2 move onto the placement store with a per-protocol policy that keeps today's whole-image deletion on text and erase; `Cell::image` is deleted.
+- **D2:** (c). The spec is silent, so kitty's observed behaviour is the tie-breaker; 136.1 establishes it from kitty's docs and observable behaviour (clean room, no copied code). If kitty has no clear rule, fall back to (a): the anchor follows its origin cell through `ReflowRemap::map_cell` and the image is clipped at the right edge.
+- **D3:** (a). Over the cap the oldest placement is evicted; `MAX_PLACEMENTS_PER_SCREEN = 4096`, `MAX_VIRTUAL_PLACEMENTS_PER_SCREEN = 4096`.
+- **D4:** (b). The base fill is drawn per cell, only under default-background cells and outside the grid. Revisit if 136.1 shows kitty's opacity handling differs.
+  **Revised by the user (2026-12-06), after 136.1:** kitty's behaviour. At `background_opacity < 1` only default-background cells are translucent; cells with any other background are opaque. The base fill stays per cell, under default-background cells and outside the grid. kitty's `transparent_background_colors` list (OSC 21) is a follow-up absorbed by Task 144 (v0.13.2).
+- **D5:** (b). **The spec's rule wins over kitty's:** after a placement the cursor moves right by the placement rectangle's columns and down by its rows (spec, "Controlling displayed image layout": "the cursor must be moved to the right by the number of cols in the image placement rectangle and down by the number of rows"). kitty's down-by-rows − 1 is recorded as a deliberate difference in `KITTY_PROTOCOL_REFERENCE.md`. `C=1` and relative placements still do not move the cursor.
+- **D6:** (a). The page area is the DECSTBM rows intersected with the DECLRMM columns (when DECLRMM is set).
+
+Benchmarks: the 136.2 baseline and the 136.20 after-capture each need a quiet slot; the task
+lead reports "ready for capture" and waits for the orchestrator's go.
+
+### Subtasks (Task 136)
+
+Every implementation subtask's verification is
+
+```bash
+cargo xtask test
+cargo clippy --all-targets --all-features -- -D warnings
+```
+
+plus the commands it names. Every subtask's prohibitions include: do not touch files outside
+scope, do not commit, do not update plan documents, do not proceed to the next subtask, do
+not change a decided rule. Every subtask stops by reporting files changed and verification
+results. Tests named "rewritten" are rewritten to the new rule in the same subtask and
+listed in its report. Every behaviour change adds cases to
+`freminal-terminal-emulator/tests/kitty_graphics_conformance.rs` (the 135.11 suite) where reachable through bytes.
+
+Order is types, then behaviour, then transport, then render; the cell-stamping path stays
+live (dual-write) until 136.14 so every commit keeps images on screen.
+
+```text
+136.1 audit ─► 136.2 benches ─► 136.3 types ─► 136.4 store in Buffer ─► 136.5 handler maps
+  ─► 136.6 row movement ─► 136.7 per-placement size ─► 136.8 snapshot list + row basis
+  ─► 136.9 GUI layers ─► 136.10 cursor rule ─► 136.11 relative ─► 136.12 placeholders
+  ─► 136.13 deletes (135 part B) ─► 136.14 stop stamping kitty ─► 136.15 sixel/iTerm2, Cell::image
+  ─► 136.16 B9 ─► 136.17 feature-query table ─► 136.18 cleanups ─► 136.19 fuzz
+  ─► 136.20 after-capture ─► 136.21 docs
+```
+
+All strictly sequential: they share `B/buffer/images.rs`, `GK`, `MOD` and the snapshot.
+
+#### 136.1 — Audit: kitty tie-breakers and remaining parameters (READ-ONLY)
+
+Scope: read-only. The kitty graphics spec; kitty's source for observable behaviour only
+(GPLv3: prose, no code, no test vectors); kitty 0.51.1 changelog; the freminal files named
+in the recon above.
+
+Deliverable, a report fixing every parameter 136.4–136.17 leave to it:
+
+1. Cursor after a placement (D5 rules the spec's rule): kitty's behaviour only where the spec says "undefined": the right-edge case (`x + cols` past the
+   last column); a placement taller than the space below the cursor, with and without DECSTBM;
+   `C=1`; `a=T` versus `a=p`.
+2. Scrolling: which of IND, RI, LF, SU, SD, IL, DL move placements in kitty, the "entirely
+   within the page area" test, and how clipping is represented (per-placement clip rows) and
+   when a clipped placement is deleted.
+3. ED 2 and ED 3, DECALN, RIS, `?1049`/`?1047`/`?47`: which placements each removes
+   (visible-intersecting, all on screen, scrollback) and whether image data is freed.
+4. Reflow: what kitty does to placements on a width change (input to D2).
+5. `c`/`r`: deriving the missing axis from the source rectangle's aspect ratio and the cell
+   size (rounding direction), with and without a crop; `c`+`r` stays stretch (decided).
+6. Placeholders: aspect fit and centring in the virtual rectangle (including a virtual
+   placement without `c`/`r`); which virtual placement pid 0 selects when several exist;
+   named SGR colours (30–37, 90–97) as ids 0–15; the `z` and layer of a placeholder image; a
+   diacritic outside the table; an id byte of 0.
+7. Deletes: the scope of `d=a/A` (visible-intersecting non-virtual placements); whether a
+   lowercase delete of a parent deletes relative children; whether an image whose last
+   placement is a deleted relative child is freed under lowercase; `d=c/p/q/x/y/z` on relative
+   children; `d=n,p=N`; `d=i,p=N` and virtual placements; uppercase "not referenced elsewhere
+   such as the scrollback".
+8. Relative: self-parent (`EINVAL` before the existence check, 135.C30); `Q=0` or absent (which
+   parent placement); a virtual parent's position from "all actual placeholder images" when
+   some are in the scrollback or off-screen; a relative child of an evicted parent.
+9. B9 (D4): how kitty applies `background_opacity` to non-default cell backgrounds, and where
+   cursor and selection draw relative to `z >= 0` images.
+10. The existing `BufferType` enum (`freminal-common/src/buffer_states/buffer_type.rs`) as the
+    screen key for 135.C1, and any snapshot field that already carries the active screen.
+
+Stop after reporting. The task lead writes the findings into 136.4–136.17; a finding that
+contradicts a decision or recommendation is reported to the orchestrator first.
+
+**Done (2026-12-06).** Two read-only passes against kitty 0.51.1 and master (behaviour only,
+read from code, kitty not run; prose, no code). The findings below are binding parameters for
+136.4–136.17. "(kitty)" marks a tie-breaker where the spec is silent; "(differs from kitty)"
+marks a freminal choice, to be listed in `KITTY_PROTOCOL_REFERENCE.md` by 136.21.
+
+_Cursor (D5, spec rule)._ kitty moves right by the effective columns and down by rows − 1
+(`handle_put_command`), wraps to column 0 of the next row when `x` reaches the last column,
+and when the cursor passes the bottom margin scrolls the region up by the overshoot
+(`scroll_past_image`, fixed for tall images in 0.51.1) and clamps the cursor to the bottom
+row. `C=1`, `U=1` and relative placements never move it. Freminal (spec): `y = origin_row +
+rows`, `x = origin_col + cols`. If `x` is past the last column, `x = 0` on that row: this is the
+position kitty itself ends at (its rows − 1 plus the wrap's extra row), so it matches kitty. If
+`y` passes the bottom of the scroll region, the region scrolls up by the overshoot first
+(placements move per the scrolling rule below) and the cursor ends on the bottom margin row,
+as kitty does. **One difference, with its reason:** when DECSTBM margins are set, kitty tests
+"cursor inside the margins" after the move, so a cursor that started inside the region can end
+below it, and a placement made with the cursor below the region still scrolls the region.
+Freminal keeps a cursor that started inside the region on the bottom margin (as LF/IND at the
+bottom margin do, DEC STD 070) and makes no region scroll for a cursor that started outside it
+(it scrolls the screen instead). kitty's result there follows from the order of its checks, not
+from a stated rule, and the spec calls the case undefined. **Accepted by the user (2026-12-06)** as a documented difference.
+
+_Scrolling._ kitty moves placements on index-up (LF/IND at the bottom margin, SU, ED 22's
+scroll) and index-down (RI at the top margin, SD); **IL and DL do not move placements**
+(kitty; the spec names only index commands). Without margins every placement moves, including
+scrollback ones (freminal: automatic, rows carry `RowNumber`s). With margins only placements
+entirely inside the page area (first row ≥ top margin, last row ≤ bottom margin; D6 adds the
+DECLRMM columns) move; one moved wholly outside is deleted; one moved partly outside is
+**clipped permanently** (its source rectangle, rows and origin are rewritten; it never
+regrows); placements straddling or outside the page area are untouched. Without margins, a
+placement scrolled wholly off the bottom is **kept** and shows again if a later scroll brings it
+back (kitty; its count is bounded by the D3 cap, so keeping it costs nothing unbounded). Image
+data freed by a scroll-out (off the top past the scrollback, or wholly outside the page area
+with margins): only for images the client cannot name (no `i`, no `I`; kitty).
+
+_Erase and reset._ ED 0, ED 1, EL, ECH, ICH, DCH, DECALN and text writes do nothing to
+placements. ED 2 removes every non-virtual placement not wholly in the scrollback; ED 3 removes
+all non-virtual placements, scrollback included; both then free **every image left with no
+placement**, client-id images included (kitty, `grman_clear`; spec: ED 2 "should also clear all
+images"). RIS clears both screens (freminal already clears both stores; kitty 0.51.0 also
+clears the alternate). `?1049` entry clears the alternate's placements and data; leaving and
+`?47`/`?1047` clear nothing (already freminal's behaviour). DECSTR clears nothing.
+
+_Reflow (D2)._ kitty has **no clear rule**: a width change leaves placements at their numeric
+screen position (they do not follow the text, are not clipped or deleted), and a same-width
+shrink shifts all placements up by the content difference (`grman_resize`; medium confidence).
+Per the D2 ruling, freminal falls back to (a): the anchor follows its origin cell through
+`ReflowRemap::map_cell`; the image keeps its size and is clipped at the right edge when drawn
+(differs from kitty).
+
+_`c`/`r`._ Footprint (`update_dest_rect`): from the source rectangle after the crop; only `r`
+→ columns = ceil(r × cell height × crop width / crop height / cell width); only `c` mirrors it;
+neither → ceil(crop pixels / cell pixels). kitty adds the `X`/`Y` offset into the footprint;
+the spec says an offset "is not added to the number of rows/columns", so freminal adds it only
+when the axis was derived or natural, never to an explicit `c`/`r` (differs from kitty). Both
+given: stretch (kitty; maintainer decision at activation). Drawn quad: explicit axes fill their
+cells; a derived axis follows the aspect ratio; neither → native pixel size.
+
+_Placeholders._ Contain fit: the whole image scaled uniformly to fit the virtual placement's
+`c × r` cells, centred on the other axis; each run shows its slice. A virtual placement without
+`c` or `r` takes each missing axis from ceil(image pixels / cell pixels) independently (no
+aspect derivation), and its crop and `X`/`Y` are ignored (kitty). Underline id 0: kitty takes
+an arbitrary virtual placement; freminal takes the **most recently created** virtual placement
+of the image (deterministic; the spec allows any). A non-zero id with no match draws nothing
+(no fallback to `(id, 0)`; kitty). SGR 30–37 and 90–97 give ids 0–15, `38;5;N` gives N,
+truecolour the 24-bit value, default 0 (kitty). The third diacritic's 0-based table index is the id's most significant byte (`index << 24`; the spec's example is 42 + (2 << 24); corrected in 136.21, this audit first said `(value − 1) << 24`).
+**Layer: always `z = -1` (`BelowText`)**, ignoring the virtual placement's `z` (kitty).
+A combining mark not in the diacritic table leaves only that slot unknown (the placeholder
+survives; positions still count; marks after the third are ignored). A missing image or virtual
+placement draws nothing; creating the virtual placement later shows it. U+10EEEE has no glyph.
+
+_Deletes._ `d=a`/`d=A`: every non-virtual placement not wholly in the scrollback (any that
+touches the screen or lies below it). Freminal judges a relative child by its **resolved**
+position (differs from kitty, which uses the child's stored creation position; the spec says
+"visible on screen"). Positional targets (`c p q x y z`) also use resolved positions (same
+difference) and never touch virtual placements. Parent deletion (any case, any cause: delete,
+eviction, re-transmit) deletes its relative children, and an image whose last placement goes
+with a cascade is freed (kitty; spec "If the image … has no more placements, the image is
+deleted as well"). A re-put of the same non-zero `(i, p)` keeps the placement's identity, so
+children follow; a parent deleted and re-created does not re-adopt them. `d=i`/`d=n` with `p`
+remove that placement, virtual or not; without `p` every placement of the image, virtual
+included. Lowercase frees image data only for images the client cannot name (no `i`, no `I`);
+uppercase frees an image when it has no placement left (of any kind, scrollback included).
+
+_Relative._ Order (kitty): `EINVAL` for `U=1` with `P`; `ENOENT` for a missing image; `ENOPARENT`
+(parent image missing, or without placements, or `Q` not found); **then** `EINVAL` for a
+self-parent; then `ECYCLE`, `ETOODEEP` (8). So a self-parent naming a placement that does not
+exist yet answers `ENOPARENT` (135.C30 revised accordingly). `Q` absent or 0: kitty takes the
+first placement in its per-image hash table's iteration order, which is not a defined order
+(neither creation order nor lowest id), so there is nothing to match; freminal takes the parent
+image's **oldest** placement (lowest instance, virtual included; 136.C4). A virtual parent's
+position is the minimum row and minimum column over its placeholder cells. kitty keeps the
+placeholder cells it has rendered (its cell refs) after they scroll into the scrollback, until
+they are evicted, and takes the minimum over those. Freminal takes it over the placeholder cells
+in the snapshot's extended window, so a child whose parent's placeholders have all left that
+window is not drawn (**differs from kitty**). Reason: matching kitty means keeping rendering-
+derived state for rows after they leave the window, or scanning the whole scrollback for
+placeholder cells on every resolution (O(scrollback rows) per snapshot); the bound is cost, and
+the case only arises once the parent itself is scrolled out of view (**accepted by the user,
+2026-12-06**, as a documented difference). A child of an evicted
+non-virtual parent is deleted (kitty).
+
+_B9 and draw order (D4 revisit trigger)._ kitty's `background_opacity` applies **only to cells
+whose background is the default background**; non-default backgrounds are opaque, except colours
+listed in `transparent_background_colors` (settable by OSC 21). Draw order: default-background
+cells, logo, images below `INT32_MIN/2`, non-default backgrounds, negative-`z` images, text
+(cursor and selection are in the cell pass), `z >= 0` images. Within a layer kitty sorts by z,
+then creation order; freminal keeps the spec's "lower id" (client id; differs from kitty). This
+shows kitty's opacity handling differs from D4 (b) as ruled (which keeps explicit backgrounds
+translucent once): **reported to the orchestrator for a revisit before 136.16**.
+
+_Screen key._ `BufferType { Primary, Alternate }` (`freminal-common/src/buffer_states/buffer_type.rs`)
+keys the texture cache and animation clocks (135.C1). The snapshot carries the active screen
+only as `is_alternate_screen: bool` (`snapshot.rs:149`), a transported bool: 136.C10.
+
+#### 136.2 — Benchmarks and baseline capture
+
+Scope: `freminal-terminal-emulator/benches/buffer_benches.rs`,
+`freminal-buffer/benches/buffer_row_bench.rs` (136.C6 only), `freminal/benches/render_loop_bench.rs`
+(no change; its groups are captured), `.opencode/skills/freminal-bench-table/SKILL.md`.
+
+What:
+
+- `bench_build_snapshot_images` (buffer_benches): `clean/{0,8,64}` and
+  `text_change/{0,8,64}` visible kitty placements, plus `placeholder/1x{10x5}` (one virtual
+  placement shown through a 10 × 5 placeholder block). Built only through
+  `handle_incoming_data` bytes, so it compiles across the refactor.
+- `bench_kitty_place` (buffer_benches): 64 `a=p` puts of a stored image through
+  `handle_incoming_data` (`p=0` and `p=N` variants), timed end to end.
+- `bench_insert_text_over_images` (buffer_benches): a screenful of text written over rows
+  holding 8 placements (the text-over-image sweep path).
+- 136.C6: correct the stale comment at `buffer_row_bench.rs:556`.
+- Register the groups in the bench-table skill.
+- Capture baselines on a quiet machine, `--save-baseline before_136`, for: the new groups,
+  `build_image_verts`, `image_animation_tick`, `bench_build_snapshot`,
+  `bench_build_snapshot_with_scrollback`, `bench_parse_plain_text`, `bench_parse_kitty_apc_chunks`,
+  `bench_lf_eviction_at_capacity`, `image_store_insert_at_quota`, `render_terminal_text*`,
+  `instanced_*`. Record the table in this section.
+
+**Implemented (benches only; baseline capture pending a quiet slot).** The three groups feed
+kitty APC and CUP bytes through `handle_incoming_data` on an 80x24 emulator and assert, outside
+timing, the expected visible image cells. Their assertion helper reads
+`snapshot.visible_image_placements`, which 136.9 deletes: 136.9's scope includes switching that
+helper (`freminal-terminal-emulator/benches/buffer_benches.rs`, `assert_image_cells` and
+`visible_image_cells`) to the placement list.
+
+**Baseline captured (2026-12-06, 14:30–14:35, at `b63d2343`).** Tasks 137 and 155 paused; before
+every group the CPU quiet test passed (PSI `some avg10` < 2.00 and `vmstat` idle ≥ 90%; all 13
+checks passed first time, PSI 0.00, idle 95–96%); prebuilt bench binaries;
+`systemd-inhibit --what=sleep:idle`; `cargo bench -p <crate> --bench <bench> -- '<group regex>'
+--save-baseline before_136`. Clean snapshots with images cost 5–20x the image-free clean path
+(`clean/64` 2.56 µs against `clean/0` 131 ns) because the per-cell placement vector is rebuilt
+on every snapshot.
+
+| Benchmark                                                                         | `before_136` (mean, 95% CI)      |
+| --------------------------------------------------------------------------------- | -------------------------------- |
+| `bench_build_snapshot_images/clean/0`                                             | 131.19 ns [130.78 ns, 131.48 ns] |
+| `bench_build_snapshot_images/text_change/0`                                       | 1.1415 µs [1.1401 µs, 1.1430 µs] |
+| `bench_build_snapshot_images/clean/8`                                             | 728.38 ns [727.42 ns, 729.34 ns] |
+| `bench_build_snapshot_images/text_change/8`                                       | 4.7906 µs [4.7887 µs, 4.7941 µs] |
+| `bench_build_snapshot_images/clean/64`                                            | 2.5558 µs [2.5486 µs, 2.5649 µs] |
+| `bench_build_snapshot_images/text_change/64`                                      | 5.9908 µs [5.9797 µs, 6.0023 µs] |
+| `bench_build_snapshot_images/placeholder/1x10x5`                                  | 5.1687 µs [5.1655 µs, 5.1716 µs] |
+| `bench_kitty_place/p0`                                                            | 39.359 µs [38.354 µs, 40.012 µs] |
+| `bench_kitty_place/pN`                                                            | 49.582 µs [48.939 µs, 50.048 µs] |
+| `bench_insert_text_over_images/full_screen_8_placements`                          | 47.233 µs [42.114 µs, 50.788 µs] |
+| `bench_build_snapshot/build_snapshot_80x24_dirty`                                 | 21.378 µs [20.995 µs, 21.537 µs] |
+| `bench_build_snapshot/build_snapshot_80x24_clean`                                 | 126.09 ns [125.93 ns, 126.41 ns] |
+| `bench_build_snapshot/build_snapshot_80x24_partial_dirty`                         | 20.041 µs [19.435 µs, 20.294 µs] |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_cjk`                             | 22.566 µs [21.118 µs, 23.150 µs] |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_combining`                       | 18.164 µs [16.667 µs, 18.752 µs] |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_emoji_zwj_flags`                 | 18.259 µs [16.585 µs, 19.010 µs] |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_mixed`                           | 26.455 µs [25.295 µs, 26.927 µs] |
+| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_dirty`              | 6.9741 ms [6.8877 ms, 7.0860 ms] |
+| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_clean`              | 126.21 ns [126.07 ns, 126.43 ns] |
+| `bench_parse_plain_text/parser_push/4096`                                         | 17.281 µs [17.150 µs, 17.376 µs] |
+| `bench_parse_plain_text/parser_push_cjk/3960`                                     | 17.363 µs [17.291 µs, 17.451 µs] |
+| `bench_parse_plain_text/parser_push_combining/4028`                               | 19.491 µs [19.447 µs, 19.539 µs] |
+| `bench_parse_plain_text/parser_push_emoji_zwj_flags/4050`                         | 19.927 µs [19.891 µs, 19.992 µs] |
+| `bench_parse_plain_text/parser_push_mixed/3920`                                   | 18.353 µs [18.301 µs, 18.396 µs] |
+| `bench_parse_kitty_apc_chunks/parser_push/65904`                                  | 327.03 µs [326.28 µs, 328.28 µs] |
+| `bench_lf_eviction_at_capacity/plain`                                             | 198.38 µs [197.09 µs, 199.49 µs] |
+| `bench_lf_eviction_at_capacity/compressed`                                        | 137.69 µs [135.28 µs, 141.17 µs] |
+| `bench_lf_eviction_at_capacity/prompts`                                           | 206.27 µs [203.59 µs, 208.24 µs] |
+| `bench_lf_eviction_at_capacity/image`                                             | 213.12 µs [207.78 µs, 218.92 µs] |
+| `image_store_insert_at_quota`                                                     | 24.758 µs [23.566 µs, 25.566 µs] |
+| `build_image_verts/8_images_4x4_cells`                                            | 1.9113 µs [1.9038 µs, 1.9192 µs] |
+| `image_animation_tick/tick_8_images_10_frames`                                    | 318.98 ns [313.59 ns, 321.17 ns] |
+| `render_terminal_text/feed_data_incremental/100_lines`                            | 141.56 µs [140.92 µs, 141.99 µs] |
+| `render_terminal_text/feed_data_incremental/1000_lines`                           | 1.4543 ms [1.4486 ms, 1.4572 ms] |
+| `render_terminal_text_ansi_heavy/feed_data_ansi_heavy/24_lines`                   | 173.78 µs [173.07 µs, 174.90 µs] |
+| `render_terminal_text_ansi_heavy/feed_data_ansi_heavy/240_lines`                  | 1.6873 ms [1.6835 ms, 1.6932 ms] |
+| `render_terminal_text_bursty/feed_data_bursty_5_rounds`                           | 552.27 µs [550.65 µs, 553.66 µs] |
+| `render_terminal_text_snapshot/build_snapshot_after_ansi_feed`                    | 24.127 µs [21.032 µs, 25.589 µs] |
+| `render_terminal_text_snapshot/build_snapshot_after_feed_cjk`                     | 45.572 µs [43.595 µs, 46.448 µs] |
+| `render_terminal_text_snapshot/build_snapshot_after_feed_combining`               | 39.485 µs [37.734 µs, 40.219 µs] |
+| `render_terminal_text_snapshot/build_snapshot_after_feed_emoji_zwj_flags`         | 42.706 µs [40.985 µs, 43.446 µs] |
+| `render_terminal_text_snapshot/build_snapshot_after_feed_mixed`                   | 47.422 µs [45.800 µs, 48.064 µs] |
+| `render_terminal_text_arcswap/store_and_load`                                     | 38.665 ns [38.566 ns, 38.749 ns] |
+| `render_terminal_text_arcswap/load_only`                                          | 8.7377 ns [8.7249 ns, 8.7506 ns] |
+| `instanced_bg/build_bg_instances/80x24`                                           | 53.689 ns [53.537 ns, 53.917 ns] |
+| `instanced_bg/build_bg_instances/200x50`                                          | 97.869 ns [96.378 ns, 98.770 ns] |
+| `instanced_bg_decorated/build_bg_instances/80x24`                                 | 17.030 µs [17.000 µs, 17.080 µs] |
+| `instanced_bg_decorated/build_bg_instances/200x50`                                | 91.652 µs [91.533 µs, 91.861 µs] |
+| `instanced_bg_decorated_dhl/build_bg_instances/80x24`                             | 23.958 µs [23.879 µs, 24.044 µs] |
+| `instanced_bg_decorated_dhl/build_bg_instances/200x50`                            | 128.12 µs [127.64 µs, 128.85 µs] |
+| `instanced_fg/build_fg_instances/80x24`                                           | 772.69 µs [769.65 µs, 774.79 µs] |
+| `instanced_fg/build_fg_instances/200x50`                                          | 899.83 µs [895.61 µs, 909.45 µs] |
+| `instanced_bg_indexed/build_bg_instances/80x24`                                   | 3.9430 µs [3.9305 µs, 3.9528 µs] |
+| `instanced_bg_indexed/build_bg_instances/200x50`                                  | 19.508 µs [19.482 µs, 19.541 µs] |
+| `instanced_fg_indexed/build_fg_instances/80x24`                                   | 1.7671 ms [1.7638 ms, 1.7719 ms] |
+| `instanced_fg_indexed/build_fg_instances/200x50`                                  | 1.9453 ms [1.9425 ms, 1.9516 ms] |
+| `instanced_bg_partial_dirty/build_bg_instances_all_rows/200x50`                   | 92.460 ns [92.292 ns, 92.728 ns] |
+| `instanced_bg_partial_dirty/build_bg_instances_one_row/200x50`                    | 9.5898 ns [9.5820 ns, 9.5995 ns] |
+| `instanced_bg_partial_dirty/build_bg_instances_all_rows/200x50_sparse_10_percent` | 4.2253 µs [4.1963 µs, 4.2581 µs] |
+| `instanced_bg_partial_dirty/build_bg_instances_one_row/200x50_sparse_10_percent`  | 86.583 ns [86.219 ns, 87.487 ns] |
+| `instanced_bg_partial_dirty/build_bg_instances_all_rows/200x50_dense_100_percent` | 17.962 µs [17.920 µs, 18.033 µs] |
+| `instanced_bg_partial_dirty/build_bg_instances_one_row/200x50_dense_100_percent`  | 353.86 ns [353.28 ns, 354.82 ns] |
+| `instanced_fg_partial_dirty/build_fg_instances_all_rows/200x50`                   | 166.45 µs [166.15 µs, 166.82 µs] |
+| `instanced_fg_partial_dirty/build_fg_instances_one_row/200x50`                    | 3.3128 µs [3.3012 µs, 3.3276 µs] |
+| `instanced_fg_atlas_rasterization/build_fg_instances_cold_atlas/200x50`           | 962.29 µs [956.84 µs, 966.12 µs] |
+
+Verification adds `cargo bench --no-run --all`. Gate rule for 136.20 (user's rule, restated by the
+orchestrator 2026-12-07): **5% on every hot path, confirmed on a re-run**. The image paths that
+run per frame or per snapshot (`bench_build_snapshot_images`, `build_image_verts`,
+`image_animation_tick`) are hot paths, as are the unscaled text path (`bench_parse_plain_text`,
+`bench_build_snapshot*`, `render_terminal_text*`, `instanced_*`). Noisy rows are reported with
+their confidence intervals.
+
+#### 136.3 — Placement types
+
+Scope: new `B/placement_store.rs`, `B/lib.rs` (module), `T/lib.rs` (re-exports).
+
+What: the types in "Design" with their unit tests, and `PlacementStore` with: insert (replacing
+the same non-zero `PlacementKey` in place, keeping its `PlacementInstance` so relative children
+follow; unnamed placements coexist), remove by instance, by key, by
+image id, by number set; virtual insert/remove; lookups; `resolve()` following relative
+anchors (depth bounded by the existing `MAX_RELATIVE_PLACEMENT_DEPTH`; a dangling parent
+resolves to nothing); the caps and over-cap policy from D3; generation stamping. No caller yet.
+
+Tests: each operation; the cap and one past it; resolution of a chain of 8; a cycle cannot be
+inserted (the store refuses; the handler maps it to `ECYCLE` in 136.11).
+
+**Done.** `freminal-buffer/src/placement_store.rs` (types, caps, `PlacementStore`), re-exported by
+the emulator; no caller. Choices made in implementation: eviction never picks the inserted
+placement's ancestors (evicting one would cascade-remove the new placement); `update` validates a
+changed anchor and leaves the placement untouched on refusal; resolution walks at most
+`MAX_RELATIVE_PLACEMENT_DEPTH + 1` hops (the handler enforces `ETOODEEP`). Review fix: cascade
+removal builds a parent-to-children index once per call instead of rescanning per removal.
+
+#### 136.4 — The store in `Buffer`; lifecycle (dual-write)
+
+Scope: `B/buffer/mod.rs` (fields), `B/buffer/images.rs`, `B/buffer/eviction.rs`,
+`B/buffer/lifecycle.rs`, `B/buffer/resize_and_alt.rs` (park, swap, `?1049` clear), and their
+tests.
+
+What: `Buffer` owns a `PlacementStore` per screen. `place_image`, `place_image_fixed_origin`
+and `place_image_at` also record a `Placement` (absolute anchor at the origin row number) and
+return its instance; the existing `clear_image_*` helpers also remove the matching
+placements. Eviction drops placements whose last covered row falls below `row_base`; RIS and
+the `?1049` clear empty the store; parking moves it with the screen. Cells are still stamped.
+`debug_assert_invariants` checks that every stamped instance has a placement.
+
+Tests: store contents after place, clear, eviction at capacity, RIS, park and switch, `?1049`.
+
+**Done.** `Buffer::placements` (and `ParkedScreen::placements`) travel with the image store; the
+three place functions record under the cells' instance (a named re-put removes the old placement
+first, so the instances stay equal); the kitty delete helpers remove the placements whose cells
+they clear (by id, key, number or z where that is the meaning); text and ED 0/1, EL, ECH, ICH,
+DCH leave the store alone; ED 2 removes placements not wholly in the scrollback; eviction,
+RIS, `?1049` and reflow (`map_start`) maintain it. Also: freeing an unreferenced sixel/iTerm2
+image removes its placements. No stamped-instance invariant: the cap can evict a placement whose
+cells remain in this phase. Note for 136.13: the cell-driven delete helpers (`d=a`, positional
+targets) find placements through their cells, so a kitty placement whose cells text has
+overwritten is not found by them until 136.13 makes every target geometric on the store.
+
+#### 136.5 — Virtual placements onto the store
+
+**Re-scoped by the task lead (2026-12-06), before implementation.** Moving the handler's
+`real_placements` map now would need its parent links, which the store only represents as
+following anchors (136.11's behaviour); keeping behaviour unchanged here means keeping that map
+until 136.11. So 136.5 moves the **virtual** placements only, and 136.11 deletes
+`real_placements` and `placement_prune_base` when relative anchors become real.
+
+Scope: `GK`, `MOD` (the `virtual_placements` field, its accessors, `handle_placeholder_char`'s
+lookup), `T/terminal_handler/reset.rs`, `T/terminal_handler/scroll_ops.rs`,
+`freminal-common/src/buffer_states/unicode_placeholder.rs` (its `VirtualPlacement` is deleted),
+`B/buffer/images.rs` (Buffer methods for virtual placements), and tests.
+
+What: delete `TerminalHandler::virtual_placements`; register, look up and remove virtual
+placements through new `Buffer` methods over the active `PlacementStore` (the store's virtual
+cap and replace-in-place rules apply). The placeholder lookup uses `PlacementStore::virtual_for`,
+so it follows the 136.1 rule now: underline id 0 takes the image's most recent virtual placement,
+a non-zero id matches exactly with no fallback to `(id, 0)`; tests pinning the old fallback are
+rewritten. Everything else is unchanged; the alternate-screen and RIS clears are the buffer's.
+
+**Done.** `TerminalHandler::virtual_placements` and the common crate's `VirtualPlacement` are gone;
+`Buffer::register_virtual_placement`, `virtual_placement_for`, `virtual_placement_on_screen` (the
+parked-screen prune needs it), `has_virtual_placements`, `remove_virtual_placements_of_image` and
+`remove_all_virtual_placements` front the store. Each handler clear of the virtual map was checked
+against a buffer clear of the same store (`?1049`, `?1047`, RIS). No existing test pinned the old
+lookup fallback; four tests pin the new rule. Behaviour changes, from the store's rules: unnamed
+virtual registrations now coexist (underline id 0 takes the newest), a named re-registration keeps
+its instance, and `resolve_kitty_parent_key` with `Q=0` can now pick a named virtual parent
+(136.11 replaces that lookup with the 136.1 rule).
+
+#### 136.6 — Row movement: reflow and margin scrolling
+
+Scope: `B/placement_store.rs` (the `RowClip` type and field), `B/buffer/images.rs`,
+`B/buffer/resize_and_alt.rs` (reflow), `B/buffer/scroll.rs`, `B/buffer/lines.rs`, struct-literal
+sites of `Placement` / `ResolvedPlacement`, and tests.
+
+What (136.1 "Scrolling" and "Reflow", D2 fallback (a), D6):
+
+- `RowClip { top: u32, bottom: u32 }` on `Placement` and `ResolvedPlacement` (default zero); the
+  covered rows are `origin + top .. origin + rows - bottom`; a placement whose clip reaches its
+  height is deleted.
+- Reflow: an absolute origin follows its origin **cell** through `ReflowRemap::map_cell` (row and
+  column), replacing 136.4's `map_start`; the size is unchanged (clipped at the right edge when
+  drawn). The cell-side "image lines are not rewrapped" special case stays until 136.15 (sixel and
+  iTerm2 still draw from cells until then); 136.15 removes it and `OldRowMeta.new_row`.
+- Index-up and index-down with margins (LF/IND at the bottom margin, RI at the top margin, SU,
+  SD, inside DECSTBM, and inside the DECLRMM columns when set): placements entirely inside the
+  page area move by the scroll; one moved wholly outside is deleted; one moved partly outside
+  gains a permanent `RowClip`; others are untouched.
+- Without margins: scrolling up already moves placements (rows carry `RowNumber`s); scrolling down
+  (RI at the top, SD) moves every placement that touches the screen down by the scroll, keeping
+  one pushed wholly below the screen (kitty).
+- IL and DL never move placements (kitty). The shared row-shift helpers serve both IL/DL and the
+  index commands, so the placement move lives in the index-command entry points, not in them.
+
+Tests (`freminal-row-addressing`): narrowing and widening reflow keep the origin on its cell;
+eviction at full capacity; ED 3, RIS, other screen; SU/SD/IND/RI with DECSTBM inside, straddling
+and outside; a partial move clips and a second scroll clips further; a wholly-out move deletes;
+DECLRMM columns (a placement crossing the left margin does not move); IL/DL leave placements; SD
+without margins keeps a placement pushed below the screen and LF brings it back.
+
+**Done.** `RowClip` on `Placement`/`ResolvedPlacement`; reflow follows the origin cell
+(`map_cell`); placements move in `scroll_region_up_primary`, `scroll_region_down_primary`,
+`scroll_region_up_n`/`scroll_region_down_n` (SU/SD), the alternate-screen LF/RI branches and the
+autowrap scrolls (which scroll the region exactly as LF at the bottom margin does); IL/DL and the
+shared row-shift helpers are not hooked. "Margins active" includes DECLRMM only when its margins
+are narrower than the screen. Review fix: full-screen up-scrolls that shift text between fixed
+slots (SU, the alternate LF) discard the line leaving the top instead of adding it to the
+scrollback, so a placement moved off the top is clipped or removed on both screens (kitty keeps
+it, because its SU adds the line to the scrollback; freminal's does not). The primary LF push
+path leaves the store untouched (rows carry their numbers).
+
+#### 136.7 — Per-placement size; `c`/`r` aspect derivation
+
+Scope: `B/image_store.rs` (`InlineImage` loses `display_cols`, `display_rows`, `size_mode`;
+`ImageSizeMode` gains the one-axis modes), `B/buffer/images.rs` (`PlaceImageRequest` carries the
+size), `GK` (`apply_put_display_overrides`, `compute_display_size_from_pixels`, the virtual-size
+computation), `graphics_sixel.rs`, `graphics_iterm2.rs`,
+`freminal/src/gui/renderer/image_geometry.rs` (the one-axis modes), struct-literal sites (benches,
+tests).
+
+What (136.1 "`c`/`r`" binding, `freminal-numeric-conversions` for every pixel computation):
+
+- The size lives on the placement (`PlacementSize`); `a=p` and `a=T` never rewrite the stored
+  image; sixel and iTerm2 pass their size in the request. Two placements of one image with
+  different sizes coexist.
+- `ImageSizeMode` becomes `NativePixels` (neither `c` nor `r`), `ExplicitCells` (both: stretch),
+  `ExplicitRows` (only `r`: drawn `r × cell height` tall, width from the source aspect ratio) and
+  `ExplicitColumns` (only `c`: mirror).
+- Footprint in cells (cursor movement, deletes, damage): from the source rectangle after the crop;
+  only `r` → `cols = ceil(r × cell_h × crop_w / crop_h / cell_w)`; only `c` → `rows =
+  ceil(c × cell_w × crop_h / crop_w / cell_h)`; neither → `ceil(crop px / cell px)` per axis. The
+  `X`/`Y` offset is added to a derived or natural axis before the ceiling, never to an explicit
+  `c`/`r` (spec sentence; differs from kitty). Clamps as today.
+- A virtual placement's size: each missing axis from `ceil(image px / cell px)` independently,
+  ignoring crop and offset (136.1 "Placeholders").
+- The renderer draws the one-axis modes at their aspect-correct pixel size anchored at the origin
+  cell (the footprint may be a fraction of a cell larger).
+
+Tests: two sizes of one image; `c` only, `r` only, each with a crop and with an offset; a
+non-square image's derived axis; re-put changes only its own placement; a virtual placement with
+only `c`; the renderer's one-axis quads.
+
+**Done.** `InlineImage` has no size; `PlaceImageRequest.size`; the pure sizing in new
+`T/terminal_handler/kitty_placement_size.rs` (`kitty_placement_size`,
+`kitty_virtual_placement_size`; u128 saturating arithmetic; cell size held to at least 1) and the
+handler's `kitty_display_size`; the renderer draws `ExplicitRows`/`ExplicitColumns` at their
+aspect-correct size. Review fixes: `c=0`/`r=0` mean "not specified" (spec default 0), and the
+sizing moved out of `GK`. Behaviour change by design: `a=p` without `c`/`r` sizes from its own
+crop, offset and the current cell size instead of reusing the transmit-time cell count. New
+cleanup: 136.C14.
+
+#### 136.8 — Snapshot placement list and row basis
+
+**Execution order revised by the task lead (2026-12-06), before 136.7.** 136.7 removes the size
+from `InlineImage`, which today's per-cell renderer path needs (`vertex.rs` reads
+`display_cols`/`display_rows` for UVs), so it runs after the GUI switch. Placeholders and
+virtual-parent relatives exist only as cells (or snapshot-time injection) until 136.12 and
+136.11, so the GUI switches to the list only once they are list entries. Order from here:
+136.8, 136.11, 136.12 (a then b), 136.9, 136.7, 136.10, 136.13, 136.14, 136.15, 136.16 onward. The
+per-cell vector stays in the snapshot, unchanged, until 136.9. 136.C7 (the `frames` deep clone)
+moves to 136.18: fixing it changes the GUI's image-map type and the image store's ownership,
+which is its own change with its own measurement.
+
+Scope: `B/buffer/flatten.rs` (`RowRenderBasis`, the merge cache), `B/buffer/images.rs`
+(a generation-cached resolved list), `B/buffer/scroll.rs` (`has_visible_images`),
+`T/interface.rs` (`build_snapshot`, `collect_visible_images`), `T/snapshot.rs`, `MOD` (the
+handler pass-throughs), and tests.
+
+What:
+
+- `TerminalSnapshot::image_placements: Arc<[ResolvedPlacement]>`: the active store's resolved
+  placements whose covered rows intersect the extended window (`window_extra_rows` included),
+  creation order, cached behind `(PlacementsGeneration, window start RowNumber, window rows)`.
+  Relative-to-virtual anchors resolve to nothing for now (136.11 supplies their origins).
+- `snapshot.images` holds every image referenced by a visible cell **or** a list entry.
+- The row basis: `RowRenderBasis` gains the per-row placement marks `(instance, revision,
+  origin_row, origin_col, size, clip)` of every list entry covering the row (its covered rows,
+  plus one row below when a `Y` sub-cell offset is set), computed per merge from the cached list,
+  never stored in the per-row cache. A `PlacementsGeneration` change since the last merge makes
+  the visible window dirty, so a placement-only change re-runs the merge and bumps exactly the
+  rows whose marks changed. `debug_verify_epochs` covers the new component.
+- 136.C2: the image gate covers the extended window.
+
+Tests: list contents with scrollback, extra rows, both screens; a cache hit when nothing changed;
+an epoch bump on every covered row (old and new) for a placement-only change (move by a margin
+scroll, z, crop, clip, delete), with no bump for other rows; an image visible only in the extra
+rows reaches the snapshot. Benchmark: none here (the gate is 136.20).
+
+**Done.** `TerminalSnapshot::image_placements` (cached in the emulator behind generation, window
+start and window rows, like the command blocks; the resolved list is computed uncached by the
+buffer, only when the store is non-empty); `snapshot.images` includes listed images; the row
+basis compares per-row placement marks, held in the merge cache. A generation change makes the
+window dirty, disables the no-op fast path and forces `carried_prefix` to 0 so reused-prefix rows
+are compared. One helper (`resolved_touched_rows`: covered rows after the clip, plus the spill row
+for a `Y` offset) defines a placement's extent for both the list and the marks (review fix: they
+first disagreed on the spill row). 136.C2 closed (`has_visible_images` takes `extra_rows`). The
+tests fail with each mechanism disabled.
+
+#### 136.9 — GUI: placement list, three layers, keying
+
+Scope: `freminal/src/gui/renderer/vertex.rs` (`build_image_verts`), `gpu.rs` (draw passes,
+`FrameDrawInputs`, `CursorOnlyDrawInputs`, `image_textures`), `headless.rs`,
+`freminal/src/gui/terminal/widget.rs` (call sites, row translation, `snap_images`),
+`freminal/src/gui/view_state.rs` (animation clocks), `freminal/benches/render_loop_bench.rs`
+(`build_image_verts` input), `T/snapshot.rs` (delete `visible_image_placements`), and tests.
+
+What: `build_image_verts(&[SnapshotPlacement], images, row_map, …)` emits one quad per entry
+into three draw-order ranges, sorted `(z, image_id, instance)`; quads translate through the
+same snapshot-to-screen row map as text (136.C1). The draw order in "Design" in both paths.
+Texture cache and animation clocks keyed by `(BufferType, image id)` (135.C1), read from a
+new `TerminalSnapshot::active_screen: BufferType` that replaces `is_alternate_screen` and its
+readers (136.C10; scope extends to those reader files). The
+`build_image_verts` bench keeps its 8 × 4 × 4 workload in the new shape.
+
+Tests: draw order per layer (recording harness call order); equal-z tie by id; row
+translation under folds and extra rows; a screen switch between same-id animated images keeps
+each clock; pixel-harness tests for an image under text, under backgrounds and over text.
+Verification adds `cargo xtask check-gl-pixel`.
+
+**Split by the task lead (2026-12-07), before implementation**, into three commits, each green:
+
+- **136.9a — Geometry from the lists.** `build_image_verts` reads `image_placements` and
+  `image_placeholder_runs` instead of the per-cell vector; the per-cell vector, its buffer
+  rasterization, `has_visible_images`' cell scan where nothing else needs it, and
+  `inject_virtual_parent_relatives` are deleted (136.C9). Quads keep today's single pass after the
+  glyphs. Geometry per entry: origin cell to pixels through the GUI's snapshot-to-screen row
+  mapping (136.C1); an explicit size fills `cols × rows` cells, a native size draws the source
+  rectangle at its pixel size; `RowClip` cuts its rows from the top and bottom (UVs cut in
+  proportion); `subcell_offset` translates; every quad is clipped on the CPU to the pane's cell
+  grid (UVs adjusted), since a quad may reach past the grid's right or bottom edge. Runs: the
+  contain fit of the image in the virtual rectangle (`virtual_size` cells), centred, and the run's
+  tile slice of it (136.12 design). Sort key `(z, image_id, instance)`, runs at `z = -1`. The two
+  benches move to the new inputs (the `build_image_verts` workload stays 8 placements of 4 × 4
+  cells; the buffer_benches helper counts list entries).
+- **136.9b — Three passes.** `ImageDrawEntry` carries its `ImageLayer`; the draw order is
+  partitioned by layer; `draw_images` draws one range; both draw paths draw the three ranges at
+  the "Design" positions. Headless and the pixel harness gain enough image support for one image
+  quad; pixel tests for an image under backgrounds, under text and over text; recording-harness
+  call-order tests.
+- **136.9c — Screen keying.** `TerminalSnapshot::active_screen: BufferType` replaces
+  `is_alternate_screen` and its readers (136.C10); the texture cache and the animation clocks are
+  keyed by `(BufferType, image id)` (135.C1), with the screen-switch test.
+
+**136.9a done.** New `freminal/src/gui/renderer/image_geometry.rs` (`build_image_verts` over an
+`ImageVertsInput` of the two lists, the images, `ScreenRows` and a `CellGrid`; 33 geometry tests);
+the row mapping is `FoldLayout`'s, exposed as `snapshot_to_screen` (signed, so a placement starting
+above the window is positioned and clipped). Native size draws the source rectangle at its pixel
+size as before; a `RowClip` cuts 1:1. A placement split by a fold draws only the contiguous part
+from its first shown row (documented limitation; pinned). Deleted: the per-cell vector, the buffer
+raster, `has_visible_images` (the image map comes from the lists), `inject_virtual_parent_relatives`
+(136.C9) and `signed_cell_offset`. Text over a kitty image no longer hides it on screen (the stamps
+no longer feed rendering). One draw call per placeholder run. 136.C1, 136.C9 closed.
+
+**136.9b done.** `ImageDrawEntry.layer` and `ImageLayerRanges` (the sorted order is already
+partitioned, since layers are monotonic in z); `draw_images` draws one `ImagePass`; a new
+`draw_pane_layers` holds the layer sequence once for both the full and the cursor-only paths
+(base fill, background image, below-background images, cell backgrounds, below-text images,
+decorations, glyphs, above-text images). Headless gained `SyntheticImage` (solid-colour 1×1
+textures through the real `build_image_verts`); call-order tests and pixel tests for each layer
+(run with `nix develop .#gl-pixel --command bash -c 'FREMINAL_REQUIRE_GL=1 xvfb-run -a cargo test
+-p freminal --features gl-pixel pixel_harness'`, 41 passed); a mutation drawing below-text images
+before the backgrounds fails five of them.
+
+**136.9c done.** `TerminalSnapshot::active_screen: BufferType` replaces `is_alternate_screen`
+(readers updated; `BufferType` now derives `Hash`); one `ImageKey { screen, id }` keys the texture
+cache, the animation clocks and the pixel-pointer map. A screen switch drops the other screen's
+textures and clocks (the cache holds one screen's at a time), uploads the same id afresh, starts
+a fresh clock, and still fires `image_pixels_changed`. The emulator's private
+`previous_was_alternate` became `previous_screen: BufferType`. 135.C1 and 136.C10 closed.
+
+#### 136.10 — Cursor after a placement; room below
+
+Scope: `B/buffer/images.rs` (`park_cursor_below_image`, room-making), `GK` (`C=1`),
+`graphics_sixel.rs` / `graphics_iterm2.rs` only if D5 applies to them (136.1 states whether
+it does), and tests.
+
+What: D5's rule; room is made by scrolling the scroll region (DECSTBM-aware) by the overflow
+(131.C5). The `Inline` mid-screen pre-clear (B1's sibling) is gone here for placement; any
+remaining pre-clear call is deleted.
+
+Tests (rewritten): `place_image_moves_cursor_below_image`,
+`place_image_at_buffer_tail_leaves_blank_row_so_next_text_write_does_not_destroy_it`,
+`place_image_scrolls_when_image_exceeds_visible_area`, `image_alt_screen_tests.rs`; new: inside
+DECSTBM margins, at the right edge, `C=1`.
+
+**Parameters (task lead, before implementation; 136.1 "Cursor" and D5 binding).**
+
+- Kitty only. D5 is the kitty spec's rule; sixel and iTerm2 keep today's cursor rule (column 0 of
+  the row below the image), which their own protocols define (136.1 did not find them in scope of
+  D5).
+- Kitty, `C=0`, not relative: the cursor goes to `x = origin_col + cols`, `y = origin_row + rows`
+  (footprint cells). If `x` is past the last column, `x = 0` on that row. If `y` lies below the
+  bottom margin and the cursor started inside the scroll region, the region scrolls up by the
+  overshoot first (placements move per 136.6) and the cursor ends on the bottom margin; if the
+  cursor started outside the region (or there are no margins), the screen scrolls (line feeds at
+  the bottom of the screen: scrollback on the primary, discarded rows on the alternate) and the
+  cursor ends on the last row. Room is made before the image is stamped, so the placement is
+  recorded at its final row.
+- No pre-clear outside the new image's own rectangle, for any protocol (the "every row below"
+  clear is deleted). Inside its rectangle a kitty image removes nothing; a sixel or iTerm2 image
+  deletes the sixel or iTerm2 placements whose cells it overwrites, whole (the D1 policy, as
+  today inside the rectangle).
+
+**Done.** `PlacementCursor { AfterRectangle, BelowImage, Unmoved, RestoreAfterPlacing }` passed to
+`Buffer::place_image_with_cursor` (`place_image` keeps meaning `BelowImage`; a request field would
+have touched the benches and ten out-of-scope test files). Kitty `C=0` uses the spec rule with
+room made before stamping (region scroll through the SU path when the cursor started inside a
+narrowed region, ending on the bottom margin; otherwise line-feed growth); kitty `C=1` makes no
+room at all (review fix: kitty scrolls only as a result of moving the cursor), the placement is
+recorded at the cursor row with its full size and clipped when drawn; iTerm2 `doNotMoveCursor`
+keeps today's flow (`RestoreAfterPlacing`); sixel keeps `BelowImage`. The "every row below" clear
+is gone; a sixel or iTerm2 image deletes the sixel or iTerm2 placements it overlaps, whole (a
+partly overwritten sixel is now deleted whole: one test rewritten). 131.C5 closed.
+
+#### 136.11 — Relative placements follow their parent
+
+Scope: `GK` (`handle_kitty_relative_placement` and helpers, the `real_placements` users),
+`B/placement_store.rs`, `B/buffer/images.rs` (`place_image_at` callers), `MOD`
+(`real_placements`, `placement_prune_base`, `RealPlacement` and
+`inject_virtual_parent_relatives` deleted), `T/terminal_handler/reset.rs`, and tests.
+
+What: children are `RelativeToPlacement` / `RelativeToVirtual` anchors resolved at flatten
+time, so they follow a moved or re-put parent; re-putting a child replaces it (no stale
+cells); validation order per 136.1 (`EINVAL` for `U=1` with `P`, `ENOENT`, `ENOPARENT`,
+then `EINVAL` for a self-parent (135.C30), `ECYCLE`, `ETOODEEP`); `Q=0` resolves deterministically per 136.1 (136.C4); a
+virtual parent's position follows 136.1 item 8.
+
+Tests: parent moved, re-put, scrolled, reflowed; child re-put; self-parent `EINVAL`; chain of
+8 and 9; virtual parent partly scrolled off.
+
+**Parameters (task lead, before implementation).** The GUI still draws from cells until 136.9,
+so the cell side stays in step: a child is still stamped once at its position at creation (and
+its old cells are cleared when it is re-put or its parent's removal cascades to it), while the
+store holds the real anchor. `inject_virtual_parent_relatives` stays for the per-cell vector
+until 136.9 deletes that vector, rewritten to read the store's `RelativeToVirtual` placements
+(136.C9 closes in 136.9). A virtual parent's origin comes, until 136.12, from the image cells in
+the window carrying the parent's image id (and placement id when non-zero), minimum row and
+minimum column, through one buffer resolution function shared by the snapshot list and the row
+basis. `Q` absent or 0 names the parent image's oldest placement or virtual placement (lowest
+instance). Cascade-deleting a child no longer goes through the handler: every store removal
+returns its cascaded children and the buffer clears their cells. Freeing an image left without
+placements after a cascade is 136.13's.
+
+**Done.** The handler's `RealPlacement` bookkeeping (map, prune base, ancestor chain, cascades,
+reflow remap, prunes) is deleted; relative children are `RelativeToPlacement` /
+`RelativeToVirtual` store anchors inserted through `Buffer::place_relative_image` (validates in
+the store, keeps a named key's instance, clears the old cells, stamps once at the resolved
+position); every store removal clears the cells of the children it cascaded; one
+`Buffer::resolve_placements` serves the snapshot list and the row basis (virtual parents from
+window image cells until 136.12). Validation order per 136.1 with a new
+`KittyGraphicsError::RelativePlacementSelfParent` (`EINVAL`, approved scope extension); the depth
+boundary is unchanged (root plus 8 links accepted, the 9th `ETOODEEP`). A named absolute re-put
+also keeps its instance now. `finish_output_batch` became empty and was deleted with its call
+(clippy refuses an empty `&mut self` hook). Two cleanup entries: 136.C11, 136.C12.
+
+#### 136.12 — Unicode placeholders as text
+
+**Split by the task lead (2026-12-07), before implementation**, into 136.12a (resolution from text,
+transport) and 136.12b (the handler stops stamping; text storage; glyph). Each leaves the suite
+green: after 136.12a, placeholder cells are still stamped, so the text resolver finds none and
+nothing changes; 136.12b switches the input side.
+
+**Design parameters (binding).** The contain fit and a missing virtual axis need the cell's pixel
+size, which only the handler and the GUI know. So the transport carries tiles, not pixel crops:
+`PlaceholderRun { image_id, virtual_instance, origin_row: RowNumber, origin_col: u32, len: u32,
+tile_row: u32, tile_col: u32, virtual_size: (u32, u32) }` (the virtual placement's columns and rows
+as the handler computed them at registration, which already covers a missing `c`/`r` from the
+image size and the cell size), in `TerminalSnapshot::image_placeholder_runs: Arc<[PlaceholderRun]>`;
+always `BelowText`. The GUI (136.9) computes the contain-fit slice per run. Until 136.9 the
+runs are rasterized into the per-cell vector exactly as stamping produced it (tile row and column
+per cell, the virtual placement's instance), so the GUI is unchanged. A run is a maximal sequence
+of resolved placeholder cells on one row with the same image, virtual placement and tile row and
+consecutive tile columns.
+
+Resolution per row (pure, in `freminal-common/src/buffer_states/unicode_placeholder.rs`): a cell
+whose cluster starts with U+10EEEE decodes its foreground colour (SGR 30–37 and 90–97 as ids 0–15,
+`38;5;N` as N, truecolour as 24 bits, default 0), its underline colour (placement id, same rules),
+and its diacritics positionally (row, column, high byte; a mark outside the table leaves only that
+slot unknown; marks after the third are ignored). Missing values inherit from the cell immediately
+to the left when it is a placeholder, under the spec's three rules; otherwise they start at 0. The
+image id is `low 24 bits | (high byte) << 24` (the table index is the value). The virtual placement
+is `PlacementStore::virtual_for(image_id, placement_id)`; none draws nothing.
+
+#### 136.12a — Placeholder resolution from text, and its transport
+
+Scope: `freminal-common/src/buffer_states/unicode_placeholder.rs` (the pure row resolver),
+`B/placement_store.rs` (`PlaceholderRun`), `B/buffer/flatten.rs` (resolved tiles cached per row in
+`RowCacheEntry`; runs and their marks per merge), `B/buffer/images.rs` (runs, virtual-parent origins
+from runs, rasterizing runs into the per-cell vector), `B/buffer/scroll.rs`, `T/interface.rs` (the
+list caches also invalidate on a merge that produced new row epochs; `snapshot.images` includes run
+images), `T/snapshot.rs`, `T/lib.rs` (re-export), and tests.
+
+What: the resolver, runs and marks as above; a row whose tiles change bumps its epoch through the
+text, and a virtual placement change bumps the rows of the runs naming it (run marks carry the
+virtual instance and size). Virtual-parent origins (136.11) come from the runs: the minimum row and
+minimum column over the runs naming the parent (136.C12, with its test).
+
+**Done.** `resolve_placeholder_row` (pure, `freminal-common`): positional marks, a mark outside
+the table leaves its slot absent (review fix; it was first taken as a given 0); the spec's three
+shapes use its rules, other shapes continue each absent slot from a matching left placeholder
+(kitty's per-slot behaviour), else 0. Rows cache their resolved placeholders (`RowCacheEntry`
+moved its image data into a boxed `RowGraphics`, so the entry shrank under its size pin);
+`Buffer::placeholder_runs_for` is the one builder for the snapshot runs, the run marks, the
+virtual-parent origins and the per-cell raster. `store_merge` stops carrying epochs from the first
+row whose marks changed (a child above an edited parent placeholder). The snapshot caches key on
+the row-epochs `Arc` only while a virtual placement exists. The cell-scan origin fallback stays
+until 136.12b. 136.C12 closed. New cleanup: 136.C13.
+
+#### 136.12b — The handler stops stamping placeholders
+
+Scope: `MOD` (`handle_data_with_placeholders`, `handle_placeholder_char`,
+`resolve_placeholder_diacritics`, `prev_placeholder` deleted; placeholders take the ordinary text
+path), `T/terminal_handler/reset.rs`, `T/terminal_handler/scroll_ops.rs`, `GK` (tests),
+`freminal/src/gui/renderer/shaping.rs` or the glyph path (no glyph for U+10EEEE), and tests.
+
+What: U+10EEEE clusters are stored as text with their SGR attributes (wrapping like any text);
+a later diacritic attaches (134.C9); deleting or re-transmitting the image leaves the text, and a
+new virtual placement shows it again (135.C9); `d=z` never touches them (136.C8); 136.C3 closes.
+
+Tests (rewritten): 134.10's pinning test, `kitty_placeholder_new_row_resets_col` and the handler's
+stamping tests (now asserting the snapshot's runs and per-cell vector); new: CR LF and CUP between
+placeholders do not inherit; split-chunk diacritic; the 135.C9 verification; pid 0 with a `p=N`
+virtual placement; SGR 31 id; an unknown mark in the row slot; a placeholder before its virtual
+placement exists shows once it is registered.
+
+**Done.** The handler's placeholder routing, `handle_placeholder_char`,
+`resolve_placeholder_diacritics`, `prev_placeholder` and the common crate's unused helpers are
+deleted; U+10EEEE clusters take the ordinary text path; the virtual-parent cell-scan fallback is
+gone (origins come from runs only); `freminal/src/gui/shaping.rs` shapes a placeholder cell as a
+space of its width (background kept). A parent key with placement id 0 now follows the image's
+newest virtual placement (the store's rule), so a placeholder naming an unregistered placement id
+contributes nothing (one test rewritten for that). `set_image_cell_at` has no production caller
+left; it goes with `Cell::image` in 136.15. `d=a` still removes virtual placements until 136.13.
+136.C3, 136.C8 (for `d=z`) and 134.C9 closed. Shaping changed: 136.20 adds `shaping_ligatures`
+and `shaping_crossframe`, measured against the base worktree.
+
+#### 136.13 — The delete family on the store (Task 135 part B)
+
+Scope: `GK` (`handle_kitty_delete*`, `free_image_if_unreferenced`, cascade helpers),
+`B/image_store.rs` (`number_to_id` multimap, 135.C34), `B/placement_store.rs`,
+`B/buffer/images.rs`, and tests including `freminal-terminal-emulator/tests/kitty_graphics_conformance.rs`.
+
+What: every `d=` target acts on placements: `a/A` the visible-intersecting non-virtual
+placements, leaving virtual placements and relatives of surviving parents; `i/I` with `p`
+only that placement, virtual placements only when `p` is absent or matches; `n/N` the newest
+image with the number, honouring `p` (135.C34: the newest image that still exists);
+positional targets per placement, never virtual; cascades per placement instance and in the
+cases 136.1 item 7 fixes for lowercase; uppercase frees data only when no placement
+(scrollback included) still references the image. A delete still aborts a partial upload.
+
+Tests (rewritten): `kitty_delete_all_clears_virtual_placements`,
+`kitty_delete_by_id_clears_matching_virtual_placements`,
+`kitty_delete_by_id_cascades_to_relative_children`,
+`kitty_delete_by_number_prunes_virtual_placement`; conformance delete cases for every target.
+
+**Parameters (task lead, before implementation; 136.1 "Deletes" binding).**
+
+- Every target is decided on the store, by geometry, never through cells: an intersection test
+  uses a resolved placement's covered rows (after its `RowClip`) and its footprint columns, in
+  screen coordinates of the unscrolled window (`x=1,y=1` is the top-left cell). Relative children
+  are judged at their resolved position. Placeholder images are not placements: no target removes
+  them, and only removing their virtual placement stops them showing.
+- `a`/`A`: every non-virtual placement not wholly in the scrollback (last covered row at or after
+  the window's first row). `c`/`C`, `p`/`P`, `q`/`Q` (with `z`), `x`/`X`, `y`/`Y`: the non-virtual
+  placements intersecting the cursor cell, cell, cell with z, column, row. `z`/`Z`: the non-virtual
+  placements with that z. `i`/`I`: with a non-zero `p`, that placement (real or virtual); without,
+  every placement of the image, virtual included. `n`/`N`: the same, for the newest image that
+  still exists with number `I` (135.C34: the store keeps every image's number; "newest" is
+  resolved at lookup). `r`/`R`: every placement, virtual included, of every image with id in
+  `[x, y]`.
+- Removal cascades to relative children in every case (the store does this); the cells of every
+  removed placement are cleared while kitty cells are still stamped (136.14 removes them).
+- Image data afterwards, for every image that lost a placement (cascaded children's images
+  included): uppercase frees it when it has no placement left (real or virtual); lowercase frees it
+  only when it has no placement left **and** the client cannot name it (no `i`, no `I`: an id from
+  the terminal's own counter); an image whose last placement went through a cascade is freed in
+  either case (spec: "If the image that the relative placement is a placement of, has no more
+  placements, the image is deleted as well"). `i`/`I`/`n`/`N`/`r`/`R` without `p` on an image that
+  already has no placement: uppercase frees it.
+- The cell-driven `clear_image_placements_*` helpers that only kitty deletes used are deleted; the
+  ones the sixel/iTerm2 sweep still needs stay. Freeing on eviction and on ED 2 / ED 3 is 136.14's.
+
+**Done.** `Buffer::remove_placements_matching(PlacementSelector, VirtualPolicy)` (types in
+`placement_store.rs`; geometric selectors use resolved placements and never match virtual ones;
+the result marks each removal `Selected` or `Cascaded`); kitty numbers kept per image with a
+store-wide creation order (client ids are reused, so the id is not creation order), so the newest
+existing image wins (135.C34 closed); `settle_deleted_images` applies the freeing rules. Ten
+kitty-only cell helpers and `free_image_if_unreferenced` deleted; tests in `buffer/mod.rs` and
+`compression.rs` moved to selectors (approved). Review fix: re-transmit runs cascaded children's
+images through the same freeing (136.1 binds over "as before"). Accepted as implemented: a
+`d=I,i=N,p=P` matching nothing does not free N; `d=a`/`d=p` still select sixel and iTerm2
+placements; row targets may match a placement pushed below the screen. 18 conformance cases.
+Task 135 part B complete. `clear_all_image_placements` has no production caller left: 136.15
+deletes it with the cell model.
+
+#### 136.14 — Stop stamping kitty cells; text and erase leave graphics
+
+Scope: `B/buffer/images.rs`, `B/buffer/mod.rs` (insert paths), `B/buffer/erase.rs`,
+`B/buffer/lines.rs`, `B/buffer/scroll.rs`, `B/buffer/flatten.rs` (cell images leave the basis),
+`GK`, and tests.
+
+What: kitty placements live only in the store. Text, EL, ED 0/1, ECH, ICH, DCH, IL, DL never
+remove them; ED 2 removes visible placements per 136.1 item 3. The kitty arms of
+`clear_image_*`, the text-over-image sweep and the `place_image` pre-clear are deleted for
+kitty.
+
+Tests (rewritten): the kitty cases in `image_cell_trim_tests.rs`, `erase_bce_tests.rs`, the
+`mod.rs` kitty erase tests; new: text over an image (image survives, text drawn per layer),
+each erase command, ED 2.
+
+**Parameters (task lead, before implementation; 136.1 "Erase and reset" and "Scrolling" binding).**
+Kitty placements (absolute and relative) stamp no cells; the kitty arms of the sweep and of the
+place functions go (sixel and iTerm2 keep cells until 136.15). ED 2 removes the non-virtual
+placements not wholly in the scrollback (as since 136.4), ED 3 every non-virtual placement; both
+then free every image of that screen's store with no placement left (real or virtual), client
+ids and never-placed images included. A placement removed by eviction or by a margin scroll frees
+its image when the image has no placement left and the client cannot name it (an id from the
+terminal's counter). DECALN, text and the other erases do nothing to placements.
+
+**Done.** Kitty puts (absolute, fixed origin, relative) record in the store only; the kitty arms of
+the sweep, the insert paths, ICH/DCH and the DECLRMM scrolls are gone; ED 2 and ED 3 free every
+kitty image left with no placement (ED 3 now also acts on the alternate screen, as kitty's does);
+eviction and margin-scroll removals free an unnameable kitty image left with no placement.
+Transitional, until sixel and iTerm2 leave the cells in 136.15 (accepted): those freeing rules
+and ED 3's placement removal apply to kitty placements only, and sixel/iTerm2 images still go
+through the cell-scan release (IL/DL move sixel cells but not their placements, so freeing on a
+stale placement would drop a sixel still on screen).
+
+#### 136.15 — Sixel and iTerm2 on the store; delete `Cell::image`
+
+Scope (D1 (a)): `B/cell.rs`, `B/row.rs`, `B/compact_row.rs` (size pin 72 → 64),
+`B/buffer/*` image paths, `B/image_store.rs` (`retain_referenced`, horizons, cell-owned
+release), `graphics_sixel.rs`, `graphics_iterm2.rs`, benches and tests with struct literals.
+
+What: sixel and iTerm2 placements in the store with the per-protocol policy (text or an erase
+over any covered cell deletes the whole placement and frees its data); `Cell::image`,
+`image_cell_count`, the sweep helpers and the image-row compaction opt-out are deleted, as are reflow's
+"image lines are not rewrapped" special case and `OldRowMeta.new_row` (136.6). If D1
+is (b), this subtask is replaced by keeping the cell path for sixel and iTerm2 only.
+
+Also (from 136.13 and 136.14): delete `clear_all_image_placements`, `attach.rs`'s now-always-zero
+image count in `clear_images_for_attach`, `Row::count_image_cells_in_range`, the unreachable
+`restamp_image_horizons` DECLRMM path and `set_image_cell_at` (test users moved); switch the
+`attach_cells.rs` and `resize_and_insert_tests` fixtures off hand-stamped kitty cells; make the
+136.14 freeing rules (eviction, margin scroll, ED 2, ED 3) uniform across protocols; and decide
+IL/DL for sixel/iTerm2 placements (decided below).
+
+Tests (rewritten): the sixel tests in `B/buffer/mod.rs`, `eviction.rs`,
+`image_cell_trim_tests.rs`, `image_fixed_origin_tests.rs`, `attach_cells.rs:369`,
+`row.rs` image tests. Benchmark spot check: `bench_lf_eviction_at_capacity`, `buffer_insert_*`.
+
+**Split and parameters (task lead, 2026-12-07, before implementation).** Two commits, each green.
+
+- **136.15a — Sixel and iTerm2 behaviour on the store.** They stop stamping cells; every
+  behaviour that read their cells reads their placements instead, keeping today's observable rules
+  (D1): a text write (including a widening attach), ED 0, ED 1, EL, ECH, ICH and DCH whose cell
+  range touches a cell a sixel or iTerm2 placement covers delete that placement whole (same ranges
+  as today's sweep); IL and DL move a sixel or iTerm2 placement that lies wholly inside the shifted
+  rows with the text (their cells moved with IL/DL), and delete one that crosses the shifted
+  range's edge or is pushed out of the region (a placement cannot be torn, as cells were); a
+  DECLRMM-confined scroll deletes those intersecting its column band (as today's sweep); index
+  scrolls use the 136.6 rule for every protocol; reflow follows the origin cell for every protocol
+  (the "image lines are not rewrapped" special case and `OldRowMeta.new_row` go); eviction, margin
+  scroll, ED 2 and ED 3 freeing become uniform (an image with no placement left is freed when
+  unnameable; ED 2/ED 3 free every placement-less image). `ImageStore`'s stamp horizons,
+  `retain_referenced`, `remove_cell_owned` and the cell-owned release go; quota eviction's "placed"
+  tier comes from the placement store.
+- **136.15b — Delete `Cell::image`.** `Cell::image`, `image_cell_count`, the sweep helpers, the
+  image-row compaction opt-out, the row-basis cell-image component, `set_image_cell_at`,
+  `clear_all_image_placements`, `Row::count_image_cells_in_range`, the attach image clearing and the
+  unreachable horizon restamp are deleted; fixtures move to placements; `size_of::<Cell>()` pinned
+  at its new value (64 expected).
+
+**136.15a done.** No production path sets `Cell::image`; sixel and iTerm2 behaviour reads their
+placements (overwrite ranges as today's sweep; IL/DL move wholly-inside placements and delete
+crossing or pushed-out ones; the DECLRMM sweep is now a true column band on every row; DECALN and
+the recycled-row wipe delete the sixel/iTerm2 placements they overwrite; a width change deletes a
+sixel/iTerm2 placement left wholly past the new width, as its data was freed before). Reflow's
+image-line special case and `OldRowMeta.new_row` are gone. `ImageStore` lost its stamp horizons,
+`retain_referenced`, `remove_cell_owned` and `protocol_retained`; quota eviction's "placed" tier
+comes from the placement store (a snapshot refreshed by generation in `Buffer::insert_image`).
+Freeing is uniform across protocols. Review fixes: sixel/iTerm2 puts still blank their cells with
+the current format tag (pinned), and the store counts non-kitty placements (`cell_owned_len`) so
+text and erase paths skip the store when there are none. `buffer_row_bench.rs`'s image-scenario
+assertion now checks placements (the base side of 136.20 carries the same edit). Left for 136.15b:
+`insert_protocol_retained` (now identical to `insert`), the kitty handler inserting through
+`Buffer::insert_image` (so its quota tier is current), a plain `Row::set_blank_cell` replacing the
+throwaway-placement probe in `blank_covered_cells`, and stale `row.rs` comments.
+
+**136.15b done.** `Cell::image` and its accessors, `ImagePlacement` (and its re-export),
+`image_cell_count`, `has_any_image_cell`, `set_image_cell_at`, `Row::set_image_cell` and the
+image-cell counters, `clear_image_placements_by_id`, `clear_all_image_placements`, the compaction
+opt-out (`CompactRow::from_row` now returns `Self`), the row-basis cell-image component and
+`RowGraphics::images`, attach's image clearing, and `insert_protocol_retained` are deleted;
+`Row::set_blank_cell` serves `blank_covered_cells`; the kitty handler inserts through
+`Buffer::insert_image`. `size_of::<Cell>()` is pinned at 64 (was 72). Outside the listed scope,
+mechanical: `buffer_row_bench.rs` (two `.expect(...)` calls on `CompactRow::from_row` dropped:
+an API change, so the base side of 136.20 keeps its own `.expect`) and
+`fuzz/fuzz_targets/compact_row.rs` (same signature change; `fuzz-replay` passes).
+
+#### 136.16 — B9
+
+Scope (D4 as revised): `freminal/src/gui/renderer/gpu.rs` (base fill), `bg_inst.frag` (opacity applies to default backgrounds only), `vertex.rs` (background
+instances), `pixel_harness.rs` (`translucent_base_fill_pixel_tests`), and tests.
+
+What (D4 as revised): at `background_opacity < 1` only default-background cells are
+translucent; every explicit (non-default) background is drawn opaque, under DECSCNM and under an
+OSC 11 override too; the base fill is drawn only under default-background cells and outside the
+grid, so nothing composites twice. The B9 characterisation test is rewritten to the corrected value.
+Verification adds `cargo xtask check-gl-pixel`; `instanced_bg*` within the 5% gate.
+
+**Done.** A cell whose effective background (after SGR 7 and DECSCNM) is the pane's default
+background stays translucent; every other background is opaque at any opacity, under DECSCNM and
+an OSC 11 override too (the sign of the instance alpha marks the translucent ones; no extra draw
+or allocation). The base fill is unchanged (an opaque cell over it reads back its own colour).
+Review fix: the double-reversed cell under DECSCNM below full opacity is drawn opaque (it is not
+the pane's default while DECSCNM is set); the skip rule became its own
+`skipped_background_color`. B9 characterisation test rewritten to the corrected value; 43 pixel
+tests pass. Follow-ups: 136.C15; `DESIGN_DECISIONS.md` still describes opacity as one uniform on
+every background (136.21).
+
+#### 136.17 — Feature-query table re-audit
+
+Scope: `freminal-common/src/buffer_states/kitty_graphics.rs` (`feature_query_value`),
+`freminal-terminal-emulator/tests/kitty_feature_query.rs`, the conformance suite.
+
+What: report `z` (signed) for `e=p` and `e=T`; re-audit `c`/`r`, `U=1`, `P`/`Q`/`H`/`V`
+against the delivered behaviour (135.14 ruling) and record the table here.
+
+**Done.** `z` (signed, non-zero) is reported for `e=p` and `e=T`; the audit confirmed every other
+placement key reported since 135.14 is now delivered (`c`/`r` with aspect derivation and `c=0`/`r=0`
+as absent, `U=1` placeholders, `P`/`Q`/`H`/`V` following, crop, sub-cell offset, `C=1`, `p`), so the
+135.14 table's "never `z`" and its listed gaps are superseded. The reply stays per action, not per
+key combination: a `U=1` query that also sends `z` reports it, although placeholder images always
+use the below-text layer (as 135.14 already did for crop and offset with `U=1`); 136.21 documents
+this.
+
+#### 136.18 — Cleanup entries
+
+Scope: per entry (136.C5, 136.C7, 136.C13, 136.C14, 136.C15; 136.C11 withdrawn).
+
+**Done.** 136.C5, 136.C13, 136.C15, 136.C7 with 136.C14 each in its own commit; 136.C11 withdrawn
+(the remap is kept for 136.C16, scheduled to Task 159).
+
+#### 136.19 — Fuzz coverage
+
+Scope: `fuzz/` (dictionary or seeds for `terminal_state` only), `fuzz/regressions/` for any
+finding.
+
+What: seeds exercising placement, relative, placeholder and delete paths; a 300 s
+`terminal_state` run and `fuzz-replay`. Each finding is a cleanup entry with its reproducer.
+Verification: `nix develop .#fuzz --command cargo xtask fuzz-replay`.
+
+**Done.** 17 `terminal_state` seeds and 7 `kitty_graphics_parse` seeds covering every placement key
+and z layer, `C=1` and margins (DECSTBM, DECLRMM), relative chains/cycles/self-parent, virtual
+placements and placeholder text (diacritics, colours, wraps, CR LF), every `d=` target in both
+cases, re-transmit, the erase and scroll commands with placements, eviction, the alternate screen
+and RIS, tiny terminals; 19 kitty tokens added to `fuzz/dict/ansi.dict`. `fuzz-replay` passes; a
+300 s `terminal_state` run (58,433 execs, coverage 13,119 to 18,009 edges) found nothing.
+
+#### 136.20 — After-capture and comparison
+
+Scope: none edited except this plan section.
+
+What: every `before_136` group re-run on a quiet machine (the task lead reports "ready for
+capture" and waits for the orchestrator's go); table with means and 95% CIs, verdicts per the
+136.2 gate (5%, confirmed on a re-run). Over the gate is a stop.
+
+**Method note (orchestrator, 2026-12-07).** Task 137 (`039efb19` on `task-137`) changed
+`bench_build_snapshot`'s seven `iter_batched` ids to `BatchSize::PerIteration` with
+`sample_size(100)` and a 5 s measurement time, because the batched form drifted 12–24% per sample.
+Every image-bearing snapshot comparison here uses the same method on both sides: the
+`before_136` numbers for those groups are re-measured from a base worktree (`2eb2e1da`) carrying
+the same bench code as HEAD, not taken from the 136.2 table.
+Groups absent from `before_136` whose code changed in this task (`shaping_ligatures`,
+`shaping_crossframe`, from 136.12b's placeholder shaping) are measured against that base worktree
+too.
+
+**Capture (2026-12-07, 08:18–08:44).** Orchestrator GO with Tasks 137 and 158 idle. Driver
+`target/bench136/capture136.py`: for each of 26 group filters, base (worktree
+`freminal-136-base` at `2eb2e1da`, bench-only edits: the 136.2 groups and `039efb19`) then HEAD
+(`02a4432f` plus the same `039efb19` hunks, uncommitted and dropped afterwards), each run preceded
+by the CPU quiet test (90 of 90 passed first time: PSI `some avg10` < 2.00, `vmstat` idle ≥ 90%);
+every group with a row beyond 5% got a second interleaved pair. `systemd-inhibit` was refused
+(it now needs interactive authentication), so the run had no sleep inhibitor. The `build_image_verts`
+and `image_animation_tick` inputs differ only by API (per-cell vector and plain images on base;
+the placement list and `Arc` images on HEAD), same workload.
+
+**Verdict: 12 rows over the 5% gate on both passes. Stopped and reported** (options: trim, re-measure,
+report; the user decides). Three more rows passed once and failed once
+(`bench_build_snapshot/build_snapshot_80x24_dirty_cjk` +2.3%/+5.8%,
+`.../dirty_combining` +3.5%/+7.5%, `shaping_ligatures/shape_visible_partial_dirty_200x50`
+−0.3%/+15.8%). Large improvements: `build_image_verts` −83%, `bench_build_snapshot_images` −49% to
+−77%, `bench_lf_heavy` −49%, `bench_erase_display*` −18% to −30%, `bench_kitty_place` −17% to
+−23%, text insert and `handle_incoming_data` −7% to −18%, `render_terminal_text` −9% to −13%.
+
+| Benchmark                                                                         | Base mean [95% CI]         | HEAD mean [95% CI]         | Δ       | Re-run Δ | Gate          |
+| --------------------------------------------------------------------------------- | -------------------------- | -------------------------- | ------- | -------- | ------------- |
+| `bench_build_snapshot_images/clean/0`                                             | 126 ns [126 ns, 126 ns]    | 135 ns [135 ns, 136 ns]    | +7.29%  | +7.68%   | OVER          |
+| `bench_build_snapshot_images/text_change/0`                                       | 1.11 µs [1.1 µs, 1.11 µs]  | 1.06 µs [1.05 µs, 1.06 µs] | -4.62%  | -5.97%   |               |
+| `bench_build_snapshot_images/clean/8`                                             | 720 ns [714 ns, 726 ns]    | 215 ns [214 ns, 216 ns]    | -70.11% | -70.91%  |               |
+| `bench_build_snapshot_images/text_change/8`                                       | 4.79 µs [4.78 µs, 4.79 µs] | 1.43 µs [1.42 µs, 1.43 µs] | -70.22% | -70.85%  |               |
+| `bench_build_snapshot_images/clean/64`                                            | 2.57 µs [2.56 µs, 2.57 µs] | 582 ns [579 ns, 584 ns]    | -77.34% | -77.05%  |               |
+| `bench_build_snapshot_images/text_change/64`                                      | 6.01 µs [6 µs, 6.01 µs]    | 2.96 µs [2.96 µs, 2.97 µs] | -50.73% | -50.99%  |               |
+| `bench_build_snapshot_images/placeholder/1x10x5`                                  | 5.23 µs [5.22 µs, 5.24 µs] | 2.67 µs [2.65 µs, 2.68 µs] | -49.02% | -48.82%  |               |
+| `bench_kitty_place/p0`                                                            | 37.5 µs [37 µs, 37.8 µs]   | 31 µs [29.9 µs, 31.6 µs]   | -17.17% | -20.07%  |               |
+| `bench_kitty_place/pN`                                                            | 48.3 µs [47.7 µs, 48.8 µs] | 37.5 µs [36.4 µs, 38.5 µs] | -22.53% | -19.92%  |               |
+| `bench_insert_text_over_images/full_screen_8_placements`                          | 60.3 µs [57.5 µs, 61.8 µs] | 66.5 µs [64 µs, 67.8 µs]   | +10.32% | +8.76%   | OVER          |
+| `bench_build_snapshot/build_snapshot_80x24_dirty`                                 | 12.1 µs [12.1 µs, 12.1 µs] | 14.2 µs [14.2 µs, 14.3 µs] | +17.71% | +17.59%  | OVER          |
+| `bench_build_snapshot/build_snapshot_80x24_clean`                                 | 126 ns [126 ns, 126 ns]    | 134 ns [134 ns, 134 ns]    | +6.00%  | +6.49%   | OVER          |
+| `bench_build_snapshot/build_snapshot_80x24_partial_dirty`                         | 5.68 µs [5.63 µs, 5.73 µs] | 5.45 µs [5.45 µs, 5.46 µs] | -4.00%  | -2.08%   |               |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_cjk`                             | 11 µs [10.9 µs, 11 µs]     | 11.2 µs [11.2 µs, 11.2 µs] | +2.28%  | +5.75%   |               |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_combining`                       | 8.84 µs [8.82 µs, 8.85 µs] | 9.15 µs [9.12 µs, 9.18 µs] | +3.54%  | +7.48%   |               |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_emoji_zwj_flags`                 | 8.95 µs [8.93 µs, 8.96 µs] | 9.56 µs [9.54 µs, 9.58 µs] | +6.92%  | -3.24%   | not confirmed |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_mixed`                           | 13.4 µs [13.4 µs, 13.4 µs] | 14.8 µs [14.6 µs, 15 µs]   | +10.05% | +13.19%  | OVER          |
+| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_dirty`              | 3.96 ms [3.93 ms, 4.04 ms] | 6.07 ms [5.99 ms, 6.18 ms] | +53.22% | +52.79%  | OVER          |
+| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_clean`              | 126 ns [125 ns, 127 ns]    | 135 ns [134 ns, 135 ns]    | +6.92%  | +5.10%   | OVER          |
+| `bench_parse_plain_text/parser_push/4096`                                         | 17.6 µs [17.4 µs, 17.7 µs] | 18.1 µs [18 µs, 18.3 µs]   | +2.68%  |          |               |
+| `bench_parse_plain_text/parser_push_cjk/3960`                                     | 17.5 µs [17.5 µs, 17.6 µs] | 17.6 µs [17.5 µs, 17.7 µs] | +0.28%  |          |               |
+| `bench_parse_plain_text/parser_push_combining/4028`                               | 20 µs [19.7 µs, 20.2 µs]   | 20.2 µs [20.1 µs, 20.3 µs] | +1.01%  |          |               |
+| `bench_parse_plain_text/parser_push_emoji_zwj_flags/4050`                         | 20.1 µs [20 µs, 20.2 µs]   | 20 µs [20 µs, 20.1 µs]     | -0.20%  |          |               |
+| `bench_parse_plain_text/parser_push_mixed/3920`                                   | 18.4 µs [18.3 µs, 18.4 µs] | 19.1 µs [18.8 µs, 19.2 µs] | +3.85%  |          |               |
+| `bench_parse_kitty_apc_chunks/parser_push/65904`                                  | 326 µs [326 µs, 327 µs]    | 326 µs [326 µs, 327 µs]    | -0.05%  |          |               |
+| `bench_handle_incoming_data/handle_incoming_data_4096`                            | 102 µs [101 µs, 103 µs]    | 92.6 µs [92.1 µs, 93 µs]   | -9.11%  | -11.87%  |               |
+| `bench_handle_incoming_data/handle_incoming_data_cjk/3960`                        | 144 µs [144 µs, 145 µs]    | 128 µs [128 µs, 129 µs]    | -11.06% | -10.64%  |               |
+| `bench_handle_incoming_data/handle_incoming_data_combining/4028`                  | 164 µs [164 µs, 164 µs]    | 150 µs [150 µs, 151 µs]    | -8.28%  | -8.30%   |               |
+| `bench_handle_incoming_data/handle_incoming_data_emoji_zwj_flags/4050`            | 133 µs [133 µs, 134 µs]    | 119 µs [119 µs, 120 µs]    | -10.37% | -11.15%  |               |
+| `bench_handle_incoming_data/handle_incoming_data_mixed/3920`                      | 134 µs [133 µs, 134 µs]    | 124 µs [124 µs, 125 µs]    | -7.16%  | -7.97%   |               |
+| `bench_sustained_output_at_capacity/seq_200_burst`                                | 24.8 µs [24.8 µs, 24.8 µs] | 25.1 µs [25.1 µs, 25.2 µs] | +1.35%  |          |               |
+| `bench_alt_screen_transition_e2e/enter_alt_80x24`                                 | 3.06 µs [2.97 µs, 3.1 µs]  | 2.95 µs [2.68 µs, 3.09 µs] | -3.60%  |          |               |
+| `bench_alt_screen_transition_e2e/leave_alt_to_primary_80x24`                      | 1.25 µs [1.18 µs, 1.28 µs] | 1.21 µs [1.14 µs, 1.23 µs] | -3.50%  |          |               |
+| `bench_alt_screen_transition_e2e/alt_roundtrip_80x24`                             | 3.81 µs [3.69 µs, 3.89 µs] | 3.62 µs [3.46 µs, 3.72 µs] | -4.95%  |          |               |
+| `bench_lf_eviction_at_capacity/plain`                                             | 192 µs [190 µs, 193 µs]    | 181 µs [180 µs, 182 µs]    | -5.64%  | -4.58%   |               |
+| `bench_lf_eviction_at_capacity/compressed`                                        | 132 µs [130 µs, 134 µs]    | 125 µs [124 µs, 126 µs]    | -5.45%  | -6.39%   |               |
+| `bench_lf_eviction_at_capacity/prompts`                                           | 200 µs [199 µs, 202 µs]    | 186 µs [183 µs, 192 µs]    | -6.91%  | -6.77%   |               |
+| `bench_lf_eviction_at_capacity/image`                                             | 216 µs [214 µs, 218 µs]    | 194 µs [193 µs, 196 µs]    | -10.13% | -13.61%  |               |
+| `image_store_insert_at_quota`                                                     | 24.6 µs [23.1 µs, 25.3 µs] | 44.4 µs [42.9 µs, 45.1 µs] | +80.79% | +80.38%  | OVER          |
+| `buffer_insert_large_line/insert_full/500000`                                     | 17.6 ms [17.5 ms, 17.7 ms] | 16.1 ms [16.1 ms, 16.2 ms] | -8.41%  | -6.33%   |               |
+| `buffer_insert_chunks/insert_chunks_1000/500`                                     | 15.8 ms [15.6 ms, 15.9 ms] | 15 ms [15 ms, 15.1 ms]     | -4.63%  | -9.32%   |               |
+| `buffer_insert_chunks/insert_chunks_1000_cjk/192`                                 | 10.1 ms [10.1 ms, 10.2 ms] | 8.96 ms [8.93 ms, 8.98 ms] | -11.28% | -18.14%  |               |
+| `buffer_insert_chunks/insert_chunks_1000_combining/208`                           | 6.13 ms [6.08 ms, 6.16 ms] | 6.12 ms [6.08 ms, 6.15 ms] | -0.10%  | -8.29%   |               |
+| `buffer_insert_chunks/insert_chunks_1000_emoji_zwj_flags/112`                     | 2.83 ms [2.82 ms, 2.84 ms] | 2.52 ms [2.52 ms, 2.53 ms] | -10.70% | -14.23%  |               |
+| `buffer_insert_chunks/insert_chunks_1000_mixed/370`                               | 12.9 ms [12.6 ms, 13.1 ms] | 10.9 ms [10.9 ms, 10.9 ms] | -15.56% | -17.76%  |               |
+| `bench_cursor_ops/cup_then_data_24x80`                                            | 30 µs [29.7 µs, 30.4 µs]   | 28.8 µs [28.7 µs, 28.8 µs] | -3.98%  |          |               |
+| `bench_erase_display/erase_to_end_of_display_80x24`                               | 8.95 µs [8.6 µs, 9.14 µs]  | 7.37 µs [7.01 µs, 7.54 µs] | -17.67% | -20.44%  |               |
+| `bench_erase_display_full/erase_display_200x50`                                   | 48.2 µs [43.2 µs, 50.4 µs] | 36 µs [33.7 µs, 37.2 µs]   | -25.29% | -30.03%  |               |
+| `bench_lf_heavy/lf_4100_times`                                                    | 9.08 ms [8.96 ms, 9.19 ms] | 4.62 ms [4.57 ms, 4.65 ms] | -49.11% | -47.44%  |               |
+| `bench_visible_flatten/visible_200x50`                                            | 1.42 µs [1.41 µs, 1.43 µs] | 1.43 µs [1.43 µs, 1.43 µs] | +0.56%  |          |               |
+| `buffer_resize/reflow_width/40`                                                   | 19.7 ms [19.1 ms, 20 ms]   | 19.8 ms [18.9 ms, 21.3 ms] | +0.85%  | -3.20%   |               |
+| `buffer_resize/shrink_height/20`                                                  | 2.73 ms [2.71 ms, 2.78 ms] | 2.67 ms [2.64 ms, 2.7 ms]  | -2.17%  | -17.40%  |               |
+| `buffer_resize/reflow_width_cjk/40`                                               | 17 ms [16.8 ms, 17.2 ms]   | 16.7 ms [16.6 ms, 16.8 ms] | -1.80%  | -10.84%  |               |
+| `buffer_resize/reflow_width_combining/40`                                         | 6.79 ms [6.75 ms, 6.85 ms] | 7.06 ms [6.98 ms, 7.16 ms] | +4.02%  | -8.67%   |               |
+| `buffer_resize/reflow_width_emoji_zwj_flags/40`                                   | 5.02 ms [4.75 ms, 5.24 ms] | 4.93 ms [4.85 ms, 4.98 ms] | -1.84%  | -14.53%  |               |
+| `buffer_resize/reflow_width_mixed/40`                                             | 22.4 ms [22 ms, 22.5 ms]   | 19.2 ms [19.1 ms, 19.2 ms] | -14.25% | -16.47%  |               |
+| `buffer_resize/grow_height/200`                                                   | 3.18 ms [3.11 ms, 3.24 ms] | 2.71 ms [2.67 ms, 2.75 ms] | -14.53% | -20.16%  |               |
+| `build_image_verts/8_images_4x4_cells`                                            | 1.91 µs [1.91 µs, 1.92 µs] | 322 ns [321 ns, 322 ns]    | -83.17% | -83.37%  |               |
+| `image_animation_tick/tick_8_images_10_frames`                                    | 309 ns [303 ns, 311 ns]    | 413 ns [403 ns, 417 ns]    | +33.65% | +34.37%  | OVER          |
+| `render_terminal_text/feed_data_incremental/100_lines`                            | 145 µs [144 µs, 146 µs]    | 130 µs [129 µs, 131 µs]    | -10.18% | -11.40%  |               |
+| `render_terminal_text/feed_data_incremental/1000_lines`                           | 1.53 ms [1.48 ms, 1.59 ms] | 1.34 ms [1.32 ms, 1.34 ms] | -12.72% | -11.05%  |               |
+| `render_terminal_text_ansi_heavy/feed_data_ansi_heavy/24_lines`                   | 173 µs [173 µs, 173 µs]    | 169 µs [169 µs, 169 µs]    | -2.27%  | -3.03%   |               |
+| `render_terminal_text_ansi_heavy/feed_data_ansi_heavy/240_lines`                  | 1.67 ms [1.66 ms, 1.67 ms] | 1.63 ms [1.62 ms, 1.63 ms] | -2.38%  | -3.35%   |               |
+| `render_terminal_text_bursty/feed_data_bursty_5_rounds`                           | 557 µs [553 µs, 560 µs]    | 504 µs [502 µs, 506 µs]    | -9.45%  | -10.96%  |               |
+| `render_terminal_text_snapshot/build_snapshot_after_ansi_feed`                    | 24.7 µs [22.9 µs, 25.6 µs] | 25.7 µs [24.3 µs, 26.3 µs] | +3.78%  | +2.41%   |               |
+| `render_terminal_text_snapshot/build_snapshot_after_feed_cjk`                     | 44.5 µs [42.7 µs, 45.3 µs] | 43.9 µs [42.2 µs, 44.7 µs] | -1.39%  | -0.03%   |               |
+| `render_terminal_text_snapshot/build_snapshot_after_feed_combining`               | 38.5 µs [36.7 µs, 39.3 µs] | 38.8 µs [37.5 µs, 39.3 µs] | +0.69%  | -1.72%   |               |
+| `render_terminal_text_snapshot/build_snapshot_after_feed_emoji_zwj_flags`         | 41.5 µs [39.4 µs, 42.5 µs] | 39.4 µs [37.9 µs, 40.1 µs] | -5.06%  | -6.08%   |               |
+| `render_terminal_text_snapshot/build_snapshot_after_feed_mixed`                   | 46.4 µs [44.8 µs, 47.1 µs] | 48.8 µs [46.9 µs, 49.5 µs] | +5.16%  | +6.47%   | OVER          |
+| `render_terminal_text_arcswap/store_and_load`                                     | 38.1 ns [38.1 ns, 38.2 ns] | 38 ns [38 ns, 38.2 ns]     | -0.27%  | -0.73%   |               |
+| `render_terminal_text_arcswap/load_only`                                          | 8.56 ns [8.51 ns, 8.6 ns]  | 8.75 ns [8.74 ns, 8.76 ns] | +2.29%  | +2.14%   |               |
+| `instanced_bg/build_bg_instances/80x24`                                           | 53.7 ns [53.6 ns, 53.8 ns] | 54.7 ns [54.5 ns, 54.9 ns] | +1.87%  |          |               |
+| `instanced_bg/build_bg_instances/200x50`                                          | 97.6 ns [97.4 ns, 97.9 ns] | 99.3 ns [99.1 ns, 99.5 ns] | +1.71%  |          |               |
+| `instanced_bg_decorated/build_bg_instances/80x24`                                 | 17.1 µs [17 µs, 17.2 µs]   | 16.5 µs [16.5 µs, 16.5 µs] | -3.11%  |          |               |
+| `instanced_bg_decorated/build_bg_instances/200x50`                                | 90.7 µs [90.5 µs, 91 µs]   | 89.7 µs [89.4 µs, 90 µs]   | -1.14%  |          |               |
+| `instanced_bg_decorated_dhl/build_bg_instances/80x24`                             | 23.4 µs [23.4 µs, 23.5 µs] | 23.4 µs [23.3 µs, 23.5 µs] | -0.08%  |          |               |
+| `instanced_bg_decorated_dhl/build_bg_instances/200x50`                            | 125 µs [125 µs, 126 µs]    | 126 µs [125 µs, 127 µs]    | +0.57%  |          |               |
+| `instanced_fg/build_fg_instances/80x24`                                           | 756 µs [750 µs, 762 µs]    | 756 µs [755 µs, 759 µs]    | +0.02%  |          |               |
+| `instanced_fg/build_fg_instances/200x50`                                          | 887 µs [885 µs, 888 µs]    | 899 µs [898 µs, 901 µs]    | +1.39%  |          |               |
+| `instanced_bg_indexed/build_bg_instances/80x24`                                   | 3.93 µs [3.92 µs, 3.95 µs] | 3.89 µs [3.88 µs, 3.9 µs]  | -1.10%  |          |               |
+| `instanced_bg_indexed/build_bg_instances/200x50`                                  | 19.6 µs [19.5 µs, 19.6 µs] | 19.6 µs [19.5 µs, 19.6 µs] | -0.04%  |          |               |
+| `instanced_fg_indexed/build_fg_instances/80x24`                                   | 1.75 ms [1.75 ms, 1.75 ms] | 1.75 ms [1.75 ms, 1.75 ms] | +0.06%  |          |               |
+| `instanced_fg_indexed/build_fg_instances/200x50`                                  | 1.9 ms [1.9 ms, 1.91 ms]   | 1.9 ms [1.89 ms, 1.9 ms]   | -0.36%  |          |               |
+| `instanced_bg_partial_dirty/build_bg_instances_all_rows/200x50`                   | 92.9 ns [92.7 ns, 93.1 ns] | 94.5 ns [94.2 ns, 95.2 ns] | +1.73%  |          |               |
+| `instanced_bg_partial_dirty/build_bg_instances_one_row/200x50`                    | 9.71 ns [9.71 ns, 9.72 ns] | 9.43 ns [9.42 ns, 9.45 ns] | -2.89%  |          |               |
+| `instanced_bg_partial_dirty/build_bg_instances_all_rows/200x50_sparse_10_percent` | 4.16 µs [4.13 µs, 4.18 µs] | 4.05 µs [4.04 µs, 4.07 µs] | -2.47%  |          |               |
+| `instanced_bg_partial_dirty/build_bg_instances_one_row/200x50_sparse_10_percent`  | 89.3 ns [86.9 ns, 90.7 ns] | 85 ns [84.6 ns, 86 ns]     | -4.80%  |          |               |
+| `instanced_bg_partial_dirty/build_bg_instances_all_rows/200x50_dense_100_percent` | 18.2 µs [18 µs, 18.3 µs]   | 17.9 µs [17.8 µs, 17.9 µs] | -1.84%  |          |               |
+| `instanced_bg_partial_dirty/build_bg_instances_one_row/200x50_dense_100_percent`  | 357 ns [356 ns, 360 ns]    | 352 ns [351 ns, 352 ns]    | -1.56%  |          |               |
+| `instanced_fg_partial_dirty/build_fg_instances_all_rows/200x50`                   | 166 µs [166 µs, 166 µs]    | 164 µs [164 µs, 164 µs]    | -1.25%  |          |               |
+| `instanced_fg_partial_dirty/build_fg_instances_one_row/200x50`                    | 3.32 µs [3.31 µs, 3.34 µs] | 3.29 µs [3.29 µs, 3.29 µs] | -1.10%  |          |               |
+| `instanced_fg_atlas_rasterization/build_fg_instances_cold_atlas/200x50`           | 970 µs [960 µs, 976 µs]    | 962 µs [955 µs, 965 µs]    | -0.84%  |          |               |
+| `shaping_ligatures/shape_visible/ligatures_off`                                   | 194 µs [189 µs, 202 µs]    | 198 µs [196 µs, 200 µs]    | +1.97%  | +3.88%   |               |
+| `shaping_ligatures/shape_visible/ligatures_on`                                    | 563 µs [555 µs, 574 µs]    | 570 µs [558 µs, 583 µs]    | +1.24%  | -5.09%   |               |
+| `shaping_ligatures/shape_visible_cache_hit`                                       | 3.51 µs [3.44 µs, 3.57 µs] | 3.7 µs [3.68 µs, 3.74 µs]  | +5.54%  | +8.28%   | OVER          |
+| `shaping_ligatures/shape_visible_partial_dirty_200x50`                            | 20.3 µs [19.8 µs, 20.6 µs] | 20.2 µs [19.9 µs, 20.7 µs] | -0.28%  | +15.79%  |               |
+| `shaping_ligatures/shape_visible_clusters`                                        | 549 µs [539 µs, 559 µs]    | 530 µs [524 µs, 537 µs]    | -3.38%  | +2.35%   |               |
+| `shaping_crossframe/shape_visible_persistent_fm_cache`                            | 382 µs [381 µs, 383 µs]    | 391 µs [390 µs, 392 µs]    | +2.31%  | +3.33%   |               |
+| `shaping_crossframe/shape_visible_identical_redraw`                               | 8.21 µs [8.08 µs, 8.35 µs] | 8.88 µs [8.74 µs, 8.99 µs] | +8.19%  | +7.44%   | OVER          |
+| `shaping_crossframe/shape_visible_scroll_by_one_line`                             | 204 µs [203 µs, 206 µs]    | 211 µs [211 µs, 213 µs]    | +3.38%  | +4.96%   |               |
+
+#### 136.20a — Profile the over-gate rows (attribution)
+
+Orchestrator ruling 2026-12-07 (the user's standing pattern): trim, re-measure, report; the user
+decides on any row that remains. Scope: no source change; `perf` against the prebuilt criterion
+binaries of both worktrees (`--profile-time`), per regressed group: the 12 confirmed rows and the 3
+that failed one pass. May run while other lanes work (attribution, not the gate). Deliverable: per
+row, the functions that gained (self and inclusive %, instructions per iteration where `perf stat`
+is usable), the source change responsible, and a proposed fix with no behaviour change. The task
+lead turns each proposed fix into a numbered 136.20 fix subtask (one commit each); then all 15 rows
+are re-captured in a quiet slot (two interleaved passes, base worktree unchanged) and reported
+against the 5% gate with the residual per row.
+
+**136.20a done.** Profiles (frame-pointer builds of both worktrees' bench binaries; raw data under
+`target/bench136/profile/` in each worktree) give five causes and two noise rows:
+
+| Cause | Rows | Fix subtask |
+| ----- | ---- | ----------- |
+| A: `flatten_row` tests every non-continuation cell for U+10EEEE through an out-of-line `is_placeholder` (136.12a/b) | `bs_dirty`, `dirty_mixed`, `10k_scrollback_dirty`, `after_feed_mixed`; part of `dirty_cjk`, `dirty_combining` | 136.20b |
+| B: a clean snapshot clones and drops two more cached `Arc`s (`image_placements`, `image_placeholder_runs`) | the three clean rows | 136.20c |
+| C: animation clocks keyed by the derived-`Hash` `ImageKey` (two SipHash writes per key) | `image_animation_tick` | 136.20d |
+| D: the routine drops the whole 257-image store inside the timed region, and `Arc<InlineImage>` adds a third allocation per image (the insert itself is 24× faster) | `image_store_insert_at_quota` | 136.20e |
+| E: text over images now grows empty rows cell by cell (placements are no longer cells) | `text_over_images` | 136.20f |
+| Noise: no changed code on the measured path (ASCII cache hit), atomics-bound loop with identical layout; `partial_dirty`'s variance is its own setup | `shape_visible_cache_hit`, `identical_redraw`, `partial_dirty` | re-measured only |
+
+Fix subtasks, one commit each, no behaviour change, tests unchanged or added:
+
+- **136.20b:** `flatten.rs`'s `is_placeholder_cell` returns early unless the cell is `Utf8` or
+  `Cluster` (U+10EEEE is four UTF-8 bytes); `is_placeholder` becomes `#[inline]` and tests the
+  first byte `0xF4` before the four-byte compare.
+- **136.20c:** the snapshot's `image_placements`, `image_placeholder_runs` and `images` become
+  `Option`s that are `None` when empty (no refcount, no allocation on an image-free snapshot), read
+  through slice/map accessors; the images map stays uncached (an edited image's `Arc` changes without
+  a placements-generation change).
+- **136.20d:** `ImageKey`'s `Hash` feeds one `write_u64` (the id with the screen folded into the top
+  bit); `Eq` unchanged.
+- **136.20e:** `InlineImage.pixels` (and frame pixels) become `Arc<[u8]>`, removing one allocation
+  and free per image (production fix; no bench-method change).
+- **136.20f:** `Row::insert_clusters_with_limit` reserves the destination length once before its
+  cluster loop.
+
+Condition on the "noise" rows (orchestrator, 2026-12-07): `shape_visible_cache_hit` and
+`identical_redraw` were over the gate on both passes with tight CIs. If the re-capture confirms them
+again they are attributed before they reach the user (codegen, inlining or layout changed on the
+shaping path by this branch, a struct or enum size change there, or a changed dependency), not
+reported as noise; `partial_dirty` likewise if it confirms.
+
+**136.20b done.** `flatten.rs`'s `is_placeholder_cell` matches the `TChar` first (`Ascii`/`Space`/
+`NewLine` false; inline `Utf8` tests its first byte against the new
+`unicode_placeholder::PLACEHOLDER_LEAD_BYTE` before any slice; only `Cluster` reads the table);
+`is_placeholder` is `#[inline]` and checks the lead byte first. Results unchanged (tests for each
+storage form).
+
+**136.20c done.** `images`, `image_placements` and `image_placeholder_runs` are `Option`s, `None`
+exactly when empty (documented invariant; fields stay `pub` because GUI tests assign them), read
+through `images()` (a static empty map when `None`), `image_placements()` and
+`image_placeholder_runs()`; the snapshot caches return `None` for an empty list without touching an
+`Arc`. `buffer_benches.rs`'s assertion helpers use the accessors (outside timing; the base side keeps
+its fields).
+
+**136.20d done.** `ImageKey` hashes with one `write_u64(id ^ screen bit)` (the alternate screen sets
+bit 63); derived `Eq` unchanged; tests cover equal-key hashing and a colliding pair staying distinct.
+
+**136.20e done.** `InlineImage::pixels` and `ImageFrame::pixels` are `Arc<[u8]>` (producers convert
+with `Arc::from(vec)`, which frees the `Vec` buffer at once, so one allocation per image or frame
+instead of two); pixel-pointer identity for damage and texture caching is unchanged (`addr()` of the
+slice's data pointer). Bench literals follow the type (`buffer_row_bench.rs:1465`,
+`render_loop_bench.rs:1997`, `:2006`, `:2068`: `Arc::new(vec![..])` to `Arc::from(vec![..])`;
+setup only). `fuzz-replay` passes.
+
+**136.20f done.** `Row::insert_clusters_with_limit` sums the clusters' stored widths (stopping at the
+limit) and reserves `min(limit, start_col + columns) - len` once before the loop; cell writing is
+unchanged. Tests pin unchanged cells for every case; two capacity tests assert the exact reserved
+capacity, which relies on `Vec::reserve` from an empty vector allocating exactly the request (true
+of std today; they would need loosening if std's growth strategy changed).
+
+**136.20 re-capture after 136.20b–f (2026-12-07, two interleaved passes, quiet-checked; base `2eb2e1da`
+and HEAD `f573c4e0`, both with the `039efb19` hunks applied uncommitted).** Mean ns with the
+Criterion CI; pass 2 is the re-run delta.
+
+| Row | Base | HEAD | Pass 1 | Pass 2 |
+| --- | ---- | ---- | ------ | ------ |
+| `image_store_insert_at_quota` | 25548.0 [23940.0, 26366.0] | 34720.0 [33417.0, 35286.0] | +35.90% | +29.26% |
+| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_dirty` | 3765600.0 [3725800.0, 3851100.0] | 3430200.0 [3392200.0, 3495200.0] | -8.91% | -10.86% |
+| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_clean` | 128.0 [126.8, 129.6] | 106.7 [106.5, 107.2] | -16.65% | -15.70% |
+| `bench_build_snapshot/build_snapshot_80x24_dirty` | 12213.0 [12194.0, 12234.0] | 12642.0 [12591.0, 12706.0] | +3.51% | +2.73% |
+| `bench_build_snapshot/build_snapshot_80x24_clean` | 125.8 [125.6, 125.9] | 106.5 [106.1, 106.8] | -15.35% | -16.69% |
+| `bench_build_snapshot/build_snapshot_80x24_partial_dirty` | 5921.8 [5895.0, 5949.9] | 5310.9 [5271.9, 5345.7] | -10.32% | -5.77% |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_cjk` | 11178.0 [11135.0, 11222.0] | 10630.0 [10619.0, 10641.0] | -4.90% | +2.21% |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_combining` | 8737.5 [8726.7, 8748.9] | 8769.2 [8756.3, 8782.2] | +0.36% | -2.37% |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_emoji_zwj_flags` | 9428.6 [9414.9, 9442.6] | 8671.3 [8662.0, 8681.6] | -8.03% | +0.20% |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_mixed` | 13257.0 [13236.0, 13282.0] | 13457.0 [13436.0, 13480.0] | +1.51% | +0.72% |
+| `bench_build_snapshot_images/clean/0` | 127.5 [127.1, 127.9] | 105.8 [105.7, 106.2] | -17.00% | -17.04% |
+| `bench_insert_text_over_images/full_screen_8_placements` | 58330.0 [56542.0, 59072.0] | 50269.0 [48082.0, 51174.0] | -13.82% | -10.63% |
+| `image_animation_tick/tick_8_images_10_frames` | 309.0 [301.5, 311.9] | 340.9 [332.8, 344.3] | +10.34% | +12.80% |
+| `shaping_crossframe/shape_visible_identical_redraw` | 8489.6 [8280.0, 8689.2] | 8758.8 [8260.1, 9422.2] | +3.17% | +1.12% |
+| `shaping_ligatures/shape_visible/ligatures_off` | 199270.0 [193280.0, 205000.0] | 198670.0 [194110.0, 203580.0] | -0.30% | +1.35% |
+| `shaping_ligatures/shape_visible/ligatures_on` | 566690.0 [555440.0, 579410.0] | 566690.0 [557510.0, 573390.0] | +0.00% | +0.18% |
+| `shaping_ligatures/shape_visible_cache_hit` | 3554.1 [3428.4, 3608.7] | 3446.4 [3391.2, 3510.1] | -3.03% | +1.13% |
+| `shaping_ligatures/shape_visible_partial_dirty_200x50` | 20163.0 [19957.0, 20328.0] | 20406.0 [19810.0, 20941.0] | +1.21% | +8.94% |
+| `shaping_ligatures/shape_visible_clusters` | 543460.0 [539000.0, 547890.0] | 544490.0 [540300.0, 548640.0] | +0.19% | +1.13% |
+| `render_terminal_text_snapshot/build_snapshot_after_feed_mixed` | 45621.0 [43919.0, 46353.0] | 38406.0 [36717.0, 39290.0] | -15.82% | -14.29% |
+
+Over the gate on both passes: `image_store_insert_at_quota` (+35.9%/+29.3%) and
+`image_animation_tick` (+10.3%/+12.8%). One pass only: `shape_visible_partial_dirty_200x50`
+(+1.2%/+8.9%, HEAD CI ±2.8%). Every other row is within the gate or faster; the two shaping rows the
+orchestrator flagged did not confirm (+3.2%/+1.1% and -3.0%/+1.1%).
+
+**136.20g attribution of the two remaining rows** (frame-pointer profiles plus a counting `malloc`
+shim; data under `target/bench136/profile/h2` and the base worktree's `target/profile/b2`):
+
+- `image_store_insert_at_quota`: the timed region is 13% insert and 86% store drop on base, and 0.3%
+  and 99.5% on HEAD. Insert went from 3367 ns to 99 ns; drop went from 22042 ns to 34553 ns. Allocation
+  counts are equal (two per image on both sides), as are instructions (-4%) and LLC misses (-11%);
+  IPC falls from 0.67 to 0.47. Base stores `InlineImage` inline in the table, so the drop walks
+  contiguous memory with two lock-prefixed decrements per image. HEAD stores `Arc<InlineImage>`
+  (needed so a snapshot keeps the exact image it was built from without a deep clone), so each image
+  costs four serialized cold `lock dec`s on separate lines, about 177 cycles more. No production
+  path drops a full store on a hot path. Pane close and RIS are rare. The alternate-screen clear is
+  per TUI launch and the store is normally empty then. ED 2/ED 3, `a=d` and quota eviction remove one
+  image at a time. The per-snapshot images map holds a few warm `Arc`s, and that path is 49-77% faster
+  than base. This is a **bench-shape artefact**: no production fix. A bench-only alternative (drop
+  outside the timing on both sides) is for the maintainer to decide.
+- `image_animation_tick` (+170 cycles, +196 instructions per iteration): `ImageKey::hash` is not
+  inlined (its own symbol, about 38 cycles per hash, SipHash state round-tripping through memory),
+  and the clock map grows from empty on every iteration (about 10 rehashes, `reserve_rehash` about
+  372 cycles on both sides). Fixes: **136.20h** `#[inline]` on `impl Hash for ImageKey`;
+  **136.20i** `tick_image_animations` reserves for the visible image count before its loop (a
+  no-op once capacity suffices). The key stays (screen, id) with the keyed default hasher, because
+  image ids are chosen by the application.
+
+**136.20h done.** `#[inline]` on `ImageKey`'s `hash`; body and tests unchanged.
+
+**136.20i done.** `tick_image_animations` reserves `images.len()` clocks after its prune (a capacity
+check once room exists). The new test pins the clock count over repeated ticks; the reserve itself has
+no observable behaviour, so the animation-tick bench is its check.
+
+**136.20j done (maintainer ruling).** The store bench is split identically on both sides (base edit
+uncommitted, as with the other bench-only edits). `image_store_insert_at_quota` now returns the store
+so Criterion drops it outside the timed region, and is gated at 5% as normal. The new
+`image_store_teardown_full` (`bench_image_store_teardown`) times dropping a full 257-image store and
+is catalogued in `freminal-bench-table`. **Teardown's regression is the accepted cost of sharing
+images with snapshots.** HEAD keeps each image behind `Arc<InlineImage>`, so a snapshot keeps the exact
+image it was built from without a deep clone (the per-snapshot image rows are 49-77% faster than
+base). The cost is four serialized cold refcount decrements per image on teardown against two. The
+136.20g profile, with the drop timed: 22042 ns base against 34553 ns HEAD, equal allocation counts,
+instructions -4%, IPC 0.67 against 0.47. No hot production path drops a full store: pane close and
+RIS are rare, the alternate-screen clear's store is normally empty, and every other removal path
+drops one image at a time.
+
+**136.20 final re-capture (2026-12-07, two interleaved passes, quiet-checked; base `2eb2e1da` plus
+the bench edits, HEAD `a9c9f707`).** Mean ns with the Criterion CI:
+
+| Row | Base | HEAD | Pass 1 | Pass 2 | Gate |
+| --- | ---- | ---- | ------ | ------ | ---- |
+| `image_store_insert_at_quota` | 4397.3 [4072.3, 4540.3] | 970.7 [894.4, 1039.3] | -77.92% | -77.93% | pass |
+| `image_store_teardown_full` | 66792 [60451, 69530] | 70967 [64991, 73369] | +6.25% | -1.36% | accepted cost |
+| `image_animation_tick/tick_8_images_10_frames` | 314.5 [306.6, 318.2] | 227.9 [221.5, 231.0] | -27.55% | -26.93% | pass |
+
+With the earlier re-capture, every gated row of the 136.20 table is within the 5% gate or faster.
+Teardown's CIs overlap and its two passes disagree in sign; it stays recorded as accepted.
+**136.20 done.**
+
+#### 136.21 — Documentation
+
+Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: the "Known gaps (placement model)"
+section emptied or rewritten as differences, the feature-query table, as-built rules),
+`Documents/ESCAPE_SEQUENCE_COVERAGE.md` (APC `_G` row, summary row), `Documents/DESIGN_DECISIONS.md` (the background-opacity paragraph, from 136.16), `Documents/ESCAPE_SEQUENCE_GAPS.md`
+(the "Kitty graphics placement model and z-layers" row closed or reduced, header date),
+`test-scripts/kitty_graphics.py` (cases for z layers, text over images, relative follow,
+placeholders after CR LF), `config_example.toml` only if a cap became configurable (it does
+not under D3 (a)).
+
+Verification: `cargo xtask lint-markdown`.
+
+**136.21 done.** `KITTY_PROTOCOL_REFERENCE.md`: the "Known gaps (placement model)" section is gone.
+The as-built placement, placeholder, relative and delete rules are written up, the feature-query
+table reports `z` for `e=p`/`e=T`, and a "Placement model" group of documented differences covers
+every accepted difference above. It also lists four more that are already recorded in this plan: a
+scroll that discards the top line clips an image over it (136.6), `c` with `r` stretches (ruled at
+activation), a placement split by a fold draws only its first part (136.9a), and the `d=` targets act
+on sixel and iTerm2 placements too (D1). COVERAGE: the APC `_G` and summary rows are `done`. GAPS: the
+placement-model row is closed and only the kitten-transport row remains. DESIGN_DECISIONS: the
+background-opacity paragraph follows D4 revised; a new "Graphics Placement Model (Task 136)" entry;
+and six stale references to the deleted image-cell model are corrected. `kitty_graphics.py` has
+steps 17–20 (z layers, text and erases over images, relative follow and cascade, placeholders after
+CR LF).
+
+Two script cases were wrong against the as-built code and the conformance tests, and are fixed:
+
+- `ECYCLE`: step 10 placed image 5 with no placement id, so `(5,2)` could not be an ancestor. It now
+  names `p=1`.
+- `ETOODEEP`: the chain was a root plus 8 links, which is accepted. It is now ten placements.
+
+The depth rule: the spec says _"It is implementation dependent how long a chain of such placements
+is allowed, but implementation must allow a chain of length at least 8. If the implementation max
+depth is exceeded, the terminal must respond with the ETOODEEP error code."_ (graphics protocol,
+"Relative placements"). The maximum is the implementation's, so kitty's behaviour is the tie-breaker.
+kitty counts the links from the new placement up to its root and rejects the 9th. Its
+`test_image_parents` requires `ETOODEEP` by the 9th link at the latest. This is behaviour only;
+nothing was copied. freminal matches: `MAX_RELATIVE_PLACEMENT_DEPTH = 8`
+(`freminal-buffer/src/placement_store.rs:67`), checked in
+`terminal_handler/graphics_kitty.rs:3123`, and pinned by
+`a_chain_of_eight_relative_links_is_accepted_and_a_ninth_is_etoodeep`
+(`freminal-terminal-emulator/tests/kitty_graphics_conformance.rs:790`). A root plus 8 links meets
+"at least 8" whether the spec counts links or placements. Not a difference.
+
+The new script steps were not run in a freminal window; manual verification is still to do.
+
+### Cleanup entries (Task 136)
+
+#### 136.C1 — Images are not translated through the fold and extra-row mapping (closed in 136.9a)
+
+- **Surfaced:** 136 decomposition recon (`freminal/src/gui/terminal/widget.rs:4101`).
+- **Impact:** text, search and selection are remapped to screen rows when folds,
+  `render_skip` or `window_extra_rows` are active (`widget.rs:3890-4004`); `build_image_verts`
+  derives `y` from the raw snapshot index, so images are drawn at the wrong rows then. Read,
+  not run.
+- **Scope / approach:** the GUI translates placements through the text row map.
+- **Verification:** a test with a fold above an image and with `window_extra_rows > 0`.
+- **Scheduling:** 136.9.
+
+#### 136.C2 — `has_visible_images` ignores the extra rows (closed in 136.8)
+
+- **Surfaced:** recon (`B/buffer/scroll.rs:250`, `T/interface.rs:1231`). An image only in the
+  fold-extra rows is gated out of the snapshot.
+- **Scheduling:** 136.8 (the gate is replaced by the generation-cached list; a test pins it).
+
+#### 136.C3 — `prev_placeholder` doc claims a reset on newline and cursor motion (closed in 136.12b)
+
+- **Surfaced:** recon (`MOD` 424-427). Wrong doc on state that 136.12 deletes.
+- **Scheduling:** 136.12 (closed by deletion).
+
+#### 136.C4 — A `Q=0` parent lookup picks a placement nondeterministically
+
+- **Surfaced:** recon (`GK` `resolve_kitty_parent_key`, 3554-3578: `HashMap::keys().find`).
+- **Scheduling:** 136.11 (deterministic choice per 136.1 item 8, tested).
+- **Done in 136.11:** `Q=0` takes the image's oldest placement (lowest instance, virtual included),
+  tested; listed among the documented differences.
+
+#### 136.C5 — `ImageStore::insert` re-sums every image on each insert
+
+- **Surfaced:** recon (`B/image_store.rs:826-828`, `enforce_base_quota`): O(images) per insert
+  even far under quota.
+- **Approach:** keep a running byte total updated on insert, remove and frame change; assert
+  it in `debug_assert_invariants`.
+- **Verification:** `image_store_insert_at_quota` improves or holds; quota tests unchanged.
+- **Scheduling:** 136.18.
+- **Done in 136.18:** running `base_bytes` and `animation_total`, kept by every mutator (the store
+  hands out no `&mut InlineImage`), checked against a recount in debug builds.
+
+#### 136.C6 — Stale eviction bench comment
+
+- **Surfaced:** recon (`freminal-buffer/benches/buffer_row_bench.rs:556` says every LF rescans
+  all cells; eviction now uses `evict_below`).
+- **Scheduling:** 136.2.
+
+#### 136.C7 — The snapshot and the GUI deep-clone `InlineImage::frames`
+
+- **Surfaced:** recon (`T/interface.rs:1230-1253`; `widget.rs:4112` `snap_images.clone_from`
+  on every full or bounded rebuild).
+- **Scheduling:** 136.18 (images as `Arc<InlineImage>` in the store, the snapshot and the GUI),
+  measured by `bench_build_snapshot_images` and `build_image_verts`; moved from 136.8 (see its
+  execution-order note).
+- **Done in 136.18 (with 136.C14):** `ImageStore` holds `Arc<InlineImage>` (edits build a new image
+  and replace it, so a snapshot keeps the data it saw); `TerminalSnapshot::images` holds the
+  store's `Arc`s; the GUI keeps the animation's selected-frame pixels in a separate
+  `selected_pixels` map (passed with the images as `SceneImages`), so no shared image is mutated
+  and damage and uploads resolve the same buffers. `render_loop_bench.rs` wraps its images in
+  `Arc::new` (setup only; the timed paths gain one indirection per image).
+
+#### 136.C8 — `d=z,z=0` erases placeholder cells
+
+- **Surfaced:** recon (placeholders stamped with `z_index: 0`, `MOD` 1263). The spec says
+  positional and z deletes never affect virtual placements or placeholder images.
+- **Scheduling:** 136.12 / 136.13 (placeholders are text; a test pins it).
+
+#### 136.C9 — Virtual-parent relatives are injected into the snapshot vector (closed in 136.9a)
+
+- **Surfaced:** recon (`MOD` `inject_virtual_parent_relatives`, 1730-1850): the parent
+  position is the minimum over the visible window only, the child overwrites other cells'
+  placements, and the change never reaches the row epoch.
+- **Scheduling:** 136.11 (deleted; children resolve from anchors and join the row basis).
+
+#### 136.C10 — The snapshot's active screen is a transported `bool` (closed in 136.9c)
+
+- **Surfaced:** 136.1 (`T/snapshot.rs:149`, `is_alternate_screen: bool`), which
+  `freminal-state-representation` forbids across the snapshot boundary; `BufferType` exists.
+- **Approach:** replace it with `active_screen: BufferType` and update its readers.
+- **Verification:** standard suite; the 135.C1 keying (136.9) reads it.
+- **Scheduling:** 136.9.
+
+#### 136.C11 — The reflow remap is produced only to be dropped
+
+- **Surfaced:** 136.11 (the handler's only consumer of `Buffer::take_reflow_remap` was its
+  placement map; it now calls `discard_reflow_remap`).
+- **Impact:** every reflow builds and chains a `ReflowRemap` that nothing reads after the buffer
+  has applied it to its own row numbers; wasted work and memory until the next take.
+- **Approach:** stop keeping `pending_reflow_remap` once the buffer has applied the remap
+  internally (or keep it only under `cfg(test)` for the tests that inspect it), and delete
+  `discard_reflow_remap`.
+- **Verification:** reflow tests unchanged; `reflow_full_depth` holds.
+- **Scheduling:** 136.18.
+- **Withdrawn (orchestrator ruling, 2026-12-07):** an audit of every `ReflowRemap` consumer found
+  the pending remap unread by production code today, but it is the source a fix for 136.C16 needs
+  (the GUI anchors must be translated through it), so it stays.
+
+#### 136.C12 — A virtual-parent child's list entry lags a placeholder-only change (closed in 136.12a)
+
+- **Surfaced:** 136.11 report. The snapshot list and the row basis are refreshed on a store
+  generation or window change; a virtual parent's origin comes from window cells, so text written
+  over its placeholders (no generation change) leaves the child's entry and marks stale until the
+  next generation or window change. The GUI still draws from cells (which update), so nothing is
+  visible yet.
+- **Approach:** 136.12 derives virtual origins from flattened placeholder text, which re-runs with
+  the row merge; add a test that overwriting a parent's placeholder moves its child's list entry
+  and bumps the child's rows.
+- **Scheduling:** 136.12 (must be closed before 136.9 switches the GUI to the list).
+
+#### 136.C13 — `virtual_for` with placement id 0 scans every virtual placement
+
+- **Surfaced:** 136.12a report. A placeholder with no placement id resolves through
+  `PlacementStore::virtual_for(image, 0)`, a reverse scan over up to 4096 virtual placements per
+  distinct image per resolution (memoized within one call).
+- **Approach:** keep a per-image index (newest virtual instance per image id) maintained by the
+  store's virtual mutators.
+- **Verification:** store unit tests; `bench_build_snapshot_images/placeholder/1x10x5` holds.
+- **Scheduling:** 136.18.
+- **Done in 136.18:** `virtuals_by_image` (image id to its virtual instances, oldest first) kept by
+  every virtual mutator; `virtual_for(id, 0)` and `oldest_of_image` read it; checked against a
+  recount in the store's tests.
+
+#### 136.C14 — `a=p` deep-clones the stored image and re-inserts it
+
+- **Surfaced:** 136.7 report. `handle_kitty_put` clones the stored `InlineImage` (its `frames`
+  `Vec` included) and passes it to `place_image`, which inserts it again unchanged.
+- **Approach:** place by image id (the image is already stored) without cloning or re-inserting;
+  together with 136.C7's `Arc<InlineImage>`.
+- **Verification:** `bench_kitty_place` improves or holds; placement tests unchanged.
+- **Scheduling:** 136.18 (with 136.C7).
+- **Done in 136.18:** `Buffer::place_stored_image_with_cursor` places a stored image by id; it
+  refreshes the image's eviction age (`ImageStore::touch`) instead of re-inserting, so the stored
+  `Arc` and the quota totals are unchanged.
+
+#### 136.C15 — `pane_base_color`'s DECSCNM exception may now be redundant
+
+- **Surfaced:** 136.16 report. Below full opacity under DECSCNM the base fill stays the
+  normal-video colour and the reversed default cells are drawn as translucent instances; with the
+  136.16 rule the exception in `pane_base_color` may no longer be needed.
+- **Approach:** check whether dropping it gives pixel-identical output in every
+  `translucent_base_fill_pixel_tests` case; drop it if so, otherwise record why it stays.
+- **Verification:** the pixel harness; `instanced_bg*` hold.
+- **Scheduling:** 136.18.
+- **Done in 136.18:** the exception is removed: under DECSCNM the base fill is the reversed default at
+  every opacity, and `pane_base_color` alone decides the skipped default backgrounds, so no
+  background instance is translucent any more. The one pixel change is the sub-cell remainder strip
+  below full opacity, now the reversed default at the pane opacity (as at full opacity and as the
+  adjacent cells; accepted). Made dead and removed: `BackgroundFrame.opacity`, `base_fill_for`'s
+  opacity, the background-instance `u_bg_opacity` uniform and the shader's translucent branch (the
+  base fill keeps its opacity). `render_loop_bench.rs` loses `opacity: 1.0,` in five
+  `BackgroundFrame` literals (API change; the 136.20 base side keeps its own).
+
+#### 136.C16 — GUI anchors are not translated through `ReflowRemap` on a width change
+
+- **Surfaced:** 136.C11 audit (code at `cda9ec5c`). The GUI selection (`SelectionState` anchor and
+  end, `freminal/src/gui/view_state.rs:76`, `432-434`), the last click (`:1165`) and the
+  context-menu cell (`:1186`) hold `RowNumber`s across time but never receive a reflow remap: no GUI
+  file references `ReflowRemap`. A width-changing reflow renumbers every row, so they fall below the
+  new `row_base`; `SelectionState::reconcile` (`view_state.rs:566-593`) then clears the selection or
+  clamps an end to the top row, and the last click and the context-menu cell have no reconcile.
+  Pre-existing (not caused by Task 136). It contradicts `freminal-row-addressing` and
+  `DESIGN_DECISIONS.md` (~L1932), which say every logical anchor is translated through the remap.
+  No test covers a selection across a reflow.
+- **Impact:** a selection made before a window resize that changes the width is lost or moved; a
+  pending context menu or a click-drag can address the wrong cell.
+- **Approach:** carry the reflow remap (the buffer's pending remap, kept for this) to the GUI with
+  the snapshot (a sparse, generation-stamped field), and translate the selection, last click and
+  context-menu cell through `map_cell` when it changes; tests for a selection, a block selection
+  and a context-menu target across a narrowing and a widening reflow.
+- **Scheduled: Task 159 (v0.13.1)** ("GUI anchors follow a reflow", Lane C after Task 158; user
+  ruling 2026-12-07; the stub is on the integration branch).
+
+#### Final-review findings (2026-12-07)
+
+The final adversarial review over `2eb2e1da..HEAD` reported R1–R15. Each one is fixed below in
+this task, before the final report, except 136.C27 and 136.C31, which are scheduled where stated. Test, clippy, docs, markdown, the Windows check and fuzz replay
+were green at review time.
+
+#### 136.C17 — A virtual parent's removal leaves its relative children (R1, R2, R15)
+
+- **Surfaced:** final review R1 (blocking) and R2. `remove_virtual_where`
+  (`placement_store.rs:983-1007`) touches only `virtuals`, and `cascade_remove` follows only
+  `RelativeToPlacement`. A `RelativeToVirtual` child names a key, not an instance, so it survives
+  `d=i/I/n/N/r/R`, a re-transmit and virtual-cap eviction, and is re-adopted by any later virtual
+  placement matching the key. With `Q=0`, `oldest_of_image` picks the oldest virtual placement, but
+  resolution reads `virtual_for(img, 0)`, which returns the newest.
+- **Impact:** this contradicts the spec ("If its parent is deleted, it is deleted as well"), the
+  136.1 parameter (no re-adoption) and the documentation. Children are drawn at the wrong virtual
+  placement, and their images are never freed.
+- **Approach:** anchor `RelativeToVirtual` by the virtual `PlacementInstance`. Every virtual removal
+  cascades into its real descendants and reports them as `Cascaded`, so `settle_deleted_images`
+  frees their images. KITTY_PROTOCOL_REFERENCE and COVERAGE are revised to match (R15).
+- **Verification:** tests for `d=i`, `d=I,p=N`, a re-transmit, the virtual cap, no re-adoption by
+  a re-created parent, and `Q=0` with two unnamed virtual placements following the oldest.
+- **Done:** `RelativeToVirtual { parent: PlacementInstance }` and `PlacementRef::Virtual(instance)`.
+  `remove_virtual_where` and cap eviction cascade through the children (`RemovedVirtuals`,
+  `VirtualInsertOutcome::cascaded`), and deletes report them as `Cascaded`, so their images are
+  freed. A re-transmit already went through `settle_deleted_images`. A child's origin comes from
+  the runs of its own virtual instance, so a child of an older unnamed virtual placement draws nothing
+  while pid-0 placeholders show the newest one. The store invariant check covers the new anchor.
+  Fourteen new tests fail with the cascade disabled, and three fail with `Q=0` taking the newest.
+
+#### 136.C18 — Placement resolution is O(P×V) under program control (R3)
+
+- **Surfaced:** final review R3. `resolve_placements` (`images.rs:509-526`) does linear
+  `parents.contains` and `origins.iter().find` per placement, and `virtual_parent_origins` scans
+  every run per parent. It runs on every merge while placements exist, on every list rebuild and on
+  every geometric delete. 4096 virtual parents with 4096 children cost about 16.7M comparisons twice.
+- **Approach:** a `HashMap` of the parents and their origins, and the runs grouped by virtual
+  instance in one pass.
+- **Verification:** a unit test at the caps (`virtual × children`), behaviour unchanged; the merge and
+  snapshot bench rows hold.
+- **Done:** the parents are a `HashSet`, and their origins come from one pass over the runs into a
+  `HashMap` (minimum row and column per instance, the same rule). The no-virtual-child fast path is
+  unchanged. The caps test (4096 × 4096) passes on both the old and the new code (task lead ran it
+  against the previous `images.rs`). The bench rows are in the post-cleanup re-capture.
+
+#### 136.C19 — Geometric deletes and ED 2 judge relative children off the drawn rule (R4, R8)
+
+- **Surfaced:** final review R4 and R8. `select_by_geometry` (`images.rs:1286-1294`) resolves
+  virtual-parent children from runs over the whole buffer and calls `row.cells()` on compact rows.
+  That decompacts all compacted scrollback for one `d=p`, and the answer depends on compression
+  state. `drop_placements_from` (ED 2) uses `last_covered_row`, which is `None` for any relative
+  anchor, so on-screen children survive ED 2.
+- **Approach:** deletes and ED 2 resolve children over the live screen rows (the rows a delete's
+  cell coordinates name), from runs read without decompacting compact rows. ED 2 removes every
+  non-virtual placement, relative ones included, that is not wholly in the scrollback by its resolved
+  position (136.1).
+- **Verification:** tests for `d=p` at a virtual-parent child's drawn cell; ED 2 with an on-screen
+  child of a scrolled-back parent and of a virtual parent; a delete over compacted scrollback leaves
+  those rows compact.
+- **Done:** deletes and ED 2 use `resolve_placements_on_live_screen`. Virtual-parent children are
+  placed from the runs on the visible window at offset 0, read without materialising a row (a
+  compact live-screen row is read from its flatten-cache entry when it has one, else reports none:
+  136.C30). ED 2 resolves before it blanks the rows, keeps only placements that resolve wholly into
+  the scrollback, and removes the rest, relative ones included. An unresolvable child cannot be
+  wholly in the scrollback, so it goes (the 136.1 rule). KITTY_PROTOCOL_REFERENCE and COVERAGE say
+  that deletes judge by the live screen and drawing by the viewed window. 7 of the 11 new tests fail
+  on the old code, and the ordering test fails with the old `erase.rs`. The other 3 are guards.
+
+#### 136.C30 — A compact live-screen row's placeholders are invisible to deletes until re-flattened
+
+- **Surfaced:** 136.C19 report. A compact row can be on the live screen only after a resize pulls
+  scrollback into view. Without a valid flatten-cache entry, `placeholders_of_row_without_materialising`
+  reports none for it, so a delete or ED 2 misses a virtual-parent child placed from it until the
+  next flatten.
+- **Approach:** read placeholder cells straight from `CompactRow`, through a read-only accessor that
+  yields text and foreground and underline colour per cell without building `Cell`s.
+- **Verification:** a test that resizes scrollback into view and deletes a child placed from a
+  compact row's placeholders, with the row still compact afterwards.
+- **Scheduling:** this task, after 136.C22.
+- **Done:** `CompactRow::cells()` is a read-only iterator of `CompactCell` views: text, tag, role,
+  width, foreground and underline. It never fills `decompacted`. `flatten.rs`'s `row_placeholders`
+  reads compact rows through it, and that path serves drawing, whole-buffer resolution, deletes and
+  ED 2. So no placement path decompacts a compact row any more, and the 136.C19 helpers are gone.
+  `flatten_row` is untouched, and the shared `is_placeholder_cell` and `resolve_placeholder_cells`
+  are now the only copies. Agreement tests: 300 random rows against `Row::cells()`, and 200 random
+  placeholder layouts, compact against live. Disabling the compact branch fails 3 tests.
+
+#### 136.C20 — Cap eviction neither logs nor frees (R5)
+
+- **Surfaced:** final review R5. `record_placement`, `place_relative_image` and
+  `register_virtual_placement` drop `evicted`, and the D3 `debug!` log is missing.
+- **Approach:** a payload-free `debug!` with the count. Evicted placements (and their cascaded
+  children) go through the same image-freeing rule as deletes.
+- **Verification:** tests that an image left without placements by eviction is freed, and that a
+  cascaded child's image is freed too.
+- **Done:** `freminal-buffer` stays log-free. Its placement entry points return a
+  `PlacementEvictions` summary (counts of evicted real and virtual placements and of cascaded
+  children), and the emulator's `log_placement_evictions` emits one payload-free `debug!` per
+  evicting put (kitty, sixel, iTerm2), pinned through `log_capture`. `InsertOutcome` separates
+  `evicted` from `cascaded` the way `VirtualInsertOutcome` does. Evictions free images by the
+  lowercase-delete rule (an auto-id image with no placement, or a cascaded child's image whatever
+  its name). The emulator's `settle_deleted_images` now calls the buffer's
+  `free_images_left_without_placements`, so the rule is written once. Mutation checks: freeing no-op
+  (5 tests fail), log no-op (4 fail), cause swapped (10 fail).
+
+#### 136.C21 — Damage and list extent miss a native-size image after the cell size changes (R6)
+
+- **Surfaced:** final review R6 (read, not run). `NativePixels` placements draw at their pixel size
+  and `row_clip_window` leaves them uncut, but the marks and the window filter use
+  `resolved_touched_rows` (`size.rows`). After a font shrink, moving or deleting one repaints only its
+  footprint rows. `ExplicitColumns` has the same problem when the cell aspect changes.
+- **Maintainer ruling (2026-12-07): do not clip.** As in the spec and kitty, an image placed without
+  `c`/`r` keeps its native pixel size. After a cell-size change, its covered columns and rows are
+  recomputed from the pixel size (plus the cell offsets) and the current cell size. Damage,
+  deletes-by-geometry, z and text interaction and the spill row all use the recomputed extent: one
+  region for draw, clip and damage (`freminal-damage-model`). Placements with explicit `c`/`r` keep
+  scaling to their cells. The recompute happens where the cell pixel size is already known (the PTY
+  thread: CSI 14/16 t and placement). If that needs a new path across a crate boundary, the design is
+  reported before implementation.
+- **Derived axis (orchestrator: spec first, kitty breaks ties; the spec is silent):** kitty keeps the
+  client's `c`/`r` as given, 0 meaning absent. On a cell-size change it re-derives every non-virtual
+  placement's extent from them:
+  - neither given: ceil((pixel size + cell offset) / cell);
+  - one given: the other axis from the image aspect at the new cell size, ceil((given cells × cell +
+    that axis's offset) × aspect / cell);
+  - both given: unchanged.
+  It also clamps `X`/`Y` to the new cell size minus one. Virtual placements are not rescaled; their
+  placeholders define them. Established from kitty's behaviour (its rescale path), clean room, no
+  text copied. freminal follows it: a derived axis follows the cell size.
+- **Verification:** pixel tests for a cell shrink and a cell grow; unit tests that the extent follows
+  the cell size for native placements and stays fixed for explicit ones.
+
+- **Design approved (orchestrator, 2026-12-07):**
+  - **Rescale:** `Buffer::rescale_placements(f)` (emulator to buffer, the existing direction) walks
+    the real placements of the active and both parked screens and applies changes through
+    `PlacementStore::update`. The handler's closure (new `terminal_handler/placement_rescale.rs`)
+    re-runs `kitty_placement_size` from the stored mode, given axis, crop or pixel size and offset
+    (the 136.7 put-time formula, so put and rescale agree) and clamps `X`/`Y`. It runs from
+    `handle_resize`, and only when the cell size changed.
+  - **Clip:** `RowClip` converts through pixels at the old cell height, rounded up and clamped.
+  - **Which placements:** chosen by the stored mode alone. Sixel and iTerm2 `NativePixels` follow
+    the cell size. iTerm2 sizes given in any unit are stored as `ExplicitCells` and keep scaling to
+    their cells, because the original `px`/percent is not kept. Documented.
+  - **GUI:** it sends `Resize` when the cell pixel size changed even though the grid did not. The
+    last-sent cell size is kept beside `last_sent_size`, and the resize overlay keeps today's
+    trigger.
+- **Done:** `Buffer::rescale_placements` (new `buffer/placement_rescale.rs`) and the handler's
+  `rescale_placements_to_cell` (new `terminal_handler/placement_rescale.rs`), called from
+  `handle_resize` only when the cell size changed. That includes the first report after the 8×16
+  default. The 136.7 formula re-runs from the stored fields: a fixpoint for all 16 mode, crop and
+  offset combinations, and agreement with a put made at the new cell. `ExplicitCells` is untouched.
+  A stored given axis keeps its clamped value, not the client's raw value (documented difference).
+  Clip cuts convert as `ceil(cut × old_h / new_h)`, held to the rows. GUI:
+  `Pane::send_size_if_changed` returns `Grid`, `CellSizeOnly` or `Unchanged`. Only `Grid` feeds the
+  overlay. `last_sent_cell_px` sits beside `last_sent_size`, whose type is unchanged, and
+  `forget_sent_size` resets both. `row_clip_window`'s leniency stays, because a terminal-clamped
+  footprint can still be shorter than the picture; its comment was reworded. Pixel tests cover
+  shrink, grow and `c`/`r` keep-cells (46 pass). Each mechanism was mutation-checked.
+
+#### 136.C31 — Hidden panes are not re-sized on a cell-size-only change (merge with Task 158)
+
+- **Surfaced:** 136.C21 design (orchestrator, 2026-12-07). Task 158's hidden-tab sizing
+  (`freminal/src/gui/hidden_sizing.rs`, `HiddenPaneTarget`, keyed on `last_sent_size`) is on the
+  integration branch, not on this branch. It re-sends only when a hidden pane's grid differs, so after
+  a font or DPI change a hidden tab's images keep the old extent until the tab is shown.
+- **Approach:** at the merge, the hidden-pane path compares the last-sent cell pixel size (the field
+  136.C21 adds beside `last_sent_size`) as well as the grid, and sends `Resize` when either differs.
+  158's `spawn_grid` seeding sets the new field from the same cell size it seeds with.
+- **Verification:** a test that a cell-only change re-sends to a hidden pane, and that an unchanged
+  grid and cell send nothing.
+- **Scheduled:** the orchestrator's merge resolution of this branch into the integration branch (or
+  a follow-up commit there). It cannot be done on this branch, where that code is absent.
+- **Done (the merge of `v0.13.1-conformance`):** `hidden_sizing::send_resize` records the cell size with
+  the grid (`ViewState::record_sent_size`). A new pass, `resend_changed_cell_sizes`, runs on the
+  targets: a hidden pane whose grid is already the target but whose last-sent cell size
+  differs is sent through `Pane::send_size_if_changed`, the active loop's own comparison. It is not
+  batched or settled: the grid does not move, so there is no reflow to spread out.
+  It runs only when the cell size differs from the last run's or the layout decision is not `Keep`
+  (a pane that becomes a target later, such as a tab zoomed back to the shown font size, is a
+  retarget, and can be stale at an unchanged cell size). It finds each pane through its target's tab.
+  A pane whose grid must change is left to the scheduler, which sends the cell size with it. The spawn seed is the cell
+  size the GUI measured at the spawn site, carried with the PTY size as `pty::SpawnSize` into
+  `TabChannels::spawn_cell_px` and `Pane::from_channels`; it is not recovered from the PTY's pixel
+  size. A zero spawn grid seeds `(0, 0)`. Tests: a cell-only change re-sends once, an unchanged grid
+  and cell send nothing, grid and cell together are one scheduler resize, a hidden pane spawned at the
+  target sends nothing, and a freshly spawned pane sends no first `Resize`. Each fails with its change
+  reverted.
+- **Bench capture of the merged tree (2026-12-07 18:29, `target/bench136/hs_after/`).** Base is the
+  integration branch `8945bc96`; head is the merged tree with the gated pass. Two interleaved passes,
+  quiet-checked. Mean ns with the Criterion CI:
+
+  | Row                           | Pass | Base                        | Head                        | Head vs base |
+  | ----------------------------- | ---- | --------------------------- | --------------------------- | ------------ |
+  | `hidden_sizing/steady/1x1`    | p1   | 12.9[12.9,13.0]             | 14.0[13.9,14.0]             | +7.89%       |
+  | `hidden_sizing/steady/1x1`    | p2   | 13.0[13.0,13.0]             | 13.9[13.9,14.0]             | +7.14%       |
+  | `hidden_sizing/steady/16x4`   | p1   | 1410.3[1408.3,1412.4]       | 1508.2[1506.7,1509.4]       | +6.94%       |
+  | `hidden_sizing/steady/16x4`   | p2   | 1432.7[1429.6,1435.9]       | 1490.9[1487.6,1494.8]       | +4.06%       |
+  | `hidden_sizing/drag/16x4`     | p1   | 310330.0[308950.0,311800.0] | 333970.0[333300.0,334650.0] | +7.62%       |
+  | `hidden_sizing/drag/16x4`     | p2   | 315820.0[315120.0,316470.0] | 333710.0[333130.0,334300.0] | +5.66%       |
+  | `hidden_sizing/active_grid/4` | p1   | 58.0[57.6,58.2]             | 58.6[58.0,59.1]             | +1.09%       |
+  | `hidden_sizing/active_grid/4` | p2   | 57.9[57.7,58.2]             | 58.5[58.3,58.8]             | +1.14%       |
+
+  Over the 5% gate on both passes: `steady/1x1` (+7.9% / +7.1%, about 1 ns) and `drag/16x4`
+  (+7.6% / +5.7%). `steady/16x4` is over on one pass only (+6.9% / +4.1%). Attribution pending (orchestrator: trim, re-measure,
+  report). Do not run prettier over this plan file: the pre-commit hook excludes `.md` from prettier,
+  and a whole-file run reformats unrelated sections (it did once during the merge; rebuilt from the
+  index stages).
+- **Re-capture after the trim (2026-12-07 18:48, `target/bench136/hs_after2/`).** The gate reuses the
+  layout decision (no target copy or second compare), and the pass finds each pane through its tab.
+  Base is `8945bc96`. Two interleaved passes, quiet-checked:
+
+  | Row | Pass | Base | Head | Head vs base |
+  | --- | ---- | ---- | ---- | ------------ |
+  | `hidden_sizing/steady/1x1` | p1 | 12.9[12.9,13.0] | 13.5[13.3,13.7] | +4.55% |
+  | `hidden_sizing/steady/1x1` | p2 | 13.0[13.0,13.0] | 14.0[14.0,14.1] | +8.15% |
+  | `hidden_sizing/steady/16x4` | p1 | 1418.4[1414.5,1422.4] | 1401.5[1399.8,1404.1] | -1.19% |
+  | `hidden_sizing/steady/16x4` | p2 | 1422.8[1420.6,1424.7] | 1460.2[1456.9,1464.1] | +2.63% |
+  | `hidden_sizing/drag/16x4` | p1 | 309900.0[307890.0,312450.0] | 313890.0[312090.0,315210.0] | +1.29% |
+  | `hidden_sizing/drag/16x4` | p2 | 314610.0[314340.0,314880.0] | 316840.0[316000.0,317850.0] | +0.71% |
+  | `hidden_sizing/active_grid/4` | p1 | 57.0[56.9,57.2] | 58.1[57.9,58.4] | +1.94% |
+  | `hidden_sizing/active_grid/4` | p2 | 57.7[57.4,57.9] | 58.3[58.1,58.5] | +1.13% |
+
+  Within the gate on both passes: `steady/16x4` (-1.2% / +2.6%), `drag/16x4` (+1.3% / +0.7%) and
+  `active_grid/4` (+1.9% / +1.1%). `steady/1x1` is over on pass 2 only (+4.6% / +8.2%; 0.6–1.0 ns on
+  a 13 ns row with no hidden panes, where the profile put the whole delta in the gate's match and
+  `cell_px` compare). Not confirmed by the re-run rule.
+
+#### 136.C22 — A re-put mid-chain placement can push its descendants past the depth cap (R7)
+
+- **Surfaced:** final review R7. The depth check (`graphics_kitty.rs:3117-3125`) counts only the
+  parent's chain. Re-putting a named placement that has descendants under a deeper chain leaves them
+  unresolvable and undeletable by geometry, with no error.
+- **Approach:** the check adds the re-put placement's subtree height and answers `ETOODEEP`.
+- **kitty (established, behaviour only):** a named re-put reuses the same ref, so its children
+  follow it. Only its ancestors are checked, so too-deep descendants are accepted and silently not
+  drawn.
+- **Maintainer ruling (2026-12-07): follow the spec.** _"If the implementation max depth is
+  exceeded, the terminal must respond with the ETOODEEP error code."_ A re-put that would push any
+  descendant past the maximum answers `ETOODEEP` and leaves the placement and its subtree unchanged.
+  Order: `EINVAL`, `ECYCLE`, `ETOODEEP`. Listed as a documented difference from kitty, with the
+  spec quote as the reason.
+- **Verification:** a test re-putting a placement with descendants under a chain that would exceed
+  the cap.
+- **Done:** `PlacementStore::relative_subtree_height` (one indexing pass, walk bounded at the cap
+  plus one). The handler answers `ETOODEEP` when parent links + 1 + subtree height exceed the cap, after
+  `EINVAL` and `ECYCLE`, before anything is stored. Documented difference added. The two too-deep
+  tests fail with the subtree term zeroed.
+
+#### 136.C23 — 135.C30 not marked closed (R9)
+
+- **Done (this commit):** 135.C30 carries its "Done in 136.11" line.
+
+#### 136.C24 — The placeholder's third diacritic can exceed a byte (R10)
+
+- **Surfaced:** final review R10 (`unicode_placeholder.rs:281`). A table index up to 296 shifted by
+  24 yields ids of 2^32 or more.
+- **Approach:** an index above 255 is treated as absent (the spec defines a byte). Tested.
+- **Done (`d2de424d`):** a third mark whose index is above 255 is absent, so it inherits like a
+  missing one. Tests cover index 255, 256 and 296.
+
+#### 136.C25 — std `try_from` instead of `conv2` (R11)
+
+- **Surfaced:** final review R11 (`kitty_placement_size.rs:59-60`, `unicode_placeholder.rs:70`).
+- **Approach:** `conv2` per `freminal-numeric-conversions`; behaviour unchanged.
+- **Done (`d2de424d`):** `conv2` in `unicode_placeholder.rs`, `kitty_placement_size.rs`,
+  `graphics_iterm2.rs` and `graphics_sixel.rs`. The one `u64::try_from(u128)` stays, with a comment,
+  because conv2 0.4.2 has no `u128` conversions. No other production sites in the Task 136 diff.
+
+#### 136.C26 — `cascade_remove` scans with nothing to remove, and its doc is wrong (R12, R13)
+
+- **Surfaced:** final review R12 and R13 (`placement_store.rs:742-752`). It runs on every line
+  feed at scrollback capacity.
+- **Approach:** return early when `roots` is empty, and correct the doc comment.
+- **Done (`d20821bd`):** an early return with no roots, and the doc rewritten. The added test pins
+  the empty-roots result but passes on the old code too (cost-only change). The LF-eviction bench row
+  is the real check (136.C35).
+
+#### 136.C28 — Two virtual-removal helpers have no production caller
+
+- **Surfaced:** 136.C17 report. `Buffer::remove_virtual_placements_of_image` and
+  `remove_all_virtual_placements` (`buffer/images.rs:796`, `:816`) are called only from tests. They
+  cascade in the store, but they do not free image data.
+- **Approach:** delete them and move their tests to the store-level API they wrap; or keep them
+  `#[cfg(test)]` if only tests need the shape.
+- **Scheduling:** this task, with 136.C26.
+- **Done (`4b3be5e2`):** both deleted. Their tests now use `remove_virtual_where`.
+
+#### 136.C29 — `cargo clippy --release` flags `debug_assert_totals`
+
+- **Surfaced:** 136.C17 report (`image_store.rs:835`, `missing_const_for_fn` / `unused_self` in
+  release, where the body compiles out). Not part of CI, but it is a lint finding.
+- **Approach:** put the whole method behind `cfg(debug_assertions)`, with a release no-op that
+  clippy accepts (the same pattern as the placement store's invariant check).
+- **Scheduling:** this task, with 136.C26.
+- **Done:** a `cfg(debug_assertions)` method plus a release `const fn` no-op. Workspace
+  `clippy --release` is clean.
+
+#### Post-cleanup bench capture (2026-12-07)
+
+Full 136.20 set: 26 groups, the store row split into insert and teardown, two interleaved passes,
+quiet-checked. Base is `2eb2e1da` plus the bench edits; HEAD is `e09eacce`; both carry the `039efb19`
+hunks, uncommitted. 101 rows. Every row is within the 5% gate or faster, except these:
+
+| Row | Base mean [CI] | HEAD mean [CI] | Pass 1 | Pass 2 | Status |
+| --- | -------------- | -------------- | ------ | ------ | ------ |
+| `image_store_teardown_full` | 60609.0 [56440.0, 62612.0] | 65104.0 [59684.0, 68160.0] | +7.42% | +92.10% | accepted cost (136.20j); base bimodal (60609 then 32624) |
+| `instanced_bg_decorated/build_bg_instances/80x24` | 16731.0 [16669.0, 16775.0] | 17878.0 [17843.0, 17937.0] | +6.86% | +4.23% | one pass over; attribution |
+| `shaping_ligatures/shape_visible_cache_hit` | 3406.9 [3392.7, 3422.7] | 3647.8 [3639.2, 3662.5] | +7.07% | +12.11% | over on both; attribution |
+| `shaping_ligatures/shape_visible_partial_dirty_200x50` | 20203.0 [19707.0, 21072.0] | 21498.0 [21296.0, 21763.0] | +6.41% | +7.82% | over on both; attribution |
+
+The full table is in `target/bench136/after4/summary.tsv`. Notable improvements: images snapshot
+-17% to -77%, LF eviction at capacity -16% to -22%, `handle_incoming_data` -15% to -21%,
+`build_image_verts` -83%, `image_animation_tick` -27%, and every `bench_build_snapshot` row within the
+gate or faster. Per the orchestrator's condition, the shaping rows (and the one-pass
+`instanced_bg_decorated` row) are attributed before they go to the maintainer.
+
+**Attribution of the over-gate rows (136.20h-style pass, 2026-12-07; data in `h3/`/`b3/`).** None
+comes from a source change on the measured path, apart from the branch's placeholder check in shaping.
+Type sizes and `Cargo.lock` are identical on both sides.
+
+- `instanced_bg_decorated/80x24`: LLVM stopped unrolling the curly segment loop
+  (`push_curly_underline` is 0xe84 bytes on base and 0x77f on HEAD); the unrolled base had folded the
+  last `fmaf` into an add. Fix: **136.20k**.
+- `shape_visible_partial_dirty_200x50`: +6.6% instructions per iteration. About 1% of the row is the
+  placeholder check enlarging `tchar_to_char` and `push_cell_to_run`; the rest is codegen in
+  unchanged functions. Fix: **136.20l** (the branch's share), plus 136.C37.
+- `shape_visible_cache_hit`: the layout of an unchanged hot loop. The frame-pointer build of the same
+  source closes the gap; instructions are +0.6%; branch mispredicts are +36%, sitting in
+  byte-identical blocks. Fix: **136.20m**, speculative. Kept only if both re-capture passes show it
+  helps; otherwise it is reverted and the row's residual goes to the maintainer as code layout, with
+  this evidence.
+- `image_store_teardown_full` (accepted cost): base's two runs were 60.6 µs [56.4, 62.6] and then
+  32.6 µs [25.9, 36.8]. The capture log shows no timestamp gap beyond each bench's own length (the
+  largest is 61 s, the `instanced_` group). The journal for 13:50–14:25 holds no suspend, sleep or
+  resume entry, so no run overlapped a suspend. The swing is the row's own variance: 10 samples, and
+  a wide CI on the second run.
+
+**136.20k done (`66d1b0fe`).** The last curly strip ends at `cell_width + cx`. That is exact, because
+`gl_f32(8)/8.0 == 1.0` and `fma(w, 1.0, cx) == w + cx`, and a bit-identical test pins it. The loop
+is still not unrolled (0x7bf bytes); the saving is one software fma per cell.
+
+**136.20l done (`1356c25b`).** `tchar_to_char` and `push_cell_to_run` keep `Ascii`/`Space`/`NewLine`
+inline, and the `Utf8`/`Cluster` arms (including the placeholder test) are `#[inline(never)]` helpers.
+Not `#[cold]`, because non-ASCII text is ordinary output. Both now inline into `shape_visible`.
+
+**136.20m (speculative).** `split_into_lines` is `#[inline(never)]` (its own 645-byte symbol) and is
+pre-sized from the previous call's line count. It is kept only if the re-capture shows it helps on
+both passes.
+
+**Re-capture after 136.20k–m (2026-12-07, 16:30; `target/bench136/after5/`).** Three-way and
+interleaved over the `instanced_` and `shaping_ligatures` groups, two passes, quiet-checked:
+`base` (`2eb2e1da`), `head_m` (HEAD `e0cd3a17`) and `head_nom` (HEAD without 136.20m).
+
+| Row | Pass | Base | HEAD | HEAD vs base | 20m effect (m vs nom) |
+| --- | ---- | ---- | ---- | ------------ | --------------------- |
+| `shape_visible_cache_hit` | 1 | 3416.3 [3405.7, 3440.3] | 3323.6 [3258.5, 3379.5] | -2.71% | -5.02% |
+| `shape_visible_cache_hit` | 2 | 3435.4 [3388.7, 3489.0] | 3261.4 [3249.1, 3274.4] | -5.06% | -6.64% |
+| `shape_visible_partial_dirty_200x50` | 1 | 19885 [19742, 20101] | 19902 [19337, 20950] | +0.09% | -6.16% |
+| `shape_visible_partial_dirty_200x50` | 2 | 19733 [19515, 19921] | 19204 [18794, 19659] | -2.68% | -4.60% |
+| `instanced_bg_decorated/80x24` | 1 | 16816 [16778, 16841] | 17292 [17279, 17318] | +2.83% | -0.17% |
+| `instanced_bg_decorated/80x24` | 2 | 17407 [17329, 17443] | 17104 [17057, 17135] | -1.74% | -1.16% |
+| `instanced_bg/200x50` | 1 | 92.8 [92.5, 93.0] | 103.9 [102.6, 105.6] | +12.00% | +8.27% |
+| `instanced_bg/200x50` | 2 | 93.7 [93.2, 94.0] | 92.5 [92.3, 92.7] | -1.29% | -5.36% |
+| `bg_partial_dirty/all_rows/200x50` | 1 | 92.5 [92.3, 92.6] | 98.4 [97.2, 100.6] | +6.42% | +6.92% |
+| `bg_partial_dirty/all_rows/200x50` | 2 | 92.8 [92.5, 93.2] | 93.4 [93.2, 93.7] | +0.69% | -2.58% |
+
+- **136.20m kept.** It helps both shaping rows on both passes, by 4.6–6.6%.
+- **Gate (HEAD vs base):** no row in either group is over 5% on both passes. The only one-pass
+  outliers are the two ~93 ns rows above, both in HEAD's first pass. Neither row confirms, and they
+  do not use shaping, so 20m cannot be the cause. Their m-vs-nom deltas flip sign between passes;
+  this is one-pass variance on very short rows.
+- **`instanced_bg_decorated`** is back within the gate (+2.8% / -1.7%).
+- **`ligatures_on`** is +4.7% on pass 2 only; it was -4.4% on pass 1.
+
+The full table is in `after5/summary.tsv`. Every gated row of Task 136 is now within the gate on
+confirmation, except `image_store_teardown_full`, which is an accepted cost.
+
+#### 136.C37 — `FontManager`'s glyph cache hashes with SipHash
+
+- **Surfaced:** the post-cleanup attribution. `glyph_cache: HashMap<(char, GlyphStyle), (FaceId,
+  u16)>` (`freminal/src/gui/font_manager.rs:460`) spends about 20k of
+  `shape_visible_partial_dirty_200x50`'s 91k cycles per iteration (about 21%) in `sip::write` and
+  `hash_one`. This predates the branch.
+- **Approach:** an unkeyed fast hasher (`FxHasher`; `rustc_hash` is already a dependency), expected
+  to recover 15–20% of the row. The trade-off is HashDoS resistance: the keys come from terminal
+  output, though the cache is bounded by distinct glyphs.
+- **Scheduled (maintainer ruling, 2026-12-07):** Task 156 Phase 2, together with its structural
+  "skip hashing and splitting unchanged rows" work.
+
+#### Follow-up review findings (2026-12-07)
+
+The reviewer's second pass over `3b9026b8..HEAD` confirmed R1–R5 and R7–R15 fixed (C27 and C31
+scheduled). It found R6 only partly fixed (N1), plus N2–N5.
+
+#### 136.C32 — A native image taller than the screen draws outside its damage extent (N1)
+
+- **Surfaced:** follow-up review N1. `clamp_cells` (`kitty_placement_size.rs:57-61`, and the sixel
+  and iTerm2 equivalents) holds the row count to the terminal at put and at rescale. `NativePixels`
+  draws at its pixel height and `row_clip_window` does not trim it. A 50-row image on a 24-row
+  screen stores 24 rows and draws 50, so the rows past the footprint have no damage mark and drop out
+  of the list once the footprint is in the scrollback.
+- **Impact:** stale pixels after a move or delete. The one-region docs are untrue in this case.
+- **Options:** (a) do not clamp the row axis for native and derived sizes. kitty does not clamp:
+  the image scrolls by its full height and the cursor ends below it. That changes the cursor and
+  scroll behaviour of 136.10. (b) clip the drawn quad to the stored rows when the footprint was
+  clamped, so the image is cut at the screen height.
+- **Maintainer ruling (2026-12-07): option (a), no clamp, like kitty.** Native and derived row
+  counts are stored in full. The cursor and scroll follow kitty: the screen scrolls by the full
+  height and the cursor ends below the image. `C=1` still leaves the cursor alone. Draw, clip and
+  damage use the full extent, bounded by the existing pixel limit. Tests:
+  - kitty's four-screens-tall case (behaviour only);
+  - a delete or move of a tall image repaints every row it covered;
+  - scrollback eviction of a tall image's origin.
+  Checked against the C21 rescale (a font change can change a tall image's row count) and D6 (the
+  DECSTBM ∩ DECLRMM cursor rule). Scheduled in this task, after 136.C33.
+- **kitty (established, behaviour only):**
+  - rows and columns are not clamped, and the drawing is clipped by the screen;
+  - the screen scrolls by the full excess and text above goes to the scrollback in order;
+  - past one screen, kitty adds only blank history lines (bounded) and then shifts image positions,
+    so `r=2³¹` does not hang;
+  - with margins, the region scrolls by the full count and the image is clipped to the page area,
+    so its bottom part shows.
+- **Further rulings (maintainer, 2026-12-07):**
+  1. **Margins, M3.** A tall image in a narrowed region is aligned to the region bottom, and the rows
+     above the region top are cut (`clip.top`). The cursor goes on the bottom margin. If that origin
+     cannot be represented as a `RowNumber`, the fallback is M2: origin at the region top, bottom
+     cut. Both are documented.
+  2. **`MAX_PLACEMENT_EXTENT = 10_000`** for rows and columns. A given `r`/`c` above it is cut to it
+     (documented difference). Boundary tests per `freminal-trust-boundary`.
+  3. **Columns** are not clamped to the terminal, only by the cap. Drawing is clipped at the right
+     edge.
+  4. **Which protocols:** only iTerm2 auto-sized images and sixel lose the row clamp. iTerm2 sizes
+     given in any unit stay clamped cells. D5 stays (cursor on the row below; the tall-image test
+     asserts D5 and notes kitty's row).
+- **Report required:** the worst-case bound of every loop that walks a placement's rows.
+- **Done:** placements are held to `[1, MAX_PLACEMENT_EXTENT]` on both axes, not to the terminal
+  (virtual placements stay held to the terminal). The same rule applies at put and at rescale. Sixel
+  and iTerm2 auto-sized images lose the row clamp; explicit iTerm2 sizes keep it. Margins use M3 (the
+  image aligned to the bottom margin, with `clip.top`), falling back to M2 (`clip.bottom`) when the top
+  row cannot be numbered; both stay inside the page area. `park_cursor_below_image` finds the cursor
+  row from the row number. A font change that grows a tall image's rows makes no room, like `C=1`.
+  Loop bounds:
+  - put: at most cap + h rows pushed and evicted;
+  - sixel/iTerm2 cell blanking: at most cap × w cells, which needs 1 px cells (at 8 px it is 1250
+    rows);
+  - per merge: marks are placements × window rows, unchanged;
+  - per frame: `screen_run` is window-clamped;
+  - everything else is O(placements).
+  `r=2³¹` is cut to the cap and runs in milliseconds. Mutation checks per mechanism; 47 pixel tests
+  pass.
+
+#### 136.C33 — Cascaded children's images are not freed on the buffer's other removal paths (N2)
+
+- **Surfaced:** follow-up review N2. Row eviction (`drop_placements_below`), margin scrolls
+  (`scroll_placements`), a reflow that loses an origin (`remap_placements`) and the sixel/iTerm2
+  whole deletes (`delete_placements_whole`) remove through `remove_where` and then free with
+  `cascaded = []`. So a child with a client-named image whose parent leaves this way keeps its
+  image, against the spec ("the image is deleted as well").
+- **Approach:** `remove_where` reports each removal's cause, as `insert` now does. Every one of these
+  paths passes the cascaded children's image ids to `free_images_left_without_placements`.
+- **Verification:** one test per path in which a named child image is freed when its parent leaves.
+- **Scheduling:** this task.
+- **Done:** `remove_where` returns `RemovedPlacement`s marked `Selected` or `Cascaded`.
+  `settle_removed_images` frees by cause on row eviction, scrolls, reflow loss, sixel/iTerm2 whole
+  deletes and `remove_placements_of_image`. ED 2 and ED 3 already freed every unplaced image, and
+  kitty deletes take their causes from the store. 9 tests; each path's mutation fails its own test.
+
+#### 136.C34 — `d=a` and ED 2 treat an unpositionable child differently (N3)
+
+- **Surfaced:** follow-up review N3. `d=a` skips a child it cannot position, because it is not
+  visible. ED 2 removes it, because it is not wholly in the scrollback.
+- **Approach:** keep both, since each follows its own rule: `d=a` deletes what is visible on
+  screen, and ED 2 clears everything not in the scrollback. Document the difference in
+  KITTY_PROTOCOL_REFERENCE's delete and ED 2 descriptions, with a test for each.
+- **Scheduling:** this task, with 136.C33.
+- **Done:** documented in the `a`/`A` delete bullet and the ED 2 line. Pinned by
+  `a_delete_misses_a_child_whose_parents_placeholders_are_only_in_the_scrollback` and
+  `ed2_removes_a_virtual_parents_child_with_no_placeholder_on_the_live_screen`.
+
+#### 136.C35 — The C26 test is cost-only (N4)
+
+- **Done (this commit):** the C26 note is reworded. The LF-eviction row of the post-cleanup bench
+  capture is the check.
+
+#### 136.C36 — A cell-size-only change now resizes the child's tty (N5)
+
+- **Surfaced:** follow-up review N5. A font or display-scale change now sends `Resize`, so the child
+  gets a window-size change with new pixel dimensions even when the grid is unchanged. This is
+  correct (`ws_xpixel`/`ws_ypixel` change) but undocumented.
+- **Approach:** one sentence in DESIGN_DECISIONS' "The extent follows the cell size" and in the C21
+  note.
+- **Scheduling:** this task, with 136.C33.
+- **Done:** a sentence in DESIGN_DECISIONS' "The extent follows the cell size".
+
+#### Last review findings (2026-12-07)
+
+The third pass over `499df90b..HEAD` confirmed N1–N5 fixed, the bench trims free of behaviour
+change, and C37 recorded. It found S1–S5.
+
+#### 136.C38 — A tall placement is lost on reflow once its origin row is gone (S1)
+
+- **Surfaced:** last review S1. `remap_placements` (`buffer/images.rs:1137-1166`) maps the origin row
+  through `map_cell`, which returns `None` for a row before the old base, and then drops the
+  placement. After C32, an image taller than the screen routinely outlives its evicted origin; a
+  width change then deletes it (and frees an unnameable image) while its rows are still shown. An
+  M3 origin (`region_top - clip.top`) names a row the image does not occupy, so a reflow moves it
+  with unrelated text.
+- **Approach:** remap through the first row the placement still shows (`origin + clip.top`, or the
+  first retained covered row), then subtract the same offset.
+- **Verification:** reflow tests for an evicted-origin tall image and for an M3 image.
+- **Scheduling:** this task.
+- **Done:** `remap_placements` maps through the first shown row, `origin + clip.top`, moved up to
+  the oldest retained row when that row was evicted (`ReflowRemap::first_retained`). It then moves
+  back by the same distance and keeps `clip`. A placement is lost when no shown row is retained, or,
+  by the implementer's choice, when the new origin would fall before row 0 (the alternative was a
+  misaligned clamp). `reflow_frees_the_sixel_whose_origin_row_was_already_evicted` asserted the old
+  behaviour and is renamed and inverted. Mutation-checked.
+- **The drop is accepted (orchestrator, 2026-12-07).** Moving the origin down and raising
+  `clip.top` by the same amount would draw each shown row that many rows below its text, because the
+  renderer draws image row `k` at `origin + k` (`image_geometry.rs:361`, `:490-491`). An aligned
+  version needs an offset `RowClip` cannot express; M3 has the same limit and falls back to M2. No
+  offset field is added.
+
+#### 136.C39 — A derived row count cut to the cap is shorter than what is drawn (S2)
+
+- **Surfaced:** last review S2. For `ExplicitColumns`, `kitty_placement_size` cuts the derived rows
+  to `MAX_PLACEMENT_EXTENT`, but `image_geometry.rs:452-454` draws the height from the aspect,
+  uncut. A 1×10000 px image with `c=10` on 8×16 cells derives 50 000 rows, stores 10 000 and draws
+  about 50 000 rows' worth. The overflow is undamaged and drops out of the list.
+- **Options:** (i) when a derived axis is cut, scale the given axis down in proportion, so the image
+  keeps its aspect within the cap and `c` shrinks; (ii) clip the drawn quad to `size.rows ×
+  cell_height` when the derived axis was cut, so the image keeps `c` and is cut at the cap.
+- **Maintainer ruling (2026-12-07): (ii) clip.** The client's `c` is kept; a derived row count above
+  the cap is cut to 10 000 and the drawn quad is clipped to the stored rows (one region for draw, clip
+  and damage). Added to the cap's documented-difference entry.
+- **Done:** `shown_window` (it replaces `row_clip_window`) cuts the quad at `rows × cell_height` when
+  `size.rows` reached the cap, and at `cols × cell_width` when `size.cols` did. `ExplicitRows` can
+  derive 40 000 columns from a wide image, so the width cut is real. `Quad::clipped` cuts the source
+  in proportion, so the top or left of the image shows at its own scale. The Y offset spills after the
+  clip. The clip applies only at the cap: below it the stored count is the picture rounded up, so the
+  picture fits. Clipping every mode would truncate the picture for the frame or two between a GUI
+  cell-size change and the terminal's rescaled snapshot. The only leniency left is that frame. Tests:
+  both axes, the spill, a real put, the cap boundary, below-cap unchanged, and a pixel test.
+  Mutation-checked.
+
+#### 136.C40 — `Buffer::remove_placements_of_image` has no production caller (S3)
+
+- **Approach:** make it `#[cfg(test)]`, or delete it and move its tests to the store API, as
+  136.C28 did.
+- **Scheduling:** this task.
+- **Done:** `#[cfg(test)]`, with `drop_placements_of_images` inlined into it; its six test callers
+  are unchanged.
+
+#### 136.C41 — The "a font change makes no room" rule is only in the plan (S4)
+
+- **Approach:** one sentence in KITTY_PROTOCOL_REFERENCE's cell-size paragraph.
+- **Scheduling:** this task.
+- **Done:** a sentence in the cell-size paragraph, and a "No room is made" bullet in
+  DESIGN_DECISIONS.
+
+#### 136.C42 — A rescaled margin clip can leave the page area in row terms (S5)
+
+- **Surfaced:** last review S5. The C21 rescale converts an M3 or margin clip through pixels, so
+  after a font change the shown rows of a region-aligned placement can reach outside the page area.
+  Later margin scrolls then leave it alone. It stays consistent in pixels and bounded.
+- **Approach:** document it (KITTY_PROTOCOL_REFERENCE cell-size paragraph and DESIGN_DECISIONS).
+- **Scheduling:** this task.
+- **Done:** in both documents.
+
+#### Final reviewer check (2026-12-07)
+
+The fourth pass over `e6f6cd98..HEAD` confirmed S1–S5 fixed. It found one nit: in
+KITTY_PROTOCOL_REFERENCE's cap entry, "the client's `c` or `r` is kept" read as contradicting the
+cut. Reworded to "a given `c` or `r` within the cap is kept" (this commit). Nothing else is open.
+Scheduled: 136.C27 (manual test before merge), 136.C31 (the merge with Task 158) and 136.C37
+(Task 156 Phase 2).
+
+#### 136.C27 — `kitty_graphics.py` steps 17–20 not run in freminal (R14)
+
+- **Scheduled:** the maintainer's manual test of the Task 136 branch before merge. The steps print
+  their expected result. A GUI run is not possible from the task lane.
+- **Maintainer run (2026-12-07):** every delete in the script lacked `a=d`, so it was a transmit
+  (`a=t` is the default action) and freminal correctly answered `ENODATA:no payload`; nothing was
+  deleted. Fixed in steps 15, 19 and 20 (`a=d,d=...`); no other control string relies on an unstated
+  action. kitty sends no reply to a delete (its delete path returns no response), and freminal
+  matches (`delete_never_answers`); the steps' expectations hold. No automated test or authored
+  fuzz seed omits `a=d` (the `a=q,e=d,d=...` feature queries are correct as written). Step 13 now
+  says it needs `[security] allow_kitty_file_transfer = true`. Steps 15, 19 and 20 to be re-run.
+- **Step 15 `d=a` report (2026-12-08):** not a bug. A headless replay of the real step 2–4 and 15
+  byte stream shows `d=a`/`d=A` take every placement on the live screen. At 31 rows both green
+  images were already in the scrollback, which `d=a` leaves, as kitty does (its `d=a` filter keeps
+  only placements reaching the live screen). Step 15 is now self-contained: it clears the screen,
+  places its own three images (id 81 for `d=i`/`d=I`, ids 82 and 83 for `d=a`) on the live screen,
+  and says that scrolled-back placements stay.
+- **Done (2026-12-08):** the maintainer re-ran steps 15 (self-contained), 17, 18, 19 and 20 on
+  `cedae1a1`; all behave as their descriptions say.
+
+### Size
+
+XL: 21 subtasks, of which 136.4–136.9 and 136.12–136.15 are each a full implementer pass
+across two or three crates. About the size of Task 134.
 
 ## Task 137 — Keyboard Protocol Conformance (stub, v0.13.1)
 

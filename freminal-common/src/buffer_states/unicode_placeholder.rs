@@ -18,6 +18,7 @@
 //! Reference: <https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders>
 
 use crate::colors::TerminalColor;
+use conv2::ValueFrom;
 
 /// UTF-8 encoding of U+10EEEE: F4 8E BB AE (4 bytes).
 pub(crate) const PLACEHOLDER_UTF8: [u8; 4] = [0xF4, 0x8E, 0xBB, 0xAE];
@@ -67,133 +68,240 @@ pub(crate) fn diacritic_to_index(codepoint: u32) -> Option<u16> {
     DIACRITICS
         .binary_search(&codepoint)
         .ok()
-        .and_then(|i| u16::try_from(i).ok())
+        .and_then(|i| u16::value_from(i).ok())
 }
 
-/// Parsed data from a Kitty Unicode placeholder grapheme.
-///
-/// Extracted from a single grapheme cluster beginning with U+10EEEE followed
-/// by 0–3 combining diacritics encoding row, column, and optional image ID
-/// MSB.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PlaceholderDiacritics {
-    /// Row index within the image (from the 1st diacritic, or 0 if absent).
-    pub row: u16,
-    /// Column index within the image (from the 2nd diacritic, or 0 if absent).
-    pub col: u16,
-    /// Most-significant byte of the image ID (from the 3rd diacritic, or 0).
-    pub id_msb: u16,
-    /// How many diacritics were present (0, 1, 2, or 3).
-    pub diacritic_count: u8,
-}
-
-/// Parse the combining diacritics that follow U+10EEEE in a grapheme cluster.
-///
-/// `bytes` is the full UTF-8 byte sequence of the grapheme cluster (including
-/// the leading U+10EEEE bytes). Returns `None` if the bytes don't start with
-/// the placeholder character.
-#[must_use]
-pub fn parse_placeholder_diacritics(bytes: &[u8]) -> Option<PlaceholderDiacritics> {
-    // Must start with U+10EEEE (4 bytes: F4 8E BB AE).
-    if bytes.len() < 4 || bytes[..4] != PLACEHOLDER_UTF8 {
-        return None;
-    }
-
-    let remaining = &bytes[4..];
-    // The remaining bytes are combining diacritics encoded as UTF-8 chars.
-    let s = std::str::from_utf8(remaining).ok()?;
-
-    let mut row: u16 = 0;
-    let mut col: u16 = 0;
-    let mut id_msb: u16 = 0;
-    let mut count: u8 = 0;
-
-    for ch in s.chars() {
-        let idx = diacritic_to_index(u32::from(ch))?;
-        match count {
-            0 => row = idx,
-            1 => col = idx,
-            2 => id_msb = idx,
-            _ => break, // Ignore any further diacritics.
-        }
-        count += 1;
-    }
-
-    Some(PlaceholderDiacritics {
-        row,
-        col,
-        id_msb,
-        diacritic_count: count,
-    })
-}
-
-/// A virtual placement created by a Kitty `a=p,U=1` or `a=T,U=1` command.
-///
-/// Virtual placements are not rendered directly in the buffer; instead, the
-/// terminal waits for U+10EEEE placeholder characters to appear in the text
-/// stream and uses the stored virtual placement dimensions to map each cell
-/// to the correct image tile.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VirtualPlacement {
-    /// The Kitty image ID this placement refers to.
-    pub image_id: u64,
-    /// The placement ID (0 = any virtual placement for this image).
-    pub placement_id: u32,
-    /// Display width in terminal columns.
-    pub cols: u32,
-    /// Display height in terminal rows.
-    pub rows: u32,
-    /// Unique placement-instance id, minted once at
-    /// registration time via `next_placement_instance_id()`.
-    ///
-    /// Stamped onto every placeholder cell that resolves to this virtual
-    /// placement AT THE TIME the placeholder character is processed. A
-    /// later `a=p,U=1` re-registration for the same `(image_id,
-    /// placement_id)` key overwrites this struct in `virtual_placements`
-    /// with a fresh instance id, but placeholder cells already stamped
-    /// from the earlier registration keep their (now-detached) instance
-    /// id — so two independent registrations of the same image with
-    /// `p=0`/unspecified still render as two coexisting placements rather
-    /// than collapsing into one renderer bucket.
-    pub placement_instance: u64,
-}
-
-/// Extract a 24-bit image ID from a `TerminalColor` foreground value.
-///
-/// - `Custom(r, g, b)` → `(r << 16) | (g << 8) | b`
-/// - `PaletteIndex(n)` → `n` (8-bit ID)
-/// - Named colors / defaults → 0 (no image)
-#[must_use]
-pub fn color_to_image_id(color: &TerminalColor) -> u32 {
-    match color {
-        TerminalColor::Custom(r, g, b) => {
-            (u32::from(*r) << 16) | (u32::from(*g) << 8) | u32::from(*b)
-        }
-        TerminalColor::PaletteIndex(n) => u32::from(*n),
-        _ => 0,
-    }
-}
-
-/// Extract a placement ID from a `TerminalColor` underline color value.
-///
-/// Same encoding as `color_to_image_id` but for the underline color field.
-#[must_use]
-pub fn color_to_placement_id(color: &TerminalColor) -> u32 {
-    match color {
-        TerminalColor::Custom(r, g, b) => {
-            (u32::from(*r) << 16) | (u32::from(*g) << 8) | u32::from(*b)
-        }
-        TerminalColor::PaletteIndex(n) => u32::from(*n),
-        // DefaultUnderlineColor means placement_id = 0 (any virtual placement).
-        _ => 0,
-    }
-}
+/// The first UTF-8 byte of U+10EEEE. A caller that holds a cell's bytes
+/// inline can compare it before building the slice [`is_placeholder`] takes.
+pub const PLACEHOLDER_LEAD_BYTE: u8 = PLACEHOLDER_UTF8[0];
 
 /// Returns `true` if the given UTF-8 byte slice starts with the Kitty
 /// placeholder character U+10EEEE.
+///
+/// Checks the first byte before the four-byte compare: nearly every cell a
+/// caller asks about is not a placeholder, and most of them differ at byte 0.
 #[must_use]
+#[inline]
 pub fn is_placeholder(bytes: &[u8]) -> bool {
-    bytes.len() >= 4 && bytes[..4] == PLACEHOLDER_UTF8
+    bytes.first() == Some(&PLACEHOLDER_LEAD_BYTE)
+        && bytes.len() >= 4
+        && bytes[..4] == PLACEHOLDER_UTF8
+}
+
+/// The Unicode code point of the placeholder character.
+const PLACEHOLDER_CODEPOINT: char = '\u{10EEEE}';
+
+/// How many combining marks after the placeholder character carry a value: the
+/// row, the column and the most significant byte of the image id. Marks after
+/// the third are ignored.
+const DIACRITIC_SLOTS: usize = 3;
+
+/// The position of the most significant image-id byte among the marks.
+const ID_MSB_SLOT: usize = 2;
+
+/// What the resolver reads from one cell: its whole grapheme cluster and the
+/// two colours that name the image.
+///
+/// Borrowed, so the caller needs no copy of the cell: the buffer crate builds
+/// these straight from its cells and this crate never sees a cell type.
+#[derive(Debug, Clone, Copy)]
+pub struct PlaceholderCellInput<'a> {
+    /// The cell's whole cluster: U+10EEEE and the combining marks that follow.
+    pub text: &'a str,
+    /// The foreground colour; it carries the low 24 bits of the image id.
+    pub fg: &'a TerminalColor,
+    /// The underline colour; it carries the placement id.
+    pub underline: &'a TerminalColor,
+}
+
+/// A placeholder cell after its omitted values were inherited from the cell on
+/// its left, naming one cell of one image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedPlaceholder {
+    /// The column of the cell in its row.
+    pub col: usize,
+    /// The image id: the low 24 bits from the foreground colour, with the most
+    /// significant byte (the third mark's table index) above them.
+    pub image_id: u64,
+    /// The placement id from the underline colour; 0 when it is the default.
+    pub placement_id: u32,
+    /// The row of the image tile this cell shows.
+    pub tile_row: u32,
+    /// The column of the image tile this cell shows.
+    pub tile_col: u32,
+}
+
+/// The id a placeholder reads from a colour: SGR 30-37 and 90-97 name 0-15,
+/// `38;5;N` names `N`, a true colour its 24 bits, and any other colour 0.
+fn color_id(color: TerminalColor) -> u32 {
+    match color {
+        TerminalColor::Red => 1,
+        TerminalColor::Green => 2,
+        TerminalColor::Yellow => 3,
+        TerminalColor::Blue => 4,
+        TerminalColor::Magenta => 5,
+        TerminalColor::Cyan => 6,
+        TerminalColor::White => 7,
+        TerminalColor::BrightBlack => 8,
+        TerminalColor::BrightRed => 9,
+        TerminalColor::BrightGreen => 10,
+        TerminalColor::BrightYellow => 11,
+        TerminalColor::BrightBlue => 12,
+        TerminalColor::BrightMagenta => 13,
+        TerminalColor::BrightCyan => 14,
+        TerminalColor::BrightWhite => 15,
+        TerminalColor::PaletteIndex(n) => u32::from(n),
+        TerminalColor::Custom(r, g, b) => (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+        TerminalColor::Black
+        | TerminalColor::Default
+        | TerminalColor::DefaultBackground
+        | TerminalColor::DefaultUnderlineColor
+        | TerminalColor::DefaultCursorColor => 0,
+    }
+}
+
+/// The combining marks of one placeholder cell, by position.
+struct CellMarks {
+    /// The table index of the mark in each position (row, column, most
+    /// significant byte); `None` for an absent mark and for a mark that is not
+    /// in the table: either way the slot is absent.
+    indices: [Option<u32>; DIACRITIC_SLOTS],
+}
+
+impl CellMarks {
+    /// The marks of `text`, or `None` when it does not start with U+10EEEE.
+    ///
+    /// A character after the placeholder that is not in the table (including
+    /// one that is not a combining mark at all) still occupies its position, so
+    /// the marks after it keep theirs, but it leaves its slot absent and never
+    /// discards the placeholder.
+    fn of(text: &str) -> Option<Self> {
+        let mut chars = text.chars();
+        if chars.next() != Some(PLACEHOLDER_CODEPOINT) {
+            return None;
+        }
+        let mut marks = Self {
+            indices: [None; DIACRITIC_SLOTS],
+        };
+        for (slot, ch) in marks.indices.iter_mut().zip(chars) {
+            *slot = diacritic_to_index(u32::from(ch)).map(u32::from);
+        }
+        // The spec defines the third mark as one byte of the image id. The
+        // table is longer than a byte, so an index past 255 names no byte and
+        // leaves the slot absent, as a mark outside the table does.
+        marks.indices[ID_MSB_SLOT] =
+            marks.indices[ID_MSB_SLOT].filter(|&i| u8::value_from(i).is_ok());
+        Some(marks)
+    }
+}
+
+/// What the next cell inherits from a placeholder cell on its left.
+#[derive(Clone, Copy)]
+struct LeftPlaceholder {
+    col: usize,
+    tile_row: u32,
+    tile_col: u32,
+    id_msb: u32,
+    fg: TerminalColor,
+    underline: TerminalColor,
+}
+
+/// Resolve the placeholder cells of one row.
+///
+/// `cells` yields `(column, cell)` in ascending column order; a cell that is
+/// not a placeholder is `None`, and a cell whose text does not start with
+/// U+10EEEE counts as `None` too. A caller may leave out the cells that are
+/// not placeholders: inheritance only ever reads the cell immediately to the
+/// left (the previous column), so a gap in the columns ends it just as a `None`
+/// does.
+///
+/// A cell's row, column and most significant image-id byte come from its
+/// combining marks, by position. A slot is absent when its mark is omitted and
+/// also when its mark is not in the diacritic table; the marks after an absent
+/// one still fill their own positions. When a slot is absent the value is
+/// inherited from the placeholder cell to the left (kitty graphics protocol,
+/// "Unicode placeholders"), where "same" for the left cell means the same
+/// foreground and underline colours as well. The spec gives three rules, for
+/// the shapes of the known slots:
+///
+/// 1. No slot known: the row of the left cell, its column plus one and its most
+///    significant byte.
+/// 2. Only the row known, and the left cell has that row: its column plus one
+///    and its most significant byte.
+/// 3. Only the row and column known, and the left cell has that row and the
+///    column one less: its most significant byte.
+///
+/// Any other shape (a known column or byte with an earlier slot absent, or a
+/// known row and byte with the column absent) is not covered by the spec's
+/// rules. Each absent slot then continues on its own from the left cell, as
+/// kitty does slot by slot: the row from the left cell's row; the column from
+/// the left cell's column plus one, and the byte from its byte, when the row
+/// (given or inherited) equals the left cell's row. Rules 1 and 2 are this
+/// same continuation, so only rule 3's stricter column test is separate.
+///
+/// A value that is neither given nor inherited is 0.
+#[must_use]
+pub fn resolve_placeholder_row<'a>(
+    cells: impl Iterator<Item = (usize, Option<PlaceholderCellInput<'a>>)>,
+) -> Vec<ResolvedPlaceholder> {
+    let mut resolved = Vec::new();
+    let mut left: Option<LeftPlaceholder> = None;
+    for (col, cell) in cells {
+        let Some((input, marks)) =
+            cell.and_then(|input| CellMarks::of(input.text).map(|marks| (input, marks)))
+        else {
+            left = None;
+            continue;
+        };
+
+        // Only the cell immediately to the left, with the same colours, can
+        // lend its values.
+        let lender = left.filter(|l| {
+            l.col.checked_add(1) == Some(col)
+                && l.fg == *input.fg
+                && l.underline == *input.underline
+        });
+
+        let (tile_row, tile_col, id_msb) = match marks.indices {
+            // Rule 3: the byte follows only a column that follows.
+            [Some(row), Some(column), None] => {
+                let id_msb = lender
+                    .filter(|l| l.tile_row == row && l.tile_col.checked_add(1) == Some(column))
+                    .map_or(0, |l| l.id_msb);
+                (row, column, id_msb)
+            }
+            [Some(row), Some(column), Some(id_msb)] => (row, column, id_msb),
+            // Rules 1 and 2, and every shape the spec does not cover.
+            [row, column, id_msb] => {
+                let row = row.or_else(|| lender.map(|l| l.tile_row)).unwrap_or(0);
+                let follows = lender.filter(|l| l.tile_row == row);
+                (
+                    row,
+                    column
+                        .or_else(|| follows.map(|l| l.tile_col.saturating_add(1)))
+                        .unwrap_or(0),
+                    id_msb.or_else(|| follows.map(|l| l.id_msb)).unwrap_or(0),
+                )
+            }
+        };
+
+        resolved.push(ResolvedPlaceholder {
+            col,
+            image_id: u64::from(color_id(*input.fg)) | (u64::from(id_msb) << 24),
+            placement_id: color_id(*input.underline),
+            tile_row,
+            tile_col,
+        });
+        left = Some(LeftPlaceholder {
+            col,
+            tile_row,
+            tile_col,
+            id_msb,
+            fg: *input.fg,
+            underline: *input.underline,
+        });
+    }
+    resolved
 }
 
 #[cfg(test)]
@@ -231,62 +339,6 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_placeholder_no_diacritics() {
-        let result = parse_placeholder_diacritics(&PLACEHOLDER_UTF8);
-        assert_eq!(
-            result,
-            Some(PlaceholderDiacritics {
-                row: 0,
-                col: 0,
-                id_msb: 0,
-                diacritic_count: 0,
-            })
-        );
-    }
-
-    #[test]
-    fn test_parse_placeholder_one_diacritic() {
-        // U+10EEEE followed by U+030E (index 2 = row 2)
-        let mut bytes = PLACEHOLDER_UTF8.to_vec();
-        bytes.extend_from_slice("\u{030E}".as_bytes());
-        let result = parse_placeholder_diacritics(&bytes).unwrap();
-        assert_eq!(result.row, 2);
-        assert_eq!(result.col, 0);
-        assert_eq!(result.id_msb, 0);
-        assert_eq!(result.diacritic_count, 1);
-    }
-
-    #[test]
-    fn test_parse_placeholder_two_diacritics() {
-        // row=1 (U+030D), col=2 (U+030E)
-        let mut bytes = PLACEHOLDER_UTF8.to_vec();
-        bytes.extend_from_slice("\u{030D}\u{030E}".as_bytes());
-        let result = parse_placeholder_diacritics(&bytes).unwrap();
-        assert_eq!(result.row, 1);
-        assert_eq!(result.col, 2);
-        assert_eq!(result.id_msb, 0);
-        assert_eq!(result.diacritic_count, 2);
-    }
-
-    #[test]
-    fn test_parse_placeholder_three_diacritics() {
-        // row=0 (U+0305), col=1 (U+030D), msb=2 (U+030E)
-        let mut bytes = PLACEHOLDER_UTF8.to_vec();
-        bytes.extend_from_slice("\u{0305}\u{030D}\u{030E}".as_bytes());
-        let result = parse_placeholder_diacritics(&bytes).unwrap();
-        assert_eq!(result.row, 0);
-        assert_eq!(result.col, 1);
-        assert_eq!(result.id_msb, 2);
-        assert_eq!(result.diacritic_count, 3);
-    }
-
-    #[test]
-    fn test_parse_placeholder_not_placeholder() {
-        assert_eq!(parse_placeholder_diacritics(b"hello"), None);
-        assert_eq!(parse_placeholder_diacritics(&[0xF4, 0x8E, 0xBB]), None);
-    }
-
-    #[test]
     fn test_is_placeholder() {
         assert!(is_placeholder(&PLACEHOLDER_UTF8));
         let mut with_diacritics = PLACEHOLDER_UTF8.to_vec();
@@ -297,30 +349,28 @@ mod tests {
     }
 
     #[test]
-    fn test_color_to_image_id_custom() {
-        assert_eq!(
-            color_to_image_id(&TerminalColor::Custom(0x12, 0x34, 0x56)),
-            0x0012_3456
+    fn is_placeholder_rejects_text_that_differs_from_the_placeholder() {
+        assert!(!is_placeholder(b""));
+        assert!(!is_placeholder(b"a"));
+        assert!(!is_placeholder(b" "));
+        assert!(!is_placeholder("é".as_bytes()), "two bytes");
+        assert!(!is_placeholder("中".as_bytes()), "three bytes");
+        assert!(
+            !is_placeholder("😀".as_bytes()),
+            "four bytes, first byte 0xF0"
         );
+        // Right first byte, wrong continuation bytes: another plane-16 code point.
+        assert!(!is_placeholder("\u{10FFFF}".as_bytes()));
+        assert!(!is_placeholder(&[0xF4]), "lead byte alone");
+        assert!(!is_placeholder(&[0xF4, 0x8E, 0xBB]), "one byte short");
     }
 
     #[test]
-    fn test_color_to_image_id_palette() {
-        assert_eq!(color_to_image_id(&TerminalColor::PaletteIndex(42)), 42);
-    }
-
-    #[test]
-    fn test_color_to_image_id_default() {
-        assert_eq!(color_to_image_id(&TerminalColor::Default), 0);
-    }
-
-    #[test]
-    fn test_color_to_placement_id() {
-        assert_eq!(color_to_placement_id(&TerminalColor::Custom(0, 0, 5)), 5);
-        assert_eq!(
-            color_to_placement_id(&TerminalColor::DefaultUnderlineColor),
-            0
-        );
+    fn placeholder_lead_byte_is_the_first_byte_of_the_placeholder() {
+        let mut buf = [0u8; 4];
+        let s = PLACEHOLDER_CHAR.encode_utf8(&mut buf);
+        assert_eq!(s.as_bytes()[0], PLACEHOLDER_LEAD_BYTE);
+        assert_eq!(PLACEHOLDER_LEAD_BYTE, 0xF4);
     }
 
     #[test]
@@ -340,32 +390,497 @@ mod tests {
         assert_eq!(DIACRITICS.len(), 297);
     }
 
-    // --- color_to_placement_id with PaletteIndex ---
+    // --- resolve_placeholder_row ---
+
+    /// U+0305, U+030D, U+030E: the table indices 0, 1 and 2.
+    const M0: char = '\u{0305}';
+    const M1: char = '\u{030D}';
+    const M2: char = '\u{030E}';
+    /// A combining mark that is not in the table.
+    const UNKNOWN: char = '\u{0300}';
+
+    /// A placeholder cluster: U+10EEEE and `marks`.
+    fn cluster(marks: &[char]) -> String {
+        std::iter::once(PLACEHOLDER_CHAR)
+            .chain(marks.iter().copied())
+            .collect()
+    }
+
+    /// Resolve consecutive cells starting at column `first`, all with the same
+    /// colours.
+    fn resolve_same_colours(
+        first: usize,
+        clusters: &[String],
+        fg: TerminalColor,
+        underline: TerminalColor,
+    ) -> Vec<ResolvedPlaceholder> {
+        resolve_placeholder_row(clusters.iter().enumerate().map(|(i, text)| {
+            (
+                first + i,
+                Some(PlaceholderCellInput {
+                    text,
+                    fg: &fg,
+                    underline: &underline,
+                }),
+            )
+        }))
+    }
+
+    /// `(tile_row, tile_col)` of every resolved cell.
+    fn tiles(resolved: &[ResolvedPlaceholder]) -> Vec<(u32, u32)> {
+        resolved.iter().map(|r| (r.tile_row, r.tile_col)).collect()
+    }
+
+    /// Image 42 with most significant byte 2 (the spec's 33554474), with
+    /// byte 1, and with byte 255 (the largest a byte holds).
+    const BYTE_2_ID_42: u64 = 0x0200_002A;
+    const BYTE_1_ID_42: u64 = 0x0100_002A;
+    const BYTE_255_ID_42: u64 = 0xFF00_002A;
+
+    const FG: TerminalColor = TerminalColor::PaletteIndex(42);
+    const UL: TerminalColor = TerminalColor::DefaultUnderlineColor;
 
     #[test]
-    fn test_color_to_placement_id_palette_index() {
-        // Exercises the `PaletteIndex(n) => u32::from(*n)` arm (line 173).
-        assert_eq!(color_to_placement_id(&TerminalColor::PaletteIndex(7)), 7);
+    fn rule_one_inherits_row_next_column_and_byte_from_the_left_cell() {
+        // The first cell gives all three values; the next two give nothing.
+        let cells = [cluster(&[M1, M2, M2]), cluster(&[]), cluster(&[])];
+        let resolved = resolve_same_colours(4, &cells, FG, UL);
+        assert_eq!(tiles(&resolved), vec![(1, 2), (1, 3), (1, 4)]);
+        assert!(resolved.iter().all(|r| r.image_id == BYTE_2_ID_42));
         assert_eq!(
-            color_to_placement_id(&TerminalColor::PaletteIndex(255)),
-            255
+            resolved.iter().map(|r| r.col).collect::<Vec<_>>(),
+            vec![4, 5, 6]
         );
     }
 
-    // --- parse_placeholder_diacritics: 4+ diacritics triggers `_ => break` ---
+    #[test]
+    fn rule_one_needs_the_same_foreground_colour() {
+        let other = TerminalColor::PaletteIndex(43);
+        let first = cluster(&[M1, M1, M2]);
+        let second = cluster(&[]);
+        let resolved = resolve_placeholder_row(
+            [
+                (
+                    0,
+                    Some(PlaceholderCellInput {
+                        text: &first,
+                        fg: &FG,
+                        underline: &UL,
+                    }),
+                ),
+                (
+                    1,
+                    Some(PlaceholderCellInput {
+                        text: &second,
+                        fg: &other,
+                        underline: &UL,
+                    }),
+                ),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(tiles(&resolved), vec![(1, 1), (0, 0)]);
+        assert_eq!(resolved[1].image_id, 43, "nothing is inherited, byte 0");
+    }
 
     #[test]
-    fn test_parse_placeholder_four_diacritics_break() {
-        // Four diacritics: after the first three the loop hits `_ => break` (line 117).
-        // The 4th diacritic must be silently ignored and diacritic_count stays 3.
-        let mut bytes = PLACEHOLDER_UTF8.to_vec();
-        // U+0305 (idx 0), U+030D (idx 1), U+030E (idx 2), U+0310 (idx 3)
-        // U+0310 is at DIACRITICS index 3 per the spec.
-        bytes.extend_from_slice("\u{0305}\u{030D}\u{030E}\u{0310}".as_bytes());
-        let result = parse_placeholder_diacritics(&bytes).unwrap();
-        assert_eq!(result.diacritic_count, 3, "4th diacritic must be ignored");
-        assert_eq!(result.row, 0);
-        assert_eq!(result.col, 1);
-        assert_eq!(result.id_msb, 2);
+    fn rule_one_needs_the_same_underline_colour() {
+        let other = TerminalColor::PaletteIndex(9);
+        let first = cluster(&[M1, M1]);
+        let second = cluster(&[]);
+        let resolved = resolve_placeholder_row(
+            [
+                (
+                    0,
+                    Some(PlaceholderCellInput {
+                        text: &first,
+                        fg: &FG,
+                        underline: &UL,
+                    }),
+                ),
+                (
+                    1,
+                    Some(PlaceholderCellInput {
+                        text: &second,
+                        fg: &FG,
+                        underline: &other,
+                    }),
+                ),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(tiles(&resolved), vec![(1, 1), (0, 0)]);
+        assert_eq!(resolved[1].placement_id, 9);
+    }
+
+    #[test]
+    fn rule_two_inherits_the_next_column_and_byte_when_the_row_matches() {
+        let cells = [cluster(&[M1, M0, M2]), cluster(&[M1])];
+        let resolved = resolve_same_colours(0, &cells, FG, UL);
+        assert_eq!(tiles(&resolved), vec![(1, 0), (1, 1)]);
+        assert_eq!(resolved[1].image_id, BYTE_2_ID_42);
+    }
+
+    #[test]
+    fn rule_two_starts_a_new_row_at_column_zero_without_the_byte() {
+        let cells = [cluster(&[M0, M1, M2]), cluster(&[M1])];
+        let resolved = resolve_same_colours(0, &cells, FG, UL);
+        assert_eq!(tiles(&resolved), vec![(0, 1), (1, 0)]);
+        assert_eq!(resolved[1].image_id, 42, "a different row inherits nothing");
+    }
+
+    #[test]
+    fn rule_three_inherits_the_byte_when_the_column_follows() {
+        let cells = [cluster(&[M0, M0, M2]), cluster(&[M0, M1])];
+        let resolved = resolve_same_colours(0, &cells, FG, UL);
+        assert_eq!(tiles(&resolved), vec![(0, 0), (0, 1)]);
+        assert_eq!(resolved[1].image_id, BYTE_2_ID_42);
+    }
+
+    #[test]
+    fn rule_three_gives_no_byte_for_a_column_that_does_not_follow() {
+        // The left cell is column 0; this one says column 2.
+        let cells = [cluster(&[M0, M0, M2]), cluster(&[M0, M2])];
+        let resolved = resolve_same_colours(0, &cells, FG, UL);
+        assert_eq!(tiles(&resolved), vec![(0, 0), (0, 2)]);
+        assert_eq!(resolved[1].image_id, 42);
+    }
+
+    #[test]
+    fn rule_three_gives_no_byte_for_a_different_row() {
+        let cells = [cluster(&[M0, M0, M2]), cluster(&[M1, M1])];
+        let resolved = resolve_same_colours(0, &cells, FG, UL);
+        assert_eq!(tiles(&resolved), vec![(0, 0), (1, 1)]);
+        assert_eq!(resolved[1].image_id, 42);
+    }
+
+    #[test]
+    fn rule_three_gives_no_byte_for_different_colours() {
+        let other = TerminalColor::Custom(0, 0, 42);
+        let first = cluster(&[M0, M0, M2]);
+        let second = cluster(&[M0, M1]);
+        let resolved = resolve_placeholder_row(
+            [
+                (
+                    0,
+                    Some(PlaceholderCellInput {
+                        text: &first,
+                        fg: &FG,
+                        underline: &UL,
+                    }),
+                ),
+                (
+                    1,
+                    Some(PlaceholderCellInput {
+                        text: &second,
+                        fg: &other,
+                        underline: &UL,
+                    }),
+                ),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(resolved[1].image_id, 42, "the colour differs, so no byte");
+    }
+
+    #[test]
+    fn no_left_neighbour_defaults_every_omitted_value_to_zero() {
+        let resolved = resolve_same_colours(0, &[cluster(&[])], FG, UL);
+        assert_eq!(tiles(&resolved), vec![(0, 0)]);
+        assert_eq!(resolved[0].image_id, 42);
+        let resolved = resolve_same_colours(0, &[cluster(&[M1])], FG, UL);
+        assert_eq!(tiles(&resolved), vec![(1, 0)]);
+        let resolved = resolve_same_colours(0, &[cluster(&[M1, M2])], FG, UL);
+        assert_eq!(tiles(&resolved), vec![(1, 2)]);
+        assert_eq!(resolved[0].image_id, 42);
+    }
+
+    #[test]
+    fn a_left_cell_that_is_not_a_placeholder_lends_nothing() {
+        let first = cluster(&[M1, M1, M2]);
+        let second = cluster(&[]);
+        let input = |text| PlaceholderCellInput {
+            text,
+            fg: &FG,
+            underline: &UL,
+        };
+        let resolved = resolve_placeholder_row(
+            [
+                (0, Some(input(&first))),
+                (1, None),
+                (2, Some(input(&second))),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(tiles(&resolved), vec![(1, 1), (0, 0)]);
+        assert_eq!(
+            resolved.iter().map(|r| r.col).collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+    }
+
+    #[test]
+    fn a_cell_whose_text_is_not_a_placeholder_lends_nothing() {
+        let first = cluster(&[M1, M1, M2]);
+        let plain = String::from("A");
+        let second = cluster(&[]);
+        let input = |text| PlaceholderCellInput {
+            text,
+            fg: &FG,
+            underline: &UL,
+        };
+        let resolved = resolve_placeholder_row(
+            [
+                (0, Some(input(&first))),
+                (1, Some(input(&plain))),
+                (2, Some(input(&second))),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(resolved.len(), 2, "the plain cell is not resolved");
+        assert_eq!(tiles(&resolved), vec![(1, 1), (0, 0)]);
+    }
+
+    #[test]
+    fn a_gap_in_the_columns_ends_inheritance_even_with_no_none_between() {
+        let first = cluster(&[M1, M1, M2]);
+        let second = cluster(&[]);
+        let input = |text| PlaceholderCellInput {
+            text,
+            fg: &FG,
+            underline: &UL,
+        };
+        let resolved = resolve_placeholder_row(
+            [(0, Some(input(&first))), (5, Some(input(&second)))].into_iter(),
+        );
+        assert_eq!(tiles(&resolved), vec![(1, 1), (0, 0)]);
+    }
+
+    #[test]
+    fn an_unknown_mark_leaves_only_its_own_slot_absent() {
+        // Absent row, known column and byte: the positions still count.
+        let resolved = resolve_same_colours(0, &[cluster(&[UNKNOWN, M1, M2])], FG, UL);
+        assert_eq!(tiles(&resolved), vec![(0, 1)]);
+        assert_eq!(resolved[0].image_id, BYTE_2_ID_42);
+        // Absent column.
+        let resolved = resolve_same_colours(0, &[cluster(&[M1, UNKNOWN, M2])], FG, UL);
+        assert_eq!(tiles(&resolved), vec![(1, 0)]);
+        assert_eq!(resolved[0].image_id, BYTE_2_ID_42);
+        // Absent byte.
+        let resolved = resolve_same_colours(0, &[cluster(&[M1, M1, UNKNOWN])], FG, UL);
+        assert_eq!(tiles(&resolved), vec![(1, 1)]);
+        assert_eq!(resolved[0].image_id, 42);
+    }
+
+    /// A left cell on row 1, column 4, with most significant byte 2.
+    fn left_row1_col4_byte2() -> String {
+        cluster(&[M1, MARK_4, M2])
+    }
+    /// The marks for table indices 4 and 5.
+    const MARK_4: char = '\u{0312}';
+    const MARK_5: char = '\u{033D}';
+
+    /// Resolve `second` right after `left`, with `second` in colours `fg`.
+    fn after_left(left: &str, second: &str, fg: TerminalColor) -> ResolvedPlaceholder {
+        let left_fg = FG;
+        let underline = UL;
+        let resolved = resolve_placeholder_row(
+            [
+                (
+                    0,
+                    Some(PlaceholderCellInput {
+                        text: left,
+                        fg: &left_fg,
+                        underline: &underline,
+                    }),
+                ),
+                (
+                    1,
+                    Some(PlaceholderCellInput {
+                        text: second,
+                        fg: &fg,
+                        underline: &underline,
+                    }),
+                ),
+            ]
+            .into_iter(),
+        );
+        resolved[1]
+    }
+
+    #[test]
+    fn an_absent_row_with_a_known_column_continues_from_a_matching_left_cell() {
+        // The row continues (1), the column is given (2), and the byte follows
+        // because the row equals the left cell's.
+        let resolved = after_left(&left_row1_col4_byte2(), &cluster(&[UNKNOWN, M2]), FG);
+        assert_eq!((resolved.tile_row, resolved.tile_col), (1, 2));
+        assert_eq!(resolved.image_id, BYTE_2_ID_42);
+    }
+
+    #[test]
+    fn an_absent_row_with_a_known_column_is_zero_without_a_matching_left_cell() {
+        let other = TerminalColor::PaletteIndex(43);
+        let resolved = after_left(&left_row1_col4_byte2(), &cluster(&[UNKNOWN, M2]), other);
+        assert_eq!((resolved.tile_row, resolved.tile_col), (0, 2));
+        assert_eq!(resolved.image_id, 43, "no left cell, so no byte either");
+
+        // And with no left cell at all.
+        let resolved = resolve_same_colours(0, &[cluster(&[UNKNOWN, M2])], FG, UL);
+        assert_eq!(tiles(&resolved), vec![(0, 2)]);
+        assert_eq!(resolved[0].image_id, 42);
+    }
+
+    #[test]
+    fn an_absent_column_with_a_known_byte_continues_when_the_row_matches() {
+        // Row given as 1, the left cell's row: the column continues to 5.
+        let resolved = after_left(&left_row1_col4_byte2(), &cluster(&[M1, UNKNOWN, M2]), FG);
+        assert_eq!((resolved.tile_row, resolved.tile_col), (1, 5));
+        assert_eq!(resolved.image_id, BYTE_2_ID_42);
+    }
+
+    #[test]
+    fn an_absent_column_with_a_known_byte_is_zero_when_the_row_differs() {
+        // Row given as 0, not the left cell's 1: nothing continues.
+        let resolved = after_left(&left_row1_col4_byte2(), &cluster(&[M0, UNKNOWN, M2]), FG);
+        assert_eq!((resolved.tile_row, resolved.tile_col), (0, 0));
+        assert_eq!(resolved.image_id, BYTE_2_ID_42, "the given byte stands");
+    }
+
+    #[test]
+    fn a_known_row_and_byte_with_an_absent_column_gives_the_byte_by_itself() {
+        // The left cell's byte is 2; this cell says byte 1 and a different row.
+        let resolved = after_left(&left_row1_col4_byte2(), &cluster(&[M0, UNKNOWN, M1]), FG);
+        assert_eq!((resolved.tile_row, resolved.tile_col), (0, 0));
+        assert_eq!(resolved.image_id, BYTE_1_ID_42);
+    }
+
+    #[test]
+    fn a_last_unknown_mark_in_the_row_slot_is_rule_one() {
+        // No known slot: the row, the next column and the byte all continue.
+        let resolved = after_left(&left_row1_col4_byte2(), &cluster(&[UNKNOWN]), FG);
+        assert_eq!((resolved.tile_row, resolved.tile_col), (1, 5));
+        assert_eq!(resolved.image_id, BYTE_2_ID_42);
+        let other = TerminalColor::PaletteIndex(43);
+        let resolved = after_left(&left_row1_col4_byte2(), &cluster(&[UNKNOWN]), other);
+        assert_eq!((resolved.tile_row, resolved.tile_col), (0, 0));
+    }
+
+    #[test]
+    fn a_last_unknown_mark_in_the_column_slot_is_rule_two() {
+        let resolved = after_left(&left_row1_col4_byte2(), &cluster(&[M1, UNKNOWN]), FG);
+        assert_eq!((resolved.tile_row, resolved.tile_col), (1, 5));
+        assert_eq!(resolved.image_id, BYTE_2_ID_42);
+        // A different row inherits neither the column nor the byte.
+        let resolved = after_left(&left_row1_col4_byte2(), &cluster(&[M0, UNKNOWN]), FG);
+        assert_eq!((resolved.tile_row, resolved.tile_col), (0, 0));
+        assert_eq!(resolved.image_id, 42);
+    }
+
+    #[test]
+    fn a_last_unknown_mark_in_the_byte_slot_is_rule_three() {
+        // The column follows the left cell's (4 then 5): the byte is inherited.
+        let resolved = after_left(
+            &left_row1_col4_byte2(),
+            &cluster(&[M1, MARK_5, UNKNOWN]),
+            FG,
+        );
+        assert_eq!((resolved.tile_row, resolved.tile_col), (1, 5));
+        assert_eq!(resolved.image_id, BYTE_2_ID_42);
+        // A column that does not follow gets no byte.
+        let resolved = after_left(&left_row1_col4_byte2(), &cluster(&[M1, M0, UNKNOWN]), FG);
+        assert_eq!((resolved.tile_row, resolved.tile_col), (1, 0));
+        assert_eq!(resolved.image_id, 42);
+    }
+
+    #[test]
+    fn marks_after_the_third_are_ignored() {
+        let resolved = resolve_same_colours(0, &[cluster(&[M1, M1, M2, M2, UNKNOWN])], FG, UL);
+        assert_eq!(tiles(&resolved), vec![(1, 1)]);
+        assert_eq!(resolved[0].image_id, BYTE_2_ID_42);
+    }
+
+    #[test]
+    fn colours_name_ids_by_the_documented_rules() {
+        let id_of =
+            |color: TerminalColor| resolve_same_colours(0, &[cluster(&[])], color, UL)[0].image_id;
+        assert_eq!(id_of(TerminalColor::Black), 0);
+        assert_eq!(id_of(TerminalColor::Red), 1);
+        assert_eq!(id_of(TerminalColor::White), 7);
+        assert_eq!(id_of(TerminalColor::BrightBlack), 8);
+        assert_eq!(id_of(TerminalColor::BrightRed), 9);
+        assert_eq!(id_of(TerminalColor::BrightYellow), 11);
+        assert_eq!(id_of(TerminalColor::BrightWhite), 15);
+        assert_eq!(id_of(TerminalColor::PaletteIndex(200)), 200);
+        assert_eq!(id_of(TerminalColor::Custom(0x12, 0x34, 0x56)), 0x0012_3456);
+        assert_eq!(id_of(TerminalColor::Default), 0);
+        assert_eq!(id_of(TerminalColor::DefaultBackground), 0);
+    }
+
+    #[test]
+    fn the_underline_colour_names_the_placement_by_the_same_rules() {
+        let pid_of = |color: TerminalColor| {
+            resolve_same_colours(0, &[cluster(&[])], FG, color)[0].placement_id
+        };
+        assert_eq!(pid_of(TerminalColor::DefaultUnderlineColor), 0);
+        assert_eq!(pid_of(TerminalColor::Green), 2);
+        assert_eq!(pid_of(TerminalColor::PaletteIndex(7)), 7);
+        assert_eq!(pid_of(TerminalColor::Custom(0, 1, 2)), 258);
+    }
+
+    #[test]
+    fn the_third_mark_is_the_most_significant_byte() {
+        // The spec's example: id 33554474 = 42 + (2 << 24).
+        let resolved = resolve_same_colours(0, &[cluster(&[M0, M0, M2])], FG, UL);
+        assert_eq!(resolved[0].image_id, 33_554_474);
+    }
+
+    /// The mark whose table index is `index`.
+    fn mark_at(index: usize) -> char {
+        char::from_u32(DIACRITICS[index]).unwrap()
+    }
+
+    #[test]
+    fn the_third_mark_at_index_255_is_byte_255() {
+        let resolved = resolve_same_colours(0, &[cluster(&[M0, M0, mark_at(255)])], FG, UL);
+        assert_eq!(resolved[0].image_id, BYTE_255_ID_42);
+    }
+
+    #[test]
+    fn a_third_mark_past_index_255_is_absent_and_keeps_the_id_below_2_pow_24() {
+        // Index 256 is the first past a byte; 296 is the last in the table.
+        for index in [256, DIACRITICS.len() - 1] {
+            let resolved = resolve_same_colours(0, &[cluster(&[M1, M2, mark_at(index)])], FG, UL);
+            assert_eq!(tiles(&resolved), vec![(1, 2)], "index {index}");
+            assert_eq!(resolved[0].image_id, 42, "index {index}");
+            assert!(resolved[0].image_id < 1 << 24, "index {index}");
+        }
+    }
+
+    #[test]
+    fn a_third_mark_past_index_255_inherits_the_byte_like_an_absent_mark() {
+        let left = cluster(&[M1, M2, M2]);
+        // Row 1, column 3 follows the left cell's column 2: rule 3 lends the byte.
+        let cells = [left, cluster(&[M1, mark_at(3), mark_at(256)])];
+        let resolved = resolve_same_colours(0, &cells, FG, UL);
+        assert_eq!(tiles(&resolved), vec![(1, 2), (1, 3)]);
+        assert_eq!(resolved[1].image_id, BYTE_2_ID_42);
+    }
+
+    #[test]
+    fn the_spec_two_by_three_block_resolves_to_the_right_tiles() {
+        // Row diacritics only on the first column of each line; the rest of
+        // each line gives nothing and inherits.
+        let line0 = [cluster(&[M0]), cluster(&[]), cluster(&[])];
+        let line1 = [cluster(&[M1]), cluster(&[]), cluster(&[])];
+        let first = resolve_same_colours(2, &line0, FG, UL);
+        let second = resolve_same_colours(2, &line1, FG, UL);
+        assert_eq!(tiles(&first), vec![(0, 0), (0, 1), (0, 2)]);
+        assert_eq!(tiles(&second), vec![(1, 0), (1, 1), (1, 2)]);
+        assert!(first.iter().chain(&second).all(|r| r.image_id == 42));
+    }
+
+    #[test]
+    fn an_empty_row_resolves_to_nothing() {
+        assert_eq!(resolve_placeholder_row(std::iter::empty()), Vec::new());
     }
 }

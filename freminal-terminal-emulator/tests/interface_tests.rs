@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 
+use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 
@@ -289,8 +290,9 @@ fn test_scroll_offset_zero_in_alternate() {
     emu.set_requested_scroll_offset(5);
     let snap = emu.build_snapshot();
 
-    assert!(
-        snap.is_alternate_screen,
+    assert_eq!(
+        snap.active_screen,
+        BufferType::Alternate,
         "terminal must be on the alternate screen after \\x1b[?1049h"
     );
     assert_eq!(

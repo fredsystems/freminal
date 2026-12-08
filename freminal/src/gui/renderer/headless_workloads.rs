@@ -143,13 +143,14 @@ fn init_dominates_a_single_frame() {
     // only extra call; no query is ever issued.
     //
     // The pane base-fill VBO (`create_buffer`) is created
-    // alongside the decoration pass, one call more than before (261 / 262
-    // previously). It is the only init call the base fill adds, and no per-frame
-    // count changes while no OSC 11 override is active.
+    // alongside the decoration pass, and the instanced background program
+    // looks up three uniform locations (viewport, cell width, cell height):
+    // it has no opacity uniform. No per-frame count changes while no OSC 11
+    // override is active.
     let expected_init_calls = if cfg!(feature = "gpu-profiling") {
-        263
-    } else {
         262
+    } else {
+        261
     };
     assert_eq!(
         init.total, expected_init_calls,
@@ -511,5 +512,187 @@ mod base_fill {
 
         assert_eq!(filled.draws, plain.draws + 1);
         assert_eq!(filled.uploads, plain.uploads + 1);
+    }
+}
+
+/// The order of the image passes relative to the other passes of a pane.
+///
+/// Represents the real draw path of both the full and the cursor-only frame:
+/// the images are placed, laid out and drawn by the same `build_image_verts`
+/// and `draw_pane_layers` a pane uses. The recording keeps no handles, so a
+/// draw is told apart by its method and what precedes it: an image quad is a
+/// `draw_arrays` right after its texture bind, the decoration quad (the
+/// cursor) is any other `draw_arrays`, and the two instanced draws are the
+/// cell backgrounds and then the glyphs.
+mod image_layer_order {
+    use super::super::gl_facade::recording::GlCall;
+    use super::super::headless::{
+        CursorPresence, HeadlessDriverError, SyntheticFrame, SyntheticImage, record_cursor_only,
+        record_steady_state,
+    };
+
+    /// A draw of a pane, by what it paints.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Pass {
+        Image,
+        CellBackgrounds,
+        Decorations,
+        Glyphs,
+    }
+
+    use Pass::{CellBackgrounds, Decorations, Glyphs, Image};
+
+    /// `z` of the first image layer: under cell backgrounds.
+    const BELOW_BACKGROUND: i32 = i32::MIN;
+    /// `z` of the second layer: over backgrounds, under text.
+    const BELOW_TEXT: i32 = -1;
+    /// `z` of the third layer: over text.
+    const ABOVE_TEXT: i32 = 0;
+
+    fn passes(calls: &[GlCall]) -> Vec<Pass> {
+        let mut instanced = 0;
+        let mut out = Vec::new();
+        for (index, call) in calls.iter().enumerate() {
+            match call.method {
+                "draw_arrays" => {
+                    let after_texture_bind = index
+                        .checked_sub(1)
+                        .and_then(|previous| calls.get(previous))
+                        .is_some_and(|previous| previous.method == "bind_texture");
+                    out.push(if after_texture_bind {
+                        Image
+                    } else {
+                        Decorations
+                    });
+                }
+                "draw_arrays_instanced" => {
+                    out.push(if instanced == 0 {
+                        CellBackgrounds
+                    } else {
+                        Glyphs
+                    });
+                    instanced += 1;
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// A frame with a cursor (the decoration pass), one explicit-background
+    /// cell (the cell-background pass) and an image of one cell at each of
+    /// `zs`, side by side.
+    fn frame_with_images(zs: &[i32]) -> SyntheticFrame {
+        let mut frame = SyntheticFrame::new(8, 2)
+            .with_cursor(CursorPresence::Shown)
+            .with_explicit_background_cell(7, 1);
+        for (col, &z_index) in zs.iter().enumerate() {
+            frame = frame.with_image(SyntheticImage::stretched(
+                z_index,
+                (col, 0),
+                (1, 1),
+                [255, 0, 0, 255],
+            ));
+        }
+        frame
+    }
+
+    fn full_frame(zs: &[i32]) -> Result<Vec<Pass>, HeadlessDriverError> {
+        Ok(passes(&record_steady_state(&frame_with_images(zs), 1)?))
+    }
+
+    fn cursor_only_frame(zs: &[i32]) -> Result<Vec<Pass>, HeadlessDriverError> {
+        Ok(passes(&record_cursor_only(&frame_with_images(zs), 1)?))
+    }
+
+    /// One image under the backgrounds, two under the text and three over it
+    /// (listed in no particular order: the draw order is by `z`), so each pass
+    /// is identified by how many image draws it makes.
+    const LAYERS_1_2_3: [i32; 6] = [
+        ABOVE_TEXT,
+        BELOW_TEXT,
+        ABOVE_TEXT,
+        BELOW_BACKGROUND,
+        ABOVE_TEXT,
+        BELOW_TEXT,
+    ];
+
+    const EXPECTED_ALL_LAYERS: [Pass; 9] = [
+        Image, // one below the backgrounds
+        CellBackgrounds,
+        Image, // two below the text
+        Image,
+        Decorations,
+        Glyphs,
+        Image, // three above the text
+        Image,
+        Image,
+    ];
+
+    #[test]
+    fn a_full_frame_draws_each_image_layer_at_its_place_in_the_order()
+    -> Result<(), HeadlessDriverError> {
+        assert_eq!(full_frame(&LAYERS_1_2_3)?, EXPECTED_ALL_LAYERS);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cursor_only_frame_draws_the_same_order() -> Result<(), HeadlessDriverError> {
+        assert_eq!(cursor_only_frame(&LAYERS_1_2_3)?, EXPECTED_ALL_LAYERS);
+        Ok(())
+    }
+
+    #[test]
+    fn a_frame_without_images_makes_no_image_draw() -> Result<(), HeadlessDriverError> {
+        let expected = [CellBackgrounds, Decorations, Glyphs];
+        assert_eq!(full_frame(&[])?, expected);
+        assert_eq!(cursor_only_frame(&[])?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_layer_makes_no_draw_and_the_others_keep_their_place()
+    -> Result<(), HeadlessDriverError> {
+        for (zs, expected) in [
+            (
+                vec![BELOW_BACKGROUND],
+                vec![Image, CellBackgrounds, Decorations, Glyphs],
+            ),
+            (
+                vec![BELOW_TEXT],
+                vec![CellBackgrounds, Image, Decorations, Glyphs],
+            ),
+            (
+                vec![ABOVE_TEXT],
+                vec![CellBackgrounds, Decorations, Glyphs, Image],
+            ),
+            (
+                vec![BELOW_BACKGROUND, ABOVE_TEXT],
+                vec![Image, CellBackgrounds, Decorations, Glyphs, Image],
+            ),
+        ] {
+            assert_eq!(full_frame(&zs)?, expected, "full frame, z = {zs:?}");
+            assert_eq!(
+                cursor_only_frame(&zs)?,
+                expected,
+                "cursor-only frame, z = {zs:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_layer_boundary_z_decides_the_pass() -> Result<(), HeadlessDriverError> {
+        // `-1_073_741_824` is the first `z` over the backgrounds; one below it
+        // is still under them.
+        assert_eq!(
+            full_frame(&[-1_073_741_824])?,
+            [CellBackgrounds, Image, Decorations, Glyphs]
+        );
+        assert_eq!(
+            full_frame(&[-1_073_741_825])?,
+            [Image, CellBackgrounds, Decorations, Glyphs]
+        );
+        Ok(())
     }
 }

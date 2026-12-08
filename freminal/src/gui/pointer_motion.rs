@@ -379,7 +379,7 @@ pub(super) struct PaneSnapshotInputs<'a> {
     /// `TerminalSnapshot::has_urls`.
     pub(super) has_urls: bool,
     /// Whether the command-block gutter is eligible for this pane THIS
-    /// frame: `gutter_config_active && !is_alternate_screen &&
+    /// frame: `gutter_config_active && active screen is primary &&
     /// !command_blocks.is_empty()`.
     ///
     /// Computed by the caller at the app boundary (`app_impl.rs`'s
@@ -388,7 +388,7 @@ pub(super) struct PaneSnapshotInputs<'a> {
     /// PARAMETER on [`resolve_pane_under_pointer`]:
     /// `freminal-state-representation` forbids bool parameters outright,
     /// and the three source facts this ANDs together
-    /// (`gutter_config_active`/`is_alternate_screen`/`command_blocks_non_empty`)
+    /// (`gutter_config_active`/`active_screen`/`command_blocks_non_empty`)
     /// have no other consumer, so folding them into one field the resolver
     /// reads verbatim is the correct shape rather than threading three
     /// separate values (or the pre-fold `bool` parameter) through the pure

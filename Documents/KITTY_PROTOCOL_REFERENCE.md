@@ -6,6 +6,22 @@ of places where the spec is silent and freminal follows kitty, and the deliberat
 (flag 4 alone, legacy Ctrl+Shift, pure text under flags 8 and 16, `?1036`). No other section
 changed.
 
+Also 2026-12-07 — Task 136 — the graphics placement model is built, so
+the "Known gaps (placement model)" section is gone and the graphics section is
+conformant. Placements are first-class and independent of the text cells: text and
+erases leave images alone (only ED 2, ED 3, RIS and the `?1049` clear remove them),
+placements overlap and carry their own size, z-index layers images below
+backgrounds, below text and above text, `c` or `r` alone derives the other axis,
+the cursor moves right by the placement's columns and down by its rows, relative
+placements follow and cascade per placement, and Unicode placeholders are text
+that is resolved when a row is flattened (aspect-fit and centred, left-neighbour
+inheritance on the same row, pid 0 takes the newest virtual placement, 16-colour
+ids). The delete family acts on the placement store. The feature-query table now
+reports `z` for `e=p` and `e=T`. "Documented differences from kitty (graphics)"
+gains the placement-model differences, each with its reason. The "freminal
+current-state" subsection is rewritten and the roadmap row reads "Filled in;
+conformant".
+
 Earlier: 2026-11-23 — Task 134 — new "Splitting text into cells" section:
 how freminal splits ordinary text into cells under the kitty text-sizing
 specification's algorithm (Unicode 17.0.0 generated tables, clusters that continue
@@ -105,8 +121,7 @@ the feature surface that shipped, not conformance to the kitty spec. Where this
 file and the audit disagree, the audit wins. Each protocol task in v0.13.x
 refreshes its own section here as it lands; the notifications section was
 refreshed by Task 138 and is current, as are the pointer-shapes section (Task 139)
-and the graphics section (Task 135, except for the placement-model gaps it
-lists).
+and the graphics section (Tasks 135 and 136).
 
 ## Provenance and scope
 
@@ -159,7 +174,7 @@ achievable and verifiable.
 | Desktop notifications (OSC 99)          | v0.13.0   | 138 (conformance; 99 shipped)                         | Filled in; conformant                                 |
 | Pointer shapes (OSC 22)                 | v0.13.0   | 139                                                   | Filled in; conformant                                 |
 | Underlines and SGR parity               | v0.13.0   | 140                                                   | Filled in; conformant                                 |
-| Graphics protocol                       | v0.13.1   | 135, 136 (conformance and placement; 13, 100 shipped) | Filled in; conformant except the placement model      |
+| Graphics protocol                       | v0.13.1   | 135, 136 (conformance and placement; 13, 100 shipped) | Filled in; conformant                                 |
 | Keyboard protocol                       | v0.13.1   | 137 (conformance; 35, 101, 114 shipped)               | Filled in                                             |
 | Unicode width and cell splitting        | v0.13.1   | 134 (text-sizing spec, algorithm part)                | Filled in; conformant                                 |
 | Multiple cursors (CSI)                  | v0.13.2   | 103                                                   | Stub                                                  |
@@ -1177,15 +1192,14 @@ freminal's own earlier documentation wrongly called them BCE-aware.
 
 Reference for the kitty terminal graphics protocol, refreshed against kitty
 **0.51.0** (the graphics page as of the master branch after that release).
-freminal implements every action and key of the protocol. Everything that does
-not depend on the placement model is conformant: replies, ids, transmission and
-its limits, indexed colour, feature queries, usage hints, animation, frame
-deletion, host media (files and shared memory), and the window-size reports a
-client uses to size images. What remains is the placement model: text and erase
-commands still destroy image tiles, z-index does not layer against text, and
-the relative-placement, Unicode-placeholder and cursor rules have gaps. Those
-are listed under "Known gaps (placement model)" below. They are limitations of
-the current build, not accepted differences.
+freminal implements every action and key of the protocol and is conformant:
+replies, ids, transmission and its limits, indexed colour, feature queries,
+usage hints, animation, frame deletion, host media (files and shared memory),
+the window-size reports a client uses to size images, and the placement model
+(placements independent of text, z layers, per-placement size, the cursor rule,
+relative placements, Unicode placeholders and the delete family). Where it
+deliberately differs from kitty the difference is listed, with its reason, under
+"Documented differences from kitty (graphics)" below.
 
 kitty 0.50.0 changed the protocol: the indexed formats `f=8` and `f=16`, the `e`
 key for feature queries, and shared-memory names without a leading `/`. kitty
@@ -1326,7 +1340,9 @@ Delete (`a=d`): the `d=` target selector, table below.
   data is validated. A re-transmit that then fails leaves the id gone. The new
   data is not displayed until a placement is created.
 - The primary and alternate screens each have their own image store, so one
-  client id can exist on both (see "Known gaps (placement model)").
+  client id can exist on both. The GUI keys its texture cache, animation clocks
+  and pixel pointers by (screen, image id), so a screen switch between two
+  animated images that share an id keeps each one's own frame and loop count.
 
 ### Animation semantics
 
@@ -1384,21 +1400,57 @@ Delete (`a=d`): the `d=` target selector, table below.
 - Virtual placements are only deletable via `d=` in `{i, I, r, R, n, N}`;
   positional deletes never touch them.
 
-freminal implements this (dedicated `unicode_placeholder.rs`, 297-entry
-diacritic table, inheritance rules, tests); the gaps against the spec are under
-"Known gaps (placement model)".
+As built (pure resolver in `freminal-common/src/buffer_states/unicode_placeholder.rs`,
+297-entry diacritic table):
+
+- **Placeholders are text.** A U+10EEEE cell keeps its whole cluster (the
+  character plus its marks) and its SGR colours like any other text, wrapping
+  like it and taking a late diacritic that arrives in a later read. The handler
+  does not stamp anything. The image a cell shows is resolved when its row is
+  flattened, from the row's own cells and the virtual placements, so deleting or
+  re-transmitting an image leaves the text and a new virtual placement shows it
+  again. No glyph is drawn for U+10EEEE (the cell shapes as a space of its width,
+  background kept).
+- **Ids.** The foreground colour names the image id and the underline colour the
+  placement id: SGR 30-37 and 90-97 name 0-15, `38;5;N` names `N`, a true
+  colour its 24 bits, any other colour (including the default) 0. The third mark
+  supplies the most significant byte: its table index (U+0305 is 0, U+030D is 1,
+  U+030E is 2) becomes bits 24 to 31 of the id.
+- **Marks.** Row, column and id byte come from the marks by position. A mark
+  outside the table leaves only its own slot unknown and later marks keep their
+  positions; marks after the third are ignored.
+- **Inheritance** reads only the cell immediately to the left on the same row
+  and needs the same foreground and underline colours. The spec's three rules
+  apply (nothing known: same row, next column; row only; row and column); for
+  any other shape each unknown slot continues on its own from the left cell, and
+  a value neither given nor inherited is 0. Nothing is inherited across CR, LF,
+  CUP or any other cursor move, because the left neighbour is a cell, not
+  remembered state.
+- **Which virtual placement.** A non-zero placement id matches exactly that
+  virtual placement, with no fallback to id 0. Placement id 0 takes the image's
+  newest virtual placement. No match (no virtual placement, or no image) draws
+  nothing.
+- **Drawing.** The whole image is scaled uniformly to fit the virtual
+  placement's columns by rows and centred on the other axis (contain fit); each
+  run of placeholders shows its slice of that rectangle. A virtual placement
+  without `c` or `r` takes each missing axis from the image's pixel size divided
+  by the cell size, rounded up, independently, and its crop and `X`/`Y` are
+  ignored. Placeholder images always draw in the below-text layer (as `z=-1`),
+  whatever `z` the virtual placement carries.
+- **Deletion.** Only `d=` targets `i`, `I`, `r`, `R`, `n` and `N` touch virtual
+  placements; positional and `z` deletes never do, and no `d=` target removes
+  placeholder text.
 
 ### Relative placements
 
 Relative placements are part of the **graphics protocol proper**, transmitted in
 the same `ESC _ G ... ESC \` APC envelope with `a=p` — they are _not_ a separate
 CSI extension. `P`/`Q`/`H`/`V` are typed fields on `KittyControlData` and are
-handled by a dedicated relative-placement path: real-parent placements get
-cell-stamp positioning (recorded at place time); virtual-placeholder parents get
-render-time position derivation. Errors (`ENOPARENT`, `ECYCLE`, `ETOODEEP` at
-depth 8 or more, and `EINVAL` for a virtual placement that is also relative) are
-implemented; the cursor never moves for a relative placement. The gaps are under
-"Known gaps (placement model)".
+handled by a dedicated relative-placement path. A child is stored with an anchor
+naming its parent (a placement, or a virtual placement) and an `H`/`V` offset in
+cells, and its position is resolved from the parent's every time a snapshot is
+built, so it follows the parent when the parent moves (scroll, reflow, a re-put
+under the same ids). The cursor never moves for a relative placement.
 
 ```text
 ESC _ G a=p,i=<id>,p=<placement>,P=<parent_img>,Q=<parent_placement> ESC \
@@ -1415,6 +1467,48 @@ ESC _ G a=p,i=<id>,p=<placement>,P=<parent_img>,Q=<parent_placement> ESC \
   cells.
 - Errors: `ENOPARENT` (missing parent), `ECYCLE` (would form a cycle),
   `ETOODEEP` (chain exceeds max depth).
+
+As built:
+
+- **Check order.** `EINVAL` for `U=1` together with `P`; `ENOENT` for a child
+  image that is not stored; `ENOPARENT` (the parent image is not stored or has no
+  placement, or `Q` names none); `EINVAL` when the parent is the placement itself;
+  `ECYCLE`; `ETOODEEP`. A self-parent naming a placement that does not exist yet
+  is therefore `ENOPARENT`. `a=T` does not report a placement failure.
+- **Depth.** A root plus eight relative links is accepted and the ninth link is
+  `ETOODEEP`. A virtual parent ends a chain and adds no link. The depth of a
+  re-put named placement counts the links below it as well: the new parent's
+  links, plus one, plus the height of its own subtree, so a re-put that would
+  leave any descendant on a ninth link is `ETOODEEP` and changes nothing (see
+  "Documented differences from kitty (graphics)").
+- **Which parent placement.** `Q` non-zero names that placement (a real one,
+  else a virtual one). `Q` absent or 0 takes the parent image's oldest placement,
+  real or virtual. The child is tied to that one placement, not to the image or
+  to the `(P, Q)` name: a virtual parent is the virtual placement itself, so a
+  later virtual placement created under the same name is a different parent.
+- **A virtual parent's position** is the minimum row and minimum column over the
+  placeholder runs, in the snapshot's window, that show that virtual placement. A
+  placeholder with no placement id shows the image's newest virtual placement, so
+  a child of an older virtual placement that has no name is positioned only while
+  it is the newest, and draws nothing otherwise.
+- **Identity.** Re-putting the same non-zero `(i, p)` replaces the placement and
+  keeps its identity, so its children keep following it and a re-put child leaves
+  no stale copy. The same holds for a virtual placement re-registered under the
+  same non-zero `(i, p)`. A parent deleted and created again does not re-adopt
+  children, whether the parent is real or virtual.
+- **Lifetime.** Removing a parent for any reason (a delete, eviction over the
+  cap, a re-transmit of its image) removes its children, transitively, and a
+  virtual parent is a parent in every one of those cases. An image whose last
+  placement went with a cascade is freed even by a lowercase delete, for a child
+  of a virtual placement as for a child of a real one. So is it by every other
+  removal that takes a parent: row eviction, scrolls that push it out, a reflow
+  that loses its origin, the sixel and iTerm2 whole deletes, cap eviction, ED 2
+  and ED 3. The replies are the same as without a cascade: a delete sends none.
+- **Position for deletes.** A child is judged by its resolved position (see the
+  differences list). A delete, and ED 2, position a child of a virtual placement
+  from the placeholders on the live screen, the rows a delete's cell coordinates
+  name; drawing positions it from the window being viewed. The two coincide
+  whenever the view is not scrolled back.
 
 ### Delete targets (`d=`)
 
@@ -1439,6 +1533,41 @@ delete never sends a reply (apart from the both-ids `EINVAL`).
 When all placements for an image are gone and the uppercase form was used, the
 image is deleted. Under quota pressure, images without placements are evicted
 first. A delete received mid-chunked-upload aborts the partial upload.
+
+As built, every target decides on the placement store by geometry or identity,
+never through cells, so a placement is found whether or not text was written
+over it:
+
+- `a` `A`: every non-virtual placement that is not wholly in the scrollback (its
+  last row is at or below the window's first row). A child it cannot position,
+  one whose virtual parent has no placeholder on the live screen, is skipped:
+  the target deletes what is visible on screen, and a child with no position is
+  not visible. ED 2 treats the same child the other way round (see "Text and
+  erases"), because it removes everything that is not wholly in the scrollback.
+  The same holds for the other geometric targets, which select only what they
+  can place at the cell, column, row or z-index they name.
+- `c` `p` `q` `x` `y`: the non-virtual placements whose rectangle (after any
+  clip) contains the cursor cell, the cell `x`,`y`, that cell with z-index `z`,
+  the column `x`, or the row `y`. `x=1,y=1` is the top-left cell of the unscrolled
+  window. `z` `Z`: the non-virtual placements with that z-index. These never
+  touch virtual placements. A child of a virtual placement is positioned from
+  that placement's placeholders on the live screen (the visible window at no
+  scroll offset, where these coordinates point), so a child whose parent has no
+  placeholder there is not selected; drawing uses the window being viewed, and
+  the two coincide when the view is not scrolled back.
+- `i` `I` and `n` `N`: with a non-zero `p`, only that placement (real or
+  virtual); without it, every placement of the image, virtual ones included. `n`
+  and `N` act on the newest image that still exists with number `I`. `r` `R`:
+  every placement, virtual included, of every image whose id is in `[x, y]`.
+- Removing a placement, real or virtual, removes its relative children,
+  transitively.
+- **Image data.** Only an image left with no placement at all (real or virtual,
+  scrollback included) can be freed. The uppercase forms free every such image.
+  The lowercase forms free only an image the client cannot name (its id came from
+  the terminal's own counter) and an image whose last placement went through a
+  cascade. `i` `I` `n` `N` `r` `R` without `p` on an image that already has no
+  placement free it in the uppercase form. The delete targets apply to sixel and
+  iTerm2 placements as well as kitty ones.
 
 `d=f` / `d=F` need `i` or `I` and an existing image; otherwise nothing happens.
 The target is frame `r`, clamped to the last frame; an absent or zero `r` is
@@ -1596,16 +1725,20 @@ action other than `q` is ignored and the command runs normally.
 | `e=`     | Reported keys and values                                                                                                              |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `t`, `q` | `f` (8, 16, 24, 32, 100), `t` (`f`, `t`, `s` only while the host-media policy allows them), `o=z`, `s`, `v`, `S`, `O`, `N=1`          |
-| `T`      | the `t` set, plus `x`, `y`, `w`, `h`, `X`, `Y`, `C=1`, `p`, and `c`, `r`, `U=1`, `P`, `Q`, `H`, `V`; never `z`                        |
-| `p`      | `x`, `y`, `w`, `h`, `X`, `Y`, `C=1`, `p`, and `c`, `r`, `U=1`, `P`, `Q`, `H`, `V`; never `z`, never `N`                               |
+| `T`      | the `t` set, plus `x`, `y`, `w`, `h`, `X`, `Y`, `C=1`, `p`, `c`, `r`, `U=1`, `P`, `Q`, `H`, `V`, and `z` (signed)                     |
+| `p`      | `x`, `y`, `w`, `h`, `X`, `Y`, `C=1`, `p`, `c`, `r`, `U=1`, `P`, `Q`, `H`, `V`, and `z` (signed); never `N`                            |
 | `f`      | `f` (24, 32, 100; not 8 or 16), `t` (policy as above), `o=z`, `s`, `v`, `S`, `O`, `x`, `y`, `c`, `r`, `z` (signed), `X=1`, `Y`, `N=1` |
 | `a`      | `s` (1 to 3), `r`, `z` (signed), `c`, `v`                                                                                             |
 | `c`      | `r`, `c`, `x`, `y`, `w`, `h`, `X`, `Y`, `C=1`                                                                                         |
 | `d`      | `d` (all eleven targets, both cases), `x`, `y`, `z`                                                                                   |
 
-Placement `z` is withheld because layering against text is not implemented
-(images always draw over text); `c`/`r`, `U=1` and `P`/`Q`/`H`/`V` are reported
-because they work, with the gaps listed below. Host media: while the
+Every placement key is reported because it is delivered: `z` (the layer: below
+backgrounds, below text or above text; `z=0` is the default and is never
+reported), `c`/`r` (with aspect derivation, and `0` as absent), `U=1`,
+`P`/`Q`/`H`/`V`, crop, `X`/`Y`, `C=1` and `p`. The reply is per action, not per
+key combination: a `U=1` query that also sends `z` reports `z`, although
+placeholder images always draw below text (the same holds for crop and `X`/`Y`
+sent with `U=1`). Host media: while the
 `[security]` policy refuses file transmission, `t=f`, `t=t` and `t=s` are
 omitted from the reply (a value the running config always refuses is not
 supported); when it allows it they are reported. As the spec notes, a reported
@@ -1690,8 +1823,12 @@ Base-quota eviction order is freminal's own (the spec only asks that images
 without placements go first): unplaced transient images, then other unplaced
 images, then placed images, oldest first within each tier. The image just
 inserted is never evicted, and a single image is never evicted to zero, so one
-over-quota image is kept. Kitty image **data** survives its placements scrolling
-away: it is released only by an uppercase delete, a re-transmit or eviction.
+over-quota image is kept. The **data** of an image the client named (`i=` or
+`I=`) survives its placements scrolling away or being deleted in lowercase: it is
+released by an uppercase delete, a re-transmit, quota eviction, or ED 2 and ED 3
+(which free every image left with no placement). The data of an image the client
+cannot name (an id from the terminal's own counter) is released as soon as its
+last placement goes (scrolled out, evicted or deleted).
 
 ### Window size reports
 
@@ -1715,44 +1852,188 @@ size is current at first spawn, on splits and new tabs, and after DECCOLM. A
 pixel dimension over 65535 is sent as 0 so it never costs the child its rows and
 columns. Image layout meanwhile falls back to an 8 × 16 cell.
 
-### freminal current-state: graphics — protocol conformant, placement model pending (Task 135, v0.13.1)
+### freminal current-state: graphics — conformant (Tasks 135 and 136, v0.13.1)
 
-Conformant with kitty 0.51.0 except the differences and gaps below. The
+Conformant with kitty 0.51.0 except the differences below. The
 conformance suite is `freminal-terminal-emulator/tests/kitty_graphics_conformance.rs`
-(209 cases through the byte path: the response matrix, ids, transmission, host
+(255 cases through the byte path: the response matrix, ids, transmission, host
 media, shared memory, limits, feature queries, the usage hint, animation, frame
-deletion, and framing and ordering). Base-quota eviction order, a chunked total
-over 400 MiB, and GUI-side playback are covered by unit tests in
-`freminal-buffer/src/image_store.rs`, the chunk assembler, and
-`freminal/src/gui/view_state.rs`.
+deletion, framing and ordering, the cursor rule, and every delete target).
+Base-quota eviction order, a chunked total over 400 MiB, and GUI-side playback are
+covered by unit tests in `freminal-buffer/src/image_store.rs`, the chunk
+assembler, and `freminal/src/gui/view_state.rs`. The placement model has unit
+tests beside the code it covers (`placement_store.rs` and the buffer's
+placement, clip, cursor-rule, delete, scroll and window test modules, the
+geometry in `freminal/src/gui/renderer/image_geometry.rs`) and pixel tests for
+each layer in the GL pixel harness.
 
-Behaviour kept from the base implementation:
+The placement model as built:
 
-- **Placements are per screen.** Virtual and real placements and the
-  scrollback-prune base are kept per screen, as in kitty's per-screen graphics
-  manager. `a=d` with `d=a`/`d=A` and the pruners act on the active screen only; a
-  screen switch touches neither map, and clearing the alternate screen (`?1049h`,
-  or `?1047l` on the alternate) empties the alternate map. RIS clears both screens'
-  maps and any transfer in flight. A parked alternate keeps its image store and
-  placements until it is cleared, as kitty's alternate manager does across
-  toggles. A real screen switch also ends the placeholder continuity run. Placing
-  an image at the alternate screen's bottom row scrolls the screen as a line feed
-  would.
-- **Source crop and offsets.** `x`/`y`/`w`/`h` select a pixel sub-rectangle of the
-  image (`w=0`/`h=0`/absent = full from the offset); `X`/`Y` shift the drawing origin
-  within the first cell by that many pixels (clamped below the cell size).
-- **Display size.** With no `c`/`r` the image is drawn at its native pixel size
-  anchored at the cell top-left; with explicit `c`/`r` it is scaled to fill the
-  declared cell grid.
-- **Several placements of one image coexist.** `a=p` puts with placement id
-  `0` or unspecified create distinct placements; a second put with the same
-  non-zero placement id replaces the first. Each placement carries a monotonic
-  instance id and the renderer buckets by it.
-- **Persistence.** A displayed image survives subsequent output: placing leaves a
-  fresh blank row below it and moves the cursor there. `C=1` is honoured on `a=T`
-  as well as `a=p`. Images survive a reflow as coherent rectangles.
-- **Draw order.** Image quads draw in `(z-index, placement instance)` order, a
-  higher z-index on top.
+- **One placement store per screen.** A placement is where an image is shown: an
+  anchor (an absolute row and column, an offset from another placement, or an
+  offset from a virtual placement), its own size, z-index, source crop, sub-cell
+  offset and a clip. It is independent of the text cells under it. The store is
+  parked and swapped with its screen, emptied by RIS and by the `?1049` clear,
+  and pruned by scrollback eviction. Rows are addressed by stable `RowNumber`s, so
+  a placement stays on its text as rows scroll into the scrollback. A real screen
+  switch touches neither store; a parked alternate keeps its placements until it is
+  cleared, as kitty's alternate manager does across toggles.
+- **Sixel and iTerm2 use the same store**, under a per-protocol policy that keeps
+  their older observable rule: text or an erase touching a cell their placement
+  covers deletes the whole placement and frees its data. A kitty placement is
+  never removed that way. No cell carries image data.
+- **Several placements of one image coexist.** A put with placement id 0 or none
+  creates a new placement; a put with a non-zero placement id already in use
+  replaces that placement in place and keeps its identity. Each placement has its
+  own size and mode, so two puts of one image can differ.
+- **Caps.** At most 4096 real and 4096 virtual placements per screen. Over the
+  cap the oldest is evicted (real or virtual, with its relative children), never
+  refused, with a `debug!` log.
+- **Text and erases.** Text, EL, ED 0, ED 1, ECH, ICH, DCH, IL, DL and DECALN do
+  nothing to a kitty placement. ED 2 removes every non-virtual placement not wholly
+  in the scrollback, judged by its resolved position, so a relative child on
+  screen goes even when its parent is in the scrollback and stays. A child with no
+  position (its virtual parent has no placeholder on the live screen) goes too,
+  because nothing shows it to be wholly in the scrollback; `d=a` skips that child
+  instead, because it is not visible on screen (see "Delete targets"). ED 3
+  removes every non-virtual placement, scrollback included; both then free every
+  image left with no placement. RIS clears both
+  screens. `?1049` entry clears the alternate screen's placements and data;
+  leaving it, `?47` and `?1047` clear nothing. DECSTR clears nothing.
+- **Scrolling moves placements with the text.** Index-up (LF or IND at the
+  bottom margin, SU) and index-down (RI at the top margin, SD) move them; IL and
+  DL do not (as kitty). With no margins every placement touching the window moves.
+  Going up on the primary screen the rows, and so the placements, simply carry
+  their numbers into the scrollback; a scroll that shifts text between fixed
+  screen rows (SU, and line feeds on the alternate screen) discards the line that
+  leaves the top, so the part of an image over that line goes with it (see the
+  differences list). Going down, a placement pushed below the screen is kept and
+  shows again when a later scroll brings it back.
+  With DECSTBM margins (and DECLRMM columns when set), only placements entirely
+  inside the page area move; one moved wholly outside is deleted and one moved
+  partly outside is clipped for good (it never regrows). Relative children are
+  not moved themselves: they follow their parent. An unnameable image (its id came
+  from the terminal's counter) left with no placement by a scroll-out is freed.
+- **Reflow.** A width change moves an absolute placement with the text of the
+  first row it still shows (through the buffer's reflow remap): its origin row
+  moved down by the rows a scroll clipped from its top, or the oldest retained row
+  when its origin was evicted, as happens to an image taller than the screen.
+  The origin is then moved back up by the same distance, so it can lie before the
+  first retained row. The placement keeps its size and its clip and is clipped at
+  the right edge when drawn. One with no shown row retained, or whose origin
+  would be before row 0, is removed.
+- **Size.** The size lives on the placement. With neither `c` nor `r` the image
+  is drawn at its native size of the source rectangle (after the crop) anchored at
+  the origin cell; `c` and `r` together fill that many cells (stretch); only `r`
+  draws `r` rows tall with the width from the source aspect ratio, and only `c`
+  mirrors that. The footprint in cells (cursor movement, deletes, damage) is from
+  the source rectangle after the crop: with only `r`, the columns are the ceiling
+  of r × cell height × crop width ÷ crop height ÷ cell width; with only `c`, the
+  rows mirror it; with neither, the ceiling of crop pixels ÷ cell pixels per
+  axis. The `X`/`Y` offset is added to an
+  axis that was derived or natural before the ceiling, never to an explicit `c` or
+  `r`. `c=0` and `r=0` mean not specified. `a=p` without `c`/`r` sizes from its
+  own crop, offset and the current cell size, not from the transmit.
+- **An image keeps its whole extent, however large.** Rows and columns are not
+  held to the terminal: an image taller than the screen stores all its rows, and
+  one wider than it all its columns (the drawing is clipped at the screen's edge,
+  where the spec says a wider image is truncated on the right). Damage, the
+  placement list, deletes by geometry and the spill row use that same extent, so
+  every row the image is drawn on is repainted when it moves or goes, the rows
+  above the live window included. Only `MAX_PLACEMENT_EXTENT` (10 000 rows or
+  columns, the kitty and sixel pixel limit) bounds it; no image placed at its own
+  size reaches it, since a cell is at least one pixel. **Difference from kitty:**
+  a given `c` or `r` above the cap is cut to it (kitty keeps the number and
+  bounds the work by scrolling at most 10 000 blank lines into the history and
+  shifting the image's position for the rest), and a derived axis follows the
+  cut count. A given `c` or `r` within the cap is kept; a derived count that comes to
+  more than the cap (the rows of a `c` placement of a tall narrow image, or the
+  columns of an `r` placement of a wide short one) is cut to it, and the drawn
+  picture is clipped there, in proportion, so what shows is the part of the image
+  nearest the origin at its own scale (not squashed). Draw, clip, list and damage
+  then describe one region. A count below the cap is never cut, since a derived
+  count is the picture's size rounded up. A sixel image and an iTerm2 image sized `auto` on both axes are
+  native-size images and keep their extent too; an iTerm2 size given in any unit
+  is a rectangle of cells the image is stretched over and stays held to the
+  terminal.
+- **The extent follows the cell size.** When the cell pixel size changes (a font
+  size or display scale change) the terminal re-derives every real placement's
+  footprint, on the active and the parked screen, with the rule above and the new
+  cell size: a placement with neither `c` nor `r` keeps its native pixel size and
+  covers the cells that size now needs; with only one of them the other axis
+  follows the image's aspect ratio at the new cell size; with both it keeps its
+  cells and stretches over them. The `X`/`Y` offset is clamped to the new cell
+  size minus one, and a scroll clip is converted through pixels and rounded up so
+  a cut-away pixel never returns. Draw, clip, damage, deletes by geometry and the
+  spill row all use the new footprint. Virtual placements are not rescaled (their
+  placeholder cells define them). The given `c` or `r` is kept as the count it was
+  cut to at the put (the cap above), not as sent (kitty keeps the sent value). A
+  tall image's row count changes with the cell height like any other; it is held
+  to the cap, not to the terminal. A font change that grows a tall image's rows
+  makes no room, like `C=1`: nothing scrolls and no row is appended, so the extra
+  rows show as text scrolls into them. A margin-aligned placement (aligned to the
+  bottom margin or cut at its bottom, see "A tall image in a scroll region")
+  keeps a clip that is converted through pixels like any other, so after a font
+  change its shown rows can reach outside the page area in row terms; margin
+  scrolls then leave it alone. It stays consistent in pixels and bounded.
+- **Cursor.** For `C=0` and a non-relative placement the cursor moves to
+  column `x + cols` and row `y + rows` (the row below the placement, the spec's
+  rule). A column past the last column becomes 0 on that row. Room is made
+  before the placement is recorded, so it sits at its final row: when the cursor
+  started inside a DECSTBM region and the row passes the bottom margin, the
+  region scrolls up by the overshoot and the cursor ends on the bottom margin;
+  otherwise the screen scrolls as line feeds at its bottom do (scrollback grows on
+  the primary screen, rows are discarded on the alternate) and the cursor ends on
+  the last row if the row is past the screen. `C=1`, `U=1` and relative placements
+  never move the cursor or make room, and an image reaching past the bottom of the
+  screen is recorded with its full size and clipped when drawn. Sixel and iTerm2
+  keep their own rule (column 0 of the row below the image, and the iTerm2
+  do-not-move-cursor argument). An image taller than the screen scrolls the screen
+  by its full height (up to the cap), so the text above it goes to the scrollback
+  in order and the cursor ends on the last row, below the image; in kitty's own
+  test, an image four screens tall, the cursor ends on the last row too, but the
+  image ends on that row, so freminal scrolls one row more. A scrollback shorter
+  than the image evicts its top rows: the placement stays for the rows that are
+  left.
+- **A tall image in a scroll region is aligned to the bottom margin.** When the
+  cursor starts inside a DECSTBM region and the image is taller than the rows
+  between the margins above the bottom margin, the image ends on the row above
+  the bottom margin and the rows that would be above the region's top row are cut
+  (a row clip from the top), so its bottom part shows and it lies inside the page
+  area: later scrolls of the region move it and clip it further, as they do any
+  placement inside the page area. kitty scrolls the region by the whole excess
+  and clips the image to the page area, which comes to the same. When the top row
+  of the rectangle cannot be numbered (it would be before row 0, or before the
+  alternate screen's first row), freminal places the image at the region's top
+  row instead and cuts the rows below the bottom margin, so the top part of the
+  image shows. kitty has no such case (its rows can be negative).
+- **Nothing outside a placement's own rectangle is cleared** when it is put,
+  for any protocol (a sixel or iTerm2 image deletes the sixel and iTerm2
+  placements whose cells it overwrites, whole).
+- **Layers.** `ImageLayer::from_z`: `z` below `-1,073,741,824` (`INT32_MIN / 2`)
+  is drawn under cell backgrounds, any other negative `z` over backgrounds and
+  under text, and `z` of 0 or more over text. The pane draws in this order: base
+  fill, background image, below-background images, cell backgrounds, below-text
+  images, decorations (selection, cursor, underlines), glyphs, above-text images.
+  Within a layer the order is z, then image id (the client's `i`, or the terminal's
+  assigned id above 2^32), then placement creation order. Placeholder images are
+  always in the below-text layer.
+- **Geometry.** Every image is one textured quad per placement (one per
+  placeholder run), translated through the same row mapping as text (folds, extra
+  window rows) and clipped on the CPU to the pane's cell grid. A placement split by
+  a fold draws only the contiguous part from its first shown row.
+- **Transport and damage.** The snapshot carries the resolved placements and the
+  placeholder runs as sparse lists (`Arc<[...]>`), cached behind the store's
+  generation and the window, and the per-row damage basis carries the placement
+  marks of every row a placement covers (a spill row for a `Y` offset), so
+  moving, resizing, clipping or deleting a placement repaints exactly the old and
+  new rows. Images in the snapshot are shared `Arc<InlineImage>` values, so a
+  snapshot keeps the exact image it was built from without copying its frames.
+- **Opacity.** Below full window opacity, only cells whose effective background
+  is the pane's default background are translucent; every other background is
+  opaque, under DECSCNM and under an OSC 11 override too (kitty's rule;
+  `transparent_background_colors` is Task 144's). See
+  `DESIGN_DECISIONS.md`, "Why instanced rendering".
 - **Where it is implemented.** The key and reply types and the feature-query
   reply are in `freminal-common/src/buffer_states/kitty_graphics.rs`
   (`KittyControlData`, `KittyGraphicsError`, `KittyResponseId`,
@@ -1762,13 +2043,23 @@ Behaviour kept from the base implementation:
   reports are in `terminal_handler/window_ops.rs`, `reports.rs` and
   `scroll_ops.rs`, with the GUI-answered ones in `freminal/src/gui/rendering.rs`;
   storage, quotas, eviction tiers and the animation state are in
-  `freminal-buffer/src/image_store.rs`; the indexed-colour resolver is
-  `freminal/src/gui/renderer/image_palette.rs`.
+  `freminal-buffer/src/image_store.rs`; the placement store, its caps and the
+  relative-depth limit are in `freminal-buffer/src/placement_store.rs`, with the
+  buffer's placement operations (cursor rule, scrolling, selectors, resolution) in
+  `freminal-buffer/src/buffer/images.rs`; the sizing of a placement is in
+  `terminal_handler/kitty_placement_size.rs`; the quad geometry and draw order
+  are in `freminal/src/gui/renderer/image_geometry.rs`; the pure placeholder
+  resolver is in `freminal-common/src/buffer_states/unicode_placeholder.rs`; the
+  indexed-colour resolver is `freminal/src/gui/renderer/image_palette.rs`.
 
 ### Documented differences from kitty (graphics)
 
 Each of these is a decision, not a gap; the reasons are trust-boundary or
-truthfulness rules, or are harmless.
+truthfulness rules, cost, a spec rule that kitty does not follow, or are harmless.
+The first group is the protocol layer, the second the placement model. In the
+second group each entry gives freminal's behaviour, the kitty behaviour or the
+spec gap, and the reason. kitty's behaviour there was read for observable
+results only (kitty 0.51.1 and master).
 
 - **No stray comma on an `I`-only reply.** A reply that carries `I` but no `i`
   (for example the `ENOENT` for an unknown number) is `GI=94;...`; kitty emits a
@@ -1803,57 +2094,148 @@ truthfulness rules, or are harmless.
 - **No `EILSEQ`.** There is no point in a freminal transfer where the target of a
   continuation chunk can have gone.
 
+Placement model:
+
+- **Cursor after a placement: the spec's rule.** Freminal moves the cursor right
+  by the placement's columns and down by its rows, so it ends on the row below
+  the placement. kitty moves it down by rows minus 1, ending on the placement's
+  last row. The spec's prose says "down by the number of rows", and a program
+  that prints after an image expects to land below it. Where the new column is
+  past the last column both end at column 0 of the next row, so the results
+  agree there.
+- **A cursor that starts inside a DECSTBM region stops on the bottom margin.** A
+  placement whose rows pass the bottom margin scrolls the region up by the
+  overshoot and the cursor ends on the bottom margin, as a line feed at the bottom
+  margin does (DEC STD 070). A cursor that started outside the region scrolls
+  the screen instead and makes no region scroll. kitty tests "cursor inside the
+  margins" after the move, so a cursor that started inside can end below the
+  region and a placement made below the region still scrolls it. That result
+  follows from the order of kitty's checks, not from a stated rule, and the spec
+  calls the case undefined.
+- **`C=1` makes no room.** Nothing scrolls and no row is appended for a `C=1`
+  placement, even one reaching past the bottom of the screen: it is recorded with
+  its full size and clipped to the screen when drawn. The spec is silent;
+  kitty also scrolls only as a result of moving the cursor, so this agrees with
+  kitty's observable result and is listed because a program may expect room.
+- **The page area is the DECSTBM rows intersected with the DECLRMM columns.**
+  Which placements a scroll moves, clips or deletes (and where an image placed
+  with the cursor inside the region makes room) uses it. kitty has no left and
+  right margins. Freminal already confines SU, SD, IND and RI to the DECSLRM
+  columns, and a placement is part of the text it scrolls with.
+- **A scroll that discards the top line clips an image over it.** SU, and line
+  feeds on the alternate screen, shift text between fixed screen rows and do not
+  add the leaving line to the scrollback, so a placement scrolled off the top is
+  clipped or removed. kitty keeps it, because its SU adds the line to the
+  scrollback. A placement scrolled off the bottom without margins is kept in both.
+- **Reflow: an anchor follows its origin cell.** After a width change a
+  placement's origin follows its own cell through the reflow remap, and the image
+  keeps its size and is clipped at the right edge when drawn. kitty has no clear
+  rule: a width change leaves placements at their numeric screen position, and a
+  same-width shrink shifts them up by the content difference. The spec is
+  silent, and keeping an image on the text it was placed beside matches how every
+  other row-anchored reference (prompts, command blocks, the saved cursor) moves
+  through a reflow.
+- **Caps: 4096 real and 4096 virtual placements per screen, the oldest evicted.**
+  The spec states no limit on placements. A terminal program can create them
+  without limit (a put with no placement id adds one every time), so the store
+  needs a bound that terminal output cannot exceed. Evicting the oldest rather than
+  refusing keeps a long-running viewer that re-puts an image working, and matches
+  the quota-eviction model of the image data.
+- **Virtual-parent children are positioned only from placeholders inside the
+  snapshot window.** A relative placement whose parent is a virtual placement
+  takes the minimum row and column of that parent's placeholder cells in the
+  snapshot's window (the screen plus any extra rows); a child whose parent's
+  placeholders have all left the window is not drawn. kitty keeps the placeholder
+  cells it rendered after they scroll into the scrollback and takes the minimum
+  over those. Matching it means keeping rendering-derived state for rows that left
+  the window, or scanning the whole scrollback for placeholders on every
+  resolution, which costs O(scrollback rows) per snapshot.
+- **`Q=0` (or absent) takes the parent image's oldest placement.** Real or virtual,
+  the lowest creation order, and the child follows that placement itself. kitty
+  takes the first placement in its per-image hash table's iteration order, which
+  is not a defined order, so nothing can be matched; the spec leaves the choice
+  open and a deterministic one is testable.
+- **A re-put that would push a descendant past the depth limit is `ETOODEEP`.**
+  Re-putting a named placement keeps the placements relative to it, so the new
+  chain counts the links below the placement as well as above it: the new
+  parent's links, plus one, plus the height of the placement's own subtree must
+  stay within eight. A re-put that would exceed it is refused with `ETOODEEP`,
+  and the placement and its subtree stay as they were. kitty replaces the ref in
+  place, so its children keep following it, but checks only the ancestors of the
+  re-put ref; a descendant pushed past the limit is accepted and is then not
+  drawn, because kitty gives up positioning a ref whose chain is too long. The
+  spec says "If the implementation max depth is exceeded, the terminal must
+  respond with the ETOODEEP error code", which a tree left too deep by the
+  re-put would break without any reply.
+- **Placement id 0 on a placeholder takes the newest virtual placement** of the
+  image. kitty takes an arbitrary one; the spec allows any. A non-zero id with no
+  match draws nothing (no fallback to id 0), as in kitty.
+- **An explicit `c` or `r` never gains the `X`/`Y` offset.** The offset is added to
+  the footprint only for an axis that was derived or natural. kitty adds the
+  offset into the footprint; the spec says the offset "is not added to the number
+  of rows/columns".
+- **`c` with `r` stretches.** The spec's prose says the image is letterboxed or
+  pillarboxed; kitty stretches, and so does freminal (matching kitty, as decided
+  at activation, so programs written against kitty look the same).
+- **Relative children are judged by their resolved position for deletes.** `a`,
+  `c`, `p`, `q`, `x`, `y` and `z` targets (and every positional target) judge a
+  relative child where it is drawn, after its clip. kitty uses the child's stored
+  creation position. The spec says "visible on screen", which is where the child
+  is drawn. A child of a virtual placement is positioned from the placeholders on
+  the live screen for these targets and for ED 2, and from the window being viewed
+  when drawing, so they agree when the view is not scrolled back. A delete reads
+  at most one screenful of rows and never decompacts scrollback. ED 2 removes a
+  child of a virtual placement that has no placeholder on the live screen (it has
+  no position to be wholly in the scrollback), and keeps one whose offset puts it
+  wholly in the scrollback.
+- **Draw ties are broken by the lower image id, then creation order.** Equal z
+  puts the lower image id below the higher one (the id is the client's `i`, or the
+  terminal-assigned id above 2^32); the spec says a lower id is drawn first. kitty
+  breaks equal z by creation order.
+- **`U=1` feature-query granularity is per action.** A `U=1` query that also
+  sends `z` (or a crop or `X`/`Y`) reports those keys although a placeholder image
+  is always drawn below text and ignores a virtual placement's crop and offset. The
+  reply is a function of the action, not of the combination of keys sent, so it
+  stays a table.
+- **Opacity: below full window opacity only default-background cells are
+  translucent.** Every other background is opaque, under DECSCNM and under an
+  OSC 11 override too. This is kitty's rule; kitty's
+  `transparent_background_colors` list (settable by OSC 21) is not implemented
+  and is part of the OSC 21 work.
+- **Sixel and iTerm2 images live in the placement store under per-protocol
+  policies.** Text or an erase touching any cell of one deletes the whole placement
+  and frees its data; `IL` and `DL` move one that lies wholly inside the shifted
+  rows and delete one that crosses the range's edge or is pushed out (a placement
+  cannot be torn the way cells were). kitty has only its own protocol, so it has
+  no such rule; the policy keeps what sixel and iTerm2 users saw before, and a
+  kitty placement is never affected. The `d=` targets act on these placements too.
+  On a change of the cell size, which placements follow it is decided by their
+  stored size mode alone: a sixel image, and an iTerm2 image sized `auto`, keep
+  their pixel size and cover the cells that now needs, like a kitty put without
+  `c`/`r`. An iTerm2 image given a width or height in any unit (cells, pixels or
+  percent) keeps the cells it came to, because only those cells are stored, not
+  the unit they were given in.
+- **A placement split by a fold draws only its first contiguous part.** A fold
+  between a placement's rows hides the rows below it behind its placeholder line;
+  the quad covers only the rows from the first one shown. This is a limitation of
+  the renderer, not a protocol rule.
+
 Not differences (checked against kitty): playback advances one gapful frame per
 tick with no catch-up, a transmit mid-transfer that repeats the transfer's action
 is appended to it, a root frame is gapless until given a gap, and a marked `t=t`
 file is deleted whenever its open succeeded.
 
-### Known gaps (placement model)
+### Placement edge cases
 
-These are limitations of the current build, not decisions. The text and image
-models are not yet independent: an image is stamped into the cells it covers,
-one placement per cell.
+Accepted as built, not gaps:
 
-- **z-index does not layer against text.** Images always draw over text, so a
-  negative z is not drawn under text, and a z below -1,073,741,824 is not drawn
-  under cells with a non-default background. z only orders images among
-  themselves. (`z` is therefore not reported by a feature query.)
-- **Text and erase destroy image cells.** Writing text over an image tile
-  removes it, and EL, ED 0, ED 1, ECH, ICH and DCH erase tiles; the spec says
-  only the screen-clearing erase and the delete commands affect graphics.
-- **A placement pre-clears unrelated images.** Placing an image clears image
-  cells in the overlapping columns of every row below the cursor.
-- **Overlapping placements cannot coexist**, since a cell holds one placement,
-  and **display size and mode are shared per image**, not per placement.
-- **`c` or `r` alone does not derive the other axis** from the image's aspect
-  ratio. `c` and `r` together stretch the image; the spec's prose says letterbox
-  or pillarbox (kitty's code stretches).
-- **Cursor after a placement** goes to column 0 of the row below; the spec moves
-  it right by the placement's columns and down by its rows. A placement that
-  needs room below scrolls the whole screen, whatever the DECSTBM margins.
-- **Relative placements follow only partly.** A child of a real parent is
-  stamped once and does not follow the parent when it moves; lowercase deletes do
-  not cascade; cascades act per image id rather than per placement; re-putting a
-  child leaves stale cells. A placement made its own parent answers `ECYCLE`
-  where the spec's mandated code is `EINVAL`.
-- **Unicode placeholders.** The image is stretched rather than aspect-fit and
-  centred; an unset placement id (underline colour) does not select an arbitrary
-  virtual placement of the image; 16-colour ids are not accepted; the omitted
-  row, column and id-byte diacritics inherit from the last placeholder processed
-  rather than from the cell to the left on the same row, and that state is not
-  cleared by CR, LF or CUP, so a placeholder after a cursor move can inherit from
-  an unrelated cell (an application that writes every diacritic is unaffected).
-  Deleting or re-transmitting an image erases its placeholder cells, where in
-  kitty they stay text and show the image again once a new virtual placement
-  exists.
-- **`d=a`/`d=A` and `d=n`/`d=N`.** `d=a`/`d=A` also wipes virtual placements and
-  relative-placement records, which the spec says positional deletes never touch;
-  `d=n`/`d=N` ignores `p` and the "newest image only" rule for placements.
-- **The same id on both screens of a pane.** The GUI's texture cache tells the
-  primary and alternate store's images apart only by their pixel buffer, and the
-  per-image animation clocks are keyed by id alone, so a screen switch between two
-  animated images that share an id can carry one's current frame and loop count to
-  the other.
+- A `d=I,i=N,p=P` that matches no placement does not free image `N`; the
+  data-freeing rule only considers images that lost a placement or that the
+  command names without `p`.
+- A row target (`d=y`, `d=Y`) can match a placement that was pushed below the
+  screen, because it judges the rows the placement still covers.
+- A kitty image whose first cell is past the last column when it is put is shown
+  nowhere, but its data stays addressable by id.
 
 ---
 

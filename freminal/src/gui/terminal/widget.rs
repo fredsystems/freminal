@@ -20,8 +20,9 @@ use crate::gui::{
 use crossbeam_channel::{Receiver, Sender};
 use freminal_common::{
     buffer_states::{
-        command_block::CommandStatus, modes::decscnm::ScreenInversion, pointer_shape::PointerShape,
-        progress::ProgressState, row_number::RowNumber, tchar::TChar, url::Url,
+        buffer_type::BufferType, command_block::CommandStatus, modes::decscnm::ScreenInversion,
+        pointer_shape::PointerShape, progress::ProgressState, row_number::RowNumber, tchar::TChar,
+        url::Url,
     },
     colors::ResolvedColors,
     config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle},
@@ -31,7 +32,7 @@ use freminal_common::{
 use freminal_terminal_emulator::{
     InlineImage, LineWidth,
     io::{InputEvent, SearchCorpus},
-    snapshot::TerminalSnapshot,
+    snapshot::{ImageKey, TerminalSnapshot},
 };
 
 use egui::{self, Color32, Context, CursorIcon, Pos2, Rect, Ui};
@@ -44,11 +45,12 @@ use super::{
         frame_drain::WindowFocus,
         ligature_shaping::LigatureShaping,
         renderer::{
-            BackgroundFrame, CursorBlinkPhase, CursorDrawParams, CursorImageColors,
+            BackgroundFrame, CellGrid, CursorBlinkPhase, CursorDrawParams, CursorImageColors,
             CursorOnlyDrawInputs, CursorVertRange, FgRenderOptions, FrameDrawInputs, GlRetireQueue,
-            ImageDrawEntry, ImagePalette, ImagePaletteColors, MatchHighlight, PaneBackground,
-            TerminalRenderer, WindowPostRenderer, build_background_instances,
-            build_cursor_verts_only, build_foreground_instances, build_image_verts, gl_facade::Gl,
+            ImageDrawEntry, ImageLayerRanges, ImagePalette, ImagePaletteColors, ImageVertsInput,
+            MatchHighlight, PaneBackground, SceneImages, ScreenRows, TerminalRenderer,
+            WindowPostRenderer, build_background_instances, build_cursor_verts_only,
+            build_foreground_instances, build_image_verts, gl_facade::Gl,
         },
         search::{
             SearchBarAction, matches_to_highlights, run_search, scroll_to_match_and_send,
@@ -315,6 +317,65 @@ impl FoldLayout {
     const fn screen_to_rendered(&self, screen_row: usize) -> usize {
         screen_row.saturating_add(self.render_skip)
     }
+
+    /// Map a snapshot row to its signed on-screen row: the same fold,
+    /// scrolled-off-row and extra-row translation as
+    /// [`Self::rendered_to_screen`] applied to
+    /// [`RowMap::snapshot_to_rendered`], except that a row scrolled off the
+    /// top answers a negative screen row instead of `None`.
+    ///
+    /// `None` is a row a fold hides. A negative `snap_row` is a row above the
+    /// snapshot window; folds never reach above it, so such a row sits that
+    /// many rendered rows above the first rendered row. Anything positioned
+    /// from a row (an image whose top is above the screen) needs where the row
+    /// is even when it is not visible.
+    pub(super) fn snapshot_to_screen(&self, snap_row: i64) -> Option<i64> {
+        let rendered = if snap_row < 0 {
+            snap_row
+        } else {
+            let in_window = snap_row.value_as::<usize>().ok()?;
+            self.row_map
+                .snapshot_to_rendered(in_window)?
+                .value_as::<i64>()
+                .ok()?
+        };
+        let skipped = self.render_skip.value_as::<i64>().ok()?;
+        Some(rendered.saturating_sub(skipped))
+    }
+}
+
+/// Build the image quads of one pane from the snapshot's placement list and
+/// placeholder runs, placed through the layout's snapshot-to-screen row
+/// mapping so each image lands on the screen row its origin row's text does.
+fn build_pane_image_verts(
+    snap: &TerminalSnapshot,
+    layout: &FoldLayout,
+    (cell_width, cell_height): (u32, u32),
+    verts: &mut Vec<f32>,
+    draw_order: &mut Vec<ImageDrawEntry>,
+) -> ImageLayerRanges {
+    let screen_row_of = |snap_row: i64| layout.snapshot_to_screen(snap_row);
+    let rows = ScreenRows {
+        window_start: snap.row_number_at(layout.flat_window_start),
+        window_rows: snap.term_height.saturating_add(snap.window_extra_rows),
+        screen_row_of: &screen_row_of,
+    };
+    build_image_verts(
+        &ImageVertsInput {
+            placements: snap.image_placements(),
+            runs: snap.image_placeholder_runs(),
+            images: snap.images(),
+            rows: &rows,
+            grid: CellGrid {
+                cols: snap.term_width,
+                rows: snap.term_height,
+                cell_width,
+                cell_height,
+            },
+        },
+        verts,
+        draw_order,
+    )
 }
 
 /// Resolve a pointer position in the command-block gutter to the
@@ -399,7 +460,7 @@ pub(super) fn compute_command_block_hover_rows(
 ) -> Option<(usize, usize)> {
     if !crate::gui::command_blocks::command_block_overlays_visible(
         command_blocks_config.enabled,
-        snap.is_alternate_screen,
+        snap.active_screen,
         !snap.command_blocks.is_empty(),
     ) {
         return None;
@@ -1285,9 +1346,28 @@ pub struct RenderState {
     /// draw order can never drift apart. Retained (not recomputed) on the
     /// cursor-only fast path, alongside `image_verts` and `snap_images`.
     pub(super) image_draw_order: Vec<ImageDrawEntry>,
+    /// The ranges of [`Self::image_draw_order`] the three image passes draw,
+    /// computed with it and retained with it.
+    pub(super) image_layers: ImageLayerRanges,
     /// Snapshot image map from the last full rebuild, cloned into `RenderState`
     /// so the `PaintCallback` closure (`Send`+`Sync`) can pass it to `draw_with_verts`.
-    pub(super) snap_images: std::collections::HashMap<u64, InlineImage>,
+    /// The values are the snapshot's own shared images (cloning the map clones
+    /// handles, not frames) and are never altered here: the frame an animated
+    /// image is showing lives in [`Self::selected_pixels`].
+    pub(super) snap_images: std::collections::HashMap<u64, Arc<InlineImage>>,
+    /// For each animated image in [`Self::snap_images`], the pixel buffer of
+    /// the frame the GUI-side playback clock selected at the last full
+    /// rebuild. An image without an entry (a still image, or one whose
+    /// selected frame no longer exists) shows its own `pixels`. Texture upload
+    /// and [`build_image_pixel_ptrs`] both resolve an image's pixels through
+    /// this map, so a frame change is seen as a changed pixel buffer exactly as
+    /// before, while the shared image data stays as the snapshot built it.
+    pub(super) selected_pixels: std::collections::HashMap<u64, Arc<[u8]>>,
+    /// The screen [`Self::snap_images`] belongs to (the snapshot's active
+    /// screen at the last full rebuild). The renderer keys its image
+    /// textures by screen and id, and cursor-only frames, which never upload
+    /// textures, bind the textures of this screen.
+    pub(super) snap_images_screen: BufferType,
     /// The pane's colours as of the last full rebuild, which palette-indexed
     /// images in [`Self::snap_images`] resolve through at texture upload,
     /// with a generation that advances exactly when they change (see
@@ -1321,7 +1401,7 @@ pub struct RenderState {
     /// Cell dimensions in physical pixels, for the instanced background shader.
     pub(super) cell_width_px: f32,
     pub(super) cell_height_px: f32,
-    /// Background opacity (0.0–1.0), for the instanced background shader.
+    /// Background opacity (0.0–1.0), applied to the base fill.
     pub(super) bg_opacity: f32,
     /// OSC 11 base fill: the pane's resolved default
     /// background as `[r, g, b]` in `0.0..=1.0`, or `None` when it equals the
@@ -1461,7 +1541,10 @@ pub fn new_render_state(window_post: Arc<Mutex<WindowPostRenderer>>) -> Arc<Mute
         fg_instances: Vec::new(),
         image_verts: Vec::new(),
         image_draw_order: Vec::new(),
+        image_layers: ImageLayerRanges::EMPTY,
         snap_images: std::collections::HashMap::new(),
+        selected_pixels: std::collections::HashMap::new(),
+        snap_images_screen: BufferType::Primary,
         image_palette: ImagePalette::default(),
         cursor_vert_range: None,
         cell_width_px: 0.0,
@@ -1634,11 +1717,11 @@ pub struct PaneRenderCache {
     /// and a full rebuild is required.  `None` before the first rebuild or
     /// after [`Self::invalidate_theme_cache`].
     pub(super) previous_screen_inversion: Option<ScreenInversion>,
-    /// The background opacity from the last full vertex rebuild. It selects
-    /// the pane base colour under DECSCNM, which decides which cell
-    /// backgrounds are baked, so a change means every vertex of this pane is
-    /// stale and a full rebuild is required.  `None` before the first rebuild
-    /// or after [`Self::invalidate_theme_cache`].
+    /// The background opacity from the last full vertex rebuild. The
+    /// rebuild is what stores it for the draw (`RenderState::bg_opacity`, the
+    /// opacity of the base fill), so a change requires a full rebuild even
+    /// though no vertex depends on it.  `None` before the first rebuild or
+    /// after [`Self::invalidate_theme_cache`].
     pub(super) previous_bg_opacity: Option<f32>,
     /// The background image's opacity and fit mode from the last full vertex
     /// rebuild -- the values [`RenderState::bg_image_opacity`] and
@@ -1817,7 +1900,7 @@ pub struct PaneRenderCache {
     /// Pointer identity of each visible image's *selected-frame* pixel
     /// buffer, as of the last full vertex rebuild.
     ///
-    /// Maps image id -> `Arc::as_ptr(..).addr()` of whichever `Arc<Vec<u8>>`
+    /// Maps image (screen and id) -> `Arc::as_ptr(..).addr()` of whichever `Arc<[u8]>`
     /// was uploaded to the GPU (root `pixels` for still images, the
     /// GUI-selected animation frame for animated images — see
     /// `build_image_pixel_ptrs`). A store-only pixel mutation that changes no
@@ -1825,7 +1908,7 @@ pub struct PaneRenderCache {
     /// comparing this map against the current snapshot's pixel pointers
     /// detects the change and forces a full rebuild + texture re-upload even
     /// though `content_changed`/`image_frame_changed` stay false.
-    pub(super) last_rendered_image_pixel_ptrs: std::collections::HashMap<u64, usize>,
+    pub(super) last_rendered_image_pixel_ptrs: std::collections::HashMap<ImageKey, usize>,
     /// The cursor and cursor-text colours that the last full rebuild resolved
     /// palette-indexed images against, or `None` before the first rebuild (and
     /// after [`Self::invalidate_content`]).
@@ -2064,28 +2147,62 @@ impl Default for PaneRenderCache {
     }
 }
 
-/// Build a map of image id -> pointer address of the currently-*selected*
-/// frame's pixel buffer, for every image in `images`.
+/// Build a map of image (on `screen`, by id) -> pointer address of the
+/// currently-*selected* frame's pixel buffer, for every image in `images`,
+/// which is `screen`'s image map.
 ///
-/// This mirrors exactly which `Arc<Vec<u8>>` the full-rebuild path uploads to
-/// the GPU (see the `rs_ref.snap_images` frame-swap loop in `show()`): for an
-/// animated image, the selected frame (per `selected`, the GUI-side wall-clock
-/// playback cursor) via [`InlineImage::frame_pixels`], falling back to the
-/// root `pixels` if that frame no longer exists; for a still image, the root
-/// `pixels` directly.
+/// The key carries the screen so that a switch to the other screen changes the
+/// map even when an image of the same id happens to share a pixel buffer
+/// address (an allocation reused): the pane must repaint on a switch.
+///
+/// This mirrors exactly which `Arc<[u8]>` the full-rebuild path uploads to
+/// the GPU (see [`selected_frame_pixels`], which fills
+/// `RenderState::selected_pixels`): for an animated image, the selected frame
+/// (per `selected`, the GUI-side wall-clock playback cursor) via
+/// [`InlineImage::frame_pixels`], falling back to the root `pixels` if that
+/// frame no longer exists; for a still image, the root `pixels` directly.
 ///
 /// Used to detect store-level pixel mutations (e.g. a Kitty `a=c` animation
 /// compose) that change no cell and no `run_mode` — so none of
 /// the other full-rebuild triggers (`content_changed`, `image_frame_changed`,
 /// ...) would otherwise fire, and the GPU texture would go stale forever.
 fn build_image_pixel_ptrs(
-    images: &std::collections::HashMap<u64, InlineImage>,
+    screen: BufferType,
+    images: &std::collections::HashMap<u64, Arc<InlineImage>>,
     selected: impl Fn(u64) -> u32,
-) -> std::collections::HashMap<u64, usize> {
+) -> std::collections::HashMap<ImageKey, usize> {
     images
         .iter()
-        .map(|(id, img)| (*id, selected_pixel_ptr(*id, img, &selected)))
+        .map(|(id, img)| {
+            (
+                ImageKey::new(screen, *id),
+                selected_pixel_ptr(*id, img, &selected),
+            )
+        })
         .collect()
+}
+
+/// Collect, into `out` (cleared first), the pixel buffer of the frame each
+/// animated image in `images` is currently showing, per `selected` (the
+/// GUI-side wall-clock playback cursor, by image id).
+///
+/// The snapshot's images are shared and stay as they were built; this map is
+/// the GUI's own record of which frame each one shows. A still image, or an
+/// animated one whose selected frame no longer exists, has no entry and shows
+/// its own `pixels`.
+fn selected_frame_pixels(
+    images: &std::collections::HashMap<u64, Arc<InlineImage>>,
+    selected: impl Fn(u64) -> u32,
+    out: &mut std::collections::HashMap<u64, Arc<[u8]>>,
+) {
+    out.clear();
+    for (id, img) in images {
+        if img.is_animated()
+            && let Some(px) = img.frame_pixels(selected(*id))
+        {
+            out.insert(*id, Arc::clone(px));
+        }
+    }
 }
 
 /// The address of the pixel buffer `img` is drawn from: the single definition
@@ -2117,14 +2234,15 @@ fn selected_pixel_ptr(id: u64, img: &InlineImage, selected: &impl Fn(u64) -> u32
 /// See [`selected_pixel_ptr`] for exactly which pixel buffer is compared per
 /// image.
 pub(super) fn image_pixels_changed(
-    images: &std::collections::HashMap<u64, InlineImage>,
+    screen: BufferType,
+    images: &std::collections::HashMap<u64, Arc<InlineImage>>,
     selected: impl Fn(u64) -> u32,
-    prev: &std::collections::HashMap<u64, usize>,
+    prev: &std::collections::HashMap<ImageKey, usize>,
 ) -> bool {
     images.len() != prev.len()
-        || images
-            .iter()
-            .any(|(id, img)| prev.get(id) != Some(&selected_pixel_ptr(*id, img, &selected)))
+        || images.iter().any(|(id, img)| {
+            prev.get(&ImageKey::new(screen, *id)) != Some(&selected_pixel_ptr(*id, img, &selected))
+        })
 }
 
 /// Pixel geometry shared by every row-range rect a [`build_bounded_damage`]
@@ -3334,7 +3452,10 @@ impl FreminalTerminalWidget {
         // clearing frame is guaranteed.
         let mut gutter_hovered = false;
         let mut gutter_strip: Option<Rect> = None;
-        if gutter_inset > 0.0 && command_blocks_config.enabled && !snap.is_alternate_screen {
+        if gutter_inset > 0.0
+            && command_blocks_config.enabled
+            && snap.active_screen == BufferType::Primary
+        {
             let gutter_hit_rect = egui::Rect::from_min_max(
                 pane_rect.min,
                 egui::pos2(terminal_rect.min.x, pane_rect.max.y),
@@ -3415,7 +3536,7 @@ impl FreminalTerminalWidget {
         let mut left_mouse_button_pressed_gutter = false;
         if gutter_inset > 0.0
             && command_blocks_config.enabled
-            && !snap.is_alternate_screen
+            && snap.active_screen == BufferType::Primary
             && !snap.command_blocks.is_empty()
             && !suppress_input
             && !context_menu_open
@@ -4183,7 +4304,6 @@ impl FreminalTerminalWidget {
                     // the cursor's variable length.
                     let cursor_range = build_background_instances(
                         &BackgroundFrame {
-                            opacity: bg_opacity,
                             shaped_lines: &rendered_shaped_lines,
                             cell_width: cell_w,
                             cell_height: cell_h,
@@ -4226,18 +4346,17 @@ impl FreminalTerminalWidget {
                         &snap.resolved_colors,
                         &mut rs_ref.fg_instances,
                     );
-                    build_image_verts(
-                        &snap.visible_image_placements,
-                        &snap.images,
-                        snap.term_width,
-                        cell_w,
-                        cell_h,
+                    rs_ref.image_layers = build_pane_image_verts(
+                        snap,
+                        &layout,
+                        (cell_w, cell_h),
                         &mut rs_ref.image_verts,
                         &mut rs_ref.image_draw_order,
                     );
                     // Clone the image map into RenderState so the PaintCallback
                     // (which must be Send+Sync+'static) can pass it to the renderer.
-                    rs_ref.snap_images.clone_from(snap.images.as_ref());
+                    rs_ref.snap_images.clone_from(snap.images());
+                    rs_ref.snap_images_screen = snap.active_screen;
                     // The colours palette-indexed images resolve through at
                     // upload. Built here, once per full rebuild, so a
                     // direct-colour pane pays one small copy and compare per
@@ -4251,18 +4370,22 @@ impl FreminalTerminalWidget {
                             &snap.resolved_colors,
                             cursor_colors,
                         ));
-                    // Overwrite each animated image's pixels with the frame
-                    // currently selected by the GUI-side wall-clock playback
-                    // clock. `build_image_verts` above only reads
+                    // Record the frame each animated image is showing, chosen
+                    // by the GUI-side wall-clock playback clock, beside the
+                    // shared images rather than in them.
+                    // `build_pane_image_verts` above only reads
                     // frame-invariant display dims, so only the texture-upload
-                    // path (which reads `img.pixels`) needs the swapped frame.
-                    for (id, img) in &mut rs_ref.snap_images {
-                        if img.is_animated()
-                            && let Some(px) = img.frame_pixels(view_state.selected_frame(*id))
-                        {
-                            img.pixels = Arc::clone(px);
-                        }
-                    }
+                    // path needs the selected frame.
+                    let RenderState {
+                        snap_images,
+                        selected_pixels,
+                        ..
+                    } = &mut *rs_ref;
+                    selected_frame_pixels(
+                        snap_images,
+                        |id| view_state.selected_frame(snap.active_screen, id),
+                        selected_pixels,
+                    );
                     rs_ref.cursor_vert_range = Some(cursor_range);
                     drawn_quad = CursorQuadRect::drawn(&cursor_draw, cell_w, cell_h, cursor_range);
                     rs_ref.cell_width_px = f32::approx_from(cell_w).unwrap_or(0.0);
@@ -4272,7 +4395,6 @@ impl FreminalTerminalWidget {
                         snap.theme.background,
                         &snap.resolved_colors,
                         snap.screen_inversion,
-                        bg_opacity,
                     );
                     rs_ref.bg_image_opacity = bg_image_opacity;
                     rs_ref.bg_image_mode = bg_image_mode;
@@ -4331,7 +4453,9 @@ impl FreminalTerminalWidget {
                     // otherwise a one-off pixel mutation would pin the pane in
                     // the full-rebuild path forever.
                     cache.last_rendered_image_pixel_ptrs =
-                        build_image_pixel_ptrs(&snap.images, |id| view_state.selected_frame(id));
+                        build_image_pixel_ptrs(snap.active_screen, snap.images(), |id| {
+                            view_state.selected_frame(snap.active_screen, id)
+                        });
                     // The cursor colours the indexed-image textures resolve
                     // under as of this rebuild; see the field's doc for why
                     // only this block records it.
@@ -4609,6 +4733,8 @@ impl FreminalTerminalWidget {
                         // `draw_images` used to emit `rs_ref.image_verts`
                         // last time.
                         image_draw_order: &rs_ref.image_draw_order,
+                        image_layers: &rs_ref.image_layers,
+                        active_screen: rs_ref.snap_images_screen,
                         viewport_width: vp.width_px,
                         viewport_height: vp.height_px,
                         cell_width: cw,
@@ -4666,7 +4792,12 @@ impl FreminalTerminalWidget {
                                     fg_instances: &rs_ref.fg_instances,
                                     image_verts: &rs_ref.image_verts,
                                     image_draw_order: &rs_ref.image_draw_order,
-                                    snap_images: &rs_ref.snap_images,
+                                    image_layers: &rs_ref.image_layers,
+                                    images: SceneImages {
+                                        snap_images: &rs_ref.snap_images,
+                                        selected_pixels: &rs_ref.selected_pixels,
+                                    },
+                                    active_screen: rs_ref.snap_images_screen,
                                     image_colors: &rs_ref.image_palette,
                                     viewport_width: vp.width_px,
                                     viewport_height: vp.height_px,
@@ -4691,7 +4822,12 @@ impl FreminalTerminalWidget {
                                 fg_instances: &rs_ref.fg_instances,
                                 image_verts: &rs_ref.image_verts,
                                 image_draw_order: &rs_ref.image_draw_order,
-                                snap_images: &rs_ref.snap_images,
+                                image_layers: &rs_ref.image_layers,
+                                images: SceneImages {
+                                    snap_images: &rs_ref.snap_images,
+                                    selected_pixels: &rs_ref.selected_pixels,
+                                },
+                                active_screen: rs_ref.snap_images_screen,
                                 image_colors: &rs_ref.image_palette,
                                 viewport_width: vp.width_px,
                                 viewport_height: vp.height_px,
@@ -4901,7 +5037,7 @@ impl FreminalTerminalWidget {
         // shifted right by the inset), so it never overlaps glyph cells.
         if gutter_inset > 0.0
             && command_blocks_config.enabled
-            && !snap.is_alternate_screen
+            && snap.active_screen == BufferType::Primary
             && !snap.command_blocks.is_empty()
         {
             let win_start = flat_window_start;
@@ -4973,7 +5109,7 @@ impl FreminalTerminalWidget {
             && gutter_inset > 0.0
             && crate::gui::command_blocks::command_block_overlays_visible(
                 command_blocks_config.enabled,
-                snap.is_alternate_screen,
+                snap.active_screen,
                 !snap.command_blocks.is_empty(),
             )
         {
@@ -6355,7 +6491,6 @@ mod patch_cursor_only_deco_verts_tests {
         let mut deco = Vec::new();
         let range = build_background_instances(
             &BackgroundFrame {
-                opacity: 1.0,
                 shaped_lines: &lines,
                 cell_width: CELL_W,
                 cell_height: CELL_H,
@@ -6691,7 +6826,10 @@ mod render_state_tests {
             cursor_vert_range: None,
             image_verts: Vec::new(),
             image_draw_order: Vec::new(),
+            image_layers: ImageLayerRanges::EMPTY,
             snap_images: std::collections::HashMap::new(),
+            selected_pixels: std::collections::HashMap::new(),
+            snap_images_screen: BufferType::Primary,
             image_palette: ImagePalette::default(),
             cell_width_px: 0.0,
             cell_height_px: 0.0,
@@ -7024,7 +7162,7 @@ mod live_profiling_tests {
 mod image_pixels_changed_tests {
     //! Regression coverage for a Kitty `a=c` animation compose
     //! overwrites an existing frame's pixels in place (a new
-    //! `Arc<Vec<u8>>`) without changing any cell or `run_mode`, so neither
+    //! `Arc<[u8]>`) without changing any cell or `run_mode`, so neither
     //! `content_changed` nor `image_frame_changed` fires and the full-rebuild
     //! path (the only path that refreshes `snap_images` and drives
     //! `sync_image_textures`) never runs. `image_pixels_changed` /
@@ -7032,7 +7170,7 @@ mod image_pixels_changed_tests {
     //! this by comparing selected-frame pixel `Arc` pointers across frames.
     use super::*;
     use freminal_terminal_emulator::{
-        AnimationControl, AnimationRunMode, ImageFrame, ImageSizeMode, ImageUsageHint,
+        AnimationControl, AnimationRunMode, ImageFrame, ImageUsageHint,
     };
 
     /// Build a 1x1-pixel `InlineImage`. `frame_pixels` (frames 2..N) share
@@ -7040,13 +7178,10 @@ mod image_pixels_changed_tests {
     fn still_image(id: u64) -> InlineImage {
         InlineImage {
             id,
-            pixels: Arc::new(vec![0u8; 4]),
+            pixels: Arc::from(vec![0u8; 4]),
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl {
@@ -7063,7 +7198,7 @@ mod image_pixels_changed_tests {
     fn animated_image(id: u64) -> InlineImage {
         InlineImage {
             frames: vec![ImageFrame {
-                pixels: Arc::new(vec![0u8; 4]),
+                pixels: Arc::from(vec![0u8; 4]),
                 gap_ms: 40,
                 usage_hint: ImageUsageHint::Persistent,
             }],
@@ -7074,12 +7209,12 @@ mod image_pixels_changed_tests {
     #[test]
     fn unchanged_still_image_is_not_flagged() {
         let mut images = std::collections::HashMap::new();
-        images.insert(1, still_image(1));
+        images.insert(1, Arc::new(still_image(1)));
 
-        let prev = build_image_pixel_ptrs(&images, |_| 1);
+        let prev = build_image_pixel_ptrs(BufferType::Primary, &images, |_| 1);
 
         assert!(
-            !image_pixels_changed(&images, |_| 1, &prev),
+            !image_pixels_changed(BufferType::Primary, &images, |_| 1, &prev),
             "identical pixel pointers across frames must not trigger a rebuild"
         );
     }
@@ -7087,15 +7222,15 @@ mod image_pixels_changed_tests {
     #[test]
     fn still_image_pixel_replacement_is_flagged() {
         let mut images = std::collections::HashMap::new();
-        images.insert(1, still_image(1));
-        let prev = build_image_pixel_ptrs(&images, |_| 1);
+        images.insert(1, Arc::new(still_image(1)));
+        let prev = build_image_pixel_ptrs(BufferType::Primary, &images, |_| 1);
 
         // Simulate a store-level mutation that replaces the root pixel
         // buffer with a new allocation (same id, new `Arc`).
-        images.insert(1, still_image(1));
+        images.insert(1, Arc::new(still_image(1)));
 
         assert!(
-            image_pixels_changed(&images, |_| 1, &prev),
+            image_pixels_changed(BufferType::Primary, &images, |_| 1, &prev),
             "a new pixel Arc for the same image id must trigger a rebuild"
         );
     }
@@ -7105,18 +7240,18 @@ mod image_pixels_changed_tests {
         // Frame 2 is the currently-selected/displayed frame (mirrors an
         // animation whose playback clock has advanced to frame 2).
         let mut images = std::collections::HashMap::new();
-        images.insert(1, animated_image(1));
-        let prev = build_image_pixel_ptrs(&images, |_| 2);
+        images.insert(1, Arc::new(animated_image(1)));
+        let prev = build_image_pixel_ptrs(BufferType::Primary, &images, |_| 2);
 
         // `a=c` compose: overwrite frame 2's pixels with a new `Arc`,
         // in place, without touching any cell or `run_mode`.
         {
-            let img = images.get_mut(&1).unwrap();
-            img.frames[0].pixels = Arc::new(vec![255u8; 4]);
+            let img = Arc::make_mut(images.get_mut(&1).unwrap());
+            img.frames[0].pixels = Arc::from(vec![255u8; 4]);
         }
 
         assert!(
-            image_pixels_changed(&images, |_| 2, &prev),
+            image_pixels_changed(BufferType::Primary, &images, |_| 2, &prev),
             "compose replacing the selected frame's pixels must trigger a rebuild"
         );
     }
@@ -7126,16 +7261,16 @@ mod image_pixels_changed_tests {
         // Frame 1 (root) is currently selected/displayed; the compose below
         // targets frame 2, which is not currently visible.
         let mut images = std::collections::HashMap::new();
-        images.insert(1, animated_image(1));
-        let prev = build_image_pixel_ptrs(&images, |_| 1);
+        images.insert(1, Arc::new(animated_image(1)));
+        let prev = build_image_pixel_ptrs(BufferType::Primary, &images, |_| 1);
 
         {
-            let img = images.get_mut(&1).unwrap();
-            img.frames[0].pixels = Arc::new(vec![255u8; 4]);
+            let img = Arc::make_mut(images.get_mut(&1).unwrap());
+            img.frames[0].pixels = Arc::from(vec![255u8; 4]);
         }
 
         assert!(
-            !image_pixels_changed(&images, |_| 1, &prev),
+            !image_pixels_changed(BufferType::Primary, &images, |_| 1, &prev),
             "a mutation to a frame that isn't currently selected must not force a rebuild"
         );
     }
@@ -7144,30 +7279,33 @@ mod image_pixels_changed_tests {
     /// it, for every shape of difference between two frames' image stores.
     #[test]
     fn the_allocation_free_check_agrees_with_building_the_map() {
-        type Images = std::collections::HashMap<u64, InlineImage>;
-        let store =
-            |ids: &[u64]| -> Images { ids.iter().map(|id| (*id, still_image(*id))).collect() };
+        type Images = std::collections::HashMap<u64, Arc<InlineImage>>;
+        let store = |ids: &[u64]| -> Images {
+            ids.iter()
+                .map(|id| (*id, Arc::new(still_image(*id))))
+                .collect()
+        };
         let agrees = |what: &str,
                       images: &Images,
                       selected: u32,
-                      prev: &std::collections::HashMap<u64, usize>,
+                      prev: &std::collections::HashMap<ImageKey, usize>,
                       expected: bool| {
-            let full = build_image_pixel_ptrs(images, |_| selected) != *prev;
-            let direct = image_pixels_changed(images, |_| selected, prev);
+            let full = build_image_pixel_ptrs(BufferType::Primary, images, |_| selected) != *prev;
+            let direct = image_pixels_changed(BufferType::Primary, images, |_| selected, prev);
             assert_eq!(direct, full, "{what}: direct vs full");
             assert_eq!(direct, expected, "{what}: expected verdict");
         };
 
         let empty = store(&[]);
-        let empty_prev = build_image_pixel_ptrs(&empty, |_| 1);
+        let empty_prev = build_image_pixel_ptrs(BufferType::Primary, &empty, |_| 1);
         agrees("empty/empty", &empty, 1, &empty_prev, false);
 
         let two = store(&[1, 2]);
-        let two_prev = build_image_pixel_ptrs(&two, |_| 1);
+        let two_prev = build_image_pixel_ptrs(BufferType::Primary, &two, |_| 1);
         agrees("same set", &two, 1, &two_prev, false);
 
         let mut changed_pointer = store(&[1, 2]);
-        changed_pointer.insert(2, still_image(2));
+        changed_pointer.insert(2, Arc::new(still_image(2)));
         agrees("changed pointer", &changed_pointer, 1, &two_prev, true);
 
         agrees("added image", &store(&[1, 2, 3]), 1, &two_prev, true);
@@ -7184,8 +7322,8 @@ mod image_pixels_changed_tests {
         // An animated image whose selected frame changes: same store, same
         // id, but the pointer follows the playback cursor.
         let mut animated: Images = std::collections::HashMap::new();
-        animated.insert(1, animated_image(1));
-        let animated_prev = build_image_pixel_ptrs(&animated, |_| 1);
+        animated.insert(1, Arc::new(animated_image(1)));
+        let animated_prev = build_image_pixel_ptrs(BufferType::Primary, &animated, |_| 1);
         agrees("animated, same frame", &animated, 1, &animated_prev, false);
         agrees(
             "animated, frame advanced",
@@ -7204,22 +7342,102 @@ mod image_pixels_changed_tests {
     }
 
     #[test]
+    fn a_screen_switch_to_a_same_id_image_sharing_its_pixels_is_flagged() {
+        // The same id on the other screen, even with the very same pixel
+        // buffer (an allocation reused), is a different image: the pane has to
+        // repaint when the screen changes.
+        let mut images = std::collections::HashMap::new();
+        images.insert(1, Arc::new(still_image(1)));
+        let prev = build_image_pixel_ptrs(BufferType::Primary, &images, |_| 1);
+
+        assert!(
+            image_pixels_changed(BufferType::Alternate, &images, |_| 1, &prev),
+            "the same id and pixels on the other screen must trigger a rebuild"
+        );
+        assert!(
+            !image_pixels_changed(BufferType::Primary, &images, |_| 1, &prev),
+            "and the original screen still compares equal"
+        );
+    }
+
+    #[test]
+    fn the_selected_frame_swap_leaves_the_shared_image_untouched() {
+        let shared = Arc::new(animated_image(1));
+        let root_before = Arc::clone(&shared.pixels);
+        let frame_two = Arc::clone(&shared.frames[0].pixels);
+        let mut images = std::collections::HashMap::new();
+        images.insert(1, Arc::clone(&shared));
+
+        let mut selected_pixels = std::collections::HashMap::new();
+        selected_frame_pixels(&images, |_| 2, &mut selected_pixels);
+
+        assert!(
+            Arc::ptr_eq(&selected_pixels[&1], &frame_two),
+            "the selected frame's buffer is recorded beside the image"
+        );
+        assert!(
+            Arc::ptr_eq(&images[&1], &shared),
+            "the image map still holds the snapshot's own image"
+        );
+        assert!(
+            Arc::ptr_eq(&shared.pixels, &root_before),
+            "the shared image's root pixels are not overwritten"
+        );
+        assert!(
+            Arc::ptr_eq(&shared.frames[0].pixels, &frame_two),
+            "and neither are its frames"
+        );
+    }
+
+    #[test]
+    fn a_still_image_or_a_missing_frame_has_no_selected_entry() {
+        let mut images = std::collections::HashMap::new();
+        images.insert(1, Arc::new(still_image(1)));
+        images.insert(2, Arc::new(animated_image(2)));
+        let mut selected_pixels = std::collections::HashMap::new();
+        // Stale entries from the previous rebuild are dropped.
+        selected_pixels.insert(9, Arc::<[u8]>::from(vec![0u8; 4]));
+
+        selected_frame_pixels(&images, |_| 99, &mut selected_pixels);
+
+        assert!(selected_pixels.is_empty());
+    }
+
+    #[test]
+    fn selected_pixels_agree_with_the_pixel_pointers_that_drive_damage() {
+        let mut images = std::collections::HashMap::new();
+        images.insert(1, Arc::new(animated_image(1)));
+        let mut selected_pixels = std::collections::HashMap::new();
+
+        for frame in [1, 2] {
+            selected_frame_pixels(&images, |_| frame, &mut selected_pixels);
+            let ptrs = build_image_pixel_ptrs(BufferType::Primary, &images, |_| frame);
+            let uploaded = selected_pixels.get(&1).unwrap_or(&images[&1].pixels);
+            assert_eq!(
+                ptrs[&ImageKey::new(BufferType::Primary, 1)],
+                Arc::as_ptr(uploaded).addr(),
+                "frame {frame}: the buffer uploaded is the one compared for damage"
+            );
+        }
+    }
+
+    #[test]
     fn new_and_removed_image_ids_are_flagged() {
         let mut images = std::collections::HashMap::new();
-        images.insert(1, still_image(1));
-        let prev = build_image_pixel_ptrs(&images, |_| 1);
+        images.insert(1, Arc::new(still_image(1)));
+        let prev = build_image_pixel_ptrs(BufferType::Primary, &images, |_| 1);
 
         // A new image id appears.
-        images.insert(2, still_image(2));
+        images.insert(2, Arc::new(still_image(2)));
         assert!(
-            image_pixels_changed(&images, |_| 1, &prev),
+            image_pixels_changed(BufferType::Primary, &images, |_| 1, &prev),
             "an added image id must trigger a rebuild"
         );
 
         // The original id disappears, leaving only the new one.
         images.remove(&1);
         assert!(
-            image_pixels_changed(&images, |_| 1, &prev),
+            image_pixels_changed(BufferType::Primary, &images, |_| 1, &prev),
             "a removed image id must trigger a rebuild"
         );
     }
@@ -8984,6 +9202,195 @@ mod gutter_hover_trigger_tests {
             cell_h,
         );
         assert_eq!(rows, None);
+    }
+}
+
+#[cfg(test)]
+mod image_row_mapping_tests {
+    //! Images are placed through the same snapshot-to-screen row mapping as
+    //! text: a fold above an image and extra window rows both move the screen
+    //! row the text of the image's origin row lands on, and the image follows.
+    use super::*;
+    use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
+    use freminal_terminal_emulator::{
+        AnimationControl, ImageLayer, ImagePixelFormat, ImageSizeMode, ImageUsageHint,
+        PlaceholderRun, PlacementInstance, PlacementSize, PlacementsGeneration, ResolvedPlacement,
+        RowClip,
+    };
+    use std::collections::{HashMap, HashSet};
+    use std::time::SystemTime;
+
+    const CELL_W: u32 = 8;
+    const CELL_H: u32 = 16;
+    const EPS: f32 = 1e-4;
+
+    /// A 6-row snapshot over a 20-row buffer at the live bottom with four
+    /// extra window rows (the window is buffer rows 10..20), a finished block
+    /// whose output is buffer rows 14..=16, and image 7 in the image map.
+    fn snapshot_with_block() -> (TerminalSnapshot, CommandBlockId) {
+        let mut snap = TerminalSnapshot::empty();
+        snap.term_width = 80;
+        snap.term_height = 6;
+        snap.total_rows = 20;
+        snap.window_extra_rows = 4;
+        let id = CommandBlockId::next();
+        let block = CommandBlock {
+            id,
+            fid: "t".to_owned(),
+            prompt_start_row: RowNumber::new(13),
+            command_start_row: Some(RowNumber::new(13)),
+            output_start_row: Some(RowNumber::new(14)),
+            end_row: Some(RowNumber::new(16)),
+            exit_code: Some(0),
+            cwd: None,
+            started_at: SystemTime::UNIX_EPOCH,
+            executed_at: Some(SystemTime::UNIX_EPOCH),
+            finished_at: Some(SystemTime::UNIX_EPOCH),
+        };
+        snap.command_blocks = Arc::from(vec![block]);
+        let image = InlineImage {
+            id: 7,
+            pixels: Arc::from(vec![0u8; 4]),
+            pixel_format: ImagePixelFormat::Rgba8,
+            width_px: CELL_W,
+            height_px: CELL_H * 2,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
+        };
+        snap.images = Some(Arc::new(HashMap::from([(7, Arc::new(image))])));
+        (snap, id)
+    }
+
+    /// A one-column placement of image 7, `rows` rows tall, whose origin is
+    /// buffer row `origin_row`.
+    fn placement_at(origin_row: u64, rows: u32) -> ResolvedPlacement {
+        ResolvedPlacement {
+            instance: PlacementInstance::new(),
+            image_id: 7,
+            layer: ImageLayer::from_z(0),
+            z_index: 0,
+            origin_row: RowNumber::new(origin_row),
+            origin_col: 0,
+            size: PlacementSize {
+                cols: 1,
+                rows,
+                mode: ImageSizeMode::ExplicitCells,
+            },
+            source_crop: None,
+            subcell_offset: None,
+            clip: RowClip::default(),
+            revision: PlacementsGeneration::default(),
+        }
+    }
+
+    /// The vertices the pane builds for `snap` under `layout`.
+    fn pane_verts(snap: &TerminalSnapshot, layout: &FoldLayout) -> Vec<f32> {
+        let mut verts = Vec::new();
+        let mut draw_order = Vec::new();
+        build_pane_image_verts(snap, layout, (CELL_W, CELL_H), &mut verts, &mut draw_order);
+        verts
+    }
+
+    /// `[y0, y1]` of the first quad of `verts` (vertex 0's `y`, vertex 4's `y`).
+    fn first_quad_y(verts: &[f32]) -> [f32; 2] {
+        [verts[1], verts[17]]
+    }
+
+    fn assert_near(got: [f32; 2], want: [f32; 2]) {
+        for (g, w) in got.iter().zip(want.iter()) {
+            assert!((g - w).abs() < EPS, "got {got:?}, want {want:?}");
+        }
+    }
+
+    /// The screen row the text of snapshot row `snap_row` is drawn on, by the
+    /// mapping the shaped lines, search highlights and selection use.
+    fn text_screen_row(layout: &FoldLayout, snap_row: usize) -> usize {
+        layout
+            .rendered_to_screen(layout.row_map.snapshot_to_rendered(snap_row).unwrap())
+            .unwrap()
+    }
+
+    #[test]
+    fn an_image_below_a_fold_with_extra_rows_is_on_the_screen_row_of_its_origin_text() {
+        let (mut snap, block) = snapshot_with_block();
+        // Buffer row 18 is snapshot row 8 (the window starts at row 10).
+        snap.image_placements = Some(Arc::from(vec![placement_at(18, 1)]));
+        let folded = HashSet::from([block]);
+        let layout = FoldLayout::new(&snap, &folded);
+        assert_eq!(layout.flat_window_start, 10);
+        assert_eq!(
+            layout.row_map.ranges().len(),
+            1,
+            "setup: the block is folded"
+        );
+
+        let row = text_screen_row(&layout, 8);
+        assert_eq!(row, 4, "setup: fold and extra rows move the text to row 4");
+        let top = f32::approx_from(row).unwrap() * f32::approx_from(CELL_H).unwrap();
+        // The raw snapshot index (8) would put the image at y = 128.
+        assert_near(first_quad_y(&pane_verts(&snap, &layout)), [top, top + 16.0]);
+    }
+
+    #[test]
+    fn an_image_scrolled_partly_above_the_screen_by_extra_rows_is_clipped_to_the_screen() {
+        let (mut snap, block) = snapshot_with_block();
+        // Buffer rows 11 and 12 are snapshot rows 1 and 2: screen rows -1 and 0.
+        snap.image_placements = Some(Arc::from(vec![placement_at(11, 2)]));
+        let folded = HashSet::from([block]);
+        let layout = FoldLayout::new(&snap, &folded);
+        assert_eq!(layout.snapshot_to_screen(1), Some(-1), "setup");
+
+        let verts = pane_verts(&snap, &layout);
+        assert_near(first_quad_y(&verts), [0.0, 16.0]);
+        // The second of its two rows: the lower half of the texture.
+        assert!((verts[3] - 0.5).abs() < EPS && (verts[19] - 1.0).abs() < EPS);
+    }
+
+    #[test]
+    fn an_image_without_folds_or_extra_rows_is_at_its_snapshot_row() {
+        let (mut snap, _) = snapshot_with_block();
+        snap.window_extra_rows = 0;
+        // The window is buffer rows 14..20; row 15 is snapshot and screen row 1.
+        snap.image_placements = Some(Arc::from(vec![placement_at(15, 1)]));
+        let layout = FoldLayout::new(&snap, &HashSet::new());
+        assert_near(first_quad_y(&pane_verts(&snap, &layout)), [16.0, 32.0]);
+    }
+
+    #[test]
+    fn a_placeholder_run_follows_the_same_row_mapping() {
+        let (mut snap, block) = snapshot_with_block();
+        snap.image_placeholder_runs = Some(Arc::from(vec![PlaceholderRun {
+            image_id: 7,
+            virtual_instance: PlacementInstance::new(),
+            origin_row: RowNumber::new(18),
+            origin_col: 0,
+            len: 1,
+            tile_row: 0,
+            tile_col: 0,
+            virtual_size: (1, 2),
+        }]));
+        let folded = HashSet::from([block]);
+        let layout = FoldLayout::new(&snap, &folded);
+        // The first tile row of a 1x2 virtual placement of a 1x2 image: the top
+        // half of the texture, on the screen row of the run's text (row 4).
+        let verts = pane_verts(&snap, &layout);
+        assert_near(first_quad_y(&verts), [64.0, 80.0]);
+        assert!((verts[3]).abs() < EPS && (verts[19] - 0.5).abs() < EPS);
+    }
+
+    #[test]
+    fn a_row_hidden_by_a_fold_has_no_screen_row() {
+        let (snap, block) = snapshot_with_block();
+        let folded = HashSet::from([block]);
+        let layout = FoldLayout::new(&snap, &folded);
+        // The fold covers snapshot rows 4..=6 and shows one placeholder row at
+        // rendered row 4 (screen row 2 after two rows scroll off the top).
+        assert_eq!(layout.snapshot_to_screen(5), None);
+        assert_eq!(layout.snapshot_to_screen(3), Some(1));
+        assert_eq!(layout.snapshot_to_screen(7), Some(3));
+        assert_eq!(layout.snapshot_to_screen(-2), Some(-4));
     }
 }
 

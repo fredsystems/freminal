@@ -11,10 +11,15 @@
 
 use freminal_buffer::buffer::{AttachOutcome, Buffer, PrevCellRef};
 use freminal_buffer::cell::CellRole;
-use freminal_buffer::image_store::{ImagePlacement, ImageProtocol};
+use freminal_buffer::image_store::{
+    AnimationControl, ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage, next_image_id,
+    next_placement_instance_id,
+};
+use freminal_buffer::placement_store::PlacementSize;
 use freminal_buffer::row::{LineWidth, Row, RowJoin, RowOrigin};
 use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
 use freminal_common::buffer_states::format_tag::FormatTag;
+use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 use freminal_common::buffer_states::modes::{decawm::Decawm, declrmm::Declrmm};
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_common::buffer_states::unicode_cells::{Attach, Cluster};
@@ -365,19 +370,58 @@ fn widening_over_a_wide_character_erases_it_whole() {
     assert_eq!(text_at(&buf, 0, 3), "z");
 }
 
+/// Record a one-cell sixel placement at retained row `row`, column `col`, and
+/// return its image id.
+fn put_sixel(buf: &mut Buffer, row: usize, col: usize) -> u64 {
+    let id = next_image_id();
+    buf.insert_image(InlineImage {
+        id,
+        pixels: std::sync::Arc::from(vec![0u8; 4]),
+        pixel_format: ImagePixelFormat::Rgba8,
+        width_px: 1,
+        height_px: 1,
+        frames: Vec::new(),
+        root_gap_ms: 0,
+        animation: AnimationControl::default(),
+        usage_hint: ImageUsageHint::Persistent,
+    });
+    buf.place_image_at(
+        id,
+        row,
+        col,
+        PlacementSize {
+            cols: 1,
+            rows: 1,
+            mode: ImageSizeMode::NativePixels,
+        },
+        ImageProtocol::Sixel,
+        None,
+        None,
+        0,
+        None,
+        next_placement_instance_id(),
+        None,
+    );
+    id
+}
+
 #[test]
-fn widening_over_an_image_cell_destroys_that_image() {
+fn widening_over_a_sixel_placement_deletes_it() {
     let mut buf = Buffer::new(10, 3);
     write(&mut buf, "ab");
-    let placement = placement(7);
-    buf.set_image_cell_at(0, 1, placement, FormatTag::default());
+    let id = put_sixel(&mut buf, 0, 1);
+    assert!(buf.placements().iter().any(|p| p.key.image_id == id));
     buf.set_cursor_pos(Some(1), None);
 
     let prev = target(&buf);
     let attach = attach(&mut buf, "a\u{FE0F}", CellWidth::Double);
     buf.apply_attach(prev, attach);
 
-    assert!(!buf.rows()[0].cells()[1].has_image());
+    assert!(
+        buf.placements().iter().all(|p| p.key.image_id != id),
+        "the placement the wide cell covers is gone"
+    );
+    assert!(!buf.image_store().contains(id), "and so is its data");
     assert_eq!(role_at(&buf, 0, 1), CellRole::WideContinuation);
 }
 
@@ -543,51 +587,6 @@ fn narrowing_a_character_at_the_right_edge_ends_the_pending_wrap() {
     buf.apply_attach(prev, attach);
 
     assert_eq!(buf.cursor().pos.x, 4);
-}
-
-// ── apply_attach: image cells ────────────────────────────────────────────
-
-const fn placement(image_id: u64) -> ImagePlacement {
-    ImagePlacement {
-        image_id,
-        col_in_image: 3,
-        row_in_image: 2,
-        protocol: ImageProtocol::Kitty,
-        image_number: None,
-        placement_id: Some(1),
-        z_index: 0,
-        source_crop: None,
-        placement_instance: 9,
-        subcell_offset: None,
-    }
-}
-
-#[test]
-fn an_attach_to_an_image_cell_leaves_it_untouched() {
-    for width in [CellWidth::Single, CellWidth::Double] {
-        let mut buf = Buffer::new(10, 3);
-        write(&mut buf, "a");
-        buf.set_image_cell_at(0, 0, placement(5), FormatTag::default());
-        buf.set_cursor_pos(Some(1), None);
-        let before = buf.rows()[0].cells()[0].clone();
-        let cells_before = buf.rows()[0].cells().len();
-
-        let prev = target(&buf);
-        let attach = attach(&mut buf, " \u{301}", width);
-        assert_eq!(
-            buf.apply_attach(prev, attach),
-            AttachOutcome::Ignored,
-            "{width:?}"
-        );
-
-        assert_eq!(buf.rows()[0].cells()[0], before, "{width:?}");
-        let kept = buf.rows()[0].cells()[0]
-            .image_placement()
-            .unwrap_or_else(|| panic!("the image survives"));
-        assert_eq!((kept.col_in_image, kept.row_in_image), (3, 2));
-        assert_eq!(buf.rows()[0].cells().len(), cells_before);
-        assert_eq!(buf.cursor().pos.x, 1, "the cursor does not move");
-    }
 }
 
 // ── apply_attach: every widening branch ──────────────────────────────────

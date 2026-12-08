@@ -35,6 +35,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 
@@ -82,8 +83,9 @@ fn first_snapshot_has_correct_dimensions() {
 fn first_snapshot_is_not_alternate_screen() {
     let (mut emu, _rx) = make_emulator();
     let snap = emu.build_snapshot();
-    assert!(
-        !snap.is_alternate_screen,
+    assert_eq!(
+        snap.active_screen,
+        BufferType::Primary,
         "fresh emulator must start on primary screen"
     );
 }
@@ -158,9 +160,10 @@ fn enter_alternate_screen_is_reflected_in_snapshot() {
     // ESC [ ? 1049 h  → enter alternate screen
     emu.handle_incoming_data(b"\x1b[?1049h");
     let snap = emu.build_snapshot();
-    assert!(
-        snap.is_alternate_screen,
-        "snapshot must reflect is_alternate_screen = true after \\x1b[?1049h"
+    assert_eq!(
+        snap.active_screen,
+        BufferType::Alternate,
+        "snapshot must reflect active_screen = Alternate after \\x1b[?1049h"
     );
 }
 
@@ -171,9 +174,10 @@ fn leave_alternate_screen_is_reflected_in_snapshot() {
     let _in_alt = emu.build_snapshot();
     emu.handle_incoming_data(b"\x1b[?1049l"); // leave
     let snap = emu.build_snapshot();
-    assert!(
-        !snap.is_alternate_screen,
-        "snapshot must reflect is_alternate_screen = false after \\x1b[?1049l"
+    assert_eq!(
+        snap.active_screen,
+        BufferType::Primary,
+        "snapshot must reflect active_screen = Primary after \\x1b[?1049l"
     );
 }
 
@@ -637,7 +641,7 @@ fn extra_rows_forced_zero_on_alternate_screen() {
     emu.handle_incoming_data(b"\x1b[?1049h");
     emu.set_requested_scroll_window(0, 5);
     let snap = emu.build_snapshot();
-    assert!(snap.is_alternate_screen);
+    assert_eq!(snap.active_screen, BufferType::Alternate);
     assert_eq!(
         snap.window_extra_rows, 0,
         "alternate screen has no scrollback → extra rows must be 0"
@@ -1100,7 +1104,7 @@ fn visible_widths_travel_with_the_alternate_screen_stash() {
     emu.handle_incoming_data(b"\x1b[?1049h");
     emu.handle_incoming_data("\x1b[Halt 😀".as_bytes());
     let alt = emu.build_snapshot();
-    assert!(alt.is_alternate_screen);
+    assert_eq!(alt.active_screen, BufferType::Alternate);
     assert_widths_parallel(&alt);
     assert_eq!(
         first_row_widths(&alt),
@@ -1110,7 +1114,7 @@ fn visible_widths_travel_with_the_alternate_screen_stash() {
 
     emu.handle_incoming_data(b"\x1b[?1049l");
     let returned = emu.build_snapshot();
-    assert!(!returned.is_alternate_screen);
+    assert_eq!(returned.active_screen, BufferType::Primary);
     assert_widths_parallel(&returned);
     assert!(
         Arc::ptr_eq(&primary.visible_widths, &returned.visible_widths),

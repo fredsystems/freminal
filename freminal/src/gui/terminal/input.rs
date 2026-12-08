@@ -16,6 +16,7 @@ use crate::gui::{
 use conv2::ConvUtil;
 use crossbeam_channel::Sender;
 use egui::{Event, InputState, Key, Modifiers, PointerButton, Rect};
+use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
 use freminal_common::buffer_states::modes::{decarm::Decarm, mouse::MouseTrack};
 use freminal_common::buffer_states::row_number::RowNumber;
@@ -784,7 +785,7 @@ pub(super) fn handle_scroll_fallback(
     let lines = (scroll_amount_to_do / character_size_y).round();
     let abs_lines = lines.abs();
 
-    if snap.is_alternate_screen {
+    if snap.active_screen == BufferType::Alternate {
         // Convert scroll delta to arrow key presses unconditionally.
         // This matches kitty, Alacritty, WezTerm, and GNOME Terminal
         // behaviour: scroll on the alternate screen always sends arrow
@@ -950,7 +951,7 @@ pub(super) fn scroll_overlay_passthrough(
     let scroll_amount_to_do = scroll_amount.trunc();
     scroll_amount -= scroll_amount_to_do;
 
-    if snap.is_alternate_screen {
+    if snap.active_screen == BufferType::Alternate {
         return ScrollPassthrough {
             carry: scroll_amount,
             scrolled: false,
@@ -2005,7 +2006,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 // the wheel into arrow keys for the program, which a held pane
                 // no longer has: the wheel is dropped there without closing
                 // the pane (the primary screen still scrolls its scrollback).
-                if snap.is_alternate_screen && !child_reads_reports {
+                if snap.active_screen == BufferType::Alternate && !child_reads_reports {
                     continue;
                 }
                 handle_scroll_fallback(
@@ -4890,7 +4891,7 @@ mod mouse_report_raw_path_tests {
     fn alternate_scroll_arrows_still_go_through_the_key_encoder() {
         let mut snap = snapshot(MouseEncoding::Sgr, 0);
         snap.mouse_tracking = MouseTrack::NoTracking;
-        snap.is_alternate_screen = true;
+        snap.active_screen = BufferType::Alternate;
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let mut view_state = ViewState::new();
 
@@ -5888,7 +5889,7 @@ mod zoom_wheel_tests {
         assert!(primary.sent.is_empty(), "no scroll offset sent");
         assert_eq!(view_state.scroll_offset, 0);
 
-        snap.is_alternate_screen = true;
+        snap.active_screen = BufferType::Alternate;
         let alternate = ctrl_frame(&snap, &mut view_state, vec![line(1.0, CTRL)]);
         assert_eq!(alternate.deferred, vec![KeyAction::ZoomIn]);
         assert!(alternate.sent.is_empty(), "no arrow keys sent");
@@ -6452,7 +6453,7 @@ mod held_pane_input_tests {
     #[test]
     fn the_alternate_screen_wheel_sends_arrow_keys_to_a_running_pane() {
         let mut snap = snapshot(MouseTrack::NoTracking);
-        snap.is_alternate_screen = true;
+        snap.active_screen = BufferType::Alternate;
         let mut life = PaneLife::Running;
         let driven = drive_on(&snap, vec![wheel_up()], &mut life);
         assert!(
@@ -6467,7 +6468,7 @@ mod held_pane_input_tests {
     #[test]
     fn the_alternate_screen_wheel_is_dropped_for_a_held_pane() {
         let mut snap = snapshot(MouseTrack::XtMseBtn);
-        snap.is_alternate_screen = true;
+        snap.active_screen = BufferType::Alternate;
         let mut life = PaneLife::Held;
         let driven = drive_on(&snap, vec![wheel_up()], &mut life);
         assert!(driven.sent.is_empty(), "nothing is sent: {:?}", driven.sent);

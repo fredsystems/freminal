@@ -96,7 +96,7 @@ fn indexed_formats_are_reported_for_loads_and_not_for_frames() {
 }
 
 #[test]
-fn z_is_signed_for_frames_and_animation_and_withheld_for_placements() {
+fn z_is_signed_for_frames_animation_and_placements() {
     assert_eq!(
         answer_refusing("a=q,i=31,e=f,z=-1"),
         reply("i=31,e=f,z=-1;OK")
@@ -105,8 +105,43 @@ fn z_is_signed_for_frames_and_animation_and_withheld_for_placements() {
         answer_refusing("a=q,i=31,e=a,z=-1"),
         reply("i=31,e=a,z=-1;OK")
     );
-    assert_eq!(answer_refusing("a=q,i=31,e=T,z=-1"), reply("i=31,e=T;OK"));
-    assert_eq!(answer_refusing("a=q,i=31,e=p,z=-1"), reply("i=31,e=p;OK"));
+    assert_eq!(
+        answer_refusing("a=q,i=31,e=T,z=-1"),
+        reply("i=31,e=T,z=-1;OK")
+    );
+    assert_eq!(
+        answer_refusing("a=q,i=31,e=p,z=-1"),
+        reply("i=31,e=p,z=-1;OK")
+    );
+}
+
+#[test]
+fn a_placement_z_is_reported_in_every_layer_and_at_the_extremes() {
+    for z in ["-1073741825", "-1073741824", "-5", "-1", "3", "2147483647"] {
+        for target in ["T", "p"] {
+            assert_eq!(
+                answer_refusing(&format!("a=q,i=31,e={target},z={z}")),
+                reply(&format!("i=31,e={target},z={z};OK")),
+                "z={z} for e={target}"
+            );
+        }
+    }
+    assert_eq!(
+        answer_refusing("a=q,i=31,e=p,z=-2147483648"),
+        reply("i=31,e=p,z=-2147483648;OK"),
+        "the lowest z is reported"
+    );
+}
+
+#[test]
+fn a_placement_z_of_zero_is_the_default_and_is_not_reported() {
+    for target in ["T", "p"] {
+        assert_eq!(
+            answer_refusing(&format!("a=q,i=31,e={target},z=0")),
+            reply(&format!("i=31,e={target};OK")),
+            "z=0 for e={target}"
+        );
+    }
 }
 
 #[test]
@@ -237,7 +272,7 @@ fn the_payload_is_ignored_and_nothing_is_stored() {
         assert_eq!(drain(&rx), reply("i=31,e=T,s=1,v=1;OK"));
     }
     assert!(state.handler.buffer().image_store().is_empty());
-    assert!(!state.handler.buffer().has_any_image_cell());
+    assert!(state.handler.buffer().placements().is_empty());
 }
 
 #[test]

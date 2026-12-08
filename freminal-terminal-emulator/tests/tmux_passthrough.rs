@@ -496,14 +496,19 @@ const KITTY_TRANSMIT_AND_PLACE: &[u8] = b"\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1,i=7,q=2
 /// `a=p` (put) of the image transmitted above.
 const KITTY_PUT: &[u8] = b"\x1b_Ga=p,c=1,r=1,i=7,q=2\x1b\\";
 
-/// `(row, col)` of every visible cell that carries an image placement.
+/// `(row, col)` of the origin cell of every placement in the visible window.
 fn image_cells(state: &TerminalState) -> Vec<(usize, usize)> {
-    state
-        .handler
-        .visible_image_placements(0)
+    let buffer = state.handler.buffer();
+    let window_start = buffer.placement_window(0, 0).0;
+    buffer
+        .placements_in_window(0, 0)
         .iter()
-        .enumerate()
-        .filter_map(|(index, placement)| placement.as_ref().map(|_| (index / WIDTH, index % WIDTH)))
+        .filter_map(|placement| {
+            Some((
+                placement.origin_row.rows_after(window_start)?,
+                usize::try_from(placement.origin_col).ok()?,
+            ))
+        })
         .collect()
 }
 
