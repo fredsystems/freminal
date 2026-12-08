@@ -11638,6 +11638,270 @@ Not proposed:
 Carried into Phase 2 from Task 158 (include when Phase 2 is decomposed): 158.C3 (hidden tabs with
 their own font zoom are not pre-sized) and 158.C8 (hidden-tab sizing allocates per frame).
 
+### Phase 2 subtasks (Task 156)
+
+**Ruling (maintainer, 2026-12-08).**
+
+- P1, P3, P4, P5, P6 (with 156.C2), P7, P8 and P9 ship in v0.13.1.
+- P2 is investigated first. The maintainer wants a variant that keeps today's clipboard
+  behaviour, PRIMARY included, on GNOME, KDE and wlroots: an own Wayland connection, or a
+  lazily started worker. Nothing changes until the options are ruled on.
+
+**Common to every implementation subtask.**
+
+- Verification is as for Task 134: `cargo xtask test` and `cargo clippy --all-targets
+  --all-features -- -D warnings`, plus the subtask's own commands. Prohibitions and the stop
+  condition are as for Task 134 too.
+- Commands run through `nix develop <worktree> --command`.
+- `freminal-source-comments`, `freminal-numeric-conversions`,
+  `freminal-state-representation` and `rust-best-practices` apply.
+- **Benchmark gate.** Every subtask on a hot path compares its named benchmark groups against
+  the 156.6 baseline (`before_156p2`) and against the previous subtask's numbers. A regression
+  over **5%** in any named group stops the subtask (`performance-benchmarks` procedure,
+  quiet slot only). The numbers are recorded in the subtask's done note.
+- **Frame scheduling.** P1, P3 and P7 touch the scheduling that Tasks 155 and 157 rebuilt.
+  Their tests stay green and unweakened: the missing-repaint audit tests, the repaint
+  schedule tests, the frame watchdog, and the frameless drain of window commands and replies.
+  No test is deleted or loosened. A changed expectation is justified in the done note.
+
+#### 156.6 — Baselines (quiet slot)
+
+Scope: no source change.
+
+- Release benchmark baseline `before_156p2` at the Phase 1 head for these groups:
+  - `shaping_ligatures`, `shaping_crossframe`, `shape_placeholder_line`
+  - `damage_decision`
+  - `hidden_sizing`
+  - `bench_idle_compaction_tick`, `bench_idle_compression_tick`
+  - `render_terminal_text`, `render_terminal_text_bursty`
+  - `bench_sustained_output_at_capacity`
+- A steady-harness run on this machine at the default 3 x 30 s, for the end comparison in
+  156.17.
+
+Recorded in the done note. Needs the orchestrator's GO.
+
+#### 156.7 — P1: no follow-up repaint for a new snapshot
+
+- **Scope:** `freminal/src/gui/app_impl.rs` (the per-pane repaint-delay block around
+  `content_wants_repaint`, and the `request_repaint_after` call it feeds) and its tests.
+- **What:**
+  - A new snapshot no longer requests a 16 ms repaint. The PTY thread's own wake already
+    pairs every `build_snapshot` with a frame.
+  - The cursor-blink, text-blink and animation delay terms stay as they are, and so does the
+    `pending_terminal_requested_delay` hand-off.
+  - The `blink_wake_suppressed` diagnostic keeps its meaning: rename the gated signal if
+    needed, do not change what the counter counts.
+- **Tests:**
+  - A frame that observes a new snapshot with nothing animating requests no repaint delay.
+  - A frame with a blinking cursor, blinking text or a cursor-trail animation still requests
+    its delay.
+  - The Task 155 missing-repaint tests stay green. In particular, a snapshot published while a
+    frame is running is drawn by the next wake.
+- **Verification:** the commands above, plus one attribution run (`frame-profiling`, the
+  spinner) showing no `FrameDamage::None` follow-up frames, recorded in the done note.
+
+#### 156.8 — P2 investigation: clipboard without the per-event worker wakes (READ-ONLY plus throwaway prototypes)
+
+- **Scope:**
+  - read: egui-winit 0.37, smithay-clipboard 0.7.3, winit 0.30, arboard 3.7,
+    wl-clipboard-rs 0.9;
+  - prototypes only in a throwaway copy under `target/`. Nothing is committed except this
+    plan's findings.
+- **What:** options that remove the worker's per-event wakes and keep today's behaviour on
+  GNOME, KDE and wlroots, PRIMARY included. For each option:
+  - feasibility;
+  - whether it needs `unsafe` (the repo forbids it unless requested) or a fork or patch of
+    egui-winit;
+  - focus and serial requirements;
+  - its behaviour on each compositor family, reasoned from the protocols each supports;
+  - the wake saving, measured with a prototype where one can be built.
+
+  Candidates:
+  - an own Wayland connection for the clipboard, with how it obtains focus and serials;
+  - a worker started on first clipboard use and stopped after idle;
+  - a filtered or separate event queue so the worker wakes only for its own objects;
+  - an upstream fix to smithay-clipboard or egui-winit;
+  - keeping today's behaviour.
+- **Stop:** report the options to the maintainer. No change ships from this subtask.
+
+#### 156.9 — P3: run a PTY-requested frame without the fixed 16 ms wait
+
+- **Scope:**
+  - `freminal-windowing/src/repaint_schedule.rs`: record the time the last frame started;
+  - the `UserEvent::RequestRepaintAfter` handling in `freminal-windowing/src/event_loop.rs`;
+  - their tests.
+- **What:**
+  - A repaint requested with a delay `d` gets the deadline `max(now, last_frame_start + d)`
+    when a frame has run, and `now + d` otherwise, instead of `now + d` always. The schedule's
+    existing clamp and park rules apply to the result.
+  - The frame watchdog and the occluded-window path (Task 157) are untouched.
+- **Tests:**
+  - A request arriving 20 ms after the last frame is due at once.
+  - A request arriving 5 ms after it is due at `last + 16 ms`.
+  - With no previous frame, today's behaviour holds.
+  - The existing schedule tests stay green.
+- **Verification:** the commands above. The frame counts for `sustained-output` and btop are
+  rechecked in 156.17, to catch bursts that now render twice.
+
+#### 156.10 — P4: arm the idle compaction tick only when scrollback changed
+
+- **Scope:**
+  - `freminal/src/gui/pty.rs`: the consumer's `idle_deadline` arming and `idle_wake_delay`;
+  - a read-only accessor on `Buffer` or the emulator, if one is needed (`freminal-buffer`,
+    `freminal-terminal-emulator`, the accessor and its test only);
+  - tests.
+- **What:** after an event, the consumer re-arms `CompactionBacklog::Pending` only if one of
+  these holds; otherwise it keeps `Drained`:
+  - the last tick left a backlog;
+  - the scrollback boundary advanced, meaning rows left the visible window (the first
+    logical row of the visible window moved);
+  - a resize, reflow, clear or alternate-screen switch happened.
+
+  The progress and sync deadlines still arm through `idle_wake_delay`. `work_since_trim` keeps
+  its semantics.
+
+  First establish, in a test, whether the boundary signal can move backwards on reflow or
+  resize. If it can, that event class arms `Pending` unconditionally.
+- **Tests:**
+  - An update that does not scroll leaves the tick unarmed.
+  - Output that scrolls arms it.
+  - A pending backlog re-arms it.
+  - Resize and clear arm it.
+  - Mid-drain events do not lose a backlog.
+- **Benchmarks:** `bench_idle_compaction_tick` and `bench_idle_compression_tick`, which must
+  be unchanged.
+
+#### 156.11 — P5: skip re-hashing lines whose content cannot have changed (committed candidate)
+
+- **Scope:**
+  - `freminal/src/gui/shaping.rs` (`ShapingCache::shape_visible`);
+  - its call site in `freminal/src/gui/terminal/widget.rs`;
+  - the snapshot field that carries per-row content identity, if it is not already reachable
+    (`freminal-terminal-emulator` snapshot, read-only use);
+  - `freminal/benches/render_loop_bench.rs` (bench inputs only);
+  - tests.
+- **What:**
+  - `shape_visible` takes a per-line content key: the row's logical number and content epoch
+    (`freminal-row-addressing`; never a screen position).
+  - For each line whose key matches the key stored with its cached run, it reuses the run
+    without hashing the characters. A hit then costs per line, not per character.
+  - The content hash stays the fallback, and the authority on a key mismatch.
+  - Lines with no stable key (placeholders, search overlays, anything synthesised for the
+    frame) always hash.
+  - Reflow, font, size and ligature changes must invalidate every key: reflow renumbers rows,
+    and the others invalidate the runs.
+- **Tests:**
+  - A differential test: the keyed path and the hash-only path produce identical runs over a
+    sequence of frames with edits, scrolls, reflows and font changes.
+  - A key match with changed content cannot occur through the public paths. Pin the epoch rule
+    with a test.
+- **Benchmarks:** `shaping_ligatures` (`shape_visible_cache_hit`,
+  `shape_visible_partial_dirty_200x50`) and `shaping_crossframe` should improve. Every other
+  named group may move by at most 5%.
+
+#### 156.12 — P6 and 156.C2: glyph cache hasher and bound
+
+- **Scope:**
+  - `freminal/src/gui/font_manager.rs` (`glyph_cache`);
+  - `Cargo.toml` and `freminal/Cargo.toml` (`foldhash` as a direct dependency, alphabetical,
+    full semver; it is already in the graph);
+  - tests.
+- **What:**
+  - `glyph_cache` uses `foldhash::fast::RandomState`, a per-process seed, so it stays keyed.
+  - The cache is capped by a named constant. Size it so a normal session never reaches it:
+    state the reasoning, and measure the entry size.
+  - At the cap, the cache is cleared before the insert (the simplest bounded policy). That
+    costs re-resolution only. Record the choice per `freminal-trust-boundary`.
+- **Tests:** a boundary test at the cap, inserting past it, checks the length never exceeds
+  the cap and lookups after the clear still resolve correctly.
+- **Benchmarks:** `shaping_ligatures` (`shape_visible_partial_dirty_200x50`) and
+  `shaping_crossframe` must improve or hold.
+
+#### 156.13 — P7: no repaint for a hidden pane's plain output
+
+- **Scope:**
+  - `freminal/src/gui/pty.rs`: `post_event` and its repaint request;
+  - the pane-visibility handle:
+    - a new type in its own module under `freminal/src/gui/`, per `freminal-module-cohesion`;
+    - the field on `Pane` in `freminal/src/gui/panes/`;
+    - where the PTY consumer receives it;
+  - the place the GUI sets it each frame from the active tab's layout (`app_impl.rs`, the
+    active pane loop);
+  - tests.
+- **What:**
+  - Add a named enum, `PaneVisibility { Shown, Hidden }`, carried in an atomic (not a `bool`;
+    `freminal-state-representation`).
+  - The GUI sets the active tab's panes to `Shown` and all others to `Hidden` each frame, and
+    on a tab switch before the switching frame ends.
+  - `post_event` skips `request_repaint_after` only when all of these hold:
+    - the pane is `Hidden`;
+    - the wake came from PTY output, not from an input event;
+    - it produced no window commands or events;
+    - the snapshot carries no time-driven repaint request (`effective_repaint_request`).
+
+    Everything else still wakes as today: replies and window commands (Task 157's frameless
+    drain), command-finished events, a child exit, resize answers for hidden-tab sizing.
+- **Tests:**
+  - Hidden pane output requests no repaint.
+  - The same output with a window command, an event, a child exit or a resize answer still
+    requests one.
+  - A shown pane is unaffected.
+  - Switching to the tab draws the latest snapshot. The Task 157 hidden-window reply tests
+    stay green.
+- **Verification:** the commands above, plus one attribution run with the `bgtab` layout
+  showing no frames for background output, recorded in the done note.
+
+#### 156.14 — P8: per-rect swap damage
+
+- **Scope:**
+  - `freminal-windowing/src/frame_paint.rs`: the partial-present decision carries the rect
+    list alongside the box;
+  - `freminal-windowing/src/egui_integration.rs`: the swap call;
+  - `freminal-windowing/src/lib.rs`, only if `PresentRegion` must carry the list;
+  - tests.
+- **What:**
+  - Clearing, clipping and drawing still use the one bounding box.
+  - The swap reports the frame's rects unioned with the buffer-age history's rects, as a
+    list. This is correct because everything drawn inside the box but outside the rects is
+    unchanged.
+  - Use a named cap on the rect count; above it the swap reports the box.
+  - Rects are clamped to the surface and converted exactly as the box is today. Share the
+    function, do not copy it.
+- **Tests:**
+  - The swap list covers every rect of this frame and of the history.
+  - Above the cap the swap reports the box.
+  - A `Full` entry in the history reports the full surface.
+  - The existing partial-present tests stay green.
+  - The call-recording harness shows one `eglSwapBuffersWithDamage` with N rects.
+
+#### 156.15 — P9a: 158.C8, hidden-tab sizing without per-frame allocation
+
+As recorded in 158.C8. **Benchmark:** `hidden_sizing` (`steady/16x4`) drops. The other IDs
+may move by at most 5%.
+
+#### 156.16 — P9b: 158.C3, hidden panes with their own font zoom are pre-sized
+
+As recorded in 158.C3. The `FontManager` gains cell metrics for a font size other than the
+current one, with no atlas rebuild. **Test:** a hidden tab zoomed to another size has its real
+grid before first show. **Benchmarks:** `hidden_sizing` holds within 5%.
+
+#### 156.17 — Final matched comparison (quiet slot)
+
+Scope: no source change. A release build of the Phase 2 head, then:
+
+- the steady harness on this machine at 3 x 30 s, against the Phase 1 baseline from 156.6 and
+  against the peers;
+- the benchmark groups named in 156.6, against `before_156p2`;
+- the `pointer-screen` workload (physical motion, needs the maintainer).
+
+Recorded in the plan: per workload, CPU, wakes per update and frames per second. The laptop
+capture is optional, at the maintainer's choice. Needs the orchestrator's GO.
+
+#### 156.18 — Final review
+
+A `reviewer` pass over the whole branch diff against this section. Every finding is fixed or
+scheduled.
+
 ### Cleanup entries (Task 156)
 
 - **156.C1 — `nix build .#freminal` fails in its check phase.** Surface: 156.2 (building the
