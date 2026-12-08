@@ -11872,13 +11872,13 @@ Frame counts are presented frames, from `WAYLAND_DEBUG`, with frame-profiling bu
 workload runs as the window's own command (btop through the harness frame pass). Columns are
 before P3 (156.7 build) and after P3:
 
-| Workload                                 | Before   | After         |
-| ---------------------------------------- | -------- | ------------- |
-| redraw in 2 chunks 3 ms apart, 2/s, 20 s | 40       | 80            |
-| same, chunks 10 ms apart                 | 39       | 78            |
-| sustained-output-varying, 20 s           | 832      | 949 (+14%)    |
-| sustained-output (identical screen), 20 s | 61       | 43            |
-| btop-default, 30 s                       | 31       | 45 (+45%)     |
+| Workload                                  | Before | After      |
+| ----------------------------------------- | ------ | ---------- |
+| redraw in 2 chunks 3 ms apart, 2/s, 20 s  | 40     | 80         |
+| same, chunks 10 ms apart                  | 39     | 78         |
+| sustained-output-varying, 20 s            | 832    | 949 (+14%) |
+| sustained-output (identical screen), 20 s | 61     | 43         |
+| btop-default, 30 s                        | 31     | 45 (+45%)  |
 
 **What the numbers mean:**
 
@@ -11941,6 +11941,73 @@ main-thread clipboard, is Task 160 in v0.13.2.
     - paste in another application after copying in freminal, with freminal left idle;
     - middle-click PRIMARY;
     - copy from an unfocused window (OSC 52).
+
+#### 156.20 — Keystroke-to-screen latency (measurement)
+
+Maintainer request, 2026-12-08: "freminal feels slower than Ghostty".
+
+- **Scope:** `assets/profiling/parity/` (a latency workload, its parser and tests) and
+  `Documents/PROFILING.md`.
+- **What:**
+  - In each of freminal, WezTerm and Ghostty, launched by the matched runner with
+    `WAYLAND_DEBUG=1`, inject single keys with `wtype` into an interactive shell that echoes
+    them, with enough repetitions for a median and spread (at least 50 keys, spaced so each
+    is drawn before the next).
+  - For each key, measure from the client's `wl_keyboard.key` press event to the first
+    toplevel buffer commit after it. Both timestamps come from the client's own log, so
+    compositor and scan-out time, which is the same for every terminal, is excluded.
+  - Report the median, p90 and spread per terminal.
+- **Runs:**
+  - Now, for the 156.7 (P1) build against the 156.9 (P3, coalescing window) build, and for
+    the peers.
+  - Again in 156.17's final comparison.
+- **Tests:** the parser, against synthetic logs: several keyboard objects (freminal's
+  clipboard worker binds its own), key repeat, a missing commit, and a commit without a new
+  buffer.
+
+**Done (tooling) and first results (2026-12-08).** `run-matrix.sh latency` anchors on the
+echo's arrival.
+
+- **How the echo is anchored:** the terminal's PTY reads of 1-7 bytes are recorded with
+  `sudo perf` on `CLOCK_MONOTONIC`. They are mapped to libwayland's UTC wall-clock timestamps
+  through clock samples taken before and after the keys; the mapping was checked to within a
+  few tens of µs.
+- **The four figures:**
+  - `total`: press to the first buffer commit at or after the echo read;
+  - `render`: that commit minus the echo read;
+  - `echo`: press to the echo read;
+  - `first_commit`: the old figure, for reference only.
+
+Run: 3 windows x 60 keys per terminal, 150 ms apart, grid 31x124, plain release builds;
+Task 159's lane was idle. Medians in ms (p90):
+
+| Build          | freminal total | WezTerm total | Ghostty total | freminal echo | freminal render |
+| -------------- | -------------- | ------------- | ------------- | ------------- | --------------- |
+| P1             | 2.47 (2.64)    | 0.34 (0.39)   | 7.06 (10.43)  | 0.31          | 2.12            |
+| P3 4 ms window | 2.45 (2.62)    | 0.34 (0.39)   | 6.76 (10.26)  | 0.32          | 2.10            |
+
+**Caveat: `total` is a lower bound for freminal.** A key press starts a frame at once (egui
+asks for an immediate repaint on input). If that frame loads the snapshot before the
+PTY thread has published the echo, it commits after the echo read without showing it. The
+echo then waits for the next PTY-requested frame. A third of freminal's presses show two
+commits.
+
+Taking the last commit before the next press as an upper bound:
+
+| Build          | Median   | p90      | Max      |
+| -------------- | -------- | -------- | -------- |
+| P1             | 2.55 ms  | 6.39 ms  | 35.8 ms  |
+| P3 4 ms window | 2.54 ms  | 6.22 ms  | 8.0 ms   |
+
+The window removes the long tail: an echo that missed the key's frame now waits 4 ms, not up
+to 16 ms or more.
+
+**Reading:**
+
+- freminal's median echo is well under Ghostty's (about 2.5 against 7 ms) and well over
+  WezTerm's (0.34 ms).
+- The gap to WezTerm is render time. freminal's frame takes about 2.1 ms from echo to
+  commit, against WezTerm's 0.27 ms.
 
 #### 156.10 — P4: arm the idle compaction tick only when scrollback changed
 

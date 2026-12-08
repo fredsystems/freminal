@@ -751,6 +751,104 @@ grid and then medianed, so a `mixed` grid is still normalised correctly; it is
 `n/a` when no grid was recorded. The table and the paired lines are written to
 `steady-summary.txt`.
 
+### Keystroke latency
+
+`run-matrix.sh latency` measures how long each terminal takes, on the client
+side, to put a typed character on screen. In each of Freminal, WezTerm and
+Ghostty, launched with `WAYLAND_DEBUG=1` exactly as the steady frame pass does
+(same fixture shell, same grid equalisation, steady cursor), it injects single
+keys with `wtype -k` into the shell's prompt, which echoes them. The keys
+alternate `a` and `BackSpace` so the line never grows and every press changes
+the screen. A focus guard runs before each key.
+
+```sh
+FREMINAL_BIN=/path/to/freminal assets/profiling/parity/run-matrix.sh latency /tmp/freminal-latency
+```
+
+`--assume-ready` and `--unattended` behave as for `steady`; `FREMINAL_BIN`
+selects the Freminal build, so the command can be run once per build to compare
+two. Knobs: `PARITY_LATENCY_REPEATS` (windows per terminal, default 3, the
+terminals rotating between repeats), `PARITY_LATENCY_KEYS` (keys per window,
+default 60) and `PARITY_LATENCY_INTERVAL_MS` (spacing, default 150, which must
+comfortably exceed one 16 ms frame plus coalescing so each key is drawn before
+the next arrives). The default run is nine windows of about twenty seconds. It
+also needs `sudo` (one `sudo -v`, then `sudo -n`) for the PTY-read recorder
+below, and checks before any window that `sudo perf record` of the tracepoint
+works.
+
+**Why the echo must be anchored.** The first buffer commit after a key press is
+*not* the echo: WezTerm, for one, commits a frame about 0.3 ms after every press,
+before the shell can have answered, and draws the echo in a later commit. So the
+runner also records when the echo reaches the terminal. During the typing it runs
+`sudo perf record -k CLOCK_MONOTONIC -e syscalls:sys_exit_read --filter 'ret > 0
+&& ret < 8' -p <terminal pid>` over all threads of the terminal process. An echo
+is one byte (`a`) or three or four (the BackSpace redraw); `eventfd` and
+`timerfd` reads return 8 and larger reads are program output, so `ret < 8` keeps
+the echoes; Wayland traffic is `recvmsg`, not `read`. Any small read by any thread
+counts, so an unrelated one between a press and its echo would shorten the echo
+figure; the reads are kept (`reads.txt`) for inspection.
+
+**What is measured.** `key_latency.py LOG START END --reads reads.txt --clock
+clock-samples` reads the terminal's own protocol log and those reads. For every
+distinct key press (a `wl_keyboard.key` event with state 1) it reports:
+
+- `echo_ms`: the press to the first qualifying PTY read after it and before the
+  next press (the shell's echo arriving).
+- `total_ms`, **the number to quote**: the press to the first toplevel buffer
+  commit (a `wl_surface.commit` on the toplevel preceded by an `attach`) at or
+  after that read and before the next press: the frame that shows the echoed
+  character.
+- `render_ms` = `total_ms - echo_ms`: echo arrival to that frame committed.
+- `first_commit_ms`: the press to the first buffer commit after it, whatever
+  caused it. It may precede the echo and is kept for reference only.
+
+All figures are client side. They exclude the compositor's input routing before
+the event and its composition and scanout after the commit, which are the same
+for every terminal.
+
+**Clocks.** libwayland stamps each log line `[HH:MM:SS.uuuuuu]` with the **UTC**
+time of day of `CLOCK_REALTIME` (a log written at 13:55 local time in UTC-7 ends
+at 20:55), not local time. `perf` cannot stamp tracepoint events with
+`CLOCK_REALTIME` on the kernels checked (`wrong clockid`), but `CLOCK_MONOTONIC`
+works, so the reads are recorded on that clock. The runner samples both clocks
+just before the first key and just after the last (`key_latency.py
+--clock-sample`); `key_latency.py` interpolates the offset between the two
+samples, reduces the read times to the UTC time of day and unwraps them against
+the log, which also handles a reading that crosses midnight. Checked on a host
+with a child process that stamped `time.time()` after each read: the mapped read
+times were 2 to 39 µs before those stamps.
+
+**Presses.** Details that decide whether a number is trustworthy:
+
+- A terminal can bind several `wl_keyboard` objects (Freminal's clipboard worker
+  has its own), so one physical press arrives once on each. The `time` argument
+  cannot identify it: wtype's virtual keyboard sends `time` 0 on every event and
+  reuses a few key codes. Presses on *different* keyboard objects with the same
+  key code, logged within 5 ms of each other (the copies arrive microseconds
+  apart), are the same press and the earliest log line wins; presses on the same
+  object are always distinct. A window must contain exactly the typed number of
+  presses.
+- Releases (state 0) and compositor repeats (state 2) are not presses. A commit
+  with no new buffer is not a frame, and cursor or sub-surface commits are not
+  the toplevel.
+- A press with no qualifying read, or no commit after it, before the next press
+  (or within a second, for the last) is **missed** for that column: counted, left
+  out of the statistics, never reported as zero.
+
+**Reading it.** The runner writes `latency-samples.csv`
+(`terminal,repeat,key_index,total_ms,render_ms,echo_ms,first_commit_ms`; a blank
+is a missed figure), the raw per-window files under `raw-latency/` (the protocol
+log, `reads.data`, `reads.txt`, `clock-samples`, `key-latency-rows`), and
+`latency-summary.txt`, which is also printed: one table per figure, in the order
+total, render, echo, first_commit, each with per terminal `n`, `missed`, `median`,
+`p90`, `iqr` (interquartile range, the spread), `min`, `max` in milliseconds over
+every key of every repeat, and the median of each repeat so drift or one bad
+window is visible. Percentiles are linearly interpolated. Compare `total` medians
+first and p90 for the tail; the `render` and `echo` tables say whether a
+difference comes from the terminal's rendering or from how soon it reads the
+echo. A large `iqr` or differing repeat medians mean the run was noisy. `key_latency.py
+--summary latency-samples.csv` reproduces the tables from the CSV.
+
 ### Laptop / other-host capture
 
 `capture-steady.sh` runs the steady workloads on a machine that has only a

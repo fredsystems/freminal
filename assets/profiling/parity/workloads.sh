@@ -528,6 +528,26 @@ parity_focus_guard() {
 	}
 }
 
+# The key-latency workload: COUNT single key presses, alternating `a` and
+# `BackSpace` so the shell's line never grows and every press changes the screen,
+# INTERVAL_MS apart (long enough that each is drawn before the next). The focus
+# guard runs before every key; if focus left the spawned window the sequence
+# stops and fails.
+parity_latency_keys() {
+	local count=$1 interval_ms=$2 index key pause
+	pause=$(printf '%d.%03d' "$((interval_ms / 1000))" "$((interval_ms % 1000))")
+	for ((index = 0; index < count; index++)); do
+		parity_focus_guard || return 1
+		if ((index % 2 == 0)); then
+			key=a
+		else
+			key=BackSpace
+		fi
+		wtype -k "${key}" || return 1
+		sleep "${pause}"
+	done
+}
+
 parity_type_loop() {
 	local seconds=$1
 	local end=$((SECONDS + seconds))

@@ -34,6 +34,18 @@ readonly STEADY_WARMUP=5
 readonly STEADY_DEFAULT_DURATION=30
 readonly STEADY_DEFAULT_REPEATS=3
 readonly -a STEADY_WORKLOADS=(idle-steady btop-default htop watch spinner status-line)
+# Keystroke-latency pass (the `latency` command): PARITY_LATENCY_REPEATS windows
+# per terminal, each typing PARITY_LATENCY_KEYS single keys PARITY_LATENCY_INTERVAL_MS
+# apart. The interval must comfortably exceed one 16 ms frame plus coalescing so
+# each key is drawn before the next arrives.
+readonly LATENCY_DEFAULT_REPEATS=3
+readonly LATENCY_DEFAULT_KEYS=60
+readonly LATENCY_DEFAULT_INTERVAL_MS=150
+# Seconds to let the last key's frame land before the interval's end offset.
+readonly LATENCY_SETTLE_SECONDS=0.5
+# Seconds for `perf record` to attach before the first key is typed.
+readonly LATENCY_RECORDER_ARM_SECONDS=1
+readonly LATENCY_CSV_HEADER='terminal,repeat,key_index,total_ms,render_ms,echo_ms,first_commit_ms'
 readonly STEADY_FRAMES_CSV_HEADER='workload,terminal,wall_seconds,toplevel_commits,toplevel_buffer_commits,frame_callbacks,all_commits'
 # PCI address of the GPU whose DRM render node and fdinfo the GPU metric reads.
 # The value `none` skips every amdgpu_top and DRM-fdinfo step and records the
@@ -86,6 +98,7 @@ usage() {
 		'  run-matrix.sh collector-smoke [OUTPUT_DIR] [--assume-ready]' \
 		'  run-matrix.sh screen [OUTPUT_DIR] [--assume-ready]' \
 		'  run-matrix.sh steady [OUTPUT_DIR] [--assume-ready | --unattended]' \
+		'  run-matrix.sh latency [OUTPUT_DIR] [--assume-ready | --unattended]' \
 		'  run-matrix.sh session-guard' \
 		'  run-matrix.sh pointer-screen [OUTPUT_DIR]' \
 		'  run-matrix.sh confirm OUTPUT_DIR WORKLOAD [WORKLOAD...] [--assume-ready]' \
@@ -914,7 +927,7 @@ cursor_for_workload() {
 	# The steady workloads run with a steady cursor: a blinking cursor adds a
 	# frame at the blink rate in every terminal, which would confound frames per
 	# application update. btop and htop hide the cursor anyway.
-	idle-steady | chrome-steady | btop-default | htop | watch | spinner | status-line)
+	idle-steady | chrome-steady | btop-default | htop | watch | spinner | status-line | key-latency)
 		printf 'steady\n'
 		;;
 	*) printf 'blink\n' ;;
@@ -925,7 +938,7 @@ prepare_workload_before_warmup() {
 	local workload=$1 run_dir=$2
 	# Everything below types into the spawned window; never into another one.
 	case "${workload}" in
-	idle-blink | idle-steady | pointer) ;;
+	idle-blink | idle-steady | key-latency | pointer) ;;
 	*) parity_focus_guard ;;
 	esac
 	if parity_workload_is_scripted "${workload}"; then
@@ -1012,6 +1025,14 @@ matrix_output_dir() {
 	printf '%s/freminal-parity-%(%Y%m%d-%H%M%S)T\n' "${TMPDIR:-/tmp}" -1
 }
 
+# Ask once before a whole pass; every later window then runs without a prompt.
+authorize_matrix() {
+	if [[ ${ASSUME_READY} == false ]]; then
+		read -r -p 'Press Enter to authorize the complete matrix, or Ctrl-C to cancel. '
+		ASSUME_READY=true
+	fi
+}
+
 # Run the CPU/counter capture for every workload x terminal x repeat and leave
 # the samples in ${output_dir}/${label}-samples.csv. Summarising is the caller's
 # job: run_series does the paired-delta summary, run_steady adds the frame table.
@@ -1037,10 +1058,7 @@ run_series_capture() {
 		"This ${label} pass spawns ${window_count} sequential windows and takes about $((seconds / 60)) minutes." \
 		'All non-pointer windows must remain focused and untouched.' \
 		"Pointer runs pause after warm-up and request ${SAMPLE_DURATION} seconds of physical movement."
-	if [[ ${ASSUME_READY} == false ]]; then
-		read -r -p 'Press Enter to authorize the complete matrix, or Ctrl-C to cancel. '
-		ASSUME_READY=true
-	fi
+	authorize_matrix
 
 	collector_preflight
 	record_metadata "${output_dir}"
@@ -1084,21 +1102,24 @@ parity_log_size() {
 	stat -c %s "$1"
 }
 
-# One frame-pass sample: same launch, warm-up and liveness checks as capture_one,
-# but no perf/sudo collectors (WAYLAND_DEBUG logging costs CPU, so this pass
-# records protocol activity only). The terminal's stderr log holds the Wayland
-# protocol trace; wayland_frames.py counts the interval between two byte offsets.
-capture_frames_one() {
-	local output_dir=$1 workload=$2 terminal=$3 frames_csv=$4
-	local cursor run_dir pid log start_bytes end_bytes start_time end_time wall counts
+# Launch one terminal for a protocol-logged pass and take it to the start of
+# its measurement interval: guard, launch, geometry check, workload preparation,
+# warm-up, grid and renderer checks, workload liveness. The terminal's stderr log
+# holds the Wayland protocol trace. Leaves FRAME_PID, FRAME_RUN_DIR and FRAME_LOG
+# for the caller; frame_window_close tears the window down.
+FRAME_PID=
+FRAME_RUN_DIR=
+FRAME_LOG=
+frame_window_open() {
+	local run_dir=$1 workload=$2 terminal=$3 marker=$4 phase=$5 cursor
 	unattended_window_guard "${terminal}" "${workload}" || return 1
 	cursor=$(cursor_for_workload "${workload}")
 	interaction_notice "${terminal}" "${cursor}" "${workload}"
-	run_dir="${output_dir}/raw-frames/${workload}/${terminal}"
 	mkdir -p "${run_dir}"
-	launch_terminal "${terminal}" "${cursor}" "${workload}-frames-${terminal}" "${run_dir}"
-	pid=${LAUNCHED_PID}
-	log="${run_dir}/${terminal}.stderr.log"
+	launch_terminal "${terminal}" "${cursor}" "${marker}" "${run_dir}"
+	FRAME_PID=${LAUNCHED_PID}
+	FRAME_RUN_DIR=${run_dir}
+	FRAME_LOG="${run_dir}/${terminal}.stderr.log"
 	verify_series_geometry "${run_dir}" "${terminal}"
 	prepare_workload_before_warmup "${workload}" "${run_dir}"
 	sleep "${SAMPLE_WARMUP}"
@@ -1107,22 +1128,37 @@ capture_frames_one() {
 	if [[ ${terminal} == freminal ]]; then
 		verify_freminal_renderer "${run_dir}"
 	fi
-	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "before the frame interval" "${run_dir}"
-	start_bytes=$(parity_log_size "${log}")
-	start_time=$(date +%s.%N)
-	sleep "${SAMPLE_DURATION}"
-	end_bytes=$(parity_log_size "${log}")
-	end_time=$(date +%s.%N)
-	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "at the end of the frame interval" "${run_dir}"
-	wall=$(awk -v a="${start_time}" -v b="${end_time}" 'BEGIN { printf "%.3f", b - a }')
-	counts=$(python3 "${SCRIPT_DIR}/wayland_frames.py" "${log}" "${start_bytes}" "${end_bytes}")
-	printf '%s\n' "${counts}" >"${run_dir}/frame-counts"
-	printf '%s,%s,%s,%s\n' "${workload}" "${terminal}" "${wall}" "${counts}" >>"${frames_csv}"
-	parity_terminate_tree "${pid}" "${OWNED_START_TIMES[${pid}]}"
-	if [[ ${LAUNCHED_SHELL_PID} != "${pid}" ]]; then
+	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "before the ${phase}" "${run_dir}"
+}
+
+frame_window_close() {
+	parity_terminate_tree "${FRAME_PID}" "${OWNED_START_TIMES[${FRAME_PID}]}"
+	if [[ ${LAUNCHED_SHELL_PID} != "${FRAME_PID}" ]]; then
 		parity_terminate_tree \
 			"${LAUNCHED_SHELL_PID}" "${OWNED_START_TIMES[${LAUNCHED_SHELL_PID}]}"
 	fi
+}
+
+# One frame-pass sample: same launch, warm-up and liveness checks as capture_one,
+# but no perf/sudo collectors (WAYLAND_DEBUG logging costs CPU, so this pass
+# records protocol activity only). wayland_frames.py counts the interval between
+# two byte offsets of the stderr log.
+capture_frames_one() {
+	local output_dir=$1 workload=$2 terminal=$3 frames_csv=$4
+	local start_bytes end_bytes start_time end_time wall counts
+	frame_window_open "${output_dir}/raw-frames/${workload}/${terminal}" \
+		"${workload}" "${terminal}" "${workload}-frames-${terminal}" 'frame interval' || return 1
+	start_bytes=$(parity_log_size "${FRAME_LOG}")
+	start_time=$(date +%s.%N)
+	sleep "${SAMPLE_DURATION}"
+	end_bytes=$(parity_log_size "${FRAME_LOG}")
+	end_time=$(date +%s.%N)
+	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "at the end of the frame interval" "${FRAME_RUN_DIR}"
+	wall=$(awk -v a="${start_time}" -v b="${end_time}" 'BEGIN { printf "%.3f", b - a }')
+	counts=$(python3 "${SCRIPT_DIR}/wayland_frames.py" "${FRAME_LOG}" "${start_bytes}" "${end_bytes}")
+	printf '%s\n' "${counts}" >"${FRAME_RUN_DIR}/frame-counts"
+	printf '%s,%s,%s,%s\n' "${workload}" "${terminal}" "${wall}" "${counts}" >>"${frames_csv}"
+	frame_window_close
 }
 
 # Frame pass: one repeat of every steady workload x terminal, each launched with
@@ -1164,6 +1200,137 @@ run_steady() {
 	python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" \
 		--frames "${frames_csv}" "${output_dir}/steady-samples.csv" |
 		tee "${output_dir}/steady-summary.txt"
+	printf 'Parity raw results: %s\n' "${output_dir}"
+}
+
+# The reads the terminal process makes of its PTY are the echo's arrival. perf
+# cannot stamp tracepoint events with CLOCK_REALTIME, so they are recorded on
+# CLOCK_MONOTONIC and key_latency.py maps them onto the log's clock with the
+# clock samples taken around the typing. Echoes are 1 byte (`a`) or 3-4 (the
+# BackSpace redraw); eventfd and timerfd reads return 8 and are excluded, and
+# Wayland traffic is recvmsg, not read.
+LATENCY_PERF_RECORD=(perf record -k CLOCK_MONOTONIC -e syscalls:sys_exit_read --filter 'ret > 0 && ret < 8')
+LATENCY_RECORDER_PID=
+
+# Before any window: sudo works and perf can record that tracepoint on that clock.
+latency_preflight() {
+	local output_dir=$1 probe
+	probe="${output_dir}/reads-preflight.data"
+	sudo -v
+	if ! sudo -n "${LATENCY_PERF_RECORD[@]}" -o "${probe}" -- true >/dev/null 2>&1; then
+		printf 'sudo perf record of syscalls:sys_exit_read on CLOCK_MONOTONIC failed; the echo arrival cannot be recorded\n' >&2
+		return 1
+	fi
+	sudo -n rm -f "${probe}"
+}
+
+# Start recording every thread of the terminal process (PID) into RUN_DIR/reads.data
+# and give perf a moment to attach. Registered as a collector so an abort stops it.
+latency_recorder_start() {
+	local run_dir=$1 pid=$2
+	sudo -n "${LATENCY_PERF_RECORD[@]}" -p "${pid}" -o "${run_dir}/reads.data" \
+		2>"${run_dir}/reads.perf.log" &
+	LATENCY_RECORDER_PID=$!
+	parity_register_collector "${LATENCY_RECORDER_PID}"
+	sleep "${LATENCY_RECORDER_ARM_SECONDS}"
+	kill -0 "${LATENCY_RECORDER_PID}" 2>/dev/null || {
+		printf 'perf record exited before the keys were typed: %s\n' "$(<"${run_dir}/reads.perf.log")" >&2
+		return 1
+	}
+}
+
+# Stop the recorder and turn its data into text (RUN_DIR/reads.txt).
+latency_recorder_stop() {
+	local run_dir=$1
+	parity_stop_collector "${LATENCY_RECORDER_PID}" "${COLLECTOR_START_TIMES[${LATENCY_RECORDER_PID}]:-}"
+	wait "${LATENCY_RECORDER_PID}" || true
+	COLLECTOR_PIDS=()
+	COLLECTOR_START_TIMES=()
+	LATENCY_RECORDER_PID=
+	# `tee` writes the file as the invoking user; the data file itself is root's.
+	if ! sudo -n perf script -i "${run_dir}/reads.data" -F comm,tid,time,event,trace \
+		2>"${run_dir}/reads.script.log" | tee "${run_dir}/reads.txt" >/dev/null; then
+		printf 'perf script failed: %s\n' "$(<"${run_dir}/reads.script.log")" >&2
+		return 1
+	fi
+}
+
+# One `mono_us,real_us` line: the offset between the clocks perf and the log use.
+latency_clock_sample() {
+	python3 "${SCRIPT_DIR}/key_latency.py" --clock-sample >>"$1"
+}
+
+# One latency window: record the PTY reads while the keys are typed, then turn the
+# stderr log's key presses and toplevel buffer commits and those reads into one
+# `terminal,repeat,key_index,total_ms,render_ms,echo_ms,first_commit_ms` row per
+# key. key_latency.py fails the window unless exactly the keys typed were seen.
+capture_latency_one() {
+	local output_dir=$1 repeat=$2 terminal=$3 csv=$4 keys=$5 interval_ms=$6
+	local start_bytes end_bytes rows index fields clock
+	frame_window_open "${output_dir}/raw-latency/repeat-${repeat}/${terminal}" \
+		key-latency "${terminal}" "key-latency-${repeat}-${terminal}" 'key sequence' || return 1
+	clock="${FRAME_RUN_DIR}/clock-samples"
+	: >"${clock}"
+	latency_recorder_start "${FRAME_RUN_DIR}" "${FRAME_PID}" || return 1
+	start_bytes=$(parity_log_size "${FRAME_LOG}")
+	latency_clock_sample "${clock}"
+	parity_latency_keys "${keys}" "${interval_ms}" || return 1
+	sleep "${LATENCY_SETTLE_SECONDS}"
+	latency_clock_sample "${clock}"
+	end_bytes=$(parity_log_size "${FRAME_LOG}")
+	latency_recorder_stop "${FRAME_RUN_DIR}" || return 1
+	rows=$(python3 "${SCRIPT_DIR}/key_latency.py" "${FRAME_LOG}" "${start_bytes}" "${end_bytes}" \
+		--expect "${keys}" --reads "${FRAME_RUN_DIR}/reads.txt" --clock "${clock}") ||
+		return 1
+	printf '%s\n' "${rows}" >"${FRAME_RUN_DIR}/key-latency-rows"
+	while IFS=, read -r index fields; do
+		printf '%s,%s,%s,%s\n' "${terminal}" "${repeat}" "${index}" "${fields}" >>"${csv}"
+	done <<<"${rows}"
+	frame_window_close
+}
+
+# Keystroke latency: PARITY_LATENCY_REPEATS windows per terminal in rotating
+# order, each launched with WAYLAND_DEBUG=1 and the steady pass's grid
+# equalisation, each typing PARITY_LATENCY_KEYS single keys into the fixture
+# shell's prompt, spaced PARITY_LATENCY_INTERVAL_MS apart.
+run_latency() {
+	local output_dir repeats keys interval_ms csv repeat index terminal offset window_count seconds
+	output_dir=$(matrix_output_dir "$@")
+	repeats=${PARITY_LATENCY_REPEATS:-${LATENCY_DEFAULT_REPEATS}}
+	keys=${PARITY_LATENCY_KEYS:-${LATENCY_DEFAULT_KEYS}}
+	interval_ms=${PARITY_LATENCY_INTERVAL_MS:-${LATENCY_DEFAULT_INTERVAL_MS}}
+	[[ ${repeats} =~ ^[1-9][0-9]*$ && ${keys} =~ ^[1-9][0-9]*$ && ${interval_ms} =~ ^[1-9][0-9]*$ ]] || {
+		printf 'PARITY_LATENCY_REPEATS, PARITY_LATENCY_KEYS and PARITY_LATENCY_INTERVAL_MS must be positive integers\n' >&2
+		return 2
+	}
+	ensure_external_output "${output_dir}"
+	mkdir -p "${output_dir}/raw-latency"
+	SAMPLE_WARMUP=${STEADY_WARMUP}
+	SAMPLE_DURATION=$((keys * interval_ms / 1000 + 1))
+	SAMPLE_REPEATS=${repeats}
+	GEOMETRY_BASELINE_FILE="${output_dir}/latency-hyprland-geometry.tsv"
+	GEOMETRY_BASELINE_SEEN=()
+	csv="${output_dir}/latency-samples.csv"
+	printf '%s\n' "${LATENCY_CSV_HEADER}" >"${csv}"
+	window_count=$((repeats * 3))
+	seconds=$((window_count * (SAMPLE_WARMUP + SAMPLE_DURATION + 5)))
+	printf '%s\n' \
+		"The latency pass spawns ${window_count} sequential windows (${repeats} per terminal), each typing ${keys} keys ${interval_ms} ms apart, and takes about $((seconds / 60 + 1)) minutes." \
+		'All windows must remain focused and untouched.'
+	authorize_matrix
+	latency_preflight "${output_dir}"
+	record_metadata "${output_dir}"
+	local -a terminals=(freminal wezterm ghostty)
+	PROTOCOL_LOG_MODE=wayland
+	for ((repeat = 1; repeat <= repeats; repeat++)); do
+		offset=$(((repeat - 1) % ${#terminals[@]}))
+		for ((index = 0; index < ${#terminals[@]}; index++)); do
+			terminal=${terminals[$(((index + offset) % ${#terminals[@]}))]}
+			capture_latency_one "${output_dir}" "${repeat}" "${terminal}" "${csv}" "${keys}" "${interval_ms}"
+		done
+	done
+	PROTOCOL_LOG_MODE=none
+	python3 "${SCRIPT_DIR}/key_latency.py" --summary "${csv}" | tee "${output_dir}/latency-summary.txt"
 	printf 'Parity raw results: %s\n' "${output_dir}"
 }
 
@@ -1251,7 +1418,7 @@ main() {
 	# a shell without WAYLAND_DISPLAY or HYPRLAND_INSTANCE_SIGNATURE still works.
 	case "${command}" in
 	preflight | collector-preflight | session-guard | smoke | profile-smoke | screen | steady | \
-		pointer-screen | collector-smoke | collector-smoke-one | confirm)
+		latency | pointer-screen | collector-smoke | collector-smoke-one | confirm)
 		parity_resolve_session_env || return 1
 		;;
 	esac
@@ -1281,6 +1448,9 @@ main() {
 		;;
 	steady)
 		run_steady "$@"
+		;;
+	latency)
+		run_latency "$@"
 		;;
 	pointer-screen)
 		run_pointer_screen "$@"
