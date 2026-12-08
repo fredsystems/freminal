@@ -751,6 +751,58 @@ grid and then medianed, so a `mixed` grid is still normalised correctly; it is
 `n/a` when no grid was recorded. The table and the paired lines are written to
 `steady-summary.txt`.
 
+### Custom series and continuous-update workloads
+
+`steady` is a fixed list of six workloads. `run-matrix.sh series` runs the same
+two passes over any workloads the runner knows:
+
+```sh
+run-matrix.sh series LABEL OUTPUT_DIR WORKLOAD [WORKLOAD...] [--assume-ready | --unattended]
+```
+
+`LABEL` (lowercase letters, digits, `-`, `_`) names the output files:
+`LABEL-samples.csv` and `LABEL-frames.csv` from the CPU pass and the
+`WAYLAND_DEBUG` frame pass, and `LABEL-summary.txt`, the same
+`summarize.py --frames` summary `steady` produces. `PARITY_SERIES_DURATION`
+(default 30 seconds) and `PARITY_SERIES_REPEATS` (default 3) set the interval and
+the CPU repeats; the warm-up is 5 seconds, and the frame pass is one repeat, as
+for `steady`. Everything is validated before the first window opens: an unknown
+workload (the error lists the known ones), a repeated workload, a bad label or a
+non-integer knob exits with status 2. `pointer` (it needs a person) and
+`key-latency` (it has its own command) are not series workloads. `steady` is the
+same code with its fixed list and its own `PARITY_STEADY_*` knobs.
+
+A workload driven by synthetic input (`typing`, `scrollback`, `page-scroll-fast`)
+now also runs its input loop during the frame pass, for the whole interval,
+instead of leaving the window idle; the CPU pass already did.
+
+Two workloads exist for continuous updates, both with a steady cursor like the
+steady set:
+
+- `throughput`: an unthrottled stream, `while :; do seq 1 100000; done`, as fast
+  as the terminal lets the shell write. It is a loop, so, like `spinner` and
+  `status-line`, it is written to a script in the run's isolated HOME and only
+  `. ~/w.bash` is typed. The output backpressure sets the pace, so it measures
+  how a terminal copes with a flood rather than a fixed update rate.
+- `page-scroll-fast`: continuous scrolling through scrollback. After
+  `seq 1 20000` is typed, a loop sends Shift+PageUp / Shift+PageDown every 50 ms
+  (plus the focus guard before each key), in sweeps of 40 pages up and then 40
+  down (`PARITY_PAGE_SCROLL_PAGES`), so the view keeps travelling over changing
+  content. Freminal binds Shift+Up/Shift+Down to line scrolling, but WezTerm and
+  Ghostty have no default line-scroll key (`wezterm show-keys` and `ghostty
+  +list-keybinds --default` list only Shift+PageUp/PageDown, Shift+Home/End), so
+  there is no common line-wise key; Shift+PageUp/PageDown is the one pair all
+  three share, and this is it at a faster cadence than `scrollback`'s 250 ms,
+  hence the name.
+
+`sustained-output-varying` (a fresh 200-line block every 20 ms, so every frame
+changes) was confirm-only; it is also a series workload and needs no change for
+the frame pass. It keeps its blinking cursor. For example:
+
+```sh
+run-matrix.sh series flood /tmp/freminal-flood throughput sustained-output-varying page-scroll-fast
+```
+
 ### Keystroke latency
 
 `run-matrix.sh latency` measures how long each terminal takes, on the client

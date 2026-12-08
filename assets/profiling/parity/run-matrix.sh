@@ -98,6 +98,7 @@ usage() {
 		'  run-matrix.sh collector-smoke [OUTPUT_DIR] [--assume-ready]' \
 		'  run-matrix.sh screen [OUTPUT_DIR] [--assume-ready]' \
 		'  run-matrix.sh steady [OUTPUT_DIR] [--assume-ready | --unattended]' \
+		'  run-matrix.sh series LABEL OUTPUT_DIR WORKLOAD [WORKLOAD...] [--assume-ready | --unattended]' \
 		'  run-matrix.sh latency [OUTPUT_DIR] [--assume-ready | --unattended]' \
 		'  run-matrix.sh session-guard' \
 		'  run-matrix.sh pointer-screen [OUTPUT_DIR]' \
@@ -854,7 +855,7 @@ assert_workload_live() {
 	local workload=$1 shell_pid=$2 phase=$3 run_dir=${4:-}
 	local detail=''
 	case "${workload}" in
-	sparse-row | btop | btop-default | htop | watch | spinner | status-line | \
+	sparse-row | btop | btop-default | htop | watch | spinner | status-line | throughput | \
 		sustained-output | sustained-output-varying | sustained-output-marked | streaming-output)
 		parity_shell_has_child "${shell_pid}" || {
 			# A scripted workload writes a marker as its first action, which
@@ -887,6 +888,9 @@ start_input_loop() {
 		;;
 	scrollback)
 		parity_scroll_loop "${SAMPLE_DURATION}" &
+		;;
+	page-scroll-fast)
+		parity_page_scroll_loop "${SAMPLE_DURATION}" &
 		;;
 	*)
 		return 0
@@ -927,7 +931,8 @@ cursor_for_workload() {
 	# The steady workloads run with a steady cursor: a blinking cursor adds a
 	# frame at the blink rate in every terminal, which would confound frames per
 	# application update. btop and htop hide the cursor anyway.
-	idle-steady | chrome-steady | btop-default | htop | watch | spinner | status-line | key-latency)
+	idle-steady | chrome-steady | btop-default | htop | watch | spinner | status-line | key-latency | \
+		throughput | page-scroll-fast)
 		printf 'steady\n'
 		;;
 	*) printf 'blink\n' ;;
@@ -948,12 +953,15 @@ prepare_workload_before_warmup() {
 	chrome-blink | chrome-steady)
 		parity_setup_chrome_topology
 		;;
-	btop | btop-default | htop | watch | spinner | status-line | sparse-row | \
+	btop | btop-default | htop | watch | spinner | status-line | throughput | sparse-row | \
 		sustained-output | sustained-output-varying | sustained-output-marked | streaming-output)
 		parity_start_workload "${workload}" "${SAMPLE_DURATION}" "${run_dir}" >/dev/null
 		;;
 	scrollback)
 		wtype 'seq 1 10000' -k Return
+		;;
+	page-scroll-fast)
+		wtype 'seq 1 20000' -k Return
 		;;
 	esac
 }
@@ -1150,7 +1158,14 @@ capture_frames_one() {
 		"${workload}" "${terminal}" "${workload}-frames-${terminal}" 'frame interval' || return 1
 	start_bytes=$(parity_log_size "${FRAME_LOG}")
 	start_time=$(date +%s.%N)
-	sleep "${SAMPLE_DURATION}"
+	# A workload driven by synthetic input (typing, scrolling) types for the whole
+	# interval and the loop's end is the interval's end; the others just wait.
+	start_input_loop "${workload}"
+	if [[ -n ${INPUT_LOOP_PID} ]]; then
+		finish_input_loop
+	else
+		sleep "${SAMPLE_DURATION}"
+	fi
 	end_bytes=$(parity_log_size "${FRAME_LOG}")
 	end_time=$(date +%s.%N)
 	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "at the end of the frame interval" "${FRAME_RUN_DIR}"
@@ -1177,8 +1192,33 @@ run_steady_frames() {
 	PROTOCOL_LOG_MODE=none
 }
 
+# Two passes over WORKLOADS for LABEL: DURATION-second samples repeated REPEATS
+# times with the perf/sudo collectors (LABEL-samples.csv), then one frame-count
+# pass with WAYLAND_DEBUG=1 (LABEL-frames.csv), then the combined summary
+# (LABEL-summary.txt). `steady` and `series` are both this.
+run_measured_series() {
+	local label=$1 output_dir=$2 duration=$3 repeats=$4
+	shift 4
+	local frames_csv window_count seconds
+	SAMPLE_WARMUP=${STEADY_WARMUP}
+	SAMPLE_DURATION=${duration}
+	SAMPLE_REPEATS=${repeats}
+	frames_csv="${output_dir}/${label}-frames.csv"
+	window_count=$(($# * 3 * (repeats + 1)))
+	seconds=$((window_count * (SAMPLE_WARMUP + SAMPLE_DURATION)))
+	printf '%s\n' \
+		"The ${label} run is two passes: ${repeats} CPU repeat(s), then one frame-count pass." \
+		"Together they spawn ${window_count} sequential windows and take about $((seconds / 60)) minutes."
+	run_series_capture "${label}" "${output_dir}" "$@"
+	run_steady_frames "${output_dir}" "${frames_csv}" "$@"
+	python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" \
+		--frames "${frames_csv}" "${output_dir}/${label}-samples.csv" |
+		tee "${output_dir}/${label}-summary.txt"
+	printf 'Parity raw results: %s\n' "${output_dir}"
+}
+
 run_steady() {
-	local output_dir duration repeats frames_csv window_count seconds
+	local output_dir duration repeats
 	output_dir=$(matrix_output_dir "$@")
 	duration=${PARITY_STEADY_DURATION:-${STEADY_DEFAULT_DURATION}}
 	repeats=${PARITY_STEADY_REPEATS:-${STEADY_DEFAULT_REPEATS}}
@@ -1186,21 +1226,50 @@ run_steady() {
 		printf 'PARITY_STEADY_DURATION and PARITY_STEADY_REPEATS must be positive integers\n' >&2
 		return 2
 	}
-	SAMPLE_WARMUP=${STEADY_WARMUP}
-	SAMPLE_DURATION=${duration}
-	SAMPLE_REPEATS=${repeats}
-	frames_csv="${output_dir}/steady-frames.csv"
-	window_count=$((${#STEADY_WORKLOADS[@]} * 3 * (repeats + 1)))
-	seconds=$((window_count * (SAMPLE_WARMUP + SAMPLE_DURATION)))
-	printf '%s\n' \
-		"The steady run is two passes: ${repeats} CPU repeat(s), then one frame-count pass." \
-		"Together they spawn ${window_count} sequential windows and take about $((seconds / 60)) minutes."
-	run_series_capture steady "${output_dir}" "${STEADY_WORKLOADS[@]}"
-	run_steady_frames "${output_dir}" "${frames_csv}" "${STEADY_WORKLOADS[@]}"
-	python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" \
-		--frames "${frames_csv}" "${output_dir}/steady-samples.csv" |
-		tee "${output_dir}/steady-summary.txt"
-	printf 'Parity raw results: %s\n' "${output_dir}"
+	run_measured_series steady "${output_dir}" "${duration}" "${repeats}" "${STEADY_WORKLOADS[@]}"
+}
+
+# `series LABEL OUTPUT_DIR WORKLOAD...`: the steady pass over any workloads the
+# runner knows. Everything is checked before the first window opens.
+run_custom_series() {
+	local label output_dir duration repeats arg workload
+	local -a workloads=() chosen=()
+	for arg in "$@"; do
+		[[ ${arg} == --assume-ready || ${arg} == --unattended ]] && continue
+		if [[ -z ${label:-} ]]; then
+			label=${arg}
+		elif [[ -z ${output_dir:-} ]]; then
+			output_dir=${arg}
+		else
+			workloads+=("${arg}")
+		fi
+	done
+	if [[ -z ${label:-} || -z ${output_dir:-} || ${#workloads[@]} -eq 0 ]]; then
+		printf 'usage: run-matrix.sh series LABEL OUTPUT_DIR WORKLOAD [WORKLOAD...] [--assume-ready | --unattended]\n' >&2
+		return 2
+	fi
+	if [[ ! ${label} =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+		printf 'series LABEL must be lowercase letters, digits, - or _ (it names the output files): %s\n' "${label}" >&2
+		return 2
+	fi
+	for workload in "${workloads[@]}"; do
+		if ! parity_workload_known "${workload}"; then
+			printf 'unknown workload for series: %s\nknown: %s\n' "${workload}" "${PARITY_SERIES_WORKLOADS[*]}" >&2
+			return 2
+		fi
+		if [[ " ${chosen[*]:-} " == *" ${workload} "* ]]; then
+			printf 'workload given twice: %s\n' "${workload}" >&2
+			return 2
+		fi
+		chosen+=("${workload}")
+	done
+	duration=${PARITY_SERIES_DURATION:-${STEADY_DEFAULT_DURATION}}
+	repeats=${PARITY_SERIES_REPEATS:-${STEADY_DEFAULT_REPEATS}}
+	[[ ${duration} =~ ^[1-9][0-9]*$ && ${repeats} =~ ^[1-9][0-9]*$ ]] || {
+		printf 'PARITY_SERIES_DURATION and PARITY_SERIES_REPEATS must be positive integers\n' >&2
+		return 2
+	}
+	run_measured_series "${label}" "${output_dir}" "${duration}" "${repeats}" "${workloads[@]}"
 }
 
 # The reads the terminal process makes of its PTY are the echo's arrival. perf
@@ -1418,7 +1487,7 @@ main() {
 	# a shell without WAYLAND_DISPLAY or HYPRLAND_INSTANCE_SIGNATURE still works.
 	case "${command}" in
 	preflight | collector-preflight | session-guard | smoke | profile-smoke | screen | steady | \
-		latency | pointer-screen | collector-smoke | collector-smoke-one | confirm)
+		series | latency | pointer-screen | collector-smoke | collector-smoke-one | confirm)
 		parity_resolve_session_env || return 1
 		;;
 	esac
@@ -1448,6 +1517,9 @@ main() {
 		;;
 	steady)
 		run_steady "$@"
+		;;
+	series)
+		run_custom_series "$@"
 		;;
 	latency)
 		run_latency "$@"

@@ -61,6 +61,25 @@ parity_workload_preflight() {
 	esac
 }
 
+# Workloads the `series` command can run: every workload a window can measure on
+# its own. `pointer` needs a person moving the mouse and `key-latency` is its own
+# command, so neither is listed.
+readonly -a PARITY_SERIES_WORKLOADS=(
+	idle-blink idle-steady typing sparse-row btop btop-default htop watch scrollback
+	spinner status-line throughput page-scroll-fast sustained-output
+	sustained-output-varying sustained-output-marked streaming-output
+	chrome-blink chrome-steady
+)
+
+# True when NAME is one of PARITY_SERIES_WORKLOADS.
+parity_workload_known() {
+	local name=$1 known
+	for known in "${PARITY_SERIES_WORKLOADS[@]}"; do
+		[[ ${known} == "${name}" ]] && return 0
+	done
+	return 1
+}
+
 parity_require_system_bash() {
 	if [[ ! -x "${PARITY_SYSTEM_BASH}" ]]; then
 		printf 'The parity runner requires %s (NixOS bash-interactive).\n' "${PARITY_SYSTEM_BASH}" >&2
@@ -575,6 +594,30 @@ parity_scroll_loop() {
 	done
 }
 
+# page-scroll-fast: continuous scrolling through the preloaded scrollback. Freminal
+# binds Shift+Up/Down to line scrolling, but WezTerm and Ghostty have no default
+# line-scroll key (checked with `wezterm show-keys` and `ghostty +list-keybinds
+# --default`: only Shift+PageUp/PageDown), so the one key pair all three share
+# is used at a faster cadence than `scrollback`'s 250 ms: a Shift+PageUp or
+# Shift+PageDown every 50 ms (plus the focus guard), in sweeps of
+# PARITY_PAGE_SCROLL_PAGES (default 40) pages up and then the same down, so the
+# view keeps travelling over changing content instead of toggling between two
+# screens. The focus guard runs before every key.
+parity_page_scroll_loop() {
+	local seconds=$1 pages=${PARITY_PAGE_SCROLL_PAGES:-40}
+	local end=$((SECONDS + seconds)) key step
+	while ((SECONDS < end)); do
+		for key in Page_Up Page_Down; do
+			for ((step = 0; step < pages; step++)); do
+				((SECONDS < end)) || return 0
+				parity_focus_guard || return 1
+				wtype -M shift -k "${key}" -m shift || return 1
+				sleep 0.05
+			done
+		done
+	done
+}
+
 parity_setup_chrome_topology() {
 	# Three new tabs, then a 2x2 split in the active (fourth) tab.
 	wtype -k F6 -s 200 -k F6 -s 200 -k F6
@@ -626,6 +669,14 @@ parity_spinner_script() {
 		'done'
 }
 
+# throughput: an unthrottled stream of numbers, as fast as the terminal accepts
+# them. Output backpressure is the pace, so this measures how the terminal copes
+# with a continuous flood rather than a fixed update rate.
+parity_throughput_script() {
+	parity_workload_script_header
+	printf '%s\n' 'while :; do seq 1 100000; done'
+}
+
 # Fixed part of the status-line text. It is padded with dots to 99 characters;
 # the one changing character is the final digit, so the line is exactly 100
 # characters wide.
@@ -655,7 +706,7 @@ parity_status_line_script() {
 # typed line.
 parity_workload_is_scripted() {
 	case "$1" in
-	spinner | status-line) return 0 ;;
+	spinner | status-line | throughput) return 0 ;;
 	*) return 1 ;;
 	esac
 }
@@ -667,6 +718,7 @@ parity_write_workload_script() {
 	case "${workload}" in
 	spinner) parity_spinner_script >"${run_dir}/home/${PARITY_WORKLOAD_SCRIPT_NAME}" ;;
 	status-line) parity_status_line_script >"${run_dir}/home/${PARITY_WORKLOAD_SCRIPT_NAME}" ;;
+	throughput) parity_throughput_script >"${run_dir}/home/${PARITY_WORKLOAD_SCRIPT_NAME}" ;;
 	*)
 		printf 'not a scripted workload: %s\n' "${workload}" >&2
 		return 2
@@ -730,7 +782,7 @@ parity_start_workload() {
 		printf -v watch_command '%q -n 0.5 date +%%T.%%N' "${watch_bin}"
 		wtype "${watch_command}" -k Return
 		;;
-	spinner | status-line)
+	spinner | status-line | throughput)
 		parity_write_workload_script "${workload}" "${run_dir}"
 		wtype "$(parity_workload_script_command)" -k Return
 		;;
