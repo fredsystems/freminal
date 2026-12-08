@@ -390,6 +390,89 @@ parity_equalise_grid() {
 	} >>"${record}"
 }
 
+# ---------------------------------------------------------------------------
+# Window geometry records
+#
+# Each sample records where Hyprland put its window: the monitor (name and
+# scale), the workspace, the position and the pixel size, as one tab-separated
+# line. What must match the terminal's first sample depends on the grid mode:
+# with tiled windows (grid equalisation off) the whole record, since the tile
+# fixes the size; with equalised grids only the monitor, its scale and the
+# workspace, because the resize loop may legitimately land on a different pixel
+# size (any size inside a grid's pixel bracket gives the target grid) and the
+# starting size and centring differ. The grid itself is checked separately.
+# ---------------------------------------------------------------------------
+
+# Save Hyprland's view of the window at ADDRESS and of the monitors into RUN_DIR.
+parity_capture_geometry() {
+	local address=$1 run_dir=$2
+	hyprctl clients -j | jq --arg address "${address}" \
+		'.[] | select(.address == $address)' >"${run_dir}/hyprland-client.json" || return 1
+	hyprctl monitors -j >"${run_dir}/hyprland-monitors.json" || return 1
+}
+
+# The geometry record of a captured sample:
+#   MONITOR_NAME  SCALE  WORKSPACE_ID  X  Y  WIDTH  HEIGHT
+# The client's monitor id is resolved to the monitor's name and scale.
+parity_geometry_record() {
+	local run_dir=$1 record
+	record=$(jq -r --slurpfile monitors "${run_dir}/hyprland-monitors.json" '
+		. as $client
+		| ($monitors[0][] | select(.id == $client.monitor)) as $monitor
+		| [$monitor.name, $monitor.scale, $client.workspace.id,
+		   $client.at[0], $client.at[1], $client.size[0], $client.size[1]]
+		| @tsv' "${run_dir}/hyprland-client.json") || return 1
+	if [[ -z ${record} ]]; then
+		printf 'no monitor in %s matches the window'\''s monitor\n' \
+			"${run_dir}/hyprland-monitors.json" >&2
+		return 1
+	fi
+	printf '%s\n' "${record}"
+}
+
+# Decide whether two geometry records of one terminal are comparable. Arguments:
+# the grid mode (`equalise` or `off`), the terminal's first record, this
+# sample's record, and a label for messages. Status 0 means comparable; in
+# `equalise` mode a position or size difference alone prints one `note:` line on
+# stdout. Status 1 prints what differed on stderr. Pure: reads nothing else.
+parity_geometry_compare() {
+	local mode=$1 baseline=$2 current=$3 label=${4:-terminal}
+	local -a first now
+	if [[ ${baseline} == "${current}" ]]; then
+		return 0
+	fi
+	if [[ ${mode} != equalise ]]; then
+		printf 'Hyprland geometry of %s differs from its first sample; refusing incomparable capture\n' \
+			"${label}" >&2
+		printf 'expected: %s\nactual:   %s\n' "${baseline}" "${current}" >&2
+		return 1
+	fi
+	IFS=$'\t' read -r -a first <<<"${baseline}"
+	IFS=$'\t' read -r -a now <<<"${current}"
+	if ((${#first[@]} != 7 || ${#now[@]} != 7)); then
+		printf 'malformed Hyprland geometry record for %s: expected 7 fields\n' "${label}" >&2
+		return 1
+	fi
+	if [[ ${first[0]} != "${now[0]}" ]]; then
+		printf 'Hyprland monitor of %s differs from its first sample (%s, now %s); refusing incomparable capture\n' \
+			"${label}" "${first[0]}" "${now[0]}" >&2
+		return 1
+	fi
+	if [[ ${first[1]} != "${now[1]}" ]]; then
+		printf 'Hyprland monitor scale of %s differs from its first sample (%s, now %s); refusing incomparable capture\n' \
+			"${label}" "${first[1]}" "${now[1]}" >&2
+		return 1
+	fi
+	if [[ ${first[2]} != "${now[2]}" ]]; then
+		printf 'Hyprland workspace of %s differs from its first sample (%s, now %s); refusing incomparable capture\n' \
+			"${label}" "${first[2]}" "${now[2]}" >&2
+		return 1
+	fi
+	printf 'note: %s window differs from its first sample (at %s,%s size %sx%s, now at %s,%s size %sx%s); same monitor, scale, workspace and target grid, so comparable\n' \
+		"${label}" "${first[3]}" "${first[4]}" "${first[5]}" "${first[6]}" \
+		"${now[3]}" "${now[4]}" "${now[5]}" "${now[6]}"
+}
+
 parity_wait_ready() {
 	local ready_file=$1 pid=$2 timeout_seconds=${3:-15}
 	local end=$((SECONDS + timeout_seconds))

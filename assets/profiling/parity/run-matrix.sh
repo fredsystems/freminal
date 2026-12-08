@@ -615,8 +615,7 @@ launch_terminal() {
 	# typed and before the grid is read; then insist it still has focus.
 	parity_equalise_grid "${PARITY_NEW_WINDOW_ADDRESS}" "${pty}" "${run_dir}/equal-grid.txt"
 	parity_wait_focused "${PARITY_NEW_WINDOW_ADDRESS}"
-	hyprctl clients -j | jq --arg address "${PARITY_NEW_WINDOW_ADDRESS}" \
-		'.[] | select(.address == $address)' >"${run_dir}/hyprland-client.json"
+	parity_capture_geometry "${PARITY_NEW_WINDOW_ADDRESS}" "${run_dir}"
 	stty -F "${pty}" size >"${run_dir}/grid"
 	LAUNCHED_PID=${pid}
 	LAUNCHED_SHELL_PID=${shell_pid}
@@ -671,23 +670,23 @@ ensure_external_output() {
 	esac
 }
 
-# Compare a sample's Hyprland geometry (monitor, workspace, position, size) with
-# the first sample of the same terminal in this series, and reject drift.
+# Compare a sample's Hyprland geometry with the first sample of the same terminal
+# in this series, and reject drift. What must match depends on the grid mode (see
+# parity_geometry_compare): the whole record with tiled windows, the monitor, its
+# scale and the workspace with equalised grids. Every sample's record is kept in
+# its own hyprland-geometry.tsv either way.
 verify_series_geometry() {
 	local run_dir=$1 terminal=$2 current baseline
 	[[ -n ${GEOMETRY_BASELINE_FILE} ]] || return 0
 	baseline="${GEOMETRY_BASELINE_FILE%.tsv}-${terminal}.tsv"
 	current="${run_dir}/hyprland-geometry.tsv"
-	jq -r '[.monitor, .workspace.id, .at[0], .at[1], .size[0], .size[1]] | @tsv' \
-		"${run_dir}/hyprland-client.json" >"${current}"
+	parity_geometry_record "${run_dir}" >"${current}" || return 1
 	if [[ -z ${GEOMETRY_BASELINE_SEEN[${terminal}]:-} ]]; then
 		cp "${current}" "${baseline}"
 		GEOMETRY_BASELINE_SEEN[${terminal}]=1
-	elif ! cmp -s "${current}" "${baseline}"; then
-		printf 'Hyprland geometry of %s differs from its first sample; refusing incomparable capture\n' \
-			"${terminal}" >&2
-		printf 'expected: %s\nactual:   %s\n' "$(<"${baseline}")" "$(<"${current}")" >&2
-		return 1
+	else
+		parity_geometry_compare "$(parity_equal_grid_mode)" \
+			"$(<"${baseline}")" "$(<"${current}")" "${terminal}"
 	fi
 }
 

@@ -452,10 +452,27 @@ runner's `hyprctl dispatch` calls were checked against Hyprland 0.57.2 by
 constructing the dispatchers with `hyprctl repl` (which builds but does not run
 them) and by reading the 0.57 and 0.54 dispatcher references.
 
-Window geometry is compared per terminal: pixel sizes now legitimately differ
-between terminals, so each terminal's samples are compared with that terminal's
-own first sample (monitor, workspace, position and size) and any drift is
-rejected.
+Every sample records where Hyprland put its window in `hyprland-geometry.tsv`
+(monitor name, monitor scale, workspace, position and pixel size, tab-separated;
+the raw client and monitor lists are `hyprland-client.json` and
+`hyprland-monitors.json`). Geometry is compared per terminal, because pixel sizes
+legitimately differ between terminals: each terminal's samples are compared with
+that terminal's own first sample in the series. What must match depends on the
+mode:
+
+- **Equalised grids (default).** The same monitor (by name), the same monitor
+  scale and the same workspace, and the grid equal to the target (checked
+  separately, for every sample). Position and pixel size are recorded but are
+  not fatal: any width or height inside a grid's pixel bracket gives the target
+  grid, and the resize loop's starting size and the centring differ between
+  windows, so the same grid can legitimately sit at a different size (a laptop
+  run saw 1269x676 at 326,241 and then 1270x687 at 325,236, both 31x124). When
+  position or size differs from the terminal's first sample the runner prints
+  one `note:` line saying so and carries on. A different monitor, scale or
+  workspace rejects the sample.
+- **Tiled windows (`PARITY_EQUAL_GRID=0`).** The whole record must match the
+  first sample exactly, position and size included, because the tile fixes the
+  window's size.
 
 - `PARITY_EQUAL_GRID=0` turns equalisation off (default `1`). With it off the
   windows are tiled and the grids differ as before; the grid is still recorded.
@@ -840,6 +857,12 @@ what its label says:
   workloads add whether their loop ever started to the failure message). The typing and
   scrollback input loops must still be running half a second after they start
   and must reach their deadline.
+- **Window geometry and grid.** Each sample's Hyprland geometry is compared with
+  the first sample of the same terminal, and its PTY grid must equal the target
+  when equalisation is on and must not change after launch. With equalised grids
+  only the monitor, its scale and the workspace must match (a position or size
+  difference is noted, not fatal); with `PARITY_EQUAL_GRID=0` the whole record
+  must match exactly. See "Equal PTY grids".
 - **Focus.** Synthetic input is sent only to the window this run spawned. Every
   input-loop iteration (and the pre-warm-up typing) first checks that the
   Hyprland active window is that window, and the loop stops, failing the

@@ -534,7 +534,10 @@ write_result() {
 			printf 'capture exit status: %s\nrunner exit status: %s\nphase: %s\n' \
 				"${status}" "${RUNNER_STATUS}" "${PHASE}"
 			section "capture-log-tail (last ${LOG_TAIL_LINES} lines)"
-			tail -n "${LOG_TAIL_LINES}" "${CAPTURE_LOG}" 2>/dev/null || true
+			# Nix's per-path download and build progress would otherwise fill
+			# the whole tail and hide the script's own messages.
+			grep -Ev "^(copying path|building) '" "${CAPTURE_LOG}" 2>/dev/null |
+				tail -n "${LOG_TAIL_LINES}" || true
 			if [[ -r ${RAW_DIR}/runner.log ]]; then
 				section "runner-log-tail (last ${LOG_TAIL_LINES} lines)"
 				tail -n "${LOG_TAIL_LINES}" "${RAW_DIR}/runner.log" || true

@@ -39,10 +39,27 @@ read -r w <"$dir/w"
 read -r h <"$dir/h"
 read -r floating <"$dir/floating"
 read -r active <"$dir/active"
+# Optional placement state, with defaults: the window's position, the id of the
+# monitor it is on, its workspace, and each monitor's scale.
+at="0 0"
+[[ -r $dir/at ]] && read -r at <"$dir/at"
+read -r ax ay <<<"$at"
+monitor=0
+[[ -r $dir/monitor ]] && read -r monitor <"$dir/monitor"
+workspace=1
+[[ -r $dir/workspace ]] && read -r workspace <"$dir/workspace"
+scale0=1
+[[ -r $dir/scale0 ]] && read -r scale0 <"$dir/scale0"
+scale1=1
+[[ -r $dir/scale1 ]] && read -r scale1 <"$dir/scale1"
 case "$1" in
 clients)
-	printf '[{"address":"%s","floating":%s,"size":[%s,%s],"at":[0,0],"monitor":0}]\n' \
-		"$STUB_ADDRESS" "$floating" "$w" "$h"
+	printf '[{"address":"%s","floating":%s,"size":[%s,%s],"at":[%s,%s],"monitor":%s,"workspace":{"id":%s,"name":"%s"}}]\n' \
+		"$STUB_ADDRESS" "$floating" "$w" "$h" "$ax" "$ay" "$monitor" "$workspace" "$workspace"
+	;;
+monitors)
+	printf '[{"id":0,"name":"eDP-1","scale":%s},{"id":1,"name":"DP-2","scale":%s}]\n' \
+		"$scale0" "$scale1"
 	;;
 activewindow)
 	printf '{"address":"%s"}\n' "$active"
@@ -99,8 +116,13 @@ def write_executable(path: Path, text: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-@unittest.skipIf(BASH is None or JQ is None, "needs bash and jq")
-class EqualiseGridTests(unittest.TestCase):
+class FakeHyprland:
+    """A temp directory, a fake `hyprctl` and `stty` first on PATH, and a way to
+    run bash against them. A mixin: the test classes below add TestCase."""
+
+    # What the bash snippet sources before running; subclasses may change it.
+    sourced = WORKLOADS
+
     def setUp(self) -> None:
         self._directory = tempfile.TemporaryDirectory()
         self.addCleanup(self._directory.cleanup)
@@ -113,6 +135,11 @@ class EqualiseGridTests(unittest.TestCase):
         write_executable(self.bin / "hyprctl", HYPRCTL)
         write_executable(self.bin / "stty", STTY)
         self.set_window(1257, 1302, floating="false", active=ADDRESS)
+
+    def place(self, **state: str) -> None:
+        """Set optional placement state: at, monitor, workspace, scale0, scale1."""
+        for name, value in state.items():
+            (self.state / name).write_text(f"{value}\n")
 
     def set_window(self, w: int, h: int, floating: str, active: str) -> None:
         (self.state / "w").write_text(f"{w}\n")
@@ -140,7 +167,7 @@ class EqualiseGridTests(unittest.TestCase):
     def run_bash(self, script: str, **extra: str) -> subprocess.CompletedProcess[str]:
         assert BASH is not None
         return subprocess.run(
-            [BASH, "-c", f'source "{WORKLOADS}"\n{script}'],
+            [BASH, "-c", f'source "{self.sourced}"\n{script}'],
             capture_output=True,
             text=True,
             check=False,
@@ -170,6 +197,8 @@ class EqualiseGridTests(unittest.TestCase):
             int((self.state / "h").read_text()),
         )
 
+@unittest.skipIf(BASH is None or JQ is None, "needs bash and jq")
+class EqualiseGridTests(FakeHyprland, unittest.TestCase):
     def test_converges_to_the_default_target_for_several_cell_sizes(self) -> None:
         # (cell w, cell h, overhead w, overhead h): plain cells, a window with a
         # menu bar above the grid, and large cells.
@@ -310,6 +339,156 @@ class EqualiseGridTests(unittest.TestCase):
         self.assertEqual(failing.returncode, 1)
         self.assertIn("lua form ->", failing.stderr)
         self.assertIn("legacy form (bogusdispatcher address:0xzzz) ->", failing.stderr)
+
+
+RUN_MATRIX = Path(__file__).resolve().parent / "run-matrix.sh"
+
+
+@unittest.skipIf(BASH is None or JQ is None, "needs bash and jq")
+class SeriesGeometryTests(FakeHyprland, unittest.TestCase):
+    """verify_series_geometry: what must match the terminal's first sample.
+
+    The records are captured through the fake hyprctl, so the whole chain from
+    Hyprland's client and monitor lists to the comparison is exercised.
+    """
+
+    # run-matrix.sh sources workloads.sh itself.
+    sourced = RUN_MATRIX
+
+    # The laptop run's two freminal samples: the first sample's position and
+    # the position of the one the old exact check rejected.
+    FIRST = {"at": "326 241"}
+    SECOND = {"at": "325 236"}
+
+    def sample(self, name: str, size: tuple[int, int], **placement: str) -> str:
+        """Bash that captures one sample into run dir NAME and verifies it."""
+        width, height = size
+        sets = "".join(
+            f'printf "%s\\n" "{value}" >"$STUB_DIR/{key}"\n'
+            for key, value in placement.items()
+        )
+        return (
+            f'printf "%s\\n" {width} >"$STUB_DIR/w"\n'
+            f'printf "%s\\n" {height} >"$STUB_DIR/h"\n'
+            f"{sets}"
+            f'mkdir -p "{self._directory.name}/{name}"\n'
+            f'parity_capture_geometry {ADDRESS} "{self._directory.name}/{name}"\n'
+            f'verify_series_geometry "{self._directory.name}/{name}" freminal\n'
+        )
+
+    def verify(self, script: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        return self.run_bash(
+            f'GEOMETRY_BASELINE_FILE="{self._directory.name}/geometry.tsv"\n'
+            f"{script}",
+            **extra,
+        )
+
+    def first_sample(self) -> str:
+        return self.sample(
+            "first", (1269, 676), monitor="0", workspace="6", scale0="1.5", **self.FIRST
+        )
+
+    def test_the_geometry_record_names_monitor_scale_workspace_position_and_size(
+        self,
+    ) -> None:
+        result = self.verify(self.first_sample())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = (Path(self._directory.name) / "first" / "hyprland-geometry.tsv").read_text()
+        self.assertEqual(record, "eDP-1\t1.5\t6\t326\t241\t1269\t676\n")
+
+    def test_equalise_mode_accepts_a_different_position_and_size_and_notes_it(
+        self,
+    ) -> None:
+        # The laptop's records: 326,241 1269x676 first, then 325,236 1270x687.
+        result = self.verify(
+            self.first_sample()
+            + self.sample("second", (1270, 687), monitor="0", workspace="6", scale0="1.5", **self.SECOND)
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        notes = [line for line in result.stdout.splitlines() if line.startswith("note:")]
+        self.assertEqual(len(notes), 1, result.stdout)
+        self.assertIn("freminal window differs from its first sample", notes[0])
+        self.assertIn("at 326,241 size 1269x676, now at 325,236 size 1270x687", notes[0])
+        # The second sample's own record is kept either way.
+        record = (Path(self._directory.name) / "second" / "hyprland-geometry.tsv").read_text()
+        self.assertEqual(record, "eDP-1\t1.5\t6\t325\t236\t1270\t687\n")
+
+    def test_equalise_mode_identical_records_print_no_note(self) -> None:
+        result = self.verify(
+            self.first_sample()
+            + self.sample("second", (1269, 676), monitor="0", workspace="6", scale0="1.5", **self.FIRST)
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("note:", result.stdout)
+
+    def test_equalise_mode_rejects_a_different_monitor(self) -> None:
+        result = self.verify(
+            self.first_sample()
+            + self.sample("second", (1270, 687), monitor="1", workspace="6", scale0="1.5", **self.SECOND)
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("monitor of freminal differs from its first sample (eDP-1, now DP-2)", result.stderr)
+
+    def test_equalise_mode_rejects_a_different_scale(self) -> None:
+        result = self.verify(
+            self.first_sample()
+            + self.sample("second", (1270, 687), monitor="0", workspace="6", scale0="1.25", **self.SECOND)
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("monitor scale of freminal differs from its first sample (1.5, now 1.25)", result.stderr)
+
+    def test_equalise_mode_rejects_a_different_workspace(self) -> None:
+        result = self.verify(
+            self.first_sample()
+            + self.sample("second", (1270, 687), monitor="0", workspace="7", scale0="1.5", **self.SECOND)
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("workspace of freminal differs from its first sample (6, now 7)", result.stderr)
+
+    def test_off_mode_rejects_a_one_pixel_difference(self) -> None:
+        result = self.verify(
+            self.first_sample()
+            + self.sample("second", (1270, 676), monitor="0", workspace="6", scale0="1.5", **self.FIRST),
+            PARITY_EQUAL_GRID="0",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("geometry of freminal differs from its first sample", result.stderr)
+        self.assertIn("expected: eDP-1\t1.5\t6\t326\t241\t1269\t676", result.stderr)
+        self.assertIn("actual:   eDP-1\t1.5\t6\t326\t241\t1270\t676", result.stderr)
+
+    def test_off_mode_accepts_identical_records(self) -> None:
+        result = self.verify(
+            self.first_sample()
+            + self.sample("second", (1269, 676), monitor="0", workspace="6", scale0="1.5", **self.FIRST),
+            PARITY_EQUAL_GRID="0",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_each_terminal_is_compared_with_its_own_first_sample(self) -> None:
+        # A different terminal may have a different size without any note.
+        second = self.sample("second", (1000, 600), monitor="0", workspace="6", scale0="1.5", **self.FIRST).replace(
+            "freminal", "ghostty"
+        )
+        result = self.verify(self.first_sample() + second)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("note:", result.stdout)
+
+    def test_the_record_fails_when_the_window_monitor_is_unknown(self) -> None:
+        result = self.verify(
+            self.sample("first", (1269, 676), monitor="9", workspace="6")
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("matches the window's monitor", result.stderr)
+
+    def test_the_comparison_is_pure_over_two_records_and_the_mode(self) -> None:
+        a = "eDP-1\\t1.5\\t6\\t326\\t241\\t1269\\t676"
+        b = "eDP-1\\t1.5\\t6\\t325\\t236\\t1270\\t687"
+        for mode, expected in (("equalise", 0), ("off", 1)):
+            with self.subTest(mode=mode):
+                result = self.run_bash(
+                    f"parity_geometry_compare {mode} \"$(printf '{a}')\" \"$(printf '{b}')\" freminal"
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
 
 
 @unittest.skipIf(BASH is None, "needs bash")
