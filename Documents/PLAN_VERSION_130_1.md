@@ -12722,6 +12722,14 @@ Adversarial review of `529b14cd..HEAD`; no blocking findings. Dispositions:
   and recorded here; the frameless pass (R1) and the per-function tests cover the behaviour.
 - R10 (nit) — stale search highlights after a reflow: 159.C4, fixed in this task.
 
+Follow-up review of `68b287fe` (trim) and `1bcdeb27` (fixtures), no blocking findings; all fixed
+in `828e3782`: R1/R2 every `build_snapshot` fixture settles its setup reflow by generation (no
+extra snapshot build; asserts an empty log), the pending-reflow row the one exception; R3 the
+ruling recorded above; R4 `reflow_log.rs` module doc; R5 `ReflowLog::is_empty` test; R6
+`reflow_latest` invariant documented and `debug_assert!`ed; R7 DESIGN_DECISIONS wording and
+figures; R8 row-addressing skill wrap and gap rule; R9 assert exactness, group headers, doc
+wrap.
+
 #### Release-notes material (Task 159)
 
 Collected for the final PR description (there is no release-notes file):
