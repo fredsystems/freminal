@@ -12784,3 +12784,10 @@ After every v0.13.1 task has merged into `v0.13.1-conformance` and that branch h
    binary or only dev and `xtask` dependencies. Optional: a step that tries `cargo update -p` for
    each affected crate and reports whether that alone clears the check. Issue #603's body is the
    example of what it produces today. `ci-workflow-setup` applies.
+
+**The `v0.13.1-conformance` to `main` pull request** (maintainer instruction, 2026-12-08) names
+every issue this version addresses with a closing keyword, so each closes on merge:
+`Closes #570` (Task 155), `Closes #592` (Task 153), `Closes #593` (Task 154) and `Closes #603`
+(the dependency bump). Re-check the open issue list when the pull request is written, for any
+issue added since. Issue #380 (kitty lock keys) stays open: the lock-state bits remain blocked
+upstream.
