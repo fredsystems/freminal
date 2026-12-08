@@ -11680,6 +11680,38 @@ Scope: no source change.
 
 Recorded in the done note. Needs the orchestrator's GO.
 
+**Done (2026-12-08).** Both baselines were captured at `7e2e1f8f` (Task 159 merged), on a quiet
+machine (PSI 0.14, 96% idle).
+
+Criterion baseline `before_156p2`: 33 benchmarks, log in `target/bench156/before_156p2.log`.
+The anchors are:
+
+| Benchmark                                               | Time     |
+| ------------------------------------------------------- | -------- |
+| `shaping_ligatures/shape_visible_cache_hit`             | 3.31 µs  |
+| `shaping_ligatures/shape_visible_partial_dirty_200x50`  | 20.45 µs |
+| `shaping_crossframe/shape_visible_identical_redraw`     | 8.53 µs  |
+| `shaping_crossframe/shape_visible_scroll_by_one_line`   | 195.6 µs |
+| `hidden_sizing/steady/16x4`                             | 1.439 µs |
+| `bench_idle_compaction_tick/compact/1024`               | 1.539 ms |
+| `bench_idle_compression_tick/compress/4096`             | 5.12 ms  |
+| `bench_sustained_output_at_capacity/seq_200_burst`      | 25.86 µs |
+| `render_terminal_text/feed_data_incremental/1000_lines` | 1.219 ms |
+| `damage_decision/bounded_row_and_cursor_move`           | 42.3 ns  |
+
+Steady harness, run unattended (`capture-steady.sh --unattended`, script `d53cd036`,
+3 x 30 s, all grids 31x124; quiet before and after, runner exit 0). Result in
+`target/bench156/steady-baseline-156p2.txt`. Medians:
+
+| Workload     | freminal ms/s | WezTerm ms/s | Ghostty ms/s | wakeups/s (fr / Wez) | frames/s (fr / Wez) |
+| ------------ | ------------- | ------------ | ------------ | -------------------- | ------------------- |
+| idle-steady  | 0.055         | 0.049        | 1.588        | 2.1 / 1.9            | 0 / 0               |
+| btop-default | 1.886         | 2.416        | 2.697        | 32.3 / 18.2          | 1.87 / 2.67         |
+| htop         | 1.350         | 1.361        | 2.416        | 20.7 / 15.9          | 0.67 / 0.63         |
+| watch        | 1.685         | 0.983        | 2.102        | 39.8 / 17.7          | 2.0 / 2.0           |
+| status-line  | 1.705         | 1.111        | 2.445        | 40.2 / 17.9          | 2.0 / 2.0           |
+| spinner      | 5.484         | 2.379        | 5.999        | 194.0 / 81.4         | 10.2 / 9.9          |
+
 #### 156.7 — P1: no follow-up repaint for a new snapshot
 
 - **Scope:** `freminal/src/gui/app_impl.rs` (the per-pane repaint-delay block around
@@ -13081,25 +13113,25 @@ Same benches as 159.0 on the branch; the `freminal-row-addressing` skill text an
 quiet-checked), then an interleaved base (`529b14cd`, `git archive`, own target dir) / head
 (`68b287fe`) re-measure, two passes, base and head alternating:
 
-| Benchmark | Before | After | Change |
-| --- | --- | --- | --- |
-| `bench_build_snapshot/build_snapshot_80x24_clean` | 105.0 ns | 113.2 ns | +7.9% / +8.2% |
-| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_clean` | 105.1 ns | 113.1 ns | +7.7% / +9.5% |
-| `bench_build_snapshot_command_blocks/clean/0` | 106.5 ns | 116.2 ns | +9.1% / +6.7% |
-| `bench_build_snapshot_command_blocks/clean/500` | 149.7 ns | 156.5 ns | +4.6% / +6.6% |
-| `bench_build_snapshot_command_blocks/clean/10000` | 770.5 ns | 795.3 ns | +3.2% / +7.1% |
-| `bench_build_snapshot_images/clean/0` | 107.3 ns | 116.6 ns | +8.7% / +5.2% |
-| `bench_build_snapshot_images/clean/8` | 210.8 ns | 219.6 ns | +4.2% / +4.5% |
-| `bench_build_snapshot_images/clean/64` | 582.6 ns | 582.5 ns | 0.0% / +0.3% |
-| `buffer_resize/shrink_height/20` | 1.944 ms | 1.889 ms | −2.8% / −1.9% |
-| `buffer_resize/reflow_width_emoji_zwj_flags/40` | 2.435 ms | 2.439 ms | +0.2% / 0.0% |
-| other `buffer_resize` IDs | | | −3.0% to +3.6% |
-| dirty / partial-dirty `bench_build_snapshot*` | | | −5.3% to +3.5% (saved baseline) |
-| `render_terminal_text_snapshot`, `_arcswap` | | | not significant (saved baseline) |
-| `damage_decision` (12 IDs) | | | −2.1% to +5.0% / +2.7% (`drain_window_commands_steady`) |
-| `hidden_sizing` steady / drag / active_grid | | | +4.4% / +0.5% at most |
-| `reflow_full_depth` (9 IDs) | | | −5.6% to +7.3%, no ID over 5% in both passes |
-| `hidden_sizing/follow_reflows/steady/16x4` (new) | — | 864.7 ns | 64 panes, 13.5 ns each |
+| Benchmark                                                            | Before   | After    | Change                                                  |
+| -------------------------------------------------------------------- | -------- | -------- | ------------------------------------------------------- |
+| `bench_build_snapshot/build_snapshot_80x24_clean`                    | 105.0 ns | 113.2 ns | +7.9% / +8.2%                                           |
+| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_clean` | 105.1 ns | 113.1 ns | +7.7% / +9.5%                                           |
+| `bench_build_snapshot_command_blocks/clean/0`                        | 106.5 ns | 116.2 ns | +9.1% / +6.7%                                           |
+| `bench_build_snapshot_command_blocks/clean/500`                      | 149.7 ns | 156.5 ns | +4.6% / +6.6%                                           |
+| `bench_build_snapshot_command_blocks/clean/10000`                    | 770.5 ns | 795.3 ns | +3.2% / +7.1%                                           |
+| `bench_build_snapshot_images/clean/0`                                | 107.3 ns | 116.6 ns | +8.7% / +5.2%                                           |
+| `bench_build_snapshot_images/clean/8`                                | 210.8 ns | 219.6 ns | +4.2% / +4.5%                                           |
+| `bench_build_snapshot_images/clean/64`                               | 582.6 ns | 582.5 ns | 0.0% / +0.3%                                            |
+| `buffer_resize/shrink_height/20`                                     | 1.944 ms | 1.889 ms | −2.8% / −1.9%                                           |
+| `buffer_resize/reflow_width_emoji_zwj_flags/40`                      | 2.435 ms | 2.439 ms | +0.2% / 0.0%                                            |
+| other `buffer_resize` IDs                                            |          |          | −3.0% to +3.6%                                          |
+| dirty / partial-dirty `bench_build_snapshot*`                        |          |          | −5.3% to +3.5% (saved baseline)                         |
+| `render_terminal_text_snapshot`, `_arcswap`                          |          |          | not significant (saved baseline)                        |
+| `damage_decision` (12 IDs)                                           |          |          | −2.1% to +5.0% / +2.7% (`drain_window_commands_steady`) |
+| `hidden_sizing` steady / drag / active_grid                          |          |          | +4.4% / +0.5% at most                                   |
+| `reflow_full_depth` (9 IDs)                                          |          |          | −5.6% to +7.3%, no ID over 5% in both passes            |
+| `hidden_sizing/follow_reflows/steady/16x4` (new)                     | —        | 864.7 ns | 64 panes, 13.5 ns each                                  |
 
 - The two `buffer_resize` rows over 5% against the morning's saved baseline do not reproduce
   interleaved against a base build: drift, not this branch.
