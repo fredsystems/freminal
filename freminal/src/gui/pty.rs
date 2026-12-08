@@ -168,7 +168,8 @@ fn send_clipboard_reply(clipboard_tx: &crossbeam_channel::Sender<String>, text: 
 ///   change — the echo arrives later via `pty_read_rx`, which requests its own
 ///   repaint); `HostCapabilitiesChange` (updates a handler field no snapshot
 ///   carries); `Reply` (a GUI-originated reply serialised to the child fd; no
-///   emulator state change).
+///   emulator state change); `ReflowApplied` (prunes the reflow log, which
+///   nothing on screen depends on).
 /// - `Repaint`: `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ThemeModeUpdate`, `ClearScrollback` (all mutate
 ///   snapshot-visible state), and `RequestSearchBuffer` / `ExtractSelection`
@@ -200,6 +201,8 @@ enum InputOutcome {
 ///   carries; it only changes how later protocol queries are answered.
 /// - `Reply`: a GUI-originated reply written to the child fd; no emulator
 ///   state change, nothing for the GUI to render.
+/// - `ReflowApplied`: prunes the reflow log, which no pixel depends on; the
+///   GUI has already applied what it acknowledges.
 ///
 /// `true` (repaint needed):
 /// - `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
@@ -216,7 +219,8 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         InputEvent::Key(_)
         | InputEvent::FocusChange(_)
         | InputEvent::HostCapabilitiesChange(_)
-        | InputEvent::Reply(_) => false,
+        | InputEvent::Reply(_)
+        | InputEvent::ReflowApplied(_) => false,
         InputEvent::Resize(..)
         | InputEvent::ScrollOffset { .. }
         | InputEvent::ThemeChange(_)
@@ -1533,16 +1537,25 @@ fn spawn_pty_consumer_thread(
                             start_col,
                             end_row,
                             end_col,
+                            reflow,
                             is_block,
                         } => {
                             // Read-only extraction. The reply is sent first, then
                             // the trailing `post_event` wakes the GUI
                             // (classified Repaint), so the frame that wake
-                            // causes finds the reply already waiting.
-                            let text = emulator.extract_selection_text(
-                                start_row, start_col, end_row, end_col, is_block,
+                            // causes finds the reply already waiting. The rows
+                            // are carried through any reflow that landed after
+                            // the GUI numbered them.
+                            let text = emulator.extract_selection_text_since(
+                                reflow, start_row, start_col, end_row, end_col, is_block,
                             );
                             send_clipboard_reply(clipboard_tx, text);
+                        }
+                        InputEvent::ReflowApplied(generation) => {
+                            // Emulator bookkeeping, not a child write, so it is
+                            // handled even once the child has ended (the guard
+                            // arm above names only the child-bound events).
+                            emulator.acknowledge_reflow(generation);
                         }
                         InputEvent::RequestSearchBuffer => {
                             // Read-only, BUT the GUI POLLS `search_buffer_rx` on a
@@ -1919,6 +1932,7 @@ mod tests {
         Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
     };
     use freminal_common::pty_write::PtyWrite;
+    use freminal_terminal_emulator::ReflowGeneration;
     use freminal_terminal_emulator::io::{GuiReply, WindowStateReport};
 
     /// Helper: build a fresh `CommandBlock` with the given fid.
@@ -2226,8 +2240,13 @@ mod tests {
             start_col: 0,
             end_row: RowNumber::new(1),
             end_col: 1,
+            reflow: ReflowGeneration::ZERO,
             is_block: false,
         }));
+        // ReflowApplied only prunes the reflow log; nothing visible changes.
+        assert!(!input_event_needs_repaint(&InputEvent::ReflowApplied(
+            ReflowGeneration::ZERO.next()
+        )));
         assert!(input_event_needs_repaint(&InputEvent::AutoDetectUrls(true)));
         assert!(input_event_needs_repaint(&InputEvent::ClearScrollback));
         assert!(input_event_needs_repaint(&InputEvent::CursorConfigChange(
@@ -2695,6 +2714,72 @@ mod tests {
             h.pty_dead_rx.try_recv().is_err(),
             "the pane is not closed by a dropped key"
         );
+    }
+
+    /// Wait until the published snapshot satisfies `done`, returning it.
+    fn wait_for_snapshot(
+        h: &ExitHarness,
+        done: impl Fn(&TerminalSnapshot) -> bool,
+    ) -> Arc<TerminalSnapshot> {
+        let deadline = std::time::Instant::now() + EXIT_WAIT;
+        loop {
+            let snap = h.arc_swap.load_full();
+            if done(&snap) {
+                return snap;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the expected snapshot was never published"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Feed a line wider than 40 columns at 80 columns, then narrow the pane
+    /// to 40, and return the snapshot that carries the resulting reflow.
+    fn reflowed_snapshot(h: &ExitHarness) -> Arc<TerminalSnapshot> {
+        h.input_tx.send(resize(80)).unwrap();
+        h.pty_read_tx
+            .send(pty_read(&format!("{}\r\n", "x".repeat(60))))
+            .unwrap();
+        h.input_tx.send(resize(40)).unwrap();
+        wait_for_snapshot(h, |snap| snap.reflow_log.latest() > ReflowGeneration::ZERO)
+    }
+
+    /// The GUI's acknowledgement reaches the emulator and the snapshot the
+    /// thread publishes next no longer carries the reflows it covers.
+    #[test]
+    fn reflow_applied_prunes_the_published_reflow_log() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        let reflowed = reflowed_snapshot(&h);
+        let latest = reflowed.reflow_log.latest();
+        assert!(
+            reflowed.reflow_log.entries().len() > 0,
+            "the reflow is in the log until it is acknowledged"
+        );
+
+        h.input_tx.send(InputEvent::ReflowApplied(latest)).unwrap();
+        let pruned = wait_for_snapshot(&h, |snap| snap.reflow_log.entries().len() == 0);
+        assert_eq!(
+            pruned.reflow_log.latest(),
+            latest,
+            "acknowledging does not move the latest generation"
+        );
+    }
+
+    /// The acknowledgement is emulator bookkeeping, so a held pane (whose
+    /// child has ended) still applies it.
+    #[test]
+    fn reflow_applied_is_handled_after_the_child_has_ended() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        let reflowed = reflowed_snapshot(&h);
+        let latest = reflowed.reflow_log.latest();
+
+        h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+
+        h.input_tx.send(InputEvent::ReflowApplied(latest)).unwrap();
+        wait_for_snapshot(&h, |snap| snap.reflow_log.entries().len() == 0);
     }
 
     /// A held pane drains the child's output, shows the status line in the

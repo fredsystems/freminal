@@ -496,6 +496,7 @@ impl super::FreminalGui {
                     start_col: start.col,
                     end_row: end.row,
                     end_col: end.col,
+                    reflow: pane.arc_swap.load().reflow_log.latest(),
                     is_block: pane.view_state.selection.is_block,
                 }) {
                     error!("Menu Copy: failed to send ExtractSelection to PTY: {e}");

@@ -78,6 +78,7 @@ use crate::error::InterfaceError;
 use crate::io::pane_spawn_env::ResolvedProgram;
 use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue};
 use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite};
+use crate::reflow_log::{ReflowGeneration, ReflowSince};
 use crate::snapshot::TerminalSnapshot;
 use crate::state::{TerminalSections, internal::TerminalState};
 use crate::terminal_handler::PtyResizeSend;
@@ -572,6 +573,52 @@ impl TerminalEmulator {
         } else {
             buf.extract_text(start_row, start_col, end_row, end_col)
         }
+    }
+
+    /// Extract text for a selection whose rows are numbered as of the reflow
+    /// generation `reflow`.
+    ///
+    /// A width-changing resize renumbers every row, so a request formed before
+    /// one names different text afterwards. When `reflow` is current this is
+    /// [`Self::extract_selection_text`]. When later reflows are still in the
+    /// log, both corners are carried through each of them in order, and the
+    /// text between the translated corners is extracted. If a corner's text no
+    /// longer exists, or the log no longer reaches back to `reflow` (so the
+    /// request no longer names known text), the result is the empty string.
+    #[must_use]
+    pub fn extract_selection_text_since(
+        &self,
+        reflow: ReflowGeneration,
+        start_row: RowNumber,
+        start_col: usize,
+        end_row: RowNumber,
+        end_col: usize,
+        is_block: bool,
+    ) -> String {
+        match self.internal.handler.reflow_log().since(reflow) {
+            ReflowSince::Current => {
+                self.extract_selection_text(start_row, start_col, end_row, end_col, is_block)
+            }
+            ReflowSince::Stages(stages) => {
+                let carry = |row: RowNumber, col: usize| {
+                    stages
+                        .iter()
+                        .try_fold((row, col), |(row, col), stage| stage.map_cell(row, col))
+                };
+                match (carry(start_row, start_col), carry(end_row, end_col)) {
+                    (Some((start_row, start_col)), Some((end_row, end_col))) => self
+                        .extract_selection_text(start_row, start_col, end_row, end_col, is_block),
+                    _ => String::new(),
+                }
+            }
+            ReflowSince::Gap => String::new(),
+        }
+    }
+
+    /// The GUI has translated its row anchors through every reflow up to and
+    /// including `generation`: drop those entries from the reflow log.
+    pub fn acknowledge_reflow(&mut self, generation: ReflowGeneration) {
+        self.internal.handler.acknowledge_reflow(generation);
     }
 
     /// Process a chunk of raw PTY bytes.

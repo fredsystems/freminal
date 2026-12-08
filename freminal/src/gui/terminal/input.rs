@@ -542,6 +542,7 @@ fn request_output_range_copy(
         start_col: 0,
         end_row: snap.row_number_at(end_row),
         end_col,
+        reflow: snap.reflow_log.latest(),
         is_block: false,
     }) {
         Ok(()) => view_state.copy_request.begin(
@@ -589,6 +590,7 @@ pub(super) fn dispatch_binding_action(
                 start_col: start.col,
                 end_row: end.row,
                 end_col: end.col,
+                reflow: snap.reflow_log.latest(),
                 is_block: view_state.selection.is_block,
             }) {
                 error!("Failed to send ExtractSelection to PTY consumer: {e}");
@@ -5118,6 +5120,7 @@ mod logical_row_seam_tests {
                         end_row,
                         end_col: 6,
                         is_block: false,
+                        ..
                     }] if *start_row == RowNumber::new(105) && *end_row == RowNumber::new(107)
                 ),
                 "base {base}: unexpected request {sent:?}"

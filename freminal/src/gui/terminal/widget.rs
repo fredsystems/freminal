@@ -1235,6 +1235,7 @@ fn dispatch_context_menu_action(
                 start_col: start.col,
                 end_row: end.row,
                 end_col: end.col,
+                reflow: snap.reflow_log.latest(),
                 is_block: view_state.selection.is_block,
             }) {
                 error!("Context menu: failed to send ExtractSelection: {e}");
@@ -1280,6 +1281,7 @@ fn dispatch_context_menu_action(
                 start_col: 0,
                 end_row,
                 end_col,
+                reflow: snap.reflow_log.latest(),
                 is_block: false,
             }) {
                 error!("Context menu Copy Command Output: failed to send ExtractSelection: {e}");

@@ -12485,7 +12485,14 @@ tests. What: `InputEvent::ReflowApplied(ReflowGeneration)` prunes the log (no re
 `ExtractSelection` gains `reflow: ReflowGeneration` and the PTY thread maps its cells through
 the stages after it before extracting (a gap extracts nothing: the request no longer names
 known text).
-Deliverable: tests for pruning and for a copy request formed before a reflow.
+Deliverable: tests for pruning and for a copy request formed before a reflow. Until 159.3 the
+GUI senders tag a request with the generation of the snapshot they hold; 159.3 switches them to
+the pane's applied generation.
+
+**Done (2026-12-08).** `InputEvent::ReflowApplied` (NoRepaint, handled after the child ends),
+`ExtractSelection.reflow`, `TerminalEmulator::extract_selection_text_since`; emulator and
+PTY-loop tests. The 159.1 narrowing test was found to check a column shared by neighbouring
+lines and now locates line 42 by its text. Surfaced 159.C1 and 159.C2.
 
 #### 159.3 — GUI anchors follow the log
 
@@ -12523,6 +12530,31 @@ What: destinations other than the source are kept only when `life == PaneLife::R
 Deliverable: tests that a held destination receives no key and no paste, running ones are
 unaffected, a held source still closes and sends nothing; the existing
 `a_held_broadcast_destination_is_not_gated_by_a_paste_into_another_pane` is rewritten.
+
+#### 159.C1 — Block selection is a bare `bool` across the input channel
+
+Surface: 159.2 recon. `SelectionState::is_block` (`freminal/src/gui/view_state.rs`) and
+`InputEvent::ExtractSelection { is_block: bool }` carry the selection shape across the GUI→PTY
+channel as a bare `bool`, against `freminal-state-representation`. Impact: readability and
+bool-parameter call sites (`extract_selection_text(.., is_block)`); no behaviour bug. Scope of
+fix: a `SelectionShape { Linear, Block }` enum (in `freminal-common` if the emulator needs it,
+else the emulator's `io` module), used by `SelectionState`, `ExtractSelection` and the
+extraction methods; about 125 mechanical sites. Verification: the suite and clippy; no `bool`
+left for the shape. Scheduled: this task, after 159.7 and before 159.8.
+
+#### 159.C2 — Copying a soft-wrapped line inserts a newline at each wrap
+
+Surface: 159.2 implementer report. `Buffer::extract_text` (`freminal-buffer/src/buffer/flatten.rs`)
+joins every pair of rows with `'\n'`, including a row that continues its predecessor
+(`RowOrigin::SoftWrap`), so a copied long line comes back broken at the terminal width. xterm,
+kitty and WezTerm join wrapped rows without a newline. Impact: user-visible copy output; the
+reflow translation of 159.2/159.3 is unaffected (it maps cells, not text). Scope of fix:
+`extract_text` (and `extract_block_text` keeps its per-row newlines: a block is rectangular);
+tests in the buffer crate. Approach: emit `'\n'` between rows only when the next row is not a
+soft-wrap continuation of the current one; trailing-space trimming applies only at a hard line
+end. Verification: buffer tests for a wrapped line, a hard break, and a wrapped line ending in
+spaces; the existing copy tests. Scheduled: this task, after 159.C1 (it changes copy output,
+so the orchestrator may re-schedule it).
 
 #### 159.8 — Final review and branch checks
 

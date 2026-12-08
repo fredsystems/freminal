@@ -369,6 +369,18 @@ mod tests {
         emu
     }
 
+    /// The row holding the first piece of fixture line 42, found by its text.
+    ///
+    /// Not row 42: the emulator starts as a 100-row grid and the first resize
+    /// reflows it, which advances the row base to 1, so line `n` sits at row
+    /// `n + 1`. Searching by text keeps the tests independent of that offset.
+    fn row_of_line_42(emu: &TerminalEmulator) -> RowNumber {
+        (0..300)
+            .map(RowNumber::new)
+            .find(|&row| emu.extract_selection_text(row, 0, row, 3, false) == "L042")
+            .unwrap_or(RowNumber::ZERO)
+    }
+
     /// The single reflow `snapshot`'s log holds beyond `applied`.
     fn only_stage_since(snapshot: &TerminalSnapshot, applied: ReflowGeneration) -> &ReflowRemap {
         let ReflowSince::Stages(stages) = snapshot.reflow_log.since(applied) else {
@@ -388,33 +400,48 @@ mod tests {
         let mut emu = emulator_with_lines(40);
         let before = emu.build_snapshot().reflow_log.latest();
 
-        // Line 42 is the 43rd row; its column 30 holds `ALPHABET[26]`.
-        let old_row = RowNumber::new(42);
-        let old_col = 30;
-        let expected = fixture_line(42)
-            .chars()
-            .nth(old_col)
-            .map(String::from)
-            .unwrap_or_default();
-        assert_eq!(cell_text(&emu, old_row, old_col), expected, "fixture");
+        // Column 3 holds the last digit of the line number, so it differs
+        // between neighbouring lines; column 30 is in the part that wraps.
+        let old_row = row_of_line_42(&emu);
+        let expected = |col: usize| {
+            fixture_line(42)
+                .chars()
+                .nth(col)
+                .map(String::from)
+                .unwrap_or_default()
+        };
+        assert_eq!(expected(3), "2", "fixture");
+        assert_eq!(cell_text(&emu, old_row, 3), "2", "fixture");
+        assert_eq!(cell_text(&emu, old_row, 30), expected(30), "fixture");
 
         emu.handle_resize_event(20, 10, 8, 16);
         let snapshot = emu.build_snapshot();
         assert_eq!(snapshot.reflow_log.latest(), before.next());
         let stage = only_stage_since(&snapshot, before);
 
-        let (new_row, new_col) = stage
-            .map_cell(old_row, old_col)
+        let (digit_row, digit_col) = stage
+            .map_cell(old_row, 3)
             .unwrap_or((RowNumber::ZERO, usize::MAX));
-        assert_ne!(
-            new_row, old_row,
-            "the narrower terminal re-wrapped the line"
+        assert_eq!(digit_col, 3, "the first piece keeps its columns");
+        assert_eq!(
+            cell_text(&emu, digit_row, digit_col),
+            "2",
+            "the mapping landed on line 42, not its neighbour"
+        );
+
+        let (new_row, new_col) = stage
+            .map_cell(old_row, 30)
+            .unwrap_or((RowNumber::ZERO, usize::MAX));
+        assert_eq!(
+            new_row,
+            digit_row.saturating_add(1),
+            "column 30 moved to the second piece"
         );
         assert_eq!(
             new_col, 10,
             "column 30 is the 11th cell of the second piece"
         );
-        assert_eq!(cell_text(&emu, new_row, new_col), expected);
+        assert_eq!(cell_text(&emu, new_row, new_col), expected(30));
     }
 
     #[test]
@@ -424,10 +451,7 @@ mod tests {
 
         // At 20 columns line 42 is two rows; column 5 of the second piece is
         // column 25 of the line.
-        let first_piece = (0..300)
-            .map(RowNumber::new)
-            .find(|&row| emu.extract_selection_text(row, 0, row, 3, false) == "L042")
-            .unwrap_or(RowNumber::ZERO);
+        let first_piece = row_of_line_42(&emu);
         let old_row = first_piece.saturating_add(1);
         let old_col = 5;
         let expected = fixture_line(42)
@@ -447,6 +471,11 @@ mod tests {
             .unwrap_or((RowNumber::ZERO, usize::MAX));
         assert_eq!(new_col, 25, "the line is one row again");
         assert_eq!(cell_text(&emu, new_row, new_col), expected);
+        assert_eq!(
+            emu.extract_selection_text(new_row, 0, new_row, 3, false),
+            "L042",
+            "the mapping landed on line 42, not its neighbour"
+        );
     }
 
     #[test]
@@ -559,6 +588,132 @@ mod tests {
         assert_eq!(
             both.reflow_log.entries().len(),
             initial.reflow_log.entries().len() + 2
+        );
+    }
+
+    // ── Copy requests that outlive a reflow ─────────────────────────────────
+
+    /// The whole of fixture line 42 in the 40-column fixture, as a request
+    /// formed before a reflow names it: `row`, columns 0 to 35.
+    fn line_42_request(emu: &TerminalEmulator, reflow: ReflowGeneration, row: RowNumber) -> String {
+        emu.extract_selection_text_since(reflow, row, 0, row, 35, false)
+    }
+
+    #[test]
+    fn a_request_tagged_before_a_narrowing_reflow_still_extracts_its_text() {
+        let mut emu = emulator_with_lines(40);
+        let before = emu.build_snapshot().reflow_log.latest();
+        let row = row_of_line_42(&emu);
+        assert_eq!(
+            line_42_request(&emu, before, row),
+            fixture_line(42),
+            "fixture"
+        );
+
+        emu.handle_resize_event(20, 10, 8, 16);
+
+        let text = line_42_request(&emu, before, row);
+        // The line is two rows now; whether the extraction marks the wrap is
+        // not what is under test.
+        assert_eq!(
+            text.replace('\n', ""),
+            fixture_line(42),
+            "the old row numbers are carried through the reflow"
+        );
+    }
+
+    #[test]
+    fn the_generation_tag_decides_whether_a_request_is_translated() {
+        let mut emu = emulator_with_lines(40);
+        let before = emu.build_snapshot().reflow_log.latest();
+        let row = row_of_line_42(&emu);
+        emu.handle_resize_event(20, 10, 8, 16);
+        let after = emu.build_snapshot().reflow_log.latest();
+        assert!(after > before);
+
+        // The same row numbers tagged as already current are taken at face
+        // value, which at 20 columns is a different piece of text.
+        assert_eq!(
+            line_42_request(&emu, after, row),
+            emu.extract_selection_text(row, 0, row, 35, false),
+            "a current tag is the plain extraction"
+        );
+        assert_ne!(
+            line_42_request(&emu, after, row).replace('\n', ""),
+            fixture_line(42)
+        );
+        assert_eq!(
+            line_42_request(&emu, before, row).replace('\n', ""),
+            fixture_line(42)
+        );
+    }
+
+    #[test]
+    fn a_request_older_than_the_log_extracts_nothing() {
+        let mut emu = emulator_with_lines(40);
+        let before = emu.build_snapshot().reflow_log.latest();
+        let row = row_of_line_42(&emu);
+        for i in 0..=MAX_REFLOW_LOG_ENTRIES {
+            emu.handle_resize_event(20 + (i % 2) * 10, 10, 8, 16);
+        }
+        let snapshot = emu.build_snapshot();
+        assert!(matches!(
+            snapshot.reflow_log.since(before),
+            ReflowSince::Gap
+        ));
+
+        assert_eq!(line_42_request(&emu, before, row), "");
+    }
+
+    #[test]
+    fn a_request_older_than_a_full_reset_extracts_nothing() {
+        let mut emu = emulator_with_lines(40);
+        let before = emu.build_snapshot().reflow_log.latest();
+        let row = row_of_line_42(&emu);
+        emu.handle_incoming_data(b"\x1bc");
+
+        assert_eq!(line_42_request(&emu, before, row), "");
+    }
+
+    #[test]
+    fn a_request_whose_corner_no_longer_exists_extracts_nothing() {
+        let mut emu = emulator_with_lines(40);
+        let before = emu.build_snapshot().reflow_log.latest();
+        let row = row_of_line_42(&emu);
+        // The end row is past the last row of the buffer.
+        let past_the_end = RowNumber::new(5_000);
+        assert!(
+            !emu.extract_selection_text_since(before, row, 0, past_the_end, 35, false)
+                .is_empty(),
+            "fixture: an unreflowed request clamps to the buffer"
+        );
+
+        emu.handle_resize_event(20, 10, 8, 16);
+
+        assert_eq!(
+            emu.extract_selection_text_since(before, row, 0, past_the_end, 35, false),
+            ""
+        );
+    }
+
+    #[test]
+    fn a_block_request_is_carried_through_a_widening_reflow() {
+        let mut emu = emulator_with_lines(20);
+        let before = emu.build_snapshot().reflow_log.latest();
+        // At 20 columns line 42 is two rows; its first piece starts with `L042`.
+        let first_piece = row_of_line_42(&emu);
+        let request = |emu: &TerminalEmulator, reflow| {
+            emu.extract_selection_text_since(reflow, first_piece, 0, first_piece, 3, true)
+        };
+        assert_eq!(request(&emu, before), "L042", "fixture");
+
+        emu.handle_resize_event(40, 10, 8, 16);
+
+        assert_eq!(request(&emu, before), "L042");
+        assert_ne!(
+            emu.extract_selection_text(first_piece, 0, first_piece, 3, true),
+            "L042",
+            "the untranslated numbers name other text after the reflow"
         );
     }
 
