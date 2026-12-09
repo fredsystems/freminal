@@ -13170,7 +13170,15 @@ scheduled.
     - `sync` reports a Hidden to Shown change, which requests a follow-up frame;
     - the module doc is corrected.
   - **Verification:** a regression test, plus `cargo xtask test` and clippy.
-  - **Scheduled:** this task, before the final report.
+  - **Done (`7584c8db`).** `publish_then_resolve_wake` stores the snapshot before the
+    visibility read. `sync_and_owe_follow_up` runs at four points: after the first
+    `process_dead_panes`, before the pane loop, at the end of `update()`, and in the
+    frameless pass. It requests a follow-up frame when it reveals a pane. Both sides of the
+    cell are `SeqCst`. Seven tests, three of them confirmed by mutation.
+    - **Gate (quiet):** every render-loop and `hidden_sizing` row is within 5% of
+      `before_156p2`.
+    - **Borderline row:** `hidden_sizing/follow_reflows/steady/16x4` read +4.97%. Alternated
+      runs read 859-863 ns at baseline against 859-868 ns at head, so it is noise.
 - **156.C19 — the fd-passing probe's tests depend on the host (review R3, R11).**
   - **Tests:** `probe_on_a_healthy_system_delivers_the_descriptor` fails on a host at the
     in-flight limit, and the errno classification is untested.
