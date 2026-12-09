@@ -388,6 +388,7 @@ impl WindowFixture {
         let start = win.begin_chrome_snapshot(
             self.config.tab_title.policy,
             &self.config.tab_title.separator,
+            chrome_damage::PasswordIndicator::from_config(self.config.security.password_indicator),
         );
         let signals = super::stage_chrome_frame(
             win,
@@ -1047,7 +1048,7 @@ mod tests {
     //! Each timed method must return exactly what the real code returns for
     //! the same state, so the seam cannot drift from production.
     use super::*;
-    use crate::gui::chrome_damage::{ChromeLayoutSample, TabBarSample};
+    use crate::gui::chrome_damage::{ChromeLayoutSample, PasswordIndicator, TabBarSample};
     use crate::gui::pane_grid::tab_pane_grids;
     use crate::gui::test_support::gui_with_windows;
     use freminal_windowing::{App, PointerMotionPositions, WindowId};
@@ -1126,6 +1127,7 @@ mod tests {
                 &win.tabs,
                 fixture.config.tab_title.policy,
                 &fixture.config.tab_title.separator,
+                PasswordIndicator::from_config(fixture.config.security.password_indicator),
             ),
             ChromeLayoutSample::of(
                 win.published.chrome_head_rects(),

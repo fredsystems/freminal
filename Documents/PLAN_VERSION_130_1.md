@@ -12842,6 +12842,15 @@ scheduled.
   - **Verification:** a test that toggling a tab's `echo_off` changes the sample and yields
     chrome damage; the existing chrome-damage tests stay green.
   - **Scheduled:** within Task 156, before 156.18.
+  - **Done (2026-12-09).**
+    - **Sample:** `TabBarSample::tab_locks: Vec<EchoState>`, filled through
+      `TabBarSample::lock_of(tab, PasswordIndicator)`, the single definition the tab bar now
+      also draws from (`menu.rs`). It is `Normal`, without reading the atomic, when
+      `password_indicator` is off.
+    - **Damage:** a lock change folds into `tab_title_changed`, a bounded tab-bar label
+      change, not a global one.
+    - **Tests:** 5 new, covering the sample, the diff, any-tab staging, the indicator off,
+      and the frame that draws the lock presenting. Three mutations fail them.
 - **156.C13 — a `Full` history entry with an unrepresentable size is dropped from the
   redraw box.**
   - **Surface:** the 156.14 review (2026-12-09).

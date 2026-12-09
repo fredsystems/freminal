@@ -9,10 +9,13 @@ use freminal_common::keybindings::KeyAction;
 use tracing::debug;
 
 use super::TabBarAction;
-use super::chrome_damage::{RecordingDot, TabActivity, TabBellDot};
+use super::chrome_damage::{
+    PasswordIndicator, RecordingDot, TabActivity, TabBarSample, TabBellDot,
+};
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::tabs::Tab;
+use super::terminal::cursor_appearance::EchoState;
 use super::window::PerWindowState;
 
 /// The zoom entries of the "Window" menu, in menu order. Each one is the
@@ -687,10 +690,10 @@ impl super::FreminalGui {
                     continue;
                 };
 
-                let is_echo_off = self.config.security.password_indicator
-                    && tab
-                        .active_pane()
-                        .is_some_and(|p| p.echo_off.load(std::sync::atomic::Ordering::Relaxed));
+                let is_echo_off = TabBarSample::lock_of(
+                    tab,
+                    PasswordIndicator::from_config(self.config.security.password_indicator),
+                ) == EchoState::EchoOff;
 
                 let is_renaming = renaming == Some(tab.id);
                 let is_being_dragged = win.dragging_tab == Some(orig_idx);

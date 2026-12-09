@@ -2361,6 +2361,7 @@ impl freminal_windowing::App for FreminalGui {
         let chrome_snapshot = win.begin_chrome_snapshot(
             self.config.tab_title.policy,
             &self.config.tab_title.separator,
+            chrome_damage::PasswordIndicator::from_config(self.config.security.password_indicator),
         );
 
         // Tab bar: shown when multiple tabs are open, or when the
@@ -2540,6 +2541,9 @@ impl freminal_windowing::App for FreminalGui {
                 &win.tabs,
                 self.config.tab_title.policy,
                 &self.config.tab_title.separator,
+                chrome_damage::PasswordIndicator::from_config(
+                    self.config.security.password_indicator,
+                ),
             ) {
                 win.follow_up.request();
             }
@@ -5167,6 +5171,9 @@ impl FreminalGui {
                 &win.tabs,
                 self.config.tab_title.policy,
                 &self.config.tab_title.separator,
+                chrome_damage::PasswordIndicator::from_config(
+                    self.config.security.password_indicator,
+                ),
             ) {
                 win.follow_up.request();
             }
@@ -6822,7 +6829,12 @@ mod tab_label_damage_tests {
     }
 
     fn sample(win: &PerWindowState) -> TabBarSample {
-        TabBarSample::sample(&win.tabs, TabTitlePolicy::Prefix, SEPARATOR)
+        TabBarSample::sample(
+            &win.tabs,
+            TabTitlePolicy::Prefix,
+            SEPARATOR,
+            chrome_damage::PasswordIndicator::Enabled,
+        )
     }
 
     /// Stage this frame's signals from the tab bar as drawn, and make the
@@ -6873,9 +6885,12 @@ mod tab_label_damage_tests {
         pane_layout: &[(crate::gui::panes::PaneId, egui::Rect)],
     ) {
         let mut snapshot = win.take_chrome_snapshot_buffers();
-        snapshot
-            .tab_bar
-            .refill(&win.tabs, TabTitlePolicy::Prefix, SEPARATOR);
+        snapshot.tab_bar.refill(
+            &win.tabs,
+            TabTitlePolicy::Prefix,
+            SEPARATOR,
+            chrome_damage::PasswordIndicator::Enabled,
+        );
         snapshot.layout.refill(
             None,
             egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0)),
@@ -7071,6 +7086,44 @@ mod tab_label_damage_tests {
     }
 
     #[test]
+    fn a_password_lock_toggle_presents_the_frame_that_draws_it() {
+        let mut win = window(1);
+        stage_frame_as_drawn(&mut win);
+
+        // Frame N: the bar draws no lock, then the PTY thread drops echo.
+        let drawn = sample(&win);
+        let pane = win
+            .tabs
+            .active_tab()
+            .active_pane()
+            .expect("the active tab has a pane");
+        pane.echo_off
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_ne!(sample(&win), drawn, "a follow-up frame is owed");
+        assert!(!stage_frame(&mut win, drawn).tab_title_changed);
+
+        // Frame N+1 draws the lock and presents it.
+        let signals = stage_frame_as_drawn(&mut win);
+        assert!(signals.tab_title_changed);
+        let chrome = chrome_damage::decide_chrome_damage(&signals, false, false);
+        assert_eq!(chrome, ChromeDamage::Changed);
+        assert!(
+            matches!(
+                compose_with_chrome_damage(FrameDamage::None, chrome),
+                FrameDamage::Full
+            ),
+            "an otherwise-unchanged frame is presented in full, so the lock shows"
+        );
+
+        // Frame N+2: nothing changed; no idle repaint.
+        let signals = stage_frame_as_drawn(&mut win);
+        assert_eq!(
+            chrome_damage::decide_chrome_damage(&signals, false, false),
+            ChromeDamage::Unchanged
+        );
+    }
+
+    #[test]
     fn the_active_tab_never_shows_a_bell_dot() {
         let mut win = window(2);
         if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
@@ -7168,7 +7221,12 @@ mod popup_and_geometry_damage_tests {
         );
         let (snapshot, signals) = stage_chrome_signals(
             win,
-            TabBarSample::sample(&win.tabs, TabTitlePolicy::Prefix, ": "),
+            TabBarSample::sample(
+                &win.tabs,
+                TabTitlePolicy::Prefix,
+                ": ",
+                chrome_damage::PasswordIndicator::Enabled,
+            ),
             ChromeLayoutSample::of(None, rect((0.0, 0.0), (800.0, 600.0)), &frame.layout),
             &frame.layout,
             None,
@@ -7416,8 +7474,8 @@ mod chrome_snapshot_shortcut_tests {
     };
     use crate::gui::FreminalGui;
     use crate::gui::chrome_damage::{
-        self, ChromeLayoutSample, ChromeSignals, ChromeSnapshotStart, MenuDropdown, RecordingDot,
-        TabBarSample,
+        self, ChromeLayoutSample, ChromeSignals, ChromeSnapshotStart, MenuDropdown,
+        PasswordIndicator, RecordingDot, TabBarSample,
     };
     use crate::gui::panes::{PaneId, PaneIdGenerator};
     use crate::gui::test_support::gui_with_windows;
@@ -7453,6 +7511,7 @@ mod chrome_snapshot_shortcut_tests {
         recording_dot: RecordingDot,
         policy: TabTitlePolicy,
         separator: String,
+        indicator: PasswordIndicator,
     }
 
     fn rect(min: (f32, f32), max: (f32, f32)) -> egui::Rect {
@@ -7477,6 +7536,7 @@ mod chrome_snapshot_shortcut_tests {
                 recording_dot: RecordingDot::Hidden,
                 policy: TabTitlePolicy::Prefix,
                 separator: ": ".to_owned(),
+                indicator: PasswordIndicator::Enabled,
             }
         }
 
@@ -7523,7 +7583,7 @@ mod chrome_snapshot_shortcut_tests {
 
             let (_snapshot, reference) = stage_chrome_signals(
                 &self.win,
-                TabBarSample::sample(&self.win.tabs, self.policy, &self.separator),
+                TabBarSample::sample(&self.win.tabs, self.policy, &self.separator, self.indicator),
                 ChromeLayoutSample::of(
                     self.win.published.chrome_head_rects(),
                     self.central,
@@ -7535,7 +7595,9 @@ mod chrome_snapshot_shortcut_tests {
                 &inputs,
             );
 
-            let start = self.win.begin_chrome_snapshot(self.policy, &self.separator);
+            let start =
+                self.win
+                    .begin_chrome_snapshot(self.policy, &self.separator, self.indicator);
             let staging = if matches!(start, ChromeSnapshotStart::TabBarUnchanged)
                 && chrome_snapshot_unchanged(
                     &self.win,
@@ -7744,6 +7806,66 @@ mod chrome_snapshot_shortcut_tests {
         assert_eq!(scenario.frame().staging, Staging::Shortcut);
 
         scenario.pane_mut(0).bell_active = true;
+        let run = scenario.frame();
+
+        assert_eq!(run.staging, Staging::Shortcut);
+        assert_eq!(run.signals, run.reference);
+        assert!(!run.signals.tab_title_changed);
+    }
+
+    /// Flip a pane's echo-off flag, as the PTY thread does.
+    fn set_echo_off(scenario: &Scenario, tab: usize, echo_off: bool) {
+        let pane = scenario
+            .win
+            .tabs
+            .iter()
+            .nth(tab)
+            .and_then(crate::gui::tabs::Tab::active_pane)
+            .expect("the tab has an active pane");
+        pane.echo_off
+            .store(echo_off, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_password_lock_appearing_or_disappearing_is_reported_for_any_tab() {
+        for tab in [0, 1] {
+            let mut scenario = Scenario::new(2);
+            scenario.win.tabs.switch_to(0).expect("tab 0 exists");
+            assert_eq!(scenario.frame().staging, Staging::FullPath);
+            assert_eq!(scenario.frame().staging, Staging::Shortcut);
+
+            assert_change_is_reported(
+                scenario,
+                |s| set_echo_off(s, tab, true),
+                |signals| signals.tab_title_changed,
+                "lock appeared",
+            );
+
+            let mut scenario = Scenario::new(2);
+            scenario.win.tabs.switch_to(0).expect("tab 0 exists");
+            set_echo_off(&scenario, tab, true);
+            assert_eq!(scenario.frame().staging, Staging::FullPath);
+            assert_eq!(scenario.frame().staging, Staging::Shortcut);
+
+            assert_change_is_reported(
+                scenario,
+                |s| set_echo_off(s, tab, false),
+                |signals| signals.tab_title_changed,
+                "lock disappeared",
+            );
+        }
+    }
+
+    /// With the indicator off the lock is never drawn, so the pane's echo
+    /// state changes nothing the tab bar shows: the shortcut applies.
+    #[test]
+    fn a_password_lock_is_not_a_tab_bar_change_when_the_indicator_is_off() {
+        let mut scenario = Scenario::new(2);
+        scenario.indicator = PasswordIndicator::Disabled;
+        assert_eq!(scenario.frame().staging, Staging::FullPath);
+        assert_eq!(scenario.frame().staging, Staging::Shortcut);
+
+        set_echo_off(&scenario, 0, true);
         let run = scenario.frame();
 
         assert_eq!(run.staging, Staging::Shortcut);
@@ -8682,7 +8804,12 @@ mod frameless_pass_tests {
         let Some(win) = gui.windows.get_mut(&window_id(WINDOW)) else {
             panic!("window {WINDOW} exists");
         };
-        win.prev_chrome_tab_snapshot.tab_bar = TabBarSample::sample(&win.tabs, policy, &separator);
+        win.prev_chrome_tab_snapshot.tab_bar = TabBarSample::sample(
+            &win.tabs,
+            policy,
+            &separator,
+            crate::gui::chrome_damage::PasswordIndicator::Enabled,
+        );
     }
 
     #[test]
