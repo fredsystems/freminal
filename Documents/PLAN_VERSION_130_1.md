@@ -12124,13 +12124,6 @@ to 16 ms or more.
 **Gate capture (2026-12-09, quiet).** Against `before_156p2`, everything is within 5%
 except the shaping rows:
 
-**Attribution run (2026-12-09, 06:57).** Frame-profiling build of `be3ff378`, spinner, 20 s,
-with lan-mouse and 1Password stopped and the guard clean.
-
-- No `smithay-clipboard` thread exists.
-- Wakes per second: main 59.9, PTY reader 9.9, PTY consumer 9.9, Mesa `cs0` 9.9. That is
-  about 9.0 per update, against about 17 before Phase 2 and WezTerm's 8.2.
-
 - `shape_placeholder_line/{typical,wide}` read +7% and +16%. Alternated runs of the baseline,
   156.10 and 156.19 binaries, three rounds, span 59-85 µs with no ordering, so it is noise.
 - `shape_visible_cache_hit` read +10%. The alternated runs:
@@ -12145,6 +12138,13 @@ with lan-mouse and 1Password stopped and the guard clean.
   of the crate under test. So this is the 156.C6 layout effect again, which went from
   +8-10% at 156.C4 to baseline at 156.10 and now +4-8%. It is folded into 156.C6, settled at
   156.11's gate.
+
+**Attribution run (2026-12-09, 06:57).** Frame-profiling build of `be3ff378`, spinner, 20 s,
+with lan-mouse and 1Password stopped and the guard clean.
+
+- No `smithay-clipboard` thread exists.
+- Wakes per second: main 59.9, PTY reader 9.9, PTY consumer 9.9, Mesa `cs0` 9.9. That is
+  about 9.0 per update, against about 17 before Phase 2 and WezTerm's 8.2.
 
 #### 156.10 — P4: arm the idle compaction tick only when scrollback changed
 
@@ -12746,8 +12746,9 @@ Keystroke latency, median total (p90), in ms, 180 presses per terminal:
 | base  | 2.42 (2.55) | 0.36 (0.45) | 7.26 (10.08) |
 | head  | 2.36 (2.54) | 0.34 (0.46) | 7.36 (10.24) |
 
-Unchanged: 2.17 ms of freminal's 2.36 ms is from the echo's arrival to the frame commit,
-which is the 4 ms coalescing window kept by option 1.
+Unchanged. 2.17 ms of freminal's 2.36 ms is from the echo's arrival to the frame commit. That
+is not the 4 ms coalescing window: it is below the window, and the P1 build, which had no
+window, measured the same 2.12 ms (156.20). It is unattributed.
 
 **Frame-time breakdown (head, `frame-profiling` build, 144 Hz, 90 s per workload).** The
 budget is 6.94 ms. No frame in any workload exceeded 4 ms. Median / p99 in ms:
@@ -12775,8 +12776,8 @@ on page-scroll, 5156 on typing), which is why those medians are near zero.
   (`swap` 0.895).
 - **page-scroll-fast, typing, sustained-output-varying:** none.
 
-**Not run:** `pointer-screen` (needs the maintainer's physical mouse; the orchestrator asks
-him separately) and the laptop capture (optional; the laptop frame times are above). The
+**Not run:** `pointer-screen` (skipped by maintainer ruling, 2026-12-09: his hands-on read
+stands) and the laptop capture (optional; the laptop frame times are above). The
 benchmark groups against `before_156p2` were gated at each subtask, and 156.C15 was settled in
 the preparation.
 
@@ -13131,8 +13132,8 @@ scheduled.
     thread parsing, buffer writes, or snapshot publication) and bisect against Task 125's
     merge if it is new.
   - **Verification:** the confirm pass and the steady `throughput` row against both peers.
-  - **Scheduled:** the maintainer's call, per the 156.17 addition: this version, v0.13.2, or
-    `FUTURE_PLANS.md`. Proposed: v0.13.2, next to Task 162.
+  - **Scheduled (maintainer ruling, 2026-12-09):** Task 163, "Output-flood CPU against the
+    peers", in v0.13.2.
 - **156.C17 — frames over 1 ms in the 156.17 breakdown.**
   - **Surface:** 156.17 (2026-12-09), desktop at 144 Hz.
   - **Cases:**
@@ -13146,9 +13147,58 @@ scheduled.
     one phase, with the per-frame CSVs and a longer run.
   - **Verification:** a repeat of the breakdown shows no frame over 1 ms outside btop's full
     redraw.
-  - **Scheduled:** btop goes to Task 162 (v0.13.2) with 156.C11. The isolated spikes are the
-    maintainer's call, per the 156.17 addition. Proposed: `FUTURE_PLANS.md` B.19 (the over-1
-    ms hitch hunt).
+  - **Scheduled (maintainer ruling, 2026-12-09):** btop goes to Task 162 (v0.13.2) with
+    156.C11. The isolated spinner and flood spikes go to `FUTURE_PLANS.md` B.19 (the over-1 ms
+    hitch hunt).
+- **156.C18 — a hidden pane's publish can be lost when its tab becomes visible (review R1,
+  blocking).**
+  - **Surface:** the 156.18 review.
+  - **Cause:** the race has two halves:
+    - `post_event` (`pty.rs`) reads the pane's visibility before it publishes the snapshot;
+    - the GUI marks the active tab's panes `Shown` only at the end of `update()`
+      (`pane_visibility::sync`).
+  - **How it is lost:** the PTY thread reads `Hidden`, a frame loads the old snapshot, and
+    the new one lands afterwards with no wake. The plainest path is `process_dead_panes`
+    closing the active tab at the top of `update()`.
+  - **Impact:** a missed repaint. The pane shows stale content until its next output or
+    input.
+  - **Fix:**
+    - publish first, then read visibility;
+    - the GUI stores `Shown` before any pane snapshot is loaded, by running `sync` after
+      anything that changes the active tab and before the pane loop, as well as at the end;
+    - both sides use `SeqCst`, a store-then-load handshake on two variables;
+    - `sync` reports a Hidden to Shown change, which requests a follow-up frame;
+    - the module doc is corrected.
+  - **Verification:** a regression test, plus `cargo xtask test` and clippy.
+  - **Scheduled:** this task, before the final report.
+- **156.C19 — the fd-passing probe's tests depend on the host (review R3, R11).**
+  - **Tests:** `probe_on_a_healthy_system_delivers_the_descriptor` fails on a host at the
+    in-flight limit, and the errno classification is untested.
+  - **Error name:** the probe hangs off `Error::EventLoopCreation`, which also carries
+    run-time exits.
+  - **Fix:**
+    - extract the classification as a pure function and test its three outcomes;
+    - the live test asserts only "not `Failed`";
+    - comment the match in `main.rs`.
+  - **Scheduled:** this task, before the final report.
+- **156.C20 — review nits in the Rust changes (R4, R5, R6, R13, R14).**
+  - **R4:** the glyph-cache memory figure: 65 536 entries need 131 072 buckets, about 4 MiB.
+  - **R5:** a refresh-rate change on the same monitor is picked up only at the next
+    geometry event. Document it.
+  - **R6:** the clipboard probe's abandoned thread can keep its Wayland connection. State it
+    in the `probe_within` doc.
+  - **R13:** the idle tick does not count snapshot builds while the view is scrolled back as
+    reads of scrollback. The cost is bounded by the window height. Document it.
+  - **R14:** a new bench `as f32` under an `allow`. Use `conv2`.
+  - **Scheduled:** this task, before the final report.
+- **156.C21 — review findings in the parity harness (R7, R8, R9, R12).**
+  - **R7:** `desktop_guard.py` accepts `--max 0` and `--max-queue 0`; require at least 1.
+  - **R8:** the stuck-reader message must say that a socket with no visible owner can only
+    be passed by raising `PARITY_MAX_STUCK_QUEUE_BYTES`.
+  - **R9:** the fd-headroom check also cannot see a process with `CAP_SYS_RESOURCE`. Say so.
+  - **R12:** `capture-steady.sh` must forward SIGTERM to the runner, or kill its process
+    group, before `finalize` runs the after-run quiet check.
+  - **Scheduled:** this task, before the final report.
 
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 
