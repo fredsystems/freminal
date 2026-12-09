@@ -21,6 +21,7 @@ multiple cursors. Every task is an enriched stub, decomposed at activation.
 | 144 | Color Control (OSC 21) & Colour Stack | v0.13.2   | L     | Planned | 128, 129, 130, 132       |
 | 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned | 129; maintainer decision |
 | 160 | Shared Main-Thread Clipboard          | v0.13.2   | M     | Planned | 156 (hybrid clipboard)   |
+| 161 | PRIMARY Selection                     | v0.13.2   | M     | Planned | 160                      |
 
 ---
 
@@ -225,3 +226,24 @@ upstreamable to smithay-clipboard later.
 
 **Verification.** The attribution method of Task 156 (wakes per update, per thread) on Hyprland
 and GNOME; the manual clipboard checklist from 156's hybrid subtask on GNOME, KDE and Hyprland.
+
+## Task 161 — PRIMARY selection (stub, v0.13.2)
+
+**Goal.** freminal takes part in the PRIMARY selection, as other Linux terminals do: selecting
+text makes it the PRIMARY selection, and a middle click pastes PRIMARY. Added on 2026-12-08
+(maintainer decision), after the Task 156 clipboard checklist found that no freminal version has
+ever set or read PRIMARY, on either clipboard backend (smithay before 156.19, arboard and
+wl-clipboard-rs after); egui-winit uses the regular clipboard only.
+
+**Scope (confirmed at activation).** Set PRIMARY when a selection is made or extended (Wayland:
+`zwp_primary_selection` or data-control's primary; X11: the PRIMARY atom), and clear ownership
+the way peers do when the selection is cleared; paste PRIMARY on middle click, through the
+existing paste path so bracketed paste, the paste guard and broadcast apply; a config toggle
+for each (copy-on-select and middle-click paste), defaulting to on as in other terminals, wired
+per `freminal-config-options`; middle click still goes to the application when mouse reporting
+is on, with the usual Shift override. Works on both clipboard backends, and with Task 160's
+shared clipboard if that lands first (one clipboard object owns both selections).
+
+**Verification.** Unit tests for the selection-to-PRIMARY and middle-click paths; the manual
+checklist from Task 156 (select in freminal then `wl-paste --primary`; select elsewhere then
+middle-click into freminal; with mouse reporting on and off) on Hyprland, GNOME and KDE.

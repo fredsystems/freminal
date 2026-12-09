@@ -78,6 +78,7 @@ re-decomposed at activation.
 | 144 | Color Control (OSC 21) & Colour Stack       | v0.13.2   | L     | Planned     | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility       | v0.13.2   | M     | Planned     | 129; maintainer decision           |
 | 160 | Shared Main-Thread Clipboard                | v0.13.2   | M     | Planned     | 156                                |
+| 161 | PRIMARY Selection                           | v0.13.2   | M     | Planned     | 160                                |
 | 133 | Shared Consent Prompt                       | v0.13.3   | M     | Planned     | None                               |
 | 104 | Kitty Text Sizing (OSC 66)                  | v0.13.3   | XL    | Planned     | 129, 134, 103                      |
 | 102 | Kitty File Transfer (OSC 5113)              | v0.13.3   | XL    | Planned     | 129, 130, 133                      |
