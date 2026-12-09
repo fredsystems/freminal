@@ -1395,15 +1395,13 @@ fn spawn_pty_consumer_thread(
                 if request_repaint == RepaintRequest::Requested
                     && let Some((proxy, wid)) = repaint_handle.get()
                 {
-                    // 16ms == the 60fps frame budget and the same floor
-                    // enforced everywhere else. The previous
-                    // 8ms value bypassed that floor via the unclamped
-                    // `RequestRepaintAfter` proxy path, letting a bursty
-                    // PTY stream drive the GUI toward ~120fps. The event
-                    // loop now also clamps this path to 16ms, so this is
-                    // belt-and-braces: request the correct delay AND rely
-                    // on the floor as a backstop.
-                    proxy.request_repaint_after(*wid, std::time::Duration::from_millis(16));
+                    // A zero delay asks for the next frame. The windowing layer
+                    // paces it: it floors the wake to one refresh period of the
+                    // window's monitor, so a bursty PTY stream cannot drive
+                    // the GUI faster than the display refreshes, and it waits
+                    // a few milliseconds so the rest of a chunked update is
+                    // drawn by the same frame.
+                    proxy.request_repaint_after(*wid, std::time::Duration::ZERO);
                 }
             };
 

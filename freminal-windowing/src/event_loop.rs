@@ -18,6 +18,7 @@ use winit::window::{Window, WindowAttributes};
 
 use crate::egui_integration::EguiState;
 use crate::error::Error;
+use crate::frame_pacing::frame_interval;
 use crate::frame_watchdog::FrameWatchdog;
 use crate::gl_context::GlState;
 use crate::input_since_frame::InputSinceFrame;
@@ -675,6 +676,15 @@ impl WindowState {
         self.frame_watchdog.arm(now);
     }
 
+    /// Re-derive the PTY frame interval from the cached monitor refresh rate.
+    ///
+    /// Reads the cache the monitor-size refresh maintains, so it costs no
+    /// monitor query: call it wherever that cache may have changed.
+    fn sync_pty_frame_interval(&mut self) {
+        self.schedule
+            .set_pty_frame_interval(frame_interval(self.egui.monitor_refresh_millihertz()));
+    }
+
     /// The earliest instant this window needs the loop to wake, from its
     /// repaint schedule or its frame watchdog.
     fn next_wake(&self) -> Option<Instant> {
@@ -820,7 +830,7 @@ impl<A: App> Handler<A> {
 
         let mut schedule = RepaintSchedule::default();
         schedule.request_next_frame(Instant::now());
-        let state = WindowState {
+        let mut state = WindowState {
             window,
             gl,
             egui,
@@ -832,6 +842,7 @@ impl<A: App> Handler<A> {
             frame_watchdog: FrameWatchdog::default(),
         };
 
+        state.sync_pty_frame_interval();
         let minimized = minimized_state_from(state.window.is_minimized());
         self.windows.insert(winit_id, state);
 
@@ -1416,6 +1427,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     state
                         .egui
                         .refresh_monitor_size(&state.window, scale, RefreshCause::Geometry);
+                    state.sync_pty_frame_interval();
                 }
                 // Track geometry in logical pixels (matches WindowConfig).
                 let logical: winit::dpi::LogicalSize<f64> = size.to_logical(scale);
@@ -1436,6 +1448,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     state
                         .egui
                         .refresh_monitor_size(&state.window, scale, RefreshCause::Geometry);
+                    state.sync_pty_frame_interval();
                 }
                 let logical: winit::dpi::LogicalPosition<f64> = pos.to_logical(scale);
                 let mut geom = self.geometry.borrow_mut();
@@ -1454,6 +1467,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                         scale_factor,
                         RefreshCause::ScaleFactor,
                     );
+                    state.sync_pty_frame_interval();
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -1487,6 +1501,9 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 // A frame is running, so the redraw that was asked for was
                 // not withheld. A failed `make_current` above is not a frame.
                 state.frame_watchdog.frame_ran();
+                // The frame starts here; the schedule paces PTY-requested
+                // frames from this instant, not from when the frame ends.
+                state.schedule.begin_frame(Instant::now());
 
                 // Collect raw input, let app hook modify it, then run the frame.
                 //
@@ -1495,6 +1512,9 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 // egui hands only that pass the events, so only that pass may
                 // receive the records.
                 let taken = state.egui.take_egui_input(&state.window);
+                // `take_egui_input` retries a debounced monitor refresh, which
+                // can have changed the refresh rate.
+                state.sync_pty_frame_interval();
                 let mut raw_input = taken.raw_input;
                 let mut key_records = taken.key_records;
                 app.raw_input_hook(window_id, &mut raw_input);
@@ -1652,23 +1672,37 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
             }
             UserEvent::RequestRepaintAfter(id, delay) => {
                 if let Some(state) = self.windows.get_mut(&id.0) {
-                    // Clamp the caller-supplied delay to the same 16ms floor
-                    // the in-frame `frame_output.repaint_delay` path and the
-                    // `RequestRepaint` arm enforce. Without this
-                    // floor, a cross-thread caller (the PTY consumer thread's
-                    // `post_event`) could request an 8ms wake that `min`s
-                    // below any 16ms-floored deadline already scheduled,
-                    // defeating the floor entirely and letting a bursty PTY
-                    // output stream drive the GUI past 60fps. Flooring here
-                    // closes the loophole for every caller of this path, not
-                    // just the one we know about today.
+                    // The schedule floors the caller-supplied delay to this
+                    // window's PTY frame interval, one refresh period of its
+                    // monitor, so `Duration::ZERO` means "the next frame". The
+                    // other repaint paths (the in-frame
+                    // `frame_output.repaint_delay`, `RequestRepaint`, the
+                    // same-thread `WindowOp`) still floor at
+                    // `MIN_REPAINT_INTERVAL`. Without a floor, a cross-thread
+                    // caller (the PTY consumer thread's `post_event`) could
+                    // request a wake that `min`s below any deadline already
+                    // scheduled and drive the GUI faster than the display can
+                    // show, so the floor applies to every caller of this path,
+                    // not just the one we know about today.
+                    //
+                    // The delay is measured from the start of the last frame,
+                    // not from now, so frames still begin at least a delay
+                    // apart; but a request never runs sooner than a short
+                    // coalescing window from now, so the rest of a chunked
+                    // update that arrives just after it is drawn by the same
+                    // frame instead of a second one. See
+                    // `RepaintSchedule::request_throttled_frame`.
                     //
                     // This is a throttled "soonest frame" wake, so any frame
                     // that runs satisfies it (a next-frame request), unlike
                     // `WindowOp::RequestRepaintAfter`'s at-or-after deadline.
+                    // The deadline is always in the future and cannot spin the
+                    // loop: `take_due` spends it when it fires, even if the
+                    // platform withholds the frame, and only another request
+                    // can schedule more.
                     state
                         .schedule
-                        .request_next_frame(Instant::now() + clamp_repaint_delay(delay));
+                        .request_throttled_frame(Instant::now(), delay);
                 }
             }
         }

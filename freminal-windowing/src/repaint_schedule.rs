@@ -7,6 +7,8 @@
 
 use std::time::{Duration, Instant};
 
+use crate::frame_pacing::frame_interval;
+
 /// Minimum interval between *delay-scheduled* repaints — the 60fps frame
 /// budget.
 ///
@@ -36,6 +38,22 @@ pub const MIN_REPAINT_INTERVAL: Duration = Duration::from_millis(16);
 pub fn clamp_repaint_delay(delay: Duration) -> Duration {
     delay.max(MIN_REPAINT_INTERVAL)
 }
+
+/// How long a PTY-requested frame waits before it runs, at the least.
+///
+/// One application update is often written to the terminal in several chunks
+/// a few milliseconds apart. A frame that ran the instant the first chunk
+/// arrived would draw half the update and then draw the rest a moment later,
+/// presenting two frames for one change. Waiting this long lets the following
+/// chunks arrive first, so one frame draws them all, while still being far
+/// shorter than the fixed [`MIN_REPAINT_INTERVAL`] wait it replaces. Other
+/// terminals coalesce output over a similar span (`WezTerm`'s default mux
+/// output delay and kitty's `input_delay` are both 3ms); 4ms covers a 3ms gap
+/// between chunks with margin.
+///
+/// This is a minimum wait from the request, not a pacing floor:
+/// [`MIN_REPAINT_INTERVAL`] between frame starts still applies on top of it.
+const PTY_COALESCE_WINDOW: Duration = Duration::from_millis(4);
 
 /// The most explicit future deadlines one window keeps.
 ///
@@ -92,10 +110,33 @@ pub enum FrameFollowUp {
 /// first member so a stream of requests cannot chain into one far deadline)
 /// and bounded by
 /// [`MAX_AT_OR_AFTER_DEADLINES`].
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RepaintSchedule {
     next_frame: Option<Instant>,
     at_or_after: Vec<AtOrAfterGroup>,
+    /// When the most recent frame began, or `None` before the first one.
+    ///
+    /// The start rather than the end, because the pacing floor is the
+    /// interval between frame *starts*: a frame that took 10ms must not push
+    /// the next one a further 10ms out. Only
+    /// [`Self::request_throttled_frame`] reads it.
+    last_frame_start: Option<Instant>,
+    /// The least time between the starts of two PTY-requested frames: one
+    /// refresh period of the window's monitor (see [`crate::frame_pacing`]).
+    /// Only [`Self::request_throttled_frame`] reads it.
+    pty_frame_interval: Duration,
+}
+
+impl Default for RepaintSchedule {
+    /// An empty schedule paced for a monitor of unknown refresh rate.
+    fn default() -> Self {
+        Self {
+            next_frame: None,
+            at_or_after: Vec::new(),
+            last_frame_start: None,
+            pty_frame_interval: frame_interval(None),
+        }
+    }
 }
 
 impl RepaintSchedule {
@@ -105,6 +146,62 @@ impl RepaintSchedule {
             self.next_frame
                 .map_or(deadline, |existing| existing.min(deadline)),
         );
+    }
+
+    /// Set the least time between PTY-requested frames, from the window's
+    /// current monitor (see [`crate::frame_pacing::frame_interval`]).
+    ///
+    /// Affects requests made from now on; a deadline already scheduled keeps
+    /// the interval it was made with.
+    pub const fn set_pty_frame_interval(&mut self, interval: Duration) {
+        self.pty_frame_interval = interval;
+    }
+
+    /// Record that a frame began at `now`.
+    ///
+    /// Call this when the redraw is delivered, before the frame runs, so the
+    /// timestamp is the frame's start and not the moment it finished.
+    pub const fn begin_frame(&mut self, now: Instant) {
+        self.last_frame_start = Some(now);
+    }
+
+    /// Ask, at `now`, for a throttled frame, as the PTY consumer does after
+    /// publishing a snapshot.
+    ///
+    /// `delay` is floored to the window's PTY frame interval (one refresh
+    /// period of its monitor), so `Duration::ZERO` means "the next frame" and
+    /// a longer delay is honoured as asked. The request is a next-frame
+    /// request (see [`Self::request_next_frame`]) due at
+    /// `max(now + PTY_COALESCE_WINDOW, last_frame_start + delay)`:
+    ///
+    /// - the frame never runs sooner than the coalescing window after the
+    ///   request, so output that follows within the window is drawn by the
+    ///   same frame; and
+    /// - frame starts stay at least `delay` apart, so a frame that began only
+    ///   a moment ago still waits out the remainder instead of running again
+    ///   at once.
+    ///
+    /// A request that arrives after the last frame began more than `delay`
+    /// ago has already paid that wait, so only the window remains. The window
+    /// is a minimum wait from the request, not a pacing floor, so at a high
+    /// refresh rate it can be the longer of the two (a 240 Hz interval is
+    /// 4.17ms against the 4ms window); the deadline is still the later of the
+    /// two. Before any frame has run there is nothing to measure from, so the
+    /// deadline is `now + delay`.
+    ///
+    /// Next-frame requests merge by keeping the earliest deadline, so a
+    /// second request arriving inside the window does not push the frame
+    /// later. The deadline is always after `now` and is spent by the frame it
+    /// brings (or by [`Self::take_due`]); nothing here re-arms it, so one
+    /// request yields at most one frame and only another request can schedule
+    /// a further one.
+    pub fn request_throttled_frame(&mut self, now: Instant, delay: Duration) {
+        let delay = delay.max(self.pty_frame_interval);
+        let deadline = self.last_frame_start.map_or_else(
+            || now + delay,
+            |last| (now + PTY_COALESCE_WINDOW).max(last + delay),
+        );
+        self.request_next_frame(deadline);
     }
 
     /// Ask for a frame at or after `deadline`. A frame that runs earlier
@@ -230,9 +327,10 @@ impl RepaintSchedule {
 #[cfg(test)]
 mod tests {
     use super::{
-        FrameFollowUp, MAX_AT_OR_AFTER_DEADLINES, MIN_REPAINT_INTERVAL, RepaintSchedule,
-        clamp_repaint_delay,
+        FrameFollowUp, MAX_AT_OR_AFTER_DEADLINES, MIN_REPAINT_INTERVAL, PTY_COALESCE_WINDOW,
+        RepaintSchedule, clamp_repaint_delay,
     };
+    use crate::frame_pacing::frame_interval;
     use std::time::{Duration, Instant};
 
     const fn ms(n: u64) -> Duration {
@@ -538,6 +636,291 @@ mod tests {
         );
         // The latest requested deadline is never the one discarded.
         assert_eq!(now, t0 + ms(1000 + 99 * 100));
+    }
+
+    /// A schedule paced at a 16ms interval, so the arithmetic below reads in
+    /// round numbers.
+    fn sixty_hz_schedule() -> RepaintSchedule {
+        let mut schedule = RepaintSchedule::default();
+        schedule.set_pty_frame_interval(MIN_REPAINT_INTERVAL);
+        schedule
+    }
+
+    /// A schedule whose last frame began at `t0`.
+    fn schedule_with_frame_at(t0: Instant) -> RepaintSchedule {
+        let mut schedule = sixty_hz_schedule();
+        schedule.begin_frame(t0);
+        schedule.finish_frame(t0, Duration::MAX, FrameFollowUp::None);
+        schedule
+    }
+
+    #[test]
+    fn a_throttled_request_after_the_floor_has_elapsed_waits_only_the_coalesce_window() {
+        let t0 = Instant::now();
+        let mut schedule = schedule_with_frame_at(t0);
+
+        // 20ms since the last frame started: the 16ms wait is already paid, so
+        // only the coalescing window remains.
+        schedule.request_throttled_frame(t0 + ms(20), MIN_REPAINT_INTERVAL);
+
+        assert_eq!(schedule.earliest(), Some(t0 + ms(20) + PTY_COALESCE_WINDOW));
+    }
+
+    #[test]
+    fn a_throttled_request_inside_the_floor_waits_out_the_remainder() {
+        let t0 = Instant::now();
+        let mut schedule = schedule_with_frame_at(t0);
+
+        // 5ms since the last frame started: due 16ms after it, which is
+        // later than the coalescing window from now.
+        schedule.request_throttled_frame(t0 + ms(5), MIN_REPAINT_INTERVAL);
+
+        assert_eq!(schedule.earliest(), Some(t0 + MIN_REPAINT_INTERVAL));
+    }
+
+    #[test]
+    fn a_throttled_request_takes_the_later_of_the_window_and_the_floor() {
+        let t0 = Instant::now();
+
+        // 11ms: the floor (16ms) is later than now + 4ms (15ms).
+        let mut schedule = schedule_with_frame_at(t0);
+        schedule.request_throttled_frame(t0 + ms(11), MIN_REPAINT_INTERVAL);
+        assert_eq!(schedule.earliest(), Some(t0 + ms(16)));
+
+        // 12ms: both are 16ms.
+        let mut schedule = schedule_with_frame_at(t0);
+        schedule.request_throttled_frame(t0 + ms(12), MIN_REPAINT_INTERVAL);
+        assert_eq!(schedule.earliest(), Some(t0 + ms(16)));
+
+        // 13ms: now + 4ms (17ms) is later than the floor (16ms).
+        let mut schedule = schedule_with_frame_at(t0);
+        schedule.request_throttled_frame(t0 + ms(13), MIN_REPAINT_INTERVAL);
+        assert_eq!(schedule.earliest(), Some(t0 + ms(17)));
+    }
+
+    #[test]
+    fn a_second_throttled_request_inside_the_window_does_not_move_the_frame_later() {
+        let t0 = Instant::now();
+        let mut schedule = schedule_with_frame_at(t0);
+
+        // The first chunk of an update, then another 3ms later.
+        schedule.request_throttled_frame(t0 + ms(20), MIN_REPAINT_INTERVAL);
+        schedule.request_throttled_frame(t0 + ms(23), MIN_REPAINT_INTERVAL);
+
+        // One frame, at the first request's deadline, which the second chunk
+        // (arriving at 23ms, before 24ms) is drawn by.
+        assert_eq!(schedule.earliest(), Some(t0 + ms(24)));
+    }
+
+    #[test]
+    fn a_throttled_request_with_no_previous_frame_waits_the_full_delay() {
+        let t0 = Instant::now();
+        let mut schedule = sixty_hz_schedule();
+
+        schedule.request_throttled_frame(t0, MIN_REPAINT_INTERVAL);
+
+        assert_eq!(schedule.earliest(), Some(t0 + MIN_REPAINT_INTERVAL));
+    }
+
+    #[test]
+    fn a_throttled_request_is_still_floored_to_the_frame_interval() {
+        let t0 = Instant::now();
+        let mut schedule = schedule_with_frame_at(t0);
+
+        // An 8ms request 5ms after the frame is raised to 16ms, so it is due
+        // at `last + 16ms`, not `last + 8ms` and not now + 4ms.
+        schedule.request_throttled_frame(t0 + ms(5), ms(8));
+
+        assert_eq!(schedule.earliest(), Some(t0 + MIN_REPAINT_INTERVAL));
+    }
+
+    #[test]
+    fn a_longer_throttled_delay_is_measured_from_the_last_frame_start() {
+        let t0 = Instant::now();
+        let mut schedule = schedule_with_frame_at(t0);
+        schedule.request_throttled_frame(t0 + ms(100), ms(250));
+        assert_eq!(schedule.earliest(), Some(t0 + ms(250)));
+
+        let mut schedule = schedule_with_frame_at(t0);
+        schedule.request_throttled_frame(t0 + ms(300), ms(250));
+        assert_eq!(
+            schedule.earliest(),
+            Some(t0 + ms(300) + PTY_COALESCE_WINDOW)
+        );
+    }
+
+    #[test]
+    fn the_last_frame_start_is_the_latest_one() {
+        let t0 = Instant::now();
+        let mut schedule = sixty_hz_schedule();
+        schedule.begin_frame(t0);
+        schedule.begin_frame(t0 + ms(100));
+
+        schedule.request_throttled_frame(t0 + ms(105), MIN_REPAINT_INTERVAL);
+
+        assert_eq!(schedule.earliest(), Some(t0 + ms(116)));
+    }
+
+    #[test]
+    fn a_throttled_request_is_never_due_before_it_was_made() {
+        let t0 = Instant::now();
+        let mut schedule = schedule_with_frame_at(t0);
+
+        schedule.request_throttled_frame(t0 + ms(50), MIN_REPAINT_INTERVAL);
+
+        assert!(
+            !schedule.take_due(t0 + ms(50)),
+            "a request is not due at the instant it is made"
+        );
+    }
+
+    #[test]
+    fn a_due_throttled_request_is_spent_once_and_does_not_rearm() {
+        let t0 = Instant::now();
+        let mut schedule = schedule_with_frame_at(t0);
+
+        schedule.request_throttled_frame(t0 + ms(50), MIN_REPAINT_INTERVAL);
+        let due_at = t0 + ms(50) + PTY_COALESCE_WINDOW;
+        assert!(schedule.take_due(due_at), "the request is due");
+
+        // No frame ran, as when the platform withholds redraws from a hidden
+        // window. The spent request must not fire again by itself.
+        assert!(!schedule.take_due(due_at + ms(1)));
+        assert_eq!(schedule.earliest(), None);
+    }
+
+    const HZ_144_INTERVAL: Duration = Duration::from_nanos(6_944_444);
+    const HZ_60_INTERVAL: Duration = Duration::from_nanos(16_666_666);
+
+    /// A schedule on a 144 Hz monitor whose last frame began at `t0`.
+    fn schedule_144hz_with_frame_at(t0: Instant) -> RepaintSchedule {
+        let mut schedule = RepaintSchedule::default();
+        schedule.set_pty_frame_interval(frame_interval(Some(144_000)));
+        schedule.begin_frame(t0);
+        schedule.finish_frame(t0, Duration::MAX, FrameFollowUp::None);
+        schedule
+    }
+
+    #[test]
+    fn a_new_schedule_is_paced_for_an_unknown_refresh_rate() {
+        let t0 = Instant::now();
+        let mut schedule = RepaintSchedule::default();
+
+        schedule.request_throttled_frame(t0, Duration::ZERO);
+
+        assert_eq!(schedule.earliest(), Some(t0 + HZ_60_INTERVAL));
+    }
+
+    #[test]
+    fn at_144_hz_a_request_well_after_the_last_frame_waits_only_the_coalesce_window() {
+        let t0 = Instant::now();
+        let mut schedule = schedule_144hz_with_frame_at(t0);
+
+        // 10ms since the last frame started: the 6.94ms interval is paid, so
+        // only the window remains.
+        schedule.request_throttled_frame(t0 + ms(10), Duration::ZERO);
+
+        assert_eq!(schedule.earliest(), Some(t0 + ms(10) + PTY_COALESCE_WINDOW));
+    }
+
+    #[test]
+    fn at_144_hz_the_interval_and_the_window_swap_at_the_boundary() {
+        let t0 = Instant::now();
+
+        // 2ms since the last frame started: now + 4ms = 6ms is before the
+        // 6.94ms interval, which still holds frame starts apart.
+        let mut schedule = schedule_144hz_with_frame_at(t0);
+        schedule.request_throttled_frame(t0 + ms(2), Duration::ZERO);
+        assert_eq!(schedule.earliest(), Some(t0 + HZ_144_INTERVAL));
+
+        // 3ms since: now + 4ms = 7ms is past the interval, so the window
+        // decides.
+        let mut schedule = schedule_144hz_with_frame_at(t0);
+        schedule.request_throttled_frame(t0 + ms(3), Duration::ZERO);
+        assert_eq!(schedule.earliest(), Some(t0 + ms(3) + PTY_COALESCE_WINDOW));
+    }
+
+    #[test]
+    fn at_144_hz_a_second_request_inside_the_window_does_not_move_the_frame_later() {
+        let t0 = Instant::now();
+        let mut schedule = schedule_144hz_with_frame_at(t0);
+
+        schedule.request_throttled_frame(t0 + ms(10), Duration::ZERO);
+        schedule.request_throttled_frame(t0 + ms(13), Duration::ZERO);
+
+        assert_eq!(schedule.earliest(), Some(t0 + ms(14)));
+    }
+
+    #[test]
+    fn a_zero_delay_means_the_next_frame_at_the_monitor_interval() {
+        let t0 = Instant::now();
+        let mut schedule = RepaintSchedule::default();
+        schedule.set_pty_frame_interval(frame_interval(Some(144_000)));
+
+        // No frame has run: the request is due one interval from now.
+        schedule.request_throttled_frame(t0, Duration::ZERO);
+
+        assert_eq!(schedule.earliest(), Some(t0 + HZ_144_INTERVAL));
+    }
+
+    #[test]
+    fn a_delay_longer_than_the_interval_is_honoured() {
+        let t0 = Instant::now();
+        let mut schedule = schedule_144hz_with_frame_at(t0);
+
+        schedule.request_throttled_frame(t0 + ms(5), ms(100));
+
+        assert_eq!(schedule.earliest(), Some(t0 + ms(100)));
+    }
+
+    #[test]
+    fn a_delay_shorter_than_the_interval_is_floored_to_it() {
+        let t0 = Instant::now();
+        let mut schedule = schedule_144hz_with_frame_at(t0);
+
+        // 1ms is below the 6.94ms interval, so it is raised to it.
+        schedule.request_throttled_frame(t0 + ms(1), ms(1));
+
+        assert_eq!(schedule.earliest(), Some(t0 + HZ_144_INTERVAL));
+    }
+
+    #[test]
+    fn moving_to_a_slower_monitor_lengthens_the_next_pty_frame_wait() {
+        let t0 = Instant::now();
+        let mut schedule = schedule_144hz_with_frame_at(t0);
+
+        // The window moves to a 60 Hz monitor.
+        schedule.set_pty_frame_interval(frame_interval(Some(60_000)));
+        schedule.request_throttled_frame(t0 + ms(2), Duration::ZERO);
+
+        assert_eq!(schedule.earliest(), Some(t0 + HZ_60_INTERVAL));
+    }
+
+    #[test]
+    fn the_interval_change_does_not_move_a_deadline_already_scheduled() {
+        let t0 = Instant::now();
+        let mut schedule = schedule_144hz_with_frame_at(t0);
+        schedule.request_throttled_frame(t0 + ms(2), Duration::ZERO);
+
+        schedule.set_pty_frame_interval(frame_interval(Some(60_000)));
+
+        assert_eq!(schedule.earliest(), Some(t0 + HZ_144_INTERVAL));
+    }
+
+    #[test]
+    fn a_240_hz_interval_slightly_above_the_window_still_holds_frame_starts_apart() {
+        let t0 = Instant::now();
+        let mut schedule = RepaintSchedule::default();
+        schedule.set_pty_frame_interval(frame_interval(Some(240_000)));
+        schedule.begin_frame(t0);
+
+        // now + 4ms = 4.1ms is before last + 4.166ms.
+        schedule.request_throttled_frame(t0 + Duration::from_micros(100), Duration::ZERO);
+
+        assert_eq!(
+            schedule.earliest(),
+            Some(t0 + Duration::from_nanos(4_166_666))
+        );
     }
 
     #[test]

@@ -49,6 +49,7 @@ pub mod gl_context_offscreen;
 // the module it is built on, for the same reasons: test infrastructure only,
 // needs Mesa and an X server, and `target_os = "linux"` because that stack is
 // Linux-only by design.
+mod frame_pacing;
 #[cfg(all(target_os = "linux", feature = "gl-offscreen"))]
 pub mod frame_paint_harness;
 mod input_since_frame;
@@ -1008,10 +1009,15 @@ impl RepaintProxy {
 
     /// Request a throttled "soonest frame" wake for the given window.
     ///
-    /// The wake asks for a frame no later than `delay` from now, floored to
-    /// 16ms (the 60fps budget) so a bursty producer cannot drive the GUI
-    /// faster than ~60fps. *Any* frame that runs satisfies it, and the window
-    /// takes the earliest of its pending wakes. Contrast
+    /// The wake asks for a frame `delay` after the window's last frame
+    /// started, but never sooner than a few milliseconds from now: that short
+    /// window lets output that follows the request be drawn by the same
+    /// frame. If no frame has run yet it asks for `delay` from now. `delay` is
+    /// floored to one refresh period of the monitor the window is on (60 Hz
+    /// when unknown), so pass `Duration::ZERO` for "the next frame": a
+    /// bursty producer then cannot drive the GUI faster than the display
+    /// refreshes. A longer delay is honoured. *Any* frame that runs satisfies
+    /// it, and the window takes the earliest of its pending wakes. Contrast
     /// [`WindowHandle::request_repaint_after`], an at-or-after deadline that
     /// survives earlier frames.
     pub fn request_repaint_after(&self, id: WindowId, delay: Duration) {

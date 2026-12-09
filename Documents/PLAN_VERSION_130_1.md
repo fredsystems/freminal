@@ -11931,6 +11931,27 @@ Keystroke latency, median total (p90), in ms:
 
 The peers were unchanged between the two sessions.
 
+**Ruling (maintainer, 2026-12-08): option 1 is adopted.** That is refresh-rate pacing with the
+4 ms coalescing window, including the 60 Hz behaviour as measured. btop's +0.5 frames/s and
++0.3 ms/s, from the window splitting its two writes 12-13 ms apart, is the accepted cost.
+
+**Done.** What changed:
+
+- **`freminal-windowing/src/frame_pacing.rs`:** converts a monitor refresh rate to a frame
+  interval, clamped to 30-240 Hz with a 60 Hz fallback.
+- **`MonitorSize`:** caches the refresh rate from its existing monitor query.
+- **`RepaintSchedule`:** gains `last_frame_start` and `pty_frame_interval`, set from the cache
+  at window creation, `Moved`, `Resized`, `ScaleFactorChanged` and the deferred retry.
+- **`request_throttled_frame`:** the deadline is
+  `max(now + 4 ms, last frame start + max(delay, interval))`, or `now + delay` before the
+  first frame.
+- **The PTY thread:** passes `Duration::ZERO`, meaning the next frame.
+- **Unchanged:** egui's own delay, pointer scheduling, follow-ups and the other repaint
+  paths keep their 16 ms floor. The watchdog and the occluded-window path are untouched.
+
+Tests cover the conversion and clamping, the deadline arithmetic at 60 and 144 Hz on both
+sides of the window and interval boundary, merging, no re-arm, and a monitor change.
+
 #### 156.19 — P2: hybrid clipboard (runs after 156.9)
 
 Maintainer ruling 2026-12-08: option 1 of the 156.8 findings. Option 2, the single shared

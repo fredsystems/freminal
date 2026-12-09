@@ -608,6 +608,13 @@ impl EguiState {
         }
     }
 
+    /// The monitor refresh rate in millihertz from the cached monitor query,
+    /// or `None` when unknown. No query: it reads the cache that
+    /// [`Self::refresh_monitor_size`] and [`Self::take_egui_input`] maintain.
+    pub(crate) const fn monitor_refresh_millihertz(&self) -> Option<u32> {
+        self.monitor_size.refresh_millihertz()
+    }
+
     /// Pointer-motion repaint gate: record that a
     /// `CursorMoved` event scheduled a repaint.
     ///
