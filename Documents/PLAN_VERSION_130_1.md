@@ -12618,8 +12618,7 @@ scheduled.
     - a finer-grained run cache;
     - caching per style run across rows;
     - moving shaping off the GUI thread for rows not yet visible.
-  - **Scheduled:** maintainer decision, `FUTURE_PLANS.md` B.19 (the over-1 ms hitch hunt) or
-    v0.13.2.
+  - **Scheduled:** Task 162 (Full-Redraw Shaping Cost, v0.13.2).
 - **156.C7 — `cargo deny` advisories against `serde_json` 1.0.154.**
   - **Surface:** the 156.19 verification (2026-12-09). `cargo deny check advisories` reports
     RUSTSEC-2026-0649, -0650 and -0659 against `serde_json` 1.0.154.
