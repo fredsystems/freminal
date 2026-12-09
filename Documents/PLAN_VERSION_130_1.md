@@ -12108,6 +12108,13 @@ to 16 ms or more.
 **Gate capture (2026-12-09, quiet).** Against `before_156p2`, everything is within 5%
 except the shaping rows:
 
+**Attribution run (2026-12-09, 06:57).** Frame-profiling build of `be3ff378`, spinner, 20 s,
+with lan-mouse and 1Password stopped and the guard clean.
+
+- No `smithay-clipboard` thread exists.
+- Wakes per second: main 59.9, PTY reader 9.9, PTY consumer 9.9, Mesa `cs0` 9.9. That is
+  about 9.0 per update, against about 17 before Phase 2 and WezTerm's 8.2.
+
 - `shape_placeholder_line/{typical,wide}` read +7% and +16%. Alternated runs of the baseline,
   156.10 and 156.19 binaries, three rounds, span 59-85 µs with no ordering, so it is noise.
 - `shape_visible_cache_hit` read +10%. The alternated runs:
