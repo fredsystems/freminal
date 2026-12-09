@@ -12533,6 +12533,17 @@ additive visitors):
 
   `steady/1x1`'s remaining cost is the scheduler path in `hidden_resize.rs`.
 
+**Gate capture (2026-12-09).** Against `before_156p2`:
+
+- **`hidden_sizing`:** `steady/16x4` -25%, `drag/16x4` -6%, `active_grid/4` -1%,
+  `follow_reflows` +2%.
+- **`steady/1x1` +6%** in the Criterion run. Alternated against the baseline binary it is
+  13.92-14.04 ns against 13.40-13.74 ns (+2-4%): inside the gate, the same as at 156.14.
+- **`render_terminal_text_bursty`:** read as before from direct runs.
+- Everything else is within 5%.
+- CPU pressure read 2.51 at the start, from the bench build just before. It was 0.03 after,
+  at 96% idle.
+
 #### 156.16 — P9b: 158.C3, hidden panes with their own font zoom are pre-sized
 
 As recorded in 158.C3. The `FontManager` gains cell metrics for a font size other than the
