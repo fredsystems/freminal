@@ -168,6 +168,10 @@ class StuckReaderTests(unittest.TestCase):
         row(send=213_000, local="/run/user/1000/wayland-1", local_inode=10, peer_inode=20, procs=((".Hyprland-wrapp", 5850),)),
         row(recv=213_000, local="*", local_inode=20, peer_inode=10, procs=(("1password", 102_970),)),
     )
+    XWAYLAND_TO_1PASSWORD = (
+        row(send=213_000, local="/tmp/.X11-unix/X0", local_inode=30, peer_inode=40, procs=(("Xwayland", 6118),)),
+        row(recv=213_000, local="*", local_inode=40, peer_inode=30, procs=(("1password", 102_970),)),
+    )
 
     def test_a_healthy_desktop_is_clean(self) -> None:
         reports = self.find(row(recv=812, local_inode=1, procs=(("vicinae", 6215),)), row(send=100, local_inode=3, procs=(("Hyprland", 1),)))
@@ -177,9 +181,10 @@ class StuckReaderTests(unittest.TestCase):
         reports = self.find(*self.HYPRLAND_TO_1PASSWORD)
         (problem,) = reports.problems  # the peer's Recv-Q is the same connection: reported once
         self.assertIn(".Hyprland-wrapp has 213000 bytes queued for 1password", problem)
+        self.assertIn("not reading its Wayland socket", problem)
         self.assertIn("PARITY_MAX_STUCK_QUEUE_BYTES", problem)
 
-    def test_xwayland_counts_as_a_compositor(self) -> None:
+    def test_xwayland_counts_as_a_display_server_even_without_a_path(self) -> None:
         reports = self.find(
             row(send=300_000, local_inode=10, peer_inode=20, procs=(("Xwayland", 9),)),
             row(local_inode=20, peer_inode=10, procs=(("steam", 77),)),
@@ -195,7 +200,7 @@ class StuckReaderTests(unittest.TestCase):
         (problem,) = reports.problems
         self.assertIn("lan-mouse has 90000 unread bytes", problem)
 
-    def test_a_large_send_q_on_an_ordinary_process_is_not_the_compositor_check(self) -> None:
+    def test_a_large_send_q_on_an_ordinary_process_is_not_the_display_server_check(self) -> None:
         self.assertEqual(self.find(row(send=500_000, local_inode=5, procs=(("brave", 6666),))).problems, [])
 
     def test_the_threshold_is_exclusive_and_configurable(self) -> None:
@@ -207,27 +212,105 @@ class StuckReaderTests(unittest.TestCase):
     def test_listening_sockets_are_not_data_queues(self) -> None:
         self.assertEqual(self.find(row(recv=900_000, send=4096, state="LISTEN", procs=(("Hyprland", 1),))).problems, [])
 
-    def test_an_allowed_process_is_a_warning_not_a_refusal(self) -> None:
-        reports = self.find(*self.HYPRLAND_TO_1PASSWORD, allow=("1password",))
-        self.assertEqual(reports.problems, [])
-        (warning,) = reports.warnings
-        self.assertTrue(warning.startswith("allowed (1password):"))
-
-    def test_the_allowlist_ignores_case_and_does_not_allow_other_processes(self) -> None:
-        self.assertEqual(self.find(*self.HYPRLAND_TO_1PASSWORD, allow=("1PASSWORD",)).problems, [])
-        reports = self.find(*self.HYPRLAND_TO_1PASSWORD, allow=("brave",))
-        self.assertEqual(len(reports.problems), 1)
-
-    def test_an_unidentified_owner_cannot_be_allowed(self) -> None:
-        reports = self.find(row(recv=90_000, local_inode=5), allow=("anything",))
-        self.assertEqual(len(reports.problems), 1)
-        self.assertIn("unidentified process (socket inode 5)", reports.problems[0])
-
     def test_two_different_stuck_readers_are_both_reported(self) -> None:
         reports = self.find(
             row(recv=90_000, local_inode=5, procs=(("a", 1),)), row(recv=90_000, local_inode=6, procs=(("b", 2),))
         )
         self.assertEqual(len(reports.problems), 2)
+
+    # -- the allowance covers X11 queues only -------------------------------------
+
+    def test_an_x11_queue_to_an_allowed_client_is_a_warning(self) -> None:
+        reports = self.find(*self.XWAYLAND_TO_1PASSWORD, allow=("1password",))
+        self.assertEqual(reports.problems, [])
+        (warning,) = reports.warnings
+        self.assertTrue(warning.startswith("allowed (1password): Xwayland has 213000 bytes queued for 1password"))
+
+    def test_an_abstract_x11_socket_path_is_x11_too(self) -> None:
+        rows = (
+            row(send=213_000, local="@/tmp/.X11-unix/X0", local_inode=30, peer_inode=40, procs=(("Xwayland", 6118),)),
+            row(recv=213_000, local_inode=40, peer_inode=30, procs=(("1password", 1),)),
+        )
+        self.assertEqual(self.find(*rows, allow=("1password",)).problems, [])
+
+    def test_a_clients_own_unread_x11_queue_is_covered_by_the_allowance(self) -> None:
+        rows = (
+            row(send=0, local="/tmp/.X11-unix/X0", local_inode=30, peer_inode=40, procs=(("Xwayland", 6118),)),
+            row(recv=213_000, local_inode=40, peer_inode=30, procs=(("1password", 1),)),
+        )
+        reports = self.find(*rows, allow=("1password",))
+        self.assertEqual(reports.problems, [])
+        self.assertIn("1password has 213000 unread bytes on an X11 socket", reports.warnings[0])
+        self.assertEqual(len(self.find(*rows).problems), 1, "refused without the allowance")
+
+    def test_an_x11_refusal_says_the_allowance_applies(self) -> None:
+        (problem,) = self.find(*self.XWAYLAND_TO_1PASSWORD).problems
+        self.assertIn("an X11 queue: PARITY_STUCK_READER_ALLOW=<name> accepts it", problem)
+        self.assertIn("carries no file descriptors", problem)
+
+    def test_a_wayland_queue_to_an_allowed_client_still_refuses(self) -> None:
+        reports = self.find(*self.HYPRLAND_TO_1PASSWORD, allow=("1password", ".Hyprland-wrapp"))
+        self.assertEqual(reports.warnings, [])
+        (problem,) = reports.problems
+        self.assertIn(".Hyprland-wrapp has 213000 bytes queued for 1password", problem)
+
+    def test_a_clients_unread_wayland_queue_still_refuses_when_allowed_by_name(self) -> None:
+        rows = (
+            row(send=0, local="/run/user/1000/wayland-1", local_inode=10, peer_inode=20, procs=((".Hyprland-wrapp", 5850),)),
+            row(recv=213_000, local_inode=20, peer_inode=10, procs=(("1password", 1),)),
+        )
+        reports = self.find(*rows, allow=("1password",))
+        self.assertEqual(reports.warnings, [])
+        (problem,) = reports.problems
+        self.assertIn("1password has 213000 unread bytes on a Wayland socket", problem)
+
+    def test_the_compositors_own_unread_queue_refuses(self) -> None:
+        rows = (row(recv=213_000, local="/run/user/1000/wayland-1", local_inode=10, peer_inode=20, procs=((".Hyprland-wrapp", 5850),)),)
+        self.assertEqual(len(self.find(*rows, allow=(".Hyprland-wrapp",)).problems), 1)
+
+    def test_a_nested_wayland_server_is_a_wayland_queue_whatever_it_is_called(self) -> None:
+        rows = (
+            row(send=213_000, local="/run/user/1000/wayland-2", local_inode=10, peer_inode=20, procs=(("some-nested-wm", 4),)),
+            row(recv=213_000, local_inode=20, peer_inode=10, procs=(("client", 5),)),
+        )
+        reports = self.find(*rows, allow=("client", "some-nested-wm"))
+        self.assertEqual(reports.warnings, [])
+        self.assertEqual(len(reports.problems), 1)
+
+    def test_the_wayland_refusal_says_why_the_allowance_does_not_apply(self) -> None:
+        (problem,) = self.find(*self.HYPRLAND_TO_1PASSWORD, allow=("1password",)).problems
+        self.assertIn("PARITY_STUCK_READER_ALLOW does not cover Wayland queues", problem)
+        self.assertIn("Wayland messages carry file descriptors", problem)
+        self.assertIn("in flight", problem)
+
+    def test_the_real_pair_hyprland_and_xwayland_with_one_allowed_client(self) -> None:
+        # Both display servers are stuck on the same client: only the X11 one is excused.
+        reports = self.find(*self.HYPRLAND_TO_1PASSWORD, *self.XWAYLAND_TO_1PASSWORD, allow=("1password",))
+        self.assertEqual(len(reports.problems), 1)
+        self.assertIn("Wayland socket", reports.problems[0])
+        self.assertEqual(len(reports.warnings), 1)
+        self.assertIn("X11 socket", reports.warnings[0])
+
+    def test_an_unrelated_allowed_owner_is_unchanged(self) -> None:
+        reports = self.find(row(recv=90_000, local_inode=5, procs=(("lan-mouse", 4242),)), allow=("lan-mouse",))
+        self.assertEqual(reports.problems, [])
+        self.assertTrue(reports.warnings[0].startswith("allowed (lan-mouse):"))
+
+    def test_an_unrelated_owner_whose_peer_is_not_a_display_server_is_still_allowable(self) -> None:
+        rows = (
+            row(recv=90_000, local_inode=5, peer_inode=6, procs=(("worker", 1),)),
+            row(send=1, local_inode=6, peer_inode=5, procs=(("daemon", 2),)),
+        )
+        self.assertEqual(self.find(*rows, allow=("worker",)).problems, [])
+
+    def test_the_allowlist_ignores_case_and_does_not_allow_other_processes(self) -> None:
+        self.assertEqual(self.find(*self.XWAYLAND_TO_1PASSWORD, allow=("1PASSWORD",)).problems, [])
+        self.assertEqual(len(self.find(*self.XWAYLAND_TO_1PASSWORD, allow=("brave",)).problems), 1)
+
+    def test_an_unidentified_owner_cannot_be_allowed(self) -> None:
+        reports = self.find(row(recv=90_000, local_inode=5), allow=("anything",))
+        self.assertEqual(len(reports.problems), 1)
+        self.assertIn("unidentified process (socket inode 5)", reports.problems[0])
 
 
 class InputSharingTests(unittest.TestCase):
@@ -392,11 +475,18 @@ class CommandLineTests(unittest.TestCase):
         self.assertIn("desktop guard FAILED", result.stderr)
         self.assertIn("1password", result.stderr)
 
-    def test_the_allowlist_knob_turns_it_into_a_warning(self) -> None:
-        self.set_ss(ss_text(*StuckReaderTests.HYPRLAND_TO_1PASSWORD))
+    def test_the_allowlist_knob_excuses_an_x11_queue(self) -> None:
+        self.set_ss(ss_text(*StuckReaderTests.XWAYLAND_TO_1PASSWORD))
         result = self.run_guard("check", PARITY_STUCK_READER_ALLOW="1password, other")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("warning: allowed (1password)", result.stderr)
+
+    def test_the_allowlist_knob_never_excuses_a_wayland_queue(self) -> None:
+        self.set_ss(ss_text(*StuckReaderTests.HYPRLAND_TO_1PASSWORD, *StuckReaderTests.XWAYLAND_TO_1PASSWORD))
+        result = self.run_guard("check", PARITY_STUCK_READER_ALLOW="1password")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("does not cover Wayland queues", result.stderr)
+        self.assertIn("warning: allowed (1password): Xwayland", result.stderr)
 
     def test_the_queue_threshold_knob_applies(self) -> None:
         self.set_ss(ss_text(row(recv=2_000, local_inode=5, procs=(("a", 1),))))

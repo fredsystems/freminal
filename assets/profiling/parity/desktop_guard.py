@@ -23,12 +23,18 @@ Three checks, run before every window:
   adding reads one higher). Refused at or above PARITY_MAX_INFLIGHT_FDS
   (default 256).
 * ``stuck-readers``: from ``ss -xpn``, unix sockets with a backlog, naming the
-  process that is not reading. Hyprland or Xwayland holding more than
-  PARITY_MAX_STUCK_QUEUE_BYTES (default 65536) in a stream socket's Send-Q means
-  the compositor cannot deliver to the peer, which is named by resolving the peer
+  process that is not reading. A display server (a Wayland server socket
+  ``.../wayland-N``, Hyprland, or Xwayland / an X server under ``.X11-unix``)
+  holding more than PARITY_MAX_STUCK_QUEUE_BYTES (default 65536) in a stream
+  socket's Send-Q cannot deliver to its peer, which is named by resolving the peer
   inode in the same output; any socket with a Recv-Q above that threshold names
   its owner. Process names in PARITY_STUCK_READER_ALLOW (comma separated, as ``ss``
-  prints them) are known benign: reported as warnings, not refused.
+  prints them) are known benign and are warnings, not refusals, **for X11 queues
+  and for queues between no display server and anything**. A Wayland queue, in
+  either direction (the compositor's Send-Q to a client, or a client's unread
+  Recv-Q whose peer is the compositor), always refuses: Wayland messages carry file
+  descriptors that stay in flight until read, which is the very fault this guard
+  exists for, while the core X11 protocol carries none.
 
 * ``input-sharing``: a running input-sharing or seat-capture tool (lan-mouse,
   input-leap, barrier, deskflow, synergy, waynergy), found by executable basename
@@ -71,9 +77,6 @@ DEFAULT_MAX_STUCK_QUEUE_BYTES = 65_536
 # The soft RLIMIT_NOFILE desktop applications run with, which is what the kernel
 # compares the user's in-flight count against when one of them sends an fd.
 DESKTOP_APP_NOFILE_LIMIT = 1024
-# Compared as prefixes of the lowercased name with any leading dot removed, because
-# `ss` prints the 15-character command name (`.Hyprland-wrapp`).
-COMPOSITOR_NAMES = ("hyprland", "xwayland")
 # Executable basenames of input-sharing and seat-capture tools, with any leading
 # dot and trailing `-wrapped` (nix wrappers) removed.
 INPUT_SHARING_TOOLS = frozenset(
@@ -231,41 +234,99 @@ class StuckReports:
     warnings: list[str] = field(default_factory=list)
 
 
-def _is_compositor(row: SocketRow) -> bool:
-    return any(name.lstrip(".").lower().startswith(COMPOSITOR_NAMES) for name in row.owners)
+WAYLAND_SOCKET = re.compile(r"/wayland-\d+$")
+X11_SOCKET = re.compile(r"\.X11-unix/")
+X_SERVER_PREFIXES = ("xwayland", "xorg")
+
+
+def _owner_name(name: str) -> str:
+    """Lowercased with any leading dot removed; names are matched as prefixes
+    because `ss` prints the 15-character command name (`.Hyprland-wrapp`)."""
+    return name.lstrip(".").lower()
+
+
+def _server_kind(row: SocketRow) -> str | None:
+    """`wayland` or `x11` when ROW is the display server's end of a connection.
+
+    Accepted connections show the listener's path as their local address, so a
+    Wayland server socket is `.../wayland-N` (whoever owns it, which covers a
+    nested compositor) and an X server's is under `.X11-unix/` (an abstract
+    `@/tmp/.X11-unix/X0` too). Failing an address, the owner's name decides.
+    """
+    if WAYLAND_SOCKET.search(row.local_addr):
+        return "wayland"
+    if X11_SOCKET.search(row.local_addr):
+        return "x11"
+    for name in map(_owner_name, row.owners):
+        if name.startswith("hyprland"):
+            return "wayland"
+        if name.startswith(X_SERVER_PREFIXES) or name == "x":
+            return "x11"
+    return None
+
+
+WAYLAND_NOT_COVERED = (
+    "PARITY_STUCK_READER_ALLOW does not cover Wayland queues: Wayland messages carry file descriptors "
+    "(keymaps, buffers) that stay in flight, counting against the user's limit, until the client reads them"
+)
+X11_ALLOWANCE = (
+    "an X11 queue: PARITY_STUCK_READER_ALLOW=<name> accepts it, because the core X11 protocol carries no file descriptors"
+)
 
 
 def find_stuck_readers(rows: list[SocketRow], max_queue: int, allow: frozenset[str]) -> StuckReports:
-    """Sockets whose reader has stopped reading, split into refusals and warnings."""
+    """Sockets whose reader has stopped reading, split into refusals and warnings.
+
+    The allowance covers X11 queues only. A queue between a Wayland server and a
+    client, in either direction, always refuses: Wayland carries file descriptors,
+    and a client that stops reading holds them in flight until the user's own
+    processes fail with ETOOMANYREFS. Other unread queues (neither end a display
+    server) honour the allowance by the owner's name.
+    """
     allowed = {name.casefold() for name in allow}
-    owners_of: dict[str, tuple[str, ...]] = {row.local_inode: row.owners for row in rows if row.owners}
+    row_of: dict[str, SocketRow] = {row.local_inode: row for row in rows}
     reports = StuckReports()
     explained: set[str] = set()  # local inodes already reported from the compositor side
 
-    def record(who: tuple[str, ...], message: str) -> None:
-        if who and all(name.casefold() in allowed for name in who):
+    def names(row_owners: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(row_owners))
+
+    def record(who: tuple[str, ...], kind: str | None, message: str) -> None:
+        if kind == "wayland":
+            reports.problems.append(f"{message}. {WAYLAND_NOT_COVERED}")
+        elif who and all(name.casefold() in allowed for name in who):
             reports.warnings.append(f"allowed ({', '.join(who)}): {message}")
+        elif kind == "x11":
+            reports.problems.append(f"{message} ({X11_ALLOWANCE})")
         else:
             reports.problems.append(message)
 
     for row in rows:
-        if row.state == "LISTEN" or row.netid != "u_str" or not _is_compositor(row) or row.send_q <= max_queue:
+        kind = _server_kind(row)
+        if row.state == "LISTEN" or row.netid != "u_str" or kind is None or row.send_q <= max_queue:
             continue
-        peer = owners_of.get(row.peer_inode, ())
+        peer_row = row_of.get(row.peer_inode)
+        peer = names(peer_row.owners) if peer_row else ()
         peer_text = ", ".join(peer) if peer else f"an unidentified process (socket inode {row.peer_inode})"
         explained.add(row.peer_inode)
+        label = "Wayland" if kind == "wayland" else "X11"
         record(
             peer,
-            f"{', '.join(row.owners)} has {row.send_q} bytes queued for {peer_text}, which is not reading "
-            f"its socket (limit {max_queue}, PARITY_MAX_STUCK_QUEUE_BYTES)",
+            kind,
+            f"{', '.join(names(row.owners)) or 'the ' + label + ' server'} has {row.send_q} bytes queued for "
+            f"{peer_text}, which is not reading its {label} socket (limit {max_queue}, PARITY_MAX_STUCK_QUEUE_BYTES)",
         )
     for row in rows:
         if row.state == "LISTEN" or row.recv_q <= max_queue or row.local_inode in explained:
             continue
-        owner_text = ", ".join(row.owners) if row.owners else f"an unidentified process (socket inode {row.local_inode})"
+        peer_row = row_of.get(row.peer_inode)
+        kind = _server_kind(row) or (_server_kind(peer_row) if peer_row else None)
+        owner_text = ", ".join(names(row.owners)) or f"an unidentified process (socket inode {row.local_inode})"
+        label = {"wayland": "a Wayland ", "x11": "an X11 "}.get(kind or "", "a ")
         record(
-            row.owners,
-            f"{owner_text} has {row.recv_q} unread bytes on a socket (limit {max_queue}, "
+            names(row.owners),
+            kind,
+            f"{owner_text} has {row.recv_q} unread bytes on {label}socket (limit {max_queue}, "
             "PARITY_MAX_STUCK_QUEUE_BYTES) and is not reading it",
         )
     return reports

@@ -581,14 +581,25 @@ anything itself. Three checks:
   printing the count, the 1024 limit desktop applications run with, and how to find
   the holder: `ss -xpn` for a socket with a large queue, or one process with
   hundreds of sockets.
-- **Stuck readers.** From `ss -xpn`: a stream socket owned by Hyprland or Xwayland
+- **Stuck readers.** From `ss -xpn`: a stream socket owned by a display server
   whose Send-Q exceeds `PARITY_MAX_STUCK_QUEUE_BYTES` (default 65536) means the
-  compositor cannot deliver to its peer, which is named by resolving the peer inode
-  in the same output; any socket with a Recv-Q above the same threshold names its
-  owner. Names listed in `PARITY_STUCK_READER_ALLOW` (comma separated, as `ss`
-  prints them, for example `1password`) are known benign and are printed as
-  warnings; anything else refuses. A missing `ss` refuses rather than assuming
-  health.
+  compositor or X server cannot deliver to its peer, which is named by resolving
+  the peer inode in the same output; any socket with a Recv-Q above the same
+  threshold names its owner. A display server is a Wayland server socket
+  (`.../wayland-N`, Hyprland or a nested compositor) or an X server (Xwayland, a
+  socket under `.X11-unix/`, abstract `@/tmp/.X11-unix/X0` included); a client's
+  own unread queue counts as a display-server queue when its peer is one. Names in
+  `PARITY_STUCK_READER_ALLOW` (comma separated, as `ss` prints them, for example
+  `1password`) are known benign and become warnings, **but only for X11 queues**
+  (the core X11 protocol carries no file descriptors) and for queues with no
+  display server at either end. A **Wayland queue always refuses**, in either
+  direction and whatever the allowance says: Wayland messages carry file
+  descriptors (keymaps, buffers) that stay in flight until the client reads them,
+  so a client that stopped reading is exactly what exhausts the user's in-flight
+  limit. (A first version let `PARITY_STUCK_READER_ALLOW=1password`, meant for
+  Xwayland, silence Hyprland as well, and 277 fds piled up over a 2.5 hour run
+  before the fd-headroom check stopped it.) The refusal says so. A missing `ss`
+  refuses rather than assuming health.
 - **Input sharing.** A running `lan-mouse`, `input-leap`/`input-leaps`/
   `input-leapc`, `barrier`/`barriers`/`barrierc`, `deskflow` (`-server`, `-client`,
   `-core`), `synergy` (`s`, `c`, `-core`) or `waynergy`, found by executable
