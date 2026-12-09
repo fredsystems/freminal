@@ -11659,6 +11659,10 @@ their own font zoom are not pre-sized) and 158.C8 (hidden-tab sizing allocates p
   the 156.6 baseline (`before_156p2`) and against the previous subtask's numbers. A regression
   over **5%** in any named group stops the subtask (`performance-benchmarks` procedure,
   quiet slot only). The numbers are recorded in the subtask's done note.
+- **Gate after every hot-crate change (maintainer rule, 2026-12-09).** Every subtask that
+  touches a crate on a benchmarked hot path gets its own gate capture before the next
+  subtask starts, even when it only adds a module or a feature flag. 156.C4 is the example:
+  it added a module and nix features to `freminal` and regressed shaping (156.C6).
 - **Frame scheduling.** P1, P3 and P7 touch the scheduling that Tasks 155 and 157 rebuilt.
   Their tests stay green and unweakened: the missing-repaint audit tests, the repaint
   schedule tests, the frame watchdog, and the frameless drain of window commands and replies.
@@ -12383,7 +12387,10 @@ scheduled.
     removes most of that loop's work. Otherwise move the probe out of the hot crate's
     codegen unit, for example into `freminal-windowing` or a cold `#[inline(never)]` path.
   - **Verification:** both benchmarks within 5% of `before_156p2`, or beaten by 156.11.
-  - **Scheduled:** maintainer decision pending; my proposal is to re-measure after 156.11.
+  - **Scheduled (maintainer ruling, 2026-12-09):** re-measure after 156.11 (P5). If P5's
+    gate does not bring both benchmarks back within 5% of `before_156p2` (alternated runs),
+    investigate the cause as in the approach above before Phase 2 ends. It is not carried
+    into the release.
 
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 
