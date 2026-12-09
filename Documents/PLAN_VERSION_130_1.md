@@ -12615,6 +12615,29 @@ capture is optional, at the maintainer's choice. Needs the orchestrator's GO.
 - **Windows:** it opens windows, so lan-mouse and 1Password must be stopped first, as for
   every window run.
 
+**Preparation (2026-12-09, after the frame-times merge `80eeca66`).**
+
+- **Counters:** the merged `freminal::frame_times` line covers every requested phase:
+  - snapshot load (`snapshot_us`);
+  - shaping (`shaping_us`);
+  - vertex build (`vertex_us`);
+  - the egui pass (`egui_pass_us`, which contains those three);
+  - GL submit (`gl_submit_us`, with the terminal callback as `callback_us`);
+  - swap (`swap_us`);
+  - the total (`total_us`).
+
+  No counter needs adding.
+- **Builds:** `target/release-base/freminal` is the `before_156p2` tree (`7e2e1f8f`), and
+  `target/release-head/freminal` is `80eeca66`. The frame-times run builds the instrumented
+  head through the flake.
+- **156.C15 re-measure** (quiet, alternated, 3 rounds): `bounded_scattered_rows` is
+  185.5-189.0 ns at head against 177.6-187.5 ns at baseline, +1-4%, inside the gate.
+  **156.C15 is settled.**
+- **Run plan:** base, then head, each against WezTerm and Ghostty in the same session: steady
+  (3 x 30 s), the `flood` series and latency. Then the head frame-time breakdown at 144 Hz.
+  About 2 h 40 min, unattended. `pointer-screen` needs the maintainer's physical mouse and is
+  listed separately.
+
 **Early run (2026-12-09).** The maintainer needed the laptop numbers before 156.17. The
 instrumentation was built on `task-156/frame-times` (`563bb27e`):
 
