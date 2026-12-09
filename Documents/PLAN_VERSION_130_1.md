@@ -12425,9 +12425,19 @@ baseline binary (`7e2e1f8f`), alternated, full render-loop group; medians of
   `render_loop_bench.rs`. Together with Criterion's baseline loading, that changes the
   process state the earlier allocation-heavy `iter_batched` bench runs in.
 - **Conclusion:** a bench-harness artefact of the 156.11 bench binary under
-  comparison-mode runs, not a product regression. Later gates read this row from alternated
-  runs of the binary directly (`CRITERION_HOME` set) instead of from `cargo bench`'s
-  comparison.
+  comparison-mode runs, not a product regression.
+- **Rule for this row (maintainer, 2026-12-09):** from now on its gate figure comes from
+  alternated runs of the baseline and head binaries run directly (`CRITERION_HOME` set), not
+  from `cargo bench`'s comparison.
+
+**Attribution run (2026-12-09, 10:59).** Frame-profiling build of `25c07cc9`, `bgtab` layout
+(spinner in the hidden tab, the visible tab idle), 20 s, guard clean:
+
+- **Main thread:** 0.7 wakes/s, against about 3.3 per background update before (156.4). Fewer
+  than 120 frames ran, so no frame-profiling flush was logged: no frames for background
+  output.
+- **PTY threads:** reader and consumer at 9.9/s each, which is the output itself.
+- **Process user instructions:** 3.1 M over 20 s, against 80 M before.
 
 #### 156.14 — P8: per-rect swap damage
 
