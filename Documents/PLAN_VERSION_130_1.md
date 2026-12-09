@@ -12312,6 +12312,23 @@ the two new hash-only rows:
   - `identical_redraw` flat (keyed).
 - **156.C2 is fixed here.**
 
+**Gate capture (2026-12-09, quiet).** Against `before_156p2`:
+
+- **Improved:**
+  - `scroll_by_one_line` -27%;
+  - `persistent_fm_cache` -15%;
+  - `partial_dirty_200x50` -33%;
+  - `ligatures_off` -8%.
+- **Unchanged:** the keyed rows stay at -85% and -94%.
+- **Over 5% in the Criterion run, noise in alternated runs** (156.19 against 156.12, three
+  rounds):
+  - `render_terminal_text_bursty` +18%: 441-447 µs against 448 µs.
+  - `hidden_sizing/steady/1x1` +6%: 13.4-13.7 ns against 13.9 ns.
+- **The `render_terminal_text_bursty` row reads about +17% in every full-group Criterion run
+  since 156.11, but is flat in isolated alternated runs**, so it is an order effect inside
+  the group run.
+- Everything else is within 5%.
+
 #### 156.13 — P7: no repaint for a hidden pane's plain output
 
 - **Scope:**
