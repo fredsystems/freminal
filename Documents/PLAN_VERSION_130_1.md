@@ -12325,8 +12325,14 @@ the two new hash-only rows:
   - `render_terminal_text_bursty` +18%: 441-447 µs against 448 µs.
   - `hidden_sizing/steady/1x1` +6%: 13.4-13.7 ns against 13.9 ns.
 - **The `render_terminal_text_bursty` row reads about +17% in every full-group Criterion run
-  since 156.11, but is flat in isolated alternated runs**, so it is an order effect inside
-  the group run.
+  since 156.11, but is flat in isolated alternated runs.** I read that as an order effect
+  inside the group run. The maintainer asked for one more piece of evidence before the final
+  review (2026-12-09), folded into the 156.13 gate:
+  - run the full render-loop group with the `before_156p2` baseline binary, alternated with
+    head;
+  - if the baseline shows the same in-group penalty, it is the harness;
+  - if only head does, attribute what in 156.11 or later changed its behaviour under group
+    conditions (cache or allocator state).
 - Everything else is within 5%.
 
 #### 156.13 — P7: no repaint for a hidden pane's plain output
