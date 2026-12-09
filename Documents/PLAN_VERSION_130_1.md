@@ -12678,6 +12678,110 @@ power-saver, capped at 2.0 GHz, 60 Hz, 90 s per workload.
     buffer-release waits at 60 Hz, not freminal's own work. They are not separated by this
     instrumentation.
 
+**Results (2026-12-09, 13:23-16:03, unattended, desktop guards clean).** The `before_156p2`
+build (`7e2e1f8f`, "base") and head (`7888981a`, "head") were each run against WezTerm and
+Ghostty in the same session, at 144 Hz, 3 x 30 s, medians. The peer columns are from the head
+session. The peers moved within noise between the two sessions: the largest change was
+WezTerm `watch` at 1.04 to 1.22 ms/s.
+
+| Workload                 | CPU ms/s base | CPU ms/s head | CPU ms/s WezTerm | CPU ms/s Ghostty |
+| ------------------------ | ------------- | ------------- | ---------------- | ---------------- |
+| idle-steady              | 0.061         | 0.036         | 0.078            | 1.618            |
+| btop-default             | 1.831         | 1.751         | 2.347            | 2.670            |
+| htop                     | 1.338         | 1.124         | 1.346            | 2.299            |
+| watch                    | 1.629         | 1.354         | 1.221            | 1.936            |
+| status-line              | 1.722         | 1.372         | 0.791            | 2.434            |
+| spinner                  | 6.152         | 4.906         | 2.950            | 5.739            |
+| page-scroll-fast         | 12.948        | 11.282        | 17.305           | 16.396           |
+| sustained-output-varying | 19.730        | 17.932        | 31.857           | 31.429           |
+| throughput (`seq` flood) | 1796          | 1806          | 1663             | 1564             |
+
+| Workload                 | wakeups/s base | wakeups/s head | wakeups/s WezTerm | wakeups/s Ghostty |
+| ------------------------ | -------------- | -------------- | ----------------- | ----------------- |
+| idle-steady              | 2.2            | 0.7            | 2.3               | 31.8              |
+| btop-default             | 21.4           | 14.8           | 18.2              | 68.4              |
+| htop                     | 23.4           | 13.1           | 14.2              | 53.0              |
+| watch                    | 39.6           | 22.4           | 17.7              | 39.7              |
+| status-line              | 40.2           | 22.6           | 17.9              | 50.3              |
+| spinner                  | 195.3          | 110.3          | 81.6              | 174.4             |
+| page-scroll-fast         | 492.1          | 279.9          | 319.5             | 391.9             |
+| sustained-output-varying | 779.8          | 476.5          | 666.3             | 940.8             |
+| throughput (`seq` flood) | 90823          | 92562          | 65449             | 50352             |
+
+| Workload                 | frames/s base | frames/s head | CPU ms/frame base | CPU ms/frame head | CPU ms/frame WezTerm | CPU ms/frame Ghostty |
+| ------------------------ | ------------- | ------------- | ----------------- | ----------------- | -------------------- | -------------------- |
+| idle-steady              | 0             | 0             | -                 | -                 | -                    | 0.97                 |
+| btop-default             | 1.00          | 1.50          | 1.83              | 1.17              | 0.86                 | 0.71                 |
+| htop                     | 0.63          | 0.63          | 2.11              | 1.78              | 2.13                 | 0.91                 |
+| watch                    | 2.00          | 2.00          | 0.81              | 0.68              | 0.61                 | 0.97                 |
+| status-line              | 2.00          | 2.00          | 0.86              | 0.69              | 0.40                 | 0.87                 |
+| spinner                  | 10.23         | 9.93          | 0.60              | 0.49              | 0.30                 | 0.58                 |
+| page-scroll-fast         | 21.05         | 21.10         | 0.61              | 0.53              | 0.41                 | 0.70                 |
+| sustained-output-varying | 47.86         | 47.36         | 0.41              | 0.38              | 0.42                 | 0.65                 |
+| throughput (`seq` flood) | 61.1          | 143.8         | 29.4              | 12.6              | 11.5                 | 10.9                 |
+
+WezTerm presents about 2x the frames of the others on `page-scroll-fast` and
+`sustained-output-varying` (42.6 and 76.2 frames/s); everyone else is at 2-3.8 frames/s on
+btop, where freminal presents 1.5.
+
+- **Head against base:** CPU is lower on every steady workload, by 4-20% (btop -4%, htop
+  -16%, watch -17%, status-line -20%, spinner -20%, page-scroll -13%, sustained output -9%).
+  Wakeups fall by 31-68%. On the flood, CPU is flat (+0.5%) while frames go from 61 to
+  143.8/s, so CPU per frame falls from 29.4 to 12.6 ms.
+- **Head against the peers:** below Ghostty on every workload but the flood, and below
+  WezTerm on idle, btop, htop, page-scroll and sustained output. Above WezTerm on watch
+  (+11%), status-line (+73%), spinner (+66%) and the flood (+9%). Spinner wakes are 11.1 per
+  update against WezTerm's 8.2.
+- **Frame-count recheck (156.9):** `sustained-output-varying` presents 47.4 frames/s at head
+  against 47.9 at base, so no burst renders twice. btop's 1.0 to 1.5 frames/s is the cost
+  accepted with option 1.
+- **The flood gap is not from this task:** base is +10% against WezTerm in the base session
+  as well. The runner marks it "material, screen only: confirm before claiming". See
+  156.C16.
+
+Keystroke latency, median total (p90), in ms, 180 presses per terminal:
+
+| Build | freminal    | WezTerm     | Ghostty      |
+| ----- | ----------- | ----------- | ------------ |
+| base  | 2.42 (2.55) | 0.36 (0.45) | 7.26 (10.08) |
+| head  | 2.36 (2.54) | 0.34 (0.46) | 7.36 (10.24) |
+
+Unchanged: 2.17 ms of freminal's 2.36 ms is from the echo's arrival to the frame commit,
+which is the 4 ms coalescing window kept by option 1.
+
+**Frame-time breakdown (head, `frame-profiling` build, 144 Hz, 90 s per workload).** The
+budget is 6.94 ms. No frame in any workload exceeded 4 ms. Median / p99 in ms:
+
+| Workload                 | frames | snapshot      | shaping       | vertex        | egui pass     | GL submit     | swap          | total         |
+| ------------------------ | ------ | ------------- | ------------- | ------------- | ------------- | ------------- | ------------- | ------------- |
+| btop-default             | 136    | 0.000 / 0.000 | 0.131 / 0.925 | 0.117 / 0.168 | 0.440 / 1.157 | 0.074 / 0.118 | 0.141 / 0.208 | 0.752 / 1.369 |
+| page-scroll-fast         | 6853   | 0.000 / 0.000 | 0.000 / 0.082 | 0.000 / 0.007 | 0.054 / 0.178 | 0.000 / 0.021 | 0.000 / 0.173 | 0.057 / 0.382 |
+| spinner                  | 894    | 0.000 / 0.000 | 0.021 / 0.037 | 0.002 / 0.005 | 0.133 / 0.227 | 0.009 / 0.025 | 0.127 / 0.280 | 0.295 / 0.548 |
+| typing                   | 7841   | 0.000 / 0.000 | 0.000 / 0.034 | 0.000 / 0.003 | 0.040 / 0.175 | 0.000 / 0.018 | 0.000 / 0.161 | 0.058 / 0.351 |
+| throughput (`seq` flood) | 12938  | 0.000 / 0.000 | 0.057 / 0.093 | 0.004 / 0.007 | 0.148 / 0.254 | 0.009 / 0.022 | 0.087 / 0.169 | 0.265 / 0.467 |
+| sustained-output-varying | 4262   | 0.000 / 0.000 | 0.046 / 0.079 | 0.005 / 0.008 | 0.112 / 0.239 | 0.022 / 0.074 | 0.065 / 0.138 | 0.214 / 0.483 |
+
+`frames` counts every frame the handler ran, including the ones that presented nothing (4959
+on page-scroll, 5156 on typing), which is why those medians are near zero.
+
+**Over 1 ms (flagged, not chased; see 156.C17):**
+
+- **btop-default:** 25 of 136 frames had a total over 1 ms (max 1.451). `egui_pass` was over
+  1 ms in 6 frames. The dominant phase in every slow frame is shaping (0.79-0.98 ms), on the
+  full redraw btop asks for: the desktop face of 156.C11.
+- **spinner:** one frame of 894 took 1.519 ms, with shaping at 1.042 ms.
+- **throughput:** four frames of 12938 took over 1 ms: 2.083 ms (`egui_other` 1.895), 2.037
+  ms (`swap` 1.865), 2.030 ms (`gl_submit` 1.642, the terminal callback 1.636) and 1.142 ms
+  (`swap` 0.895).
+- **page-scroll-fast, typing, sustained-output-varying:** none.
+
+**Not run:** `pointer-screen` (needs the maintainer's physical mouse; the orchestrator asks
+him separately) and the laptop capture (optional; the laptop frame times are above). The
+benchmark groups against `before_156p2` were gated at each subtask, and 156.C15 was settled in
+the preparation.
+
+**Done (2026-12-09).**
+
 #### 156.18 — Final review
 
 A `reviewer` pass over the whole branch diff against this section. Every finding is fixed or
@@ -13012,6 +13116,39 @@ scheduled.
     gate does not bring both benchmarks back within 5% of `before_156p2` (alternated runs),
     investigate the cause as in the approach above before Phase 2 ends. It is not carried
     into the release.
+- **156.C16 — the `seq` flood costs 9% more CPU than WezTerm and 15% more than Ghostty.**
+  - **Surface:** 156.17 (2026-12-09).
+  - **Measurement:** freminal 1806 ms/s at head and 1796 at base, against WezTerm 1663 and
+    1638 and Ghostty 1564 and 1556 in the same sessions. All three present about 144
+    frames/s at head. The runner marks the WezTerm gap material, but only as a screen: its
+    `confirm` pass has not been run.
+  - **Cause:** not from this task, because base has the same gap. Task 125 recorded freminal
+    at or below both peers on every matched workload, so it is either new since Task 125 or
+    workload-specific. Not attributed.
+  - **Impact:** about 0.14-0.24 of a core more than the peers during a sustained flood.
+    Nothing user-visible at 144 Hz.
+  - **Fix:** run `run-matrix.sh confirm` on `throughput`, then attribute with `perf` (PTY
+    thread parsing, buffer writes, or snapshot publication) and bisect against Task 125's
+    merge if it is new.
+  - **Verification:** the confirm pass and the steady `throughput` row against both peers.
+  - **Scheduled:** the maintainer's call, per the 156.17 addition: this version, v0.13.2, or
+    `FUTURE_PLANS.md`. Proposed: v0.13.2, next to Task 162.
+- **156.C17 — frames over 1 ms in the 156.17 breakdown.**
+  - **Surface:** 156.17 (2026-12-09), desktop at 144 Hz.
+  - **Cases:**
+    - btop's full redraws, 25 of 136 frames, up to 1.45 ms, dominated by shaping. This is
+      156.C11 (Task 162) seen on the desktop.
+    - one spinner frame at 1.52 ms (shaping 1.04 ms);
+    - four flood frames at 1.1-2.1 ms, each in a different phase (`egui_other`, `swap`,
+      `gl_submit`).
+  - **Impact:** none of them threatens the 6.94 ms budget: no frame exceeded 4 ms.
+  - **Fix:** for btop, Task 162. For the isolated spikes, find out whether they recur in
+    one phase, with the per-frame CSVs and a longer run.
+  - **Verification:** a repeat of the breakdown shows no frame over 1 ms outside btop's full
+    redraw.
+  - **Scheduled:** btop goes to Task 162 (v0.13.2) with 156.C11. The isolated spikes are the
+    maintainer's call, per the 156.17 addition. Proposed: `FUTURE_PLANS.md` B.19 (the over-1
+    ms hitch hunt).
 
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 
