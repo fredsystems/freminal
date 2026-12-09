@@ -12107,6 +12107,22 @@ to 16 ms or more.
 - **Benchmarks:** `bench_idle_compaction_tick` and `bench_idle_compression_tick`, which must
   be unchanged.
 
+**Done.**
+
+- **Accessor:** `Buffer::scrollback_extent()` returns the oldest retained row and the first
+  visible row on the primary screen, and `None` on the alternate screen.
+- **Arming state:** `IdleTickArming` re-arms `Pending` when that extent changes in any
+  direction, when the input is `Reshaped` (resize or clear scrollback), or when the input is
+  `Read` (scroll offset, search buffer, selection extract). It also keeps a pending backlog.
+- **Accepted extension, `Read`:** reading scrollback decompacts rows and warms their caches,
+  and the tick releases them.
+- **Backwards movement:** the first visible row moves back when the window grows, so a
+  resize arms unconditionally. A width reflow renumbers forward.
+- **Trim:** an owed trim cannot be stranded. `work_since_trim` is set only by a tick that did
+  work, which leaves `Pending`, and only a tick sets `Drained`.
+- **Tests:** 8 accessor tests and 14 arming tests on a real headless emulator. The loop's
+  choice of touch value per site rests on review.
+
 #### 156.11 — P5: skip re-hashing lines whose content cannot have changed (committed candidate)
 
 - **Scope:**

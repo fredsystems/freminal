@@ -21,6 +21,7 @@ use freminal_common::buffer_states::command_block::CommandBlock;
 use freminal_common::buffer_states::modes::sync_updates::SynchronizedUpdates;
 use freminal_common::buffer_states::modes::theme::Theming;
 use freminal_common::buffer_states::progress::ProgressReport;
+use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 use freminal_common::config::ShellIntegrationConfig;
 use freminal_common::pty_write::FreminalTerminalSize;
@@ -340,6 +341,101 @@ fn idle_deadline_for(
         emulator.time_until_sync_updates_timeout(),
     )
     .map_or_else(crossbeam_channel::never, crossbeam_channel::after)
+}
+
+/// What an input event did to the scrollback rows the idle tick maintains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrollbackTouch {
+    /// The event neither changed nor read any scrollback row.
+    Untouched,
+    /// The event resized the window or erased the scrollback. A resize can
+    /// rebuild every scrollback row as uncompacted (a reflow) and moves the
+    /// first visible row backwards when the window grows, so it is never
+    /// judged by the scrollback extent alone.
+    Reshaped,
+    /// The event read scrollback rows. A read decompacts rows and warms the
+    /// per-row caches that the idle tick releases again.
+    Read,
+}
+
+/// How an input event touches scrollback, for [`IdleTickArming::after_event`].
+///
+/// Total (no wildcard arm), so a future `InputEvent` variant forces an
+/// explicit decision here.
+const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
+    match event {
+        InputEvent::Key(_)
+        | InputEvent::FocusChange(_)
+        | InputEvent::HostCapabilitiesChange(_)
+        | InputEvent::Reply(_)
+        | InputEvent::ReflowApplied(_)
+        | InputEvent::ThemeChange(_)
+        | InputEvent::ThemeModeUpdate(..)
+        | InputEvent::AutoDetectUrls(_)
+        | InputEvent::CursorConfigChange(_) => ScrollbackTouch::Untouched,
+        InputEvent::Resize(..) | InputEvent::ClearScrollback => ScrollbackTouch::Reshaped,
+        InputEvent::ScrollOffset { .. }
+        | InputEvent::RequestSearchBuffer
+        | InputEvent::ExtractSelection { .. } => ScrollbackTouch::Read,
+    }
+}
+
+/// Decides, after each event, whether the idle compaction tick is armed.
+///
+/// The tick only has work when scrollback rows exist that are not yet
+/// compacted or compressed, or when a read left caches to release. Re-arming it
+/// after every event cost a wake and two scans of the scrollback per update even
+/// when nothing had entered scrollback. The tick is armed when any of these
+/// holds, and stays armed until a tick finds nothing to do:
+///
+/// - the last tick left a backlog;
+/// - the scrollback extent changed: rows left the visible window, were
+///   evicted or erased, or the active screen switched;
+/// - the event resized the window, erased scrollback or read it
+///   ([`ScrollbackTouch`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IdleTickArming {
+    backlog: CompactionBacklog,
+    extent: Option<(RowNumber, RowNumber)>,
+}
+
+impl IdleTickArming {
+    /// Starts armed: nothing is known about the scrollback yet.
+    fn new(emulator: &TerminalEmulator) -> Self {
+        Self {
+            backlog: CompactionBacklog::Pending,
+            extent: emulator.internal.handler.buffer().scrollback_extent(),
+        }
+    }
+
+    /// The backlog to arm the idle tick with after `touch` and whatever the
+    /// emulator did with it. The extent is compared for inequality, not for
+    /// advance: it moves backwards when a taller window pulls rows back into
+    /// view.
+    fn after_event(
+        &mut self,
+        touch: ScrollbackTouch,
+        emulator: &TerminalEmulator,
+    ) -> CompactionBacklog {
+        let extent = emulator.internal.handler.buffer().scrollback_extent();
+        if touch != ScrollbackTouch::Untouched || extent != self.extent {
+            self.backlog = CompactionBacklog::Pending;
+        }
+        self.extent = extent;
+        self.backlog
+    }
+
+    /// Arm the tick regardless of what changed (a pane whose child ended).
+    fn force_pending(&mut self, emulator: &TerminalEmulator) -> CompactionBacklog {
+        self.extent = emulator.internal.handler.buffer().scrollback_extent();
+        self.backlog = CompactionBacklog::Pending;
+        self.backlog
+    }
+
+    /// Record what a tick left behind.
+    const fn ticked(&mut self, backlog: CompactionBacklog) {
+        self.backlog = backlog;
+    }
 }
 
 /// Feed a just-received `PtyRead` and every `PtyRead` already queued behind it
@@ -1599,6 +1695,10 @@ fn spawn_pty_consumer_thread(
             // trivial re-arm that did nothing.
             let mut work_since_trim = false;
 
+            // Whether the idle tick is armed after an event; see
+            // `IdleTickArming`.
+            let mut arming = IdleTickArming::new(&emulator);
+
             // An input event the resize-coalescing drain had to
             // take off `input_rx` to find the end of a run of queued
             // resizes. It is processed at the top of the next iteration,
@@ -1679,9 +1779,10 @@ fn spawn_pty_consumer_thread(
                                         pty_read_rx = crossbeam_channel::never::<PtyRead>();
                                         child_exit = crossbeam_channel::never::<ChildExitStatus>();
                                         child_life = ChildLife::Ended;
+                                        let backlog = arming.force_pending(&emulator);
                                         idle_deadline = idle_deadline_for(
                                             &emulator,
-                                            CompactionBacklog::Pending,
+                                            backlog,
                                             IDLE_COMPACTION_INTERVAL,
                                         );
                                         continue;
@@ -1718,9 +1819,10 @@ fn spawn_pty_consumer_thread(
                                     pty_read_rx = crossbeam_channel::never::<PtyRead>();
                                     child_exit = crossbeam_channel::never::<ChildExitStatus>();
                                     child_life = ChildLife::Ended;
+                                    let backlog = arming.force_pending(&emulator);
                                     idle_deadline = idle_deadline_for(
                                         &emulator,
-                                        CompactionBacklog::Pending,
+                                        backlog,
                                         IDLE_COMPACTION_INTERVAL,
                                     );
                                     continue;
@@ -1833,6 +1935,7 @@ fn spawn_pty_consumer_thread(
                             // pane (no compaction work, no PTY/GUI activity)
                             // would never be re-checked. With nothing pending
                             // and no backlog it is `never()`: zero idle wakes.
+                            arming.ticked(backlog);
                             idle_deadline =
                                 idle_deadline_for(&emulator, backlog, IDLE_COMPACTION_INTERVAL);
                             continue;
@@ -1840,6 +1943,7 @@ fn spawn_pty_consumer_thread(
                     }
                 };
 
+                let mut touch = ScrollbackTouch::Untouched;
                 if let Some(msg) = input_msg {
                     // A resize superseded by a LATER queued resize
                     // is never applied — only the last of a run reaches the
@@ -1849,6 +1953,9 @@ fn spawn_pty_consumer_thread(
                     // resize, in its original order, through this same path.
                     let CoalescedInput { now, next } = coalesce_queued_resizes(msg, &input_rx);
                     carried_input = next;
+                    touch = now
+                        .as_ref()
+                        .map_or(ScrollbackTouch::Untouched, input_event_scrollback_touch);
                     match handle_input(
                         &mut emulator,
                         now,
@@ -1881,9 +1988,10 @@ fn spawn_pty_consumer_thread(
                                 &repaint_handle,
                                 RepaintRequest::NotRequested,
                             );
+                            let backlog = arming.after_event(touch, &emulator);
                             idle_deadline = idle_deadline_for(
                                 &emulator,
-                                CompactionBacklog::Pending,
+                                backlog,
                                 IDLE_COMPACTION_INTERVAL,
                             );
                             continue;
@@ -1907,11 +2015,9 @@ fn spawn_pty_consumer_thread(
                 // Re-armed AFTER the snapshot build: a `?2026` DontDraw clock
                 // starts inside `build_snapshot`, so its deadline is only
                 // knowable now.
-                idle_deadline = idle_deadline_for(
-                    &emulator,
-                    CompactionBacklog::Pending,
-                    IDLE_COMPACTION_INTERVAL,
-                );
+                let backlog = arming.after_event(touch, &emulator);
+                idle_deadline =
+                    idle_deadline_for(&emulator, backlog, IDLE_COMPACTION_INTERVAL);
             }
         })
     {
@@ -3548,6 +3654,303 @@ mod tests {
             Some(1),
             "a pending backlog re-arms at the compaction cadence"
         );
+    }
+
+    // ---------------------------------------------------------------
+    // Idle tick arming.
+    // ---------------------------------------------------------------
+
+    /// A 20x4 emulator whose idle tick has just run and found nothing to do.
+    fn settled_emulator() -> (
+        TerminalEmulator,
+        IdleTickArming,
+        crossbeam_channel::Receiver<PtyWrite>,
+    ) {
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(20, 4, 8, 16);
+        let _ = emu.build_snapshot();
+        let mut arming = IdleTickArming::new(&emu);
+        assert_eq!(arming.backlog, CompactionBacklog::Pending, "starts armed");
+        arming.ticked(CompactionBacklog::Drained);
+        (emu, arming, write_rx)
+    }
+
+    /// Feed `n` lines, enough to push the first of them into scrollback.
+    fn feed_lines(emu: &mut TerminalEmulator, n: usize) {
+        for i in 0..n {
+            emu.handle_incoming_data(format!("line {i}\r\n").as_bytes());
+        }
+    }
+
+    /// A PTY update: no input event, just output.
+    fn after_output(arming: &mut IdleTickArming, emu: &TerminalEmulator) -> CompactionBacklog {
+        arming.after_event(ScrollbackTouch::Untouched, emu)
+    }
+
+    /// Whether the idle arm would be armed at all with `backlog` for `emu`.
+    fn tick_is_armed(emu: &TerminalEmulator, backlog: CompactionBacklog) -> bool {
+        idle_deadline_for(emu, backlog, MS_100).capacity() == Some(1)
+    }
+
+    #[test]
+    fn an_update_that_does_not_scroll_leaves_the_tick_unarmed() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+
+        emu.handle_incoming_data(b"hi\r\nthere");
+        let backlog = after_output(&mut arming, &emu);
+        assert_eq!(backlog, CompactionBacklog::Drained);
+        assert!(!tick_is_armed(&emu, backlog));
+
+        // Rewriting the visible rows in place is still not scrolling.
+        emu.handle_incoming_data(b"\x1b[1;1Hrewritten\x1b[2;1H\x1b[K");
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Drained);
+    }
+
+    #[test]
+    fn a_steady_update_that_does_not_scroll_stays_unarmed_with_scrollback_present() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 12);
+        let _ = after_output(&mut arming, &emu);
+        arming.ticked(CompactionBacklog::Drained);
+
+        // A spinner redrawing one cell of the bottom row.
+        for frame in ["|", "/", "-", "\\"] {
+            emu.handle_incoming_data(format!("\r{frame}").as_bytes());
+            assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Drained);
+        }
+    }
+
+    #[test]
+    fn output_that_scrolls_arms_the_tick() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+
+        feed_lines(&mut emu, 10);
+
+        let backlog = after_output(&mut arming, &emu);
+        assert_eq!(backlog, CompactionBacklog::Pending);
+        assert!(tick_is_armed(&emu, backlog));
+    }
+
+    #[test]
+    fn output_that_scrolls_at_the_scrollback_limit_arms_the_tick() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(Some(5));
+        emu.handle_resize_event(20, 4, 8, 16);
+        feed_lines(&mut emu, 30);
+        let mut arming = IdleTickArming::new(&emu);
+        arming.ticked(CompactionBacklog::Drained);
+
+        // Every further line evicts the oldest row as well as scrolling.
+        emu.handle_incoming_data(b"evicting\r\n");
+
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+    }
+
+    #[test]
+    fn a_pending_backlog_re_arms_the_tick() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        arming.ticked(CompactionBacklog::Pending);
+
+        emu.handle_incoming_data(b"no scroll");
+
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+    }
+
+    #[test]
+    fn events_in_the_middle_of_a_drain_do_not_lose_the_backlog() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 10);
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+
+        // The tick compacted something and left more; then quiet events land.
+        arming.ticked(CompactionBacklog::Pending);
+        emu.handle_incoming_data(b"x");
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+        assert_eq!(
+            arming.after_event(
+                input_event_scrollback_touch(&InputEvent::Key(vec![b'a'])),
+                &emu
+            ),
+            CompactionBacklog::Pending
+        );
+
+        // Only a tick that finds nothing disarms it.
+        arming.ticked(CompactionBacklog::Drained);
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Drained);
+    }
+
+    #[test]
+    fn a_resize_arms_the_tick() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 10);
+        let _ = after_output(&mut arming, &emu);
+
+        // A taller window moves the first visible row backwards.
+        arming.ticked(CompactionBacklog::Drained);
+        emu.handle_resize_event(20, 8, 8, 16);
+        assert_eq!(
+            arming.after_event(
+                input_event_scrollback_touch(&InputEvent::Resize(20, 8, 8, 16)),
+                &emu
+            ),
+            CompactionBacklog::Pending,
+            "growing the window pulls rows back out of scrollback"
+        );
+
+        // A reflow renumbers every row.
+        arming.ticked(CompactionBacklog::Drained);
+        emu.handle_resize_event(10, 8, 8, 16);
+        assert_eq!(
+            arming.after_event(
+                input_event_scrollback_touch(&InputEvent::Resize(10, 8, 8, 16)),
+                &emu
+            ),
+            CompactionBacklog::Pending
+        );
+    }
+
+    #[test]
+    fn a_resize_arms_the_tick_even_when_the_scrollback_extent_is_unchanged() {
+        // No scrollback yet, so a height change moves nothing the extent sees.
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        let extent = emu.internal.handler.buffer().scrollback_extent();
+
+        emu.handle_resize_event(20, 6, 8, 16);
+        assert_eq!(emu.internal.handler.buffer().scrollback_extent(), extent);
+
+        assert_eq!(
+            arming.after_event(
+                input_event_scrollback_touch(&InputEvent::Resize(20, 6, 8, 16)),
+                &emu
+            ),
+            CompactionBacklog::Pending
+        );
+    }
+
+    #[test]
+    fn clearing_the_scrollback_arms_the_tick() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 10);
+        let _ = after_output(&mut arming, &emu);
+        arming.ticked(CompactionBacklog::Drained);
+
+        // The GUI's clear, which the extent also sees: the oldest retained
+        // row is now the first visible one.
+        emu.internal.handler.buffer_mut().erase_scrollback();
+        assert_eq!(
+            arming.after_event(
+                input_event_scrollback_touch(&InputEvent::ClearScrollback),
+                &emu
+            ),
+            CompactionBacklog::Pending
+        );
+
+        // The same erase driven by the child (ED 3) has no input event, so
+        // only the extent can announce it.
+        feed_lines(&mut emu, 10);
+        let _ = after_output(&mut arming, &emu);
+        arming.ticked(CompactionBacklog::Drained);
+        emu.handle_incoming_data(b"\x1b[3J");
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+    }
+
+    #[test]
+    fn a_full_reset_arms_the_tick() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 10);
+        let _ = after_output(&mut arming, &emu);
+        arming.ticked(CompactionBacklog::Drained);
+
+        emu.handle_incoming_data(b"\x1bc");
+
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+    }
+
+    #[test]
+    fn switching_screens_arms_the_tick_each_way() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 10);
+        let _ = after_output(&mut arming, &emu);
+        arming.ticked(CompactionBacklog::Drained);
+
+        emu.handle_incoming_data(b"\x1b[?1049h");
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+
+        // Nothing on the alternate screen scrolls into scrollback.
+        arming.ticked(CompactionBacklog::Drained);
+        feed_lines(&mut emu, 10);
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Drained);
+
+        // The primary scrollback is back, and may have undrained rows.
+        emu.handle_incoming_data(b"\x1b[?1049l");
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+    }
+
+    #[test]
+    fn reading_scrollback_arms_the_tick() {
+        let (emu, mut arming, _write_rx) = settled_emulator();
+
+        for event in [
+            InputEvent::ScrollOffset {
+                offset: 3,
+                extra_rows: 0,
+            },
+            InputEvent::RequestSearchBuffer,
+            InputEvent::ExtractSelection {
+                start_row: RowNumber::ZERO,
+                start_col: 0,
+                end_row: RowNumber::new(1),
+                end_col: 1,
+                reflow: ReflowGeneration::ZERO,
+                shape: SelectionShape::Linear,
+            },
+        ] {
+            arming.ticked(CompactionBacklog::Drained);
+            assert_eq!(
+                arming.after_event(input_event_scrollback_touch(&event), &emu),
+                CompactionBacklog::Pending,
+                "{event:?} reads rows the tick has to tidy up after"
+            );
+        }
+    }
+
+    #[test]
+    fn input_events_that_leave_scrollback_alone_do_not_arm_the_tick() {
+        use freminal_common::config::ThemeMode;
+        use freminal_common::cursor::CursorVisualStyle;
+        use freminal_common::themes::DRACULA;
+
+        let (emu, mut arming, _write_rx) = settled_emulator();
+
+        for event in [
+            InputEvent::Key(vec![b'a']),
+            InputEvent::FocusChange(true),
+            InputEvent::HostCapabilitiesChange(HostCapabilities::default()),
+            InputEvent::Reply(GuiReply::WindowState(WindowStateReport::Normal)),
+            InputEvent::ReflowApplied(ReflowGeneration::ZERO.next()),
+            InputEvent::ThemeChange(&DRACULA),
+            InputEvent::ThemeModeUpdate(ThemeMode::Auto, true),
+            InputEvent::AutoDetectUrls(true),
+            InputEvent::CursorConfigChange(CursorVisualStyle::VerticalLineCursorBlink),
+        ] {
+            assert_eq!(
+                arming.after_event(input_event_scrollback_touch(&event), &emu),
+                CompactionBacklog::Drained,
+                "{event:?} must not arm the tick"
+            );
+        }
+    }
+
+    #[test]
+    fn force_pending_arms_the_tick_and_tracks_the_extent() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+
+        assert_eq!(arming.force_pending(&emu), CompactionBacklog::Pending);
+
+        // The extent was taken at the force, so scrolling-free output after it
+        // does not look like movement once a tick has drained the backlog.
+        arming.ticked(CompactionBacklog::Drained);
+        emu.handle_incoming_data(b"hi");
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Drained);
     }
 
     #[test]
