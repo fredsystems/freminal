@@ -32,6 +32,7 @@ use super::ligature_shaping::LigatureShaping;
 
 mod placement;
 mod row_keys;
+mod visible_content;
 
 use placement::{
     GlyphScratch, GlyphTemplate, ShaperOutput, TemplateGlyph, build_shaped_glyphs,
@@ -39,6 +40,7 @@ use placement::{
 };
 use row_keys::LineKey;
 pub use row_keys::VisibleRowKeys;
+pub use visible_content::VisibleContent;
 
 // ---------------------------------------------------------------------------
 //  Public types
@@ -401,57 +403,52 @@ impl ShapingCache {
 
     /// Shape all visible lines, using cached results where possible.
     ///
-    /// `visible_chars`, `visible_widths` and `visible_tags` come directly
-    /// from the `TerminalSnapshot`; `visible_widths` is the column span of
-    /// each `visible_chars` entry and must be the same length.  The function
-    /// splits them into per-line segments and only re-shapes lines whose
-    /// content changed.
+    /// `content` is the visible window of a `TerminalSnapshot`: its
+    /// `chars`, `widths` and `tags` come directly from the snapshot, and
+    /// `widths` is the column span of each `chars` entry and must be the same
+    /// length.  The function splits them into per-line segments and only
+    /// re-shapes lines whose content changed.
     ///
-    /// A line's cached run is found two ways. When `row_keys` gives the line
-    /// a key and that key equals the one stored with the cached run, the run
-    /// is reused without looking at the line's characters, so a hit costs per
-    /// line rather than per character. Otherwise the line is hashed, and the
-    /// hash decides: a key mismatch never forces a re-shape and never
-    /// prevents one. A line without a key (past the end of `row_keys`, or any
-    /// line of [`VisibleRowKeys::none`]) is always found by hashing.
+    /// A line's cached run is found two ways. When `content.row_keys` gives
+    /// the line a key and that key equals the one stored with the cached run,
+    /// the run is reused without looking at the line's characters, so a hit
+    /// costs per line rather than per character. Otherwise the line is
+    /// hashed, and the hash decides: a key mismatch never forces a re-shape
+    /// and never prevents one. A line without a key (past the end of the
+    /// keys, or any line of [`VisibleRowKeys::none`]) is always found by
+    /// hashing.
     ///
     /// A key identifies content only for the font, size, ligature setting and
     /// width the cached run was shaped with. The cache must be
     /// [cleared](Self::clear) when any of them changes, exactly as it must
     /// be for hash lookups.
     ///
+    /// `font_manager` is the only argument the call mutates besides the
+    /// cache, which is why it is not part of the read-only `content`.
+    ///
     /// Returns a `Vec<Arc<ShapedLine>>` with one entry per visible line.
     /// Cache hits are cheap `Arc` refcount bumps — no deep clone.
-    // `visible_line_widths` must accompany per-line data for correct shaping;
-    // bundling it into a struct would just wrap an existing slice parameter.
-    #[allow(clippy::too_many_arguments)]
-    pub fn shape_visible(
+    pub fn shape_visible<C: ClusterLookup>(
         &mut self,
-        visible_chars: &[TChar],
-        visible_widths: &[u8],
-        visible_tags: &[FormatTag],
-        clusters: &impl ClusterLookup,
-        term_width: usize,
+        content: &VisibleContent<'_, C>,
         font_manager: &mut FontManager,
         cell_width: f32,
         ligatures: LigatureShaping,
-        visible_line_widths: &[LineWidth],
-        row_keys: VisibleRowKeys<'_>,
     ) -> Vec<Arc<ShapedLine>> {
         // Every line keyed and unchanged: nothing to split, hash or shape.
-        if let Some(reused) = self.reuse_all_keyed(row_keys) {
+        if let Some(reused) = self.reuse_all_keyed(content.row_keys) {
             return reused;
         }
 
         // The cache holds one entry per line of the previous call, which is
         // the right size whenever the screen height has not changed.
-        let lines = split_into_lines(visible_chars, visible_widths, self.entries.len());
+        let lines = split_into_lines(content.chars, content.widths, self.entries.len());
         let line_count = lines.len();
 
         // Keys that do not line up with the lines belong to some other
         // window; trusting one could reuse the wrong line, so none is used.
-        let row_keys = if row_keys.len() == line_count {
-            row_keys
+        let row_keys = if content.row_keys.len() == line_count {
+            content.row_keys
         } else {
             VisibleRowKeys::none()
         };
@@ -475,7 +472,8 @@ impl ShapingCache {
         let mut run_cache_rotated = false;
 
         for (line_idx, &(line_chars, line_widths)) in lines.iter().enumerate() {
-            let lw = visible_line_widths
+            let lw = content
+                .line_widths
                 .get(line_idx)
                 .copied()
                 .unwrap_or_default();
@@ -500,8 +498,8 @@ impl ShapingCache {
                 let mut line_hash = hash_line(
                     line_chars,
                     line_widths,
-                    visible_tags,
-                    clusters,
+                    content.tags,
+                    content.clusters,
                     global_offset,
                 );
                 {
@@ -535,10 +533,10 @@ impl ShapingCache {
                     let runs = segment_line(
                         line_chars,
                         line_widths,
-                        visible_tags,
-                        clusters,
+                        content.tags,
+                        content.clusters,
                         global_offset,
-                        term_width,
+                        content.term_width,
                         font_manager,
                     );
                     let shaped_runs =
@@ -1533,16 +1531,18 @@ mod tests {
         let widths: Vec<u8> = vec![1, 0, 2, 1];
         let tags = vec![make_tag(0, 3), make_bold_tag(3, 4)];
         let lines = cache.shape_visible(
-            &chars,
-            &widths,
-            &tags,
-            &ClusterTableView::default(),
-            80,
+            &VisibleContent {
+                chars: &chars,
+                widths: &widths,
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             &mut fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
-            VisibleRowKeys::none(),
         );
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1].runs.len(), 2);
@@ -1558,16 +1558,18 @@ mod tests {
         let tags = vec![make_tag(0, 2)];
         for widths in [[1u8, 1], [2, 1]] {
             let _ = cache.shape_visible(
-                &chars,
-                &widths,
-                &tags,
-                &ClusterTableView::default(),
-                80,
+                &VisibleContent {
+                    chars: &chars,
+                    widths: &widths,
+                    tags: &tags,
+                    clusters: &ClusterTableView::default(),
+                    term_width: 80,
+                    line_widths: &[],
+                    row_keys: VisibleRowKeys::none(),
+                },
                 &mut fm,
                 cell_w,
                 LigatureShaping::Disabled,
-                &[],
-                VisibleRowKeys::none(),
             );
         }
         assert_eq!(cache.stats().misses, 2, "a width change must re-shape");
@@ -1786,31 +1788,35 @@ mod tests {
 
         // First call — cache miss.
         let r1 = cache.shape_visible(
-            &chars,
-            &natural_widths(&chars),
-            &tags,
-            &ClusterTableView::default(),
-            80,
+            &VisibleContent {
+                chars: &chars,
+                widths: &natural_widths(&chars),
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             &mut fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
-            VisibleRowKeys::none(),
         );
         assert_eq!(r1.len(), 1);
 
         // Second call with identical input — cache hit.
         let r2 = cache.shape_visible(
-            &chars,
-            &natural_widths(&chars),
-            &tags,
-            &ClusterTableView::default(),
-            80,
+            &VisibleContent {
+                chars: &chars,
+                widths: &natural_widths(&chars),
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             &mut fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
-            VisibleRowKeys::none(),
         );
         assert_eq!(r2.len(), 1);
 
@@ -1829,31 +1835,35 @@ mod tests {
         let tags = vec![make_tag(0, 10)];
 
         let _ = cache.shape_visible(
-            &chars1,
-            &natural_widths(&chars1),
-            &tags,
-            &ClusterTableView::default(),
-            80,
+            &VisibleContent {
+                chars: &chars1,
+                widths: &natural_widths(&chars1),
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             &mut fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
-            VisibleRowKeys::none(),
         );
 
         // Change content.
         let chars2 = vec![TChar::Ascii(b'Y')];
         let r2 = cache.shape_visible(
-            &chars2,
-            &natural_widths(&chars2),
-            &tags,
-            &ClusterTableView::default(),
-            80,
+            &VisibleContent {
+                chars: &chars2,
+                widths: &natural_widths(&chars2),
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             &mut fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
-            VisibleRowKeys::none(),
         );
 
         // Should still produce valid output (cache miss, re-shaped).
@@ -3373,16 +3383,18 @@ mod tests {
             let chars = vec![TChar::Ascii(b'a'), middle, TChar::Ascii(b'b')];
             let mut cache = ShapingCache::new();
             let lines = cache.shape_visible(
-                &chars,
-                &widths,
-                &tags,
-                table,
-                80,
+                &VisibleContent {
+                    chars: &chars,
+                    widths: &widths,
+                    tags: &tags,
+                    clusters: table,
+                    term_width: 80,
+                    line_widths: &[],
+                    row_keys: VisibleRowKeys::none(),
+                },
                 fm,
                 cell_w,
                 LigatureShaping::Disabled,
-                &[],
-                VisibleRowKeys::none(),
             );
             lines[0]
                 .runs
@@ -3824,7 +3836,7 @@ mod tests {
 /// "Damage Model" / "Shaping: run-level cache".
 #[cfg(test)]
 mod shaping_cache_hit_rate {
-    use super::{FormatTag, ShapingCache, ShapingCacheStats, VisibleRowKeys};
+    use super::{FormatTag, ShapingCache, ShapingCacheStats, VisibleContent, VisibleRowKeys};
     use crate::gui::font_manager::FontManager;
     use crate::gui::ligature_shaping::LigatureShaping;
     use crate::gui::test_support::natural_widths;
@@ -3869,16 +3881,18 @@ mod shaping_cache_hit_rate {
         #[allow(clippy::cast_precision_loss)]
         let cell_w = fm.cell_width() as f32;
         let _ = cache.shape_visible(
-            chars,
-            &natural_widths(chars),
-            &tags,
-            &ClusterTableView::default(),
-            width,
+            &VisibleContent {
+                chars,
+                widths: &natural_widths(chars),
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: width,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
-            VisibleRowKeys::none(),
         );
         cache.stats()
     }
@@ -4091,16 +4105,18 @@ mod cell_cluster_shaping {
         let cell_w = cell_px(fm);
         let mut cache = ShapingCache::new();
         let mut lines = cache.shape_visible(
-            chars,
-            widths,
-            &one_tag(),
-            table,
-            80,
+            &VisibleContent {
+                chars,
+                widths,
+                tags: &one_tag(),
+                clusters: table,
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
-            VisibleRowKeys::none(),
         );
         assert_eq!(lines.len(), 1);
         lines.remove(0)
@@ -4498,16 +4514,18 @@ mod cell_cluster_shaping {
         let mut shape = |cell: &str| {
             let chars = vec![TChar::from_cluster(cell, &mut ClusterTable::new())];
             cache.shape_visible(
-                &chars,
-                &[1],
-                &one_tag(),
-                &table,
-                80,
+                &VisibleContent {
+                    chars: &chars,
+                    widths: &[1],
+                    tags: &one_tag(),
+                    clusters: &table,
+                    term_width: 80,
+                    line_widths: &[],
+                    row_keys: VisibleRowKeys::none(),
+                },
                 &mut fm,
                 cell_w,
                 LigatureShaping::Disabled,
-                &[],
-                VisibleRowKeys::none(),
             )
         };
         let first = shape("e\u{0301}");
@@ -4549,7 +4567,7 @@ mod cell_cluster_shaping {
 /// key its caller gave it, and by hashing its characters.
 #[cfg(test)]
 mod keyed_lookup {
-    use super::{ShapingCache, VisibleRowKeys};
+    use super::{ShapingCache, VisibleContent, VisibleRowKeys};
     use crate::gui::font_manager::FontManager;
     use crate::gui::ligature_shaping::LigatureShaping;
     use crate::gui::test_support::{natural_widths, test_font_manager};
@@ -4583,16 +4601,18 @@ mod keyed_lookup {
         }];
         let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
         cache.shape_visible(
-            chars,
-            &natural_widths(chars),
-            &tags,
-            &ClusterTableView::default(),
-            80,
+            &VisibleContent {
+                chars,
+                widths: &natural_widths(chars),
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: keys,
+            },
             fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
-            keys,
         )
     }
 

@@ -13,7 +13,7 @@ use crate::gui::{
     panes::copy_request::{CopyNotice, SelectionAfterCopy},
     pointer_motion::PaneHoverTargets,
     published_frame_state::PanePointerReportInputs,
-    shaping::{ShapedLine, VisibleRowKeys},
+    shaping::{ShapedLine, VisibleContent, VisibleRowKeys},
     view_state::{LogicalCell, ViewState},
 };
 
@@ -4145,18 +4145,20 @@ impl FreminalTerminalWidget {
                 // be turned into the actual `PaneFrameDamage`.
                 {
                     let shaped_lines = cache.shaping_cache.shape_visible(
-                        &snap.visible_chars,
-                        &snap.visible_widths,
-                        &snap.visible_tags,
-                        &snap.clusters,
-                        snap.term_width,
+                        &VisibleContent {
+                            chars: &snap.visible_chars,
+                            widths: &snap.visible_widths,
+                            tags: &snap.visible_tags,
+                            clusters: &snap.clusters,
+                            term_width: snap.term_width,
+                            line_widths: &snap.visible_line_widths,
+                            // The fold placeholders below are built after this
+                            // call, so none of them is ever keyed.
+                            row_keys: layout.row_keys(snap),
+                        },
                         &mut self.font_manager,
                         cell_w_f,
                         self.toggles.ligatures,
-                        &snap.visible_line_widths,
-                        // The fold placeholders below are built after this
-                        // call, so none of them is ever keyed.
-                        layout.row_keys(snap),
                     );
 
                     // ── Apply folding to shaped_lines ─────────────────────────
@@ -11265,7 +11267,7 @@ mod keyed_shaping_tests {
     use super::*;
     use crate::gui::font_manager::FontManager;
     use crate::gui::ligature_shaping::LigatureShaping;
-    use crate::gui::shaping::ShapingCache;
+    use crate::gui::shaping::{ShapingCache, VisibleContent};
     use crate::gui::test_support::test_font_manager;
     use freminal_common::buffer_states::cluster_table::ClusterLookup;
     use freminal_terminal_emulator::interface::TerminalEmulator;
@@ -11394,28 +11396,32 @@ mod keyed_shaping_tests {
             }
 
             let keyed = self.keyed.shape_visible(
-                &snap.visible_chars,
-                &snap.visible_widths,
-                &snap.visible_tags,
-                &snap.clusters,
-                snap.term_width,
+                &VisibleContent {
+                    chars: &snap.visible_chars,
+                    widths: &snap.visible_widths,
+                    tags: &snap.visible_tags,
+                    clusters: &snap.clusters,
+                    term_width: snap.term_width,
+                    line_widths: &snap.visible_line_widths,
+                    row_keys: keys,
+                },
                 &mut self.font_manager,
                 self.cell_w,
                 self.ligatures,
-                &snap.visible_line_widths,
-                keys,
             );
             let hashed = self.hashed.shape_visible(
-                &snap.visible_chars,
-                &snap.visible_widths,
-                &snap.visible_tags,
-                &snap.clusters,
-                snap.term_width,
+                &VisibleContent {
+                    chars: &snap.visible_chars,
+                    widths: &snap.visible_widths,
+                    tags: &snap.visible_tags,
+                    clusters: &snap.clusters,
+                    term_width: snap.term_width,
+                    line_widths: &snap.visible_line_widths,
+                    row_keys: VisibleRowKeys::none(),
+                },
                 &mut self.font_manager,
                 self.cell_w,
                 self.ligatures,
-                &snap.visible_line_widths,
-                VisibleRowKeys::none(),
             );
             assert_eq!(
                 format!("{keyed:?}"),

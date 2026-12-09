@@ -12810,6 +12810,12 @@ scheduled.
   - **Verification:** no `too_many_arguments` allow on `shape_visible`; tests and benchmarks
     unchanged.
   - **Scheduled:** within Task 156, before 156.18.
+  - **Done (2026-12-09):** `shape_visible(&VisibleContent, &mut FontManager, cell_width,
+    LigatureShaping)`. `VisibleContent` lives in the new `gui/shaping/visible_content.rs` and
+    holds the read-only window data: chars, widths, tags, clusters, `term_width`,
+    `line_widths` and `row_keys`. The `allow` is gone. Two `too_many_lines` trips were fixed
+    by extraction: `headless.rs` `shape_synthetic_grid`, and the test helper
+    `assert_runs_match`. No behaviour change.
 - **156.C11 — cold full-redraw shaping on slow CPUs.**
   - **Surface:** the laptop frame-times run (2026-12-09). On btop's full redraws, shaping
     takes up to 3.2 ms per full screen at 2.0 GHz, against 0.74 ms on the desktop. That puts
@@ -12844,6 +12850,23 @@ scheduled.
     in both `redraw_region` and `swap_damage_rects`.
   - **Verification:** a unit test with an oversized surface size.
   - **Scheduled:** within Task 156, before 156.18.
+- **156.C14 — hidden-tab sizing still does scheduler work in a window with no hidden panes.**
+  - **Surface:** the 156.14-156.16 gates. `hidden_sizing/steady/1x1` (one tab, no hidden
+    pane) is +3-4.6% against `before_156p2` in alternated runs (13.85-14.05 ns against
+    13.32-13.74 ns), creeping across Phase 2 and close to the gate.
+  - **Why it was not fixed earlier:** the maintainer asked 156.15 for an early return in that
+    case. 156.15 made the empty walk free, but `HiddenSizing::frame` still runs its recency
+    bookkeeping and the scheduler's `promote` and `poll` (`hidden_resize.rs`) every frame.
+    That is the remaining ~13.8 ns, so no early return was added.
+  - **Fix:** when the window has no hidden pane, no work in flight and nothing queued,
+    `frame` returns before the recency, scheduler and layout steps. It must not drop a
+    pending completion when the last hidden tab closes.
+  - **Verification:**
+    - a test that a single-tab window skips the hidden-sizing work entirely, observed
+      through the scheduler or recency state, or a seam;
+    - a test that work in flight when the last hidden tab closes still completes;
+    - `steady/1x1` gated with alternated runs against the baseline binary.
+  - **Scheduled:** its own small subtask right after 156.C10, before 156.C12 and 156.C13.
 - **156.C7 — `cargo deny` advisories against `serde_json` 1.0.154.**
   - **Surface:** the 156.19 verification (2026-12-09). `cargo deny check advisories` reports
     RUSTSEC-2026-0649, -0650 and -0659 against `serde_json` 1.0.154.

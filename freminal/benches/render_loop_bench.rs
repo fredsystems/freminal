@@ -38,7 +38,7 @@ use freminal::gui::renderer::{
     BackgroundFrame, CursorBlinkPhase, CursorDrawParams, FgRenderOptions, PaneDamageRect,
     PaneFrameDamage, build_background_instances, build_foreground_instances,
 };
-use freminal::gui::shaping::{ShapingCache, VisibleRowKeys};
+use freminal::gui::shaping::{ShapingCache, VisibleContent, VisibleRowKeys};
 use freminal::gui::terminal::cursor_appearance::CursorAppearance;
 use freminal::gui::terminal::damage_bench::{
     BenchLayout, CursorQuadPx, DamageGeometryPx, aggregate, bounded_frame, cursor_only_frame,
@@ -624,30 +624,34 @@ fn bench_shape_unchanged_redraw(
         let cell_w = fm.cell_width() as f32;
         // Prime the cache.
         let _ = cache.shape_visible(
-            chars,
-            widths,
-            tags,
-            &ClusterTableView::default(),
-            width,
+            &VisibleContent {
+                chars,
+                widths,
+                tags,
+                clusters: &ClusterTableView::default(),
+                term_width: width,
+                line_widths: &[],
+                row_keys: keys,
+            },
             &mut fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
-            keys,
         );
 
         b.iter(|| {
             std::hint::black_box(cache.shape_visible(
-                chars,
-                widths,
-                tags,
-                &ClusterTableView::default(),
-                width,
+                &VisibleContent {
+                    chars,
+                    widths,
+                    tags,
+                    clusters: &ClusterTableView::default(),
+                    term_width: width,
+                    line_widths: &[],
+                    row_keys: keys,
+                },
                 &mut fm,
                 cell_w,
                 LigatureShaping::Disabled,
-                &[],
-                keys,
             ));
         });
         // The row measures the lookup it names, not a silent fallback.
@@ -695,16 +699,18 @@ fn bench_shape_partial_dirty(group: &mut BenchmarkGroup<'_, WallTime>) {
                 let cell_w = fm.cell_width() as f32;
                 // Prime the cache with the base content.
                 let _ = cache.shape_visible(
-                    &base_chars,
-                    &base_widths,
-                    &base_tags,
-                    &ClusterTableView::default(),
-                    width,
+                    &VisibleContent {
+                        chars: &base_chars,
+                        widths: &base_widths,
+                        tags: &base_tags,
+                        clusters: &ClusterTableView::default(),
+                        term_width: width,
+                        line_widths: &[],
+                        row_keys: VisibleRowKeys::new(RowNumber::ZERO, &base_epochs),
+                    },
                     &mut fm,
                     cell_w,
                     LigatureShaping::Disabled,
-                    &[],
-                    VisibleRowKeys::new(RowNumber::ZERO, &base_epochs),
                 );
                 // Produce a variant with exactly one row changed. Rows are
                 // NewLine-delimited; flip one character on the ~middle row.
@@ -737,16 +743,18 @@ fn bench_shape_partial_dirty(group: &mut BenchmarkGroup<'_, WallTime>) {
             },
             |(fm, cache, cell_w, edited, edited_epochs)| {
                 std::hint::black_box(cache.shape_visible(
-                    edited,
-                    &base_widths,
-                    &base_tags,
-                    &ClusterTableView::default(),
-                    width,
+                    &VisibleContent {
+                        chars: edited,
+                        widths: &base_widths,
+                        tags: &base_tags,
+                        clusters: &ClusterTableView::default(),
+                        term_width: width,
+                        line_widths: &[],
+                        row_keys: VisibleRowKeys::new(RowNumber::ZERO, edited_epochs),
+                    },
                     fm,
                     *cell_w,
                     LigatureShaping::Disabled,
-                    &[],
-                    VisibleRowKeys::new(RowNumber::ZERO, edited_epochs),
                 ));
             },
             BatchSize::SmallInput,
@@ -781,16 +789,18 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
                     #[allow(clippy::cast_precision_loss)]
                     let cell_w = fm.cell_width() as f32;
                     std::hint::black_box(cache.shape_visible(
-                        &chars,
-                        &widths,
-                        &tags,
-                        &ClusterTableView::default(),
-                        width,
+                        &VisibleContent {
+                            chars: &chars,
+                            widths: &widths,
+                            tags: &tags,
+                            clusters: &ClusterTableView::default(),
+                            term_width: width,
+                            line_widths: &[],
+                            row_keys: VisibleRowKeys::none(),
+                        },
                         fm,
                         cell_w,
                         ligatures,
-                        &[],
-                        VisibleRowKeys::none(),
                     ));
                 },
                 BatchSize::SmallInput,
@@ -847,16 +857,18 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
             |(fm, cache)| {
                 let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
                 std::hint::black_box(cache.shape_visible(
-                    &cluster_chars,
-                    &cluster_widths,
-                    &cluster_tags,
-                    &ClusterTableView::default(),
-                    width,
+                    &VisibleContent {
+                        chars: &cluster_chars,
+                        widths: &cluster_widths,
+                        tags: &cluster_tags,
+                        clusters: &ClusterTableView::default(),
+                        term_width: width,
+                        line_widths: &[],
+                        row_keys: VisibleRowKeys::none(),
+                    },
                     fm,
                     cell_w,
                     LigatureShaping::Disabled,
-                    &[],
-                    VisibleRowKeys::none(),
                 ));
             },
             BatchSize::SmallInput,
@@ -978,16 +990,18 @@ fn bench_shape_scroll_by_one_line(
             let first_row = RowNumber::new(u64::try_from(idx % windows.len()).unwrap());
             idx += 1;
             std::hint::black_box(cache.shape_visible(
-                w,
-                w_widths,
-                &tags,
-                &ClusterTableView::default(),
-                width,
+                &VisibleContent {
+                    chars: w,
+                    widths: w_widths,
+                    tags: &tags,
+                    clusters: &ClusterTableView::default(),
+                    term_width: width,
+                    line_widths: &[],
+                    row_keys: VisibleRowKeys::new(first_row, w_epochs),
+                },
                 &mut fm,
                 cell_w,
                 LigatureShaping::Disabled,
-                &[],
-                VisibleRowKeys::new(first_row, w_epochs),
             ));
         });
     });
@@ -1041,16 +1055,18 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
             let epochs = &frame_epochs[idx % frames.len()];
             idx += 1;
             std::hint::black_box(cache.shape_visible(
-                frame_chars,
-                &frame_widths,
-                frame_tags,
-                &ClusterTableView::default(),
-                width,
+                &VisibleContent {
+                    chars: frame_chars,
+                    widths: &frame_widths,
+                    tags: frame_tags,
+                    clusters: &ClusterTableView::default(),
+                    term_width: width,
+                    line_widths: &[],
+                    row_keys: VisibleRowKeys::new(RowNumber::ZERO, epochs),
+                },
                 &mut fm,
                 cell_w,
                 LigatureShaping::Disabled,
-                &[],
-                VisibleRowKeys::new(RowNumber::ZERO, epochs),
             ));
         });
     });
@@ -1120,16 +1136,18 @@ fn build_shaped_lines_for_size(
     #[allow(clippy::cast_precision_loss)]
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
-        &chars,
-        &ascii_widths(&chars),
-        &tags,
-        &ClusterTableView::default(),
-        width,
+        &VisibleContent {
+            chars: &chars,
+            widths: &ascii_widths(&chars),
+            tags: &tags,
+            clusters: &ClusterTableView::default(),
+            term_width: width,
+            line_widths: &[],
+            row_keys: VisibleRowKeys::none(),
+        },
         &mut fm,
         cell_w,
         LigatureShaping::Disabled,
-        &[],
-        VisibleRowKeys::none(),
     );
     (lines, fm)
 }
@@ -1205,16 +1223,18 @@ fn build_shaped_lines_for_background_corpus(
     #[allow(clippy::cast_precision_loss)]
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
-        &chars,
-        &ascii_widths(&chars),
-        &tags,
-        &ClusterTableView::default(),
-        width,
+        &VisibleContent {
+            chars: &chars,
+            widths: &ascii_widths(&chars),
+            tags: &tags,
+            clusters: &ClusterTableView::default(),
+            term_width: width,
+            line_widths: &[],
+            row_keys: VisibleRowKeys::none(),
+        },
         &mut fm,
         cell_w,
         LigatureShaping::Disabled,
-        &[],
-        VisibleRowKeys::none(),
     );
     (lines, fm)
 }
@@ -1314,16 +1334,18 @@ fn build_shaped_lines_for_decorated_size(
     #[allow(clippy::cast_precision_loss)]
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
-        &chars,
-        &ascii_widths(&chars),
-        &tags,
-        &ClusterTableView::default(),
-        width,
+        &VisibleContent {
+            chars: &chars,
+            widths: &ascii_widths(&chars),
+            tags: &tags,
+            clusters: &ClusterTableView::default(),
+            term_width: width,
+            line_widths,
+            row_keys: VisibleRowKeys::none(),
+        },
         &mut fm,
         cell_w,
         LigatureShaping::Disabled,
-        line_widths,
-        VisibleRowKeys::none(),
     );
     (lines, fm)
 }
@@ -1353,16 +1375,18 @@ fn build_shaped_lines_for_indexed_size(
     #[allow(clippy::cast_precision_loss)]
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
-        &snap.visible_chars,
-        &snap.visible_widths,
-        &snap.visible_tags,
-        &snap.clusters,
-        width,
+        &VisibleContent {
+            chars: &snap.visible_chars,
+            widths: &snap.visible_widths,
+            tags: &snap.visible_tags,
+            clusters: &snap.clusters,
+            term_width: width,
+            line_widths: &[],
+            row_keys: VisibleRowKeys::none(),
+        },
         &mut fm,
         cell_w,
         LigatureShaping::Disabled,
-        &[],
-        VisibleRowKeys::none(),
     );
     (lines, fm)
 }

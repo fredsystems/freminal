@@ -1501,7 +1501,7 @@ mod tests {
     use crate::gui::colors::cursor_f;
     use crate::gui::font_manager::FontManager;
     use crate::gui::ligature_shaping::LigatureShaping;
-    use crate::gui::shaping::{ShapedGlyph, ShapedLine, ShapedRun};
+    use crate::gui::shaping::{ShapedGlyph, ShapedLine, ShapedRun, VisibleContent, VisibleRowKeys};
     use freminal_common::buffer_states::cursor::{ReverseVideo, StateColors};
     use freminal_common::buffer_states::fonts::FontWeight;
     use freminal_common::colors::{
@@ -2566,16 +2566,18 @@ mod tests {
             .collect();
         let tags = vec![freminal_common::buffer_states::format_tag::FormatTag::default()];
         let lines = cache.shape_visible(
-            &chars,
-            &crate::gui::test_support::natural_widths(&chars),
-            &tags,
-            &ClusterTableView::default(),
-            80,
+            &VisibleContent {
+                chars: &chars,
+                widths: &crate::gui::test_support::natural_widths(&chars),
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             &mut fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
-            crate::gui::shaping::VisibleRowKeys::none(),
         );
 
         let mut instances = Vec::new();
@@ -2618,16 +2620,18 @@ mod tests {
         let chars = [freminal_common::buffer_states::tchar::TChar::Ascii(b'x')];
         let tags = vec![freminal_common::buffer_states::format_tag::FormatTag::default()];
         let lines = cache.shape_visible(
-            &chars,
-            &[1],
-            &tags,
-            &ClusterTableView::default(),
-            80,
+            &VisibleContent {
+                chars: &chars,
+                widths: &[1],
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             &mut fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
-            crate::gui::shaping::VisibleRowKeys::none(),
         );
 
         let instances_for = |y_offset: f32, atlas: &mut GlyphAtlas| {
@@ -2810,16 +2814,18 @@ mod tests {
             ..Default::default()
         }];
         let lines = cache.shape_visible(
-            &chars,
-            &crate::gui::test_support::natural_widths(&chars),
-            &tags,
-            &ClusterTableView::default(),
-            80,
+            &VisibleContent {
+                chars: &chars,
+                widths: &crate::gui::test_support::natural_widths(&chars),
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             &mut fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
-            crate::gui::shaping::VisibleRowKeys::none(),
         );
 
         let mut instances = Vec::new();
