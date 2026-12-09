@@ -12884,6 +12884,43 @@ scheduled.
     - **Tests:** 6 new, and four mutations fail them.
     - **Alternated against 156.C10:** `steady/1x1` 13.9 ns down to 3.58 ns (-74%); the
       multi-tab IDs are unchanged within noise.
+    - **Gate against `before_156p2` (quiet):** `steady/1x1` -73%, `steady/16x4` -23%,
+      `drag` -5%, the rest within 2%. `damage_decision/bounded_scattered_rows` breached; see
+      156.C15.
+- **156.C15 — `damage_decision/bounded_scattered_rows` +17-23% after 156.C14, from code layout.**
+  - **Surface:** the 156.C14 gate (2026-12-09).
+  - **Measurement:** alternated runs, after the quiet check, of bench binaries built at each
+    commit:
+
+    | Binary                  | Time       |
+    | ----------------------- | ---------- |
+    | baseline `7e2e1f8f`     | 179-186 ns |
+    | 156.15, 156.16, 156.C10 | 181-193 ns |
+    | 156.C14 (`df59cbfd`)    | 209-225 ns |
+
+    The step is at 156.C14.
+  - **156.C14 does not touch the damage code.** It changes `hidden_sizing.rs`,
+    `hidden_resize.rs` and a `layout_ops.rs` test; `build_bounded_damage` (`widget.rs`) is
+    unchanged.
+  - **`perf stat`, equal 6 s runs, 156.C10 against 156.C14:**
+
+    | Counter              | 156.C10 | 156.C14 |
+    | -------------------- | ------- | ------- |
+    | cycles               | 33.6 G  | 33.9 G  |
+    | instructions retired | 175 G   | 151 G   |
+    | branch misses        | 39 M    | 84 M    |
+    | L1 icache misses     | 12.5 M  | 232 M   |
+
+    The same work retires fewer instructions per cycle because of instruction-cache and
+    branch-predictor aliasing. That is code layout in the `freminal` crate, not added work.
+  - **Absolute cost:** about 30 ns per frame on a 4-pane scattered-rows damage decision.
+  - **Approach (decision needed):**
+    - (a) accept it as layout noise, re-measured at 156.17;
+    - (b) try to stabilise the layout of the damage hot path, for example
+      `#[inline(never)]` on `build_bounded_damage`'s helpers or keeping the hot functions
+      together, measured on both the gate and a rebuilt neighbour;
+    - (c) investigate further.
+  - **Scheduled:** maintainer decision.
 - **156.C7 — `cargo deny` advisories against `serde_json` 1.0.154.**
   - **Surface:** the 156.19 verification (2026-12-09). `cargo deny check advisories` reports
     RUSTSEC-2026-0649, -0650 and -0659 against `serde_json` 1.0.154.
