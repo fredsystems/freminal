@@ -23,6 +23,7 @@ multiple cursors. Every task is an enriched stub, decomposed at activation.
 | 160 | Shared Main-Thread Clipboard          | v0.13.2   | M     | Planned | 156 (hybrid clipboard)   |
 | 161 | PRIMARY Selection                     | v0.13.2   | M     | Planned | 160                      |
 | 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Planned | 156                      |
+| 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Planned | 156                      |
 
 ---
 
@@ -269,3 +270,20 @@ rows (a redraw often moves identical lines), shaping only the changed span of a 
 cheaper fallback resolution. Benchmarks: the existing `shaping_*` cold rows, plus a full-redraw
 row at the laptop's frequency where possible; Task 156's `--frame-times` mode on the laptop for
 the end-to-end check.
+
+## Task 163 — Output-flood CPU against the peers (stub, v0.13.2)
+
+**Goal.** Under a raw output flood freminal uses no more CPU than WezTerm and Ghostty, as Task
+125 measured it doing. Added on 2026-12-09 (maintainer decision) from Task 156's final matched
+comparison, entry 156.C16.
+
+**Finding (156.17).** At 144 Hz with equal grids, the `throughput` (`seq`) workload costs freminal
+1806 ms/s against WezTerm's 1663 and Ghostty's 1564 (+9% and +15%). The Phase 2 starting point
+measured the same, so Task 156 did not cause it; Task 125 had freminal at or below both peers on
+matched workloads, so it may have arrived since. Freminal now presents 143.8 frames/s on this
+workload at 12.6 ms CPU per frame, almost all of it parsing.
+
+**Approach (at activation).** Run the matched runner's confirm pass first; then `perf` on the
+PTY reader and emulator threads (instruction counts against identical work, as in Task 156);
+bisect against Task 125's merge if the gap is real and new. Work alongside Task 162 where the
+cost is shared.

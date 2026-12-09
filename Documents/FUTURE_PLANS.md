@@ -358,7 +358,8 @@ layout, the first frame of a new tab or pane (GL programs and atlas built lazily
 restore, opening the Settings window, a big kitty image upload. Profile each (the
 `frame-profiling` feature, `perf` with frame-pointer builds as in Task 156), list every one over
 1 ms with its cause, and rank them. Task 156.17's per-phase frame-time breakdown is the starting
-point. **Trigger:** maintainer request, or a reported hitch. **Scope:** Medium (investigation);
+point; it found isolated frames of 1.1–2.1 ms under an output flood and one 1.5 ms spinner frame
+(156.C17), each with a different dominant phase. **Trigger:** maintainer request, or a reported hitch. **Scope:** Medium (investigation);
 fixes are scheduled per finding into a version, or left here.
 
 ---
