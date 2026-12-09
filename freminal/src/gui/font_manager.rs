@@ -17,6 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use conv2::{ConvUtil, ValueFrom};
+use foldhash::fast::RandomState as GlyphHashState;
 use fontdb::Database;
 use freminal_common::buffer_states::fonts::{FontDecorationFlags, FontDecorations, FontWeight};
 use freminal_common::config::Config;
@@ -125,6 +126,29 @@ pub enum FaceId {
     /// Lazily-discovered system fallback face (index into `system_faces`).
     System(usize),
 }
+
+/// Resolved-glyph cache: `(codepoint, style)` -> `(face, glyph id)`.
+///
+/// Hashed with `foldhash`'s per-process random state rather than the std
+/// `SipHash` default (about a fifth of a partial-dirty shaping pass) and
+/// rather than an unkeyed hasher: the keys come from terminal output, so the
+/// seed must not be predictable to a program choosing them. `foldhash` does
+/// not claim full `HashDoS` resistance, which is why [`GLYPH_CACHE_CAP`] bounds
+/// the map regardless.
+type GlyphCache = HashMap<(char, GlyphStyle), (FaceId, u16), GlyphHashState>;
+
+/// Largest number of entries the glyph cache holds before it is cleared.
+///
+/// The keys are controlled by the program printing to the terminal: it can
+/// print every codepoint in every style, so without a bound the map grows to
+/// Unicode times four styles. An entry is 32 bytes (an 8-byte key and a
+/// 24-byte value, the `FaceId::System(usize)` payload setting the alignment)
+/// plus one control byte; at this cap the table has 65 536 buckets, about
+/// 2 MiB. A real session resolves a few hundred distinct glyphs, and even a
+/// CJK-heavy one stays near 20 000 codepoints times the one or two styles it
+/// uses, so it never reaches the cap. Reaching it means output that is
+/// enumerating glyphs, and clearing then costs only re-resolution.
+const GLYPH_CACHE_CAP: usize = 65_536;
 
 /// Errors that can occur when constructing or rebuilding a [`FontManager`].
 ///
@@ -457,7 +481,7 @@ pub struct FontManager {
     system_faces: Vec<LoadedFace>,
 
     /// Resolved glyph cache: (codepoint, style) -> (`face_id`, `glyph_id`).
-    glyph_cache: HashMap<(char, GlyphStyle), (FaceId, u16)>,
+    glyph_cache: GlyphCache,
 
     /// Per-face cache of fallback cell metrics. Populated lazily by
     /// [`Self::fallback_cell_metrics`] and cleared on rebuild alongside
@@ -620,7 +644,7 @@ impl FontManager {
             emoji_face,
             system_fallback_cache: HashMap::new(),
             system_faces: Vec::new(),
-            glyph_cache: HashMap::new(),
+            glyph_cache: GlyphCache::default(),
             fallback_metrics_cache: RefCell::new(FxHashMap::default()),
             shaper_cache: RefCell::new(FxHashMap::default()),
             plan_cache: RefCell::new(FxHashMap::default()),
@@ -736,8 +760,21 @@ impl FontManager {
         }
 
         let result = self.resolve_glyph_uncached(codepoint, style);
-        self.glyph_cache.insert((codepoint, style), result);
+        self.cache_resolved_glyph((codepoint, style), result);
         result
+    }
+
+    /// Record a resolved glyph, clearing the cache first when it is full.
+    ///
+    /// The keys are `(codepoint, style)` pairs chosen by whatever program is
+    /// printing to the terminal, so the cache must not grow with them; see
+    /// [`GLYPH_CACHE_CAP`]. Clearing costs only re-resolution of the glyphs
+    /// still in use, and a bound that cheap needs no eviction order.
+    fn cache_resolved_glyph(&mut self, key: (char, GlyphStyle), value: (FaceId, u16)) {
+        if self.glyph_cache.len() >= GLYPH_CACHE_CAP {
+            self.glyph_cache.clear();
+        }
+        self.glyph_cache.insert(key, value);
     }
 
     /// Get the raw font data bytes for a given `FaceId`.
@@ -2356,6 +2393,75 @@ mod tests {
         let first = fm.resolve_glyph('X', style);
         let second = fm.resolve_glyph('X', style);
         assert_eq!(first, second, "Cached result must match initial resolution");
+    }
+
+    /// The `n`th distinct synthetic cache key: four styles over a run of supplementary-plane
+    /// codepoints, every one a valid `char`.
+    fn synthetic_glyph_key(n: usize) -> (char, GlyphStyle) {
+        let style = GlyphStyle::new(n % 2 == 1, (n / 2) % 2 == 1);
+        let offset = u32::try_from(n / 4).unwrap();
+        (char::from_u32(0x2_0000 + offset).unwrap(), style)
+    }
+
+    #[test]
+    fn glyph_cache_entry_fits_its_documented_size() {
+        // GLYPH_CACHE_CAP's doc comment sizes the table from these numbers.
+        assert_eq!(std::mem::size_of::<(char, GlyphStyle)>(), 8);
+        assert_eq!(std::mem::size_of::<(FaceId, u16)>(), 24);
+    }
+
+    #[test]
+    fn glyph_cache_is_bounded_and_clears_at_the_cap() {
+        let mut fm = default_manager();
+        let value = (FaceId::PrimaryRegular, 7);
+
+        for n in 0..GLYPH_CACHE_CAP {
+            fm.cache_resolved_glyph(synthetic_glyph_key(n), value);
+        }
+        assert_eq!(
+            fm.glyph_cache.len(),
+            GLYPH_CACHE_CAP,
+            "the cache fills to the cap without clearing"
+        );
+
+        // One past the cap: the cache is cleared, then the new entry lands.
+        let first_over = synthetic_glyph_key(GLYPH_CACHE_CAP);
+        fm.cache_resolved_glyph(first_over, value);
+        assert_eq!(
+            fm.glyph_cache.len(),
+            1,
+            "the insert past the cap clears first"
+        );
+        assert!(fm.glyph_cache.contains_key(&first_over));
+        assert!(
+            !fm.glyph_cache.contains_key(&synthetic_glyph_key(0)),
+            "an entry from before the clear is gone"
+        );
+
+        // Well past two further caps' worth: the length never exceeds the cap.
+        for n in GLYPH_CACHE_CAP..(3 * GLYPH_CACHE_CAP) {
+            fm.cache_resolved_glyph(synthetic_glyph_key(n), value);
+            assert!(fm.glyph_cache.len() <= GLYPH_CACHE_CAP);
+        }
+    }
+
+    #[test]
+    fn glyph_lookups_resolve_correctly_after_the_cap_clears_the_cache() {
+        let mut fm = default_manager();
+        let style = GlyphStyle::new(false, false);
+        let before = fm.resolve_glyph('A', style);
+
+        for n in 0..(2 * GLYPH_CACHE_CAP) {
+            fm.cache_resolved_glyph(synthetic_glyph_key(n), (FaceId::Emoji, 1));
+        }
+        assert!(
+            !fm.glyph_cache.contains_key(&('A', style)),
+            "the clear dropped the earlier resolution"
+        );
+
+        let after = fm.resolve_glyph('A', style);
+        assert_eq!(after, before, "re-resolution gives the original answer");
+        assert_eq!(after.0, FaceId::PrimaryRegular);
     }
 
     // --- Test 5: Bold style selects bold face ---

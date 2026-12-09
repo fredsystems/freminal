@@ -12293,6 +12293,25 @@ the two new hash-only rows:
 - **Benchmarks:** `shaping_ligatures` (`shape_visible_partial_dirty_200x50`) and
   `shaping_crossframe` must improve or hold.
 
+**Done.**
+
+- **Hasher:** `glyph_cache` is a `GlyphCache` using `foldhash::fast::RandomState`. That is
+  foldhash 0.2.0, already in the graph through `hashbrown` 0.17, so no new version enters.
+  Its global seed is generated once per process. foldhash does not claim full HashDoS
+  resistance; the cap is what bounds the map.
+- **Cap:** `GLYPH_CACHE_CAP` = 65,536 entries. A key is 8 bytes and a value 24, about 2 MiB at
+  the cap; a CJK-heavy session uses about 20k entries. At the cap the cache is cleared before
+  the insert, which costs re-resolution only.
+- **Tests:** the entry-size pin, the cap boundary (fills to the cap, one more leaves 1, never
+  above the cap over 2 further caps' worth), and resolution after a clear. Disabling the
+  clear fails 2 tests.
+- **The implementer's alternated runs:**
+  - `persistent_fm_cache` -15%;
+  - `scroll_by_one_line` -30%;
+  - `partial_dirty_200x50` about -7% (noisy);
+  - `identical_redraw` flat (keyed).
+- **156.C2 is fixed here.**
+
 #### 156.13 — P7: no repaint for a hidden pane's plain output
 
 - **Scope:**

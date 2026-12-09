@@ -165,6 +165,7 @@ conv2.workspace = true
 crossbeam-channel.workspace = true
 egui.workspace = true
 egui_glow.workspace = true
+foldhash.workspace = true
 fontdb.workspace = true
 freminal-common = { path = "../freminal-common" }
 freminal-notify = { path = "../freminal-notify" }

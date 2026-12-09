@@ -58,6 +58,10 @@ egui_glow = { version = "=0.37.0", default-features = false }
 egui-winit = { version = "=0.37.0", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
 filedescriptor = "0.8.3"
 flate2 = "1.1.11"
+# Direct dependency for the glyph cache's keyed hasher (`foldhash::fast::RandomState`).
+# 0.2 is the version `hashbrown` 0.17 already resolves; 0.1 is the transitive
+# duplicate noted below, so this adds no new version to the graph.
+foldhash = "0.2.0"
 fontdb = "0.24.0"
 futures = "0.3.34"
 # `StreamExt` (the signal pumps) and `FutureExt::or` (the call deadline) for the
