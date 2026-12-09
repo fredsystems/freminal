@@ -30,9 +30,12 @@
 //! there is no reflow to spread out, and the PTY thread still has to re-derive
 //! what every placed image covers from the cell size.
 //!
-//! A tab whose active pane is zoomed away from the shown tab's font size is
-//! not targeted: the font manager measures one size at a time, so its cell
-//! size is unknown here. It keeps resizing on first show.
+//! A tab is drawn at its active pane's font size, so a hidden tab zoomed away
+//! from the shown tab's size has a different cell size. [`CellSizes`] measures
+//! it (the font manager answers for any size without switching to it), and the
+//! tab's grid is computed with that size, which is also the cell size its
+//! resize carries. A tab whose size cannot be measured is not targeted and
+//! resizes on first show.
 //!
 //! Nothing here is drawn, so nothing here triggers damage. A hidden pane's
 //! resize completes when its PTY thread publishes a snapshot, which already
@@ -45,6 +48,7 @@
 use std::ops::ControlFlow;
 use std::time::Instant;
 
+use conv2::ApproxFrom;
 use freminal_common::geometry::Rect;
 use freminal_terminal_emulator::io::InputEvent;
 use tracing::debug;
@@ -69,6 +73,64 @@ pub(super) struct FontSizes {
     pub(super) active: f32,
 }
 
+/// The cell pixel sizes of a frame: the shown tab's, and a way to measure
+/// another font size's.
+///
+/// A hidden tab zoomed away from the shown tab's font size is laid out at its
+/// own cell size, which the font manager can report for any size without
+/// switching to it.
+#[derive(Clone, Copy)]
+pub(super) struct CellSizes<'a> {
+    /// The cell size in physical pixels at the shown tab's font size: the one
+    /// [`HiddenGeometry::metrics`] was derived from.
+    pub(super) active: (usize, usize),
+    /// The display scale factor that turns physical cell pixels into the
+    /// logical sizes the grids are measured in.
+    pub(super) pixels_per_point: f32,
+    /// The cell size in physical pixels at a font size in points; `None` when
+    /// that size cannot be measured.
+    measure: &'a dyn Fn(f32) -> Option<(usize, usize)>,
+}
+
+impl<'a> CellSizes<'a> {
+    /// The cell sizes of a frame whose shown tab has cells of `active` pixels
+    /// at `pixels_per_point`, and in which `measure` gives the cell size, in
+    /// physical pixels, of any other font size in points.
+    pub(super) fn new(
+        active: (usize, usize),
+        pixels_per_point: f32,
+        measure: &'a dyn Fn(f32) -> Option<(usize, usize)>,
+    ) -> Self {
+        Self {
+            active,
+            pixels_per_point,
+            measure,
+        }
+    }
+
+    /// The cell pixel size and grid metrics of a tab drawn at `tab_font`, a
+    /// font size other than the shown tab's, given the frame's `metrics` at
+    /// that size. `None` when the size cannot be measured or its cells cannot
+    /// measure a grid.
+    ///
+    /// The gutter does not depend on the font, so it is carried over.
+    fn measure_other(
+        &self,
+        tab_font: f32,
+        metrics: PaneGridMetrics,
+    ) -> Option<((usize, usize), PaneGridMetrics)> {
+        let px = (self.measure)(tab_font)?;
+        let logical =
+            |physical: usize| f32::approx_from(physical).unwrap_or(0.0) / self.pixels_per_point;
+        let zoomed = PaneGridMetrics {
+            logical_char_w: logical(px.0),
+            logical_char_h: logical(px.1),
+            gutter_inset_logical: metrics.gutter_inset_logical,
+        };
+        metrics_can_measure_a_grid(&zoomed).then_some((px, zoomed))
+    }
+}
+
 /// Everything a frame's grid arithmetic depends on besides which panes exist.
 ///
 /// A change here means the window or its cells changed size, so every hidden
@@ -82,6 +144,51 @@ pub(super) struct HiddenGeometry {
     pub(super) metrics: PaneGridMetrics,
     /// The font sizes those metrics belong to.
     pub(super) fonts: FontSizes,
+}
+
+/// A hidden tab measured at a font size other than the shown tab's, with the
+/// cell pixel size that size gives.
+///
+/// Only such tabs are listed: every other hidden tab's cells are the shown
+/// tab's, which the steady-state check compares on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ZoomedTab {
+    /// The tab.
+    tab: TabId,
+    /// The cell pixel size at the tab's font size.
+    cell_px: (usize, usize),
+}
+
+/// Every hidden pane's target, and the cell sizes of the hidden tabs that are
+/// not measured at the shown tab's.
+///
+/// Two values are equal exactly when sizing the panes would send the same
+/// grids at the same cell sizes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct HiddenTargets {
+    /// One target per pane, tabs in order.
+    panes: Vec<HiddenPaneTarget>,
+    /// The tabs in `panes` that have their own cell size, in tab order.
+    zoomed: Vec<ZoomedTab>,
+}
+
+impl HiddenTargets {
+    /// The cell pixel size `pane`'s resize carries: its tab's own when that
+    /// tab is measured at another font size, else `active`. `None` when `pane`
+    /// is not targeted.
+    fn cell_px_of(&self, pane: PaneId, active: (usize, usize)) -> Option<(usize, usize)> {
+        let tab = self.panes.iter().find(|target| target.pane == pane)?.tab;
+        Some(self.cell_px_of_tab(tab, active))
+    }
+
+    /// The cell pixel size of `tab`'s panes: its own when it is measured at
+    /// another font size, else `active`.
+    fn cell_px_of_tab(&self, tab: TabId, active: (usize, usize)) -> (usize, usize) {
+        self.zoomed
+            .iter()
+            .find(|zoomed| zoomed.tab == tab)
+            .map_or(active, |zoomed| zoomed.cell_px)
+    }
 }
 
 /// What [`HiddenSizing`] knows about the hidden panes' targets so far.
@@ -104,7 +211,7 @@ enum HiddenLayoutState {
         /// The geometry the targets were computed from.
         geometry: HiddenGeometry,
         /// The targets themselves, each with the grid last sent to its pane.
-        key: Vec<HiddenPaneTarget>,
+        key: HiddenTargets,
     },
 }
 
@@ -198,8 +305,9 @@ impl HiddenSizing {
     /// and sent their live resizes ([`size_window_panes`] does both, in that
     /// order). `geometry` is what that frame used: its
     /// central rect, its cell metrics and the font size those metrics belong
-    /// to. `cell_px` is the cell size in physical pixels (sent with each
-    /// resize). `other_windows_in_flight` is the number of hidden panes the
+    /// to. `cells` carries the cell size in physical pixels (sent with each
+    /// resize) and measures the cell size of any other font size.
+    /// `other_windows_in_flight` is the number of hidden panes the
     /// application's other windows have in flight: the batch is shared, so
     /// this window may only fill what they leave free.
     ///
@@ -209,7 +317,7 @@ impl HiddenSizing {
         tabs: &mut TabManager,
         now: Instant,
         geometry: HiddenGeometry,
-        cell_px: (usize, usize),
+        cells: CellSizes<'_>,
         other_windows_in_flight: usize,
     ) -> Option<Instant> {
         let active_tab = tabs.active_tab().id;
@@ -220,12 +328,12 @@ impl HiddenSizing {
         // (the grid function would log a fallback for every pane): leave the
         // targets as they were and let in-flight resizes finish.
         let layout_wake = if metrics_can_measure_a_grid(&geometry.metrics) {
-            if self.nothing_to_retarget(tabs, active_tab, geometry, cell_px) {
+            if self.nothing_to_retarget(tabs, active_tab, geometry, cells) {
                 None
             } else {
-                let targets = hidden_targets(tabs, active_tab, geometry);
+                let targets = hidden_targets(tabs, active_tab, geometry, cells);
                 let decision = self.decide(now, geometry, &targets);
-                self.resend_changed_cell_sizes(tabs, &targets, decision, cell_px);
+                self.resend_changed_cell_sizes(tabs, &targets, decision, cells.active);
                 self.apply_layout_decision(tabs, now, geometry, targets, decision)
             }
         } else {
@@ -253,6 +361,7 @@ impl HiddenSizing {
         };
 
         for (pane_id, grid) in step.dispatch {
+            let cell_px = self.cell_px_of(pane_id, cells.active);
             if let Err(e) = send_resize(tabs, pane_id, grid, cell_px) {
                 // A send only fails when the channel is disconnected: the
                 // pane is dead and the dead-pane drain reaps it.
@@ -286,7 +395,9 @@ impl HiddenSizing {
     /// Inputs of the slow path's answer, and where each is compared:
     ///
     /// - the central rect, the metrics and both font sizes: `geometry` equality;
-    /// - the cell pixel size: against `cell_pass_px`;
+    /// - the shown tab's cell pixel size: against `cell_pass_px`; a hidden
+    ///   tab's own cell size is part of the stored targets ([`HiddenTargets`]), and
+    ///   the walk produces it for each such tab, so it is compared too;
     /// - which tabs and panes exist, their order and their count: the walk
     ///   must produce exactly the stored targets, no more and no fewer;
     /// - each tab's zoom, split ratios and active pane's font size: they shape
@@ -301,7 +412,7 @@ impl HiddenSizing {
         tabs: &TabManager,
         active_tab: TabId,
         geometry: HiddenGeometry,
-        cell_px: (usize, usize),
+        cells: CellSizes<'_>,
     ) -> bool {
         let HiddenLayoutState::Targeted {
             geometry: previous,
@@ -310,22 +421,36 @@ impl HiddenSizing {
         else {
             return false;
         };
-        if *previous != geometry || self.cell_pass_px != Some(cell_px) {
+        if *previous != geometry || self.cell_pass_px != Some(cells.active) {
             return false;
         }
-        let mut stored = key.iter();
-        let walk = for_each_hidden_target(tabs, active_tab, geometry, |target| {
-            if stored.next() == Some(&target) {
-                ControlFlow::Continue(())
-            } else {
-                ControlFlow::Break(())
-            }
-        });
-        walk.is_continue() && stored.next().is_none()
+        let mut stored_zoomed = key.zoomed.iter();
+        let mut stored = key.panes.iter();
+        let walk = for_each_hidden_target(
+            tabs,
+            active_tab,
+            geometry,
+            cells,
+            |zoomed| {
+                if stored_zoomed.next() == Some(&zoomed) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            },
+            |target| {
+                if stored.next() == Some(&target) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            },
+        );
+        walk.is_continue() && stored.next().is_none() && stored_zoomed.next().is_none()
     }
 
     /// Send each hidden pane in `targets` whose grid is already the target but
-    /// whose last-sent cell pixel size is not `cell_px`.
+    /// whose last-sent cell pixel size is not its tab's.
     ///
     /// The scheduler works in grids, so a pane that only needs the new cell size
     /// never reaches it. The comparison and the record are the active pane loop's
@@ -334,8 +459,8 @@ impl HiddenSizing {
     /// has to change is left to the scheduler, which sends the cell size with it.
     ///
     /// This is on the steady-state path, so it runs only when something it
-    /// depends on may have changed: the cell size differs from the last run's,
-    /// or the layout `decision` is not [`LayoutDecision::Keep`]. A pane's cell
+    /// depends on may have changed: the shown tab's cell size differs from the
+    /// last run's, or the layout `decision` is not [`LayoutDecision::Keep`]. A pane's cell
     /// size only goes stale when the cell size changes or when the pane becomes
     /// a target, and the second always changes the targets, which `decide`
     /// reports as a retarget (and the frames before the layout is trusted are
@@ -346,15 +471,15 @@ impl HiddenSizing {
     fn resend_changed_cell_sizes(
         &mut self,
         tabs: &mut TabManager,
-        targets: &[HiddenPaneTarget],
+        targets: &HiddenTargets,
         decision: LayoutDecision,
-        cell_px: (usize, usize),
+        active_cell_px: (usize, usize),
     ) {
-        if decision == LayoutDecision::Keep && self.cell_pass_px == Some(cell_px) {
+        if decision == LayoutDecision::Keep && self.cell_pass_px == Some(active_cell_px) {
             return;
         }
-        self.cell_pass_px = Some(cell_px);
-        for target in targets {
+        self.cell_pass_px = Some(active_cell_px);
+        for target in &targets.panes {
             if target.last_sent != Some(target.target) {
                 continue;
             }
@@ -367,6 +492,7 @@ impl HiddenSizing {
                 continue;
             };
             let grid = (target.target.cols, target.target.rows);
+            let cell_px = targets.cell_px_of_tab(target.tab, active_cell_px);
             if pane.send_size_if_changed(grid, cell_px) == PaneSizeChange::CellSizeOnly {
                 debug!(
                     "Hidden pane {} re-sent its cell size {cell_px:?}, its grid unchanged",
@@ -398,18 +524,18 @@ impl HiddenSizing {
         tabs: &TabManager,
         now: Instant,
         geometry: HiddenGeometry,
-        targets: Vec<HiddenPaneTarget>,
+        targets: HiddenTargets,
         decision: LayoutDecision,
     ) -> Option<Instant> {
         match decision {
             LayoutDecision::Keep => None,
             LayoutDecision::AwaitStableLayout { since } => {
-                let wake = (!targets.is_empty()).then_some(now);
+                let wake = (!targets.panes.is_empty()).then_some(now);
                 self.laid_out = HiddenLayoutState::FirstSeen { geometry, since };
                 wake
             }
             LayoutDecision::Retarget(urgency) => {
-                self.scheduler.retarget(now, targets.clone(), urgency);
+                self.scheduler.retarget(now, targets.panes.clone(), urgency);
                 self.laid_out = HiddenLayoutState::Targeted {
                     geometry,
                     key: targets,
@@ -421,12 +547,22 @@ impl HiddenSizing {
         }
     }
 
+    /// The cell pixel size `pane`'s resize carries: its tab's own cell size
+    /// when the targets last handed over measured the tab at another font
+    /// size, else `active`.
+    fn cell_px_of(&self, pane: PaneId, active: (usize, usize)) -> (usize, usize) {
+        let HiddenLayoutState::Targeted { key, .. } = &self.laid_out else {
+            return active;
+        };
+        key.cell_px_of(pane, active).unwrap_or(active)
+    }
+
     /// What to do with `targets` computed from `geometry` at `now`.
     fn decide(
         &self,
         now: Instant,
         geometry: HiddenGeometry,
-        targets: &[HiddenPaneTarget],
+        targets: &HiddenTargets,
     ) -> LayoutDecision {
         match &self.laid_out {
             HiddenLayoutState::NeverLaidOut => LayoutDecision::AwaitStableLayout { since: now },
@@ -445,7 +581,7 @@ impl HiddenSizing {
             HiddenLayoutState::Targeted {
                 geometry: previous, ..
             } if *previous != geometry => LayoutDecision::Retarget(RetargetUrgency::Settle),
-            HiddenLayoutState::Targeted { key, .. } if key.as_slice() != targets => {
+            HiddenLayoutState::Targeted { key, .. } if key != targets => {
                 LayoutDecision::Retarget(RetargetUrgency::KeepEligibility)
             }
             HiddenLayoutState::Targeted { .. } => LayoutDecision::Keep,
@@ -466,38 +602,57 @@ fn same_font_size(a: f32, b: f32) -> bool {
     (a - b).abs() < f32::EPSILON
 }
 
-/// The target of every pane in every tab but `active_tab` that is drawn at the
-/// shown tab's font size.
+/// The target of every pane in every tab but `active_tab`, and the cell size
+/// of each tab that is not measured at the shown tab's font size.
 ///
 /// A tab is drawn at its active pane's effective font size, whatever its
-/// other panes' zoom, so that is the size compared with `fonts.active`.
+/// other panes' zoom, so that is the size its cells are measured at.
 fn hidden_targets(
     tabs: &TabManager,
     active_tab: TabId,
     geometry: HiddenGeometry,
-) -> Vec<HiddenPaneTarget> {
-    let mut targets = Vec::new();
-    // The visitor never breaks, so the walk always completes.
-    let _ = for_each_hidden_target(tabs, active_tab, geometry, |target| {
-        targets.push(target);
-        ControlFlow::<()>::Continue(())
-    });
+    cells: CellSizes<'_>,
+) -> HiddenTargets {
+    let mut targets = HiddenTargets::default();
+    // The visitors never break, so the walk always completes.
+    let _ = for_each_hidden_target(
+        tabs,
+        active_tab,
+        geometry,
+        cells,
+        |zoomed| {
+            targets.zoomed.push(zoomed);
+            ControlFlow::<()>::Continue(())
+        },
+        |target| {
+            targets.panes.push(target);
+            ControlFlow::<()>::Continue(())
+        },
+    );
     targets
 }
 
-/// Call `visit` with the target of every pane [`hidden_targets`] lists, in the
-/// same order, stopping at the first one for which it breaks.
+/// Call `visit_zoomed` with each tab [`hidden_targets`] lists as measured at
+/// another font size, just before `visit_pane` is called with each of its
+/// panes' targets, and `visit_pane` with every pane [`hidden_targets`] lists,
+/// in the same order, stopping at the first call that breaks.
 ///
 /// This is the one place the targets are computed: [`hidden_targets`]
 /// collects them and the steady-state check compares them as they are
 /// produced, so the two cannot disagree about which panes are targeted or
 /// what their grids are. The walk allocates nothing: the layout is visited
-/// rather than collected.
+/// rather than collected, and a tab at the shown size needs no measurement. A
+/// tab whose font size cannot be measured is skipped.
+///
+/// The tab's cell size goes to its own visitor, not into each pane's target,
+/// so the per-pane work of a steady frame is the same whatever the tabs' zoom.
 fn for_each_hidden_target<B>(
     tabs: &TabManager,
     active_tab: TabId,
     geometry: HiddenGeometry,
-    mut visit: impl FnMut(HiddenPaneTarget) -> ControlFlow<B>,
+    cells: CellSizes<'_>,
+    mut visit_zoomed: impl FnMut(ZoomedTab) -> ControlFlow<B>,
+    mut visit_pane: impl FnMut(HiddenPaneTarget) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     let HiddenGeometry {
         central_rect,
@@ -508,16 +663,27 @@ fn for_each_hidden_target<B>(
         let tab_font = tab.active_pane().map_or(fonts.base, |pane| {
             pane.view_state.effective_font_size(fonts.base)
         });
-        if !same_font_size(tab_font, fonts.active) {
+        let zoomed;
+        let tab_metrics = if same_font_size(tab_font, fonts.active) {
+            &metrics
+        } else if let Some((cell_px, measured)) = cells.measure_other(tab_font, metrics) {
+            visit_zoomed(ZoomedTab {
+                tab: tab.id,
+                cell_px,
+            })?;
+            zoomed = measured;
+            &zoomed
+        } else {
             continue;
-        }
-        try_for_each_pane_grid(tab, central_rect, &metrics, |pane_id, pane, target| {
+        };
+        let tab_id = tab.id;
+        try_for_each_pane_grid(tab, central_rect, tab_metrics, |pane_id, pane, target| {
             let Some(pane) = pane else {
                 return ControlFlow::Continue(());
             };
             let (cols, rows) = pane.view_state.last_sent_size;
-            visit(HiddenPaneTarget {
-                tab: tab.id,
+            visit_pane(HiddenPaneTarget {
+                tab: tab_id,
                 pane: pane_id,
                 target,
                 last_sent: ((cols, rows) != (0, 0)).then_some(PaneGrid { cols, rows }),
@@ -590,7 +756,7 @@ pub(super) struct SizingOutcome {
 /// `layout` is the shown tab's layout inside `geometry.central_rect`, the same
 /// value the frame then draws from. Each laid-out pane is given the grid its
 /// content rect holds at `geometry.metrics` and is sent a resize when that
-/// grid or `cell_px` differs from what it was last sent. Then
+/// grid or `cells.active` differs from what it was last sent. Then
 /// [`HiddenSizing::frame`] sizes the hidden tabs from that same `geometry`.
 ///
 /// Invariant: hidden tabs are sized after the shown tab's panes and from the
@@ -607,7 +773,7 @@ pub(super) fn size_window_panes(
     sizing: &mut HiddenSizing,
     layout: &TabPaneLayout,
     geometry: HiddenGeometry,
-    cell_px: (usize, usize),
+    cells: CellSizes<'_>,
     now: Instant,
     other_windows_in_flight: usize,
 ) -> SizingOutcome {
@@ -634,12 +800,12 @@ pub(super) fn size_window_panes(
         // size changed. A new cell size on an unchanged grid is sent too: the
         // PTY thread re-derives what each placed image covers from it. Only
         // a grid change counts toward the resize overlay.
-        if pane.send_size_if_changed((cols, rows), cell_px) == PaneSizeChange::Grid {
+        if pane.send_size_if_changed((cols, rows), cells.active) == PaneSizeChange::Grid {
             grid_change = ActiveGridChange::Changed;
         }
     }
 
-    let wake = sizing.frame(tabs, now, geometry, cell_px, other_windows_in_flight);
+    let wake = sizing.frame(tabs, now, geometry, cells, other_windows_in_flight);
     SizingOutcome {
         grid: grid_change,
         wake,
@@ -688,6 +854,22 @@ mod tests {
             metrics,
             fonts: FONTS,
         }
+    }
+
+    /// The font size of a tab zoomed by [`ZOOM_DELTA`] from [`FONTS`]' base.
+    const ZOOMED_FONT: f32 = 28.0;
+
+    /// The zoom that takes [`FONTS`]' base size to [`ZOOMED_FONT`].
+    const ZOOM_DELTA: f32 = 14.0;
+
+    /// The physical cell size at [`ZOOMED_FONT`]: twice [`CELL_PX`], as the
+    /// font manager would measure for a doubled size.
+    const ZOOMED_CELL_PX: (usize, usize) = (14, 26);
+
+    /// The measurement the font manager stands in for: only [`ZOOMED_FONT`] is
+    /// measurable, so a tab at any other size is left alone.
+    fn measure_zoomed_cells(size: f32) -> Option<(usize, usize)> {
+        same_font_size(size, ZOOMED_FONT).then_some(ZOOMED_CELL_PX)
     }
 
     fn central(width: f32) -> Rect {
@@ -766,14 +948,31 @@ mod tests {
             cell_px: (usize, usize),
             others: usize,
         ) -> SizingOutcome {
-            let layout = tab_pane_layout(self.tabs.active_tab(), central_rect);
+            self.size_with(
+                ms,
+                geometry_of(central_rect, METRICS),
+                CellSizes::new(cell_px, 1.0, &measure_zoomed_cells),
+                others,
+            )
+        }
+
+        /// One sizing pass at `ms` with the given geometry and cell sizes, laying
+        /// the shown tab out in `geometry.central_rect`.
+        fn size_with(
+            &mut self,
+            ms: u64,
+            geometry: HiddenGeometry,
+            cells: CellSizes<'_>,
+            others: usize,
+        ) -> SizingOutcome {
+            let layout = tab_pane_layout(self.tabs.active_tab(), geometry.central_rect);
             let now = self.at(ms);
             size_window_panes(
                 &mut self.tabs,
                 &mut self.sizing,
                 &layout,
-                geometry_of(central_rect, METRICS),
-                cell_px,
+                geometry,
+                cells,
                 now,
                 others,
             )
@@ -791,7 +990,11 @@ mod tests {
             for (index, rx) in self.receivers.iter().enumerate() {
                 for event in rx.try_iter() {
                     if let InputEvent::Resize(cols, rows, w, h) = event {
-                        assert_eq!((w, h), CELL_PX, "cell size is sent with every resize");
+                        assert!(
+                            [CELL_PX, ZOOMED_CELL_PX].contains(&(w, h)),
+                            "a known cell size is sent with every resize, got {:?}",
+                            (w, h)
+                        );
                         resized.push((index, (cols, rows)));
                     }
                 }
@@ -1181,15 +1384,24 @@ mod tests {
     }
 
     #[test]
-    fn a_zoomed_hidden_pane_is_not_targeted() {
+    fn a_hidden_pane_whose_font_size_cannot_be_measured_is_not_targeted() {
         let mut f = Fixture::new(3, 8);
+        // 14 + 4 is a size the test measurement does not answer for.
         f.pane_mut(1).view_state.zoom_delta = 4.0;
 
         let (all, _) = f.run_to_idle(0, central(800.0));
 
-        assert_eq!(all, vec![(2, (80, 30))], "only the unzoomed pane is sized");
+        assert_eq!(
+            all,
+            vec![(2, (80, 30))],
+            "only the measurable pane is sized"
+        );
         assert!(!f.is_pending(1));
-        assert_eq!(f.last_sent(1), (0, 0), "the zoomed pane is left alone");
+        assert_eq!(
+            f.last_sent(1),
+            (0, 0),
+            "the unmeasurable pane is left alone"
+        );
     }
 
     #[test]
@@ -1294,7 +1506,7 @@ mod tests {
     // ── a tab is measured at its active pane's zoom ───────────────────
 
     #[test]
-    fn a_hidden_tab_whose_active_pane_is_zoomed_is_not_targeted_at_all() {
+    fn a_hidden_tab_whose_active_pane_cannot_be_measured_is_not_targeted_at_all() {
         let mut f = Fixture::new(2, 8);
         let (sibling, _) = f.split_tab(1);
         // Tab 1's active pane is its first pane; the sibling is unzoomed.
@@ -1330,6 +1542,271 @@ mod tests {
             );
         }
         assert_eq!(all.len(), 2, "each pane is sized once");
+    }
+
+    // ── a hidden tab with its own font zoom is sized at its own cells ──
+
+    /// Every resize each pane received since the last drain, with the cell
+    /// size it carried, for the pane at `index`.
+    fn resizes_of(f: &Fixture, index: usize) -> Vec<(usize, usize, usize, usize)> {
+        drain_with_cells(f)
+            .into_iter()
+            .filter(|(i, _)| *i == index)
+            .map(|(_, resize)| resize)
+            .collect()
+    }
+
+    /// The grid `rect` holds at the zoomed tab's cells.
+    fn zoomed_grid(rect: Rect) -> PaneGrid {
+        pane_grid(
+            rect,
+            &PaneGridMetrics {
+                logical_char_w: 14.0,
+                logical_char_h: 26.0,
+                gutter_inset_logical: 0.0,
+            },
+        )
+    }
+
+    #[test]
+    fn a_zoomed_hidden_pane_is_sized_at_its_own_cells() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(3, 8);
+        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+
+        f.run_to_idle(0, rect);
+
+        let zoomed = zoomed_grid(rect);
+        assert_ne!(
+            (zoomed.cols, zoomed.rows),
+            (80, 30),
+            "the zoomed grid differs from the shown size's"
+        );
+        assert_eq!(f.last_sent(1), (zoomed.cols, zoomed.rows));
+        assert_eq!(f.pane(1).view_state.last_sent_cell_px, ZOOMED_CELL_PX);
+        assert_eq!(f.last_sent(2), (80, 30), "an unzoomed tab keeps its grid");
+        assert_eq!(f.pane(2).view_state.last_sent_cell_px, CELL_PX);
+    }
+
+    #[test]
+    fn a_zoomed_hidden_tab_is_sent_its_grid_and_cell_size_together() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+
+        f.frame(0, rect);
+        f.frame(1, rect);
+
+        let zoomed = zoomed_grid(rect);
+        assert_eq!(
+            resizes_of(&f, 1),
+            vec![(zoomed.cols, zoomed.rows, ZOOMED_CELL_PX.0, ZOOMED_CELL_PX.1)]
+        );
+    }
+
+    #[test]
+    fn a_zoomed_hidden_tab_shown_for_the_first_time_is_not_resized() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        let (_, ms) = f.run_to_idle(0, rect);
+        drop(drain_with_cells(&f));
+
+        // The tab is shown: the frame measures it at its own size, as the
+        // font manager now does after switching to it.
+        f.tabs.switch_to(1).unwrap();
+        let shown = HiddenGeometry {
+            central_rect: rect,
+            metrics: PaneGridMetrics {
+                logical_char_w: 14.0,
+                logical_char_h: 26.0,
+                gutter_inset_logical: 0.0,
+            },
+            fonts: FontSizes {
+                base: FONTS.base,
+                active: ZOOMED_FONT,
+            },
+        };
+        let cells = CellSizes::new(ZOOMED_CELL_PX, 1.0, &measure_zoomed_cells);
+        let outcome = f.size_with(ms + 1, shown, cells, 0);
+
+        assert_eq!(
+            outcome.grid,
+            ActiveGridChange::Unchanged,
+            "the live pass finds the grid it was already sent"
+        );
+        assert_eq!(
+            drain_with_cells(&f),
+            Vec::new(),
+            "no resize for the shown tab, and none for the tab it replaced"
+        );
+    }
+
+    #[test]
+    fn an_unzoomed_hidden_tab_is_sized_at_its_own_cells_while_a_zoomed_tab_is_shown() {
+        // The shown tab is the zoomed one: an unzoomed hidden tab is the one
+        // measured at another size.
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        f.pane_mut(0).view_state.zoom_delta = ZOOM_DELTA;
+        let zoomed_shown = HiddenGeometry {
+            central_rect: rect,
+            metrics: PaneGridMetrics {
+                logical_char_w: 14.0,
+                logical_char_h: 26.0,
+                gutter_inset_logical: 0.0,
+            },
+            fonts: FontSizes {
+                base: FONTS.base,
+                active: ZOOMED_FONT,
+            },
+        };
+        // The base size is the one the test measurement answers for here.
+        let measure_base = |size: f32| same_font_size(size, FONTS.base).then_some(CELL_PX);
+        let cells = CellSizes::new(ZOOMED_CELL_PX, 1.0, &measure_base);
+
+        f.size_with(0, zoomed_shown, cells, 0);
+        f.size_with(1, zoomed_shown, cells, 0);
+
+        // CELL_PX at scale 1 is 7 x 13 logical, not METRICS' 10 x 20.
+        let expected = pane_grid(
+            rect,
+            &PaneGridMetrics {
+                logical_char_w: 7.0,
+                logical_char_h: 13.0,
+                gutter_inset_logical: 0.0,
+            },
+        );
+        assert_eq!(
+            resizes_of(&f, 1),
+            vec![(expected.cols, expected.rows, CELL_PX.0, CELL_PX.1)],
+            "the hidden tab is sized at the base size's cells"
+        );
+    }
+
+    #[test]
+    fn a_zoomed_hidden_tabs_cell_pixels_and_gutter_follow_the_scale_and_the_geometry() {
+        // 28 points measures 14 x 26 physical pixels; at scale 2 that is
+        // 7 x 13 logical, with the gutter taken off the width first.
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        let metrics = PaneGridMetrics {
+            gutter_inset_logical: 30.0,
+            ..METRICS
+        };
+        let geometry = geometry_of(rect, metrics);
+        let cells = CellSizes::new(CELL_PX, 2.0, &measure_zoomed_cells);
+
+        f.size_with(0, geometry, cells, 0);
+        f.size_with(1, geometry, cells, 0);
+
+        let expected = pane_grid(
+            rect,
+            &PaneGridMetrics {
+                logical_char_w: 7.0,
+                logical_char_h: 13.0,
+                gutter_inset_logical: 30.0,
+            },
+        );
+        assert_eq!(
+            resizes_of(&f, 1),
+            vec![(expected.cols, expected.rows, 14, 26)]
+        );
+    }
+
+    #[test]
+    fn a_zoomed_hidden_panes_changed_cell_size_is_sent_with_an_unchanged_grid() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        let (_, ms) = f.run_to_idle(0, rect);
+        drop(drain_with_cells(&f));
+
+        // The same grid at one more physical pixel of width and height per
+        // cell, at a scale that leaves the logical size alone.
+        let wider = |size: f32| same_font_size(size, ZOOMED_FONT).then_some((28, 52));
+        let now = f.at(ms + 1);
+        f.sizing.frame(
+            &mut f.tabs,
+            now,
+            geometry_of(rect, METRICS),
+            CellSizes::new(CELL_PX, 2.0, &wider),
+            0,
+        );
+
+        let zoomed = zoomed_grid(rect);
+        assert_eq!(
+            resizes_of(&f, 1),
+            vec![(zoomed.cols, zoomed.rows, 28, 52)],
+            "the cell size alone changed, and the pane is told"
+        );
+        assert_eq!(f.pane(1).view_state.last_sent_cell_px, (28, 52));
+    }
+
+    #[test]
+    fn a_zoomed_hidden_tab_sends_nothing_once_sized() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        let (_, ms) = f.run_to_idle(0, rect);
+        drop(drain_with_cells(&f));
+
+        for step in 1..=5 {
+            f.frame(ms + step, rect);
+        }
+
+        assert_eq!(drain_with_cells(&f), Vec::new());
+    }
+
+    #[test]
+    fn the_steady_check_holds_with_a_zoomed_hidden_tab() {
+        let rect = central(800.0);
+        let mut f = settled_split_tabs(rect);
+        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        f.run_to_idle(100, rect);
+        assert!(steady_check(&f, geometry_of(rect, METRICS), CELL_PX));
+    }
+
+    #[test]
+    fn the_steady_check_fails_when_a_zoomed_hidden_tabs_cell_size_changes() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        f.run_to_idle(0, rect);
+        let geometry = geometry_of(rect, METRICS);
+
+        let same = CellSizes::new(CELL_PX, 1.0, &measure_zoomed_cells);
+        assert!(
+            f.sizing
+                .nothing_to_retarget(&f.tabs, f.tabs.active_tab().id, geometry, same)
+        );
+
+        // The same logical cell, so the same grids, from twice the pixels at
+        // twice the scale: only the cell size the resize carries differs.
+        let denser = |size: f32| same_font_size(size, ZOOMED_FONT).then_some((28, 52));
+        let changed = CellSizes::new(CELL_PX, 2.0, &denser);
+        assert!(
+            !f.sizing
+                .nothing_to_retarget(&f.tabs, f.tabs.active_tab().id, geometry, changed),
+            "a hidden tab's own cell size is part of the steady-state key"
+        );
+    }
+
+    #[test]
+    fn a_zoomed_hidden_tab_with_unusable_cells_is_not_targeted() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        let zero = |_: f32| Some((0, 0));
+        let geometry = geometry_of(rect, METRICS);
+        let cells = CellSizes::new(CELL_PX, 1.0, &zero);
+
+        f.size_with(0, geometry, cells, 0);
+        f.size_with(1, geometry, cells, 0);
+
+        assert_eq!(resizes_of(&f, 1), Vec::new());
+        assert!(!f.is_pending(1));
     }
 
     // ── the batch is shared across windows ────────────────────────────
@@ -1502,8 +1979,13 @@ mod tests {
     /// loop is not run: it is the active tab's own business).
     fn frame_at_cell(f: &mut Fixture, ms: u64, rect: Rect, cell_px: (usize, usize)) {
         let now = f.at(ms);
-        f.sizing
-            .frame(&mut f.tabs, now, geometry_of(rect, METRICS), cell_px, 0);
+        f.sizing.frame(
+            &mut f.tabs,
+            now,
+            geometry_of(rect, METRICS),
+            CellSizes::new(cell_px, 1.0, &measure_zoomed_cells),
+            0,
+        );
     }
 
     /// Every resize each pane received, with the cell size it carried, in tab
@@ -1707,7 +2189,7 @@ mod tests {
             &mut f.tabs,
             now,
             geometry_of(central(800.0), *metrics),
-            CELL_PX,
+            CellSizes::new(CELL_PX, 1.0, &measure_zoomed_cells),
             0,
         )
     }
@@ -1986,7 +2468,8 @@ mod tests {
     /// whether it keeps the targets it has and re-sends no cell size, decided
     /// by the real [`HiddenSizing::decide`] over the collected targets.
     fn slow_path_keeps(f: &Fixture, geometry: HiddenGeometry, cell_px: (usize, usize)) -> bool {
-        let targets = hidden_targets(&f.tabs, f.tabs.active_tab().id, geometry);
+        let cells = CellSizes::new(cell_px, 1.0, &measure_zoomed_cells);
+        let targets = hidden_targets(&f.tabs, f.tabs.active_tab().id, geometry, cells);
         f.sizing.decide(f.at(0), geometry, &targets) == LayoutDecision::Keep
             && f.sizing.cell_pass_px == Some(cell_px)
     }
@@ -1994,9 +2477,10 @@ mod tests {
     /// The steady-state check's answer for `geometry` and `cell_px`, which must
     /// be the slow path's.
     fn steady_check(f: &Fixture, geometry: HiddenGeometry, cell_px: (usize, usize)) -> bool {
+        let cells = CellSizes::new(cell_px, 1.0, &measure_zoomed_cells);
         let fast = f
             .sizing
-            .nothing_to_retarget(&f.tabs, f.tabs.active_tab().id, geometry, cell_px);
+            .nothing_to_retarget(&f.tabs, f.tabs.active_tab().id, geometry, cells);
         assert_eq!(
             fast,
             slow_path_keeps(f, geometry, cell_px),

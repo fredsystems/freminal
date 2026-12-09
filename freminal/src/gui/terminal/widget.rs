@@ -3208,6 +3208,20 @@ impl FreminalTerminalWidget {
         self.font_manager.cell_size()
     }
 
+    /// The cell size `size_pt` would give, in integer pixels `(width, height)`,
+    /// without switching the widget's font to it. `None` when the primary face
+    /// cannot be measured. Delegates to [`FontManager::cell_size_at`].
+    #[must_use]
+    pub fn cell_size_at(&self, size_pt: f32) -> Option<(u32, u32)> {
+        match self.font_manager.cell_size_at(size_pt) {
+            Ok(size) => Some(size),
+            Err(e) => {
+                tracing::debug!("Cell size at {size_pt}pt could not be measured: {e}");
+                None
+            }
+        }
+    }
+
     /// Return a sorted, deduplicated list of all monospaced font family names
     /// installed on the system.  Delegates to [`FontManager::enumerate_monospace_families`].
     #[must_use]

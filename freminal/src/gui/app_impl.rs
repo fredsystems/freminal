@@ -3136,7 +3136,13 @@ impl freminal_windowing::App for FreminalGui {
                         active: effective,
                     },
                 },
-                (font_width, font_height),
+                // A hidden tab zoomed to another size is laid out at that
+                // size's cells; the font manager measures it without
+                // switching to it.
+                hidden_sizing::CellSizes::new((font_width, font_height), ppp, &|size_pt| {
+                    let (w, h) = win.terminal_widget.cell_size_at(size_pt)?;
+                    Some((usize::value_from(w).ok()?, usize::value_from(h).ok()?))
+                }),
                 now,
                 other_windows_in_flight,
             );

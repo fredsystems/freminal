@@ -434,6 +434,11 @@ struct FallbackCellMetrics {
     cell_w: f32,
 }
 
+/// Most distinct font sizes [`FontManager::cell_size_at`] remembers. Zoom
+/// steps are few; the bound keeps a long session of arbitrary sizes from
+/// growing the map.
+const CELL_SIZE_CACHE_LIMIT: usize = 32;
+
 /// Result of a [`FontManager::rebuild`] call, indicating what changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RebuildResult {
@@ -529,6 +534,16 @@ pub struct FontManager {
     /// loaded or reports zero is asked again, so a face that appears later
     /// (a system face registered after the first query) is not shadowed.
     units_per_em_cache: RefCell<FxHashMap<FaceId, u16>>,
+
+    /// Cell sizes at font sizes other than the current one, read by
+    /// [`Self::cell_size_at`], keyed by the size's bit pattern.
+    ///
+    /// A cell size depends on the primary regular face, the line height and the
+    /// display scale, so `rebuild` and `update_pixels_per_point` clear it;
+    /// `set_font_size` does not, because the sizes it caches are measured at
+    /// the same face, line height and scale. Bounded by
+    /// [`CELL_SIZE_CACHE_LIMIT`].
+    cell_size_cache: RefCell<FxHashMap<u32, (u32, u32)>>,
 
     /// Authoritative cell width in integer pixels.
     cell_width: u32,
@@ -649,6 +664,7 @@ impl FontManager {
             shaper_cache: RefCell::new(FxHashMap::default()),
             plan_cache: RefCell::new(FxHashMap::default()),
             units_per_em_cache: RefCell::new(FxHashMap::default()),
+            cell_size_cache: RefCell::new(FxHashMap::default()),
             cell_width,
             cell_height,
             ascent,
@@ -684,6 +700,42 @@ impl FontManager {
     #[must_use]
     pub const fn cell_size(&self) -> (u32, u32) {
         (self.cell_width, self.cell_height)
+    }
+
+    /// The cell size `size_pt` would give, as `(width, height)` in integer
+    /// pixels, without switching to it.
+    ///
+    /// The same measurement [`Self::set_font_size`] makes, so after
+    /// `set_font_size(size_pt)` [`Self::cell_size`] returns exactly this. It
+    /// touches no glyph, atlas or shaping cache: the face is only measured, and
+    /// the answer is remembered per size. A size within `f32::EPSILON` of the
+    /// current one is the current cell size, as `set_font_size` treats it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FontManagerError::FontRefUnavailable`] if the primary face
+    /// cannot be measured; as for [`Self::set_font_size`], that is an invariant
+    /// violation.
+    pub fn cell_size_at(&self, size_pt: f32) -> Result<(u32, u32), FontManagerError> {
+        if (size_pt - self.font_size_pt).abs() <= f32::EPSILON {
+            return Ok(self.cell_size());
+        }
+        let key = size_pt.to_bits();
+        if let Some(&size) = self.cell_size_cache.borrow().get(&key) {
+            return Ok(size);
+        }
+        let metrics = compute_cell_metrics(
+            &self.primary.regular,
+            pt_to_ppem(size_pt, self.pixels_per_point),
+            self.line_height,
+        )?;
+        let size = (metrics.cell_width, metrics.cell_height);
+        let mut cache = self.cell_size_cache.borrow_mut();
+        if cache.len() >= CELL_SIZE_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(key, size);
+        Ok(size)
     }
 
     /// Baseline offset in pixels (ascent + top padding).
@@ -1124,6 +1176,7 @@ impl FontManager {
         self.shaper_cache.borrow_mut().clear();
         self.plan_cache.borrow_mut().clear();
         self.units_per_em_cache.borrow_mut().clear();
+        self.cell_size_cache.borrow_mut().clear();
 
         if effective_family_changed {
             Ok(RebuildResult::FamilyChanged)
@@ -1210,6 +1263,7 @@ impl FontManager {
         let metrics =
             compute_cell_metrics(&self.primary.regular, font_size_ppem, self.line_height)?;
         self.apply_cell_metrics(metrics);
+        self.cell_size_cache.borrow_mut().clear();
 
         // Clear caches — glyph sizes differ at new ppem.
         self.glyph_cache.clear();
@@ -3341,6 +3395,112 @@ mod tests {
             (fm.font_size_pt() - (old_pt + 8.0)).abs() < f32::EPSILON,
             "font_size_pt should reflect the new size"
         );
+    }
+
+    // --- Tests: cell_size_at ---
+
+    /// The cell size a fresh manager reports after switching to `size_pt`.
+    fn cell_size_after_switching(config: &Config, ppp: f32, size_pt: f32) -> (u32, u32) {
+        let mut fm = FontManager::new(config, ppp).unwrap();
+        fm.set_font_size(size_pt).unwrap();
+        fm.cell_size()
+    }
+
+    #[test]
+    fn cell_size_at_equals_the_cell_size_after_switching_to_that_size() {
+        let mut config = Config::default();
+        for (ppp, line_height) in [(1.0, 1.05), (1.5, 1.05), (2.0, 1.4), (1.25, 0.9)] {
+            config.font.line_height = line_height;
+            let fm = FontManager::new(&config, ppp).unwrap();
+            for size_pt in [6.0, 9.5, 12.0, 14.0, 18.0, 27.5, 48.0] {
+                assert_eq!(
+                    fm.cell_size_at(size_pt).unwrap(),
+                    cell_size_after_switching(&config, ppp, size_pt),
+                    "size {size_pt}pt at ppp {ppp}, line height {line_height}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cell_size_at_does_not_switch_the_manager_or_touch_its_caches() {
+        let mut fm = default_manager();
+        let style = GlyphStyle::new(false, false);
+        fm.resolve_glyph('A', style);
+        let before = (fm.cell_size(), fm.font_size_pt(), fm.ascent());
+
+        let other = fm.cell_size_at(fm.font_size_pt() + 10.0).unwrap();
+
+        assert_ne!(other, before.0, "the other size measures differently");
+        assert_eq!((fm.cell_size(), fm.font_size_pt(), fm.ascent()), before);
+        assert!(
+            !fm.glyph_cache.is_empty(),
+            "the glyph cache is left as it was"
+        );
+    }
+
+    #[test]
+    fn cell_size_at_the_current_size_is_the_current_cell_size() {
+        let mut fm = default_manager();
+        fm.set_font_size(21.0).unwrap();
+        assert_eq!(fm.cell_size_at(21.0).unwrap(), fm.cell_size());
+        assert_eq!(
+            fm.cell_size_at(21.0 + f32::EPSILON).unwrap(),
+            fm.cell_size()
+        );
+    }
+
+    #[test]
+    fn cell_size_at_follows_a_display_scale_change() {
+        let mut fm = default_manager();
+        let at_one = fm.cell_size_at(20.0).unwrap();
+
+        fm.update_pixels_per_point(2.0).unwrap();
+
+        let at_two = fm.cell_size_at(20.0).unwrap();
+        assert_ne!(
+            at_one, at_two,
+            "a remembered size must not outlive the scale"
+        );
+        assert_eq!(
+            at_two,
+            cell_size_after_switching(&Config::default(), 2.0, 20.0)
+        );
+    }
+
+    #[test]
+    fn cell_size_at_follows_a_line_height_change() {
+        let mut fm = default_manager();
+        let tight = fm.cell_size_at(20.0).unwrap();
+
+        let mut config = Config::default();
+        config.font.line_height = 1.6;
+        fm.rebuild(&config, 1.0).unwrap();
+
+        let loose = fm.cell_size_at(20.0).unwrap();
+        assert!(loose.1 > tight.1, "a taller line height gives taller cells");
+        assert_eq!(loose, cell_size_after_switching(&config, 1.0, 20.0));
+    }
+
+    #[test]
+    fn cell_size_at_survives_a_size_switch() {
+        let mut fm = default_manager();
+        let at_twenty = fm.cell_size_at(20.0).unwrap();
+
+        fm.set_font_size(30.0).unwrap();
+
+        assert_eq!(fm.cell_size_at(20.0).unwrap(), at_twenty);
+        assert_eq!(fm.cell_size_at(30.0).unwrap(), fm.cell_size());
+    }
+
+    #[test]
+    fn cell_size_at_remembers_a_bounded_number_of_sizes() {
+        let fm = default_manager();
+        for step in 0..(CELL_SIZE_CACHE_LIMIT * 3) {
+            let size = 8.0 + u16::try_from(step).map(f32::from).unwrap();
+            fm.cell_size_at(size).unwrap();
+            assert!(fm.cell_size_cache.borrow().len() <= CELL_SIZE_CACHE_LIMIT);
+        }
     }
 
     #[test]

@@ -12550,6 +12550,27 @@ As recorded in 158.C3. The `FontManager` gains cell metrics for a font size othe
 current one, with no atlas rebuild. **Test:** a hidden tab zoomed to another size has its real
 grid before first show. **Benchmarks:** `hidden_sizing` holds within 5%.
 
+**Done.**
+
+- **`FontManager::cell_size_at(size)`.** It calls the same `compute_cell_metrics` that
+  `set_font_size` does, with no atlas, glyph or shaping-cache work.
+  - It memoises up to 32 sizes, cleared by `rebuild` and by a pixels-per-point change.
+  - A test pins it against a fresh manager after `set_font_size` across 4 scale and
+    line-height combinations and 7 sizes.
+- **`CellSizes`.** It replaces `size_window_panes`' and `HiddenSizing::frame`'s cell-size
+  parameter: the active size, the scale, and a measuring closure.
+- **Zoomed hidden tabs are measured, not skipped.**
+  - A hidden tab whose active-pane font differs from the shown one gets a
+    `ZoomedTab { tab, cell_px }` in the stored key.
+  - Its grid, and the resize it is sent, use that tab's own cell size.
+  - The steady check compares it, and the steady path still allocates nothing.
+  - Putting the cell size on each target cost +10% on `steady/16x4`, so it is stored per tab.
+- **Call sites outside the listed scope:** the `widget.rs` wrapper, and the call sites in
+  `app_impl.rs`, `window_bench.rs` and `layout_ops.rs`.
+- **Tests.** 7 `FontManager` tests and 10 hidden-sizing tests. The headline is
+  `a_zoomed_hidden_tab_shown_for_the_first_time_is_not_resized`: after the switch, the live
+  pass finds the grid and cell size already sent. Five mutation checks fail 2-7 tests each.
+
 #### 156.17 — Final matched comparison (quiet slot)
 
 Scope: no source change. A release build of the Phase 2 head, then:

@@ -129,7 +129,7 @@ use crate::gui::frame_drain::{
 };
 use crate::gui::geometry_interop;
 use crate::gui::hidden_resize::SETTLE_DELAY;
-use crate::gui::hidden_sizing::{FontSizes, HiddenGeometry, HiddenSizing};
+use crate::gui::hidden_sizing::{CellSizes, FontSizes, HiddenGeometry, HiddenSizing};
 use crate::gui::pane_grid::{PaneGridMetrics, pane_content_rect, pane_grid, tab_pane_layout};
 use crate::gui::pane_visibility::PaneVisibilityHandle;
 use crate::gui::panes::reflow_anchors::follow_reflows_in_tabs;
@@ -709,7 +709,8 @@ impl HiddenSizingFixture {
                     active: HIDDEN_FONT_SIZE,
                 },
             },
-            HIDDEN_CELL_PX,
+            // No hidden tab is zoomed, so no other size is ever measured.
+            CellSizes::new(HIDDEN_CELL_PX, 1.0, &|_| None),
             0,
         )
     }
