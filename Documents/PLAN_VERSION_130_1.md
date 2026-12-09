@@ -12413,6 +12413,46 @@ capture is optional, at the maintainer's choice. Needs the orchestrator's GO.
 - **Windows:** it opens windows, so lan-mouse and 1Password must be stopped first, as for
   every window run.
 
+**Early run (2026-12-09).** The maintainer needed the laptop numbers before 156.17. The
+instrumentation was built on `task-156/frame-times` (`563bb27e`):
+
+- **Per-frame line:** a `freminal::frame_times` line per frame, gated behind
+  `frame-profiling`, with `total`, `egui_pass` (containing `snapshot`, `shaping` and
+  `vertex`), `tessellate`, `gl_submit` (containing the terminal `callback`), `swap`, and
+  the present kind.
+- **Capture mode:** `capture-steady.sh --frame-times`, freminal only. Keyboard paging stands
+  in for the mouse wheel, which `wtype` cannot drive.
+
+Totals in ms, median / p99 / max. The desktop smoke is a 9950X with an RX 7900 XTX at 144 Hz,
+10 s per workload. The laptop is a Ryzen AI 7 PRO 360 with a Radeon 880M, on battery,
+power-saver, capped at 2.0 GHz, 60 Hz, 90 s per workload.
+
+| Workload                 | Desktop            | Laptop             | Laptop frames > 4 ms | Laptop frames > 6.94 ms |
+| ------------------------ | ------------------ | ------------------ | -------------------- | ----------------------- |
+| page-scroll-fast         | 0.07 / 0.41 / 0.50 | 0.56 / 2.25 / 3.79 | 0                    | 0                       |
+| throughput (`seq` flood) | 0.28 / 0.45 / 0.69 | 1.11 / 1.63 / 3.81 | 0                    | 0                       |
+| sustained-output-varying | 0.23 / 0.44 / 0.50 | 1.04 / 2.07 / 3.77 | 0                    | 0                       |
+| btop-default             | 0.74 / 1.25 / 1.25 | 2.67 / 5.14 / 5.16 | 14                   | 0                       |
+| typing                   | 0.06 / 0.36 / 0.67 | 0.57 / 2.15 / 8.63 | 1                    | 1                       |
+
+- **Most workloads keep a margin to 144 Hz** even on the throttled laptop. Their p99 totals
+  are 1.6-2.3 ms against a 6.94 ms budget, and only one frame exceeded 6.94 ms.
+- **The one exception (typing):** frame 68, early in the run, took 8.6 ms, of which `swap`
+  was 7.1 ms.
+- **btop is the hard case.** Its full redraws are dominated by cold shaping, up to 3.2 ms on
+  the laptop against 0.74 ms on the desktop. 14 frames exceeded 4 ms. See 156.C11.
+- **What `swap` measures.** The timer (`egui_integration.rs`, `swap_start` to
+  `swap_elapsed`) brackets `window.pre_present_notify()` and `eglSwapBuffers(WithDamage)`.
+  - The swap interval is `DontWait` (`gl_context.rs`), so EGL does not block on vblank.
+  - Two things inside the call still cost time. One is CPU driver work: the command-stream
+    flush, `dri_flush`, which was about 18% of samples in 156.3. The other is a wait inside
+    Mesa's Wayland EGL for a free buffer when the compositor still holds the others.
+  - It does not include waiting for the Wayland frame callback: winit withholds
+    `RedrawRequested` while a callback is outstanding, outside the timed span.
+  - So the laptop's 1-3 ms `swap` values, and the 7.1 ms outlier, are most likely
+    buffer-release waits at 60 Hz, not freminal's own work. They are not separated by this
+    instrumentation.
+
 #### 156.18 — Final review
 
 A `reviewer` pass over the whole branch diff against this section. Every finding is fixed or
@@ -12567,6 +12607,19 @@ scheduled.
   - **Verification:** no `too_many_arguments` allow on `shape_visible`; tests and benchmarks
     unchanged.
   - **Scheduled:** within Task 156, before 156.18.
+- **156.C11 — cold full-redraw shaping on slow CPUs.**
+  - **Surface:** the laptop frame-times run (2026-12-09). On btop's full redraws, shaping
+    takes up to 3.2 ms per full screen at 2.0 GHz, against 0.74 ms on the desktop. That puts
+    btop's p99 frame at 5.1 ms, 14 frames over the 4 ms target, and none over 6.94 ms.
+  - **Why P5 does not help:** 156.11 made unchanged lines free. btop rewrites most lines on
+    each refresh, so they miss the line cache and go through the run cache and face
+    resolution.
+  - **Possible approaches, not decided:**
+    - a finer-grained run cache;
+    - caching per style run across rows;
+    - moving shaping off the GUI thread for rows not yet visible.
+  - **Scheduled:** maintainer decision, `FUTURE_PLANS.md` B.19 (the over-1 ms hitch hunt) or
+    v0.13.2.
 - **156.C7 — `cargo deny` advisories against `serde_json` 1.0.154.**
   - **Surface:** the 156.19 verification (2026-12-09). `cargo deny check advisories` reports
     RUSTSEC-2026-0649, -0650 and -0659 against `serde_json` 1.0.154.

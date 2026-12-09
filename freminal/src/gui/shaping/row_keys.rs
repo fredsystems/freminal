@@ -38,7 +38,7 @@ pub(super) struct LineKey {
     epoch: u64,
 }
 
-/// The [`LineKey`]s of the lines of one `shape_visible` call, top to bottom.
+/// The `LineKey`s of the lines of one `shape_visible` call, top to bottom.
 ///
 /// Built from a snapshot's visible window: line `i` is buffer row
 /// `first_row + i` with content epoch `epochs[i]`. Holds no allocation, only

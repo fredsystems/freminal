@@ -146,7 +146,7 @@ pub struct ShapedLine {
 
 /// Per-line shaping cache.
 ///
-/// Stores a [`CachedLine`] (content key, content hash and the shaped line) per
+/// Stores a `CachedLine` (content key, content hash and the shaped line) per
 /// row index.  On each snapshot, only re-shape rows whose content changed.  A
 /// row is recognised as unchanged by its content key when the caller supplies
 /// one, and by its content hash otherwise.  Cache hits return an `Arc` clone
