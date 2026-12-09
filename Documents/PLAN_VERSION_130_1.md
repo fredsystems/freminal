@@ -12920,7 +12920,9 @@ scheduled.
       `#[inline(never)]` on `build_bounded_damage`'s helpers or keeping the hot functions
       together, measured on both the gate and a rebuilt neighbour;
     - (c) investigate further.
-  - **Scheduled:** maintainer decision.
+  - **Scheduled (maintainer ruling, 2026-12-09):** re-measure at 156.17, alternated against
+    the baseline binary. If it is still over 5% there, try stabilising the layout, or
+    attribute it further, before 156.18. It is not carried into the release.
 - **156.C7 — `cargo deny` advisories against `serde_json` 1.0.154.**
   - **Surface:** the 156.19 verification (2026-12-09). `cargo deny check advisories` reports
     RUSTSEC-2026-0649, -0650 and -0659 against `serde_json` 1.0.154.
