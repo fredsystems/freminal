@@ -12127,6 +12127,18 @@ to 16 ms or more.
 - **Tests:** 8 accessor tests and 14 arming tests on a real headless emulator. The loop's
   choice of touch value per site rests on review.
 
+**Gate capture (2026-12-09, quiet).** Against `before_156p2`, everything is within 5%
+except three, and none of the three holds up in alternated runs:
+
+- `damage_decision/aggregate_mixed_panes` read +13% in the Criterion run. Alternated runs of
+  the baseline, 156.9 and 156.10 bench binaries, three rounds, gave 55.9-59.0 ns,
+  54.2-60.6 ns and 56.8-59.6 ns, with no separation.
+- `shape_placeholder_line/{typical,wide}` (+7% and +10%) are noise: all three binaries span
+  55-77 µs.
+- The idle-tick groups call buffer methods this subtask does not change.
+- `shape_visible_cache_hit` is back to 3.35-3.49 µs, the baseline's 3.32-3.47 µs, from 156.9's
+  3.60-3.66 µs. That supports 156.C6 being code layout; 156.C6 stays open until 156.11's gate.
+
 #### 156.11 — P5: skip re-hashing lines whose content cannot have changed (committed candidate)
 
 - **Scope:**
