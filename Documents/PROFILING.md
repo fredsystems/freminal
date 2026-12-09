@@ -1349,6 +1349,34 @@ count for a mean. Read them with these rules:
   nothing leaks, nothing drops); its durations say nothing about a real GPU.
   Findings use real-hardware runs only.
 
+## Clipboard backend on Wayland: attribution and manual checklist
+
+On Wayland, egui-winit starts one smithay-clipboard worker thread per window, and
+each worker wakes on every event the window's display connection receives. When
+the compositor offers a data-control global (`ext-data-control` or
+`zwlr-data-control`), freminal hides the Wayland display handle from egui-winit,
+so the worker is never started and arboard with wl-clipboard-rs serves copy,
+paste and PRIMARY over connections of their own. Compositors without
+data-control (GNOME) keep the smithay path. The choice is made once per process
+and logged once at `info` as `clipboard backend chosen`, for example
+`DataControl(Offered)` or `Smithay(Absent)`; the log carries no clipboard
+content.
+
+**Attribution.** With a spinner running, `ps -T -p <pid> -o comm` lists a
+`smithay-clipboard` thread per window on the smithay path and none on the
+data-control path, and the wakeups per second fall (about 6 of 17 per update was
+the source-reading estimate; measure it).
+
+**Manual checklist** (Hyprland now; GNOME and KDE where available). Note the
+`clipboard backend chosen` line first, and repeat the list on each backend.
+
+- Copy in one window and paste in a second window.
+- Copy in freminal, leave freminal idle, then paste in another application.
+- Middle-click PRIMARY: select text in freminal and middle-click it elsewhere,
+  and the reverse.
+- Copy from an unfocused window (OSC 52 from a background job).
+- GNOME should report `Smithay(Absent)` and behave exactly as before.
+
 ## What this cannot measure
 
 - **Pixels, in the required CI gate.** Task 123 built a pixel-readback

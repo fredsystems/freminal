@@ -12083,6 +12083,28 @@ to 16 ms or more.
 - The gap to WezTerm is render time. freminal's frame takes about 2.1 ms from echo to
   commit, against WezTerm's 0.27 ms.
 
+**Done (code); the attribution run and the manual checklist are pending.**
+
+- **Module:** `freminal-windowing/src/clipboard_backend.rs`, Linux and BSD only. It holds:
+  - `DataControlProbe`: `Offered`, `OfferedWithoutPrimary`, `Absent`, `NoSeat`, `Failed`,
+    `TimedOut`;
+  - `ClipboardBackend`: `DataControl`, `Smithay`, `Platform`;
+  - `select_backend`;
+  - a once-per-process probe (`wl_clipboard_rs::utils::is_primary_selection_supported` on a
+    short-lived thread with a 500 ms deadline, logged once at `info`);
+  - `ClipboardDisplayTarget`, which returns `Err(HandleError::Unavailable)` on the
+    data-control path.
+- **Why the wrapper is enough:** egui-winit 0.37 uses the display target only for its
+  clipboard (`lib.rs:155`, `:172`), and `init_smithay_clipboard` (`clipboard.rs:358-374`)
+  returns `None` on an `Err` handle while arboard still initialises.
+- **`OfferedWithoutPrimary` stays on smithay.** Data-control without PRIMARY would lose
+  middle-click paste.
+- **The cross-window paste workaround** is kept. It is still needed on the smithay path and
+  harmless on data-control.
+- **Dependency:** `wl-clipboard-rs` 0.9.5 is a direct, target-gated dependency of
+  `freminal-windowing`.
+- **Tests:** 14. The manual checklist is in `PROFILING.md`.
+
 #### 156.10 — P4: arm the idle compaction tick only when scrollback changed
 
 - **Scope:**
@@ -12386,6 +12408,16 @@ scheduled.
   - **Verification:** tests with a fake `ss`, a stubbed probe and the batched argument lists.
     The latency measurement still anchors on the press timestamps.
   - **Scheduled:** now, before any further harness run; maintainer approved 2026-12-08.
+- **156.C7 — `cargo deny` advisories against `serde_json` 1.0.154.**
+  - **Surface:** the 156.19 verification (2026-12-09). `cargo deny check advisories` reports
+    RUSTSEC-2026-0649, -0650 and -0659 against `serde_json` 1.0.154.
+  - **Cause:** these are new upstream advisories. `Cargo.lock` at HEAD carries the same
+    version, so they are not caused by this task.
+  - **Impact:** the required `cargo deny` CI job fails until `serde_json` is bumped.
+  - **Fix:** bump `serde_json` to a fixed version.
+  - **Verification:** `cargo deny check` is clean.
+  - **Scheduled:** the v0.13.1 release sequence, item 2 (dependency bump). It is the
+    orchestrator's to move earlier if CI on `v0.13.1-conformance` needs it.
 - **156.C6 — shaping cache-hit benchmarks regressed with 156.C4.**
   - **Surface:** the 156.9 gate capture (2026-12-09). From `0edb275f` to `8a8b38b5`,
     `shaping_ligatures/shape_visible_cache_hit` went from about 3.3 to 3.65 µs (+8-10%) and

@@ -523,15 +523,49 @@ fn seed_initial_focus(raw_input: &mut egui::RawInput, focus: InitialWindowFocus)
     raw_input.focused = focus == InitialWindowFocus::Focused;
 }
 
+/// The display target `egui_winit::State::new` gets for `window`.
+///
+/// egui-winit starts one smithay-clipboard worker per window when the target is
+/// a Wayland handle. Where the compositor offers data-control, the target hides
+/// the handle so no worker starts and arboard serves the clipboard instead.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
+fn clipboard_display_target(
+    window: &Window,
+) -> crate::clipboard_backend::ClipboardDisplayTarget<'_> {
+    crate::clipboard_backend::ClipboardDisplayTarget::new(
+        crate::clipboard_backend::process_backend(window),
+        window,
+    )
+}
+
+/// Targets without smithay-clipboard hand egui-winit the window itself.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+)))]
+const fn clipboard_display_target(window: &Window) -> &Window {
+    window
+}
+
 impl EguiState {
     /// Create egui state for a window.
     pub(crate) fn new(window: &Window, gl_state: &GlState) -> Result<Self, Error> {
         let ctx = egui::Context::default();
 
+        let clipboard_target = clipboard_display_target(window);
         let mut winit_state = egui_winit::State::new(
             ctx.clone(),
             egui::ViewportId::ROOT,
-            window,
+            &clipboard_target,
             // Scale factor is inherently a float; `approx_as` is the lossy but
             // well-defined conversion. `1.0` fallback matches the default DPI.
             Some(window.scale_factor().approx_as::<f32>().unwrap_or(1.0)),
