@@ -543,6 +543,13 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
 ///   evicted or erased, or the active screen switched;
 /// - the event resized the window, erased scrollback or read it
 ///   ([`ScrollbackTouch`]).
+///
+/// Only a scroll offset change, a search-buffer request and a selection
+/// extraction count as reads of scrollback. A snapshot build while the view is
+/// scrolled back, and output that rewrites rows already in view, also read
+/// scrollback rows (decompacting them and warming their caches) but arm
+/// nothing. The cost is bounded by the window height: at most one window's
+/// worth of rows stays decompressed until something arms the tick again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct IdleTickArming {
     backlog: CompactionBacklog,

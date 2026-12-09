@@ -12299,8 +12299,9 @@ the two new hash-only rows:
   foldhash 0.2.0, already in the graph through `hashbrown` 0.17, so no new version enters.
   Its global seed is generated once per process. foldhash does not claim full HashDoS
   resistance; the cap is what bounds the map.
-- **Cap:** `GLYPH_CACHE_CAP` = 65,536 entries. A key is 8 bytes and a value 24, about 2 MiB at
-  the cap; a CJK-heavy session uses about 20k entries. At the cap the cache is cleared before
+- **Cap:** `GLYPH_CACHE_CAP` = 65,536 entries. A key is 8 bytes and a value 24. At the cap the
+  table has 131,072 buckets (load at most 7/8), about 4.1 MiB with control bytes (corrected in
+  156.C20); a CJK-heavy session uses about 20k entries. At the cap the cache is cleared before
   the insert, which costs re-resolution only.
 - **Tests:** the entry-size pin, the cap boundary (fills to the cap, one more leaves 1, never
   above the cap over 2 further caps' worth), and resolution after a clear. Disabling the
@@ -13189,6 +13190,8 @@ scheduled.
     - the live test asserts only "not `Failed`";
     - comment the match in `main.rs`.
   - **Scheduled:** this task, before the final report.
+  - **Done (f49dacb4).** `classify_send` is a pure `const fn` with three tests, the live
+    test accepts `Delivered` or `TooManyInFlight`, and `main.rs` explains the match.
 - **156.C20 — review nits in the Rust changes (R4, R5, R6, R13, R14).**
   - **R4:** the glyph-cache memory figure: 65 536 entries need 131 072 buckets, about 4 MiB.
   - **R5:** a refresh-rate change on the same monitor is picked up only at the next
@@ -13199,6 +13202,11 @@ scheduled.
     reads of scrollback. The cost is bounded by the window height. Document it.
   - **R14:** a new bench `as f32` under an `allow`. Use `conv2`.
   - **Scheduled:** this task, before the final report.
+  - **Done (this commit).**
+    - R4, R5, R6 and R13 are documented at `GLYPH_CACHE_CAP`, `sync_pty_frame_interval`,
+      `probe_within` and `process_backend`, and `IdleTickArming`.
+    - The 156.12 done note's figure is corrected.
+    - R14 uses `conv2::ConvUtil::approx_as` with no `allow`.
 - **156.C21 — review findings in the parity harness (R7, R8, R9, R12).**
   - **R7:** `desktop_guard.py` accepts `--max 0` and `--max-queue 0`; require at least 1.
   - **R8:** the stuck-reader message must say that a socket with no visible owner can only

@@ -124,6 +124,10 @@ pub fn select_backend(
 
 /// The backend for this process, decided on the first call from `display` and
 /// logged once. Later calls, for later windows, return the same answer.
+///
+/// On Wayland the first window waits up to [`PROBE_DEADLINE`] for the probe. On
+/// a wedged compositor the abandoned probe thread can keep its own Wayland
+/// connection for the life of the process; see [`probe_within`].
 pub fn process_backend(display: &dyn HasDisplayHandle) -> ClipboardBackend {
     static BACKEND: OnceLock<ClipboardBackend> = OnceLock::new();
     *BACKEND.get_or_init(|| {
@@ -138,6 +142,9 @@ pub fn process_backend(display: &dyn HasDisplayHandle) -> ClipboardBackend {
 /// Run `probe` on a thread of its own and wait at most `deadline` for it.
 ///
 /// A probe that outlives the deadline is left to finish and discard its result.
+/// A thread blocked on a wedged compositor may never finish, and it owns the
+/// Wayland connection the probe opened, so that connection can stay open until
+/// the process exits. The caller waits for the whole `deadline` in that case.
 fn probe_within(
     deadline: Duration,
     probe: impl FnOnce() -> DataControlProbe + Send + 'static,

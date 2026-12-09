@@ -620,8 +620,7 @@ fn bench_shape_unchanged_redraw(
     group.bench_function(name, |b| {
         let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
         let mut cache = ShapingCache::new();
-        #[allow(clippy::cast_precision_loss)]
-        let cell_w = fm.cell_width() as f32;
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
         // Prime the cache.
         let _ = cache.shape_visible(
             &VisibleContent {

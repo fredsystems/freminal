@@ -143,10 +143,11 @@ type GlyphCache = HashMap<(char, GlyphStyle), (FaceId, u16), GlyphHashState>;
 /// print every codepoint in every style, so without a bound the map grows to
 /// Unicode times four styles. An entry is 32 bytes (an 8-byte key and a
 /// 24-byte value, the `FaceId::System(usize)` payload setting the alignment)
-/// plus one control byte; at this cap the table has 65 536 buckets, about
-/// 2 MiB. A real session resolves a few hundred distinct glyphs, and even a
-/// CJK-heavy one stays near 20 000 codepoints times the one or two styles it
-/// uses, so it never reaches the cap. Reaching it means output that is
+/// plus one control byte. The table keeps its load at or below 7/8 and its
+/// bucket count a power of two, so holding 65 536 entries takes 131 072
+/// buckets: 131 072 times 33 bytes, about 4.1 MiB. A real session resolves a
+/// few hundred distinct glyphs, and even a CJK-heavy one stays near 20 000
+/// codepoints times the one or two styles it uses, so it never reaches the cap. Reaching it means output that is
 /// enumerating glyphs, and clearing then costs only re-resolution.
 const GLYPH_CACHE_CAP: usize = 65_536;
 

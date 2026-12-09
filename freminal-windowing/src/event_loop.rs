@@ -680,6 +680,13 @@ impl WindowState {
     ///
     /// Reads the cache the monitor-size refresh maintains, so it costs no
     /// monitor query: call it wherever that cache may have changed.
+    ///
+    /// The cache is refreshed only by geometry events (`Moved`, `Resized`,
+    /// `ScaleFactorChanged`, and the deferred retry). A refresh-rate change on
+    /// the same monitor (a display mode change that does not move or resize the
+    /// window) is therefore picked up only at the next such event. The wrong
+    /// interval until then is a pacing error, not a correctness one, and on
+    /// Wayland frame callbacks throttle redraws regardless.
     fn sync_pty_frame_interval(&mut self) {
         self.schedule
             .set_pty_frame_interval(frame_interval(self.egui.monitor_refresh_millihertz()));
