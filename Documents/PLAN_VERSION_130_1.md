@@ -12097,8 +12097,16 @@ to 16 ms or more.
 - **Why the wrapper is enough:** egui-winit 0.37 uses the display target only for its
   clipboard (`lib.rs:155`, `:172`), and `init_smithay_clipboard` (`clipboard.rs:358-374`)
   returns `None` on an `Err` handle while arboard still initialises.
-- **`OfferedWithoutPrimary` stays on smithay.** Data-control without PRIMARY would lose
-  middle-click paste.
+- **`OfferedWithoutPrimary` stays on smithay.** Correction (2026-12-09): this keeps
+  egui-winit's own PRIMARY support, not terminal PRIMARY.
+  - egui-winit sets PRIMARY from `OutputCommand::TextSelectionSettled` (`lib.rs:1244`),
+    which a settled selection in a chrome text field produces.
+  - It reads PRIMARY on a middle press into `Event::MiddleClickPaste` (`lib.rs:887-897`).
+  - Freminal's terminal selection never emits the former and never consumes the latter (only
+    `key_record.rs:267` names it). So terminal-text PRIMARY was never implemented on either
+    backend, and 156.19 changed nothing there.
+  - The maintainer's laptop check confirms it: `wl-paste --primary` is unchanged by terminal
+    selection on `DataControl(Offered)`. See 156.C8.
 - **The cross-window paste workaround** is kept. It is still needed on the smithay path and
   harmless on data-control.
 - **Dependency:** `wl-clipboard-rs` 0.9.5 is a direct, target-gated dependency of
@@ -12433,6 +12441,22 @@ scheduled.
   - **Verification:** tests with a fake `ss`, a stubbed probe and the batched argument lists.
     The latency measurement still anchors on the press timestamps.
   - **Scheduled:** now, before any further harness run; maintainer approved 2026-12-08.
+- **156.C8 — terminal-text PRIMARY selection is not implemented.**
+  - **Surface:** the maintainer's 156.19 checklist (laptop, Hyprland,
+    `DataControl(Offered)`). Selecting terminal text does not change `wl-paste --primary`.
+  - **Finding:** freminal sets no PRIMARY from a terminal selection. It does not consume
+    egui-winit's `Event::MiddleClickPaste`; the middle button goes to mouse reporting and the
+    pane's own handling (`terminal/input.rs`). This is true on both backends, so it is a
+    missing feature, not a regression.
+  - **Scope of a fix:**
+    - on selection settle, set PRIMARY (egui `OutputCommand::TextSelectionSettled` with the
+      selection text, or a direct clipboard call);
+    - on middle-click without mouse reporting, paste PRIMARY through the existing paste path,
+      with bracketed paste and the paste guard;
+    - a config option, since some users disable select-to-copy;
+    - tests and a `config_example.toml` entry (`freminal-config-options`).
+  - **Scheduled:** maintainer decision. It is a feature, not part of Task 156's CPU scope.
+    The candidates are a v0.13.2 task or `FUTURE_PLANS.md`.
 - **156.C7 — `cargo deny` advisories against `serde_json` 1.0.154.**
   - **Surface:** the 156.19 verification (2026-12-09). `cargo deny check advisories` reports
     RUSTSEC-2026-0649, -0650 and -0659 against `serde_json` 1.0.154.

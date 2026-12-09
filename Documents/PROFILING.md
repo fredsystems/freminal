@@ -1355,8 +1355,11 @@ On Wayland, egui-winit starts one smithay-clipboard worker thread per window, an
 each worker wakes on every event the window's display connection receives. When
 the compositor offers a data-control global (`ext-data-control` or
 `zwlr-data-control`), freminal hides the Wayland display handle from egui-winit,
-so the worker is never started and arboard with wl-clipboard-rs serves copy,
-paste and PRIMARY over connections of their own. Compositors without
+so the worker is never started and arboard with wl-clipboard-rs serve egui-winit's
+clipboard and PRIMARY calls over connections of their own. Freminal's terminal
+selection does not use PRIMARY on either path: it never sets it, and it does not
+consume egui-winit's middle-click paste event. Only egui-winit's own PRIMARY handling
+(a settled selection in a chrome text field, and its read on a middle press) uses it. Compositors without
 data-control (GNOME) keep the smithay path. The choice is made once per process
 and logged once at `info` as `clipboard backend chosen`, for example
 `DataControl(Offered)` or `Smithay(Absent)`; the log carries no clipboard
@@ -1372,8 +1375,10 @@ the source-reading estimate; measure it).
 
 - Copy in one window and paste in a second window.
 - Copy in freminal, leave freminal idle, then paste in another application.
-- Middle-click PRIMARY: select text in freminal and middle-click it elsewhere,
-  and the reverse.
+- PRIMARY from a chrome text field (for example the settings or search box):
+  select text there and middle-click it into another application. Terminal-text
+  PRIMARY is not implemented on any backend, so selecting terminal text does not
+  change `wl-paste --primary`.
 - Copy from an unfocused window (OSC 52 from a background job).
 - GNOME should report `Smithay(Absent)` and behave exactly as before.
 
