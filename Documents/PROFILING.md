@@ -1204,6 +1204,75 @@ harness is in your configuration or window (blinking cursor, cursor trail,
 theme, tabs and panes, a maximised window), which the recorded configuration and
 window state identify.
 
+### Per-frame GUI-thread timings (`--frame-times`)
+
+The Tier 1 lines are 120-frame sums and maxima, so they cannot say how often a
+single frame blew a budget. A frame-profiling build also writes **one line per
+frame** under the tracing target `freminal::frame_times`, emitted by
+`EguiState::run_frame` after `phase_total` is sampled (so the logging itself is
+outside the number it reports):
+
+```text
+frame times window_id=… frame=N present=full|partial|none total_us=… egui_pass_us=…
+  snapshot_us=… shaping_us=… vertex_us=… tessellate_us=… gl_submit_us=… callback_us=… swap_us=…
+```
+
+| Field | Meaning |
+| --- | --- |
+| `total_us` | the whole of `run_frame` (the windowing `phase_total`) |
+| `egui_pass_us` | `run_ui`, which contains `App::update` and so the three rows below it |
+| `snapshot_us` | `arc_swap.load()` of the panes' snapshots in `update` (a few nanoseconds of work; the figure is mostly timer cost) |
+| `shaping_us` | `ShapingCache::shape_visible`; zero on a frame that did not rebuild the pane |
+| `vertex_us` | the background and foreground instance builds; zero on a frame that did not rebuild |
+| `tessellate_us`, `gl_submit_us`, `swap_us` | tessellation, `paint_primitives` (which includes the terminal paint callback) and the buffer swap; all zero when `present=none` |
+| `callback_us` | the terminal paint callback's own CPU time; **nested inside** `gl_submit_us`, not additional to it |
+
+The freminal-side phases reach the windowing line through a thread-local sink
+(`freminal_windowing::frame_times`): `update` and the paint callback run on the
+same thread inside `run_frame`, the sink is drained into the line and reset each
+frame, and it is also drained at the start of a frame so nothing recorded outside
+one is attributed to the next. A default build has none of it.
+
+`capture-steady.sh --frame-times` runs this unattended and produces one result
+file:
+
+```sh
+assets/profiling/parity/capture-steady.sh --frame-times --unattended [OUTPUT_FILE]
+```
+
+It builds the flake package with `cargoBuildFeatures = [ "freminal/frame-profiling" ]`
+(the flake package does not expose features, and `buildFeatures` is consumed
+before `overrideAttrs` can touch it), refuses a binary that lacks the
+`freminal::frame_times` string, runs **only Freminal** through
+`run-matrix.sh frametimes` (no peers, no `perf`, no `sudo`, so the session guard
+does not ask for it; the fd headroom, stuck-reader and input-sharing guards still
+run before every window) on the equalised grid, and measures these workloads, 90
+seconds each after a 5 second warm-up: `page-scroll-fast` (Shift+PageUp/PageDown
+through a 20000-line scrollback), `throughput` (a `seq` flood),
+`sustained-output-varying`, `btop-default` and `typing`. About ten minutes in all.
+There is **no wheel workload**: `wtype` cannot send a pointer axis event and no
+tool that can (`wlrctl`, `ydotool`) is in the dev shell; keyboard paging drives
+the same scroll-offset and rebuild path. `PARITY_FRAMETIMES_DURATION`,
+`PARITY_FRAMETIMES_WARMUP`, `PARITY_FRAMETIMES_REPEATS` and
+`PARITY_FRAMETIMES_WORKLOADS` (space separated) shape the run; ten seconds each is
+a fine smoke.
+
+`frame_times.py` reads the byte range of each window's `freminal.stdout.log`
+written during the measured interval (warm-up and teardown excluded) and reports,
+per workload: median, p90, p99 and max of every phase and of the total, frames per
+second, how many frames went over 6.94 ms and over 4 ms, how many frames had any
+single phase over 1 ms, and the five slowest frames with the dominant part of a
+disjoint split (snapshot, shaping, vertex, `egui_other` = `egui_pass` minus those
+three, tessellate, `gl_submit`, swap, and `residual` = total minus everything
+measured). Statistics cover every frame the handler ran, including frames that
+presented nothing, so read `frames/s` and the `presented:` counts alongside the
+percentiles. The per-frame CSVs stay in the raw directory
+(`<raw>/frame-times/<workload>-repeat-N.csv`); the result file carries the header
+(commit, build, CPU model, governor, power state, monitors), the table and the
+interval manifest. The instrumented build is not release-identical and the
+per-frame log line costs two writes per frame (stdout and the rolling file
+appender), so compare frame times only against other frame-times runs.
+
 ### Sample integrity checks
 
 The driver fails a sample, rather than recording a number that does not mean

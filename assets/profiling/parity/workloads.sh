@@ -945,8 +945,18 @@ parity_monitor_problems() {
 	return 0
 }
 
-# The scheduler collectors run under `sudo perf`, so sudo must not prompt.
+# True for the frame-times pass: PARITY_SCOPE=freminal-only runs only Freminal,
+# with no peer terminals and none of the `sudo perf` / GPU collectors.
+parity_freminal_only() {
+	[[ ${PARITY_SCOPE:-full} == freminal-only ]]
+}
+
+# The scheduler collectors run under `sudo perf`, so sudo must not prompt. A
+# freminal-only run starts no collector and needs no sudo.
 parity_sudo_problems() {
+	if parity_freminal_only; then
+		return 0
+	fi
 	if ! sudo -n true >/dev/null 2>&1; then
 		printf 'sudo cannot run without a password (sudo -n true failed); the sudo perf collectors would stall\n'
 	fi

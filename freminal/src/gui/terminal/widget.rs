@@ -4130,6 +4130,10 @@ impl FreminalTerminalWidget {
                 // above, before this identical-either-way rebuild ran) can
                 // be turned into the actual `PaneFrameDamage`.
                 {
+                    #[cfg(feature = "frame-profiling")]
+                    let shaping_timer = freminal_windowing::frame_times::time(
+                        freminal_windowing::frame_times::AppPhase::Shaping,
+                    );
                     let shaped_lines = cache.shaping_cache.shape_visible(
                         &snap.visible_chars,
                         &snap.visible_widths,
@@ -4144,6 +4148,8 @@ impl FreminalTerminalWidget {
                         // call, so none of them is ever keyed.
                         layout.row_keys(snap),
                     );
+                    #[cfg(feature = "frame-profiling")]
+                    drop(shaping_timer);
 
                     // ── Apply folding to shaped_lines ─────────────────────────
                     //
@@ -4328,6 +4334,10 @@ impl FreminalTerminalWidget {
                     // MUST be stored as returned rather than re-derived from
                     // `cursor_appearance`, which ignores the blink phase and
                     // the cursor's variable length.
+                    #[cfg(feature = "frame-profiling")]
+                    let vertex_timer = freminal_windowing::frame_times::time(
+                        freminal_windowing::frame_times::AppPhase::VertexBuild,
+                    );
                     let cursor_range = build_background_instances(
                         &BackgroundFrame {
                             shaped_lines: &rendered_shaped_lines,
@@ -4372,6 +4382,8 @@ impl FreminalTerminalWidget {
                         &snap.resolved_colors,
                         &mut rs_ref.fg_instances,
                     );
+                    #[cfg(feature = "frame-profiling")]
+                    drop(vertex_timer);
                     rs_ref.image_layers = build_pane_image_verts(
                         snap,
                         &layout,
@@ -4616,6 +4628,12 @@ impl FreminalTerminalWidget {
         ui.painter().add(egui::PaintCallback {
             rect,
             callback: Arc::new(CallbackFn::new(move |info, painter| {
+                // The callback's whole CPU time, including its early return;
+                // it nests inside the windowing layer's paint phase.
+                #[cfg(feature = "frame-profiling")]
+                let _callback_timer = freminal_windowing::frame_times::time(
+                    freminal_windowing::frame_times::AppPhase::PaintCallback,
+                );
                 let gl = &Gl::real(painter.gl());
                 let vp = info.viewport_in_pixels();
                 let mut rs = render_state_for_cb

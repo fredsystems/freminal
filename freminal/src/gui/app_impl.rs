@@ -2241,7 +2241,13 @@ impl freminal_windowing::App for FreminalGui {
                 self.wake_toast_displays(handle);
                 return;
             };
+            #[cfg(feature = "frame-profiling")]
+            let snapshot_timer = freminal_windowing::frame_times::time(
+                freminal_windowing::frame_times::AppPhase::SnapshotLoad,
+            );
             let snap = active_pane_ref.arc_swap.load_full();
+            #[cfg(feature = "frame-profiling")]
+            drop(snapshot_timer);
             // The snapshot loaded here can be newer than the one the frame's
             // first pass saw.
             follow_reflow(
@@ -3172,7 +3178,13 @@ impl freminal_windowing::App for FreminalGui {
                 };
 
                 // Load this pane's snapshot and sync scroll offset.
+                #[cfg(feature = "frame-profiling")]
+                let snapshot_timer = freminal_windowing::frame_times::time(
+                    freminal_windowing::frame_times::AppPhase::SnapshotLoad,
+                );
                 let pane_snap = pane.arc_swap.load();
+                #[cfg(feature = "frame-profiling")]
+                drop(snapshot_timer);
                 follow_reflow(&mut pane.view_state, &pane_snap, &pane.input_tx);
                 if pane.view_state.scroll_offset != pane_snap.scroll_offset {
                     pane.view_state.scroll_offset = pane_snap.scroll_offset;
