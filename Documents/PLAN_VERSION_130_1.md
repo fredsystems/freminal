@@ -12462,6 +12462,30 @@ baseline binary (`7e2e1f8f`), alternated, full render-loop group; medians of
   - The existing partial-present tests stay green.
   - The call-recording harness shows one `eglSwapBuffersWithDamage` with N rects.
 
+**Done.**
+
+- **What the compositor is told.** `EGL_KHR_swap_buffers_with_damage` defines the rects as
+  surface damage against the previous presented content, and they are a hint. The strict
+  need is this frame's own rects; the contract's set, this frame united with the buffer-age
+  history, is a safe over-report and is what is implemented. It never under-reports.
+- **Where the list lives.** `DamageHistory::swap_damage_rects` produces it, sharing
+  `previous_frames` with `redraw_region`, and `FramePresentation::Partial { region,
+  swap_rects }` carries it to the swap. The contract named the decision as the carrier; the
+  presentation is used instead because the pixel harness asserts on the decision's fields.
+- **Properties of the list.**
+  - The cap is `MAX_SWAP_DAMAGE_RECTS = 16`; above it the swap reports the box.
+  - Exact duplicates are folded.
+  - Rects are clamped to the surface, and a rect with no area is dropped. If nothing remains
+    the swap reports the box.
+  - A `Full` among the contributing frames reports the whole surface.
+- **Unchanged.** Clear, clip, draw and `PresentRegion` stay on the box.
+- **Tests.** 11 new, at the decision level: the call-recording harness wraps `glow`, which
+  does not include the EGL swap. The two mutation checks (recording before deriving, and
+  dropping the cap) both fail tests.
+- **The skill** `freminal-damage-model` section 5 now states that the swap may report a list
+  inside the box, with the never-under-report rule.
+- **Found:** 156.C13.
+
 #### 156.15 — P9a: 158.C8, hidden-tab sizing without per-frame allocation
 
 As recorded in 158.C8. **Benchmark:** `hidden_sizing` (`steady/16x4`) drops. The other IDs
@@ -12722,6 +12746,17 @@ scheduled.
     (`freminal-damage-model`: a bounded tab-bar change, not a global one).
   - **Verification:** a test that toggling a tab's `echo_off` changes the sample and yields
     chrome damage; the existing chrome-damage tests stay green.
+  - **Scheduled:** within Task 156, before 156.18.
+- **156.C13 — a `Full` history entry with an unrepresentable size is dropped from the
+  redraw box.**
+  - **Surface:** the 156.14 review (2026-12-09).
+  - **Problem:** `damage_bbox` (`frame_paint.rs`) returns `None` when a `Full` entry's
+    surface size cannot be represented as `i32`, and the buffer-age union then silently
+    skips it. The redraw box would then be narrower than a stale back buffer needs.
+  - **Impact:** unreachable for real surfaces, but it fails open.
+  - **Fix:** make an unrepresentable `Full` contribution force a full redraw, failing closed,
+    in both `redraw_region` and `swap_damage_rects`.
+  - **Verification:** a unit test with an oversized surface size.
   - **Scheduled:** within Task 156, before 156.18.
 - **156.C7 — `cargo deny` advisories against `serde_json` 1.0.154.**
   - **Surface:** the 156.19 verification (2026-12-09). `cargo deny check advisories` reports

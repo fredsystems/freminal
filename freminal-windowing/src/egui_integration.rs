@@ -806,10 +806,10 @@ impl EguiState {
                 window.pre_present_notify();
                 Some(gl_state.swap_buffers())
             }
-            FramePresentation::Partial(region) => {
+            FramePresentation::Partial { swap_rects, .. } => {
                 // Pre-present notify for Wayland frame pacing
                 window.pre_present_notify();
-                Some(gl_state.swap_buffers_with_damage(std::slice::from_ref(&region)))
+                Some(gl_state.swap_buffers_with_damage(&swap_rects))
             }
         };
         #[cfg(feature = "frame-profiling")]
