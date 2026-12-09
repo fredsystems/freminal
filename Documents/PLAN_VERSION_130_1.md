@@ -12230,6 +12230,31 @@ except three, and none of the three holds up in alternated runs:
   `shape_visible_partial_dirty_200x50`) and `shaping_crossframe` should improve. Every other
   named group may move by at most 5%.
 
+**Done.**
+
+- **No snapshot field was needed.**
+  - `row_epochs` holds per-row content epochs. The buffer keeps an old epoch only when the
+    row renders identically (`row_renders_identically`, a superset of what the line hash
+    covers), and stamps are never reused.
+  - Window row `i` is `row_number_at(flat_window_start + i)`.
+- **Keys:** `VisibleRowKeys` and `LineKey { row: RowNumber, epoch }` live in a new module,
+  `gui/shaping/row_keys.rs`.
+- **Cache entries** become `CachedLine { key, hash, shaped }`. Lookup works in three stages:
+  - if every key matches, the stored lines are returned without splitting or hashing;
+  - otherwise a key match reuses the line, and a mismatch falls back to the content hash,
+    which stays the authority;
+  - unkeyed lines and wrong-count keys are always hashed.
+- **Invalidation:** font, size and ligature changes go through the existing `clear()`.
+- **Edits outside the stated scope** (accepted): `headless.rs`, `vertex.rs` and
+  `placement.rs` pass `VisibleRowKeys::none()`.
+- **Tests:**
+  - a 20-frame differential test against a real emulator, which also pins the epoch rule
+    (no key recurs with different content);
+  - 6 lookup tests and 4 key tests.
+  - A mutation (`key == Some(k)` changed to `key.is_some()`) fails 4 tests.
+- **New hash-only bench rows** keep the old path measurable.
+- **Signature:** `shape_visible` now takes 10 parameters. Bundling its inputs is 156.C10.
+
 #### 156.12 — P6 and 156.C2: glyph cache hasher and bound
 
 - **Scope:**
@@ -12474,6 +12499,14 @@ scheduled.
   - **Verification:** the reviewer checks the comment in 156.18.
   - **Scheduled:** fixed before 156.18's final review, whether or not another subtask touches
     `freminal-windowing`.
+- **156.C10 — `shape_visible` takes too many parameters.**
+  - **Surface:** 156.11. It now has 10 parameters, behind an existing
+    `#[allow(clippy::too_many_arguments)]`; `freminal-extend-or-extract` applies.
+  - **Fix:** bundle its inputs into one named struct. Keep the call sites (the widget,
+    `headless.rs`, tests, benches) mechanical. Remove the `allow`.
+  - **Verification:** no `too_many_arguments` allow on `shape_visible`; tests and benchmarks
+    unchanged.
+  - **Scheduled:** within Task 156, before 156.18.
 - **156.C7 — `cargo deny` advisories against `serde_json` 1.0.154.**
   - **Surface:** the 156.19 verification (2026-12-09). `cargo deny check advisories` reports
     RUSTSEC-2026-0649, -0650 and -0659 against `serde_json` 1.0.154.

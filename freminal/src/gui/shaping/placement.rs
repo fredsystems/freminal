@@ -1653,6 +1653,7 @@ mod placement_paths_tests {
                     cell_w,
                     ligatures,
                     &[],
+                    crate::gui::shaping::VisibleRowKeys::none(),
                 )
                 .remove(0);
             let expected = runs_placed_by_cell(&fm, &runs, ligatures, cell_w);

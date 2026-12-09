@@ -13,7 +13,7 @@ use crate::gui::{
     panes::copy_request::{CopyNotice, SelectionAfterCopy},
     pointer_motion::PaneHoverTargets,
     published_frame_state::PanePointerReportInputs,
-    shaping::ShapedLine,
+    shaping::{ShapedLine, VisibleRowKeys},
     view_state::{LogicalCell, ViewState},
 };
 
@@ -305,6 +305,16 @@ impl FoldLayout {
             row_map,
             render_skip,
         }
+    }
+
+    /// The content keys of `snap`'s rows, for the shaping cache.
+    ///
+    /// Snapshot row `i` is the buffer row `flat_window_start + i`, numbered
+    /// logically (never by screen position), and carries the content epoch
+    /// the buffer stamped it with. A row whose key is unchanged since the
+    /// shaping cache last saw it is reused without hashing its characters.
+    pub(super) fn row_keys<'a>(&self, snap: &'a TerminalSnapshot) -> VisibleRowKeys<'a> {
+        VisibleRowKeys::new(snap.row_number_at(self.flat_window_start), &snap.row_epochs)
     }
 
     /// Map a rendered row to an on-screen row, or `None` if it is scrolled off
@@ -4130,6 +4140,9 @@ impl FreminalTerminalWidget {
                         cell_w_f,
                         self.toggles.ligatures,
                         &snap.visible_line_widths,
+                        // The fold placeholders below are built after this
+                        // call, so none of them is ever keyed.
+                        layout.row_keys(snap),
                     );
 
                     // ── Apply folding to shaped_lines ─────────────────────────
@@ -11221,5 +11234,280 @@ mod file_drop_gate_tests {
         let (sent, life) = drop_file_on_pane(PaneLife::Held);
         assert!(sent.is_empty(), "nothing is sent: {sent:?}");
         assert_eq!(life, PaneLife::CloseRequested);
+    }
+}
+
+/// The shaping cache's content keys, built the way `show` builds them, against
+/// a real emulator.
+///
+/// A key stands in for hashing a line's characters, so the one thing that must
+/// never happen is two lines with the same key holding different content. These
+/// tests drive the public emulator path through edits, identical rewrites,
+/// scrolls, folds, reflows, screen switches and font and ligature changes, and
+/// check both that rule and that the keyed lookup produces exactly what the
+/// hash-only lookup does.
+#[cfg(test)]
+mod keyed_shaping_tests {
+    use super::*;
+    use crate::gui::font_manager::FontManager;
+    use crate::gui::ligature_shaping::LigatureShaping;
+    use crate::gui::shaping::ShapingCache;
+    use crate::gui::test_support::test_font_manager;
+    use freminal_common::buffer_states::cluster_table::ClusterLookup;
+    use freminal_terminal_emulator::interface::TerminalEmulator;
+    use std::collections::HashMap;
+
+    /// One thing that happens to the pane between two frames.
+    enum Step {
+        /// The program writes these bytes.
+        Feed(Vec<u8>),
+        /// The window changes size, which reflows.
+        Resize(usize, usize),
+        /// The user scrolls back `offset` rows with `extra` fold rows above.
+        Scroll { offset: usize, extra: usize },
+        /// The font changes: every cached line is dropped and the cell size
+        /// changes.
+        FontChange,
+        /// The ligature setting changes: every cached line is dropped.
+        Ligatures(LigatureShaping),
+    }
+
+    /// What a line renders as, for every input the shaping cache hashes: each
+    /// character with its width and format, and the line width attribute.
+    fn fingerprints(snap: &TerminalSnapshot) -> Vec<String> {
+        let mut lines = Vec::new();
+        let mut parts: Vec<String> = Vec::new();
+        let mut line_index = 0;
+        for (i, ch) in snap.visible_chars.iter().enumerate() {
+            if matches!(ch, TChar::NewLine) {
+                parts.push(format!("{:?}", snap.visible_line_widths.get(line_index)));
+                lines.push(std::mem::take(&mut parts).join(""));
+                line_index += 1;
+                continue;
+            }
+            let text = match ch {
+                TChar::Cluster(id) => format!("{:?}", snap.clusters.cluster_str(*id)),
+                other => format!("{other:?}"),
+            };
+            let format = snap
+                .visible_tags
+                .iter()
+                .find(|tag| tag.start <= i && i < tag.end)
+                .map(|tag| {
+                    format!(
+                        "{:?}{:?}{:?}{:?}{:?}",
+                        tag.colors, tag.font_weight, tag.font_decorations, tag.url, tag.blink
+                    )
+                });
+            parts.push(format!("[{text}|{}|{format:?}]", snap.visible_widths[i]));
+        }
+        parts.push(format!("{:?}", snap.visible_line_widths.get(line_index)));
+        lines.push(parts.join(""));
+        lines
+    }
+
+    /// A pane under test: an emulator and two shaping caches fed the same
+    /// frames, one keyed as `show` keys it and one that hashes every line.
+    struct Scene {
+        emulator: TerminalEmulator,
+        font_manager: FontManager,
+        cell_w: f32,
+        ligatures: LigatureShaping,
+        keyed: ShapingCache,
+        hashed: ShapingCache,
+        /// What each `(row number, epoch)` key has been seen to hold.
+        seen: HashMap<(u64, u64), String>,
+    }
+
+    impl Scene {
+        fn new() -> Self {
+            let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
+            emulator.handle_resize_event(40, 8, 8, 16);
+            let font_manager = test_font_manager();
+            let cell_w = conv2::ConvUtil::approx_as::<f32>(font_manager.cell_width()).unwrap();
+            Self {
+                emulator,
+                font_manager,
+                cell_w,
+                ligatures: LigatureShaping::Disabled,
+                keyed: ShapingCache::new(),
+                hashed: ShapingCache::new(),
+                seen: HashMap::new(),
+            }
+        }
+
+        /// Apply `step`, then shape the pane's frame both ways and check them.
+        fn run(&mut self, step: Step, label: &str) {
+            match step {
+                Step::Feed(bytes) => self.emulator.handle_incoming_data(&bytes),
+                Step::Resize(width, height) => {
+                    self.emulator.handle_resize_event(width, height, 8, 16);
+                }
+                Step::Scroll { offset, extra } => {
+                    self.emulator.set_requested_scroll_window(offset, extra);
+                }
+                Step::FontChange => {
+                    self.keyed.clear();
+                    self.hashed.clear();
+                    self.cell_w += 1.0;
+                }
+                Step::Ligatures(ligatures) => {
+                    self.keyed.clear();
+                    self.hashed.clear();
+                    self.ligatures = ligatures;
+                }
+            }
+            let snap = self.emulator.build_snapshot();
+            let layout = FoldLayout::new(&snap, &std::collections::HashSet::new());
+
+            let keys = layout.row_keys(&snap);
+            let first_row = snap.row_number_at(layout.flat_window_start).get();
+            let content = fingerprints(&snap);
+            assert_eq!(
+                content.len(),
+                snap.row_epochs.len(),
+                "{label}: one epoch per line"
+            );
+            for (i, (line, &epoch)) in content.iter().zip(snap.row_epochs.iter()).enumerate() {
+                let key = (first_row + u64::try_from(i).unwrap(), epoch);
+                let previous = self.seen.insert(key, line.clone());
+                if let Some(previous) = previous {
+                    assert_eq!(
+                        previous, *line,
+                        "{label}: line {i} kept key {key:?} but its content changed"
+                    );
+                }
+            }
+
+            let keyed = self.keyed.shape_visible(
+                &snap.visible_chars,
+                &snap.visible_widths,
+                &snap.visible_tags,
+                &snap.clusters,
+                snap.term_width,
+                &mut self.font_manager,
+                self.cell_w,
+                self.ligatures,
+                &snap.visible_line_widths,
+                keys,
+            );
+            let hashed = self.hashed.shape_visible(
+                &snap.visible_chars,
+                &snap.visible_widths,
+                &snap.visible_tags,
+                &snap.clusters,
+                snap.term_width,
+                &mut self.font_manager,
+                self.cell_w,
+                self.ligatures,
+                &snap.visible_line_widths,
+                VisibleRowKeys::none(),
+            );
+            assert_eq!(
+                format!("{keyed:?}"),
+                format!("{hashed:?}"),
+                "{label}: the keyed lookup shaped something the hash lookup did not"
+            );
+        }
+    }
+
+    fn lines(from: usize, to: usize) -> Step {
+        let mut text = Vec::new();
+        for n in from..to {
+            text.extend_from_slice(format!("line {n:03} the quick brown fox\r\n").as_bytes());
+        }
+        Step::Feed(text)
+    }
+
+    fn feed(bytes: &str) -> Step {
+        Step::Feed(bytes.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn a_key_never_names_two_contents_and_the_keyed_path_matches_the_hash_path() {
+        let mut scene = Scene::new();
+        scene.run(lines(0, 30), "fill and scroll");
+        scene.run(feed("\x1b[3;1H\x1b[1mBOLD\x1b[0m"), "bold edit");
+        scene.run(feed("\x1b[3;1H\x1b[1mBOLD\x1b[0m"), "identical rewrite");
+        scene.run(feed("\x1b[5;1HX\x1b[31mred\x1b[0m"), "colour edit");
+        scene.run(feed("\x1b[2;1H\x1b#6dbl"), "double width line");
+        scene.run(
+            feed("\x1b[4;1He\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{4e2d}"),
+            "cluster and wide cell",
+        );
+        scene.run(
+            Step::Scroll {
+                offset: 5,
+                extra: 0,
+            },
+            "scrolled back",
+        );
+        scene.run(
+            Step::Scroll {
+                offset: 3,
+                extra: 2,
+            },
+            "scrolled back with fold rows",
+        );
+        scene.run(lines(30, 40), "output while scrolled back");
+        scene.run(Step::Resize(20, 8), "narrower reflow");
+        scene.run(Step::Resize(60, 10), "wider reflow");
+        scene.run(
+            feed("\x1b[?1049halt screen\x1b[2;1Hrow two"),
+            "alternate screen",
+        );
+        scene.run(feed("\x1b[?1049l"), "back to primary");
+        scene.run(feed("\x1b[2J"), "erase display");
+        scene.run(Step::FontChange, "font change");
+        scene.run(lines(40, 45), "after the font change");
+        scene.run(Step::Ligatures(LigatureShaping::Enabled), "ligatures on");
+        scene.run(feed("a -> b => c != d\r\n"), "ligature text");
+        scene.run(lines(45, 70), "scroll with ligatures");
+        scene.run(feed("\x1b[1;1H\x1b[0K"), "erase to end of line");
+
+        let stats = scene.keyed.stats();
+        assert!(
+            stats.keyed_hits > 0,
+            "the keyed lookup never took the keyed path: {stats:?}"
+        );
+        assert_eq!(
+            scene.hashed.stats().keyed_hits,
+            0,
+            "the hash-only lookup has no keys to hit"
+        );
+    }
+
+    #[test]
+    fn an_identical_rewrite_keeps_every_key_and_is_all_keyed_hits() {
+        let mut scene = Scene::new();
+        scene.run(lines(0, 5), "fill");
+        scene.run(feed("\x1b[3;1Hline 002 the quick brown fox"), "rewrite");
+        scene.keyed.reset_stats();
+        scene.run(
+            feed("\x1b[3;1Hline 002 the quick brown fox"),
+            "rewrite again",
+        );
+        let stats = scene.keyed.stats();
+        assert_eq!(stats.misses, 0, "{stats:?}");
+        assert_eq!(stats.hits, stats.keyed_hits, "{stats:?}");
+        assert!(stats.keyed_hits > 0, "{stats:?}");
+    }
+
+    #[test]
+    fn an_edit_changes_the_edited_rows_key_and_no_other() {
+        let mut scene = Scene::new();
+        scene.run(lines(0, 5), "fill");
+        let before = scene.emulator.build_snapshot();
+        scene.run(feed("\x1b[3;1HZ"), "edit one row");
+        let after = scene.emulator.build_snapshot();
+        let changed: Vec<usize> = before
+            .row_epochs
+            .iter()
+            .zip(after.row_epochs.iter())
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(row, _)| row)
+            .collect();
+        assert_eq!(changed, vec![2], "only the edited row takes a new epoch");
     }
 }

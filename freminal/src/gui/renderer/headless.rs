@@ -707,12 +707,12 @@ impl HeadlessRenderer {
             cell_width_f32,
             LigatureShaping::Disabled,
             &[],
+            crate::gui::shaping::VisibleRowKeys::none(),
         );
 
         let cursor = synthetic_cursor(frame);
         let colors = synthetic_colors();
-        let mut bg = Vec::new();
-        let mut deco = Vec::new();
+        let (mut bg, mut deco) = (Vec::new(), Vec::new());
         let _cursor_range = build_background_instances(
             &BackgroundFrame {
                 shaped_lines: &lines,

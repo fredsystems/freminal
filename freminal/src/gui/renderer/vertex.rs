@@ -2575,6 +2575,7 @@ mod tests {
             cell_w,
             LigatureShaping::Disabled,
             &[],
+            crate::gui::shaping::VisibleRowKeys::none(),
         );
 
         let mut instances = Vec::new();
@@ -2626,6 +2627,7 @@ mod tests {
             cell_w,
             LigatureShaping::Disabled,
             &[],
+            crate::gui::shaping::VisibleRowKeys::none(),
         );
 
         let instances_for = |y_offset: f32, atlas: &mut GlyphAtlas| {
@@ -2817,6 +2819,7 @@ mod tests {
             cell_w,
             LigatureShaping::Disabled,
             &[],
+            crate::gui::shaping::VisibleRowKeys::none(),
         );
 
         let mut instances = Vec::new();
