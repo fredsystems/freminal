@@ -11897,6 +11897,40 @@ Decision for the maintainer:
 - (b) take the coalescing window, for latency only;
 - (c) take P3 as ruled, accepting extra frames for chunked redraws.
 
+**Ruling (2026-12-08):** option (b), a coalescing window. The maintainer then directed a further
+change, **option 1**: PTY-requested frames are paced from the window's monitor refresh rate
+(clamped to 30-240 Hz, 60 Hz fallback), and the 4 ms coalescing window stays. It is built
+uncommitted (`target/release-p3/freminal`; patch `target/release-p3/uncommitted.patch`).
+
+At 60 Hz option 1 behaves as the 4 ms-window build, not as P1. The deadline is
+`max(now + 4 ms, last frame start + 16.67 ms)`, so a single update after idle shows up to
+12 ms sooner, and a redraw written in chunks more than 4 ms apart takes two frames.
+
+**Measurement (2026-12-08, 19:16-21:45).** P1 (`target/release-p1`) against option 1, at
+144 Hz, unattended, 3 x 30 s. The desktop guards were clean: lan-mouse and 1Password were
+stopped for the run, with no allowances. freminal medians:
+
+| Workload                 | CPU ms/s P1 | CPU ms/s opt 1 | wakeups/s P1 | wakeups/s opt 1 | frames/s P1 | frames/s opt 1 | CPU ms/frame P1 | CPU ms/frame opt 1 |
+| ------------------------ | ----------- | -------------- | ------------ | --------------- | ----------- | -------------- | --------------- | ------------------ |
+| idle-steady              | 0.057       | 0.062          | 2.1          | 2.1             | 0           | 0              | -               | -                  |
+| btop-default             | 1.618       | 1.921          | 20.4         | 26.3            | 1.00        | 1.50           | 1.62            | 1.28               |
+| htop                     | 1.228       | 1.230          | 20.4         | 18.9            | 0.63        | 0.63           | 1.94            | 1.94               |
+| watch                    | 1.471       | 1.548          | 37.5         | 37.5            | 2.00        | 2.00           | 0.74            | 0.77               |
+| status-line              | 1.552       | 1.685          | 38.1         | 38.1            | 2.00        | 2.00           | 0.78            | 0.84               |
+| spinner                  | 5.472       | 5.642          | 181.0        | 180.9           | 9.93        | 9.93           | 0.55            | 0.57               |
+| page-scroll-fast         | 12.717      | 12.993         | 490.1        | 490.3           | 21.0        | 21.1           | 0.60            | 0.62               |
+| sustained-output-varying | 19.922      | 19.363         | 761.0        | 761.0           | 47.5        | 47.4           | 0.42            | 0.41               |
+| throughput (`seq` flood) | 1786        | 1815           | 94044        | 89164           | 60.8        | 143.8          | 29.4            | 12.6               |
+
+Keystroke latency, median total (p90), in ms:
+
+| Build    | freminal    | WezTerm     | Ghostty      |
+| -------- | ----------- | ----------- | ------------ |
+| P1       | 2.38 (2.54) | 0.37 (0.44) | 7.42 (10.05) |
+| Option 1 | 2.43 (2.56) | 0.31 (0.44) | 7.38 (10.09) |
+
+The peers were unchanged between the two sessions.
+
 #### 156.19 — P2: hybrid clipboard (runs after 156.9)
 
 Maintainer ruling 2026-12-08: option 1 of the 156.8 findings. Option 2, the single shared
