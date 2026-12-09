@@ -12883,6 +12883,8 @@ scheduled.
       closed on the surface rect, and its box comes from the fixed `redraw_region`.
     - **Tests:** 4 new on an oversized surface. Both mutations fail them; the swap test was
       widened so that the second mutation is caught.
+    - **Gate (quiet, PSI 0.59):** every render-loop and `hidden_sizing` row is within 5% of
+      `before_156p2`.
 - **156.C14 — hidden-tab sizing still does scheduler work in a window with no hidden panes.**
   - **Surface:** the 156.14-156.16 gates. `hidden_sizing/steady/1x1` (one tab, no hidden
     pane) is +3-4.6% against `before_156p2` in alternated runs (13.85-14.05 ns against
