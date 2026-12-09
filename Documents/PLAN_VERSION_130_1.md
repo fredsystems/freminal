@@ -12861,6 +12861,9 @@ scheduled.
       - `#[inline]` on `badges_of` was needed: without it the `pointer_gate_*` rows read +5.3%
         with no shared code path, which is layout, the same family as 156.C15.
       - The three mutations were re-run on the restructured code and are all caught.
+    - **Gate (quiet, PSI 0.61):** every row within 5% of `before_156p2`.
+      `stage_chrome_steady_frame` is -3.9%, `bounded_scattered_rows` +0.0% (see 156.C15),
+      and the `pointer_gate_*` rows are -1.2% and -0.6%.
 - **156.C13 — a `Full` history entry with an unrepresentable size is dropped from the
   redraw box.**
   - **Surface:** the 156.14 review (2026-12-09).
