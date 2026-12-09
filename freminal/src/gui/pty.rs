@@ -41,6 +41,7 @@ use freminal_windowing::{RepaintProxy, WindowId};
 
 use super::pane_exit::{HELD_STATUS_WAIT, PaneDeath, PaneExitPolicy, held_exit_bytes};
 use super::pane_spawn_site::PaneSpawnChoice;
+use super::pane_visibility::{PaneVisibility, PaneVisibilityHandle};
 
 /// Ask the system allocator to release free heap pages back to the OS.
 ///
@@ -242,6 +243,93 @@ enum RepaintRequest {
     Requested,
     /// Publish the snapshot but do not wake the GUI.
     NotRequested,
+    /// The snapshot was published because the child produced output. Wake the
+    /// GUI unless the pane is not on screen and nothing else needs a frame
+    /// (see [`resolve_pty_output_wake`]).
+    PtyOutput,
+}
+
+/// What caused the trailing publish at the bottom of the consumer loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublishCause {
+    /// Output from the child arrived on the PTY read channel.
+    PtyRead,
+    /// A GUI input event was handled and classified as needing a repaint
+    /// (a resize answer is one).
+    Input,
+}
+
+/// The wake the trailing publish asks for, by what caused it.
+///
+/// Only plain PTY output may be dropped for a pane that is not on screen. An
+/// input event that needs a repaint keeps its wake whatever the pane's
+/// visibility: a resize answer for a hidden tab's sizing, a search or copy
+/// reply the GUI polls for.
+const fn trailing_repaint_request(cause: PublishCause) -> RepaintRequest {
+    match cause {
+        PublishCause::PtyRead => RepaintRequest::PtyOutput,
+        PublishCause::Input => RepaintRequest::Requested,
+    }
+}
+
+/// Whether the drains of one publish found window commands or finished-command
+/// events, which the GUI only handles in a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrainedOutput {
+    /// At least one window command or command event was drained.
+    Produced,
+    /// Neither was drained.
+    Absent,
+}
+
+/// Whether the child's echo state differs from the one seen at the previous
+/// PTY-output publish. The tab bar draws a lock for each tab's pane from the
+/// live echo flag, so a change has to reach a frame even for a hidden pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EchoTransition {
+    /// Echo went on or off since the previous PTY-output publish.
+    Changed,
+    /// Echo is as it was.
+    Unchanged,
+}
+
+impl EchoTransition {
+    fn between(previous: PtyEchoState, current: PtyEchoState) -> Self {
+        if previous == current {
+            Self::Unchanged
+        } else {
+            Self::Changed
+        }
+    }
+}
+
+/// Resolve a [`RepaintRequest::PtyOutput`] into a definite request. Every other
+/// request is returned as it is, so a caller that asked for a wake keeps it
+/// whatever the pane's visibility.
+///
+/// A pane in a background tab is not drawn, so a frame woken only by its plain
+/// output runs the whole egui pass and presents nothing. Output is therefore
+/// not woken for when the pane is [`PaneVisibility::Hidden`] and the publish
+/// also drained no window commands or events and saw no echo change. The
+/// snapshot is stored either way, so the frame that shows the pane later loads
+/// the latest one. Time-driven snapshot changes are not decided here:
+/// [`effective_repaint_request`] still wakes for them.
+const fn resolve_pty_output_wake(
+    requested: RepaintRequest,
+    visibility: PaneVisibility,
+    drained: DrainedOutput,
+    echo: EchoTransition,
+) -> RepaintRequest {
+    match requested {
+        RepaintRequest::PtyOutput => match (visibility, drained, echo) {
+            (PaneVisibility::Hidden, DrainedOutput::Absent, EchoTransition::Unchanged) => {
+                RepaintRequest::NotRequested
+            }
+            _ => RepaintRequest::Requested,
+        },
+        RepaintRequest::Requested => RepaintRequest::Requested,
+        RepaintRequest::NotRequested => RepaintRequest::NotRequested,
+    }
 }
 
 /// Display-affecting state that changes with the passage of time rather than
@@ -275,9 +363,42 @@ fn effective_repaint_request(
     after: &TimeDrivenState,
 ) -> RepaintRequest {
     match requested {
-        RepaintRequest::Requested => RepaintRequest::Requested,
+        // An unresolved `PtyOutput` wakes: the safe answer.
+        RepaintRequest::Requested | RepaintRequest::PtyOutput => RepaintRequest::Requested,
         RepaintRequest::NotRequested if before != after => RepaintRequest::Requested,
         RepaintRequest::NotRequested => RepaintRequest::NotRequested,
+    }
+}
+
+/// What the consumer thread reads to resolve a [`RepaintRequest::PtyOutput`]:
+/// the pane's visibility and its echo flag, with the echo state seen by the
+/// previous PTY-output publish.
+struct PtyOutputWake {
+    visibility: PaneVisibilityHandle,
+    echo_off: Arc<AtomicBool>,
+    last_echo: std::cell::Cell<PtyEchoState>,
+}
+
+impl PtyOutputWake {
+    fn new(visibility: PaneVisibilityHandle, echo_off: Arc<AtomicBool>) -> Self {
+        let last_echo = std::cell::Cell::new(PtyEchoState::from_echo_off_flag(&echo_off));
+        Self {
+            visibility,
+            echo_off,
+            last_echo,
+        }
+    }
+
+    /// Resolve `requested`. The echo state is recorded only when a PTY-output
+    /// wake is being decided, so a change seen by a publish that decides no
+    /// wake (a key echo, a child exit) is still seen by the next one.
+    fn resolve(&self, requested: RepaintRequest, drained: DrainedOutput) -> RepaintRequest {
+        if requested != RepaintRequest::PtyOutput {
+            return requested;
+        }
+        let now = PtyEchoState::from_echo_off_flag(&self.echo_off);
+        let echo = EchoTransition::between(self.last_echo.replace(now), now);
+        resolve_pty_output_wake(requested, self.visibility.get(), drained, echo)
     }
 }
 
@@ -627,6 +748,11 @@ pub struct TabChannels {
     /// `input_tx`, while the GUI is not draining (for example a minimised
     /// window that is not redrawing).
     pub window_cmd_budget: WindowCommandBudget,
+
+    /// Whether this pane's tab is the one its window shows. The GUI writes it
+    /// each frame; the PTY consumer thread reads it to decide whether plain
+    /// output is worth a frame. See [`PaneVisibilityHandle`].
+    pub visibility: PaneVisibilityHandle,
 
     /// OS process ID of the PTY child shell.
     ///
@@ -1130,6 +1256,15 @@ const fn reported_spawn(spawn_size: &SpawnSize) -> ((usize, usize), (usize, usiz
     }
 }
 
+/// The shell whose history seeds the command palette: an explicit
+/// `shell_override` wins, else `--shell`, else `$SHELL`.
+fn resolve_history_shell(args: &Args, shell_override: Option<&str>) -> Option<std::path::PathBuf> {
+    shell_override
+        .map(std::path::PathBuf::from)
+        .or_else(|| args.shell.as_deref().map(std::path::PathBuf::from))
+        .or_else(|| std::env::var_os("SHELL").map(std::path::PathBuf::from))
+}
+
 /// Spawn a new PTY-backed terminal and its consumer thread.
 ///
 /// Creates a `TerminalEmulator`, sets the given theme and initial cursor
@@ -1197,6 +1332,10 @@ pub fn spawn_pty_tab(
     let (command_event_tx, command_event_rx) = unbounded::<CommandFinishedEvent>();
 
     let repaint_handle_pty = Arc::clone(repaint_handle);
+    // `Shown` until the GUI has placed the pane: waking as before is the safe
+    // answer. The first frame after the pane is added corrects a background
+    // tab's pane to `Hidden`.
+    let visibility = PaneVisibilityHandle::default();
 
     // Resolve the shell program (if any) and kick off the asynchronous
     // shell-history loader for the command-history palette.  Mirrors the resolution logic
@@ -1216,11 +1355,7 @@ pub fn spawn_pty_tab(
         tab_cfg.spawn.program,
         PaneProgram::Shell | PaneProgram::Command([])
     ) {
-        let resolved_shell: Option<std::path::PathBuf> = tab_cfg
-            .shell_override
-            .map(std::path::PathBuf::from)
-            .or_else(|| args.shell.as_deref().map(std::path::PathBuf::from))
-            .or_else(|| std::env::var_os("SHELL").map(std::path::PathBuf::from));
+        let resolved_shell = resolve_history_shell(args, tab_cfg.shell_override);
         if let Some(program) = resolved_shell.as_ref() {
             // Snapshot the parent process env once for the loader thread
             // so it sees the same HISTFILE / HOME / XDG_DATA_HOME freminal
@@ -1259,6 +1394,7 @@ pub fn spawn_pty_tab(
         reader_shutdown,
         Arc::clone(&echo_off),
         window_cmd_budget.clone(),
+        visibility.clone(),
     );
 
     Ok(TabChannels {
@@ -1272,6 +1408,7 @@ pub fn spawn_pty_tab(
         pty_dead_rx,
         echo_off,
         window_cmd_budget,
+        visibility,
         child_pid,
         command_event_rx,
         history_seed,
@@ -1312,6 +1449,7 @@ fn spawn_pty_consumer_thread(
     reader_shutdown: Arc<AtomicBool>,
     echo_off: Arc<AtomicBool>,
     window_cmd_budget: WindowCommandBudget,
+    visibility: PaneVisibilityHandle,
 ) {
     let thread_name = format!("freminal-pty-consumer-{recording_pane_id}");
     if let Err(e) = std::thread::Builder::new()
@@ -1427,12 +1565,15 @@ fn spawn_pty_consumer_thread(
             // requests its own, necessary, repaint). Mirrors the existing
             // `idle_deadline` arm's "byte-identical snapshot -> no spurious wake"
             // discipline, applied per-`InputEvent`-variant.
+            let output_wake = PtyOutputWake::new(visibility, Arc::clone(&echo_off));
+
             let post_event = |emulator: &mut TerminalEmulator,
                               window_cmd_tx: &crossbeam_channel::Sender<WindowCommand>,
                               arc_swap: &ArcSwap<TerminalSnapshot>,
                               repaint_handle: &OnceLock<(RepaintProxy, WindowId)>,
                               request_repaint: RepaintRequest| {
                 let cmds = std::mem::take(&mut emulator.internal.window_commands);
+                let had_commands = !cmds.is_empty();
                 for cmd in cmds {
                     let wc = match &cmd {
                             WindowManipulation::ReportWindowState
@@ -1481,7 +1622,16 @@ fn spawn_pty_consumer_thread(
                 // handler and forward them to the GUI tagged with
                 // this pane's recording_pane_id.
                 let events = emulator.internal.handler.drain_command_events();
+                let drained = if had_commands || !events.is_empty() {
+                    DrainedOutput::Produced
+                } else {
+                    DrainedOutput::Absent
+                };
                 forward_command_events(events, recording_pane_id, &command_event_tx);
+
+                // Only a PTY-output wake is conditional on the pane being on
+                // screen; every other request is already definite.
+                let request_repaint = output_wake.resolve(request_repaint, drained);
 
                 // A `NotRequested` caller is still woken when the build itself
                 // resumed synchronized updates or expired progress: those change
@@ -1943,6 +2093,11 @@ fn spawn_pty_consumer_thread(
                     }
                 };
 
+                let cause = if input_msg.is_some() {
+                    PublishCause::Input
+                } else {
+                    PublishCause::PtyRead
+                };
                 let mut touch = ScrollbackTouch::Untouched;
                 if let Some(msg) = input_msg {
                     // A resize superseded by a LATER queued resize
@@ -2004,13 +2159,15 @@ fn spawn_pty_consumer_thread(
                 }
 
                 // Reached by the `pty_read_rx` arm (real screen change) and the
-                // `input_rx` `Repaint` arm — both genuinely need a GUI wake.
+                // `input_rx` `Repaint` arm. Both need a GUI wake, except plain
+                // output from a pane that is not on screen (see
+                // `resolve_pty_output_wake`).
                 post_event(
                     &mut emulator,
                     &window_cmd_tx,
                     &arc_swap,
                     &repaint_handle,
-                    RepaintRequest::Requested,
+                    trailing_repaint_request(cause),
                 );
                 // Re-armed AFTER the snapshot build: a `?2026` DontDraw clock
                 // starts inside `build_snapshot`, so its deadline is only
@@ -2568,6 +2725,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             echo_off,
             WindowCommandBudget::default(),
+            PaneVisibilityHandle::default(),
         );
 
         // The emulator owns every sender of `write_rx`, so the channel
@@ -2728,6 +2886,7 @@ mod tests {
         arc_swap: Arc<ArcSwap<TerminalSnapshot>>,
         pty_dead_rx: Receiver<PaneDeath>,
         write_rx: Receiver<PtyWrite>,
+        visibility: PaneVisibilityHandle,
     }
 
     /// Start a headless consumer thread with a fake child-exit channel.
@@ -2742,6 +2901,7 @@ mod tests {
         let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
         let (child_exit_tx, child_exit_rx) = crossbeam_channel::bounded::<ChildExitStatus>(1);
         let arc_swap = Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty()));
+        let visibility = PaneVisibilityHandle::default();
 
         spawn_pty_consumer_thread(
             terminal,
@@ -2761,6 +2921,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
             WindowCommandBudget::default(),
+            visibility.clone(),
         );
 
         ExitHarness {
@@ -2770,6 +2931,7 @@ mod tests {
             arc_swap,
             pty_dead_rx,
             write_rx,
+            visibility,
         }
     }
 
@@ -3362,6 +3524,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
             budget.clone(),
+            PaneVisibilityHandle::default(),
         );
 
         // DA1 is answered on the PTY thread itself, after everything above in
@@ -4210,5 +4373,255 @@ mod tests {
 
         assert_eq!(grid, (0, 0));
         assert_eq!(cell_px, (0, 0));
+    }
+
+    // ── hidden-pane wake decisions ────────────────────────────────────────
+
+    const VISIBILITIES: [PaneVisibility; 2] = [PaneVisibility::Shown, PaneVisibility::Hidden];
+
+    /// Plain output from a pane that is not on screen, with nothing else to
+    /// deliver, is the one case that does not wake the GUI.
+    #[test]
+    fn hidden_pane_plain_output_requests_no_repaint() {
+        assert_eq!(
+            resolve_pty_output_wake(
+                RepaintRequest::PtyOutput,
+                PaneVisibility::Hidden,
+                DrainedOutput::Absent,
+                EchoTransition::Unchanged,
+            ),
+            RepaintRequest::NotRequested
+        );
+    }
+
+    /// A shown pane wakes for its output whatever else the publish found.
+    #[test]
+    fn shown_pane_output_always_requests_a_repaint() {
+        for drained in [DrainedOutput::Produced, DrainedOutput::Absent] {
+            for echo in [EchoTransition::Changed, EchoTransition::Unchanged] {
+                assert_eq!(
+                    resolve_pty_output_wake(
+                        RepaintRequest::PtyOutput,
+                        PaneVisibility::Shown,
+                        drained,
+                        echo,
+                    ),
+                    RepaintRequest::Requested,
+                    "drained={drained:?} echo={echo:?}"
+                );
+            }
+        }
+    }
+
+    /// Window commands (including the ones that drive replies) and
+    /// command-finished events are only handled in a frame, so a hidden pane
+    /// that produced one still wakes.
+    #[test]
+    fn hidden_pane_output_with_a_window_command_or_event_requests_a_repaint() {
+        assert_eq!(
+            resolve_pty_output_wake(
+                RepaintRequest::PtyOutput,
+                PaneVisibility::Hidden,
+                DrainedOutput::Produced,
+                EchoTransition::Unchanged,
+            ),
+            RepaintRequest::Requested
+        );
+    }
+
+    /// The tab bar draws a lock from the live echo flag, so a hidden pane whose
+    /// echo flipped wakes, both ways, and a pane whose echo did not flip does
+    /// not.
+    #[test]
+    fn hidden_pane_echo_transition_requests_a_repaint_in_both_directions() {
+        for (before, after, expected) in [
+            (
+                PtyEchoState::Echoing,
+                PtyEchoState::EchoOff,
+                RepaintRequest::Requested,
+            ),
+            (
+                PtyEchoState::EchoOff,
+                PtyEchoState::Echoing,
+                RepaintRequest::Requested,
+            ),
+            (
+                PtyEchoState::EchoOff,
+                PtyEchoState::EchoOff,
+                RepaintRequest::NotRequested,
+            ),
+            (
+                PtyEchoState::Echoing,
+                PtyEchoState::Echoing,
+                RepaintRequest::NotRequested,
+            ),
+        ] {
+            assert_eq!(
+                resolve_pty_output_wake(
+                    RepaintRequest::PtyOutput,
+                    PaneVisibility::Hidden,
+                    DrainedOutput::Absent,
+                    EchoTransition::between(before, after),
+                ),
+                expected,
+                "{before:?} -> {after:?}"
+            );
+        }
+    }
+
+    /// A request that is already definite is never changed by visibility: a
+    /// child exit, an idle-arm timeout and a resize answer for a hidden tab's
+    /// sizing all ask for `Requested` and keep it; a `NotRequested` publish
+    /// (a key echo) stays quiet.
+    #[test]
+    fn a_definite_request_is_unchanged_by_visibility() {
+        for visibility in VISIBILITIES {
+            for drained in [DrainedOutput::Produced, DrainedOutput::Absent] {
+                for echo in [EchoTransition::Changed, EchoTransition::Unchanged] {
+                    assert_eq!(
+                        resolve_pty_output_wake(
+                            RepaintRequest::Requested,
+                            visibility,
+                            drained,
+                            echo,
+                        ),
+                        RepaintRequest::Requested
+                    );
+                    assert_eq!(
+                        resolve_pty_output_wake(
+                            RepaintRequest::NotRequested,
+                            visibility,
+                            drained,
+                            echo,
+                        ),
+                        RepaintRequest::NotRequested
+                    );
+                }
+            }
+        }
+    }
+
+    /// Only a publish caused by PTY output is conditional. An input event that
+    /// needs a repaint (a `Resize`, whose answer a hidden tab's sizing waits
+    /// for) always wakes.
+    #[test]
+    fn only_a_pty_read_publish_is_conditional_on_visibility() {
+        assert_eq!(
+            trailing_repaint_request(PublishCause::PtyRead),
+            RepaintRequest::PtyOutput
+        );
+        assert_eq!(
+            trailing_repaint_request(PublishCause::Input),
+            RepaintRequest::Requested
+        );
+        assert!(input_event_needs_repaint(&resize(80)));
+    }
+
+    /// A hidden pane's request still wakes when the snapshot build changed
+    /// time-driven state: the visibility decision runs before, and does not
+    /// replace, the time-driven one.
+    #[test]
+    fn hidden_pane_output_still_wakes_for_a_time_driven_change() {
+        let before = time_state(SynchronizedUpdates::DontDraw, ProgressUpdate::Clear);
+        let after = time_state(SynchronizedUpdates::Draw, ProgressUpdate::Clear);
+        let resolved = resolve_pty_output_wake(
+            RepaintRequest::PtyOutput,
+            PaneVisibility::Hidden,
+            DrainedOutput::Absent,
+            EchoTransition::Unchanged,
+        );
+        assert_eq!(
+            effective_repaint_request(resolved, &before, &after),
+            RepaintRequest::Requested
+        );
+        assert_eq!(
+            effective_repaint_request(resolved, &before, &before.clone()),
+            RepaintRequest::NotRequested
+        );
+    }
+
+    /// The consumer's resolver reads the shared handle and the live echo flag,
+    /// and tells an echo change from an unchanged one against the previous
+    /// PTY-output publish.
+    #[test]
+    fn the_consumer_resolver_reads_visibility_and_tracks_echo_between_publishes() {
+        let visibility = PaneVisibilityHandle::default();
+        let echo_off = Arc::new(AtomicBool::new(false));
+        let wake = PtyOutputWake::new(visibility.clone(), Arc::clone(&echo_off));
+        let output =
+            |wake: &PtyOutputWake| wake.resolve(RepaintRequest::PtyOutput, DrainedOutput::Absent);
+
+        // A shown pane wakes.
+        assert_eq!(output(&wake), RepaintRequest::Requested);
+
+        visibility.set(PaneVisibility::Hidden);
+        assert_eq!(output(&wake), RepaintRequest::NotRequested, "unchanged");
+
+        echo_off.store(true, Ordering::Relaxed);
+        assert_eq!(output(&wake), RepaintRequest::Requested, "echo went off");
+        assert_eq!(
+            output(&wake),
+            RepaintRequest::NotRequested,
+            "the change is reported once"
+        );
+
+        echo_off.store(false, Ordering::Relaxed);
+        assert_eq!(output(&wake), RepaintRequest::Requested, "echo came back");
+        assert_eq!(output(&wake), RepaintRequest::NotRequested);
+    }
+
+    /// A publish that decides no PTY-output wake leaves an echo change for the
+    /// next one to report.
+    #[test]
+    fn a_definite_request_does_not_consume_an_echo_change() {
+        let visibility = PaneVisibilityHandle::new(PaneVisibility::Hidden);
+        let echo_off = Arc::new(AtomicBool::new(false));
+        let wake = PtyOutputWake::new(visibility, Arc::clone(&echo_off));
+
+        echo_off.store(true, Ordering::Relaxed);
+        assert_eq!(
+            wake.resolve(RepaintRequest::NotRequested, DrainedOutput::Absent),
+            RepaintRequest::NotRequested
+        );
+        assert_eq!(
+            wake.resolve(RepaintRequest::Requested, DrainedOutput::Absent),
+            RepaintRequest::Requested
+        );
+        assert_eq!(
+            wake.resolve(RepaintRequest::PtyOutput, DrainedOutput::Absent),
+            RepaintRequest::Requested,
+            "the change survived the publishes that decided no output wake"
+        );
+    }
+
+    /// An unresolved `PtyOutput` wakes rather than going quiet.
+    #[test]
+    fn an_unresolved_pty_output_request_wakes() {
+        let state = time_state(SynchronizedUpdates::Draw, ProgressUpdate::Clear);
+        assert_eq!(
+            effective_repaint_request(RepaintRequest::PtyOutput, &state, &state),
+            RepaintRequest::Requested
+        );
+    }
+
+    /// Skipping the wake must not skip the publish: a hidden pane's output
+    /// still reaches the snapshot, so the frame that shows its tab draws the
+    /// latest screen.
+    #[test]
+    fn a_hidden_pane_still_publishes_every_snapshot_and_a_shown_pane_resumes() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        h.visibility.set(PaneVisibility::Hidden);
+
+        h.pty_read_tx.send(pty_read("hidden")).unwrap();
+        let snap = wait_for_snapshot(&h, |s| visible_text(s).contains("hidden"));
+        assert!(visible_text(&snap).contains("hidden"));
+
+        h.visibility.set(PaneVisibility::Shown);
+        h.pty_read_tx.send(pty_read("shown")).unwrap();
+        let snap = wait_for_snapshot(&h, |s| visible_text(s).contains("shown"));
+        assert!(
+            visible_text(&snap).contains("hidden"),
+            "the earlier output is still on screen"
+        );
     }
 }

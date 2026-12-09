@@ -12369,6 +12369,35 @@ the two new hash-only rows:
 - **Verification:** the commands above, plus one attribution run with the `bgtab` layout
   showing no frames for background output, recorded in the done note.
 
+**Done.**
+
+- **Visibility handle:** `gui/pane_visibility.rs` holds `PaneVisibility { Shown, Hidden }`
+  and `PaneVisibilityHandle` (`Arc<AtomicU8>`, Relaxed, default `Shown`). `sync(&TabManager)`
+  runs once at the end of each window's `update()`.
+- **Wake decision:** `post_event` resolves `RepaintRequest::PtyOutput` through the pure
+  `resolve_pty_output_wake` before `effective_repaint_request`. Snapshots are always
+  published.
+- **A fifth no-skip condition (maintainer confirmed, 2026-12-09):** a hidden pane's
+  PTY-output wake is kept when the pane's `echo_off` changed since the last PTY-output
+  decision.
+  - **Why:** the tab bar draws a password lock on every tab from that tab's active pane's
+    `echo_off` atomic (`menu.rs:690-693`). The PTY reader updates the atomic only on an
+    output burst, so skipping that wake would leave the lock stale on a background tab.
+  - **Effect:** it keeps today's behaviour, and ordinary background output keeps the
+    saving.
+- **Per-frame hidden-pane reads checked** (complete list in the commit message): echo_off is
+  the only case.
+  - Titles, the bell, pending events and user attention come from window commands or events
+    that still wake.
+  - Hidden sizing and copy are refreshed by their own wakes.
+  - Reflow anchors are translated lazily at the start of the next frame.
+  - Other snapshot readers read on demand.
+- **Pure move outside the stated scope:** `spawn_pty_tab`'s shell resolution moved into
+  `resolve_history_shell` to stay under `too_many_lines`.
+- **Tests:** 14 new, each failing under a mutation. The 155 and 157 scheduling tests are
+  unchanged.
+- **Found:** a pre-existing damage gap, 156.C12.
+
 #### 156.14 — P8: per-rect swap damage
 
 - **Scope:**
@@ -12642,6 +12671,17 @@ scheduled.
     - caching per style run across rows;
     - moving shaping off the GUI thread for rows not yet visible.
   - **Scheduled:** Task 162 (Full-Redraw Shaping Cost, v0.13.2).
+- **156.C12 — the tab-bar lock icon is not part of the chrome damage sample.**
+  - **Surface:** the 156.13 review (2026-12-09).
+  - **Problem:** `TabBarSample` (`chrome_damage.rs`, about line 360) does not include the
+    per-tab password lock (`echo_off`). A frame whose only change is a lock appearing or
+    disappearing can resolve to `FrameDamage::None` and not present it. This is true before
+    and after 156.13.
+  - **Fix:** add each tab's lock state to `TabBarSample` so a change is chrome damage
+    (`freminal-damage-model`: a bounded tab-bar change, not a global one).
+  - **Verification:** a test that toggling a tab's `echo_off` changes the sample and yields
+    chrome damage; the existing chrome-damage tests stay green.
+  - **Scheduled:** within Task 156, before 156.18.
 - **156.C7 — `cargo deny` advisories against `serde_json` 1.0.154.**
   - **Surface:** the 156.19 verification (2026-12-09). `cargo deny check advisories` reports
     RUSTSEC-2026-0649, -0650 and -0659 against `serde_json` 1.0.154.

@@ -38,6 +38,7 @@ use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
 use super::pane_exit::PaneDeath;
+use super::pane_visibility::PaneVisibilityHandle;
 use super::pty::{CommandFinishedEvent, WindowCommandBudget};
 use super::terminal::PaneRenderCache;
 use super::terminal::RenderState;
@@ -213,6 +214,14 @@ pub struct Pane {
     /// `MAX_OUTSTANDING_VIEWPORT_COMMANDS`).
     pub window_cmd_budget: WindowCommandBudget,
 
+    /// Whether this pane's tab is the one the window shows.
+    ///
+    /// Written by the GUI once per frame (see
+    /// [`crate::gui::pane_visibility::sync`]) and read by this pane's PTY
+    /// consumer thread, which skips the GUI wake for plain output while the
+    /// pane is hidden. Starts [`PaneVisibility::Shown`](crate::gui::pane_visibility::PaneVisibility::Shown).
+    pub visibility: PaneVisibilityHandle,
+
     /// Per-pane GPU resources (renderer, glyph atlas, vertex buffers).
     ///
     /// Each pane owns an independent `RenderState` so that panes can maintain
@@ -378,6 +387,7 @@ impl Pane {
             view_state,
             echo_off: channels.echo_off,
             window_cmd_budget: channels.window_cmd_budget,
+            visibility: channels.visibility,
             child_pid: channels.child_pid,
             render_state: super::terminal::new_render_state(window_post),
             render_cache: PaneRenderCache::new(),
@@ -1953,6 +1963,7 @@ mod tests {
             command_event_rx,
             echo_off: Arc::new(AtomicBool::new(false)),
             window_cmd_budget: WindowCommandBudget::default(),
+            visibility: PaneVisibilityHandle::default(),
             child_pid: None,
             history_seed: crate::gui::shell_history::new_seeded_history(),
             shell_program: None,
@@ -2041,6 +2052,7 @@ mod tests {
             command_event_rx,
             echo_off: Arc::new(AtomicBool::new(false)),
             window_cmd_budget: WindowCommandBudget::default(),
+            visibility: PaneVisibilityHandle::default(),
             child_pid: None,
             history_seed: crate::gui::shell_history::new_seeded_history(),
             shell_program: None,

@@ -131,6 +131,7 @@ use crate::gui::geometry_interop;
 use crate::gui::hidden_resize::SETTLE_DELAY;
 use crate::gui::hidden_sizing::{FontSizes, HiddenGeometry, HiddenSizing};
 use crate::gui::pane_grid::{PaneGridMetrics, pane_content_rect, pane_grid, tab_pane_layout};
+use crate::gui::pane_visibility::PaneVisibilityHandle;
 use crate::gui::panes::reflow_anchors::follow_reflows_in_tabs;
 use crate::gui::panes::{Pane, PaneId, PaneIdGenerator, SplitDirection};
 use crate::gui::pointer_motion::{
@@ -536,6 +537,7 @@ pub fn detached_pane(id: PaneId) -> (Pane, Receiver<InputEvent>) {
         view_state: ViewState::new(),
         echo_off: Arc::new(AtomicBool::new(false)),
         window_cmd_budget: WindowCommandBudget::default(),
+        visibility: PaneVisibilityHandle::default(),
         child_pid: None,
         render_state: new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new()))),
         render_cache: PaneRenderCache::new(),

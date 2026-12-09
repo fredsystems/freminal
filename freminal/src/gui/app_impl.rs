@@ -34,6 +34,7 @@ use super::menu_bar_visibility::MenuBarVisibility;
 use super::osc99::WindowMinimized;
 use super::pane_grid;
 use super::pane_spawn_site::{PaneSpawnChoice, PaneSpawnSite, pane_spawn_choice};
+use super::pane_visibility;
 use super::panes;
 use super::panes::reflow_anchors::{follow_reflow, follow_reflows_in_tabs};
 use super::pointer_motion::{
@@ -4673,6 +4674,11 @@ impl freminal_windowing::App for FreminalGui {
             debug!("QuitAll: consuming pending flag on window {window_id:?}");
             self.quit_all_windows(ctx, window_id, &win, handle);
         }
+
+        // Record which panes are in the shown tab, now that every tab switch
+        // this frame has been made: the PTY consumer threads read it to skip
+        // the wake for plain output from a background tab.
+        pane_visibility::sync(&win.tabs);
 
         // Reinsert per-window state before returning.
         self.windows.insert(window_id, win);
