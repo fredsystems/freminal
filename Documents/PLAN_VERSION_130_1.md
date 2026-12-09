@@ -12503,6 +12503,36 @@ up about 4% over Phase 2 and is re-read at 156.15, which works on this path.
 As recorded in 158.C8. **Benchmark:** `hidden_sizing` (`steady/16x4`) drops. The other IDs
 may move by at most 5%.
 
+**Done.** With scope widened to `panes/mod.rs` and `pane_grid.rs` (orchestrator decision,
+additive visitors):
+
+- **Visitors.**
+  - `PaneTree::try_for_each_layout` visits each leaf's pane and rect without allocating;
+    `PaneNode::layout` is now built on it.
+  - `pane_grid::try_for_each_pane_grid` yields each pane's id, pane and grid; it is shared
+    with `tab_pane_layout`. `tab_pane_grids` is now test-only.
+- **Steady check.** `HiddenSizing::nothing_to_retarget` returns early (`Keep`) only when the
+  state is `Targeted`, the geometry and cell size are unchanged, and the walked targets equal
+  the stored key in order and count.
+  - Grids are computed, not shortcut by pane id, because split ratios have no generation
+    counter.
+  - The steady frame allocates nothing: perf shows malloc and free at about 0.01%, against
+    4% before.
+- **Tests.** Differential tests against the slow path for each key input (7 geometry and cell
+  inputs, tab and pane changes, hidden ratio, zoom and font), visitor-equivalence tests, and
+  a frame-level ratio-change test. Mutations fail them.
+- **The implementer's alternated runs.**
+
+  | Benchmark        | Change |
+  | ---------------- | ------ |
+  | `steady/16x4`    | -24%   |
+  | `drag/16x4`      | -6%    |
+  | `active_grid/4`  | -3%    |
+  | `steady/1x1`     | flat   |
+  | `follow_reflows` | flat   |
+
+  `steady/1x1`'s remaining cost is the scheduler path in `hidden_resize.rs`.
+
 #### 156.16 — P9b: 158.C3, hidden panes with their own font zoom are pre-sized
 
 As recorded in 158.C3. The `FontManager` gains cell metrics for a font size other than the

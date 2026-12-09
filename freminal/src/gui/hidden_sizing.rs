@@ -42,6 +42,7 @@
 //! shown tab's panes and then runs [`HiddenSizing`], from one geometry, so the
 //! two halves cannot disagree about a pane's size or about which one runs first.
 
+use std::ops::ControlFlow;
 use std::time::Instant;
 
 use freminal_common::geometry::Rect;
@@ -52,7 +53,7 @@ use super::hidden_resize::{
     HiddenPaneTarget, HiddenResizeScheduler, RetargetUrgency, SETTLE_DELAY, TabRecency, batch_limit,
 };
 use super::pane_grid::{
-    PaneGrid, PaneGridMetrics, TabPaneLayout, pane_content_rect, pane_grid, tab_pane_grids,
+    PaneGrid, PaneGridMetrics, TabPaneLayout, pane_content_rect, pane_grid, try_for_each_pane_grid,
 };
 use super::panes::PaneId;
 use super::tabs::{TabId, TabManager};
@@ -219,10 +220,14 @@ impl HiddenSizing {
         // (the grid function would log a fallback for every pane): leave the
         // targets as they were and let in-flight resizes finish.
         let layout_wake = if metrics_can_measure_a_grid(&geometry.metrics) {
-            let targets = hidden_targets(tabs, active_tab, geometry);
-            let decision = self.decide(now, geometry, &targets);
-            self.resend_changed_cell_sizes(tabs, &targets, decision, cell_px);
-            self.apply_layout_decision(tabs, now, geometry, targets, decision)
+            if self.nothing_to_retarget(tabs, active_tab, geometry, cell_px) {
+                None
+            } else {
+                let targets = hidden_targets(tabs, active_tab, geometry);
+                let decision = self.decide(now, geometry, &targets);
+                self.resend_changed_cell_sizes(tabs, &targets, decision, cell_px);
+                self.apply_layout_decision(tabs, now, geometry, targets, decision)
+            }
         } else {
             None
         };
@@ -262,6 +267,61 @@ impl HiddenSizing {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
+    }
+
+    /// Whether this frame has nothing for the layout step to do: the steady
+    /// state of every frame after the targets were last handed over.
+    ///
+    /// True exactly when the slow path (`hidden_targets`, [`Self::decide`],
+    /// `resend_changed_cell_sizes`, [`Self::apply_layout_decision`]) would
+    /// decide [`LayoutDecision::Keep`] and find nothing to re-send: the
+    /// targets were handed over ([`HiddenLayoutState::Targeted`]) from this
+    /// same `geometry`, the cell pixel size is the one the cell-size pass last
+    /// ran with, and every target the tabs produce now equals, in order, the
+    /// one that was handed over. The comparison walks the same targets the slow
+    /// path builds, through the same function, but compares each as it is
+    /// produced instead of collecting them, so the frame allocates no target
+    /// list, no key, and no layout.
+    ///
+    /// Inputs of the slow path's answer, and where each is compared:
+    ///
+    /// - the central rect, the metrics and both font sizes: `geometry` equality;
+    /// - the cell pixel size: against `cell_pass_px`;
+    /// - which tabs and panes exist, their order and their count: the walk
+    ///   must produce exactly the stored targets, no more and no fewer;
+    /// - each tab's zoom, split ratios and active pane's font size: they shape
+    ///   the targets the walk produces (a tab leaves the walk when its font
+    ///   differs, and its panes' grids move with the layout);
+    /// - each pane's last-sent grid: part of the target, so part of the compare.
+    ///
+    /// Anything that differs falls back to the slow path, which makes the
+    /// decision; this answer is only ever an early `Keep`.
+    fn nothing_to_retarget(
+        &self,
+        tabs: &TabManager,
+        active_tab: TabId,
+        geometry: HiddenGeometry,
+        cell_px: (usize, usize),
+    ) -> bool {
+        let HiddenLayoutState::Targeted {
+            geometry: previous,
+            key,
+        } = &self.laid_out
+        else {
+            return false;
+        };
+        if *previous != geometry || self.cell_pass_px != Some(cell_px) {
+            return false;
+        }
+        let mut stored = key.iter();
+        let walk = for_each_hidden_target(tabs, active_tab, geometry, |target| {
+            if stored.next() == Some(&target) {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        });
+        walk.is_continue() && stored.next().is_none()
     }
 
     /// Send each hidden pane in `targets` whose grid is already the target but
@@ -416,12 +476,34 @@ fn hidden_targets(
     active_tab: TabId,
     geometry: HiddenGeometry,
 ) -> Vec<HiddenPaneTarget> {
+    let mut targets = Vec::new();
+    // The visitor never breaks, so the walk always completes.
+    let _ = for_each_hidden_target(tabs, active_tab, geometry, |target| {
+        targets.push(target);
+        ControlFlow::<()>::Continue(())
+    });
+    targets
+}
+
+/// Call `visit` with the target of every pane [`hidden_targets`] lists, in the
+/// same order, stopping at the first one for which it breaks.
+///
+/// This is the one place the targets are computed: [`hidden_targets`]
+/// collects them and the steady-state check compares them as they are
+/// produced, so the two cannot disagree about which panes are targeted or
+/// what their grids are. The walk allocates nothing: the layout is visited
+/// rather than collected.
+fn for_each_hidden_target<B>(
+    tabs: &TabManager,
+    active_tab: TabId,
+    geometry: HiddenGeometry,
+    mut visit: impl FnMut(HiddenPaneTarget) -> ControlFlow<B>,
+) -> ControlFlow<B> {
     let HiddenGeometry {
         central_rect,
         metrics,
         fonts,
     } = geometry;
-    let mut targets = Vec::new();
     for tab in tabs.iter().filter(|tab| tab.id != active_tab) {
         let tab_font = tab.active_pane().map_or(fonts.base, |pane| {
             pane.view_state.effective_font_size(fonts.base)
@@ -429,20 +511,20 @@ fn hidden_targets(
         if !same_font_size(tab_font, fonts.active) {
             continue;
         }
-        for (pane_id, target) in tab_pane_grids(tab, central_rect, &metrics) {
-            let Some(pane) = tab.pane_tree.find(pane_id) else {
-                continue;
+        try_for_each_pane_grid(tab, central_rect, &metrics, |pane_id, pane, target| {
+            let Some(pane) = pane else {
+                return ControlFlow::Continue(());
             };
             let (cols, rows) = pane.view_state.last_sent_size;
-            targets.push(HiddenPaneTarget {
+            visit(HiddenPaneTarget {
                 tab: tab.id,
                 pane: pane_id,
                 target,
                 last_sent: ((cols, rows) != (0, 0)).then_some(PaneGrid { cols, rows }),
-            });
-        }
+            })
+        })?;
     }
-    targets
+    ControlFlow::Continue(())
 }
 
 /// The grid `pane`'s latest published snapshot reports; `None` when the pane
@@ -576,7 +658,7 @@ mod tests {
     use super::*;
     use crate::gui::app_impl::window_bench::detached_pane;
     use crate::gui::hidden_resize::{IN_FLIGHT_TIMEOUT, SETTLE_DELAY};
-    use crate::gui::pane_grid::tab_pane_layout;
+    use crate::gui::pane_grid::{tab_pane_grids, tab_pane_layout};
     use crate::gui::panes::{Pane, PaneIdGenerator, SplitDirection};
     use crate::gui::test_support::window_of;
 
@@ -1886,5 +1968,254 @@ mod tests {
         assert!(log.contains("DEBUG"), "logged at debug: {log:?}");
         assert!(log.contains("channel is closed"), "says why: {log:?}");
         assert!(!log.contains("ERROR"), "not an error: {log:?}");
+    }
+    // ── the steady-state check ────────────────────────────────────────
+
+    /// Three tabs, each split side by side, sized to idle in `rect`: the state
+    /// every steady frame starts from. Tab 0 is shown.
+    fn settled_split_tabs(rect: Rect) -> Fixture {
+        let mut f = Fixture::new(3, 8);
+        for tab in 0..3 {
+            f.split_tab(tab);
+        }
+        f.run_to_idle(0, rect);
+        f
+    }
+
+    /// What the slow path does with a frame of `geometry` and `cell_px`:
+    /// whether it keeps the targets it has and re-sends no cell size, decided
+    /// by the real [`HiddenSizing::decide`] over the collected targets.
+    fn slow_path_keeps(f: &Fixture, geometry: HiddenGeometry, cell_px: (usize, usize)) -> bool {
+        let targets = hidden_targets(&f.tabs, f.tabs.active_tab().id, geometry);
+        f.sizing.decide(f.at(0), geometry, &targets) == LayoutDecision::Keep
+            && f.sizing.cell_pass_px == Some(cell_px)
+    }
+
+    /// The steady-state check's answer for `geometry` and `cell_px`, which must
+    /// be the slow path's.
+    fn steady_check(f: &Fixture, geometry: HiddenGeometry, cell_px: (usize, usize)) -> bool {
+        let fast = f
+            .sizing
+            .nothing_to_retarget(&f.tabs, f.tabs.active_tab().id, geometry, cell_px);
+        assert_eq!(
+            fast,
+            slow_path_keeps(f, geometry, cell_px),
+            "the steady-state check disagrees with the slow path"
+        );
+        fast
+    }
+
+    #[test]
+    fn the_steady_check_holds_for_an_unchanged_frame() {
+        let rect = central(800.0);
+        let f = settled_split_tabs(rect);
+        assert!(steady_check(&f, geometry_of(rect, METRICS), CELL_PX));
+    }
+
+    #[test]
+    fn the_steady_check_fails_before_any_targets_were_handed_over() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(3, 8);
+        assert!(!steady_check(&f, geometry_of(rect, METRICS), CELL_PX));
+        // One frame is not enough: the layout is not yet trusted.
+        f.frame(0, rect);
+        assert!(!steady_check(&f, geometry_of(rect, METRICS), CELL_PX));
+    }
+
+    #[test]
+    fn the_steady_check_fails_when_any_geometry_input_or_the_cell_size_changes() {
+        let rect = central(800.0);
+        let f = settled_split_tabs(rect);
+        let same = geometry_of(rect, METRICS);
+        let cases = [
+            (
+                "central rect",
+                HiddenGeometry {
+                    central_rect: central(1000.0),
+                    ..same
+                },
+                CELL_PX,
+            ),
+            (
+                "cell width",
+                HiddenGeometry {
+                    metrics: PaneGridMetrics {
+                        logical_char_w: 9.0,
+                        ..METRICS
+                    },
+                    ..same
+                },
+                CELL_PX,
+            ),
+            (
+                "cell height",
+                HiddenGeometry {
+                    metrics: PaneGridMetrics {
+                        logical_char_h: 21.0,
+                        ..METRICS
+                    },
+                    ..same
+                },
+                CELL_PX,
+            ),
+            (
+                "gutter inset",
+                HiddenGeometry {
+                    metrics: PaneGridMetrics {
+                        gutter_inset_logical: 4.0,
+                        ..METRICS
+                    },
+                    ..same
+                },
+                CELL_PX,
+            ),
+            (
+                "base font size",
+                HiddenGeometry {
+                    fonts: FontSizes {
+                        base: 15.0,
+                        ..FONTS
+                    },
+                    ..same
+                },
+                CELL_PX,
+            ),
+            (
+                "active font size",
+                HiddenGeometry {
+                    fonts: FontSizes {
+                        active: 15.0,
+                        ..FONTS
+                    },
+                    ..same
+                },
+                CELL_PX,
+            ),
+            ("cell pixel size", same, (CELL_PX.0 + 1, CELL_PX.1)),
+        ];
+        for (what, geometry, cell_px) in cases {
+            assert!(
+                !steady_check(&f, geometry, cell_px),
+                "a changed {what} must leave the steady state"
+            );
+        }
+    }
+
+    /// Whether the steady-state check holds after `change`, which runs on a
+    /// settled window of three split tabs (tab 0 shown) before the check.
+    fn steady_after(change: impl FnOnce(&mut Fixture)) -> bool {
+        let rect = central(800.0);
+        let mut f = settled_split_tabs(rect);
+        change(&mut f);
+        steady_check(&f, geometry_of(rect, METRICS), CELL_PX)
+    }
+
+    /// The tab at `index`, mutably.
+    fn tab_mut(f: &mut Fixture, index: usize) -> &mut crate::gui::tabs::Tab {
+        f.tabs.iter_mut().nth(index).unwrap()
+    }
+
+    #[test]
+    fn the_steady_check_fails_when_the_tabs_or_panes_change() {
+        // Pane ids by index: 0..=2 are tab 0..=2's first panes, 3..=5 their
+        // siblings.
+        type Change = fn(&mut Fixture);
+        let cases: [(&str, Change); 7] = [
+            ("a hidden tab closed", |f| {
+                f.tabs.close_tab(2).unwrap();
+            }),
+            ("a tab opened", |f| {
+                let id = PaneIdGenerator::new(5000).next_id();
+                let (tab, _rx) = crate::gui::test_support::tab_with_input_rx(TabId::offset(50), id);
+                f.tabs.add_tab(tab);
+            }),
+            ("hidden tabs reordered", |f| {
+                f.tabs.move_tab(1, 2).unwrap();
+            }),
+            ("a hidden pane split", |f| {
+                f.split_tab(1);
+            }),
+            ("a hidden pane closed", |f| {
+                let id = f.pane_ids[4];
+                tab_mut(f, 1).pane_tree.close(id).unwrap();
+            }),
+            ("another tab shown", |f| {
+                f.tabs.switch_to(1).unwrap();
+            }),
+            ("the last tab shown", |f| {
+                f.tabs.switch_to(2).unwrap();
+            }),
+        ];
+        for (what, change) in cases {
+            assert!(!steady_after(change), "{what} must leave the steady state");
+        }
+    }
+
+    #[test]
+    fn the_steady_check_fails_when_a_hidden_tabs_layout_or_font_changes() {
+        type Change = fn(&mut Fixture);
+        let cases: [(&str, Change); 4] = [
+            ("a hidden tab's split ratio", |f| {
+                let id = f.pane_ids[1];
+                tab_mut(f, 1)
+                    .pane_tree
+                    .resize_split(id, SplitDirection::Horizontal, 0.1)
+                    .unwrap();
+            }),
+            ("a hidden tab zoomed on a pane", |f| {
+                let id = f.pane_ids[1];
+                tab_mut(f, 1).zoomed_pane = Some(id);
+            }),
+            ("a hidden tab's active pane font zoom", |f| {
+                f.pane_mut(1).view_state.zoom_delta = 4.0;
+            }),
+            ("a hidden pane's last-sent grid", |f| {
+                f.pane_mut(4).view_state.last_sent_size = (0, 0);
+            }),
+        ];
+        for (what, change) in cases {
+            assert!(!steady_after(change), "{what} must leave the steady state");
+        }
+    }
+
+    #[test]
+    fn the_steady_check_holds_when_only_the_shown_tab_changes() {
+        // The shown tab is not a target: its own layout and zoom are the
+        // active pane loop's business.
+        assert!(steady_after(|f| {
+            let id = f.pane_ids[0];
+            tab_mut(f, 0)
+                .pane_tree
+                .resize_split(id, SplitDirection::Horizontal, 0.1)
+                .unwrap();
+        }));
+        assert!(steady_after(|f| {
+            let id = f.pane_ids[0];
+            tab_mut(f, 0).zoomed_pane = Some(id);
+        }));
+    }
+
+    #[test]
+    fn a_split_ratio_change_in_a_hidden_tab_is_sized_after_steady_frames() {
+        let rect = central(800.0);
+        let mut f = settled_split_tabs(rect);
+        let ms = 100;
+        // Steady frames take the early-out path and send nothing.
+        for n in 0..3 {
+            assert_eq!(hidden_only(f.pump(ms + n, rect)), no_resizes());
+        }
+
+        let before = expected_grids(&f, 1, rect);
+        let id = f.pane_ids[1];
+        tab_mut(&mut f, 1)
+            .pane_tree
+            .resize_split(id, SplitDirection::Horizontal, 0.1)
+            .unwrap();
+        let expected = expected_grids(&f, 1, rect);
+        assert_ne!(expected, before, "the ratio change moved the grids");
+
+        let (mut sent, _) = f.run_to_idle(ms + 10, rect);
+        sent.sort_unstable();
+        assert_eq!(sent, expected, "the hidden tab's panes were re-sized");
     }
 }
