@@ -73,7 +73,6 @@ pub fn describe_run_failure(original: &str, outcome: FdPassOutcome) -> String {
 ))]
 #[must_use]
 pub fn probe_fd_passing() -> FdPassOutcome {
-    use nix::errno::Errno;
     use nix::sys::socket::{
         AddressFamily, ControlMessage, MsgFlags, SockFlag, SockType, UnixAddr, sendmsg, socketpair,
     };
@@ -94,13 +93,30 @@ pub fn probe_fd_passing() -> FdPassOutcome {
 
     let payload = [0_u8];
     let fds = [passed.as_raw_fd()];
-    match sendmsg::<UnixAddr>(
+    classify_send(sendmsg::<UnixAddr>(
         sender.as_raw_fd(),
         &[IoSlice::new(&payload)],
         &[ControlMessage::ScmRights(&fds)],
         MsgFlags::empty(),
         None,
-    ) {
+    ))
+}
+
+/// The outcome the probe reports for the result of its one `sendmsg`.
+///
+/// Only `ETOOMANYREFS` is the in-flight limit; any other errno is a probe
+/// failure, not a diagnosis.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+const fn classify_send(result: nix::Result<usize>) -> FdPassOutcome {
+    use nix::errno::Errno;
+
+    match result {
         Ok(_) => FdPassOutcome::Delivered,
         Err(Errno::ETOOMANYREFS) => FdPassOutcome::TooManyInFlight,
         Err(_) => FdPassOutcome::Failed,
@@ -168,8 +184,60 @@ mod tests {
         target_os = "dragonfly"
     ))]
     #[test]
-    fn probe_on_a_healthy_system_delivers_the_descriptor() {
-        assert_eq!(super::probe_fd_passing(), FdPassOutcome::Delivered);
+    fn a_successful_send_is_delivered() {
+        assert_eq!(super::classify_send(Ok(1)), FdPassOutcome::Delivered);
+    }
+
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))]
+    #[test]
+    fn etoomanyrefs_is_the_in_flight_limit() {
+        assert_eq!(
+            super::classify_send(Err(nix::errno::Errno::ETOOMANYREFS)),
+            FdPassOutcome::TooManyInFlight
+        );
+    }
+
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))]
+    #[test]
+    fn any_other_errno_is_a_probe_failure() {
+        use nix::errno::Errno;
+        for errno in [Errno::EPIPE, Errno::EMFILE, Errno::ENOMEM, Errno::EBADF] {
+            assert_eq!(
+                super::classify_send(Err(errno)),
+                FdPassOutcome::Failed,
+                "{errno}"
+            );
+        }
+    }
+
+    /// The live probe depends on the host: a machine already at the in-flight
+    /// limit legitimately reports `TooManyInFlight`. It must never report a
+    /// failure of the probe itself on a platform that supports it.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))]
+    #[test]
+    fn the_live_probe_does_not_fail_on_a_supported_platform() {
+        assert!(matches!(
+            super::probe_fd_passing(),
+            FdPassOutcome::Delivered | FdPassOutcome::TooManyInFlight
+        ));
     }
 
     #[cfg(not(any(

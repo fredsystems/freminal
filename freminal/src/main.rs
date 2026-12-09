@@ -343,6 +343,12 @@ fn main() {
         // The probe runs only when the windowing event loop itself failed:
         // winit reports a failed Wayland send only as a bare exit code, so
         // the cause has to be probed. Every other error is logged as before.
+        //
+        // `EventLoopCreation` is broader than its name: it also carries a
+        // run-time exit ("event loop exited with error"), which is the form a
+        // failed Wayland send takes. Probing for any such error is harmless:
+        // the probe uses a private socketpair, and the message differs from
+        // the plain one only when the kernel answers `ETOOMANYREFS`.
         let message = if matches!(
             e.downcast_ref::<freminal_windowing::Error>(),
             Some(freminal_windowing::Error::EventLoopCreation(_))
