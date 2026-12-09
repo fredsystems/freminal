@@ -12486,6 +12486,18 @@ baseline binary (`7e2e1f8f`), alternated, full render-loop group; medians of
   inside the box, with the never-under-report rule.
 - **Found:** 156.C13.
 
+**Gate capture (2026-12-09, quiet).** Against `before_156p2` everything is within 5% except
+three rows, each settled by alternated direct runs:
+
+| Row                                  | `cargo bench` comparison | Alternated direct runs                                          |
+| ------------------------------------ | ------------------------ | --------------------------------------------------------------- |
+| `render_terminal_text_bursty`        | +15%                     | baseline 448-455 µs, head 447-452 µs (rule from 156.13)         |
+| `shape_placeholder_line/typical_w80` | +8%                      | baseline 59-64 µs, head 59-69 µs: noise                         |
+| `hidden_sizing/steady/1x1`           | +6%                      | baseline 13.4-13.6 ns, 156.19 13.5-13.6 ns, head 13.98-14.05 ns |
+
+`hidden_sizing/steady/1x1` is +3-4.5% in alternated runs, inside the gate. It has drifted
+up about 4% over Phase 2 and is re-read at 156.15, which works on this path.
+
 #### 156.15 — P9a: 158.C8, hidden-tab sizing without per-frame allocation
 
 As recorded in 158.C8. **Benchmark:** `hidden_sizing` (`steady/16x4`) drops. The other IDs
