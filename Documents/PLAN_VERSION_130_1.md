@@ -12105,6 +12105,24 @@ to 16 ms or more.
   `freminal-windowing`.
 - **Tests:** 14. The manual checklist is in `PROFILING.md`.
 
+**Gate capture (2026-12-09, quiet).** Against `before_156p2`, everything is within 5%
+except the shaping rows:
+
+- `shape_placeholder_line/{typical,wide}` read +7% and +16%. Alternated runs of the baseline,
+  156.10 and 156.19 binaries, three rounds, span 59-85 µs with no ordering, so it is noise.
+- `shape_visible_cache_hit` read +10%. The alternated runs:
+
+  | Binary   | Range        |
+  | -------- | ------------ |
+  | baseline | 3.32-3.47 µs |
+  | 156.10   | 3.32-3.51 µs |
+  | 156.19   | 3.59-3.64 µs |
+
+  That is +4-8%. 156.19 changes no shaping code; it changes `freminal-windowing`, a dependency
+  of the crate under test. So this is the 156.C6 layout effect again, which went from
+  +8-10% at 156.C4 to baseline at 156.10 and now +4-8%. It is folded into 156.C6, settled at
+  156.11's gate.
+
 #### 156.10 — P4: arm the idle compaction tick only when scrollback changed
 
 - **Scope:**
@@ -12431,6 +12449,9 @@ scheduled.
     removes most of that loop's work. Otherwise move the probe out of the hot crate's
     codegen unit, for example into `freminal-windowing` or a cold `#[inline(never)]` path.
   - **Verification:** both benchmarks within 5% of `before_156p2`, or beaten by 156.11.
+  - **Recurrence:** at 156.19, `cache_hit` was again +4-8% (alternated runs) with no shaping
+    change; at 156.10 it had been back at baseline. This is consistent with code layout, set
+    by unrelated crate changes.
   - **Scheduled (maintainer ruling, 2026-12-09):** re-measure after 156.11 (P5). If P5's
     gate does not bring both benchmarks back within 5% of `before_156p2` (alternated runs),
     investigate the cause as in the approach above before Phase 2 ends. It is not carried
