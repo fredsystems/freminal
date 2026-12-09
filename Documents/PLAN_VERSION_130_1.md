@@ -12255,6 +12255,26 @@ except three, and none of the three holds up in alternated runs:
 - **New hash-only bench rows** keep the old path measurable.
 - **Signature:** `shape_visible` now takes 10 parameters. Bundling its inputs is 156.C10.
 
+**Gate capture (2026-12-09, quiet).** Against `before_156p2`, with `--baseline-lenient` for
+the two new hash-only rows:
+
+- **Improved:**
+  - `shape_visible_cache_hit` -85%;
+  - `shape_visible_identical_redraw` -94%;
+  - `shape_visible_partial_dirty_200x50` -29%.
+- **Hash-only rows:** 3.37 µs and 8.81 µs, at the baseline's old-path figures (3.31 and
+  8.53 µs).
+- **Over 5% in the Criterion run, noise in alternated runs** (156.19 against 156.11, three
+  rounds):
+
+  | Benchmark                                               | Criterion | 156.19       | 156.11                          |
+  | ------------------------------------------------------- | --------- | ------------ | ------------------------------- |
+  | `render_terminal_text_bursty/feed_data_bursty_5_rounds` | +17%      | 437-453 µs   | 443-450 µs (one 497 µs outlier) |
+  | `hidden_sizing/steady/1x1`                              | +6%       | 13.5-13.8 ns | 13.8-13.9 ns                    |
+  | `shape_placeholder_line/typical_w80`                    | +5%       | 58.6-74.4 µs | 58.8-76.7 µs                    |
+
+- Everything else is within 5%.
+
 #### 156.12 — P6 and 156.C2: glyph cache hasher and bound
 
 - **Scope:**
@@ -12533,6 +12553,10 @@ scheduled.
   - **Recurrence:** at 156.19, `cache_hit` was again +4-8% (alternated runs) with no shaping
     change; at 156.10 it had been back at baseline. This is consistent with code layout, set
     by unrelated crate changes.
+  - **Settled (2026-12-09, 156.11 gate):** `shape_visible_cache_hit` is -85% and
+    `shape_visible_identical_redraw` -94% against `before_156p2`, far inside 5%. The old path,
+    measured by the hash-only rows, is at baseline (3.37 and 8.81 µs). No further
+    investigation is needed.
   - **Scheduled (maintainer ruling, 2026-12-09):** re-measure after 156.11 (P5). If P5's
     gate does not bring both benchmarks back within 5% of `before_156p2` (alternated runs),
     investigate the cause as in the approach above before Phase 2 ends. It is not carried
