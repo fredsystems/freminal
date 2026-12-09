@@ -12851,6 +12851,16 @@ scheduled.
       change, not a global one.
     - **Tests:** 5 new, covering the sample, the diff, any-tab staging, the indicator off,
       and the frame that draws the lock presenting. Three mutations fail them.
+    - **Gate breach and fix.** The commit read `stage_chrome_steady_frame` at +34%
+      (31.7 → 42 ns), which was real added work.
+      - The follow-up resolves each tab's active pane once (`Tab::display_name_for`) and
+        folds the bell dot and lock into one `TabBadges` slot per tab. The atomic is not read
+        with the indicator off.
+      - Alternated runs: 30.2-31.3 ns against 42.7-43.2 ns before, with the baseline at
+        31.7 ns.
+      - `#[inline]` on `badges_of` was needed: without it the `pointer_gate_*` rows read +5.3%
+        with no shared code path, which is layout, the same family as 156.C15.
+      - The three mutations were re-run on the restructured code and are all caught.
 - **156.C13 — a `Full` history entry with an unrepresentable size is dropped from the
   redraw box.**
   - **Surface:** the 156.14 review (2026-12-09).

@@ -7033,7 +7033,7 @@ mod tab_label_damage_tests {
         }
         let after_drain = sample(&win);
         assert_ne!(after_drain, drawn, "a follow-up frame is owed");
-        assert_eq!(after_drain.tab_bell_dots[1], TabBellDot::Shown);
+        assert_eq!(after_drain.tab_badges[1].bell_dot, TabBellDot::Shown);
         assert!(!stage_frame(&mut win, drawn).tab_title_changed);
 
         // Frame N+1 draws the dot and reports it.
@@ -7129,9 +7129,11 @@ mod tab_label_damage_tests {
         if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
             pane.bell_active = true;
         }
-        assert_eq!(
-            sample(&win).tab_bell_dots,
-            [TabBellDot::Hidden, TabBellDot::Hidden]
+        assert!(
+            sample(&win)
+                .tab_badges
+                .iter()
+                .all(|badges| badges.bell_dot == TabBellDot::Hidden)
         );
     }
 }
