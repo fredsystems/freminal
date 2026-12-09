@@ -194,6 +194,10 @@ impl DamageHistory {
     /// - `age` requires more of the previous `age - 1` frames than
     ///   [`Self::MAX_DEPTH`] retains, or than have been recorded yet (e.g.
     ///   the first few frames after window creation).
+    /// - a [`FrameDamage::Full`] frame contributes (this frame's own or a
+    ///   historical one) but `size_px` cannot be represented, so its
+    ///   whole-surface box cannot be built. A full frame is never narrowed to
+    ///   the other frames' boxes.
     #[must_use]
     pub fn redraw_region(
         &self,
@@ -204,8 +208,15 @@ impl DamageHistory {
         let previous = self.previous_frames(age)?;
         let mut union = damage_bbox(current, size_px)?;
         for entry in previous {
-            if let Some(bbox) = damage_bbox(entry, size_px) {
-                union = union_rect(union, bbox);
+            match damage_bbox(entry, size_px) {
+                Some(bbox) => union = union_rect(union, bbox),
+                // A `Full` frame touched the whole surface, and a stale back
+                // buffer needs all of it redrawn; skipping its box would
+                // report a narrower region than the buffer requires. When
+                // the surface size cannot be represented the box cannot be
+                // built, so fall back to a full frame instead.
+                None if matches!(entry, FrameDamage::Full) => return None,
+                None => {}
             }
         }
         Some(union)
@@ -1878,6 +1889,69 @@ mod tests {
         );
     }
 
+    /// A surface size whose width cannot be represented as `i32`, so no
+    /// whole-surface rect exists for it.
+    const OVERSIZED_PX: [u32; 2] = [u32::MAX, 480];
+
+    #[test]
+    fn redraw_region_is_none_when_a_full_history_entry_has_an_unrepresentable_surface() {
+        // The newest and an older contributing entry, at the depths that
+        // reach them.
+        for (entries, age) in [
+            (vec![FrameDamage::Full], 2),
+            (
+                vec![FrameDamage::Full, FrameDamage::Partial(vec![rect_at(20)])],
+                3,
+            ),
+        ] {
+            let mut history = DamageHistory::new();
+            for entry in entries {
+                history.push(entry);
+            }
+            let current = FrameDamage::Partial(vec![rect_at(0)]);
+            assert_eq!(
+                history.redraw_region(&current, age, OVERSIZED_PX),
+                None,
+                "age {age}: a full frame must not be narrowed to the partial boxes"
+            );
+        }
+    }
+
+    #[test]
+    fn redraw_region_still_unions_partial_entries_on_an_unrepresentable_surface() {
+        // Only a `Full` contribution needs the surface size; partial boxes
+        // do not, so they keep their normal union.
+        let mut history = DamageHistory::new();
+        history.push(FrameDamage::Partial(vec![rect_at(20)]));
+        let current = FrameDamage::Partial(vec![rect_at(0)]);
+        assert_eq!(
+            history.redraw_region(&current, 2, OVERSIZED_PX),
+            Some(DamageRect {
+                x: 0,
+                y: 0,
+                width: 30,
+                height: 10,
+            })
+        );
+    }
+
+    #[test]
+    fn a_full_history_entry_on_an_unrepresentable_surface_blocks_the_partial_present() {
+        let mut history = DamageHistory::new();
+        history.push(FrameDamage::Full);
+        let current = FrameDamage::Partial(vec![rect_at(0)]);
+        assert_eq!(
+            decide_partial_present(
+                &current,
+                PartialPresentSupport::Supported,
+                &history,
+                OVERSIZED_PX,
+                || 2,
+            ),
+            PartialPresentDecision::BlockedByBufferAge { age: 2 }
+        );
+    }
+
     #[test]
     fn push_evicts_the_oldest_entry_beyond_max_depth() {
         let mut history = DamageHistory::new();
@@ -2106,6 +2180,29 @@ mod tests {
 
         let region = region_for(&history, &current, 1);
         assert_eq!(swap_rects_for(&history, &current, 1), vec![region]);
+    }
+
+    /// A `Full` contributor on a surface with no whole-surface rect is never
+    /// dropped from the list: the swap reports the caller's box, not the
+    /// partial rects of the other frames.
+    #[test]
+    fn swap_rects_report_the_box_for_a_full_entry_on_an_unrepresentable_surface() {
+        let mut history = DamageHistory::new();
+        history.push(FrameDamage::Full);
+        let current = FrameDamage::Partial(vec![rect_at(0)]);
+        // Wider than the one partial rect, as a box that folded the full
+        // frame in would be.
+        let region = DamageRect {
+            x: 0,
+            y: 0,
+            width: 1000,
+            height: 1000,
+        };
+
+        assert_eq!(
+            history.swap_damage_rects(&current, 2, OVERSIZED_PX, region),
+            vec![region]
+        );
     }
 
     /// An age the history cannot supply falls back to the box rather than

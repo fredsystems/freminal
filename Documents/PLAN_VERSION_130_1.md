@@ -12875,6 +12875,14 @@ scheduled.
     in both `redraw_region` and `swap_damage_rects`.
   - **Verification:** a unit test with an oversized surface size.
   - **Scheduled:** within Task 156, before 156.18.
+  - **Done (2026-12-09).**
+    - **The fix:** `DamageHistory::redraw_region` returns `None`, the existing full-redraw
+      fallback, when a previous `Full` entry's whole-surface rect cannot be built. Partial
+      entries and a bad size alone behave as before.
+    - **`swap_damage_rects` needed no code change:** `clamped_swap_rects` already fails
+      closed on the surface rect, and its box comes from the fixed `redraw_region`.
+    - **Tests:** 4 new on an oversized surface. Both mutations fail them; the swap test was
+      widened so that the second mutation is caught.
 - **156.C14 — hidden-tab sizing still does scheduler work in a window with no hidden panes.**
   - **Surface:** the 156.14-156.16 gates. `hidden_sizing/steady/1x1` (one tab, no hidden
     pane) is +3-4.6% against `before_156p2` in alternated runs (13.85-14.05 ns against
