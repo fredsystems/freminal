@@ -11952,6 +11952,21 @@ The peers were unchanged between the two sessions.
 Tests cover the conversion and clamping, the deadline arithmetic at 60 and 144 Hz on both
 sides of the window and interval boundary, merging, no re-arm, and a monitor change.
 
+**Gate capture (2026-12-09, quiet).** Against `before_156p2`:
+
+- Every `damage_decision`, `hidden_sizing`, `render_terminal_text*` and sustained-output
+  group is within 5%. The idle-tick groups read 21-41% faster, because they are bimodal.
+- `shape_placeholder_line/typical_w80` (+9%) and `ligatures_off` (+5%) are noise. Alternated
+  runs show the head as fast as or faster than the baseline.
+- **Real:** `shape_visible_cache_hit` +8% and `shape_visible_identical_redraw` +5 to +15%,
+  reproducible in alternated runs.
+- Bisected with bench binaries built at each commit, the step is at `8a8b38b5` (156.C4), not
+  156.9:
+  - `540f12d5` and `0edb275f`: 3.22-3.39 µs and 7.8-8.1 µs;
+  - `8a8b38b5` and HEAD: 3.62-3.68 µs and 9.2-9.4 µs.
+- No shaping code changed. So 156.9 passes its gate against the previous subtask, and the
+  regression is 156.C6.
+
 #### 156.19 — P2: hybrid clipboard (runs after 156.9)
 
 Maintainer ruling 2026-12-08: option 1 of the 156.8 findings. Option 2, the single shared
@@ -12339,6 +12354,20 @@ scheduled.
   - **Verification:** tests with a fake `ss`, a stubbed probe and the batched argument lists.
     The latency measurement still anchors on the press timestamps.
   - **Scheduled:** now, before any further harness run; maintainer approved 2026-12-08.
+- **156.C6 — shaping cache-hit benchmarks regressed with 156.C4.**
+  - **Surface:** the 156.9 gate capture (2026-12-09). From `0edb275f` to `8a8b38b5`,
+    `shaping_ligatures/shape_visible_cache_hit` went from about 3.3 to 3.65 µs (+8-10%) and
+    `shaping_crossframe/shape_visible_identical_redraw` from about 8.0 to 9.3 µs (+15%).
+  - **Cause:** 156.C4 changed no shaping code. It added the `fd_passing_probe` module and
+    nix's `socket` and `uio` features to the `freminal` crate. The likely cause is code
+    layout or codegen in the hot loop; this loop has been layout-sensitive before.
+  - **Impact:** a gate breach (over 5%) on the cache-hit path, which 156.11 (P5) rewrites.
+  - **Approach:** confirm the cause by building 156.C4 without the probe module, then
+    without the nix features. If it is layout alone, re-measure after 156.11, whose change
+    removes most of that loop's work. Otherwise move the probe out of the hot crate's
+    codegen unit, for example into `freminal-windowing` or a cold `#[inline(never)]` path.
+  - **Verification:** both benchmarks within 5% of `before_156p2`, or beaten by 156.11.
+  - **Scheduled:** maintainer decision pending; my proposal is to re-measure after 156.11.
 
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 
