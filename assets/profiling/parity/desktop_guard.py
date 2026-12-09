@@ -46,6 +46,10 @@ Three checks, run before every window:
   guard never stops or starts anything. PARITY_ALLOW_INPUT_SHARING=1 accepts the
   risk and turns the refusal into a warning.
 
+``fd-headroom`` is skipped, with a warning, when the process is root or holds
+CAP_SYS_RESOURCE (bit 24 of CapEff in /proc/self/status): the kernel does not
+enforce the in-flight limit on either, so the bisect would read 0 and pass.
+
 Usage::
 
     python3 desktop_guard.py check
@@ -274,6 +278,20 @@ X11_ALLOWANCE = (
 )
 
 
+def no_visible_owner_note(max_queue: int) -> str:
+    """Why an allowance cannot apply to a queue whose owner `ss` does not show.
+
+    The allowance matches process names, and `ss -p` shows none for a socket owned
+    by another user's process (a system daemon, for example), so the refusal can
+    only be lifted by raising the threshold.
+    """
+    return (
+        "No process name is visible for this socket (`ss -p` cannot resolve it), so "
+        "PARITY_STUCK_READER_ALLOW cannot apply to it; the only way past this refusal is raising "
+        f"PARITY_MAX_STUCK_QUEUE_BYTES above its queue (now {max_queue})"
+    )
+
+
 def find_stuck_readers(rows: list[SocketRow], max_queue: int, allow: frozenset[str]) -> StuckReports:
     """Sockets whose reader has stopped reading, split into refusals and warnings.
 
@@ -293,13 +311,17 @@ def find_stuck_readers(rows: list[SocketRow], max_queue: int, allow: frozenset[s
 
     def record(who: tuple[str, ...], kind: str | None, message: str) -> None:
         if kind == "wayland":
-            reports.problems.append(f"{message}. {WAYLAND_NOT_COVERED}")
+            text = f"{message}. {WAYLAND_NOT_COVERED}"
         elif who and all(name.casefold() in allowed for name in who):
             reports.warnings.append(f"allowed ({', '.join(who)}): {message}")
+            return
         elif kind == "x11":
-            reports.problems.append(f"{message} ({X11_ALLOWANCE})")
+            text = f"{message} ({X11_ALLOWANCE})"
         else:
-            reports.problems.append(message)
+            text = message
+        if not who:
+            text += f". {no_visible_owner_note(max_queue)}"
+        reports.problems.append(text)
 
     for row in rows:
         kind = _server_kind(row)
@@ -460,6 +482,13 @@ def _int_env(name: str, default: int) -> int:
     return int(value)
 
 
+def _positive(option: str, value: str) -> int:
+    """A command-line count, held to the same minimum of 1 as the environment variables."""
+    if int(value) < 1:
+        raise ValueError(f"{option} must be a positive integer, not {value!r}")
+    return int(value)
+
+
 def _allow_env() -> frozenset[str]:
     return frozenset(name.strip() for name in os.environ.get("PARITY_STUCK_READER_ALLOW", "").split(",") if name.strip())
 
@@ -470,9 +499,51 @@ def _report(reports: StuckReports) -> list[str]:
     return reports.problems
 
 
+# Bit of the effective capability set that exempts a process from the kernel's
+# in-flight descriptor check (CAP_SYS_RESOURCE, like root).
+CAP_SYS_RESOURCE_BIT = 24
+
+
+def effective_capabilities(status_text: str) -> int | None:
+    """The CapEff mask from the text of /proc/PID/status; None when it has none."""
+    for line in status_text.splitlines():
+        if line.startswith("CapEff:"):
+            try:
+                return int(line.split(":", 1)[1].strip(), 16)
+            except ValueError:
+                return None
+    return None
+
+
+def fd_limit_exemption(euid: int, status_text: str) -> str | None:
+    """Why the kernel would not enforce the in-flight limit on this process, if so.
+
+    Root and any process holding CAP_SYS_RESOURCE are exempt, so the bisect would
+    read 0 and pass whatever the real count is.
+    """
+    if euid == 0:
+        return "running as root"
+    capabilities = effective_capabilities(status_text)
+    if capabilities is not None and capabilities >> CAP_SYS_RESOURCE_BIT & 1:
+        return "running with CAP_SYS_RESOURCE"
+    return None
+
+
+def read_proc_status() -> str:
+    try:
+        return Path("/proc/self/status").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
 def check_fd_headroom(maximum: int) -> list[str]:
-    if os.geteuid() == 0:
-        print("warning: running as root, which the kernel exempts from the in-flight limit; fd headroom not measured", file=sys.stderr)
+    exemption = fd_limit_exemption(os.geteuid(), read_proc_status())
+    if exemption is not None:
+        print(
+            f"warning: {exemption}, which the kernel exempts from the in-flight limit (the probe would read 0 "
+            "and pass whatever the real count is); fd headroom not measured",
+            file=sys.stderr,
+        )
         return []
     count = measure_inflight()
     hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
@@ -507,9 +578,9 @@ def main(argv: list[str]) -> int:
         for option in iterator:
             value = next(iterator, None)
             if option == "--max" and command == "fd-headroom" and value and value.isdigit():
-                maximum = int(value)
+                maximum = _positive(option, value)
             elif option == "--max-queue" and command == "stuck-readers" and value and value.isdigit():
-                max_queue = int(value)
+                max_queue = _positive(option, value)
             elif option == "--allow" and command == "stuck-readers" and value is not None:
                 allow = frozenset(name.strip() for name in value.split(",") if name.strip())
             else:

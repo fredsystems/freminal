@@ -17,12 +17,15 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import socket
 import stat
 import subprocess
 import tempfile
 import textwrap
+import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 
 PARITY = Path(__file__).resolve().parent
@@ -603,6 +606,29 @@ steady)
 esac
 """
 
+# A runner whose `steady` pass never ends by itself. On TERM it takes a moment
+# to tear down, as the real runner does with its windows, and says so, so a test
+# can tell "asked to stop" from "gone".
+HANGING_RUNNER = """#!{bash}
+printf '%s\\n' "$*" >>"$FAKE_LOG/runner-calls"
+case "$1" in
+preflight) echo "fake preflight passed" ;;
+steady)
+    echo $$ >"$FAKE_LOG/runner-pid"
+    trap 'echo term >>"$FAKE_LOG/runner-events"; sleep 1; echo exited >>"$FAKE_LOG/runner-events"; exit 143' TERM
+    echo started >"$FAKE_LOG/runner-started"
+    while :; do sleep 0.1; done
+    ;;
+esac
+"""
+
+# Appended to the fake `vmstat` the quiet check runs: records whether the
+# runner was still alive when each quiet check measured.
+VMSTAT_RECORDS_RUNNER = (
+    'if [[ -r "$FAKE_LOG/runner-pid" ]] && kill -0 "$(cat "$FAKE_LOG/runner-pid")" 2>/dev/null; '
+    'then echo alive >>"$FAKE_LOG/quiet-check-runner"; else echo dead >>"$FAKE_LOG/quiet-check-runner"; fi\n'
+)
+
 FAKE_NIX = """#!{bash}
 args=("$@")
 case " ${{args[*]}} " in
@@ -836,6 +862,71 @@ class CaptureSteadyTests(unittest.TestCase):
                 self.assertIn("set WAYLAND_DISPLAY", text)
                 self.assertIn("wayland-1 wayland-2", text)
                 self.assertEqual(self.steady_calls(), [])
+
+    # How long a test waits for an observable event before failing, in seconds.
+    WAIT_LIMIT = 60
+
+    def interrupted_run(self, send: Callable[[subprocess.Popen[str]], None]) -> tuple[int, int]:
+        """Start a capture whose runner hangs, `send` it an interruption once the
+        runner is up, and return the capture's exit status and the runner's pid.
+
+        The capture runs in its own session so that a signal sent to its process
+        group, as Ctrl-C does, reaches the runner and the capture but not the test.
+        """
+        write_executable(self.parity / "run-matrix.sh", HANGING_RUNNER.format(bash=BASH))
+        vmstat = self.store / "procps-4.0.7" / "bin" / "vmstat"
+        vmstat.write_text(vmstat.read_text(encoding="utf-8") + VMSTAT_RECORDS_RUNNER, encoding="utf-8")
+        process = subprocess.Popen(
+            [str(self.parity / "capture-steady.sh"), str(self.output)],
+            env=self.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        )
+
+        def stop_group() -> None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate()
+
+        self.addCleanup(stop_group)
+        deadline = time.monotonic() + self.WAIT_LIMIT
+        while not (self.log / "runner-started").exists():
+            self.assertIsNone(process.poll(), "the capture ended before the runner started")
+            self.assertLess(time.monotonic(), deadline, "the runner never started")
+            time.sleep(0.02)
+        runner_pid = int((self.log / "runner-pid").read_text(encoding="utf-8"))
+        send(process)
+        process.communicate(timeout=self.WAIT_LIMIT)
+        return process.returncode, runner_pid
+
+    def assert_runner_stopped_before_the_after_run_check(self, runner_pid: int) -> None:
+        with self.assertRaises(ProcessLookupError, msg="the runner is still alive"):
+            os.kill(runner_pid, 0)
+        self.assertEqual(
+            (self.log / "runner-events").read_text(encoding="utf-8").split(),
+            ["term", "exited"],
+            "the runner was asked to stop and finished tearing down",
+        )
+        self.assertEqual(
+            (self.log / "quiet-check-runner").read_text(encoding="utf-8").split(),
+            ["dead", "dead"],
+            "the before-run and after-run quiet checks both ran with no runner alive",
+        )
+        self.assertTrue(self.output.exists(), "the result file is still written")
+
+    def test_term_to_the_capture_stops_the_runner_before_the_after_run_check(self) -> None:
+        status, runner_pid = self.interrupted_run(lambda process: process.send_signal(signal.SIGTERM))
+        self.assertEqual(status, 143)
+        self.assert_runner_stopped_before_the_after_run_check(runner_pid)
+
+    def test_ctrl_c_to_the_process_group_stops_the_runner_before_the_after_run_check(self) -> None:
+        status, runner_pid = self.interrupted_run(lambda process: os.killpg(process.pid, signal.SIGINT))
+        self.assertEqual(status, 130)
+        self.assert_runner_stopped_before_the_after_run_check(runner_pid)
 
     def test_unattended_alone_is_rejected_for_unknown_combinations_only(self) -> None:
         # `--pid` without --live-reading was already rejected; unattended must not hide that.

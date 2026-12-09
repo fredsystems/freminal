@@ -14,6 +14,8 @@ Run with: python3 -m unittest assets/profiling/parity/test_desktop_guard.py
 from __future__ import annotations
 
 import array
+import contextlib
+import io
 import os
 import resource
 import shutil
@@ -24,6 +26,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -132,6 +135,58 @@ class FdProbeKernelTests(unittest.TestCase):
         self.assertEqual(len(os.listdir("/proc/self/fd")), count)
 
 
+class FdLimitExemptionTests(unittest.TestCase):
+    """Root and CAP_SYS_RESOURCE are not subject to the in-flight limit, so the bisect reads 0."""
+
+    # CapEff as /proc/self/status prints it: bit 24 set, then a mask without it.
+    WITH_CAP = "Name:\tpython3\nCapPrm:\t0000000001000000\nCapEff:\t0000000001000000\nCapBnd:\t000001ffffffffff\n"
+    WITHOUT_CAP = "Name:\tpython3\nCapEff:\t0000000000000000\n"
+    OTHER_CAPS = "CapEff:\t000001fffeffffff\n"  # everything but bit 24
+
+    def test_the_effective_mask_is_read_from_the_status_text(self) -> None:
+        self.assertEqual(dg.effective_capabilities(self.WITH_CAP), 1 << 24)
+        self.assertEqual(dg.effective_capabilities(self.WITHOUT_CAP), 0)
+        self.assertIsNone(dg.effective_capabilities("Name:\tpython3\n"))
+        self.assertIsNone(dg.effective_capabilities("CapEff:\tnot-hex\n"))
+
+    def test_cap_sys_resource_is_detected_by_bit_24_only(self) -> None:
+        self.assertEqual(dg.fd_limit_exemption(1000, self.WITH_CAP), "running with CAP_SYS_RESOURCE")
+        self.assertIsNone(dg.fd_limit_exemption(1000, self.WITHOUT_CAP))
+        self.assertIsNone(dg.fd_limit_exemption(1000, self.OTHER_CAPS))
+        self.assertIsNone(dg.fd_limit_exemption(1000, ""), "an unreadable status is not an exemption")
+
+    def test_root_is_exempt_whatever_the_status_says(self) -> None:
+        self.assertEqual(dg.fd_limit_exemption(0, self.WITHOUT_CAP), "running as root")
+
+    def test_an_exempt_process_is_warned_and_not_measured(self) -> None:
+        for euid, status, reason in (
+            (0, self.WITHOUT_CAP, "running as root"),
+            (1000, self.WITH_CAP, "running with CAP_SYS_RESOURCE"),
+        ):
+            with self.subTest(reason=reason):
+                stderr = io.StringIO()
+                with (
+                    mock.patch.object(dg.os, "geteuid", return_value=euid),
+                    mock.patch.object(dg, "read_proc_status", return_value=status),
+                    mock.patch.object(dg, "measure_inflight", side_effect=AssertionError("must not measure")),
+                    contextlib.redirect_stderr(stderr),
+                ):
+                    self.assertEqual(dg.check_fd_headroom(256), [])
+                self.assertIn(f"warning: {reason}, which the kernel exempts", stderr.getvalue())
+                self.assertIn("would read 0", stderr.getvalue())
+
+    def test_a_process_without_the_exemption_is_measured(self) -> None:
+        with (
+            mock.patch.object(dg.os, "geteuid", return_value=1000),
+            mock.patch.object(dg, "read_proc_status", return_value=self.WITHOUT_CAP),
+            mock.patch.object(dg, "measure_inflight", return_value=300) as measure,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            problems = dg.check_fd_headroom(256)
+        measure.assert_called_once()
+        self.assertEqual(len(problems), 1)
+
+
 class SsParsingTests(unittest.TestCase):
     def test_header_and_unparseable_lines_are_skipped(self) -> None:
         self.assertEqual(dg.parse_ss(HEADER + "\nnot a socket line\n"), [])
@@ -199,6 +254,32 @@ class StuckReaderTests(unittest.TestCase):
         reports = self.find(row(recv=90_000, local_inode=5, procs=(("lan-mouse", 4242),)))
         (problem,) = reports.problems
         self.assertIn("lan-mouse has 90000 unread bytes", problem)
+
+    def test_a_socket_with_no_visible_owner_says_only_the_threshold_lifts_the_refusal(self) -> None:
+        # `ss -p` cannot resolve another user's process, so no name is shown and no
+        # allowance can match it.
+        for allow in ((), ("daemon", "1password")):
+            with self.subTest(allow=allow):
+                reports = self.find(row(recv=90_000, local_inode=5), allow=allow)
+                (problem,) = reports.problems
+                self.assertEqual(reports.warnings, [])
+                self.assertIn("an unidentified process (socket inode 5)", problem)
+                self.assertIn("No process name is visible", problem)
+                self.assertIn("PARITY_STUCK_READER_ALLOW cannot apply", problem)
+                self.assertIn("the only way past this refusal is raising PARITY_MAX_STUCK_QUEUE_BYTES", problem)
+                self.assertIn("(now 65536)", problem)
+
+    def test_the_no_owner_note_follows_the_threshold_in_force(self) -> None:
+        reports = self.find(row(recv=2_000, local_inode=5), max_queue=1_000)
+        self.assertIn("(now 1000)", reports.problems[0])
+
+    def test_a_compositor_queue_for_an_unidentified_peer_carries_the_same_note(self) -> None:
+        reports = self.find(row(send=300_000, local_inode=10, peer_inode=999, procs=(("Hyprland", 1),)))
+        self.assertIn("the only way past this refusal is raising PARITY_MAX_STUCK_QUEUE_BYTES", reports.problems[0])
+
+    def test_a_socket_with_a_visible_owner_gets_no_threshold_note(self) -> None:
+        reports = self.find(row(recv=90_000, local_inode=5, procs=(("lan-mouse", 4242),)))
+        self.assertNotIn("No process name is visible", reports.problems[0])
 
     def test_a_large_send_q_on_an_ordinary_process_is_not_the_display_server_check(self) -> None:
         self.assertEqual(self.find(row(send=500_000, local_inode=5, procs=(("brave", 6666),))).problems, [])
@@ -511,6 +592,23 @@ class CommandLineTests(unittest.TestCase):
         result = self.run_guard("stuck-readers", PATH=str(self.bin))
         self.assertEqual(result.returncode, 1)
         self.assertIn("cannot run `ss -xpn`", result.stderr)
+
+    def test_a_zero_on_the_command_line_is_a_usage_error_like_the_environment(self) -> None:
+        for args, name in (
+            (("fd-headroom", "--max", "0"), "--max"),
+            (("stuck-readers", "--max-queue", "0"), "--max-queue"),
+            (("fd-headroom", "--max", "000"), "--max"),
+        ):
+            with self.subTest(args=args):
+                result = self.run_guard(*args)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn(f"{name} must be a positive integer, not", result.stderr)
+        env = self.run_guard("fd-headroom", PARITY_MAX_INFLIGHT_FDS="0")
+        self.assertEqual(env.returncode, 2)
+        self.assertIn("PARITY_MAX_INFLIGHT_FDS must be a positive integer", env.stderr)
+
+    def test_a_positive_count_on_the_command_line_is_accepted(self) -> None:
+        self.assertEqual(self.run_guard("stuck-readers", "--max-queue", "1").returncode, 0)
 
     def test_bad_knobs_and_arguments_are_usage_errors(self) -> None:
         self.assertEqual(self.run_guard("check", PARITY_MAX_STUCK_QUEUE_BYTES="lots").returncode, 2)

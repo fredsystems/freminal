@@ -13207,6 +13207,8 @@ scheduled.
       `probe_within` and `process_backend`, and `IdleTickArming`.
     - The 156.12 done note's figure is corrected.
     - R14 uses `conv2::ConvUtil::approx_as` with no `allow`.
+    - **Gate (quiet, at `5418cfec`, covering C19 and C20):** every render-loop and
+      `hidden_sizing` row is within 5% of `before_156p2`.
 - **156.C21 — review findings in the parity harness (R7, R8, R9, R12).**
   - **R7:** `desktop_guard.py` accepts `--max 0` and `--max-queue 0`; require at least 1.
   - **R8:** the stuck-reader message must say that a socket with no visible owner can only
@@ -13215,6 +13217,19 @@ scheduled.
   - **R12:** `capture-steady.sh` must forward SIGTERM to the runner, or kill its process
     group, before `finalize` runs the after-run quiet check.
   - **Scheduled:** this task, before the final report.
+  - **Done (this commit).**
+    - **R7:** `--max` and `--max-queue` below 1 are usage errors.
+    - **R8:** an ownerless queue's refusal names `PARITY_MAX_STUCK_QUEUE_BYTES` as the only
+      way past.
+    - **R9:** fd headroom warns and skips for root and for `CAP_SYS_RESOURCE` (bit 24 of
+      `CapEff`).
+    - **R12:** the runner runs as a background job the script `wait`s for. Bash defers traps
+      during a foreground pipeline, so TERM had done nothing until the matrix finished.
+      `stop_runner` TERMs it, and the inhibitor's children, before `finalize` measures.
+      Ctrl-C is forwarded as TERM.
+    - **Tests:** 11 in `test_desktop_guard.py` and 2 in `test_unattended.py`. The 2 fail
+      against the pre-change script.
+    - `PROFILING.md` is updated.
 
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 

@@ -112,6 +112,10 @@ LIVE_PID_ARG=
 LIVE_SECONDS=${LIVE_DEFAULT_SECONDS}
 LIVE_PID=
 LIVE_PIDSTAT_PID=
+# The background job running the runner and its log `tee`, and the file the
+# runner's own pid is written to, while a pass is running (see run_runner).
+RUNNER_JOB=
+RUNNER_PID_FILE=
 HYPR_STATE=unavailable
 
 usage() {
@@ -1107,6 +1111,9 @@ finalize() {
 	local status=$?
 	trap - EXIT
 	set +e
+	# A runner still alive means the pass was interrupted; it must be gone
+	# before the after-run quiet check measures the machine.
+	stop_runner
 	# A pidstat still running means the reading was interrupted.
 	if [[ -n ${LIVE_PIDSTAT_PID} ]]; then
 		kill "${LIVE_PIDSTAT_PID}" 2>/dev/null
@@ -1169,6 +1176,60 @@ setup_idle_inhibitor() {
 	fi
 }
 
+# Run the runner command in "$@" with its output teed to runner.log, and return
+# its exit status.
+#
+# It runs as a background job that this shell waits for, not as a foreground
+# pipeline: bash defers a trap until a foreground pipeline ends, so a TERM would
+# otherwise change nothing until the whole matrix had finished. With `wait` the
+# trap runs at once and stop_runner can end the runner before anything else
+# measures the machine. The pid file holds the runner's own pid (the subshell
+# that `exec`s into it) because `$!` is the job that also owns `tee`.
+run_runner() {
+	local status
+	RUNNER_PID_FILE=${RAW_DIR}/runner.pid
+	rm -f "${RUNNER_PID_FILE}"
+	set +e
+	(
+		cd "${ROOT}"
+		(
+			printf '%s\n' "${BASHPID}" >"${RUNNER_PID_FILE}"
+			export FREMINAL_BIN="${FREMINAL_EXE}"
+			exec "$@"
+		) 2>&1 | tee "${RAW_DIR}/runner.log"
+		exit "${PIPESTATUS[0]}"
+	) &
+	RUNNER_JOB=$!
+	wait "${RUNNER_JOB}"
+	status=$?
+	RUNNER_JOB=
+	set -e
+	return "${status}"
+}
+
+# Ask a runner that is still alive to stop, and wait until it and its log `tee`
+# are gone. The runner's own TERM trap tears down its windows, so when this
+# returns nothing it started is still running. Does nothing when no pass is
+# running. (A Ctrl-C reaches this shell and the runner's process group alike,
+# but a background job ignores INT, so the INT trap forwards TERM too.)
+stop_runner() {
+	local job=${RUNNER_JOB} pid=
+	[[ -n ${job} ]] || return 0
+	RUNNER_JOB=
+	if [[ -r ${RUNNER_PID_FILE} ]]; then
+		pid=$(<"${RUNNER_PID_FILE}")
+	fi
+	# Before the runner wrote its pid there is only the job itself.
+	: "${pid:=${job}}"
+	# Behind an idle inhibitor the recorded process is the wrapper, which may
+	# not pass the signal on, so its children are asked to stop as well.
+	if [[ $(cat "/proc/${pid}/comm" 2>/dev/null) != run-matrix.sh ]]; then
+		pkill -TERM -P "${pid}" 2>/dev/null
+	fi
+	kill -TERM "${pid}" 2>/dev/null
+	wait "${job}" 2>/dev/null
+}
+
 run_steady() {
 	local status
 	local -a runner=("${SCRIPT_DIR}/run-matrix.sh" steady "${RAW_DIR}")
@@ -1180,13 +1241,8 @@ run_steady() {
 		log 'Starting run-matrix.sh steady. It asks you to authorise the matrix and for sudo once;'
 		log 'then leave every spawned window focused and untouched until it finishes.'
 	fi
-	set +e
-	(
-		cd "${ROOT}"
-		FREMINAL_BIN="${FREMINAL_EXE}" "${runner[@]}"
-	) 2>&1 | tee "${RAW_DIR}/runner.log"
-	status=${PIPESTATUS[0]}
-	set -e
+	status=0
+	run_runner "${runner[@]}" || status=$?
 	RUNNER_STATUS=${status}
 	PHASE=finished
 	return "${status}"
@@ -1206,13 +1262,8 @@ run_frame_times() {
 		log 'Starting run-matrix.sh frametimes. It asks you to authorise the run once;'
 		log 'then leave every spawned window focused and untouched until it finishes.'
 	fi
-	set +e
-	(
-		cd "${ROOT}"
-		FREMINAL_BIN="${FREMINAL_EXE}" "${runner[@]}"
-	) 2>&1 | tee "${RAW_DIR}/runner.log"
-	status=${PIPESTATUS[0]}
-	set -e
+	status=0
+	run_runner "${runner[@]}" || status=$?
 	RUNNER_STATUS=${status}
 	PHASE=finished
 	return "${status}"
@@ -1249,8 +1300,8 @@ main() {
 	: >"${CAPTURE_LOG}"
 	: >"${HEADER_FILE}"
 	trap finalize EXIT
-	trap 'exit 130' INT
-	trap 'exit 143' TERM
+	trap 'stop_runner; exit 130' INT
+	trap 'stop_runner; exit 143' TERM
 
 	note started_at "$(date --iso-8601=seconds)"
 	note mode "${MODE}"
