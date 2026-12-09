@@ -12398,6 +12398,37 @@ the two new hash-only rows:
   unchanged.
 - **Found:** a pre-existing damage gap, 156.C12.
 
+**Gate capture (2026-12-09, quiet).** Against `before_156p2`, every group is within 5% except
+`render_terminal_text_bursty` (+18%). The keyed shaping rows hold at -85% and -94%.
+
+The bursty check (maintainer, folded into this gate). Measured head (156.13) against the
+baseline binary (`7e2e1f8f`), alternated, full render-loop group; medians of
+`feed_data_bursty_5_rounds`:
+
+| How the group is run                                                           | baseline   | head (156.11 and later) |
+| ------------------------------------------------------------------------------ | ---------- | ----------------------- |
+| `cargo bench`, no baseline comparison (2 rounds)                               | 453-457 µs | 451-458 µs              |
+| binary run directly, with or without `--baseline-lenient` (3 rounds)           | 445-459 µs | 445-458 µs              |
+| bursty filter only, any mode                                                   | 445-455 µs | 443-462 µs              |
+| `cargo bench` with `--baseline before_156p2` / `--baseline-lenient` (3 rounds) | 452-455 µs | **534-548 µs**          |
+
+- **Only head shows the penalty,** and only when `cargo bench` runs the group in
+  baseline-comparison mode. In every other way of running the same binary, at the same
+  commit, it is at baseline. The gate history puts the step at 156.11 (`fdc1aea7`); the
+  156.10 and 156.19 gates read 443-451 µs.
+- **Production code is not the cause.** The measured path,
+  `TerminalEmulator::handle_incoming_data` in `freminal-terminal-emulator`, is unchanged since
+  the baseline. The only change below `freminal` is 156.10's read-only `scrollback_extent`
+  accessor and its tests. `bench_sustained_output_at_capacity`, which drives the same
+  emulator path, is flat in every gate.
+- **What 156.11 changed in the bench binary:** new bench rows and helpers in
+  `render_loop_bench.rs`. Together with Criterion's baseline loading, that changes the
+  process state the earlier allocation-heavy `iter_batched` bench runs in.
+- **Conclusion:** a bench-harness artefact of the 156.11 bench binary under
+  comparison-mode runs, not a product regression. Later gates read this row from alternated
+  runs of the binary directly (`CRITERION_HOME` set) instead of from `cargo bench`'s
+  comparison.
+
 #### 156.14 — P8: per-rect swap damage
 
 - **Scope:**
