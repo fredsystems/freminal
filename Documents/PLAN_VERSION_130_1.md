@@ -12571,6 +12571,17 @@ grid before first show. **Benchmarks:** `hidden_sizing` holds within 5%.
   `a_zoomed_hidden_tab_shown_for_the_first_time_is_not_resized`: after the switch, the live
   pass finds the grid and cell size already sent. Five mutation checks fail 2-7 tests each.
 
+**Gate capture (2026-12-09, quiet: PSI 0.53, 97% idle).** Against `before_156p2`:
+
+- **`hidden_sizing`:** `steady/16x4` -24%, `drag/16x4` -4%, `active_grid/4` -4%,
+  `follow_reflows` +4%.
+- **`steady/1x1`:** +6% in the Criterion run, +3-4.6% alternated against the baseline binary
+  (13.85-13.99 ns against 13.32-13.59 ns): inside the gate.
+- **`render_terminal_text_bursty`:** +1% in `cargo bench`'s comparison mode. The 156.11
+  in-group artefact is gone with this commit's bench-binary change, which supports the
+  harness explanation.
+- Everything else is within 5%.
+
 #### 156.17 — Final matched comparison (quiet slot)
 
 Scope: no source change. A release build of the Phase 2 head, then:
@@ -12790,6 +12801,7 @@ scheduled.
   - **Verification:** the reviewer checks the comment in 156.18.
   - **Scheduled:** fixed before 156.18's final review, whether or not another subtask touches
     `freminal-windowing`.
+  - **Done (2026-12-09):** the comment now names egui-winit's own PRIMARY support.
 - **156.C10 — `shape_visible` takes too many parameters.**
   - **Surface:** 156.11. It now has 10 parameters, behind an existing
     `#[allow(clippy::too_many_arguments)]`; `freminal-extend-or-extract` applies.

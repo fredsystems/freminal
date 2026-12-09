@@ -109,8 +109,10 @@ pub fn select_backend(
         DisplayProtocol::Other => ClipboardBackend::Platform,
         DisplayProtocol::Wayland => match probe() {
             outcome @ DataControlProbe::Offered => ClipboardBackend::DataControl(outcome),
-            // Data-control without PRIMARY would lose middle-click paste that
-            // smithay's primary-selection device provides, so it stays on smithay.
+            // Data-control without PRIMARY would lose egui-winit's own PRIMARY
+            // support (a selection settled in a chrome text field, and its read on a
+            // middle press), which smithay's primary-selection device provides, so it
+            // stays on smithay.
             outcome @ (DataControlProbe::OfferedWithoutPrimary
             | DataControlProbe::Absent
             | DataControlProbe::NoSeat
