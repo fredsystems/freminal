@@ -441,6 +441,12 @@ impl HiddenResizeScheduler {
         }
     }
 
+    /// Whether nothing is waiting or in flight, so a poll would dispatch
+    /// nothing, free no slot and ask for no wake.
+    pub(super) const fn is_idle(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// Number of panes sent a resize and not yet finished.
     pub(super) fn in_flight_len(&self) -> usize {
         self.entries
@@ -1090,6 +1096,33 @@ mod tests {
         assert!(!scheduler.is_pending(ids[1]));
         assert_eq!(scheduler.in_flight_len(), 0);
         assert_eq!(scheduler.waiting_len(), 0);
+    }
+
+    #[test]
+    fn a_scheduler_is_idle_exactly_when_nothing_waits_or_is_in_flight() {
+        let base = Instant::now();
+        let ids = panes(1);
+        let observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
+        let recency = TabRecency::default();
+        let mut scheduler = HiddenResizeScheduler::new();
+        assert!(scheduler.is_idle(), "a new scheduler tracks nothing");
+
+        scheduler.retarget(
+            base,
+            vec![target(tab(1), ids[0], grid(100, 30))],
+            RetargetUrgency::Settle,
+        );
+        assert!(!scheduler.is_idle(), "a waiting pane is work");
+
+        poll(&mut scheduler, 1, at(base, 1_000), &observed, &recency);
+        assert_eq!(scheduler.in_flight_len(), 1);
+        assert!(!scheduler.is_idle(), "a pane in flight is work");
+
+        scheduler.forget(ids[0]);
+        assert!(
+            scheduler.is_idle(),
+            "nothing is tracked once it is forgotten"
+        );
     }
 
     #[test]

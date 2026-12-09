@@ -311,6 +311,13 @@ impl HiddenSizing {
     /// application's other windows have in flight: the batch is shared, so
     /// this window may only fill what they leave free.
     ///
+    /// A window with one tab has no hidden pane, so when the scheduler also
+    /// has nothing waiting or in flight the frame has no work and returns at
+    /// once, before the recency, scheduler and layout steps. While any resize
+    /// is still tracked (the last hidden tab was just closed, say) the frame
+    /// runs in full, so the scheduler forgets the closed panes and frees their
+    /// slots; it is idle only after that.
+    ///
     /// Returns the instant the window must wake by itself, if any.
     pub(super) fn frame(
         &mut self,
@@ -320,6 +327,11 @@ impl HiddenSizing {
         cells: CellSizes<'_>,
         other_windows_in_flight: usize,
     ) -> Option<Instant> {
+        if tabs.tab_count() == 1 && self.scheduler.is_idle() {
+            self.forget_targets();
+            return None;
+        }
+
         let active_tab = tabs.active_tab().id;
         self.recency.shown(active_tab);
         self.scheduler.promote(active_tab);
@@ -375,6 +387,22 @@ impl HiddenSizing {
         match (step.next_wake, layout_wake) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
+        }
+    }
+
+    /// Drop what the last retarget recorded, as a window with no hidden pane
+    /// has no targets: the next frame that has hidden panes lays out as a
+    /// window's first does, waiting for a second frame with the same geometry
+    /// before it trusts the layout.
+    ///
+    /// Without this, the targets of tabs that have since closed, and the
+    /// geometry from before the window stopped running the layout step, would
+    /// be compared against when a tab opens later. The recency order is left
+    /// alone: it only ranks tabs, and ids of closed tabs are never reused.
+    fn forget_targets(&mut self) {
+        if !matches!(self.laid_out, HiddenLayoutState::NeverLaidOut) {
+            self.laid_out = HiddenLayoutState::NeverLaidOut;
+            self.cell_pass_px = None;
         }
     }
 
@@ -826,7 +854,7 @@ mod tests {
     use crate::gui::hidden_resize::{IN_FLIGHT_TIMEOUT, SETTLE_DELAY};
     use crate::gui::pane_grid::{tab_pane_grids, tab_pane_layout};
     use crate::gui::panes::{Pane, PaneIdGenerator, SplitDirection};
-    use crate::gui::test_support::window_of;
+    use crate::gui::test_support::{tab_with_input_rx, window_of};
 
     /// 10 × 20 logical pixels per cell, so a 800 × 600 rect is 80 × 30.
     const METRICS: PaneGridMetrics = PaneGridMetrics {
@@ -1064,6 +1092,21 @@ mod tests {
             self.receivers.push(rx);
             self.pane_ids.push(new_id);
             (new_id, self.receivers.len() - 1)
+        }
+
+        /// Open a tab of one pane after the last, keeping the first tab shown.
+        /// Returns the new tab's index in `receivers` and in tab order.
+        fn open_tab(&mut self) -> usize {
+            let index = self.receivers.len();
+            let mut ids = PaneIdGenerator::new(2000 + u64::try_from(index).unwrap());
+            let pane_id = ids.next_id();
+            let (tab, rx) =
+                tab_with_input_rx(TabId::offset(u64::try_from(index).unwrap()), pane_id);
+            self.tabs.add_tab(tab);
+            self.tabs.switch_to(0).unwrap();
+            self.receivers.push(rx);
+            self.pane_ids.push(pane_id);
+            index
         }
 
         fn pane_by_id_mut(&mut self, id: PaneId) -> &mut Pane {
@@ -1494,6 +1537,99 @@ mod tests {
         assert_eq!(f.frame(0, central(800.0)), None);
         assert!(f.drain().iter().all(|(i, _)| *i == 0));
         assert_eq!(f.sizing.scheduler.waiting_len(), 0);
+    }
+
+    #[test]
+    fn a_window_with_no_hidden_pane_and_no_work_skips_hidden_sizing() {
+        let mut f = Fixture::new(1, 8);
+        for ms in 0..4 {
+            assert_eq!(f.frame(ms, central(800.0)), None);
+        }
+
+        assert!(
+            !f.sizing.has_laid_out(),
+            "the layout step did not run, so nothing was recorded"
+        );
+        assert_eq!(
+            f.sizing.recency.rank(f.tabs.active_tab().id),
+            None,
+            "the recency step did not run"
+        );
+        assert!(f.sizing.scheduler.is_idle());
+    }
+
+    #[test]
+    fn closing_the_last_hidden_tab_drops_what_the_layout_step_recorded() {
+        let mut f = Fixture::new(2, 8);
+        f.run_to_idle(0, central(800.0));
+        assert!(f.sizing.has_laid_out());
+
+        f.tabs.close_tab(1).unwrap();
+        assert_eq!(f.frame(100, central(800.0)), None);
+
+        assert!(
+            !f.sizing.has_laid_out(),
+            "the closed tab's targets are not kept for a tab opened later"
+        );
+        assert_eq!(f.sizing.cell_pass_px, None);
+    }
+
+    #[test]
+    fn work_in_flight_when_the_last_hidden_tab_closes_is_released() {
+        let mut f = Fixture::new(3, 1);
+        f.pump(0, central(800.0));
+        f.pump(1, central(800.0));
+        assert_eq!(f.sizing.in_flight_len(), 1);
+        assert!(f.is_pending(2), "one more pane waits for the slot");
+
+        // Both hidden tabs close, the one in flight and the one waiting.
+        f.tabs.close_tab(2).unwrap();
+        f.tabs.close_tab(1).unwrap();
+        assert_eq!(f.tabs.tab_count(), 1);
+        f.drain();
+        f.frame(2, central(800.0));
+
+        assert_eq!(
+            f.sizing.in_flight_len(),
+            0,
+            "the closed pane's slot is free"
+        );
+        assert!(f.sizing.scheduler.is_idle(), "nothing is left tracked");
+
+        f.frame(3, central(800.0));
+        assert!(f.sizing.scheduler.is_idle());
+        assert_eq!(f.drain(), no_resizes());
+    }
+
+    #[test]
+    fn a_tab_opened_after_hidden_sizing_was_skipped_is_sized() {
+        let mut f = Fixture::new(1, 8);
+        for ms in 0..4 {
+            f.frame(ms, central(800.0));
+        }
+        assert!(!f.sizing.has_laid_out());
+
+        let opened = f.open_tab();
+        let (resized, _) = f.run_to_idle(10, central(800.0));
+
+        assert_eq!(resized, vec![(opened, (80, 30))]);
+        assert!(f.sizing.has_laid_out());
+        assert_eq!(f.last_sent(opened), (80, 30));
+    }
+
+    #[test]
+    fn a_tab_opened_after_the_last_hidden_tab_closed_is_sized() {
+        let mut f = Fixture::new(2, 8);
+        f.run_to_idle(0, central(800.0));
+        f.tabs.close_tab(1).unwrap();
+        for ms in 100..104 {
+            f.frame(ms, central(800.0));
+        }
+
+        let opened = f.open_tab();
+        let (resized, _) = f.run_to_idle(110, central(800.0));
+
+        assert_eq!(resized, vec![(opened, (80, 30))]);
     }
 
     #[test]

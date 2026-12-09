@@ -12816,6 +12816,9 @@ scheduled.
     `line_widths` and `row_keys`. The `allow` is gone. Two `too_many_lines` trips were fixed
     by extraction: `headless.rs` `shape_synthetic_grid`, and the test helper
     `assert_runs_match`. No behaviour change.
+  - **Gate (quiet, PSI 0.44):** every render-loop row is within 5% of the previous figures
+    (`cache_hit` -85%, `identical_redraw` -94%, `scroll_by_one_line` -32%,
+    `partial_dirty` -35%, the rest -5% to -1%). The `hidden_sizing` rows match 156.16.
 - **156.C11 — cold full-redraw shaping on slow CPUs.**
   - **Surface:** the laptop frame-times run (2026-12-09). On btop's full redraws, shaping
     takes up to 3.2 ms per full screen at 2.0 GHz, against 0.74 ms on the desktop. That puts
@@ -12867,6 +12870,20 @@ scheduled.
     - a test that work in flight when the last hidden tab closes still completes;
     - `steady/1x1` gated with alternated runs against the baseline binary.
   - **Scheduled:** its own small subtask right after 156.C10, before 156.C12 and 156.C13.
+  - **Done (2026-12-09).**
+    - **The skip:** `HiddenSizing::frame` returns at once when `tab_count() == 1` and
+      `HiddenResizeScheduler::is_idle()`. Only panes of non-active tabs are hidden, so one
+      tab means no hidden pane.
+    - **Reset on the skip path:** `forget_targets` resets the stored layout, so a tab opened
+      later is sized from scratch.
+    - **Last hidden tab closing with work tracked:** the scheduler is not idle, so the full
+      path runs until the work is released.
+    - **Test edit outside the stated scope:** `layout_ops.rs`
+      `a_runtime_layout_load_resets_the_windows_hidden_sizing` now uses a two-tab window,
+      because the one-tab recording it asserted is skipped by design.
+    - **Tests:** 6 new, and four mutations fail them.
+    - **Alternated against 156.C10:** `steady/1x1` 13.9 ns down to 3.58 ns (-74%); the
+      multi-tab IDs are unchanged within noise.
 - **156.C7 — `cargo deny` advisories against `serde_json` 1.0.154.**
   - **Surface:** the 156.19 verification (2026-12-09). `cargo deny check advisories` reports
     RUSTSEC-2026-0649, -0650 and -0659 against `serde_json` 1.0.154.

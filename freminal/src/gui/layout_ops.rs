@@ -1237,7 +1237,9 @@ mod spawn_site_tests {
         use crate::gui::pane_grid::PaneGridMetrics;
         use freminal_common::geometry::{Rect, point};
 
-        let mut gui = gui_started_with_hold_and_a_command();
+        // Two tabs: a window with no hidden pane runs no hidden-pane sizing,
+        // so only this one records a frame.
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[2]);
         {
             let win = gui
                 .windows
