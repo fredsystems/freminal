@@ -12373,6 +12373,27 @@ Scope: no source change. A release build of the Phase 2 head, then:
 Recorded in the plan: per workload, CPU, wakes per update and frames per second. The laptop
 capture is optional, at the maintainer's choice. Needs the orchestrator's GO.
 
+**Addition (maintainer, 2026-12-09): per-phase frame-time breakdown.**
+
+- **Build and setting:** the `frame-profiling` feature, at 144 Hz.
+- **Scenarios:**
+  - btop;
+  - scrolling a large scrollback, by keyboard and, if the harness can drive it, by mouse
+    wheel;
+  - a spinner;
+  - typing;
+  - an output flood.
+- **What is reported:** median and p99 for each phase (snapshot load, shaping, vertex build,
+  egui pass, GL submit, swap) and for the total frame time.
+- **Flags:** any single frame or operation over 1 ms, with its phase.
+- **Scope:** recorded in the plan and not chased here. Anything slow goes to the maintainer
+  to schedule: this version, v0.13.2, or `FUTURE_PLANS.md` B.19 (the over-1 ms hitch hunt).
+- **Before the run:** check that the existing frame-profiling counters cover each phase as
+  named. Where they do not, add the counter in 156.17's preparation (feature-gated, no
+  default-build change) and say so.
+- **Windows:** it opens windows, so lan-mouse and 1Password must be stopped first, as for
+  every window run.
+
 #### 156.18 — Final review
 
 A `reviewer` pass over the whole branch diff against this section. Every finding is fixed or
