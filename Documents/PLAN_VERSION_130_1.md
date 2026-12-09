@@ -12464,6 +12464,16 @@ scheduled.
     - a config option, since some users disable select-to-copy;
     - tests and a `config_example.toml` entry (`freminal-config-options`).
   - **Scheduled:** Task 161 (PRIMARY Selection, v0.13.2), which depends on Task 160.
+- **156.C9 — stale reason in a clipboard source comment.**
+  - **Surface:** the 156.19 PRIMARY correction (2026-12-09).
+  - **Problem:** `freminal-windowing/src/clipboard_backend.rs:112` says that data-control
+    without PRIMARY "would lose middle-click paste that smithay's primary-selection device
+    provides". Terminal PRIMARY was never implemented (156.C8, Task 161), so what smithay
+    keeps there is egui-winit's own PRIMARY support for chrome text fields.
+  - **Fix:** a one-line comment correction. Behaviour is unchanged.
+  - **Verification:** the reviewer checks the comment in 156.18.
+  - **Scheduled:** fixed before 156.18's final review, whether or not another subtask touches
+    `freminal-windowing`.
 - **156.C7 — `cargo deny` advisories against `serde_json` 1.0.154.**
   - **Surface:** the 156.19 verification (2026-12-09). `cargo deny check advisories` reports
     RUSTSEC-2026-0649, -0650 and -0659 against `serde_json` 1.0.154.
