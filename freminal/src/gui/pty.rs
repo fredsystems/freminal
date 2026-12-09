@@ -313,7 +313,8 @@ impl EchoTransition {
 /// also drained no window commands or events and saw no echo change. The
 /// snapshot is stored either way, so the frame that shows the pane later loads
 /// the latest one. Time-driven snapshot changes are not decided here:
-/// [`effective_repaint_request`] still wakes for them.
+/// [`effective_repaint_request`] runs first and turns them into a definite
+/// request, which this function leaves alone.
 const fn resolve_pty_output_wake(
     requested: RepaintRequest,
     visibility: PaneVisibility,
@@ -357,15 +358,21 @@ impl TimeDrivenState {
 /// gets one if the build changed time-driven state (`before` differs from
 /// `after`), because the GUI would otherwise keep showing the old frame until
 /// unrelated activity. A caller that asked for a wake always gets it.
+///
+/// A [`RepaintRequest::PtyOutput`] that the build did not upgrade stays
+/// `PtyOutput`: it is still conditional on the pane's visibility, which is read
+/// only after the snapshot is stored (see [`publish_then_resolve_wake`]).
 fn effective_repaint_request(
     requested: RepaintRequest,
     before: &TimeDrivenState,
     after: &TimeDrivenState,
 ) -> RepaintRequest {
     match requested {
-        // An unresolved `PtyOutput` wakes: the safe answer.
-        RepaintRequest::Requested | RepaintRequest::PtyOutput => RepaintRequest::Requested,
-        RepaintRequest::NotRequested if before != after => RepaintRequest::Requested,
+        RepaintRequest::Requested => RepaintRequest::Requested,
+        RepaintRequest::PtyOutput | RepaintRequest::NotRequested if before != after => {
+            RepaintRequest::Requested
+        }
+        RepaintRequest::PtyOutput => RepaintRequest::PtyOutput,
         RepaintRequest::NotRequested => RepaintRequest::NotRequested,
     }
 }
@@ -402,8 +409,10 @@ impl PtyOutputWake {
     }
 }
 
-/// Build a snapshot, publish it, and return whether the GUI must be woken for
-/// it (see [`effective_repaint_request`]).
+/// Build a snapshot, publish it, and return the wake the publish asks for (see
+/// [`effective_repaint_request`]). A [`RepaintRequest::PtyOutput`] comes back
+/// unresolved unless the build upgraded it; resolve it with
+/// [`publish_then_resolve_wake`], never before the snapshot is stored.
 fn publish_snapshot(
     emulator: &mut TerminalEmulator,
     arc_swap: &ArcSwap<TerminalSnapshot>,
@@ -413,6 +422,26 @@ fn publish_snapshot(
     let snap = emulator.build_snapshot();
     arc_swap.store(Arc::new(snap));
     effective_repaint_request(requested, &before, &TimeDrivenState::capture(emulator))
+}
+
+/// Publish the snapshot, then let `resolve` settle any conditional wake.
+///
+/// The order is the consumer's half of the handshake described in
+/// [`super::pane_visibility`]: `resolve` reads the pane's visibility, and it
+/// must do so after the new snapshot is stored. Read first, a pane that is
+/// `Hidden` at the read but shown by a frame that loads the old snapshot just
+/// before the store would keep the old content with no wake pending.
+///
+/// Only a [`RepaintRequest::PtyOutput`] is conditional. A definite request, and
+/// one the build itself upgraded (synchronized-update resume, progress expiry),
+/// reaches `resolve` as `Requested` and keeps its wake.
+fn publish_then_resolve_wake(
+    emulator: &mut TerminalEmulator,
+    arc_swap: &ArcSwap<TerminalSnapshot>,
+    requested: RepaintRequest,
+    resolve: impl FnOnce(RepaintRequest) -> RepaintRequest,
+) -> RepaintRequest {
+    resolve(publish_snapshot(emulator, arc_swap, requested))
 }
 
 /// Whether the scrollback compaction/compression backlog still has work, which
@@ -1629,14 +1658,16 @@ fn spawn_pty_consumer_thread(
                 };
                 forward_command_events(events, recording_pane_id, &command_event_tx);
 
-                // Only a PTY-output wake is conditional on the pane being on
-                // screen; every other request is already definite.
-                let request_repaint = output_wake.resolve(request_repaint, drained);
-
                 // A `NotRequested` caller is still woken when the build itself
                 // resumed synchronized updates or expired progress: those change
-                // what the GUI draws with no input to announce them.
-                let request_repaint = publish_snapshot(emulator, arc_swap, request_repaint);
+                // what the GUI draws with no input to announce them. Only a
+                // PTY-output wake is conditional on the pane being on screen,
+                // and that is decided after the snapshot is stored, never
+                // before: see `publish_then_resolve_wake`.
+                let request_repaint =
+                    publish_then_resolve_wake(emulator, arc_swap, request_repaint, |published| {
+                        output_wake.resolve(published, drained)
+                    });
 
                 if request_repaint == RepaintRequest::Requested
                     && let Some((proxy, wid)) = repaint_handle.get()
@@ -4517,27 +4548,109 @@ mod tests {
         assert!(input_event_needs_repaint(&resize(80)));
     }
 
-    /// A hidden pane's request still wakes when the snapshot build changed
-    /// time-driven state: the visibility decision runs before, and does not
-    /// replace, the time-driven one.
+    /// A hidden pane's output still wakes when the snapshot build changed
+    /// time-driven state: the build upgrades the request to a definite one
+    /// before the visibility decision runs, and that decision leaves it alone.
     #[test]
     fn hidden_pane_output_still_wakes_for_a_time_driven_change() {
         let before = time_state(SynchronizedUpdates::DontDraw, ProgressUpdate::Clear);
         let after = time_state(SynchronizedUpdates::Draw, ProgressUpdate::Clear);
-        let resolved = resolve_pty_output_wake(
-            RepaintRequest::PtyOutput,
-            PaneVisibility::Hidden,
-            DrainedOutput::Absent,
-            EchoTransition::Unchanged,
-        );
+        let hidden_quiet = |published| {
+            resolve_pty_output_wake(
+                published,
+                PaneVisibility::Hidden,
+                DrainedOutput::Absent,
+                EchoTransition::Unchanged,
+            )
+        };
         assert_eq!(
-            effective_repaint_request(resolved, &before, &after),
+            hidden_quiet(effective_repaint_request(
+                RepaintRequest::PtyOutput,
+                &before,
+                &after
+            )),
             RepaintRequest::Requested
         );
         assert_eq!(
-            effective_repaint_request(resolved, &before, &before.clone()),
+            hidden_quiet(effective_repaint_request(
+                RepaintRequest::PtyOutput,
+                &before,
+                &before.clone()
+            )),
             RepaintRequest::NotRequested
         );
+    }
+
+    /// The snapshot is stored before the consumer reads the pane's visibility.
+    /// Read first, a frame that shows the pane could load the old snapshot
+    /// between the read and the store and nothing would wake it for the new
+    /// one.
+    #[test]
+    fn the_visibility_decision_runs_after_the_snapshot_is_stored() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
+        assert!(!visible_text(&arc_swap.load()).contains("published"));
+        emu.handle_incoming_data(b"published");
+
+        let mut stored_when_resolved = None;
+        let request = publish_then_resolve_wake(
+            &mut emu,
+            &arc_swap,
+            RepaintRequest::PtyOutput,
+            |published| {
+                stored_when_resolved = Some(visible_text(&arc_swap.load()).contains("published"));
+                resolve_pty_output_wake(
+                    published,
+                    PaneVisibility::Hidden,
+                    DrainedOutput::Absent,
+                    EchoTransition::Unchanged,
+                )
+            },
+        );
+
+        assert_eq!(
+            stored_when_resolved,
+            Some(true),
+            "the new snapshot must already be stored when visibility is read"
+        );
+        assert_eq!(request, RepaintRequest::NotRequested);
+    }
+
+    /// Resolving after the publish keeps the wakes `publish_snapshot` itself
+    /// upgrades: a hidden pane whose synchronized update timed out and resumed
+    /// drawing is woken, and the resolver is handed a definite request.
+    #[test]
+    fn a_wake_upgraded_by_the_publish_survives_a_hidden_pane() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[?2026hhello");
+        let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
+        let hidden_quiet = |published| {
+            resolve_pty_output_wake(
+                published,
+                PaneVisibility::Hidden,
+                DrainedOutput::Absent,
+                EchoTransition::Unchanged,
+            )
+        };
+
+        // Starts the clock: nothing has expired, so a hidden pane stays quiet.
+        let request =
+            publish_then_resolve_wake(&mut emu, &arc_swap, RepaintRequest::PtyOutput, hidden_quiet);
+        assert_eq!(request, RepaintRequest::NotRequested);
+
+        emu.backdate_time_driven_clocks(MS_200 + MS_50);
+        let mut handed_to_resolver = None;
+        let request = publish_then_resolve_wake(
+            &mut emu,
+            &arc_swap,
+            RepaintRequest::PtyOutput,
+            |published| {
+                handed_to_resolver = Some(published);
+                hidden_quiet(published)
+            },
+        );
+        assert_eq!(handed_to_resolver, Some(RepaintRequest::Requested));
+        assert_eq!(request, RepaintRequest::Requested);
     }
 
     /// The consumer's resolver reads the shared handle and the live echo flag,
@@ -4554,7 +4667,7 @@ mod tests {
         // A shown pane wakes.
         assert_eq!(output(&wake), RepaintRequest::Requested);
 
-        visibility.set(PaneVisibility::Hidden);
+        let _ = visibility.set(PaneVisibility::Hidden);
         assert_eq!(output(&wake), RepaintRequest::NotRequested, "unchanged");
 
         echo_off.store(true, Ordering::Relaxed);
@@ -4594,13 +4707,14 @@ mod tests {
         );
     }
 
-    /// An unresolved `PtyOutput` wakes rather than going quiet.
+    /// A `PtyOutput` the build did not upgrade stays pending for the
+    /// visibility decision rather than being settled early.
     #[test]
-    fn an_unresolved_pty_output_request_wakes() {
+    fn an_unchanged_pty_output_request_stays_pending() {
         let state = time_state(SynchronizedUpdates::Draw, ProgressUpdate::Clear);
         assert_eq!(
             effective_repaint_request(RepaintRequest::PtyOutput, &state, &state),
-            RepaintRequest::Requested
+            RepaintRequest::PtyOutput
         );
     }
 
@@ -4610,13 +4724,13 @@ mod tests {
     #[test]
     fn a_hidden_pane_still_publishes_every_snapshot_and_a_shown_pane_resumes() {
         let h = exit_harness(PaneExitPolicy::Close);
-        h.visibility.set(PaneVisibility::Hidden);
+        let _ = h.visibility.set(PaneVisibility::Hidden);
 
         h.pty_read_tx.send(pty_read("hidden")).unwrap();
         let snap = wait_for_snapshot(&h, |s| visible_text(s).contains("hidden"));
         assert!(visible_text(&snap).contains("hidden"));
 
-        h.visibility.set(PaneVisibility::Shown);
+        let _ = h.visibility.set(PaneVisibility::Shown);
         h.pty_read_tx.send(pty_read("shown")).unwrap();
         let snap = wait_for_snapshot(&h, |s| visible_text(s).contains("shown"));
         assert!(

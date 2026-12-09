@@ -11,17 +11,32 @@
 //! whole egui pass and resolves to nothing. The consumer therefore needs to know
 //! whether its pane is on screen, without asking the GUI.
 //!
-//! [`PaneVisibilityHandle`] is the shared cell: the GUI writes it once per
-//! frame ([`sync`]) and the consumer reads it when it publishes. The value is
-//! only a scheduling hint. A stale `Shown` costs one frame that the old
-//! behaviour would have run anyway; a stale `Hidden` is corrected by the frame
-//! that follows the tab switch, which loads the latest snapshot whatever woke
-//! it. Nothing else is published through the cell, so `Relaxed` ordering is
-//! sufficient on both sides.
+//! [`PaneVisibilityHandle`] is the shared cell: the GUI writes it ([`sync`])
+//! and the consumer reads it when it publishes. A stale `Shown` costs one frame
+//! that the old behaviour would have run anyway. A stale `Hidden` would lose a
+//! repaint, so the two sides run a store-then-load handshake over two
+//! variables: the visibility cell and the pane's snapshot cell.
+//!
+//! - The consumer stores the new snapshot, and only then loads the visibility.
+//!   It reads `Hidden` only to skip the wake for plain output.
+//! - The GUI stores `Shown`, and only then loads the snapshot it draws. It does
+//!   so before the pane loop (after anything that can change the active tab
+//!   earlier in the frame), and again at the end of the frame for a tab
+//!   switched during it; a change at the end asks for a follow-up frame whose
+//!   load comes after the store.
+//!
+//! Both variables are accessed with `SeqCst` (the snapshot cell's `store` and
+//! `load` are `SeqCst` too), so they sit in one total order. If the consumer's
+//! load reads `Hidden`, the GUI's `Shown` store comes after that load, so the
+//! consumer's snapshot store came before the GUI's snapshot load and the GUI
+//! sees the new snapshot. Otherwise the consumer reads `Shown` and wakes. With
+//! weaker orderings both sides could miss the other's write and the frame would
+//! draw the old snapshot with no wake pending.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use super::follow_up_frame::FollowUpFrame;
 use super::tabs::TabManager;
 
 /// Whether a pane's tab is the one its window is showing.
@@ -69,15 +84,21 @@ impl PaneVisibilityHandle {
         Self(Arc::new(AtomicU8::new(visibility.to_raw())))
     }
 
-    /// Record the pane's visibility.
-    pub fn set(&self, visibility: PaneVisibility) {
-        self.0.store(visibility.to_raw(), Ordering::Relaxed);
+    /// Record the pane's visibility and return the one it replaces.
+    ///
+    /// `SeqCst`: the store half of the handshake described in the module doc.
+    #[must_use]
+    pub fn set(&self, visibility: PaneVisibility) -> PaneVisibility {
+        PaneVisibility::from_raw(self.0.swap(visibility.to_raw(), Ordering::SeqCst))
     }
 
     /// The pane's most recently recorded visibility.
+    ///
+    /// `SeqCst`: the load half of the handshake described in the module doc.
+    /// Call it only after the snapshot it is deciding a wake for is stored.
     #[must_use]
     pub fn get(&self) -> PaneVisibility {
-        PaneVisibility::from_raw(self.0.load(Ordering::Relaxed))
+        PaneVisibility::from_raw(self.0.load(Ordering::SeqCst))
     }
 }
 
@@ -87,14 +108,29 @@ impl Default for PaneVisibilityHandle {
     }
 }
 
+/// Whether a [`sync`] turned any pane from `Hidden` to `Shown`.
+///
+/// A pane that was `Hidden` may have had a publish whose wake was skipped. The
+/// frame that follows the change must therefore load its snapshot after the
+/// change was recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncOutcome {
+    /// At least one pane went from `Hidden` to `Shown`.
+    PaneRevealed,
+    /// No pane went from `Hidden` to `Shown`.
+    NothingRevealed,
+}
+
 /// Record every pane's visibility from the tab layout: the active tab's panes
 /// are `Shown` and every other tab's are `Hidden`.
 ///
 /// Panes of the active tab that the frame does not draw (those behind a zoomed
 /// pane) stay `Shown`: they are only a tab away from being visible and the
 /// distinction buys nothing.
-pub fn sync(tabs: &TabManager) {
+#[must_use]
+pub fn sync(tabs: &TabManager) -> SyncOutcome {
     let active = tabs.active_index();
+    let mut outcome = SyncOutcome::NothingRevealed;
     for (index, tab) in tabs.iter().enumerate() {
         let visibility = if index == active {
             PaneVisibility::Shown
@@ -103,9 +139,26 @@ pub fn sync(tabs: &TabManager) {
         };
         if let Ok(panes) = tab.pane_tree.iter_panes() {
             for pane in panes {
-                pane.visibility.set(visibility);
+                let previous = pane.visibility.set(visibility);
+                if (previous, visibility) == (PaneVisibility::Hidden, PaneVisibility::Shown) {
+                    outcome = SyncOutcome::PaneRevealed;
+                }
             }
         }
+    }
+    outcome
+}
+
+/// [`sync`], and owe the window a follow-up frame when a pane was revealed.
+///
+/// A revealed pane may have published while it was `Hidden`, with no wake. A
+/// sync that runs after the frame's snapshot load (a tab switched later in the
+/// frame) cannot show that publish in this frame; the follow-up frame's load
+/// comes after the store and does. A sync before the load needs no frame, but
+/// asking for one costs a single extra frame, only when a tab was revealed.
+pub(super) fn sync_and_owe_follow_up(tabs: &TabManager, follow_up: &mut FollowUpFrame) {
+    if sync(tabs) == SyncOutcome::PaneRevealed {
+        follow_up.request();
     }
 }
 
@@ -138,9 +191,9 @@ mod tests {
     fn a_handle_round_trips_both_states_and_clones_share_the_cell() {
         let handle = PaneVisibilityHandle::default();
         let other = handle.clone();
-        handle.set(PaneVisibility::Hidden);
+        let _ = handle.set(PaneVisibility::Hidden);
         assert_eq!(other.get(), PaneVisibility::Hidden);
-        other.set(PaneVisibility::Shown);
+        let _ = other.set(PaneVisibility::Shown);
         assert_eq!(handle.get(), PaneVisibility::Shown);
     }
 
@@ -156,7 +209,7 @@ mod tests {
         tabs.add_tab(tab(2));
         tabs.switch_to(1).expect("tab 1 exists");
 
-        sync(&tabs);
+        let _ = sync(&tabs);
 
         assert_eq!(visibility_of(&tabs, 0), PaneVisibility::Hidden);
         assert_eq!(visibility_of(&tabs, 1), PaneVisibility::Shown);
@@ -167,14 +220,88 @@ mod tests {
     fn sync_after_a_tab_switch_moves_the_shown_tab() {
         let mut tabs = TabManager::new(tab(0));
         tabs.add_tab(tab(1));
-        sync(&tabs);
+        let _ = sync(&tabs);
         assert_eq!(visibility_of(&tabs, 0), PaneVisibility::Hidden);
         assert_eq!(visibility_of(&tabs, 1), PaneVisibility::Shown);
 
         tabs.switch_to(0).expect("tab 0 exists");
-        sync(&tabs);
+        let _ = sync(&tabs);
 
         assert_eq!(visibility_of(&tabs, 0), PaneVisibility::Shown);
         assert_eq!(visibility_of(&tabs, 1), PaneVisibility::Hidden);
+    }
+
+    /// A frame owes a follow-up exactly when a sync revealed a pane: that is a
+    /// request after a switch to a hidden tab, and none for a steady frame.
+    #[test]
+    fn a_follow_up_is_owed_only_when_a_pane_is_revealed() {
+        let mut tabs = TabManager::new(tab(0));
+        tabs.add_tab(tab(1));
+        let mut follow_up = FollowUpFrame::default();
+
+        sync_and_owe_follow_up(&tabs, &mut follow_up);
+        assert_eq!(
+            follow_up,
+            FollowUpFrame::NotNeeded,
+            "hiding the background tab owes nothing"
+        );
+        sync_and_owe_follow_up(&tabs, &mut follow_up);
+        assert_eq!(
+            follow_up,
+            FollowUpFrame::NotNeeded,
+            "a steady frame owes nothing"
+        );
+
+        tabs.switch_to(0).expect("tab 0 exists");
+        sync_and_owe_follow_up(&tabs, &mut follow_up);
+        assert_eq!(
+            follow_up,
+            FollowUpFrame::Needed,
+            "switching to a hidden tab owes the frame that loads its snapshot"
+        );
+    }
+
+    /// `set` reports the state it replaces, which is what `sync` reads to tell
+    /// a pane that was revealed from one that was already shown.
+    #[test]
+    fn set_returns_the_previous_visibility() {
+        let handle = PaneVisibilityHandle::default();
+        assert_eq!(handle.set(PaneVisibility::Hidden), PaneVisibility::Shown);
+        assert_eq!(handle.set(PaneVisibility::Hidden), PaneVisibility::Hidden);
+        assert_eq!(handle.set(PaneVisibility::Shown), PaneVisibility::Hidden);
+    }
+
+    /// Only a `Hidden` -> `Shown` change is reported: the first sync (panes
+    /// start `Shown`, a background tab goes `Hidden`) and a repeat sync reveal
+    /// nothing, and hiding a tab is not a reveal.
+    #[test]
+    fn sync_reports_a_pane_revealed_only_for_hidden_to_shown() {
+        let mut tabs = TabManager::new(tab(0));
+        tabs.add_tab(tab(1));
+        tabs.switch_to(0).expect("tab 0 exists");
+
+        assert_eq!(
+            sync(&tabs),
+            SyncOutcome::NothingRevealed,
+            "tab 1 going Hidden is not a reveal"
+        );
+        assert_eq!(
+            sync(&tabs),
+            SyncOutcome::NothingRevealed,
+            "a repeat sync changes nothing"
+        );
+
+        tabs.switch_to(1).expect("tab 1 exists");
+        assert_eq!(
+            sync(&tabs),
+            SyncOutcome::PaneRevealed,
+            "switching to a hidden tab reveals its panes"
+        );
+        assert_eq!(visibility_of(&tabs, 1), PaneVisibility::Shown);
+        assert_eq!(
+            sync(&tabs),
+            SyncOutcome::NothingRevealed,
+            "once recorded, the tab is not revealed again"
+        );
     }
 }

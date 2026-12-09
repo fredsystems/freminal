@@ -2220,6 +2220,15 @@ impl freminal_windowing::App for FreminalGui {
             }
         }
 
+        // Record which panes are in the shown tab before any snapshot is
+        // loaded for drawing. Closing the active tab above can reveal a tab that
+        // was hidden, and a hidden pane's consumer may have published without a
+        // wake; storing `Shown` first means either it wakes now or the load
+        // below sees what it published (see `pane_visibility`). A tab switched
+        // after this point is covered by the sync before the pane loop, or by
+        // the one at the end of the frame.
+        pane_visibility::sync_and_owe_follow_up(&win.tabs, &mut win.follow_up);
+
         // Load the latest snapshot from the PTY thread — no lock, single atomic load.
         let (snap, pane_scroll_offset) = {
             let Some(active_pane_ref) = win.tabs.active_tab_mut().active_pane_mut() else {
@@ -2553,6 +2562,12 @@ impl freminal_windowing::App for FreminalGui {
             ) {
                 win.follow_up.request();
             }
+
+            // The menu bar and tab bar above can switch the active tab, and
+            // the loop below loads the snapshot of every pane it draws. Record
+            // the new tab's panes as `Shown` first, so a publish that skipped
+            // its wake while they were `Hidden` is seen by those loads.
+            pane_visibility::sync_and_owe_follow_up(&win.tabs, &mut win.follow_up);
 
             // ── Multi-pane rendering loop ────────────────────────────
             //
@@ -4699,8 +4714,10 @@ impl freminal_windowing::App for FreminalGui {
 
         // Record which panes are in the shown tab, now that every tab switch
         // this frame has been made: the PTY consumer threads read it to skip
-        // the wake for plain output from a background tab.
-        pane_visibility::sync(&win.tabs);
+        // the wake for plain output from a background tab. A tab revealed by a
+        // switch after the frame's snapshot load owes a follow-up frame, whose
+        // load comes after this store.
+        pane_visibility::sync_and_owe_follow_up(&win.tabs, &mut win.follow_up);
 
         // Reinsert per-window state before returning.
         self.windows.insert(window_id, win);
@@ -5150,6 +5167,11 @@ impl FreminalGui {
 
         let outcome = process_dead_panes(&mut win, &self.recording_swap);
         if outcome == DeadPaneOutcome::Continue {
+            // Closing the active tab makes another one the shown tab. Record
+            // it, so the panes it reveals wake the window for their output
+            // again and the frame that finally draws it is owed.
+            pane_visibility::sync_and_owe_follow_up(&win.tabs, &mut win.follow_up);
+
             if let Some(facts) = win.last_viewport_facts.as_mut() {
                 let (cell_w, cell_h) = win.terminal_widget.cell_size();
                 let (events, effects) = drain_window_commands_without_frame(
@@ -8189,6 +8211,7 @@ mod frameless_pass_tests {
         CellPixels, DeadPaneOutcome, ViewportMemory, WindowFocus, drain_frame_window_commands,
     };
     use crate::gui::osc99::WindowMinimized;
+    use crate::gui::pane_visibility::{self, PaneVisibility};
     use crate::gui::panes::{PaneId, PaneLife};
     use crate::gui::pty::CommandFinishedEvent;
     use crate::gui::test_support::{
@@ -8842,6 +8865,45 @@ mod frameless_pass_tests {
             panic!("window {WINDOW} exists");
         };
         assert_eq!(win.follow_up, FollowUpFrame::NotNeeded);
+    }
+
+    /// The visibility of the first pane of tab `index` of window 1.
+    fn tab_visibility(gui: &FreminalGui, index: usize) -> PaneVisibility {
+        gui.windows
+            .get(&window_id(WINDOW))
+            .and_then(|win| win.tabs.iter().nth(index))
+            .and_then(|tab| tab.active_pane())
+            .map_or_else(
+                || panic!("tab {index} of window {WINDOW} has a pane"),
+                |pane| pane.visibility.get(),
+            )
+    }
+
+    /// Closing the active tab makes a hidden tab the shown one. Its panes must
+    /// be recorded `Shown` by the pass that closed the tab, not at the end of a
+    /// later frame: a publish that skipped its wake while they were `Hidden`
+    /// is otherwise only seen by a frame that nothing asks for.
+    #[test]
+    fn closing_the_active_tab_marks_the_revealed_tab_shown() {
+        let (mut gui, mut panes) = gui_with_windows(&Config::default(), &[2]);
+        let window_panes = panes.remove(0);
+        let [(_background_pane, _bg_rx), (active_pane, _active_rx)] = &window_panes[..] else {
+            panic!("window {WINDOW} has two tabs of one pane");
+        };
+        // Tab 1 is the active tab, tab 0 is in the background.
+        let _ = pane_visibility::sync(&gui.windows[&window_id(WINDOW)].tabs);
+        assert_eq!(tab_visibility(&gui, 0), PaneVisibility::Hidden);
+        assert_eq!(tab_visibility(&gui, 1), PaneVisibility::Shown);
+
+        pane_mut(&mut gui, window_id(WINDOW), *active_pane).life = PaneLife::CloseRequested;
+        let outcome = pass(&mut gui, None, &RecordingSink::default());
+
+        assert_eq!(outcome, DeadPaneOutcome::Continue);
+        assert_eq!(
+            tab_visibility(&gui, 0),
+            PaneVisibility::Shown,
+            "the revealed tab's pane is shown before any frame loads its snapshot"
+        );
     }
 
     #[test]
