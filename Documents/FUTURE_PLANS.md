@@ -347,6 +347,22 @@ state. **Trigger:** a user report of a wrong echo state that persists until the 
 
 ---
 
+### B.19 — Hitch Hunt: Operations Over 1 ms
+
+**Severity: Low** | **Reference: Task 156 (maintainer, 2026-12-09)**
+
+Task 156 measured steady per-frame cost; the hitches a user feels are single operations that take
+more than 1 ms on the GUI thread or delay the next frame: a width-changing reflow at full
+scrollback, a large paste, a font or size change (atlas rebuild and placement rescale), loading a
+layout, the first frame of a new tab or pane (GL programs and atlas built lazily), session
+restore, opening the Settings window, a big kitty image upload. Profile each (the
+`frame-profiling` feature, `perf` with frame-pointer builds as in Task 156), list every one over
+1 ms with its cause, and rank them. Task 156.17's per-phase frame-time breakdown is the starting
+point. **Trigger:** maintainer request, or a reported hitch. **Scope:** Medium (investigation);
+fixes are scheduled per finding into a version, or left here.
+
+---
+
 ### A.2 — Split Panes
 
 **Status: Subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.**
