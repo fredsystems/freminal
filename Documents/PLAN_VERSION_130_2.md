@@ -22,6 +22,7 @@ multiple cursors. Every task is an enriched stub, decomposed at activation.
 | 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned | 129; maintainer decision |
 | 160 | Shared Main-Thread Clipboard          | v0.13.2   | M     | Planned | 156 (hybrid clipboard)   |
 | 161 | PRIMARY Selection                     | v0.13.2   | M     | Planned | 160                      |
+| 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Planned | 156                      |
 
 ---
 
@@ -247,3 +248,24 @@ shared clipboard if that lands first (one clipboard object owns both selections)
 **Verification.** Unit tests for the selection-to-PRIMARY and middle-click paths; the manual
 checklist from Task 156 (select in freminal then `wl-paste --primary`; select elsewhere then
 middle-click into freminal; with mouse reporting on and off) on Hyprland, GNOME and KDE.
+
+## Task 162 — Full-redraw shaping cost on slow CPUs (stub, v0.13.2)
+
+**Goal.** A frame that reshapes most of the screen fits comfortably in a 144 Hz frame budget
+(6.94 ms, target under 4 ms) on slow hardware. Added on 2026-12-09 (maintainer decision) from
+Task 156's frame-time measurement.
+
+**Finding (Task 156, laptop run).** On a Ryzen AI 7 PRO 360 (Radeon 880M) on battery in
+power-saver with the CPU capped at 2.0 GHz, scrolling, output floods and typing stayed at
+1–2 ms per frame at p99, but btop's full-screen redraws took up to 5.2 ms, with shaping up to
+3.2 ms of it (0.74 ms on the 9950X desktop). Task 156's P5 made unchanged lines nearly free;
+lines whose content changed still go through full shaping, so a program that redraws the whole
+screen every frame pays this every frame.
+
+**Approach (decided at activation, from a profile).** Profile cold shaping per line on a
+full-screen redraw (cluster lookup, font fallback, harfrust shaping, glyph resolution, run
+building) on a frequency-capped build; candidates include caching shaped runs by content across
+rows (a redraw often moves identical lines), shaping only the changed span of a line, and
+cheaper fallback resolution. Benchmarks: the existing `shaping_*` cold rows, plus a full-redraw
+row at the laptop's frequency where possible; Task 156's `--frame-times` mode on the laptop for
+the end-to-end check.
