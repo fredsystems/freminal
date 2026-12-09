@@ -12106,7 +12106,15 @@ to 16 ms or more.
     `key_record.rs:267` names it). So terminal-text PRIMARY was never implemented on either
     backend, and 156.19 changed nothing there.
   - The maintainer's laptop check confirms it: `wl-paste --primary` is unchanged by terminal
-    selection on `DataControl(Offered)`. See 156.C8.
+    selection on `DataControl(Offered)`. It is a missing feature, planned as Task 161
+    (PRIMARY Selection, v0.13.2); see 156.C8.
+- **Maintainer's manual checklist (2026-12-09, laptop, Hyprland, log
+  `backend=DataControl(Offered)`):** passed.
+  - Copy and paste in a second window works.
+  - Paste in another application after an idle copy works.
+  - OSC 52 works with `allow_clipboard_write = "all"`. Under `"active_pane"` an unfocused
+    pane's write is dropped, which is by design.
+  - PRIMARY is N/A until Task 161.
 - **The cross-window paste workaround** is kept. It is still needed on the smithay path and
   harmless on data-control.
 - **Dependency:** `wl-clipboard-rs` 0.9.5 is a direct, target-gated dependency of

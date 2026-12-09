@@ -1359,7 +1359,8 @@ so the worker is never started and arboard with wl-clipboard-rs serve egui-winit
 clipboard and PRIMARY calls over connections of their own. Freminal's terminal
 selection does not use PRIMARY on either path: it never sets it, and it does not
 consume egui-winit's middle-click paste event. Only egui-winit's own PRIMARY handling
-(a settled selection in a chrome text field, and its read on a middle press) uses it. Compositors without
+(a settled selection in a chrome text field, and its read on a middle press) uses it.
+Terminal-text PRIMARY is a missing feature, planned as Task 161. Compositors without
 data-control (GNOME) keep the smithay path. The choice is made once per process
 and logged once at `info` as `clipboard backend chosen`, for example
 `DataControl(Offered)` or `Smithay(Absent)`; the log carries no clipboard
@@ -1375,10 +1376,9 @@ the source-reading estimate; measure it).
 
 - Copy in one window and paste in a second window.
 - Copy in freminal, leave freminal idle, then paste in another application.
-- PRIMARY from a chrome text field (for example the settings or search box):
-  select text there and middle-click it into another application. Terminal-text
-  PRIMARY is not implemented on any backend, so selecting terminal text does not
-  change `wl-paste --primary`.
+- PRIMARY: N/A until Task 161. Terminal-text PRIMARY selection (select to set,
+  middle-click to paste) is not implemented on any backend, so selecting terminal
+  text does not change `wl-paste --primary`.
 - Copy from an unfocused window (OSC 52 from a background job).
 - GNOME should report `Smithay(Absent)` and behave exactly as before.
 
