@@ -12455,8 +12455,7 @@ scheduled.
       with bracketed paste and the paste guard;
     - a config option, since some users disable select-to-copy;
     - tests and a `config_example.toml` entry (`freminal-config-options`).
-  - **Scheduled:** maintainer decision. It is a feature, not part of Task 156's CPU scope.
-    The candidates are a v0.13.2 task or `FUTURE_PLANS.md`.
+  - **Scheduled:** Task 161 (PRIMARY Selection, v0.13.2), which depends on Task 160.
 - **156.C7 — `cargo deny` advisories against `serde_json` 1.0.154.**
   - **Surface:** the 156.19 verification (2026-12-09). `cargo deny check advisories` reports
     RUSTSEC-2026-0649, -0650 and -0659 against `serde_json` 1.0.154.
