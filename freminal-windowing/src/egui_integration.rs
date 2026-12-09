@@ -725,6 +725,10 @@ impl EguiState {
         // against `run_ui + tessellate + paint + swap` exposes.
         #[cfg(feature = "frame-profiling")]
         let total_start = std::time::Instant::now();
+        // Application-side phase time recorded outside a frame must not be
+        // attributed to this one.
+        #[cfg(feature = "frame-profiling")]
+        let _ = crate::frame_times::drain();
 
         let size = window.inner_size();
 
@@ -792,6 +796,8 @@ impl EguiState {
 
         #[cfg(feature = "frame-profiling")]
         let swap_start = std::time::Instant::now();
+        #[cfg(feature = "frame-profiling")]
+        let present_kind = crate::frame_times::PresentKind::of(&paint_output.presentation);
         // `FramePresentation::None` means nothing changed this
         // frame -- `paint_frame` already skipped the clear and every GL
         // primitive paint, and this window-bound shell must
@@ -932,6 +938,22 @@ impl EguiState {
                 .max(phase_total_this_frame);
 
             self.frame_profile.frame_counter = self.frame_profile.frame_counter.saturating_add(1);
+
+            // One line per frame, after `phase_total` is sampled so its own
+            // cost is outside the total it reports. The application-side
+            // phases were recorded during `run_ui` and the paint callback.
+            crate::frame_times::FrameTimes {
+                frame: self.frame_profile.frame_counter,
+                present: present_kind,
+                total: phase_total_this_frame,
+                egui_pass: paint_output.profiling.run_ui,
+                tessellate: paint_output.profiling.tessellate,
+                gl_submit: paint_output.profiling.paint,
+                swap: swap_elapsed,
+                app: crate::frame_times::drain(),
+            }
+            .emit(crate::WindowId(window.id()));
+
             if self
                 .frame_profile
                 .frame_counter

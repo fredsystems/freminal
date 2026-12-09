@@ -31,6 +31,11 @@ mod clipboard_backend;
 mod egui_integration;
 mod event_loop;
 mod frame_paint;
+// Per-frame GUI-thread phase timings, one `tracing::debug!` line per frame.
+// Feature-gated like the rest of `frame-profiling`: a default build carries
+// none of it.
+#[cfg(feature = "frame-profiling")]
+pub mod frame_times;
 mod frame_watchdog;
 mod gl_context;
 // The asynchronous GPU timestamp-query foundation (bounded ring lifecycle +

@@ -28,6 +28,17 @@
 # (default 60), alongside the machine's power and CPU state and Freminal's
 # effective configuration, and writes one result file. See live_reading.py.
 #
+#   assets/profiling/parity/capture-steady.sh --frame-times [--prepare-only] [--unattended] [OUTPUT_FILE]
+#
+# `--frame-times` measures the GUI thread's own frame time instead of CPU
+# parity. It builds Freminal with `--features frame-profiling` (the same
+# sandboxed flake build, with that cargo feature added), runs ONLY Freminal (no
+# peers, no perf, no sudo) through `run-matrix.sh frametimes` with the usual
+# desktop guards, and writes ONE result file: capture header, system information
+# (CPU model, governor, power state, monitor refresh), and a per-workload table
+# of per-phase and total frame times. See frame_times.py and Documents/PROFILING.md.
+# The per-frame CSVs stay in the raw directory the result file names.
+#
 # Environment overrides (all optional):
 #   FREMINAL_FLAKE_REF   flake to build Freminal from (default: this checkout
 #                        at its exact commit); it must name a flake, and the
@@ -39,6 +50,8 @@
 #   PARITY_EXPECTED_RENDERER  renderer substring (default: any-hardware)
 #   PARITY_ALLOW_GPU_UNAVAILABLE  see run-matrix.sh
 #   PARITY_STEADY_DURATION / PARITY_STEADY_REPEATS  shorten the run
+#   PARITY_FRAMETIMES_DURATION / _WARMUP / _REPEATS / _WORKLOADS  shape the
+#                        --frame-times run (defaults: 90 s, 5 s, 1, five workloads)
 #   TMPDIR               parent of the raw output directory
 
 set -euo pipefail
@@ -65,6 +78,8 @@ readonly LIVE_LEAD_IN_SECONDS=5
 readonly -a OVERRIDE_VARS=(
 	FREMINAL_FLAKE_REF FREMINAL_BIN PARITY_GPU_PCI PARITY_EXPECTED_RENDERER
 	PARITY_ALLOW_GPU_UNAVAILABLE PARITY_STEADY_DURATION PARITY_STEADY_REPEATS
+	PARITY_FRAMETIMES_DURATION PARITY_FRAMETIMES_WARMUP PARITY_FRAMETIMES_REPEATS
+	PARITY_FRAMETIMES_WORKLOADS
 	PARITY_EQUAL_GRID PARITY_TARGET_ROWS PARITY_TARGET_COLS
 	WEZTERM_BIN GHOSTTY_BIN BTOP_BIN HTOP_BIN WATCH_BIN TMPDIR
 )
@@ -73,6 +88,8 @@ readonly -a OVERRIDE_VARS=(
 # whether a run happened and what failed.
 PHASE=setup
 MODE=full
+# `steady` (CPU parity) or `frame-times` (the GUI thread's per-frame timings).
+PASS=steady
 OUTPUT_FILE=
 ROOT=
 HOST=
@@ -100,17 +117,21 @@ HYPR_STATE=unavailable
 usage() {
 	printf '%s\n' \
 		'usage: capture-steady.sh [--prepare-only] [--unattended] [OUTPUT_FILE]' \
+		'       capture-steady.sh --frame-times [--prepare-only] [--unattended] [OUTPUT_FILE]' \
 		'       capture-steady.sh --live-reading [--pid PID] [--seconds N] [OUTPUT_FILE]' \
 		'' \
 		'  --prepare-only  build, verify and run the preflight, then write the result file;' \
 		'                  opens no window' \
 		'  --unattended    run with nobody present: no prompts, guarded and held awake' \
 		'                  (steady mode; with --prepare-only it only runs the checks)' \
+		'  --frame-times   measure the GUI thread per-frame timings: a frame-profiling build,' \
+		'                  Freminal only, one result file (no peers, perf or sudo)' \
 		'  --live-reading  measure the already-running Freminal (with btop in it) per thread;' \
 		'                  builds no Freminal and opens no window' \
 		'  --pid PID       the process to read (default: the one Freminal you own)' \
 		"  --seconds N     reading length (default: ${LIVE_DEFAULT_SECONDS})" \
 		'  OUTPUT_FILE     result file (default: ~/freminal-steady-<host>-<timestamp>.txt,' \
+		'                  ~/freminal-frametimes-<host>-<timestamp>.txt for --frame-times,' \
 		'                  or ~/freminal-live-<host>-<timestamp>.txt for --live-reading)'
 }
 
@@ -123,6 +144,7 @@ parse_args() {
 		--prepare-only) MODE=prepare-only ;;
 		--live-reading) MODE='live-reading' ;;
 		--unattended) ATTENDANCE=unattended ;;
+		--frame-times) PASS=frame-times ;;
 		--pid | --seconds)
 			(($# > 0)) || {
 				printf '%s needs a value\n' "${arg}" >&2
@@ -153,6 +175,10 @@ parse_args() {
 	done
 	if [[ ${MODE} != live-reading && (-n ${LIVE_PID_ARG} || ${LIVE_SECONDS} != "${LIVE_DEFAULT_SECONDS}") ]]; then
 		printf -- '--pid and --seconds apply only to --live-reading\n' >&2
+		exit 2
+	fi
+	if [[ ${MODE} == live-reading && ${PASS} == frame-times ]]; then
+		printf -- '--frame-times applies to the steady capture, not to --live-reading\n' >&2
 		exit 2
 	fi
 	if [[ ${MODE} == live-reading && ${ATTENDANCE} == unattended ]]; then
@@ -223,7 +249,11 @@ readonly FREMINAL_PACKAGE_EXPR="{ flake, system }:
 # need facilities the Nix sandbox does not provide, which would fail the build
 # for a reason unrelated to what is measured.
 build_freminal() {
-	local ref system out
+	local ref system out expr=${FREMINAL_PACKAGE_EXPR}
+	if [[ ${PASS} == frame-times ]]; then
+		expr=${FREMINAL_FRAME_TIMES_PACKAGE_EXPR}
+		note freminal_features "frame-profiling (instrumented build: not a release-identical binary)"
+	fi
 	if [[ -n ${FREMINAL_BIN:-} ]]; then
 		FREMINAL_EXE=${FREMINAL_BIN}
 		note freminal_source "FREMINAL_BIN override (no build)"
@@ -249,13 +279,43 @@ build_freminal() {
 	note freminal_check_phase skipped
 	log "Building Freminal: ${ref} (check phase skipped)"
 	log '(a first build compiles the whole workspace and can take a long time)'
-	out=$(nix_build --expr "${FREMINAL_PACKAGE_EXPR}" --argstr flake "${ref}" --argstr system "${system}") ||
+	out=$(nix_build --expr "${expr}" --argstr flake "${ref}" --argstr system "${system}") ||
 		fail "nix build of ${ref} failed"
 	out=$(printf '%s\n' "${out}" | head -n 1)
 	FREMINAL_EXE="${out}/bin/freminal"
 	[[ -x ${FREMINAL_EXE} ]] || fail "built package has no executable bin/freminal: ${out}"
 	note freminal_out "${out}"
 	note freminal_exe "${FREMINAL_EXE}"
+}
+
+# The same package with the `frame-profiling` cargo feature added. The flake
+# package does not expose features, and `buildFeatures` is consumed when
+# `buildRustPackage` is called, so overriding it afterwards does nothing; the
+# attribute the cargo build hook actually reads is `cargoBuildFeatures`. The
+# feature is qualified with its crate because the build runs at the root of a
+# multi-member workspace.
+readonly FREMINAL_FRAME_TIMES_PACKAGE_EXPR="{ flake, system }:
+  (builtins.getFlake flake).packages.\${system}.freminal.overrideAttrs (_: {
+    doCheck = false;
+    cargoBuildFeatures = [ \"freminal/frame-profiling\" ];
+  })"
+# A string that is in the binary only when the feature was compiled in: the
+# tracing target of the per-frame line.
+readonly FRAME_TIMES_TARGET='freminal::frame_times'
+
+# Refuse a binary that cannot produce the per-frame lines (a plain build, or a
+# FREMINAL_BIN override): the run would otherwise spend its time measuring nothing.
+# The package's bin/freminal is a wrapper script around .freminal-wrapped.
+verify_frame_times_build() {
+	local exe=$1 candidate
+	for candidate in "${exe}" "$(dirname -- "${exe}")/.freminal-wrapped"; do
+		if [[ -f ${candidate} ]] && grep -aqF -- "${FRAME_TIMES_TARGET}" "${candidate}"; then
+			note freminal_frame_times_instrumentation "present in ${candidate}"
+			return 0
+		fi
+	done
+	note freminal_frame_times_instrumentation "absent"
+	fail "${exe} has no ${FRAME_TIMES_TARGET} instrumentation: build with --features frame-profiling (omit FREMINAL_BIN to let this script build it)"
 }
 
 # ---------------------------------------------------------------------------
@@ -275,13 +335,23 @@ verify_pin() {
 	log "pin ${attr} verified: ${expected}"
 }
 
+# Every pin, or for --frame-times only the two the run uses: btop for the
+# btop-default workload and procps for the quiet check's vmstat. The peer
+# terminals are not run, so they are neither built nor verified.
 verify_pins() {
 	local attr expected
 	: >"${RAW_DIR}/pins-verified.txt"
 	while read -r attr expected; do
+		if [[ ${PASS} == frame-times && ${attr} != "${PARITY_BTOP_ATTR}" && ${attr} != "${PARITY_WATCH_ATTR}" ]]; then
+			continue
+		fi
 		verify_pin "${attr}" "${expected}"
 	done < <(parity_pin_table)
-	note pins_verified "all (see pins-verified section)"
+	if [[ ${PASS} == frame-times ]]; then
+		note pins_verified "btop and procps only (see pins-verified section)"
+	else
+		note pins_verified "all (see pins-verified section)"
+	fi
 	note nixpkgs_rev "${PARITY_NIXPKGS_REV}"
 }
 
@@ -311,7 +381,10 @@ build_pinned_tools() {
 # The tools run-matrix.sh requires. hyprctl and sudo come from the system.
 build_runner_tools() {
 	local -a attrs=(perf wtype jq pciutils python3)
-	if [[ ${GPU_PCI} != none ]]; then
+	if [[ ${PASS} == frame-times ]]; then
+		# No perf collector and no GPU counter in this pass.
+		attrs=(wtype jq pciutils python3)
+	elif [[ ${GPU_PCI} != none ]]; then
 		attrs+=(amdgpu_top)
 	fi
 	if ! command -v fc-list >/dev/null 2>&1; then
@@ -399,6 +472,8 @@ preflight_session() {
 
 preflight_font() {
 	local fc_list fonts
+	# Only the peer terminals need the system font; Freminal bundles its own.
+	[[ ${PASS} == frame-times ]] && return 0
 	fc_list=$(command -v fc-list) || fail 'fc-list is not available to check for the font'
 	# Read the whole list first: `grep -q` closing the pipe early would make
 	# `fc-list` fail under pipefail.
@@ -973,6 +1048,8 @@ write_result() {
 	{
 		if [[ ${MODE} == live-reading ]]; then
 			printf 'freminal live per-thread reading\n'
+		elif [[ ${PASS} == frame-times ]]; then
+			printf 'freminal GUI-thread frame-time capture\n'
 		else
 			printf 'freminal steady-workload parity capture\n'
 		fi
@@ -989,6 +1066,16 @@ write_result() {
 		elif [[ ${MODE} == prepare-only ]]; then
 			section prepare-only
 			printf 'no window was opened and no measurement was taken\n'
+		elif [[ ${PASS} == frame-times ]]; then
+			section quiet-after "${RAW_DIR}/quiet-after.txt"
+			section frametimes-config.txt "${RAW_DIR}/frametimes-config.txt"
+			section frame-times-summary.txt "${RAW_DIR}/frame-times-summary.txt"
+			section frametimes-intervals.csv "${RAW_DIR}/frametimes-intervals.csv"
+			section gl-renderer
+			renderers=$(gl_renderers)
+			printf '%s\n' "${renderers:-(none recorded)}"
+			section frame-csv-directory
+			printf '%s\n' "${RAW_DIR}/frame-times (one CSV per interval, listed in the summary)"
 		else
 			section quiet-after "${RAW_DIR}/quiet-after.txt"
 			section environment.txt "${RAW_DIR}/environment.txt"
@@ -1029,6 +1116,7 @@ finalize() {
 	if [[ (${PHASE} == running || ${PHASE} == finished) && ! -e ${RAW_DIR}/quiet-after.txt ]]; then
 		quiet_check after "${RAW_DIR}/quiet-after.txt"
 	fi
+	ensure_frame_times_summary
 	if [[ -n ${RAW_DIR} ]]; then
 		write_result "${status}" "${OUTPUT_FILE}"
 		printf '\nResult file: %s\nRaw directory: %s\n' "${OUTPUT_FILE}" "${RAW_DIR}"
@@ -1104,6 +1192,41 @@ run_steady() {
 	return "${status}"
 }
 
+# The frame-times pass: freminal only, through the runner's `frametimes` command.
+# The runner writes frame-times-summary.txt when it finishes; finalize writes it
+# from whatever was measured when it does not.
+run_frame_times() {
+	local status
+	local -a runner=("${SCRIPT_DIR}/run-matrix.sh" frametimes "${RAW_DIR}")
+	PHASE=running
+	if [[ ${ATTENDANCE} == unattended ]]; then
+		log 'Starting run-matrix.sh frametimes unattended: no prompts; the session is checked before every window.'
+		runner=("${INHIBIT_CMD[@]}" "${runner[@]}" --assume-ready --unattended)
+	else
+		log 'Starting run-matrix.sh frametimes. It asks you to authorise the run once;'
+		log 'then leave every spawned window focused and untouched until it finishes.'
+	fi
+	set +e
+	(
+		cd "${ROOT}"
+		FREMINAL_BIN="${FREMINAL_EXE}" "${runner[@]}"
+	) 2>&1 | tee "${RAW_DIR}/runner.log"
+	status=${PIPESTATUS[0]}
+	set -e
+	RUNNER_STATUS=${status}
+	PHASE=finished
+	return "${status}"
+}
+
+# After a frame-times run that stopped early the runner never wrote its summary;
+# report on the intervals that were measured so the result file still carries them.
+ensure_frame_times_summary() {
+	[[ ${PASS} == frame-times && -s ${RAW_DIR}/frametimes-intervals.csv &&
+		! -e ${RAW_DIR}/frame-times-summary.txt ]] || return 0
+	python3 "${SCRIPT_DIR}/frame_times.py" report --manifest "${RAW_DIR}/frametimes-intervals.csv" \
+		--csv-dir "${RAW_DIR}/frame-times" >"${RAW_DIR}/frame-times-summary.txt" 2>&1
+}
+
 main() {
 	parse_args "$@"
 	ROOT=$(git -C "${SCRIPT_DIR}" rev-parse --show-toplevel)
@@ -1113,6 +1236,9 @@ main() {
 	if [[ ${MODE} == live-reading ]]; then
 		RAW_DIR="${TMPDIR:-/tmp}/freminal-live-${HOST}-${STAMP}"
 		: "${OUTPUT_FILE:=${HOME}/freminal-live-${HOST}-${STAMP}.txt}"
+	elif [[ ${PASS} == frame-times ]]; then
+		RAW_DIR="${TMPDIR:-/tmp}/freminal-frametimes-${HOST}-${STAMP}"
+		: "${OUTPUT_FILE:=${HOME}/freminal-frametimes-${HOST}-${STAMP}.txt}"
 	else
 		RAW_DIR="${TMPDIR:-/tmp}/freminal-steady-${HOST}-${STAMP}"
 		: "${OUTPUT_FILE:=${HOME}/freminal-steady-${HOST}-${STAMP}.txt}"
@@ -1128,6 +1254,7 @@ main() {
 
 	note started_at "$(date --iso-8601=seconds)"
 	note mode "${MODE}"
+	note pass "${PASS}"
 	note unattended "$([[ ${ATTENDANCE} == unattended ]] && printf yes || printf no)"
 	note raw_dir "${RAW_DIR}"
 	note result_file "${OUTPUT_FILE}"
@@ -1140,10 +1267,18 @@ main() {
 		return
 	fi
 	record_worktree_state
+	if [[ ${PASS} == frame-times ]]; then
+		# Read by run-matrix.sh and workloads.sh: no peers, no perf, no sudo.
+		export PARITY_SCOPE=freminal-only
+		note scope freminal-only
+	fi
 
 	preflight_session
 	detect_gpu
 	build_freminal
+	if [[ ${PASS} == frame-times ]]; then
+		verify_frame_times_build "${FREMINAL_EXE}"
+	fi
 	verify_pins
 	build_runner_tools
 	preflight_font
@@ -1163,7 +1298,11 @@ main() {
 		log 'Prepare-only: builds, pins and preflight passed; no window opened.'
 		return 0
 	fi
-	run_steady
+	if [[ ${PASS} == frame-times ]]; then
+		run_frame_times
+	else
+		run_steady
+	fi
 }
 
 main "$@"

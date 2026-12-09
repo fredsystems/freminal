@@ -60,6 +60,20 @@ readonly PARITY_EXPECTED_RENDERER="${PARITY_EXPECTED_RENDERER:-AMD Radeon RX 790
 readonly PARITY_ALLOW_GPU_UNAVAILABLE="${PARITY_ALLOW_GPU_UNAVAILABLE:-0}"
 readonly SAMPLE_CSV_HEADER='repeat,workload,terminal,wall_seconds,task_clock_ms,user_task_clock_ms,kernel_task_clock_ms,cycles,instructions,context_switches,wakeups,gpu_gfx_ns,grid_rows,grid_cols,gpu_status,exited_tids'
 readonly PARITY_FREMINAL_RUST_LOG='none,freminal::frame_profiling=debug,freminal::live_render_profile=debug,freminal_windowing::frame_profiling=debug,freminal_windowing::gl_context=info,freminal::gpu_timing=debug,freminal_windowing::gpu_timing=debug'
+# The frame-times pass adds the per-frame target (it needs a frame-profiling build).
+readonly PARITY_FRAMETIMES_RUST_LOG="${PARITY_FREMINAL_RUST_LOG},freminal::frame_times=debug"
+# Frame-times pass: one window per workload, freminal only, for
+# PARITY_FRAMETIMES_DURATION seconds after PARITY_FRAMETIMES_WARMUP seconds of
+# warm-up, repeated PARITY_FRAMETIMES_REPEATS times. PARITY_FRAMETIMES_WORKLOADS
+# (space separated) replaces the default list. There is no wheel workload: wtype
+# cannot send a pointer axis event, and no tool that can is in the dev shell.
+readonly FRAMETIMES_DEFAULT_WARMUP=5
+readonly FRAMETIMES_DEFAULT_DURATION=90
+readonly FRAMETIMES_DEFAULT_REPEATS=1
+readonly -a FRAMETIMES_WORKLOADS=(page-scroll-fast throughput sustained-output-varying btop-default typing)
+readonly FRAMETIMES_MANIFEST_HEADER='repeat,workload,log,start_bytes,end_bytes,wall_seconds'
+# The RUST_LOG the next freminal window is launched with.
+FREMINAL_RUST_LOG=${PARITY_FREMINAL_RUST_LOG}
 SAMPLE_WARMUP=${SCREEN_WARMUP}
 SAMPLE_DURATION=${SCREEN_DURATION}
 SAMPLE_REPEATS=${SCREEN_REPEATS}
@@ -100,6 +114,7 @@ usage() {
 		'  run-matrix.sh steady [OUTPUT_DIR] [--assume-ready | --unattended]' \
 		'  run-matrix.sh series LABEL OUTPUT_DIR WORKLOAD [WORKLOAD...] [--assume-ready | --unattended]' \
 		'  run-matrix.sh latency [OUTPUT_DIR] [--assume-ready | --unattended]' \
+		'  run-matrix.sh frametimes [OUTPUT_DIR] [--assume-ready | --unattended]' \
 		'  run-matrix.sh session-guard' \
 		'  run-matrix.sh pointer-screen [OUTPUT_DIR]' \
 		'  run-matrix.sh confirm OUTPUT_DIR WORKLOAD [WORKLOAD...] [--assume-ready]' \
@@ -107,6 +122,9 @@ usage() {
 		'--unattended implies --assume-ready and aborts the run before any window if the session' \
 		'is locked, a monitor is off or disabled, or sudo would prompt; session-guard runs those' \
 		'checks once and opens no window.' \
+		'' \
+		'PARITY_SCOPE=freminal-only (frametimes sets it for its own preflight and guards) needs no' \
+		'peer terminal, GPU tool, perf or sudo.' \
 		'' \
 		'TERMINAL: freminal | wezterm | ghostty' \
 		'CURSOR: blink | steady'
@@ -448,27 +466,35 @@ require_command() {
 
 preflight() {
 	local command
+	local -a commands=(wtype hyprctl python3 jq install stat tac
+		paste awk tee realpath date readlink getconf grep cmp tr sha256sum cut)
 	parity_require_system_bash
-	for command in perf wtype hyprctl python3 jq install stat tac \
-		paste awk tee realpath date lspci readlink getconf grep cmp tr sha256sum cut sudo; do
+	# A freminal-only run starts no perf collector and reads no GPU or scheduler
+	# counter, so it does not need those tools.
+	if ! parity_freminal_only; then
+		commands+=(perf lspci sudo)
+	fi
+	for command in "${commands[@]}"; do
 		require_command "${command}"
 	done
-	if parity_gpu_enabled; then
+	if parity_gpu_enabled && ! parity_freminal_only; then
 		require_command amdgpu_top
 	fi
 	# Reject a malformed grid setting before any window spawns.
 	parity_equal_grid_mode >/dev/null
 	parity_target_grid >/dev/null
-	[[ -x "${WEZTERM_BIN}" ]] || {
-		printf 'missing pinned WezTerm: %s\n' "${WEZTERM_BIN}" >&2
-		printf 'realise it with: %s\n' "$(parity_pin_build_command "${PARITY_WEZTERM_ATTR}")" >&2
-		return 1
-	}
-	[[ -x "${GHOSTTY_BIN}" ]] || {
-		printf 'missing pinned Ghostty: %s\n' "${GHOSTTY_BIN}" >&2
-		printf 'realise it with: %s\n' "$(parity_pin_build_command "${PARITY_GHOSTTY_ATTR}")" >&2
-		return 1
-	}
+	if ! parity_freminal_only; then
+		[[ -x "${WEZTERM_BIN}" ]] || {
+			printf 'missing pinned WezTerm: %s\n' "${WEZTERM_BIN}" >&2
+			printf 'realise it with: %s\n' "$(parity_pin_build_command "${PARITY_WEZTERM_ATTR}")" >&2
+			return 1
+		}
+		[[ -x "${GHOSTTY_BIN}" ]] || {
+			printf 'missing pinned Ghostty: %s\n' "${GHOSTTY_BIN}" >&2
+			printf 'realise it with: %s\n' "$(parity_pin_build_command "${PARITY_GHOSTTY_ATTR}")" >&2
+			return 1
+		}
+	fi
 	[[ -n "${WAYLAND_DISPLAY:-}" && -n "${XDG_RUNTIME_DIR:-}" ]] || {
 		printf 'Wayland session variables are unavailable\n' >&2
 		return 1
@@ -490,7 +516,9 @@ preflight() {
 	parity_preflight_tool watch "${WATCH_BIN}" "${PARITY_WATCH_ATTR}"
 	# The desktop must be in a state to be given windows and virtual input devices.
 	parity_resource_guard || return 1
-	printf 'Tracefs access is intentionally root-only; measurement capture will request sudo -v.\n'
+	if ! parity_freminal_only; then
+		printf 'Tracefs access is intentionally root-only; measurement capture will request sudo -v.\n'
+	fi
 	printf 'Preflight passed without spawning a window.\n'
 }
 
@@ -586,7 +614,7 @@ launch_terminal() {
 		else
 			exe_match=exact
 		fi
-		isolated_env "${run_dir}" env RUST_LOG="${PARITY_FREMINAL_RUST_LOG}" \
+		isolated_env "${run_dir}" env RUST_LOG="${FREMINAL_RUST_LOG}" \
 			"${freminal_bin}" --config "${run_dir}/freminal.toml" -- \
 			"${PARITY_SYSTEM_BASH}" --noprofile --rcfile "${run_dir}/shell.rc" -i \
 			>"${run_dir}/freminal.stdout.log" 2>"${run_dir}/freminal.stderr.log" &
@@ -1423,6 +1451,100 @@ run_latency() {
 	printf 'Parity raw results: %s\n' "${output_dir}"
 }
 
+# One frame-times sample: freminal only, the same launch, warm-up and liveness
+# checks as the frame pass, no perf/sudo collectors and no Wayland protocol log
+# (neither belongs in a pass whose subject is the GUI thread's own frame time).
+# The measured interval is the byte range of freminal's stdout log written between
+# the end of warm-up and the end of the workload; frame_times.py reads that range.
+capture_frametimes_one() {
+	local output_dir=$1 repeat=$2 workload=$3 manifest=$4
+	local log start_bytes end_bytes start_time end_time wall
+	frame_window_open "${output_dir}/raw-frametimes/${workload}/repeat-${repeat}" \
+		"${workload}" freminal "${workload}-frametimes-${repeat}" 'frame-times interval' || return 1
+	log="${FRAME_RUN_DIR}/freminal.stdout.log"
+	start_bytes=$(parity_log_size "${log}")
+	start_time=$(date +%s.%N)
+	# A workload driven by synthetic input (typing, paging) runs for the whole
+	# interval and the loop's end is the interval's end; the others just wait.
+	start_input_loop "${workload}"
+	if [[ -n ${INPUT_LOOP_PID} ]]; then
+		finish_input_loop
+	else
+		sleep "${SAMPLE_DURATION}"
+	fi
+	end_bytes=$(parity_log_size "${log}")
+	end_time=$(date +%s.%N)
+	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "at the end of the frame-times interval" "${FRAME_RUN_DIR}"
+	wall=$(awk -v a="${start_time}" -v b="${end_time}" 'BEGIN { printf "%.3f", b - a }')
+	printf '%s,%s,%s,%s,%s,%s\n' "${repeat}" "${workload}" "${log}" "${start_bytes}" "${end_bytes}" "${wall}" >>"${manifest}"
+	frame_window_close
+}
+
+# Frame times: freminal only, PARITY_FRAMETIMES_REPEATS passes over the workloads,
+# each in its own window. Needs a freminal built with `--features frame-profiling`;
+# without it the log has no frame_times lines and the report refuses the run.
+run_frametimes() {
+	local output_dir warmup duration repeats repeat workload manifest window_count seconds
+	local -a workloads=()
+	export PARITY_SCOPE=freminal-only
+	output_dir=$(matrix_output_dir "$@")
+	warmup=${PARITY_FRAMETIMES_WARMUP:-${FRAMETIMES_DEFAULT_WARMUP}}
+	duration=${PARITY_FRAMETIMES_DURATION:-${FRAMETIMES_DEFAULT_DURATION}}
+	repeats=${PARITY_FRAMETIMES_REPEATS:-${FRAMETIMES_DEFAULT_REPEATS}}
+	[[ ${warmup} =~ ^[1-9][0-9]*$ && ${duration} =~ ^[1-9][0-9]*$ && ${repeats} =~ ^[1-9][0-9]*$ ]] || {
+		printf 'PARITY_FRAMETIMES_WARMUP, PARITY_FRAMETIMES_DURATION and PARITY_FRAMETIMES_REPEATS must be positive integers\n' >&2
+		return 2
+	}
+	if [[ -n ${PARITY_FRAMETIMES_WORKLOADS:-} ]]; then
+		read -ra workloads <<<"${PARITY_FRAMETIMES_WORKLOADS}"
+	else
+		workloads=("${FRAMETIMES_WORKLOADS[@]}")
+	fi
+	((${#workloads[@]} > 0)) || {
+		printf 'PARITY_FRAMETIMES_WORKLOADS names no workload\n' >&2
+		return 2
+	}
+	for workload in "${workloads[@]}"; do
+		parity_workload_known "${workload}" || {
+			printf 'unknown workload for frametimes: %s\nknown: %s\n' "${workload}" "${PARITY_SERIES_WORKLOADS[*]}" >&2
+			return 2
+		}
+		# Fail before any window spawns rather than mid-run.
+		parity_workload_preflight "${workload}"
+	done
+	ensure_external_output "${output_dir}"
+	mkdir -p "${output_dir}/raw-frametimes"
+	SAMPLE_WARMUP=${warmup}
+	SAMPLE_DURATION=${duration}
+	SAMPLE_REPEATS=${repeats}
+	FREMINAL_RUST_LOG=${PARITY_FRAMETIMES_RUST_LOG}
+	GEOMETRY_BASELINE_FILE="${output_dir}/frametimes-hyprland-geometry.tsv"
+	GEOMETRY_BASELINE_SEEN=()
+	manifest="${output_dir}/frametimes-intervals.csv"
+	printf '%s\n' "${FRAMETIMES_MANIFEST_HEADER}" >"${manifest}"
+	{
+		printf 'workloads=%s\n' "${workloads[*]}"
+		printf 'warmup_seconds=%s\nduration_seconds=%s\nrepeats=%s\n' "${warmup}" "${duration}" "${repeats}"
+		printf 'rust_log=%s\n' "${FREMINAL_RUST_LOG}"
+		printf 'equal_grid=%s\ntarget_grid_rows_cols=%s\n' "$(parity_equal_grid_mode)" "$(parity_target_grid)"
+		printf 'wheel_workload=not available (wtype sends no pointer axis events)\n'
+	} >"${output_dir}/frametimes-config.txt"
+	window_count=$((repeats * ${#workloads[@]}))
+	seconds=$((window_count * (warmup + duration + 15)))
+	printf '%s\n' \
+		"The frame-times pass spawns ${window_count} sequential freminal windows and takes about $((seconds / 60 + 1)) minutes." \
+		'Every window must remain focused and untouched.'
+	authorize_matrix
+	for ((repeat = 1; repeat <= repeats; repeat++)); do
+		for workload in "${workloads[@]}"; do
+			capture_frametimes_one "${output_dir}" "${repeat}" "${workload}" "${manifest}"
+		done
+	done
+	python3 "${SCRIPT_DIR}/frame_times.py" report --manifest "${manifest}" \
+		--csv-dir "${output_dir}/frame-times" | tee "${output_dir}/frame-times-summary.txt"
+	printf 'Frame-times raw results: %s\n' "${output_dir}"
+}
+
 run_pointer_screen() {
 	local output_dir
 	output_dir=$(matrix_output_dir "$@")
@@ -1507,7 +1629,7 @@ main() {
 	# a shell without WAYLAND_DISPLAY or HYPRLAND_INSTANCE_SIGNATURE still works.
 	case "${command}" in
 	preflight | collector-preflight | session-guard | smoke | profile-smoke | screen | steady | \
-		series | latency | pointer-screen | collector-smoke | collector-smoke-one | confirm)
+		series | latency | frametimes | pointer-screen | collector-smoke | collector-smoke-one | confirm)
 		parity_resolve_session_env || return 1
 		;;
 	esac
@@ -1547,6 +1669,9 @@ main() {
 		;;
 	latency)
 		run_latency "$@"
+		;;
+	frametimes)
+		run_frametimes "$@"
 		;;
 	pointer-screen)
 		run_pointer_screen "$@"
