@@ -1319,6 +1319,8 @@ becomes a `163.CN` entry.
   - **Impact:** with `PARITY_TERMINALS` exported, the summary is missing.
   - **Approach:** make `capture-steady.sh` reject (or unset) a subset, and test it.
   - **Schedule:** Task 163, before 163.3.
+  - **Done (`6478ad9e`):** the full steady capture now refuses a set `PARITY_TERMINALS`
+    with status 2, and the other modes ignore it or pass it through.
 - **163.C3 — Subset runs still check peer binaries.**
   - **Surface:** a subset run still checksums the peer binaries in `record_metadata`, and
     may still require them.
@@ -1326,6 +1328,8 @@ becomes a `163.CN` entry.
   - **Approach:** limit the peer metadata and preflight checks to the effective terminal
     set, and test it.
   - **Schedule:** Task 163, before 163.3.
+  - **Done (`45ef6bda`):** the preflight checks and `environment.txt` now cover only the
+    selected peers. Unselected peers are recorded as `not-selected`.
 
 ---
 
