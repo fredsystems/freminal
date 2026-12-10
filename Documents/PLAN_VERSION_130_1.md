@@ -14684,6 +14684,9 @@ After every v0.13.1 task has merged into `v0.13.1-conformance` and that branch h
    subtask kind. The shared skills live in the nixos repository; freminal's in `.opencode/`.
 2. **Dependency bump.** Every dependency to its latest version, with the full verification suite,
    `cargo deny`, and the benchmark and egui-upgrade rules where they apply.
+   The egui stack (`egui`, `epaint`, `egui_glow`, `egui-winit` and the pinned windowing crates)
+   has a new upstream release (maintainer, 2026-12-10); its bump follows `freminal-egui-upgrade`
+   (walk `EGUI_UPGRADE_ASSUMPTIONS.md`, the pixel-level smoke, no Renovate auto-merge).
    It closes issue #603 (`cargo deny` advisories failing on `main`, 2026-12-08):
    `serde_json` 1.0.154 has RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (fixed in 1.0.157), and
    `pin-project-lite` 0.2.18 is yanked. `serde_json` reaches the graph only through dev and
