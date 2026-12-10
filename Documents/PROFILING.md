@@ -1122,6 +1122,13 @@ build and use a binary; recorded as such), `PARITY_GPU_PCI`,
 `PARITY_STEADY_DURATION`, `PARITY_STEADY_REPEATS` (for a shortened smoke run) and
 `TMPDIR`.
 
+`PARITY_TERMINALS` is **not** an override here: the steady capture's report is the
+paired three-terminal summary, which `run-matrix.sh` does not write for a subset
+run, so a set `PARITY_TERMINALS` (even an empty one) is refused with exit status 2
+before any preflight, build, prompt or window. It has no effect on `--frame-times`
+(Freminal only), `--live-reading` or `--prepare-only`; for a subset run use
+`run-matrix.sh steady` directly.
+
 ### Unattended steady capture
 
 `capture-steady.sh --unattended` runs the steady matrix with nobody at the

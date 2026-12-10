@@ -49,6 +49,13 @@
 #                        `none` records the GPU metric as unavailable)
 #   PARITY_EXPECTED_RENDERER  renderer substring (default: any-hardware)
 #   PARITY_ALLOW_GPU_UNAVAILABLE  see run-matrix.sh
+#   PARITY_TERMINALS     NOT accepted by the steady capture: its report is the
+#                        paired three-terminal summary, which a subset run does
+#                        not produce, so a set value (even an empty one) is
+#                        refused with exit status 2 before anything runs. It
+#                        does not affect --frame-times (Freminal only),
+#                        --live-reading or --prepare-only. Use run-matrix.sh
+#                        directly for a subset.
 #   PARITY_STEADY_DURATION / PARITY_STEADY_REPEATS  shorten the run
 #   PARITY_FRAMETIMES_DURATION / _WARMUP / _REPEATS / _WORKLOADS  shape the
 #                        --frame-times run (defaults: 90 s, 5 s, 1, five workloads)
@@ -199,6 +206,21 @@ parse_args() {
 			exit 2
 		}
 	fi
+}
+
+# The steady capture's report is the paired three-terminal summary, and
+# run-matrix.sh writes none for a subset run, so a set PARITY_TERMINALS would
+# spend a whole matrix producing a report with no summary. Refuse it before any
+# preflight, build, prompt or window. The other modes never run a multi-terminal
+# command (--frame-times is Freminal only, --live-reading and --prepare-only open
+# no window), so the variable cannot change their result and they ignore it.
+reject_terminal_subset() {
+	[[ ${MODE} == full && ${PASS} == steady && -v PARITY_TERMINALS ]] || return 0
+	printf '%s\n' \
+		"capture-steady.sh: PARITY_TERMINALS is set (${PARITY_TERMINALS@Q}), but the steady capture" \
+		'reports the paired three-terminal summary, which a subset run does not produce.' \
+		'Unset PARITY_TERMINALS, or run run-matrix.sh steady directly for a subset.' >&2
+	exit 2
 }
 
 log() {
@@ -1306,6 +1328,7 @@ ensure_frame_times_summary() {
 
 main() {
 	parse_args "$@"
+	reject_terminal_subset
 	ROOT=$(git -C "${SCRIPT_DIR}" rev-parse --show-toplevel)
 	cd "${ROOT}"
 	HOST=$(uname -n)
