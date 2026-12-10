@@ -432,22 +432,97 @@ One internal behaviour (from recon, not yet tested):
 - **Stop:** report to the orchestrator. If point 2 fails, the task stops for a maintainer
   decision.
 
-#### 160.1 findings (partial, pre-run)
+#### 160.1 maintainer rulings (2026-12-10)
 
-Written on 2026-12-10, from reading the pinned sources and from a prototype that is built
-but not yet run. Running it opens a window, so it waits for the maintainer's go-ahead. A
-"source" verdict means the code shows the behaviour, and the run must still confirm it.
+- **Run go-ahead.** Prototype steps 1–3 were run on Hyprland, driven by the agent with
+  `wtype` and `hyprctl`. The run was bounded and every window was closed afterwards. Step 4
+  (wakes, idle) is **not** authorised yet: it waits for a quiet slot scheduled by the
+  orchestrator.
+- **160.10 uses sway 1.12 headless plus `wtype`,** in a dedicated `wayland-test` dev shell,
+  instead of weston. 160.10's text is updated to match.
+- **If the run refutes `WaitUntil` idle serve, Task 160 stops** for a maintainer decision.
+  The helper-reader fallback is not pre-approved. (The run confirmed `WaitUntil`; see
+  point 2.)
 
-| Point             | Verdict so far                       | Still needed                    |
-| ----------------- | ------------------------------------ | ------------------------------- |
-| 1. Attach         | Pass (source)                        | Run: seat, enter, serials       |
-| 2. Idle serve     | Pass (source) for `WaitUntil`        | Run: `wl-paste` under both      |
-| 3. Foreign paste  | Pass (source)                        | Run: CLIPBOARD and PRIMARY      |
-| 4. Copy           | Pass (source)                        | Run: slow reader                |
-| 5. Self paste     | Pass (source); premise corrected     | Run: local-copy path            |
-| 6. egui-winit off | Pass                                 | None                            |
-| 7. Wakes          | Pending                              | Run in a quiet slot             |
-| 8. Headless test  | Partial: CLIPBOARD yes, PRIMARY no   | First run under weston          |
+#### 160.1 findings
+
+Point 7 still waits for its quiet slot; the other points have a verdict. The first part
+of these findings comes from reading the pinned sources. The second part, "Run results",
+records prototype steps 1–3 on Hyprland 0.57.2 on the laptop, run on 2026-12-10.
+
+| Point             | Verdict                                    | Still needed        |
+| ----------------- | ------------------------------------------ | ------------------- |
+| 1. Attach         | Pass (run)                                 | None                |
+| 2. Idle serve     | Pass (run) under `WaitUntil`; `Wait` fails | None                |
+| 3. Foreign paste  | Pass (run), CLIPBOARD and PRIMARY          | None                |
+| 4. Copy           | Pass (run); non-blocking fd defect found   | Fix in 160.4        |
+| 5. Self paste     | Pass (run); premise corrected              | None                |
+| 6. egui-winit off | Pass (source)                              | None                |
+| 7. Wakes          | Pending                                    | Quiet slot (step 4) |
+| 8. Headless test  | weston: CLIPBOARD only; ruled: use sway    | Verified in 160.10  |
+
+**Run results (steps 1–3, Hyprland, 2026-12-10).** Logs are in
+`/tmp/opencode/spike160-*.log` on the laptop.
+
+- **Point 1, attach: pass.**
+  - The guest bound both managers (`data_device_manager=true`,
+    `primary_selection=true`) and received the seat's `Keyboard` and `Pointer`
+    capabilities.
+  - It received keyboard enter and leave and pointer enter with serials (for example
+    enter `serial=30671`).
+  - `set_selection` with the key serial was accepted for both CLIPBOARD and PRIMARY.
+  - winit's own events (`Focused`, `KeyboardInput`, close) kept arriving throughout.
+- **Point 2, idle serve: pass under `WaitUntil(now + 1 h)`, fail under `Wait`.** In each
+  flow the window copied with `c` and `p`, focus moved to another window, the window sat
+  idle for 5 s, and then `timeout 5 wl-paste` and `timeout 5 wl-paste --primary` ran.
+  - **`Wait`:** both timed out (rc 124, 5.0 s). The log has no entries from the keyboard
+    leave (3.1 s) until focus returned (19.2 s). Then four queued `send` requests were
+    dispatched at once: the two `wl-paste` reads and two from a background reader.
+  - **`WaitUntil`:** both returned the text in 46–47 ms. Every `send` was served within
+    about 1 ms of arriving.
+  - **`--flow wait-helper`:** both returned in 44–52 ms. The helper thread woke 101
+    times in 10.6 s while idle (9.5 a second), which confirms it costs as much as the
+    worker it would replace.
+    - Its first version failed. The sys backend's `ReadEventsGuard::read` moves the
+      guest's libwayland queue into wayland-client's queue, so the helper must also wake
+      the loop when `read` returns events.
+- **Background clipboard readers on this desktop.**
+  - A data-control client reads the CLIPBOARD as `UTF8_STRING` **once a second** for as
+    long as freminal owns it, and two more read each new selection at once.
+  - Under `WaitUntil` each of those reads is a main-thread iteration and a short-lived
+    send thread. With a 32 MiB selection that is 32 MiB written each second.
+  - The once-a-second reader is not identified. 160.12 must note it, because it adds
+    wakes that are not freminal's own.
+- **Point 3, foreign paste: pass.**
+  - CLIPBOARD from `wl-copy`: 27 bytes in 0.5 ms, and 20,000,000 bytes in 81 ms. The
+    10 Hz spinner kept its rate throughout (ticks 54 → 65 across the paste).
+  - PRIMARY from another client: a `wl-copy --primary` made while the window was
+    focused produced a `selection` event, and `b` pasted it (27 bytes, 5.7 ms). The offer
+    was re-sent on the next keyboard enter, and pasted again (4.0 ms).
+  - On this compositor, `wl-copy --primary` made while freminal was not focused did not
+    take: `wl-paste --primary` also reported "Nothing is copied". This is outside
+    freminal.
+- **Point 4, copy: pass, with one defect found.**
+  - A 32 MiB copy read by `wl-paste | (sleep 10; wc -c)` took 10.1 s, and the send thread
+    finished at the same time. The spinner stayed at 10 Hz the whole time (ticks 34 → 146
+    over 11 s), so the main thread was never blocked.
+  - **Defect:** one send failed with `EAGAIN` ("Resource temporarily unavailable"). The
+    reader had made its pipe non-blocking, and the fd we receive shares that file
+    description, so a blocking `write_all` on the send thread fails partway.
+  - 160.4 must clear `O_NONBLOCK` on the received fd, or poll it for writability with
+    the 2 s stall timeout, before writing.
+- **Point 5, self paste: pass.** `c` then `v` returned the local copy in 1.7 µs, and `p`
+  then `b` did the same, with no `receive` call.
+- **Clean-up.** Every prototype window was closed through `hyprctl`. CLIPBOARD was left
+  holding "spike-160 test done", and PRIMARY was left empty. No input-sharing tool was
+  running.
+- **The driver** is `target/spike-160/drive.sh`.
+  - Hyprland 0.57 uses Lua dispatchers:
+    `hyprctl dispatch 'hl.dsp.focus({ window = "address:…" })'` and
+    `hl.dsp.window.close(…)`. The old `focuswindow` syntax is rejected.
+  - Do not pipe the driver's output: `wl-copy`'s background server keeps the pipe open.
+
+**Source-reading results (before the run).**
 
 **Point 1, attach.**
 
@@ -567,7 +642,7 @@ but not yet run. Running it opens a window, so it waits for the maintainer's go-
   - **160.2 must enable `wayland-data-control` on its own arboard dependency** if the
     Wayland fallback should use data-control.
 
-**Point 7, wakes.** Pending the run. From source, the guest adds no thread and no
+**Point 7, wakes.** Pending step 4, in a quiet slot. From source, the guest adds no thread and no
 reader, so the worker's ~2.9 wakes and the ~3.1 futex ping-pong wakes per update should
 disappear: about 6 of 17. The prototype reports voluntary context switches per thread
 and per update for `--mode none|guest|smithay`, and the run script holds the Task 156
@@ -595,10 +670,11 @@ launched).
   still exercises idle serve. Unverified until the first weston run.
 - **Alternative for PRIMARY:** sway 1.12 headless (nixpkgs) offers primary selection and
   data-control, and `wtype` 0.5 (virtual keyboard) can give the seat a keyboard and
-  serials. Both are untested here.
+  serials. Neither has been tried yet.
+- **Ruling:** 160.10 uses sway 1.12 headless plus `wtype` (see the rulings above).
 
-**Changes this forces on later subtasks** (applied when each subtask starts, after the
-run confirms them):
+**Changes this forces on later subtasks** (applied when each subtask starts; the run
+confirmed the premises):
 
 - **160.2:** add `wayland-data-control` to the arboard dependency, for the Wayland
   fallback.
@@ -612,16 +688,22 @@ run confirms them):
 - **160.3–160.5:** smithay-clipboard 0.7.3 is written against sctk 0.20.0. sctk 0.19.2's
   `data_device_manager/` and `primary_selection/` are byte-identical to 0.20.0's, and the
   `seat` differences do not touch the parts used, so the adaptation is mechanical.
-- **160.4:** the fd for `send` is duplicated, not moved (point 4).
+- **160.4:**
+  - the fd for `send` is duplicated, not moved (point 4);
+  - the send thread clears `O_NONBLOCK` on its fd, or polls it for writability with the
+    2 s stall timeout, before writing. A reader's non-blocking pipe otherwise fails the
+    write with `EAGAIN` (seen in the run);
+  - a test covers writing to a non-blocking pipe whose reader drains it slowly.
 - **160.6:**
   - the idle control flow is `WaitUntil(now + far)`, and only for the `WaylandGuest`
     backend; X11, macOS and Windows keep `Wait`. The function is named and tested.
   - The workspace `Cargo.toml` comment on duplicate crates loses smithay-client-toolkit
     0.20 and calloop 0.14 when smithay-clipboard leaves the graph.
   - `wl-clipboard-rs` stays in the graph through arboard's `wayland-data-control`.
-- **160.10:** weston can test CLIPBOARD idle serve only. PRIMARY is either marked skipped,
-  as 160.10 already allows, or tested under sway headless, which is a maintainer
-  decision. The serial path is not tested by weston.
+- **160.10:** sway 1.12 headless plus `wtype`, by ruling, rather than weston (which offers
+  no PRIMARY and does not check serials).
+- **160.12:** note the unidentified background reader that polls the CLIPBOARD once a
+  second on the laptop. Its reads are wakes that are not freminal's own.
 
 **Prototype and run procedure.**
 
@@ -634,9 +716,12 @@ run confirms them):
   - `--spinner-hz N`;
   - `--exit-after S`;
   - `--copy-bytes N`;
+  - `--tick-log`;
   - `--quiet`.
 - **Keys:** `c` and `p` copy, `v` and `b` (or a middle click) paste, `i` prints the stats,
   and `q` quits.
+- **Steps 1–3 ran on 2026-12-10** through `drive.sh`, with the results above. Step 4 is
+  still outstanding.
 - **Run, in order (each step needs the go-ahead):**
   1. `RUN.sh wait`, `RUN.sh waituntil` and `RUN.sh wait-helper`: copy, move focus away
      with the keyboard, then run `timeout 5 wl-paste` and
@@ -887,24 +972,32 @@ run confirms them):
 - **Not in scope:** the OSC 52 `p`/`s` selectors still write the regular clipboard. The
   selector is a separate protocol decision, not taken here.
 
-### 160.10 — Live Wayland test under a headless compositor (if 160.1 point 8 passed)
+### 160.10 — Live Wayland test under a headless compositor (sway, by ruling)
 
+- **Compositor (maintainer ruling, 2026-12-10):** sway 1.12 headless with `wtype`, not
+  weston. weston 16.0.0 offers no PRIMARY and does not check selection serials (160.1
+  point 8). Sway offers PRIMARY and data-control, and `wtype` gives the seat a virtual
+  keyboard, and so the keyboard focus and serials.
 - **Scope:**
-  - `flake.nix`: add `weston` to a new dev shell, `wayland-test`. **This stops for the
-    maintainer to run `nix develop`**, per `flake-dev-shell-discipline`.
+  - `flake.nix`: add `sway`, `wtype` and `wl-clipboard` to a new dev shell,
+    `wayland-test`. **This stops for the maintainer to run `nix develop`**, per
+    `flake-dev-shell-discipline`.
   - a test file `freminal-windowing/tests/wayland_clipboard.rs`, gated by an env var in
     the way the `gl-pixel` tests are gated;
-  - an `xtask` subcommand, `test-wayland`, that starts weston headless and runs the test;
+  - an `xtask` subcommand, `test-wayland`, that starts sway headless
+    (`WLR_BACKENDS=headless`, software rendering) and runs the test;
   - a CI job modelled on the `gl-pixel` Nix job.
 - **The test**, with a real winit event loop on the headless compositor:
   - copy from freminal with the loop idle under the production control flow, then
     `wl-paste` from a child process, which must return the text within 2 s (this is the
     regression test for the winit assumption);
   - `wl-copy` from a child process, then a freminal paste;
-  - the same two for PRIMARY, if weston offers it; otherwise mark them skipped, with the
-    reason.
-- **If 160.1 point 8 failed:** this subtask becomes a manual-only check in 160.13, and is
-  marked here with the reason. It keeps its number.
+  - the same two for PRIMARY;
+  - the copy is made with a serial from a `wtype` key press, so sway's serial check is
+    exercised.
+- **If sway headless cannot host the test** (for example, the window cannot be mapped or
+  focused), stop and report. If it is then dropped, this subtask becomes a manual-only
+  check in 160.13, marked here with the reason, and keeps its number.
 
 ### 160.11 — Documentation
 
