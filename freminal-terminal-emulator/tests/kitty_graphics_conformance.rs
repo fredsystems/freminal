@@ -2205,6 +2205,10 @@ mod shared_memory {
     }
 
     impl ShmObject {
+        /// Create and fill a POSIX shared-memory object (every platform but
+        /// macOS: XNU shared-memory objects support `write`/`pwrite`
+        /// everywhere else, so a plain `write_all` after `ftruncate` works).
+        #[cfg(not(target_os = "macos"))]
         fn create(name: String, contents: &[u8]) -> Self {
             let fd = shm_open(
                 name.as_str(),
@@ -2217,6 +2221,48 @@ mod shared_memory {
                 .or_panic("sizing the shared memory object");
             file.write_all(contents)
                 .or_panic("filling the shared memory object");
+            Self { name }
+        }
+
+        /// macOS variant: XNU POSIX shared-memory objects reject `write` /
+        /// `pwrite` (`ESPIPE`/`ENXIO`), matching the production
+        /// `read_kitty_shm_range` reader in `graphics_kitty.rs` and its own
+        /// macOS test fixture — the only way in or out is `mmap`.
+        #[cfg(target_os = "macos")]
+        fn create(name: String, contents: &[u8]) -> Self {
+            use nix::sys::mman::{MapFlags, ProtFlags, mmap, munmap};
+
+            let fd = shm_open(
+                name.as_str(),
+                OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_RDWR,
+                Mode::S_IRUSR | Mode::S_IWUSR,
+            )
+            .or_panic("creating a shared memory object");
+            let file = std::fs::File::from(fd);
+            file.set_len(u64::try_from(contents.len()).or_panic("a small length"))
+                .or_panic("sizing the shared memory object");
+            if let Some(len) = std::num::NonZeroUsize::new(contents.len()) {
+                // SAFETY: the object was just sized to `contents.len()`
+                // bytes, so the writable mapping covers exactly that and
+                // nothing else; it is unmapped before this function returns.
+                unsafe {
+                    let ptr = mmap(
+                        None,
+                        len,
+                        ProtFlags::PROT_READ | ProtFlags::PROT_WRITE,
+                        MapFlags::MAP_SHARED,
+                        &file,
+                        0,
+                    )
+                    .or_panic("mapping the shared memory object");
+                    std::ptr::copy_nonoverlapping(
+                        contents.as_ptr(),
+                        ptr.as_ptr().cast::<u8>(),
+                        contents.len(),
+                    );
+                    munmap(ptr, len.get()).or_panic("unmapping the shared memory object");
+                }
+            }
             Self { name }
         }
 

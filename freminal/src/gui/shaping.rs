@@ -4074,6 +4074,22 @@ mod cell_cluster_shaping {
         ("prepend then letter", "\u{0600}a"),
     ];
 
+    /// The [`CLUSTER_CELLS`] entries whose glyph *count* is stable across
+    /// hosts, for [`real_shaping_places_each_glyph_where_the_shaper_puts_it`]:
+    /// Latin, the ZWJ emoji sequence and the Arabic prepend case are either
+    /// drawn from the bundled font or resolve through the font-fallback chain
+    /// the same way everywhere. The three complex-script entries (Thai,
+    /// Devanagari, Hebrew vowel signs/points) are left out: which font on the
+    /// host covers those scripts is not controlled, and a font that gives the
+    /// mark a spacing advance instead of a zero-advance mark attachment moves
+    /// its glyph outside the cell's one-column span, where the grid-confinement
+    /// rule in `build_shaped_glyphs` legitimately drops it — a real
+    /// per-host difference in glyph count, not a test bug. Those three are
+    /// pinned to their own subset font instead, in
+    /// `script_fonts_place_each_cluster_where_the_shaper_puts_it`.
+    const GLYPH_PLACEMENT_CELLS: [(&str, &str); 3] =
+        [CLUSTER_CELLS[0], CLUSTER_CELLS[4], CLUSTER_CELLS[5]];
+
     fn cell_px(fm: &FontManager) -> f32 {
         fm.cell_width().approx_as::<f32>().unwrap()
     }
@@ -4308,7 +4324,10 @@ mod cell_cluster_shaping {
         let mut fm = test_font_manager();
         let ppem = fm.rasterization_ppem();
         let stacked = ("stacked acutes", "e\u{0301}\u{0301}");
-        for (name, cell) in CLUSTER_CELLS.into_iter().chain(std::iter::once(stacked)) {
+        for (name, cell) in GLYPH_PLACEMENT_CELLS
+            .into_iter()
+            .chain(std::iter::once(stacked))
+        {
             let mut table = ClusterTable::new();
             let chars = vec![TChar::from_cluster(cell, &mut table)];
             let widths = natural_widths(&chars);
