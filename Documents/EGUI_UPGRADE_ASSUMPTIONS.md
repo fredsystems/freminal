@@ -11,17 +11,17 @@ re-tessellating, and re-painting the "chrome" (menu bar, tab bar, borders,
 overlays) on frames where the chrome provably did not change, while always
 freshly rebuilding the terminal band. To do this correctly it relies on a
 number of **undocumented, internal behaviours** of the egui stack
-(`egui`, `epaint`, `egui_glow`, `egui-winit`) at version **0.37.0**.
+(`egui`, `epaint`, `egui_glow`, `egui-winit`) at version **0.38.0**.
 
 These behaviours are not part of any crate's public API contract. A version
 bump — even a patch bump — could silently change one of them. The failure mode
-is nasty: **no compile error and no headless test failure** (the repo has no
-headless-GL harness), just wrong pixels, ghosted chrome, or stale overlays at
-runtime.
+is nasty: **no compile error and no ordinary test failure** (only the offscreen
+GL pixel harnesses, which run in the `gl-pixel` dev shell, look at pixels at
+all), just wrong pixels, ghosted chrome, or stale overlays at runtime.
 
 To contain that risk:
 
-- `egui`, `egui_glow`, and `egui-winit` are **exact-pinned** (`=0.37.0`) in the
+- `egui`, `egui_glow`, and `egui-winit` are **exact-pinned** (`=0.38.0`) in the
   workspace `Cargo.toml`, as a matched set. This is deliberate — do not "clean
   it up" to a caret range.
 - `glow` is separately held at **0.17** (a caret range, not an exact pin)
@@ -37,9 +37,12 @@ To contain that risk:
   disabled (`open-pull-requests-limit: 0`).
 - **Before bumping any crate in the egui stack, walk every row of the table
   below** against the new version's source, and run the pixel-level
-  verification (the 436.9 pixel harness, once it exists — until then, a manual
-  visual smoke of the scenarios in the "Symptom if broken" column is
-  mandatory).
+  verification: the two offscreen GL pixel harnesses (the renderer's
+  `pixel_harness` tests in `freminal`, and the egui-level `paint_frame`
+  harness, `freminal-windowing/src/frame_paint_harness.rs`, behind the
+  `gl-offscreen` feature), plus a manual visual smoke of every scenario in
+  the "Symptom if broken" column that they do not paint (open overlays left
+  idle, an OS dark/light switch, a DPI/scale-factor change).
 
 If any assumption no longer holds in the new version, the chrome-cache code
 must be adapted (and this file updated) before the bump can land.
@@ -438,14 +441,14 @@ until someone notices the missing behaviour.
   `winit/default` and `wayland-csd-adwaita`, which reintroduce `ttf-parser`
   (#530). Confirm with `cargo tree -i ttf-parser` that it is still absent from
   the graph.
-- **`harfrust` rides with this stack.** It is held to the 0.12 line `epaint`
-  declares (`renovate.json` constrains it to `<0.13`) so `read-fonts` and
+- **`harfrust` rides with this stack.** It is held to the 0.15 line `epaint`
+  declares (`renovate.json` constrains it to `<0.16`) so `read-fonts` and
   `font-types` stay a single copy shared with egui's text layout. On an egui
   bump, read the new `epaint`'s declared `harfrust` requirement and bump the
   workspace `harfrust` in lockstep, then re-run the shaping golden tests
   (`golden_bundled_shaping_output_is_pinned` and
   `golden_extended_bundled_shaping_matches_rustybuzz` in
-  `freminal/src/gui/shaping.rs`). Lift the `<0.13` constraint only when
+  `freminal/src/gui/shaping.rs`). Raise the `<0.16` constraint only when
   `epaint`'s own requirement moves.
 - **Our code:** workspace `Cargo.toml` (`egui-winit` and `winit` entries and
   their comments); `renovate.json` (`harfrust` `allowedVersions`);
@@ -470,6 +473,86 @@ checklist. This file is only for the silent, undocumented, internal behaviours.
 
 One entry per bump. Record what was checked and how, so the next bump can tell
 a genuine re-verification from a rubber stamp.
+
+### 0.37.0 → 0.38.0
+
+Method: downloaded the 0.37.0 and 0.38.0 `egui`, `epaint`, `egui_glow` and
+`egui-winit` crates from crates.io and `diff -u`'d every file named in the
+table above, plus `epaint/src/text/glyph_atlas.rs` (A6 since 0.37) and the
+four crates' `Cargo.toml`. The rows' `Upstream (0.36.2)` line references were
+not re-measured; find the equivalent code by name.
+
+| File | Diff | Assumptions discharged |
+| --- | --- | --- |
+| `egui_glow/src/painter.rs` | new `Primitive::Clear` arm; `ColorImage` accessors | A1, A2 |
+| `epaint/src/textures.rs` | `TextureMeta::size` → `resolution` only | A2 |
+| `egui/src/data/output.rs` | new `PlatformOutput::embedded_views` | A2 |
+| `egui/src/layers.rs` | new `painted_layer_ids`; `Order`, `drain` identical | A3 |
+| `epaint/src/tessellator.rs` | `Shape::Clear`; it breaks mesh merging like a callback | A4, A5 |
+| `egui/src/context.rs` | fonts created lazily; `tessellate` reads `resolution()` | A5, A7, A8, A10 |
+| `epaint/src/texture_atlas.rs` | resize moved to `ColorImage::grow_to_min_height` | A6 (upstream half) |
+| `epaint/src/text/glyph_atlas.rs` | `size` → `resolution()` only | A6 |
+| `epaint/src/image.rs` | `ColorImage` fields private, `size` → `resolution` | A6 (delta half) |
+| `egui/src/ui.rs` | `delayed_highlight`, `scope_dyn_shrunk`; layer logic unchanged | A9 |
+| `egui/src/hit_test.rs` | imports only | A11 |
+| `egui-winit/src/lib.rs` | IME cursor-area resend, `Moved` repaint, refresh rate | A13, A14 |
+| `egui/src/data/input/raw_input.rs` | identical | A14 |
+
+Outcome: **all live assumptions held unchanged** (A12 stays retired). Notes:
+
+- **A4.** The new `Shape::Clear` becomes its own `Primitive::Clear` and, like
+  a callback, never merges into an adjacent mesh. Callbacks are still emitted
+  one primitive each, in order. freminal emits no `Shape::Clear`.
+- **A6.** `allocate` still moves a forward-only cursor. Growing the atlas now
+  goes through `ColorImage::grow_to_min_height`, which has the same doubling
+  loop and still sets `dirty = Rectu::EVERYTHING`, so growth is still a
+  whole-image delta. `ImageDelta::full` still sets `pos: None`, and
+  `is_whole` still tests it.
+- **A7.** `WrappedTextureManager::default` still allocates the font texture
+  first and asserts it is `TextureId::default()`.
+- **A8, A10.** `graphics` / `graphics_mut`, the `end_pass` drain and the shared
+  per-viewport `repaint_delay` are unchanged. `Context::fonts` no longer
+  panics before the first pass (it creates the fonts on demand), which no
+  assumption rests on.
+- **A13, A14.** `pixels_per_point` is still `scale_factor * zoom_factor`;
+  `State::new` still starts with `focused: false`, and only the `Focused` arm
+  writes it.
+- **A15.** egui-winit's `[features] default` set is unchanged, so the explicit
+  list stands. `egui_glow` 0.38 still declares `glow = "0.17.0"` and
+  `winit = "0.30.13"`; `glutin`, `glutin-winit` and `raw-window-handle` are
+  unchanged. `epaint` 0.38 declares `harfrust` 0.15 and `skrifa` 0.49 (both on
+  `read-fonts` 0.46), so the workspace `harfrust` moved to 0.15.0 and the
+  `renovate.json` hold to `<0.16` (harfrust 0.16 needs `read-fonts` 0.47).
+  `swash` 0.2.10 caps `skrifa` at 0.44, so it now keeps its own older
+  `skrifa` / `read-fonts` copy; freminal's shaping and egui's text layout still
+  share one. `ttf-parser` is still absent.
+
+Behaviour changes outside the table, checked against freminal:
+
+- egui-winit no longer requests a repaint for `WindowEvent::Moved`.
+  freminal handles `Moved` itself in `freminal-windowing/src/event_loop.rs`
+  (geometry, monitor-size refresh, PTY frame interval), none of which needs a
+  frame, and the monitor size is consumed only when a frame runs.
+- egui-winit now fills `ViewportInfo::monitor_refresh_rate` in
+  `update_viewport_info`, which freminal does not call; freminal reads the
+  refresh rate itself (`freminal-windowing/src/monitor_size.rs`).
+- egui-winit now resends the IME cursor area only when it changed or the IME
+  may have lost it (focus gained, `Ime::Enabled`, IME re-allowed).
+
+Absorbed alongside, as ordinary compile-time API changes: `ColorImage`'s
+fields became private behind accessors, `size` became `resolution` on
+`ColorImage`, `ImageData`, `TextureAtlas` and `TextureMeta`, and
+`Visuals::code_bg_color` became `Visuals::code.bg_color`. harfrust 0.15 is an
+API rewrite (`Font`, `ShaperFont`, `Buffer`, a fallible `harfrust::shape`);
+`FontManager` was ported to it and the shaping golden tests pass with their
+expected data unchanged.
+
+Pixel verification: both offscreen harnesses pass under `FREMINAL_REQUIRE_GL=1`
+in the `gl-pixel` dev shell with `xvfb-run` (the `freminal` `pixel_harness`
+tests, and `freminal-windowing` with `gl-offscreen`). The manual smoke of the
+scenarios the harnesses do not paint (overlays left idle, an OS theme switch,
+a scale-factor change, multi-pane with a post-process shader) was left to the
+maintainer's review of the bump.
 
 ### 0.36.2 → 0.37.0
 

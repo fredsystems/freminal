@@ -684,7 +684,7 @@ fn bench_shape_partial_dirty(group: &mut BenchmarkGroup<'_, WallTime>) {
     group.bench_function("shape_visible_partial_dirty_200x50", |b| {
         // `iter_batched_ref` (not `iter_batched`): the routine takes the
         // primed `FontManager`/`ShapingCache` by `&mut`, so their teardown
-        // (freeing the cached `ShaperData` and compiled `ShapePlan`)
+        // (freeing the cached `harfrust::Font` and compiled `ShapePlan`)
         // happens OUTSIDE the timed region. In production the
         // `FontManager` lives for the whole session and is never dropped
         // per frame, so timing its `Drop` here would measure a cost that
@@ -1014,9 +1014,9 @@ fn bench_shape_scroll_by_one_line(
 ///
 /// Because the `FontManager` persists across frames, this benchmark exercises
 /// the cross-frame shaper/`ShapePlan` cache: the cached
-/// `harfrust::ShaperData` and compiled `ShapePlan` are reused across every
+/// `harfrust::Font` and compiled `ShapePlan` are reused across every
 /// frame, so a changed row re-shapes via the cached plan without rebuilding
-/// the shaper data or recompiling the plan. It is the faithful cross-frame
+/// the font or recompiling the plan. It is the faithful cross-frame
 /// model of the production render loop, in contrast to
 /// `shape_visible_partial_dirty_200x50` (which rebuilds the manager per
 /// iteration) — see that bench's note.

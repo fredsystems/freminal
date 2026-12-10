@@ -19,7 +19,7 @@
 //!    both. A physical key in the blocked set (keypad, media, print, pause,
 //!    menu) goes to the raw-key queue; it never reaches egui-winit, and its
 //!    record is built like a forwarded key's, with no egui event emitted.
-//! 3. [`egui_events`] is egui-winit 0.37's `on_keyboard_input`: an `Event::Key`
+//! 3. [`egui_events`] is egui-winit 0.38's `on_keyboard_input`: an `Event::Key`
 //!    when the key has an egui name, then an `Event::Text` for printable text,
 //!    except that a lone Ctrl+C or Ctrl+X becomes a clipboard event and Ctrl
 //!    suppresses text.

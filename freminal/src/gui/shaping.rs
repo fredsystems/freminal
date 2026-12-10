@@ -2546,8 +2546,8 @@ mod tests {
     type GlyphIdentity = (u16, u32, i32, i32, i32, i32);
 
     /// Collect the full per-glyph identity (id, cluster, x/y advance, x/y
-    /// offset) from a shaped `GlyphBuffer`.
-    fn glyph_identities(output: &harfrust::GlyphBuffer) -> Vec<GlyphIdentity> {
+    /// offset) from a shaped `harfrust::Buffer`.
+    fn glyph_identities(output: &harfrust::Buffer) -> Vec<GlyphIdentity> {
         let infos = output.glyph_infos();
         let positions = output.glyph_positions();
         infos
@@ -2568,7 +2568,7 @@ mod tests {
 
     /// Shape `text` as a single same-format run via an uncached, one-shot
     /// harfrust reference path — bypassing `FontManager`'s shaper/plan
-    /// caches entirely by building the `FontRef`, `ShaperData` and `Shaper`
+    /// caches entirely by building the `Font` and `ShaperFont`
     /// directly from the raw bytes and letting harfrust compile a throwaway
     /// plan — for comparison against the cached `shape_cached` path.
     fn shape_uncached_reference(
@@ -2582,18 +2582,19 @@ mod tests {
             .face_index(face_id)
             .and_then(|i| u32::value_from(i).ok())
             .expect("face index must be loaded and fit in u32");
-        let font_ref = harfrust::FontRef::from_index(bytes, index).expect("face must parse");
-        let shaper_data = harfrust::ShaperData::new(&font_ref);
-        let shaper = shaper_data.shaper(&font_ref).build();
+        let font = harfrust::Font::new(bytes.to_vec(), index).expect("face must parse");
+        let shaper_font = harfrust::ShaperFont::new(&font);
 
-        let mut buffer = harfrust::UnicodeBuffer::new();
+        let mut buffer = harfrust::Buffer::new();
         buffer.push_str(text);
         buffer.guess_segment_properties();
-        let output = shaper.shape(
-            buffer,
+        harfrust::shape(
+            &shaper_font,
+            &mut buffer,
             harfrust::ShapeOptions::new().features(ligatures.features()),
-        );
-        glyph_identities(&output)
+        )
+        .expect("reference shape must succeed");
+        glyph_identities(&buffer)
     }
 
     /// Shape `text` through the cached `shape_cached` path (the same
@@ -2612,7 +2613,7 @@ mod tests {
     }
 
     /// Regression guard for the core claim of the plan cache: caching the
-    /// `ShaperData` and the compiled `ShapePlan` and shaping with the cached
+    /// `harfrust::Font` and the compiled `ShapePlan` and shaping with the cached
     /// plan must produce IDENTICAL output — glyph ids, source clusters, AND
     /// positional data (advances + offsets) — to an uncached one-shot shape
     /// (see `shape_uncached_reference`) for every kind of content the

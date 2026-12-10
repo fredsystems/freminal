@@ -18,13 +18,17 @@ emoji) and font metrics.
 
 harfrust (the HarfBuzz project's Rust port, built on the fontations `read-fonts` crate) replaced
 `rustybuzz` in #530, after rustybuzz was archived and left unmaintained (RUSTSEC-2026-0206). It is
-held to the 0.12 line that `epaint` declares, so that `read-fonts` / `font-types` are shared with
-egui's text layout and with swash's `skrifa` rather than duplicated. It is therefore bumped
-together with the egui stack; `renovate.json` enforces `<0.13`.
+held to the 0.15 line that `epaint` declares, so that `read-fonts` / `font-types` are shared with
+egui's text layout rather than duplicated. It is therefore bumped together with the egui stack;
+`renovate.json` enforces `<0.16`. swash 0.2.10 caps `skrifa` at 0.44, so since egui 0.38 it
+keeps its own older `skrifa` / `read-fonts` copy; swash only rasterises, and no font type crosses
+between it and harfrust.
 
-`FontManager` caches the owned `harfrust::ShaperData` per face and rebuilds the cheap
-`FontRef` / `Shaper` borrow views on every shape call, which avoids self-referential storage.
-Compiled shape plans are cached under `(FaceId, LigatureShaping, Script, Direction)`.
+`FontManager` caches the owned `harfrust::Font` per face (it shares the face's bytes) and
+rebuilds the cheap `harfrust::ShaperFont` borrow view on every shape call, which avoids
+self-referential storage. Compiled shape plans are cached under
+`(FaceId, LigatureShaping, Option<Script>, Direction)`; the script is the buffer's own optional
+script, the same value a one-shot shape call plans for.
 `LigatureShaping` owns the full OpenType feature list for each mode, so the key fully determines
 the plan's inputs and one caller (for example toast text) can never decide the plan another
 caller (the terminal grid) gets. `shape_cached` takes the text and builds the harfrust buffer
@@ -2581,7 +2585,7 @@ with a comment saying why. Production code never does.
 `clippy::multiple_crate_versions` (part of the `cargo` group) is explicitly
 allowed. Every duplicate crate version is **transitive** and cannot be fixed by
 changing one of our direct dependencies: they are dominated by the exact-pinned
-egui 0.37 / winit 0.30 windowing stack (objc2 0.5/0.6, smithay-client-toolkit
+egui 0.38 / winit 0.30 windowing stack (objc2 0.5/0.6, smithay-client-toolkit
 0.19/0.20, calloop, rustix 0.38/1, windows-sys 0.52-0.61), plus `thiserror` 1
 via `conv2` and `getrandom` 0.3 via `ahash`. A lint that can only be satisfied
 by moving that stack would be permanently red or permanently suppressed.
