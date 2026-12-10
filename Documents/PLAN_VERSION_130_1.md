@@ -13202,7 +13202,7 @@ scheduled.
     reads of scrollback. The cost is bounded by the window height. Document it.
   - **R14:** a new bench `as f32` under an `allow`. Use `conv2`.
   - **Scheduled:** this task, before the final report.
-  - **Done (this commit).**
+  - **Done (`5418cfec`).**
     - R4, R5, R6 and R13 are documented at `GLYPH_CACHE_CAP`, `sync_pty_frame_interval`,
       `probe_within` and `process_backend`, and `IdleTickArming`.
     - The 156.12 done note's figure is corrected.
@@ -13217,7 +13217,7 @@ scheduled.
   - **R12:** `capture-steady.sh` must forward SIGTERM to the runner, or kill its process
     group, before `finalize` runs the after-run quiet check.
   - **Scheduled:** this task, before the final report.
-  - **Done (this commit).**
+  - **Done (`8a087738`).**
     - **R7:** `--max` and `--max-queue` below 1 are usage errors.
     - **R8:** an ownerless queue's refusal names `PARITY_MAX_STUCK_QUEUE_BYTES` as the only
       way past.
@@ -13230,6 +13230,42 @@ scheduled.
     - **Tests:** 11 in `test_desktop_guard.py` and 2 in `test_unattended.py`. The 2 fail
       against the pre-change script.
     - `PROFILING.md` is updated.
+- **156.C22 — second-pass review findings on the C18-C21 fixes.**
+  - **Surface:** the 156.18 re-review of `1fa25c4c..8a087738`. No finding is blocking.
+  - **Should-fix:**
+    - **Ctrl-C test:** the new test in `test_unattended.py` times out when the test runner
+      starts with SIGINT ignored, because bash cannot trap a signal ignored at entry.
+      Restore `SIG_DFL` in the child.
+    - **`stop_runner` check:** `run-matrix.sh` runs through `/usr/bin/env bash`, so `comm`
+      is `bash` and the `comm` check never matches. The `pkill` of the children always
+      fires, and it must: it interrupts the foreground `sleep` that holds the runner's TERM
+      trap. Make that deliberate and documented. Give the test fixture an env-style shebang
+      and a long foreground sleep, so the real path is tested.
+    - **CAP_SYS_ADMIN:** the kernel's in-flight check (`too_many_unix_fds`) also exempts
+      `CAP_SYS_ADMIN` (bit 21). Test both bits, and update the docstring and `PROFILING.md`.
+    - **Untested syncs:** removing the `update()` syncs fails no test. Move
+      `process_dead_panes` and the sync into one helper, called from `update()` and the
+      frameless pass, so the existing test pins both. Record the other two sites as an
+      accepted gap, since no harness runs `update()`.
+  - **Nits:**
+    - **Force-close doc:** the force-close `close_tab` runs after the pre-loop sync. That is
+      safe, because the layout was already taken and the end-of-frame sync covers it.
+      Document it in the `pane_visibility` doc.
+    - **Echo bookkeeping:** a publish the build upgraded skips the `last_echo` update, which
+      costs at most one spurious wake. Document it.
+    - **arc-swap ordering:** cite arc-swap's documented ordering guarantee, and scope the
+      per-operation `SeqCst` claim to 1.9.x.
+    - **Test clock:** the `a_wake_upgraded_by_the_publish_survives_a_hidden_pane` clock
+      comment is wrong. Build the initial snapshot before `CSI ? 2026 h`.
+    - **Line length:** an over-long comment line in `font_manager.rs`.
+    - **X11 refusal text:** an ownerless X11 queue's refusal contradicts itself. Drop
+      `X11_ALLOWANCE` when no owner is visible.
+    - **Plan hashes:** C20 and C21 named "this commit". Fixed with this entry.
+    - **Repo-root runs (pre-existing):** `test_frame_times.py` and
+      `test_frame_times_capture.py` fail with `ModuleNotFoundError` when run from the repo
+      root, as their docstrings say to. Make the imports independent of the working
+      directory.
+  - **Scheduled:** this task, before the final report.
 
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 
