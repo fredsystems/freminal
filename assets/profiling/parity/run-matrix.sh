@@ -126,8 +126,58 @@ usage() {
 		'PARITY_SCOPE=freminal-only (frametimes sets it for its own preflight and guards) needs no' \
 		'peer terminal, GPU tool, perf or sudo.' \
 		'' \
+		'PARITY_TERMINALS (space separated subset of: freminal wezterm ghostty; default all three)' \
+		'limits the multi-terminal commands (screen, steady, series, latency, confirm,' \
+		'pointer-screen, collector-smoke) to those terminals. A subset run has no paired summary.' \
+		'' \
 		'TERMINAL: freminal | wezterm | ghostty' \
 		'CURSOR: blink | steady'
+}
+
+# The terminals the multi-terminal commands measure, in the order a repeat rotates
+# through them. PARITY_TERMINALS selects a subset; the subset keeps this order, so
+# the default set and its rotation are exactly the three-terminal ones.
+readonly -a ALL_TERMINALS=(freminal wezterm ghostty)
+declare -a EFFECTIVE_TERMINALS=("${ALL_TERMINALS[@]}")
+
+# Resolve PARITY_TERMINALS into EFFECTIVE_TERMINALS. Unset means every terminal.
+# An empty value, an unknown name or a repeated name is rejected (status 2), so
+# the caller can stop before any window or prompt.
+parity_resolve_terminals() {
+	local -a requested=() resolved=()
+	local name known seen=' '
+	if [[ ! -v PARITY_TERMINALS ]]; then
+		EFFECTIVE_TERMINALS=("${ALL_TERMINALS[@]}")
+		return 0
+	fi
+	read -r -d '' -a requested <<<"${PARITY_TERMINALS}" || true
+	if ((${#requested[@]} == 0)); then
+		printf 'PARITY_TERMINALS is empty; name at least one of: %s\n' "${ALL_TERMINALS[*]}" >&2
+		return 2
+	fi
+	for name in "${requested[@]}"; do
+		if [[ " ${ALL_TERMINALS[*]} " != *" ${name} "* ]]; then
+			printf 'unknown terminal in PARITY_TERMINALS: %s\nknown: %s\n' "${name}" "${ALL_TERMINALS[*]}" >&2
+			return 2
+		fi
+		if [[ ${seen} == *" ${name} "* ]]; then
+			printf 'terminal given twice in PARITY_TERMINALS: %s\n' "${name}" >&2
+			return 2
+		fi
+		seen+="${name} "
+	done
+	for known in "${ALL_TERMINALS[@]}"; do
+		if [[ ${seen} == *" ${known} "* ]]; then
+			resolved+=("${known}")
+		fi
+	done
+	EFFECTIVE_TERMINALS=("${resolved[@]}")
+}
+
+# True when every terminal is measured; summarize.py pairs Freminal with both
+# peers and only accepts a complete set.
+parity_full_terminal_set() {
+	((${#EFFECTIVE_TERMINALS[@]} == ${#ALL_TERMINALS[@]}))
 }
 
 parity_tree_tids() {
@@ -243,6 +293,7 @@ record_metadata() {
 		printf 'expected_renderer=%s\n' "${PARITY_EXPECTED_RENDERER}"
 		printf 'allow_gpu_unavailable=%s\n' "${PARITY_ALLOW_GPU_UNAVAILABLE}"
 		printf 'unattended=%s\n' "${unattended}"
+		printf 'terminals=%s\n' "${EFFECTIVE_TERMINALS[*]}"
 		parity_session_env_report
 		printf 'guard_max_inflight_fds=%s\n' "${PARITY_MAX_INFLIGHT_FDS:-default}"
 		printf 'guard_max_stuck_queue_bytes=%s\n' "${PARITY_MAX_STUCK_QUEUE_BYTES:-default}"
@@ -1097,6 +1148,7 @@ run_series_capture() {
 	shift 2
 	local -a workloads=("$@")
 	local csv repeat workload terminal offset index window_count seconds
+	parity_resolve_terminals || return
 	ensure_external_output "${output_dir}"
 	for workload in "${workloads[@]}"; do
 		# Fail before any window spawns rather than mid-series.
@@ -1108,7 +1160,7 @@ run_series_capture() {
 	csv="${output_dir}/${label}-samples.csv"
 	printf '%s\n' "${SAMPLE_CSV_HEADER}" >"${csv}"
 
-	window_count=$((SAMPLE_REPEATS * ${#workloads[@]} * 3))
+	window_count=$((SAMPLE_REPEATS * ${#workloads[@]} * ${#EFFECTIVE_TERMINALS[@]}))
 	seconds=$((window_count * (SAMPLE_WARMUP + SAMPLE_DURATION)))
 	printf '%s\n' \
 		"This ${label} pass spawns ${window_count} sequential windows and takes about $((seconds / 60)) minutes." \
@@ -1119,7 +1171,7 @@ run_series_capture() {
 	collector_preflight
 	record_metadata "${output_dir}"
 	collector_overhead_control "${output_dir}"
-	local -a terminals=(freminal wezterm ghostty)
+	local -a terminals=("${EFFECTIVE_TERMINALS[@]}")
 	for ((repeat = 1; repeat <= SAMPLE_REPEATS; repeat++)); do
 		offset=$(((repeat - 1) % ${#terminals[@]}))
 		for workload in "${workloads[@]}"; do
@@ -1131,13 +1183,25 @@ run_series_capture() {
 	done
 }
 
+# A subset run measures fewer than the three terminals summarize.py pairs, so
+# there is no summary; say so and name the raw CSV(s) the numbers are in.
+parity_subset_notice() {
+	printf 'PARITY_TERMINALS=%s is a subset run: there is no paired summary (summarize.py needs all of %s). Raw results: %s\n' \
+		"${EFFECTIVE_TERMINALS[*]}" "${ALL_TERMINALS[*]}" "$*"
+}
+
 run_series() {
 	local label=$1 output_dir=$2
 	shift 2
+	parity_resolve_terminals || return
 	run_series_capture "${label}" "${output_dir}" "$@"
-	python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" \
-		"${output_dir}/${label}-samples.csv" |
-		tee "${output_dir}/${label}-summary.txt"
+	if parity_full_terminal_set; then
+		python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" \
+			"${output_dir}/${label}-samples.csv" |
+			tee "${output_dir}/${label}-summary.txt"
+	else
+		parity_subset_notice "${output_dir}/${label}-samples.csv"
+	fi
 	printf 'Parity raw results: %s\n' "${output_dir}"
 }
 
@@ -1230,10 +1294,11 @@ run_steady_frames() {
 	local output_dir=$1 frames_csv=$2
 	shift 2
 	local workload terminal
+	parity_resolve_terminals || return
 	printf '%s\n' "${STEADY_FRAMES_CSV_HEADER}" >"${frames_csv}"
 	PROTOCOL_LOG_MODE=wayland
 	for workload in "$@"; do
-		for terminal in freminal wezterm ghostty; do
+		for terminal in "${EFFECTIVE_TERMINALS[@]}"; do
 			capture_frames_one "${output_dir}" "${workload}" "${terminal}" "${frames_csv}"
 		done
 	done
@@ -1248,20 +1313,25 @@ run_measured_series() {
 	local label=$1 output_dir=$2 duration=$3 repeats=$4
 	shift 4
 	local frames_csv window_count seconds
+	parity_resolve_terminals || return
 	SAMPLE_WARMUP=${STEADY_WARMUP}
 	SAMPLE_DURATION=${duration}
 	SAMPLE_REPEATS=${repeats}
 	frames_csv="${output_dir}/${label}-frames.csv"
-	window_count=$(($# * 3 * (repeats + 1)))
+	window_count=$(($# * ${#EFFECTIVE_TERMINALS[@]} * (repeats + 1)))
 	seconds=$((window_count * (SAMPLE_WARMUP + SAMPLE_DURATION)))
 	printf '%s\n' \
 		"The ${label} run is two passes: ${repeats} CPU repeat(s), then one frame-count pass." \
 		"Together they spawn ${window_count} sequential windows and take about $((seconds / 60)) minutes."
 	run_series_capture "${label}" "${output_dir}" "$@"
 	run_steady_frames "${output_dir}" "${frames_csv}" "$@"
-	python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" \
-		--frames "${frames_csv}" "${output_dir}/${label}-samples.csv" |
-		tee "${output_dir}/${label}-summary.txt"
+	if parity_full_terminal_set; then
+		python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" \
+			--frames "${frames_csv}" "${output_dir}/${label}-samples.csv" |
+			tee "${output_dir}/${label}-summary.txt"
+	else
+		parity_subset_notice "${output_dir}/${label}-samples.csv" "${frames_csv}"
+	fi
 	printf 'Parity raw results: %s\n' "${output_dir}"
 }
 
@@ -1412,6 +1482,7 @@ capture_latency_one() {
 # shell's prompt, spaced PARITY_LATENCY_INTERVAL_MS apart.
 run_latency() {
 	local output_dir repeats keys interval_ms csv repeat index terminal offset window_count seconds
+	parity_resolve_terminals || return
 	output_dir=$(matrix_output_dir "$@")
 	repeats=${PARITY_LATENCY_REPEATS:-${LATENCY_DEFAULT_REPEATS}}
 	keys=${PARITY_LATENCY_KEYS:-${LATENCY_DEFAULT_KEYS}}
@@ -1429,7 +1500,7 @@ run_latency() {
 	GEOMETRY_BASELINE_SEEN=()
 	csv="${output_dir}/latency-samples.csv"
 	printf '%s\n' "${LATENCY_CSV_HEADER}" >"${csv}"
-	window_count=$((repeats * 3))
+	window_count=$((repeats * ${#EFFECTIVE_TERMINALS[@]}))
 	seconds=$((window_count * (SAMPLE_WARMUP + SAMPLE_DURATION + 5)))
 	printf '%s\n' \
 		"The latency pass spawns ${window_count} sequential windows (${repeats} per terminal), each typing ${keys} keys ${interval_ms} ms apart, and takes about $((seconds / 60 + 1)) minutes." \
@@ -1437,7 +1508,7 @@ run_latency() {
 	authorize_matrix
 	latency_preflight "${output_dir}"
 	record_metadata "${output_dir}"
-	local -a terminals=(freminal wezterm ghostty)
+	local -a terminals=("${EFFECTIVE_TERMINALS[@]}")
 	PROTOCOL_LOG_MODE=wayland
 	for ((repeat = 1; repeat <= repeats; repeat++)); do
 		offset=$(((repeat - 1) % ${#terminals[@]}))
@@ -1625,6 +1696,12 @@ main() {
 	local command=$1 terminal guard_status
 	shift
 	parse_args "$@"
+	# The multi-terminal commands reject a bad PARITY_TERMINALS before anything else.
+	case "${command}" in
+	screen | steady | series | latency | pointer-screen | collector-smoke | confirm)
+		parity_resolve_terminals || return
+		;;
+	esac
 	# Every command that touches the session resolves its environment first, so
 	# a shell without WAYLAND_DISPLAY or HYPRLAND_INSTANCE_SIGNATURE still works.
 	case "${command}" in

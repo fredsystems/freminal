@@ -379,6 +379,47 @@ other hardware:
   `makeWrapper` script that execs `.freminal-wrapped`, so the mapped process
   executable is a sibling file. This is the rule the peers already use. A
   `FREMINAL_BIN` outside `/nix/store` keeps the exact-match check.
+- `PARITY_TERMINALS` is a space-separated subset of `freminal wezterm ghostty`
+  (default: all three) that limits `screen`, `steady`, `series`, `latency`,
+  `confirm`, `pointer-screen` and `collector-smoke` to those terminals; see
+  "Terminal subsets" below.
+
+The maintainer's laptop (a Ryzen AI 7 PRO 360 with a Radeon 880M iGPU, Hyprland,
+a 60 Hz `eDP-1` panel) is measured with the iGPU's address and the
+any-hardware renderer check:
+
+```sh
+PARITY_EXPECTED_RENDERER=any-hardware PARITY_GPU_PCI=0000:c3:00.0 \
+  assets/profiling/parity/run-matrix.sh steady /tmp/parity-laptop
+```
+
+The iGPU is PCI `0000:c3:00.0` (render node `renderD128`). A machine whose GPU
+metric cannot be read at all uses `PARITY_GPU_PCI=none` together with
+`PARITY_ALLOW_GPU_UNAVAILABLE=1` instead; `gpu_gfx_ns` is then blank, never zero.
+
+Frames per second measured on a 60 Hz panel are not comparable with the 144 Hz
+desktop figures: the compositor paces frame callbacks to the panel, so the
+frame ceiling differs. Compare CPU time and commits per second only within one
+machine. On a laptop the CPU numbers also depend on state the runner does not
+control, so record the CPU frequency governor, the platform profile, whether the
+machine was on AC power or battery, and any frequency caps with every capture,
+and compare only captures taken in the same state.
+
+#### Terminal subsets
+
+`PARITY_TERMINALS` selects which terminals the multi-terminal commands open, for
+example `PARITY_TERMINALS=freminal` with `FREMINAL_BIN` pointing at an older build
+to measure that build alone. It is validated once, before any window or prompt:
+an unknown name, an empty value or a repeated name exits with status 2. The
+subset keeps the canonical order (Freminal, WezTerm, Ghostty), and the per-repeat
+rotation runs over the chosen terminals only; the announced window count and
+the `terminals=` line in `environment.txt` follow the subset. With the variable
+unset every command behaves exactly as before.
+
+`summarize.py` pairs Freminal with both peers, so a subset run has no paired
+summary: the runner skips it, writes no `LABEL-summary.txt`, and prints the
+`LABEL-samples.csv` (and, for `steady` and `series`, `LABEL-frames.csv`) to read
+instead. The `latency` summary does not need the full set and is still written.
 
 ### Shell and environment
 
@@ -846,7 +887,8 @@ run-matrix.sh series LABEL OUTPUT_DIR WORKLOAD [WORKLOAD...] [--assume-ready | -
 the CPU repeats; the warm-up is 5 seconds, and the frame pass is one repeat, as
 for `steady`. Everything is validated before the first window opens: an unknown
 workload (the error lists the known ones), a repeated workload, a bad label or a
-non-integer knob exits with status 2. `pointer` (it needs a person) and
+non-integer knob exits with status 2. `PARITY_TERMINALS` limits the run to a subset
+of the terminals (see "Terminal subsets"). `pointer` (it needs a person) and
 `key-latency` (it has its own command) are not series workloads. `steady` is the
 same code with its fixed list and its own `PARITY_STEADY_*` knobs.
 
