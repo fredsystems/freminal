@@ -4,11 +4,14 @@ Part of v0.13.x "Kitty: Full Protocol Compliance". The compliance audit, common-
 analysis, reference specs and cross-milestone design decisions live in the overview,
 `PLAN_VERSION_130.md`. This document holds the v0.13.2 tasks only.
 
-**Status:** Planned.
+**Status:** In progress. Tasks 160–164 were activated and decomposed on 2026-12-10; Tasks
+103 and 141–145 remain enriched stubs.
 
 New kitty protocols of small and medium size: the misc-protocol extensions, unscroll,
 DECCARA, colour control and the colour stack, kitty shell-integration compatibility, and
-multiple cursors. Every task is an enriched stub, decomposed at activation.
+multiple cursors. Those tasks are enriched stubs, decomposed at activation. Tasks 160–164
+(clipboard, PRIMARY, and three performance items carried over from Task 156) are decomposed
+below, under "Activation 1".
 
 ## Tasks
 
@@ -20,7 +23,7 @@ multiple cursors. Every task is an enriched stub, decomposed at activation.
 | 143 | DECCARA / DECSACE                     | v0.13.2   | M     | Planned | 128, 140                 |
 | 144 | Color Control (OSC 21) & Colour Stack | v0.13.2   | L     | Planned | 128, 129, 130, 132       |
 | 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned | 129; maintainer decision |
-| 160 | Shared Main-Thread Clipboard          | v0.13.2   | M     | Planned | 156 (hybrid clipboard)   |
+| 160 | Freminal-Owned Clipboard              | v0.13.2   | L     | Planned | 156 (hybrid clipboard)   |
 | 161 | PRIMARY Selection                     | v0.13.2   | M     | Planned | 160                      |
 | 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Planned | 156                      |
 | 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Planned | 156                      |
@@ -202,112 +205,1193 @@ forward into v0.13.0 as cleanup.
 - Extras in inactive panes: follow Task 127's hollow rule, or hide.
 - Resize: clip out-of-range extras.
 
-## Task 160 — Shared main-thread clipboard (stub, v0.13.2)
+## Activation 1 — Tasks 160–164 (2026-12-10)
 
-**Goal.** Remove the clipboard's cross-thread wakeups on every Wayland compositor, GNOME
-included. Added on 2026-12-08 (maintainer decision) from Task 156's P2 investigation (156.8),
-which put the hybrid data-control clipboard in v0.13.1 and this option here.
+Tasks 160–164 were activated together on 2026-12-10. None of them depends on Tasks 103 or
+141–145, and none of those depends on them, so they run first. Running them first also has
+two benefits. Task 163 profiles the parser before 141–144 add new parsing to it, and Task
+162's shaping work lands before 103 and 144 change the text pass. Recon was five read-only
+passes over the current code (one per task); the seams below come from those passes.
 
-**Finding (156.8).** egui-winit creates one smithay-clipboard worker per window, each with its
-own event queue on freminal's Wayland connection. Every compositor event for freminal wakes the
-main thread and each worker, and they then wake each other: about 6 of 17 wakes per small update.
-A worker must track keyboard focus, input serials and selection offers continuously (the core
-`wl_data_device` clipboard only serves the focused client, and setting a selection needs a recent
-input serial), so a lazily started worker misses GNOME's selection, and an own connection has no
-focus or serial and loses every copy.
+### Maintainer rulings at activation
 
-**Approach (to be confirmed at activation).** One clipboard for the whole application, driven
-from the main thread on winit's own Wayland connection (Wayland has one selection per seat):
-track focus, the latest serial and the current offer from events the main thread already
-receives; copy creates the data source itself; paste reads the offer through a pipe that joins
-what the event loop waits on, so a paste from another client cannot stall while freminal is
-idle. Hooks into egui-winit's copy, paste and platform-clipboard paths. Removes the
-second-window paste workaround. Costs: one `unsafe` call (winit exposes its connection only as a
-raw display pointer; attaching a Wayland client to it is an unsafe constructor), which needs the
-maintainer's explicit approval at activation; about 500 lines; medium-high risk. Possibly
-upstreamable to smithay-clipboard later.
+- **R1 — Task 160 is "Freminal-owned clipboard".** It is no longer just a shared Wayland
+  clipboard. egui-winit's `clipboard` feature is turned off, and freminal owns copy, paste and
+  PRIMARY on every platform: a Wayland guest clipboard on winit's connection, and arboard
+  on X11, macOS and Windows. The 156.19 hybrid, its data-control probe and the second-window
+  paste workaround are deleted. If the guest clipboard cannot start, Wayland falls back to
+  arboard.
+- **R2 — `unsafe` is approved for Task 160** because recon found no safe alternative (see
+  "Why `unsafe`" in Task 160). The contract is a single one: winit's display must outlive the
+  clipboard. It appears in two places: the `from_foreign_display` call inside the new crate,
+  and the `unsafe` constructor call in `freminal-windowing` that discharges it.
+- **R3 — A new crate, `freminal-clipboard`, holds the platform backends.** This is the
+  sign-off that `freminal-extend-or-extract` requires before a new crate. It depends only on
+  external crates and `freminal-common`, and has no egui or winit dependency. The event-loop
+  wiring stays in `freminal-windowing`. `freminal` reaches the clipboard only through
+  `freminal-windowing`'s API. The dependency direction is `freminal` →
+  `freminal-windowing` → `freminal-clipboard`.
+- **R4 — Task 161 includes the Shift override for both left-drag selection and middle-click
+  paste while mouse reporting is on**, as xterm, kitty and WezTerm do.
+- **R5 — Task 164's coverage index is per session.** It is built once per process on a
+  background thread, shared by every window, and never written to disk. A font installed
+  while freminal runs is picked up on restart, as today.
+- **R6 — Measurements are taken on the laptop.** All baselines for Tasks 160–164 come from
+  this machine: a Ryzen AI 7 PRO 360 with a Radeon 880M, running Hyprland on a 60 Hz
+  `eDP-1` panel. Figures in earlier plan documents were taken on the 9950X desktop at
+  144 Hz and must not be compared with figures from this machine. Every capture records the
+  CPU governor, the platform profile, AC or battery, and any frequency cap, and an A/B pair
+  is taken with those settings held fixed.
+- **R7 — Manual test platforms.** The maintainer tests on Hyprland (this laptop), macOS and
+  Windows. GNOME and KDE checks are **deferred** until a session is available. Each task's
+  checklist marks them so, and they are not release-blocking for `0.13.2-beta.N`.
 
-**Verification.** The attribution method of Task 156 (wakes per update, per thread) on Hyprland
-and GNOME; the manual clipboard checklist from 156's hybrid subtask on GNOME, KDE and Hyprland.
+### Branch topology and lanes
 
-## Task 161 — PRIMARY selection (stub, v0.13.2)
+- **Integration branch:** `v0.13.2-protocols`, in worktree
+  `/home/fred/GitHub/freminal-v0132`. It starts at `66085ae3`, "chore: bump version to
+  0.13.2-beta.1".
+- **Task branches** are cut from the integration branch, each in its own worktree
+  (`agents.md`, "Worktrees"). After review they merge back with `--no-ff`. The
+  integration branch reaches `main` by PR when v0.13.2 is released.
 
-**Goal.** freminal takes part in the PRIMARY selection, as other Linux terminals do: selecting
-text makes it the PRIMARY selection, and a middle click pastes PRIMARY. Added on 2026-12-08
-(maintainer decision), after the Task 156 clipboard checklist found that no freminal version has
-ever set or read PRIMARY, on either clipboard backend (smithay before 156.19, arboard and
-wl-clipboard-rs after); egui-winit uses the regular clipboard only.
+| Lane | Branch                         | Worktree                         | Runs                                         |
+| ---- | ------------------------------ | -------------------------------- | -------------------------------------------- |
+| A    | `task-160/freminal-clipboard`  | `/home/fred/GitHub/freminal-160` | Now                                          |
+| A    | `task-161/primary-selection`   | `/home/fred/GitHub/freminal-161` | After 160 merges into the integration branch |
+| B    | `task-164/fallback-index`      | `/home/fred/GitHub/freminal-164` | Now                                          |
+| C    | `task-162/full-redraw-shaping` | `/home/fred/GitHub/freminal-162` | Now                                          |
+| D    | `task-163/flood-cpu`           | `/home/fred/GitHub/freminal-163` | Now                                          |
 
-**Scope (confirmed at activation).** Set PRIMARY when a selection is made or extended (Wayland:
-`zwp_primary_selection` or data-control's primary; X11: the PRIMARY atom), and clear ownership
-the way peers do when the selection is cleared; paste PRIMARY on middle click, through the
-existing paste path so bracketed paste, the paste guard and broadcast apply; a config toggle
-for each (copy-on-select and middle-click paste), defaulting to on as in other terminals, wired
-per `freminal-config-options`; middle click still goes to the application when mouse reporting
-is on, with the usual Shift override. Works on both clipboard backends, and with Task 160's
-shared clipboard if that lands first (one clipboard object owns both selections).
+How the parallel lanes avoid each other:
 
-**Verification.** Unit tests for the selection-to-PRIMARY and middle-click paths; the manual
-checklist from Task 156 (select in freminal then `wl-paste --primary`; select elsewhere then
-middle-click into freminal; with mouse reporting on and off) on Hyprland, GNOME and KDE.
+- **B and C both touch `freminal/src/gui/font_manager.rs`**, and the file is partitioned
+  between them:
+  - **Task 164 owns** `try_system_fallback`, `find_system_face_for_char`,
+    `register_test_face`, the `system_fallback_cache`, `system_faces` and `font_db` fields,
+    their initialisation in `FontManager::new` and their clears in `rebuild`,
+    `set_font_size` and `update_pixels_per_point`.
+  - **Task 162 owns** `resolve_glyph`, `cache_resolved_glyph`, `shape_cached`,
+    `build_cached_shaper`, `units_per_em`, and the `shaper_cache`, `plan_cache` and
+    `units_per_em_cache` fields.
+  - **Neither edits `resolve_glyph_uncached`** except Task 164, which may change only its
+    call to `try_system_fallback`. The signature
+    `try_system_fallback(&mut self, c: char) -> Option<(FaceId, u16)>` does not change.
+  - A new field goes next to the fields its owner already owns.
+- **Benchmarks:** Task 162 adds its benchmark to `freminal/benches/render_loop_bench.rs`.
+  Task 164 adds a new file, `freminal/benches/font_fallback_bench.rs`, and does not edit
+  `render_loop_bench.rs`.
+- **Lanes A and D** touch nothing the others touch.
+- **Task 161 runs after 160** because it is written against 160's clipboard API.
 
-## Task 162 — Full-redraw shaping cost on slow CPUs (stub, v0.13.2)
+**Quiet slots.** Builds in the four lanes may overlap. Benchmark captures and harness runs
+need a quiet machine, so they may not. A capture (any "before" or "after" subtask, or a
+harness run) runs only when the orchestrator has paused the other lanes' builds and the
+quiet check in `performance-benchmarks` passes. Lanes queue for this slot, and the
+orchestrator serialises them. The gate is the `freminal-bench-table` threshold (5%), measured
+against a baseline taken on this machine in the same session or under recorded identical
+settings.
 
-**Goal.** A frame that reshapes most of the screen fits comfortably in a 144 Hz frame budget
-(6.94 ms, target under 4 ms) on slow hardware. Added on 2026-12-09 (maintainer decision) from
-Task 156's frame-time measurement.
+**Desktop actions.** Anything that opens a window or drives input needs the maintainer's
+go-ahead before it runs: prototypes, harness runs, `--frame-times` captures, manual checks.
+The subtask that needs this says so.
 
-**Finding (Task 156, laptop run).** On a Ryzen AI 7 PRO 360 (Radeon 880M) on battery in
-power-saver with the CPU capped at 2.0 GHz, scrolling, output floods and typing stayed at
-1–2 ms per frame at p99, but btop's full-screen redraws took up to 5.2 ms, with shaping up to
-3.2 ms of it (0.74 ms on the 9950X desktop). Task 156's P5 made unchanged lines nearly free;
-lines whose content changed still go through full shaping, so a program that redraws the whole
-screen every frame pays this every frame.
+### Verification commands (every implementation subtask)
 
-**Approach (decided at activation, from a profile).** Profile cold shaping per line on a
-full-screen redraw (cluster lookup, font fallback, harfrust shaping, glyph resolution, run
-building) on a frequency-capped build; candidates include caching shaped runs by content across
-rows (a redraw often moves identical lines), shaping only the changed span of a line, and
-cheaper fallback resolution. Benchmarks: the existing `shaping_*` cold rows, plus a full-redraw
-row at the laptop's frequency where possible; Task 156's `--frame-times` mode on the laptop for
-the end-to-end check.
+Run from inside the task's worktree, through its dev shell
+(`nix develop . --command …`):
 
-## Task 163 — Output-flood CPU against the peers (stub, v0.13.2)
+```text
+cargo xtask test
+cargo clippy --all-targets --all-features -- -D warnings
+cargo machete
+```
 
-**Goal.** Under a raw output flood freminal uses no more CPU than WezTerm and Ghostty, as Task
-125 measured it doing. Added on 2026-12-09 (maintainer decision) from Task 156's final matched
-comparison, entry 156.C16.
+Also run these when they apply:
 
-**Finding (156.17).** At 144 Hz with equal grids, the `throughput` (`seq`) workload costs freminal
-1806 ms/s against WezTerm's 1663 and Ghostty's 1564 (+9% and +15%). The Phase 2 starting point
-measured the same, so Task 156 did not cause it; Task 125 had freminal at or below both peers on
-matched workloads, so it may have arrived since. Freminal now presents 143.8 frames/s on this
-workload at 12.6 ms CPU per frame, almost all of it parsing.
+- `cargo xtask check-windows`, for any change to `freminal-clipboard`,
+  `freminal-windowing`, threads, closures or paths (`freminal-windows-crosscheck`);
+- `cargo xtask lint-markdown`, for any `.md` change;
+- `cargo deny check`, for any dependency change.
 
-**Approach (at activation).** Run the matched runner's confirm pass first; then `perf` on the
-PTY reader and emulator threads (instruction counts against identical work, as in Task 156);
-bisect against Task 125's merge if the gap is real and new. Work alongside Task 162 where the
-cost is shared.
+Every implementation subtask carries the standing prohibitions. Do not touch files outside
+the subtask's scope. Do not commit (the task lead commits). Do not start the next subtask.
+Stop by reporting files changed, a summary, and the verification results. A bug found
+outside scope is reported, not fixed. The orchestrator records it as a `NNN.CM` cleanup
+entry in the task's section.
 
-## Task 164 — System fallback coverage index (stub, v0.13.2)
+---
 
-**Goal.** Finding the system font that covers a character the primary, bundled and emoji
-faces lack never reads every installed font file. Added on 2026-12-10 (maintainer decision)
-from the font-zoom stall found on the laptop before the v0.13.1 tag.
+## Task 160 — Freminal-owned clipboard (v0.13.2)
 
-**Finding.** `find_system_face_for_char` in `freminal/src/gui/font_manager.rs` walks every
-`fontdb` face, reads its file with `std::fs::read` and parses it until one has the glyph. A
-codepoint no installed font covers reads every font file. Before the v0.13.1 tag, a size or
-DPI change also discarded the discovered faces, so every zoom step repeated the walk: on a
-Ryzen AI 7 laptop at 2.0 GHz the zoom frame took 540–824 ms, almost all of it shaping. The
-narrow fix shipped with v0.13.1 keeps the discovered faces, the codepoint-to-face cache and
-their shaping data across size and DPI changes; the walk itself still runs the first time a
-session meets each uncovered codepoint (a new icon in a prompt, a CJK or emoji character).
+**Goal.** freminal owns copy, paste and PRIMARY on every platform. On Wayland a single
+clipboard, dispatched on the main thread over winit's own connection, replaces egui-winit's
+per-window smithay-clipboard workers. That removes their cross-thread wakes on every
+compositor, GNOME included, and removes the per-window multiplication. Added on 2026-12-08
+from 156.8, and widened on 2026-12-10 (R1).
 
-**Approach (at activation).** Build a coverage index once, off the GUI thread or lazily per
-face: each face's cmap ranges (or a per-face codepoint set), so a lookup is a range search
-instead of file reads; memory-map rather than read whole files; cache misses ("no installed
-font covers this") for the session. Decide at activation whether to persist the index across
-runs (keyed by the font directory's contents) and how a font installed while freminal runs is
-picked up. Measure the first-use cost of an uncovered codepoint and of a screen of icons on the
-laptop with `--frame-times` before and after; add a benchmark for the lookup.
+**Why `unsafe` (recon, 2026-12-10).** Every alternative was checked against the pinned code:
+
+| Alternative                                                 | Why it was rejected                                                                                         |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| One shared egui-winit clipboard injected into every `State` | No injection API exists (`State.clipboard` is private), so it needs a fork of the exactly pinned egui-winit |
+| One "host" `State` owning the only clipboard                | Still one smithay worker polling the shared display fd; with one window it saves no wakes                   |
+| A safe `wayland_client::Connection` from winit 0.30.13      | winit exposes only the raw `rwh_06` display pointer                                                         |
+| An own safe connection (`Connection::connect_to_env`)       | Has no focus and no input serials, so compositors reject its selections                                     |
+| Data-control only (the 156.19 hybrid)                       | Mutter does not offer data-control (as far as is known), so GNOME is not served                             |
+| A lazily started worker                                     | Mutter sends no selection to a late-bound data device (156.8)                                               |
+| Upstream guest mode in smithay-clipboard                    | Needs both smithay-clipboard and egui-winit to change; the `unsafe` would only move into egui-winit         |
+
+The Wayland clipboard protocol is bound to the connection that holds keyboard focus. That
+connection is winit's, and `wayland_backend::client::Backend::from_foreign_display` is the
+only way to attach to it. egui-winit's smithay clipboard makes the same call on the same
+pointer today, so the `unsafe` moves from a dependency into freminal and is not new to the
+process.
+
+**Stability of what this relies on.**
+
+Public mechanisms:
+
+- the `rwh_06` `WaylandDisplayHandle`;
+- `from_foreign_display`, which needs the `client_system` backend; winit enables it through
+  `wayland-dlopen`;
+- separate libwayland event queues on one display, which Mesa's EGL already uses on
+  freminal's display;
+- serials from the clipboard's own `wl_keyboard` and `wl_pointer`;
+- removing commands from egui's public `PlatformOutput`.
+
+One internal behaviour (from recon, not yet tested):
+
+- Under `ControlFlow::Wait`, winit 0.30's Wayland loop swallows a socket wake that produces
+  no winit events, so an idle freminal would not answer another client's paste.
+- The proposed fix, a far `WaitUntil` deadline, depends on how that loop is written.
+- 160.1 must prove it or find another mechanism.
+- If it holds, 160.11 records it as a new assumption in `EGUI_UPGRADE_ASSUMPTIONS.md`, and
+  160.10 adds a regression test. winit is already in the never-auto-merge Renovate group.
+
+**Shape (R1, R3).**
+
+- **`freminal-clipboard` (new crate).** A `Clipboard` type with two backends:
+  - `Wayland`: the guest clipboard, adapted from smithay-clipboard's `state.rs` (MIT) onto
+    sctk 0.19.2's `data_device_manager` and `primary_selection`. It is the same sctk
+    version winit uses, so no new copy of sctk enters the graph.
+  - `Arboard`: X11, macOS, Windows, and the Wayland fallback.
+- **`freminal-windowing`** creates the clipboard and dispatches it on the main thread. It
+  routes egui's `CopyText` commands and the paste shortcuts through it, and exposes it to
+  the app.
+- **egui-winit's `clipboard` feature is turned off.** Its `Clipboard` then becomes an
+  in-memory `String` stub (`egui-winit-0.38.0/src/clipboard.rs:27`). With it go
+  smithay-clipboard, egui-winit's arboard, and its eager PRIMARY read on every middle-button
+  press (`lib.rs:900-909`).
+- **Asynchronous reads.** A paste from another Wayland client arrives through a pipe and
+  completes later, so every read is a request that completes through a callback. arboard
+  reads complete immediately through the same path.
+
+### 160.1 — Spike: prove the guest clipboard (READ-ONLY plus a throwaway prototype)
+
+- **Scope:** a throwaway crate under `target/spike-160/`. Nothing in it is committed except
+  the findings written into this section. Reading winit 0.30.13, wayland-backend 0.3.17,
+  wayland-client 0.31.15, sctk 0.19.2, smithay-clipboard 0.7.3, egui-winit 0.38.0 and arboard
+  3.7.
+- **Needs the maintainer's go-ahead:** the prototype opens a window on Hyprland.
+- **Prove each of these, with evidence:**
+  1. **Attach.** A guest `EventQueue` on winit's display through `from_foreign_display`
+     receives `wl_seat` capabilities, and its own `wl_keyboard` and `wl_pointer` deliver
+     enter events and serials while winit's own input keeps working.
+  2. **Idle serve.**
+     - Copy in the prototype, leave it idle with no timers, and run `wl-paste` from another
+       terminal.
+     - Record the result under `ControlFlow::Wait` and under `WaitUntil(now + 1 h)`
+       re-armed in `about_to_wait`.
+     - If `WaitUntil` does not serve the paste, look for any mechanism that does not depend
+       on loop internals, such as `EventLoopProxy` wakes from a helper. **Stop and report if
+       none works.** Nothing is built on an unproven idle path.
+  3. **Foreign paste.** A `wl_data_offer.receive` into a pipe, read on a short-lived thread
+     and completed through `EventLoopProxy`, delivers text without stalling the loop. Also
+     test PRIMARY through `zwp_primary_selection_device_v1`.
+  4. **Copy.** Our selection's `send` request is served by writing into the received fd on
+     a short-lived thread, without blocking the main thread when the reader is slow.
+  5. **Self paste.** Reading our own selection is served from the local copy, with no
+     round trip through the compositor. A round trip would deadlock, because the main
+     thread would be both the reader and the server.
+  6. **egui-winit with `clipboard` off.**
+     - Confirm the stub behaviour.
+     - List which keyboard shortcuts egui-winit still turns into `Event::Copy`, `Cut` and
+       `Paste`, and what `Paste` carries when the stub is empty.
+     - Confirm that `PlatformOutput::commands` still carries `CopyText` for egui text
+       fields.
+  7. **Wakes.** Using Task 156's attribution method, count wakes per update, per thread, for
+     the spinner workload under both the prototype and egui-winit's smithay worker. This
+     confirms or refutes the 6-of-17 estimate.
+  8. **Headless test.** Can `weston --backend=headless` (from nixpkgs) host a winit window
+     and serve `wl_data_device` and `zwp_primary_selection`, so that 160.10 can test the
+     idle-serve path without a desktop?
+- **Deliverable:** the findings, written into this section under "160.1 findings". Each
+  point gets pass, fail or partial, with evidence. Also record any change the findings force
+  on 160.2–160.10.
+- **Stop:** report to the orchestrator. If point 2 fails, the task stops for a maintainer
+  decision.
+
+### 160.2 — Crate scaffold, public API and the arboard backend
+
+- **Scope:**
+  - new `freminal-clipboard/` (`Cargo.toml`, `src/lib.rs`, `src/arboard_backend.rs`,
+    `src/error.rs`);
+  - workspace `Cargo.toml`: add it to `members` and `default-members`, and add any new
+    workspace dependency entries;
+  - `Cargo.lock`.
+- **Dependencies:**
+  - `[lints] workspace = true`;
+  - `arboard` (workspace) and `raw-window-handle` (workspace);
+  - `freminal-common` only if a shared type is genuinely needed. None is expected.
+- **Public API, decided here:**
+
+  ```rust
+  pub enum SelectionKind { Clipboard, Primary }
+
+  pub struct ReadToken(pub u64);
+
+  pub enum ReadOutcome { Text(String), Empty, Unsupported, Failed(ClipboardError) }
+
+  pub struct CompletedRead { pub token: ReadToken, pub kind: SelectionKind, pub outcome: ReadOutcome }
+
+  pub enum BackendKind { WaylandGuest, Arboard }
+
+  pub type Waker = Box<dyn Fn() + Send + Sync>;
+
+  pub struct Clipboard { /* backend enum */ }
+
+  impl Clipboard {
+      /// Arboard on every platform; on Wayland only as the fallback.
+      pub fn arboard(waker: Waker) -> Self;
+      pub fn backend(&self) -> BackendKind;
+      pub fn supports(&self, kind: SelectionKind) -> bool;
+      pub fn set_text(&mut self, kind: SelectionKind, text: String) -> Result<(), ClipboardError>;
+      pub fn request_text(&mut self, kind: SelectionKind, token: ReadToken);
+      pub fn take_completed(&mut self) -> Vec<CompletedRead>;
+      /// Main-thread pump. A no-op for arboard.
+      pub fn dispatch(&mut self);
+  }
+  ```
+
+  - `ClipboardError` is a typed `thiserror` enum. It has no `anyhow`, and no variant
+    carries a payload of clipboard text.
+  - `waker` is called whenever a completed read is waiting, from whatever thread completed
+    it.
+- **Arboard backend:**
+  - `set_text(Primary)` and `request_text(Primary)` use arboard's Linux
+    `SetExtLinux`/`GetExtLinux` with `LinuxClipboardKind::Primary`, behind
+    `cfg(all(unix, not(target_os = "macos")))`.
+  - On macOS and Windows, `supports(Primary)` is `false`, `set_text(Primary)` returns
+    `Err(ClipboardError::Unsupported)`, and `request_text(Primary)` completes
+    `Unsupported`.
+  - A read completes synchronously, is pushed to the completed queue, and calls `waker`.
+- **Tests:**
+  - token round trip through `take_completed`;
+  - `Unsupported` for Primary on non-Linux, through a cfg-independent seam: the backend's
+    capability table is a function of a `Platform` value, which is testable everywhere;
+  - error mapping;
+  - no test touches a real clipboard.
+- **Verification:** the commands above, plus `cargo xtask check-windows` and
+  `cargo deny check`.
+- **Do not** start the Wayland backend here.
+
+### 160.3 — Wayland guest: attach, seat, focus and serials
+
+- **Scope:**
+  - `freminal-clipboard/src/wayland/` (`mod.rs`, `state.rs`, `seat.rs`);
+  - `freminal-clipboard/Cargo.toml`: `wayland-client`, `wayland-backend` (feature
+    `client_system`), `smithay-client-toolkit` `=0.19.2` (the version winit resolves) and
+    `wayland-protocols`, all gated to `cfg(all(unix, not(target_os = "macos")))`;
+  - workspace `Cargo.toml` entries;
+  - `ATTRIBUTIONS.md`, for the smithay-clipboard MIT adaptation.
+- **What:**
+  - `pub unsafe fn Clipboard::wayland_guest(display: NonNull<c_void>, waker: Waker) ->
+    Result<Self, ClipboardError>`.
+  - Its doc comment states the safety contract: `display` is a live `wl_display*`, and it
+    outlives the returned `Clipboard`.
+  - Inside, one `unsafe` block calls `Backend::from_foreign_display`, with a `SAFETY`
+    comment that refers to the function's contract.
+  - It creates its own `EventQueue` and registry, and binds `wl_seat`, the data device
+    manager and the primary selection manager.
+  - It binds its own `wl_keyboard` and `wl_pointer` per seat, tracking keyboard focus and
+    the latest serial from key, button and enter events.
+  - `dispatch()` calls `dispatch_pending` on that queue only, and never blocks.
+  - With no data device manager, `wayland_guest` returns `Err(ClipboardError::Unavailable)`.
+- **Tests:** the serial and focus tracker as a pure state machine (`seat.rs`), fed
+  synthetic enter, leave, key and button events. The live path is covered by 160.10.
+- **Verification:** the commands above, plus `cargo xtask check-windows` (the module must
+  vanish cleanly on Windows and macOS) and `cargo deny check`.
+
+### 160.4 — Wayland guest: copy (clipboard and PRIMARY)
+
+- **Scope:** `freminal-clipboard/src/wayland/` (`source.rs`, plus wiring in `state.rs` and
+  `mod.rs`).
+- **What:**
+  - `set_text` creates a `wl_data_source` (or a `zwp_primary_selection_source_v1` for
+    Primary) offering `text/plain;charset=utf-8`, `UTF8_STRING`, `TEXT`, `STRING` and
+    `text/plain`, then calls `set_selection` with the latest serial.
+  - With no serial yet, or no focus, it returns `Err(ClipboardError::NoSerial)`.
+  - Each `send(mime, fd)` moves the fd and a clone of the text, held as `Arc<str>`, to a
+    short-lived named thread (`freminal-clip-send`) that writes it and closes the fd. The
+    main thread never writes to a pipe.
+  - On `cancelled`, the source and the local copy for that kind are dropped.
+  - The local copy kept per kind serves 160.5's self paste.
+- **Tests:** the mime-list and local-copy state as pure logic, and replacing or cancelling
+  a selection.
+
+### 160.5 — Wayland guest: paste (own and foreign selections)
+
+- **Scope:** `freminal-clipboard/src/wayland/` (`offer.rs`, plus wiring in `state.rs`).
+- **What:**
+  - Track the current `wl_data_offer` and primary offer, with their mime types.
+  - `request_text(kind, token)`:
+    1. If freminal owns that selection, complete at once from the local copy.
+    2. With no offer, complete `Empty`.
+    3. Otherwise pick the first offered mime in this order:
+       `text/plain;charset=utf-8`, `UTF8_STRING`, `text/plain`, `TEXT`, `STRING`.
+    4. Call `receive` into a pipe, flush the connection, and read on a short-lived named
+       thread (`freminal-clip-read`). The read stops at **64 MiB** (the excess is dropped and
+       a payload-free `warn` is logged) or after **2 s** with no data (completes `Failed`).
+    5. Push the result into the completed queue and call `waker`.
+  - Invalid UTF-8 is decoded lossily, matching smithay-clipboard.
+  - Newline normalisation stays in `freminal-windowing`, unchanged.
+- **Tests:** the mime choice, the cap and timeout logic over an in-process pipe (a
+  `std::os::unix` pipe pair), and the own-selection short cut.
+
+### 160.6 — Windowing: create, own and dispatch; egui-winit's clipboard off
+
+- **Scope:**
+  - `freminal-windowing/Cargo.toml` (add `freminal-clipboard`; remove `wl-clipboard-rs`);
+  - workspace `Cargo.toml` (remove `"clipboard"` from `egui-winit`'s feature list; remove
+    `wl-clipboard-rs` if nothing else uses it);
+  - `freminal-windowing/src/event_loop.rs` (`Handler` ownership, `about_to_wait`,
+    `update_control_flow`, `LoopExiting`);
+  - a new `freminal-windowing/src/clipboard.rs` (creation, dispatch and backend choice);
+  - delete `freminal-windowing/src/clipboard_backend.rs` and its wiring in
+    `egui_integration.rs:538-568`;
+  - `Cargo.lock`.
+- **What:**
+  - On the first window creation, `Handler` takes the window's `rwh_06` display handle.
+  - On Wayland it calls `Clipboard::wayland_guest` inside the one `unsafe` block in
+    `freminal-windowing`. The `SAFETY` comment states that `Handler` owns the clipboard and
+    drops it in `LoopExiting` before any window or the event loop, so the display outlives
+    it.
+  - On `Err`, or on non-Wayland platforms, it uses `Clipboard::arboard`.
+  - Log the chosen backend once at `info`, with no payload.
+  - The waker is an `EventLoopProxy` user event.
+  - `dispatch()` runs in `about_to_wait`, before every clipboard operation, and on that
+    user event.
+  - The control flow is whatever 160.1 proved, recorded as a named function with a test.
+  - Every `egui_winit::State` gets the real display handle. With the feature off, it no
+    longer matters for the clipboard.
+- **Lands with 160.7 and 160.8 as one commit.** The feature switch alone would break copy
+  and paste between commits (`commit-discipline`).
+
+### 160.7 — Windowing: copy routing
+
+- **Scope:** `freminal-windowing/src/egui_integration.rs` (around `handle_platform_output`,
+  line 795) and its tests.
+- **What:**
+  - Before `handle_platform_output`, remove every `OutputCommand::CopyText(text)` from
+    `platform_output.commands` and send it to `clipboard.set_text(SelectionKind::Clipboard,
+    text)`. Do the same for `OutputCommand::TextSelectionSettled(text)`, sent with
+    `SelectionKind::Primary`; egui text fields emit it.
+  - `CopyImage` is dropped with a `debug` line. freminal never emits it, and egui-winit's
+    stub cannot serve it.
+  - A failed `set_text` logs at `debug`, with no payload.
+- **Tests:** a pure function `route_clipboard_commands(&mut Vec<OutputCommand>) ->
+  Vec<(SelectionKind, String)>`, covering order, mixed commands, and what is left behind for
+  egui-winit.
+
+### 160.8 — Windowing: paste routing
+
+- **Scope:**
+  - `freminal-windowing/src/event_loop.rs`: `read_shared_clipboard`,
+    `serve_paste_request`, the intercepted paste shortcuts at about lines 1217-1290, the
+    `RequestPaste` serving at about line 1576, and the second-window workaround at about
+    lines 1205-1223;
+  - `freminal-windowing/src/egui_integration.rs` (`clipboard_text`,
+    `with_clipboard_shortcuts_off`);
+  - tests.
+- **What:**
+  - `serve_paste_request` becomes asynchronous. It issues
+    `request_text(Clipboard, token)` and records the token against the target window.
+  - On completion, the text is normalised with `normalize_clipboard_newlines` and injected
+    with `inject_paste` into that window, if it still exists, which is then repainted.
+  - Each request still yields exactly one paste event, even when empty (the existing
+    contract).
+  - The terminal paste shortcuts already intercepted go through the same request.
+  - **egui text-field paste** (`Ctrl+V`, `Shift+Insert`, `Cmd+V`) while an egui widget has
+    focus is intercepted in `freminal-windowing` on every platform. It goes through the same
+    request and injects `egui::Event::Paste` on completion.
+  - egui-winit's own paste shortcut is suppressed with the existing
+    `with_clipboard_shortcuts_off` mechanism, so the stub's empty `Paste` never reaches
+    egui.
+  - Delete `read_shared_clipboard`, the `find_map` across windows, and the second-window
+    workaround.
+  - The `PasteWindow` and `FakeWindow` test seams are kept and updated.
+- **Tests:**
+  - request-to-completion matching;
+  - a closed window gets nothing;
+  - an empty completion still injects one empty paste;
+  - normalisation;
+  - the text-field shortcut decision function, per platform modifier.
+
+### 160.9 — App-facing API and OSC 52 through it
+
+- **Scope:**
+  - `freminal-windowing/src/lib.rs`: add `WindowHandle::set_clipboard_text`,
+    `WindowHandle::request_clipboard_text`, `App::on_clipboard_text` (with a default
+    no-op), and re-export `SelectionKind`, `ReadToken` and `ReadOutcome`;
+  - `freminal-windowing/src/event_loop.rs`: the `WindowOp` variants and their delivery;
+  - `freminal/src/gui/rendering.rs`: `read_clipboard_base64` and its callers;
+  - the `freminal` app's `App` impl (`freminal/src/gui/app_impl.rs`);
+  - `freminal/Cargo.toml`: remove `arboard` if it becomes unused;
+  - tests.
+- **What:**
+  - `set_clipboard_text(kind, text)` queues a `WindowOp` that the loop applies.
+  - `request_clipboard_text(kind, token)` queues a read. Its `CompletedRead` is delivered
+    to `App::on_clipboard_text(window_id, token, kind, outcome)` on the main thread.
+  - The OSC 52 query reply becomes asynchronous:
+    1. The query handler allocates a token.
+    2. It records `token → (pane, selector)` in a small map owned by the window's state.
+    3. It requests a read.
+    4. On completion, it base64-encodes the result with the existing 100 KiB cap and sends
+       the reply through the existing `GuiReply` path (`freminal-reply-path`).
+    5. A pane closed in between gets nothing.
+  - OSC 52 write already goes through `ctx.copy_text`, which reaches the clipboard through
+    160.7. Check that, and do not change it.
+- **Tests:**
+  - the token map (insert, complete, pane gone);
+  - the reply framing, unchanged from today's tests;
+  - the reply carries the same bytes as before for a given text.
+- **Not in scope:** the OSC 52 `p`/`s` selectors still write the regular clipboard. The
+  selector is a separate protocol decision, not taken here.
+
+### 160.10 — Live Wayland test under a headless compositor (if 160.1 point 8 passed)
+
+- **Scope:**
+  - `flake.nix`: add `weston` to a new dev shell, `wayland-test`. **This stops for the
+    maintainer to run `nix develop`**, per `flake-dev-shell-discipline`.
+  - a test file `freminal-windowing/tests/wayland_clipboard.rs`, gated by an env var in
+    the way the `gl-pixel` tests are gated;
+  - an `xtask` subcommand, `test-wayland`, that starts weston headless and runs the test;
+  - a CI job modelled on the `gl-pixel` Nix job.
+- **The test**, with a real winit event loop on the headless compositor:
+  - copy from freminal with the loop idle under the production control flow, then
+    `wl-paste` from a child process, which must return the text within 2 s (this is the
+    regression test for the winit assumption);
+  - `wl-copy` from a child process, then a freminal paste;
+  - the same two for PRIMARY, if weston offers it; otherwise mark them skipped, with the
+    reason.
+- **If 160.1 point 8 failed:** this subtask becomes a manual-only check in 160.13, and is
+  marked here with the reason. It keeps its number.
+
+### 160.11 — Documentation
+
+- **Scope:**
+  - `agents.md` (workspace layout and the crate paragraphs);
+  - `.opencode/skills/freminal-architecture/SKILL.md` (dependency direction, and the
+    crate's charter);
+  - `.github/copilot-instructions.md` and `.github/SECURITY.md` (crate lists);
+  - `Documents/DESIGN_DECISIONS.md` (a new entry, "Freminal-Owned Clipboard (Task 160)",
+    covering why `unsafe`, the backend choice, asynchronous reads, the caps, and the hybrid's
+    removal);
+  - `Documents/EGUI_UPGRADE_ASSUMPTIONS.md`:
+    - a new assumption for the winit Wayland idle-wake behaviour 160.1 proved, with its
+      test;
+    - an update to A15 for the removed `clipboard` feature;
+    - removal of any assumption about the 156.19 display-handle trick;
+  - `Documents/PROFILING.md` (the manual clipboard checklist).
+- **Verification:** `cargo xtask lint-markdown`.
+
+### 160.12 — Measurement: wakes per update (quiet slot, needs go-ahead)
+
+- **Scope:** no source change.
+- **What:** using Task 156's attribution method on this laptop (R6), on Hyprland:
+  - wakes per update, per thread, for the spinner and btop workloads;
+  - compared against the integration branch just before 160 merges (the hybrid, which on
+    Hyprland already avoids smithay);
+  - compared against a build with the hybrid forced off (the smithay worker), to measure the
+    GNOME-equivalent saving on this compositor.
+- **Deliverable:** the table in this section. There must be no `smithay-clipboard` thread,
+  and no clipboard thread alive at idle.
+
+### 160.13 — Manual checklist (maintainer)
+
+| Check                                                          | Hyprland | macOS | Windows | GNOME    | KDE      |
+| -------------------------------------------------------------- | -------- | ----- | ------- | -------- | -------- |
+| Copy in freminal, paste in another app, freminal idle          | yes      | yes   | yes     | deferred | deferred |
+| Copy in another app, paste in freminal (terminal)              | yes      | yes   | yes     | deferred | deferred |
+| Same, in a second window                                       | yes      | yes   | yes     | deferred | deferred |
+| Settings-modal text field: copy, cut, paste                    | yes      | yes   | yes     | deferred | deferred |
+| OSC 52 write, then paste elsewhere; OSC 52 query reply         | yes      | yes   | yes     | deferred | deferred |
+| Large paste (over 1 MiB) completes; a stalled source times out | yes      | —     | —       | deferred | deferred |
+
+### 160.14 — Review
+
+- A `reviewer` pass over the whole task diff against this section, checking the `unsafe`
+  contract, thread lifetimes, the caps, and that no clipboard text appears in logs.
+- Every finding is fixed or becomes a `160.CN` entry.
+
+---
+
+## Task 161 — PRIMARY selection (v0.13.2)
+
+**Goal.** freminal takes part in the PRIMARY selection, as other Linux terminals do. A
+settled terminal selection becomes PRIMARY, and a middle click pastes PRIMARY through the
+normal paste path. A Shift override lets the user select and middle-click paste while an
+application has mouse reporting on (R4). Added on 2026-12-08 from 156.C8.
+
+**Built on Task 160.** It sets PRIMARY with `WindowHandle::set_clipboard_text(Primary, …)`
+and reads it with `request_clipboard_text(Primary, token)`. egui-winit no longer produces
+`MiddleClickPaste` (160 turned its clipboard off), so freminal handles the middle button
+itself. On macOS and Windows, `supports(Primary)` is false, and the feature is inert
+there.
+
+**Decisions taken at activation.**
+
+- **Triggers.** PRIMARY is set when a selection settles:
+  - a drag release (`finalize_selection_drag`, `freminal/src/gui/terminal/input.rs:1114`);
+  - a double- or triple-click word or line selection;
+  - an interrupted drag being finalised (`finalize_interrupted_drag`, `widget.rs:3720`);
+  - select-all (`actions.rs:110`, `widget.rs:1271`).
+- **Clearing.** A cleared selection leaves PRIMARY as it is, as kitty and most peers do.
+  Ownership is not released.
+- **Middle click on an inactive pane** focuses that pane and pastes into it.
+- **No size cap** is added for PRIMARY. The selection is the user's own, and an explicit
+  Copy has no cap either.
+- **Config:** a new `[selection]` section with `primary_on_select = true` and
+  `middle_click_paste = true`. These are TOML toggles, so `bool` is correct
+  (`freminal-state-representation`). Values passed into the input code are named enums:
+  `PrimaryOnSelect::{Enabled, Disabled}` and `MiddleClickPaste::{Enabled, Disabled}`.
+- **Paste origin.** `PendingPaste` gains `origin: PasteOrigin::{Shortcut, Primary}`, so a
+  stale `PasteRequest` cannot change the guard decision for a middle-click paste.
+- **Not in scope:**
+  - OSC 52's `p` selector;
+  - middle-click paste into egui chrome text fields.
+
+### 161.1 — Config: `[selection]` section
+
+- **Scope:**
+  - `freminal-common/src/config.rs`: `SelectionConfig`, `Default`, `ConfigPartial`,
+    `apply_partial`, and the `every_config_section_survives_partial_merge` destructure;
+  - `config_example.toml`;
+  - `nix/home-manager-module.nix`;
+  - `freminal/src/gui/settings.rs`: two checkboxes, each with a hint noting that the
+    feature is inert on macOS and Windows;
+  - `freminal/src/gui/settings_dispatch.rs`: hot-apply;
+  - the two enums, which live in `freminal-common` beside the config.
+- **What:** follow `freminal-config-options` item by item. Hot-apply reaches the widget
+  fields 161.4 and 161.5 read.
+- **Tests:** round trip, partial merge, defaults, and settings apply.
+
+### 161.2 — Copy tracker: a destination per in-flight copy
+
+- **Scope:** `freminal/src/gui/panes/copy_request.rs` and its tests;
+  `freminal/src/gui/app_impl.rs` (the completion at about lines 2809-2818).
+- **What:**
+  - `CopyDestination::{Clipboard, Primary}`.
+  - `CopyTracker` keeps one in-flight slot per destination, so a PRIMARY extraction never
+    replaces an explicit Copy, or the reverse.
+  - `begin` takes the destination.
+  - `CopyPoll::Copied` carries it.
+  - Completion:
+    - `Clipboard` keeps today's behaviour (`ctx.copy_text` and the "Copied" toast);
+    - `Primary` calls `handle.set_clipboard_text(SelectionKind::Primary, text)`, with no
+      toast, and applies no `SelectionAfterCopy` clearing.
+- **Tests:** both slots in flight at once, out-of-order replies, no toast for Primary, and
+  the existing tests unchanged in substance.
+
+### 161.3 — Set PRIMARY when a selection settles
+
+- **Scope:**
+  - `freminal/src/gui/terminal/input.rs` (`finalize_selection_drag` and the click
+    selection);
+  - `freminal/src/gui/terminal/widget.rs` (the interrupted drag, and select-all from the
+    context menu);
+  - `freminal/src/gui/actions.rs` (select-all);
+  - a new helper module, `freminal/src/gui/terminal/primary_selection.rs`, which issues the
+    `InputEvent::ExtractSelection` for `CopyDestination::Primary`;
+  - tests.
+- **What:**
+  - At each trigger, and only when `PrimaryOnSelect::Enabled` and the clipboard
+    `supports(Primary)`, send `ExtractSelection` for the settled selection with destination
+    `Primary`.
+  - A selection that collapses to nothing sends nothing.
+- **Tests:**
+  - every trigger sends exactly one extraction;
+  - the config off sends none;
+  - a collapsed selection sends none;
+  - a drag still in progress sends none.
+
+### 161.4 — Shift override while mouse reporting is on
+
+- **Scope:** `freminal/src/gui/terminal/input.rs` (the `PointerButton` arm and the
+  `effective_mouse_tracking` gate) and `freminal/src/gui/mouse.rs`
+  (`handle_pointer_button`), with their tests.
+- **What:**
+  - While mouse reporting is on, a Shift+left press, the drag after it, and its release do
+    terminal selection exactly as with reporting off, and nothing is reported.
+  - A Shift+middle press is handled by 161.5 and not reported.
+  - Wheel events, and buttons without Shift, are reported as today.
+  - Shift+right (the context menu) is unchanged.
+- **Tests:**
+  - with reporting on, Shift+left drag selects and reports nothing;
+  - without Shift, it reports as before;
+  - a release without Shift after a Shift press still ends the selection, and is not
+    reported;
+  - the existing mouse-report vector tests stay green.
+
+### 161.5 — Middle-click paste
+
+- **Scope:**
+  - `freminal/src/gui/terminal/input.rs`: a middle-press branch;
+  - `freminal/src/gui/view_state.rs`: `PendingPaste.origin` and `PasteOrigin`;
+  - `freminal/src/gui/app_impl.rs`: the `on_clipboard_text` delivery to the pane, and
+    `PasteGuardMode::resolve`'s use of the origin;
+  - `freminal/src/gui/actions.rs` (the pending-paste drain);
+  - tests.
+- **What:**
+  - A middle press inside a pane's terminal rect starts a paste when:
+    - mouse reporting is off for that pane, or Shift is held; and
+    - `MiddleClickPaste::Enabled`; and
+    - PRIMARY is supported.
+  - If the pane is inactive it is focused first.
+  - The paste requests `request_clipboard_text(Primary, token)` with
+    `token → pane` recorded.
+  - On completion with text, it sets that pane's pending paste with
+    `PasteOrigin::Primary` and a guard mode of `Enforced`. Bracketed paste, the paste
+    guard, broadcast and the held-pane gate then apply unchanged.
+  - Empty or unsupported completions do nothing.
+  - `PasteGuardMode::resolve` ignores outstanding `PasteRequest`s for `PasteOrigin::Primary`.
+- **Tests:**
+  - the gating matrix (reporting × Shift × config × supported);
+  - an inactive pane is focused, then pasted into;
+  - the guard applies to a PRIMARY paste;
+  - a stale `PasteRequest` does not bypass it;
+  - an empty completion does nothing.
+  - Use the `key_vector_tests` driver and the `actions.rs` pending-paste harness.
+
+### 161.6 — Documentation and manual checklist
+
+- **Scope:**
+  - `Documents/DESIGN_DECISIONS.md`: a short "PRIMARY Selection (Task 161)" entry covering
+    the triggers, the no-clear rule and the Shift override;
+  - `Documents/PROFILING.md`: the checklist below added to 160's.
+- **Checklist (maintainer):**
+
+| Check                                                       | Hyprland | GNOME    | KDE      |
+| ----------------------------------------------------------- | -------- | -------- | -------- |
+| Select in freminal, then `wl-paste --primary` shows it      | yes      | deferred | deferred |
+| Select elsewhere, middle-click in freminal pastes it        | yes      | deferred | deferred |
+| In tmux or vim (reporting on): middle click goes to the app | yes      | deferred | deferred |
+| In tmux or vim: Shift+drag selects, Shift+middle pastes     | yes      | deferred | deferred |
+| Middle click on an inactive pane focuses it and pastes      | yes      | deferred | deferred |
+| Both config toggles off: neither happens                    | yes      | deferred | deferred |
+| macOS and Windows: middle click does nothing; no error      | —        | —        | —        |
+
+(The macOS and Windows row is checked on those machines.)
+
+### 161.7 — Review
+
+A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
+becomes a `161.CN` entry.
+
+---
+
+## Task 162 — Full-redraw shaping cost on slow CPUs (v0.13.2)
+
+**Goal.** A frame that reshapes most of the screen fits comfortably within a 144 Hz frame
+budget (6.94 ms; target under 4 ms total and under 2 ms shaping) on this laptop at 2.0 GHz.
+Added on 2026-12-09 from 156.C11 and 156.C17.
+
+**What recon found (2026-12-10; read from code, not measured).**
+
+- **No benchmark models the case.**
+  - Every shaping fixture uses a single `FormatTag` for the whole screen, so splitting
+    runs by colour is never exercised.
+  - The fixtures are ASCII only.
+  - The `crossframe` rows change only the first character of about half the rows.
+- **Ranked candidates.** All are in `freminal/src/gui/shaping.rs` unless noted:
+  1. **Per-run fixed cost:**
+     - `shape_run_via_run_cache` (line 622) clones `text` and `char_widths` into a
+       `RunCacheKey` on every lookup, hit or miss, and hashes them with std SipHash;
+     - a hit from the previous generation clones the key again;
+     - each run allocates a `String`, a `Vec<usize>` and a `Vec<ShapedGlyph>`
+       (`placement.rs:157`).
+  2. **Tag scans:**
+     - `tag_at_position` (line 867) is a reverse linear scan over every tag, once per cell,
+       in `segment_line` (line 917);
+     - `hash_line` (lines 840-855) walks all tags from index 0 for each line.
+  3. **The harfrust call with `calt` on:**
+     - `shape_cached` (`font_manager.rs:870`) allocates a new `harfrust::Buffer` for every
+       call;
+     - the parity fixture runs with ligatures on, but most benchmarks run with them off.
+  4. **Per-cell glyph lookup:** `resolve_glyph` does a foldhash lookup for every cell, even
+     when the cell has the same `(char, style)` as the one before it.
+  5. **Fallback:** probably not on the redraw path after the first frame. It is Task 164's
+     concern.
+
+**Approach.** Measure first. 162.1 builds the missing benchmark and takes the laptop
+baseline. 162.2 profiles it. Subtasks 162.3–162.7 are the candidate fixes, each with its
+design already decided. A fix is implemented only if 162.2 attributes at least 5% of the
+benchmark's time to it. One that is not needed is marked "not needed (162.2)" and keeps its
+number. The order of 162.3–162.7 is set by 162.2's ranking.
+
+### 162.1 — Benchmark: `shaping_full_redraw` (then a quiet-slot baseline)
+
+- **Scope:** `freminal/benches/render_loop_bench.rs`. Add a new function,
+  `bench_shaping_full_redraw`, and register it in `criterion_group!`. Add nothing else to
+  the file.
+- **What:**
+  - **Fixture:** a persistent `FontManager::new(&Config::default(), 1.0)` and a
+    `ShapingCache`.
+  - **Grids:** 124×31 (the parity grid) and 200×50.
+  - **Content, btop-like and deterministic:**
+    - box-drawing borders (`│ ─ ┌ ┐ └ ┘ ├ ┤`);
+    - braille graph cells (U+2800–U+28FF);
+    - digits and labels;
+    - a few `Utf8` cells and a few width-2 cells.
+  - **Colour:** an 8–16 colour palette that changes every few cells, with explicit
+    `FormatTag` ranges sorted by start.
+  - **Frames:** a cycle of at least 30 pre-built frames. Each frame changes digits and graph
+    cells in every row, so every row misses the line cache. Epochs are fresh per frame.
+  - **IDs:**
+    - `shaping_full_redraw/{w124x31,w200x50}/{ligatures_on,ligatures_off}`;
+    - `shaping_full_redraw/w124x31/ligatures_on_cold`, which clears the `ShapingCache`
+      every iteration.
+  - `Throughput::Elements(cells)`.
+  - **Guard:** in each iteration, assert `stats().misses == lines`, in the same way
+    `bench_shape_unchanged_redraw` asserts its hits.
+- **Then (quiet slot):**
+  - capture the baseline on this laptop with `--save-baseline before_162`;
+  - capture the existing `shaping_ligatures/*` and `shaping_crossframe/*` rows into the
+    same baseline;
+  - record the CPU settings (R6).
+- **Verification:** the commands above, plus `cargo bench --no-run --all`.
+
+### 162.2 — Profile (READ-ONLY, quiet slot)
+
+- **Scope:** no source change.
+- **What:**
+  - Build with `cargo bench --no-run -p freminal --bench render_loop_bench`.
+  - Run `perf record --call-graph dwarf,65528` on the bench binary filtered to
+    `shaping_full_redraw/w124x31/ligatures_on`, then `perf report --no-inline` (the tier 2
+    recipe in `PROFILING.md`).
+  - Also run `perf stat -e instructions:u` for the same filter.
+- **Deliverable:**
+  - the top self and inclusive symbols;
+  - each candidate's share of the benchmark;
+  - the resulting order of 162.3–162.7, and which are not needed.
+  - Anything that dominates but is not a candidate is reported, and the orchestrator adds a
+    subtask for it.
+- **Stop:** report. No code.
+
+### 162.3 — Tag cursor (candidate 2)
+
+- **Scope:** `freminal/src/gui/shaping.rs` (`segment_line`, `tag_at_position` and its
+  callers, `hash_line`) and its tests.
+- **What:**
+  - Tags are sorted by start, which the snapshot guarantees; check that guarantee in the
+    builder and record where it is established.
+  - Replace the per-cell `tag_at_position` with a forward `TagCursor`: index plus the
+    current tag, advanced monotonically across a line. Each line seeks its first tag once by
+    binary search.
+  - `hash_line` uses the same seek instead of walking from index 0.
+  - Behaviour is identical.
+- **Tests:**
+  - the cursor against the old function over randomised sorted tag lists, using a `proptest`
+    property test (already a workspace dependency);
+  - the golden shaping tests stay green.
+- **Gate:** `before_162`, 5%.
+
+### 162.4 — Run-cache lookup without clones (candidate 1, key half)
+
+- **Scope:** `freminal/src/gui/shaping.rs` (`RunCache`, `RunCacheKey`,
+  `shape_run_via_run_cache`) and its tests.
+- **What:**
+  - Compute one 64-bit `foldhash` of `(face_id, ligatures, text, char_widths)` from
+    borrowed slices.
+  - Each generation becomes `foldhash::HashMap<u64, Vec<RunEntry>>` (almost always one
+    entry per bucket), where an entry holds the owned text and widths, used to check for
+    collisions. A lookup compares
+    slices with no allocation.
+  - The owned key is built only on insert, and a promotion from the previous generation
+    moves the entry instead of cloning it.
+  - Generation rotation is unchanged.
+- **Tests:**
+  - hits, misses and promotion are unchanged;
+  - a forced hash collision through a test-only hasher seam still separates the entries;
+  - the stats counters are unchanged.
+- **Gate:** `before_162`, 5%. `shape_visible_cache_hit` must not regress.
+
+### 162.5 — Per-run allocation reuse (candidate 1, allocation half)
+
+- **Scope:** `freminal/src/gui/shaping.rs` (`segment_line`, `push_cell_to_run`, the run
+  assembly) and `freminal/src/gui/shaping/placement.rs` (`build_shaped_run_from_template`).
+- **What:**
+  - The per-run `String` and `Vec<usize>` become scratch buffers in `ShapingCache`, reused
+    across runs and taken only when a run is complete.
+  - `runs` gets a capacity hint from the previous line.
+  - `build_shaped_run_from_template` writes into a reused buffer and then allocates once,
+    exactly sized.
+  - The public types do not change.
+- **Tests:** the existing tests stay green; one new test checks that runs built across two
+  lines with reused scratch equal fresh ones.
+- **Gate:** `before_162`, 5%.
+
+### 162.6 — Reuse the harfrust buffer (candidate 3)
+
+- **Scope:** `freminal/src/gui/font_manager.rs` (`shape_cached` only, and one new field
+  beside `plan_cache`) and its tests.
+- **What:**
+  - Keep one `harfrust::UnicodeBuffer` in a `RefCell` on `FontManager`.
+  - `shape_cached` takes it, clears it, fills it, shapes, and puts the returned
+    `GlyphBuffer` back with `clear()` for reuse.
+  - Behaviour is identical.
+- **Tests:** the golden shaping tests stay green; two consecutive shapes of different
+  scripts give the same output as fresh buffers.
+- **Gate:** `before_162`, 5%.
+
+### 162.7 — Same-glyph memo in `segment_line` (candidate 4)
+
+- **Scope:** `freminal/src/gui/shaping.rs` (`segment_line`).
+- **What:** remember the last `(char, GlyphStyle) → (FaceId, u16)` within a line, and skip
+  `resolve_glyph` when the next cell repeats it. This is common for borders, spaces and
+  braille runs. The memo is reset at each line start.
+- **Tests:** a line of repeated glyphs resolves once (through the existing glyph-cache stats
+  seam); the output is unchanged.
+- **Gate:** `before_162`, 5%.
+
+### 162.8 — End-to-end check (needs go-ahead)
+
+- **Scope:** no source change.
+- **What:**
+  - Run `capture-steady.sh --frame-times` with the `btop-default` workload on this laptop.
+  - Use the same CPU settings as Task 156's laptop run: battery, power-saver, a 2.0 GHz
+    cap. The maintainer sets the cap.
+  - Run once on the integration branch before 162 merges and once on the task head.
+- **Deliverable:** median, p99 and max for `shaping` and `total`, and the count of frames
+  over 4 ms.
+- **Target:** shaping under 2 ms and total under 4 ms at p99. If it is missed, the gap and
+  its profile go to the maintainer. No tolerance is loosened.
+
+### 162.9 — Review
+
+A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
+becomes a `162.CN` entry.
+
+---
+
+## Task 163 — Output-flood CPU against the peers (v0.13.2)
+
+**Goal.** Under a raw output flood, freminal uses no more CPU than WezTerm and Ghostty.
+Added on 2026-12-09 from 156.C16.
+
+**What recon changed (2026-12-10).**
+
+- **There is no Task 125 baseline for this workload.** The `throughput` workload (`while :;
+  do seq 1 100000; done`) was added on 2026-12-08 (`1a8865e7`, during 156.20). Task 125
+  measured only the paced `sustained-output*` workloads, so the stub's "at or below both
+  peers as in Task 125" cannot be checked from the documents. Whether the gap is new can
+  only be answered by an A/B against an old build.
+- **The gap is flood-specific.** freminal stays well below both peers on
+  `sustained-output-varying`.
+- **Where the per-line work is.** A `seq` line produces three parser outputs: `Data`,
+  `CarriageReturn` and `Newline`. Per-line and per-output costs therefore dominate, and
+  per-chunk costs are amortised. Since `5a3e1a48`, output dispatch changed from three
+  passes over the batch to four steps per output (`internal.rs:616-636`). The per-line
+  `Data` vector is re-allocated after `std::mem::take` (`ansi.rs:230`).
+- **No benchmark covers the whole PTY-thread pipeline.**
+  `bench_sustained_output_at_capacity/seq_200_burst` stops at `handle_incoming_data`. No
+  benchmark covers the snapshot build per batch, the channel hop or the wake.
+- **Runner:** it has no freminal-only mode for `series` or `confirm`; the terminal list is
+  hard-coded at `run-matrix.sh:1122`. Its defaults assume the desktop GPU
+  (`PARITY_GPU_PCI`, `PARITY_EXPECTED_RENDERER`).
+
+### 163.1 — Runner: terminal selection and laptop defaults
+
+- **Scope:** `assets/profiling/parity/run-matrix.sh`, its tests under
+  `assets/profiling/parity/`, and `Documents/PROFILING.md`.
+- **What:**
+  - Add `PARITY_TERMINALS`, a space-separated subset of `freminal wezterm ghostty`. It
+    defaults to all three and is validated against that set.
+  - Document the laptop settings:
+    - `PARITY_EXPECTED_RENDERER=any-hardware`;
+    - the iGPU's PCI address, or `PARITY_GPU_PCI=none` with
+      `PARITY_ALLOW_GPU_UNAVAILABLE=1`;
+    - that frames/s on a 60 Hz panel are not comparable with 144 Hz figures.
+  - No change to the default behaviour.
+- **Tests:** the runner's existing shell tests, plus subset parsing and the rejection of an
+  unknown terminal.
+- **Verification:** the runner's own test command, plus `cargo xtask lint-markdown`.
+
+### 163.2 — Benchmark: the whole PTY-thread flood pipeline
+
+- **Scope:** `freminal-terminal-emulator/benches/buffer_benches.rs`. Add a new function,
+  `bench_flood_pipeline`, and register it.
+- **What:**
+  - Start from an emulator at 124×31 with the default scrollback already full.
+  - Feed `seq`-style output (`N\r\n` lines with increasing numbers) in 4 KiB chunks,
+    grouped into batches of 64 chunks (`MAX_PTY_READ_BATCH`).
+  - Each batch runs `handle_incoming_data` per chunk, then `build_snapshot()` once,
+    mirroring `publish_snapshot`.
+  - IDs: `flood_pipeline/seq_batch64` and `flood_pipeline/seq_batch1`.
+  - `Throughput::Bytes`.
+- **Then (quiet slot):** capture `--save-baseline before_163` on this laptop for this
+  benchmark and the parser, handler and snapshot rows named in recon, and record the CPU
+  settings.
+- **Verification:** the commands above, plus `cargo bench --no-run --all`.
+
+### 163.3 — Laptop A/B against the peers (quiet slot, needs go-ahead)
+
+- **Scope:** no source change.
+- **What:**
+  1. Build release binaries of `5a3e1a48` (the Task 125 merge) and the integration head.
+  2. If the fixture `freminal.toml` contains keys the old build rejects, use that commit's
+     fixture for that build, and record the fact.
+  3. Run `run-matrix.sh confirm` on `throughput`, first for the head against WezTerm and
+     Ghostty, then for the old build alone through `PARITY_TERMINALS`, in the same session
+     and with the same CPU settings.
+  4. Run the desktop guards as always, with lan-mouse and 1Password stopped.
+- **Deliverable:**
+  - the confirmed gap against each peer on this machine (paired median delta and 95% CI);
+  - whether the old build is lower than the head.
+- **Stop:** report. Three outcomes:
+  - no material gap on this machine: the task goes to 163.8 and closes;
+  - a gap that is not new: go to 163.4 without 163.5;
+  - a new gap: go to 163.4 and 163.5.
+
+### 163.4 — Attribution (READ-ONLY, quiet slot)
+
+- **Scope:** no source change.
+- **What:**
+  - Run `perf record --call-graph dwarf,65528` on `flood_pipeline/seq_batch64` (profiling
+    profile).
+  - With the maintainer's go-ahead, also attach `perf record -t` to the
+    `freminal-pty-consumer-N` thread during a 30 s `throughput` window.
+  - Take `perf stat -e instructions:u` per line of output for both.
+- **Deliverable:**
+  - each stage's share: parser, dispatch, handler and buffer, eviction, snapshot, wake;
+  - the top symbols;
+  - whether the benchmark reproduces the window profile closely enough to be the fix
+    gate.
+- **Stop:** report.
+
+### 163.5 — Bisect (only if 163.3 found a new gap)
+
+- **Scope:** scratch worktrees under `/home/fred/GitHub/freminal-bisect-163` (removed
+  afterwards); no change to the integration branch.
+- **What:**
+  - Bisect `5a3e1a48..` over the first-parent PR merges listed in recon: #535, #536, #537,
+    #539, #555, #572, #575, #576, #586, #587, #588 and #589, then the v0.13.1 merges.
+  - Measure with `flood_pipeline/seq_batch64`, copied into each checkout. Where the
+    benchmark's APIs did not exist yet, use a single-window `perf stat` on `throughput`
+    instead.
+  - Then bisect inside the guilty merge, starting with the recon suspect list: the
+    per-output dispatch commits (`d45d9389`, `7b869c20`, `d701e6e2`, `6a348645`,
+    `ac76ad31`) and the insert-path commits (`0b1e5c78`, `517338ba` and its follow-ups).
+- **Deliverable:** the commit or commits responsible, and the cost each one adds per line.
+- **Stop:** report.
+
+### 163.6 — Fix decomposition (orchestrator)
+
+The fixes depend on 163.4 and 163.5, so they are decomposed after those report. They are
+written here as 163.6a, 163.6b and so on, each with the full subtask contract and a
+`before_163` gate, **before** any implementer is spawned. This is a second-stage
+decomposition of an already-activated task, the same pattern as Task 156's Phase 2, and not
+a deferred design decision handed to an implementer. Two candidates are already visible from
+code:
+
+- removing the per-line `Data` re-allocation after `std::mem::take` (`ansi.rs:230`);
+- folding the per-output steps that only need to run once per read back out of
+  `process_outputs_at_depth`.
+
+They are confirmed or dropped by 163.4.
+
+### 163.7 — Final matched comparison (quiet slot, needs go-ahead)
+
+- **Scope:** no source change.
+- **What:** `run-matrix.sh confirm` on `throughput`, the task head against both peers, on
+  this laptop. Also run the steady series for every other workload, so that no workload
+  regresses against the integration-branch baseline from 163.3.
+- **Target:** at or below both peers. If the target is missed, the residual gap and its
+  attribution go to the maintainer.
+
+### 163.8 — Review
+
+A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
+becomes a `163.CN` entry.
+
+---
+
+## Task 164 — System fallback coverage index (v0.13.2)
+
+**Goal.** Finding the system font that covers a character missing from the primary, bundled
+and emoji faces never reads every installed font file. Added on 2026-12-10 from the
+font-zoom stall found before the v0.13.1 tag.
+
+**Current state (recon, 2026-12-10).** All references are to
+`freminal/src/gui/font_manager.rs`:
+
+- **`find_system_face_for_char` (line 1680):**
+  - runs synchronously on the GUI thread during shaping;
+  - walks every `fontdb` face with a `Source::File`;
+  - reads the whole file with `std::fs::read`, copies it again into an `Arc`
+    (`from_owned`, line 263), and tests `has_glyph`.
+- **Results are cached in `system_fallback_cache` (line 483):**
+  - misses are cached as well;
+  - the map is unbounded, so a stream of distinct uncovered codepoints from terminal output
+    costs one full walk each (`freminal-trust-boundary`).
+- **`rebuild` (line 1074) clears the discovered faces** on every size or line-height change
+  made through the settings path. The v0.13.1 fix (#608) covers only `set_font_size` and
+  `update_pixels_per_point`.
+- **Available APIs:**
+  - fontdb 0.24's `Database::with_face_data` memory-maps a face's file, runs a closure, and
+    unmaps it. The `unsafe` is inside fontdb (its default `memmap` feature), so freminal
+    needs none.
+  - swash's `Charmap::enumerate` lists every mapped codepoint, using the same subtable
+    choice as today's `has_glyph`.
+
+**Design (decided at activation; R5).**
+
+- **`FallbackIndex`:** for each system face with a file source, in `fontdb` order, the
+  face's `(path, collection index)` and its coverage as sorted, coalesced codepoint ranges.
+  - A lookup is a binary search per face and returns the first face that covers the
+    codepoint, which is the same order semantics as today's walk.
+  - It lives in a new module, `freminal/src/gui/font_fallback_index.rs`. It is a separate
+    concept from the font manager (`freminal-module-cohesion`), and it keeps the new tests
+    out of a 3472-line file.
+- **Build:**
+  - once per process, on a named background thread (`freminal-font-index`), started when
+    the app starts;
+  - it scans its own `fontdb::Database::load_system_fonts()`, so it shares nothing with any
+    window's database;
+  - it is published through an `ArcSwapOption` inside a `FallbackIndexHandle` that the app
+    owns and gives to every `FontManager`;
+  - it does no GUI-thread locking (`freminal-architecture`).
+- **Lookup while the index builds:** use today's walk, so nothing is slower than now. Once
+  the index is ready, the walk is never used again in that process.
+- **Hit:** read only the winning face's file (once, as today), reuse an existing
+  `system_faces` entry for the same `(path, index)`, and cache the result.
+- **Cache bound:** `system_fallback_cache` is bounded at **4096** entries and cleared when
+  the bound is reached, in the same way as `GLYPH_CACHE_CAP`.
+- **Log:** the build's time and face count, once at `info`, with no paths.
+- **Not in scope:**
+  - picking up fonts installed during a session (restart, as today);
+  - persisting the index;
+  - sharing the three per-window system `Database` scans (`fonts.rs:263`, `fonts.rs:378`);
+  - adding `read-fonts` as a direct dependency (swash is used unless 164.4 shows the build
+    is too slow; then it stops for the maintainer).
+
+### 164.1 — `FallbackIndex`: build and lookup
+
+- **Scope:** new `freminal/src/gui/font_fallback_index.rs`, `freminal/src/gui/mod.rs`
+  (declare it; `pub` like the sibling modules the benches already use), and tests.
+- **What:**
+
+  ```rust
+  pub struct FaceLocator { pub path: Arc<Path>, pub index: u32 }
+
+  pub struct FallbackIndex { /* faces: Vec<IndexedFace { locator, ranges: Box<[(u32, u32)]> }> */ }
+
+  impl FallbackIndex {
+      pub fn build(db: &fontdb::Database) -> Self;
+      pub fn lookup(&self, c: char) -> Option<&FaceLocator>;
+      pub fn face_count(&self) -> usize;
+  }
+  ```
+
+  - `build` visits `db.faces()` in order. It skips faces without a `File` or `SharedFile`
+    source, as today. It calls `with_face_data`, enumerates the charmap with
+    `swash::FontRef::from_index(data, index)?.charmap().enumerate`, and coalesces
+    consecutive codepoints into ranges.
+  - A face that fails to parse is skipped, with a `debug` line and no path.
+- **Tests:**
+  - **hermetic:** a `Database::new()` loaded from the bundled fonts copied into a
+    `tempfile` directory as files, so the real mmap path runs;
+  - the lookup agrees with `has_glyph` for every codepoint in a sample that includes the
+    range edges;
+  - the first face in order wins;
+  - an uncovered codepoint (U+FFFFF) returns `None`;
+  - a corrupt file is skipped;
+  - empty databases.
+
+### 164.2 — `FallbackIndexHandle`: background build, shared per process
+
+- **Scope:** `freminal/src/gui/font_fallback_index.rs`, the app start-up site that creates
+  it (`freminal/src/gui/run.rs` or the `FreminalGui` constructor, whichever owns app-wide
+  state; record which), the window or widget creation site that hands it to `FontManager`
+  (`terminal/widget.rs:3170`), and tests.
+- **What:**
+  - `FallbackIndexHandle` (an `Arc<ArcSwapOption<FallbackIndex>>`, `Clone`):
+    - `FallbackIndexHandle::spawn_system_build() -> Self` starts the named thread;
+    - `FallbackIndexHandle::empty()` never becomes ready, for tests and benches;
+    - `FallbackIndexHandle::ready(index)` is for tests;
+    - `get(&self) -> Option<Arc<FallbackIndex>>`.
+  - A failed thread spawn logs a `warn` and leaves the handle empty, so lookups keep using
+    the walk.
+- **Tests:** an empty handle stays empty, a ready handle returns the index, and a build
+  through a test database publishes once.
+
+### 164.3 — Use the index in `try_system_fallback`; bound the cache
+
+- **Scope:** `freminal/src/gui/font_manager.rs`, limited to the parts Task 164 owns (see
+  "Branch topology and lanes"), plus `FontManager::set_fallback_index(&mut self,
+  FallbackIndexHandle)`, which is new and placed beside the `system_*` fields; and tests.
+- **What:**
+  - In `try_system_fallback`, the checks of the cache and of the already-loaded faces stay.
+  - Then, if the index is ready:
+    - on `lookup` → `Some(loc)`, reuse a `system_faces` entry whose locator matches, or
+      read that one file into a new `LoadedFace`;
+    - on `None`, cache the miss.
+  - If the index is not ready, use today's `find_system_face_for_char`.
+  - `system_faces` entries record their `FaceLocator`.
+  - `system_fallback_cache` is cleared when it reaches 4096 entries (a new constant,
+    `SYSTEM_FALLBACK_CACHE_CAP`).
+- **Tests:**
+  - with a ready index over the tempdir faces, an uncovered codepoint does no file read
+    (through a read-count seam on the loader);
+  - a covered one loads exactly one face, and a second codepoint in the same face loads
+    none;
+  - without an index, the behaviour matches today's;
+  - the cap clears;
+  - the #608 tests stay green.
+
+### 164.4 — Benchmark and before/after (quiet slot)
+
+- **Scope:** new `freminal/benches/font_fallback_bench.rs` and its `[[bench]]` entry in
+  `freminal/Cargo.toml`.
+- **What:**
+  - **Fixture:** a tempdir of 200 face files made from the bundled fonts.
+  - **Rows:**
+    - `fallback_index/build/200_faces`;
+    - `fallback_index/lookup/{hit,miss}`;
+    - `fallback_lookup/uncovered/{walk,index}`, which is `try_system_fallback` for a new
+      uncovered codepoint on a fresh cache, with an empty versus a ready handle.
+  - Take the "before" figure from the `walk` row on the same fixture, in the same quiet
+    session, and record the CPU settings (R6).
+  - Also record, once, the real system index's build time and face count on this laptop,
+    from the `info` log.
+- **Gate:**
+  - `index` must be at least 100× faster than `walk`;
+  - if the real build exceeds 2 s on this laptop, stop for the maintainer (the `read-fonts`
+    question).
+
+### 164.5 — End-to-end check (needs go-ahead)
+
+- **Scope:** no source change.
+- **What:**
+  - With `--frame-times` on this laptop, print a never-seen uncovered codepoint, then a
+    screen of Nerd Font icons and CJK, before and after the change.
+  - Zoom in and out three times through the settings path, which exercises the `rebuild`
+    clear.
+- **Deliverable:** the first-use frame times, and the zoom frame times, against the
+  540–824 ms recorded before v0.13.1.
+
+### 164.6 — Review
+
+A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
+becomes a `164.CN` entry.
