@@ -432,6 +432,224 @@ One internal behaviour (from recon, not yet tested):
 - **Stop:** report to the orchestrator. If point 2 fails, the task stops for a maintainer
   decision.
 
+#### 160.1 findings (partial, pre-run)
+
+Written on 2026-12-10, from reading the pinned sources and from a prototype that is built
+but not yet run. Running it opens a window, so it waits for the maintainer's go-ahead. A
+"source" verdict means the code shows the behaviour, and the run must still confirm it.
+
+| Point             | Verdict so far                       | Still needed                    |
+| ----------------- | ------------------------------------ | ------------------------------- |
+| 1. Attach         | Pass (source)                        | Run: seat, enter, serials       |
+| 2. Idle serve     | Pass (source) for `WaitUntil`        | Run: `wl-paste` under both      |
+| 3. Foreign paste  | Pass (source)                        | Run: CLIPBOARD and PRIMARY      |
+| 4. Copy           | Pass (source)                        | Run: slow reader                |
+| 5. Self paste     | Pass (source); premise corrected     | Run: local-copy path            |
+| 6. egui-winit off | Pass                                 | None                            |
+| 7. Wakes          | Pending                              | Run in a quiet slot             |
+| 8. Headless test  | Partial: CLIPBOARD yes, PRIMARY no   | First run under weston          |
+
+**Point 1, attach.**
+
+- `Backend::from_foreign_display` (wayland-backend 0.3.17, `sys/client_impl/mod.rs:271`)
+  creates its own `wl_event_queue` on the foreign display. Every proxy the guest creates
+  is moved to that queue, so its events never reach winit's queue.
+- On drop, the backend destroys its proxies and its queue but does not disconnect a
+  display it does not own (`mod.rs:1129-1153`).
+- `client_system` reaches the build through winit's own dependency declaration
+  (`features = ["client_system"]`), not through `wayland-dlopen`. `wayland-dlopen`
+  adds `dlopen`.
+- The guest's blocking `roundtrip` at creation is safe on the main thread. Any of winit's
+  events it reads are queued on winit's queue, and calloop-wayland-source 0.3.0's
+  `before_sleep` finds them pending and does not sleep on them.
+- **Drop order:** `EventLoop::run_app` consumes the event loop and drops it, disconnecting
+  the display, before the `App` is dropped. The clipboard must therefore be dropped in
+  `exiting` (`LoopExiting`), as 160.6 states. Dropping it with the `App` would be a
+  use-after-free.
+
+**Point 2, idle serve** (winit 0.30.13,
+`platform_impl/linux/wayland/event_loop/mod.rs:260-329`).
+
+- Each pass of `poll_events_with_timeout` flushes, calls calloop `dispatch(timeout)` once,
+  then computes the start cause.
+- When the pass yields no winit event, the cause is `WaitCancelled`, and
+  `dispatched_events` is false. The loop then `continue`s **only when `timeout.is_none()`**
+  (`mod.rs:317-323`), without calling the application.
+- `timeout` is `None` only under `ControlFlow::Wait`, because `run_app` pumps with
+  `None`. Under `WaitUntil` it is `Some`, so the pass breaks out and runs a full iteration
+  (`NewEvents(WaitCancelled)`, then `AboutToWait`), where the guest queue is dispatched.
+- A `wl_data_source.send` that arrives alone is therefore swallowed under `Wait` (it
+  waits for the next winit event) and served under `WaitUntil(far)`.
+- The behaviour hangs on that one condition. It is a winit internal, which is why it needs
+  160.10's regression test and the `EGUI_UPGRADE_ASSUMPTIONS.md` entry.
+- **Only guest-only events depend on it:** `send`, `cancelled` and a selection change
+  pushed while freminal is focused. Keyboard enter, which carries the selection offer,
+  also reaches winit's keyboard and so always runs an iteration. `EventLoopProxy` sends
+  set `dispatched_events` (`mod.rs:126-134`), so read completions work under either flow.
+- **Cost:** under `WaitUntil`, wakes that `Wait` swallowed, such as Mesa EGL's
+  buffer-release and frame events on its own queue, now run `about_to_wait`. The number
+  of thread wakes is unchanged; the main thread does more work per wake. freminal already
+  uses `WaitUntil` whenever a repaint deadline is set (`update_control_flow`,
+  `event_loop.rs:1025`), so only the deadline-free idle case changes. 160.12 measures it.
+- **Mechanisms that do not depend on loop internals**, looked for as point 2 asked:
+  - a helper thread that takes `prepare_read` on the guest queue, polls the display fd,
+    reads, and wakes the loop through `EventLoopProxy`. It works under `Wait`, but it is
+    a second reader on the display fd, the same pattern as the smithay worker (one per
+    process instead of one per window). The prototype implements it as
+    `--flow wait-helper`, so its wakes can be measured.
+  - `pump_events` with a timeout, which spawns winit's own `pump_events mon` reader
+    thread (`mod.rs:236-251`). Same cost.
+  - `ControlFlow::Poll`, which busy-loops. Rejected.
+  - No other hook exists: the Wayland dispatcher callback is internal to winit.
+  - **`WaitUntil(far)` is the only zero-extra-wake mechanism.** The helper thread is the
+    fallback if the run refutes it, or if a winit upgrade breaks it.
+
+**Point 3, foreign paste.**
+
+- sctk 0.19.2 exposes `data_offer::receive_to_fd(offer, mime, OwnedFd)` and
+  `PrimarySelectionOffer::receive_to_fd`. With `std::io::pipe()` (stable since Rust 1.87),
+  the prototype needs no `libc` or `unsafe` for the pipe.
+- The read runs on a short-lived thread (`spike-clip-read`) and completes through
+  `EventLoopProxy`. That wakes the loop under either flow (see point 2).
+- smithay-clipboard reads PRIMARY through the same calls, so PRIMARY needs no special
+  handling.
+
+**Point 4, copy.**
+
+- winit enables sctk's `calloop` feature, and features unify, so the guest's
+  `WritePipe` wraps a calloop `Generic`.
+- The prototype therefore duplicates the fd (`as_fd().try_clone_to_owned()`), drops the
+  `WritePipe` on the main thread, and writes the duplicate on `spike-clip-send`.
+- Rust's runtime ignores `SIGPIPE` and freminal does not change that, so a reader that
+  closes early gives the send thread `EPIPE` rather than killing the process.
+
+**Point 5, self paste.** The plan's premise is corrected:
+
+- A round trip through the compositor deadlocks only if the read is **synchronous** on the
+  main thread. With 160.5's asynchronous read, it would complete one iteration later,
+  through the point 2 behaviour.
+- The local-copy short cut is still right: it saves the round trip, and it does not
+  depend on point 2.
+- **Residual race:** a `cancelled` that is still on the socket is not yet visible, so a
+  paste in that window returns our stale text. `dispatch()` before each operation narrows
+  the window but cannot close it. This is accepted, as smithay-clipboard accepts it.
+
+**Point 6, egui-winit 0.38.0 with `clipboard` off** (`src/clipboard.rs`, `src/lib.rs`).
+
+- **The stub.** With no backend, `get()` returns `Some(self.clipboard.clone())`,
+  `set_text` stores into that `String`, `get_image()` returns `None`,
+  `get_primary_text()` returns `None` and `set_primary_text` does nothing.
+- **Shortcuts that still become events** (`lib.rs:1141-1165` and `1558-1574`), only while
+  `clipboard_shortcuts` is on:
+  - Cut: the `Cut` key, command-only `X`, and `Shift+Delete` on Windows;
+  - Copy: the `Copy` key, command-only `C`, and `Ctrl+Insert` on Windows;
+  - Paste: the `Paste` key, command-only `V`, and `Shift+Insert` on Windows only (on
+    Linux, `Shift+Insert` is an ordinary key event).
+- **What `Paste` carries.** On a paste shortcut egui-winit reads the stub, turns
+  `\r\n` into `\n`, and pushes `Event::Paste` only if the text is non-empty. An empty stub
+  therefore produces **no event**, and the key is consumed: no `Event::Key` is emitted
+  for it, and the image fallback is not reached because `get()` returned `Some`.
+  - The stub becomes non-empty only if a `CopyText` reaches `handle_platform_output`.
+    160.7 removes all of them first, so egui widgets would never see a stale stub paste.
+- **The PRIMARY read on a middle press is gone** (`lib.rs:900-909`):
+  `get_primary_text()` returns `None`, so `Event::MiddleClickPaste` is never pushed.
+  - If Task 161 wants middle-click paste in egui text fields, it must inject
+    `MiddleClickPaste` itself. `TextEdit` consumes it at `text_edit/builder.rs:915`.
+- **`CopyText` still arrives.** egui 0.38.0's `Context::copy_text` sends
+  `OutputCommand::CopyText` (`context.rs:2014`). `TextEdit` uses it for Copy and Cut
+  (`builder.rs:1248`) and sends `TextSelectionSettled` (`builder.rs:1105`), and label
+  selection does the same (`label_text_selection.rs:328-334`). These are independent of
+  the feature.
+- **The arboard data-control feature goes too.** Only the `clipboard` feature enables
+  egui-winit's `arboard` dependency. `wayland`'s `arboard?/wayland-data-control` is
+  weak, so with the feature off nothing enables `wayland-data-control`.
+  - Without it, arboard on Wayland, which is our fallback, would use X11 through XWayland.
+  - **160.2 must enable `wayland-data-control` on its own arboard dependency** if the
+    Wayland fallback should use data-control.
+
+**Point 7, wakes.** Pending the run. From source, the guest adds no thread and no
+reader, so the worker's ~2.9 wakes and the ~3.1 futex ping-pong wakes per update should
+disappear: about 6 of 17. The prototype reports voluntary context switches per thread
+and per update for `--mode none|guest|smithay`, and the run script holds the Task 156
+`sched:sched_waking` attribution.
+
+**Point 8, headless compositor** (nixpkgs weston 16.0.0, upstream sources read, not
+launched).
+
+- **`wl_data_device`: yes.** It is in libweston (`data-device.c`).
+- **`zwp_primary_selection`: no.** It is not in weston 16.0.0's generated protocol list
+  (`protocol/meson.build`), and no libweston source implements it. weston has no
+  data-control either.
+- **A seat needs `--fake-seat`.** The headless backend creates a seat ("default", with a
+  pointer and a keyboard) only with that option (`backend-headless/headless.c:606-616`,
+  `frontend/main.c:4252`). Without a seat there is no data device and no serial.
+- **weston does not check selection serials.** `data_device_set_selection` has a FIXME
+  and only rejects a serial older than the current selection's. A serial bug would pass
+  under weston, so it cannot be the serial test.
+- **The window must be mapped to get focus,** so it must present a buffer:
+  - with `--renderer=gl` on llvmpipe, the `gl-pixel` environment, EGL clients work;
+  - with pixman, it depends on whether Mesa's Wayland EGL falls back to `wl_shm`
+    (unverified).
+- **`wl-paste` on weston** has no data-control, so it must map a surface to take focus.
+  That focus change is itself a winit event, but the later `send` is not, so the test
+  still exercises idle serve. Unverified until the first weston run.
+- **Alternative for PRIMARY:** sway 1.12 headless (nixpkgs) offers primary selection and
+  data-control, and `wtype` 0.5 (virtual keyboard) can give the seat a keyboard and
+  serials. Both are untested here.
+
+**Changes this forces on later subtasks** (applied when each subtask starts, after the
+run confirms them):
+
+- **160.2:** add `wayland-data-control` to the arboard dependency, for the Wayland
+  fallback.
+- **160.3:**
+  - add the `dlopen` feature to `wayland-backend`, so that `freminal-clipboard` tests
+    built without winit behave as the application does;
+  - set the latest seat on keyboard `Enter` too. smithay-clipboard sets it only on
+    key, modifiers and button, so a copy made before any input in the window fails.
+  - The guest must exist before the first window is mapped: create it right after the
+    window, before the first frame. Mutter's late-bound-device rule (156.8) applies.
+- **160.3–160.5:** smithay-clipboard 0.7.3 is written against sctk 0.20.0. sctk 0.19.2's
+  `data_device_manager/` and `primary_selection/` are byte-identical to 0.20.0's, and the
+  `seat` differences do not touch the parts used, so the adaptation is mechanical.
+- **160.4:** the fd for `send` is duplicated, not moved (point 4).
+- **160.6:**
+  - the idle control flow is `WaitUntil(now + far)`, and only for the `WaylandGuest`
+    backend; X11, macOS and Windows keep `Wait`. The function is named and tested.
+  - The workspace `Cargo.toml` comment on duplicate crates loses smithay-client-toolkit
+    0.20 and calloop 0.14 when smithay-clipboard leaves the graph.
+  - `wl-clipboard-rs` stays in the graph through arboard's `wayland-data-control`.
+- **160.10:** weston can test CLIPBOARD idle serve only. PRIMARY is either marked skipped,
+  as 160.10 already allows, or tested under sway headless, which is a maintainer
+  decision. The serial path is not tested by weston.
+
+**Prototype and run procedure.**
+
+- **Location:** `target/spike-160/` in the task worktree. It is a standalone crate with
+  the workspace's `Cargo.lock` copied in, built `--offline` in debug and release, and not
+  committed. `src/main.rs` holds the prototype and `RUN.sh` the procedure.
+- **Flags:**
+  - `--mode guest|smithay|none`;
+  - `--flow wait|waituntil|wait-helper`;
+  - `--spinner-hz N`;
+  - `--exit-after S`;
+  - `--copy-bytes N`;
+  - `--quiet`.
+- **Keys:** `c` and `p` copy, `v` and `b` (or a middle click) paste, `i` prints the stats,
+  and `q` quits.
+- **Run, in order (each step needs the go-ahead):**
+  1. `RUN.sh wait`, `RUN.sh waituntil` and `RUN.sh wait-helper`: copy, move focus away
+     with the keyboard, then run `timeout 5 wl-paste` and
+     `timeout 5 wl-paste --primary` from another terminal. Expected: a timeout under
+     `wait`, and the text at once under the other two.
+  2. `RUN.sh paste`: run `wl-copy` and `wl-copy --primary` in another terminal, then
+     paste with `v` and `b` in the prototype. Then repeat with a 20 MB paste and with a
+     self paste.
+  3. `RUN.sh slow-reader`: a 32 MiB copy read by `wl-paste | (sleep 10; wc -c)`. Expected:
+     the spinner keeps redrawing throughout.
+  4. In a quiet slot (R6), `RUN.sh wakes` and `RUN.sh idle`, with `RUN.sh perf <pid>` for
+     the attribution.
+
 ### 160.2 — Crate scaffold, public API and the arboard backend
 
 - **Scope:**
