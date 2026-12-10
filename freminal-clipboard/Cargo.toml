@@ -22,5 +22,12 @@ arboard = { workspace = true, features = ["wayland-data-control"] }
 thiserror.workspace = true
 tracing.workspace = true
 
+# The Wayland guest clipboard exists on the Wayland platforms only.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+smithay-client-toolkit.workspace = true
+wayland-backend.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+
 [lints]
 workspace = true

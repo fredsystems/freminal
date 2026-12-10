@@ -810,6 +810,19 @@ confirmed the premises):
 
 ### 160.3 — Wayland guest: attach, seat, focus and serials
 
+**Done (2026-12-10).**
+
+- The crate has one `unsafe` block, in `wayland_guest`. The workspace has no
+  `unsafe_code` lint, so no allow attribute was needed.
+- `wayland-backend` is built with `client_system` and `dlopen`. Every crate resolves to
+  the same smithay-client-toolkit 0.19.2 as winit.
+- Keyboard enter sets the latest seat.
+- The seat map is keyed by the seat's protocol id: `ObjectId` cannot be a map key under
+  `clippy::mutable_key_type`.
+- Until 160.4 lands, `set_text` reports `NoSerial` when it has no serial, and
+  `Unsupported` otherwise.
+- `raw-window-handle` is still not needed.
+
 - **Scope:**
   - `freminal-clipboard/src/wayland/` (`mod.rs`, `state.rs`, `seat.rs`);
   - `freminal-clipboard/Cargo.toml`: `wayland-client`, `wayland-backend` (feature

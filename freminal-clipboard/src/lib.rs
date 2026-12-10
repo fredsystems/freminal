@@ -14,11 +14,15 @@
 
 mod arboard_backend;
 mod error;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod wayland;
 
 use std::fmt;
 
 use arboard_backend::ArboardBackend;
 pub use error::{BackendFailure, ClipboardError};
+#[cfg(all(unix, not(target_os = "macos")))]
+use wayland::WaylandBackend;
 
 /// Which system selection an operation addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -85,6 +89,10 @@ pub type Waker = Box<dyn Fn() + Send + Sync>;
 
 enum Backend {
     Arboard(ArboardBackend),
+    #[cfg(all(unix, not(target_os = "macos")))]
+    // Boxed: the guest holds a connection, a queue and protocol state, far
+    // larger than the arboard backend.
+    Wayland(Box<WaylandBackend>),
 }
 
 /// The platform clipboard.
@@ -118,6 +126,8 @@ impl Clipboard {
     pub const fn backend(&self) -> BackendKind {
         match self.backend {
             Backend::Arboard(_) => BackendKind::Arboard,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Backend::Wayland(_) => BackendKind::WaylandGuest,
         }
     }
 
@@ -126,6 +136,8 @@ impl Clipboard {
     pub const fn supports(&self, kind: SelectionKind) -> bool {
         match &self.backend {
             Backend::Arboard(backend) => backend.supports(kind),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Backend::Wayland(backend) => backend.supports(kind),
         }
     }
 
@@ -139,6 +151,8 @@ impl Clipboard {
     pub fn set_text(&mut self, kind: SelectionKind, text: String) -> Result<(), ClipboardError> {
         match &mut self.backend {
             Backend::Arboard(backend) => backend.set_text(kind, text),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Backend::Wayland(backend) => backend.set_text(kind, text),
         }
     }
 
@@ -147,6 +161,8 @@ impl Clipboard {
     pub fn request_text(&mut self, kind: SelectionKind, token: ReadToken) {
         match &mut self.backend {
             Backend::Arboard(backend) => backend.request_text(kind, token),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Backend::Wayland(backend) => backend.request_text(kind, token),
         }
     }
 
@@ -154,10 +170,23 @@ impl Clipboard {
     pub fn take_completed(&mut self) -> Vec<CompletedRead> {
         match &mut self.backend {
             Backend::Arboard(backend) => backend.take_completed(),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Backend::Wayland(backend) => backend.take_completed(),
+        }
+    }
+
+    /// Main-thread pump for backends that need one: it dispatches the
+    /// Wayland guest's queued events and never blocks. A no-op for arboard.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub fn dispatch(&mut self) {
+        match &mut self.backend {
+            Backend::Arboard(_) => {}
+            Backend::Wayland(backend) => backend.dispatch(),
         }
     }
 
     /// Main-thread pump for backends that need one. A no-op for arboard.
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
     pub const fn dispatch(&mut self) {
         match &mut self.backend {
             Backend::Arboard(_) => {}

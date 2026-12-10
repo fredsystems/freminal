@@ -1,0 +1,399 @@
+//! Protocol state of the guest clipboard: the globals it bound, the
+//! per-seat objects it created, and the handlers that feed the focus and
+//! serial tracker.
+//!
+//! The structure follows smithay-clipboard's `state.rs` (MIT; see
+//! `ATTRIBUTIONS.md`), reduced to the parts this subsystem uses and rebuilt
+//! on its own event queue rather than a calloop loop.
+
+use std::collections::HashMap;
+
+use smithay_client_toolkit::data_device_manager::data_device::{DataDevice, DataDeviceHandler};
+use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
+use smithay_client_toolkit::data_device_manager::data_source::DataSourceHandler;
+use smithay_client_toolkit::data_device_manager::{DataDeviceManagerState, WritePipe};
+use smithay_client_toolkit::primary_selection::PrimarySelectionManagerState;
+use smithay_client_toolkit::primary_selection::device::{
+    PrimarySelectionDevice, PrimarySelectionDeviceHandler,
+};
+use smithay_client_toolkit::primary_selection::selection::PrimarySelectionSourceHandler;
+use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::seat::pointer::{
+    PointerData, PointerEvent, PointerEventKind, PointerHandler,
+};
+use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
+use smithay_client_toolkit::{
+    delegate_data_device, delegate_pointer, delegate_primary_selection, delegate_registry,
+    delegate_seat, registry_handlers,
+};
+use wayland_backend::client::ObjectId;
+use wayland_client::globals::GlobalList;
+use wayland_client::protocol::wl_data_device::WlDataDevice;
+use wayland_client::protocol::wl_data_device_manager::DndAction;
+use wayland_client::protocol::wl_data_source::WlDataSource;
+use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
+use wayland_client::protocol::wl_pointer::WlPointer;
+use wayland_client::protocol::wl_seat::WlSeat;
+use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1;
+use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
+
+use super::seat::SeatTracker;
+use crate::ClipboardError;
+
+/// The first protocol version of `wl_keyboard` and `wl_pointer` that has a
+/// `release` request.
+const RELEASE_SINCE_VERSION: u32 = 3;
+
+/// Identifies a seat by its protocol object id.
+///
+/// `ObjectId` itself cannot key a map (it carries an atomic liveness flag),
+/// and the numeric id is unique among the connection's live objects, which is
+/// all a seat table needs: a seat's entries are removed with the seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SeatKey(u32);
+
+impl SeatKey {
+    fn of(seat: &WlSeat) -> Self {
+        Self::from_id(&seat.id())
+    }
+
+    fn from_id(id: &ObjectId) -> Self {
+        Self(id.protocol_id())
+    }
+}
+
+/// The protocol objects this clipboard created for one seat. They are held so
+/// the compositor keeps delivering events to them; dropping one stops that.
+#[derive(Default)]
+struct SeatObjects {
+    keyboard: Option<WlKeyboard>,
+    pointer: Option<WlPointer>,
+    data_device: Option<DataDevice>,
+    primary_device: Option<PrimarySelectionDevice>,
+}
+
+/// Everything the guest queue's handlers read and write.
+pub struct GuestState {
+    registry_state: RegistryState,
+    seat_state: SeatState,
+    data_device_manager: DataDeviceManagerState,
+    /// `None` when the compositor offers no primary selection protocol.
+    primary_manager: Option<PrimarySelectionManagerState>,
+    seats: HashMap<SeatKey, SeatObjects>,
+    tracker: SeatTracker<SeatKey>,
+}
+
+impl GuestState {
+    /// Binds the globals the clipboard needs.
+    ///
+    /// # Errors
+    ///
+    /// [`ClipboardError::Unavailable`] when the compositor offers no
+    /// `wl_data_device_manager`: without it nothing can be copied or pasted.
+    pub fn new(
+        globals: &GlobalList,
+        queue_handle: &QueueHandle<Self>,
+    ) -> Result<Self, ClipboardError> {
+        let data_device_manager =
+            DataDeviceManagerState::bind(globals, queue_handle).map_err(|_| {
+                tracing::warn!("the compositor offers no data device manager");
+                ClipboardError::Unavailable
+            })?;
+        let primary_manager = PrimarySelectionManagerState::bind(globals, queue_handle).ok();
+        tracing::debug!(
+            primary_selection = primary_manager.is_some(),
+            "guest clipboard bound its globals"
+        );
+
+        let seat_state = SeatState::new(globals, queue_handle);
+        let mut seats = HashMap::new();
+        let mut tracker = SeatTracker::default();
+        // Seats that already exist are announced to the handlers only for
+        // their capabilities, so they are recorded here.
+        for seat in seat_state.seats() {
+            let key = SeatKey::of(&seat);
+            seats.insert(key, SeatObjects::default());
+            tracker.add_seat(key);
+        }
+        Ok(Self {
+            registry_state: RegistryState::new(globals),
+            seat_state,
+            data_device_manager,
+            primary_manager,
+            seats,
+            tracker,
+        })
+    }
+
+    /// Whether the compositor offers the PRIMARY selection protocol.
+    pub const fn has_primary_selection(&self) -> bool {
+        self.primary_manager.is_some()
+    }
+
+    /// The seat and serial a copy would use now, or why there is none.
+    pub fn copy_authority(&self) -> Result<(SeatKey, u32), ClipboardError> {
+        self.tracker.copy_authority()
+    }
+}
+
+impl SeatHandler for GuestState {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
+        let key = SeatKey::of(&seat);
+        self.seats.entry(key).or_default();
+        self.tracker.add_seat(key);
+    }
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        queue_handle: &QueueHandle<Self>,
+        seat: WlSeat,
+        capability: Capability,
+    ) {
+        let key = SeatKey::of(&seat);
+        let Some(objects) = self.seats.get_mut(&key) else {
+            return;
+        };
+        match capability {
+            Capability::Keyboard => {
+                // The keyboard is bound raw: only its serials and focus are
+                // wanted, so no keymap handling is needed.
+                if objects.keyboard.is_none() {
+                    objects.keyboard = Some(seat.get_keyboard(queue_handle, key));
+                }
+                if objects.data_device.is_none() {
+                    objects.data_device = Some(
+                        self.data_device_manager
+                            .get_data_device(queue_handle, &seat),
+                    );
+                }
+                if objects.primary_device.is_none() {
+                    objects.primary_device = self
+                        .primary_manager
+                        .as_ref()
+                        .map(|manager| manager.get_selection_device(queue_handle, &seat));
+                }
+            }
+            Capability::Pointer if objects.pointer.is_none() => {
+                match self.seat_state.get_pointer(queue_handle, &seat) {
+                    Ok(pointer) => objects.pointer = Some(pointer),
+                    Err(error) => {
+                        tracing::debug!(%error, "guest clipboard could not bind a pointer");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        seat: WlSeat,
+        capability: Capability,
+    ) {
+        let key = SeatKey::of(&seat);
+        let Some(objects) = self.seats.get_mut(&key) else {
+            return;
+        };
+        match capability {
+            Capability::Keyboard => {
+                objects.data_device = None;
+                objects.primary_device = None;
+                if let Some(keyboard) = objects.keyboard.take()
+                    && keyboard.version() >= RELEASE_SINCE_VERSION
+                {
+                    keyboard.release();
+                }
+                self.tracker.keyboard_left(&key);
+            }
+            Capability::Pointer => {
+                if let Some(pointer) = objects.pointer.take()
+                    && pointer.version() >= RELEASE_SINCE_VERSION
+                {
+                    pointer.release();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
+        let key = SeatKey::of(&seat);
+        self.seats.remove(&key);
+        self.tracker.remove_seat(&key);
+    }
+}
+
+impl PointerHandler for GuestState {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        pointer: &WlPointer,
+        events: &[PointerEvent],
+    ) {
+        let Some(seat) = pointer
+            .data::<PointerData>()
+            .map(|data| SeatKey::from_id(&data.seat().id()))
+        else {
+            return;
+        };
+        for event in events {
+            if let PointerEventKind::Press { serial, .. }
+            | PointerEventKind::Release { serial, .. } = event.kind
+            {
+                self.tracker.input(&seat, serial);
+            }
+        }
+    }
+}
+
+/// The keyboard's user data is the key of the seat it belongs to.
+impl Dispatch<WlKeyboard, SeatKey> for GuestState {
+    fn event(
+        state: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        seat: &SeatKey,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Enter { serial, .. } => {
+                state.tracker.keyboard_entered(seat, serial);
+            }
+            wl_keyboard::Event::Leave { .. } => state.tracker.keyboard_left(seat),
+            wl_keyboard::Event::Key { serial, .. }
+            | wl_keyboard::Event::Modifiers { serial, .. } => state.tracker.input(seat, serial),
+            _ => {}
+        }
+    }
+}
+
+// The handlers below satisfy the delegates' trait bounds. Selection offers
+// are tracked by the data devices themselves, and no selection source of this
+// clipboard exists yet, so there is nothing for them to do.
+// TODO(160.4): serve `send_request` and `cancelled` for our own sources.
+// TODO(160.5): read the current offers when a paste is requested.
+
+impl DataDeviceHandler for GuestState {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataDevice,
+        _: f64,
+        _: f64,
+        _: &WlSurface,
+    ) {
+    }
+
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64) {}
+
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+}
+
+impl DataSourceHandler for GuestState {
+    fn accept_mime(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        _: Option<String>,
+    ) {
+    }
+
+    fn send_request(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        _: String,
+        _: WritePipe,
+    ) {
+    }
+
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+
+    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+
+    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
+}
+
+impl DataOfferHandler for GuestState {
+    fn source_actions(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
+
+    fn selected_action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
+}
+
+impl PrimarySelectionDeviceHandler for GuestState {
+    fn selection(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ZwpPrimarySelectionDeviceV1,
+    ) {
+    }
+}
+
+impl PrimarySelectionSourceHandler for GuestState {
+    fn send_request(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ZwpPrimarySelectionSourceV1,
+        _: String,
+        _: WritePipe,
+    ) {
+    }
+
+    fn cancelled(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ZwpPrimarySelectionSourceV1,
+    ) {
+    }
+}
+
+impl ProvidesRegistryState for GuestState {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
+
+    registry_handlers![SeatState];
+}
+
+delegate_registry!(GuestState);
+delegate_seat!(GuestState);
+delegate_pointer!(GuestState);
+delegate_data_device!(GuestState);
+delegate_primary_selection!(GuestState);

@@ -105,6 +105,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 serial2 = "0.2.40"
 shared_library = "0.1.9"
 shell-words = "1.1.1"
+# Exact version winit 0.30 resolves (see the Wayland comment further down).
+smithay-client-toolkit = { version = "=0.19.2", default-features = false }
 smol = "2.0.2"
 swash = "0.2.10"
 sys-locale = "0.3.2"
@@ -129,6 +131,15 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "parking_lo
 # Unicode 18; bump it only together with the tables, once kitty's spec does.
 unicode-segmentation = "1.13.3"
 vergen = { version = "10.1.0", features = ["build", "cargo", "rustc", "si"] }
+# The three Wayland crates below, with `smithay-client-toolkit` above, are the
+# guest clipboard's connection layer. `client_system` is required for
+# `Backend::from_foreign_display`; `dlopen` makes the crate load libwayland the
+# way the application does once winit's `wayland-dlopen` is on, so it behaves
+# the same with or without winit in the build. `smithay-client-toolkit` is
+# pinned to the version winit resolves, so no second copy enters the graph.
+wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "unstable"] }
 winapi = "0.3.9"
 # default-features is off because winit's default `wayland-csd-adwaita` pulls
 # sctk-adwaita -> ab_glyph -> owned_ttf_parser -> ttf-parser (unmaintained,
