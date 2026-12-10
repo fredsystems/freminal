@@ -890,6 +890,14 @@ confirmed the premises):
 - An unsupported kind completes `Unsupported`.
 - **Note for 160.6:** a read thread can call the waker after the event loop has exited,
   so the waker must tolerate that. An `EventLoopProxy` send that fails is ignored.
+- **Ruling (maintainer, 2026-12-10): a paste while unfocused uses the last offer it
+  knows of.** Under the core protocol the compositor gives an unfocused client no newer
+  selection, so nothing fresher exists. This needs no code change.
+  - 160.6–160.8 document it in the `freminal-clipboard` Wayland module's doc
+    comment, since source files are outside this docs commit.
+  - 160.11 records it in the `DESIGN_DECISIONS.md` entry.
+- **Ruling (maintainer, 2026-12-10): in 160.6 the `EventLoopProxy` waker ignores a
+  failed send,** with a payload-free `debug` log.
 
 - **Scope:** `freminal-clipboard/src/wayland/` (`offer.rs`, plus wiring in `state.rs`).
 - **What:**
@@ -929,6 +937,10 @@ confirmed the premises):
   - On `Err`, or on non-Wayland platforms, it uses `Clipboard::arboard`.
   - Log the chosen backend once at `info`, with no payload.
   - The waker is an `EventLoopProxy` user event.
+    A failed send (the loop has exited) is ignored, with a payload-free `debug` log
+    (ruling, 2026-12-10).
+  - Add the unfocused-paste ruling (see 160.5) to the doc comment of
+    `freminal-clipboard`'s Wayland module.
   - `dispatch()` runs in `about_to_wait`, before every clipboard operation, and on that
     user event.
   - The control flow is whatever 160.1 proved, recorded as a named function with a test.
@@ -1053,8 +1065,9 @@ confirmed the premises):
     crate's charter);
   - `.github/copilot-instructions.md` and `.github/SECURITY.md` (crate lists);
   - `Documents/DESIGN_DECISIONS.md` (a new entry, "Freminal-Owned Clipboard (Task 160)",
-    covering why `unsafe`, the backend choice, asynchronous reads, the caps, and the hybrid's
-    removal);
+    covering why `unsafe`, the backend choice, asynchronous reads, the caps, the hybrid's
+    removal, and why an unfocused paste uses the last offer it knew of (ruling, see
+    160.5));
   - `Documents/EGUI_UPGRADE_ASSUMPTIONS.md`:
     - a new assumption for the winit Wayland idle-wake behaviour 160.1 proved, with its
       test;
