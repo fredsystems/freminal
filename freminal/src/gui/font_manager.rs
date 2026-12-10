@@ -501,15 +501,12 @@ pub struct FontManager {
     /// bytes and collection index it was built from, so an entry must be
     /// dropped whenever its `FaceId` may start naming different bytes:
     ///
-    /// - `rebuild` clears the whole cache (the font family may change).
-    /// - `set_font_size` and `update_pixels_per_point` evict only the
-    ///   `FaceId::System(_)` entries (see
-    ///   [`Self::evict_system_face_shaping_caches`]). They drop `system_faces`,
-    ///   which `FaceId::System(idx)` indexes into, so the same id can name a
-    ///   different font afterwards. Every other entry survives: those faces'
-    ///   bytes are not touched by a size or DPI change, and `harfrust::Font` is
-    ///   independent of size (shaping sets no scale, so positions are in font
-    ///   units).
+    /// - `rebuild` clears the whole cache (the font family may change, and it
+    ///   drops `system_faces`, which `FaceId::System(idx)` indexes into).
+    /// - `set_font_size` and `update_pixels_per_point` keep every entry: they
+    ///   keep `system_faces`, so every id still names the same bytes, and
+    ///   `harfrust::Font` is independent of size (shaping sets no scale, so
+    ///   positions are in font units).
     ///
     /// `None` means the face is not loaded, its collection index does not fit
     /// in `u32`, or it failed to parse as a `harfrust::Font`.
@@ -933,28 +930,6 @@ impl FontManager {
         }
     }
 
-    /// Drop every cached shaper, shape plan and units-per-em value whose
-    /// `FaceId` is `FaceId::System(_)`.
-    ///
-    /// Called when `system_faces` has just been cleared (`set_font_size`,
-    /// `update_pixels_per_point`): `FaceId::System(idx)` indexes into that
-    /// vector, so after repopulation the same id can name a different font and
-    /// a cached `harfrust::Font` / `ShapePlan` for it would shape with the wrong
-    /// one. Primary, bundled and emoji entries are kept: those faces are only
-    /// replaced in `rebuild`, and their shaping data and plans do not depend
-    /// on size or DPI.
-    fn evict_system_face_shaping_caches(&self) {
-        self.shaper_cache
-            .borrow_mut()
-            .retain(|face_id, _| !matches!(face_id, FaceId::System(_)));
-        self.plan_cache
-            .borrow_mut()
-            .retain(|(face_id, ..), _| !matches!(face_id, FaceId::System(_)));
-        self.units_per_em_cache
-            .borrow_mut()
-            .retain(|face_id, _| !matches!(face_id, FaceId::System(_)));
-    }
-
     /// Build (but do not cache) a [`CachedShaper`] for `face_id`. Called from
     /// [`Self::shape_cached`] on a shaper-cache miss.
     ///
@@ -1183,9 +1158,9 @@ impl FontManager {
     ///
     /// Used by font zoom (Ctrl+Plus/Minus/0) to apply a per-tab effective
     /// font size that differs from the config's base size.  Returns `Ok(true)`
-    /// if the size actually changed and caches were invalidated (system-face
-    /// shaping caches are evicted; see
-    /// `evict_system_face_shaping_caches`).
+    /// if the size actually changed and the cell metrics were recomputed.
+    /// Discovered fallback faces, glyph lookups and shaping data are kept:
+    /// none of them depends on size.
     ///
     /// # Errors
     ///
@@ -1203,19 +1178,13 @@ impl FontManager {
             compute_cell_metrics(&self.primary.regular, font_size_ppem, self.line_height)?;
         self.apply_cell_metrics(metrics);
 
-        // Clear caches — glyph sizes differ at the new ppem.
-        self.glyph_cache.clear();
-        self.system_fallback_cache.clear();
-        self.system_faces.clear();
+        // Only the fallback faces' cell metrics are measured at a size. Which
+        // face covers a codepoint, its glyph id, the discovered system faces
+        // and their shaping data (`harfrust::Font` / `ShapePlan` set no scale;
+        // positions are font units) are all size-independent, so they are
+        // kept: rediscovering the system faces means reading installed font
+        // files from disk, which made every zoom step stall.
         self.fallback_metrics_cache.borrow_mut().clear();
-        // `system_faces` was just cleared and `FaceId::System(idx)` indexes
-        // into it, so cached shaping data for a `System` id may name a
-        // different font once the vector is repopulated: evict those entries.
-        // A size change does not touch the primary, bundled or emoji faces'
-        // bytes (only `rebuild` replaces them), and `harfrust::Font` / `ShapePlan`
-        // are independent of size (no scale is set; positions are font
-        // units), so the other entries stay valid.
-        self.evict_system_face_shaping_caches();
 
         Ok(true)
     }
@@ -1254,19 +1223,10 @@ impl FontManager {
         self.apply_cell_metrics(metrics);
         self.cell_size_cache.borrow_mut().clear();
 
-        // Clear caches — glyph sizes differ at new ppem.
-        self.glyph_cache.clear();
-        self.system_fallback_cache.clear();
-        self.system_faces.clear();
+        // As in `set_font_size`: only the fallback cell metrics depend on the
+        // ppem. Face discovery, glyph ids and shaping data are DPI-independent
+        // and kept.
         self.fallback_metrics_cache.borrow_mut().clear();
-        // `system_faces` was just cleared and `FaceId::System(idx)` indexes
-        // into it, so cached shaping data for a `System` id may name a
-        // different font once the vector is repopulated: evict those entries.
-        // A DPI change does not touch the primary, bundled or emoji faces'
-        // bytes (only `rebuild` replaces them), and `harfrust::Font` / `ShapePlan`
-        // are independent of DPI (no scale is set; positions are font units),
-        // so the other entries stay valid.
-        self.evict_system_face_shaping_caches();
 
         Ok(true)
     }
@@ -2962,12 +2922,10 @@ mod tests {
         assert_eq!(fm.units_per_em_cache.borrow().len(), 2);
 
         let _ = fm.set_font_size(fm.font_size_pt() + 4.0).unwrap();
-        assert_eq!(fm.units_per_em_cache.borrow().len(), 1);
-        assert!(
-            fm.units_per_em_cache
-                .borrow()
-                .contains_key(&FaceId::PrimaryRegular),
-            "a size change keeps the primary face's value"
+        assert_eq!(
+            fm.units_per_em_cache.borrow().len(),
+            2,
+            "a size change keeps every face's value: units per em is size-independent"
         );
 
         let mut new_config = config;
@@ -3075,104 +3033,91 @@ mod tests {
         assert_eq!(fm.plan_cache_len(), 2);
     }
 
-    /// Assert that exactly the `System(_)` cache entries are gone and the
-    /// `PrimaryRegular` ones remain.
-    fn assert_only_system_shaping_caches_evicted(fm: &FontManager, what: &str) {
-        assert_eq!(fm.shaper_cache_len(), 1, "{what}: shaper cache size");
+    /// Assert that both the `System(0)` and the `PrimaryRegular` cache entries
+    /// survived.
+    fn assert_system_shaping_caches_kept(fm: &FontManager, what: &str) {
+        assert_eq!(fm.shaper_cache_len(), 2, "{what}: shaper cache size");
         assert!(
-            fm.shaper_cache
-                .borrow()
-                .contains_key(&FaceId::PrimaryRegular),
-            "{what}: PrimaryRegular shaper entry must remain"
+            fm.shaper_cache.borrow().contains_key(&FaceId::System(0)),
+            "{what}: System(0) shaper entry must remain"
         );
-        assert!(
-            !fm.shaper_cache.borrow().contains_key(&FaceId::System(0)),
-            "{what}: System(0) shaper entry must be evicted"
-        );
-        assert_eq!(fm.plan_cache_len(), 1, "{what}: plan cache size");
+        assert_eq!(fm.plan_cache_len(), 2, "{what}: plan cache size");
         assert!(
             fm.plan_cache
                 .borrow()
                 .keys()
-                .all(|(face_id, ..)| *face_id == FaceId::PrimaryRegular),
-            "{what}: only PrimaryRegular plan entries may remain"
+                .any(|(face_id, ..)| *face_id == FaceId::System(0)),
+            "{what}: System(0) plan entry must remain"
         );
     }
 
-    /// `FaceId::System(idx)` indexes into `system_faces`, which a size or DPI
-    /// change drops, so cached shaping data keyed on a system face must go.
-    /// This pins the retain predicate on both caches; see
-    /// `system_face_replaced_after_size_change_is_shaped_with_new_bytes` for
-    /// the end-to-end behaviour.
+    /// A size or DPI change keeps `system_faces`, so a `FaceId::System(idx)`
+    /// still names the same bytes and its shaping data stays valid.
     #[test]
-    fn size_and_dpi_changes_evict_system_face_shaping_caches() {
+    fn size_and_dpi_changes_keep_system_face_shaping_caches() {
         let mut sized = default_manager();
         seed_system_face_shaping_caches(&sized);
         let _ = sized.set_font_size(sized.font_size_pt() + 4.0).unwrap();
-        assert_only_system_shaping_caches_evicted(&sized, "set_font_size()");
+        assert_system_shaping_caches_kept(&sized, "set_font_size()");
 
         let mut scaled = default_manager();
         seed_system_face_shaping_caches(&scaled);
         let _ = scaled.update_pixels_per_point(2.0).unwrap();
-        assert_only_system_shaping_caches_evicted(&scaled, "update_pixels_per_point()");
+        assert_system_shaping_caches_kept(&scaled, "update_pixels_per_point()");
     }
 
-    /// Shape `"->"` on `face_id` with ligatures enabled and flatten the result.
-    fn shape_arrow_enabled(
-        fm: &FontManager,
-        face_id: FaceId,
-    ) -> Vec<(u32, u32, i32, i32, i32, i32)> {
-        let output = fm
-            .shape_cached(face_id, LigatureShaping::Enabled, "->")
-            .expect("face must shape");
-        flatten_glyph_buffer(&output)
-    }
-
-    /// After `change` drops `system_faces`, `FaceId::System(0)` can name a
-    /// different font. Shaping it must use the new font's bytes, not a stale
-    /// cached `harfrust::Font` built from the previous occupant of index 0.
-    fn assert_system_face_reshaped_after(change: impl FnOnce(&mut FontManager), what: &str) {
+    /// Discovering a system fallback face reads installed font files from
+    /// disk, and which face covers a codepoint does not depend on size. A size
+    /// or DPI change must keep the discovered faces, the codepoint-to-face
+    /// cache and the resolved glyphs, and drop only the size-dependent
+    /// fallback cell metrics.
+    fn assert_fallback_discovery_kept_after(change: impl FnOnce(&mut FontManager), what: &str) {
         let mut fm = default_manager();
-
-        fm.system_faces
-            .push(LoadedFace::from_static(CASKAYDIA_BOLD).expect("bundled bold loads"));
-        let bold_on_system = shape_arrow_enabled(&fm, FaceId::System(0));
-        let bold_reference = shape_arrow_enabled(&fm, FaceId::PrimaryBold);
-        assert_eq!(
-            bold_on_system, bold_reference,
-            "{what}: System(0) holding the bold bytes must shape like PrimaryBold"
-        );
+        let style = GlyphStyle::new(false, false);
+        let face_id = fm
+            .register_test_face(CASKAYDIA_BOLD, &['a'], style)
+            .expect("bundled bold loads");
+        fm.system_fallback_cache.insert('a', Some(0));
+        let resolved = *fm.glyph_cache.get(&('a', style)).expect("glyph registered");
+        fm.fallback_metrics_cache.borrow_mut().insert(face_id, None);
 
         change(&mut fm);
-        assert!(
-            fm.system_faces.is_empty(),
-            "{what}: the change must drop system_faces"
-        );
-        fm.system_faces
-            .push(LoadedFace::from_static(CASKAYDIA_ITALIC).expect("bundled italic loads"));
 
-        let italic_on_system = shape_arrow_enabled(&fm, FaceId::System(0));
-        let italic_reference = shape_arrow_enabled(&fm, FaceId::PrimaryItalic);
         assert_eq!(
-            italic_on_system, italic_reference,
-            "{what}: System(0) must be shaped with the new (italic) bytes"
+            fm.system_faces.len(),
+            1,
+            "{what}: system faces must be kept"
         );
-        assert_ne!(
-            italic_on_system, bold_on_system,
-            "{what}: bold and italic must ligate `->` differently, otherwise this test \
-             cannot detect a stale Font"
+        assert_eq!(
+            fm.system_fallback_cache.get(&'a'),
+            Some(&Some(0)),
+            "{what}: codepoint-to-face cache must be kept"
+        );
+        assert_eq!(
+            fm.glyph_cache.get(&('a', style)),
+            Some(&resolved),
+            "{what}: resolved glyph must be kept"
+        );
+        assert_eq!(
+            fm.try_system_fallback('a').map(|(id, _)| id),
+            Some(face_id),
+            "{what}: the codepoint must resolve from the cache, without a new search"
+        );
+        assert!(
+            fm.fallback_metrics_cache.borrow().is_empty(),
+            "{what}: fallback cell metrics are size-dependent and must be dropped"
         );
     }
 
     #[test]
-    fn system_face_replaced_after_size_change_is_shaped_with_new_bytes() {
-        assert_system_face_reshaped_after(
+    fn size_and_dpi_changes_keep_discovered_fallback_faces() {
+        assert_fallback_discovery_kept_after(
             |fm| {
                 let _ = fm.set_font_size(fm.font_size_pt() + 4.0).unwrap();
             },
             "set_font_size()",
         );
-        assert_system_face_reshaped_after(
+        assert_fallback_discovery_kept_after(
             |fm| {
                 let _ = fm.update_pixels_per_point(2.0).unwrap();
             },
@@ -3317,18 +3262,18 @@ mod tests {
     // --- Test: update_pixels_per_point clears glyph cache ---
 
     #[test]
-    fn update_ppp_changed_clears_caches() {
+    fn update_ppp_changed_keeps_glyph_cache() {
         let mut fm = default_manager();
 
-        // Populate the glyph cache.
         let style = GlyphStyle::new(false, false);
-        let _ = fm.resolve_glyph('A', style);
+        let resolved = fm.resolve_glyph('A', style);
         assert!(!fm.glyph_cache.is_empty(), "cache should be populated");
 
         let _ = fm.update_pixels_per_point(2.0).unwrap();
-        assert!(
-            fm.glyph_cache.is_empty(),
-            "glyph cache must be cleared after DPI change"
+        assert_eq!(
+            fm.glyph_cache.get(&('A', style)),
+            Some(&resolved),
+            "a glyph's face and id do not depend on DPI, so the cache is kept"
         );
     }
 
@@ -3511,16 +3456,17 @@ mod tests {
     }
 
     #[test]
-    fn set_font_size_clears_glyph_cache() {
+    fn set_font_size_keeps_glyph_cache() {
         let mut fm = default_manager();
         let style = GlyphStyle::new(false, false);
-        let _ = fm.resolve_glyph('A', style);
+        let resolved = fm.resolve_glyph('A', style);
         assert!(!fm.glyph_cache.is_empty(), "cache should be populated");
 
         let _ = fm.set_font_size(fm.font_size_pt() + 4.0).unwrap();
-        assert!(
-            fm.glyph_cache.is_empty(),
-            "glyph cache must be cleared after font size change"
+        assert_eq!(
+            fm.glyph_cache.get(&('A', style)),
+            Some(&resolved),
+            "a glyph's face and id do not depend on size, so the cache is kept"
         );
     }
 }
