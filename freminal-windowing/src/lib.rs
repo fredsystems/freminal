@@ -8,12 +8,35 @@
 //! Provides winit + glutin + egui integration, encapsulating the event loop,
 //! GL context management, and egui rendering. The `freminal` binary crate
 //! implements the [`App`] trait to receive per-window update callbacks.
+//!
+//! A platform may withhold frames from a window the user cannot see (Wayland
+//! sends no frame callback to a hidden surface). The event loop notices a
+//! requested frame that does not arrive and calls [`App::on_frame_withheld`],
+//! so the app can do the work that must not wait for the window to be shown.
+//! [`WindowGeometry`] carries the focus and minimized state such a pass needs,
+//! and [`WindowHandle::request_close`] lets it close a window the way an OS
+//! close request would.
 
 pub mod error;
 
+// Only where egui-winit has a smithay-clipboard to turn off.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
+mod clipboard_backend;
 mod egui_integration;
 mod event_loop;
 mod frame_paint;
+// Per-frame GUI-thread phase timings, one `tracing::debug!` line per frame.
+// Feature-gated like the rest of `frame-profiling`: a default build carries
+// none of it.
+#[cfg(feature = "frame-profiling")]
+pub mod frame_times;
+mod frame_watchdog;
 mod gl_context;
 // The asynchronous GPU timestamp-query foundation (bounded ring lifecycle +
 // capability detection). Feature-gated identically to `frame-profiling` --
@@ -40,13 +63,21 @@ pub mod gl_context_offscreen;
 // the module it is built on, for the same reasons: test infrastructure only,
 // needs Mesa and an X server, and `target_os = "linux"` because that stack is
 // Linux-only by design.
+mod frame_pacing;
 #[cfg(all(target_os = "linux", feature = "gl-offscreen"))]
 pub mod frame_paint_harness;
+mod input_since_frame;
+mod key_record;
 mod modifier_tracker;
 mod monitor_size;
+mod repaint_schedule;
 
 pub use error::Error;
 pub use event_loop::run;
+pub use key_record::{
+    ClipboardEvent, EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition,
+};
+pub use modifier_tracker::{ModifierSide, SideModifiers};
 
 use std::time::Duration;
 
@@ -224,6 +255,43 @@ pub struct WindowConfig {
     pub icon: Option<egui::IconData>,
     /// Wayland `app_id` / X11 `WM_CLASS`.
     pub app_id: Option<String>,
+    /// Which macOS Option keys produce the base character instead of
+    /// composing one. Applied when the window is created on macOS; ignored
+    /// on every other platform.
+    pub option_as_alt: OptionAsAlt,
+}
+
+/// Which macOS Option keys are delivered as the base character of the key
+/// pressed rather than as the composed character (Option+b giving `∫`).
+///
+/// Only macOS composes characters through Option, so on every other platform
+/// this has no effect. On macOS it is forwarded to winit, which rewrites the
+/// text of a key event to the base character while a selected Option key is
+/// held; the key event's modifier state is unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OptionAsAlt {
+    /// Option keeps its normal composing behaviour on both sides.
+    #[default]
+    None,
+    /// Only the left Option key yields the base character.
+    OnlyLeft,
+    /// Only the right Option key yields the base character.
+    OnlyRight,
+    /// Both Option keys yield the base character.
+    Both,
+}
+
+#[cfg(target_os = "macos")]
+impl OptionAsAlt {
+    /// The equivalent winit setting.
+    pub(crate) const fn to_winit(self) -> winit::platform::macos::OptionAsAlt {
+        match self {
+            Self::None => winit::platform::macos::OptionAsAlt::None,
+            Self::OnlyLeft => winit::platform::macos::OptionAsAlt::OnlyLeft,
+            Self::OnlyRight => winit::platform::macos::OptionAsAlt::OnlyRight,
+            Self::Both => winit::platform::macos::OptionAsAlt::Both,
+        }
+    }
 }
 
 /// Whether a window's GL context was current when
@@ -290,6 +358,25 @@ pub trait App {
 
     /// Called when a window close is requested. Return `false` to cancel.
     fn on_close_requested(&mut self, window_id: WindowId) -> bool;
+
+    /// Called when the windowing layer asked for a frame for this window and
+    /// none arrived within a short interval (currently 50 ms).
+    ///
+    /// Some platforms withhold frames from a hidden or occluded window (on
+    /// Wayland the compositor never sends the frame callback a redraw waits
+    /// for), so work that only runs inside [`App::update`] stalls for as long
+    /// as the window stays hidden. This hook is where the app does the work
+    /// that must not wait for a frame and needs no egui pass.
+    ///
+    /// It is called at most once per that interval per window, and only
+    /// while repaint requests keep arriving without a frame: a window that
+    /// receives frames normally, or no requests at all, never sees it. The
+    /// next call needs a new repaint request that goes unanswered in turn.
+    ///
+    /// Operations queued on `handle` are processed right after the hook
+    /// returns. The interval is an implementation detail of the windowing
+    /// layer and is not exported. The default does nothing.
+    fn on_frame_withheld(&mut self, _window_id: WindowId, _handle: &WindowHandle<'_>) {}
 
     /// Called once per window, with that window's GL context **current**,
     /// immediately before its egui painter is destroyed and its GL context is
@@ -463,6 +550,10 @@ pub trait App {
     /// Hook to modify raw input before egui processes it.
     ///
     /// Default implementation does nothing.
+    ///
+    /// An implementation must not insert, remove or reorder `raw_input.events`:
+    /// the indices in every [`KeyRecord`] delivered to [`App::on_key_record`]
+    /// for this frame refer to positions in that list.
     fn raw_input_hook(&mut self, _window_id: WindowId, _raw_input: &mut egui::RawInput) {}
 
     /// Called for keyboard keys that egui cannot deliver (keypad
@@ -470,10 +561,37 @@ pub trait App {
     /// Delivered BEFORE egui-winit and only for that narrow blocked set; all
     /// other keys reach the app through egui as usual.
     ///
-    /// `event` carries the physical key code, press/release state, and
-    /// auto-repeat flag. `mods` is the current chorded modifier state. The
-    /// default implementation does nothing.
-    fn on_raw_key_event(&mut self, _window_id: WindowId, _event: RawKeyEvent, _mods: RawKeyMods) {}
+    /// `event` carries the key's [`KeyRecord`], built by the same recorder as
+    /// the records of forwarded keys: the physical key, location, logical key,
+    /// key without modifiers, text, transition, repeat, origin and the
+    /// per-side modifier state after the event. Its [`KeyRecord::emitted`] is
+    /// empty (egui-winit never saw the event) and its
+    /// [`KeyRecord::queued_at`] is the length of the frame's event list when
+    /// the key arrived. The default implementation does nothing.
+    fn on_raw_key_event(&mut self, _window_id: WindowId, _event: RawKeyEvent) {}
+
+    /// Called with the identity of every key event forwarded to egui-winit,
+    /// in order, immediately before the [`App::update`] pass whose
+    /// `RawInput::events` contain the events that key produced.
+    ///
+    /// The record's [`EmittedEvents`] indices are positions in that pass's
+    /// `RawInput::events`. A record exists for every forwarded key event,
+    /// including a synthetic one and one egui-winit ignored (its
+    /// `EmittedEvents` is then empty). A lone Ctrl + V (off macOS) has a
+    /// record that claims both its `Event::Key` and an `Event::Paste` the
+    /// windowing layer appended after it; the application may treat that paste
+    /// as a by-product of the key. There is none for a key the windowing layer
+    /// intercepts whole before egui-winit: the keyboard's Paste key and
+    /// macOS Cmd + V (the Wayland-safe paste work-around), and the keys routed
+    /// to [`App::on_raw_key_event`]. Later passes of the same
+    /// frame receive no records, matching their empty event list. Records
+    /// whose events were taken without an update are dropped.
+    ///
+    /// `freminal-windowing` reports what winit said and what egui-winit did
+    /// and makes no policy decision about either.
+    ///
+    /// The default implementation does nothing.
+    fn on_key_record(&mut self, _window_id: WindowId, _record: KeyRecord) {}
 
     /// Synchronous, PTY-agnostic pointer-motion observation,
     /// independent of repaint scheduling.
@@ -668,33 +786,16 @@ pub struct PointerButtonEvent {
     pub modifiers: egui::Modifiers,
 }
 
-/// Chorded modifier state accompanying a raw key event delivered via
+/// A keyboard event for a key egui cannot deliver, delivered via
 /// [`App::on_raw_key_event`].
 ///
-/// These are the "held-for-decoration" modifiers: Shift/Ctrl/Alt/Super,
-/// chorded at the time of the raw key event.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)] // Four independent chorded-modifier flags mirroring egui::Modifiers; a state machine would add noise, not clarity.
-pub struct RawKeyMods {
-    /// `Shift` held.
-    pub shift: bool,
-    /// `Ctrl` held.
-    pub ctrl: bool,
-    /// `Alt` held.
-    pub alt: bool,
-    /// `Super`/`Cmd`/`Windows` held.
-    pub super_key: bool,
-}
-
-/// A raw keyboard event for a key egui cannot deliver.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// It is the key's [`KeyRecord`] and nothing else: the windowing layer reports
+/// what winit said and makes no decision about the key.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawKeyEvent {
-    /// The physical key code (winit's `KeyCode`).
-    pub key_code: winit::keyboard::KeyCode,
-    /// True on press/repeat, false on release.
-    pub pressed: bool,
-    /// True if this is an auto-repeat.
-    pub repeat: bool,
+    /// The identity of the key event, built like the record of a forwarded
+    /// key but with no egui events emitted.
+    pub record: KeyRecord,
 }
 
 /// Last-known geometry for a window, tracked by the windowing layer.
@@ -707,12 +808,58 @@ pub struct RawKeyEvent {
 /// On Wayland, `position` is typically `None` because the compositor does
 /// not expose window position.  Either field may be `None` on a freshly
 /// created window that has not yet received its first configure event.
+///
+/// Besides geometry proper, it carries the two window-state facts the app
+/// cannot read from a frame while the window is hidden: whether the window
+/// has keyboard focus and whether it is minimized. Both are
+/// [`WindowFocusState::Unknown`] / [`WindowMinimizedState::Unknown`] until the
+/// windowing layer has learned them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WindowGeometry {
     /// Inner (client-area) size in logical pixels: `(width, height)`.
     pub size: Option<(u32, u32)>,
     /// Outer (frame) position in logical pixels: `(x, y)`.
     pub position: Option<(i32, i32)>,
+    /// Whether the window has keyboard focus, from the last focus event.
+    pub focus: WindowFocusState,
+    /// Whether the window is minimized, as last sampled from the platform.
+    pub minimized: WindowMinimizedState,
+}
+
+/// Whether a window has keyboard focus, as last reported by the platform.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WindowFocusState {
+    /// No focus event has been seen for the window yet.
+    #[default]
+    Unknown,
+    /// The window has keyboard focus.
+    Focused,
+    /// The window does not have keyboard focus.
+    Unfocused,
+}
+
+/// Whether a window is minimized, as last sampled from the platform.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WindowMinimizedState {
+    /// The platform cannot tell (Wayland, for one) or has not been asked yet.
+    #[default]
+    Unknown,
+    /// The window is minimized.
+    Minimized,
+    /// The window is not minimized.
+    NotMinimized,
+}
+
+/// How strongly a window asks the user's attention (a taskbar flash, a dock
+/// bounce) through [`WindowHandle::request_user_attention`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserAttention {
+    /// A request that is easy to ignore.
+    Informational,
+    /// A request that is hard to ignore.
+    Critical,
+    /// Cancel an earlier request.
+    Reset,
 }
 
 /// Handle for requesting window operations from the [`App`].
@@ -740,6 +887,18 @@ impl WindowHandle<'_> {
             .push(WindowOp::CloseWindow(id));
     }
 
+    /// Ask for a window to be closed the way an OS close request would be.
+    ///
+    /// Unlike [`WindowHandle::close_window`], which closes unconditionally,
+    /// this first asks the app through [`App::on_close_requested`]: the window
+    /// is closed only if that returns `true`, so the app's shutdown and save
+    /// logic runs. Use it for a close the app decided on itself.
+    pub fn request_close(&self, id: WindowId) {
+        self.pending_ops
+            .borrow_mut()
+            .push(WindowOp::RequestClose(id));
+    }
+
     /// Request an immediate repaint for a window.
     pub fn request_repaint(&self, id: WindowId) {
         self.pending_ops
@@ -747,11 +906,31 @@ impl WindowHandle<'_> {
             .push(WindowOp::RequestRepaint(id));
     }
 
-    /// Request a repaint after a delay.
+    /// Request a frame at or after `delay` from now.
+    ///
+    /// This is an explicit future deadline: a frame that runs *before* it
+    /// (an input-driven follow-up, say) does not satisfy it, and the request
+    /// survives until a frame runs at or after the instant. Use it for work
+    /// that must see a frame no sooner than a given time, such as a debounce.
+    /// Requests close together collapse into the later one, and a window
+    /// keeps a small bounded number of them.
+    ///
+    /// `delay` is floored to 16ms (the 60fps budget), like every other delayed
+    /// repaint path. Contrast [`RepaintProxy::request_repaint_after`], which
+    /// is a throttled "soonest frame" wake that any frame satisfies.
     pub fn request_repaint_after(&self, id: WindowId, delay: Duration) {
         self.pending_ops
             .borrow_mut()
             .push(WindowOp::RequestRepaintAfter(id, delay));
+    }
+
+    /// Ask the user's attention to a window (a taskbar flash, a dock bounce),
+    /// as a window that is not in front or not visible would, or cancel an
+    /// earlier request with [`UserAttention::Reset`].
+    pub fn request_user_attention(&self, id: WindowId, kind: UserAttention) {
+        self.pending_ops
+            .borrow_mut()
+            .push(WindowOp::RequestUserAttention(id, kind));
     }
 
     /// Set the title of a window.
@@ -759,6 +938,14 @@ impl WindowHandle<'_> {
         self.pending_ops
             .borrow_mut()
             .push(WindowOp::SetTitle(id, title.to_owned()));
+    }
+
+    /// Change which macOS Option keys produce the base character for a
+    /// window. Does nothing on other platforms.
+    pub fn set_option_as_alt(&self, id: WindowId, value: OptionAsAlt) {
+        self.pending_ops
+            .borrow_mut()
+            .push(WindowOp::SetOptionAsAlt(id, value));
     }
 
     /// Set window visibility.
@@ -780,6 +967,21 @@ impl WindowHandle<'_> {
         self.pending_ops
             .borrow_mut()
             .push(WindowOp::FocusWindow(id));
+    }
+
+    /// Request a paste into a window: the windowing layer reads the clipboard
+    /// and queues one `egui::Event::Paste` for that window's next frame.
+    ///
+    /// The read goes through whichever window has a working clipboard (a
+    /// Wayland child window's own clipboard cannot be read), and Windows line
+    /// endings are normalised to `\n`. Each request yields exactly one
+    /// `Event::Paste`, with empty text when the clipboard holds none, and that
+    /// event has no key record. What the paste means (a guarded or an unguarded
+    /// paste) is the application's to remember; this only moves the text.
+    pub fn request_paste(&self, id: WindowId) {
+        self.pending_ops
+            .borrow_mut()
+            .push(WindowOp::RequestPaste(id));
     }
 
     /// Get a clone of the event loop proxy for cross-thread repaint requests.
@@ -819,7 +1021,19 @@ impl RepaintProxy {
         let _ = self.proxy.send_event(UserEvent::RequestRepaint(id));
     }
 
-    /// Request a repaint after a delay for the given window.
+    /// Request a throttled "soonest frame" wake for the given window.
+    ///
+    /// The wake asks for a frame `delay` after the window's last frame
+    /// started, but never sooner than a few milliseconds from now: that short
+    /// window lets output that follows the request be drawn by the same
+    /// frame. If no frame has run yet it asks for `delay` from now. `delay` is
+    /// floored to one refresh period of the monitor the window is on (60 Hz
+    /// when unknown), so pass `Duration::ZERO` for "the next frame": a
+    /// bursty producer then cannot drive the GUI faster than the display
+    /// refreshes. A longer delay is honoured. *Any* frame that runs satisfies
+    /// it, and the window takes the earliest of its pending wakes. Contrast
+    /// [`WindowHandle::request_repaint_after`], an at-or-after deadline that
+    /// survives earlier frames.
     pub fn request_repaint_after(&self, id: WindowId, delay: Duration) {
         let _ = self
             .proxy
@@ -840,12 +1054,16 @@ pub(crate) enum UserEvent {
 pub(crate) enum WindowOp {
     CreateWindow(WindowConfig),
     CloseWindow(WindowId),
+    RequestClose(WindowId),
     RequestRepaint(WindowId),
     RequestRepaintAfter(WindowId, Duration),
     SetTitle(WindowId, String),
+    RequestUserAttention(WindowId, UserAttention),
+    SetOptionAsAlt(WindowId, OptionAsAlt),
     SetVisible(WindowId, bool),
     SetMinimized(WindowId, bool),
     FocusWindow(WindowId),
+    RequestPaste(WindowId),
 }
 
 #[cfg(test)]
@@ -877,8 +1095,10 @@ mod tests {
             transparent: false,
             icon: None,
             app_id: None,
+            option_as_alt: OptionAsAlt::default(),
         };
         assert_eq!(config.title, "test");
+        assert_eq!(config.option_as_alt, OptionAsAlt::None);
         assert!(!config.transparent);
         assert!(config.inner_size.is_none());
         assert!(config.icon.is_none());
@@ -894,7 +1114,9 @@ mod tests {
             transparent: true,
             icon: None,
             app_id: Some("test.app".to_owned()),
+            option_as_alt: OptionAsAlt::Both,
         };
+        assert_eq!(config.option_as_alt, OptionAsAlt::Both);
         assert_eq!(config.inner_size, Some((800, 600)));
         assert!(config.transparent);
         assert_eq!(config.app_id.as_deref(), Some("test.app"));
@@ -1212,6 +1434,60 @@ mod tests {
         app.on_pointer_button(window_id, event);
 
         assert_eq!(app.pointer_button_calls, vec![event]);
+    }
+
+    // ── `App::on_key_record` ─────────────────────────────────────────────
+
+    #[test]
+    fn on_key_record_defaults_to_a_no_op() {
+        let mut app = DummyApp::default();
+        let window_id = WindowId(winit::window::WindowId::dummy());
+        let record = KeyRecord {
+            physical_key: winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyA),
+            location: winit::keyboard::KeyLocation::Standard,
+            logical_key: winit::keyboard::Key::Character(winit::keyboard::SmolStr::new("a")),
+            key_without_modifiers: winit::keyboard::Key::Character(winit::keyboard::SmolStr::new(
+                "a",
+            )),
+            text: None,
+            text_with_all_modifiers: None,
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides: SideModifiers::default(),
+            emitted: EmittedEvents::default(),
+            queued_at: EventIndex::new(0),
+        };
+
+        // An app that does not opt in is unaffected by the hook existing.
+        app.on_key_record(window_id, record);
+    }
+
+    // ── `App::on_raw_key_event` ──────────────────────────────────────────
+
+    #[test]
+    fn on_raw_key_event_defaults_to_a_no_op() {
+        let mut app = DummyApp::default();
+        let window_id = WindowId(winit::window::WindowId::dummy());
+        let record = KeyRecord {
+            physical_key: winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::Numpad5),
+            location: winit::keyboard::KeyLocation::Numpad,
+            logical_key: winit::keyboard::Key::Character(winit::keyboard::SmolStr::new("5")),
+            key_without_modifiers: winit::keyboard::Key::Character(winit::keyboard::SmolStr::new(
+                "5",
+            )),
+            text: None,
+            text_with_all_modifiers: None,
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides: SideModifiers::default(),
+            emitted: EmittedEvents::default(),
+            queued_at: EventIndex::new(0),
+        };
+
+        // An app that does not opt in is unaffected by the hook existing.
+        app.on_raw_key_event(window_id, RawKeyEvent { record });
     }
 
     // ── `App::on_pointer_presence_lost` ──────────────────────────────────

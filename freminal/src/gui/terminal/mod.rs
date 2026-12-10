@@ -15,13 +15,22 @@ pub mod cursor_appearance;
 pub(crate) mod cursor_blink;
 pub(crate) mod frame_dirty;
 pub(crate) mod input;
+mod key_event_builder;
+pub(crate) mod key_identity;
+mod key_input;
 pub(crate) mod pty_mouse_report;
 pub(crate) mod search_damage;
 pub(crate) mod widget;
 
+#[cfg(test)]
+mod key_vector_tests;
 #[cfg(all(test, feature = "gl-recording"))]
 mod render_state_retire_tests;
 
+#[doc(hidden)]
+pub use frame_dirty::dirty_bench;
 pub use widget::FreminalTerminalWidget;
 pub use widget::SplitBorderHover;
+#[doc(hidden)]
+pub use widget::damage_bench;
 pub use widget::{PaneRenderCache, RenderState, new_render_state};

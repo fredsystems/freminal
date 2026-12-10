@@ -175,8 +175,27 @@ pub fn internal_color_to_egui_with_alpha(
 /// Faint dimming is applied by halving the alpha channel (`base[3] * 0.5`).
 /// This differs from the egui path ([`internal_color_to_egui`]), which uses
 /// `Color32::gamma_multiply(0.5)` and therefore dims the RGB channels instead.
+///
+/// This stays an out-of-line function on purpose: the decoration and foreground
+/// builders call it, and inlining it into them bloats their per-style loops.
+/// The background builder, which converts a colour per run, calls
+/// `internal_color_to_gl_core` instead so the conversion inlines there.
+#[inline(never)]
 #[must_use]
 pub fn internal_color_to_gl(
+    color: TerminalColor,
+    make_faint: bool,
+    colors: &ResolvedColors,
+) -> [f32; 4] {
+    internal_color_to_gl_core(color, make_faint, colors)
+}
+
+/// The conversion behind [`internal_color_to_gl`], marked `#[inline]` so a
+/// caller that wants it inlined can opt in by calling this directly. Output is
+/// identical to [`internal_color_to_gl`].
+#[inline]
+#[must_use]
+pub(super) fn internal_color_to_gl_core(
     color: TerminalColor,
     make_faint: bool,
     colors: &ResolvedColors,

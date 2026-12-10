@@ -628,7 +628,7 @@ fn first_row_text(state: &TerminalState) -> String {
     let text: String = rows[0]
         .characters()
         .iter()
-        .map(freminal_buffer::cell::Cell::into_utf8)
+        .map(|cell| cell.into_utf8(state.handler.buffer().clusters()))
         .collect();
     text.trim_end().to_string()
 }
@@ -836,7 +836,7 @@ fn querying_a_terminal_state_mode_never_changes_stored_modes() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// KAM (2), SRM (12), ?1001, ?1034, ?1035: recognised, not implemented
+// KAM (2), SRM (12), ?1001, ?1034: recognised, not implemented
 // Set and reset change nothing and write nothing; DECRQM
 // answers Ps=0, in the ANSI form for KAM/SRM and the DEC form for the rest.
 // ═══════════════════════════════════════════════════════════════════════════
@@ -850,7 +850,7 @@ struct NotImplementedMode {
     expected: &'static [u8],
 }
 
-const NOT_IMPLEMENTED_MODES: [NotImplementedMode; 5] = [
+const NOT_IMPLEMENTED_MODES: [NotImplementedMode; 4] = [
     NotImplementedMode {
         label: "KAM (2)",
         set: b"\x1b[2h",
@@ -878,13 +878,6 @@ const NOT_IMPLEMENTED_MODES: [NotImplementedMode; 5] = [
         reset: b"\x1b[?1034l",
         query: b"\x1b[?1034$p",
         expected: b"\x1b[?1034;0$y",
-    },
-    NotImplementedMode {
-        label: "?1035",
-        set: b"\x1b[?1035h",
-        reset: b"\x1b[?1035l",
-        query: b"\x1b[?1035$p",
-        expected: b"\x1b[?1035;0$y",
     },
 ];
 
@@ -952,13 +945,53 @@ fn not_implemented_dec_modes_decrqm_in_8bit_mode_uses_0x9b_with_question_mark() 
     for (number, expected) in [
         ("1001", &b"\x9b?1001;0$y"[..]),
         ("1034", &b"\x9b?1034;0$y"[..]),
-        ("1035", &b"\x9b?1035;0$y"[..]),
     ] {
         let query = format!("\x1b[?{number}$p");
         let resp = feed_and_collect_bytes(&mut state, &rx, query.as_bytes());
         assert_eq!(resp, expected, "?{number}");
         assert!(!contains_7bit_csi(&resp));
     }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ?1035 (NumLock overrides keypad): permanently set.
+// The GUI reads the NumLock state per keypad key, so the mode cannot be
+// changed: set and reset write nothing and change nothing, and DECRQM answers
+// Ps=3 whatever was requested.
+// ═══════════════════════════════════════════════════════════════════════════
+
+#[test]
+fn numlock_overrides_keypad_decrqm_is_permanently_set_and_unaffected_by_set_and_reset() {
+    let (mut state, rx) = make_state();
+    let before = format!("{:?}", state.modes);
+
+    let default = feed_and_collect_bytes(&mut state, &rx, b"\x1b[?1035$p");
+    assert_eq!(default, b"\x1b[?1035;3$y", "default DECRQM");
+
+    let set = feed_and_collect_bytes(&mut state, &rx, b"\x1b[?1035h");
+    assert!(set.is_empty(), "set must not reply");
+    let after_set = feed_and_collect_bytes(&mut state, &rx, b"\x1b[?1035$p");
+    assert_eq!(after_set, b"\x1b[?1035;3$y", "DECRQM after set");
+
+    let reset = feed_and_collect_bytes(&mut state, &rx, b"\x1b[?1035l");
+    assert!(reset.is_empty(), "reset must not reply");
+    let after_reset = feed_and_collect_bytes(&mut state, &rx, b"\x1b[?1035$p");
+    assert_eq!(after_reset, b"\x1b[?1035;3$y", "DECRQM after reset");
+
+    assert_eq!(
+        format!("{:?}", state.modes),
+        before,
+        "set and reset must not change stored mode state"
+    );
+}
+
+#[test]
+fn numlock_overrides_keypad_decrqm_in_8bit_mode_uses_0x9b_with_question_mark() {
+    let (mut state, rx) = make_state();
+    state.handle_incoming_data(b"\x1b G"); // S8C1T
+    let resp = feed_and_collect_bytes(&mut state, &rx, b"\x1b[?1035$p");
+    assert_eq!(resp, b"\x9b?1035;3$y");
+    assert!(!contains_7bit_csi(&resp));
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

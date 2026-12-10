@@ -22,13 +22,13 @@ milestones that ship as point releases. This document is the overview: goal, tas
 reference specs, the compliance audit, the common-work analysis and the design decisions that
 span milestones. Each milestone's tasks live in their own document:
 
-| Milestone | Codename                                   | Tasks                        | Plan document                                         | Status   |
-| --------- | ------------------------------------------ | ---------------------------- | ----------------------------------------------------- | -------- |
-| v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151    | `PLAN_VERSION_130_0.md` and `PLAN_VERSION_130_0_b.md` | Complete |
-| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134, 135, 136, 137, 152      | `PLAN_VERSION_130_1.md`                               | Planned  |
-| v0.13.2   | New Protocols: Small & Medium              | 103, 141, 142, 143, 144, 145 | `PLAN_VERSION_130_2.md`                               | Planned  |
-| v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 133, 104, 102, 146           | `PLAN_VERSION_130_3.md`                               | Planned  |
-| v0.13.4   | Drag & Drop                                | 105                          | `PLAN_VERSION_130_4.md`                               | Planned  |
+| Milestone | Codename                                   | Tasks                        | Plan document                                         | Status      |
+| --------- | ------------------------------------------ | ---------------------------- | ----------------------------------------------------- | ----------- |
+| v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151    | `PLAN_VERSION_130_0.md` and `PLAN_VERSION_130_0_b.md` | Complete    |
+| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159             | `PLAN_VERSION_130_1.md`                               | In progress |
+| v0.13.2   | New Protocols: Small & Medium              | 103, 141, 142, 143, 144, 145 | `PLAN_VERSION_130_2.md`                               | Planned     |
+| v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 133, 104, 102, 146           | `PLAN_VERSION_130_3.md`                               | Planned     |
+| v0.13.4   | Drag & Drop                                | 105                          | `PLAN_VERSION_130_4.md`                               | Planned     |
 
 **Tiered decomposition.** Per `plan-decomposition`, a task carries a full subtask breakdown
 only once its milestone is activated. Every v0.13.0 task was decomposed and is complete.
@@ -42,39 +42,50 @@ re-decomposed at activation.
 
 ## Task Summary
 
-| #   | Task                                        | Milestone | Scope | Status   | Depends on                         |
-| --- | ------------------------------------------- | --------- | ----- | -------- | ---------------------------------- |
-| 126 | Pre-existing Safety Gate                    | v0.13.0   | S     | Complete | None                               |
-| 127 | Unfocused / Inactive-Pane Cursor (#531)     | v0.13.0   | M     | Complete | 126 (schedule only)                |
-| 128 | Prefix- & Intermediate-Aware CSI Dispatch   | v0.13.0   | M     | Complete | 126.3                              |
-| 129 | Kitty Wire Infrastructure                   | v0.13.0   | L     | Complete | None                               |
-| 130 | Reverse-Path & Capability-Query Consistency | v0.13.0   | L     | Complete | 129                                |
-| 131 | Screen-Scoped State & Reset Lifecycle       | v0.13.0   | L     | Complete | 130.1–130.3 (foundation)           |
-| 132 | Colour Foundation                           | v0.13.0   | L     | Complete | 126.1                              |
-| 138 | Desktop Notifications (OSC 99) Conformance  | v0.13.0   | L     | Complete | 129, 130                           |
-| 139 | Pointer Shapes (OSC 22) Completion          | v0.13.0   | M     | Complete | 129, 130, 131                      |
-| 140 | Underline & SGR Parity                      | v0.13.0   | S     | Complete | None                               |
-| 147 | v0.13.0 Correctness Cleanup                 | v0.13.0   | L     | Complete | 130, 131                           |
-| 148 | Security & Fuzz Findings Remediation        | v0.13.0   | XL    | Complete | None                               |
-| 149 | zbus 6 Migration & Notification Backends    | v0.13.0   | M     | Complete | 138                                |
-| 150 | Desktop Notification Backend Extraction     | v0.13.0   | L     | Complete | 149                                |
-| 151 | Own TERM & Terminfo Distribution            | v0.13.0   | M     | Complete | 140                                |
-| 134 | Unicode Width & Segmentation Conformance    | v0.13.1   | XL    | Planned  | None                               |
-| 135 | Graphics Protocol Conformance               | v0.13.1   | L     | Planned  | 126.2, 129, 130, 131               |
-| 136 | Graphics Placement Model & Z-Layers         | v0.13.1   | XL    | Planned  | 135                                |
-| 137 | Keyboard Protocol Conformance               | v0.13.1   | XL    | Planned  | 128, 131; architecture sign-off    |
-| 152 | macOS Option as Alt & Per-Side Alt          | v0.13.1   | M     | Planned  | 147; 137 coordination              |
-| 103 | Multiple Cursors                            | v0.13.2   | L     | Planned  | 127, 128, 131, 132, 141            |
-| 141 | Misc Protocol Extensions                    | v0.13.2   | M     | Planned  | 128, 131                           |
-| 142 | Unscroll (`CSI Ps + T`)                     | v0.13.2   | M     | Planned  | 128                                |
-| 143 | DECCARA / DECSACE                           | v0.13.2   | M     | Planned  | 128, 140                           |
-| 144 | Color Control (OSC 21) & Colour Stack       | v0.13.2   | L     | Planned  | 128, 129, 130, 132                 |
-| 145 | Kitty Shell-Integration Compatibility       | v0.13.2   | M     | Planned  | 129; maintainer decision           |
-| 133 | Shared Consent Prompt                       | v0.13.3   | M     | Planned  | None                               |
-| 104 | Kitty Text Sizing (OSC 66)                  | v0.13.3   | XL    | Planned  | 129, 134, 103                      |
-| 102 | Kitty File Transfer (OSC 5113)              | v0.13.3   | XL    | Planned  | 129, 130, 133                      |
-| 146 | Kitty Clipboard (OSC 5522)                  | v0.13.3   | XL    | Planned  | 129, 130, 133                      |
-| 105 | Kitty Drag & Drop (OSC 72)                  | v0.13.4   | XL    | Planned  | 102, 133; windowing DnD capability |
+| #   | Task                                        | Milestone | Scope | Status      | Depends on                         |
+| --- | ------------------------------------------- | --------- | ----- | ----------- | ---------------------------------- |
+| 126 | Pre-existing Safety Gate                    | v0.13.0   | S     | Complete    | None                               |
+| 127 | Unfocused / Inactive-Pane Cursor (#531)     | v0.13.0   | M     | Complete    | 126 (schedule only)                |
+| 128 | Prefix- & Intermediate-Aware CSI Dispatch   | v0.13.0   | M     | Complete    | 126.3                              |
+| 129 | Kitty Wire Infrastructure                   | v0.13.0   | L     | Complete    | None                               |
+| 130 | Reverse-Path & Capability-Query Consistency | v0.13.0   | L     | Complete    | 129                                |
+| 131 | Screen-Scoped State & Reset Lifecycle       | v0.13.0   | L     | Complete    | 130.1–130.3 (foundation)           |
+| 132 | Colour Foundation                           | v0.13.0   | L     | Complete    | 126.1                              |
+| 138 | Desktop Notifications (OSC 99) Conformance  | v0.13.0   | L     | Complete    | 129, 130                           |
+| 139 | Pointer Shapes (OSC 22) Completion          | v0.13.0   | M     | Complete    | 129, 130, 131                      |
+| 140 | Underline & SGR Parity                      | v0.13.0   | S     | Complete    | None                               |
+| 147 | v0.13.0 Correctness Cleanup                 | v0.13.0   | L     | Complete    | 130, 131                           |
+| 148 | Security & Fuzz Findings Remediation        | v0.13.0   | XL    | Complete    | None                               |
+| 149 | zbus 6 Migration & Notification Backends    | v0.13.0   | M     | Complete    | 138                                |
+| 150 | Desktop Notification Backend Extraction     | v0.13.0   | L     | Complete    | 149                                |
+| 151 | Own TERM & Terminfo Distribution            | v0.13.0   | M     | Complete    | 140                                |
+| 134 | Unicode Width & Segmentation Conformance    | v0.13.1   | XL    | Complete    | None                               |
+| 135 | Graphics Protocol Conformance               | v0.13.1   | L     | Complete    | 126.2, 129, 130, 131               |
+| 136 | Graphics Placement Model & Z-Layers         | v0.13.1   | XL    | Complete    | 134, 135 part A                    |
+| 137 | Keyboard Protocol Conformance               | v0.13.1   | XL    | Complete    | 128, 131; option (b) decided       |
+| 152 | macOS Option as Alt & Per-Side Alt          | v0.13.1   | M     | Complete    | 147; 137.3–137.4                   |
+| 153 | Cursor-Trail Damage (#592)                  | v0.13.1   | M     | Complete    | 134 (merge order)                  |
+| 154 | xdg-terminal-exec: --app-id, --hold (#593)  | v0.13.1   | S     | Complete    | `main` merged (#594, #595)         |
+| 155 | Missing-Repaint Audit & Fixes (#570)        | v0.13.1   | M     | Complete    | None                               |
+| 156 | Steady-Load CPU Diagnosis & Fixes           | v0.13.1   | L     | Complete    | None                               |
+| 157 | Replies While a Window Is Hidden            | v0.13.1   | L     | Complete    | 155                                |
+| 158 | Hidden-Tab Sizing (first-switch flash)      | v0.13.1   | M     | Complete    | 154 (shared files)                 |
+| 159 | GUI Anchors Through Reflow                  | v0.13.1   | S     | Complete    | 158                                |
+| 103 | Multiple Cursors                            | v0.13.2   | L     | Planned     | 127, 128, 131, 132, 141            |
+| 141 | Misc Protocol Extensions                    | v0.13.2   | M     | Planned     | 128, 131                           |
+| 142 | Unscroll (`CSI Ps + T`)                     | v0.13.2   | M     | Planned     | 128                                |
+| 143 | DECCARA / DECSACE                           | v0.13.2   | M     | Planned     | 128, 140                           |
+| 144 | Color Control (OSC 21) & Colour Stack       | v0.13.2   | L     | Planned     | 128, 129, 130, 132                 |
+| 145 | Kitty Shell-Integration Compatibility       | v0.13.2   | M     | Planned     | 129; maintainer decision           |
+| 160 | Shared Main-Thread Clipboard                | v0.13.2   | M     | Planned     | 156                                |
+| 161 | PRIMARY Selection                           | v0.13.2   | M     | Planned     | 160                                |
+| 162 | Full-Redraw Shaping Cost                    | v0.13.2   | M     | Planned     | 156                                |
+| 163 | Output-Flood CPU Against Peers              | v0.13.2   | M     | Planned     | 156                                |
+| 133 | Shared Consent Prompt                       | v0.13.3   | M     | Planned     | None                               |
+| 104 | Kitty Text Sizing (OSC 66)                  | v0.13.3   | XL    | Planned     | 129, 134, 103                      |
+| 102 | Kitty File Transfer (OSC 5113)              | v0.13.3   | XL    | Planned     | 129, 130, 133                      |
+| 146 | Kitty Clipboard (OSC 5522)                  | v0.13.3   | XL    | Planned     | 129, 130, 133                      |
+| 105 | Kitty Drag & Drop (OSC 72)                  | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks
@@ -263,5 +274,5 @@ Every implementation subtask leaves `cargo xtask test` and
 - **New state is typed.** Every new mode, flag or focus value is a named enum
   (`freminal-state-representation`): no new `bool` fields or parameters.
 - **TENTATIVE items need sign-off.** `?5522` paste events (Task 146), the keyboard
-  architecture choice (Task 137), the untagged OSC 133 policy reversal (Task 145) and the
+  architecture choice (Task 137; decided 2026-11-21: option (b)), the untagged OSC 133 policy reversal (Task 145) and the
   SGR 21 behaviour change (Task 140) are not decomposed until the maintainer decides.

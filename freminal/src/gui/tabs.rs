@@ -143,12 +143,22 @@ impl Tab {
     /// available (the UI layer substitutes a `"Shell"` placeholder).
     #[must_use]
     pub fn display_name(&self, policy: TabTitlePolicy, separator: &str) -> Cow<'_, str> {
+        self.display_name_for(self.active_pane(), policy, separator)
+    }
+
+    /// [`Self::display_name`] for a caller that has already resolved this
+    /// tab's active pane (`pane` must be [`Self::active_pane`]), so a pass
+    /// that also needs the pane for something else walks the tree once.
+    #[must_use]
+    pub fn display_name_for<'a>(
+        &'a self,
+        pane: Option<&'a Pane>,
+        policy: TabTitlePolicy,
+        separator: &str,
+    ) -> Cow<'a, str> {
         // The OSC title lives on the active pane. An unresolved active pane
         // is a programming bug; treat it as an empty OSC title.
-        let osc = self
-            .active_pane()
-            .map(|p| p.title.as_str())
-            .filter(|t| !t.is_empty());
+        let osc = pane.map(|p| p.title.as_str()).filter(|t| !t.is_empty());
         let custom = self.custom_name.as_deref().filter(|c| !c.is_empty());
 
         match (custom, osc) {
@@ -495,55 +505,15 @@ impl<'a> IntoIterator for &'a TabManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::pty::WindowCommandBudget;
-    use crate::gui::title_stack::TitleStack;
-    use crate::gui::view_state::ViewState;
-    use arc_swap::ArcSwap;
-    use freminal_terminal_emulator::io::SearchCorpus;
-    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
-    use std::sync::{Arc, atomic::AtomicBool};
 
     /// Create a dummy `Tab` for testing.
     ///
     /// Uses disconnected channels that will fail on send/recv, which is fine
     /// for testing the `TabManager` data model.
     fn dummy_tab(id: TabId, title: &str) -> Tab {
-        let arc_swap = Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty()));
-        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
-        let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded();
-        let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
-        let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
-        let (_pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded(1);
-        let (_command_event_tx, command_event_rx) = crossbeam_channel::unbounded();
-
-        let pane = Pane {
-            id: PaneId::first(),
-            arc_swap,
-            reply_tx: Arc::new(input_tx.clone()),
-            input_tx,
-            window_cmd_rx,
-            clipboard_rx,
-            search_buffer_rx,
-            pty_dead_rx,
-            command_event_rx,
-            recent_commands: std::collections::VecDeque::new(),
-            history_seed: crate::gui::shell_history::new_seeded_history(),
-            shell_program: None,
-            shell_histfile_last_seen: None,
-            command_texts: std::collections::HashMap::new(),
-            title: title.to_owned(),
-            bell_active: false,
-            pending_copy: false,
-            title_stack: TitleStack::new(),
-            view_state: ViewState::new(),
-            echo_off: Arc::new(AtomicBool::new(false)),
-            window_cmd_budget: WindowCommandBudget::default(),
-            child_pid: None,
-            render_state: crate::gui::terminal::new_render_state(Arc::new(std::sync::Mutex::new(
-                crate::gui::renderer::WindowPostRenderer::new(),
-            ))),
-            render_cache: crate::gui::terminal::PaneRenderCache::new(),
-        };
+        let (mut pane, _input_rx) =
+            crate::gui::app_impl::window_bench::detached_pane(PaneId::first());
+        title.clone_into(&mut pane.title);
 
         Tab::new(id, pane)
     }

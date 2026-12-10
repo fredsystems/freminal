@@ -8,9 +8,11 @@ use std::cell::RefCell;
 use freminal_common::config::Config;
 use freminal_common::send_or_log;
 use freminal_terminal_emulator::io::InputEvent;
+use freminal_windowing::WindowId;
 use tracing::{error, warn};
 
 use super::FreminalGui;
+use super::menu_bar_visibility::{MenuBarSessionOverride, MenuBarVisibility};
 use super::osc99::{Osc99Filter, Osc99Registry};
 use super::settings::SettingsAction;
 use super::visual_preview::{
@@ -18,6 +20,26 @@ use super::visual_preview::{
     VisualPreviewDiff,
 };
 use super::window::PerWindowState;
+
+/// The windowing layer's Option-as-Alt setting for the configured
+/// `[keyboard] macos_option_as_alt` policy.
+///
+/// The windowing crate owns its own enum so it needs no config types; this is
+/// the one place the two are tied together. It is used when a terminal window
+/// is created, on every config apply, and by the Reload Config action, so a
+/// change to the policy reaches windows that are already open.
+pub(super) const fn option_as_alt_for(
+    policy: freminal_common::config::MacosOptionAsAlt,
+) -> freminal_windowing::OptionAsAlt {
+    use freminal_common::config::MacosOptionAsAlt;
+    use freminal_windowing::OptionAsAlt;
+    match policy {
+        MacosOptionAsAlt::None => OptionAsAlt::None,
+        MacosOptionAsAlt::Left => OptionAsAlt::OnlyLeft,
+        MacosOptionAsAlt::Right => OptionAsAlt::OnlyRight,
+        MacosOptionAsAlt::Both => OptionAsAlt::Both,
+    }
+}
 
 /// Every window in `windows`, followed by `current` when there is one.
 ///
@@ -112,6 +134,22 @@ impl FreminalGui {
         }
     }
 
+    /// The Option-as-Alt setting each terminal window in `self.windows` should
+    /// have under the configured `[keyboard] macos_option_as_alt`.
+    ///
+    /// The settings window is left out: its text fields must keep composing
+    /// characters. The map holds terminal windows only, so the filter is
+    /// defensive, matching the one `update()` applies to the same id.
+    fn option_as_alt_updates(&self) -> Vec<(WindowId, freminal_windowing::OptionAsAlt)> {
+        let value = option_as_alt_for(self.config.keyboard.macos_option_as_alt);
+        self.windows
+            .keys()
+            .copied()
+            .filter(|&wid| Some(wid) != self.settings_window_id)
+            .map(|wid| (wid, value))
+            .collect()
+    }
+
     /// Replace `self.config` with `new_cfg` and broadcast every derived
     /// state change — theme, font, keybindings, URL detection, background
     /// image, shader source, opacity, and theme-mode updates — to every
@@ -130,6 +168,11 @@ impl FreminalGui {
     /// `self.windows` for the frame, so every per-window change below visits it
     /// in addition to the map. Pass `None` when no window is out of the map
     /// (the Settings window's Apply).
+    ///
+    /// That same out-of-map window is the caller's job for the Option-as-Alt
+    /// setting on the OS window, exactly as it is for the repaint requests
+    /// below: this only reaches the windows in the map, and `PerWindowState`
+    /// does not know its own `WindowId`.
     pub(super) fn apply_new_config(
         &mut self,
         new_cfg: Config,
@@ -137,6 +180,11 @@ impl FreminalGui {
         current: Option<&mut PerWindowState>,
     ) {
         self.apply_config_state(new_cfg, current);
+
+        // `self.config` is the new config now, so this is the new policy.
+        for (wid, value) in self.option_as_alt_updates() {
+            handle.set_option_as_alt(wid, value);
+        }
 
         // Request repaint on all terminal windows so changes are visible.
         // The theme reaches the terminal chrome via the PTY round-trip
@@ -292,6 +340,13 @@ impl FreminalGui {
         );
 
         self.apply_osc99_filters(&new_cfg);
+
+        // A configured menu bar visibility that differs from the live one
+        // (reload from disk, or an Apply that was not previewed) replaces the
+        // session-only `ToggleMenuBar` override, like a Settings preview of it.
+        if new_cfg.ui.hide_menu_bar != self.config.ui.hide_menu_bar {
+            self.menu_bar_override = MenuBarSessionOverride::FollowConfig;
+        }
 
         self.config = new_cfg;
 
@@ -460,6 +515,12 @@ impl FreminalGui {
         // Re-sync the Settings modal's draft so opening Settings after a
         // reload shows the now-live values, not a stale draft.
         self.settings_modal.sync_from_config(&self.config);
+        // The reload came from a terminal window, but it just overwrote the
+        // draft an open Settings window is showing; that window gets no frame
+        // of its own from a reload.
+        if let Some(settings_window_id) = self.settings_window_id {
+            handle.request_repaint(settings_window_id);
+        }
         // Surface any config deprecation warnings as a toast so an
         // interactive reload makes them visible (they are also logged).
         for warning in &config_warnings {
@@ -769,8 +830,9 @@ impl FreminalGui {
         }
     }
 
-    /// Preview the "hide menu bar" toggle (GUI-side chrome layout only,
-    /// read directly from `self.config` at render time).
+    /// Preview the "hide menu bar" setting (GUI-side chrome layout only, read
+    /// from `self.config` at render time). A change also clears the
+    /// session-only `ToggleMenuBar` override so the setting is visible.
     fn apply_preview_hide_menu_bar(
         &mut self,
         diff: &VisualPreviewDiff,
@@ -779,7 +841,11 @@ impl FreminalGui {
         let Some(hidden) = diff.hide_menu_bar else {
             return;
         };
-        self.config.ui.hide_menu_bar = hidden;
+        self.set_configured_menu_bar(if hidden {
+            MenuBarVisibility::Hidden
+        } else {
+            MenuBarVisibility::Shown
+        });
         self.request_repaint_all_windows(handle);
     }
 
@@ -1336,7 +1402,8 @@ mod tests {
     };
 
     use super::{
-        Osc99FilterInstall, apply_pending_osc99_filter, install_osc99_filter, with_current,
+        Osc99FilterInstall, apply_pending_osc99_filter, install_osc99_filter, option_as_alt_for,
+        with_current,
     };
     use crate::gui::osc99::{Osc99Filter, Osc99FilterVerdict, Osc99Registry};
 
@@ -1454,6 +1521,69 @@ mod tests {
         apply_pending_osc99_filter(&registry, &pending);
 
         assert_eq!(verdict(&registry), Osc99FilterVerdict::Keep);
+    }
+
+    #[test]
+    fn each_configured_option_policy_maps_to_its_windowing_setting() {
+        use freminal_common::config::MacosOptionAsAlt;
+        use freminal_windowing::OptionAsAlt;
+
+        assert_eq!(option_as_alt_for(MacosOptionAsAlt::None), OptionAsAlt::None);
+        assert_eq!(
+            option_as_alt_for(MacosOptionAsAlt::Left),
+            OptionAsAlt::OnlyLeft
+        );
+        assert_eq!(
+            option_as_alt_for(MacosOptionAsAlt::Right),
+            OptionAsAlt::OnlyRight
+        );
+        assert_eq!(option_as_alt_for(MacosOptionAsAlt::Both), OptionAsAlt::Both);
+    }
+
+    #[test]
+    fn option_as_alt_updates_cover_every_window_in_the_map_with_the_new_policy() {
+        use std::collections::HashSet;
+
+        use freminal_common::config::MacosOptionAsAlt;
+        use freminal_windowing::OptionAsAlt;
+
+        use crate::gui::test_support::gui_with_windows;
+
+        let (mut gui, _windows) = gui_with_windows(&Config::default(), &[1, 1, 2]);
+        let mut new = Config::default();
+        new.keyboard.macos_option_as_alt = MacosOptionAsAlt::Right;
+
+        gui.apply_config_state(new, None);
+
+        let updates = gui.option_as_alt_updates();
+        assert_eq!(updates.len(), 3, "one entry per window, no duplicates");
+        let ids: HashSet<_> = updates.iter().map(|&(wid, _)| wid).collect();
+        let expected: HashSet<_> = (1..=3).map(WindowId::for_test).collect();
+        assert_eq!(ids, expected);
+        assert!(
+            updates
+                .iter()
+                .all(|&(_, value)| value == OptionAsAlt::OnlyRight),
+            "every window gets the new policy: {updates:?}"
+        );
+    }
+
+    #[test]
+    fn option_as_alt_updates_never_include_the_settings_window() {
+        use std::collections::HashSet;
+
+        use crate::gui::test_support::gui_with_windows;
+
+        let (mut gui, _windows) = gui_with_windows(&Config::default(), &[1, 1]);
+        gui.settings_window_id = Some(WindowId::for_test(2));
+
+        let ids: HashSet<_> = gui
+            .option_as_alt_updates()
+            .into_iter()
+            .map(|(wid, _)| wid)
+            .collect();
+
+        assert_eq!(ids, HashSet::from([WindowId::for_test(1)]));
     }
 
     #[test]
@@ -1587,5 +1717,66 @@ mod tests {
         for (_, rx) in windows.iter().flatten() {
             assert_eq!(capability_changes(rx), Vec::<HostCapabilities>::new());
         }
+    }
+
+    // ── Session-only menu bar override across a config commit ──────
+
+    use crate::gui::menu_bar_visibility::{MenuBarSessionOverride, MenuBarVisibility};
+    use crate::gui::settings::SettingsModal;
+
+    fn config_hiding_menu_bar(hidden: bool) -> Config {
+        let mut config = Config::default();
+        config.ui.hide_menu_bar = hidden;
+        config
+    }
+
+    #[test]
+    fn a_settings_session_opened_after_a_toggle_saves_the_configured_value() {
+        let (mut gui, _panes) = gui_with_windows(&config_hiding_menu_bar(false), &[1]);
+        gui.toggle_menu_bar();
+
+        let mut modal = SettingsModal::new(None);
+        modal.open(&gui.config, Vec::new(), false);
+        assert!(
+            !modal.applied_config().ui.hide_menu_bar,
+            "the draft, which Apply saves, carries the configured value"
+        );
+
+        // An unrelated edit and Apply: the toggled state is not committed.
+        let mut applied = modal.applied_config().clone();
+        applied.ui.background_opacity = 0.5;
+        assert!(!applied.ui.hide_menu_bar);
+        gui.apply_config_state(applied, None);
+
+        assert!(!gui.config.ui.hide_menu_bar);
+        assert_eq!(
+            gui.menu_bar_visibility(),
+            MenuBarVisibility::Hidden,
+            "an Apply that leaves the configured value alone keeps the override"
+        );
+    }
+
+    #[test]
+    fn a_config_commit_with_a_different_value_clears_the_override() {
+        let (mut gui, _panes) = gui_with_windows(&config_hiding_menu_bar(false), &[1]);
+        gui.toggle_menu_bar();
+
+        gui.apply_config_state(config_hiding_menu_bar(true), None);
+
+        assert_eq!(gui.menu_bar_override, MenuBarSessionOverride::FollowConfig);
+        assert_eq!(gui.menu_bar_visibility(), MenuBarVisibility::Hidden);
+    }
+
+    #[test]
+    fn a_config_commit_with_the_same_value_keeps_the_override() {
+        let (mut gui, _panes) = gui_with_windows(&config_hiding_menu_bar(false), &[1]);
+        gui.toggle_menu_bar();
+
+        gui.apply_config_state(config_hiding_menu_bar(false), None);
+
+        assert_eq!(
+            gui.menu_bar_override,
+            MenuBarSessionOverride::Set(MenuBarVisibility::Hidden)
+        );
     }
 }

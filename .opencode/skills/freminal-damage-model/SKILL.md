@@ -125,7 +125,15 @@ bound** -- that regresses 124.14c.
 ## 5. One-region invariant (124.20 / 124.23)
 
 The exact `PresentRegion` windowing publishes governs **all** of: the
-scissored clear, the clip, the draw, and `swap_buffers_with_damage`. Both
+scissored clear, the clip and the draw. `swap_buffers_with_damage` may
+report a list of rects instead of the box
+(`FramePresentation::Partial { swap_rects }`): this frame's declared rects
+united with the buffer-age history's. Each one lies inside the box, and they
+cover every pixel that changed since the last presented frame. That is safe
+because the swap damage is only a hint to the compositor
+(`EGL_KHR_swap_buffers_with_damage`), and the box redraw leaves the whole back
+buffer consistent. A swap list must never *under*-report: over-reporting
+costs compositor work, under-reporting leaves stale pixels on screen. Both
 the cursor-only paint arm and the full-draw paint arm read the same
 `PresentRegion` and scissor to it (124.23 closed the gap where only the
 cursor-only arm did).

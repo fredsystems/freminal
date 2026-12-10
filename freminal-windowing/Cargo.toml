@@ -22,6 +22,11 @@ thiserror.workspace = true
 tracing.workspace = true
 winit.workspace = true
 
+# The data-control probe for the clipboard backend choice. The same target set
+# as egui-winit's smithay-clipboard, the thing the probe decides whether to use.
+[target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
+wl-clipboard-rs.workspace = true
+
 [features]
 default = []
 # Frame-profiling instrumentation: adds `Instant`-based phase

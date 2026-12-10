@@ -13,8 +13,7 @@
 //! user-facing scrollback navigation (`scroll_back`, `scroll_forward`,
 //! `scroll_to_bottom`, `scroll_up`), and visible-window helpers
 //! (`visible_rows`, `visible_line_widths`, `visible_window_start`,
-//! `any_visible_dirty`, `visible_image_placements`, `has_visible_images`,
-//! `max_scroll_offset`, `erase_scrollback`).
+//! `any_visible_dirty`, `max_scroll_offset`, `erase_scrollback`).
 
 use freminal_common::buffer_states::{
     buffer_type::BufferType, format_tag::FormatTag, modes::declrmm::Declrmm,
@@ -22,11 +21,10 @@ use freminal_common::buffer_states::{
 
 use crate::{
     cell::Cell,
-    image_store::ImagePlacement,
     row::{Row, RowJoin, RowOrigin},
 };
 
-use crate::buffer::Buffer;
+use crate::buffer::{Buffer, images::TouchedCells};
 
 impl Buffer {
     /// Return the [`LineWidth`](crate::row::LineWidth) for each row in the visible window.
@@ -195,72 +193,14 @@ impl Buffer {
         if self.rows.is_empty() || self.height == 0 {
             return false;
         }
+        // A placement change dirties no row, but it changes what the window
+        // renders (and the per-row damage basis), so it counts as dirty until
+        // a merge has accounted for it.
+        if self.placements_changed_since_merge() {
+            return true;
+        }
         let (vis_start, vis_end) = self.visible_window_bounds(scroll_offset, extra_rows);
         self.rows[vis_start..vis_end].iter().any(|r| r.dirty)
-    }
-
-    /// Extract image placements for all cells in the visible window.
-    ///
-    /// Returns a flat `Vec` of `Option<ImagePlacement>`, one entry per cell,
-    /// in row-major order (row 0, col 0..width; row 1, col 0..width; …).
-    ///
-    /// `None` means the cell carries no image data.
-    /// `Some(placement)` means the cell is part of an inline image.
-    ///
-    /// The length of the returned `Vec` is `height * width` (clamped to the
-    /// actual number of visible rows × terminal width), matching the layout
-    /// of `visible_chars` so the caller can index them in parallel.
-    #[must_use]
-    pub fn visible_image_placements(&self, scroll_offset: usize) -> Vec<Option<ImagePlacement>> {
-        self.visible_image_placements_extended(scroll_offset, 0)
-    }
-
-    /// Like [`Self::visible_image_placements`] but extends the window upward by
-    /// `extra_rows` (see `Self::visible_window_bounds`). The returned vector
-    /// has `window_rows * width` entries in row-major order, matching the
-    /// extended `visible_chars` layout.
-    #[must_use]
-    pub fn visible_image_placements_extended(
-        &self,
-        scroll_offset: usize,
-        extra_rows: usize,
-    ) -> Vec<Option<ImagePlacement>> {
-        if self.rows.is_empty() || self.height == 0 || self.width == 0 {
-            return Vec::new();
-        }
-        let (vis_start, vis_end) = self.visible_window_bounds(scroll_offset, extra_rows);
-        let mut out = Vec::with_capacity((vis_end - vis_start) * self.width);
-        for row in &self.rows[vis_start..vis_end] {
-            let cells = row.cells();
-            for col in 0..self.width {
-                let placement = cells.get(col).and_then(|c| c.image_placement()).cloned();
-                out.push(placement);
-            }
-        }
-        out
-    }
-
-    /// Returns `true` if any cell in the visible window carries an image
-    /// placement.  Used by `build_snapshot` to cheaply decide whether to
-    /// include image data in the snapshot.
-    ///
-    /// Short-circuits in O(1) when the buffer has no image cells at all
-    /// (the overwhelmingly common case).
-    #[must_use]
-    pub fn has_visible_images(&self, scroll_offset: usize) -> bool {
-        // Fast path: no image cells anywhere in the buffer.
-        if self.image_cell_count == 0 {
-            return false;
-        }
-
-        if self.rows.is_empty() || self.height == 0 {
-            return false;
-        }
-        let vis_start = self.visible_window_start(scroll_offset);
-        let vis_end = (vis_start + self.height).min(self.rows.len());
-        self.rows[vis_start..vis_end]
-            .iter()
-            .any(|r| r.cells().iter().any(|c| c.image_placement().is_some()))
     }
 
     /// Convert DECSTBM region (screen coords) into buffer row indices (rows[])
@@ -304,10 +244,6 @@ impl Buffer {
     }
 
     /// Scroll rows `[first, last]` DOWN by `n` lines, honouring DECLRMM.
-    ///
-    /// The moved images' stamp horizons are raised once, after
-    /// the last shift: they only have to be correct before the next eviction,
-    /// and restamping per line would rescan the region `n` times.
     pub(in crate::buffer) fn scroll_slice_down_confined_n(
         &mut self,
         first: usize,
@@ -322,7 +258,6 @@ impl Buffer {
                 self.scroll_slice_down(first, last);
             }
         }
-        self.restamp_image_horizons(first + 1, last);
     }
 
     /// Scroll DECSTBM region UP by 1 (primary buffer)
@@ -330,6 +265,7 @@ impl Buffer {
         let (t, b) = self.scroll_region_rows();
         if t < b {
             self.scroll_slice_up_confined(t, b);
+            self.scroll_placements_up(1);
         }
     }
 
@@ -338,6 +274,7 @@ impl Buffer {
         let (t, b) = self.scroll_region_rows();
         if t < b {
             self.scroll_slice_down_confined(t, b);
+            self.scroll_placements_down(1);
         }
     }
 
@@ -385,6 +322,7 @@ impl Buffer {
                     } else {
                         self.scroll_slice_up(self.scroll_region_top, self.scroll_region_bottom);
                     }
+                    self.scroll_placements_up(1);
                 }
             }
         }
@@ -404,6 +342,7 @@ impl Buffer {
         for _ in 0..clamped {
             self.scroll_slice_up_confined(t, b);
         }
+        self.scroll_placements_up(clamped);
     }
 
     /// SD — Scroll the scroll region DOWN by `n` lines.
@@ -418,6 +357,7 @@ impl Buffer {
         let region_size = b - t + 1;
         let clamped = n.min(region_size);
         self.scroll_slice_down_confined_n(t, b, clamped);
+        self.scroll_placements_down(clamped);
     }
 
     /// Scroll a contiguous vertical slice [first, last] UP by one line.
@@ -430,11 +370,6 @@ impl Buffer {
             return;
         }
 
-        // The shift overwrites rows[first] with a copy of rows[first + 1], so
-        // any image cells it held are lost: deduct them before they are gone.
-        if self.image_cell_count > 0 {
-            self.image_cell_count -= self.rows[first].count_image_cells();
-        }
         for row_idx in first..last {
             let next = self.rows[row_idx + 1].clone();
             self.rows[row_idx] = next;
@@ -447,8 +382,7 @@ impl Buffer {
         // The original rows[last] was not shifted (the loop only copies
         // rows[row_idx+1] into rows[row_idx] for row_idx in first..last), so
         // its content now exists twice: once moved into rows[last - 1] and
-        // once still here. Blanking it removes the duplicate, which the image
-        // counter never counted, so no deduction is due here.
+        // once still here. Blanking it removes the duplicate.
         let new_row = Row::new(self.width);
         // Scroll-created blank rows use default background (no BCE).
         // See `push_row` comment for rationale.
@@ -471,9 +405,6 @@ impl Buffer {
 
     /// Scroll a contiguous vertical slice [first, last] DOWN by one line.
     /// Rows outside that range are untouched. New top line is blank.
-    ///
-    /// Does **not** raise the moved images' stamp horizons: go
-    /// through [`Self::scroll_slice_down_confined_n`], which does so once.
     pub(in crate::buffer) fn scroll_slice_down(&mut self, first: usize, last: usize) {
         if first >= last {
             return;
@@ -482,11 +413,6 @@ impl Buffer {
             return;
         }
 
-        // The shift overwrites rows[last] with a copy of rows[last - 1], so
-        // any image cells it held are lost: deduct them before they are gone.
-        if self.image_cell_count > 0 {
-            self.image_cell_count -= self.rows[last].count_image_cells();
-        }
         for row_idx in (first + 1..=last).rev() {
             let prev = self.rows[row_idx - 1].clone();
             self.rows[row_idx] = prev;
@@ -498,8 +424,7 @@ impl Buffer {
         // The original rows[first] was not shifted (the loop only copies
         // rows[row_idx-1] into rows[row_idx] for row_idx in first+1..=last),
         // so its content now exists twice: once moved into rows[first + 1] and
-        // once still here. Blanking it removes the duplicate, which the image
-        // counter never counted, so no deduction is due here.
+        // once still here. Blanking it removes the duplicate.
         let new_row = Row::new(self.width);
         // Scroll-created blank rows use default background (no BCE).
         // See `push_row` comment for rationale.
@@ -530,27 +455,13 @@ impl Buffer {
         if first >= last || last >= self.rows.len() || left_col > right_col {
             return;
         }
-        // Sweep image cells in the destination columns [left_col, right_col] across
-        // all rows [first, last] before any cells are overwritten or erased.
-        // This covers both the copy-overwrite path (rows first..last) and the
-        // final erase on rows[last].
-        //
-        // After the sweep, count remaining image cells (e.g. Kitty) in the
-        // affected range before the copy/erase so we can compute the net
-        // change after the operation.
-        let images_before = if self.image_cell_count > 0 {
-            self.collect_and_clear_image_ids_in_rows(
-                first,
-                last + 1,
-                Some(left_col),
-                Some(right_col + 1),
-            );
-            (first..=last)
-                .map(|i| self.rows[i].count_image_cells_in_range(left_col, right_col + 1))
-                .sum::<usize>()
-        } else {
-            0
-        };
+        // Delete the sixel and iTerm2 placements that cover a cell of the
+        // columns [left_col, right_col] on any of the rows [first, last]:
+        // the shift overwrites those cells, and a placement cannot be torn.
+        self.delete_overwritten_placements(&TouchedCells::band(
+            first..last + 1,
+            left_col..right_col + 1,
+        ));
         let tag = self.erase_tag();
         for row_idx in first..last {
             // Copy cells [left_col, right_col] from row_idx+1 into row_idx.
@@ -580,14 +491,6 @@ impl Buffer {
         let row = &mut self.rows[last];
         row.erase_cells_at(left_col, right_col - left_col + 1, &tag);
         self.rows.cache_mut()[last] = None;
-
-        // Adjust image_cell_count for any images lost during the shift/erase.
-        if images_before > 0 {
-            let images_after: usize = (first..=last)
-                .map(|i| self.rows[i].count_image_cells_in_range(left_col, right_col + 1))
-                .sum();
-            self.image_cell_count -= images_before.saturating_sub(images_after);
-        }
     }
 
     /// Column-selective scroll-down: shifts cells within `[left_col, right_col]`
@@ -604,23 +507,13 @@ impl Buffer {
         if first >= last || last >= self.rows.len() || left_col > right_col {
             return;
         }
-        // Sweep image cells in the destination columns [left_col, right_col] across
-        // all rows [first, last] before any cells are overwritten or erased.
-        // This covers both the copy-overwrite path (rows first+1..=last) and the
-        // final erase on rows[first].
-        let images_before = if self.image_cell_count > 0 {
-            self.collect_and_clear_image_ids_in_rows(
-                first,
-                last + 1,
-                Some(left_col),
-                Some(right_col + 1),
-            );
-            (first..=last)
-                .map(|i| self.rows[i].count_image_cells_in_range(left_col, right_col + 1))
-                .sum::<usize>()
-        } else {
-            0
-        };
+        // Delete the sixel and iTerm2 placements that cover a cell of the
+        // columns [left_col, right_col] on any of the rows [first, last]:
+        // the shift overwrites those cells, and a placement cannot be torn.
+        self.delete_overwritten_placements(&TouchedCells::band(
+            first..last + 1,
+            left_col..right_col + 1,
+        ));
         let tag = self.erase_tag();
         for row_idx in (first + 1..=last).rev() {
             // Copy cells [left_col, right_col] from row_idx-1 into row_idx.
@@ -649,14 +542,6 @@ impl Buffer {
         let row = &mut self.rows[first];
         row.erase_cells_at(left_col, right_col - left_col + 1, &tag);
         self.rows.cache_mut()[first] = None;
-
-        // Adjust image_cell_count for any images lost during the shift/erase.
-        if images_before > 0 {
-            let images_after: usize = (first..=last)
-                .map(|i| self.rows[i].count_image_cells_in_range(left_col, right_col + 1))
-                .sum();
-            self.image_cell_count -= images_before.saturating_sub(images_after);
-        }
     }
 
     // ----------------------------------------------------------
@@ -717,8 +602,8 @@ impl Buffer {
     /// In the primary buffer the cursor row index is also decremented to follow the visible window.
     pub fn scroll_up(&mut self) {
         // Remove the topmost row (and its cache entry and block reference).
-        // The eviction deducts the row's image cells and releases anything
-        // that only it kept alive: a compressed block, an image.
+        // The eviction releases anything that only the row kept alive: a
+        // compressed block, a placement and its image.
         let _ = self.evict_front_rows(1);
 
         // add a new empty row at the bottom, using default background (no BCE).
@@ -742,12 +627,24 @@ impl Buffer {
         }
     }
 
+    /// Erase the scrollback (ED 3).
+    ///
+    /// On the primary screen every row above the visible window goes. On
+    /// either screen every placement of every protocol goes with it, the ones
+    /// on the visible window included, and then every image no placement is
+    /// left for is freed, whether the client named it or not and whether it
+    /// was ever placed. Virtual placements, and the images they keep, stay.
     pub fn erase_scrollback(&mut self) {
-        if self.kind == BufferType::Alternate {
-            // Alternate buffer has no scrollback
-            return;
+        if self.kind == BufferType::Primary {
+            self.erase_scrollback_rows();
         }
+        self.drop_real_placements();
+        self.free_images_without_placements();
+        self.debug_assert_invariants();
+    }
 
+    /// Remove every row above the visible window of the primary screen.
+    fn erase_scrollback_rows(&mut self) {
         let visible_start = self.visible_window_start(0);
 
         // Remove all scrollback rows (everything before visible window)
@@ -768,99 +665,5 @@ impl Buffer {
             // removes all rows before the visible window so the caller should
             // reset their scroll_offset to 0 after calling this method.
         }
-
-        self.debug_assert_invariants();
-    }
-}
-
-#[cfg(test)]
-mod image_count_tests {
-    use std::sync::Arc;
-
-    use crate::{
-        buffer::{ImagePlacementMode, PlaceImageRequest},
-        image_store::{AnimationControl, ImageProtocol, ImageSizeMode, InlineImage, next_image_id},
-        row::Row,
-    };
-
-    use super::*;
-
-    /// A 5-row, 10-column buffer with a 1x1 Kitty image on `image_row`.
-    fn buffer_with_image_on(image_row: usize) -> Buffer {
-        let mut buf = Buffer::new(10, 5);
-        while buf.rows.len() < 5 {
-            buf.rows.push(Row::new(10));
-        }
-        buf.cursor.pos.y = image_row;
-        let image = InlineImage {
-            id: next_image_id(),
-            pixels: Arc::new(vec![0u8; 4]),
-            width_px: 8,
-            height_px: 16,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
-            frames: Vec::new(),
-            root_gap_ms: 0,
-            animation: AnimationControl::default(),
-        };
-        let _ = buf.place_image(
-            image,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Kitty,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-            },
-        );
-        assert_eq!(buf.image_cell_count, 1);
-        buf
-    }
-
-    fn actual_image_cells(buf: &Buffer) -> usize {
-        buf.rows.iter().map(Row::count_image_cells).sum()
-    }
-
-    /// A shifted image cell is moved, not lost: the counter must not drop.
-    #[test]
-    fn scroll_slice_down_does_not_deduct_a_cell_that_only_moved() {
-        let mut buf = buffer_with_image_on(1);
-        buf.scroll_slice_down_confined(1, 3);
-        assert_eq!(actual_image_cells(&buf), 1);
-        assert_eq!(buf.image_cell_count, 1);
-        buf.debug_assert_invariants();
-    }
-
-    #[test]
-    fn scroll_slice_up_does_not_deduct_a_cell_that_only_moved() {
-        let mut buf = buffer_with_image_on(3);
-        buf.scroll_slice_up(1, 3);
-        assert_eq!(actual_image_cells(&buf), 1);
-        assert_eq!(buf.image_cell_count, 1);
-        buf.debug_assert_invariants();
-    }
-
-    /// The row pushed off the far end of the slice loses its cells.
-    #[test]
-    fn scroll_slice_down_deducts_a_cell_pushed_off_the_bottom() {
-        let mut buf = buffer_with_image_on(3);
-        buf.scroll_slice_down_confined(1, 3);
-        assert_eq!(actual_image_cells(&buf), 0);
-        assert_eq!(buf.image_cell_count, 0);
-        buf.debug_assert_invariants();
-    }
-
-    #[test]
-    fn scroll_slice_up_deducts_a_cell_pushed_off_the_top() {
-        let mut buf = buffer_with_image_on(1);
-        buf.scroll_slice_up(1, 3);
-        assert_eq!(actual_image_cells(&buf), 0);
-        assert_eq!(buf.image_cell_count, 0);
-        buf.debug_assert_invariants();
     }
 }

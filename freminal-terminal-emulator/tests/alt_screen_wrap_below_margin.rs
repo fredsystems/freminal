@@ -104,7 +104,7 @@ fn wrap_below_the_margin_on_the_last_row_overwrites_it() {
     let last: String = buffer.rows()[7]
         .cells()
         .iter()
-        .map(freminal_buffer::cell::Cell::into_utf8)
+        .map(|cell| cell.into_utf8(buffer.clusters()))
         .collect();
     assert_eq!(last.trim_end(), "KLMdefghij");
 }

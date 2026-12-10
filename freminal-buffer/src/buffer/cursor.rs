@@ -183,6 +183,26 @@ impl Buffer {
         self.rows.base()
     }
 
+    /// The retained scrollback of the active screen as the logical numbers
+    /// `(oldest retained row, first visible row)`: the rows numbered from the
+    /// first up to, not including, the second are the scrollback. `None` on
+    /// the alternate screen, which has no scrollback.
+    ///
+    /// Scrolling output moves the second number forward and eviction at the
+    /// scrollback limit moves both. The second number can move *backwards*
+    /// when a taller window pulls scrollback rows back into view, so a caller
+    /// should compare it for inequality rather than for advance.
+    #[must_use]
+    pub fn scrollback_extent(&self) -> Option<(RowNumber, RowNumber)> {
+        if self.kind == BufferType::Alternate {
+            return None;
+        }
+        Some((
+            self.rows.base(),
+            self.rows.number_of(self.visible_window_start(0)),
+        ))
+    }
+
     /// Logical number the next row appended to the active screen will get:
     /// `row_base() + rows().len()`.
     #[must_use]

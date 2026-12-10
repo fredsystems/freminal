@@ -10,7 +10,6 @@ use conv2::ConvUtil;
 use egui;
 use freminal_common::args::Args;
 use freminal_common::config::Config;
-use freminal_common::pty_write::FreminalTerminalSize;
 use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
 use freminal_windowing::{RepaintProxy, WindowId};
 use renderer::WindowPostRenderer;
@@ -26,6 +25,9 @@ pub mod fonts;
 pub mod history_file_reader;
 pub mod ligature_shaping;
 pub mod mouse;
+pub mod pane_exit;
+pub mod pane_spawn_site;
+pub mod pane_visibility;
 pub mod panes;
 pub mod pty;
 pub mod renderer;
@@ -41,15 +43,20 @@ pub mod view_state;
 mod actions;
 mod app_icon;
 mod app_impl;
+#[doc(hidden)]
+pub use app_impl::window_bench;
 mod broadcast_guard;
 mod chrome_damage;
 pub mod chrome_style;
 mod close_guard;
 mod command_blocks;
 mod command_history;
+mod follow_up_frame;
 mod frame_damage;
 mod frame_drain;
 mod geometry_interop;
+mod hidden_resize;
+mod hidden_sizing;
 mod host_capabilities;
 mod hot_reload;
 mod hover_cursor;
@@ -57,9 +64,11 @@ pub(crate) mod icons;
 mod layout_ops;
 mod link_open;
 mod menu;
+mod menu_bar_visibility;
 mod notifications;
 mod notify_wake;
 mod osc99;
+mod pane_grid;
 pub mod paste_guard;
 mod platform;
 mod pointer_motion;
@@ -73,6 +82,7 @@ mod tab_spawning;
 #[cfg(test)]
 mod test_support;
 mod toast;
+mod viewport_effects;
 mod visual_preview;
 mod welcome;
 pub(crate) mod window;
@@ -176,6 +186,11 @@ struct FreminalGui {
     /// `SettingsAction::Preview` against this so it only redoes the work for
     /// fields that actually changed, then stores the new value here.
     applied_preview: visual_preview::VisualPreview,
+
+    /// The session-only override of `ui.hide_menu_bar` set by the bound
+    /// `ToggleMenuBar` key. Kept outside [`Config`] so the Settings draft and
+    /// Apply never see it; see `menu_bar_visibility` for the semantics.
+    menu_bar_override: menu_bar_visibility::MenuBarSessionOverride,
 
     /// Time-based debounce holder for the font family/size/line-height
     /// preview fields.
@@ -676,6 +691,7 @@ impl FreminalGui {
             gui_theme,
             preview_theme: None,
             applied_preview,
+            menu_bar_override: menu_bar_visibility::MenuBarSessionOverride::default(),
             font_preview_debounce,
             background_image_preview_debounce,
             shader_preview_debounce,
@@ -772,6 +788,31 @@ impl FreminalGui {
         }
     }
 
+    /// Wake every terminal window that displays the toast stack, if a producer
+    /// changed it since the last call.
+    ///
+    /// The stack is shared, but each terminal window draws it only inside its
+    /// own frame. A producer that ran where the stack is not drawn (the
+    /// Settings window's test buttons, another window's frame, a window
+    /// creation failure) or after this window's draw would otherwise leave the
+    /// toast invisible until some unrelated frame. Called at the end of every
+    /// `update()` and window callback that can push; a stack nobody changed
+    /// wakes nothing, so an idle frame never requests another.
+    ///
+    /// The window being updated is in `self.windows` by then (it is reinserted
+    /// before the frame ends), so one pass over the map covers it. The
+    /// Settings window is not in the map and never draws toasts.
+    pub(super) fn wake_toast_displays(&self, sink: &impl follow_up_frame::RepaintSink) {
+        let change = match self.toasts.try_borrow_mut() {
+            Ok(mut stack) => stack.take_change(),
+            // Contended: leave the record for the next call rather than lose it.
+            Err(_) => return,
+        };
+        for window_id in change.windows_to_wake(self.windows.keys().copied()) {
+            sink.request_repaint(window_id);
+        }
+    }
+
     /// Returns `true` when at least one open window currently holds a live
     /// [`PerWindowState`] (i.e. there is something renderable with a PTY).
     ///
@@ -840,35 +881,32 @@ impl FreminalGui {
         }
     }
 
-    /// Compute the initial PTY terminal size from pixel dimensions and cell size.
+    /// Compute the initial PTY terminal size from the window's pixel
+    /// dimensions and the cell size.
     ///
-    /// Falls back to [`DEFAULT_WIDTH`]x[`DEFAULT_HEIGHT`] if the cell size is zero
-    /// (font not yet measured) or the pixel dimensions are zero.
+    /// The grid is as many whole cells as fit the window. The pixel size sent
+    /// to the PTY is that grid at the cell size (columns x cell width by rows
+    /// x cell height), not the window's own size, so it matches `CSI 14 t` and
+    /// every later resize. Falls back to [`DEFAULT_WIDTH`]x[`DEFAULT_HEIGHT`]
+    /// cells if the cell size is zero (font not yet measured) or the window
+    /// size is zero; the pixel size is then `0` on an axis with no cell size.
     fn compute_initial_size(
         pixel_width: u32,
         pixel_height: u32,
         cell_width: u32,
         cell_height: u32,
-    ) -> FreminalTerminalSize {
+    ) -> pty::SpawnSize {
         let pw = pixel_width.value_as::<usize>().unwrap_or(0);
         let ph = pixel_height.value_as::<usize>().unwrap_or(0);
         let cw = cell_width.value_as::<usize>().unwrap_or(0);
         let ch = cell_height.value_as::<usize>().unwrap_or(0);
 
-        if cw == 0 || ch == 0 || pw == 0 || ph == 0 {
-            return FreminalTerminalSize {
-                width: usize::from(DEFAULT_WIDTH),
-                height: usize::from(DEFAULT_HEIGHT),
-                pixel_width: pw,
-                pixel_height: ph,
-            };
-        }
-        FreminalTerminalSize {
-            width: (pw / cw).max(1),
-            height: (ph / ch).max(1),
-            pixel_width: pw,
-            pixel_height: ph,
-        }
+        let (cols, rows) = if cw == 0 || ch == 0 || pw == 0 || ph == 0 {
+            (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT))
+        } else {
+            ((pw / cw).max(1), (ph / ch).max(1))
+        };
+        tab_spawning::spawn_size_for_grid(cols, rows, cell_width, cell_height)
     }
 }
 
@@ -961,5 +999,98 @@ mod multi_window_tests {
         let cloned = args.clone();
         assert_eq!(cloned.show_all_debug, args.show_all_debug);
         // If Args does not derive Clone this file will not compile.
+    }
+}
+
+#[cfg(test)]
+mod initial_size_tests {
+    use super::FreminalGui;
+    use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
+
+    #[test]
+    fn initial_size_is_the_fitting_grid_at_cell_size() {
+        // 1000x700 window, 9x17 cells: 111 columns (999 px), 41 rows (697 px).
+        let spawn = FreminalGui::compute_initial_size(1000, 700, 9, 17);
+        assert_eq!(
+            spawn.cell_px,
+            (9, 17),
+            "the cell size is carried as measured"
+        );
+        let size = spawn.terminal;
+        assert_eq!((size.width, size.height), (111, 41));
+        assert_eq!(size.pixel_width, 111 * 9, "columns x cell width");
+        assert_eq!(size.pixel_height, 41 * 17, "rows x cell height");
+    }
+
+    #[test]
+    fn initial_size_without_a_window_size_uses_the_default_grid_at_cell_size() {
+        let size = FreminalGui::compute_initial_size(0, 0, 9, 17).terminal;
+        assert_eq!(
+            (size.width, size.height),
+            (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT))
+        );
+        assert_eq!(size.pixel_width, usize::from(DEFAULT_WIDTH) * 9);
+        assert_eq!(size.pixel_height, usize::from(DEFAULT_HEIGHT) * 17);
+    }
+
+    #[test]
+    fn initial_size_without_a_cell_size_has_unknown_pixels() {
+        let size = FreminalGui::compute_initial_size(1000, 700, 0, 0).terminal;
+        assert_eq!(
+            (size.width, size.height),
+            (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT))
+        );
+        assert_eq!((size.pixel_width, size.pixel_height), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod toast_wake_tests {
+    use super::test_support::{RecordingSink, gui_with_windows};
+    use freminal_common::config::Config;
+    use freminal_windowing::WindowId;
+
+    #[test]
+    fn a_toast_change_requests_one_repaint_per_displaying_window() {
+        let (gui, _panes) = gui_with_windows(&Config::default(), &[1, 1, 1]);
+        let sink = RecordingSink::default();
+
+        gui.push_info_toast("hello", None);
+        gui.wake_toast_displays(&sink);
+
+        let requests = sink.requests();
+        let woken: std::collections::HashSet<WindowId> = requests.iter().copied().collect();
+        let expected: std::collections::HashSet<WindowId> =
+            (1..=3).map(WindowId::for_test).collect();
+        assert_eq!(requests.len(), 3, "one request per window, none repeated");
+        assert_eq!(woken, expected, "every terminal window is woken");
+    }
+
+    #[test]
+    fn a_toast_change_is_delivered_once() {
+        let (gui, _panes) = gui_with_windows(&Config::default(), &[1, 1]);
+        let sink = RecordingSink::default();
+
+        gui.push_error_toast("boom", None);
+        gui.wake_toast_displays(&sink);
+        let after_first = sink.requests().len();
+        gui.wake_toast_displays(&sink);
+
+        assert_eq!(after_first, 2);
+        assert_eq!(
+            sink.requests().len(),
+            after_first,
+            "the record was consumed by the first call"
+        );
+    }
+
+    #[test]
+    fn an_idle_frame_requests_no_toast_repaint() {
+        let (gui, _panes) = gui_with_windows(&Config::default(), &[1, 1]);
+        let sink = RecordingSink::default();
+
+        gui.wake_toast_displays(&sink);
+
+        assert_eq!(sink.requests(), []);
     }
 }

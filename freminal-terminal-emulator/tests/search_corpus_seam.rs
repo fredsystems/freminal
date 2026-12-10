@@ -15,14 +15,16 @@
 
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_terminal_emulator::interface::TerminalEmulator;
+use freminal_terminal_emulator::io::SearchCorpus;
 
 /// Split a corpus into rows the same way `run_search` walks it.
-fn corpus_rows(corpus: &[TChar]) -> Vec<String> {
+fn corpus_rows(corpus: &SearchCorpus) -> Vec<String> {
     corpus
+        .chars
         .split(|c| matches!(c, TChar::NewLine))
         .map(|r| {
             r.iter()
-                .map(std::string::ToString::to_string)
+                .map(|c| c.display_with(&corpus.clusters).to_string())
                 .collect::<String>()
                 .trim_end()
                 .to_owned()
@@ -42,7 +44,7 @@ fn corpus_row_indices_match_buffer_rows_across_the_seam() {
     }
 
     let corpus = emu.internal.handler.search_corpus(0);
-    let rows = corpus_rows(&corpus.chars);
+    let rows = corpus_rows(&corpus);
     let total_rows = emu.internal.handler.buffer().rows().len();
 
     assert_eq!(
@@ -69,7 +71,7 @@ fn seam_does_not_fuse_last_scrollback_row_with_first_visible_row() {
         emu.handle_incoming_data(format!("row{i}\r\n").as_bytes());
     }
 
-    let rows = corpus_rows(&emu.internal.handler.search_corpus(0).chars);
+    let rows = corpus_rows(&emu.internal.handler.search_corpus(0));
     assert!(
         !rows.iter().any(|r| r == "row3row4"),
         "the scrollback/visible seam fused two rows: {rows:?}"
@@ -90,7 +92,7 @@ fn blank_scrollback_row_still_gets_a_separator() {
         emu.handle_incoming_data(format!("row{i}\r\n").as_bytes());
     }
 
-    let rows = corpus_rows(&emu.internal.handler.search_corpus(0).chars);
+    let rows = corpus_rows(&emu.internal.handler.search_corpus(0));
     let total_rows = emu.internal.handler.buffer().rows().len();
     assert_eq!(
         rows.len(),
@@ -109,7 +111,7 @@ fn no_scrollback_means_no_leading_separator() {
     let _ = emu.set_win_size(10, 5, 8, 16);
     emu.handle_incoming_data(b"alpha\r\nbeta");
 
-    let rows = corpus_rows(&emu.internal.handler.search_corpus(0).chars);
+    let rows = corpus_rows(&emu.internal.handler.search_corpus(0));
     assert_eq!(rows[0], "alpha", "row 0 must be the first visible row");
     assert_eq!(rows[1], "beta");
 }
@@ -129,7 +131,7 @@ fn corpus_extent_matches_the_snapshot_and_advances_at_capacity() {
     let snap = emu.build_snapshot();
     assert_eq!(corpus.extent, snap.extent(), "corpus and snapshot agree");
     assert_eq!(
-        corpus_rows(&corpus.chars).len(),
+        corpus_rows(&corpus).len(),
         corpus.extent.total_rows,
         "corpus row count is the extent's row count"
     );
@@ -154,6 +156,6 @@ fn corpus_extent_matches_the_snapshot_and_advances_at_capacity() {
 
     // Corpus row i is buffer row `row_base + i`: the last row holds the cursor
     // line, and the one above it the final written line.
-    let rows = corpus_rows(&next.chars);
+    let rows = corpus_rows(&next);
     assert_eq!(rows[rows.len() - 2], "one more");
 }

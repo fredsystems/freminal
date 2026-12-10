@@ -42,13 +42,18 @@ fn cell_at(handler: &TerminalHandler, x: usize, y: usize) -> Cell {
     row.cells().get(x).expect("cell exists").clone()
 }
 
+/// The text of the cell at 0-based screen `(x, y)` of the active screen.
+fn text_at(handler: &TerminalHandler, x: usize, y: usize) -> String {
+    cell_at(handler, x, y).into_utf8(handler.buffer().clusters())
+}
+
 #[test]
 fn decrc_restores_the_saved_sgr_rendition() {
     let mut h = TerminalHandler::new(80, 24);
     feed(&mut h, "\x1b[1;31m\x1b7\x1b[0m\x1b8X");
 
     let cell = cell_at(&h, 0, 0);
-    assert_eq!(cell.into_utf8(), "X");
+    assert_eq!(cell.into_utf8(h.buffer().clusters()), "X");
     assert_eq!(cell.tag().font_weight, FontWeight::Bold);
     assert_eq!(cell.tag().colors.color, TerminalColor::Red);
 }
@@ -59,7 +64,7 @@ fn decrc_writes_over_earlier_text_with_the_restored_rendition() {
     feed(&mut h, "\x1b[1;31m\x1b7\x1b[0mA\x1b8B");
 
     let plain = cell_at(&h, 0, 0);
-    assert_eq!(plain.into_utf8(), "B");
+    assert_eq!(plain.into_utf8(h.buffer().clusters()), "B");
     assert_eq!(
         plain.tag().font_weight,
         FontWeight::Bold,
@@ -114,7 +119,11 @@ fn decrc_with_nothing_saved_homes_and_resets_sgr_and_charset() {
 
     feed(&mut h, "q");
     let cell = cell_at(&h, 0, 0);
-    assert_eq!(cell.into_utf8(), "q", "the charset is reset, not DEC line");
+    assert_eq!(
+        cell.into_utf8(h.buffer().clusters()),
+        "q",
+        "the charset is reset, not DEC line"
+    );
     assert_eq!(cell.tag().font_weight, FontWeight::Normal);
     assert_eq!(cell.tag().colors.color, TerminalColor::Default);
 }
@@ -156,7 +165,7 @@ fn mode_1049_round_trip_restores_the_sgr_saved_at_entry() {
 
     assert!(!h.is_alternate_screen());
     let cell = cell_at(&h, 0, 0);
-    assert_eq!(cell.into_utf8(), "Y");
+    assert_eq!(cell.into_utf8(h.buffer().clusters()), "Y");
     assert_eq!(cell.tag().font_weight, FontWeight::Bold);
 }
 
@@ -213,12 +222,8 @@ fn decrc_restores_pending_wrap_on_every_save_path() {
         feed(&mut h, "K");
 
         assert_eq!(pos(&h), (1, 1), "{label}: K wrapped to row 1");
-        assert_eq!(cell_at(&h, 0, 1).into_utf8(), "K", "{label}");
-        assert_eq!(
-            cell_at(&h, 9, 0).into_utf8(),
-            "j",
-            "{label}: j not overwritten"
-        );
+        assert_eq!(text_at(&h, 0, 1), "K", "{label}");
+        assert_eq!(text_at(&h, 9, 0), "j", "{label}: j not overwritten");
     }
 }
 
@@ -229,8 +234,8 @@ fn decrc_restores_pending_wrap_across_mode_1049() {
     feed(&mut h, "K");
 
     assert_eq!(pos(&h), (1, 1), "K wrapped after leaving 1049");
-    assert_eq!(cell_at(&h, 0, 1).into_utf8(), "K");
-    assert_eq!(cell_at(&h, 9, 0).into_utf8(), "j");
+    assert_eq!(text_at(&h, 0, 1), "K");
+    assert_eq!(text_at(&h, 9, 0), "j");
 }
 
 #[test]
@@ -247,7 +252,7 @@ fn decrc_without_pending_wrap_overwrites_the_last_column() {
         feed(&mut h, restore);
         feed(&mut h, "K");
 
-        assert_eq!(cell_at(&h, 9, 0).into_utf8(), "K", "{label}");
+        assert_eq!(text_at(&h, 9, 0), "K", "{label}");
         assert_eq!(pos(&h).1, 0, "{label}: no wrap");
     }
 }
@@ -262,12 +267,12 @@ fn decrc_after_a_narrowing_resize_keeps_pending_wrap_on_the_reflowed_cell() {
     // The saved 'j' reflowed to the last column of the second row, so the
     // cursor is still just past it (Ghostty `Screen.resize`).
     let row = pos(&h).1;
-    assert_eq!(cell_at(&h, 4, row).into_utf8(), "j");
+    assert_eq!(text_at(&h, 4, row), "j");
     assert_eq!(pos(&h).0, 5, "pending wrap at the new right edge");
 
     feed(&mut h, "K");
     assert_eq!(pos(&h).1, row + 1, "the print wrapped");
-    assert_eq!(cell_at(&h, 0, row + 1).into_utf8(), "K");
+    assert_eq!(text_at(&h, 0, row + 1), "K");
 }
 
 #[test]
@@ -279,7 +284,7 @@ fn decrc_after_a_widening_resize_continues_after_the_saved_character() {
 
     assert_eq!(pos(&h), (10, 0), "the column after 'j'");
     feed(&mut h, "K");
-    assert_eq!(cell_at(&h, 10, 0).into_utf8(), "K", "no wrap");
+    assert_eq!(text_at(&h, 10, 0), "K", "no wrap");
 }
 
 #[test]
@@ -291,7 +296,7 @@ fn mode_1049_leave_after_a_resize_restores_onto_the_saved_text() {
     }
     feed(&mut h, "\x1b[2;3H");
     let saved_row = pos(&h).1;
-    assert_eq!(cell_at(&h, 0, saved_row).into_utf8(), "r");
+    assert_eq!(text_at(&h, 0, saved_row), "r");
     feed(&mut h, "\x1b[?1049h");
     assert!(h.is_alternate_screen());
 
@@ -301,6 +306,6 @@ fn mode_1049_leave_after_a_resize_restores_onto_the_saved_text() {
     assert!(!h.is_alternate_screen());
     assert_eq!(pos(&h).0, 2);
     let row = pos(&h).1;
-    let text: String = (0..5).map(|x| cell_at(&h, x, row).into_utf8()).collect();
+    let text: String = (0..5).map(|x| text_at(&h, x, row)).collect();
     assert_eq!(text, "row 8", "the cursor is on the row it was saved on");
 }

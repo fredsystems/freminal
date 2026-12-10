@@ -17,6 +17,9 @@
 //! [`RowCacheEntry`] that bundles:
 //!
 //! - `chars`: flat per-row `TChar` sequence (wide-continuation cells skipped)
+//! - `wide_heads`: the indices in `chars` of the wide cells (two columns);
+//!   every other entry spans one column. Produced in the same loop, and empty
+//!   (so allocation-free) for a row with no wide cell
 //! - `tags`: per-row `FormatTag`s with row-relative offsets
 //! - `bytes`: UTF-8 byte buffer mirroring `chars`, used for byte-based URL
 //!   regex matching without per-row `String` allocation
@@ -26,7 +29,7 @@
 //!   auto-detected, with the canonical URL string ready to be spliced into
 //!   `FormatTag.url` at merge time
 //!
-//! All five fields are produced in a single pass over the row's cells. The
+//! All six fields are produced in a single pass over the row's cells. The
 //! merge step in [`Buffer::rows_as_tchars_and_tags_cached`] rebases tag
 //! offsets to global indices and splices auto-URL ranges into the merged
 //! `FormatTag` vec. When an existing `FormatTag.url` is already `Some(_)`
@@ -36,13 +39,27 @@
 use std::sync::Arc;
 
 use freminal_common::buffer_states::{
-    buffer_type::BufferType, format_tag::FormatTag, row_number::RowNumber, tchar::TChar, url::Url,
+    buffer_type::BufferType,
+    cluster_table::ClusterTable,
+    format_tag::FormatTag,
+    row_number::RowNumber,
+    tchar::TChar,
+    unicode_placeholder::{
+        PLACEHOLDER_LEAD_BYTE, PlaceholderCellInput, ResolvedPlaceholder, is_placeholder,
+        resolve_placeholder_row,
+    },
+    url::Url,
 };
 
-use crate::image_store::ImagePlacement;
+use crate::cell::Cell;
+use crate::placement_store::{
+    PlaceholderRun, PlacementInstance, PlacementSize, PlacementsGeneration, ResolvedPlacement,
+    RowClip,
+};
 use crate::row::{LineWidth, Row, RowJoin};
 use crate::url_detect;
 
+use super::images::resolved_touched_rows;
 use super::tags_same_format;
 use crate::buffer::Buffer;
 
@@ -69,26 +86,6 @@ pub struct AutoUrlRange {
     pub touches_row_end: bool,
 }
 
-/// One image-placement annotation captured at flatten time for a single
-/// cell within a row's flat character stream.
-///
-/// `char_index` is a post-continuation-skip index — aligned with the
-/// enclosing [`RowCacheEntry::chars`], not the row's raw column index — so
-/// it can be compared directly against another flatten's `RowImageCell`s
-/// without re-deriving the alignment. `placement` is the cell's full
-/// [`ImagePlacement`], compared field-for-field rather than reduced to
-/// `image_id`, so a change to any field (including `z_index`, which does
-/// not affect which pixels are sourced but does affect layering) is
-/// visible to the epoch comparison.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RowImageCell {
-    /// Character index into the row's `chars` (post-continuation-skip)
-    /// that this image placement occupies.
-    pub char_index: usize,
-    /// The full image placement stamped on that cell.
-    pub placement: ImagePlacement,
-}
-
 /// Per-row flatten cache entry.
 ///
 /// Produced by `Buffer::flatten_row` and consumed by
@@ -98,6 +95,14 @@ pub struct RowImageCell {
 pub struct RowCacheEntry {
     /// Flat per-row character sequence (wide-continuation cells skipped).
     pub chars: Vec<TChar>,
+    /// The indices in `chars` of the entries that are a wide head (two
+    /// columns), ascending. Every other entry is a narrow cell (one column), so
+    /// the common all-narrow row holds no allocation here, and the merge
+    /// expands this into the full per-entry column spans.
+    ///
+    /// A boxed slice rather than a `Vec`: it never grows after the flatten
+    /// that builds it, and it is two words in the entry instead of three.
+    pub wide_heads: Box<[usize]>,
     /// Per-row format tags with **row-relative** offsets into `chars`.
     pub tags: Vec<FormatTag>,
     /// UTF-8 byte representation of `chars`, used for byte-based URL regex
@@ -111,7 +116,10 @@ pub struct RowCacheEntry {
     pub byte_to_char: Vec<u32>,
     /// Auto-detected URL ranges (character indices). Empty when detection
     /// was disabled or no URLs were found.
-    pub auto_urls: Vec<AutoUrlRange>,
+    ///
+    /// A boxed slice for the same reason as `wide_heads`; it is empty (and
+    /// allocation-free) for nearly every row.
+    pub auto_urls: Box<[AutoUrlRange]>,
     /// Precomputed [`url_detect::row_tail_could_be_wrapped_scheme`] result
     /// for this row's `bytes`. Always `false` when detection was disabled.
     ///
@@ -138,45 +146,55 @@ pub struct RowCacheEntry {
     /// `set_cursor_line_width` marks the row dirty, so this is always
     /// refreshed in the same pass that rebuilds the rest of the entry.
     pub line_width: LineWidth,
-    /// The row's image placements, one entry per cell that carries
-    /// [`crate::cell::Cell::image_placement`], as of the flatten that built
-    /// this entry.
+    /// What the row holds for graphics, or `None` for the nearly-all rows that
+    /// hold none. See [`RowGraphics`].
     ///
-    /// Like `line_width` above, this contributes *nothing* to
-    /// the merged `chars`/`tags` output — [`Cell::image_cell`] stamps a
-    /// cell's *value* as `TChar::Space` under whatever tag is passed, so an
-    /// image placed over cells that already hold literal spaces under an
-    /// identical tag leaves `chars`/`tags` byte-identical. It is captured
-    /// purely so the per-row content epoch comparison at the merge output
-    /// can see an image-placement change, which alters what the row renders
-    /// as without altering a single character or tag. Without it the epoch
-    /// would under-report an image placed over (or cleared from)
-    /// already-blank cells — exactly the defect the image-placement
-    /// epoch tests pin.
+    /// Behind one pointer so the per-row cost of a row without graphics is a single
+    /// word: the cache holds an entry for every retained row, so its size is a
+    /// hot-path cost (see the size test).
+    graphics: Option<Box<RowGraphics>>,
+}
+
+/// The graphics-related parts of a [`RowCacheEntry`], present only for a row
+/// that has a Unicode placeholder cell.
+#[derive(Debug, Clone)]
+pub struct RowGraphics {
+    /// The row's Unicode placeholder cells with their omitted values
+    /// inherited, as of the flatten that built this entry.
     ///
-    /// Every `set_image_cell_at` / `place_image` / `place_image_at` /
-    /// `clear_image_placements_*` site in `images.rs` sets `row.dirty` and
-    /// clears the row's cache entry, so this is always refreshed in the same pass
-    /// that rebuilds the rest of the entry.
+    /// Resolved from the row's own cells only (the colours, combining marks and
+    /// the cell to the left), so it is a function of the row's content and
+    /// changes exactly when the row is rewritten, which already refreshes the
+    /// entry. Which virtual placement each cell names is *not* part of it: that
+    /// depends on the placement store and is looked up when runs are built.
     ///
-    /// [`Cell::image_cell`]: crate::cell::Cell::image_cell
-    pub images: Vec<RowImageCell>,
+    /// A boxed slice for the same reason as `wide_heads`; it is never empty
+    /// (a row without a placeholder has no `RowGraphics` at all).
+    pub placeholders: Box<[ResolvedPlaceholder]>,
 }
 
 impl RowCacheEntry {
     /// Create an empty cache entry. Used by `Default` and for test scaffolding.
     #[must_use]
-    pub const fn empty() -> Self {
+    pub fn empty() -> Self {
         Self {
             chars: Vec::new(),
+            wide_heads: Box::default(),
             tags: Vec::new(),
             bytes: Vec::new(),
             byte_to_char: Vec::new(),
-            auto_urls: Vec::new(),
+            auto_urls: Box::default(),
             tail_could_be_wrapped_scheme: false,
             line_width: LineWidth::Normal,
-            images: Vec::new(),
+            graphics: None,
         }
+    }
+
+    /// The row's resolved placeholder cells (see
+    /// `RowGraphics::placeholders`); empty for a row without any.
+    #[must_use]
+    pub fn placeholders(&self) -> &[ResolvedPlaceholder] {
+        self.graphics.as_ref().map_or(&[], |g| &g.placeholders)
     }
 }
 
@@ -184,6 +202,286 @@ impl Default for RowCacheEntry {
     fn default() -> Self {
         Self::empty()
     }
+}
+
+/// One placement's contribution to the render basis of a window row: every
+/// field that changes where or how the placement draws on that row.
+///
+/// `revision` already moves whenever the placement is inserted or updated, so
+/// the rest of the fields can only differ when the placement was replaced or
+/// moved; they are carried anyway so the comparison does not depend on the
+/// store's revision discipline alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlacementMark {
+    /// A placement of the store covering the row.
+    Placement {
+        instance: PlacementInstance,
+        revision: PlacementsGeneration,
+        origin_row: RowNumber,
+        origin_col: i64,
+        size: PlacementSize,
+        clip: RowClip,
+    },
+    /// A run of Unicode placeholder cells on the row.
+    ///
+    /// Carries what the run draws with and nothing about where the row is: the
+    /// virtual placement (its instance and size, so re-registering it with
+    /// another size, removing it or creating it changes the row's marks), and
+    /// the cells it covers with the tiles they show. The image id and the
+    /// tiles come from the row's text, which already moves the epoch when it
+    /// changes.
+    Run {
+        virtual_instance: PlacementInstance,
+        virtual_size: (u32, u32),
+        tile_row: u32,
+        tile_col: u32,
+        origin_col: u32,
+        len: u32,
+    },
+}
+
+impl PlacementMark {
+    const fn of(placement: &ResolvedPlacement) -> Self {
+        Self::Placement {
+            instance: placement.instance,
+            revision: placement.revision,
+            origin_row: placement.origin_row,
+            origin_col: placement.origin_col,
+            size: placement.size,
+            clip: placement.clip,
+        }
+    }
+
+    const fn of_run(run: &PlaceholderRun) -> Self {
+        Self::Run {
+            virtual_instance: run.virtual_instance,
+            virtual_size: run.virtual_size,
+            tile_row: run.tile_row,
+            tile_col: run.tile_col,
+            origin_col: run.origin_col,
+            len: run.len,
+        }
+    }
+}
+
+/// The placement marks of each row of a flatten window, one `Vec` per row.
+///
+/// Empty (no outer allocation at all) when no placement touches the window, so
+/// a terminal without images pays nothing for carrying it; an absent row and an
+/// empty one compare equal (see [`RowRenderBasis::marks`]).
+type RowPlacementMarks = Vec<Vec<PlacementMark>>;
+
+/// What a merge knows about the placements: the store generation the marks were
+/// built from, and the marks themselves.
+struct PlacementBasis {
+    generation: PlacementsGeneration,
+    marks: RowPlacementMarks,
+}
+
+impl PlacementBasis {
+    /// Whether `cached` (the previous merge, if any) was built from the same
+    /// placement store contents as this basis.
+    fn unchanged_since(&self, cached: Option<&MergeCache>) -> bool {
+        cached.is_some_and(|cached| cached.placements_generation == self.generation)
+    }
+}
+
+/// The window a merge covers and the placement state it was built against.
+///
+/// Bundles the window fingerprint with the placement basis so the merge entry
+/// points take one argument for "what this merge is for".
+struct MergeWindow {
+    fp: MergeWindowFp,
+    placements: PlacementBasis,
+}
+
+/// The marks of every row of the window `[window_start, window_start +
+/// window_rows)` that `placements` cover.
+///
+/// A placement marks every row of its extent ([`resolved_touched_rows`]: the rows
+/// it still shows after its clip, plus the spill row below for a non-zero
+/// sub-cell `y` offset), the same extent the snapshot's placement list uses.
+/// Placements are visited in creation order,
+/// so the marks of one row are in creation order too, which is what makes two
+/// computations of the same state compare equal. The placeholder runs of the
+/// window come first within a row, in the order `runs` lists them (left to
+/// right): every run marks its own row, so a change to the virtual placement a
+/// run names changes exactly the rows holding such runs.
+fn placement_marks(
+    placements: &[ResolvedPlacement],
+    runs: &[PlaceholderRun],
+    window_start: RowNumber,
+    window_rows: usize,
+) -> RowPlacementMarks {
+    let mut marks: RowPlacementMarks = Vec::new();
+    if window_rows == 0 {
+        return marks;
+    }
+    for run in runs {
+        if run.origin_row.is_alternate() != window_start.is_alternate() {
+            continue;
+        }
+        let Some(position) = run.origin_row.rows_after(window_start) else {
+            continue;
+        };
+        if position >= window_rows {
+            continue;
+        }
+        if marks.is_empty() {
+            marks.resize_with(window_rows, Vec::new);
+        }
+        if let Some(row_marks) = marks.get_mut(position) {
+            row_marks.push(PlacementMark::of_run(run));
+        }
+    }
+    for placement in placements {
+        let Some((first, last)) = resolved_touched_rows(placement) else {
+            continue;
+        };
+        if first.is_alternate() != window_start.is_alternate() {
+            continue;
+        }
+        // `None`: the placement ends above the window.
+        let Some(last_position) = last.rows_after(window_start) else {
+            continue;
+        };
+        // `None` for the first row: it is above the window, so start at its top.
+        let first_position = first.rows_after(window_start).unwrap_or(0);
+        if first_position >= window_rows {
+            continue;
+        }
+        if marks.is_empty() {
+            marks.resize_with(window_rows, Vec::new);
+        }
+        let mark = PlacementMark::of(placement);
+        let end = last_position.min(window_rows - 1);
+        for row_marks in marks.iter_mut().take(end + 1).skip(first_position) {
+            row_marks.push(mark);
+        }
+    }
+    marks
+}
+
+impl RowGraphics {
+    /// The graphics of a row with these placeholders, or `None` when it has
+    /// none.
+    fn of(placeholders: Box<[ResolvedPlaceholder]>) -> Option<Box<Self>> {
+        (!placeholders.is_empty()).then(|| Box::new(Self { placeholders }))
+    }
+}
+
+/// A Unicode placeholder cell of a row: its column, its text and its format.
+type PlaceholderCell<'a> = (usize, TChar, &'a FormatTag);
+
+/// Whether `text` is a cell whose cluster starts with U+10EEEE.
+///
+/// U+10EEEE is four UTF-8 bytes, so only an inline `Utf8` cell or a `Cluster`
+/// can hold it: every other variant answers without looking at its bytes, and
+/// an inline cell whose first byte is not `0xF4` answers without building a
+/// slice. This runs once per cell of every re-flattened row.
+#[inline]
+fn is_placeholder_cell(text: &TChar, clusters: &ClusterTable) -> bool {
+    match text {
+        TChar::Utf8(buf, len) => {
+            buf[0] == PLACEHOLDER_LEAD_BYTE && is_placeholder(&buf[..usize::from(*len)])
+        }
+        TChar::Cluster(_) => is_placeholder(text.as_bytes_with(clusters)),
+        TChar::Ascii(_) | TChar::Space | TChar::NewLine => false,
+    }
+}
+
+/// Resolve the placeholder cells of one row, left to right.
+///
+/// Empty (without allocating) when the row has none, which is nearly always.
+fn resolve_placeholder_cells(
+    cells: &[PlaceholderCell<'_>],
+    clusters: &ClusterTable,
+) -> Box<[ResolvedPlaceholder]> {
+    if cells.is_empty() {
+        return Box::default();
+    }
+    resolve_placeholder_row(cells.iter().map(|(col, text, tag)| {
+        let input = std::str::from_utf8(text.as_bytes_with(clusters))
+            .ok()
+            .map(|text| PlaceholderCellInput {
+                text,
+                fg: &tag.colors.color,
+                underline: &tag.colors.underline_color,
+            });
+        (*col, input)
+    }))
+    .into_boxed_slice()
+}
+
+/// The resolved placeholder cells of the stored cells `cells`, given as each
+/// cell's column, text and format in column order, wide-glyph continuation
+/// fillers already left out.
+///
+/// The one definition of which cells are placeholders ([`is_placeholder_cell`])
+/// and of how they resolve ([`resolve_placeholder_cells`]), for a row read from
+/// its cells and for a compact row read in place. Generic over the iterator, so
+/// each reader is compiled to its own loop, and the only allocation is the
+/// list of placeholder cells (none for a row without any).
+fn placeholders_of_cells<'a>(
+    cells: impl Iterator<Item = (usize, &'a TChar, &'a FormatTag)>,
+    clusters: &ClusterTable,
+) -> Box<[ResolvedPlaceholder]> {
+    let placeholders: Vec<PlaceholderCell<'a>> = cells
+        .filter(|(_, text, _)| is_placeholder_cell(text, clusters))
+        .map(|(col, text, tag)| (col, *text, tag))
+        .collect();
+    resolve_placeholder_cells(&placeholders, clusters)
+}
+
+/// The resolved placeholder cells of `row`, computed from its cells.
+///
+/// What `Buffer::flatten_row` stores in `RowCacheEntry::placeholders`, for a
+/// reader that has no up-to-date cache entry for the row. A compact row is read
+/// in place ([`crate::compact_row::CompactRow::cells`]), so the row stays
+/// compact and gains no decompaction: reading every row of a buffer's
+/// scrollback this way costs no more memory than the compact rows already use.
+pub(in crate::buffer) fn row_placeholders(
+    row: &Row,
+    clusters: &ClusterTable,
+) -> Box<[ResolvedPlaceholder]> {
+    if let Some(compact) = row.as_compact() {
+        return placeholders_of_cells(
+            compact
+                .cells()
+                .filter(|cell| !cell.is_continuation())
+                .map(|cell| (cell.col, cell.text, cell.tag)),
+            clusters,
+        );
+    }
+    placeholders_of_cells(
+        row.cells()
+            .iter()
+            .enumerate()
+            .filter(|(_, cell)| !cell.is_continuation())
+            .map(|(col, cell)| (col, cell.tchar(), cell.tag())),
+        clusters,
+    )
+}
+
+/// The marks of window row `row`; none for a row past the end of `marks`, which
+/// is how a window no placement touches is stored.
+fn marks_of_row(marks: &RowPlacementMarks, row: usize) -> &[PlacementMark] {
+    marks.get(row).map_or(&[], Vec::as_slice)
+}
+
+/// The first window row below `limit` whose marks differ between `previous`
+/// and `next`, or `limit` when none does.
+fn first_changed_marks(
+    previous: &RowPlacementMarks,
+    next: &RowPlacementMarks,
+    limit: usize,
+) -> usize {
+    if previous.is_empty() && next.is_empty() {
+        return limit;
+    }
+    (0..limit)
+        .find(|&row| marks_of_row(previous, row) != marks_of_row(next, row))
+        .unwrap_or(limit)
 }
 
 /// Identifies which flatten "window" a cached merge was built from.
@@ -292,6 +590,10 @@ pub(in crate::buffer) struct MergeCache {
     fp: MergeWindowFp,
     /// The full merged character stream for the window.
     chars: Arc<Vec<TChar>>,
+    /// The column span of each entry in `chars`, index for index: the
+    /// per-row `widths` merged exactly like `chars`, with `0` for each
+    /// `TChar::NewLine` separator.
+    widths: Arc<Vec<u8>>,
     /// The full merged, globally-rebased, coalesced format tags.
     tags: Arc<Vec<FormatTag>>,
     /// `row_offsets[r]` is the flat index into `chars` where row `r`
@@ -308,7 +610,7 @@ pub(in crate::buffer) struct MergeCache {
     /// [`Buffer::row_epochs_for_merge`] for the comparison basis and
     /// [`super::Buffer::row_epoch_counter`] for why the stamps are
     /// monotonic rather than hashed.
-    row_epochs: Arc<Vec<u64>>,
+    row_epochs: Arc<[u64]>,
     /// The [`LineWidth`] each row in this merge was rendered at, one entry
     /// per entry in `row_offsets`.
     ///
@@ -318,17 +620,33 @@ pub(in crate::buffer) struct MergeCache {
     /// to compare the new one against. Never handed out, so unlike the four
     /// result vectors it needs no `Arc`.
     row_line_widths: Vec<LineWidth>,
-    /// The image placements each row in this merge was rendered with, one
-    /// entry per entry in `row_offsets`.
+    /// The placement marks each row in this merge was rendered with, one entry
+    /// per entry in `row_offsets` (or no entries at all when no placement
+    /// touched the window).
     ///
-    /// The image-placement counterpart to `row_line_widths` above: retained
-    /// solely as the previous-frame half of the epoch comparison. An image
-    /// placement changes what a row renders as without appearing in
-    /// `chars`/`tags` at all (`Cell::image_cell` stamps the cell's value as
-    /// plain `TChar::Space`), so without keeping the old value there is
-    /// nothing to compare the new one against. Plain `Vec`, not `Arc` —
-    /// like `row_line_widths` it is never handed out.
-    row_images: Vec<Vec<RowImageCell>>,
+    /// The placement-store counterpart to `row_line_widths`: the previous-frame
+    /// half of the epoch comparison, derived per merge from the resolved placement
+    /// list and deliberately not part of the per-row cache entries, because a
+    /// placement change dirties no row.
+    row_placements: RowPlacementMarks,
+    /// The [`PlacementStore`](crate::placement_store::PlacementStore) generation
+    /// `row_placements` was built from. A store whose generation differs has
+    /// changed since this merge, which makes the window dirty even when no
+    /// cell is.
+    placements_generation: PlacementsGeneration,
+}
+
+impl MergeCache {
+    /// This merge's five result vectors as borrowed slices.
+    fn as_slices(&self) -> MergedSlices<'_> {
+        (
+            &self.chars,
+            &self.tags,
+            &self.row_offsets,
+            &self.url_tag_indices,
+            &self.widths,
+        )
+    }
 }
 
 /// One merge output's per-row rendered content, as the epoch comparison sees
@@ -342,6 +660,7 @@ pub(in crate::buffer) struct MergeCache {
 #[derive(Clone, Copy)]
 struct MergedWindow<'a> {
     chars: &'a [TChar],
+    widths: &'a [u8],
     tags: &'a [FormatTag],
     row_offsets: &'a [usize],
 }
@@ -351,6 +670,7 @@ impl<'a> MergedWindow<'a> {
     fn from_cache(cached: &'a MergeCache) -> Self {
         Self {
             chars: &cached.chars,
+            widths: &cached.widths,
             tags: &cached.tags,
             row_offsets: &cached.row_offsets,
         }
@@ -431,21 +751,26 @@ impl<'a> MergedWindow<'a> {
 }
 
 /// The full comparison basis for one window row: its rendered characters,
-/// its rendered tags, its [`LineWidth`], and its image placements.
+/// its rendered tags, its [`LineWidth`], and the placements that cover it.
 ///
-/// `line_width` and `images` are carried separately because they are the
-/// parts of "what this row renders as" that never appear in `chars`/`tags`
-/// — `Cell::image_cell` stamps an image cell's *value* as plain
-/// `TChar::Space`, so an image placement change is invisible to `chars`
-/// and `tags` alike.
+/// `line_width` and `placements` are carried separately because they are the
+/// parts of "what this row renders as" that never appear in `chars`/`tags`: a
+/// placement is held only by the placement store, so a change to it is
+/// invisible to the cells.
 #[derive(Clone, Copy)]
 struct RowRenderBasis<'a> {
     window: MergedWindow<'a>,
     line_widths: &'a [LineWidth],
-    images: &'a [Vec<RowImageCell>],
+    placements: &'a [Vec<PlacementMark>],
 }
 
 impl RowRenderBasis<'_> {
+    /// The placement marks of window row `row`; none for a row past the end of
+    /// `placements`, which is how a window no placement touches is stored.
+    fn marks(&self, row: usize) -> &[PlacementMark] {
+        self.placements.get(row).map_or(&[], Vec::as_slice)
+    }
+
     /// Does window row `row` render identically in `self` and `other`?
     ///
     /// Returning `false` when they are in fact identical is harmless (an
@@ -463,13 +788,19 @@ impl RowRenderBasis<'_> {
             return false;
         }
 
-        if self.images.get(row) != other.images.get(row) {
+        if self.marks(row) != other.marks(row) {
             return false;
         }
 
         let a_chars = self.window.chars.get(a_start..a_end).unwrap_or(&[]);
         let b_chars = other.window.chars.get(b_start..b_end).unwrap_or(&[]);
         if a_chars != b_chars {
+            return false;
+        }
+
+        let a_widths = self.window.widths.get(a_start..a_end).unwrap_or(&[]);
+        let b_widths = other.window.widths.get(b_start..b_end).unwrap_or(&[]);
+        if a_widths != b_widths {
             return false;
         }
 
@@ -489,27 +820,43 @@ impl RowRenderBasis<'_> {
     }
 }
 
-/// Owned `(chars, tags, row_offsets, url_tag_indices)`.
+/// Owned `(chars, tags, row_offsets, url_tag_indices, widths)`.
 ///
 /// The shape a merge produces before it is `Arc`-wrapped and installed as a
 /// [`MergeCache`]. Named purely to satisfy `clippy::type_complexity` where it
-/// appears as a parameter; carries no semantics beyond the four-tuple.
-type FlattenVectors = (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>);
+/// appears as a parameter; carries no semantics beyond the five-tuple. `widths`
+/// is parallel to `chars`.
+type FlattenVectors = (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>, Vec<u8>);
 
-/// `Arc`-wrapped `(chars, tags, row_offsets, url_tag_indices)`.
+/// Borrowed `(chars, tags, row_offsets, url_tag_indices, widths)`.
+///
+/// The slice view of a merge that the debug oracle compares against. Named
+/// purely to satisfy `clippy::type_complexity`.
+type MergedSlices<'a> = (
+    &'a [TChar],
+    &'a [FormatTag],
+    &'a [usize],
+    &'a [usize],
+    &'a [u8],
+);
+
+/// `Arc`-wrapped `(chars, tags, row_offsets, url_tag_indices, widths)`.
 ///
 /// The shape `MergeCache` stores and
 /// `Buffer::rows_as_tchars_and_tags_incremental` /
 /// [`Buffer::visible_as_tchars_and_tags_extended_arc`] return. Factored into
 /// a named alias purely to satisfy `clippy::type_complexity`; carries no
-/// additional semantics beyond the four-tuple it names. `pub` (not `pub(in
-/// crate::buffer)`) because it appears in the return type of the `pub`
+/// additional semantics beyond the five-tuple it names. `widths` holds the
+/// column span of each entry of `chars`, index for index (`0` for a
+/// `TChar::NewLine` separator). `pub` (not `pub(in crate::buffer)`) because
+/// it appears in the return type of the `pub`
 /// [`Buffer::visible_as_tchars_and_tags_extended_arc`].
 pub type ArcFlattenResult = (
     Arc<Vec<TChar>>,
     Arc<Vec<FormatTag>>,
     Arc<Vec<usize>>,
     Arc<Vec<usize>>,
+    Arc<Vec<u8>>,
 );
 
 impl Buffer {
@@ -583,7 +930,7 @@ impl Buffer {
         scroll_offset: usize,
         extra_rows: usize,
     ) -> (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>) {
-        let (chars, tags, row_offsets, url_tag_indices) =
+        let (chars, tags, row_offsets, url_tag_indices, _widths) =
             self.visible_as_tchars_and_tags_extended_arc(scroll_offset, extra_rows);
         (
             Self::unwrap_or_clone(chars),
@@ -638,7 +985,10 @@ impl Buffer {
         // compressed (the common live-view case).
         self.ensure_decompressed(visible_start..visible_end);
         let auto_detect = self.auto_detect_urls;
-        let fp = self.merge_window_fp(visible_start, visible_end);
+        let window = MergeWindow {
+            fp: self.merge_window_fp(visible_start, visible_end),
+            placements: self.placement_basis(visible_start, visible_end),
+        };
 
         let (rows, cache, _) = self.rows.split_mut();
         let rows_slice = &mut rows[visible_start..visible_end];
@@ -649,11 +999,56 @@ impl Buffer {
         Self::rows_as_tchars_and_tags_incremental(
             rows_slice,
             cache_slice,
+            &self.clusters,
             auto_detect,
-            fp,
+            window,
             merge_cache,
             epoch_counter,
         )
+    }
+
+    /// The placement marks of the flatten window spanning retained row indices
+    /// `[start, end)`, with the store generation they come from.
+    ///
+    /// Resolves the store's placements afresh, through the same
+    /// `Buffer::resolve_placements` the snapshot's placement list uses, and
+    /// builds the window's placeholder runs through the same
+    /// `Buffer::placeholder_runs_for` the snapshot's runs come from, so the
+    /// marks and what the snapshot carries cannot disagree. A merge only runs
+    /// when something in the window changed, and a store with neither
+    /// placements nor virtual placements (the common case) is not consulted at
+    /// all.
+    fn placement_basis(&self, start: usize, end: usize) -> PlacementBasis {
+        let generation = self.placements.generation();
+        if self.placements.is_empty() && !self.has_virtual_placements() {
+            return PlacementBasis {
+                generation,
+                marks: Vec::new(),
+            };
+        }
+        let runs = self.placeholder_runs_for(start..end);
+        let resolved = self.resolve_placements(&runs);
+        PlacementBasis {
+            generation,
+            marks: placement_marks(
+                &resolved,
+                &runs,
+                self.rows.number_of(start),
+                end.saturating_sub(start),
+            ),
+        }
+    }
+
+    /// Whether the placement store has changed since the cached merge was
+    /// built, which makes the visible window dirty even when no cell is: a
+    /// placement can change what a row renders without touching its cells.
+    ///
+    /// `false` when there is no cached merge: with none, the next flatten
+    /// re-stamps every row regardless.
+    pub(in crate::buffer) fn placements_changed_since_merge(&self) -> bool {
+        self.merge_cache
+            .as_ref()
+            .is_some_and(|cached| cached.placements_generation != self.placements.generation())
     }
 
     /// Flatten the **normal** visible window (`extra_rows ==
@@ -711,6 +1106,22 @@ impl Buffer {
         &mut self,
         scroll_offset: usize,
     ) -> (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>) {
+        let (chars, tags, row_offsets, url_tag_indices, _widths) =
+            self.visible_as_tchars_tags_widths_full_merge(scroll_offset);
+        (chars, tags, row_offsets, url_tag_indices)
+    }
+
+    /// Like [`Self::visible_as_tchars_and_tags_full_merge`] but also returns
+    /// the per-entry column spans: `widths[i]` is the number of columns
+    /// `chars[i]` occupies (1 or 2), and `0` at each `TChar::NewLine`.
+    ///
+    /// The returned vectors are plain owned copies of a full merge, parallel
+    /// to one another exactly as the cached flatten's are.
+    #[must_use]
+    pub fn visible_as_tchars_tags_widths_full_merge(
+        &mut self,
+        scroll_offset: usize,
+    ) -> FlattenVectors {
         let (visible_start, visible_end) = self.visible_window_bounds(scroll_offset, 0);
         // Mirrors the decompress-before-read step in
         // `visible_as_tchars_and_tags_extended_arc` — a nonzero
@@ -719,11 +1130,14 @@ impl Buffer {
         self.ensure_decompressed(visible_start..visible_end);
         let auto_detect = self.auto_detect_urls;
         let (rows, cache, _) = self.rows.split_mut();
-        Self::rows_as_tchars_and_tags_cached(
-            &mut rows[visible_start..visible_end],
-            &mut cache[visible_start..visible_end],
-            auto_detect,
-        )
+        let (chars, tags, row_offsets, url_tag_indices, widths) =
+            Self::rows_as_tchars_and_tags_cached(
+                &mut rows[visible_start..visible_end],
+                &mut cache[visible_start..visible_end],
+                &self.clusters,
+                auto_detect,
+            );
+        (chars, tags, row_offsets, url_tag_indices, widths)
     }
 
     /// The per-row content epoch for each row in the visible
@@ -733,8 +1147,8 @@ impl Buffer {
     /// position `r` changed since the previous flatten of the same window —
     /// where "rendered content" means the merged characters, the merged
     /// format tags (compared row-relative, so a length change earlier in the
-    /// window does not alias), the row's [`LineWidth`], and the row's image
-    /// placements (an image placement can change what a row
+    /// window does not alias), the row's [`LineWidth`], and the row's
+    /// placements (a placement can change what a row
     /// renders as without appearing in the merged characters or tags at
     /// all). A row that was *written to* with identical bytes does **not**
     /// change its epoch; that distinction is the entire point, because
@@ -756,14 +1170,16 @@ impl Buffer {
     /// [`Self::visible_as_tchars_and_tags_extended_arc`] for the same window,
     /// so the fallback is a safety net rather than the common case.
     #[must_use]
-    pub fn visible_row_epochs(&mut self, scroll_offset: usize, extra_rows: usize) -> Vec<u64> {
+    pub fn visible_row_epochs(&mut self, scroll_offset: usize, extra_rows: usize) -> Arc<[u64]> {
         let (visible_start, visible_end) = self.visible_window_bounds(scroll_offset, extra_rows);
         let fp = self.merge_window_fp(visible_start, visible_end);
 
         if let Some(cached) = self.merge_cache.as_ref()
             && cached.fp == fp
         {
-            return (*cached.row_epochs).clone();
+            // The cache already holds the epochs as a shared slice, so the
+            // snapshot's copy is a refcount bump, not an allocation.
+            return Arc::clone(&cached.row_epochs);
         }
 
         let counter = &mut self.row_epoch_counter;
@@ -810,21 +1226,6 @@ impl Buffer {
             .iter()
             .flatten()
             .map(|entry| entry.line_width)
-            .collect()
-    }
-
-    /// The image placements of each populated row cache entry, in window
-    /// order.
-    ///
-    /// Aligned with `row_offsets`: [`Self::merge_rows_range`] pushes a
-    /// `row_offsets` entry only for `Some` cache entries, and this skips
-    /// `None` entries for the same reason, so index `r` refers to the same
-    /// row in both.
-    fn collect_row_images(cache: &[Option<RowCacheEntry>]) -> Vec<Vec<RowImageCell>> {
-        cache
-            .iter()
-            .flatten()
-            .map(|entry| entry.images.clone())
             .collect()
     }
 
@@ -908,7 +1309,7 @@ impl Buffer {
 
     #[cfg(not(debug_assertions))]
     #[inline]
-    fn debug_verify_epochs(
+    const fn debug_verify_epochs(
         _previous: Option<(RowRenderBasis<'_>, &[u64])>,
         _next: RowRenderBasis<'_>,
         _epochs: &[u64],
@@ -951,11 +1352,13 @@ impl Buffer {
     fn rows_as_tchars_and_tags_incremental(
         rows: &mut [Row],
         cache: &mut [Option<RowCacheEntry>],
+        clusters: &ClusterTable,
         auto_detect: bool,
-        fp: MergeWindowFp,
+        window: MergeWindow,
         merge_cache: &mut Option<MergeCache>,
         epoch_counter: &mut u64,
     ) -> ArcFlattenResult {
+        let fp = window.fp;
         // `reuse_available` is the promise, checked BEFORE Step 1 runs, that
         // IF a usable incremental boundary comes out of this call, its
         // reused prefix will come from a merge that is still valid for this
@@ -968,37 +1371,43 @@ impl Buffer {
             .map(MergedWindow::from_cache);
         let reuse_available = previous.is_some();
 
-        let (refined_auto_urls, merge_floor) =
-            Self::refresh_row_cache_and_refine_wrapped_urls(rows, cache, auto_detect, previous);
+        let (refined_auto_urls, merge_floor) = Self::refresh_row_cache_and_refine_wrapped_urls(
+            rows,
+            cache,
+            clusters,
+            auto_detect,
+            previous,
+        );
 
-        let refined_min_row = refined_auto_urls.first().map(|(idx, _)| *idx);
-        let boundary = match (merge_floor, refined_min_row) {
+        let boundary = match (merge_floor, refined_auto_urls.first().map(|(idx, _)| *idx)) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) | (None, Some(a)) => Some(a),
             (None, None) => None,
         };
 
-        // ── No-op fast path: `reuse_available` held, and nothing in the
-        // window needed rebuilding this call — the previous merge is still
+        // A change to the placements dirties no row, yet it changes the
+        // per-row render basis, so the previous merge is not reusable verbatim.
+        let placements_unchanged = window.placements.unchanged_since(merge_cache.as_ref());
+
+        // ── No-op fast path: `reuse_available` held, nothing in the
+        // window needed rebuilding this call, and the placements did not
+        // change — the previous merge is still
         // exactly correct, verbatim. (Every group's redetection was
         // legitimately skipped: with `boundary` absent, every group in the
         // window has zero rebuilt rows, so `reuse_available`'s promise that
         // skipped groups are "entirely before the boundary" holds trivially
         // — there IS no non-reused tail at all.)
         if reuse_available
+            && placements_unchanged
             && boundary.is_none()
             && let Some(cached) = merge_cache.as_ref()
         {
             Self::debug_verify_against_oracle(
                 rows,
                 cache,
+                clusters,
                 auto_detect,
-                (
-                    &cached.chars,
-                    &cached.tags,
-                    &cached.row_offsets,
-                    &cached.url_tag_indices,
-                ),
+                cached.as_slices(),
                 "no-op incremental merge",
             );
             // Nothing in the window was rebuilt and the window
@@ -1014,6 +1423,7 @@ impl Buffer {
                 Arc::clone(&cached.tags),
                 Arc::clone(&cached.row_offsets),
                 Arc::clone(&cached.url_tag_indices),
+                Arc::clone(&cached.widths),
             );
         }
 
@@ -1030,7 +1440,7 @@ impl Buffer {
             && boundary <= cached.row_offsets.len()
             && boundary < cache.len()
         {
-            let (mut chars, mut tags, mut row_offsets) =
+            let (mut chars, mut widths, mut tags, mut row_offsets) =
                 Self::build_reused_prefix(cached, boundary);
 
             Self::merge_rows_range(
@@ -1038,6 +1448,7 @@ impl Buffer {
                 &refined_auto_urls,
                 boundary,
                 &mut chars,
+                &mut widths,
                 &mut tags,
                 &mut row_offsets,
             );
@@ -1054,8 +1465,9 @@ impl Buffer {
             Self::debug_verify_against_oracle(
                 rows,
                 cache,
+                clusters,
                 auto_detect,
-                (&chars, &tags, &row_offsets, &url_tag_indices),
+                (&chars, &tags, &row_offsets, &url_tag_indices, &widths),
                 "incremental fast-path merge",
             );
 
@@ -1065,8 +1477,8 @@ impl Buffer {
             return Self::store_merge(
                 merge_cache,
                 cache,
-                fp,
-                (chars, tags, row_offsets, url_tag_indices),
+                window,
+                (chars, tags, row_offsets, url_tag_indices, widths),
                 boundary,
                 epoch_counter,
                 "incremental fast-path merge",
@@ -1086,7 +1498,14 @@ impl Buffer {
         // `reuse_available` was already `false`, `refined_auto_urls` is
         // already fully (ungated) correct and reused as-is.
         let full_refined_auto_urls = if reuse_available {
-            Self::refresh_row_cache_and_refine_wrapped_urls(rows, cache, auto_detect, None).0
+            Self::refresh_row_cache_and_refine_wrapped_urls(
+                rows,
+                cache,
+                clusters,
+                auto_detect,
+                None,
+            )
+            .0
         } else {
             refined_auto_urls
         };
@@ -1098,7 +1517,7 @@ impl Buffer {
         Self::store_merge(
             merge_cache,
             cache,
-            fp,
+            window,
             merged,
             0,
             epoch_counter,
@@ -1134,33 +1553,51 @@ impl Buffer {
     fn store_merge(
         merge_cache: &mut Option<MergeCache>,
         cache: &[Option<RowCacheEntry>],
-        fp: MergeWindowFp,
+        window: MergeWindow,
         merged: FlattenVectors,
         carried_prefix: usize,
         epoch_counter: &mut u64,
         context: &str,
     ) -> ArcFlattenResult {
-        let (chars, tags, row_offsets, url_tag_indices) = merged;
+        let (chars, tags, row_offsets, url_tag_indices, widths) = merged;
+        let MergeWindow { fp, placements } = window;
+
+        // The reused prefix is byte-identical in its merged output, but a
+        // placement change reaches rows the merge never re-read, so the
+        // prefix's epochs may only be carried by comparison in that case.
+        let carried_prefix = if placements.unchanged_since(merge_cache.as_ref()) {
+            carried_prefix
+        } else {
+            0
+        };
+        // A row's marks can also change while its text and the store do not:
+        // a placement relative to a virtual placement is positioned from the
+        // placeholder text of other rows, so editing one row can move the marks
+        // of rows before it. Only rows whose marks are unchanged keep their
+        // epoch for free.
+        let carried_prefix = merge_cache.as_ref().map_or(carried_prefix, |cached| {
+            first_changed_marks(&cached.row_placements, &placements.marks, carried_prefix)
+        });
 
         let row_line_widths = Self::collect_row_line_widths(cache);
-        let row_images = Self::collect_row_images(cache);
         let next_basis = RowRenderBasis {
             window: MergedWindow {
                 chars: &chars,
+                widths: &widths,
                 tags: &tags,
                 row_offsets: &row_offsets,
             },
             line_widths: &row_line_widths,
-            images: &row_images,
+            placements: &placements.marks,
         };
         let previous_basis = merge_cache.as_ref().map(|cached| {
             (
                 RowRenderBasis {
                     window: MergedWindow::from_cache(cached),
                     line_widths: &cached.row_line_widths,
-                    images: &cached.row_images,
+                    placements: &cached.row_placements,
                 },
-                cached.row_epochs.as_slice(),
+                &cached.row_epochs[..],
             )
         });
         let row_epochs =
@@ -1168,6 +1605,7 @@ impl Buffer {
         Self::debug_verify_epochs(previous_basis, next_basis, &row_epochs, context);
 
         let chars = Arc::new(chars);
+        let widths = Arc::new(widths);
         let tags = Arc::new(tags);
         let row_offsets = Arc::new(row_offsets);
         let url_tag_indices = Arc::new(url_tag_indices);
@@ -1175,14 +1613,16 @@ impl Buffer {
         *merge_cache = Some(MergeCache {
             fp,
             chars: Arc::clone(&chars),
+            widths: Arc::clone(&widths),
             tags: Arc::clone(&tags),
             row_offsets: Arc::clone(&row_offsets),
             url_tag_indices: Arc::clone(&url_tag_indices),
-            row_epochs: Arc::new(row_epochs),
+            row_epochs: Arc::from(row_epochs),
             row_line_widths,
-            row_images,
+            placements_generation: placements.generation,
+            row_placements: placements.marks,
         });
-        (chars, tags, row_offsets, url_tag_indices)
+        (chars, tags, row_offsets, url_tag_indices, widths)
     }
 
     /// Debug-only cross-check: recompute the full-merge oracle from scratch
@@ -1207,12 +1647,18 @@ impl Buffer {
     fn debug_verify_against_oracle(
         rows: &mut [Row],
         cache: &mut [Option<RowCacheEntry>],
+        clusters: &ClusterTable,
         auto_detect: bool,
-        actual: (&[TChar], &[FormatTag], &[usize], &[usize]),
+        actual: MergedSlices<'_>,
         context: &str,
     ) {
-        let (oracle_refined, _) =
-            Self::refresh_row_cache_and_refine_wrapped_urls(rows, cache, auto_detect, None);
+        let (oracle_refined, _) = Self::refresh_row_cache_and_refine_wrapped_urls(
+            rows,
+            cache,
+            clusters,
+            auto_detect,
+            None,
+        );
         let oracle = Self::merge_row_caches_full(cache, &oracle_refined);
         assert_eq!(
             actual,
@@ -1220,7 +1666,8 @@ impl Buffer {
                 oracle.0.as_slice(),
                 oracle.1.as_slice(),
                 oracle.2.as_slice(),
-                oracle.3.as_slice()
+                oracle.3.as_slice(),
+                oracle.4.as_slice()
             ),
             "incremental flatten: {context} diverged from the full-merge oracle"
         );
@@ -1228,11 +1675,12 @@ impl Buffer {
 
     #[cfg(not(debug_assertions))]
     #[inline]
-    fn debug_verify_against_oracle(
+    const fn debug_verify_against_oracle(
         _rows: &mut [Row],
         _cache: &mut [Option<RowCacheEntry>],
+        _clusters: &ClusterTable,
         _auto_detect: bool,
-        _actual: (&[TChar], &[FormatTag], &[usize], &[usize]),
+        _actual: MergedSlices<'_>,
         _context: &str,
     ) {
     }
@@ -1249,16 +1697,28 @@ impl Buffer {
         &mut self,
         scroll_offset: usize,
     ) -> (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>) {
+        let (chars, tags, row_offsets, url_tag_indices, _widths) =
+            self.scrollback_as_tchars_tags_widths(scroll_offset);
+        (chars, tags, row_offsets, url_tag_indices)
+    }
+
+    /// Like [`Self::scrollback_as_tchars_and_tags`] but also returns the
+    /// per-entry column spans: `widths[i]` is the number of columns
+    /// `chars[i]` occupies (1 or 2), and `0` at each `TChar::NewLine`.
+    ///
+    /// Returns five empty vectors for the alternate screen buffer and when no
+    /// scrollback exists.
+    pub fn scrollback_as_tchars_tags_widths(&mut self, scroll_offset: usize) -> FlattenVectors {
         // Alternate buffer has no scrollback.
         if self.kind == BufferType::Alternate {
-            return (vec![], vec![], vec![], vec![]);
+            return (vec![], vec![], vec![], vec![], vec![]);
         }
 
         let visible_start = self.visible_window_start(scroll_offset);
 
         if visible_start == 0 {
             // No scrollback rows exist yet.
-            return (vec![], vec![], vec![], vec![]);
+            return (vec![], vec![], vec![], vec![], vec![]);
         }
 
         // Restore any deep-cold compressed rows in this range
@@ -1269,11 +1729,13 @@ impl Buffer {
 
         let auto_detect = self.auto_detect_urls;
         let (rows, cache, _) = self.rows.split_mut();
-        let result = Self::rows_as_tchars_and_tags_cached(
-            &mut rows[..visible_start],
-            &mut cache[..visible_start],
-            auto_detect,
-        );
+        let (chars, tags, row_offsets, url_tag_indices, widths) =
+            Self::rows_as_tchars_and_tags_cached(
+                &mut rows[..visible_start],
+                &mut cache[..visible_start],
+                &self.clusters,
+                auto_detect,
+            );
 
         // A full-scrollback flatten (the Ctrl-F search-buffer
         // path) is the only caller that reads cold scrollback history in
@@ -1303,7 +1765,7 @@ impl Buffer {
             }
         }
 
-        result
+        (chars, tags, row_offsets, url_tag_indices, widths)
     }
 
     /// Shared helper: flatten a slice of [`Row`]s into `(Vec<TChar>,
@@ -1338,8 +1800,9 @@ impl Buffer {
     fn rows_as_tchars_and_tags_cached(
         rows: &mut [Row],
         cache: &mut [Option<RowCacheEntry>],
+        clusters: &ClusterTable,
         auto_detect: bool,
-    ) -> (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>) {
+    ) -> FlattenVectors {
         // ── Step 1 (+ 1.5): ensure every row has an up-to-date cache entry,
         // and fix up auto-detected URLs that wrap across rows. See
         // `refresh_row_cache_and_refine_wrapped_urls`'s doc comment. This
@@ -1349,8 +1812,13 @@ impl Buffer {
         // reused from (see that parameter's doc comment), so
         // redetection gating must stay disabled — every group with URL
         // signal is always redetected, matching the pre-Part-C behavior.
-        let (refined_auto_urls, _merge_floor) =
-            Self::refresh_row_cache_and_refine_wrapped_urls(rows, cache, auto_detect, None);
+        let (refined_auto_urls, _merge_floor) = Self::refresh_row_cache_and_refine_wrapped_urls(
+            rows,
+            cache,
+            clusters,
+            auto_detect,
+            None,
+        );
 
         // ── Step 2: merge per-row results into the global flat vectors. This
         // is a pure function of `(cache, refined_auto_urls)` — see
@@ -1382,8 +1850,9 @@ impl Buffer {
     fn merge_row_caches_full(
         cache: &[Option<RowCacheEntry>],
         refined_auto_urls: &[(usize, Vec<AutoUrlRange>)],
-    ) -> (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>) {
+    ) -> FlattenVectors {
         let mut chars: Vec<TChar> = Vec::new();
+        let mut widths: Vec<u8> = Vec::new();
         let mut tags: Vec<FormatTag> = Vec::new();
         let mut row_offsets: Vec<usize> = Vec::with_capacity(cache.len());
 
@@ -1392,6 +1861,7 @@ impl Buffer {
             refined_auto_urls,
             0,
             &mut chars,
+            &mut widths,
             &mut tags,
             &mut row_offsets,
         );
@@ -1399,11 +1869,11 @@ impl Buffer {
         Self::finish_merge(&chars, &mut tags);
 
         let url_tag_indices = Self::collect_url_tag_indices(&tags);
-        (chars, tags, row_offsets, url_tag_indices)
+        (chars, tags, row_offsets, url_tag_indices, widths)
     }
 
     /// Merge rows `[start_row, cache.len())` (window-relative indices) onto
-    /// the END of the given `chars`/`tags`/`row_offsets` accumulators.
+    /// the END of the given `chars`/`widths`/`tags`/`row_offsets` accumulators.
     ///
     /// This is the per-row loop body shared by both [`Self::merge_row_caches_full`]
     /// (called with `start_row = 0` and empty accumulators) and the
@@ -1431,10 +1901,22 @@ impl Buffer {
         refined_auto_urls: &[(usize, Vec<AutoUrlRange>)],
         start_row: usize,
         chars: &mut Vec<TChar>,
+        widths: &mut Vec<u8>,
         tags: &mut Vec<FormatTag>,
         row_offsets: &mut Vec<usize>,
     ) {
         let row_count = cache.len();
+        // The rows' characters and one separator per row, so the vectors are
+        // sized once instead of doubling as the rows are appended.
+        let incoming: usize = cache
+            .iter()
+            .skip(start_row)
+            .flatten()
+            .map(|entry| entry.chars.len().saturating_add(1))
+            .sum();
+        chars.reserve(incoming);
+        widths.reserve(incoming);
+        row_offsets.reserve(row_count.saturating_sub(start_row));
         let mut refined_cursor = 0usize;
         // Advance the cursor past any refined entries whose row_idx is
         // before `start_row`, so a partial merge (start_row > 0) begins
@@ -1472,7 +1954,7 @@ impl Buffer {
                 }
                 let row_auto_urls = match refined_auto_urls.get(refined_cursor) {
                     Some((idx, ranges)) if *idx == row_idx => ranges.as_slice(),
-                    _ => &row_entry.auto_urls,
+                    _ => &row_entry.auto_urls[..],
                 };
                 let spliced = splice_auto_urls(&row_entry.tags, row_auto_urls);
 
@@ -1502,6 +1984,14 @@ impl Buffer {
                 }
 
                 chars.extend_from_slice(&row_entry.chars);
+                // One column per entry, then the wide heads marked.
+                let span_start = widths.len();
+                widths.resize(span_start + row_entry.chars.len(), 1);
+                for &head in &row_entry.wide_heads {
+                    if let Some(span) = widths.get_mut(span_start + head) {
+                        *span = 2;
+                    }
+                }
             }
 
             // Append a NewLine separator after every row except the last.
@@ -1509,6 +1999,7 @@ impl Buffer {
             if !is_last_row {
                 let byte_pos = chars.len();
                 chars.push(TChar::NewLine);
+                widths.push(0);
                 if let Some(last) = tags.last_mut() {
                     if last.end == byte_pos {
                         last.end += 1;
@@ -1550,13 +2041,13 @@ impl Buffer {
         }
     }
 
-    /// Build the reused prefix (`chars`, `tags`, `row_offsets`) the
+    /// Build the reused prefix (`chars`, `widths`, `tags`, `row_offsets`) the
     /// incremental fast path in
     /// [`Self::rows_as_tchars_and_tags_incremental`] seeds
     /// [`Self::merge_rows_range`] with: everything from `cached` up to
     /// (window-relative) row `boundary`, exclusive.
     ///
-    /// `chars`/`row_offsets` are plain prefix slices. `tags` needs care at
+    /// `chars`/`widths`/`row_offsets` are plain prefix slices. `tags` needs care at
     /// the cut point `cached.row_offsets[boundary]`: tags are sorted and
     /// non-overlapping, so this keeps every tag with `end <= cut` verbatim,
     /// clamps the one tag that straddles `cut` (if any) to `end = cut`, and
@@ -1564,11 +2055,18 @@ impl Buffer {
     fn build_reused_prefix(
         cached: &MergeCache,
         boundary: usize,
-    ) -> (Vec<TChar>, Vec<FormatTag>, Vec<usize>) {
+    ) -> (Vec<TChar>, Vec<u8>, Vec<FormatTag>, Vec<usize>) {
         let cut = cached.row_offsets[boundary];
 
-        let chars: Vec<TChar> = cached.chars[..cut].to_vec();
-        let row_offsets: Vec<usize> = cached.row_offsets[..boundary].to_vec();
+        // The merge appends the rebuilt rows after this prefix, and the result
+        // is about as long as the merge it replaces, so size for that now
+        // rather than growing the vectors again while merging.
+        let mut chars: Vec<TChar> = Vec::with_capacity(cached.chars.len());
+        chars.extend_from_slice(&cached.chars[..cut]);
+        let mut widths: Vec<u8> = Vec::with_capacity(cached.widths.len());
+        widths.extend_from_slice(&cached.widths[..cut]);
+        let mut row_offsets: Vec<usize> = Vec::with_capacity(cached.row_offsets.len());
+        row_offsets.extend_from_slice(&cached.row_offsets[..boundary]);
         let mut tags: Vec<FormatTag> = Vec::with_capacity(cached.tags.len());
         for tag in cached.tags.iter() {
             if tag.start >= cut {
@@ -1587,7 +2085,7 @@ impl Buffer {
             }
         }
 
-        (chars, tags, row_offsets)
+        (chars, widths, tags, row_offsets)
     }
 
     /// Step 1 (+ 1.5) of [`Self::rows_as_tchars_and_tags_cached`]: ensure
@@ -1681,6 +2179,7 @@ impl Buffer {
     fn refresh_row_cache_and_refine_wrapped_urls(
         rows: &mut [Row],
         cache: &mut [Option<RowCacheEntry>],
+        clusters: &ClusterTable,
         auto_detect: bool,
         previous: Option<MergedWindow<'_>>,
     ) -> (Vec<(usize, Vec<AutoUrlRange>)>, Option<usize>) {
@@ -1714,7 +2213,7 @@ impl Buffer {
                             .as_ref()
                             .is_some_and(|e| e.bytes.is_empty() && !e.chars.is_empty()));
                 if needs_rebuild {
-                    cache[row_idx] = Some(Self::flatten_row(row, auto_detect));
+                    cache[row_idx] = Some(Self::flatten_row(row, clusters, auto_detect));
                     row.mark_clean();
                 }
                 needs_rebuild
@@ -1812,14 +2311,21 @@ impl Buffer {
     /// When `auto_detect` is `true`, also builds the UTF-8 byte buffer and
     /// the byte→char map in the same cell loop, and runs
     /// [`url_detect::find_urls_bytes`] to populate `auto_urls`.
-    fn flatten_row(row: &Row, auto_detect: bool) -> RowCacheEntry {
-        let mut chars: Vec<TChar> = Vec::new();
+    fn flatten_row(row: &Row, clusters: &ClusterTable, auto_detect: bool) -> RowCacheEntry {
+        // At most one entry per stored cell, so `chars` does not reallocate
+        // while the row is walked.
+        let cell_count = row.characters().len();
+        let mut chars: Vec<TChar> = Vec::with_capacity(cell_count);
+        let mut wide_heads: Vec<usize> = Vec::new();
         let mut tags: Vec<FormatTag> = Vec::new();
-        let mut bytes: Vec<u8> = Vec::new();
-        let mut byte_to_char: Vec<u32> = Vec::new();
-        let mut images: Vec<RowImageCell> = Vec::new();
+        // The byte mirror holds at least one byte per entry, so the same
+        // count is the right starting size when it is built at all.
+        let mirror_capacity = if auto_detect { cell_count } else { 0 };
+        let mut bytes: Vec<u8> = Vec::with_capacity(mirror_capacity);
+        let mut byte_to_char: Vec<u32> = Vec::with_capacity(mirror_capacity);
+        let mut placeholder_cells: Vec<PlaceholderCell<'_>> = Vec::new();
 
-        for cell in row.characters() {
+        for (col, cell) in row.characters().iter().enumerate() {
             // Skip wide-glyph continuation cells.
             if cell.is_continuation() {
                 continue;
@@ -1828,21 +2334,16 @@ impl Buffer {
             let char_idx = chars.len();
             let tc = *cell.tchar();
             chars.push(tc);
-
-            // `Cell::image_cell` always constructs with
-            // `is_wide_continuation: false`, so an image cell is never
-            // skipped by the `continue` above — `char_idx` here is exactly
-            // the index this placement occupies in `chars`.
-            if let Some(placement) = cell.image_placement() {
-                images.push(RowImageCell {
-                    char_index: char_idx,
-                    placement: placement.clone(),
-                });
+            if is_placeholder_cell(&tc, clusters) {
+                placeholder_cells.push((col, tc, cell.tag()));
+            }
+            if cell.is_head() {
+                wide_heads.push(char_idx);
             }
 
             // Build the byte mirror in the same pass when auto-detect is on.
             if auto_detect {
-                let tc_bytes = tc.as_bytes();
+                let tc_bytes = tc.as_bytes_with(clusters);
                 // `char_idx` fits in u32 for any reasonable row width; saturate
                 // defensively. Rows never exceed a few thousand cells.
                 let char_idx_u32 = u32::try_from(char_idx).unwrap_or(u32::MAX);
@@ -1892,9 +2393,9 @@ impl Buffer {
         // Run URL detection on the byte buffer, translate byte offsets into
         // character indices via `byte_to_char`.
         let auto_urls = if auto_detect && !bytes.is_empty() {
-            build_auto_urls(&bytes, &byte_to_char)
+            build_auto_urls(&bytes, &byte_to_char).into_boxed_slice()
         } else {
-            Vec::new()
+            Box::default()
         };
 
         // Precompute the partial-scheme-tail signal once here (see
@@ -1906,13 +2407,14 @@ impl Buffer {
 
         RowCacheEntry {
             chars,
+            wide_heads: wide_heads.into_boxed_slice(),
             tags,
             bytes,
             byte_to_char,
             auto_urls,
             tail_could_be_wrapped_scheme,
             line_width: row.line_width,
-            images,
+            graphics: RowGraphics::of(resolve_placeholder_cells(&placeholder_cells, clusters)),
         }
     }
 
@@ -1926,6 +2428,18 @@ impl Buffer {
     #[must_use]
     pub const fn has_saved_cursor(&self) -> bool {
         self.saved_cursor.is_some()
+    }
+
+    /// The table that resolves this buffer's `TChar::Cluster` cells to text.
+    #[must_use]
+    pub const fn clusters(&self) -> &ClusterTable {
+        &self.clusters
+    }
+
+    /// Mutable access to the cluster table, for interning the clusters of
+    /// text about to be written.
+    pub const fn clusters_mut(&mut self) -> &mut ClusterTable {
+        &mut self.clusters
     }
 
     /// Return the terminal width (columns).
@@ -2004,8 +2518,21 @@ impl Buffer {
     /// cell positions. The range is inclusive on both ends:
     /// `[start_row, start_col]` through `[end_row, end_col]`.
     ///
-    /// Trailing whitespace on each row is trimmed (standard terminal behaviour).
-    /// Rows are separated by `'\n'`.
+    /// Only a hard line end produces a newline. When a row is a soft-wrap
+    /// continuation of the row before it ([`RowJoin::ContinueLogicalLine`]),
+    /// nothing is emitted between the two, so a wrapped line copies as one
+    /// line, as xterm, kitty and `WezTerm` do. Trailing whitespace is trimmed
+    /// only at a hard line end (the last row of a logical line, or the end of
+    /// the range): blanks at the end of a row that continues onto the next
+    /// are real content and are kept, and a wrapping row whose stored cells stop
+    /// short of the wrap column (its tail was erased) is padded with spaces
+    /// there, within the selection. A wide glyph that did not fit at the end
+    /// of a row and wrapped to the next leaves no padding cell behind (the row
+    /// is stored one column short), and no space is added for it.
+    ///
+    /// The join flag is a plain field of the row, kept when its cells are
+    /// compacted or moved into a compressed block, so it is read the same way
+    /// for live, compacted and compressed rows.
     #[must_use]
     pub fn extract_text(
         &self,
@@ -2057,18 +2584,77 @@ impl Buffer {
                 if matches!(tc, TChar::NewLine) {
                     break;
                 }
-                write!(&mut row_text, "{tc}").unwrap_or_default();
+                write!(&mut row_text, "{}", tc.display_with(&self.clusters)).unwrap_or_default();
             }
 
-            let trimmed = row_text.trim_end();
-            result.push_str(trimmed);
-
-            if row_idx < end_row {
-                result.push('\n');
+            // Only a hard line end (the end of the range, or a row followed
+            // by the start of a new logical line) trims and breaks the line.
+            // A row that wraps onto the next is kept whole, padded out to the
+            // wrap column where its stored cells stop short.
+            if row_idx < end_row && self.row_continues_on_next(row_idx) {
+                let padding = self.wrapped_row_padding(row_idx, &cells, col_begin);
+                row_text.extend(std::iter::repeat_n(' ', padding));
+                result.push_str(&row_text);
+            } else {
+                result.push_str(row_text.trim_end());
+                if row_idx < end_row {
+                    result.push('\n');
+                }
             }
         }
 
         result
+    }
+
+    /// Whether the row after `row_idx` is a soft-wrap continuation of it.
+    ///
+    /// Reads [`Row::join`] directly: it is a field of the row itself, so it is
+    /// valid even when the row's cells are compacted or live in a compressed
+    /// block. A missing next row never continues.
+    fn row_continues_on_next(&self, row_idx: usize) -> bool {
+        self.rows
+            .get(row_idx.saturating_add(1))
+            .is_some_and(|next| next.join == RowJoin::ContinueLogicalLine)
+    }
+
+    /// How many blank columns to append to the copied text of row `row_idx`,
+    /// which soft-wraps onto the next row.
+    ///
+    /// Text only wraps once the row is full, so a wrapping row fills its wrap
+    /// column: the row's own width, halved on a double-width or double-height
+    /// row. Stored cells stop short of it when trailing blanks were erased
+    /// (stored rows are sparse); those columns are real blanks of the line and
+    /// are copied as spaces, but only those inside the selection (`col_begin`
+    /// onward; a row that wraps is never the last row of the range, so there
+    /// is no end column to respect).
+    ///
+    /// The one other way a wrapping row is short: a wide glyph found a single
+    /// column left, did not fit, and moved whole to the next row. That leaves
+    /// no padding cell, so the row is exactly one column short and the next row
+    /// begins with a wide head; nothing is added then. (A wide glyph never wraps
+    /// while two columns remain, so there is no "wrapped although it fit" case.)
+    fn wrapped_row_padding(&self, row_idx: usize, cells: &[Cell], col_begin: usize) -> usize {
+        let Some(row) = self.rows.get(row_idx) else {
+            return 0;
+        };
+        let wrap_width = if row.line_width.is_double_width() {
+            (row.width() / 2).max(1)
+        } else {
+            row.width()
+        };
+        let stored = cells.len();
+        if stored >= wrap_width {
+            return 0;
+        }
+        if wrap_width - stored == 1
+            && self
+                .row_cells_for_read(row_idx.saturating_add(1))
+                .first()
+                .is_some_and(Cell::is_head)
+        {
+            return 0;
+        }
+        wrap_width.saturating_sub(stored.max(col_begin))
     }
 
     /// Extract a rectangular block of text from the buffer.
@@ -2122,7 +2708,7 @@ impl Buffer {
                 if matches!(tc, TChar::NewLine) {
                     break;
                 }
-                write!(&mut row_text, "{tc}").unwrap_or_default();
+                write!(&mut row_text, "{}", tc.display_with(&self.clusters)).unwrap_or_default();
             }
 
             let trimmed = row_text.trim_end();
@@ -2610,9 +3196,8 @@ mod extended_window_tests {
 #[cfg(test)]
 mod scrollback_eviction_tests {
     use crate::buffer::Buffer;
-    use crate::image_store::{ImagePlacement, ImageProtocol};
     use crate::row::Row;
-    use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+    use freminal_common::buffer_states::tchar::TChar;
 
     fn text(s: &str) -> Vec<TChar> {
         s.chars().map(TChar::from).collect()
@@ -2753,57 +3338,6 @@ mod scrollback_eviction_tests {
             tags1, tags2,
             "re-detected URL tags must match the original detection exactly"
         );
-    }
-
-    #[test]
-    fn image_opt_out_row_is_not_evicted_by_scrollback_flatten() {
-        let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
-
-        // Stamp an image cell into row 0 before it scrolls into history —
-        // image rows opt out of compaction (`CompactRow::from_row`), so this
-        // row must stay `Live` all the way through.
-        let placement = ImagePlacement {
-            image_id: 1,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Sixel,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        buf.set_image_cell_at(0, 0, placement, FormatTag::default());
-        buf.handle_lf();
-        buf.handle_cr();
-        push_numbered_lines(&mut buf, 20);
-
-        let visible_start = buf.visible_window_start(0);
-        assert!(visible_start > 0, "test needs the image row in scrollback");
-        assert!(
-            !buf.rows[0].is_compact(),
-            "an image row must never be compacted, even in scrollback"
-        );
-
-        let _ = buf.scrollback_as_tchars_and_tags(0);
-
-        // Eviction only targets `is_compact()` rows; a Live (opt-out) row's
-        // cache is left untouched.
-        assert!(
-            buf.rows.cache()[0].is_some(),
-            "a non-compact (image) scrollback row's cache must not be evicted"
-        );
-        assert!(!buf.rows[0].is_compact());
-        assert!(
-            buf.rows[0].cells().iter().any(crate::cell::Cell::has_image),
-            "image cell data must survive the scrollback flatten"
-        );
-
-        // A second flatten must still work without panicking and keep
-        // reporting the image row intact.
-        let _ = buf.scrollback_as_tchars_and_tags(0);
-        assert!(buf.rows[0].cells().iter().any(crate::cell::Cell::has_image));
     }
 }
 
@@ -3113,11 +3647,13 @@ mod incremental_merge_equivalence_tests {
         let (refined, _merge_floor) = Buffer::refresh_row_cache_and_refine_wrapped_urls(
             &mut rows[visible_start..visible_end],
             &mut cache[visible_start..visible_end],
+            &buf.clusters,
             auto_detect,
             None,
         );
-        let actual =
+        let (achars, atags, arow_offsets, aurl_tag_indices, _awidths) =
             Buffer::merge_row_caches_full(&buf.rows.cache()[visible_start..visible_end], &refined);
+        let actual = (achars, atags, arow_offsets, aurl_tag_indices);
 
         assert_eq!(
             expected, actual,
@@ -3332,10 +3868,13 @@ mod incremental_merge_tests {
         let (refined, _merge_floor) = Buffer::refresh_row_cache_and_refine_wrapped_urls(
             &mut rows[visible_start..visible_end],
             &mut cache[visible_start..visible_end],
+            &buf.clusters,
             auto_detect,
             None,
         );
-        Buffer::merge_row_caches_full(&buf.rows.cache()[visible_start..visible_end], &refined)
+        let (chars, tags, row_offsets, url_tag_indices, _widths) =
+            Buffer::merge_row_caches_full(&buf.rows.cache()[visible_start..visible_end], &refined);
+        (chars, tags, row_offsets, url_tag_indices)
     }
 
     /// Minimal deterministic linear congruential generator (mirrors the one
@@ -3708,7 +4247,7 @@ mod incremental_merge_tests {
         let mut arc_buf = build_plain_buffer(20, 6);
 
         let (chars, tags, row_offsets, url_tag_indices) = owned_buf.visible_as_tchars_and_tags(0);
-        let (achars, atags, arow_offsets, aurl_tag_indices) =
+        let (achars, atags, arow_offsets, aurl_tag_indices, _awidths) =
             arc_buf.visible_as_tchars_and_tags_extended_arc(0, 0);
 
         assert_eq!(
@@ -3740,7 +4279,7 @@ mod incremental_merge_tests {
         arc_buf.rows[3].mark_dirty();
 
         let (chars, tags, row_offsets, url_tag_indices) = owned_buf.visible_as_tchars_and_tags(0);
-        let (achars, atags, arow_offsets, aurl_tag_indices) =
+        let (achars, atags, arow_offsets, aurl_tag_indices, _awidths) =
             arc_buf.visible_as_tchars_and_tags_extended_arc(0, 0);
 
         assert_eq!(chars, *achars);
@@ -3758,7 +4297,7 @@ mod incremental_merge_tests {
     fn arc_variant_shares_allocation_with_merge_cache_on_fallback_path() {
         let mut buf = build_plain_buffer(20, 6);
 
-        let (chars, tags, row_offsets, url_tag_indices) =
+        let (chars, tags, row_offsets, url_tag_indices, widths) =
             buf.visible_as_tchars_and_tags_extended_arc(0, 0);
 
         assert_eq!(
@@ -3778,6 +4317,7 @@ mod incremental_merge_tests {
         assert!(Arc::ptr_eq(&tags, &cached.tags));
         assert!(Arc::ptr_eq(&row_offsets, &cached.row_offsets));
         assert!(Arc::ptr_eq(&url_tag_indices, &cached.url_tag_indices));
+        assert!(Arc::ptr_eq(&widths, &cached.widths));
     }
 
     /// Same allocation-sharing property, but reached via the incremental
@@ -3789,7 +4329,7 @@ mod incremental_merge_tests {
         let _ = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
         buf.rows[3].mark_dirty();
 
-        let (chars, tags, row_offsets, url_tag_indices) =
+        let (chars, tags, row_offsets, url_tag_indices, widths) =
             buf.visible_as_tchars_and_tags_extended_arc(0, 0);
 
         let cached = buf
@@ -3800,6 +4340,7 @@ mod incremental_merge_tests {
         assert!(Arc::ptr_eq(&tags, &cached.tags));
         assert!(Arc::ptr_eq(&row_offsets, &cached.row_offsets));
         assert!(Arc::ptr_eq(&url_tag_indices, &cached.url_tag_indices));
+        assert!(Arc::ptr_eq(&widths, &cached.widths));
     }
 
     /// The no-op fast path (nothing dirtied since the last call) must hand
@@ -3810,9 +4351,9 @@ mod incremental_merge_tests {
     fn arc_variant_no_op_path_reuses_identical_allocation_across_calls() {
         let mut buf = build_plain_buffer(20, 6);
 
-        let (chars1, tags1, row_offsets1, url_tag_indices1) =
+        let (chars1, tags1, row_offsets1, url_tag_indices1, widths1) =
             buf.visible_as_tchars_and_tags_extended_arc(0, 0);
-        let (chars2, tags2, row_offsets2, url_tag_indices2) =
+        let (chars2, tags2, row_offsets2, url_tag_indices2, widths2) =
             buf.visible_as_tchars_and_tags_extended_arc(0, 0);
 
         assert!(
@@ -3822,6 +4363,7 @@ mod incremental_merge_tests {
         assert!(Arc::ptr_eq(&tags1, &tags2));
         assert!(Arc::ptr_eq(&row_offsets1, &row_offsets2));
         assert!(Arc::ptr_eq(&url_tag_indices1, &url_tag_indices2));
+        assert!(Arc::ptr_eq(&widths1, &widths2));
     }
 
     /// [`Buffer::unwrap_or_clone`] must return the correct values whether it
@@ -4055,7 +4597,7 @@ mod incremental_merge_tests {
             assert_eq!(actual, oracle, "line {i}: diverged from the oracle");
 
             let (visible_start, visible_end) = buf.visible_window_bounds(0, 0);
-            let epochs = buf.visible_row_epochs(0, 0);
+            let epochs = buf.visible_row_epochs(0, 0).to_vec();
             let texts = window_texts(&buf, width);
 
             let cached_fp = buf
@@ -4202,9 +4744,13 @@ mod incremental_merge_tests {
 /// degenerate.
 #[cfg(test)]
 mod row_epoch_tests {
-    use crate::buffer::Buffer;
-    use crate::image_store::{ImagePlacement, ImageProtocol};
+    use crate::buffer::{Buffer, ImagePlacementMode, PlaceImageRequest, images::native_size};
+    use crate::image_store::{
+        AnimationControl, ImagePixelFormat, ImageProtocol, InlineImage, next_image_id,
+        next_placement_instance_id,
+    };
     use crate::row::{LineWidth, RowJoin};
+    use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
     use freminal_common::buffer_states::{fonts::FontWeight, format_tag::FormatTag, tchar::TChar};
     use std::collections::HashSet;
 
@@ -4262,13 +4808,13 @@ mod row_epoch_tests {
     fn a_row_rewritten_with_identical_bytes_does_not_bump_its_epoch() {
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         // Force a rebuild of row 2 with byte-for-byte identical content —
         // the idiom full-screen TUIs use every frame.
         buf.rows[2].mark_dirty();
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         assert_eq!(
             before, after,
@@ -4282,13 +4828,13 @@ mod row_epoch_tests {
         // never advances would pass that test but must fail this one.
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         buf.set_cursor_pos(Some(0), Some(2));
         buf.insert_text(&text("CHANGED"));
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before.clone();
         expected[2] = after[2];
@@ -4310,7 +4856,7 @@ mod row_epoch_tests {
     fn an_sgr_only_change_bumps_the_row_epoch() {
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         // Rewrite row 3 with the exact same characters it already has, but
         // under a different `current_tag` — the `chars` vector this
@@ -4321,7 +4867,7 @@ mod row_epoch_tests {
         buf.insert_text(&text("row03"));
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before.clone();
         expected[3] = after[3];
@@ -4343,7 +4889,7 @@ mod row_epoch_tests {
     fn a_line_width_change_bumps_the_row_epoch() {
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         // DECDWL on row 2. This touches neither `chars` nor `tags` — it is
         // exactly the case `RowCacheEntry::line_width` exists to catch.
@@ -4351,7 +4897,7 @@ mod row_epoch_tests {
         buf.set_cursor_line_width(LineWidth::DoubleWidth);
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before.clone();
         expected[2] = after[2];
@@ -4367,10 +4913,10 @@ mod row_epoch_tests {
         // Paired control: `set_cursor_line_width` is a no-op when the row
         // already holds that LineWidth (see its doc comment), so re-setting
         // the same value must not bump anything.
-        let settled = buf.visible_row_epochs(0, 0);
+        let settled = buf.visible_row_epochs(0, 0).to_vec();
         buf.set_cursor_line_width(LineWidth::DoubleWidth);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let unchanged = buf.visible_row_epochs(0, 0);
+        let unchanged = buf.visible_row_epochs(0, 0).to_vec();
         assert_eq!(
             settled, unchanged,
             "re-setting the same LineWidth must not bump any row's epoch"
@@ -4385,13 +4931,13 @@ mod row_epoch_tests {
     fn a_clean_neighbour_keeps_its_epoch_when_one_row_changes() {
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         buf.set_cursor_pos(Some(0), Some(3));
         buf.insert_text(&text("DIFFERENT"));
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before.clone();
         expected[3] = after[3];
@@ -4442,7 +4988,7 @@ mod row_epoch_tests {
             !url_indices_before.is_empty(),
             "test setup: the wrapped URL must be detected initially"
         );
-        let before_epochs = buf.visible_row_epochs(0, 0);
+        let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let (r1_start, r1_end) = row_char_span(&row_offsets_before, chars_before.len(), 1);
         let row1_urls_before = row_url_texts(&tags_before, r1_start, r1_end);
@@ -4466,7 +5012,7 @@ mod row_epoch_tests {
 
         let (chars_after, tags_after, row_offsets_after, url_indices_after) =
             buf.visible_as_tchars_and_tags(0);
-        let after_epochs = buf.visible_row_epochs(0, 0);
+        let after_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let (r1_start_after, r1_end_after) =
             row_char_span(&row_offsets_after, chars_after.len(), 1);
@@ -4509,12 +5055,12 @@ mod row_epoch_tests {
     fn a_repeated_flatten_with_no_changes_keeps_every_epoch() {
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         // Flatten again with nothing in between: the `reuse_available &&
         // boundary.is_none()` no-op path.
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         assert_eq!(
             before, after,
@@ -4528,7 +5074,7 @@ mod row_epoch_tests {
         // row is rewritten with genuinely different content.
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         for i in 0..6 {
             buf.set_cursor_pos(Some(0), Some(i));
@@ -4536,7 +5082,7 @@ mod row_epoch_tests {
         }
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         for i in 0..6 {
             assert_ne!(
@@ -4571,7 +5117,7 @@ mod row_epoch_tests {
         // it never repeats a value it has already issued.
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         // Push two new lines from the bottom row so the (scroll_offset = 0)
         // visible window slides down by two: old rows 2-5 become window
@@ -4585,7 +5131,7 @@ mod row_epoch_tests {
         buf.insert_text(&text("newB"));
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         let before_set: HashSet<_> = before.iter().copied().collect();
         let after_set: HashSet<_> = after.iter().copied().collect();
@@ -4604,7 +5150,7 @@ mod row_epoch_tests {
     fn the_first_flatten_stamps_every_row() {
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let epochs = buf.visible_row_epochs(0, 0);
+        let epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         assert_eq!(epochs.len(), 6);
         let distinct: HashSet<_> = epochs.iter().copied().collect();
@@ -4625,8 +5171,8 @@ mod row_epoch_tests {
         // must not share a single stamp value.
         let mut buf = build_plain_buffer(20, 6);
 
-        let first = buf.visible_row_epochs(0, 0);
-        let second = buf.visible_row_epochs(0, 0);
+        let first = buf.visible_row_epochs(0, 0).to_vec();
+        let second = buf.visible_row_epochs(0, 0).to_vec();
 
         assert_eq!(first.len(), 6);
         assert_eq!(second.len(), 6);
@@ -4640,49 +5186,104 @@ mod row_epoch_tests {
     }
 
     // ────────────────────────────────────────────────────────────────
-    // 11 – 16 — image placements are part of a row's render
-    //     basis. `Cell::image_cell` stamps a cell's *value* as plain
-    //     `TChar::Space`, so an image placement change is invisible to
-    //     `chars`/`tags` and must be covered by a dedicated comparison
-    //     term. Every "does bump" case below is paired with a "does not
-    //     bump" degenerate-guard control, matching this module's stated
-    //     convention.
+    // 11 – 16 — placements are part of a row's render basis. A placement
+    //     is held only by the placement store, so a change to it leaves
+    //     `chars`/`tags` byte-identical and must be covered by a
+    //     dedicated comparison term. Every "does bump" case below is
+    //     paired with a "does not bump" degenerate-guard control,
+    //     matching this module's stated convention.
     // ────────────────────────────────────────────────────────────────
 
-    /// Minimal `ImagePlacement` for these tests. Duplicated from
-    /// `row.rs`'s private `make_image_placement` test helper rather than
-    /// made visible across the module boundary, matching this module's
-    /// stated convention of staying self-contained.
-    fn make_test_image_placement(image_id: u64) -> ImagePlacement {
-        ImagePlacement {
+    /// Store a 1x1 image `image_id` for the tests below.
+    fn store_one_cell_image(buf: &mut Buffer, image_id: u64) {
+        buf.insert_image(InlineImage {
+            id: image_id,
+            pixels: std::sync::Arc::from(vec![0u8; 4]),
+            pixel_format: ImagePixelFormat::Rgba8,
+            width_px: 8,
+            height_px: 16,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
+        });
+    }
+
+    /// Record a one-cell kitty placement of the stored image `image_id` at
+    /// retained row `row`, column `col`. A named `placement_id` is replaced in
+    /// place by a later put under the same name.
+    fn put_one_cell_placement(
+        buf: &mut Buffer,
+        image_id: u64,
+        (row, col): (usize, usize),
+        (placement_id, z_index): (Option<u32>, i32),
+    ) {
+        buf.place_image_at(
             image_id,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        }
+            row,
+            col,
+            native_size(1, 1),
+            ImageProtocol::Kitty,
+            None,
+            placement_id,
+            z_index,
+            None,
+            next_placement_instance_id(),
+            None,
+        );
+    }
+
+    /// A kitty placement owns no cell: the rows' text is unchanged by it, text
+    /// written over it changes only the text component, and the placement
+    /// itself is unchanged.
+    #[test]
+    fn text_over_a_kitty_placement_leaves_the_placement_alone() {
+        let mut buf = build_plain_buffer(20, 6);
+        buf.set_cursor_pos(Some(5), Some(2));
+        let _ = buf.place_image(
+            InlineImage {
+                id: next_image_id(),
+                pixels: std::sync::Arc::from(vec![0u8; 3 * 4]),
+                pixel_format: ImagePixelFormat::Rgba8,
+                width_px: 24,
+                height_px: 16,
+                frames: Vec::new(),
+                root_gap_ms: 0,
+                animation: AnimationControl::default(),
+                usage_hint: ImageUsageHint::Persistent,
+            },
+            0,
+            PlaceImageRequest {
+                protocol: ImageProtocol::Kitty,
+                image_number: None,
+                placement_id: None,
+                z_index: 0,
+                source_crop: None,
+                placement_instance: 1,
+                subcell_offset: None,
+                mode: ImagePlacementMode::Inline,
+                size: native_size(3, 1),
+            },
+        );
+        let _ = buf.visible_as_tchars_and_tags(0);
+        let placements = buf.resolved_placements();
+        assert_eq!(placements.len(), 1);
+
+        buf.set_cursor_pos(Some(5), Some(2));
+        buf.insert_text(&text("xyz"));
+        let (chars, _, offsets, _) = buf.visible_as_tchars_and_tags(0);
+
+        let (start, end) = row_char_span(&offsets, chars.len(), 2);
+        assert_eq!(chars[start + 5], TChar::Ascii(b'x'), "the text is drawn");
+        assert!(end > start);
+        assert_eq!(buf.resolved_placements(), placements, "the placement stays");
     }
 
     /// Build the same 20x6 plain buffer as [`build_plain_buffer`], then
     /// explicitly materialize columns `5..=target_col` of `target_row` as
     /// literal, already-written space cells under the buffer's current
-    /// (default) tag.
-    ///
-    /// This gap-filling step matters: `Buffer::set_image_cell_at` pads any
-    /// column gap that does not yet exist in the row's stored `Vec<Cell>`
-    /// with `Cell::blank_with_tag(FormatTag::default())`, which would grow
-    /// the row's merged `chars` from 5 entries (just `"rowNN"`) to however
-    /// many are needed to reach `target_col` — bumping the epoch for an
-    /// unrelated, mundane reason (a length change) rather than the
-    /// image-placement blind spot under test. Writing the spaces explicitly first, under
-    /// the same default tag `set_image_cell_at` would otherwise pad with,
-    /// means the image placement below changes only the `image` field of a
-    /// cell that already exists — the one thing the image-placement comparison is about.
+    /// (default) tag, so the row holds the cell a placement or a text write
+    /// is then aimed at.
     fn buffer_with_materialized_gap(target_row: usize, target_col: usize) -> Buffer {
         let mut buf = build_plain_buffer(20, 6);
         buf.set_cursor_pos(Some(5), Some(target_row));
@@ -4690,51 +5291,25 @@ mod row_epoch_tests {
         buf
     }
 
-    /// [`buffer_with_materialized_gap`], but materializes the same gap on
-    /// every row in `target_rows` within one buffer — needed by tests that
-    /// compare an image placement's effect across two distinct rows whose
-    /// target cell must independently be a literal, already-written space
-    /// under the buffer's default tag before the test's own mutation.
-    fn buffer_with_materialized_gaps(target_rows: &[usize], target_col: usize) -> Buffer {
-        let mut buf = build_plain_buffer(20, 6);
-        for &row in target_rows {
-            buf.set_cursor_pos(Some(5), Some(row));
-            buf.insert_text(&text(&" ".repeat(target_col - 5 + 1)));
-        }
-        buf
-    }
-
-    /// Spec: placing an inline image over cells that already render as
-    /// identical spaces under an identical tag must still bump the
-    /// affected row's content epoch.
+    /// Spec: placing an image over cells that already render as identical
+    /// spaces under an identical tag must still bump the affected row's
+    /// content epoch.
     ///
-    /// `Cell::image_cell` stamps the cell's *value* as `TChar::Space` under
-    /// whatever `FormatTag` is passed, so the row's merged `chars` and
-    /// `tags` are byte-identical before and after the placement — an image
-    /// placement changes what a row renders as without appearing in either
-    /// of those two vectors at all. `RowCacheEntry::images` /
-    /// `RowRenderBasis::images` exist precisely to give the
-    /// epoch comparison a way to see this.
-    ///
-    /// This was a pinned defect: until the `images` comparison term
-    /// was added, this row's epoch was carried forward while its rendered
-    /// pixels changed — an image would silently cover cells the GUI
-    /// believed were unchanged and would not repaint. See the paired
-    /// control `writing_text_over_those_same_cells_does_bump_the_row_epoch`
-    /// below, which proves ordinary text over the same cells was never
-    /// affected — this is (was) an image-specific blind spot, not a frozen
-    /// stamp or a broken fixture.
+    /// The row's merged `chars` and `tags` are byte-identical before and
+    /// after the placement: a placement changes what a row renders as without
+    /// appearing in either of those two vectors at all, which is why the
+    /// render basis carries the placement marks of each row.
     #[test]
     fn placing_an_image_over_identical_spaces_bumps_the_row_epoch() {
         const TARGET_ROW: usize = 2;
         const TARGET_COL: usize = 10;
-        const WIDTH: usize = 20;
 
         let mut buf = buffer_with_materialized_gap(TARGET_ROW, TARGET_COL);
-        let tag = buf.current_tag.clone();
+        let image_id = next_image_id();
+        store_one_cell_image(&mut buf, image_id);
 
         let (chars_before, _tags_before, row_offsets_before, _) = buf.visible_as_tchars_and_tags(0);
-        let before_epochs = buf.visible_row_epochs(0, 0);
+        let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let (r_start, r_end) = row_char_span(&row_offsets_before, chars_before.len(), TARGET_ROW);
         let row_chars_before = chars_before[r_start..r_end].to_vec();
@@ -4745,25 +5320,15 @@ mod row_epoch_tests {
              before the image is placed over it"
         );
 
-        let placements_before = buf.visible_image_placements(0);
-        assert!(
-            placements_before[TARGET_ROW * WIDTH + TARGET_COL].is_none(),
-            "test setup: the target cell must not already carry an image"
-        );
-
-        buf.set_image_cell_at(TARGET_ROW, TARGET_COL, make_test_image_placement(1), tag);
-
-        // Evidence the placement really landed: without this, the test
-        // could pass by accident if the image was silently never placed.
-        let placements_after = buf.visible_image_placements(0);
-        assert!(
-            placements_after[TARGET_ROW * WIDTH + TARGET_COL].is_some(),
-            "test setup did not actually place an image over the target cell; \
-             this test would prove nothing"
+        put_one_cell_placement(&mut buf, image_id, (TARGET_ROW, TARGET_COL), (None, 0));
+        assert_eq!(
+            buf.placements().len(),
+            1,
+            "test setup did not actually place the image; this test would prove nothing"
         );
 
         let (chars_after, _tags_after, row_offsets_after, _) = buf.visible_as_tchars_and_tags(0);
-        let after_epochs = buf.visible_row_epochs(0, 0);
+        let after_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let (r_start_after, r_end_after) =
             row_char_span(&row_offsets_after, chars_after.len(), TARGET_ROW);
@@ -4772,19 +5337,18 @@ mod row_epoch_tests {
         // Evidence the merged `chars` really are byte-identical: without
         // this, the test could pass for the wrong reason — an unrelated
         // change (e.g. a length shift) bumping the epoch instead of the
-        // image placement itself.
+        // placement itself.
         assert_eq!(
             row_chars_before, row_chars_after,
             "test setup: row {TARGET_ROW}'s merged chars must be byte-identical \
-             before and after placing the image, isolating the image-only signal"
+             before and after placing the image, isolating the placement-only signal"
         );
 
         let mut expected = before_epochs.clone();
         expected[TARGET_ROW] = after_epochs[TARGET_ROW];
         assert_eq!(
             after_epochs, expected,
-            "only row {TARGET_ROW}'s epoch may differ when only its target \
-             cell's image placement changes"
+            "only row {TARGET_ROW}'s epoch may differ when only a placement over it changes"
         );
         assert_ne!(
             before_epochs[TARGET_ROW], after_epochs[TARGET_ROW],
@@ -4795,25 +5359,24 @@ mod row_epoch_tests {
 
     #[test]
     fn writing_text_over_those_same_cells_does_bump_the_row_epoch() {
-        // Paired control for the defect above: identical setup, but
-        // writing ordinary (non-image) text over the same
-        // already-materialized cell does bump the row's epoch. This
-        // proves the defect test above pins an image-specific blind spot
-        // in the comparison basis, not a frozen/degenerate stamp or a
-        // broken fixture that happens to leave everything unchanged.
+        // Paired control for the test above: identical setup, but writing
+        // ordinary text over the same already-materialized cell does bump the
+        // row's epoch. This proves the placement test pins a placement-specific
+        // signal, not a frozen/degenerate stamp or a broken fixture that
+        // happens to leave everything unchanged.
         const TARGET_ROW: usize = 2;
         const TARGET_COL: usize = 10;
 
         let mut buf = buffer_with_materialized_gap(TARGET_ROW, TARGET_COL);
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before_epochs = buf.visible_row_epochs(0, 0);
+        let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         buf.set_cursor_pos(Some(TARGET_COL), Some(TARGET_ROW));
         buf.insert_text(&text("Z"));
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after_epochs = buf.visible_row_epochs(0, 0);
+        let after_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before_epochs.clone();
         expected[TARGET_ROW] = after_epochs[TARGET_ROW];
@@ -4825,116 +5388,111 @@ mod row_epoch_tests {
         assert_ne!(
             before_epochs[TARGET_ROW], after_epochs[TARGET_ROW],
             "writing ordinary text over the same already-materialized cell \
-             must bump the row's epoch — proving the defect test pins an \
-             image-specific blind spot, not a frozen stamp"
+             must bump the row's epoch"
         );
     }
 
     /// Degenerate-guard control for the placement test above: a row
-    /// holding an image placement, rebuilt with nothing actually changed,
-    /// must NOT bump its epoch. Without this, a comparison that always
-    /// reports "different" (e.g. one that mishandles `Vec::new()` vs. an
-    /// absent entry) would pass every other test in this section.
+    /// covered by a placement, rebuilt with nothing actually changed, must
+    /// NOT bump its epoch. Without this, a comparison that always reports
+    /// "different" would pass every other test in this section.
     #[test]
     fn a_row_holding_an_unchanged_image_keeps_its_epoch() {
         const TARGET_ROW: usize = 2;
         const TARGET_COL: usize = 10;
 
         let mut buf = buffer_with_materialized_gap(TARGET_ROW, TARGET_COL);
-        let tag = buf.current_tag.clone();
-        buf.set_image_cell_at(TARGET_ROW, TARGET_COL, make_test_image_placement(1), tag);
+        let image_id = next_image_id();
+        store_one_cell_image(&mut buf, image_id);
+        put_one_cell_placement(&mut buf, image_id, (TARGET_ROW, TARGET_COL), (None, 0));
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before_epochs = buf.visible_row_epochs(0, 0);
+        let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         // Force a rebuild of the row with nothing actually changed — the
         // idiom full-screen TUIs use every frame, matching
         // `a_row_rewritten_with_identical_bytes_does_not_bump_its_epoch`.
         buf.rows[TARGET_ROW].mark_dirty();
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after_epochs = buf.visible_row_epochs(0, 0);
+        let after_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         assert_eq!(
             before_epochs, after_epochs,
-            "rebuilding a row holding an unchanged image placement must \
+            "rebuilding a row covered by an unchanged placement must \
              not bump any row's epoch"
         );
     }
 
-    /// Mirror of the placement case: clearing an image from an
-    /// otherwise-identical cell is a genuinely distinct code path
-    /// (`Cell::clear_image` vs. `Cell::image_cell`) and must independently
-    /// bump the row's epoch.
+    /// Mirror of the placement case: removing a placement from otherwise
+    /// identical cells is a genuinely distinct code path and must
+    /// independently bump the row's epoch.
     #[test]
     fn clearing_an_image_from_otherwise_identical_cells_bumps_the_row_epoch() {
         const TARGET_ROW: usize = 2;
         const TARGET_COL: usize = 10;
-        const WIDTH: usize = 20;
 
         let mut buf = buffer_with_materialized_gap(TARGET_ROW, TARGET_COL);
-        let tag = buf.current_tag.clone();
-        buf.set_image_cell_at(TARGET_ROW, TARGET_COL, make_test_image_placement(1), tag);
+        let image_id = next_image_id();
+        store_one_cell_image(&mut buf, image_id);
+        put_one_cell_placement(&mut buf, image_id, (TARGET_ROW, TARGET_COL), (None, 0));
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before_epochs = buf.visible_row_epochs(0, 0);
+        let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
-        buf.clear_image_placements_by_id(1);
+        buf.remove_placements_of_image(image_id);
 
-        // Evidence the clear really landed: without this, the test could
-        // pass by accident if the image was silently never cleared.
-        let placements_after = buf.visible_image_placements(0);
+        // Evidence the removal really landed: without this, the test could
+        // pass by accident if the placement was silently never removed.
         assert!(
-            placements_after[TARGET_ROW * WIDTH + TARGET_COL].is_none(),
-            "test setup did not actually clear the image; this test would \
+            buf.placements().is_empty(),
+            "test setup did not actually remove the placement; this test would \
              prove nothing"
         );
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after_epochs = buf.visible_row_epochs(0, 0);
+        let after_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before_epochs.clone();
         expected[TARGET_ROW] = after_epochs[TARGET_ROW];
         assert_eq!(
             after_epochs, expected,
-            "only row {TARGET_ROW}'s epoch may differ when only its image \
-             placement is cleared"
+            "only row {TARGET_ROW}'s epoch may differ when only its \
+             placement is removed"
         );
         assert_ne!(
             before_epochs[TARGET_ROW], after_epochs[TARGET_ROW],
-            "clearing an image placement from an otherwise-identical cell \
+            "removing a placement from otherwise-identical cells \
              must bump the row's epoch"
         );
     }
 
-    /// The sub-case not caught by any other
-    /// signal: an image whose `image_id` is already known (placed
-    /// elsewhere first, so a hypothetical comparison keyed on "did the set
-    /// of known image ids change" would see no difference) placed onto a
-    /// different, content-identical cell. The per-row content comparison
-    /// must still bump the target row's epoch because it compares each
-    /// row's own `RowImageCell`s directly, not a global id set.
+    /// The sub-case not caught by any other signal: an image whose
+    /// `image_id` is already known (placed elsewhere first, so a hypothetical
+    /// comparison keyed on "did the set of known image ids change" would see
+    /// no difference) placed onto a different, content-identical row. The
+    /// per-row comparison must still bump the target row's epoch because it
+    /// compares each row's own placement marks directly, not a global id set.
     #[test]
     fn moving_a_known_image_onto_content_identical_cells_bumps_the_row_epoch() {
         const SOURCE_ROW: usize = 2;
         const TARGET_ROW: usize = 3;
         const TARGET_COL: usize = 10;
-        const WIDTH: usize = 20;
 
-        let mut buf = buffer_with_materialized_gaps(&[SOURCE_ROW, TARGET_ROW], TARGET_COL);
-        let tag = buf.current_tag.clone();
+        let mut buf = build_plain_buffer(20, 6);
+        for row in [SOURCE_ROW, TARGET_ROW] {
+            buf.set_cursor_pos(Some(5), Some(row));
+            buf.insert_text(&text(&" ".repeat(TARGET_COL - 5 + 1)));
+        }
+        let image_id = next_image_id();
+        store_one_cell_image(&mut buf, image_id);
 
-        // Place the image on the source row first, so `image_id = 1` is
-        // already "known" (present somewhere in the buffer) by the time it
-        // is placed on the target row.
-        buf.set_image_cell_at(
-            SOURCE_ROW,
-            TARGET_COL,
-            make_test_image_placement(1),
-            tag.clone(),
-        );
+        // Place the image on the source row first, so it is already "known"
+        // (present somewhere in the buffer) by the time it is placed on the
+        // target row.
+        put_one_cell_placement(&mut buf, image_id, (SOURCE_ROW, TARGET_COL), (None, 0));
 
         let (chars_before, _tags_before, row_offsets_before, _) = buf.visible_as_tchars_and_tags(0);
-        let before_epochs = buf.visible_row_epochs(0, 0);
+        let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let (r_start, r_end) = row_char_span(&row_offsets_before, chars_before.len(), TARGET_ROW);
         assert_eq!(
@@ -4944,64 +5502,60 @@ mod row_epoch_tests {
              space before the already-known image is placed onto it"
         );
 
-        buf.set_image_cell_at(TARGET_ROW, TARGET_COL, make_test_image_placement(1), tag);
-
-        // Evidence the placement really landed on the target row.
-        let placements_after = buf.visible_image_placements(0);
-        assert!(
-            placements_after[TARGET_ROW * WIDTH + TARGET_COL].is_some(),
-            "test setup did not actually place the image onto the target \
-             row's target cell; this test would prove nothing"
+        put_one_cell_placement(&mut buf, image_id, (TARGET_ROW, TARGET_COL), (None, 0));
+        assert_eq!(
+            buf.placements().len(),
+            2,
+            "test setup did not actually place the image onto the target row"
         );
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after_epochs = buf.visible_row_epochs(0, 0);
+        let after_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before_epochs.clone();
         expected[TARGET_ROW] = after_epochs[TARGET_ROW];
         assert_eq!(
             after_epochs, expected,
-            "only row {TARGET_ROW}'s epoch may differ when only its \
-             target cell's image placement changes"
+            "only row {TARGET_ROW}'s epoch may differ when only a placement \
+             over it is added"
         );
         assert_ne!(
             before_epochs[TARGET_ROW], after_epochs[TARGET_ROW],
             "placing an already-known image id onto a different, \
-             content-identical cell must bump that row's epoch"
+             content-identical row must bump that row's epoch"
         );
     }
 
-    /// Pins that the *whole* placement is compared, not just `image_id`:
-    /// two placements identical in every field except `z_index` must
-    /// still bump the row's epoch. Over-reporting on a field that might
-    /// not affect rendering is the safe direction and is deliberate — see
-    /// `RowRenderBasis::row_renders_identically`'s doc comment.
+    /// Pins that the *whole* placement is compared, not just `image_id`: two
+    /// placements identical in every field except `z_index` must still bump
+    /// the row's epoch. Over-reporting on a field that might not affect
+    /// rendering is the safe direction and is deliberate.
     #[test]
     fn a_z_index_only_placement_change_bumps_the_row_epoch() {
         const TARGET_ROW: usize = 2;
         const TARGET_COL: usize = 10;
 
         let mut buf = buffer_with_materialized_gap(TARGET_ROW, TARGET_COL);
-        let tag = buf.current_tag.clone();
-
-        let mut placement = make_test_image_placement(1);
-        buf.set_image_cell_at(TARGET_ROW, TARGET_COL, placement.clone(), tag.clone());
-
-        let _ = buf.visible_as_tchars_and_tags(0);
-        let before_epochs = buf.visible_row_epochs(0, 0);
-
-        placement.z_index = 5;
-        buf.set_image_cell_at(TARGET_ROW, TARGET_COL, placement, tag);
+        let image_id = next_image_id();
+        store_one_cell_image(&mut buf, image_id);
+        put_one_cell_placement(&mut buf, image_id, (TARGET_ROW, TARGET_COL), (Some(1), 0));
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after_epochs = buf.visible_row_epochs(0, 0);
+        let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
+
+        // The same named placement again, in the same place, at another z.
+        put_one_cell_placement(&mut buf, image_id, (TARGET_ROW, TARGET_COL), (Some(1), 5));
+        assert_eq!(buf.placements().len(), 1, "replaced in place");
+
+        let _ = buf.visible_as_tchars_and_tags(0);
+        let after_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before_epochs.clone();
         expected[TARGET_ROW] = after_epochs[TARGET_ROW];
         assert_eq!(
             after_epochs, expected,
             "only row {TARGET_ROW}'s epoch may differ when only its \
-             target cell's placement z_index changes"
+             placement's z_index changes"
         );
         assert_ne!(
             before_epochs[TARGET_ROW], after_epochs[TARGET_ROW],
@@ -5168,6 +5722,7 @@ mod incremental_url_refinement_tests {
         let (refined, floor) = Buffer::refresh_row_cache_and_refine_wrapped_urls(
             &mut rows[..8],
             &mut cache[..8],
+            &buf.clusters,
             auto_detect,
             previous,
         );
@@ -5186,8 +5741,448 @@ mod incremental_url_refinement_tests {
         let auto_detect = buf.auto_detect_urls;
         let previous = buf.merge_cache.as_ref().map(MergedWindow::from_cache);
         let (rows, cache, _) = buf.rows.split_mut();
-        let (_refined, floor) =
-            Buffer::refresh_row_cache_and_refine_wrapped_urls(rows, cache, auto_detect, previous);
+        let (_refined, floor) = Buffer::refresh_row_cache_and_refine_wrapped_urls(
+            rows,
+            cache,
+            &buf.clusters,
+            auto_detect,
+            previous,
+        );
         assert_eq!(floor, None);
+    }
+}
+
+/// `RowCacheEntry::widths` and its merged counterpart: one column span per
+/// flattened entry, produced and cached exactly like `chars`.
+#[cfg(test)]
+mod widths_tests {
+    use super::*;
+
+    fn text(s: &str) -> Vec<TChar> {
+        s.chars().map(TChar::from).collect()
+    }
+
+    /// Entry-for-entry column spans: `NewLine` is 0, everything else 1 or 2.
+    fn assert_parallel(chars: &[TChar], widths: &[u8]) {
+        assert_eq!(widths.len(), chars.len(), "widths must parallel chars");
+        for (tc, width) in chars.iter().zip(widths) {
+            if matches!(tc, TChar::NewLine) {
+                assert_eq!(*width, 0, "NewLine must span 0 columns");
+            } else {
+                assert!(
+                    (1..=2).contains(width),
+                    "cell must span 1 or 2, got {width}"
+                );
+            }
+        }
+    }
+
+    /// The cache holds one `Option<RowCacheEntry>` per buffer row (about ten
+    /// thousand at the default scrollback), and every line feed at capacity
+    /// moves one in and one out, so the entry's size is a hot-path cost. Four
+    /// `Vec`s, two boxed slices, one optional pointer (the image parts, behind
+    /// `graphics`) and two small fields fit in 152 bytes; adding a field that
+    /// grows it past that needs a reason.
+    #[test]
+    fn row_cache_entry_stays_within_152_bytes() {
+        assert!(
+            core::mem::size_of::<RowCacheEntry>() <= 152,
+            "RowCacheEntry is {} bytes",
+            core::mem::size_of::<RowCacheEntry>()
+        );
+        assert_eq!(
+            core::mem::size_of::<Option<RowCacheEntry>>(),
+            core::mem::size_of::<RowCacheEntry>(),
+            "the empty slot must not cost extra"
+        );
+    }
+
+    #[test]
+    fn flatten_row_widths_skip_continuations_and_record_head_spans() {
+        let mut buf = Buffer::new(20, 3);
+        buf.insert_text(&text("a中b😀c"));
+
+        let (rows, _cache, _) = buf.rows.split_mut();
+        let entry = Buffer::flatten_row(&rows[0], &buf.clusters, false);
+
+        assert_eq!(entry.chars.len(), 5, "continuation cells are skipped");
+        assert_eq!(&entry.wide_heads[..], &[1, 3]);
+    }
+
+    #[test]
+    fn merged_widths_use_zero_for_newline_separators() {
+        let mut buf = Buffer::new(20, 3);
+        buf.insert_text(&text("a中"));
+        buf.set_cursor_pos(Some(0), Some(1));
+        buf.insert_text(&text("😀b"));
+
+        let (chars, _tags, row_offsets, _urls, widths) =
+            buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+
+        assert_parallel(&chars, &widths);
+        let first_nl = row_offsets[1] - 1;
+        assert!(matches!(chars[first_nl], TChar::NewLine));
+        assert_eq!(widths[first_nl], 0);
+        assert_eq!(&widths[..first_nl], &[1, 2]);
+        assert_eq!(&widths[row_offsets[1]..row_offsets[1] + 2], &[2, 1]);
+    }
+
+    #[test]
+    fn widths_parallel_chars_over_scrollback_windows() {
+        let mut buf = Buffer::new(20, 4);
+        for i in 0..30 {
+            buf.insert_text(&text(&format!("{i}中😀x")));
+            buf.handle_lf();
+            buf.handle_cr();
+        }
+        let max = buf.max_scroll_offset();
+        assert!(max > 0, "test needs scrollback");
+
+        for offset in [0, 1, max / 2, max] {
+            let (chars, _tags, _offsets, _urls, widths) =
+                buf.visible_as_tchars_and_tags_extended_arc(offset, 0);
+            assert_parallel(&chars, &widths);
+        }
+
+        // The full scrollback flatten shares the merge path.
+        let visible_start = buf.visible_window_start(0);
+        buf.ensure_decompressed(0..visible_start);
+        let auto_detect = buf.auto_detect_urls;
+        let (rows, cache, _) = buf.rows.split_mut();
+        let (chars, _tags, _offsets, _urls, widths) = Buffer::rows_as_tchars_and_tags_cached(
+            &mut rows[..visible_start],
+            &mut cache[..visible_start],
+            &buf.clusters,
+            auto_detect,
+        );
+        assert!(chars.iter().any(|tc| matches!(tc, TChar::NewLine)));
+        assert_parallel(&chars, &widths);
+    }
+
+    #[test]
+    fn incremental_merge_rebuilds_widths_for_the_changed_suffix_only() {
+        let mut buf = Buffer::new(10, 4);
+        buf.insert_text(&text("aaa"));
+        buf.set_cursor_pos(Some(0), Some(1));
+        buf.insert_text(&text("bbb"));
+        buf.set_cursor_pos(Some(0), Some(2));
+        buf.insert_text(&text("ccc"));
+        let _ = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+
+        // Dirty row 2 only: rows 0 and 1 come from the reused prefix.
+        buf.set_cursor_pos(Some(0), Some(2));
+        buf.insert_text(&text("中中"));
+        let (chars, _tags, row_offsets, _urls, widths) =
+            buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+
+        assert_parallel(&chars, &widths);
+        let third = row_offsets[2];
+        assert_eq!(&widths[third..third + 2], &[2, 2]);
+        assert_eq!(&widths[..3], &[1, 1, 1], "reused prefix keeps its widths");
+    }
+
+    #[test]
+    fn widths_are_reused_with_chars_on_the_clean_path() {
+        let mut buf = Buffer::new(10, 3);
+        buf.insert_text(&text("中a"));
+        let first = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+        let second = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+        assert!(Arc::ptr_eq(&first.0, &second.0));
+        assert!(Arc::ptr_eq(&first.4, &second.4));
+    }
+}
+
+/// The per-cell U+10EEEE test `flatten_row` runs on every cell it flattens.
+#[cfg(test)]
+mod placeholder_cell_tests {
+    use super::*;
+
+    /// The cell for `s`, interned in `table` when it is too long to be inline.
+    fn cell(s: &str, table: &mut ClusterTable) -> TChar {
+        TChar::from_cluster(s, table)
+    }
+
+    /// U+10EEEE followed by `marks` U+0305 combining marks.
+    fn placeholder_with_marks(marks: usize) -> String {
+        let mut s = String::from('\u{10EEEE}');
+        s.extend(std::iter::repeat_n('\u{0305}', marks));
+        s
+    }
+
+    #[test]
+    fn variants_that_cannot_hold_the_placeholder_are_not_placeholders() {
+        let table = ClusterTable::new();
+        assert!(!is_placeholder_cell(&TChar::Ascii(b'a'), &table));
+        assert!(!is_placeholder_cell(&TChar::Space, &table));
+        assert!(!is_placeholder_cell(&TChar::NewLine, &table));
+    }
+
+    #[test]
+    fn short_and_non_placeholder_utf8_cells_are_not_placeholders() {
+        let mut table = ClusterTable::new();
+        for s in ["é", "中", "😀", "\u{10FFFF}"] {
+            let tc = cell(s, &mut table);
+            assert!(matches!(tc, TChar::Utf8(..)), "{s:?} is stored inline");
+            assert!(!is_placeholder_cell(&tc, &table), "{s:?}");
+        }
+        // Only the lead byte of U+10EEEE, as a cell that is four bytes long.
+        let lead_only = TChar::Utf8([0xF4, 0x8F, 0xBF, 0xBF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 4);
+        assert!(!is_placeholder_cell(&lead_only, &table));
+        let empty = TChar::Utf8([0; 14], 0);
+        assert!(!is_placeholder_cell(&empty, &table));
+    }
+
+    #[test]
+    fn the_placeholder_alone_or_with_inline_marks_is_a_placeholder() {
+        let mut table = ClusterTable::new();
+        for marks in 0..=5 {
+            let tc = cell(&placeholder_with_marks(marks), &mut table);
+            assert!(matches!(tc, TChar::Utf8(..)), "{marks} marks fit inline");
+            assert!(is_placeholder_cell(&tc, &table), "{marks} marks");
+        }
+    }
+
+    #[test]
+    fn the_placeholder_with_marks_in_the_cluster_table_is_a_placeholder() {
+        let mut table = ClusterTable::new();
+        let tc = cell(&placeholder_with_marks(6), &mut table);
+        assert!(matches!(tc, TChar::Cluster(_)), "six marks overflow inline");
+        assert!(is_placeholder_cell(&tc, &table));
+    }
+
+    #[test]
+    fn a_long_cluster_that_does_not_start_with_the_placeholder_is_not_one() {
+        let mut table = ClusterTable::new();
+        // A placeholder in the middle of a cluster is not a placeholder cell.
+        let s = format!("a{}", placeholder_with_marks(6));
+        let tc = cell(&s, &mut table);
+        assert!(matches!(tc, TChar::Cluster(_)));
+        assert!(!is_placeholder_cell(&tc, &table));
+    }
+}
+
+/// How `extract_text` treats a logical line that soft-wrapped over several rows.
+#[cfg(test)]
+mod extract_wrapped_line_tests {
+    use super::*;
+
+    const WIDTH: usize = 10;
+
+    fn text(s: &str) -> Vec<TChar> {
+        s.chars().map(TChar::from).collect()
+    }
+
+    fn row(n: u64) -> RowNumber {
+        RowNumber::new(n)
+    }
+
+    /// End the current logical line the way a shell does: LF then CR.
+    fn hard_break(buf: &mut Buffer) {
+        buf.handle_lf();
+        buf.handle_cr();
+    }
+
+    /// A buffer holding `s` as one logical line, wrapped at `WIDTH`.
+    fn buffer_with(s: &str) -> Buffer {
+        let mut buf = Buffer::new(WIDTH, 3).with_scrollback_limit(200);
+        buf.insert_text(&text(s));
+        buf
+    }
+
+    const LONG: &str = "abcdefghijklmnopqrstuvwxy";
+
+    #[test]
+    fn a_wrapped_line_copied_whole_is_one_line() {
+        let buf = buffer_with(LONG);
+        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine);
+        assert_eq!(buf.rows[2].join, RowJoin::ContinueLogicalLine);
+
+        assert_eq!(buf.extract_text(row(0), 0, row(2), WIDTH - 1), LONG);
+    }
+
+    #[test]
+    fn a_wrapped_line_copied_from_mid_first_row_to_mid_third_row_is_one_line() {
+        let buf = buffer_with(LONG);
+
+        assert_eq!(
+            buf.extract_text(row(0), 3, row(2), 2),
+            "defghijklmnopqrstuvw"
+        );
+    }
+
+    #[test]
+    fn only_the_hard_break_between_two_wrapped_lines_is_a_newline() {
+        let mut buf = Buffer::new(WIDTH, 3).with_scrollback_limit(200);
+        buf.insert_text(&text("aaaaaaaaaaaaaaa"));
+        hard_break(&mut buf);
+        buf.insert_text(&text("bbbbbbbbbbbbbbb"));
+
+        assert_eq!(
+            buf.extract_text(row(0), 0, row(3), WIDTH - 1),
+            "aaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbb"
+        );
+    }
+
+    #[test]
+    fn blanks_at_the_wrap_point_are_kept() {
+        let buf = buffer_with("abc       def");
+        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine);
+
+        assert_eq!(
+            buf.extract_text(row(0), 0, row(1), WIDTH - 1),
+            "abc       def"
+        );
+    }
+
+    #[test]
+    fn blanks_at_a_hard_line_end_are_still_trimmed() {
+        let mut buf = Buffer::new(WIDTH, 3).with_scrollback_limit(200);
+        buf.insert_text(&text("abc   "));
+        hard_break(&mut buf);
+        buf.insert_text(&text("x"));
+
+        assert_eq!(buf.extract_text(row(0), 0, row(1), WIDTH - 1), "abc\nx");
+    }
+
+    #[test]
+    fn blanks_at_the_end_of_the_range_are_still_trimmed() {
+        let buf = buffer_with("abc       def   ");
+
+        assert_eq!(
+            buf.extract_text(row(0), 0, row(1), WIDTH - 1),
+            "abc       def"
+        );
+        // The range ends on the first row of the wrapped line: its trailing
+        // blanks are the end of the copy, not a wrap.
+        assert_eq!(buf.extract_text(row(0), 0, row(0), WIDTH - 1), "abc");
+    }
+
+    #[test]
+    fn a_wide_glyph_wrapped_for_lack_of_room_leaves_no_stray_space() {
+        // Nine narrow cells leave one column, which a two-column glyph cannot
+        // use, so it wraps whole onto the next row.
+        let buf = buffer_with("abcdefghiあz");
+        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine);
+
+        let copied = buf.extract_text(row(0), 0, row(1), WIDTH - 1);
+        assert_eq!(copied, "abcdefghiあz");
+        assert!(!copied.contains(' '), "no padding blank is copied");
+    }
+
+    /// The wrapped line with the tail of its first row erased from column 6.
+    fn buffer_with_erased_first_row_tail() -> Buffer {
+        let mut buf = buffer_with(LONG);
+        buf.set_cursor_pos(Some(6), Some(0));
+        buf.erase_line_to_end();
+        assert_eq!(buf.rows[0].stored_cell_count(), 6, "the tail is not stored");
+        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine);
+        buf
+    }
+
+    #[test]
+    fn an_erased_tail_on_a_wrapping_row_copies_as_spaces() {
+        let buf = buffer_with_erased_first_row_tail();
+
+        assert_eq!(
+            buf.extract_text(row(0), 0, row(2), WIDTH - 1),
+            "abcdef    klmnopqrstuvwxy"
+        );
+    }
+
+    #[test]
+    fn erased_blanks_are_padded_only_inside_the_selection() {
+        let buf = buffer_with_erased_first_row_tail();
+
+        // Selection begins inside the stored text: the whole erased tail.
+        assert_eq!(
+            buf.extract_text(row(0), 3, row(2), 2),
+            "def    klmnopqrstuvw"
+        );
+        // Selection begins inside the erased tail: only its columns 8 and 9.
+        assert_eq!(buf.extract_text(row(0), 8, row(2), 2), "  klmnopqrstuvw");
+        // A range ending on the wrapping row itself has no wrap to join.
+        assert_eq!(buf.extract_text(row(0), 0, row(0), WIDTH - 1), "abcdef");
+    }
+
+    #[test]
+    fn a_double_width_row_pads_to_its_own_wrap_column() {
+        // A double-width row holds half as many columns, so it wraps at 5.
+        let mut buf = Buffer::new(WIDTH, 3).with_scrollback_limit(200);
+        buf.set_cursor_line_width(crate::row::LineWidth::DoubleWidth);
+        buf.insert_text(&text("abcdefgh"));
+        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine);
+        buf.set_cursor_pos(Some(3), Some(0));
+        buf.erase_line_to_end();
+
+        assert_eq!(buf.extract_text(row(0), 0, row(1), WIDTH - 1), "abc  fgh");
+    }
+
+    #[test]
+    fn a_block_over_a_wrapped_line_is_still_one_line_per_row() {
+        let buf = buffer_with(LONG);
+
+        assert_eq!(
+            buf.extract_block_text(row(0), 0, row(2), WIDTH - 1),
+            "abcdefghij\nklmnopqrst\nuvwxy"
+        );
+        assert_eq!(
+            buf.extract_block_text(row(0), 2, row(2), 4),
+            "cde\nmno\nwxy"
+        );
+    }
+
+    /// A wrapped line that has scrolled into scrollback, followed by enough
+    /// output to leave it there.
+    fn buffer_with_wrapped_line_in_scrollback() -> Buffer {
+        let mut buf = buffer_with(LONG);
+        for _ in 0..6 {
+            hard_break(&mut buf);
+            buf.insert_text(&text("q"));
+        }
+        assert!(
+            buf.visible_window_start(0) >= 3,
+            "the wrapped line must be wholly in scrollback"
+        );
+        buf
+    }
+
+    #[test]
+    fn a_wrapped_line_in_compacted_scrollback_joins_the_same_way() {
+        let mut buf = buffer_with_wrapped_line_in_scrollback();
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        assert!(buf.rows[0].is_compact() && buf.rows[2].is_compact());
+
+        assert_eq!(buf.extract_text(row(0), 0, row(2), WIDTH - 1), LONG);
+        assert_eq!(
+            buf.extract_text(row(0), 3, row(2), 2),
+            "defghijklmnopqrstuvw"
+        );
+    }
+
+    #[test]
+    fn a_wrapped_line_in_compressed_scrollback_joins_the_same_way() {
+        let mut buf = buffer_with_wrapped_line_in_scrollback();
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        let visible_start = buf.visible_window_start(0);
+        assert!(buf.compress_scrollback_block(0, visible_start));
+        assert!(buf.rows[0].is_evicted() && buf.rows[2].is_evicted());
+
+        assert_eq!(buf.extract_text(row(0), 0, row(2), WIDTH - 1), LONG);
+        assert_eq!(
+            buf.extract_text(row(0), 3, row(2), 2),
+            "defghijklmnopqrstuvw"
+        );
+    }
+
+    #[test]
+    fn a_wrapped_line_split_across_a_compressed_block_and_compact_rows_joins() {
+        let mut buf = buffer_with_wrapped_line_in_scrollback();
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        // Rows 0 and 1 go into a block; the line's last row stays compact.
+        assert!(buf.compress_scrollback_block(0, 2));
+        assert!(buf.rows[1].is_evicted());
+        assert!(!buf.rows[2].is_evicted());
+
+        assert_eq!(buf.extract_text(row(0), 0, row(2), WIDTH - 1), LONG);
     }
 }

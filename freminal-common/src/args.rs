@@ -8,7 +8,10 @@ use std::path::PathBuf;
 use clap::Parser;
 
 /// Freminal — a modern terminal emulator written in Rust
-#[derive(Parser, Debug, Clone)]
+///
+/// [`Args::default`] is the command line with nothing set: every field at the
+/// value parsing `freminal` with no arguments produces.
+#[derive(Parser, Debug, Clone, Default, PartialEq, Eq)]
 #[command(name = "freminal", version, about)]
 pub struct Args {
     /// Shell to run (overrides config file and default shell)
@@ -54,6 +57,26 @@ pub struct Args {
     #[arg(long = "working-directory", value_name = "DIR")]
     pub working_directory: Option<PathBuf>,
 
+    /// Application id of every terminal window (default: `freminal`).
+    ///
+    /// Sets the Wayland `app_id` and the X11 `WM_CLASS`, which compositors use
+    /// for window rules and taskbars use for grouping. Launchers that follow
+    /// xdg-terminal-exec pass it so each TUI application gets its own window
+    /// class. Has no effect on macOS or Windows.
+    #[arg(long = "app-id", value_name = "ID")]
+    pub app_id: Option<String>,
+
+    /// Keep the first pane open after its program exits.
+    ///
+    /// The pane keeps its final output and shows a dim
+    /// `[process exited with status N]` line (or the signal that ended the
+    /// program); any key or paste then closes it. No shell is started in its
+    /// place. Applies to the first pane only: new tabs, splits and windows close
+    /// when their program exits. Launchers that follow xdg-terminal-exec pass
+    /// it for desktop entries that ask to keep the terminal open.
+    #[arg(long = "hold")]
+    pub hold: bool,
+
     /// Path to write a FREC v2 recording file.
     ///
     /// When specified, all PTY I/O, keyboard/mouse input, and topology events
@@ -76,8 +99,10 @@ pub struct Args {
     /// `~/.config/freminal/layouts/dev.toml`, or a full path to a `.toml`
     /// file.  Overrides `startup.layout` in the config file.
     ///
-    /// Positional arguments after `--layout` (before `--`) are passed to the
-    /// layout as `$1`, `$2`, etc.  Use `--var` to pass named variables.
+    /// Positional arguments after `--layout` are passed to the layout as `$1`,
+    /// `$2`, etc.; they are not a command, and every pane runs its own shell or
+    /// the layout's `command`.  Use `--var` to pass named variables.  Cannot be
+    /// combined with `-e`, since a layout has no single command pane.
     ///
     /// Example:
     ///   freminal --layout dev ~/projects/myapp
@@ -97,7 +122,10 @@ pub struct Args {
     ///
     /// Everything after `--` (or the first non-option argument) is treated as
     /// a command and its arguments. When specified, freminal launches this
-    /// program and exits when it terminates.
+    /// program in the first pane and that pane closes when it terminates
+    /// (`--hold` keeps it open). New tabs, splits and windows open your shell,
+    /// not this program. With `--layout`, these trailing arguments are the
+    /// layout's `$1`, `$2` instead.
     ///
     /// Examples:
     ///   freminal yazi
@@ -120,10 +148,13 @@ pub struct Args {
         value_name = "COMMAND",
         num_args = 1..,
         allow_hyphen_values = true,
-        conflicts_with = "command"
+        conflicts_with_all = ["command", "layout"]
     )]
     pub execute: Vec<String>,
 }
+
+/// Application id used for terminal windows when `--app-id` is absent.
+pub const DEFAULT_APP_ID: &str = "freminal";
 
 impl Args {
     /// Parse the process arguments, folding `-e COMMAND...` into
@@ -143,11 +174,51 @@ impl Args {
         self
     }
 
+    /// The application id for every terminal window: the `--app-id` value,
+    /// or [`DEFAULT_APP_ID`] when it is absent, empty or only whitespace (a
+    /// launcher passing an empty value must not produce an unnamed window).
+    #[must_use]
+    pub fn window_app_id(&self) -> &str {
+        self.app_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or(DEFAULT_APP_ID)
+    }
+
+    /// The command given on the command line, when there is one.
+    ///
+    /// This is the single answer to "did the user ask for a program": it is
+    /// `Some` only when [`Args::command`] is non-empty and `--layout` was not
+    /// given, because with `--layout` the trailing arguments are the layout's
+    /// positionals (see [`Args::layout_positionals`]), not a program.  The
+    /// first element is the program.  Only the startup pane runs it.
+    #[must_use]
+    pub fn startup_command(&self) -> Option<&[String]> {
+        if self.command.is_empty() || self.layout.is_some() {
+            None
+        } else {
+            Some(&self.command)
+        }
+    }
+
+    /// The trailing arguments passed to the `--layout` layout as `$1`, `$2`,
+    /// in order; empty when `--layout` was not given (a configured
+    /// `[startup] layout` gets no positionals).
+    #[must_use]
+    pub fn layout_positionals(&self) -> &[String] {
+        if self.layout.is_some() {
+            &self.command
+        } else {
+            &[]
+        }
+    }
+
     /// The directory the first tab should start in, or `None` for the
     /// default (the home directory).
     ///
     /// A `--working-directory` that `usable` accepts wins. Otherwise a
-    /// command inherits `launch_dir`, the directory freminal was started
+    /// command ([`Args::startup_command`]; not `--layout` positionals)
+    /// inherits `launch_dir`, the directory freminal was started
     /// from, as every launcher that `cd`s before running
     /// `<terminal> -e <command>` expects (xdg-terminal-exec, desktop entries
     /// with `Path=`), and a plain shell gets the default, because launchers
@@ -163,9 +234,7 @@ impl Args {
         if let Some(dir) = self.working_directory.as_deref().filter(|d| usable(d)) {
             return Some(dir.to_path_buf());
         }
-        if self.command.is_empty() {
-            return None;
-        }
+        self.startup_command()?;
         launch_dir
     }
 
@@ -183,5 +252,20 @@ impl Args {
                 Some((key, val))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Args::default()` is the no-flag command line, including after the
+    /// post-processing the binary applies, so a caller that wants "no
+    /// arguments" without going through clap gets the same value.
+    #[test]
+    fn default_equals_parsing_no_arguments() {
+        let parsed = Args::parse_from(["freminal"]);
+        assert_eq!(Args::default(), parsed);
+        assert_eq!(Args::default(), parsed.with_execute_folded());
     }
 }

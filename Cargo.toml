@@ -7,7 +7,7 @@ default-members = ["freminal", "freminal-buffer", "freminal-common", "freminal-n
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.13.0"
+version = "0.13.1"
 edition = "2024"
 rust-version = "1.96.0"
 description = "A terminal emulator written in Rust"
@@ -58,6 +58,10 @@ egui_glow = { version = "=0.37.0", default-features = false }
 egui-winit = { version = "=0.37.0", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
 filedescriptor = "0.8.3"
 flate2 = "1.1.11"
+# Direct dependency for the glyph cache's keyed hasher (`foldhash::fast::RandomState`).
+# 0.2 is the version `hashbrown` 0.17 already resolves; 0.1 is the transitive
+# duplicate noted below, so this adds no new version to the graph.
+foldhash = "0.2.0"
 fontdb = "0.24.0"
 futures = "0.3.34"
 # `StreamExt` (the signal pumps) and `FutureExt::or` (the call deadline) for the
@@ -97,7 +101,7 @@ regex = "1.13.2"
 rmp-serde = "1.3.1"
 rustc-hash = "2.1.3"
 semver = "1.0.28"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serial2 = "0.2.39"
 shared_library = "0.1.9"
 shell-words = "1.1.1"
@@ -120,7 +124,6 @@ tracing-appender = "0.2.5"
 tracing-log = "0.2.0"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "parking_lot"] }
 unicode-segmentation = "1.13.3"
-unicode-width = "0.2.3"
 vergen = { version = "10.0.4", features = ["build", "cargo", "rustc", "si"] }
 winapi = "0.3.9"
 # default-features is off because winit's default `wayland-csd-adwaita` pulls
@@ -134,6 +137,11 @@ winapi = "0.3.9"
 # off (see its entry above); re-enabling its defaults reintroduces ttf-parser.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-csd-adwaita-notitle", "wayland-dlopen", "x11"] }
 winreg = "0.56.0"
+# Direct dependency of `freminal-windowing` only for the Wayland data-control
+# probe (`wl_clipboard_rs::utils`); it is already in the graph through arboard's
+# `wayland-data-control`, which egui-winit 0.37 enables. Default features are
+# off, matching arboard's own dependency on it, so the feature set is unchanged.
+wl-clipboard-rs = { version = "0.9.5", default-features = false }
 # Direct dependency for the Linux/BSD notification service: one D-Bus
 # connection carries every Linux/BSD notification (OSC 99, OSC 9 / 777,
 # OSC 133 D and the Settings "Test Notification" button). It owns

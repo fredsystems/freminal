@@ -21,20 +21,17 @@ use std::{
 use conv2::ConvUtil;
 use egui;
 use freminal_common::buffer_states::{
-    command_block::CommandBlockId, row_number::RowNumber, tchar::TChar,
+    buffer_type::BufferType, cluster_table::ClusterTableView, command_block::CommandBlockId,
+    row_number::RowNumber, tchar::TChar,
 };
 use freminal_terminal_emulator::{
-    AnimationRunMode, InlineImage,
-    io::SearchCorpus,
-    snapshot::{BufferExtent, TerminalSnapshot},
+    AnimationControl, AnimationRunMode, InlineImage, ReflowGeneration,
+    io::{SearchCorpus, SelectionShape},
+    snapshot::{BufferExtent, ImageKey, TerminalSnapshot},
 };
 
 use super::mouse::ImmediateMouseReportState;
-
-/// Default gap between animation frames, in milliseconds, used when a
-/// frame's declared gap is `0` ("use the protocol default"). Matches
-/// kitty's own default of 40 ms (25 fps).
-const DEFAULT_ANIMATION_FRAME_GAP_MS: u64 = 40;
+use super::panes::copy_request::CopyTracker;
 
 /// Duration of one text-blink tick (~167 ms).
 ///
@@ -172,11 +169,240 @@ struct ImageAnimationClock {
     frame_started: Instant,
     /// Completed loops so far (for finite `loop_count`).
     loops_done: u32,
+    /// The seek generation last applied (see `AnimationControl::seek`).
+    seen_seek: u32,
+    /// The loop-reset generation last applied.
+    seen_loop_reset: u32,
+    /// The frame-deletion generation last applied.
+    seen_deletion: u32,
+}
+
+/// The frame playback moves to next, and whether it got there by passing the
+/// end of the animation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameStep {
+    /// A later frame, in the same pass through the animation.
+    Forward(u32),
+    /// An earlier (or the same) frame, after wrapping past the last one: a
+    /// completed loop.
+    Wrapped(u32),
+}
+
+/// What one playback step did to a running animation's clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlaybackOutcome {
+    /// The current frame's gap has not elapsed yet; this much of it is left.
+    Waiting(Duration),
+    /// The clock moved to another frame.
+    Advanced,
+    /// The animation is at its end (loading, loops spent) or has no frame
+    /// with a gap to move to; it stays where it is and schedules nothing.
+    Holding,
+}
+
+impl ImageAnimationClock {
+    /// A clock for an animation seen for the first time: on the root frame,
+    /// having applied none of the control's one-shot events yet.
+    const fn new(now: Instant) -> Self {
+        Self {
+            current_frame: 1,
+            frame_started: now,
+            loops_done: 0,
+            seen_seek: 0,
+            seen_loop_reset: 0,
+            seen_deletion: 0,
+        }
+    }
+
+    /// Apply the control's one-shot events this clock has not seen yet, then
+    /// keep the clock inside the frame count. Returns whether the displayed
+    /// frame number changed.
+    ///
+    /// Every deletion the clock has not seen is applied, oldest first, each
+    /// renumbering the frame the way the stored frames were renumbered; the
+    /// result is the same as if the clock had been told of them one at a
+    /// time. A seek that arrives with them is applied at its place among
+    /// them (each deletion records the seek generation it followed), because
+    /// the seek names a frame in the numbering of its own time. A clock too
+    /// far behind to replay the deletions starts over from the root frame.
+    fn apply_control_events(
+        &mut self,
+        control: &AnimationControl,
+        frame_count: u32,
+        now: Instant,
+    ) -> bool {
+        // The common tick has nothing new to apply: skip the event replay
+        // (and the deletion history it would assemble) entirely.
+        if !self.has_unseen_events(control) {
+            return self.clamp_to_frames(frame_count, now);
+        }
+
+        let mut moved = false;
+
+        if control.loop_reset_generation != self.seen_loop_reset {
+            self.seen_loop_reset = control.loop_reset_generation;
+            self.loops_done = 0;
+        }
+
+        let seek_new = control.seek.generation != self.seen_seek;
+
+        if let Some(pending) = control.pending_deletions(self.seen_deletion) {
+            let deletions = pending.as_slice();
+            // The deletions issued before the seek come first; the ones
+            // after it (which recorded its generation) come after.
+            let before_seek = if seek_new {
+                deletions
+                    .iter()
+                    .take_while(|deletion| deletion.seek_generation != control.seek.generation)
+                    .count()
+            } else {
+                deletions.len()
+            };
+            // The frame count at each step: `frame_count` once all of them
+            // are applied, one more for each that is still to come.
+            let mut count_now =
+                frame_count.saturating_add(deletions.len().value_as::<u32>().unwrap_or(u32::MAX));
+            for step in 0..=deletions.len() {
+                if seek_new && step == before_seek {
+                    moved |= self.apply_seek(control, count_now, now);
+                }
+                if let Some(deletion) = deletions.get(step) {
+                    count_now = count_now.saturating_sub(1);
+                    let renumbered = deletion.renumber(self.current_frame, count_now);
+                    moved |= self.apply_deletion(deletion.frame, renumbered, now);
+                }
+            }
+        } else {
+            // Too many deletions to replay: back to the root frame. A seek
+            // issued after the newest deletion is still in the current
+            // numbering and is honoured; an earlier one cannot be placed.
+            moved |= self.restart_from_root(now);
+            if seek_new && control.deletion.seek_generation != control.seek.generation {
+                moved |= self.apply_seek(control, frame_count, now);
+            } else {
+                self.seen_seek = control.seek.generation;
+            }
+        }
+        self.seen_deletion = control.deletion.generation;
+
+        moved | self.clamp_to_frames(frame_count, now)
+    }
+
+    /// Whether any of the control's one-shot generations differs from the
+    /// one this clock last applied. Three integer comparisons, so the tick can
+    /// decide the common "nothing happened" case without touching the
+    /// deletion history.
+    const fn has_unseen_events(&self, control: &AnimationControl) -> bool {
+        control.loop_reset_generation != self.seen_loop_reset
+            || control.seek.generation != self.seen_seek
+            || control.deletion.generation != self.seen_deletion
+    }
+
+    /// Whatever the events did, the clock never names a frame that does not
+    /// exist (a stopped animation would otherwise select it). Returns whether
+    /// the displayed frame changed.
+    fn clamp_to_frames(&mut self, frame_count: u32, now: Instant) -> bool {
+        let clamped = self.current_frame.clamp(1, frame_count.max(1));
+        if clamped == self.current_frame {
+            false
+        } else {
+            self.current_frame = clamped;
+            self.frame_started = now;
+            true
+        }
+    }
+
+    /// Take at most one playback step if the current frame's gap has elapsed.
+    ///
+    /// A gapless current frame (a seek onto one, or the root of a fresh clock)
+    /// is due at once. The step goes to the next frame with a gap; passing the
+    /// last frame is a completed loop, which `RunLoading` and a spent finite
+    /// `loop_count` refuse. The timer then carries the old frame's gap
+    /// forward, so the cadence does not drift, unless the clock is already a
+    /// whole gap behind: there is no catch-up, so it starts over from `now`.
+    ///
+    /// `gap` is the gap of the clock's current frame, which the caller has
+    /// already looked up; nothing is scanned unless that gap has elapsed.
+    fn advance(
+        &mut self,
+        img: &InlineImage,
+        control: &AnimationControl,
+        frame_count: u32,
+        gap: Duration,
+        now: Instant,
+    ) -> PlaybackOutcome {
+        let elapsed = now.saturating_duration_since(self.frame_started);
+        if elapsed < gap {
+            return PlaybackOutcome::Waiting(gap.saturating_sub(elapsed));
+        }
+
+        let target = match next_gapful_frame(img, self.current_frame, frame_count) {
+            Some(FrameStep::Forward(frame)) => frame,
+            Some(FrameStep::Wrapped(frame)) => {
+                let loops_spent =
+                    control.loop_count >= 2 && self.loops_done >= control.loop_count - 1;
+                if matches!(control.run_mode, AnimationRunMode::RunLoading) || loops_spent {
+                    return PlaybackOutcome::Holding;
+                }
+                self.loops_done = self.loops_done.saturating_add(1);
+                frame
+            }
+            None => return PlaybackOutcome::Holding,
+        };
+
+        let carried = self.frame_started.checked_add(gap).unwrap_or(now);
+        let behind = now.saturating_duration_since(carried) >= frame_gap(img, target);
+        self.frame_started = if gap.is_zero() || behind {
+            now
+        } else {
+            carried
+        };
+        self.current_frame = target;
+        PlaybackOutcome::Advanced
+    }
+
+    /// Show the sought frame, once, if it exists and is not already showing.
+    const fn apply_seek(&mut self, control: &AnimationControl, limit: u32, now: Instant) -> bool {
+        self.seen_seek = control.seek.generation;
+        let target = control.seek.frame;
+        if target >= 1 && target <= limit && target != self.current_frame {
+            self.current_frame = target;
+            self.frame_started = now;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Move the displayed frame to `renumbered`, its number after frame
+    /// `deleted` was removed, the way the stored frames were renumbered. The
+    /// timer restarts only if the frame on screen is the one that went (a
+    /// different picture takes its place); a frame that merely moved down
+    /// keeps its place in its gap.
+    const fn apply_deletion(&mut self, deleted: u32, renumbered: u32, now: Instant) -> bool {
+        let was = self.current_frame;
+        let replaced = was == deleted;
+        if replaced {
+            self.frame_started = now;
+        }
+        self.current_frame = renumbered;
+        replaced || renumbered != was
+    }
+
+    /// Show the root frame with a fresh gap, for a clock that lost track of
+    /// the deletions it missed. Returns whether the displayed frame changed.
+    const fn restart_from_root(&mut self, now: Instant) -> bool {
+        let moved = self.current_frame != 1;
+        self.current_frame = 1;
+        self.frame_started = now;
+        moved
+    }
 }
 
 /// Result of one [`ViewState::tick_image_animations`] call.
 pub struct ImageAnimationTick {
-    /// Image ids whose displayed frame changed this tick.
+    /// Ids (on the screen the tick ran for) of the images whose displayed
+    /// frame changed this tick.
     pub changed: Vec<u64>,
     /// Shortest time until some running animation is due to advance again,
     /// if any animation is currently running. `None` = nothing to schedule.
@@ -197,7 +423,7 @@ pub struct ImageAnimationTick {
 /// [`Self::reconcile`] to apply the eviction rules each frame and
 /// [`Self::resolved`] to read the endpoints back as retained buffer indices.
 ///
-/// When `is_block` is `true` the selection is a rectangular block: every row
+/// With [`SelectionShape::Block`] the selection is a rectangular block: every row
 /// from `anchor.row` to `end.row` is highlighted from
 /// `min(anchor.col, end.col)` to `max(anchor.col, end.col)`.  Block mode is
 /// activated by holding Alt while starting a drag (Alt+drag).
@@ -209,12 +435,12 @@ pub struct SelectionState {
     pub end: Option<LogicalCell>,
     /// `true` while the primary button is held down and dragging.
     pub is_selecting: bool,
-    /// `true` when the selection is a rectangular block (Alt+drag).
+    /// The geometry of the selection.
     ///
-    /// When `false` the selection is a linear span (normal left-to-right,
-    /// wrapping across rows).  When `true` every row in the range is
-    /// highlighted between the same two column boundaries.
-    pub is_block: bool,
+    /// [`SelectionShape::Linear`] is a linear span (normal left-to-right,
+    /// wrapping across rows).  [`SelectionShape::Block`] (Alt+drag) highlights
+    /// every row in the range between the same two column boundaries.
+    pub shape: SelectionShape,
 }
 
 impl SelectionState {
@@ -229,7 +455,7 @@ impl SelectionState {
     #[must_use]
     pub fn normalised(&self) -> Option<(LogicalCell, LogicalCell)> {
         let (a, e) = (self.anchor?, self.end?);
-        if self.is_block {
+        if self.shape == SelectionShape::Block {
             // Block mode: normalise rows only.  Keep the original column
             // values so renderers use `min`/`max` of the two directly.
             if a.row <= e.row {
@@ -269,7 +495,8 @@ impl SelectionState {
         let (start, end) = self.normalised()?;
         let place = |cell: LogicalCell| {
             let at = cell.resolve(snap)?;
-            if !self.is_block && cell.residency(snap) == RowResidency::PastEnd {
+            if self.shape == SelectionShape::Linear && cell.residency(snap) == RowResidency::PastEnd
+            {
                 Some(CellCoord {
                     col: snap.term_width.saturating_sub(1),
                     row: at.row,
@@ -295,7 +522,11 @@ impl SelectionState {
             .saturating_sub(snap.term_height)
             .saturating_sub(snap.scroll_offset);
         let last_row = window_start + snap.height.saturating_sub(1);
-        let (_, last_col) = line_boundaries(&snap.visible_chars, snap.height.saturating_sub(1));
+        let (_, last_col) = line_boundaries(
+            &snap.visible_chars,
+            &snap.visible_widths,
+            snap.height.saturating_sub(1),
+        );
         self.anchor = Some(LogicalCell::at(
             snap,
             CellCoord {
@@ -345,11 +576,11 @@ impl SelectionState {
             self.clear();
             return;
         }
-        let is_block = self.is_block;
+        let shape = self.shape;
         let clamp = |cell: &mut Option<LogicalCell>| {
             if let Some(cell) = cell {
                 cell.row = snap.row_base;
-                if !is_block {
+                if shape == SelectionShape::Linear {
                     cell.col = 0;
                 }
             }
@@ -392,7 +623,7 @@ impl SelectionState {
         self.anchor = None;
         self.end = None;
         self.is_selecting = false;
-        self.is_block = false;
+        self.shape = SelectionShape::Linear;
     }
 
     /// Returns `true` if there is a visible selection (anchor and end differ).
@@ -464,8 +695,13 @@ pub enum BufferRequestState {
 /// What [`SearchState::step_corpus`] wants the caller to do this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CorpusRequest {
-    /// Nothing to send.
+    /// Nothing to send, and nothing owed later.
     NotNeeded,
+    /// The corpus is stale but the last request is inside the throttle, so
+    /// nothing is sent this frame. The caller must arrange a frame after the
+    /// contained duration: with no further input or output the search would
+    /// otherwise never get the trailing request that catches it up.
+    RetryAfter(std::time::Duration),
     /// Send an `InputEvent::RequestSearchBuffer` to the PTY thread. The state
     /// already records the request as in flight; report a failed send with
     /// [`SearchState::corpus_request_failed`].
@@ -517,6 +753,17 @@ pub struct SearchState {
     /// `matches` list.  When a new corpus is fetched from the PTY thread
     /// (because `total_rows` changed), the search is stale and must be re-run.
     pub cached_full_buffer: Option<Arc<Vec<TChar>>>,
+    /// The stored column span of each entry of [`Self::cached_full_buffer`]
+    /// (the corpus's `widths`), parallel to it.
+    ///
+    /// Comes with the same reply as the corpus. Empty (and unused) while
+    /// there is no corpus.
+    pub cached_full_buffer_widths: Arc<Vec<u8>>,
+    /// Resolves the `Cluster` cells of [`Self::cached_full_buffer`] to text.
+    ///
+    /// Comes with the same reply as the corpus, so it covers every id in it.
+    /// Empty (and unused) while there is no corpus.
+    pub cached_full_buffer_clusters: ClusterTableView,
     /// The buffer extent the cached corpus was cut from; `None` until one has
     /// been accepted.
     ///
@@ -593,7 +840,8 @@ impl SearchState {
     /// no reply ever matched.) A new request is made only when the live extent
     /// has moved past the accepted one *and* the last request is at least
     /// [`Self::CORPUS_REFRESH_INTERVAL_SECONDS`] old; the very first request is
-    /// not delayed.
+    /// not delayed. A request that is due but held back by the throttle is
+    /// reported as [`CorpusRequest::RetryAfter`] with the time still to run.
     #[must_use]
     pub fn step_corpus(
         &mut self,
@@ -603,21 +851,28 @@ impl SearchState {
     ) -> CorpusRequest {
         if let Some(reply) = reply {
             self.cached_full_buffer = Some(Arc::new(reply.chars));
+            self.cached_full_buffer_widths = Arc::new(reply.widths);
+            self.cached_full_buffer_clusters = reply.clusters;
             self.last_known_extent = Some(reply.extent);
             self.buffer_request_state = BufferRequestState::Idle;
         }
-        let due = self
-            .last_corpus_request_at
-            .is_none_or(|at| now - at >= Self::CORPUS_REFRESH_INTERVAL_SECONDS);
-        if self.buffer_request_state == BufferRequestState::Idle
-            && self.corpus_is_stale(live)
-            && due
-        {
-            self.buffer_request_state = BufferRequestState::Pending;
-            self.last_corpus_request_at = Some(now);
-            CorpusRequest::Send
-        } else {
-            CorpusRequest::NotNeeded
+        if self.buffer_request_state != BufferRequestState::Idle || !self.corpus_is_stale(live) {
+            return CorpusRequest::NotNeeded;
+        }
+        let elapsed = self.last_corpus_request_at.map(|at| now - at);
+        match elapsed {
+            Some(elapsed) if elapsed < Self::CORPUS_REFRESH_INTERVAL_SECONDS => {
+                let remaining = Self::CORPUS_REFRESH_INTERVAL_SECONDS - elapsed;
+                CorpusRequest::RetryAfter(
+                    std::time::Duration::try_from_secs_f64(remaining)
+                        .unwrap_or(std::time::Duration::ZERO),
+                )
+            }
+            _ => {
+                self.buffer_request_state = BufferRequestState::Pending;
+                self.last_corpus_request_at = Some(now);
+                CorpusRequest::Send
+            }
         }
     }
 
@@ -690,6 +945,33 @@ impl SearchState {
         h.finish()
     }
 
+    /// The buffer was reflowed: nothing this search holds names the right rows
+    /// any more.
+    ///
+    /// Drops the matches, which are single-row spans and cannot be translated
+    /// when a match re-wraps, and the cached corpus, whose rows are numbered
+    /// from before the reflow. Forgets the throttle and any request in flight
+    /// (it may have been cut from the buffer before the reflow), so the next
+    /// [`Self::step_corpus`] sends a fresh request and the search re-runs from
+    /// the reply. The query and the toggles are kept. The focused match cannot
+    /// be kept: it is recognised by its row number, which the reflow changed.
+    ///
+    /// Does nothing while the overlay is closed, which holds none of this.
+    pub fn invalidate_for_reflow(&mut self) {
+        if !self.is_open {
+            return;
+        }
+        self.matches.clear();
+        self.current_match = 0;
+        self.cached_full_buffer = None;
+        self.cached_full_buffer_widths = Arc::default();
+        self.cached_full_buffer_clusters = ClusterTableView::default();
+        self.last_known_extent = None;
+        self.searched_extent = None;
+        self.last_corpus_request_at = None;
+        self.buffer_request_state = BufferRequestState::Idle;
+    }
+
     /// Move to the next match, wrapping around.
     ///
     /// Does nothing when there are no matches.
@@ -735,6 +1017,8 @@ impl SearchState {
         self.last_searched_regex = false;
         self.last_searched_case_sensitive = false;
         self.cached_full_buffer = None;
+        self.cached_full_buffer_widths = Arc::default();
+        self.cached_full_buffer_clusters = ClusterTableView::default();
         self.last_known_extent = None;
         self.searched_extent = None;
         self.last_corpus_request_at = None;
@@ -784,8 +1068,146 @@ impl CommandHistoryState {
     }
 }
 
-/// GUI-local view state for the terminal widget.
+/// Whole-notch accumulator for Ctrl + wheel zoom.
 ///
+/// A wheel notch is one `Line` unit of `1.0`. Smooth wheels and trackpads
+/// report many small pixel deltas instead, so each delta is converted to a
+/// fractional notch count and added to `pending`; only whole notches leave
+/// the accumulator, and the fractional remainder stays for the next event.
+/// Without it a trackpad would zoom once per reported pixel.
+///
+/// The accumulator is dropped ([`Self::reset`]) when the gesture that fed it
+/// ends: when Ctrl is released or any other modifier joins it, and when the
+/// wheel reverses direction, so a leftover fraction of an upward scroll can
+/// never cancel or complete the first notch of a downward one.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ZoomWheelAccumulator {
+    /// Fractional notches not yet reported; positive is wheel up.
+    pending: f32,
+}
+
+impl ZoomWheelAccumulator {
+    /// Add `notches` (positive = wheel up) and return the whole notches now
+    /// due, with the same sign. The sub-notch remainder is kept.
+    ///
+    /// A non-finite input is ignored: it would otherwise poison `pending`
+    /// permanently.
+    pub fn push(&mut self, notches: f32) -> i32 {
+        if !notches.is_finite() {
+            return 0;
+        }
+        if self.pending * notches < 0.0 {
+            // Direction reversed: the remainder belonged to the old gesture.
+            self.pending = 0.0;
+        }
+        self.pending += notches;
+        // `trunc` rounds toward zero so the remainder keeps its sign.
+        let whole = self.pending.trunc();
+        self.pending -= whole;
+        whole.approx_as::<i32>().unwrap_or(0)
+    }
+
+    /// Drop any pending fraction.
+    pub const fn reset(&mut self) {
+        self.pending = 0.0;
+    }
+}
+
+/// Whether the smart paste guard runs on a paste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PasteGuardMode {
+    /// The guard analyses the payload and may ask for confirmation.
+    #[default]
+    Enforced,
+    /// The payload is sent as is: the user invoked the unguarded paste
+    /// (`KeyAction::PasteUnsafe`, or Cmd+Alt+V on macOS).
+    Bypassed,
+}
+
+impl PasteGuardMode {
+    /// The mode a drained paste runs under: the one requested through the
+    /// binding map when there is one, otherwise the one its event implies.
+    #[must_use]
+    pub const fn resolve(request: Option<Self>, origin: Self) -> Self {
+        match request {
+            Some(mode) => mode,
+            None => origin,
+        }
+    }
+
+    /// The mode a paste event implies by itself when no paste was requested
+    /// through the binding map: the windowing layer injects one for a shortcut
+    /// it takes whole (the Paste key, macOS Cmd+V) or egui-winit makes one
+    /// (Shift+Insert on Windows). Read from the modifiers held in the frame.
+    ///
+    /// Only Cmd+Alt+V (macOS) bypasses: `mac_cmd` is never set elsewhere, so
+    /// Alt held with the Paste key on another platform is still guarded.
+    #[must_use]
+    pub const fn for_unrecorded_paste(modifiers: egui::Modifiers) -> Self {
+        if modifiers.mac_cmd && modifiers.alt {
+            Self::Bypassed
+        } else {
+            Self::Enforced
+        }
+    }
+}
+
+/// A paste requested through the binding map, bound to the frame that carries
+/// the paste it asked for.
+///
+/// The request is made while a frame runs, and the paste it asks the windowing
+/// layer for lands in the next frame's input, so the request lives for exactly
+/// one later frame. It cannot outlive that frame: a paste that never reaches the
+/// active pane (a text field or overlay took it, the active pane changed, the
+/// window closed) must not leave a stale request behind to change the guard of a
+/// later, unrelated paste. Frames are counted, not passes: a frame can run its
+/// update more than once, and the injected paste is in the input of the first
+/// pass only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PasteRequest {
+    /// No request is outstanding.
+    #[default]
+    Idle,
+    /// Made during the frame that is running, and not yet seen by a paste
+    /// drain. Every request is made before the drain of its frame.
+    Requested(PasteGuardMode),
+    /// Seen by the paste drain of frame number `made_in`.
+    Awaiting {
+        /// The guard mode the request asks for.
+        mode: PasteGuardMode,
+        /// The frame the request was made in.
+        made_in: u64,
+    },
+}
+
+impl PasteRequest {
+    /// Move the request along at the paste drain of frame number `frame`.
+    ///
+    /// Returns the guard mode that applies to a paste drained in this frame, if
+    /// any, and the request as the next drain finds it. A request made in this
+    /// frame waits, because its paste is not in this frame's input. In the next
+    /// frame it applies to the paste drained then and is spent whether or not
+    /// one is drained. In any later frame it has expired and applies to nothing.
+    #[must_use]
+    pub const fn advance(self, frame: u64) -> (Option<PasteGuardMode>, Self) {
+        match self {
+            Self::Idle => (None, Self::Idle),
+            Self::Requested(mode) => (
+                None,
+                Self::Awaiting {
+                    mode,
+                    made_in: frame,
+                },
+            ),
+            Self::Awaiting { mode, made_in } => match frame.saturating_sub(made_in) {
+                0 => (None, self),
+                1 => (Some(mode), Self::Idle),
+                _ => (None, Self::Idle),
+            },
+        }
+    }
+}
+
 /// A paste payload awaiting handling by the GUI layer.
 ///
 /// Stashed by `write_input_to_terminal` when an `Event::Paste` arrives (the
@@ -795,9 +1217,24 @@ impl CommandHistoryState {
 pub struct PendingPaste {
     /// The clipboard text to paste (already read by the windowing layer).
     pub text: String,
-    /// When `true`, skip the smart paste guard entirely and send directly —
-    /// the user invoked the `PasteUnsafe` action (Ctrl+Shift+Alt+V).
-    pub bypass_guard: bool,
+    /// The guard mode the event itself implies, used when no paste was
+    /// requested through the binding map for this window.
+    pub origin_guard_mode: PasteGuardMode,
+}
+
+/// What a pane's current size has changed to, compared with the size last sent
+/// to its PTY thread ([`ViewState::pane_size_change`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneSizeChange {
+    /// Neither the character grid nor the cell pixel size differs: nothing to
+    /// send.
+    Unchanged,
+    /// The cell pixel size differs and the grid does not (a font or display
+    /// scale change that left the column and row counts alone). The PTY thread
+    /// still has to learn it: what a placement covers depends on it.
+    CellSizeOnly,
+    /// The character grid differs (whatever the cell pixel size did).
+    Grid,
 }
 
 /// Everything here belongs to the render thread only.  The PTY thread never
@@ -827,6 +1264,12 @@ pub struct ViewState {
     /// `InputEvent::Resize` when the size actually changes.
     pub last_sent_size: (usize, usize),
 
+    /// The last cell pixel size `(width, height)` that was sent to the PTY with
+    /// a resize. A change of font size or display scale changes it without
+    /// necessarily changing [`Self::last_sent_size`], so the resize debounce
+    /// compares both ([`Self::pane_size_change`]).
+    pub last_sent_cell_px: (usize, usize),
+
     /// The most-recently pressed key, used to suppress auto-repeat on the
     /// first frame a key is held down.
     pub previous_key: Option<egui::Key>,
@@ -834,6 +1277,12 @@ pub struct ViewState {
     /// Accumulated scroll delta (in fractional lines) carried over between
     /// frames so sub-line scroll events are not lost.
     pub previous_scroll_amount: f32,
+
+    /// Whole-notch accumulator for Ctrl + wheel zoom. Kept apart from
+    /// `previous_scroll_amount`: that one counts scrollback pixels and is
+    /// carried through `InputCarryState`, while a zoom gesture never scrolls
+    /// and has its own reset rule (see [`ZoomWheelAccumulator`]).
+    pub zoom_wheel: ZoomWheelAccumulator,
 
     /// GUI-owned, per-pane state for the out-of-frame immediate PTY
     /// motion-report path. Read and written by
@@ -869,7 +1318,7 @@ pub struct ViewState {
     /// The windowing layer intercepts paste shortcuts, reads the clipboard via
     /// the reliable egui-winit path, and injects `Event::Paste(text)`. The
     /// payload is stashed here by `write_input_to_terminal` and drained in
-    /// `update()`, where (unless `bypass_guard` is set) the smart paste guard
+    /// `update()`, where (unless the guard is bypassed) the smart paste guard
     /// runs with access to the config and the confirm dialog. Using the
     /// injected text avoids a second, unreliable `arboard` clipboard read on
     /// this path.
@@ -1038,8 +1487,10 @@ pub struct ViewState {
 
     // ── Kitty animated image playback ──────────────────
     /// Per-image animation playback clocks (GUI-side, ephemeral), keyed by
-    /// image id. Absent for still images / images not yet seen animating.
-    image_anim_clocks: HashMap<u64, ImageAnimationClock>,
+    /// screen and image id: the two screens of a pane may hold the same id, and
+    /// each image plays from its own clock. Absent for still images / images
+    /// not yet seen animating.
+    image_anim_clocks: HashMap<ImageKey, ImageAnimationClock>,
 
     // ── Selection commit edge flag ───────────────────────
     /// Per-frame edge flag: set when a mouse-release finalizes a
@@ -1049,6 +1500,24 @@ pub struct ViewState {
     /// This is distinct from `selection.is_selecting`,
     /// which is already `false` by the time the release branch runs.
     pub selection_committed_this_frame: bool,
+
+    /// The clipboard copy waiting for the PTY thread's reply, if any.
+    ///
+    /// Registered where an `ExtractSelection` request is sent and completed by
+    /// a later frame's non-blocking receive, so the GUI thread never waits for
+    /// the reply.
+    pub copy_request: CopyTracker,
+
+    /// The newest reflow generation this pane's held row anchors are numbered
+    /// in: the selection, the last click, the context-menu cell and the
+    /// selection held by an in-flight copy.
+    ///
+    /// A width-changing resize renumbers the buffer's rows. The frame
+    /// translates the anchors through every reflow it has not yet applied
+    /// (`panes::reflow_anchors::follow_reflow`) and records the generation it
+    /// reached here. Copy requests are tagged with it so the PTY thread
+    /// translates the rows through anything newer.
+    pub applied_reflow: ReflowGeneration,
 }
 
 impl Default for ViewState {
@@ -1057,8 +1526,10 @@ impl Default for ViewState {
             scroll_offset: 0,
             mouse_position: None,
             last_sent_size: (0, 0),
+            last_sent_cell_px: (0, 0),
             previous_key: None,
             previous_scroll_amount: 0.0,
+            zoom_wheel: ZoomWheelAccumulator::default(),
             immediate_mouse_report: ImmediateMouseReportState::default(),
             selection: SelectionState::default(),
             pending_paste: None,
@@ -1085,6 +1556,8 @@ impl Default for ViewState {
             command_history: CommandHistoryState::default(),
             image_anim_clocks: HashMap::new(),
             selection_committed_this_frame: false,
+            copy_request: CopyTracker::default(),
+            applied_reflow: ReflowGeneration::ZERO,
         }
     }
 }
@@ -1095,6 +1568,38 @@ impl ViewState {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    // ── Resize debounce ───────────────────────────────────────────────
+
+    /// How the pane's size, a `grid` of character cells on cells of `cell_px`
+    /// pixels, differs from what was last sent to its PTY thread.
+    #[must_use]
+    pub fn pane_size_change(
+        &self,
+        grid: (usize, usize),
+        cell_px: (usize, usize),
+    ) -> PaneSizeChange {
+        if grid != self.last_sent_size {
+            PaneSizeChange::Grid
+        } else if cell_px != self.last_sent_cell_px {
+            PaneSizeChange::CellSizeOnly
+        } else {
+            PaneSizeChange::Unchanged
+        }
+    }
+
+    /// Record that a resize to `grid` on cells of `cell_px` pixels was sent.
+    pub const fn record_sent_size(&mut self, grid: (usize, usize), cell_px: (usize, usize)) {
+        self.last_sent_size = grid;
+        self.last_sent_cell_px = cell_px;
+    }
+
+    /// Forget what was sent, so the next frame sends the pane's size again
+    /// whatever it is (a layout change that moves every pane).
+    pub const fn forget_sent_size(&mut self) {
+        self.last_sent_size = (0, 0);
+        self.last_sent_cell_px = (0, 0);
     }
 
     // ── Command-block folding (OSC 133) ───────────────────────────────
@@ -1387,12 +1892,13 @@ impl ViewState {
 
     // ── Kitty animated image playback ──────────────────
 
-    /// The 1-based frame currently selected for `id`, or `1` if there is no
-    /// playback clock for `id` (still image, or not seen animating yet).
+    /// The 1-based frame currently selected for image `id` on `screen`, or `1`
+    /// if there is no playback clock for it (still image, or not seen
+    /// animating yet).
     #[must_use]
-    pub fn selected_frame(&self, id: u64) -> u32 {
+    pub fn selected_frame(&self, screen: BufferType, id: u64) -> u32 {
         self.image_anim_clocks
-            .get(&id)
+            .get(&ImageKey::new(screen, id))
             .map_or(1, |clock| clock.current_frame)
     }
 
@@ -1402,26 +1908,35 @@ impl ViewState {
     /// plus the shortest duration until the next frame is due (for repaint
     /// scheduling).
     ///
-    /// `images` is the snapshot's image map for this frame. Still images and
-    /// stopped animations are left alone. Clocks for ids no longer present
-    /// (or no longer animated) are pruned.
+    /// `images` is the snapshot's image map for this frame and `screen` is
+    /// the snapshot's active screen, which the map belongs to. Still images
+    /// and stopped animations are left alone. Clocks for images no longer
+    /// present (or no longer animated) are pruned, and so are the clocks of
+    /// the other screen: after a screen switch the other screen's image of the
+    /// same id starts from a fresh clock, never from the previous screen's
+    /// frame or loop count, and a switch back starts fresh again.
+    ///
+    /// A running animation advances **at most one frame per tick**, however
+    /// long ago the frame started: after a suspend there is no catch-up burst.
+    /// The step skips gapless frames (a stored gap of `0`, which includes the
+    /// root frame until a gap is set for it), so one tick lands on the next
+    /// frame that has a gap. An animation whose frames are all gapless has
+    /// nowhere to go and holds. The scan is bounded by the frame count.
     pub fn tick_image_animations(
         &mut self,
-        images: &HashMap<u64, InlineImage>,
+        screen: BufferType,
+        images: &HashMap<u64, Arc<InlineImage>>,
     ) -> ImageAnimationTick {
-        // Cap the number of frame advances per GUI tick. After a long
-        // suspend/background interval, or with tiny (or zero) declared frame
-        // gaps, the catch-up loop below could otherwise run thousands or
-        // millions of iterations in a single tick and freeze rendering. When
-        // the cap is hit we snap `frame_started` to `now` and stop, resuming
-        // normally next tick.
-        const MAX_FRAME_ADVANCES_PER_TICK: usize = 1024;
-
         let now = Instant::now();
 
-        // Prune clocks for ids that vanished or are no longer animated.
-        self.image_anim_clocks
-            .retain(|id, _| images.get(id).is_some_and(InlineImage::is_animated));
+        // Prune clocks for images that vanished, are no longer animated, or
+        // belong to the screen that is not showing.
+        self.image_anim_clocks.retain(|key, _| {
+            key.screen == screen && images.get(&key.id).is_some_and(|img| img.is_animated())
+        });
+
+        // Else the map grows from empty on the first tick of a view or screen; bounded by the visible images.
+        self.image_anim_clocks.reserve(images.len());
 
         let mut changed = Vec::new();
         let mut next_due: Option<Duration> = None;
@@ -1430,82 +1945,48 @@ impl ViewState {
             if !img.is_animated() {
                 continue;
             }
-            let control = img.animation;
+            // Borrowed, not copied: the control carries the deletion history
+            // and is far larger than the few fields a tick reads.
+            let control = &img.animation;
             // `frame_count()` is always >= 2 here (is_animated() is true).
-            let frame_count_u32 = img.frame_count().value_as::<u32>().unwrap_or(u32::MAX);
-            let is_loading = matches!(control.run_mode, AnimationRunMode::RunLoading);
+            let frame_count = img.frame_count().value_as::<u32>().unwrap_or(u32::MAX);
 
             let clock = self
                 .image_anim_clocks
-                .entry(*id)
-                .or_insert(ImageAnimationClock {
-                    current_frame: 1,
-                    frame_started: now,
-                    loops_done: 0,
-                });
+                .entry(ImageKey::new(screen, *id))
+                .or_insert_with(|| ImageAnimationClock::new(now));
 
-            // App-forced current frame: snap to it and treat this as the new
-            // starting point for wall-clock advancement.
-            if control.current_frame != 0 && control.current_frame != clock.current_frame {
-                clock.current_frame = control.current_frame.clamp(1, frame_count_u32);
-                clock.frame_started = now;
+            let mut moved = clock.apply_control_events(control, frame_count, now);
+
+            if !matches!(control.run_mode, AnimationRunMode::Stopped) {
+                let gap = frame_gap(img, clock.current_frame);
+                let outcome = clock.advance(img, control, frame_count, gap, now);
+                moved |= outcome == PlaybackOutcome::Advanced;
+                let remaining = match outcome {
+                    // The frame did not change, so the time left is already known.
+                    PlaybackOutcome::Waiting(left) => Some(left),
+                    PlaybackOutcome::Advanced => Some(
+                        frame_gap(img, clock.current_frame)
+                            .saturating_sub(now.saturating_duration_since(clock.frame_started)),
+                    ),
+                    PlaybackOutcome::Holding => None,
+                };
+                if let Some(left) = remaining {
+                    let left = left.max(Duration::from_millis(1));
+                    next_due = Some(next_due.map_or(left, |d| d.min(left)));
+                }
+            }
+
+            if moved {
                 changed.push(*id);
-            }
-
-            if matches!(control.run_mode, AnimationRunMode::Stopped) {
-                // Hold at the current frame; nothing to schedule.
-                continue;
-            }
-
-            let mut stopped_at_end = false;
-            let mut advances_this_tick = 0usize;
-            loop {
-                if advances_this_tick >= MAX_FRAME_ADVANCES_PER_TICK {
-                    clock.frame_started = now;
-                    break;
-                }
-                let gap = Duration::from_millis(frame_gap_ms(img, clock.current_frame));
-                let elapsed = now.saturating_duration_since(clock.frame_started);
-                if elapsed < gap {
-                    break;
-                }
-
-                if clock.current_frame >= frame_count_u32 {
-                    if is_loading {
-                        // Waiting for more frames to arrive — hold at the end.
-                        stopped_at_end = true;
-                        break;
-                    }
-                    if control.loop_count >= 2 && clock.loops_done >= control.loop_count - 1 {
-                        // Finite loop count exhausted — hold at the last frame.
-                        stopped_at_end = true;
-                        break;
-                    }
-                    clock.loops_done = clock.loops_done.saturating_add(1);
-                    clock.current_frame = 1;
-                } else {
-                    clock.current_frame += 1;
-                }
-                clock.frame_started += gap;
-                advances_this_tick += 1;
-                if !changed.contains(id) {
-                    changed.push(*id);
-                }
-            }
-
-            if !stopped_at_end {
-                let gap = Duration::from_millis(frame_gap_ms(img, clock.current_frame));
-                let elapsed = now.saturating_duration_since(clock.frame_started);
-                let remaining = gap.saturating_sub(elapsed).max(Duration::from_millis(1));
-                next_due = Some(next_due.map_or(remaining, |d| d.min(remaining)));
             }
         }
 
         ImageAnimationTick { changed, next_due }
     }
 
-    /// Test-only helper: seed a playback clock directly with a back-dated
-    /// `frame_started`, so tests can deterministically exercise wall-clock
+    /// Test-only helper: seed a primary-screen playback clock directly with a
+    /// back-dated `frame_started`, so tests can deterministically exercise wall-clock
     /// advancement without real `sleep`s (see `flaky-tests-are-bugs`).
     #[cfg(test)]
     pub(crate) fn seed_anim_clock_for_test(
@@ -1516,22 +1997,26 @@ impl ViewState {
         loops_done: u32,
     ) {
         self.image_anim_clocks.insert(
-            id,
+            ImageKey::new(BufferType::Primary, id),
             ImageAnimationClock {
                 current_frame,
                 frame_started: Instant::now()
                     .checked_sub(started_ago)
                     .unwrap_or_else(Instant::now),
                 loops_done,
+                seen_seek: 0,
+                seen_loop_reset: 0,
+                seen_deletion: 0,
             },
         );
     }
 }
 
-/// Resolve the gap (in milliseconds) to the next frame after `frame_1based`
-/// for `img`, substituting [`DEFAULT_ANIMATION_FRAME_GAP_MS`] when the
-/// declared gap is `0` ("use the protocol default").
-fn frame_gap_ms(img: &InlineImage, frame_1based: u32) -> u64 {
+/// The gap after `frame_1based` of `img`, exactly as stored. A frame whose
+/// stored gap is `0` is gapless: playback skips it, so it has no duration
+/// here either. The 40 ms default for a new frame is applied where the frame
+/// is created, not here.
+fn frame_gap(img: &InlineImage, frame_1based: u32) -> Duration {
     let raw = if frame_1based <= 1 {
         img.root_gap_ms
     } else {
@@ -1540,11 +2025,22 @@ fn frame_gap_ms(img: &InlineImage, frame_1based: u32) -> u64 {
             .and_then(|idx| img.frames.get(idx))
             .map_or(0, |frame| frame.gap_ms)
     };
-    if raw == 0 {
-        DEFAULT_ANIMATION_FRAME_GAP_MS
-    } else {
-        u64::from(raw)
-    }
+    Duration::from_millis(u64::from(raw))
+}
+
+/// The first frame after `from` that has a gap, searching forward to the last
+/// frame and then wrapping around to the start (including `from` itself).
+/// `None` if no frame has a gap. At most `frame_count` frames are examined.
+fn next_gapful_frame(img: &InlineImage, from: u32, frame_count: u32) -> Option<FrameStep> {
+    let has_gap = |frame: &u32| !frame_gap(img, *frame).is_zero();
+    (from.saturating_add(1)..=frame_count)
+        .find(has_gap)
+        .map(FrameStep::Forward)
+        .or_else(|| {
+            (1..=from.min(frame_count))
+                .find(has_gap)
+                .map(FrameStep::Wrapped)
+        })
 }
 
 /// Returns `true` if `tc` is a word character for selection purposes.
@@ -1556,19 +2052,33 @@ const fn is_word_char(tc: &TChar) -> bool {
     match tc {
         TChar::Ascii(b) => b.is_ascii_alphanumeric() || *b == b'_',
         // Non-ASCII graphemes (e.g. accented letters, CJK) are word chars.
-        TChar::Utf8(..) => true,
+        TChar::Utf8(..) | TChar::Cluster(_) => true,
         TChar::Space | TChar::NewLine => false,
     }
 }
 
 /// Walk `visible_chars` and collect all displayable cells for `screen_row`.
 ///
-/// Returns a `Vec<(start_display_col, display_width, TChar)>` for each
+/// Returns a `Vec<(start_display_col, column_span, TChar)>` for each
 /// character in the row.  `TChar::NewLine` entries are skipped (they act as
 /// row delimiters, not content).
 ///
+/// `visible_widths` is the snapshot's per-entry column span, parallel to
+/// `visible_chars`.  A stored span of 0 on a content entry is treated as 1 so
+/// every cell keeps a column of its own; an entry missing from a short slice
+/// also counts as 1 (a caller bug, caught by a debug assertion).
+///
 /// Returns an empty `Vec` if `screen_row` is beyond the available data.
-fn collect_row_cells(visible_chars: &[TChar], screen_row: usize) -> Vec<(usize, usize, TChar)> {
+fn collect_row_cells(
+    visible_chars: &[TChar],
+    visible_widths: &[u8],
+    screen_row: usize,
+) -> Vec<(usize, usize, TChar)> {
+    debug_assert_eq!(
+        visible_chars.len(),
+        visible_widths.len(),
+        "visible_widths must be parallel to visible_chars"
+    );
     let mut current_row: usize = 0;
     let mut idx: usize = 0;
 
@@ -1590,9 +2100,12 @@ fn collect_row_cells(visible_chars: &[TChar], screen_row: usize) -> Vec<(usize, 
         if matches!(visible_chars[idx], TChar::NewLine) {
             break;
         }
-        // Use display_width, but treat zero-width graphemes as width 1 to
-        // avoid infinite loops and degenerate column offsets.
-        let w = visible_chars[idx].display_width().max(1);
+        // Treat a zero span as one column to avoid degenerate column offsets.
+        let w = visible_widths
+            .get(idx)
+            .copied()
+            .map_or(1, usize::from)
+            .max(1);
         cells.push((display_col, w, visible_chars[idx]));
         display_col += w;
         idx += 1;
@@ -1605,7 +2118,9 @@ fn collect_row_cells(visible_chars: &[TChar], screen_row: usize) -> Vec<(usize, 
 ///
 /// `visible_chars` is the flat terminal character buffer (from
 /// `TerminalSnapshot::visible_chars`), using `TChar::NewLine` as a row
-/// separator.  `screen_row` is **screen-relative** (0 = first visible row).
+/// separator, and `visible_widths` its parallel column spans (from
+/// `TerminalSnapshot::visible_widths`).  `screen_row` is **screen-relative**
+/// (0 = first visible row).
 ///
 /// Word characters are defined by [`is_word_char`]: ASCII alphanumerics, `_`,
 /// and non-ASCII Unicode graphemes.
@@ -1616,10 +2131,11 @@ fn collect_row_cells(visible_chars: &[TChar], screen_row: usize) -> Vec<(usize, 
 /// returned.
 pub(crate) fn word_boundaries(
     visible_chars: &[TChar],
+    visible_widths: &[u8],
     screen_row: usize,
     col: usize,
 ) -> (usize, usize) {
-    let cells = collect_row_cells(visible_chars, screen_row);
+    let cells = collect_row_cells(visible_chars, visible_widths, screen_row);
     if cells.is_empty() {
         return (col, col);
     }
@@ -1676,12 +2192,18 @@ pub(crate) fn word_boundaries(
 ///
 /// `visible_chars` is the flat terminal character buffer (from
 /// `TerminalSnapshot::visible_chars`), using `TChar::NewLine` as a row
-/// separator.  `screen_row` is **screen-relative** (0 = first visible row).
+/// separator, and `visible_widths` its parallel column spans (from
+/// `TerminalSnapshot::visible_widths`).  `screen_row` is **screen-relative**
+/// (0 = first visible row).
 ///
 /// Returns `(0, last_col)` where `last_col` is the last occupied display
 /// column in the row (inclusive).  Returns `(0, 0)` for an empty row.
-pub(crate) fn line_boundaries(visible_chars: &[TChar], screen_row: usize) -> (usize, usize) {
-    let cells = collect_row_cells(visible_chars, screen_row);
+pub(crate) fn line_boundaries(
+    visible_chars: &[TChar],
+    visible_widths: &[u8],
+    screen_row: usize,
+) -> (usize, usize) {
+    let cells = collect_row_cells(visible_chars, visible_widths, screen_row);
     if cells.is_empty() {
         return (0, 0);
     }
@@ -1692,8 +2214,107 @@ pub(crate) fn line_boundaries(visible_chars: &[TChar], screen_row: usize) -> (us
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::test_support::natural_widths;
+    use freminal_common::buffer_states::cluster_table::ClusterTable;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::row_number::RowNumber;
+
+    // ── Resize debounce ────────────────────────────────────────────────
+
+    #[test]
+    fn a_new_pane_has_sent_nothing_so_any_size_is_a_grid_change() {
+        let view = ViewState::new();
+        assert_eq!(
+            view.pane_size_change((80, 24), (8, 16)),
+            PaneSizeChange::Grid
+        );
+    }
+
+    #[test]
+    fn the_size_last_sent_is_unchanged() {
+        let mut view = ViewState::new();
+        view.record_sent_size((80, 24), (8, 16));
+        assert_eq!(
+            view.pane_size_change((80, 24), (8, 16)),
+            PaneSizeChange::Unchanged
+        );
+    }
+
+    #[test]
+    fn a_new_cell_size_on_the_same_grid_is_a_cell_size_change_only() {
+        let mut view = ViewState::new();
+        view.record_sent_size((80, 24), (8, 16));
+        assert_eq!(
+            view.pane_size_change((80, 24), (9, 18)),
+            PaneSizeChange::CellSizeOnly
+        );
+        assert_eq!(
+            view.pane_size_change((80, 24), (8, 17)),
+            PaneSizeChange::CellSizeOnly
+        );
+    }
+
+    #[test]
+    fn a_new_grid_is_a_grid_change_whatever_the_cell_size_did() {
+        let mut view = ViewState::new();
+        view.record_sent_size((80, 24), (8, 16));
+        assert_eq!(
+            view.pane_size_change((81, 24), (8, 16)),
+            PaneSizeChange::Grid
+        );
+        assert_eq!(
+            view.pane_size_change((81, 25), (9, 18)),
+            PaneSizeChange::Grid
+        );
+    }
+
+    #[test]
+    fn forgetting_the_sent_size_resets_the_grid_and_the_cell_size_together() {
+        let mut view = ViewState::new();
+        view.record_sent_size((80, 24), (8, 16));
+        view.forget_sent_size();
+        assert_eq!(view.last_sent_size, (0, 0));
+        assert_eq!(view.last_sent_cell_px, (0, 0));
+        assert_eq!(
+            view.pane_size_change((80, 24), (8, 16)),
+            PaneSizeChange::Grid,
+            "the next frame sends again"
+        );
+    }
+
+    #[test]
+    fn zoom_wheel_returns_whole_notches_and_keeps_the_remainder() {
+        let mut acc = ZoomWheelAccumulator::default();
+        assert_eq!(acc.push(0.5), 0);
+        assert_eq!(acc.push(0.75), 1, "1.25 notches: one now, 0.25 kept");
+        assert_eq!(acc.push(0.75), 1, "1.0 notches exactly");
+        assert_eq!(acc.push(-2.5), -2, "downward: sign preserved");
+        assert_eq!(
+            acc.push(-0.5),
+            -1,
+            "the downward remainder of -0.5 is kept and completes a notch"
+        );
+    }
+
+    #[test]
+    fn zoom_wheel_reversal_and_reset_drop_the_remainder() {
+        let mut acc = ZoomWheelAccumulator::default();
+        assert_eq!(acc.push(0.75), 0);
+        assert_eq!(acc.push(-0.5), 0, "reversed: starts again at -0.5");
+        assert_eq!(acc.push(-0.5), -1);
+
+        assert_eq!(acc.push(0.75), 0);
+        acc.reset();
+        assert_eq!(acc.push(0.25), 0, "reset: 0.25, not 1.0");
+    }
+
+    #[test]
+    fn zoom_wheel_ignores_non_finite_input() {
+        let mut acc = ZoomWheelAccumulator::default();
+        assert_eq!(acc.push(f32::NAN), 0);
+        assert_eq!(acc.push(f32::INFINITY), 0);
+        assert_eq!(acc.push(1.0), 1, "the accumulator is not poisoned");
+    }
 
     // ── Command-block folding ──────────────────────────────────────────
 
@@ -1990,9 +2611,18 @@ mod tests {
     fn word_boundaries_single_word() {
         // Row: "hello" — clicking anywhere gives (0, 4).
         let chars = make_visible(&["hello"]);
-        assert_eq!(word_boundaries(&chars, 0, 0), (0, 4));
-        assert_eq!(word_boundaries(&chars, 0, 2), (0, 4));
-        assert_eq!(word_boundaries(&chars, 0, 4), (0, 4));
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
+            (0, 4)
+        );
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 2),
+            (0, 4)
+        );
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 4),
+            (0, 4)
+        );
     }
 
     #[test]
@@ -2000,44 +2630,86 @@ mod tests {
         // Row: "hi there" — click on 'h'/'i' gives word "hi" (0..1),
         // click on space gives just the space, click on "there" gives (3..7).
         let chars = make_visible(&["hi there"]);
-        assert_eq!(word_boundaries(&chars, 0, 0), (0, 1)); // 'h'
-        assert_eq!(word_boundaries(&chars, 0, 1), (0, 1)); // 'i'
-        assert_eq!(word_boundaries(&chars, 0, 2), (2, 2)); // space
-        assert_eq!(word_boundaries(&chars, 0, 3), (3, 7)); // 'there'
-        assert_eq!(word_boundaries(&chars, 0, 7), (3, 7)); // 'e' of 'there'
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
+            (0, 1)
+        ); // 'h'
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 1),
+            (0, 1)
+        ); // 'i'
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 2),
+            (2, 2)
+        ); // space
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 3),
+            (3, 7)
+        ); // 'there'
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 7),
+            (3, 7)
+        ); // 'e' of 'there'
     }
 
     #[test]
     fn word_boundaries_underscore_included() {
         // '_' is a word character.
         let chars = make_visible(&["my_var"]);
-        assert_eq!(word_boundaries(&chars, 0, 0), (0, 5));
-        assert_eq!(word_boundaries(&chars, 0, 2), (0, 5)); // '_'
-        assert_eq!(word_boundaries(&chars, 0, 5), (0, 5));
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
+            (0, 5)
+        );
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 2),
+            (0, 5)
+        ); // '_'
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 5),
+            (0, 5)
+        );
     }
 
     #[test]
     fn word_boundaries_punctuation_not_word() {
         // Punctuation breaks the word.  "foo.bar": '.' is not a word char.
         let chars = make_visible(&["foo.bar"]);
-        assert_eq!(word_boundaries(&chars, 0, 0), (0, 2)); // "foo"
-        assert_eq!(word_boundaries(&chars, 0, 3), (3, 3)); // '.'
-        assert_eq!(word_boundaries(&chars, 0, 4), (4, 6)); // "bar"
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
+            (0, 2)
+        ); // "foo"
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 3),
+            (3, 3)
+        ); // '.'
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 4),
+            (4, 6)
+        ); // "bar"
     }
 
     #[test]
     fn word_boundaries_second_row() {
         // Two rows — clicking on row 1.
         let chars = make_visible(&["abc", "def"]);
-        assert_eq!(word_boundaries(&chars, 1, 0), (0, 2));
-        assert_eq!(word_boundaries(&chars, 1, 2), (0, 2));
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 1, 0),
+            (0, 2)
+        );
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 1, 2),
+            (0, 2)
+        );
     }
 
     #[test]
     fn word_boundaries_empty_row() {
         // An empty row returns (col, col).
         let chars = make_visible(&["", "abc"]);
-        assert_eq!(word_boundaries(&chars, 0, 0), (0, 0));
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
+            (0, 0)
+        );
     }
 
     #[test]
@@ -2045,7 +2717,50 @@ mod tests {
         // `col` beyond row content: should return the last cell's span.
         let chars = make_visible(&["hi"]);
         // 'h' at col 0, 'i' at col 1.  col=5 is beyond.
-        assert_eq!(word_boundaries(&chars, 0, 5), (0, 1)); // last cell is 'i' at col 1
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 5),
+            (0, 1)
+        ); // last cell is 'i' at col 1
+    }
+
+    #[test]
+    fn row_cells_follow_stored_widths() {
+        // Narrow ASCII entries whose stored spans are 2 and 1: the columns
+        // come from the widths, not from the characters.
+        let chars = make_visible(&["xy"]);
+        let widths: Vec<u8> = vec![2, 1];
+        let cells = collect_row_cells(&chars, &widths, 0);
+        assert_eq!(
+            cells.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(),
+            vec![(0, 2), (2, 1)]
+        );
+        // Column 1 is still the first cell's second column, so the word is
+        // 'xy' and ends at column 2 (it would end at column 1 if the spans
+        // were ignored).
+        assert_eq!(word_boundaries(&chars, &widths, 0, 1), (0, 2));
+        assert_eq!(line_boundaries(&chars, &widths, 0), (0, 2));
+    }
+
+    #[test]
+    fn row_cells_widths_apply_on_later_rows() {
+        let chars = make_visible(&["ab", "xy"]);
+        let widths: Vec<u8> = vec![1, 1, 0, 2, 1];
+        let cells = collect_row_cells(&chars, &widths, 1);
+        assert_eq!(
+            cells.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(),
+            vec![(0, 2), (2, 1)]
+        );
+    }
+
+    #[test]
+    fn row_cells_zero_stored_width_counts_as_one() {
+        let chars = make_visible(&["xy"]);
+        let widths: Vec<u8> = vec![0, 1];
+        let cells = collect_row_cells(&chars, &widths, 0);
+        assert_eq!(
+            cells.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(),
+            vec![(0, 1), (1, 1)]
+        );
     }
 
     // ── line_boundaries tests ─────────────────────────────────────────────
@@ -2053,26 +2768,26 @@ mod tests {
     #[test]
     fn line_boundaries_simple_row() {
         let chars = make_visible(&["hello"]);
-        assert_eq!(line_boundaries(&chars, 0), (0, 4));
+        assert_eq!(line_boundaries(&chars, &natural_widths(&chars), 0), (0, 4));
     }
 
     #[test]
     fn line_boundaries_second_row() {
         let chars = make_visible(&["abc", "xyz"]);
-        assert_eq!(line_boundaries(&chars, 0), (0, 2));
-        assert_eq!(line_boundaries(&chars, 1), (0, 2));
+        assert_eq!(line_boundaries(&chars, &natural_widths(&chars), 0), (0, 2));
+        assert_eq!(line_boundaries(&chars, &natural_widths(&chars), 1), (0, 2));
     }
 
     #[test]
     fn line_boundaries_empty_row() {
         let chars = make_visible(&["", "x"]);
-        assert_eq!(line_boundaries(&chars, 0), (0, 0));
+        assert_eq!(line_boundaries(&chars, &natural_widths(&chars), 0), (0, 0));
     }
 
     #[test]
     fn line_boundaries_single_char() {
         let chars = make_visible(&["a"]);
-        assert_eq!(line_boundaries(&chars, 0), (0, 0));
+        assert_eq!(line_boundaries(&chars, &natural_widths(&chars), 0), (0, 0));
     }
 
     // ── integration-style selection tests ────────────────────────────────
@@ -2095,7 +2810,7 @@ mod tests {
             row: RowNumber::new(0),
         };
         vs.register_click(click_coord, t);
-        let (anchor_col, end_col) = word_boundaries(&chars, 0, 0);
+        let (anchor_col, end_col) = word_boundaries(&chars, &natural_widths(&chars), 0, 0);
         vs.selection.anchor = Some(LogicalCell {
             col: anchor_col,
             row: RowNumber::new(0),
@@ -2109,7 +2824,7 @@ mod tests {
         // Second click (double) — same position, within timeout.
         let count = vs.register_click(click_coord, t);
         assert_eq!(count, 2, "second click should be double");
-        let (anchor_col, end_col) = word_boundaries(&chars, 0, 0);
+        let (anchor_col, end_col) = word_boundaries(&chars, &natural_widths(&chars), 0, 0);
         vs.selection.anchor = Some(LogicalCell {
             col: anchor_col,
             row: RowNumber::new(0),
@@ -2163,7 +2878,7 @@ mod tests {
         let count = vs.register_click(click_coord, t);
         assert_eq!(count, 3, "third click should be triple");
 
-        let (start_col, end_col) = line_boundaries(&chars, 0);
+        let (start_col, end_col) = line_boundaries(&chars, &natural_widths(&chars), 0);
         vs.selection.anchor = Some(LogicalCell {
             col: start_col,
             row: RowNumber::new(0),
@@ -2247,7 +2962,8 @@ mod tests {
     ) -> usize {
         if vs.click_count >= 3 {
             let anchor_row = vs.selection.anchor.map_or(abs_row, |a| a.row);
-            let (line_start, line_end) = line_boundaries(visible_chars, y);
+            let widths = natural_widths(visible_chars);
+            let (line_start, line_end) = line_boundaries(visible_chars, &widths, y);
             if abs_row >= anchor_row {
                 line_end
             } else {
@@ -2256,7 +2972,8 @@ mod tests {
         } else if vs.click_count == 2 {
             let anchor_row = vs.selection.anchor.map_or(abs_row, |a| a.row);
             let anchor_col = vs.selection.anchor.map_or(x, |a| a.col);
-            let (word_start, word_end) = word_boundaries(visible_chars, y, x);
+            let widths = natural_widths(visible_chars);
+            let (word_start, word_end) = word_boundaries(visible_chars, &widths, y, x);
             if abs_row > anchor_row || (abs_row == anchor_row && word_end >= anchor_col) {
                 word_end
             } else {
@@ -2289,7 +3006,7 @@ mod tests {
         assert_eq!(count, 2);
 
         // Press handler: set anchor/end to word boundaries.
-        let (word_start, word_end) = word_boundaries(&chars, 0, 1);
+        let (word_start, word_end) = word_boundaries(&chars, &natural_widths(&chars), 0, 1);
         vs.selection.anchor = Some(LogicalCell {
             col: word_start,
             row: RowNumber::new(0),
@@ -2346,7 +3063,7 @@ mod tests {
         assert_eq!(count, 3);
 
         // Press handler: set anchor/end to line boundaries.
-        let (line_start, line_end) = line_boundaries(&chars, 0);
+        let (line_start, line_end) = line_boundaries(&chars, &natural_widths(&chars), 0);
         vs.selection.anchor = Some(LogicalCell {
             col: line_start,
             row: RowNumber::new(0),
@@ -2406,7 +3123,7 @@ mod tests {
         assert_eq!(count, 2);
 
         // Press handler: anchor/end to "qux" word boundaries on row 1.
-        let (ws, we) = word_boundaries(&chars, 1, 5);
+        let (ws, we) = word_boundaries(&chars, &natural_widths(&chars), 1, 5);
         vs.selection.anchor = Some(LogicalCell {
             col: ws,
             row: RowNumber::new(1),
@@ -2420,7 +3137,7 @@ mod tests {
         // Drag upward to row 0, col 1 (inside "foo").
         // The drag handler snaps to word boundaries:
         // abs_row (0) < anchor_row (1), so use word_start.
-        let (drag_word_start, _) = word_boundaries(&chars, 0, 1);
+        let (drag_word_start, _) = word_boundaries(&chars, &natural_widths(&chars), 0, 1);
         vs.selection.end = Some(LogicalCell {
             col: drag_word_start,
             row: RowNumber::new(0),
@@ -2468,7 +3185,7 @@ mod tests {
         assert_eq!(count, 3);
 
         // Press handler: anchor/end to full line on row 1.
-        let (ls, le) = line_boundaries(&chars, 1);
+        let (ls, le) = line_boundaries(&chars, &natural_widths(&chars), 1);
         vs.selection.anchor = Some(LogicalCell {
             col: ls,
             row: RowNumber::new(1),
@@ -2481,7 +3198,7 @@ mod tests {
 
         // Drag upward to row 0, col 3.
         // abs_row (0) < anchor_row (1), so use line_start.
-        let (drag_line_start, _) = line_boundaries(&chars, 0);
+        let (drag_line_start, _) = line_boundaries(&chars, &natural_widths(&chars), 0);
         vs.selection.end = Some(LogicalCell {
             col: drag_line_start,
             row: RowNumber::new(0),
@@ -2879,19 +3596,20 @@ mod tests {
         );
     }
 
-    // ── SelectionState::is_block tests ───────────────────────────────
+    // ── SelectionState::shape tests ───────────────────────────────
 
     #[test]
     fn selection_state_default_is_not_block() {
         let sel = SelectionState::default();
-        assert!(
-            !sel.is_block,
+        assert_eq!(
+            sel.shape,
+            SelectionShape::Linear,
             "default SelectionState must not be block mode"
         );
     }
 
     #[test]
-    fn selection_state_clear_resets_is_block() {
+    fn selection_state_clear_resets_shape() {
         let mut sel = SelectionState {
             anchor: Some(LogicalCell {
                 col: 2,
@@ -2902,10 +3620,14 @@ mod tests {
                 row: RowNumber::new(3),
             }),
             is_selecting: false,
-            is_block: true,
+            shape: SelectionShape::Block,
         };
         sel.clear();
-        assert!(!sel.is_block, "clear() must reset is_block to false");
+        assert_eq!(
+            sel.shape,
+            SelectionShape::Linear,
+            "clear() must reset the shape to linear"
+        );
         assert!(sel.anchor.is_none(), "clear() must reset anchor");
         assert!(sel.end.is_none(), "clear() must reset end");
         assert!(!sel.is_selecting, "clear() must reset is_selecting");
@@ -2913,7 +3635,7 @@ mod tests {
 
     #[test]
     fn selection_state_has_selection_block_mode() {
-        // has_selection only cares that anchor != end; is_block does not affect it.
+        // has_selection only cares that anchor != end; shape does not affect it.
         let sel = SelectionState {
             anchor: Some(LogicalCell {
                 col: 1,
@@ -2924,7 +3646,7 @@ mod tests {
                 row: RowNumber::new(2),
             }),
             is_selecting: false,
-            is_block: true,
+            shape: SelectionShape::Block,
         };
         assert!(
             sel.has_selection(),
@@ -2945,7 +3667,7 @@ mod tests {
                 row: RowNumber::new(2),
             }),
             is_selecting: false,
-            is_block: true,
+            shape: SelectionShape::Block,
         };
         let (s, e) = sel.normalised().unwrap();
         assert_eq!(
@@ -3057,7 +3779,7 @@ mod tests {
             anchor: Some(lc(6, 101)),
             end: Some(lc(2, 105)),
             is_selecting: false,
-            is_block: false,
+            shape: SelectionShape::Linear,
         };
         sel.reconcile(&snap_at_base(103, 10));
         assert_eq!(
@@ -3074,7 +3796,7 @@ mod tests {
             anchor: Some(lc(6, 101)),
             end: Some(lc(2, 105)),
             is_selecting: false,
-            is_block: true,
+            shape: SelectionShape::Block,
         };
         sel.reconcile(&snap_at_base(103, 10));
         assert_eq!(
@@ -3103,13 +3825,13 @@ mod tests {
             anchor: Some(lc(1, 100)),
             end: Some(lc(4, 102)),
             is_selecting: true,
-            is_block: true,
+            shape: SelectionShape::Block,
         };
         sel.reconcile(&snap_at_base(110, 10));
         assert_eq!(sel.anchor, None);
         assert_eq!(sel.end, None);
         assert!(!sel.is_selecting);
-        assert!(!sel.is_block);
+        assert_eq!(sel.shape, SelectionShape::Linear);
     }
 
     #[test]
@@ -3120,7 +3842,7 @@ mod tests {
             anchor: Some(lc(5, 100)),
             end: None,
             is_selecting: true,
-            is_block: false,
+            shape: SelectionShape::Linear,
         };
         sel.reconcile(&snap_at_base(101, 10));
         assert_eq!(sel.anchor, Some(lc(0, 101)));
@@ -3148,13 +3870,13 @@ mod tests {
             anchor: Some(lc(1, 102)),
             end: Some(lc(4, 105)),
             is_selecting: true,
-            is_block: true,
+            shape: SelectionShape::Block,
         };
         sel.reconcile(&snap_at_base(100, 10));
         assert_eq!(sel.anchor, Some(lc(1, 102)));
         assert_eq!(sel.end, Some(lc(4, 105)));
         assert!(sel.is_selecting);
-        assert!(sel.is_block);
+        assert_eq!(sel.shape, SelectionShape::Block);
     }
 
     #[test]
@@ -3191,7 +3913,7 @@ mod tests {
         sel: &SelectionState,
     ) -> String {
         let (start, end) = sel.normalised().unwrap();
-        emu.extract_selection_text(start.row, start.col, end.row, end.col, sel.is_block)
+        emu.extract_selection_text(start.row, start.col, end.row, end.col, sel.shape)
     }
 
     #[test]
@@ -3246,7 +3968,7 @@ mod tests {
         let sel = SelectionState {
             anchor: Some(lc(2, 103)),
             end: Some(lc(5, 130)),
-            is_block: true,
+            shape: SelectionShape::Block,
             ..SelectionState::default()
         };
         assert_eq!(sel.resolved(&snap), Some((cc(2, 3), cc(5, 9))));
@@ -3431,7 +4153,103 @@ mod tests {
         SearchCorpus {
             extent,
             chars: Vec::new(),
+            widths: Vec::new(),
+            clusters: ClusterTableView::default(),
         }
+    }
+
+    /// An accepted reply keeps its widths beside its chars, and closing the
+    /// search drops both.
+    #[test]
+    fn an_accepted_corpus_keeps_its_widths_until_the_search_closes() {
+        let mut st = SearchState::default();
+        let reply = SearchCorpus {
+            extent: extent(0, 1),
+            chars: vec![TChar::from('中'), TChar::from('x')],
+            widths: vec![2, 1],
+            clusters: ClusterTableView::default(),
+        };
+        let _ = st.step_corpus(Some(reply), extent(0, 1), 0.0);
+        assert_eq!(*st.cached_full_buffer_widths, vec![2, 1]);
+        assert_eq!(
+            st.cached_full_buffer.as_ref().map(|c| c.len()),
+            Some(st.cached_full_buffer_widths.len())
+        );
+        st.close();
+        assert!(st.cached_full_buffer_widths.is_empty());
+    }
+
+    /// An open search with a corpus, matches, a request just made and another
+    /// still in flight.
+    fn search_with_matches_and_a_pending_request() -> SearchState {
+        let mut st = SearchState {
+            is_open: true,
+            query: "needle".to_owned(),
+            regex_mode: true,
+            case_sensitive: true,
+            ..SearchState::default()
+        };
+        let _ = st.step_corpus(Some(corpus(extent(0, 50))), extent(0, 50), 1.0);
+        st.replace_matches(vec![MatchSpan {
+            row: RowNumber::new(3),
+            col_start: 0,
+            col_end: 5,
+        }]);
+        assert_eq!(
+            st.step_corpus(None, extent(1, 50), 2.0),
+            CorpusRequest::Send,
+            "fixture: a request is in flight"
+        );
+        st
+    }
+
+    #[test]
+    fn a_reflow_drops_the_matches_and_the_corpus_but_keeps_the_query() {
+        let mut st = search_with_matches_and_a_pending_request();
+
+        st.invalidate_for_reflow();
+
+        assert_eq!(st.matches, Vec::new());
+        assert_eq!(st.current(), None);
+        assert!(st.cached_full_buffer.is_none());
+        assert_eq!(st.last_known_extent, None);
+        assert_eq!(st.searched_extent, None);
+        assert_eq!(st.query, "needle");
+        assert!(st.regex_mode && st.case_sensitive, "the toggles are kept");
+    }
+
+    /// The throttle and the in-flight request both hold a refresh back; a
+    /// reflow must get past both, because the request in flight may predate it.
+    #[test]
+    fn a_reflow_makes_the_next_corpus_request_immediate() {
+        let mut st = search_with_matches_and_a_pending_request();
+        assert_eq!(
+            st.step_corpus(None, extent(1, 50), 2.01),
+            CorpusRequest::NotNeeded,
+            "fixture: the pending request holds a new one back"
+        );
+
+        st.invalidate_for_reflow();
+
+        assert_eq!(
+            st.step_corpus(None, extent(1, 50), 2.01),
+            CorpusRequest::Send,
+            "inside the throttle, with a request already in flight"
+        );
+    }
+
+    #[test]
+    fn a_reflow_leaves_a_closed_search_alone() {
+        let mut st = SearchState {
+            buffer_request_state: BufferRequestState::Pending,
+            last_corpus_request_at: Some(4.0),
+            ..SearchState::default()
+        };
+
+        st.invalidate_for_reflow();
+
+        assert_eq!(st.buffer_request_state, BufferRequestState::Pending);
+        assert_eq!(st.last_corpus_request_at, Some(4.0));
     }
 
     #[test]
@@ -3478,20 +4296,78 @@ mod tests {
         let mut st = SearchState::default();
         let _ = st.step_corpus(None, extent(100, 1000), 0.0);
         // Reply accepted at once, but the live extent has already moved on.
-        assert_eq!(
-            st.step_corpus(Some(corpus(extent(100, 1000))), extent(101, 1000), 0.016),
-            CorpusRequest::NotNeeded,
+        assert!(
+            matches!(
+                st.step_corpus(Some(corpus(extent(100, 1000))), extent(101, 1000), 0.016),
+                CorpusRequest::RetryAfter(_)
+            ),
             "rate-limited: the last request was 16 ms ago"
         );
         let due = SearchState::CORPUS_REFRESH_INTERVAL_SECONDS;
-        assert_eq!(
+        assert!(matches!(
             st.step_corpus(None, extent(120, 1000), due - 0.001),
-            CorpusRequest::NotNeeded
-        );
+            CorpusRequest::RetryAfter(_)
+        ));
         assert_eq!(
             st.step_corpus(None, extent(120, 1000), due),
             CorpusRequest::Send,
             "the interval has elapsed and the extent advanced"
+        );
+    }
+
+    /// A stale corpus held back by the throttle owes a trailing request: the
+    /// state reports how long until it is due, so the caller can schedule the
+    /// frame that makes it. Without that frame an idle window would never
+    /// catch the search up.
+    #[test]
+    fn a_throttled_request_reports_the_time_remaining() {
+        let mut st = SearchState::default();
+        assert_eq!(
+            st.step_corpus(None, extent(100, 1000), 1.0),
+            CorpusRequest::Send
+        );
+        let _ = st.step_corpus(Some(corpus(extent(100, 1000))), extent(100, 1000), 1.01);
+
+        let CorpusRequest::RetryAfter(remaining) = st.step_corpus(None, extent(105, 1000), 1.1)
+        else {
+            panic!("a stale corpus inside the throttle must report the wait");
+        };
+        let expected = SearchState::CORPUS_REFRESH_INTERVAL_SECONDS - 0.1;
+        assert!(
+            (remaining.as_secs_f64() - expected).abs() < 1e-6,
+            "remaining {remaining:?} should be the throttle left after 0.1 s"
+        );
+
+        // Once that time has passed the request is made, not deferred again.
+        assert_eq!(
+            st.step_corpus(
+                None,
+                extent(105, 1000),
+                1.0 + SearchState::CORPUS_REFRESH_INTERVAL_SECONDS
+            ),
+            CorpusRequest::Send
+        );
+    }
+
+    /// Nothing is owed while a request is in flight or when the corpus is
+    /// current, so an idle search schedules no wake.
+    #[test]
+    fn no_wake_is_owed_when_nothing_is_stale_or_a_request_is_in_flight() {
+        let mut st = SearchState::default();
+        assert_eq!(
+            st.step_corpus(None, extent(0, 50), 0.0),
+            CorpusRequest::Send
+        );
+        assert_eq!(
+            st.step_corpus(None, extent(9, 50), 0.01),
+            CorpusRequest::NotNeeded,
+            "in flight: the reply is what wakes the window"
+        );
+        let _ = st.step_corpus(Some(corpus(extent(9, 50))), extent(9, 50), 0.02);
+        assert_eq!(
+            st.step_corpus(None, extent(9, 50), 0.03),
+            CorpusRequest::NotNeeded,
+            "current corpus: nothing to catch up"
         );
     }
 
@@ -3549,10 +4425,10 @@ mod tests {
         st.corpus_request_failed();
         assert_eq!(st.buffer_request_state, BufferRequestState::Idle);
         // The failed attempt still counts against the rate limit.
-        assert_eq!(
+        assert!(matches!(
             st.step_corpus(None, extent(0, 5), 0.01),
-            CorpusRequest::NotNeeded
-        );
+            CorpusRequest::RetryAfter(_)
+        ));
         assert_eq!(st.step_corpus(None, extent(0, 5), 1.0), CorpusRequest::Send);
     }
 
@@ -3625,7 +4501,7 @@ mod tests {
                 row: RowNumber::new(0),
             }),
             is_selecting: true,
-            is_block: false,
+            shape: SelectionShape::Linear,
         };
         sel.finalize_interrupted_drag();
         assert_eq!(
@@ -3663,7 +4539,7 @@ mod tests {
                 row: RowNumber::new(1),
             }),
             is_selecting: true,
-            is_block: false,
+            shape: SelectionShape::Linear,
         };
         sel.finalize_interrupted_drag();
         assert!(sel.anchor.is_none(), "point selection anchor must clear");
@@ -3682,7 +4558,7 @@ mod tests {
             }),
             end: None,
             is_selecting: true,
-            is_block: false,
+            shape: SelectionShape::Linear,
         };
         sel.finalize_interrupted_drag();
         assert!(sel.anchor.is_none());
@@ -3706,7 +4582,7 @@ mod tests {
                 row: RowNumber::new(0),
             }),
             is_selecting: true,
-            is_block: false,
+            shape: SelectionShape::Linear,
         };
         sel.finalize_interrupted_drag();
         assert!(
@@ -3755,7 +4631,7 @@ mod tests {
 
     // ── Kitty animated image playback ──────────────────
 
-    use freminal_terminal_emulator::{AnimationControl, ImageFrame, ImageSizeMode};
+    use freminal_terminal_emulator::{AnimationControl, ImageFrame, ImageUsageHint};
 
     /// Build a tiny (1x1 pixel) `InlineImage` for animation-tick tests.
     ///
@@ -3767,46 +4643,151 @@ mod tests {
         gap_ms: u32,
         run_mode: AnimationRunMode,
         loop_count: u32,
-        current_frame: u32,
     ) -> InlineImage {
         let frames = (0..n_extra_frames)
             .map(|_| ImageFrame {
-                pixels: Arc::new(vec![0u8; 4]),
+                pixels: Arc::from(vec![0u8; 4]),
                 gap_ms,
+                usage_hint: ImageUsageHint::Persistent,
             })
             .collect();
         InlineImage {
             id,
-            pixels: Arc::new(vec![0u8; 4]),
+            pixels: Arc::from(vec![0u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames,
             root_gap_ms: gap_ms,
             animation: AnimationControl {
                 run_mode,
                 loop_count,
-                current_frame,
+                ..AnimationControl::default()
             },
+            usage_hint: ImageUsageHint::Persistent,
         }
+    }
+
+    #[test]
+    fn a_tick_over_n_animated_images_sizes_the_clock_map_once() {
+        const N: usize = 5;
+        let mut vs = ViewState::new();
+        let images: HashMap<u64, Arc<InlineImage>> = (1..=5u64)
+            .map(|id| {
+                (
+                    id,
+                    Arc::new(anim_image(id, 3, 40, AnimationRunMode::Running, 0)),
+                )
+            })
+            .collect();
+
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(vs.image_anim_clocks.len(), N);
+        assert!(vs.image_anim_clocks.capacity() >= N);
+
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(
+            vs.image_anim_clocks.len(),
+            N,
+            "a second tick over the same images adds no clocks"
+        );
+    }
+
+    #[test]
+    fn a_screen_switch_between_same_id_animated_images_carries_no_playback_state() {
+        let mut vs = ViewState::new();
+        let primary_key = ImageKey::new(BufferType::Primary, 1);
+        let alternate_key = ImageKey::new(BufferType::Alternate, 1);
+
+        // The primary screen's image 1 is on frame 3 with one loop done.
+        let mut primary_images = HashMap::new();
+        primary_images.insert(
+            1,
+            Arc::new(anim_image(1, 4, 40, AnimationRunMode::Running, 1)),
+        );
+        vs.seed_anim_clock_for_test(1, 3, Duration::ZERO, 1);
+        vs.tick_image_animations(BufferType::Primary, &primary_images);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 3);
+        assert_eq!(vs.image_anim_clocks[&primary_key].loops_done, 1);
+
+        // Switch to the alternate screen, whose image 1 is another animation:
+        // it starts from its own, fresh clock, and the primary's is gone.
+        let mut alternate_images = HashMap::new();
+        alternate_images.insert(
+            1,
+            Arc::new(anim_image(1, 6, 40, AnimationRunMode::Running, 1)),
+        );
+        vs.tick_image_animations(BufferType::Alternate, &alternate_images);
+        assert_eq!(
+            vs.selected_frame(BufferType::Alternate, 1),
+            1,
+            "the alternate image does not inherit the primary image's frame"
+        );
+        assert_eq!(
+            vs.image_anim_clocks[&alternate_key].loops_done, 0,
+            "nor its loop count"
+        );
+        assert!(
+            !vs.image_anim_clocks.contains_key(&primary_key),
+            "the inactive screen's clock is pruned"
+        );
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            1,
+            "and the primary has no clock to report while it is away"
+        );
+
+        // The alternate image plays on to frame 2 with two loops done...
+        if let Some(clock) = vs.image_anim_clocks.get_mut(&alternate_key) {
+            clock.current_frame = 2;
+            clock.loops_done = 2;
+        }
+        vs.tick_image_animations(BufferType::Alternate, &alternate_images);
+        assert_eq!(vs.selected_frame(BufferType::Alternate, 1), 2);
+
+        // ... and switching back starts the primary image afresh (a kitty
+        // client cannot observe a restart), not on the alternate's frame 2.
+        vs.tick_image_animations(BufferType::Primary, &primary_images);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 1);
+        assert_eq!(vs.image_anim_clocks[&primary_key].loops_done, 0);
+        assert!(!vs.image_anim_clocks.contains_key(&alternate_key));
+    }
+
+    #[test]
+    fn a_tick_for_one_screen_never_reads_the_other_screens_clock() {
+        // A clock seeded for the primary screen's image 1 does not make the
+        // alternate screen's image 1 report that frame, even though the
+        // alternate map holds the same id.
+        let mut vs = ViewState::new();
+        vs.seed_anim_clock_for_test(1, 3, Duration::ZERO, 1);
+        let mut images = HashMap::new();
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 4, 40, AnimationRunMode::Running, 1)),
+        );
+
+        vs.tick_image_animations(BufferType::Alternate, &images);
+
+        assert_eq!(vs.selected_frame(BufferType::Alternate, 1), 1);
     }
 
     #[test]
     fn tick_still_image_is_noop() {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
-        images.insert(1, anim_image(1, 0, 40, AnimationRunMode::Running, 1, 0));
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 0, 40, AnimationRunMode::Running, 1)),
+        );
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(
             tick.changed.is_empty(),
             "a still image (no extra frames) must never report as changed"
         );
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             1,
             "a still image has no clock and always reports frame 1"
         );
@@ -3821,24 +4802,55 @@ mod tests {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
         // 3 total frames (root + 2 extra), 40ms gap each.
-        images.insert(1, anim_image(1, 2, 40, AnimationRunMode::Running, 1, 0));
-        // Seed the clock at frame 1, "started" 100ms ago: floor(100/40) = 2
-        // whole gaps have elapsed, so the clock should have advanced from
-        // frame 1 -> frame 2 -> frame 3. 100ms sits comfortably inside the
-        // [80ms, 120ms) window for "exactly 2 steps", so ordinary scheduling
-        // jitter cannot push this across a step boundary.
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 2, 40, AnimationRunMode::Running, 1)),
+        );
+        // The clock started at frame 1 100ms ago, two whole gaps. A tick
+        // takes one step, not two: there is no catch-up.
         vs.seed_anim_clock_for_test(1, 1, Duration::from_millis(100), 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(
             tick.changed.contains(&1),
             "image should be reported changed after advancing"
         );
         assert_eq!(
-            vs.selected_frame(1),
-            3,
-            "100ms at a 40ms gap should advance exactly 2 steps: frame 1 -> 3"
+            vs.selected_frame(BufferType::Primary, 1),
+            2,
+            "a tick advances one frame, even when two gaps have elapsed"
+        );
+    }
+
+    #[test]
+    fn tick_advances_exactly_one_gapful_frame_however_far_behind() {
+        let mut vs = ViewState::new();
+        let mut images = HashMap::new();
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 9, 40, AnimationRunMode::Running, 1)),
+        );
+        // Many hundreds of gaps behind, as after a long suspend.
+        vs.seed_anim_clock_for_test(1, 1, Duration::from_secs(30), 0);
+
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(tick.changed, vec![1]);
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            2,
+            "exactly one step, not a catch-up"
+        );
+
+        // The lag was dropped rather than carried: the very next tick is
+        // not due yet.
+        let again = vs.tick_image_animations(BufferType::Primary, &images);
+        assert!(again.changed.is_empty(), "the lag was dropped, not carried");
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 2);
+        assert!(
+            again
+                .next_due
+                .is_some_and(|due| due <= Duration::from_millis(40))
         );
     }
 
@@ -3847,16 +4859,19 @@ mod tests {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
         // 3 total frames, infinite loop (loop_count = 1).
-        images.insert(1, anim_image(1, 2, 40, AnimationRunMode::Running, 1, 0));
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 2, 40, AnimationRunMode::Running, 1)),
+        );
         // Seed at the LAST frame (3), started just over one gap ago so
         // exactly one wrap occurs.
         vs.seed_anim_clock_for_test(1, 3, Duration::from_millis(50), 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(tick.changed.contains(&1), "wrap must report a change");
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             1,
             "infinite-loop animation must wrap from the last frame back to frame 1"
         );
@@ -3867,20 +4882,23 @@ mod tests {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
         // 3 total frames, finite loop_count = 2 (play 1 full loop then stop).
-        images.insert(1, anim_image(1, 2, 40, AnimationRunMode::Running, 2, 0));
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 2, 40, AnimationRunMode::Running, 2)),
+        );
         // Already completed the one allowed loop (loops_done = 1), sitting at
         // the last frame, started long enough ago that if it were going to
         // advance again it definitely would have.
         vs.seed_anim_clock_for_test(1, 3, Duration::from_secs(1), 1);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(
             tick.changed.is_empty(),
             "an exhausted finite-loop animation must hold, not advance"
         );
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             3,
             "must hold at the last frame once loop_count is exhausted"
         );
@@ -3894,19 +4912,22 @@ mod tests {
     fn tick_stopped_holds_current_frame() {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
-        images.insert(1, anim_image(1, 2, 40, AnimationRunMode::Stopped, 1, 0));
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 2, 40, AnimationRunMode::Stopped, 1)),
+        );
         // Started long enough ago that a running animation would definitely
         // have advanced by now — proving Stopped truly holds.
         vs.seed_anim_clock_for_test(1, 2, Duration::from_secs(10), 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(
             tick.changed.is_empty(),
             "a stopped animation must never advance"
         );
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             2,
             "a stopped animation must hold its current frame"
         );
@@ -3917,37 +4938,16 @@ mod tests {
     }
 
     #[test]
-    fn tick_app_forced_frame_snaps_immediately() {
-        let mut vs = ViewState::new();
-        let mut images = HashMap::new();
-        // App forces frame 3 via `a=a c=3`.
-        images.insert(1, anim_image(1, 2, 40, AnimationRunMode::Running, 1, 3));
-        vs.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
-
-        let tick = vs.tick_image_animations(&images);
-
-        assert!(
-            tick.changed.contains(&1),
-            "an app-forced frame change must be reported as changed"
-        );
-        assert_eq!(
-            vs.selected_frame(1),
-            3,
-            "must snap to the app-forced current_frame"
-        );
-    }
-
-    #[test]
     fn tick_prunes_clocks_for_vanished_images() {
         let mut vs = ViewState::new();
         vs.seed_anim_clock_for_test(99, 2, Duration::from_secs(1), 0);
 
         // `images` does not contain id 99 at all.
-        let images: HashMap<u64, InlineImage> = HashMap::new();
-        let _ = vs.tick_image_animations(&images);
+        let images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        let _ = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert_eq!(
-            vs.selected_frame(99),
+            vs.selected_frame(BufferType::Primary, 99),
             1,
             "clock for a vanished image id must be pruned, reverting to frame 1"
         );
@@ -3958,17 +4958,20 @@ mod tests {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
         // 3 total frames, RunLoading: waiting for more frames to arrive.
-        images.insert(1, anim_image(1, 2, 40, AnimationRunMode::RunLoading, 1, 0));
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 2, 40, AnimationRunMode::RunLoading, 1)),
+        );
         vs.seed_anim_clock_for_test(1, 3, Duration::from_secs(1), 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(
             tick.changed.is_empty(),
             "RunLoading at the last frame must not advance"
         );
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             3,
             "RunLoading must hold at the last frame, never wrap to frame 1"
         );
@@ -3978,11 +4981,14 @@ mod tests {
     fn tick_next_due_reflects_remaining_gap() {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
-        images.insert(1, anim_image(1, 2, 40, AnimationRunMode::Running, 1, 0));
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 2, 40, AnimationRunMode::Running, 1)),
+        );
         // 10ms into a 40ms gap: 30ms remaining, well short of a full step.
         vs.seed_anim_clock_for_test(1, 1, Duration::from_millis(10), 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(
             tick.changed.is_empty(),
@@ -4000,6 +5006,735 @@ mod tests {
         assert!(
             due > Duration::from_millis(0),
             "next_due must be positive, got {due:?}"
+        );
+    }
+
+    #[test]
+    fn clock_sees_unseen_events_only_when_a_generation_differs() {
+        let now = Instant::now();
+        let clock = ImageAnimationClock::new(now);
+        let mut control = AnimationControl::default();
+        assert!(
+            !clock.has_unseen_events(&control),
+            "a fresh clock and a fresh control agree"
+        );
+
+        control.loop_reset_generation = 1;
+        assert!(clock.has_unseen_events(&control), "loop reset is an event");
+
+        control = AnimationControl::default();
+        control.seek.generation = 1;
+        assert!(clock.has_unseen_events(&control), "a seek is an event");
+
+        control = AnimationControl::default();
+        control.record_deletion(2);
+        assert!(clock.has_unseen_events(&control), "a deletion is an event");
+    }
+
+    #[test]
+    fn advance_reports_the_time_left_when_the_gap_has_not_elapsed() {
+        let img = anim_image(1, 2, 40, AnimationRunMode::Running, 1);
+        let now = Instant::now();
+        let mut clock = ImageAnimationClock::new(now);
+        clock.frame_started = now.checked_sub(Duration::from_millis(10)).unwrap();
+
+        let outcome = clock.advance(&img, &img.animation, 3, Duration::from_millis(40), now);
+
+        assert_eq!(
+            outcome,
+            PlaybackOutcome::Waiting(Duration::from_millis(30)),
+            "10 ms into a 40 ms gap leaves 30 ms"
+        );
+        assert_eq!(clock.current_frame, 1, "waiting does not move the clock");
+    }
+
+    #[test]
+    fn tick_next_due_after_a_step_is_the_new_frames_gap() {
+        let mut vs = ViewState::new();
+        // Frame 2 has a 25 ms gap, so right after stepping onto it that is
+        // the time to the next step.
+        let images = single(with_gaps(
+            anim_image(1, 2, 40, AnimationRunMode::Running, 1),
+            40,
+            &[25, 40],
+        ));
+        vs.seed_anim_clock_for_test(1, 1, Duration::from_millis(40), 0);
+
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert_eq!(tick.changed, vec![1]);
+        let due = tick.next_due.unwrap();
+        assert!(
+            due <= Duration::from_millis(25) && due > Duration::ZERO,
+            "next_due is bounded by the new frame's gap, got {due:?}"
+        );
+    }
+
+    #[test]
+    fn tick_with_unchanged_generations_still_applies_the_gap_change_of_a_stored_frame() {
+        let mut vs = ViewState::new();
+        let mut images = single(anim_image(1, 2, 40, AnimationRunMode::Running, 1));
+        vs.seed_anim_clock_for_test(1, 1, Duration::from_millis(10), 0);
+        vs.tick_image_animations(BufferType::Primary, &images);
+
+        // The stored gap shrinks while no control generation changes: the
+        // tick must read the stored gap, not a remembered one.
+        Arc::make_mut(images.get_mut(&1).unwrap()).root_gap_ms = 5;
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert_eq!(tick.changed, vec![1], "10 ms exceeds the new 5 ms gap");
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 2);
+    }
+
+    /// Give `img` the stated gaps: the root's, then one per extra frame.
+    fn with_gaps(mut img: InlineImage, root_gap_ms: u32, frame_gaps: &[u32]) -> InlineImage {
+        img.root_gap_ms = root_gap_ms;
+        for (frame, gap_ms) in img.frames.iter_mut().zip(frame_gaps) {
+            frame.gap_ms = *gap_ms;
+        }
+        img
+    }
+
+    /// Back-date an existing clock without disturbing which one-shot events
+    /// it has already seen.
+    fn age_clock(vs: &mut ViewState, id: u64, ago: Duration) {
+        let clock = vs
+            .image_anim_clocks
+            .get_mut(&ImageKey::new(BufferType::Primary, id))
+            .unwrap();
+        clock.frame_started = Instant::now().checked_sub(ago).unwrap();
+    }
+
+    fn single(img: InlineImage) -> HashMap<u64, Arc<InlineImage>> {
+        HashMap::from([(img.id, Arc::new(img))])
+    }
+
+    #[test]
+    fn tick_skips_gapless_frames() {
+        let mut vs = ViewState::new();
+        // Frames 2 and 3 are gapless; frames 1, 4 and 5 have a gap.
+        let img = with_gaps(
+            anim_image(1, 4, 40, AnimationRunMode::Running, 1),
+            40,
+            &[0, 0, 40, 40],
+        );
+        let images = single(img);
+        vs.seed_anim_clock_for_test(1, 1, Duration::from_millis(100), 0);
+
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert_eq!(tick.changed, vec![1]);
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            4,
+            "one step lands on the next gapful frame"
+        );
+    }
+
+    #[test]
+    fn tick_wraps_past_a_gapless_last_frame() {
+        let mut vs = ViewState::new();
+        let img = with_gaps(
+            anim_image(1, 2, 40, AnimationRunMode::Running, 1),
+            40,
+            &[40, 0],
+        );
+        let images = single(img);
+        vs.seed_anim_clock_for_test(1, 2, Duration::from_millis(100), 0);
+
+        vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            1,
+            "the gapless last frame is skipped"
+        );
+        assert_eq!(
+            vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)].loops_done,
+            1,
+            "passing the end is a loop"
+        );
+    }
+
+    #[test]
+    fn tick_all_gapless_image_holds_and_does_not_spin() {
+        let mut vs = ViewState::new();
+        let img = with_gaps(
+            anim_image(1, 3, 40, AnimationRunMode::Running, 1),
+            0,
+            &[0, 0, 0],
+        );
+        let images = single(img);
+        vs.seed_anim_clock_for_test(1, 2, Duration::from_secs(5), 0);
+
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert!(tick.changed.is_empty(), "nothing moved");
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            2,
+            "no frame has a gap to move to"
+        );
+        assert!(
+            tick.next_due.is_none(),
+            "an all-gapless animation schedules no repaint"
+        );
+    }
+
+    #[test]
+    fn tick_running_skips_a_gapless_root_until_it_gets_a_gap() {
+        let mut vs = ViewState::new();
+        // Root gapless (the default), frames 2 and 3 at 40 ms.
+        let mut images = single(with_gaps(
+            anim_image(1, 2, 40, AnimationRunMode::Running, 1),
+            0,
+            &[40, 40],
+        ));
+
+        // A fresh clock starts on the gapless root and leaves it at once.
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            2,
+            "the root is not shown in a running loop"
+        );
+
+        // The loop wraps from the last frame past the root to frame 2.
+        vs.seed_anim_clock_for_test(1, 3, Duration::from_millis(100), 0);
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            2,
+            "the gapless root is skipped on every loop"
+        );
+
+        // Once the root has a gap it takes its turn.
+        Arc::make_mut(images.get_mut(&1).unwrap()).root_gap_ms = 40;
+        vs.seed_anim_clock_for_test(1, 3, Duration::from_millis(100), 0);
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            1,
+            "a root with a gap is part of the loop"
+        );
+    }
+
+    #[test]
+    fn tick_seek_is_applied_once_and_does_not_snap_back() {
+        let mut vs = ViewState::new();
+        let mut img = anim_image(1, 2, 40, AnimationRunMode::Running, 1);
+        img.animation.seek.generation = 1;
+        img.animation.seek.frame = 3;
+        let images = single(img);
+        vs.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
+
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(tick.changed, vec![1]);
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            3,
+            "the seek shows its frame"
+        );
+
+        // The animation then plays on from the sought frame. The control
+        // still carries the same seek, and must not re-snap to it.
+        age_clock(&mut vs, 1, Duration::from_millis(100));
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            1,
+            "frame 3 wrapped to frame 1; the seek was consumed, not sticky"
+        );
+    }
+
+    #[test]
+    fn tick_seek_to_the_showing_frame_does_not_restart_its_timer() {
+        let mut vs = ViewState::new();
+        let mut img = anim_image(1, 2, 40, AnimationRunMode::Running, 1);
+        img.animation.seek.generation = 1;
+        img.animation.seek.frame = 2;
+        let images = single(img);
+        vs.seed_anim_clock_for_test(1, 2, Duration::from_millis(30), 0);
+        let started = vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)].frame_started;
+
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert!(
+            tick.changed.is_empty(),
+            "seeking to the frame on screen changes nothing"
+        );
+        assert_eq!(
+            vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)].frame_started,
+            started
+        );
+    }
+
+    #[test]
+    fn tick_seek_to_a_missing_frame_is_ignored() {
+        let mut vs = ViewState::new();
+        let mut img = anim_image(1, 2, 40, AnimationRunMode::Stopped, 1);
+        img.animation.seek.generation = 1;
+        img.animation.seek.frame = 9;
+        let images = single(img);
+        vs.seed_anim_clock_for_test(1, 2, Duration::ZERO, 0);
+
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert!(tick.changed.is_empty(), "nothing moved");
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 2);
+    }
+
+    #[test]
+    fn tick_seek_onto_a_gapless_frame_of_a_running_animation_advances_at_once() {
+        let mut vs = ViewState::new();
+        let mut img = with_gaps(
+            anim_image(1, 2, 40, AnimationRunMode::Running, 1),
+            40,
+            &[0, 40],
+        );
+        img.animation.seek.generation = 1;
+        img.animation.seek.frame = 2;
+        let images = single(img);
+        vs.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
+
+        vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            3,
+            "the sought frame has no gap, so playback moves on in the same tick"
+        );
+    }
+
+    #[test]
+    fn tick_seek_on_a_stopped_animation_stays_on_the_sought_frame() {
+        let mut vs = ViewState::new();
+        let mut img = anim_image(1, 2, 40, AnimationRunMode::Stopped, 1);
+        img.animation.seek.generation = 4;
+        img.animation.seek.frame = 3;
+        let images = single(img);
+        vs.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
+
+        vs.tick_image_animations(BufferType::Primary, &images);
+        age_clock(&mut vs, 1, Duration::from_secs(10));
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert!(tick.changed.is_empty(), "nothing moved");
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 3);
+    }
+
+    #[test]
+    fn tick_running_after_a_seek_waits_out_the_sought_frames_gap() {
+        let mut vs = ViewState::new();
+        let mut img = anim_image(1, 2, 40, AnimationRunMode::Running, 1);
+        img.animation.seek.generation = 1;
+        img.animation.seek.frame = 2;
+        let images = single(img);
+        vs.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
+
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            2,
+            "it shows the sought frame for its gap"
+        );
+        assert!(
+            tick.next_due
+                .is_some_and(|due| due <= Duration::from_millis(40))
+        );
+    }
+
+    #[test]
+    fn tick_loop_reset_restarts_the_completed_loop_count() {
+        let mut vs = ViewState::new();
+        // Two plays allowed, one already done: spent, so it would hold.
+        let mut img = anim_image(1, 2, 40, AnimationRunMode::Running, 2);
+        let spent = single(img.clone());
+        vs.seed_anim_clock_for_test(1, 3, Duration::from_secs(1), 1);
+        vs.tick_image_animations(BufferType::Primary, &spent);
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            3,
+            "precondition: the loops are spent"
+        );
+
+        // A command with a non-zero `s=` bumps the reset generation.
+        img.animation.loop_reset_generation = 1;
+        let reset = single(img);
+        vs.tick_image_animations(BufferType::Primary, &reset);
+
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            1,
+            "the loop count started over, so it wraps"
+        );
+        assert_eq!(
+            vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)].loops_done,
+            1
+        );
+
+        // The reset is consumed: it does not zero the count again.
+        age_clock(&mut vs, 1, Duration::from_secs(1));
+        vs.tick_image_animations(BufferType::Primary, &reset);
+        assert_eq!(
+            vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)].loops_done,
+            1
+        );
+    }
+
+    #[test]
+    fn tick_deleted_frame_before_the_clock_shifts_it_down() {
+        let mut vs = ViewState::new();
+        // Five frames before, four after frame 2 was deleted.
+        let mut img = anim_image(1, 3, 40, AnimationRunMode::Stopped, 1);
+        img.animation.deletion.generation = 1;
+        img.animation.deletion.frame = 2;
+        let images = single(img);
+        vs.seed_anim_clock_for_test(1, 4, Duration::ZERO, 0);
+
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert_eq!(tick.changed, vec![1]);
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            3,
+            "the old frame 4 is now frame 3"
+        );
+
+        // Consumed: a second tick must not shift it again.
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 3);
+    }
+
+    #[test]
+    fn tick_deleted_current_frame_shows_the_frame_that_followed_it() {
+        let mut vs = ViewState::new();
+        let mut img = anim_image(1, 3, 40, AnimationRunMode::Running, 1);
+        img.animation.deletion.generation = 1;
+        img.animation.deletion.frame = 2;
+        let images = single(img);
+        vs.seed_anim_clock_for_test(1, 2, Duration::from_millis(30), 0);
+
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert_eq!(
+            tick.changed,
+            vec![1],
+            "a different picture is now on screen"
+        );
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 2);
+        assert!(
+            vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)]
+                .frame_started
+                .elapsed()
+                < Duration::from_millis(30),
+            "the replacement frame gets a fresh gap"
+        );
+    }
+
+    #[test]
+    fn tick_deleted_last_frame_clamps_a_clock_sitting_on_it() {
+        let mut vs = ViewState::new();
+        // Frames 1..=3 remain; the old frame 4 was deleted.
+        let mut img = anim_image(1, 2, 40, AnimationRunMode::Stopped, 1);
+        img.animation.deletion.generation = 1;
+        img.animation.deletion.frame = 4;
+        let images = single(img);
+        vs.seed_anim_clock_for_test(1, 4, Duration::ZERO, 0);
+
+        vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            3,
+            "clamped to the new last frame"
+        );
+    }
+
+    #[test]
+    fn tick_a_stopped_clock_never_selects_a_missing_frame() {
+        let mut vs = ViewState::new();
+        // No event at all: the frame count simply shrank under the clock.
+        let images = single(anim_image(1, 1, 40, AnimationRunMode::Stopped, 1));
+        vs.seed_anim_clock_for_test(1, 6, Duration::ZERO, 0);
+
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert_eq!(tick.changed, vec![1]);
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            2,
+            "the clock is clamped every tick"
+        );
+    }
+
+    #[test]
+    fn tick_applies_a_seek_before_a_later_deletion_in_the_old_numbering() {
+        let mut vs = ViewState::new();
+        // Sought frame 4 of 5, then frame 2 deleted: the seek's frame was
+        // the old 4, which is now 3.
+        let mut img = anim_image(1, 3, 40, AnimationRunMode::Stopped, 1);
+        img.animation.seek.generation = 1;
+        img.animation.seek.frame = 4;
+        img.animation.deletion.generation = 1;
+        img.animation.deletion.frame = 2;
+        img.animation.deletion.seek_generation = 1;
+        let images = single(img);
+        vs.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
+
+        vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 3);
+    }
+
+    #[test]
+    fn tick_applies_a_deletion_before_a_later_seek_in_the_new_numbering() {
+        let mut vs = ViewState::new();
+        // Frame 2 deleted first (seek generation 0 then), then a seek to
+        // frame 4 of the remaining 4: no further renumbering applies to it.
+        let mut img = anim_image(1, 3, 40, AnimationRunMode::Stopped, 1);
+        img.animation.deletion.generation = 1;
+        img.animation.deletion.frame = 2;
+        img.animation.deletion.seek_generation = 0;
+        img.animation.seek.generation = 1;
+        img.animation.seek.frame = 4;
+        let images = single(img);
+        vs.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
+
+        vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 4);
+    }
+
+    /// A stopped animation of `frame_count` frames carrying `control`.
+    fn image_with_control(frame_count: u32, control: AnimationControl) -> InlineImage {
+        let extra = usize::try_from(frame_count - 1).expect("frame count fits");
+        let mut img = anim_image(1, extra, 40, AnimationRunMode::Stopped, 1);
+        img.animation = AnimationControl {
+            run_mode: AnimationRunMode::Stopped,
+            loop_count: 1,
+            ..control
+        };
+        img
+    }
+
+    /// How many deletions a control remembers for a clock that missed them:
+    /// the newest one plus the earlier ones it keeps.
+    fn pending_window() -> usize {
+        AnimationControl::default().earlier_deletions.len() + 1
+    }
+
+    /// A control that has had `deleted` frames removed, in that order.
+    fn control_after_deletions(deleted: &[u32]) -> AnimationControl {
+        let mut control = AnimationControl::default();
+        for frame in deleted {
+            control.record_deletion(*frame);
+        }
+        control
+    }
+
+    /// Where a clock starting on `start` ends up for an animation of `total`
+    /// frames from which `deleted` were removed in order: told of them all in
+    /// one tick, and told of them one per tick.
+    fn replay_deletions(total: u32, start: u32, deleted: &[u32]) -> (u32, u32) {
+        let after_all = u32::try_from(deleted.len()).expect("few deletions");
+
+        let mut batched = ViewState::new();
+        batched.seed_anim_clock_for_test(1, start, Duration::ZERO, 0);
+        let images = single(image_with_control(
+            total - after_all,
+            control_after_deletions(deleted),
+        ));
+        batched.tick_image_animations(BufferType::Primary, &images);
+
+        let mut stepped = ViewState::new();
+        stepped.seed_anim_clock_for_test(1, start, Duration::ZERO, 0);
+        for done in 1..=deleted.len() {
+            let remaining = total - u32::try_from(done).expect("few deletions");
+            let images = single(image_with_control(
+                remaining,
+                control_after_deletions(&deleted[..done]),
+            ));
+            stepped.tick_image_animations(BufferType::Primary, &images);
+        }
+
+        (
+            batched.selected_frame(BufferType::Primary, 1),
+            stepped.selected_frame(BufferType::Primary, 1),
+        )
+    }
+
+    #[test]
+    fn tick_two_deletions_before_one_tick_land_where_one_per_tick_does() {
+        // Six frames, frames 2 and 4 deleted in turn, clock on the last.
+        let (batched, stepped) = replay_deletions(6, 6, &[2, 4]);
+        assert_eq!(stepped, 4, "6 -> 5 -> 4 applying them one at a time");
+        assert_eq!(batched, stepped, "the first deletion is not dropped");
+
+        for start in 1..=6 {
+            for deleted in [[2, 4], [4, 2], [1, 1], [3, 3]] {
+                let (batched, stepped) = replay_deletions(6, start, &deleted);
+                assert_eq!(
+                    batched, stepped,
+                    "start {start}, deleted {deleted:?}: batching changes the result"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tick_three_deletions_before_one_tick_land_where_one_per_tick_does() {
+        // Seven frames, then 1, 3 and 2 deleted, clock on frame 6.
+        let (batched, stepped) = replay_deletions(7, 6, &[1, 3, 2]);
+        assert_eq!(stepped, 3, "6 -> 5 -> 4 -> 3 applying them one at a time");
+        assert_eq!(batched, stepped);
+
+        for start in 1..=7 {
+            for deleted in [[1, 3, 2], [7, 6, 5], [2, 2, 2], [5, 1, 4]] {
+                let (batched, stepped) = replay_deletions(7, start, &deleted);
+                assert_eq!(
+                    batched, stepped,
+                    "start {start}, deleted {deleted:?}: batching changes the result"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tick_deletions_applied_in_one_tick_consume_every_one_of_them() {
+        let mut vs = ViewState::new();
+        vs.seed_anim_clock_for_test(1, 5, Duration::ZERO, 0);
+        let images = single(image_with_control(4, control_after_deletions(&[1, 1])));
+
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 3, "5 -> 4 -> 3");
+
+        // Consumed: a second tick must not replay any of them.
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 3);
+    }
+
+    #[test]
+    fn tick_more_deletions_than_the_window_restart_from_the_root_frame() {
+        let mut vs = ViewState::new();
+        vs.seed_anim_clock_for_test(1, 5, Duration::from_secs(5), 0);
+        // Twelve frames, the last one deleted nine times: three remain.
+        let deleted: Vec<u32> = (4..=12).rev().collect();
+        assert_eq!(deleted.len(), pending_window() + 1);
+        let images = single(image_with_control(3, control_after_deletions(&deleted)));
+
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert_eq!(tick.changed, vec![1]);
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            1,
+            "too far behind to replay"
+        );
+        assert!(
+            vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)]
+                .frame_started
+                .elapsed()
+                < Duration::from_secs(1),
+            "the root frame gets a fresh gap"
+        );
+
+        // Consumed: it stays on the root frame afterwards.
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 1);
+    }
+
+    #[test]
+    fn tick_exactly_the_window_of_deletions_is_still_replayed() {
+        let mut vs = ViewState::new();
+        vs.seed_anim_clock_for_test(1, 2, Duration::ZERO, 0);
+        // Eleven frames, the last one deleted eight times: three remain, and
+        // frame 2 was never touched.
+        let deleted: Vec<u32> = (4..=11).rev().collect();
+        assert_eq!(deleted.len(), pending_window());
+        let images = single(image_with_control(3, control_after_deletions(&deleted)));
+
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert!(tick.changed.is_empty(), "nothing on screen moved");
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 2);
+    }
+
+    #[test]
+    fn tick_applies_a_seek_between_two_deletions_in_the_numbering_of_its_time() {
+        // Six frames. Frame 2 is deleted (five left), the app seeks to frame 5
+        // of those five, then frame 1 is deleted (four left). One at a time:
+        // 1 -> 1 (deleted 2), -> 5 (seek), -> 4 (deleted 1).
+        let mut control = AnimationControl::default();
+        control.record_deletion(2);
+        let mut steps = vec![image_with_control(5, control)];
+        control.seek.generation = 1;
+        control.seek.frame = 5;
+        steps.push(image_with_control(5, control));
+        control.record_deletion(1);
+        steps.push(image_with_control(4, control));
+
+        let mut stepped = ViewState::new();
+        stepped.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
+        for img in &steps {
+            stepped.tick_image_animations(BufferType::Primary, &single(img.clone()));
+        }
+        assert_eq!(stepped.selected_frame(BufferType::Primary, 1), 4);
+
+        let mut batched = ViewState::new();
+        batched.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
+        let last = steps.last().expect("three steps").clone();
+        batched.tick_image_animations(BufferType::Primary, &single(last));
+        assert_eq!(
+            batched.selected_frame(BufferType::Primary, 1),
+            4,
+            "the seek is applied after the first deletion and before the second"
+        );
+    }
+
+    #[test]
+    fn tick_after_overflow_honours_a_seek_issued_after_the_last_deletion() {
+        let deleted: Vec<u32> = (4..=12).rev().collect();
+        let mut control = control_after_deletions(&deleted);
+        control.seek.generation = 1;
+        control.seek.frame = 2;
+        let images = single(image_with_control(3, control));
+
+        let mut vs = ViewState::new();
+        vs.seed_anim_clock_for_test(1, 3, Duration::ZERO, 0);
+        vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            2,
+            "the seek followed every deletion, so it is in the current numbering"
+        );
+    }
+
+    #[test]
+    fn tick_after_overflow_drops_a_seek_that_preceded_a_deletion() {
+        let mut control = AnimationControl::default();
+        control.seek.generation = 1;
+        control.seek.frame = 2;
+        for frame in (4..=12).rev() {
+            control.record_deletion(frame);
+        }
+        let images = single(image_with_control(3, control));
+
+        let mut vs = ViewState::new();
+        vs.seed_anim_clock_for_test(1, 3, Duration::ZERO, 0);
+        vs.tick_image_animations(BufferType::Primary, &images);
+
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            1,
+            "the seek's numbering is unknown, so it is not applied"
+        );
+        assert_eq!(
+            vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)].seen_seek,
+            1,
+            "and it is consumed"
         );
     }
 
@@ -4148,5 +5883,119 @@ mod tests {
             }],
         );
         assert_eq!(a.render_epoch(), b.render_epoch());
+    }
+
+    /// A grapheme longer than the inline `Utf8` capacity is held as a
+    /// `Cluster`; it is a word constituent exactly like any other non-ASCII
+    /// grapheme.
+    #[test]
+    fn is_word_char_treats_a_cluster_as_a_word_character() {
+        let cluster = TChar::from_cluster(
+            "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+            &mut ClusterTable::new(),
+        );
+        assert!(matches!(cluster, TChar::Cluster(_)));
+        assert!(is_word_char(&cluster));
+        assert!(is_word_char(&TChar::from('é')));
+        assert!(!is_word_char(&TChar::Space));
+    }
+
+    // ── Paste guard mode ───────────────────────────────────────────────
+
+    /// Advance `request` through the drains of `frames`, returning what applied
+    /// at each and the request left over.
+    fn drain_frames(
+        mut request: PasteRequest,
+        frames: &[u64],
+    ) -> (Vec<Option<PasteGuardMode>>, PasteRequest) {
+        let mut applied = Vec::new();
+        for &frame in frames {
+            let (mode, next) = request.advance(frame);
+            applied.push(mode);
+            request = next;
+        }
+        (applied, request)
+    }
+
+    #[test]
+    fn a_paste_request_applies_to_the_paste_of_the_next_frame_and_then_expires() {
+        for mode in [PasteGuardMode::Enforced, PasteGuardMode::Bypassed] {
+            // Made in frame 7. Two passes of frame 7 drain, then frame 8 does.
+            let (applied, request) = drain_frames(PasteRequest::Requested(mode), &[7, 7, 8, 8, 9]);
+            assert_eq!(applied, [None, None, Some(mode), None, None]);
+            assert_eq!(request, PasteRequest::Idle);
+        }
+    }
+
+    #[test]
+    fn a_paste_request_whose_paste_never_drains_does_not_affect_a_later_paste() {
+        // An unguarded paste is requested in frame 7, but the injected paste of
+        // frame 8 never reaches the active pane: frame 8 drains none, and the
+        // request is spent there.
+        let (_, request) = drain_frames(PasteRequest::Requested(PasteGuardMode::Bypassed), &[7, 8]);
+        assert_eq!(request, PasteRequest::Idle);
+        // A paste drained in any later frame runs under the mode its own event
+        // implies.
+        let (applies, _) = request.advance(9);
+        assert_eq!(
+            PasteGuardMode::resolve(applies, PasteGuardMode::Enforced),
+            PasteGuardMode::Enforced
+        );
+    }
+
+    #[test]
+    fn a_paste_request_not_drained_in_the_next_frame_expires_in_a_later_one() {
+        // The window drew no frame 8, so frame 12 is the first to drain again.
+        let (applied, request) =
+            drain_frames(PasteRequest::Requested(PasteGuardMode::Bypassed), &[7, 12]);
+        assert_eq!(applied, [None, None]);
+        assert_eq!(request, PasteRequest::Idle);
+    }
+
+    #[test]
+    fn an_idle_paste_request_applies_to_no_paste() {
+        assert_eq!(PasteRequest::Idle.advance(3), (None, PasteRequest::Idle));
+    }
+
+    #[test]
+    fn a_requested_guard_mode_wins_over_the_one_the_event_implies() {
+        for origin in [PasteGuardMode::Enforced, PasteGuardMode::Bypassed] {
+            assert_eq!(
+                PasteGuardMode::resolve(Some(PasteGuardMode::Enforced), origin),
+                PasteGuardMode::Enforced
+            );
+            assert_eq!(
+                PasteGuardMode::resolve(Some(PasteGuardMode::Bypassed), origin),
+                PasteGuardMode::Bypassed
+            );
+            assert_eq!(PasteGuardMode::resolve(None, origin), origin);
+        }
+    }
+
+    #[test]
+    fn only_cmd_with_alt_bypasses_an_unrequested_paste() {
+        let held = |mac_cmd: bool, alt: bool, ctrl: bool| egui::Modifiers {
+            mac_cmd,
+            alt,
+            ctrl,
+            command: mac_cmd || ctrl,
+            ..egui::Modifiers::NONE
+        };
+        assert_eq!(
+            PasteGuardMode::for_unrecorded_paste(held(true, true, false)),
+            PasteGuardMode::Bypassed
+        );
+        for modifiers in [
+            held(false, false, false),
+            held(true, false, false),
+            held(false, true, false),
+            held(false, true, true),
+        ] {
+            assert_eq!(
+                PasteGuardMode::for_unrecorded_paste(modifiers),
+                PasteGuardMode::Enforced,
+                "{modifiers:?}"
+            );
+        }
     }
 }

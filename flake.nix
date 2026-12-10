@@ -117,11 +117,14 @@
             };
 
             # xdg-terminal-exec spec: the flags launchers opening Terminal=true
-            # entries use for the command and the start directory (vicinae,
-            # xdg-terminal-exec, GLib). Keep in sync with assets/freminal.desktop.
+            # entries use for the command, the start directory, the window
+            # app id and keeping the terminal open (vicinae, xdg-terminal-exec,
+            # GLib). Keep in sync with assets/freminal.desktop.
             extraConfig = {
               "X-TerminalArgExec" = "-e";
               "X-TerminalArgDir" = "--working-directory";
+              "X-TerminalArgAppId" = "--app-id";
+              "X-TerminalArgHold" = "--hold";
             };
           };
 
@@ -149,7 +152,7 @@
                 } $out/share/terminfo
               '';
 
-          version = "0.13.0";
+          version = "0.13.1";
 
           # The build sandbox strips `.git`, so the crate's build.rs `git
           # describe` can only ever yield "unknown".  Feed it a real value via
@@ -184,12 +187,6 @@
 
             desktopItems = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               desktopItem
-            ];
-
-            checkFlags = [
-              "--skip=io::pty::echo_off_event_driven_tests::echo_off_flips_true_when_child_disables_echo_keeps_icanon"
-              "--skip=io::pty::echo_off_event_driven_tests::echo_off_stays_false_in_normal_cooked_mode"
-              "--skip=io::pty::echo_off_event_driven_tests::resize_then_write_still_reaches_child_after_rearchitecture"
             ];
 
             postInstall = ''
@@ -227,9 +224,9 @@
                     <key>CFBundleIdentifier</key>
                     <string>io.github.fredclausen.freminal</string>
                     <key>CFBundleVersion</key>
-                    <string>0.13.0</string>
+                    <string>0.13.1</string>
                     <key>CFBundleShortVersionString</key>
-                    <string>0.13.0</string>
+                    <string>0.13.1</string>
                     <key>CFBundleExecutable</key>
                     <string>freminal</string>
                     <key>CFBundleIconFile</key>
@@ -299,6 +296,14 @@
             # text fixers must never rewrite them.
             "^fuzz/seeds/"
             "^fuzz/regressions/"
+            # Vendored Unicode data files are byte-exact copies (trailing
+            # whitespace and the upstream header formatting included); text
+            # fixers must never rewrite them.
+            "^freminal-common/data/"
+            # Test-only font fixtures and the upstream licence texts beside
+            # them are byte-exact copies (the licence text has trailing
+            # whitespace); text fixers must never rewrite them.
+            "^freminal/tests/data/fonts/"
           ];
         };
       });
@@ -344,7 +349,7 @@
                       targets = [ "x86_64-pc-windows-gnu" ];
                     }
                   );
-                  cc = pkgs.pkgsCross.mingwW64.stdenv.cc;
+                  cc = pkgs.pkgsCross.mingw-msvcrt-x86_64.stdenv.cc;
                 in
                 {
                   inherit toolchain cc;
@@ -457,6 +462,8 @@
                 pkgs.librsvg
                 pkgs.libicns
                 pkgs.cargo-msrv
+                # `pyftsubset`, to regenerate the test-only font fixtures.
+                pkgs.python313Packages.fonttools
               ]
               ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
                 pkgs.amdgpu_top

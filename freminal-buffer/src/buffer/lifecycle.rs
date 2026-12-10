@@ -11,6 +11,7 @@ use std::time::SystemTime;
 
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
+    cluster_table::ClusterTable,
     command_block::{CommandBlock, CommandBlockId},
     cursor::CursorState,
     format_tag::FormatTag,
@@ -20,6 +21,7 @@ use freminal_common::buffer_states::{
 
 use crate::{
     image_store::ImageStore,
+    placement_store::PlacementStore,
     row::{Row, RowJoin, RowOrigin},
 };
 
@@ -76,12 +78,13 @@ impl Buffer {
             tab_stops: Self::default_tab_stops(width),
             decom_enabled: Decom::NormalCursor,
             image_store: ImageStore::new(),
-            image_cell_count: 0,
+            placements: PlacementStore::new(),
             prompt_rows: Vec::new(),
             command_blocks: CommandBlockLog::new(),
             blocks: HashMap::new(),
             next_block_id: 0,
             decompress_scratch: Vec::new(),
+            clusters: ClusterTable::new(),
         }
     }
 
@@ -97,6 +100,13 @@ impl Buffer {
     ///
     /// Preserves `width`, `height`, and `scrollback_limit` (terminal geometry
     /// and user configuration).
+    ///
+    /// Also preserves the cluster table ([`Buffer::clusters`]). RIS discards
+    /// every row of both screens, but a `TChar::Cluster` id can still be held
+    /// outside the rows (the snapshot-level flatten caches, published
+    /// snapshots), which a reset cannot reach; resetting the table would let a
+    /// reused index resolve such a stale id to the wrong text. The table is
+    /// capped, so keeping it is bounded.
     ///
     /// Row numbers are never reset: the fresh screen is numbered from past the
     /// last row number issued on the screen being discarded, so a stale
@@ -162,7 +172,9 @@ impl Buffer {
         self.tab_stops = Self::default_tab_stops(self.width);
         self.decom_enabled = Decom::NormalCursor;
         self.image_store.clear();
-        self.image_cell_count = 0;
+        // Both screens' placements go with their image stores: the active
+        // store is cleared here and the parked one was dropped above.
+        self.placements.clear();
         self.prompt_rows.clear();
         self.command_blocks.clear();
         self.pending_reflow_remap = None;
@@ -637,25 +649,14 @@ impl Buffer {
             self.rows.len()
         );
 
-        // Image cell count must match the actual number of image cells across
-        // all rows.  This is O(rows × cols) but only runs in debug builds.
-        let actual_image_cells: usize = self.rows.iter().map(Row::count_image_cells).sum();
-        debug_assert_eq!(
-            self.image_cell_count, actual_image_cells,
-            "image_cell_count {} != actual image cells {}",
-            self.image_cell_count, actual_image_cells
-        );
-
         self.debug_assert_block_live_rows();
-        self.debug_assert_image_horizons();
     }
 
     /// The active screen is never also parked, and each parked store is
     /// internally consistent and the size of the screen it will become.
     ///
     /// Checked per parked screen: the flatten cache and block map are
-    /// index-parallel to the rows, `image_cell_count` matches the image cells
-    /// actually present, every row has the buffer's width, every row number
+    /// index-parallel to the rows, every row has the buffer's width, every row number
     /// is in the screen's own namespace, the `reflow_anchor` names an existing
     /// row and a column within the width, the compressed blocks' `live_rows`
     /// agree with the block map, and the alternate store holds exactly
@@ -695,11 +696,6 @@ impl Buffer {
                 parked.rows.block_map().len(),
                 parked.rows.len(),
                 "parked {name} row block map length != rows length"
-            );
-            let actual_image_cells: usize = parked.rows.iter().map(Row::count_image_cells).sum();
-            debug_assert_eq!(
-                parked.image_cell_count, actual_image_cells,
-                "parked {name} image_cell_count != actual image cells"
             );
 
             // A parked screen is resized with the active one, so its rows are
@@ -806,53 +802,18 @@ impl Buffer {
         }
     }
 
-    /// Every image cell lies on a row at or below its image's stamp horizon,
-    /// which is what lets eviction free an image without
-    /// scanning cells. Images absent from the store are skipped (their cells
-    /// have nothing to keep alive), as are protocol-retained Kitty images (see
-    /// the exemption below). O(rows x cols).
-    #[cfg(debug_assertions)]
-    fn debug_assert_image_horizons(&self) {
-        if self.image_cell_count == 0 {
-            return;
-        }
-        for (row_idx, row) in self.rows.iter().enumerate() {
-            let number = self.rows.number_of(row_idx);
-            for cell in row.cells_for_image_scan() {
-                let Some(placement) = cell.image_placement() else {
-                    continue;
-                };
-                // A Kitty image is exempt: its cells can be stamped before the
-                // image is transmitted (placeholders) or outlive a removal and
-                // re-transmission of the same id, so a Kitty image may
-                // legitimately have no horizon covering them. Its data is
-                // protocol-retained, so eviction never frees it and the
-                // horizon is not needed for correctness.
-                if !self.image_store.contains(placement.image_id)
-                    || self.image_store.is_protocol_retained(placement.image_id)
-                {
-                    continue;
-                }
-                debug_assert!(
-                    self.image_store
-                        .horizon_of(placement.image_id)
-                        .is_some_and(|horizon| number <= horizon),
-                    "image {} has a cell on row {number} above its stamp horizon {:?}",
-                    placement.image_id,
-                    self.image_store.horizon_of(placement.image_id)
-                );
-            }
-        }
-    }
-
     // In release builds this is a no-op, so we can call it freely.
     #[cfg(not(debug_assertions))]
     #[inline]
-    pub(in crate::buffer) fn debug_assert_invariants(&self) {}
+    pub(in crate::buffer) const fn debug_assert_invariants(&self) {
+        let _ = self;
+    }
 
     #[cfg(not(debug_assertions))]
     #[inline]
-    pub(in crate::buffer) fn debug_assert_screen_parking(&self) {}
+    pub(in crate::buffer) const fn debug_assert_screen_parking(&self) {
+        let _ = self;
+    }
 
     pub(in crate::buffer) fn push_row(&mut self, origin: RowOrigin, join: RowJoin) {
         let row = Row::new_with_origin(self.width, origin, join);

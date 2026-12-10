@@ -17,6 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use conv2::{ConvUtil, ValueFrom};
+use foldhash::fast::RandomState as GlyphHashState;
 use fontdb::Database;
 use freminal_common::buffer_states::fonts::{FontDecorationFlags, FontDecorations, FontWeight};
 use freminal_common::config::Config;
@@ -125,6 +126,31 @@ pub enum FaceId {
     /// Lazily-discovered system fallback face (index into `system_faces`).
     System(usize),
 }
+
+/// Resolved-glyph cache: `(codepoint, style)` -> `(face, glyph id)`.
+///
+/// Hashed with `foldhash`'s per-process random state rather than the std
+/// `SipHash` default (about a fifth of a partial-dirty shaping pass) and
+/// rather than an unkeyed hasher: the keys come from terminal output, so the
+/// seed must not be predictable to a program choosing them. `foldhash` does
+/// not claim full `HashDoS` resistance, which is why [`GLYPH_CACHE_CAP`] bounds
+/// the map regardless.
+type GlyphCache = HashMap<(char, GlyphStyle), (FaceId, u16), GlyphHashState>;
+
+/// Largest number of entries the glyph cache holds before it is cleared.
+///
+/// The keys are controlled by the program printing to the terminal: it can
+/// print every codepoint in every style, so without a bound the map grows to
+/// Unicode times four styles. An entry is 32 bytes (an 8-byte key and a
+/// 24-byte value, the `FaceId::System(usize)` payload setting the alignment)
+/// plus one control byte. The table keeps its load at or below 7/8 and its
+/// bucket count a power of two, so holding 65 536 entries takes 131 072
+/// buckets: 131 072 times 33 bytes, about 4.1 MiB. A real session resolves a
+/// few hundred distinct glyphs, and even a CJK-heavy one stays near 20 000
+/// codepoints times the one or two styles it uses, so it never reaches the
+/// cap. Reaching it means output that is enumerating glyphs, and clearing then
+/// costs only re-resolution.
+const GLYPH_CACHE_CAP: usize = 65_536;
 
 /// Errors that can occur when constructing or rebuilding a [`FontManager`].
 ///
@@ -410,6 +436,11 @@ struct FallbackCellMetrics {
     cell_w: f32,
 }
 
+/// Most distinct font sizes [`FontManager::cell_size_at`] remembers. Zoom
+/// steps are few; the bound keeps a long session of arbitrary sizes from
+/// growing the map.
+const CELL_SIZE_CACHE_LIMIT: usize = 32;
+
 /// Result of a [`FontManager::rebuild`] call, indicating what changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RebuildResult {
@@ -457,7 +488,7 @@ pub struct FontManager {
     system_faces: Vec<LoadedFace>,
 
     /// Resolved glyph cache: (codepoint, style) -> (`face_id`, `glyph_id`).
-    glyph_cache: HashMap<(char, GlyphStyle), (FaceId, u16)>,
+    glyph_cache: GlyphCache,
 
     /// Per-face cache of fallback cell metrics. Populated lazily by
     /// [`Self::fallback_cell_metrics`] and cleared on rebuild alongside
@@ -496,6 +527,25 @@ pub struct FontManager {
     /// entries whose `FaceId` is `System(_)`. A plan does not depend on size
     /// or DPI, so the remaining entries stay valid.
     plan_cache: RefCell<FxHashMap<PlanKey, Arc<harfrust::ShapePlan>>>,
+
+    /// Per-face cache of the font's units per em, read lazily by
+    /// [`Self::units_per_em`]. It depends only on the face's bytes, so it is
+    /// invalidated exactly like `shaper_cache`: `rebuild` clears it and
+    /// `set_font_size` / `update_pixels_per_point` evict the `FaceId::System(_)`
+    /// entries. Only a known, non-zero value is stored: a face that is not
+    /// loaded or reports zero is asked again, so a face that appears later
+    /// (a system face registered after the first query) is not shadowed.
+    units_per_em_cache: RefCell<FxHashMap<FaceId, u16>>,
+
+    /// Cell sizes at font sizes other than the current one, read by
+    /// [`Self::cell_size_at`], keyed by the size's bit pattern.
+    ///
+    /// A cell size depends on the primary regular face, the line height and the
+    /// display scale, so `rebuild` and `update_pixels_per_point` clear it;
+    /// `set_font_size` does not, because the sizes it caches are measured at
+    /// the same face, line height and scale. Bounded by
+    /// [`CELL_SIZE_CACHE_LIMIT`].
+    cell_size_cache: RefCell<FxHashMap<u32, (u32, u32)>>,
 
     /// Authoritative cell width in integer pixels.
     cell_width: u32,
@@ -611,10 +661,12 @@ impl FontManager {
             emoji_face,
             system_fallback_cache: HashMap::new(),
             system_faces: Vec::new(),
-            glyph_cache: HashMap::new(),
+            glyph_cache: GlyphCache::default(),
             fallback_metrics_cache: RefCell::new(FxHashMap::default()),
             shaper_cache: RefCell::new(FxHashMap::default()),
             plan_cache: RefCell::new(FxHashMap::default()),
+            units_per_em_cache: RefCell::new(FxHashMap::default()),
+            cell_size_cache: RefCell::new(FxHashMap::default()),
             cell_width,
             cell_height,
             ascent,
@@ -650,6 +702,42 @@ impl FontManager {
     #[must_use]
     pub const fn cell_size(&self) -> (u32, u32) {
         (self.cell_width, self.cell_height)
+    }
+
+    /// The cell size `size_pt` would give, as `(width, height)` in integer
+    /// pixels, without switching to it.
+    ///
+    /// The same measurement [`Self::set_font_size`] makes, so after
+    /// `set_font_size(size_pt)` [`Self::cell_size`] returns exactly this. It
+    /// touches no glyph, atlas or shaping cache: the face is only measured, and
+    /// the answer is remembered per size. A size within `f32::EPSILON` of the
+    /// current one is the current cell size, as `set_font_size` treats it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FontManagerError::FontRefUnavailable`] if the primary face
+    /// cannot be measured; as for [`Self::set_font_size`], that is an invariant
+    /// violation.
+    pub fn cell_size_at(&self, size_pt: f32) -> Result<(u32, u32), FontManagerError> {
+        if (size_pt - self.font_size_pt).abs() <= f32::EPSILON {
+            return Ok(self.cell_size());
+        }
+        let key = size_pt.to_bits();
+        if let Some(&size) = self.cell_size_cache.borrow().get(&key) {
+            return Ok(size);
+        }
+        let metrics = compute_cell_metrics(
+            &self.primary.regular,
+            pt_to_ppem(size_pt, self.pixels_per_point),
+            self.line_height,
+        )?;
+        let size = (metrics.cell_width, metrics.cell_height);
+        let mut cache = self.cell_size_cache.borrow_mut();
+        if cache.len() >= CELL_SIZE_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(key, size);
+        Ok(size)
     }
 
     /// Baseline offset in pixels (ascent + top padding).
@@ -726,8 +814,21 @@ impl FontManager {
         }
 
         let result = self.resolve_glyph_uncached(codepoint, style);
-        self.glyph_cache.insert((codepoint, style), result);
+        self.cache_resolved_glyph((codepoint, style), result);
         result
+    }
+
+    /// Record a resolved glyph, clearing the cache first when it is full.
+    ///
+    /// The keys are `(codepoint, style)` pairs chosen by whatever program is
+    /// printing to the terminal, so the cache must not grow with them; see
+    /// [`GLYPH_CACHE_CAP`]. Clearing costs only re-resolution of the glyphs
+    /// still in use, and a bound that cheap needs no eviction order.
+    fn cache_resolved_glyph(&mut self, key: (char, GlyphStyle), value: (FaceId, u16)) {
+        if self.glyph_cache.len() >= GLYPH_CACHE_CAP {
+            self.glyph_cache.clear();
+        }
+        self.glyph_cache.insert(key, value);
     }
 
     /// Get the raw font data bytes for a given `FaceId`.
@@ -843,8 +944,8 @@ impl FontManager {
         Some(shaper.shape(buffer, options))
     }
 
-    /// Drop every cached shaper and shape plan whose `FaceId` is
-    /// `FaceId::System(_)`.
+    /// Drop every cached shaper, shape plan and units-per-em value whose
+    /// `FaceId` is `FaceId::System(_)`.
     ///
     /// Called when `system_faces` has just been cleared (`set_font_size`,
     /// `update_pixels_per_point`): `FaceId::System(idx)` indexes into that
@@ -860,6 +961,9 @@ impl FontManager {
         self.plan_cache
             .borrow_mut()
             .retain(|(face_id, ..), _| !matches!(face_id, FaceId::System(_)));
+        self.units_per_em_cache
+            .borrow_mut()
+            .retain(|face_id, _| !matches!(face_id, FaceId::System(_)));
     }
 
     /// Build (but do not cache) a [`CachedShaper`] for `face_id`. Called from
@@ -903,6 +1007,28 @@ impl FontManager {
     #[must_use]
     pub fn swash_font_ref(&self, face_id: FaceId) -> Option<swash::FontRef<'_>> {
         self.loaded_face(face_id)?.as_font_ref()
+    }
+
+    /// The font units per em of `face_id`, which converts shaper positions
+    /// (font units) to ems.
+    ///
+    /// `None` when the face is not loaded or reports zero (never cached, so
+    /// the answer follows the face if it is loaded later). Cached per face
+    /// otherwise: asking swash for the face's metrics parses its tables, and shaping
+    /// asks on every run-cache miss.
+    #[must_use]
+    pub fn units_per_em(&self, face_id: FaceId) -> Option<u16> {
+        if let Some(&cached) = self.units_per_em_cache.borrow().get(&face_id) {
+            return Some(cached);
+        }
+        let computed = self
+            .swash_font_ref(face_id)
+            .map(|font_ref| font_ref.metrics(&[]).units_per_em)
+            .filter(|&upem| upem != 0)?;
+        self.units_per_em_cache
+            .borrow_mut()
+            .insert(face_id, computed);
+        Some(computed)
     }
 
     /// Get the swash `CacheKey` for a given `FaceId`.
@@ -1051,6 +1177,8 @@ impl FontManager {
         // consistency.
         self.shaper_cache.borrow_mut().clear();
         self.plan_cache.borrow_mut().clear();
+        self.units_per_em_cache.borrow_mut().clear();
+        self.cell_size_cache.borrow_mut().clear();
 
         if effective_family_changed {
             Ok(RebuildResult::FamilyChanged)
@@ -1137,6 +1265,7 @@ impl FontManager {
         let metrics =
             compute_cell_metrics(&self.primary.regular, font_size_ppem, self.line_height)?;
         self.apply_cell_metrics(metrics);
+        self.cell_size_cache.borrow_mut().clear();
 
         // Clear caches — glyph sizes differ at new ppem.
         self.glyph_cache.clear();
@@ -1260,6 +1389,29 @@ impl FontManager {
             self.system_fallback_cache.insert(codepoint, None);
             None
         }
+    }
+
+    /// Register `data` as a face of its own and make `codepoints` resolve to
+    /// it for `style`, so a test can shape a script no installed font is
+    /// guaranteed to cover.
+    ///
+    /// The face is appended to the system fallback faces, so it is named by
+    /// `FaceId::System`. Returns `None` when `data` is not a parsable font.
+    #[cfg(test)]
+    pub(crate) fn register_test_face(
+        &mut self,
+        data: &'static [u8],
+        codepoints: &[char],
+        style: GlyphStyle,
+    ) -> Option<FaceId> {
+        let loaded = LoadedFace::from_static(data)?;
+        let face_id = FaceId::System(self.system_faces.len());
+        for &codepoint in codepoints {
+            self.glyph_cache
+                .insert((codepoint, style), (face_id, loaded.map_char(codepoint)));
+        }
+        self.system_faces.push(loaded);
+        Some(face_id)
     }
 
     /// Look up a `LoadedFace` by its `FaceId`.
@@ -2299,6 +2451,75 @@ mod tests {
         assert_eq!(first, second, "Cached result must match initial resolution");
     }
 
+    /// The `n`th distinct synthetic cache key: four styles over a run of supplementary-plane
+    /// codepoints, every one a valid `char`.
+    fn synthetic_glyph_key(n: usize) -> (char, GlyphStyle) {
+        let style = GlyphStyle::new(n % 2 == 1, (n / 2) % 2 == 1);
+        let offset = u32::try_from(n / 4).unwrap();
+        (char::from_u32(0x2_0000 + offset).unwrap(), style)
+    }
+
+    #[test]
+    fn glyph_cache_entry_fits_its_documented_size() {
+        // GLYPH_CACHE_CAP's doc comment sizes the table from these numbers.
+        assert_eq!(std::mem::size_of::<(char, GlyphStyle)>(), 8);
+        assert_eq!(std::mem::size_of::<(FaceId, u16)>(), 24);
+    }
+
+    #[test]
+    fn glyph_cache_is_bounded_and_clears_at_the_cap() {
+        let mut fm = default_manager();
+        let value = (FaceId::PrimaryRegular, 7);
+
+        for n in 0..GLYPH_CACHE_CAP {
+            fm.cache_resolved_glyph(synthetic_glyph_key(n), value);
+        }
+        assert_eq!(
+            fm.glyph_cache.len(),
+            GLYPH_CACHE_CAP,
+            "the cache fills to the cap without clearing"
+        );
+
+        // One past the cap: the cache is cleared, then the new entry lands.
+        let first_over = synthetic_glyph_key(GLYPH_CACHE_CAP);
+        fm.cache_resolved_glyph(first_over, value);
+        assert_eq!(
+            fm.glyph_cache.len(),
+            1,
+            "the insert past the cap clears first"
+        );
+        assert!(fm.glyph_cache.contains_key(&first_over));
+        assert!(
+            !fm.glyph_cache.contains_key(&synthetic_glyph_key(0)),
+            "an entry from before the clear is gone"
+        );
+
+        // Well past two further caps' worth: the length never exceeds the cap.
+        for n in GLYPH_CACHE_CAP..(3 * GLYPH_CACHE_CAP) {
+            fm.cache_resolved_glyph(synthetic_glyph_key(n), value);
+            assert!(fm.glyph_cache.len() <= GLYPH_CACHE_CAP);
+        }
+    }
+
+    #[test]
+    fn glyph_lookups_resolve_correctly_after_the_cap_clears_the_cache() {
+        let mut fm = default_manager();
+        let style = GlyphStyle::new(false, false);
+        let before = fm.resolve_glyph('A', style);
+
+        for n in 0..(2 * GLYPH_CACHE_CAP) {
+            fm.cache_resolved_glyph(synthetic_glyph_key(n), (FaceId::Emoji, 1));
+        }
+        assert!(
+            !fm.glyph_cache.contains_key(&('A', style)),
+            "the clear dropped the earlier resolution"
+        );
+
+        let after = fm.resolve_glyph('A', style);
+        assert_eq!(after, before, "re-resolution gives the original answer");
+        assert_eq!(after.0, FaceId::PrimaryRegular);
+    }
+
     // --- Test 5: Bold style selects bold face ---
 
     #[test]
@@ -2674,6 +2895,90 @@ mod tests {
             fm.plan_cache_len(),
             0,
             "plan cache must be cleared by rebuild()"
+        );
+    }
+
+    /// The cached units per em is the face's own value, on the first read
+    /// (computed) and on every later one (cached), and an unloaded face has none.
+    #[test]
+    fn cached_units_per_em_equals_the_faces() {
+        let fm = default_manager();
+        for face_id in [
+            FaceId::PrimaryRegular,
+            FaceId::PrimaryBold,
+            FaceId::PrimaryItalic,
+            FaceId::PrimaryBoldItalic,
+        ] {
+            let direct = fm
+                .swash_font_ref(face_id)
+                .map(|font_ref| font_ref.metrics(&[]).units_per_em)
+                .filter(|&upem| upem != 0);
+            assert!(direct.is_some(), "{face_id:?} reports units per em");
+            assert!(!fm.units_per_em_cache.borrow().contains_key(&face_id));
+            assert_eq!(fm.units_per_em(face_id), direct, "{face_id:?}: computed");
+            assert_eq!(
+                fm.units_per_em_cache.borrow().get(&face_id).copied(),
+                direct,
+                "{face_id:?}: stored"
+            );
+            assert_eq!(fm.units_per_em(face_id), direct, "{face_id:?}: cached");
+        }
+        assert_eq!(fm.units_per_em(FaceId::System(usize::MAX)), None);
+        assert!(
+            !fm.units_per_em_cache
+                .borrow()
+                .contains_key(&FaceId::System(usize::MAX)),
+            "an unanswered query is not stored"
+        );
+    }
+
+    /// A face that was not loaded when first asked about is not remembered as
+    /// having no units per em: once it exists the answer follows it.
+    #[test]
+    fn units_per_em_of_a_face_loaded_later_is_not_shadowed_by_an_earlier_miss() {
+        let mut fm = default_manager();
+        let style = GlyphStyle::new(false, false);
+        let next = FaceId::System(0);
+        assert_eq!(fm.units_per_em(next), None);
+
+        let face = fm
+            .register_test_face(
+                include_bytes!("../../tests/data/fonts/NotoSansThai/NotoSansThai-Subset.ttf"),
+                &['\u{0E01}'],
+                style,
+            )
+            .unwrap();
+        assert_eq!(face, next);
+        assert_eq!(fm.units_per_em(face), Some(1000));
+    }
+
+    /// `rebuild` drops cached units per em, and a size change evicts only the
+    /// `System(_)` entries, like the shaper cache.
+    #[test]
+    fn units_per_em_cache_is_invalidated_with_the_shaper_cache() {
+        let config = Config::default();
+        let mut fm = FontManager::new(&config, 1.0).unwrap();
+        let _ = fm.units_per_em(FaceId::PrimaryRegular);
+        fm.units_per_em_cache
+            .borrow_mut()
+            .insert(FaceId::System(0), 1);
+        assert_eq!(fm.units_per_em_cache.borrow().len(), 2);
+
+        let _ = fm.set_font_size(fm.font_size_pt() + 4.0).unwrap();
+        assert_eq!(fm.units_per_em_cache.borrow().len(), 1);
+        assert!(
+            fm.units_per_em_cache
+                .borrow()
+                .contains_key(&FaceId::PrimaryRegular),
+            "a size change keeps the primary face's value"
+        );
+
+        let mut new_config = config;
+        new_config.font.size = 24.0;
+        let _ = fm.rebuild(&new_config, 1.0).unwrap();
+        assert!(
+            fm.units_per_em_cache.borrow().is_empty(),
+            "rebuild must clear the cache"
         );
     }
 
@@ -3092,6 +3397,112 @@ mod tests {
             (fm.font_size_pt() - (old_pt + 8.0)).abs() < f32::EPSILON,
             "font_size_pt should reflect the new size"
         );
+    }
+
+    // --- Tests: cell_size_at ---
+
+    /// The cell size a fresh manager reports after switching to `size_pt`.
+    fn cell_size_after_switching(config: &Config, ppp: f32, size_pt: f32) -> (u32, u32) {
+        let mut fm = FontManager::new(config, ppp).unwrap();
+        fm.set_font_size(size_pt).unwrap();
+        fm.cell_size()
+    }
+
+    #[test]
+    fn cell_size_at_equals_the_cell_size_after_switching_to_that_size() {
+        let mut config = Config::default();
+        for (ppp, line_height) in [(1.0, 1.05), (1.5, 1.05), (2.0, 1.4), (1.25, 0.9)] {
+            config.font.line_height = line_height;
+            let fm = FontManager::new(&config, ppp).unwrap();
+            for size_pt in [6.0, 9.5, 12.0, 14.0, 18.0, 27.5, 48.0] {
+                assert_eq!(
+                    fm.cell_size_at(size_pt).unwrap(),
+                    cell_size_after_switching(&config, ppp, size_pt),
+                    "size {size_pt}pt at ppp {ppp}, line height {line_height}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cell_size_at_does_not_switch_the_manager_or_touch_its_caches() {
+        let mut fm = default_manager();
+        let style = GlyphStyle::new(false, false);
+        fm.resolve_glyph('A', style);
+        let before = (fm.cell_size(), fm.font_size_pt(), fm.ascent());
+
+        let other = fm.cell_size_at(fm.font_size_pt() + 10.0).unwrap();
+
+        assert_ne!(other, before.0, "the other size measures differently");
+        assert_eq!((fm.cell_size(), fm.font_size_pt(), fm.ascent()), before);
+        assert!(
+            !fm.glyph_cache.is_empty(),
+            "the glyph cache is left as it was"
+        );
+    }
+
+    #[test]
+    fn cell_size_at_the_current_size_is_the_current_cell_size() {
+        let mut fm = default_manager();
+        fm.set_font_size(21.0).unwrap();
+        assert_eq!(fm.cell_size_at(21.0).unwrap(), fm.cell_size());
+        assert_eq!(
+            fm.cell_size_at(21.0 + f32::EPSILON).unwrap(),
+            fm.cell_size()
+        );
+    }
+
+    #[test]
+    fn cell_size_at_follows_a_display_scale_change() {
+        let mut fm = default_manager();
+        let at_one = fm.cell_size_at(20.0).unwrap();
+
+        fm.update_pixels_per_point(2.0).unwrap();
+
+        let at_two = fm.cell_size_at(20.0).unwrap();
+        assert_ne!(
+            at_one, at_two,
+            "a remembered size must not outlive the scale"
+        );
+        assert_eq!(
+            at_two,
+            cell_size_after_switching(&Config::default(), 2.0, 20.0)
+        );
+    }
+
+    #[test]
+    fn cell_size_at_follows_a_line_height_change() {
+        let mut fm = default_manager();
+        let tight = fm.cell_size_at(20.0).unwrap();
+
+        let mut config = Config::default();
+        config.font.line_height = 1.6;
+        fm.rebuild(&config, 1.0).unwrap();
+
+        let loose = fm.cell_size_at(20.0).unwrap();
+        assert!(loose.1 > tight.1, "a taller line height gives taller cells");
+        assert_eq!(loose, cell_size_after_switching(&config, 1.0, 20.0));
+    }
+
+    #[test]
+    fn cell_size_at_survives_a_size_switch() {
+        let mut fm = default_manager();
+        let at_twenty = fm.cell_size_at(20.0).unwrap();
+
+        fm.set_font_size(30.0).unwrap();
+
+        assert_eq!(fm.cell_size_at(20.0).unwrap(), at_twenty);
+        assert_eq!(fm.cell_size_at(30.0).unwrap(), fm.cell_size());
+    }
+
+    #[test]
+    fn cell_size_at_remembers_a_bounded_number_of_sizes() {
+        let fm = default_manager();
+        for step in 0..(CELL_SIZE_CACHE_LIMIT * 3) {
+            let size = 8.0 + u16::try_from(step).map(f32::from).unwrap();
+            fm.cell_size_at(size).unwrap();
+            assert!(fm.cell_size_cache.borrow().len() <= CELL_SIZE_CACHE_LIMIT);
+        }
     }
 
     #[test]

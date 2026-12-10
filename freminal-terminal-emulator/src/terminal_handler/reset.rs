@@ -15,8 +15,6 @@
 //! `TerminalState` owns a further slice of reset state (DECCKM, DECNKM, the
 //! parser) and resets it itself.
 
-use std::collections::HashMap;
-
 use freminal_buffer::buffer::Buffer;
 use freminal_common::buffer_states::{
     charset::CharsetState,
@@ -31,13 +29,9 @@ use freminal_common::buffer_states::{
         s8c1t::S8c1t, xt_rev_wrap2::XtRevWrap2,
     },
     progress::ProgressReport,
-    row_number::RowNumber,
-    unicode_placeholder::VirtualPlacement,
 };
 
-use super::{
-    KittyTransfer, RealPlacement, ScreenScoped, TerminalHandler, cursor_ops::SavedDecscState,
-};
+use super::{KittyTransfer, ScreenScoped, TerminalHandler, cursor_ops::SavedDecscState};
 
 /// Which reset [`TerminalHandler::reset`] performs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,21 +41,6 @@ pub enum ResetKind {
     /// DECSTR (`CSI ! p`): the Table 5-9 subset of modes and attributes; the
     /// screen content and the live cursor position are left alone.
     Soft,
-}
-
-/// Drop every Kitty placement of both screens and re-base the prune cursors.
-fn clear_kitty_placements(
-    virtual_placements: &mut ScreenScoped<HashMap<(u64, u32), VirtualPlacement>>,
-    real_placements: &mut ScreenScoped<HashMap<(u64, u32), RealPlacement>>,
-    placement_prune_base: &mut ScreenScoped<RowNumber>,
-) {
-    for placements in virtual_placements.both_mut() {
-        placements.clear();
-    }
-    for placements in real_placements.both_mut() {
-        placements.clear();
-    }
-    *placement_prune_base = ScreenScoped::new(RowNumber::ZERO, RowNumber::ALTERNATE_BASE);
 }
 
 /// RIS returns the parser-facing modes to their defaults: ANSI mode (dropping
@@ -115,11 +94,6 @@ impl TerminalHandler {
     ///
     /// `Hard` does not restore the DECCOLM width; [`Self::full_reset`] does,
     /// because that needs the buffer's pre-reset width.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the exhaustive destructuring has one line per field, so that classifying \
-                  a new field is a compile error; splitting it would defeat that check"
-    )]
     pub(crate) fn reset(&mut self, kind: ResetKind) {
         // No `..`: adding a field without classifying it is a compile error.
         let Self {
@@ -139,14 +113,16 @@ impl TerminalHandler {
             window_commands: _,        // already-emitted events in transit: survives both
             pending_command_events: _, // already-emitted events in transit: survives both
             last_graphic_char,
+            ascii_cell_scratch: _, // reusable buffer, holds no state between chunks: survives both
             current_working_directory: _, // describes the process, not the screen: survives both
-            shell_histfile: _,            // describes the process, not the screen: survives both
+            shell_histfile: _,     // describes the process, not the screen: survives both
             ftcs_state,
             last_exit_code,
             color_state,
             allow_column_mode_switch,
             allow_alt_screen: _, // xterm does not reset it: survives both
             pre_deccolm_width,
+            reflow_log: _, // consumers' anchor history: `full_reset` invalidates it, soft keeps it
             host_capabilities: _, // host facts (config + platform), not terminal state: survives both
             term_name: _,         // the spawned child's TERM, not terminal state: survives both
             pointer_shape_stack,
@@ -154,12 +130,9 @@ impl TerminalHandler {
             progress_updated_at,
             multipart_state,
             kitty_transfer,
-            virtual_placements,
-            real_placements,
-            placement_prune_base,
-            prev_placeholder,
             cell_pixel_width: _, // font metrics, not terminal state: survives both
             cell_pixel_height: _, // font metrics, not terminal state: survives both
+            cell_size_knowledge: _, // describes the font metrics above: survives both
             tmux_passthrough_queue: _, // payloads awaiting the parser: survives both
             modify_other_keys_level,
             application_escape_key,
@@ -214,8 +187,8 @@ impl TerminalHandler {
                 color_state.reset_dynamic_all();
                 *multipart_state = None;
                 *kitty_transfer = KittyTransfer::Idle;
-                clear_kitty_placements(virtual_placements, real_placements, placement_prune_base);
-                *prev_placeholder = None;
+                // Both screens' placement stores (relative and virtual
+                // placements included) are emptied by `buffer.full_reset()`.
                 *application_escape_key = ApplicationEscapeKey::Reset;
                 *in_band_resize_enabled = InBandResizeMode::Reset;
                 *sixel_display_mode = Decsdm::ScrollingMode;
@@ -278,6 +251,27 @@ mod tests {
             handler.sixel_shared_palette.is_some(),
             "DECSTR keeps the sixel state: the reset table has no row for it"
         );
+    }
+
+    #[test]
+    fn both_resets_keep_the_cell_size_knowledge() {
+        for kind in [ResetKind::Hard, ResetKind::Soft] {
+            let mut handler = TerminalHandler::new(80, 24);
+            handler.reset(kind);
+            assert_eq!(
+                handler.grid_pixel_size(80, 24),
+                (0, 0),
+                "{kind:?} must not invent a cell size"
+            );
+
+            handler.handle_resize(80, 24, 9, 17);
+            handler.reset(kind);
+            assert_eq!(
+                handler.grid_pixel_size(80, 24),
+                (80 * 9, 24 * 17),
+                "{kind:?} must keep the reported font metrics"
+            );
+        }
     }
 
     /// A handler holding an accumulating identified transfer, an

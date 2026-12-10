@@ -82,9 +82,18 @@ FBO must be restored via `gl.bind_framebuffer(FRAMEBUFFER, painter.intermediate_
 The per-quad vertex approach built ~900K floats per full rebuild for a 200x50 terminal
 (36 floats/bg-quad + 54 floats/fg-quad per cell). Instanced rendering uses a single static unit
 quad drawn N times via `glDrawArraysInstanced`. Per-cell instance data is 7 floats (bg) or
-14 floats (fg), yielding ~210K floats total — a ~4x reduction in CPU-to-GPU data. Background
-opacity is a single `u_bg_opacity` uniform in the fragment shader: decorations/cursor remain
-opaque, cell backgrounds receive the user's opacity. No CPU-side selective alpha manipulation.
+14 floats (fg), yielding ~210K floats total — a ~4x reduction in CPU-to-GPU data.
+
+Background opacity applies to default-background cells only, as in kitty. Below full opacity
+a cell whose effective background (after SGR 7 and DECSCNM) is the pane's default background
+emits no instance at all: the base fill (the pane's default background colour, drawn at the
+window opacity only when it differs from the theme's) or the panel beneath it shows through
+for it. Every other background is drawn opaque, under DECSCNM and under an OSC 11 override too.
+Decorations and the cursor stay opaque. Nothing composites twice: the earlier design applied a
+`u_bg_opacity` uniform to every cell background, which tinted explicit backgrounds over the
+translucent base fill and made their alpha too high. The skip decision and the base-fill colour
+both read `pane_base_color`, so they cannot disagree. kitty's `transparent_background_colors`
+list (OSC 21) is not implemented.
 
 ---
 
@@ -746,6 +755,60 @@ compositor delivered a proper size, causing the terminal to compute a tiny
 cell grid and then CUP-reflow when the real size arrived. The fix delays
 PTY spawn until the first `Resized` event with non-default dimensions.
 
+### Frames withheld from hidden windows (Task 157)
+
+On Wayland, winit delivers `RedrawRequested` only after the compositor's frame callback,
+and a hidden surface (minimised, on another workspace) gets none. User events and
+`about_to_wait` keep running; only the frame is lost. Everything `App::update` did for
+the child then stalled until the window was shown: XTWINOPS / title / OSC 52 / OSC 99
+replies, command-finished notifications, closing a dead pane's tab or window. X11 and
+macOS keep delivering redraws; Windows is compile-checked only.
+
+- **Detection is a windowing fact, not GUI policy.** A per-window `FrameWatchdog` arms on
+  every redraw request and clears on every frame. If 50 ms pass with no frame, the loop
+  calls `App::on_frame_withheld` (default: nothing), at most once per interval per window,
+  and only while repaint requests keep arriving. It is platform-agnostic: a platform that
+  delivers frames never reaches it.
+- **The windowing layer reports live facts the app cannot read without a frame:** focus
+  and minimised state on `WindowGeometry` (named enums, `Unknown` where the platform cannot
+  tell, Wayland's minimised state included). `WindowHandle::request_close` closes through
+  `App::on_close_requested`, as an OS close does, so guards and auto-save run.
+- **The window-command drain is egui-free.** It reads a `ViewportFacts` value (read once
+  per frame, remembered for frameless passes) and appends `ViewportEffect`s instead of
+  touching egui. In a frame the effects are applied at once. Outside a frame the replies
+  and GUI-state writes happen immediately, and the effects queue (bounded) for the next
+  frame, ahead of that frame's own, in arrival order. A query after a queued effect sees
+  the pre-effect state, as one inside a frame already does (egui applies viewport commands
+  after the pass). Calling egui outside a pass was rejected: it relies on undocumented
+  egui behaviour. A window that has never had a frame has no facts to answer from (a reply
+  would invent a window of size zero), so its commands stay queued for its first frame;
+  the rest of a frameless pass still runs.
+- **What a window that is not shown cannot wait for is applied at once.** The last title
+  a frameless drain produced is set on the OS window through the windowing layer
+  (`WindowHandle::set_title`) as well as queued, so egui's own record is brought in line by
+  the next frame, and it is folded into the remembered facts so a later `ReportTitle` sees
+  it (only the title: every other fact can only be read by a frame). A request for the
+  user's attention (the bell) is made at once through
+  `WindowHandle::request_user_attention` and is not queued, since attention asked for
+  when the window is finally shown is pointless. The frameless pass reaches the window
+  through a small `FramelessHost` trait (repaint wakes, title, attention, close),
+  implemented by `WindowHandle` and by a recording fake in tests.
+- **A frameless pass never requests a repaint of its own window.** For a withheld window
+  that would only re-arm the watchdog and spin the hook every interval. One exception,
+  which the pass does not control: raising the window for an activated OSC 99
+  notification of this window, done by the hook before the pass, is one-shot and
+  user-initiated. A change that needs a frame is recorded in the window's `FollowUpFrame`;
+  the first real frame after the window is shown re-samples the tab bar and the OSC 99
+  state itself, so that follow-up request is a belt-and-braces extra frame, not what
+  delivers the change.
+- **Hidden-pane sizing waits for a frame**, except that finished or timed-out in-flight
+  resizes are released, because the resize batch is shared by every window.
+- **Hot-path note.** Making the drain take an immutable facts reference let LLVM hoist the
+  reply arithmetic ahead of the drain loop, running it for every pane on every frame even
+  with an empty channel. The drain returns early on an empty channel. Measure such a
+  change by instructions as well as time: a few-hundred-nanosecond benchmark moves with
+  code layout, and only the instruction profile showed the real cause.
+
 ---
 
 ## FREC v2 Recording Rationale (Task 59)
@@ -1196,9 +1259,11 @@ have run, and a sequence-tagged seed lets that report win regardless of arrival 
 ### Broadcast
 
 Broadcast is per tab and keyboard-only. Mouse, scroll-derived arrow keys, mouse-tracking reports,
-resize, focus and selection are pane-local. A key or paste is broadcast as the active pane's encoded
-bytes (bracketed-paste wrapping decided by the active pane), not re-encoded per destination; Task 137
-owns encoding per destination.
+resize, focus and selection are pane-local. A key is encoded once per destination pane, under that
+pane's own modes (cursor-key mode, kitty keyboard flags, 8-bit controls, auto-repeat), so a pane in
+another mode gets bytes for its own mode. A paste goes to every broadcast target, each wrapped for
+bracketed paste from its own snapshot; the paste guard asks once, on the active pane's paste, and
+its decision applies to every target.
 
 ### Close guard
 
@@ -1373,6 +1438,10 @@ fix it:
    release. `SelectionState::finalize_interrupted_drag` keeps a real range and clears a
    zero-length one, so `anchor`/`end` are never stranded (a stranded selection made the next
    press take the "clear, don't start a drag" branch).
+   Two later rules concern what a selection means once the text reflows. Copying a soft-wrapped line
+   joins its rows: only a hard line end becomes a newline, so the copied text does not depend on the
+   window width at the moment of the copy. And the selection's anchors follow reflows (see "GUI anchors
+   follow reflows through a bounded log").
 
 ## DECSLRM Scroll Confinement and Half-Width Wrap (Task 117)
 
@@ -1481,7 +1550,10 @@ Why the lock bits are absent is under "freminal current-state deltas: keyboard" 
 A live `Cell` is 72 bytes: an 18-byte `TChar`, a 40-byte `FormatTag` duplicated in full on every
 cell, two flags, and an 8-byte `Option<Box<ImagePlacement>>` that is `None` for essentially every
 text cell. Adjacent cells almost always share one `FormatTag`. A feasibility spike (100k-line
-corpora) measured the saving from run-length sharing of formatting and dropping the image slot:
+corpora) measured the saving from run-length sharing of formatting and dropping the image slot.
+(The image slot was later removed from `Cell` altogether, when kitty, sixel and iTerm2 images moved
+to the placement store; see "Graphics Placement Model". A live `Cell` is now 64 bytes and carries
+no image pointer. The measurements below are of the cell as it was then.)
 
 | Corpus                  | Live cells   | Compact (Task 118) | Compact + LZ4 (Task 119) |
 | ----------------------- | ------------ | ------------------ | ------------------------ |
@@ -1490,9 +1562,10 @@ corpora) measured the saving from run-length sharing of formatting and dropping 
 | High-entropy coloured   | ~5800 B/line | ~732 B/line (8x)   | ~625 B/line (~9x)        |
 
 The compact form (`CompactRow`) is the only thing safe to byte-compress, because a live `Cell`
-holds `Arc` and `Box` pointers. It is lossless. Only rows that have scrolled out of the visible
-window are compacted. Rows holding an inline image opt out (rare, and the `Box` complicates the
-flat encoding for no gain). A compact row also holds no `row_cache` entry: that second flattened
+holds an `Arc` (the format tag's URL; it also held a `Box` for an image when this was written). It
+is lossless. Only rows that have scrolled out of the visible window are compacted. Rows holding an
+inline image used to opt out; with images in the placement store no cell carries one, so every row
+compacts. A compact row also holds no `row_cache` entry: that second flattened
 copy of cold history was part of the saving. The settled cost is ~1.0-1.7 KB/line for realistic
 coloured scrollback, so the default limit was raised from 4000 to 10000 at roughly constant memory.
 
@@ -1540,15 +1613,17 @@ Measured 2026-10-08: a full-scrollback reflow was ~100-190 ms at the 10k default
 delta. The real defect was uncoalesced drags: the GUI sends one `InputEvent::Resize` per frame in which
 the grid changes, and the PTY thread reflowed every intermediate size in order while processing no
 output (a 60-column drag queued ~3.8 s of reflow at 10k). About 70% of reflow time was `Cell`
-clone/drop and per-row image-cell counting.
+clone/drop and per-row image-cell counting (the counting existed when cells carried images; it is
+gone with them).
 
 - **Coalesce on the PTY thread**, where the backlog forms. A GUI-side debounce was rejected: it adds
   latency to every resize and cannot help a backlog that forms during a long reflow.
 - **Order is preserved.** Only a `Resize` superseded by a later `Resize` is dropped; the first
   non-resize event ends the drain. The child only sees the applied size (`TIOCSWINSZ`), and a FREC
   recording holds one `PaneResize` for it.
-- **Move, do not clone.** `reflow_to_width` consumes the rows it discards; the image scan and recount
-  are skipped when `image_cell_count` is zero (an exact, debug-asserted invariant).
+- **Move, do not clone.** `reflow_to_width` consumes the rows it discards. (It once also skipped an
+  image scan and recount when `image_cell_count` was zero; with no image in any cell there is
+  neither. Placements follow the reflow through the remap instead, see "Graphics Placement Model".)
 - Result: 26-67 ms per resize at 10k. Windowed reflow was not built; see `FUTURE_PLANS.md` B.10.
 
 Every width change reflows: font zoom, gutter toggle, pane split, zoom/unzoom, closing a pane, window
@@ -1589,7 +1664,8 @@ Three lifetime classes were separated, because only one was unowned:
   duplicate is a trap: `control_key` maps `Space` to `Ctrl(NUL)` and has a C0 table,
   `egui_key_to_terminal_input` maps `Space` to a space and has none, and both are right for their call
   sites. Characterisation tests pin the divergence (FUTURE_PLANS B.16). Its parameters were named
-  instead (`InputCarryState`, `PaneFocus`).
+  instead (`InputCarryState`, `PaneFocus`). Task 137 later deleted both functions: every key is now
+  encoded by `KeyEvent::encode` from a mode-free key event.
 - **Success criterion: the pointer-motion pane-resolution chain is headlessly testable**, not line
   counts.
 
@@ -1811,9 +1887,15 @@ monotonic counter compared against a baseline the consumer holds cannot be lost 
   under-report, and an under-report is silent visual corruption. The stamp can only over-report.
 - `Row::dirty` means "was written to"; the epoch means "actually changed". Full-screen TUIs rewrite
   identical bytes by idiom.
-- The basis is `chars`, post-refinement `tags`, `line_width` and inline image placements, compared in
-  one choke point (`RowRenderBasis::row_renders_identically`). Compare a whole `ImagePlacement`
-  literally: an omitted field is corruption, a field that does not matter only costs a repaint.
+- The basis is `chars`, widths, post-refinement `tags`, `line_width` and the row's placement marks,
+  compared in one choke point (`RowRenderBasis::row_renders_identically`). A placement is held only
+  by the placement store, so no cell shows its change; each row a placement covers carries a mark
+  of it. A mark is the placement's instance, revision, resolved origin row and column, size and
+  clip (the rows it covers include the spill row for a `Y` offset); a Unicode placeholder run on
+  the row carries a mark of its virtual placement (instance and size), its tile and its cells. The
+  marks are compared as whole values in creation order, with an absent row equal to an empty one.
+  Compare literally: an omitted field is corruption, a field that does not matter only costs a
+  repaint.
 - Only under-reporting is dangerous, so every "does not bump" test needs a "does bump" control.
   `debug_verify_epochs` is an always-on `debug_assertions` oracle for the carrying direction.
 - Accepted over-reporter: an alternate-screen round trip restamps every row (a per-buffer merge-cache
@@ -1831,6 +1913,10 @@ monotonic counter compared against a baseline the consumer holds cannot be lost 
   spaces alias when the window moves. Hover tint is baked into the background buffer.
 - Search crosses the terminal/chrome split: the framebuffer is one surface, so search highlight rows
   and the floating search-bar bounds (plus egui's popup shadow margin) are composed into `FrameDamage`.
+- Cursor damage is the extent of the quad actually drawn, old and new, never the real cursor row. With
+  the cursor trail the quad is painted at a fractional, animated position, so a bound derived from the
+  cursor's cell misses the pixels drawn last frame. Each quad is its own cell-sized rect, and the
+  previous quad is damaged on every frame, content-changing and cursor-only glide frames alike.
 
 ### Partial present was inert, and three defects hid behind it
 
@@ -1925,14 +2011,60 @@ keeps its cursor-quad-last invariant, which makes the cursor-only patch offset s
   dead slots. `VecDeque` was rejected: flatten needs single contiguous `&mut` slices.
 - `RowNumber(u64)` is never reused. RIS and ED 3 advance `base` rather than resetting it; the alternate
   screen's namespace starts at `1 << 63`. Width-changing reflow installs rows at the old `next_number()`
-  and returns a `ReflowRemap` for prompts, blocks, saved cursor, images and kitty placements; anything
-  not remapped falls below `base` and is detectably invalid instead of aliasing.
-- Cursor position and `scroll_offset` stay screen-relative; prompts, block rows, image origins, kitty
-  placements and GUI selection/search anchors are logical.
+  and returns a `ReflowRemap` for prompts, blocks, saved cursor and image placements (every
+  protocol's, which follow their origin cell); anything not remapped falls below `base` and is
+  detectably invalid instead of aliasing.
+- Cursor position and `scroll_offset` stay screen-relative; prompts, block rows, placement origins
+  and GUI selection/search anchors are logical.
 - Search staleness is keyed on `BufferExtent { row_base, total_rows }`, because a sum does not change
   across ED 3.
 - Result: a 200-line burst at capacity fell from 4.39 ms to ~118 us; eviction no longer scales with
   retained rows. `sustained-output` became 8.9 ms/s versus 19.2 and 37.5.
+
+### GUI anchors follow reflows through a bounded log
+
+The `ReflowRemap` above fixes the emulator's own references, but the GUI also holds row numbers
+outside it: the selection's endpoints, the last click, the context-menu cell, the selection an
+in-flight copy will clear, and the copy request itself. A width change renumbers every row, so each
+of these must be translated or it names different text.
+
+- **A log, not the latest remap.** The snapshot carries a `ReflowLog`: each reflow is stamped with a
+  generation, and the GUI translates its anchors through every entry newer than the generation it last
+  applied. Handing over only the latest remap loses a reflow whenever the GUI skips snapshots (many
+  are published per frame) or a hidden tab is not drawn. Composing the remaps into one was rejected:
+  it needs new composition code over every row and still has to know how far the GUI has got, which
+  the generation already tells it.
+- **An empty log costs a snapshot no reference-count traffic.** The snapshot carries the newest
+  generation as a plain value (`reflow_latest`) and the log itself only while it holds entries
+  (`Option<Arc<ReflowLog>>`). In steady state (nothing reflowed, or everything acknowledged) there is
+  no `Arc` to clone, so every snapshot build avoids an atomic increment and its matching decrement;
+  cloning it unconditionally measured as a regression of several percent on every clean
+  `build_snapshot` path. While a reflow is unacknowledged the clean path measured about 8% slower
+  (about 105 to 113 ns, `build_snapshot_80x24_clean_pending_reflow`); the acknowledged steady state
+  measured within about 2 to 4% of the baseline from before the log. Consumers ask `TerminalSnapshot::reflow_since`, which answers `Current` from the generation alone
+  and reports a gap for a consumer that is behind with no log to translate through.
+- **Acknowledged on the input channel.** After applying, the GUI sends `InputEvent::ReflowApplied`,
+  and the PTY thread prunes the log through that generation. Riding the same channel as resizes keeps
+  the acknowledgement ordered with the reflows it answers. A copy request carries the generation its
+  row numbers are in, and the PTY thread translates it through any later reflow before extracting, so
+  a resize between forming and serving a copy does not change the text.
+- **Bounded.** The log holds at most `MAX_REFLOW_LOG_ENTRIES`, whether or not anything is
+  acknowledged, so the PTY side stays bounded when the GUI never answers (a window that is not
+  drawing). A GUI that falls behind the oldest entry gets a gap and drops its anchors; dropping is
+  always safe, translating through an incomplete chain is not.
+- **Every pane, every frame, hidden tabs included.** A hidden tab's PTY thread still reflows when the
+  window resizes, so waiting until the tab is shown could find its reflows already dropped. The common
+  frame has no reflow: one snapshot load and one generation comparison per pane
+  (`hidden_sizing/follow_reflows/steady/16x4`).
+- **A reflow is not a content change.** The content-changed selection auto-clear is skipped on the
+  frame that first draws a reflowed pane, because the translated selection still names the same text.
+  Text rewritten after that frame clears the selection as before.
+- **Past-the-end rows keep their distance.** An anchor beyond the last row (Select All in a young
+  terminal, a click below the text) has no text to follow; `ReflowRemap::follow_cell` keeps its
+  distance from the end of the rows.
+- **A block selection follows its corners, not its rectangle.** Each of the two corners follows its
+  own cell, so after a re-wrap the rectangle between them covers different text; a rectangle has no
+  reflow-invariant meaning, and following the corners is the chosen behaviour.
 
 ### Benchmark-validity cautions
 
@@ -1940,6 +2072,129 @@ keeps its cursor-quad-last invariant, which makes the cursor-only patch offset s
   make Freminal paint almost nothing. `sustained-output-varying` (`seq n n+199`) removes that effect;
   Freminal still used the least CPU and GPU of the three.
 - An OSC 133 workload only exercises blocks if the marks carry freminal's `freminal=1;fid=` parameters.
+
+---
+
+## Graphics Placement Model (Task 136)
+
+### Why a placement store, not cell stamps
+
+A kitty placement used to be stamped into the cells it covered, one placement per cell. That made
+the text and image models one: writing text or erasing destroyed tiles (the spec says only ED 2 and
+the delete commands affect graphics), two placements could not overlap, size and display mode were
+shared per image, and a z-index could only order images among themselves. A placement is now a
+record in a per-screen `PlacementStore` (`freminal-buffer/src/placement_store.rs`): an anchor, its
+own size, z-index, crop, sub-cell offset and a clip. Text and erases never read it. The anchor is a
+stable `RowNumber`, so a placement stays on its text through scrollback eviction and reflow.
+`Cell::image` is deleted outright (`size_of::<Cell>()` 72 to 64).
+
+### The six rulings
+
+- **Sixel and iTerm2 use the store too (one model).** One snapshot list and one draw path beat a
+  second cell-tile path kept alive for two protocols. A per-protocol policy keeps their old
+  observable rule (text or an erase over any covered cell deletes the whole placement and frees its
+  data), because those protocols have no delete command and users rely on the image going away.
+- **Reflow: the anchor follows its origin cell.** The spec is silent and kitty has no clear rule (a
+  width change leaves placements at their numeric position). Following the cell is how prompts and
+  command blocks already move, and the image keeps its size and is clipped at the right edge.
+- **Caps with eviction of the oldest.** Terminal output can create placements without limit (a put
+  with no placement id adds one each time), so the store holds at most 4096 real and 4096 virtual
+  placements. Refusing (`ENOSPC`) would break a long-running viewer that re-puts an image; evicting
+  the oldest is the model the image data already uses. The cap is not configurable.
+- **Background opacity applies to default-background cells only.** Checking kitty showed it does
+  exactly this; the original per-cell fill under every background was a freminal invention that
+  tinted explicit backgrounds. See "Why instanced rendering".
+- **The spec's cursor rule beats kitty's.** After a placement the cursor goes right by its columns
+  and down by its rows (the row below), where kitty stops on the last row. A program that prints
+  after an image expects to land below it.
+- **The page area is the DECSTBM rows intersected with the DECLRMM columns.** Freminal already
+  confines SU, SD, IND and RI to the DECSLRM columns, and a placement scrolls with the text.
+
+### Snapshots share images and cache by generation
+
+- The store stamps every mutation with a process-global `PlacementsGeneration`; it hands out no
+  `&mut` access, so a mutator cannot forget the stamp. The emulator caches the snapshot's resolved
+  placement list and the placeholder runs behind that generation and the window, so a clean
+  snapshot clones two `Arc`s. A placement change bumps the row epoch of every row it covered, old
+  and new, through the per-row placement marks in the damage basis (`freminal-damage-model`).
+- Images are `Arc<InlineImage>` in the image store, the snapshot and the GUI, and an edit builds a
+  new image and replaces it. A snapshot therefore keeps the exact image it was built from without
+  deep-cloning its frames, and the per-snapshot image paths are 49 to 77% faster than the
+  per-cell design. The accepted cost is teardown: dropping a full 257-image store does four
+  serialised cold refcount decrements per image against two, 22 us against 35 us in the profile.
+  No hot production path drops a full store (pane close and RIS are rare, the alternate-screen
+  clear's store is normally empty, every other removal drops one image).
+
+### A placement keeps its whole extent
+
+The footprint used to be held to the terminal's size at put time, while the renderer draws a native
+image at its pixel size, so a 50-row image on a 24-row screen stored 24 rows and drew 50: the
+rows past the footprint had no damage mark and dropped out of the placement list once the
+footprint scrolled away. The footprint is now the image's whole extent, bounded only by
+`MAX_PLACEMENT_EXTENT` (10 000 rows or columns), as in kitty.
+
+- **Why a cap, and why this one.** Every put that scrolls past the image does work per row (rows
+  appended, scrollback evicted, cells blanked for sixel and iTerm2), and a `c` or `r` from the stream
+  can be as large as a `u32`. 10 000 is the largest image the protocols accept per side, so an image
+  at its own size never reaches it. kitty bounds the work differently (at most 10 000 blank history
+  lines, then it only shifts the image); freminal numbers rows without gaps, so it bounds the count
+  instead and a given `r` or `c` above the cap is cut (documented in `KITTY_PROTOCOL_REFERENCE.md`).
+  A derived count above the cap is cut too, and the renderer clips the picture at the stored count
+  (in proportion, so the visible part is the image's top at its own scale) rather than shrinking the
+  client's `c` or `r` to fit: the stored extent, the placement list and the damage marks are then
+  one region with what is drawn. The clip applies only to a count at the cap; a stored count
+  below it is the picture rounded up and never cuts, and a frame drawn before a font change reaches
+  the terminal keeps its whole picture rather than being trimmed to a stale count.
+- **Cursor and scroll.** The screen scrolls by the whole height and the cursor ends on the row below
+  the image (the spec's rule, one row more than kitty's); the cursor is located by the image's row
+  number, not an index, because eviction can remove the image's top rows during the put.
+- **Margins.** A tall image placed with the cursor inside a narrowed region is aligned to the bottom
+  margin and cut above the region (kitty's observable result), so it stays inside the page area and
+  scrolls and clips with the text; where the rectangle's top row has no row number, it is placed at
+  the region top with its lower rows cut instead.
+- **Which images.** A sixel image and an iTerm2 image sized `auto` on both axes are native-size and
+  keep their extent. An iTerm2 size given in any unit is a rectangle of cells the image stretches
+  over, so holding it to the terminal is consistent with how it is drawn.
+
+### The extent follows the cell size
+
+A placement's footprint in cells is derived from the cell pixel size when it is made, and the
+renderer draws a placement without `c`/`r` at its image's own pixel size, so a font or display
+scale change used to leave the stored footprint, and with it the damage, the placement list and the
+deletes by geometry, describing a different rectangle from the one drawn. The ruling is that an
+image keeps its native pixel size (as in the spec and kitty) and its covered columns and rows
+follow the cell size, so draw, clip, damage and delete all use one extent.
+
+- **Where it runs.** The buffer knows no cell pixel size, so the PTY thread's handler re-runs the
+  put-time sizing rule over what each placement stores, from `handle_resize` and only when the
+  stored cell size changed. The buffer applies it through one closure-taking method over the
+  placements of the active and both parked screens, so no new message, snapshot field or crate
+  edge exists: the new extent reaches the GUI in the placement list as before. The GUI sends the
+  resize message when the cell size changed even if the grid did not, because that case never
+  reached the terminal otherwise. A cell-size-only change therefore now resizes the child's tty
+  with the new pixel dimensions (`ws_xpixel`/`ws_ypixel`), which is correct and also new.
+- **Which placements.** The stored size mode alone decides. Without `c`/`r` and with only one of
+  them follow the cell size; with both, and every iTerm2 image given a size in any unit, keep their
+  cells, because the unit the size was given in is not kept. A sixel image and an iTerm2 `auto`
+  image follow it.
+- **Why the put-time rule and not kitty's text.** Re-running it makes an unchanged cell size a
+  fixpoint and keeps put and rescale agreeing; the one difference from kitty (the offset is added
+  only to a derived or natural axis) is the documented one in `KITTY_PROTOCOL_REFERENCE.md`.
+- **Clips.** A scroll clip counts rows, so it is converted through pixels at the old cell height,
+  rounded up and held to the new rectangle: the cut never shrinks. This holds for the clip of a
+  margin-aligned placement (a tall image aligned to the bottom margin, or cut at its bottom) too:
+  after a font change its shown rows can reach outside the page area in row terms, and later margin
+  scrolls leave it alone. It stays consistent in pixels and bounded.
+- **No room is made.** A font change that grows a tall image's rows neither scrolls the screen nor
+  appends rows, like a `C=1` put: the extra rows show as text scrolls into them.
+
+### Placeholders are text
+
+A U+10EEEE cell keeps its cluster and SGR colours like any text, so a late diacritic attaches and
+deleting or re-transmitting the image leaves the text, which shows again under a new virtual
+placement. The image a cell shows is resolved when its row is flattened, from the row's own cells,
+so nothing remembers state across a cursor move and no handler state can go stale. The cost is a
+placeholder test per cell in `flatten_row`, kept to a first-variant check.
 
 ---
 

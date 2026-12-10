@@ -17,12 +17,16 @@ use freminal_common::buffer_states::{
     modes::decsdm::Decsdm, modes::private_color_registers::PrivateColorRegisters,
 };
 
-use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest};
+use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest, PlacementCursor};
 use freminal_buffer::image_store::{
-    ImageProtocol, InlineImage, next_image_id, next_placement_instance_id,
+    ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage, next_image_id,
+    next_placement_instance_id,
 };
+use freminal_buffer::placement_store::{MAX_PLACEMENT_EXTENT, PlacementSize};
+use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 use super::TerminalHandler;
+use super::placement_evictions::log_placement_evictions;
 
 impl TerminalHandler {
     /// Check whether a DCS inner payload is a Sixel sequence.
@@ -76,37 +80,33 @@ impl TerminalHandler {
             return;
         }
 
-        let (term_width, term_height) = self.win_size();
-
-        // Compute display size in terminal cells using actual cell pixel dimensions.
-        let display_cols = {
-            let cols =
-                usize::value_from(sixel_image.width.div_ceil(self.cell_pixel_width)).unwrap_or(0);
-            cols.min(term_width).max(1)
+        // The display size in cells, from the image's own pixel size and the
+        // actual cell pixel dimensions. It is not held to the terminal: the
+        // image is drawn at its pixel size, so an image taller or wider than
+        // the screen keeps its whole extent and is clipped when drawn. The
+        // sixel pixel limit keeps it within `MAX_PLACEMENT_EXTENT`; the cap is
+        // applied all the same.
+        let extent = |pixels: u32, cell_pixels: u32| {
+            usize::value_from(pixels.div_ceil(cell_pixels.max(1)))
+                .unwrap_or(0)
+                .min(usize::value_from(MAX_PLACEMENT_EXTENT).unwrap_or(usize::MAX))
+                .max(1)
         };
-        let display_rows = {
-            let rows =
-                usize::value_from(sixel_image.height.div_ceil(self.cell_pixel_height)).unwrap_or(0);
-            rows.min(term_height).max(1)
-        };
+        let display_cols = extent(sixel_image.width, self.cell_pixel_width);
+        let display_rows = extent(sixel_image.height, self.cell_pixel_height);
 
         let image_id = next_image_id();
 
         let inline_image = InlineImage {
             id: image_id,
-            pixels: std::sync::Arc::new(sixel_image.pixels),
+            pixels: std::sync::Arc::from(sixel_image.pixels),
+            pixel_format: ImagePixelFormat::Rgba8,
             width_px: sixel_image.width,
             height_px: sixel_image.height,
-            display_cols,
-            display_rows,
-            // Sixel has no display-size argument (unlike kitty `c=`/`r=` or
-            // iTerm2 explicit width/height): the display grid is always
-            // derived from the decoded image's native pixel size, so this is
-            // unconditionally `NativePixels`.
-            size_mode: freminal_buffer::image_store::ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: freminal_buffer::image_store::AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         };
 
         // Sixel has no placement-id concept and no `X=`/`Y=` sub-cell
@@ -123,7 +123,7 @@ impl TerminalHandler {
         } else {
             ImagePlacementMode::Inline
         };
-        self.buffer.place_image(
+        let placed = self.buffer.place_image_with_cursor(
             inline_image,
             0,
             PlaceImageRequest {
@@ -135,8 +135,21 @@ impl TerminalHandler {
                 placement_instance,
                 subcell_offset: None,
                 mode,
+                // Sixel has no display-size argument (unlike kitty `c=`/`r=`
+                // or iTerm2 explicit width/height): the display grid is
+                // always derived from the decoded image's native pixel size,
+                // so the mode is unconditionally `NativePixels`.
+                size: PlacementSize {
+                    cols: u32::value_from(display_cols).unwrap_or(u32::MAX),
+                    rows: u32::value_from(display_rows).unwrap_or(u32::MAX),
+                    mode: ImageSizeMode::NativePixels,
+                },
             },
+            // Column 0 of the row below the image, as sixel defines it; the
+            // fixed-origin mode never moves the cursor.
+            PlacementCursor::BelowImage,
         );
+        log_placement_evictions(placed.evictions);
     }
 }
 
@@ -149,6 +162,27 @@ mod tests {
     // -----------------------------------------------------------------------
     // Sixel integration tests
     // -----------------------------------------------------------------------
+
+    /// The retained row index and column the only placement is anchored at,
+    /// or `None` for the index when its row is not retained.
+    fn anchor_of_only_placement(handler: &TerminalHandler) -> (Option<usize>, u32) {
+        use freminal_buffer::placement_store::PlacementAnchor;
+
+        let placement = handler
+            .buffer()
+            .placements()
+            .iter()
+            .next()
+            .expect("the sixel image is placed");
+        let PlacementAnchor::Absolute {
+            origin_row,
+            origin_col,
+        } = placement.anchor
+        else {
+            panic!("a sixel placement is absolutely anchored");
+        };
+        (handler.buffer().row_index_of(origin_row), origin_col)
+    }
 
     /// Build a DCS Sixel payload with `P` prefix and `ESC \` suffix.
     /// `params` is the "P1;P2;P3" part (may be empty), `sixel_body` is
@@ -175,16 +209,38 @@ mod tests {
         let dcs = build_sixel_dcs(b"0;0;0", sixel_body);
         handler.handle_device_control_string(&dcs);
 
-        let store = handler.buffer().image_store();
-        let (_, img) = store
+        let placement = handler
+            .buffer()
+            .placements()
             .iter()
             .next()
-            .expect("image store should contain an image");
+            .expect("the sixel image is placed");
         assert_eq!(
-            img.size_mode,
+            placement.size.mode,
             ImageSizeMode::NativePixels,
             "Sixel has no display-size argument, so it must always be NativePixels"
         );
+    }
+
+    #[test]
+    fn sixel_image_pixels_are_rgba() {
+        use freminal_buffer::image_store::ImagePixelFormat;
+
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+
+        let dcs = build_sixel_dcs(b"0;0;0", b"#1;2;100;0;0#1~");
+        handler.handle_device_control_string(&dcs);
+
+        let (_, img) = handler
+            .buffer()
+            .image_store()
+            .iter()
+            .next()
+            .expect("image store should contain an image");
+        assert_eq!(img.pixel_format, ImagePixelFormat::Rgba8);
+        assert_eq!(img.pixels.len(), img.frame_byte_len());
     }
 
     #[test]
@@ -200,10 +256,72 @@ mod tests {
         let dcs = build_sixel_dcs(b"0;0;0", sixel_body);
         handler.handle_device_control_string(&dcs);
 
-        let has_image = handler.buffer().has_any_image_cell();
-        assert!(
-            has_image,
-            "Sixel DCS should place image cells in the buffer"
+        assert_eq!(
+            handler.buffer().placements().len(),
+            1,
+            "Sixel DCS should place the image in the buffer"
+        );
+    }
+
+    #[test]
+    fn sixel_image_id_lies_above_the_kitty_client_id_range() {
+        use freminal_buffer::image_store::FIRST_AUTO_IMAGE_ID;
+
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+
+        let dcs = build_sixel_dcs(b"0;0;0", b"#1;2;100;0;0#1~");
+        handler.handle_device_control_string(&dcs);
+
+        let (&id, _) = handler
+            .buffer()
+            .image_store()
+            .iter()
+            .next()
+            .expect("image store should contain an image");
+        assert!(id >= FIRST_AUTO_IMAGE_ID, "sixel image id {id} is too low");
+    }
+
+    #[test]
+    fn kitty_transmit_of_id_one_leaves_a_sixel_image_intact() {
+        use freminal_common::buffer_states::kitty_graphics::{
+            KittyAction, KittyControlData, KittyFormat, KittyGraphicsCommand,
+        };
+
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+
+        let dcs = build_sixel_dcs(b"0;0;0", b"#1;2;100;0;0#1~");
+        handler.handle_device_control_string(&dcs);
+        let (&sixel_id, _) = handler
+            .buffer()
+            .image_store()
+            .iter()
+            .next()
+            .expect("image store should contain an image");
+
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Transmit),
+                format: Some(KittyFormat::Rgba),
+                src_width: Some(1),
+                src_height: Some(1),
+                image_id: Some(1),
+                ..KittyControlData::default()
+            },
+            payload: vec![1, 2, 3, 255],
+        });
+
+        let store = handler.buffer().image_store();
+        assert!(store.contains(sixel_id), "the sixel image must survive");
+        assert!(store.contains(1), "the kitty image is a separate entry");
+        assert_eq!(store.len(), 2);
+        assert_eq!(
+            handler.buffer().placements().len(),
+            1,
+            "the sixel placement is untouched"
         );
     }
 
@@ -236,10 +354,9 @@ mod tests {
         let dcs = build_sixel_dcs(b"", b"");
         handler.handle_device_control_string(&dcs);
 
-        let has_image = handler.buffer().has_any_image_cell();
         assert!(
-            !has_image,
-            "Empty Sixel body should not produce image cells"
+            handler.buffer().placements().is_empty(),
+            "Empty Sixel body should not produce a placement"
         );
     }
 
@@ -255,10 +372,10 @@ mod tests {
         let dcs = build_sixel_dcs(b"", sixel_body);
         handler.handle_device_control_string(&dcs);
 
-        let has_image = handler.buffer().has_any_image_cell();
-        assert!(
-            has_image,
-            "Sixel with repeat operator should place image cells"
+        assert_eq!(
+            handler.buffer().placements().len(),
+            1,
+            "Sixel with repeat operator should place the image"
         );
 
         // The image should be 16 px wide, 6 px tall.
@@ -421,6 +538,39 @@ mod tests {
     // DECSDM (?80) — Sixel Display Mode behavior tests
     // -----------------------------------------------------------------------
 
+    /// The placement's `(cols, rows)` after `body` is drawn on an 80x24
+    /// terminal of 8x16 px cells.
+    fn sixel_extent(body: &[u8]) -> (u32, u32) {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+        handler.handle_device_control_string(&build_sixel_dcs(b"0;0;0", body));
+        let size = handler
+            .buffer()
+            .placements()
+            .iter()
+            .next()
+            .expect("the sixel image is placed")
+            .size;
+        (size.cols, size.rows)
+    }
+
+    #[test]
+    fn a_sixel_image_taller_than_the_terminal_keeps_its_rows() {
+        // 70 bands of 6 px are 420 px: 27 rows of 16 px on a 24-row terminal.
+        let mut body = b"#1;2;100;0;0".to_vec();
+        for _ in 0..70 {
+            body.extend_from_slice(b"#1~-");
+        }
+        assert_eq!(sixel_extent(&body), (1, 27));
+    }
+
+    #[test]
+    fn a_sixel_image_wider_than_the_terminal_keeps_its_columns() {
+        // 700 px wide: 88 columns of 8 px on an 80-column terminal.
+        assert_eq!(sixel_extent(b"#1;2;100;0;0#1!700~"), (88, 1));
+    }
+
     #[test]
     fn sixel_scrolling_mode_cursor_advances() {
         let mut handler = TerminalHandler::new(80, 24);
@@ -441,6 +591,17 @@ mod tests {
         let sixel_body = b"#1;2;100;0;0#1~-#1~-#1~";
         let dcs = build_sixel_dcs(b"0;0;0", sixel_body);
         handler.handle_device_control_string(&dcs);
+
+        // The placement covers the image's native footprint: 1 column (8 px
+        // wide at most) and 2 rows (18 px tall).
+        let size = handler
+            .buffer()
+            .placements()
+            .iter()
+            .next()
+            .expect("the sixel image is placed")
+            .size;
+        assert_eq!((size.cols, size.rows), (1, 2));
 
         let cursor_after = handler.buffer.cursor().pos;
         // In scrolling mode, cursor moves below the image and x resets to 0.
@@ -500,16 +661,10 @@ mod tests {
             cursor_before.x, cursor_before.y, cursor_after.x, cursor_after.y
         );
         let top = handler.buffer().rows().len().saturating_sub(24);
-        let origin = handler.buffer().rows()[top].cells()[0]
-            .image_placement()
-            .expect("image anchored at screen row 0, column 0");
-        assert_eq!((origin.col_in_image, origin.row_in_image), (0, 0));
-        let cursor_row = handler.buffer().rows()[cursor_after.y].cells();
-        assert!(
-            cursor_row
-                .get(cursor_after.x)
-                .is_none_or(|c| !c.has_image()),
-            "no image cell at the cursor"
+        assert_eq!(
+            anchor_of_only_placement(&handler),
+            (Some(top), 0),
+            "image anchored at screen row 0, column 0"
         );
     }
 
@@ -549,10 +704,11 @@ mod tests {
         assert_eq!(handler.buffer().rows().len(), rows_before, "nothing pushed");
         assert_eq!(handler.buffer().cursor().pos, cursor_before);
         let top = handler.buffer().rows().len() - 4;
-        let placement = handler.buffer().rows()[top].cells()[0]
-            .image_placement()
-            .expect("image anchored at the top-left of the screen");
-        assert_eq!((placement.col_in_image, placement.row_in_image), (0, 0));
+        assert_eq!(
+            anchor_of_only_placement(&handler),
+            (Some(top), 0),
+            "image anchored at the top-left of the screen"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -588,9 +744,10 @@ mod tests {
             initial_len + 1,
             "Sixel (shared palette) should place an image in the image store"
         );
-        assert!(
-            handler.buffer().has_any_image_cell(),
-            "Sixel (shared palette) should place image cells"
+        assert_eq!(
+            handler.buffer().placements().len(),
+            1,
+            "Sixel (shared palette) should place the image"
         );
     }
 
@@ -653,8 +810,8 @@ mod tests {
         handler.handle_device_control_string(&dcs);
 
         assert!(
-            !handler.buffer().has_any_image_cell(),
-            "Empty Sixel body (shared palette) should not produce image cells"
+            handler.buffer().placements().is_empty(),
+            "Empty Sixel body (shared palette) should not produce a placement"
         );
     }
 }

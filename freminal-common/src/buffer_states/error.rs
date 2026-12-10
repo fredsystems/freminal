@@ -12,7 +12,9 @@ use super::tchar::TCHAR_MAX_UTF8_LEN;
 pub enum TCharError {
     #[error("Empty byte sequence cannot be a TChar")]
     EmptyTChar,
-    #[error("Byte sequence of length {0} exceeds TChar maximum of {TCHAR_MAX_UTF8_LEN} bytes")]
+    #[error(
+        "Byte sequence of length {0} exceeds the inline TChar maximum of {TCHAR_MAX_UTF8_LEN} bytes"
+    )]
     TooLong(usize),
     #[error("byte slice was not valid UTF-8")]
     InvalidUtf8(#[from] Utf8Error),

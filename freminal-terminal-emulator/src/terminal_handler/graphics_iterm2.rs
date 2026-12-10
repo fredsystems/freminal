@@ -17,12 +17,16 @@
 use conv2::ValueFrom;
 use freminal_common::buffer_states::osc::{ITerm2InlineImageData, ImageDimension};
 
-use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest};
+use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest, PlacementCursor};
 use freminal_buffer::image_store::{
-    ImageProtocol, ImageSizeMode, InlineImage, next_image_id, next_placement_instance_id,
+    ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage, next_image_id,
+    next_placement_instance_id,
 };
+use freminal_buffer::placement_store::{MAX_PLACEMENT_EXTENT, PlacementSize};
+use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 use super::chunk_assembler::{BoundedChunkAssembler, ChunkEncoding, ChunkLimits};
+use super::placement_evictions::log_placement_evictions;
 use super::{MultipartImageState, TerminalHandler};
 use crate::ansi_components::tracer::lossy_sequence_for_log_bounded;
 
@@ -73,17 +77,20 @@ impl TerminalHandler {
 
         let (term_width, term_height) = self.win_size();
 
+        let (size_mode, (limit_cols, limit_rows)) =
+            Self::iterm2_size_mode_and_limits(data, (term_width, term_height));
+
         // Compute the display size in cells from the iTerm2 dimension specs.
         let display_cols = Self::resolve_image_dimension(
             data.width.as_ref(),
             img_width_px,
-            term_width,
+            limit_cols,
             self.cell_pixel_width,
         );
         let display_rows = Self::resolve_image_dimension(
             data.height.as_ref(),
             img_height_px,
-            term_height,
+            limit_rows,
             self.cell_pixel_height,
         );
 
@@ -111,31 +118,17 @@ impl TerminalHandler {
             return;
         }
 
-        // An explicit (non-auto) width or height request means the image is
-        // scaled to fill the declared cell grid; `None`/`Auto` on both axes
-        // means the grid was derived from the native pixel size. `Auto` is
-        // represented as `Some(ImageDimension::Auto)`, not `None`, so it must be checked explicitly rather than inferred from
-        // `Option::is_some()`.
-        let width_explicit = !matches!(data.width, None | Some(ImageDimension::Auto));
-        let height_explicit = !matches!(data.height, None | Some(ImageDimension::Auto));
-        let size_mode = if width_explicit || height_explicit {
-            ImageSizeMode::ExplicitCells
-        } else {
-            ImageSizeMode::NativePixels
-        };
-
         let pixels = img.into_raw();
         let inline_image = InlineImage {
             id: next_image_id(),
-            pixels: std::sync::Arc::new(pixels),
+            pixels: std::sync::Arc::from(pixels),
+            pixel_format: ImagePixelFormat::Rgba8,
             width_px: img_width_px,
             height_px: img_height_px,
-            display_cols,
-            display_rows,
-            size_mode,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: freminal_buffer::image_store::AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         };
 
         // Place the image into the buffer. Pass 0 for scroll_offset — the
@@ -146,7 +139,15 @@ impl TerminalHandler {
         // so this placement never merges with an unrelated one, and pass
         // `None` sub-cell offset (kitty-only).
         let placement_instance = next_placement_instance_id();
-        let place_result = self.buffer.place_image(
+
+        // doNotMoveCursor: the iTerm2 protocol keeps the cursor at its
+        // pre-image position, i.e. on the image origin.
+        let cursor = if data.do_not_move_cursor {
+            PlacementCursor::RestoreAfterPlacing
+        } else {
+            PlacementCursor::BelowImage
+        };
+        let placed = self.buffer.place_image_with_cursor(
             inline_image,
             0,
             PlaceImageRequest {
@@ -158,15 +159,15 @@ impl TerminalHandler {
                 placement_instance,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: PlacementSize {
+                    cols: u32::value_from(display_cols).unwrap_or(u32::MAX),
+                    rows: u32::value_from(display_rows).unwrap_or(u32::MAX),
+                    mode: size_mode,
+                },
             },
+            cursor,
         );
-
-        // doNotMoveCursor: the iTerm2 protocol keeps the cursor at its
-        // pre-image position, i.e. on the image origin. Locate it by row
-        // number so scrollback eviction during placement cannot displace it.
-        if data.do_not_move_cursor {
-            self.buffer.restore_cursor_to_image_origin(&place_result);
-        }
+        log_placement_evictions(placed.evictions);
     }
 
     /// Handle `OSC 1337 ; MultipartFile = [args]` — begin a multipart transfer.
@@ -251,6 +252,31 @@ impl TerminalHandler {
         };
 
         self.handle_iterm2_inline_image(&final_data);
+    }
+
+    /// How an iTerm2 image of `data`'s dimension specs fills its cells, and
+    /// the columns and rows its cell counts are held to.
+    ///
+    /// An explicit (non-auto) width or height request means the image is
+    /// scaled to fill the declared cell grid, a rectangle of cells held to the
+    /// terminal `(cols, rows)`. `None`/`Auto` on both axes means the grid was
+    /// derived from the native pixel size: the image is drawn at that size, so it
+    /// keeps its whole extent, held only to the placement cap, and is clipped
+    /// when drawn. `Auto` is represented as `Some(ImageDimension::Auto)`, not
+    /// `None`, so it must be checked explicitly rather than inferred from
+    /// `Option::is_some()`.
+    fn iterm2_size_mode_and_limits(
+        data: &ITerm2InlineImageData,
+        terminal: (usize, usize),
+    ) -> (ImageSizeMode, (usize, usize)) {
+        let width_explicit = !matches!(data.width, None | Some(ImageDimension::Auto));
+        let height_explicit = !matches!(data.height, None | Some(ImageDimension::Auto));
+        if width_explicit || height_explicit {
+            (ImageSizeMode::ExplicitCells, terminal)
+        } else {
+            let cap = usize::value_from(MAX_PLACEMENT_EXTENT).unwrap_or(usize::MAX);
+            (ImageSizeMode::NativePixels, (cap, cap))
+        }
     }
 
     /// Resolve an iTerm2 image dimension spec to a cell count.
@@ -347,6 +373,8 @@ impl TerminalHandler {
 mod tests {
     use freminal_common::buffer_states::osc::{AnsiOscType, ITerm2InlineImageData, ImageDimension};
     use freminal_common::pty_write::PtyWrite;
+
+    use freminal_buffer::placement_store::PlacementAnchor;
 
     use super::*;
 
@@ -606,13 +634,14 @@ mod tests {
 
         handler.handle_iterm2_inline_image(&image_data);
 
-        let store = handler.buffer().image_store();
-        let (_, img) = store
+        let placement = handler
+            .buffer()
+            .placements()
             .iter()
             .next()
-            .expect("image store should contain an image");
+            .expect("the image is placed");
         assert_eq!(
-            img.size_mode,
+            placement.size.mode,
             ImageSizeMode::ExplicitCells,
             "explicit width/height should set ExplicitCells"
         );
@@ -649,13 +678,14 @@ mod tests {
 
         handler.handle_iterm2_inline_image(&image_data);
 
-        let store = handler.buffer().image_store();
-        let (_, img) = store
+        let placement = handler
+            .buffer()
+            .placements()
             .iter()
             .next()
-            .expect("image store should contain an image");
+            .expect("the image is placed");
         assert_eq!(
-            img.size_mode,
+            placement.size.mode,
             ImageSizeMode::NativePixels,
             "auto/none width and height should default to NativePixels"
         );
@@ -702,11 +732,100 @@ mod tests {
         handler.handle_iterm2_inline_image(&image_data);
 
         // After placement, cursor should have moved down by display_rows (2).
-        // The buffer should contain image cells.
+        // The image is recorded as a placement.
+        let has_placement = !handler.buffer().placements().is_empty();
+        assert!(has_placement, "Expected a placement in the buffer");
 
-        // Check that at least one image overlay has been placed.
-        let has_image_cell = handler.buffer().has_any_image_cell();
-        assert!(has_image_cell, "Expected at least one image cell in buffer");
+        // The placement carries the 4x2 cell size that was asked for.
+        let size = handler
+            .buffer()
+            .placements()
+            .iter()
+            .next()
+            .expect("the image is placed")
+            .size;
+        assert_eq!((size.cols, size.rows), (4, 2));
+    }
+
+    /// Display a 2x2 PNG inline and return the id the image store gave it.
+    fn display_inline_png(handler: &mut TerminalHandler) -> u64 {
+        let png = make_test_png();
+        handler.handle_iterm2_inline_image(&ITerm2InlineImageData {
+            name: Some("red.png".to_string()),
+            size: Some(png.len()),
+            width: Some(ImageDimension::Cells(4)),
+            height: Some(ImageDimension::Cells(2)),
+            preserve_aspect_ratio: false,
+            inline: true,
+            do_not_move_cursor: false,
+            data: png,
+        });
+        let (&id, _) = handler
+            .buffer()
+            .image_store()
+            .iter()
+            .next()
+            .expect("image store should contain the inline image");
+        id
+    }
+
+    #[test]
+    fn iterm2_image_pixels_are_rgba() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+
+        let id = display_inline_png(&mut handler);
+        let img = handler
+            .buffer()
+            .image_store()
+            .get(id)
+            .expect("image store should contain the inline image");
+        assert_eq!(img.pixel_format, ImagePixelFormat::Rgba8);
+        assert_eq!(img.pixels.len(), img.frame_byte_len());
+    }
+
+    #[test]
+    fn iterm2_image_id_lies_above_the_kitty_client_id_range() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+
+        let id = display_inline_png(&mut handler);
+        assert!(
+            id >= freminal_buffer::image_store::FIRST_AUTO_IMAGE_ID,
+            "iTerm2 image id {id} is too low"
+        );
+    }
+
+    #[test]
+    fn kitty_transmit_of_id_one_leaves_an_iterm2_image_intact() {
+        use freminal_common::buffer_states::kitty_graphics::{
+            KittyAction, KittyControlData, KittyFormat, KittyGraphicsCommand,
+        };
+
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+        let iterm2_id = display_inline_png(&mut handler);
+
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Transmit),
+                format: Some(KittyFormat::Rgba),
+                src_width: Some(1),
+                src_height: Some(1),
+                image_id: Some(1),
+                ..KittyControlData::default()
+            },
+            payload: vec![1, 2, 3, 255],
+        });
+
+        let store = handler.buffer().image_store();
+        assert!(store.contains(iterm2_id), "the iTerm2 image must survive");
+        assert!(store.contains(1), "the kitty image is a separate entry");
+        assert_eq!(store.len(), 2);
+        assert!(!handler.buffer().placements().is_empty());
     }
 
     #[test]
@@ -778,7 +897,7 @@ mod tests {
         );
 
         // But the image should still have been placed.
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = !handler.buffer().placements().is_empty();
         assert!(has_image, "Image should still be placed");
     }
 
@@ -831,10 +950,25 @@ mod tests {
         assert_eq!(handler.buffer().cursor_row_number(), origin);
         let pos = handler.buffer().cursor().pos;
         assert_eq!(pos.x, x_before);
-        let placement = handler.buffer().rows()[pos.y].cells()[pos.x]
-            .image_placement()
-            .expect("cursor sits on the image origin cell");
-        assert_eq!((placement.col_in_image, placement.row_in_image), (0, 0));
+        let placement = handler
+            .buffer()
+            .placements()
+            .iter()
+            .next()
+            .expect("the image is placed");
+        let PlacementAnchor::Absolute {
+            origin_row,
+            origin_col,
+        } = placement.anchor
+        else {
+            panic!("an iTerm2 placement is absolutely anchored");
+        };
+        assert_eq!(
+            handler.buffer().row_index_of(origin_row),
+            Some(pos.y),
+            "cursor sits on the image origin row"
+        );
+        assert_eq!(usize::try_from(origin_col).unwrap(), pos.x);
     }
 
     // ------------------------------------------------------------------
@@ -859,6 +993,99 @@ mod tests {
         png_buf
     }
 
+    /// A solid PNG `width` x `height` pixels.
+    fn png_of(width: u32, height: u32) -> Vec<u8> {
+        use image::ImageEncoder;
+        let mut png_buf = Vec::new();
+        let rgba = vec![255u8; usize::try_from(width * height * 4).unwrap()];
+        image::codecs::png::PngEncoder::new(&mut png_buf)
+            .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        png_buf
+    }
+
+    /// The placement's `(cols, rows)` after an iTerm2 image of `width` x
+    /// `height` pixels, given the dimension specs, is shown on an 80x24
+    /// terminal of 8x16 px cells.
+    fn iterm2_extent(
+        (width, height): (u32, u32),
+        specs: (Option<ImageDimension>, Option<ImageDimension>),
+    ) -> (u32, u32) {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+        let png = png_of(width, height);
+        handler.handle_iterm2_inline_image(&ITerm2InlineImageData {
+            name: None,
+            size: Some(png.len()),
+            width: specs.0,
+            height: specs.1,
+            preserve_aspect_ratio: false,
+            inline: true,
+            do_not_move_cursor: false,
+            data: png,
+        });
+        let size = handler
+            .buffer()
+            .placements()
+            .iter()
+            .next()
+            .expect("the image is placed")
+            .size;
+        (size.cols, size.rows)
+    }
+
+    #[test]
+    fn an_auto_sized_image_taller_than_the_terminal_keeps_its_rows() {
+        // 8 x 480 px: 30 rows of 16 px on a 24-row terminal.
+        assert_eq!(iterm2_extent((8, 480), (None, None)), (1, 30));
+        assert_eq!(
+            iterm2_extent(
+                (8, 480),
+                (Some(ImageDimension::Auto), Some(ImageDimension::Auto))
+            ),
+            (1, 30)
+        );
+    }
+
+    #[test]
+    fn an_auto_sized_image_wider_than_the_terminal_keeps_its_columns() {
+        // 800 x 16 px: 100 columns of 8 px on an 80-column terminal.
+        assert_eq!(iterm2_extent((800, 16), (None, None)), (100, 1));
+    }
+
+    #[test]
+    fn a_size_given_in_any_unit_is_still_held_to_the_terminal() {
+        // The image is stretched over the cells asked for, so the rectangle is
+        // the terminal's at most.
+        assert_eq!(
+            iterm2_extent(
+                (8, 480),
+                (
+                    Some(ImageDimension::Cells(1)),
+                    Some(ImageDimension::Cells(40))
+                )
+            ),
+            (1, 24)
+        );
+        assert_eq!(
+            iterm2_extent(
+                (8, 480),
+                (
+                    Some(ImageDimension::Cells(100)),
+                    Some(ImageDimension::Cells(1))
+                )
+            ),
+            (80, 1)
+        );
+        // 480 px high is 30 rows of 16 px, held to 24; and one explicit axis
+        // makes the image an explicit size even with the other auto.
+        assert_eq!(
+            iterm2_extent((8, 480), (None, Some(ImageDimension::Pixels(480)))),
+            (1, 24)
+        );
+    }
+
     #[test]
     fn multipart_begin_part_end_places_image() {
         let mut handler = TerminalHandler::new(80, 24);
@@ -881,7 +1108,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::ITerm2MultipartBegin(begin_data));
 
         // Verify no image placed yet
-        let has_image_before = handler.buffer().has_any_image_cell();
+        let has_image_before = !handler.buffer().placements().is_empty();
         assert!(
             !has_image_before,
             "No image should be placed before FileEnd"
@@ -896,7 +1123,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::ITerm2FileEnd);
 
         // Verify image was placed
-        let has_image_after = handler.buffer().has_any_image_cell();
+        let has_image_after = !handler.buffer().placements().is_empty();
         assert!(has_image_after, "Image should be placed after FileEnd");
 
         // Verify multipart state was cleared
@@ -927,7 +1154,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::ITerm2FilePart(make_test_png()));
         handler.handle_osc(&AnsiOscType::ITerm2FileEnd);
         assert!(handler.multipart_state.is_none());
-        assert!(handler.buffer().has_any_image_cell());
+        assert!(!handler.buffer().placements().is_empty());
     }
 
     #[test]
@@ -956,7 +1183,7 @@ mod tests {
         // The rest of the abandoned transfer is ignored.
         handler.handle_osc(&AnsiOscType::ITerm2FilePart(vec![0; 4]));
         handler.handle_osc(&AnsiOscType::ITerm2FileEnd);
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(handler.buffer().placements().is_empty());
         assert!(rx.try_recv().is_err(), "no reply may be written");
 
         assert_multipart_transfer_works(&mut handler);
@@ -978,7 +1205,7 @@ mod tests {
 
         assert!(handler.multipart_state.is_none(), "transfer abandoned");
         handler.handle_osc(&AnsiOscType::ITerm2FileEnd);
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(handler.buffer().placements().is_empty());
         assert!(rx.try_recv().is_err(), "no reply may be written");
 
         assert_multipart_transfer_works(&mut handler);
@@ -1023,7 +1250,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::ITerm2FilePart(png_data));
         handler.handle_osc(&AnsiOscType::ITerm2FileEnd);
 
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = !handler.buffer().placements().is_empty();
         assert!(
             has_image,
             "Image should be placed after single-chunk transfer"
@@ -1106,7 +1333,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::ITerm2FilePart(png_data));
         handler.handle_osc(&AnsiOscType::ITerm2FileEnd);
 
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = !handler.buffer().placements().is_empty();
         assert!(has_image, "Second transfer should produce an image");
     }
 
@@ -1131,7 +1358,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::ITerm2FileEnd);
 
         // No image should be placed (empty payload)
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = !handler.buffer().placements().is_empty();
         assert!(
             !has_image,
             "Empty multipart transfer should not place an image"
@@ -1174,7 +1401,7 @@ mod tests {
             "Cursor should not move for non-inline"
         );
 
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = !handler.buffer().placements().is_empty();
         assert!(
             !has_image,
             "Non-inline multipart transfer should not place an image"

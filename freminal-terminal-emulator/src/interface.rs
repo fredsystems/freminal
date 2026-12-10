@@ -14,53 +14,85 @@ use std::time::{Duration, Instant};
 /// directly, so the clean path (no dirty rows) is a pair of refcount bumps
 /// with no `Vec` allocation.
 ///
-/// Fields: `(chars, tags, row_offsets, url_tag_indices)`.
+/// Fields: `(chars, tags, row_offsets, url_tag_indices, widths)`, where
+/// `widths` is the column span of each entry of `chars`.
 type VisibleSnap = Option<(
     Arc<Vec<TChar>>,
     Arc<Vec<FormatTag>>,
     Arc<Vec<usize>>,
     Arc<Vec<usize>>,
+    Arc<Vec<u8>>,
 )>;
 
 /// Result of flattening visible rows:
-/// `(chars, tags, row_offsets, url_tag_indices)`.
+/// `(chars, tags, row_offsets, url_tag_indices, widths)`.
 type FlattenResult = (
     Arc<Vec<TChar>>,
     Arc<Vec<FormatTag>>,
     Arc<Vec<usize>>,
     Arc<Vec<usize>>,
+    Arc<Vec<u8>>,
 );
 
-/// Image data collected from the visible window for a snapshot.
+/// The snapshot's resolved-placement list, its Unicode placeholder runs, and
+/// the state they were built from.
 ///
-/// First element: map of referenced images (keyed by ID).
-/// Second element: per-cell placement vector (parallel to `visible_chars`).
-type VisibleImages = (
-    Arc<HashMap<u64, InlineImage>>,
-    Arc<Vec<Option<ImagePlacement>>>,
+/// Both are a function of the placement store (its generation), of the window
+/// they are intersected with (first row number and row count), and of the
+/// window's row content: the runs resolve from the rows' placeholder text, and
+/// a placement relative to a virtual placement is positioned from those runs.
+/// The row content is keyed by the window's row-epoch `Arc` (`row_epochs`),
+/// which every merge that touches the window replaces, so a text change
+/// invalidates the cache though the store did not move. The cache holds the
+/// `Arc` itself, so its allocation cannot be reused for a later merge's epochs
+/// while the entry lives. The row content only matters while the screen has a
+/// virtual placement (without one there is no run and no virtual parent), so
+/// text typed on a screen without any leaves the cache valid: the placement
+/// store's generation changes whenever a virtual placement appears or goes.
+/// While all of the key is unchanged the same `Arc`s are handed out again; an
+/// empty list or run set is stored and handed out as `None`, which clones
+/// nothing.
+struct ImagePlacementsCache {
+    generation: PlacementsGeneration,
+    window_start: RowNumber,
+    window_rows: usize,
+    row_epochs: Arc<[u64]>,
+    list: Option<Arc<[ResolvedPlacement]>>,
+    runs: Option<Arc<[PlaceholderRun]>>,
+}
+
+/// The placement list and the placeholder runs of a snapshot, each `None`
+/// when empty.
+type SnapshotPlacementLists = (
+    Option<Arc<[ResolvedPlacement]>>,
+    Option<Arc<[PlaceholderRun]>>,
 );
 
 // Re-export input types from `input` so existing `interface::` import paths
 // continue to compile without modification.
-pub use crate::input::{KeyModifiers, TerminalInput, TerminalInputPayload, collect_text};
+pub use crate::input::{KeyModifiers, TerminalInputPayload};
 
 use conv2::ValueFrom;
 
 use crate::error::InterfaceError;
+use crate::io::pane_spawn_env::ResolvedProgram;
 use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue};
-use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite};
+use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite, SelectionShape};
+use crate::reflow_log::{ReflowGeneration, ReflowSince};
 use crate::snapshot::TerminalSnapshot;
 use crate::state::{TerminalSections, internal::TerminalState};
 use crate::terminal_handler::PtyResizeSend;
 use crossbeam_channel::{Receiver, unbounded};
-use freminal_buffer::buffer::CommandBlocksGeneration;
-use freminal_buffer::image_store::{ImagePlacement, InlineImage};
+use freminal_buffer::buffer::{CommandBlocksGeneration, MappedCell};
+use freminal_buffer::image_store::InlineImage;
+use freminal_buffer::placement_store::{PlaceholderRun, PlacementsGeneration, ResolvedPlacement};
 
+use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::command_block::CommandBlock;
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::{
     alternate_scroll::AlternateScroll, application_escape_key::ApplicationEscapeKey,
-    decarm::Decarm, decbkm::Decbkm, decckm::Decckm, keypad::KeypadMode, lnm::Lnm,
+    decanm::Decanm, decarm::Decarm, decbkm::Decbkm, decckm::Decckm, keypad::KeypadMode, lnm::Lnm,
     meta_sends_escape::MetaSendsEscape, mouse::MouseEncoding, mouse::MouseTrack,
     rl_bracket::RlBracket, s8c1t::S8c1t,
 };
@@ -78,6 +110,7 @@ struct SnapshotModeFields {
     repeat_keys: Decarm,
     cursor_key_app_mode: Decckm,
     keypad_app_mode: KeypadMode,
+    vt52_mode: Decanm,
     skip_draw: bool,
     modify_other_keys: u8,
     application_escape_key: ApplicationEscapeKey,
@@ -236,6 +269,15 @@ pub struct TerminalEmulator {
     /// cap, while the blocks change only on OSC 133 events and pruning. While
     /// the generation is unchanged the same `Arc` is handed out again.
     command_blocks_cache: Option<(CommandBlocksGeneration, Arc<[CommandBlock]>)>,
+    /// The `Arc<[ResolvedPlacement]>` handed to the last snapshot as
+    /// `image_placements`, with the key it was built for. See
+    /// [`ImagePlacementsCache`].
+    ///
+    /// Resolving and filtering the placements allocates, while they change only
+    /// when an image is put, moved or deleted, so an idle terminal reuses the
+    /// list. One slot, as the active screen is the only one a snapshot shows;
+    /// a screen switch changes the generation and so rebuilds it.
+    image_placements_cache: Option<ImagePlacementsCache>,
     /// The flatten cache for the buffer that is **not** currently active.
     ///
     /// On a primary↔alternate switch we cannot reuse the active
@@ -249,14 +291,13 @@ pub struct TerminalEmulator {
     /// byte-identical primary rows no longer forces a full-flatten redraw.
     ///
     /// `previous_visible_snap` always holds the cache for the buffer identified
-    /// by `previous_was_alternate`; this field holds the other one.
+    /// by `previous_screen`; this field holds the other one.
     stashed_visible_snap_other_buffer: VisibleSnap,
-    /// Whether the previous snapshot was taken while in the alternate screen
-    /// buffer.  Used to detect primary↔alternate transitions and swap
+    /// The screen the previous snapshot was taken on.  Used to detect primary↔alternate transitions and swap
     /// `previous_visible_snap` with `stashed_visible_snap_other_buffer` so the
     /// wrong buffer's content is never reused across a switch, while the
     /// correct same-buffer baseline is preserved for change detection.
-    previous_was_alternate: bool,
+    previous_screen: BufferType,
     /// Scroll offset requested by the GUI (rows from the bottom, 0 = live).
     ///
     /// Updated when an `InputEvent::ScrollOffset(n)` is received.  Reset to 0
@@ -329,8 +370,9 @@ impl TerminalEmulator {
             write_tx,
             previous_visible_snap: None,
             command_blocks_cache: None,
+            image_placements_cache: None,
             stashed_visible_snap_other_buffer: None,
-            previous_was_alternate: false,
+            previous_screen: BufferType::Primary,
             requested_scroll_offset: 0,
             extra_flatten_rows: 0,
             previous_effective_scroll_offset: 0,
@@ -366,8 +408,9 @@ impl TerminalEmulator {
             write_tx,
             previous_visible_snap: None,
             command_blocks_cache: None,
+            image_placements_cache: None,
             stashed_visible_snap_other_buffer: None,
-            previous_was_alternate: false,
+            previous_screen: BufferType::Primary,
             requested_scroll_offset: 0,
             extra_flatten_rows: 0,
             previous_effective_scroll_offset: 0,
@@ -384,10 +427,13 @@ impl TerminalEmulator {
     /// `scrollback_limit` overrides the default scrollback history size when
     /// `Some(n)` is provided.  `None` keeps the compiled-in default (10000).
     ///
-    /// `spawn_env` carries the pane's own spawn settings (working directory,
-    /// extra environment, shell override, shell integration, resolved `TERM`);
-    /// see [`PaneSpawnEnv`].  Its `term` is set on the child's environment and
-    /// reported by XTGETTCAP `TN`, so the two cannot disagree.
+    /// `spawn_env` carries the pane's own spawn settings (what to run, working
+    /// directory, extra environment, shell override, shell integration,
+    /// resolved `TERM`); see [`PaneSpawnEnv`].  `args` supplies only `--shell`:
+    /// the command line's positional command is not read here, so a command
+    /// runs only in the panes whose `program` is a command.  The spawn
+    /// environment's `term` is set on the child's environment and reported by
+    /// XTGETTCAP `TN`, so the two cannot disagree.
     ///
     /// # Errors
     ///
@@ -399,6 +445,7 @@ impl TerminalEmulator {
         spawn_env: PaneSpawnEnv<'_>,
     ) -> Result<(Self, Receiver<PtyRead>), InterfaceError> {
         let PaneSpawnEnv {
+            program,
             cwd,
             extra_env,
             shell_override,
@@ -421,26 +468,11 @@ impl TerminalEmulator {
         let pending_resize = Arc::new(arc_swap::ArcSwapOption::const_empty());
         let (pty_tx, pty_rx) = unbounded();
 
-        // Derive the command tuple from the positional `command` arg.
-        // If `command` is non-empty, it takes precedence over `--shell`.
-        let command = if args.command.is_empty() {
-            None
-        } else {
-            let mut iter = args.command.iter().cloned();
-            // SAFETY: we just checked `is_empty()` above; first element exists.
-            let prog = iter.next().unwrap_or_default();
-            Some((prog, iter.collect()))
-        };
-
-        // When a positional command is specified, shell is ignored.
-        // A layout-level shell_override takes precedence over args.shell.
-        let shell = if command.is_some() {
-            None
-        } else {
-            shell_override
-                .map(ToOwned::to_owned)
-                .or_else(|| args.shell.clone())
-        };
+        // A command runs only when the caller's `program` is one; the shell
+        // chain (pane override, then `--shell`) applies otherwise.  The
+        // command line's own positional command is the caller's concern.
+        let ResolvedProgram { command, shell } =
+            program.resolve(shell_override, args.shell.as_deref());
 
         let io = FreminalPtyInputOutput::new(
             read_rx,
@@ -463,17 +495,22 @@ impl TerminalEmulator {
             pane_id,
         )?;
 
+        // The model starts at the size the child was spawned with, so the
+        // first snapshot and the first size query agree with the kernel's
+        // window size instead of the default grid.
+        //
+        // The handler answers queries through the bounded `reply_tx`.  The
+        // state's own `write_tx` carries user input (`TerminalState::write`,
+        // focus events), so it stays on the unbounded user channel: a full
+        // reply queue must never block or drop a keystroke.
+        let mut internal = TerminalState::with_size(reply_tx, scrollback_limit, &initial_size);
+
         send_or_log!(
             write_tx,
             PtyWrite::Resize(initial_size),
             "Failed to send resize to pty"
         );
 
-        // The handler answers queries through the bounded `reply_tx`.  The
-        // state's own `write_tx` carries user input (`TerminalState::write`,
-        // focus events), so it stays on the unbounded user channel: a full
-        // reply queue must never block or drop a keystroke.
-        let mut internal = TerminalState::new(reply_tx, scrollback_limit);
         internal.write_tx = write_tx.clone();
         internal.handler.set_control_tx(write_tx.clone());
         internal.handler.set_reply_budget(queued_reply_bytes);
@@ -487,8 +524,9 @@ impl TerminalEmulator {
             write_tx,
             previous_visible_snap: None,
             command_blocks_cache: None,
+            image_placements_cache: None,
             stashed_visible_snap_other_buffer: None,
-            previous_was_alternate: false,
+            previous_screen: BufferType::Primary,
             requested_scroll_offset: 0,
             extra_flatten_rows: 0,
             previous_effective_scroll_offset: 0,
@@ -502,22 +540,22 @@ impl TerminalEmulator {
 
     /// Return the child-exit receiver from the PTY I/O layer.
     ///
-    /// Returns `Some(Receiver<()>)` in normal mode (where a real PTY child
+    /// Returns `Some(Receiver<ChildExitStatus>)` in normal mode (where a real PTY child
     /// process exists) or `None` in headless/benchmark/playback mode.
     ///
     /// Used by `main.rs` to add a third arm to the `select!` loop so the
     /// consumer thread can detect child exit on platforms (Windows) where the
     /// PTY read pipe does not close when the child exits.
     #[must_use]
-    pub fn child_exit_rx(&self) -> Option<crossbeam_channel::Receiver<()>> {
+    pub fn child_exit_rx(&self) -> Option<crossbeam_channel::Receiver<crate::io::ChildExitStatus>> {
         self.pty_io.as_ref().map(|io| io.child_exit_rx.clone())
     }
 
     /// Extract text from the full buffer for a selection range.
     ///
     /// Rows are stable logical [`RowNumber`]s and columns are 0-indexed.
-    /// When `is_block` is `true` the same `start_col`..=`end_col` column range
-    /// is extracted from every row, producing a rectangular block of text.
+    /// With [`SelectionShape::Block`] the same `start_col`..=`end_col` column
+    /// range is extracted from every row, producing a rectangular block of text.
     /// Delegates to `Buffer::extract_text` or `Buffer::extract_block_text`,
     /// which clamp a start row that has been evicted to the oldest retained row.
     #[must_use]
@@ -527,14 +565,67 @@ impl TerminalEmulator {
         start_col: usize,
         end_row: RowNumber,
         end_col: usize,
-        is_block: bool,
+        shape: SelectionShape,
     ) -> String {
         let buf = self.internal.handler.buffer();
-        if is_block {
-            buf.extract_block_text(start_row, start_col, end_row, end_col)
-        } else {
-            buf.extract_text(start_row, start_col, end_row, end_col)
+        match shape {
+            SelectionShape::Block => buf.extract_block_text(start_row, start_col, end_row, end_col),
+            SelectionShape::Linear => buf.extract_text(start_row, start_col, end_row, end_col),
         }
+    }
+
+    /// Extract text for a selection whose rows are numbered as of the reflow
+    /// generation `reflow`.
+    ///
+    /// A width-changing resize renumbers every row, so a request formed before
+    /// one names different text afterwards. When `reflow` is current this is
+    /// [`Self::extract_selection_text`]. When later reflows are still in the
+    /// log, both corners are carried through each of them in order, and the
+    /// text between the translated corners is extracted. A corner past the
+    /// last row (Select All in a terminal younger than its window is tall)
+    /// stays past the last row and extracts as it did before. If a corner's
+    /// row was evicted before a reflow, or the log no longer reaches back to `reflow` (so the
+    /// request no longer names known text), the result is the empty string.
+    #[must_use]
+    pub fn extract_selection_text_since(
+        &self,
+        reflow: ReflowGeneration,
+        start_row: RowNumber,
+        start_col: usize,
+        end_row: RowNumber,
+        end_col: usize,
+        shape: SelectionShape,
+    ) -> String {
+        match self.internal.handler.reflow_log().since(reflow) {
+            ReflowSince::Current => {
+                self.extract_selection_text(start_row, start_col, end_row, end_col, shape)
+            }
+            ReflowSince::Stages(stages) => {
+                // A corner past the last row (Select All in a young terminal)
+                // stays past the new last row; the extraction clamps it.
+                let carry = |row: RowNumber, col: usize| {
+                    stages.iter().try_fold((row, col), |(row, col), stage| {
+                        match stage.follow_cell(row, col) {
+                            MappedCell::At(row, col) => Some((row, col)),
+                            MappedCell::Gone => None,
+                        }
+                    })
+                };
+                match (carry(start_row, start_col), carry(end_row, end_col)) {
+                    (Some((start_row, start_col)), Some((end_row, end_col))) => {
+                        self.extract_selection_text(start_row, start_col, end_row, end_col, shape)
+                    }
+                    _ => String::new(),
+                }
+            }
+            ReflowSince::Gap => String::new(),
+        }
+    }
+
+    /// The GUI has translated its row anchors through every reflow up to and
+    /// including `generation`: drop those entries from the reflow log.
+    pub fn acknowledge_reflow(&mut self, generation: ReflowGeneration) {
+        self.internal.handler.acknowledge_reflow(generation);
     }
 
     /// Process a chunk of raw PTY bytes.
@@ -690,21 +781,10 @@ impl TerminalEmulator {
         self.extra_flatten_rows = 0;
     }
 
-    /// Write to the terminal
-    ///
-    /// # Errors
-    /// Will error if the terminal cannot be locked
-    pub fn write(&self, to_write: &TerminalInput) -> Result<(), InterfaceError> {
-        self.internal
-            .write(to_write)
-            .map_err(|e| InterfaceError::PtySendFailed(e.to_string()))
-    }
-
     /// Write raw bytes directly to the PTY write channel.
     ///
     /// Used by the PTY consumer thread to forward keyboard input bytes that
-    /// arrived via `InputEvent::Key(bytes)` without re-encoding them through
-    /// `TerminalInput`.
+    /// arrived via `InputEvent::Key(bytes)`, already encoded by the GUI.
     ///
     /// # Errors
     /// Returns an error if the send to the PTY write channel fails.
@@ -777,7 +857,8 @@ impl TerminalEmulator {
     pub fn build_snapshot(&mut self) -> TerminalSnapshot {
         // ── Cheap immutable reads (no &mut borrow of handler needed) ────────
         let (term_width, term_height) = self.internal.handler.win_size();
-        let is_alternate_screen = self.internal.handler.is_alternate_screen();
+        let active_screen = self.internal.handler.buffer().kind();
+        let is_alternate_screen = matches!(active_screen, BufferType::Alternate);
 
         let total_rows = self.internal.handler.buffer().rows().len();
 
@@ -822,12 +903,12 @@ impl TerminalEmulator {
         // baseline (or `None` if we've never rendered it), and the buffer we
         // just left is stashed for when we return. This preserves same-buffer
         // change detection across the switch.
-        if is_alternate_screen != self.previous_was_alternate {
+        if active_screen != self.previous_screen {
             std::mem::swap(
                 &mut self.previous_visible_snap,
                 &mut self.stashed_visible_snap_other_buffer,
             );
-            self.previous_was_alternate = is_alternate_screen;
+            self.previous_screen = active_screen;
         }
 
         // ── Invalidate the snap cache when scroll offset changes ─────────
@@ -889,7 +970,7 @@ impl TerminalEmulator {
         // Only flatten the *visible* rows (plus any fold-requested extra rows
         // above them) — scrollback below the window is not part of the
         // snapshot.
-        let (visible_chars, visible_tags, row_offsets, url_tag_indices) =
+        let (visible_chars, visible_tags, row_offsets, url_tag_indices, visible_widths) =
             self.flatten_visible(any_dirty, scroll_offset, extra_rows);
 
         // ── Remaining cheap reads ────────────────────────────────────────────
@@ -955,10 +1036,6 @@ impl TerminalEmulator {
         let theme = self.internal.handler.theme();
         let resolved_colors = self.internal.handler.resolved_colors();
 
-        // ── Inline image data ────────────────────────────────────────────────
-        let (images, visible_image_placements) =
-            self.collect_visible_images(scroll_offset, extra_rows);
-
         // ── Per-row line-width attributes (DECDWL / DECDHL) ──────────────────
         let visible_line_widths = Arc::new(
             self.internal
@@ -1011,16 +1088,34 @@ impl TerminalEmulator {
         // incremental `visible_as_tchars_and_tags_extended*` path would
         // silently defeat this and every downstream damage optimisation
         // with it.
-        let row_epochs: Arc<[u64]> = Arc::from(
-            self.internal
-                .handler
-                .buffer_mut()
-                .visible_row_epochs(scroll_offset, extra_rows),
+        let row_epochs: Arc<[u64]> = self
+            .internal
+            .handler
+            .buffer_mut()
+            .visible_row_epochs(scroll_offset, extra_rows);
+
+        // ── Inline image data ────────────────────────────────────────────────
+        //
+        // After the row epochs above: the image caches are keyed on them.
+        let (image_placements, image_placeholder_runs) =
+            self.snapshot_image_placements(scroll_offset, extra_rows, &row_epochs);
+        let images = self.collect_visible_images(
+            image_placements.as_deref().unwrap_or(&[]),
+            image_placeholder_runs.as_deref().unwrap_or(&[]),
         );
+
+        // An `Arc` clone of the cluster table's entries. The table is
+        // append-only, so a fresh view resolves every id in `visible_chars`,
+        // including ids carried over unchanged from the previous snapshot.
+        let clusters = self.internal.handler.buffer().clusters().view();
+
+        let (reflow_latest, reflow_log) = self.internal.handler.reflow_snapshot();
 
         TerminalSnapshot {
             visible_chars,
+            visible_widths,
             visible_tags,
+            clusters,
             scroll_offset,
             max_scroll_offset,
             window_extra_rows: extra_rows,
@@ -1028,7 +1123,7 @@ impl TerminalEmulator {
             cursor_pos,
             show_cursor,
             cursor_visual_style,
-            is_alternate_screen,
+            active_screen,
             screen_inversion,
             term_width,
             term_height,
@@ -1045,6 +1140,7 @@ impl TerminalEmulator {
             repeat_keys: mode_fields.repeat_keys,
             cursor_key_app_mode: mode_fields.cursor_key_app_mode,
             keypad_app_mode: mode_fields.keypad_app_mode,
+            vt52_mode: mode_fields.vt52_mode,
             skip_draw: mode_fields.skip_draw,
             modify_other_keys: mode_fields.modify_other_keys,
             application_escape_key: mode_fields.application_escape_key,
@@ -1064,8 +1160,11 @@ impl TerminalEmulator {
             theme,
             resolved_colors,
             images,
-            visible_image_placements,
+            image_placements,
+            image_placeholder_runs,
             visible_line_widths,
+            reflow_latest,
+            reflow_log,
             cursor_color_override: self.internal.handler.cursor_color_override(),
             pointer_shape: self.internal.handler.pointer_shape(),
             progress: self.internal.handler.progress(),
@@ -1093,8 +1192,45 @@ impl TerminalEmulator {
         blocks
     }
 
+    /// The resolved placements intersecting the snapshot window and the
+    /// Unicode placeholder runs of the window, reusing the previous ones when
+    /// the placement generation, the window and the window's row epochs
+    /// (`row_epochs`, from the merge that just produced the snapshot's rows)
+    /// are all unchanged. See [`Self::image_placements_cache`].
+    fn snapshot_image_placements(
+        &mut self,
+        scroll_offset: usize,
+        extra_rows: usize,
+        row_epochs: &Arc<[u64]>,
+    ) -> SnapshotPlacementLists {
+        let buffer = self.internal.handler.buffer();
+        let generation = buffer.placements().generation();
+        let (window_start, window_rows) = buffer.placement_window(scroll_offset, extra_rows);
+        if let Some(cached) = &self.image_placements_cache
+            && cached.generation == generation
+            && cached.window_start == window_start
+            && cached.window_rows == window_rows
+            && (!buffer.has_virtual_placements() || Arc::ptr_eq(&cached.row_epochs, row_epochs))
+        {
+            return (cached.list.clone(), cached.runs.clone());
+        }
+        let list = Some(buffer.placements_in_window(scroll_offset, extra_rows))
+            .filter(|list| !list.is_empty());
+        let runs = Some(buffer.placeholder_runs_in_window(scroll_offset, extra_rows))
+            .filter(|runs| !runs.is_empty());
+        self.image_placements_cache = Some(ImagePlacementsCache {
+            generation,
+            window_start,
+            window_rows,
+            row_epochs: Arc::clone(row_epochs),
+            list: list.clone(),
+            runs: runs.clone(),
+        });
+        (list, runs)
+    }
+
     /// Flatten the visible rows into
-    /// `(chars, tags, row_offsets, url_tag_indices)`, using the
+    /// `(chars, tags, row_offsets, url_tag_indices, widths)`, using the
     /// snapshot-level cache to avoid work when no visible row is dirty.
     ///
     /// The `row_offsets` contains per-row flat-index offsets into the chars vec
@@ -1108,7 +1244,7 @@ impl TerminalEmulator {
     ) -> FlattenResult {
         if any_dirty {
             // At least one visible row is dirty — re-flatten via the cache.
-            let (vc, vt, vr, vu) = self
+            let (vc, vt, vr, vu, vw) = self
                 .internal
                 .handler
                 .buffer_mut()
@@ -1119,10 +1255,16 @@ impl TerminalEmulator {
                 Arc::clone(&vt),
                 Arc::clone(&vr),
                 Arc::clone(&vu),
+                Arc::clone(&vw),
             ));
-            (vc, vt, vr, vu)
-        } else if let Some((prev_chars, prev_tags, prev_row_offsets, prev_url_indices)) =
-            &self.previous_visible_snap
+            (vc, vt, vr, vu, vw)
+        } else if let Some((
+            prev_chars,
+            prev_tags,
+            prev_row_offsets,
+            prev_url_indices,
+            prev_widths,
+        )) = &self.previous_visible_snap
         {
             // No visible row is dirty — reuse cached Arcs (refcount bump only).
             (
@@ -1130,11 +1272,12 @@ impl TerminalEmulator {
                 Arc::clone(prev_tags),
                 Arc::clone(prev_row_offsets),
                 Arc::clone(prev_url_indices),
+                Arc::clone(prev_widths),
             )
         } else {
             // First-ever snapshot and nothing is marked dirty yet (e.g. the
             // buffer was just created).  Flatten once to populate the cache.
-            let (vc, vt, vr, vu) = self
+            let (vc, vt, vr, vu, vw) = self
                 .internal
                 .handler
                 .buffer_mut()
@@ -1144,9 +1287,47 @@ impl TerminalEmulator {
                 Arc::clone(&vt),
                 Arc::clone(&vr),
                 Arc::clone(&vu),
+                Arc::clone(&vw),
             ));
-            (vc, vt, vr, vu)
+            (vc, vt, vr, vu, vw)
         }
+    }
+
+    /// Time remaining until the `?2026` auto-resume timeout fires, so the PTY
+    /// consumer thread can arm its idle deadline for exactly that instant.
+    ///
+    /// The timeout itself is applied only inside [`Self::build_snapshot`]; this
+    /// accessor is read-only and never starts, advances or clears the clock.
+    ///
+    /// Returns `None` when synchronized updates are not suppressing drawing, or
+    /// when the clock has not started yet (it starts in the first snapshot built
+    /// while `DontDraw` is active). Returns `Some(Duration::ZERO)` once the
+    /// timeout has elapsed but the snapshot that applies it has not been built.
+    #[must_use]
+    pub fn time_until_sync_updates_timeout(&self) -> Option<Duration> {
+        if !self.internal.skip_draw_always() {
+            return None;
+        }
+        let entered_at = self.dont_draw_entered_at?;
+        Some(Duration::from_millis(SYNC_UPDATES_TIMEOUT_MS).saturating_sub(entered_at.elapsed()))
+    }
+
+    /// Test support: age both time-driven clocks by `by`, so the `?2026`
+    /// auto-resume and OSC 9;4 progress-staleness paths can be driven without
+    /// sleeping.
+    ///
+    /// Each clock moves only if it has started: the sync-update clock starts in
+    /// the first snapshot built while `DontDraw` is active, and the progress
+    /// clock when an OSC 9;4 report is received. A clock that has not started,
+    /// or that the platform cannot represent `by` earlier, is left untouched.
+    /// Compiled only for this crate's tests and the `test-utils` feature, which
+    /// production builds never enable.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn backdate_time_driven_clocks(&mut self, by: Duration) {
+        self.dont_draw_entered_at = self
+            .dont_draw_entered_at
+            .and_then(|entered_at| entered_at.checked_sub(by));
+        self.internal.handler.backdate_progress_clock(by);
     }
 
     /// Enforce the 200 ms auto-resume timeout for `SynchronizedUpdates::DontDraw`.
@@ -1193,6 +1374,7 @@ impl TerminalEmulator {
             repeat_keys: self.internal.modes.repeat_keys,
             cursor_key_app_mode: self.internal.cursor_key_mode(),
             keypad_app_mode: self.internal.modes.keypad_mode,
+            vt52_mode: self.internal.handler.vt52_mode(),
             skip_draw: self.internal.skip_draw_always(),
             modify_other_keys: self.internal.handler.modify_other_keys_level(),
             application_escape_key: self.internal.handler.application_escape_key(),
@@ -1205,34 +1387,40 @@ impl TerminalEmulator {
         }
     }
 
-    /// Build the image map and placement vector for the visible window.
+    /// Build the image map for the visible window.
     ///
-    /// Returns `(images, placements)` — both wrapped in `Arc` for cheap
-    /// snapshot cloning.  The common case (no images) returns empty containers
-    /// with zero allocation.
-    fn collect_visible_images(&self, scroll_offset: usize, extra_rows: usize) -> VisibleImages {
-        if !self.internal.handler.has_visible_images(scroll_offset) {
-            return (Arc::new(HashMap::new()), Arc::new(Vec::new()));
+    /// The map holds every image an entry of `image_placements` or a run of
+    /// `placeholder_runs` names, as the store's own shared handle: an image is
+    /// never copied, so its frames are shared with the store, and the store
+    /// replaces an edited image rather than changing it, so the snapshot keeps
+    /// the data it was built from.
+    /// `None` when nothing is listed (the common case) or none of the listed
+    /// images is in the store, with zero allocation; the snapshot field is
+    /// `None` exactly when its map is empty.
+    fn collect_visible_images(
+        &self,
+        image_placements: &[ResolvedPlacement],
+        placeholder_runs: &[PlaceholderRun],
+    ) -> Option<Arc<HashMap<u64, Arc<InlineImage>>>> {
+        if placeholder_runs.is_empty() && image_placements.is_empty() {
+            return None;
         }
 
-        let placements = self
-            .internal
-            .handler
-            .visible_image_placements_extended(scroll_offset, extra_rows);
-
-        // Collect only the images actually referenced by a visible cell so the
+        // Collect only the images a listed placement or a run names so the
         // snapshot doesn't grow without bound.
-        let mut img_map: HashMap<u64, InlineImage> = HashMap::new();
-        for placement in placements.iter().flatten() {
-            let id = placement.image_id;
+        let image_store = self.internal.handler.buffer().image_store();
+        let mut img_map: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        let listed_ids = image_placements.iter().map(|p| p.image_id);
+        let run_ids = placeholder_runs.iter().map(|run| run.image_id);
+        for id in listed_ids.chain(run_ids) {
             if let std::collections::hash_map::Entry::Vacant(entry) = img_map.entry(id)
-                && let Some(img) = self.internal.handler.buffer().image_store().get(id)
+                && let Some(img) = image_store.get_shared(id)
             {
-                entry.insert(img.clone());
+                entry.insert(Arc::clone(img));
             }
         }
 
-        (Arc::new(img_map), Arc::new(placements))
+        (!img_map.is_empty()).then(|| Arc::new(img_map))
     }
 }
 
@@ -1266,7 +1454,13 @@ mod tests {
     fn extract_selection_text_empty_buffer() {
         let emu = make_headless();
         // An all-zero range on an empty buffer should return empty or whitespace.
-        let text = emu.extract_selection_text(RowNumber::ZERO, 0, RowNumber::ZERO, 0, false);
+        let text = emu.extract_selection_text(
+            RowNumber::ZERO,
+            0,
+            RowNumber::ZERO,
+            0,
+            SelectionShape::Linear,
+        );
         // We just care that it doesn't panic; the exact content depends on buffer state.
         let _ = text;
     }
@@ -1277,7 +1471,13 @@ mod tests {
         // Write "Hello" into the buffer.
         emu.handle_incoming_data(b"Hello");
         // Extract across row 0 columns 0-4.
-        let text = emu.extract_selection_text(RowNumber::ZERO, 0, RowNumber::ZERO, 4, false);
+        let text = emu.extract_selection_text(
+            RowNumber::ZERO,
+            0,
+            RowNumber::ZERO,
+            4,
+            SelectionShape::Linear,
+        );
         assert!(
             text.contains("Hello"),
             "expected 'Hello' in selection, got: {text:?}"
@@ -1303,7 +1503,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{text:?} is not in the buffer"))
         };
         let (first, last) = (find(&emu, "old 6"), find(&emu, "old 7"));
-        let before = emu.extract_selection_text(first, 0, last, 19, false);
+        let before = emu.extract_selection_text(first, 0, last, 19, SelectionShape::Linear);
         assert_eq!(before, "old 6\nold 7");
 
         // Push at capacity until the base has advanced, with the rows retained.
@@ -1328,11 +1528,12 @@ mod tests {
             "setup: the selected rows must still be retained"
         );
 
-        let after = emu.extract_selection_text(first, 0, last, 19, false);
+        let after = emu.extract_selection_text(first, 0, last, 19, SelectionShape::Linear);
         assert_eq!(after, before, "same logical rows, same copied text");
 
         // A start row that was evicted clamps to the oldest retained row.
-        let clamped = emu.extract_selection_text(RowNumber::ZERO, 4, last, 19, false);
+        let clamped =
+            emu.extract_selection_text(RowNumber::ZERO, 4, last, 19, SelectionShape::Linear);
         assert!(
             !clamped.is_empty() && clamped.ends_with("old 7"),
             "evicted start must clamp, not drop the copy: {clamped:?}"
@@ -1345,7 +1546,13 @@ mod tests {
         // Write two lines.
         emu.handle_incoming_data(b"AB\r\nCD");
         // Block selection on column 0 only, rows 0-1.
-        let text = emu.extract_selection_text(RowNumber::ZERO, 0, RowNumber::new(1), 0, true);
+        let text = emu.extract_selection_text(
+            RowNumber::ZERO,
+            0,
+            RowNumber::new(1),
+            0,
+            SelectionShape::Block,
+        );
         // Block should give us column 0 from each row.
         let _ = text; // Content may vary; just verify no panic.
     }
@@ -1461,6 +1668,125 @@ mod tests {
 
         emu.handle_incoming_data(b"\x1bc");
         assert_eq!(emu.build_snapshot().s8c1t, S8c1t::SevenBit);
+    }
+
+    // ── build_snapshot: DECANM ────────────────────────────────────────────────
+
+    #[test]
+    fn build_snapshot_vt52_mode_follows_decanm() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        assert_eq!(emu.build_snapshot().vt52_mode, Decanm::Ansi);
+
+        emu.handle_incoming_data(b"\x1b[?2l");
+        assert_eq!(emu.build_snapshot().vt52_mode, Decanm::Vt52);
+
+        emu.handle_incoming_data(b"\x1b<");
+        assert_eq!(emu.build_snapshot().vt52_mode, Decanm::Ansi);
+    }
+
+    // ── time_until_sync_updates_timeout ───────────────────────────────────────
+
+    /// Pretend `DontDraw` was first observed `age` ago, instead of sleeping.
+    fn backdate_sync_clock(emu: &mut TerminalEmulator, age: Duration) {
+        emu.dont_draw_entered_at = Some(
+            Instant::now()
+                .checked_sub(age)
+                .expect("backdated instant must not underflow"),
+        );
+    }
+
+    #[test]
+    fn sync_timeout_accessor_is_none_outside_dont_draw() {
+        let mut emu = make_headless();
+        assert_eq!(emu.time_until_sync_updates_timeout(), None);
+
+        // A snapshot built in the default Draw mode starts no clock.
+        let _ = emu.build_snapshot();
+        assert_eq!(emu.time_until_sync_updates_timeout(), None);
+    }
+
+    #[test]
+    fn sync_timeout_accessor_is_none_until_the_first_snapshot_starts_the_clock() {
+        let mut emu = make_headless();
+        emu.handle_incoming_data(b"\x1b[?2026h");
+
+        // DontDraw is set but no snapshot has been built, so the timeout has no
+        // start instant yet and the accessor must not invent one.
+        assert_eq!(emu.time_until_sync_updates_timeout(), None);
+
+        let _ = emu.build_snapshot();
+        let remaining = emu
+            .time_until_sync_updates_timeout()
+            .expect("the first DontDraw snapshot starts the clock");
+        assert!(
+            remaining <= Duration::from_millis(SYNC_UPDATES_TIMEOUT_MS),
+            "remaining time must not exceed the full timeout"
+        );
+        assert!(
+            remaining > Duration::ZERO,
+            "a fresh clock must not already be expired"
+        );
+    }
+
+    #[test]
+    fn sync_timeout_accessor_reports_the_time_left_inside_dont_draw() {
+        let mut emu = make_headless();
+        emu.handle_incoming_data(b"\x1b[?2026h");
+        let _ = emu.build_snapshot();
+
+        backdate_sync_clock(&mut emu, Duration::from_millis(120));
+        let remaining = emu
+            .time_until_sync_updates_timeout()
+            .expect("DontDraw with a running clock has a remaining time");
+        // At least 120 ms have elapsed, so at most 80 ms remain.
+        assert!(
+            remaining <= Duration::from_millis(80),
+            "remaining time must shrink as the clock ages, got {remaining:?}"
+        );
+        assert!(
+            remaining > Duration::ZERO,
+            "120 ms is inside the 200 ms window"
+        );
+    }
+
+    #[test]
+    fn sync_timeout_accessor_is_zero_once_expired_and_none_after_the_reset() {
+        let mut emu = make_headless();
+        emu.handle_incoming_data(b"\x1b[?2026h");
+        assert!(
+            emu.build_snapshot().skip_draw,
+            "DontDraw suppresses drawing"
+        );
+
+        backdate_sync_clock(
+            &mut emu,
+            Duration::from_millis(SYNC_UPDATES_TIMEOUT_MS) + Duration::from_secs(1),
+        );
+        assert_eq!(
+            emu.time_until_sync_updates_timeout(),
+            Some(Duration::ZERO),
+            "an elapsed deadline saturates to ZERO until a snapshot applies it"
+        );
+
+        // The accessor is read-only: asking did not apply the timeout.
+        assert!(emu.internal.skip_draw_always());
+
+        let snap = emu.build_snapshot();
+        assert!(!snap.skip_draw, "the snapshot applies the timeout");
+        assert_eq!(emu.time_until_sync_updates_timeout(), None);
+    }
+
+    #[test]
+    fn sync_timeout_accessor_is_none_after_the_program_resets_the_mode() {
+        let mut emu = make_headless();
+        emu.handle_incoming_data(b"\x1b[?2026h");
+        let _ = emu.build_snapshot();
+        assert!(emu.time_until_sync_updates_timeout().is_some());
+
+        // The mode flips back before the next snapshot clears the clock; the
+        // stale start instant must not be reported as a pending deadline.
+        emu.handle_incoming_data(b"\x1b[?2026l");
+        assert_eq!(emu.time_until_sync_updates_timeout(), None);
     }
 
     // ── build_snapshot: cache invalidation ────────────────────────────────────
@@ -1751,36 +2077,57 @@ mod tests {
         }
     }
 
-    // ── write (TerminalInput) ────────────────────────────────────────────────
+    // ── key encoding under the modes the terminal publishes ─────────────────
 
-    #[test]
-    fn write_terminal_input_sends_bytes() {
-        let (emu, rx) = TerminalEmulator::new_headless(None);
-        while rx.try_recv().is_ok() {}
+    /// The bytes `key` encodes to under the modes `emu` publishes now.
+    fn encoded_under_published_modes(
+        emu: &mut TerminalEmulator,
+        key: &crate::input::KeyEvent,
+    ) -> Vec<u8> {
+        let modes = crate::input::EncodeModes::from_snapshot(&emu.build_snapshot());
+        match key.encode(&modes) {
+            TerminalInputPayload::Single(byte) => vec![byte],
+            TerminalInputPayload::Many(bytes) => bytes.to_vec(),
+            TerminalInputPayload::Owned(bytes) => bytes,
+        }
+    }
 
-        emu.write(&TerminalInput::Ascii(b'A')).unwrap();
-
-        match rx.try_recv() {
-            Ok(PtyWrite::Write(bytes)) => {
-                assert_eq!(bytes, b"A");
-            }
-            other => panic!("expected PtyWrite::Write with 'A', got: {other:?}"),
+    fn plain_press(key: crate::input::FunctionalKey) -> crate::input::KeyEvent {
+        crate::input::KeyEvent {
+            key: crate::input::KeyId::Functional(key),
+            mods: KeyModifiers::NONE,
+            event: crate::input::KeyEventType::Press,
+            text: None,
         }
     }
 
     #[test]
-    fn write_enter_sends_carriage_return() {
-        let (emu, rx) = TerminalEmulator::new_headless(None);
-        while rx.try_recv().is_ok() {}
+    fn cursor_key_encoding_follows_decckm_and_s8c1t_set_through_the_stream() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let up = plain_press(crate::input::FunctionalKey::Up);
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x1b[A");
 
-        emu.write(&TerminalInput::Enter).unwrap();
+        emu.handle_incoming_data(b"\x1b G");
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x9bA");
 
-        match rx.try_recv() {
-            Ok(PtyWrite::Write(bytes)) => {
-                assert!(!bytes.is_empty(), "Enter should produce non-empty bytes");
-            }
-            other => panic!("expected PtyWrite::Write for Enter, got: {other:?}"),
-        }
+        emu.handle_incoming_data(b"\x1b[?1h");
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x8fA");
+
+        emu.handle_incoming_data(b"\x1b F");
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x1bOA");
+    }
+
+    #[test]
+    fn enter_encoding_follows_lnm_set_through_the_stream() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let enter = plain_press(crate::input::FunctionalKey::Enter);
+        assert_eq!(encoded_under_published_modes(&mut emu, &enter), b"\r");
+
+        emu.handle_incoming_data(b"\x1b[20h");
+        assert_eq!(encoded_under_published_modes(&mut emu, &enter), b"\r\n");
+
+        emu.handle_incoming_data(b"\x1b[20l");
+        assert_eq!(encoded_under_published_modes(&mut emu, &enter), b"\r");
     }
 
     // ── echo_off_atomic ────────────────────────────────────────────────────────
@@ -1820,7 +2167,7 @@ mod tests {
         // Enter alternate screen via DECSET ?1049
         emu.handle_incoming_data(b"\x1b[?1049h");
         let snap2 = emu.build_snapshot();
-        assert!(snap2.is_alternate_screen);
+        assert_eq!(snap2.active_screen, BufferType::Alternate);
         assert_eq!(snap2.scroll_offset, 0);
         assert_eq!(snap2.max_scroll_offset, 0);
     }
@@ -1852,17 +2199,17 @@ mod tests {
         emu.handle_incoming_data(b"\x1b[?1049h");
         emu.handle_incoming_data(b"ALT");
         let first_alt = emu.build_snapshot();
-        assert!(first_alt.is_alternate_screen);
+        assert_eq!(first_alt.active_screen, BufferType::Alternate);
         assert!(visible_text(&first_alt).contains("ALT"));
 
         emu.handle_incoming_data(b"\x1b[?1049l");
         let back = emu.build_snapshot();
-        assert!(!back.is_alternate_screen);
+        assert_eq!(back.active_screen, BufferType::Primary);
         assert_eq!(visible_text(&back), "primary", "primary text intact");
 
         emu.handle_incoming_data(b"\x1b[?1049h");
         let second_alt = emu.build_snapshot();
-        assert!(second_alt.is_alternate_screen);
+        assert_eq!(second_alt.active_screen, BufferType::Alternate);
         assert_eq!(
             visible_text(&second_alt),
             "",
@@ -1872,7 +2219,7 @@ mod tests {
 
         emu.handle_incoming_data(b"\x1b[?1049l");
         let primary_again = emu.build_snapshot();
-        assert!(!primary_again.is_alternate_screen);
+        assert_eq!(primary_again.active_screen, BufferType::Primary);
         assert_eq!(visible_text(&primary_again), "primary");
     }
 
@@ -1921,7 +2268,7 @@ mod tests {
         emu.handle_incoming_data(b"\x1b[?1049h");
         emu.handle_incoming_data(b"alt screen stuff");
         let alt_snap = emu.build_snapshot();
-        assert!(alt_snap.is_alternate_screen);
+        assert_eq!(alt_snap.active_screen, BufferType::Alternate);
 
         // Leave the alternate screen — `switch_to_primary` restores the primary
         // rows exactly as they were. The restored content is byte-identical to
@@ -1930,8 +2277,9 @@ mod tests {
         // the now-deleted sticky `content_changed` bool instead).
         emu.handle_incoming_data(b"\x1b[?1049l");
         let returned = emu.build_snapshot();
-        assert!(
-            !returned.is_alternate_screen,
+        assert_eq!(
+            returned.active_screen,
+            BufferType::Primary,
             "should be back on the primary screen"
         );
         assert!(
@@ -1998,8 +2346,9 @@ mod tests {
         let _ = emu.build_snapshot();
         emu.handle_incoming_data(b"\x1b[?1049l");
         let returned_once = emu.build_snapshot();
-        assert!(
-            !returned_once.is_alternate_screen,
+        assert_eq!(
+            returned_once.active_screen,
+            BufferType::Primary,
             "back on primary after first excursion"
         );
         assert_ne!(
@@ -2016,8 +2365,9 @@ mod tests {
         let _ = emu.build_snapshot();
         emu.handle_incoming_data(b"\x1b[?1049l");
         let returned_twice = emu.build_snapshot();
-        assert!(
-            !returned_twice.is_alternate_screen,
+        assert_eq!(
+            returned_twice.active_screen,
+            BufferType::Primary,
             "back on primary after second excursion"
         );
         assert_ne!(
@@ -2121,7 +2471,48 @@ mod tests {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         emu.handle_incoming_data(b"plain text");
         let snap = emu.build_snapshot();
-        assert!(snap.images.is_empty(), "no images in plain text buffer");
+        assert!(snap.images().is_empty(), "no images in plain text buffer");
+    }
+
+    #[test]
+    fn image_free_snapshot_has_none_for_all_three_image_fields() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"plain text");
+        // The first snapshot builds the cache, the second serves from it.
+        for snap in [emu.build_snapshot(), emu.build_snapshot()] {
+            assert!(snap.images.is_none());
+            assert!(snap.image_placements.is_none());
+            assert!(snap.image_placeholder_runs.is_none());
+            assert_eq!(snap.images().len(), 0);
+            assert_eq!(snap.image_placements().len(), 0);
+            assert_eq!(snap.image_placeholder_runs().len(), 0);
+        }
+    }
+
+    #[test]
+    fn image_snapshot_has_some_for_all_three_image_fields_it_uses() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        send_kitty_pixel(&mut emu, "a=T,i=5");
+        let snap = emu.build_snapshot();
+        assert!(snap.images.is_some());
+        assert!(snap.image_placements.is_some());
+        assert!(
+            snap.image_placeholder_runs.is_none(),
+            "no virtual placement, so no runs"
+        );
+        assert_eq!(snap.image_placements().len(), 1);
+    }
+
+    #[test]
+    fn unchanged_terminal_with_a_placement_reuses_the_placement_list() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        send_kitty_pixel(&mut emu, "a=T,i=5");
+        let first = emu.build_snapshot();
+        let second = emu.build_snapshot();
+        assert!(Arc::ptr_eq(
+            first.image_placements.as_ref().expect("placed image"),
+            second.image_placements.as_ref().expect("placed image"),
+        ));
     }
 
     #[test]
@@ -2139,8 +2530,115 @@ mod tests {
         // Note: The actual rendering may or may not produce placements
         // depending on whether the image was successfully decoded and placed.
         // We primarily verify the code path doesn't panic.
-        let _ = snap.images;
-        let _ = snap.visible_image_placements;
+        let _ = snap.images();
+    }
+
+    // ── snapshot image sharing ──────────────────────────────────────────────
+
+    /// Send one kitty graphics command carrying a single transparent RGBA
+    /// pixel (`AAAAAA==` is four zero bytes in base64).
+    fn send_kitty_pixel(emu: &mut TerminalEmulator, control: &str) {
+        let command = format!("\x1b_G{control},f=32,s=1,v=1;AAAAAA==\x1b\\");
+        emu.handle_incoming_data(command.as_bytes());
+    }
+
+    /// The store's shared handle for image `id`.
+    fn stored_image(emu: &TerminalEmulator, id: u64) -> Arc<InlineImage> {
+        Arc::clone(
+            emu.internal
+                .handler
+                .buffer()
+                .image_store()
+                .get_shared(id)
+                .expect("the image is stored"),
+        )
+    }
+
+    #[test]
+    fn snapshot_images_are_the_stores_own_arcs() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        send_kitty_pixel(&mut emu, "a=T,i=5");
+
+        let first = emu.build_snapshot();
+        let stored = stored_image(&emu, 5);
+        assert!(
+            Arc::ptr_eq(&stored, &first.images()[&5]),
+            "the snapshot shares the store's image, not a copy"
+        );
+
+        // Nothing changed, so a second snapshot shares the same image too.
+        let second = emu.build_snapshot();
+        assert!(Arc::ptr_eq(&first.images()[&5], &second.images()[&5]));
+    }
+
+    #[test]
+    fn image_pixels_are_one_exact_allocation_shared_with_the_snapshot() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        send_kitty_pixel(&mut emu, "a=T,i=5");
+
+        let stored = stored_image(&emu, 5);
+        // One RGBA pixel: width x height x 4 bytes, exactly.
+        assert_eq!(stored.pixels.len(), 4);
+        assert_eq!(
+            stored.pixels.len(),
+            usize::try_from(stored.width_px * stored.height_px * 4).unwrap()
+        );
+
+        let snap = emu.build_snapshot();
+        let shared = &snap.images()[&5];
+        assert!(
+            std::ptr::eq(stored.pixels.as_ptr(), shared.pixels.as_ptr()),
+            "the snapshot reads the very pixel buffer the store holds"
+        );
+        assert!(Arc::ptr_eq(&stored.pixels, &shared.pixels));
+    }
+
+    #[test]
+    fn a_frame_edit_after_a_snapshot_does_not_change_that_snapshot() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        send_kitty_pixel(&mut emu, "a=T,i=5");
+        let before = emu.build_snapshot();
+        assert!(before.images()[&5].frames.is_empty());
+
+        // Adding a frame edits the stored image.
+        send_kitty_pixel(&mut emu, "a=f,i=5");
+        let after = emu.build_snapshot();
+
+        assert!(
+            before.images()[&5].frames.is_empty(),
+            "the earlier snapshot keeps the data it was built from"
+        );
+        assert_eq!(
+            after.images()[&5].frames.len(),
+            1,
+            "the next one sees the edit"
+        );
+        assert!(!Arc::ptr_eq(&before.images()[&5], &after.images()[&5]));
+    }
+
+    #[test]
+    fn putting_a_stored_image_does_not_replace_it() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        send_kitty_pixel(&mut emu, "a=t,i=5");
+        let before = stored_image(&emu, 5);
+        let animation_bytes = emu
+            .internal
+            .handler
+            .buffer()
+            .image_store()
+            .animation_bytes();
+        let images = emu.internal.handler.buffer().image_store().len();
+
+        emu.handle_incoming_data(b"\x1b_Ga=p,i=5\x1b\\");
+
+        let buffer = emu.internal.handler.buffer();
+        assert_eq!(buffer.placements().len(), 1, "the put placed the image");
+        assert!(
+            Arc::ptr_eq(&before, buffer.image_store().get_shared(5).unwrap()),
+            "a=p places the stored image without storing it again"
+        );
+        assert_eq!(buffer.image_store().animation_bytes(), animation_bytes);
+        assert_eq!(buffer.image_store().len(), images);
     }
 
     // ── build_snapshot: blink detection ──────────────────────────────────────
@@ -2206,6 +2704,53 @@ mod tests {
         // Headless defaults are 100x100
         assert!(w > 0);
         assert!(h > 0);
+    }
+
+    // ── spawn size ───────────────────────────────────────────────────────────
+
+    /// `TerminalEmulator::new` builds its model at the size it spawns the child
+    /// with, through a real PTY spawn: the first snapshot reports the spawn
+    /// grid rather than the default one.  The cell size the state derives from
+    /// the spawn size is covered by the `TerminalState::with_size` tests; the
+    /// reply channel here belongs to the PTY writer thread, so it cannot be
+    /// read back.
+    #[cfg(unix)]
+    #[test]
+    fn new_starts_the_model_at_the_spawn_size() {
+        let initial_size = FreminalTerminalSize {
+            width: 132,
+            height: 43,
+            pixel_width: 132 * 7,
+            pixel_height: 43 * 15,
+        };
+        let command = [
+            String::from("/bin/sh"),
+            String::from("-c"),
+            String::from(":"),
+        ];
+        let term = freminal_common::term_name::TermName::default();
+        let cwd = std::env::temp_dir();
+        let spawn_env = PaneSpawnEnv {
+            program: crate::io::PaneProgram::Command(&command),
+            cwd: Some(&cwd),
+            extra_env: None,
+            shell_override: None,
+            term_program: crate::io::TermProgramEnv::Omit,
+            sudo_terminfo: crate::io::SudoTerminfo::Unchanged,
+            term: &term,
+        };
+
+        let (mut emu, _pty_rx) =
+            TerminalEmulator::new(&Args::default(), None, initial_size, 0, spawn_env)
+                .expect("spawn a PTY child");
+
+        assert_eq!(emu.win_size(), (132, 43));
+        let snapshot = emu.build_snapshot();
+        assert_eq!(
+            (snapshot.term_width, snapshot.term_height),
+            (132, 43),
+            "the first snapshot must carry the spawn grid, not the default one"
+        );
     }
 
     // ── scrollback limit ─────────────────────────────────────────────────────
@@ -2519,5 +3064,213 @@ mod tests {
             snap.command_blocks.is_empty(),
             "plain FTCS markers without freminal=1 must not produce command blocks"
         );
+    }
+
+    /// A grapheme of 15 or 16 bytes is a `Cluster` cell; the snapshot carries
+    /// a view that resolves it, on the dirty and the clean path alike, and an
+    /// older snapshot's view never sees entries added after it was taken.
+    #[test]
+    fn build_snapshot_view_resolves_cluster_cells() {
+        use freminal_common::buffer_states::{cluster_table::ClusterLookup, tchar::TChar};
+
+        let first = "a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let second = "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        assert_eq!(first.len(), 15);
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(format!("x{first}y").as_bytes());
+
+        let snap = emu.build_snapshot();
+        let ids: Vec<_> = snap
+            .visible_chars
+            .iter()
+            .filter_map(|c| match c {
+                TChar::Cluster(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 1, "one Cluster cell in the window");
+        assert_eq!(snap.clusters.cluster_str(ids[0]), Some(first));
+
+        // Nothing changed: the clean path reuses the chars and still resolves.
+        let idle = emu.build_snapshot();
+        assert!(Arc::ptr_eq(&snap.visible_chars, &idle.visible_chars));
+        assert_eq!(idle.clusters.cluster_str(ids[0]), Some(first));
+
+        // A later cluster is not visible through the older snapshot's view.
+        emu.handle_incoming_data(format!("\r\n{second}").as_bytes());
+        let later = emu.build_snapshot();
+        let new_id = later
+            .visible_chars
+            .iter()
+            .find_map(|c| match c {
+                TChar::Cluster(id) if *id != ids[0] => Some(*id),
+                _ => None,
+            })
+            .expect("the second cluster is in the window");
+        assert_eq!(later.clusters.cluster_str(new_id), Some(second));
+        assert_eq!(later.clusters.cluster_str(ids[0]), Some(first));
+        assert_eq!(snap.clusters.cluster_str(new_id), None);
+    }
+
+    /// RIS clears the screen but not the cluster table: a cluster written
+    /// afterwards gets a new id, so no id from before the reset can alias it,
+    /// and a snapshot taken before the reset keeps resolving its own cells.
+    #[test]
+    fn ris_does_not_let_a_new_cluster_alias_an_old_id() {
+        use freminal_common::buffer_states::{cluster_table::ClusterLookup, tchar::TChar};
+
+        let before = "a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let after = "o\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(before.as_bytes());
+        let old = emu.build_snapshot();
+        let old_id = old
+            .visible_chars
+            .iter()
+            .find_map(|c| match c {
+                TChar::Cluster(id) => Some(*id),
+                _ => None,
+            })
+            .expect("a Cluster cell before RIS");
+
+        emu.handle_incoming_data(b"\x1bc");
+        emu.handle_incoming_data(after.as_bytes());
+        let new = emu.build_snapshot();
+        let new_id = new
+            .visible_chars
+            .iter()
+            .find_map(|c| match c {
+                TChar::Cluster(id) => Some(*id),
+                _ => None,
+            })
+            .expect("a Cluster cell after RIS");
+
+        assert_ne!(old_id, new_id);
+        assert_eq!(new.clusters.cluster_str(new_id), Some(after));
+        assert_eq!(new.clusters.cluster_str(old_id), Some(before));
+        assert_eq!(old.clusters.cluster_str(old_id), Some(before));
+    }
+
+    // ── Unicode placeholder runs ─────────────────────────────────────────────
+
+    /// A headless emulator with image 42 transmitted (not displayed), and a
+    /// virtual placement of it 2 columns by 1 row registered.
+    fn emulator_with_virtual_placement() -> (
+        TerminalEmulator,
+        crossbeam_channel::Receiver<freminal_common::pty_write::PtyWrite>,
+    ) {
+        let (mut emu, rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        emu.handle_incoming_data(b"\x1b_Ga=t,f=24,s=1,v=1,i=42,q=2;AAAA\x1b\\");
+        let _ = emu
+            .internal
+            .handler
+            .buffer_mut()
+            .register_virtual_placement(
+                freminal_buffer::placement_store::PlacementKey {
+                    image_id: 42,
+                    placement_id: 0,
+                },
+                freminal_buffer::placement_store::PlacementSize {
+                    cols: 2,
+                    rows: 1,
+                    mode: freminal_buffer::image_store::ImageSizeMode::ExplicitCells,
+                },
+                0,
+            );
+        (emu, rx)
+    }
+
+    /// Write one placeholder cell of image 42 at `(row, col)`, with `marks`
+    /// after the placeholder character, straight into the buffer as text.
+    fn put_placeholder(emu: &mut TerminalEmulator, (row, col): (usize, usize), marks: &str) {
+        use freminal_common::buffer_states::{
+            cell_width::CellWidth, unicode_cells::Cluster as TextCluster,
+        };
+        let buffer = emu.internal.handler.buffer_mut();
+        buffer.set_cursor_pos(Some(col), Some(row));
+        let mut tag = FormatTag::default();
+        tag.colors.color = freminal_common::colors::TerminalColor::PaletteIndex(42);
+        buffer.set_format(tag);
+        let text = format!("\u{10EEEE}{marks}");
+        let text = TChar::from_cluster(&text, buffer.clusters_mut());
+        buffer.insert_clusters(&[TextCluster {
+            text,
+            width: CellWidth::Single,
+        }]);
+    }
+
+    #[test]
+    fn snapshot_carries_placeholder_runs_and_their_image() {
+        let (mut emu, _rx) = emulator_with_virtual_placement();
+        put_placeholder(&mut emu, (1, 3), "\u{0305}");
+        put_placeholder(&mut emu, (1, 4), "");
+
+        let snap = emu.build_snapshot();
+
+        assert_eq!(snap.image_placeholder_runs().len(), 1);
+        let run = snap.image_placeholder_runs()[0];
+        assert_eq!(
+            (
+                run.image_id,
+                run.origin_col,
+                run.len,
+                run.tile_row,
+                run.tile_col
+            ),
+            (42, 3, 2, 0, 0)
+        );
+        assert_eq!(run.virtual_size, (2, 1));
+        assert!(
+            snap.images().contains_key(&42),
+            "the image a run names is in the snapshot's image map"
+        );
+    }
+
+    #[test]
+    fn snapshot_placeholder_runs_are_shared_until_the_text_changes() {
+        let (mut emu, _rx) = emulator_with_virtual_placement();
+        put_placeholder(&mut emu, (1, 3), "\u{0305}");
+        put_placeholder(&mut emu, (1, 4), "");
+        let first = emu.build_snapshot();
+        let second = emu.build_snapshot();
+        assert!(
+            Arc::ptr_eq(
+                first.image_placeholder_runs.as_ref().expect("has runs"),
+                second.image_placeholder_runs.as_ref().expect("has runs"),
+            ),
+            "an idle terminal hands out the same runs"
+        );
+
+        // Only the text changes: the placement store does not move.
+        let generation = emu.internal.handler.buffer().placements().generation();
+        emu.handle_incoming_data(b"\x1b[2;5Hx");
+        assert_eq!(
+            emu.internal.handler.buffer().placements().generation(),
+            generation,
+            "plain text leaves the placement store alone"
+        );
+        let third = emu.build_snapshot();
+
+        assert_eq!(
+            third
+                .image_placeholder_runs()
+                .iter()
+                .map(|r| r.len)
+                .collect::<Vec<_>>(),
+            vec![1],
+            "the run shrank with the text, so the cache did not serve a stale list"
+        );
+        assert!(!Arc::ptr_eq(
+            second.image_placeholder_runs.as_ref().expect("has runs"),
+            third.image_placeholder_runs.as_ref().expect("has runs"),
+        ));
+    }
+
+    #[test]
+    fn snapshot_without_virtual_placements_has_no_runs() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"plain");
+        assert!(emu.build_snapshot().image_placeholder_runs.is_none());
     }
 }

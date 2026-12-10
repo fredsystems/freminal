@@ -72,17 +72,18 @@ fn position_and_size_reports() {
         WindowManipulation::ReportWindowPositionTextArea
     );
 
+    // xterm: `CSI 14 t`, `14;0` and `14;1` are the text area; `14;2` the window.
     assert_eq!(
         WindowManipulation::try_from((14, 0, 0)).unwrap(),
-        WindowManipulation::ReportWindowSizeInPixels
+        WindowManipulation::ReportWindowTextAreaSizeInPixels
     );
     assert_eq!(
         WindowManipulation::try_from((14, 1, 0)).unwrap(),
-        WindowManipulation::ReportWindowSizeInPixels
+        WindowManipulation::ReportWindowTextAreaSizeInPixels
     );
     assert_eq!(
         WindowManipulation::try_from((14, 2, 0)).unwrap(),
-        WindowManipulation::ReportWindowTextAreaSizeInPixels
+        WindowManipulation::ReportWindowSizeInPixels
     );
 
     assert_eq!(

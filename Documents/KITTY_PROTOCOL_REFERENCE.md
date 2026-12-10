@@ -1,6 +1,47 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
-Last updated: 2026-11-20 — Task 147 — string terminators, graphics transfer and
+Last updated: 2026-12-07 — Task 137 — the "Keyboard protocol compliance" section is
+rewritten to the shipped encoder (checked against kitty 0.51.1): the current state, the list
+of places where the spec is silent and freminal follows kitty, and the deliberate differences
+(flag 4 alone, legacy Ctrl+Shift, pure text under flags 8 and 16, `?1036`). No other section
+changed.
+
+Also 2026-12-07 — Task 136 — the graphics placement model is built, so
+the "Known gaps (placement model)" section is gone and the graphics section is
+conformant. Placements are first-class and independent of the text cells: text and
+erases leave images alone (only ED 2, ED 3, RIS and the `?1049` clear remove them),
+placements overlap and carry their own size, z-index layers images below
+backgrounds, below text and above text, `c` or `r` alone derives the other axis,
+the cursor moves right by the placement's columns and down by its rows, relative
+placements follow and cascade per placement, and Unicode placeholders are text
+that is resolved when a row is flattened (aspect-fit and centred, left-neighbour
+inheritance on the same row, pid 0 takes the newest virtual placement, 16-colour
+ids). The delete family acts on the placement store. The feature-query table now
+reports `z` for `e=p` and `e=T`. "Documented differences from kitty (graphics)"
+gains the placement-model differences, each with its reason. The "freminal
+current-state" subsection is rewritten and the roadmap row reads "Filled in;
+conformant".
+
+Earlier: 2026-11-23 — Task 134 — new "Splitting text into cells" section:
+how freminal splits ordinary text into cells under the kitty text-sizing
+specification's algorithm (Unicode 17.0.0 generated tables, clusters that continue
+across reads, the VS15 / VS16 / SARA AM width effects, the 256-byte cell cap, lossy
+UTF-8 decoding), checked against kitty 0.51.0, and the five deliberate differences
+from kitty. The roadmap table gains a row for it and the OSC 66 stub points at the
+section. No other section changed.
+
+Earlier: 2026-11-22 — Task 135 — the "Graphics protocol completion"
+section is re-distilled from the kitty 0.51.0 graphics page and rewritten to the
+shipped behaviour. It now covers the reply gate, key order and quiet rules, the
+code set, the id ranges, the transmission limits, host media and shared-memory
+names, `a=q` as a full load, feature queries (`e=`), indexed colour (`f=8`,
+`f=16`), the usage hint (`N`), animation, `d=f` / `d=F`, `t=t` deletion on a
+failed read and the Windows identity check, the handling of a dropped oversize
+chunk, and the window-size reports (`CSI 14 t`, `CSI 14 ; 2 t`, `CSI 15 t`,
+`CSI 16 t`, `TIOCGWINSZ`). The deliberate differences from kitty and the known
+gaps in the placement model are listed. No other section changed.
+
+Earlier: 2026-11-20 — Task 147 — string terminators, graphics transfer and
 keyboard encoding notes (including per-character non-ASCII text under flag 8). A bare ESC (one not followed by `\`) now ends an OSC,
 DCS or APC string, which is a freminal difference from kitty for the OSC 99,
 OSC 22 and graphics envelopes (147.8). The graphics notes record the chunk
@@ -71,15 +112,16 @@ Last updated: 2026-10-08 — Task 126.4 — roadmap table and future-version stu
 renumbered to the v0.13.x plan; current-state sections flagged as superseded
 (see the note below).
 
-**Superseded current-state sections.** The graphics and keyboard "freminal
-current-state" sections predate the **2026-10-08 compliance audit** in
+**Superseded current-state sections.** The keyboard "freminal
+current-state" section predates the **2026-10-08 compliance audit** in
 `PLAN_VERSION_130.md` ("Compliance audit (2026-10-08)"); the notifications and
 pointer-shape sections were written after it. That audit found real spec deviations in every protocol freminal had claimed to
 support, so statements here that a protocol is "implemented" or "done" describe
 the feature surface that shipped, not conformance to the kitty spec. Where this
 file and the audit disagree, the audit wins. Each protocol task in v0.13.x
 refreshes its own section here as it lands; the notifications section was
-refreshed by Task 138 and is current, as is the pointer-shapes section (Task 139).
+refreshed by Task 138 and is current, as are the pointer-shapes section (Task 139)
+and the graphics section (Tasks 135 and 136).
 
 ## Provenance and scope
 
@@ -102,12 +144,15 @@ prose, rationale, or examples.
   - <https://sw.kovidgoyal.net/kitty/pointer-shapes/>
   - <https://sw.kovidgoyal.net/kitty/graphics-protocol/>
   - <https://sw.kovidgoyal.net/kitty/keyboard-protocol/>
+  - <https://sw.kovidgoyal.net/kitty/text-sizing-protocol/> (the cell-splitting
+    algorithm only; see "Splitting text into cells")
 - Distilled from upstream as of **2026-07-05** (keyboard key tables reconfirmed
   during Task 101 and Task 114 — the functional-key codepoint table was
   re-checked against upstream when wiring the raw-winit delivery path),
   corresponding to kitty **~0.47.x**. The desktop-notifications section was
   re-distilled on **2026-10-12** against kitty **0.49.2**, and the pointer-shapes
-  section was distilled on **2026-11-19** against the same baseline.
+  section was distilled on **2026-11-19** against the same baseline. The
+  graphics section was re-distilled on **2026-11-22** against kitty **0.51.0**.
 - Attribution: the kitty documentation is authored by Kovid Goyal and is
   licensed GPL-3.0. This file is a distilled derivative for implementation
   reference within freminal.
@@ -129,8 +174,9 @@ achievable and verifiable.
 | Desktop notifications (OSC 99)          | v0.13.0   | 138 (conformance; 99 shipped)                         | Filled in; conformant                                 |
 | Pointer shapes (OSC 22)                 | v0.13.0   | 139                                                   | Filled in; conformant                                 |
 | Underlines and SGR parity               | v0.13.0   | 140                                                   | Filled in; conformant                                 |
-| Graphics protocol                       | v0.13.1   | 135, 136 (conformance and placement; 13, 100 shipped) | Filled in                                             |
+| Graphics protocol                       | v0.13.1   | 135, 136 (conformance and placement; 13, 100 shipped) | Filled in; conformant                                 |
 | Keyboard protocol                       | v0.13.1   | 137 (conformance; 35, 101, 114 shipped)               | Filled in                                             |
+| Unicode width and cell splitting        | v0.13.1   | 134 (text-sizing spec, algorithm part)                | Filled in; conformant                                 |
 | Multiple cursors (CSI)                  | v0.13.2   | 103                                                   | Stub                                                  |
 | Misc protocol extensions                | v0.13.2   | 141                                                   | Not covered                                           |
 | Unscroll (`CSI Ps + T`)                 | v0.13.2   | 142                                                   | Not covered                                           |
@@ -1144,20 +1190,20 @@ freminal's own earlier documentation wrongly called them BCE-aware.
 
 ## Graphics protocol completion
 
-Reference for Task 100, now implemented (v0.11.0). Task 13 shipped
-transmit/put/delete/query and unicode placeholders; Task 100 added animation
-(frame transfer/control/compose), image-number (`I=`) references, relative
-placements (`P`/`Q`/`H`/`V`, incl. their parser keys), storage quotas +
-eviction, compression (`o=z`), shared memory (`t=s`, POSIX + Windows),
-source-rect crop (`a=p` `x/y/w/h`), delete-target correctness, `p=` in
-responses, and z-index render ordering. A follow-up live-testing pass
-(Tasks 100.11–100.20) fixed the end-to-end render path: animation/compose
-repaint, relative-placement origin under scrollback, image persistence across
-subsequent output, `C=1` on `a=T`, native-vs-explicit display sizing,
-per-placement identity (coexisting placements of one image), the sub-cell
-`X`/`Y` offset, and placement-scoped delete. See the "freminal current-state"
-section below for the full done list; the graphics surface is complete (only
-the `t=f`/`t=t` security-hardening note remains, not a Task 100 item).
+Reference for the kitty terminal graphics protocol, refreshed against kitty
+**0.51.0** (the graphics page as of the master branch after that release).
+freminal implements every action and key of the protocol and is conformant:
+replies, ids, transmission and its limits, indexed colour, feature queries,
+usage hints, animation, frame deletion, host media (files and shared memory),
+the window-size reports a client uses to size images, and the placement model
+(placements independent of text, z layers, per-placement size, the cursor rule,
+relative placements, Unicode placeholders and the delete family). Where it
+deliberately differs from kitty the difference is listed, with its reason, under
+"Documented differences from kitty (graphics)" below.
+
+kitty 0.50.0 changed the protocol: the indexed formats `f=8` and `f=16`, the `e`
+key for feature queries, and shared-memory names without a leading `/`. kitty
+0.51.0 changed no graphics semantics. All of them are implemented.
 
 ### Envelope (graphics)
 
@@ -1165,46 +1211,59 @@ the `t=f`/`t=t` security-hardening note remains, not a Task 100 item).
 ESC _ G <control-data> ; <base64-payload> ESC \
 ```
 
-`ESC _` (APC) is `0x1B 0x5F`. Control data is comma-separated `key=value` pairs.
-On chunked transfers (`m=1`), only the first escape carries the full control set;
-subsequent chunks carry only `m` (and optionally `q`), plus `a=f` for animation
-frames.
+`ESC _` (APC) is `0x1B 0x5F`. Control data is comma-separated `key=value` pairs
+(at most 64 items); an unknown key is ignored, and a malformed pair (no `=`, an
+empty value, a value that is not a number or a known letter, bad base64) drops
+the whole command with no reply. On chunked transfers (`m=1`), only the first
+escape carries the full control set; subsequent chunks carry only `m` (and
+optionally `q`), plus `a=f` for animation frames.
 
 A bare ESC inside the APC (one not followed by `\`) ends it as if ST had
 arrived: the control data and payload received so far are dispatched, and the ESC
-starts a new escape sequence. kitty, and freminal before Task 147.8, keep the ESC
-in the body. The chunk assembler grows under the 400 MiB total cap and never
-reserves capacity past it, so a doubling `Vec` cannot transiently take about
-twice the cap (Task 147.13).
+starts a new escape sequence. kitty keeps the ESC in the body. The chunk
+assembler grows under the 400 MiB total cap and never reserves capacity past it
+or from a sender-supplied size, so a doubling `Vec` cannot transiently take about
+twice the cap.
+
+An APC over 1 MiB is dropped by the parser. When it was a kitty graphics
+sequence the handler is told, with no payload, so a chunked transfer it was part
+of does not go on assembling an image around a hole: the transfer is abandoned
+with one `EFBIG` (under the ids and the `q` of its first chunk), and the rest of
+its chunks are swallowed. The same applies to a chunk wrapped in `DCS tmux;`
+that is dropped for size or for nesting deeper than four levels, wherever the
+kitty APC starts inside the wrapped payload (7-bit `ESC _ G`, or the 8-bit
+`0x9F G` when S8C1T is in force and VT52 mode is not).
 
 ### Control key table — meaning depends on the action
 
-**This is the single most important table for Task 100.** Several key letters
+**This is the single most important table for the protocol.** Several key letters
 mean completely different things depending on `a=`. Getting this wrong is the
 main correctness hazard.
 
 Action and global:
 
-| Key | Values            | Default | Meaning                                                                                 |
-| --- | ----------------- | ------- | --------------------------------------------------------------------------------------- |
-| `a` | `t T q p d f a c` | `t`     | Action: transmit / transmit+display / query / put / delete / frame / animate / compose. |
-| `q` | `0 1 2`           | `0`     | Suppress responses: `1` suppress OK, `2` suppress all.                                  |
+| Key | Values            | Default | Meaning                                                                                               |
+| --- | ----------------- | ------- | ----------------------------------------------------------------------------------------------------- |
+| `a` | `t T q p d f a c` | `t`     | Action: transmit / transmit+display / query / put / delete / frame / animate / compose.               |
+| `q` | `0 1 2`           | `0`     | Suppress responses: `1` suppress OK, `2` suppress all.                                                |
+| `e` | action letter     | none    | Feature query (`a=q` only): the action whose supported keys to report. Ignored on every other action. |
 
-Transmission (used by `a=t`, `a=T`, `a=f`):
+Transmission (used by `a=t`, `a=T`, `a=q`, `a=f`):
 
-| Key | Values      | Default | Meaning                                                   |
-| --- | ----------- | ------- | --------------------------------------------------------- |
-| `f` | `24 32 100` | `32`    | Pixel format: RGB / RGBA / PNG.                           |
-| `t` | `d f t s`   | `d`     | Medium: direct / file / temp-file / shared-memory.        |
-| `s` | u32         | `0`     | Image width (pixels).                                     |
-| `v` | u32         | `0`     | Image height (pixels).                                    |
-| `S` | u32         | `0`     | Bytes to read from file/shm.                              |
-| `O` | u32         | `0`     | Byte offset to read from file/shm.                        |
-| `i` | u32         | `0`     | Image id.                                                 |
-| `I` | u32         | `0`     | Image number.                                             |
-| `p` | u32         | `0`     | Placement id.                                             |
-| `o` | `z`         | none    | Compression: `z` = RFC 1950 zlib (applied before base64). |
-| `m` | `0 1`       | `0`     | More chunks follow.                                       |
+| Key | Values           | Default | Meaning                                                                       |
+| --- | ---------------- | ------- | ----------------------------------------------------------------------------- |
+| `f` | `8 16 24 32 100` | `32`    | Pixel format: indexed / indexed+alpha / RGB / RGBA / PNG.                     |
+| `t` | `d f t s`        | `d`     | Medium: direct / file / temp-file / shared-memory.                            |
+| `s` | u32              | `0`     | Image width (pixels). Required for raw and indexed formats.                   |
+| `v` | u32              | `0`     | Image height (pixels). Required for raw and indexed formats.                  |
+| `S` | u32              | `0`     | Bytes to read from a file or shared-memory object; the PNG size under `o=z`.  |
+| `O` | u32              | `0`     | Byte offset to read from a file or shared-memory object.                      |
+| `i` | u32              | `0`     | Image id.                                                                     |
+| `I` | u32              | `0`     | Image number.                                                                 |
+| `p` | u32              | `0`     | Placement id.                                                                 |
+| `o` | `z`              | none    | Compression: `z` = RFC 1950 zlib (applied before base64).                     |
+| `m` | `0 1`            | `0`     | More chunks follow.                                                           |
+| `N` | bitmask          | `0`     | Usage hint, given when image or frame data is transmitted; bit 0 = transient. |
 
 Display (used by `a=p`, `a=T`):
 
@@ -1228,15 +1287,15 @@ Display (used by `a=p`, `a=T`):
 
 Animation frame load (`a=f`) — reused letters with new meaning:
 
-| Key     | Meaning under `a=f`                                                                            |
-| ------- | ---------------------------------------------------------------------------------------------- |
-| `x` `y` | Destination origin (px) within the frame where the transmitted rect is written.                |
-| `s` `v` | Width/height of the transmitted rectangle (transmit-group meaning).                            |
-| `c`     | 1-based frame number whose data is the base canvas (`c=1` = root). Default: black/transparent. |
-| `r`     | 1-based frame number to **edit** (patch into an existing frame). Default: create new frame.    |
-| `z`     | Gap-to-next-frame (ms). `0` ignored, negative = gapless, default `40ms` (root default `0`).    |
-| `X`     | Compose mode: default alpha-blend, `1` = overwrite.                                            |
-| `Y`     | Background color as 32-bit RGBA integer for unspecified pixels. Default `0`.                   |
+| Key     | Meaning under `a=f`                                                                                               |
+| ------- | ----------------------------------------------------------------------------------------------------------------- |
+| `x` `y` | Destination origin (px) within the frame where the transmitted rect is written.                                   |
+| `s` `v` | Width/height of the transmitted rectangle (transmit-group meaning).                                               |
+| `c`     | 1-based frame number whose data is the base canvas (`c=1` = root). Default: black/transparent.                    |
+| `r`     | 1-based frame number to **edit** (the canvas is that frame itself). Default: create a new frame.                  |
+| `z`     | Gap-to-next-frame (ms). `0` ignored (a new frame then gets 40 ms), negative = gapless. The root frame has no gap. |
+| `X`     | Compose mode: default alpha-blend, `1` = overwrite.                                                               |
+| `Y`     | Background color as 32-bit RGBA integer for unspecified pixels. Default `0`.                                      |
 
 Animation control (`a=a`) — reused letters with new meaning:
 
@@ -1261,21 +1320,70 @@ Animation compose (`a=c`) — reused letters with new meaning:
 
 Delete (`a=d`): the `d=` target selector, table below.
 
-### Animation semantics summary
+### Image ids and numbers
+
+- A client image id (`i=`) is `1..=4294967295`; a larger value is a malformed
+  command and is dropped. `0` means "not given" for `i`, `I` and `p`.
+- The id is the key the image is stored under. Images freminal creates for itself
+  (sixel, iTerm2, and a kitty transmit that sends neither `i` nor `I`) take ids
+  from a separate counter that starts above the client range (`2^32`), so a client
+  `i=` can never replace or collide with one of them.
+- `I=` (image number) with no `i`: the image is stored under the smallest positive
+  id not in use in that screen's store (freed ids are reused), and the reply
+  carries that id as `i=` next to the `I=` the client sent. A transmit by number
+  always creates a new image, even if another has the same number; every later
+  command that names the number acts on the newest image with it.
+- `i` and `I` together is an error on every action, `a=d` and a continuation
+  chunk included: `EINVAL` echoing `i`, `I` and `p`, checked before anything else.
+- Re-transmitting an existing id (`a=t`, `a=T`; never `a=q`) first deletes the
+  existing image with its placements, frames and animation state, before the new
+  data is validated. A re-transmit that then fails leaves the id gone. The new
+  data is not displayed until a placement is created.
+- The primary and alternate screens each have their own image store, so one
+  client id can exist on both. The GUI keys its texture cache, animation clocks
+  and pixel pointers by (screen, image id), so a screen switch between two
+  animated images that share an id keeps each one's own frame and loop count.
+
+### Animation semantics
 
 - `a=f` (frame transfer): pastes a (possibly partial, `x/y/s/v`) rectangle onto a
   canvas that is either a background color (`Y=`), a previous frame (`c=`), or an
-  edited existing frame (`r=`), using alpha-blend or overwrite (`X=`). Sets the
-  frame gap (`z=`). Chunkable like image transmit; subsequent chunks need `a=f` +
-  `m`.
-- `a=a` (control): client-driven step (`c=`), or terminal-driven run/stop (`s=`)
-  with loop count (`v=`) and per-frame gap (`r=`/`z=`). "Loop N times then stop" =
-  `v=N+1`. Stopping resets the loop counter. The root frame's gap must be set via
-  this control (it defaults to `0`).
+  edited existing frame (`r=`), using alpha-blend or overwrite (`X=`). Chunkable
+  like image transmit; every chunk, not just the first, carries `a=f` (a chunk
+  that repeats the transfer's action, or carries no action at all, continues it).
+- A new frame (no `r`) is based on frame `c` if given, else on a `Y` canvas, else
+  on transparent black. Its gap is `z` milliseconds; `0` or absent gives 40 ms;
+  negative makes it gapless (stored as 0).
+- An edit (`r=N`) uses frame N itself, fully composed, as the canvas; `c` and `Y`
+  are not used. The edited frame becomes a standalone full frame. `r=1` edits the
+  root. An `r` past the frame count plus one is clamped and creates a new frame.
+  On an edit or on `a=a`, `z=0` leaves the gap unchanged.
+- `a=a` (control): `I=` resolves to the newest image with that number, as for
+  `a=f`. One command applies, in order, the gap (`r` with `z`), the current frame
+  (`c`), the run state (`s`) and the loop count (`v`). `c=N` is a one-shot seek,
+  applied only when N is in range and differs from the current frame; a running
+  animation continues from N after N's gap, a stopped one stays on N. Any
+  non-zero `s` resets the loop counter, so `s=1` stops and resets loops without
+  moving the frame. A bad `r`, `c` or `s` is ignored silently. `a=a` is never
+  acknowledged on success. "Loop N times then stop" is `v=N+1`.
+- Playback is terminal-driven on the GUI side. The root frame has no gap until
+  `a=a,r=1,z=...` gives it one, so in a running animation it is gapless and
+  skipped. Gapless frames are skipped (they stay reachable through `a=a,c=`),
+  and playback advances one gapful frame per tick with no catch-up, as kitty's
+  animation scan does. After a seek onto a gapless frame of a running animation,
+  the next tick advances past it at once.
 - `a=c` (compose): copies a pixel rectangle from source frame (`r=`, offset
   `X/Y`) onto destination frame (`c=`, offset `x/y`), size `w/h`, blend `C`.
-  Errors: `ENOENT` (frame/image missing), `EINVAL` (out of bounds, or same-frame
-  overlapping rects), `ENOSPC` (compose forced a full render past quota).
+  Errors: `ENOENT` (frame or image missing, `0` counts as missing), `EINVAL` (out
+  of bounds, or same-frame overlapping rects), `ENOSPC` (the composition would
+  grow the frame pool past its budget).
+- Frame storage: frames 2..N of every image in a store share one pool of five
+  times the base quota (1600 MiB). An `a=f` that would add a frame, or an `a=c`
+  that would grow the stored frame data, past the pool answers `ENOSPC` and
+  stores nothing; other images are never evicted to make room for frame data. An
+  edit that does not grow the pool is always admitted.
+- Indexed images (`f=8`, `f=16`) do not animate: `a=f` onto one, or with indexed
+  data, is `EINVAL`, and so is `a=c` on one (after the `ENOENT` check).
 
 ### Unicode placeholders
 
@@ -1287,26 +1395,62 @@ Delete (`a=d`): the `d=` target selector, table below.
 - Placement id rides in the **underline color** (0 = any virtual placement).
 - Cell position: 1st diacritic = row (0-based), 2nd diacritic = column (0-based).
   `U+0305`→0, `U+030D`→1, `U+030E`→2, ... per `rowcolumn-diacritics.txt`.
-- Missing diacritics inherit left-to-right from the previous placeholder cell
+- Missing diacritics inherit left-to-right from the placeholder cell to the left
   (same fg+underline color) per the 3 inheritance rules.
 - Virtual placements are only deletable via `d=` in `{i, I, r, R, n, N}`;
   positional deletes never touch them.
 
-freminal already implements this (dedicated `unicode_placeholder.rs`, 297-entry
-diacritic table, inheritance rules, tests). Task 100.3 mainly verifies conformance
-and closes the `image_number` reference-by-number gap.
+As built (pure resolver in `freminal-common/src/buffer_states/unicode_placeholder.rs`,
+297-entry diacritic table):
 
-### Relative placements (implemented — Task 100.4)
+- **Placeholders are text.** A U+10EEEE cell keeps its whole cluster (the
+  character plus its marks) and its SGR colours like any other text, wrapping
+  like it and taking a late diacritic that arrives in a later read. The handler
+  does not stamp anything. The image a cell shows is resolved when its row is
+  flattened, from the row's own cells and the virtual placements, so deleting or
+  re-transmitting an image leaves the text and a new virtual placement shows it
+  again. No glyph is drawn for U+10EEEE (the cell shapes as a space of its width,
+  background kept).
+- **Ids.** The foreground colour names the image id and the underline colour the
+  placement id: SGR 30-37 and 90-97 name 0-15, `38;5;N` names `N`, a true
+  colour its 24 bits, any other colour (including the default) 0. The third mark
+  supplies the most significant byte: its table index (U+0305 is 0, U+030D is 1,
+  U+030E is 2) becomes bits 24 to 31 of the id.
+- **Marks.** Row, column and id byte come from the marks by position. A mark
+  outside the table leaves only its own slot unknown and later marks keep their
+  positions; marks after the third are ignored.
+- **Inheritance** reads only the cell immediately to the left on the same row
+  and needs the same foreground and underline colours. The spec's three rules
+  apply (nothing known: same row, next column; row only; row and column); for
+  any other shape each unknown slot continues on its own from the left cell, and
+  a value neither given nor inherited is 0. Nothing is inherited across CR, LF,
+  CUP or any other cursor move, because the left neighbour is a cell, not
+  remembered state.
+- **Which virtual placement.** A non-zero placement id matches exactly that
+  virtual placement, with no fallback to id 0. Placement id 0 takes the image's
+  newest virtual placement. No match (no virtual placement, or no image) draws
+  nothing.
+- **Drawing.** The whole image is scaled uniformly to fit the virtual
+  placement's columns by rows and centred on the other axis (contain fit); each
+  run of placeholders shows its slice of that rectangle. A virtual placement
+  without `c` or `r` takes each missing axis from the image's pixel size divided
+  by the cell size, rounded up, independently, and its crop and `X`/`Y` are
+  ignored. Placeholder images always draw in the below-text layer (as `z=-1`),
+  whatever `z` the virtual placement carries.
+- **Deletion.** Only `d=` targets `i`, `I`, `r`, `R`, `n` and `N` touch virtual
+  placements; positional and `z` deletes never do, and no `d=` target removes
+  placeholder text.
+
+### Relative placements
 
 Relative placements are part of the **graphics protocol proper**, transmitted in
 the same `ESC _ G ... ESC \` APC envelope with `a=p` — they are _not_ a separate
-CSI extension. `P`/`Q`/`H`/`V` are typed fields on `KittyControlData` (added in
-foundation subtask 110.0) and are handled by a dedicated relative-placement path:
-real-parent placements get cell-stamp positioning (recorded at place time);
-virtual-placeholder parents get render-time position derivation. Error handling
-(`ENOPARENT`, `ECYCLE`, `ETOODEEP` at depth ≥ 8, and `EINVAL` for a
-virtual-relative parent) and cascade delete are implemented; the cursor never
-moves for a relative placement (Task 100.4a/100.4b).
+CSI extension. `P`/`Q`/`H`/`V` are typed fields on `KittyControlData` and are
+handled by a dedicated relative-placement path. A child is stored with an anchor
+naming its parent (a placement, or a virtual placement) and an `H`/`V` offset in
+cells, and its position is resolved from the parent's every time a snapshot is
+built, so it follows the parent when the parent moves (scroll, reflow, a re-put
+under the same ids). The cursor never moves for a relative placement.
 
 ```text
 ESC _ G a=p,i=<id>,p=<placement>,P=<parent_img>,Q=<parent_placement> ESC \
@@ -1324,10 +1468,53 @@ ESC _ G a=p,i=<id>,p=<placement>,P=<parent_img>,Q=<parent_placement> ESC \
 - Errors: `ENOPARENT` (missing parent), `ECYCLE` (would form a cycle),
   `ETOODEEP` (chain exceeds max depth).
 
+As built:
+
+- **Check order.** `EINVAL` for `U=1` together with `P`; `ENOENT` for a child
+  image that is not stored; `ENOPARENT` (the parent image is not stored or has no
+  placement, or `Q` names none); `EINVAL` when the parent is the placement itself;
+  `ECYCLE`; `ETOODEEP`. A self-parent naming a placement that does not exist yet
+  is therefore `ENOPARENT`. `a=T` does not report a placement failure.
+- **Depth.** A root plus eight relative links is accepted and the ninth link is
+  `ETOODEEP`. A virtual parent ends a chain and adds no link. The depth of a
+  re-put named placement counts the links below it as well: the new parent's
+  links, plus one, plus the height of its own subtree, so a re-put that would
+  leave any descendant on a ninth link is `ETOODEEP` and changes nothing (see
+  "Documented differences from kitty (graphics)").
+- **Which parent placement.** `Q` non-zero names that placement (a real one,
+  else a virtual one). `Q` absent or 0 takes the parent image's oldest placement,
+  real or virtual. The child is tied to that one placement, not to the image or
+  to the `(P, Q)` name: a virtual parent is the virtual placement itself, so a
+  later virtual placement created under the same name is a different parent.
+- **A virtual parent's position** is the minimum row and minimum column over the
+  placeholder runs, in the snapshot's window, that show that virtual placement. A
+  placeholder with no placement id shows the image's newest virtual placement, so
+  a child of an older virtual placement that has no name is positioned only while
+  it is the newest, and draws nothing otherwise.
+- **Identity.** Re-putting the same non-zero `(i, p)` replaces the placement and
+  keeps its identity, so its children keep following it and a re-put child leaves
+  no stale copy. The same holds for a virtual placement re-registered under the
+  same non-zero `(i, p)`. A parent deleted and created again does not re-adopt
+  children, whether the parent is real or virtual.
+- **Lifetime.** Removing a parent for any reason (a delete, eviction over the
+  cap, a re-transmit of its image) removes its children, transitively, and a
+  virtual parent is a parent in every one of those cases. An image whose last
+  placement went with a cascade is freed even by a lowercase delete, for a child
+  of a virtual placement as for a child of a real one. So is it by every other
+  removal that takes a parent: row eviction, scrolls that push it out, a reflow
+  that loses its origin, the sixel and iTerm2 whole deletes, cap eviction, ED 2
+  and ED 3. The replies are the same as without a cascade: a delete sends none.
+- **Position for deletes.** A child is judged by its resolved position (see the
+  differences list). A delete, and ED 2, position a child of a virtual placement
+  from the placeholders on the live screen, the rows a delete's cell coordinates
+  name; drawing positions it from the window being viewed. The two coincide
+  whenever the view is not scrolled back.
+
 ### Delete targets (`d=`)
 
 Lowercase = delete placements only (keep image data); uppercase = also free image
-data (if not referenced in scrollback). `x/y` are cursor-style 1-based cells.
+data (if not referenced in scrollback). `x/y` are cursor-style 1-based cells. A
+delete never sends a reply (apart from the both-ids `EINVAL`).
 
 | `d=`    | Deletes                                                    |
 | ------- | ---------------------------------------------------------- |
@@ -1335,7 +1522,7 @@ data (if not referenced in scrollback). `x/y` are cursor-style 1-based cells.
 | `i` `I` | Images with id `i=` (optionally placement `p=`).           |
 | `n` `N` | Newest image with number `I=` (optionally placement `p=`). |
 | `c` `C` | Placements intersecting the cursor cell.                   |
-| `f` `F` | Animation frames.                                          |
+| `f` `F` | Animation frame `r` (see below).                           |
 | `p` `P` | Placements intersecting cell `x=`,`y=`.                    |
 | `q` `Q` | Placements intersecting cell `x=`,`y=` with z-index `z=`.  |
 | `r` `R` | Images with id in `[x, y]` (added kitty 0.33.0).           |
@@ -1347,181 +1534,716 @@ When all placements for an image are gone and the uppercase form was used, the
 image is deleted. Under quota pressure, images without placements are evicted
 first. A delete received mid-chunked-upload aborts the partial upload.
 
+As built, every target decides on the placement store by geometry or identity,
+never through cells, so a placement is found whether or not text was written
+over it:
+
+- `a` `A`: every non-virtual placement that is not wholly in the scrollback (its
+  last row is at or below the window's first row). A child it cannot position,
+  one whose virtual parent has no placeholder on the live screen, is skipped:
+  the target deletes what is visible on screen, and a child with no position is
+  not visible. ED 2 treats the same child the other way round (see "Text and
+  erases"), because it removes everything that is not wholly in the scrollback.
+  The same holds for the other geometric targets, which select only what they
+  can place at the cell, column, row or z-index they name.
+- `c` `p` `q` `x` `y`: the non-virtual placements whose rectangle (after any
+  clip) contains the cursor cell, the cell `x`,`y`, that cell with z-index `z`,
+  the column `x`, or the row `y`. `x=1,y=1` is the top-left cell of the unscrolled
+  window. `z` `Z`: the non-virtual placements with that z-index. These never
+  touch virtual placements. A child of a virtual placement is positioned from
+  that placement's placeholders on the live screen (the visible window at no
+  scroll offset, where these coordinates point), so a child whose parent has no
+  placeholder there is not selected; drawing uses the window being viewed, and
+  the two coincide when the view is not scrolled back.
+- `i` `I` and `n` `N`: with a non-zero `p`, only that placement (real or
+  virtual); without it, every placement of the image, virtual ones included. `n`
+  and `N` act on the newest image that still exists with number `I`. `r` `R`:
+  every placement, virtual included, of every image whose id is in `[x, y]`.
+- Removing a placement, real or virtual, removes its relative children,
+  transitively.
+- **Image data.** Only an image left with no placement at all (real or virtual,
+  scrollback included) can be freed. The uppercase forms free every such image.
+  The lowercase forms free only an image the client cannot name (its id came from
+  the terminal's own counter) and an image whose last placement went through a
+  cascade. `i` `I` `n` `N` `r` `R` without `p` on an image that already has no
+  placement free it in the uppercase form. The delete targets apply to sixel and
+  iTerm2 placements as well as kitty ones.
+
+`d=f` / `d=F` need `i` or `I` and an existing image; otherwise nothing happens.
+The target is frame `r`, clamped to the last frame; an absent or zero `r` is
+frame 1 (the root). Deleting the root promotes frame 2, which keeps its own gap.
+Later frames renumber down by one; placements are untouched. The displayed
+frame follows the same rule (shifted down if it came after the deleted frame,
+clamped to the last frame, redisplayed if it was the deleted one), including
+when several deletions arrive between two animation ticks: the last eight are
+remembered, and a clock further behind than that resets to frame 1 (a seek
+issued after the newest deletion still applies). The run mode and loop count
+survive. With only the root frame left, `d=F` deletes the whole image and its
+placements (as `d=I`) and `d=f` does nothing.
+
 ### Transmission media (`t=`)
 
-| `t=` | Medium                                                                                                                                                                                                                                    |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `d`  | Direct — data in the escape payload (implemented).                                                                                                                                                                                        |
-| `f`  | Regular file — implemented via `read_kitty_file`; hardened by Task 126.2 (see the security note below). `S=`/`O=` are not honoured for files (Task 135).                                                                                  |
-| `t`  | Temp file — as `f`, then deleted only if the canonical path is inside a temp directory (`temp_dir()`, `/tmp`, `/dev/shm`) and contains `tty-graphics-protocol` (Task 126.2).                                                              |
-| `s`  | Shared-memory object; read `S` bytes at offset `O`. POSIX: `shm_open`/`mmap`, then `shm_unlink`+close. Windows: `OpenFileMappingW`/`MapViewOfFile`, then unmap+close (no unlink; `S=` required). Payload = object name. Both implemented. |
+| `t=` | Medium                                                                                                                                                                                                                                                                                                                                      |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `d`  | Direct: data in the escape payload.                                                                                                                                                                                                                                                                                                         |
+| `f`  | Regular file. `S=` bytes are read from offset `O=`; `S=0` or absent reads to the end of the file. Hardened as described below.                                                                                                                                                                                                              |
+| `t`  | Temp file: as `f`, then deleted only if the canonical path is inside a temp directory (`temp_dir()`, `/tmp`, `/dev/shm`) and contains `tty-graphics-protocol`.                                                                                                                                                                              |
+| `s`  | Shared-memory object; read `S` bytes at offset `O` (the whole object from `O` if `S` is absent or `0`). POSIX: `shm_open`, positioned reads, then `shm_unlink` and close. Windows: `OpenFileMappingW`/`MapViewOfFile`, then unmap and close (no unlink; a non-zero `S=` is required). The payload is the object name; both are implemented. |
+
+Host media (`t=f`, `t=t`, `t=s`) are **off by default** and enabled by
+`[security] allow_kitty_file_transfer`. While off, nothing is read, unlinked or
+deleted, and every such command answers the uniform `EBADF` reply below, so a
+client cannot tell "disabled" from "unreadable".
+
+Reads from a file or shared-memory object:
+
+- `S=`/`O=` select the range, and `S=0` means the same as no `S=`: read to the
+  end, for a shared-memory object as for a file (Windows cannot know an object's
+  length, so there a non-zero `S=` is required and `S=0` fails like a missing
+  one). Raw and indexed formats read at most the size the pixel data implies
+  (width × height × bytes per pixel; a longer file or shared-memory object is
+  read only that far, not refused); a short
+  read, an explicit `S=` the object cannot supply, or an offset at or past the
+  end of the file fails. Reads never exceed 400 MiB, and nothing is allocated
+  from `S=` before the bytes are confirmed to exist. Under `o=z` the file read is
+  bounded by `S=` and the cap only, because a compressed stream is not bounded
+  by the pixel count.
+- Shared-memory names are accepted with or without a leading `/` and with an
+  interior `/` (the macOS sandbox form `app-group-id/name`), and are passed
+  unmodified to `shm_open()` and `shm_unlink()`. Refused: an empty name, a NUL
+  byte, a `..` path component, and a name longer than the platform limit (255
+  bytes after an optional leading `/` on Linux and other POSIX systems, 31 on
+  macOS, 260 on Windows). The object is read with positioned reads, never `mmap`,
+  so a truncated object cannot raise SIGBUS, and is unlinked afterwards (whatever
+  the read's outcome) only if its owner is the terminal's effective uid.
 
 Security (upstream spec): refuse device/socket/special files; may refuse
-`/proc`, `/sys`, `/dev`. **freminal current state (Task 126.2):** the path must
-be absolute UTF-8; it is canonicalised and refused under `/proc`, `/sys` or
-`/dev` (except `/dev/shm`) before opening; it is opened `O_NONBLOCK |
-O_NOFOLLOW` (unix), must be a regular file, and is re-resolved after opening
-with its `(dev, ino)` required to match the opened handle; reads are capped at
-400 MiB. Every failure is answered with `EBADF:Failed to read image file`.
-A `t=t` deletion is bound to the file that was read: the entry is re-opened
-relative to a parent-directory handle, its identity checked, then `unlinkat`
-(unix). On Windows (Task 147.14) the deletion decision is made before the open: a
-file that may be deleted is opened with `FILE_FLAG_DELETE_ON_CLOSE` and a share
-mode that includes delete, checked to be a regular file by handle, read through
-that handle and dropped, so the file deleted is the file read. A platform
-difference remains, routed to Task 135: on Windows a marked `t=t` file is
-deleted even when reading it then fails (for example over the size cap), while
-on unix it is kept; Task 135 settles which is right against kitty's source.
+`/proc`, `/sys`, `/dev`. freminal: the path must be absolute UTF-8; it is
+canonicalised and refused under `/proc`, `/sys` or `/dev` (except `/dev/shm`)
+before opening; it is opened `O_NONBLOCK | O_NOFOLLOW` (unix), must be a regular
+file, and is re-resolved after opening with its `(dev, ino)` required to match
+the opened handle. On Windows only `X:\` local-drive paths are accepted, so UNC
+and device paths are refused before any filesystem call.
+
+A `t=t` deletion is bound to the file that was read:
+
+- **When a marked file is deleted.** A file that may be deleted (temp directory,
+  marker) is deleted once its read succeeded, even if the contents then fail to
+  decode, and also on any failure after the open succeeded: too large, a read
+  error, a window the file cannot supply, a path that changed during the open.
+  The deletion goes through the identity check below, so only the file that was
+  opened can go. Nothing is deleted when the policy refuses before the open, or
+  the open fails.
+- **Unix.** The entry is re-opened relative to a parent-directory handle, its
+  identity checked, then `unlinkat`; a swapped entry is not deleted.
+- **Windows.** The file is opened with delete access and without
+  delete-on-close, and must be a regular file that is not a reparse point. The
+  final path of the handle (`GetFinalPathNameByHandleW`, compared exactly) must
+  equal the canonicalised path. After the read, whatever its outcome, the handle
+  is marked for deletion (`FILE_DISPOSITION_INFO`) before it closes. A mismatch
+  reads nothing and deletes nothing. If delete access or sharing is denied, the
+  file is read without deletion.
 
 ### Responses and error codes
 
 ```text
-ESC _ G i=<id>[,p=<placement>] ; <OK-or-ERROR[:detail]> ESC \
+ESC _ G i=<id>[,I=<number>][,p=<placement>][,r=<frame>] ; <OK-or-CODE:text> ESC \
 ```
 
-- `p=` is included in the response **only if** the request specified a non-zero
-  `p=`. (freminal's `format_kitty_response_body` emits `p=<pid>` for non-zero
-  placements as of Task 100; renamed from `format_kitty_response` and framed
-  S8C1T-aware by `write_apc_response` since Task 129.13.)
-- `q=1` suppresses OK; `q=2` suppresses all. Message is printable ASCII.
+- **Gate.** A reply is built only when the command sent `i` or `I` (non-zero).
+  With neither, every action is silent, errors included. A query (`a=q`) is
+  answered only when it sent `i`, and echoes only `i`: one with `I` alone, or
+  with neither, is silent, and `p` is not echoed.
+- **Keys.** `i`, `I`, `p`, `r`, in that order, each only when non-zero, joined by
+  commas with no leading comma. `r` appears only on `a=f` (the resolved 1-based
+  frame number) and on an `a=a` error. For an `I`-only command `i=` is the id
+  the terminal resolved or assigned.
+- **Quiet.** `q=1` suppresses `OK`; `q=2` suppresses errors too. For a chunked
+  command the first chunk's `q` applies, replaced by the last chunk's `q` when
+  that is non-zero; the reply ids come from the first chunk. A chunked command is
+  answered once, on its final chunk, unless it fails earlier.
+- **Intermediate chunks** get no reply on success. A failure replies at once: an
+  over-cap transfer is `EFBIG`, and both ids in a continuation is `EINVAL`.
+- **Text.** The code, `OK`, and the exact `EBADF:Failed to read image file` are
+  the contract; the message after the colon is free-form printable ASCII.
+- **Framing.** The handler frames every reply (7-bit `ESC _ G ... ESC \`, or
+  `0x9F ... 0x9C` under S8C1T) and never tmux-wraps it. A reply to a query
+  precedes a following DA1 reply.
 - An `a=p` naming an unknown image id is answered `ENOENT` and logged at
-  `debug!`, because the client already learns of it on the wire; a client probing
-  every frame no longer fills the logs (Task 147.13).
+  `debug!`, because the client already learns of it on the wire.
 
-Named error codes: `ENOENT`, `EINVAL`, `ENOTSUP`, `ETOODEEP`, `ECYCLE`,
-`ENOPARENT`, `ENOSPC`. Error form is `CODE:detail`; success is bare `OK`.
+| Action  | Success reply                                 | Failure codes                                                                                |
+| ------- | --------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `t`/`T` | `OK` once fully loaded; ids `i`,`I`,`p`       | `EINVAL`, `EFBIG`, `ENOMEM`, `ENODATA`, `EBADF`, `EBADPNG`                                   |
+| `q`     | `OK`; only when `i` is given; echoes `i` only | as `t`; silent with `I` only or neither id                                                   |
+| `p`     | `OK`; ids `i`,`I`,`p`                         | `ENOENT`, `ENOPARENT`, `EINVAL` (virtual with parent), `ECYCLE`, `ETOODEEP`                  |
+| `f`     | `OK` with `r=<frame>`                         | `ENOENT`, `EINVAL`, `ENODATA`, `EFBIG`, `ENOSPC`, `ENOMEM`, `EBADPNG`, `EBADF`               |
+| `a`     | none, ever                                    | `ENOENT` (echoes `i`,`I`,`p`, and `r` when given); a bad `r`/`c`/`s` is ignored silently     |
+| `c`     | `OK`; echoes the ids sent, never `r`          | `ENOENT` (image, source frame, destination frame; `0` counts as missing), `EINVAL`, `ENOSPC` |
+| `d`     | none, ever                                    | none (only the both-ids `EINVAL`)                                                            |
+
+- `a=T` replies with the transmit result only; a placement failure after a
+  successful transmit is not reported.
+- `ENODATA` is too little raw data (including an `o=z` stream that inflates
+  short); `EFBIG` is too much, or a chunked transfer past the cap. `ENOMEM` is a
+  PNG whose header exceeds the dimension limit or that needs more decode memory
+  than allowed. `EBADPNG` is a PNG that fails to decode, on direct transmission.
+  `ENOSPC` is only the frame-pool refusal; a base image that does not fit evicts
+  older images instead. `EILSEQ` is never sent: a transfer's target cannot vanish
+  between its chunks.
+- **Host media collapse.** Every failure of `t=f`, `t=t` or `t=s` (open, path
+  refusal, window, size, truncation, bad shared-memory name, decode failure, a
+  disabled policy) answers the single `EBADF:Failed to read image file`, whatever
+  the cause; the detail goes to the `debug!` log. A direct transmission keeps the
+  detailed code.
+- A query (`a=q`) runs the whole load path, including the medium, decode and
+  limits, and stores nothing; a marked `t=t` file or a `t=s` object is consumed
+  as for a transmit. An ordinary load query that arrives in the middle of a
+  chunked transfer discards that transfer; a feature query does not.
+
+### Feature queries (`a=q` with `e=`)
+
+`a=q,i=N,e=<action letter>` asks which keys freminal supports for that action.
+It needs `i` (silent with `I` only or neither; `i` and `I` together is the
+`EINVAL`), honours `q`, ignores the payload and `m`, performs no action, and
+leaves the store and any chunked transfer in progress untouched. The reply is
+
+```text
+ESC _ G i=N,e=X,<key=value>,... ; OK ESC \
+```
+
+with `e` itself (the action is supported) and then every other key of the query
+whose value is not the default and which freminal supports for action X with
+that value, the other keys read as that action reads them. `a`, `i`, `I`, `m`,
+`q` and default-valued keys are never echoed, even when sent explicitly (`t=d`,
+`f=32`, `x=0`). Order is `i`, `e`, then the keys in ASCII order, uppercase first
+(any order is allowed). `N`, `C` and `U` (and `X` on `e=f`) are reported only when
+sent as exactly `1`. An ASCII letter that is not an action letter is answered
+`i=N;OK` with no `e`; a value that is not a letter drops the command. `e` on any
+action other than `q` is ignored and the command runs normally.
+
+| `e=`     | Reported keys and values                                                                                                              |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `t`, `q` | `f` (8, 16, 24, 32, 100), `t` (`f`, `t`, `s` only while the host-media policy allows them), `o=z`, `s`, `v`, `S`, `O`, `N=1`          |
+| `T`      | the `t` set, plus `x`, `y`, `w`, `h`, `X`, `Y`, `C=1`, `p`, `c`, `r`, `U=1`, `P`, `Q`, `H`, `V`, and `z` (signed)                     |
+| `p`      | `x`, `y`, `w`, `h`, `X`, `Y`, `C=1`, `p`, `c`, `r`, `U=1`, `P`, `Q`, `H`, `V`, and `z` (signed); never `N`                            |
+| `f`      | `f` (24, 32, 100; not 8 or 16), `t` (policy as above), `o=z`, `s`, `v`, `S`, `O`, `x`, `y`, `c`, `r`, `z` (signed), `X=1`, `Y`, `N=1` |
+| `a`      | `s` (1 to 3), `r`, `z` (signed), `c`, `v`                                                                                             |
+| `c`      | `r`, `c`, `x`, `y`, `w`, `h`, `X`, `Y`, `C=1`                                                                                         |
+| `d`      | `d` (all eleven targets, both cases), `x`, `y`, `z`                                                                                   |
+
+Every placement key is reported because it is delivered: `z` (the layer: below
+backgrounds, below text or above text; `z=0` is the default and is never
+reported), `c`/`r` (with aspect derivation, and `0` as absent), `U=1`,
+`P`/`Q`/`H`/`V`, crop, `X`/`Y`, `C=1` and `p`. The reply is per action, not per
+key combination: a `U=1` query that also sends `z` reports `z`, although
+placeholder images always draw below text (the same holds for crop and `X`/`Y`
+sent with `U=1`). Host media: while the
+`[security]` policy refuses file transmission, `t=f`, `t=t` and `t=s` are
+omitted from the reply (a value the running config always refuses is not
+supported); when it allows it they are reported. As the spec notes, a reported
+value says the key is understood, not that a particular read will succeed.
+
+### Indexed colour (`f=8`, `f=16`)
+
+`f=8` is one byte per pixel (a palette index, fully opaque); `f=16` is two bytes
+per pixel (index, then straight alpha). `s` and `v` are required and the data
+must be exactly `s × v × 1` or `s × v × 2` bytes (`ENODATA` short, `EFBIG`
+long). Every medium, `o=z`, `S`/`O`, the dimension limit, chunking and `a=q` work
+as for raw formats (`a=q` with valid `f=8` data answers `OK`). The store keeps the
+indices (the quota counts 1 or 2 bytes per pixel); the GUI resolves them to RGBA
+when it uploads the texture, from the pane's **current** colours, and uploads
+again when those change (theme switch, OSC 4, 10, 11, 12, 17, 19).
+
+| Index | Colour                                                                                |
+| ----- | ------------------------------------------------------------------------------------- |
+| 0-247 | the pane's palette entry (OSC 4 overrides apply)                                      |
+| 248   | default background (always opaque, ignores window opacity)                            |
+| 249   | default foreground                                                                    |
+| 250   | selection background                                                                  |
+| 251   | selection foreground                                                                  |
+| 252   | cursor colour (OSC 12 override, else the theme's cursor)                              |
+| 253   | the theme's cursor text colour                                                        |
+| 254   | ANSI blue, palette entry 4 (differs from kitty: it uses its hover-URL colour setting) |
+| 255   | default foreground (reserved)                                                         |
+
+freminal has no "unset" setting for the selection, cursor and cursor-text
+colours, so the spec's take-it-from-the-cell fallback never applies. A frame
+(`a=f`) cannot be added to an indexed image, nor indexed data to a direct-colour
+image, and `a=c` is refused on an indexed image; re-transmitting an id with the
+other kind of format replaces it normally.
+
+### Usage hint (`N`)
+
+`N` is a bitmask given when image or frame data is transmitted; only bit 0
+(transient) is defined and the other bits are ignored. freminal stores the hint
+on the image (its root frame) and on every frame, and never applies it to a
+placement command. A transient image is still stored and acknowledged. It changes
+only the base-quota eviction order (see "Storage quotas"). A frame composed with
+a base frame (`a=f` with `c=`) or by `a=c` is transient if any frame involved is,
+and an edit in place keeps its hint; deleting the root carries the promoted
+frame's hint. A non-numeric `N` drops the command like any other bad number. A
+transient frame that does not fit the frame pool is refused with `ENOSPC` like
+any other.
 
 ### Compression (`o=z`)
 
 `o=z` marks the payload as RFC 1950 zlib-deflated (before base64). Decompress
 before interpreting pixels/PNG. Valid for any `f=`. With PNG + compression,
-provide `S=` (source data size). Implemented in Task 100 (RFC 1950 inflate
-via `flate2`/`miniz_oxide`).
+provide `S=` (source data size). The inflate is bounded by what the data may
+legitimately be: `s × v × bytes per pixel` for raw and indexed formats, and `S`
+(else 400 MiB) for PNG. A corrupt stream, or one that inflates past its bound,
+is `EINVAL`; one that inflates short of the raw size is `ENODATA`. For a file
+under `o=z` the read is bounded by `S=`, which is also the inflate bound for a
+PNG.
+
+### Limits
+
+| Limit                    | Value                                                                                                                   |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| Image dimensions         | 10000 px per side. `s` or `v` over it is `EINVAL` (raw, indexed, `a=f`); exactly 10000 is accepted.                     |
+| PNG                      | Decoded as PNG only (`f=100` is not a sniffed format), the header checked before allocation: over 10000 px is `ENOMEM`. |
+| PNG decode memory        | 512 MiB per decode; a larger need is `ENOMEM`.                                                                          |
+| Image data, one transfer | 400 MiB (419,430,400 bytes), for a chunked transfer's total and for a file or object read.                              |
+| One APC sequence         | 1 MiB (a chunk is at most one APC).                                                                                     |
+| Control items            | 64 per command.                                                                                                         |
+| Relative-placement chain | 8 links.                                                                                                                |
+
+On a host medium an over-limit PNG or image answers the uniform `EBADF` like
+any other host failure.
 
 ### Storage quotas
 
-kitty's reference values (freminal should mirror as named constants unless a
-reason to differ):
+| Budget                  | kitty value        | freminal                                                         |
+| ----------------------- | ------------------ | ---------------------------------------------------------------- |
+| Base image storage      | 320 MB per buffer  | 320 MiB per screen's store, evicting.                            |
+| Animation frame storage | 5x base (~1600 MB) | 5 × 320 MiB for frames 2..N of every image in a store, refusing. |
 
-| Budget                  | kitty value        |
-| ----------------------- | ------------------ |
-| Base image storage      | 320 MB per buffer  |
-| Animation frame storage | 5x base (~1600 MB) |
+Base-quota eviction order is freminal's own (the spec only asks that images
+without placements go first): unplaced transient images, then other unplaced
+images, then placed images, oldest first within each tier. The image just
+inserted is never evicted, and a single image is never evicted to zero, so one
+over-quota image is kept. The **data** of an image the client named (`i=` or
+`I=`) survives its placements scrolling away or being deleted in lowercase: it is
+released by an uppercase delete, a re-transmit, quota eviction, or ED 2 and ED 3
+(which free every image left with no placement). The data of an image the client
+cannot name (an id from the terminal's own counter) is released as soon as its
+last placement goes (scrolled out, evicted or deleted).
 
-Eviction: LRU on overflow, preferring images without placements. The protocol
-floor is "at least a few full-screen images"; the exact number is an
-implementation choice.
+### Window size reports
 
-### freminal current-state: graphics — implemented in v0.11.0 (Task 100)
+The client sizes images from these; they all answer in physical pixels.
 
-- Relative placements: `P`/`Q`/`H`/`V` are typed fields on `KittyControlData`
-  (110.0) and fully handled: real-parent cell-stamp positioning at place time,
-  virtual-placeholder-parent render-time position derivation, `ENOPARENT`/
-  `ECYCLE`/`ETOODEEP` (depth ≥ 8)/virtual-relative `EINVAL`, cascade delete, and
-  the cursor never moves for a relative placement (Task 100.4a/100.4b).
-- Animation `a=f` (frame transfer), `a=a` (control: run/stop/loop, current
-  frame, per-frame gap), and `a=c` (compose) are implemented with the
-  action-dependent key re-aliasing documented in the control-key table above.
-  `InlineImage` carries a frame model (`frames`, `root_gap_ms`,
-  `AnimationControl`); the GUI selects the current frame by wall-clock and the
-  renderer re-uploads the texture on frame change (Tasks 100.2a/100.2b/100.2c).
-- Image number (`I=`) reference-by-number is implemented: transmit records
-  number→id in the image store; `a=p`/`a=f` resolve a bare `I=` to the
-  newest-transmitted image with that number; the response echoes
-  `i=<id>,I=<n>` (Task 100.3).
-- `o=z` (RFC 1950 zlib, via `flate2`) is decompressed before interpreting
-  pixels/PNG; `t=s` shared memory is implemented on both POSIX
-  (`shm_open`/`mmap`/`shm_unlink` via the `nix` crate's `"mman"` feature) and
-  Windows (`OpenFileMappingW`/`MapViewOfFile`/`UnmapViewOfFile`/`CloseHandle`
-  via `winapi`; Task 100.10); `O=` byte offset is applied when reading a
-  file/shm object (Tasks 100.6, 100.10).
-- `format_kitty_response(image_id, ok, message)` (since Task 129.13
-  `format_kitty_response_body`) and `send_kitty_error` now
-  take a placement id and emit `,p=<pid>` in the response when the request had
-  a non-zero placement id (Tasks 100.2a, 100.3).
-- Image storage quota + LRU eviction is implemented in `ImageStore` (base
-  320 MB, animation budget 5× base; eviction prefers placement-less images,
-  then oldest) (Task 100.5).
-- Delete-target correctness (Task 100.7a): lowercase `d=` targets remove
-  placements only and keep image data; uppercase targets additionally free the
-  image data if no placement (including scrollback) still references it. Added
-  the previously-missing `d=q`/`d=Q` (cell + z-index), `d=r`/`d=R` (id range,
-  kitty 0.33.0+), and `d=f`/`d=F` (delete frames) variants; `d=a` (visible-only)
-  vs `d=A` (all) is distinguished; the earlier `d=n`/`d=N` store-free bug is
-  fixed.
-- Image quads render in `(z-index, placement-instance)` order, with higher
-  z-index drawn on top of lower (Task 100.7b; the tie-break basis changed from
-  image id to placement-instance in Task 100.18) — the earlier id-only sort
-  order was a real stacking bug and is fixed.
-- Source-rect crop for `a=p`/`a=T` (Task 100.9): the `x`/`y`/`w`/`h` display
-  keys select a pixel sub-rectangle of the transmitted image; the crop rides
-  the per-placement `ImagePlacement.source_crop` and `compute_image_quad`
-  composes it into the UV window (`w=0`/`h=0`/absent = full from the offset).
-- Images survive a terminal reflow as coherent rectangles across all three
-  supported protocols (Task 100.4.0 atomicity fix).
-- A displayed image survives subsequent output: `place_image` leaves a fresh
-  blank row below the image and moves the cursor there, so following text no
-  longer overwrites (destroys) the image's cells (Task 100.15). `C=1` (no
-  cursor movement) is honoured on `a=T`/Put, not only `a=p` (Task 100.16).
-- Display sizing honours the spec's native-vs-explicit distinction (Task
-  100.17): with no `c`/`r` (kitty), `auto` (iTerm2), or always (sixel) the image
-  is drawn at its native pixel size anchored at the cell top-left
-  (`ImageSizeMode::NativePixels`); with explicit `c`/`r` (kitty) or
-  `width`/`height` (iTerm2) it is scaled to fill the declared cell grid
-  (`ImageSizeMode::ExplicitCells`). Previously every image was stretched to fill
-  its cell grid.
-- Multiple placements of the same image coexist correctly (Task 100.18): per
-  the spec, `a=p` puts with placement id `0`/unspecified create distinct
-  coexisting placements, and a second put with the same non-zero placement id
-  replaces the first. Each placement carries a monotonic `placement_instance`
-  id; `build_image_verts` buckets by it (previously by `image_id` alone, which
-  merged two on-screen placements of one image into a single oversized quad).
-  This also resolved the earlier `z_index`/`source_crop` first-seen-collapse
-  limitations for free.
-- Sub-cell `X`/`Y` pixel offsets ARE applied (Task 100.19): the `X`/`Y` display
-  keys shift the drawing origin within the first cell by that many pixels
-  (clamped `< cell size`), via `ImagePlacement.subcell_offset` and an additive
-  quad-origin translation in `compute_image_quad`. Orthogonal to size mode
-  (position only) and source-crop (UV only). Kitty-only (iTerm2/sixel have no
-  such key).
-- Unicode-placeholder virtual placements with placement id `0` coexist
-  distinctly, and `d=i,p=<n>` deletes only the named placement (Task 100.20).
-- Kitty image DATA persists across scroll-out: when a placement scrolls off
-  the end of scrollback (or is removed by a lowercase `d=` delete), the
-  transmitted image data is retained and stays addressable by `id`/number for
-  a later `a=p` put, per the spec's separate-lifetime rule. The scrollback GC
-  (`ImageStore::retain_referenced`) is protocol-aware — it only garbage-
-  collects cell-owned Sixel/iTerm2 images on scroll-out; Kitty image data is
-  released only by an explicit uppercase free/delete or the quota-LRU path.
-  (Previously scroll-out freed Kitty data unconditionally, breaking
-  transmit-only `a=t` images and lowercase-deleted images referenced again by
-  id — PR #382 review fix.)
+| Query                          | Reply                                                                                                            |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `CSI 14 t`, `14;0 t`, `14;1 t` | `CSI 4 ; h ; w t`: the pane's text area, rows × cell height by columns × cell width. Answered on the PTY thread. |
+| `CSI 14 ; 2 t`                 | `CSI 4 ; h ; w t`: the OS window's inner size. Answered by the GUI.                                              |
+| `CSI 15 t`                     | `CSI 5 ; h ; w t`: the monitor, or the window's inner size where the monitor is unknown. Answered by the GUI.    |
+| `CSI 16 t`                     | `CSI 6 ; h ; w t`: the cell size. Answered on the PTY thread.                                                    |
+| XTSMGRAPHICS sixel geometry    | The text-area size, clamped to 4096. Answered on the PTY thread.                                                 |
+| `TIOCGWINSZ` pixel size        | Columns × cell width by rows × cell height (the same as `CSI 14 t`).                                             |
 
-- **Placements are per screen (Task 131.7).** `virtual_placements`,
-  `real_placements` and the scrollback-prune base are kept per screen, as kitty's
-  per-screen graphics manager does. `a=d` with `d=a`/`d=A` and the pruners act on
-  the active screen only; a screen switch touches neither map, and a clear of the
-  alternate screen (`?1049h`, or `?1047l` on the alternate) empties the alternate
-  map. RIS clears both screens' maps. Placing an image at the alternate screen's
-  bottom row scrolls the screen as a line feed would, instead of growing the
-  store (Task 131.C5). Because the alternate screen persists while parked, a
-  parked alternate keeps its image store and placements until it is cleared
-  (`?1049h`, `?1047l`) or RIS, as kitty's alternate graphics manager does across
-  toggles. A real screen switch also ends the placeholder continuity run.
+The text-area, cell-size and sixel-geometry answers come from the PTY thread, so
+they precede a following DA1 reply. Until the GUI's first resize reports a real
+cell size the size is unknown: `CSI 14 t` answers `4;0;0`, `CSI 16 t` answers
+`6;0;0`, the XTSMGRAPHICS geometry read answers its failure status, and the pixel
+size of `TIOCGWINSZ` and of the in-band resize report is 0. Afterwards the pixel
+size is current at first spawn, on splits and new tabs, and after DECCOLM. A
+pixel dimension over 65535 is sent as 0 so it never costs the child its rows and
+columns. Image layout meanwhile falls back to an 8 × 16 cell.
 
-**Closed after Task 100:**
+### freminal current-state: graphics — conformant (Tasks 135 and 136, v0.13.1)
 
-- **`t=f`/`t=t` file-path security** — Task 100 left `read_kitty_file`
-  checking only `is_absolute()`. Task 126.2 (v0.13.0) implemented the spec's
-  file-safety rules; see the security note under "Transmission media" above.
+Conformant with kitty 0.51.0 except the differences below. The
+conformance suite is `freminal-terminal-emulator/tests/kitty_graphics_conformance.rs`
+(255 cases through the byte path: the response matrix, ids, transmission, host
+media, shared memory, limits, feature queries, the usage hint, animation, frame
+deletion, framing and ordering, the cursor rule, and every delete target).
+Base-quota eviction order, a chunked total over 400 MiB, and GUI-side playback are
+covered by unit tests in `freminal-buffer/src/image_store.rs`, the chunk
+assembler, and `freminal/src/gui/view_state.rs`. The placement model has unit
+tests beside the code it covers (`placement_store.rs` and the buffer's
+placement, clip, cursor-rule, delete, scroll and window test modules, the
+geometry in `freminal/src/gui/renderer/image_geometry.rs`) and pixel tests for
+each layer in the GL pixel harness.
+
+The placement model as built:
+
+- **One placement store per screen.** A placement is where an image is shown: an
+  anchor (an absolute row and column, an offset from another placement, or an
+  offset from a virtual placement), its own size, z-index, source crop, sub-cell
+  offset and a clip. It is independent of the text cells under it. The store is
+  parked and swapped with its screen, emptied by RIS and by the `?1049` clear,
+  and pruned by scrollback eviction. Rows are addressed by stable `RowNumber`s, so
+  a placement stays on its text as rows scroll into the scrollback. A real screen
+  switch touches neither store; a parked alternate keeps its placements until it is
+  cleared, as kitty's alternate manager does across toggles.
+- **Sixel and iTerm2 use the same store**, under a per-protocol policy that keeps
+  their older observable rule: text or an erase touching a cell their placement
+  covers deletes the whole placement and frees its data. A kitty placement is
+  never removed that way. No cell carries image data.
+- **Several placements of one image coexist.** A put with placement id 0 or none
+  creates a new placement; a put with a non-zero placement id already in use
+  replaces that placement in place and keeps its identity. Each placement has its
+  own size and mode, so two puts of one image can differ.
+- **Caps.** At most 4096 real and 4096 virtual placements per screen. Over the
+  cap the oldest is evicted (real or virtual, with its relative children), never
+  refused, with a `debug!` log.
+- **Text and erases.** Text, EL, ED 0, ED 1, ECH, ICH, DCH, IL, DL and DECALN do
+  nothing to a kitty placement. ED 2 removes every non-virtual placement not wholly
+  in the scrollback, judged by its resolved position, so a relative child on
+  screen goes even when its parent is in the scrollback and stays. A child with no
+  position (its virtual parent has no placeholder on the live screen) goes too,
+  because nothing shows it to be wholly in the scrollback; `d=a` skips that child
+  instead, because it is not visible on screen (see "Delete targets"). ED 3
+  removes every non-virtual placement, scrollback included; both then free every
+  image left with no placement. RIS clears both
+  screens. `?1049` entry clears the alternate screen's placements and data;
+  leaving it, `?47` and `?1047` clear nothing. DECSTR clears nothing.
+- **Scrolling moves placements with the text.** Index-up (LF or IND at the
+  bottom margin, SU) and index-down (RI at the top margin, SD) move them; IL and
+  DL do not (as kitty). With no margins every placement touching the window moves.
+  Going up on the primary screen the rows, and so the placements, simply carry
+  their numbers into the scrollback; a scroll that shifts text between fixed
+  screen rows (SU, and line feeds on the alternate screen) discards the line that
+  leaves the top, so the part of an image over that line goes with it (see the
+  differences list). Going down, a placement pushed below the screen is kept and
+  shows again when a later scroll brings it back.
+  With DECSTBM margins (and DECLRMM columns when set), only placements entirely
+  inside the page area move; one moved wholly outside is deleted and one moved
+  partly outside is clipped for good (it never regrows). Relative children are
+  not moved themselves: they follow their parent. An unnameable image (its id came
+  from the terminal's counter) left with no placement by a scroll-out is freed.
+- **Reflow.** A width change moves an absolute placement with the text of the
+  first row it still shows (through the buffer's reflow remap): its origin row
+  moved down by the rows a scroll clipped from its top, or the oldest retained row
+  when its origin was evicted, as happens to an image taller than the screen.
+  The origin is then moved back up by the same distance, so it can lie before the
+  first retained row. The placement keeps its size and its clip and is clipped at
+  the right edge when drawn. One with no shown row retained, or whose origin
+  would be before row 0, is removed.
+- **Size.** The size lives on the placement. With neither `c` nor `r` the image
+  is drawn at its native size of the source rectangle (after the crop) anchored at
+  the origin cell; `c` and `r` together fill that many cells (stretch); only `r`
+  draws `r` rows tall with the width from the source aspect ratio, and only `c`
+  mirrors that. The footprint in cells (cursor movement, deletes, damage) is from
+  the source rectangle after the crop: with only `r`, the columns are the ceiling
+  of r × cell height × crop width ÷ crop height ÷ cell width; with only `c`, the
+  rows mirror it; with neither, the ceiling of crop pixels ÷ cell pixels per
+  axis. The `X`/`Y` offset is added to an
+  axis that was derived or natural before the ceiling, never to an explicit `c` or
+  `r`. `c=0` and `r=0` mean not specified. `a=p` without `c`/`r` sizes from its
+  own crop, offset and the current cell size, not from the transmit.
+- **An image keeps its whole extent, however large.** Rows and columns are not
+  held to the terminal: an image taller than the screen stores all its rows, and
+  one wider than it all its columns (the drawing is clipped at the screen's edge,
+  where the spec says a wider image is truncated on the right). Damage, the
+  placement list, deletes by geometry and the spill row use that same extent, so
+  every row the image is drawn on is repainted when it moves or goes, the rows
+  above the live window included. Only `MAX_PLACEMENT_EXTENT` (10 000 rows or
+  columns, the kitty and sixel pixel limit) bounds it; no image placed at its own
+  size reaches it, since a cell is at least one pixel. **Difference from kitty:**
+  a given `c` or `r` above the cap is cut to it (kitty keeps the number and
+  bounds the work by scrolling at most 10 000 blank lines into the history and
+  shifting the image's position for the rest), and a derived axis follows the
+  cut count. A given `c` or `r` within the cap is kept; a derived count that comes to
+  more than the cap (the rows of a `c` placement of a tall narrow image, or the
+  columns of an `r` placement of a wide short one) is cut to it, and the drawn
+  picture is clipped there, in proportion, so what shows is the part of the image
+  nearest the origin at its own scale (not squashed). Draw, clip, list and damage
+  then describe one region. A count below the cap is never cut, since a derived
+  count is the picture's size rounded up. A sixel image and an iTerm2 image sized `auto` on both axes are
+  native-size images and keep their extent too; an iTerm2 size given in any unit
+  is a rectangle of cells the image is stretched over and stays held to the
+  terminal.
+- **The extent follows the cell size.** When the cell pixel size changes (a font
+  size or display scale change) the terminal re-derives every real placement's
+  footprint, on the active and the parked screen, with the rule above and the new
+  cell size: a placement with neither `c` nor `r` keeps its native pixel size and
+  covers the cells that size now needs; with only one of them the other axis
+  follows the image's aspect ratio at the new cell size; with both it keeps its
+  cells and stretches over them. The `X`/`Y` offset is clamped to the new cell
+  size minus one, and a scroll clip is converted through pixels and rounded up so
+  a cut-away pixel never returns. Draw, clip, damage, deletes by geometry and the
+  spill row all use the new footprint. Virtual placements are not rescaled (their
+  placeholder cells define them). The given `c` or `r` is kept as the count it was
+  cut to at the put (the cap above), not as sent (kitty keeps the sent value). A
+  tall image's row count changes with the cell height like any other; it is held
+  to the cap, not to the terminal. A font change that grows a tall image's rows
+  makes no room, like `C=1`: nothing scrolls and no row is appended, so the extra
+  rows show as text scrolls into them. A margin-aligned placement (aligned to the
+  bottom margin or cut at its bottom, see "A tall image in a scroll region")
+  keeps a clip that is converted through pixels like any other, so after a font
+  change its shown rows can reach outside the page area in row terms; margin
+  scrolls then leave it alone. It stays consistent in pixels and bounded.
+- **Cursor.** For `C=0` and a non-relative placement the cursor moves to
+  column `x + cols` and row `y + rows` (the row below the placement, the spec's
+  rule). A column past the last column becomes 0 on that row. Room is made
+  before the placement is recorded, so it sits at its final row: when the cursor
+  started inside a DECSTBM region and the row passes the bottom margin, the
+  region scrolls up by the overshoot and the cursor ends on the bottom margin;
+  otherwise the screen scrolls as line feeds at its bottom do (scrollback grows on
+  the primary screen, rows are discarded on the alternate) and the cursor ends on
+  the last row if the row is past the screen. `C=1`, `U=1` and relative placements
+  never move the cursor or make room, and an image reaching past the bottom of the
+  screen is recorded with its full size and clipped when drawn. Sixel and iTerm2
+  keep their own rule (column 0 of the row below the image, and the iTerm2
+  do-not-move-cursor argument). An image taller than the screen scrolls the screen
+  by its full height (up to the cap), so the text above it goes to the scrollback
+  in order and the cursor ends on the last row, below the image; in kitty's own
+  test, an image four screens tall, the cursor ends on the last row too, but the
+  image ends on that row, so freminal scrolls one row more. A scrollback shorter
+  than the image evicts its top rows: the placement stays for the rows that are
+  left.
+- **A tall image in a scroll region is aligned to the bottom margin.** When the
+  cursor starts inside a DECSTBM region and the image is taller than the rows
+  between the margins above the bottom margin, the image ends on the row above
+  the bottom margin and the rows that would be above the region's top row are cut
+  (a row clip from the top), so its bottom part shows and it lies inside the page
+  area: later scrolls of the region move it and clip it further, as they do any
+  placement inside the page area. kitty scrolls the region by the whole excess
+  and clips the image to the page area, which comes to the same. When the top row
+  of the rectangle cannot be numbered (it would be before row 0, or before the
+  alternate screen's first row), freminal places the image at the region's top
+  row instead and cuts the rows below the bottom margin, so the top part of the
+  image shows. kitty has no such case (its rows can be negative).
+- **Nothing outside a placement's own rectangle is cleared** when it is put,
+  for any protocol (a sixel or iTerm2 image deletes the sixel and iTerm2
+  placements whose cells it overwrites, whole).
+- **Layers.** `ImageLayer::from_z`: `z` below `-1,073,741,824` (`INT32_MIN / 2`)
+  is drawn under cell backgrounds, any other negative `z` over backgrounds and
+  under text, and `z` of 0 or more over text. The pane draws in this order: base
+  fill, background image, below-background images, cell backgrounds, below-text
+  images, decorations (selection, cursor, underlines), glyphs, above-text images.
+  Within a layer the order is z, then image id (the client's `i`, or the terminal's
+  assigned id above 2^32), then placement creation order. Placeholder images are
+  always in the below-text layer.
+- **Geometry.** Every image is one textured quad per placement (one per
+  placeholder run), translated through the same row mapping as text (folds, extra
+  window rows) and clipped on the CPU to the pane's cell grid. A placement split by
+  a fold draws only the contiguous part from its first shown row.
+- **Transport and damage.** The snapshot carries the resolved placements and the
+  placeholder runs as sparse lists (`Arc<[...]>`), cached behind the store's
+  generation and the window, and the per-row damage basis carries the placement
+  marks of every row a placement covers (a spill row for a `Y` offset), so
+  moving, resizing, clipping or deleting a placement repaints exactly the old and
+  new rows. Images in the snapshot are shared `Arc<InlineImage>` values, so a
+  snapshot keeps the exact image it was built from without copying its frames.
+- **Opacity.** Below full window opacity, only cells whose effective background
+  is the pane's default background are translucent; every other background is
+  opaque, under DECSCNM and under an OSC 11 override too (kitty's rule;
+  `transparent_background_colors` is Task 144's). See
+  `DESIGN_DECISIONS.md`, "Why instanced rendering".
+- **Where it is implemented.** The key and reply types and the feature-query
+  reply are in `freminal-common/src/buffer_states/kitty_graphics.rs`
+  (`KittyControlData`, `KittyGraphicsError`, `KittyResponseId`,
+  `format_kitty_response_body`, `format_feature_query_reply_body`); the command
+  handler, host-media reads and limits are in
+  `freminal-terminal-emulator/src/terminal_handler/graphics_kitty.rs`; the size
+  reports are in `terminal_handler/window_ops.rs`, `reports.rs` and
+  `scroll_ops.rs`, with the GUI-answered ones in `freminal/src/gui/rendering.rs`;
+  storage, quotas, eviction tiers and the animation state are in
+  `freminal-buffer/src/image_store.rs`; the placement store, its caps and the
+  relative-depth limit are in `freminal-buffer/src/placement_store.rs`, with the
+  buffer's placement operations (cursor rule, scrolling, selectors, resolution) in
+  `freminal-buffer/src/buffer/images.rs`; the sizing of a placement is in
+  `terminal_handler/kitty_placement_size.rs`; the quad geometry and draw order
+  are in `freminal/src/gui/renderer/image_geometry.rs`; the pure placeholder
+  resolver is in `freminal-common/src/buffer_states/unicode_placeholder.rs`; the
+  indexed-colour resolver is `freminal/src/gui/renderer/image_palette.rs`.
+
+### Documented differences from kitty (graphics)
+
+Each of these is a decision, not a gap; the reasons are trust-boundary or
+truthfulness rules, cost, a spec rule that kitty does not follow, or are harmless.
+The first group is the protocol layer, the second the placement model. In the
+second group each entry gives freminal's behaviour, the kitty behaviour or the
+spec gap, and the reason. kitty's behaviour there was read for observable
+results only (kitty 0.51.1 and master).
+
+- **No stray comma on an `I`-only reply.** A reply that carries `I` but no `i`
+  (for example the `ENOENT` for an unknown number) is `GI=94;...`; kitty emits a
+  stray leading comma (`G,I=94;...`).
+- **Uniform host-medium failure, decode errors included.** Every `t=f`/`t=t`/`t=s`
+  failure answers `EBADF:Failed to read image file`. kitty reports a decode
+  failure of a file it did read as `EBADPNG` or `EINVAL`, which lets a remote
+  program tell "exists and readable" from "missing". A direct transmission keeps
+  the detailed codes.
+- **400 MiB, not 400,000,000.** The single-transfer data cap is 419,430,400
+  bytes against kitty's 400,000,000.
+- **Inflate cap for a PNG without `S`.** The inflate bound is 400 MiB; kitty
+  assumes 100 KB. A PNG inside an `o=z` stream must still keep to the dimension
+  limits and the decode memory limit.
+- **Defaulted keys are omitted from a feature-query reply** even when the query
+  sent them explicitly (the spec says so; kitty echoes an explicit `t=d` or
+  `f=32`).
+- **Host media in a feature-query reply.** `t=f`, `t=t` and `t=s` are omitted
+  while the `[security]` policy refuses them and reported when it allows them;
+  kitty and the spec's "understood" reading report them unconditionally.
+- **A `..` shared-memory name component is rejected.** The spec and kitty accept
+  it; no legitimate name form needs one.
+- **Index 254 is ANSI blue** (palette entry 4 of the pane's active palette,
+  following theme and OSC 4). The spec names the colour used to highlight URLs on
+  mouse hover; freminal has no such colour.
+- **Eviction tiers** (see "Storage quotas"): the order among unplaced, transient
+  and placed images is freminal's own, and a single over-quota image is kept.
+- **A bare ESC ends an APC** (see "Envelope (graphics)"); kitty keeps it in the
+  body.
+- **An oversize chunk is answered, not silently dropped.** A kitty chunk that
+  overflows freminal's 1 MiB APC cap abandons its transfer with one `EFBIG`.
+- **No `EILSEQ`.** There is no point in a freminal transfer where the target of a
+  continuation chunk can have gone.
+
+Placement model:
+
+- **Cursor after a placement: the spec's rule.** Freminal moves the cursor right
+  by the placement's columns and down by its rows, so it ends on the row below
+  the placement. kitty moves it down by rows minus 1, ending on the placement's
+  last row. The spec's prose says "down by the number of rows", and a program
+  that prints after an image expects to land below it. Where the new column is
+  past the last column both end at column 0 of the next row, so the results
+  agree there.
+- **A cursor that starts inside a DECSTBM region stops on the bottom margin.** A
+  placement whose rows pass the bottom margin scrolls the region up by the
+  overshoot and the cursor ends on the bottom margin, as a line feed at the bottom
+  margin does (DEC STD 070). A cursor that started outside the region scrolls
+  the screen instead and makes no region scroll. kitty tests "cursor inside the
+  margins" after the move, so a cursor that started inside can end below the
+  region and a placement made below the region still scrolls it. That result
+  follows from the order of kitty's checks, not from a stated rule, and the spec
+  calls the case undefined.
+- **`C=1` makes no room.** Nothing scrolls and no row is appended for a `C=1`
+  placement, even one reaching past the bottom of the screen: it is recorded with
+  its full size and clipped to the screen when drawn. The spec is silent;
+  kitty also scrolls only as a result of moving the cursor, so this agrees with
+  kitty's observable result and is listed because a program may expect room.
+- **The page area is the DECSTBM rows intersected with the DECLRMM columns.**
+  Which placements a scroll moves, clips or deletes (and where an image placed
+  with the cursor inside the region makes room) uses it. kitty has no left and
+  right margins. Freminal already confines SU, SD, IND and RI to the DECSLRM
+  columns, and a placement is part of the text it scrolls with.
+- **A scroll that discards the top line clips an image over it.** SU, and line
+  feeds on the alternate screen, shift text between fixed screen rows and do not
+  add the leaving line to the scrollback, so a placement scrolled off the top is
+  clipped or removed. kitty keeps it, because its SU adds the line to the
+  scrollback. A placement scrolled off the bottom without margins is kept in both.
+- **Reflow: an anchor follows its origin cell.** After a width change a
+  placement's origin follows its own cell through the reflow remap, and the image
+  keeps its size and is clipped at the right edge when drawn. kitty has no clear
+  rule: a width change leaves placements at their numeric screen position, and a
+  same-width shrink shifts them up by the content difference. The spec is
+  silent, and keeping an image on the text it was placed beside matches how every
+  other row-anchored reference (prompts, command blocks, the saved cursor) moves
+  through a reflow.
+- **Caps: 4096 real and 4096 virtual placements per screen, the oldest evicted.**
+  The spec states no limit on placements. A terminal program can create them
+  without limit (a put with no placement id adds one every time), so the store
+  needs a bound that terminal output cannot exceed. Evicting the oldest rather than
+  refusing keeps a long-running viewer that re-puts an image working, and matches
+  the quota-eviction model of the image data.
+- **Virtual-parent children are positioned only from placeholders inside the
+  snapshot window.** A relative placement whose parent is a virtual placement
+  takes the minimum row and column of that parent's placeholder cells in the
+  snapshot's window (the screen plus any extra rows); a child whose parent's
+  placeholders have all left the window is not drawn. kitty keeps the placeholder
+  cells it rendered after they scroll into the scrollback and takes the minimum
+  over those. Matching it means keeping rendering-derived state for rows that left
+  the window, or scanning the whole scrollback for placeholders on every
+  resolution, which costs O(scrollback rows) per snapshot.
+- **`Q=0` (or absent) takes the parent image's oldest placement.** Real or virtual,
+  the lowest creation order, and the child follows that placement itself. kitty
+  takes the first placement in its per-image hash table's iteration order, which
+  is not a defined order, so nothing can be matched; the spec leaves the choice
+  open and a deterministic one is testable.
+- **A re-put that would push a descendant past the depth limit is `ETOODEEP`.**
+  Re-putting a named placement keeps the placements relative to it, so the new
+  chain counts the links below the placement as well as above it: the new
+  parent's links, plus one, plus the height of the placement's own subtree must
+  stay within eight. A re-put that would exceed it is refused with `ETOODEEP`,
+  and the placement and its subtree stay as they were. kitty replaces the ref in
+  place, so its children keep following it, but checks only the ancestors of the
+  re-put ref; a descendant pushed past the limit is accepted and is then not
+  drawn, because kitty gives up positioning a ref whose chain is too long. The
+  spec says "If the implementation max depth is exceeded, the terminal must
+  respond with the ETOODEEP error code", which a tree left too deep by the
+  re-put would break without any reply.
+- **Placement id 0 on a placeholder takes the newest virtual placement** of the
+  image. kitty takes an arbitrary one; the spec allows any. A non-zero id with no
+  match draws nothing (no fallback to id 0), as in kitty.
+- **An explicit `c` or `r` never gains the `X`/`Y` offset.** The offset is added to
+  the footprint only for an axis that was derived or natural. kitty adds the
+  offset into the footprint; the spec says the offset "is not added to the number
+  of rows/columns".
+- **`c` with `r` stretches.** The spec's prose says the image is letterboxed or
+  pillarboxed; kitty stretches, and so does freminal (matching kitty, as decided
+  at activation, so programs written against kitty look the same).
+- **Relative children are judged by their resolved position for deletes.** `a`,
+  `c`, `p`, `q`, `x`, `y` and `z` targets (and every positional target) judge a
+  relative child where it is drawn, after its clip. kitty uses the child's stored
+  creation position. The spec says "visible on screen", which is where the child
+  is drawn. A child of a virtual placement is positioned from the placeholders on
+  the live screen for these targets and for ED 2, and from the window being viewed
+  when drawing, so they agree when the view is not scrolled back. A delete reads
+  at most one screenful of rows and never decompacts scrollback. ED 2 removes a
+  child of a virtual placement that has no placeholder on the live screen (it has
+  no position to be wholly in the scrollback), and keeps one whose offset puts it
+  wholly in the scrollback.
+- **Draw ties are broken by the lower image id, then creation order.** Equal z
+  puts the lower image id below the higher one (the id is the client's `i`, or the
+  terminal-assigned id above 2^32); the spec says a lower id is drawn first. kitty
+  breaks equal z by creation order.
+- **`U=1` feature-query granularity is per action.** A `U=1` query that also
+  sends `z` (or a crop or `X`/`Y`) reports those keys although a placeholder image
+  is always drawn below text and ignores a virtual placement's crop and offset. The
+  reply is a function of the action, not of the combination of keys sent, so it
+  stays a table.
+- **Opacity: below full window opacity only default-background cells are
+  translucent.** Every other background is opaque, under DECSCNM and under an
+  OSC 11 override too. This is kitty's rule; kitty's
+  `transparent_background_colors` list (settable by OSC 21) is not implemented
+  and is part of the OSC 21 work.
+- **Sixel and iTerm2 images live in the placement store under per-protocol
+  policies.** Text or an erase touching any cell of one deletes the whole placement
+  and frees its data; `IL` and `DL` move one that lies wholly inside the shifted
+  rows and delete one that crosses the range's edge or is pushed out (a placement
+  cannot be torn the way cells were). kitty has only its own protocol, so it has
+  no such rule; the policy keeps what sixel and iTerm2 users saw before, and a
+  kitty placement is never affected. The `d=` targets act on these placements too.
+  On a change of the cell size, which placements follow it is decided by their
+  stored size mode alone: a sixel image, and an iTerm2 image sized `auto`, keep
+  their pixel size and cover the cells that now needs, like a kitty put without
+  `c`/`r`. An iTerm2 image given a width or height in any unit (cells, pixels or
+  percent) keeps the cells it came to, because only those cells are stored, not
+  the unit they were given in.
+- **A placement split by a fold draws only its first contiguous part.** A fold
+  between a placement's rows hides the rows below it behind its placeholder line;
+  the quad covers only the rows from the first one shown. This is a limitation of
+  the renderer, not a protocol rule.
+
+Not differences (checked against kitty): playback advances one gapful frame per
+tick with no catch-up, a transmit mid-transfer that repeats the transfer's action
+is appended to it, a root frame is gapless until given a gap, and a marked `t=t`
+file is deleted whenever its open succeeded.
+
+### Placement edge cases
+
+Accepted as built, not gaps:
+
+- A `d=I,i=N,p=P` that matches no placement does not free image `N`; the
+  data-freeing rule only considers images that lost a placement or that the
+  command names without `p`.
+- A row target (`d=y`, `d=Y`) can match a placement that was pushed below the
+  screen, because it judges the rows the placement still covers.
+- A kitty image whose first cell is past the last column when it is put is shown
+  nowhere, but its data stays addressable by id.
 
 ---
 
 ## Keyboard protocol compliance
 
-Reference for Task 101. Task 35 shipped the protocol; this task closes the
-remaining compliance gaps against the current spec. freminal's known gaps: it
-encodes only 3 of 8 modifier bits and a subset of functional keys.
+The keyboard spec as freminal implements it (Task 137, v0.13.1; checked against kitty
+0.51.1). The current state, the tie-breakers and the deliberate differences are at the end
+of this section.
 
 ### CSI u encoding
 
@@ -1558,8 +2280,8 @@ The wire value is `1 + bitmask` (no modifiers ⇒ `1`; ctrl+shift ⇒ `1 + 5 = 6
 Modifier-key press events set their own bit. Lock modifiers are **not** reported
 for text-producing keys under flag 1 alone; they are under flag 8.
 
-**freminal gap:** only shift/alt/ctrl are modelled — super/hyper/meta/caps_lock/
-num_lock (bits 8–128) are missing.
+freminal reports shift, alt, ctrl, super, hyper and meta; the caps_lock and num_lock bits are
+never set, because winit exposes no lock state.
 
 ### Event types (flag 2)
 
@@ -1599,7 +2321,7 @@ in the text. Omitted when there is no text.
 ### Functional key codes
 
 Most functional keys use Private Use Area codepoints (57344–63743); a handful use
-sub-32/127 legacy numbers. Selected values freminal must confirm/emit:
+sub-32/127 legacy numbers. Selected values:
 
 | Key(s)                                  | Encoding                                                |
 | --------------------------------------- | ------------------------------------------------------- |
@@ -1626,106 +2348,217 @@ sub-32/127 legacy numbers. Selected values freminal must confirm/emit:
 
 F3 must be `13 ~` only (not `CSI R`, which collides with CPR). Modifier keys,
 keypad keys, and media keys are reported as their own `CSI u` codes primarily
-under flag 8. Under flag 8, freminal encodes non-ASCII text one character at a
-time (`é` is `CSI 233 u`, `É` is `CSI 233 ; 2 u`), not one `CSI u` per UTF-8 byte
-(Task 147 review, A5).
+under flag 8. A non-ASCII key is one key with its own code point (`é` is `CSI 233 u`, Shift+é
+is `CSI 233 ; 2 u`, and under flag 4 `CSI 233:201 ; 2 u` with the base-layout key appended when
+it differs).
 
 ### Legacy ctrl mapping (reference for flag behaviour)
 
 `ctrl+a`..`ctrl+z` → 1..26. `ctrl+space`/`ctrl+2`/`ctrl+@` → 0. `ctrl+3`/`ctrl+[`
 → 27. `ctrl+4`/`ctrl+\` → 28. `ctrl+5`/`ctrl+]` → 29. `ctrl+6`/`ctrl+^`/`ctrl+~`
-→ 30. `ctrl+7`/`ctrl+/`/`ctrl+_` → 31. `ctrl+8`/`ctrl+?` → 127. `ctrl+9`/`ctrl+i`
-→ 9. `ctrl+0` → 48, `ctrl+1` → 49 (no transform). Any other ASCII key is left
-untouched by ctrl.
+→ 30. `ctrl+7`/`ctrl+/`/`ctrl+_` → 31. `ctrl+8`/`ctrl+?` → 127. `ctrl+i` → 9.
+`ctrl+0` → 48, `ctrl+1` → 49, `ctrl+9` → 57 (no transform). Any other ASCII key is left
+untouched by ctrl (so `ctrl+-` is `-`).
 
-### freminal current-state deltas: keyboard (from 101.1 audit, 2026-07-01; updated 2026-07-05 after Task 101; lock-state reverted 2026-07-06)
+### Documented differences from kitty (keyboard)
 
-The 101.1 audit found the real blocker was **egui 0.35 (via egui-winit)**, not
-freminal's encoding layer. Work split into "encoding-only" (Task 101, **done**)
-and "egui-blocked" (Task 114 — a raw-winit intercept in `freminal-windowing`,
-since egui itself was never upgraded). Task 114 delivered the keypad/media/
-Print/Pause/Menu keys (kept, correct on every platform), but its **lock-state
-half was reverted** (see below): `caps_lock`/`num_lock` decoration and the
-CapsLock/NumLock/ScrollLock transition events cannot be produced uniformly
-across platforms. Remaining gaps: lock-state (reverted), ISO_Level3/5_Shift
-(no winit `KeyCode`), and `hyper`/`meta` (no platform source).
+freminal follows the keyboard spec first and uses kitty's observable behaviour only where the
+spec is silent. These are the places where the two disagree and freminal follows the spec, or
+where freminal has a mode kitty does not (checked against kitty 0.51.1; kitty's code read for
+behaviour only).
 
-- Modifiers: `KeyModifiers` models all 8 bits (110.0); `modifier_param()` returns
-  `Option<u16>` (max 256).
-  - **✅ Done (101.2):** `super` (bit 8) is sourced by tracking
-    `Key::SuperLeft`/`SuperRight` press/release in the GUI loop (macOS routes
-    `Modifiers::mac_cmd` to `super_key`, split out of `ctrl`).
-  - **⏳ Gap (REVERTED 2026-07-06 — not producible uniformly):** true
-    `caps_lock`/`num_lock` (bits 64/128) are **not** sourced. A Task 114 attempt
-    (`evdev` on Linux, `GetKeyState` on Windows, `CGEventSourceFlagsState` on
-    macOS) was reverted: on **Wayland** the compositor consumes the lock keys and
-    sends only `wl_keyboard.modifiers` (winit delivers no `KeyboardInput`), so the
-    state is not observable via events; on **Windows/macOS** the OS query is a
-    level (current on/off) sampled only at cold-start/focus-gain, so decoration is
-    stale mid-focus. A Linux-only `evdev` kernel LED watcher was rejected as
-    fragile and platform-divergent. Half-shipping would over-advertise capability.
-    The `KeyModifiers` fields stay `0`. Tracked upstream: egui#3653, egui#2041,
-    winit#1426 (alacritty#7937 is the same limitation elsewhere).
-  - **⏳ Gap (no platform source):** `hyper`/`meta` (16/32) remain unavailable on
-    any current platform path. The `KeyModifiers` fields exist but stay `0`.
-- Functional keys present: arrows, Home/End, Insert/Delete, PageUp/Down, F1–F35,
-  Enter/Tab/Backspace/Escape, modifier-keys-as-keys. The legacy (non-KKP) keypad
-  bytes are produced in the raw-key path, not as KKP codepoints: in application
-  keypad mode (DECKPAM) they are the VT220 SS3 forms (`SS3 p` to `SS3 y`, and so
-  on), and `TerminalInput::KeyPad` was removed (Task 147.5).
-  - **✅ Done (101.3):** F13–F35 (`CSI 57376 u`…`57398 u`, KKP path only) and
-    modifier-keys-as-keys ShiftLeft/Right, ControlLeft/Right, AltLeft/Right,
-    SuperLeft/Right (57441–57444 / 57447–57450, under flag 8; Hyper/Meta omitted —
-    egui has no such `Key` variants).
-  - **✅ Done (Task 114):** keypad operators/directional/KP_Enter/KP_Begin, media
-    keys, and PrintScreen/Pause/Menu-as-keys are delivered via a raw-winit
-    `KeyboardInput` intercept (`App::on_raw_key_event` in
-    `freminal-windowing/src/lib.rs`, wired through `event_loop.rs` before
-    egui-winit translation) and encoded to
-    `TerminalInput::KittyFunctional { codepoint, mods }` on the existing
-    `build_csi_u` path — the same encoding Task 101 uses, just fed from a
-    different delivery seam. Numpad digits/decimal remain unified with
-    main-row digits per egui#3653.
-  - **⏳ Gap (REVERTED 2026-07-06):** CapsLock/ScrollLock/NumLock **as keys**
-    (their `CSI 57358/57359/57360 u` transition events) are **not** delivered.
-    The transition is not observable off X11 (Wayland compositor consumes the
-    key; Windows/macOS expose a level, not an edge), so shipping it only on X11
-    would make one platform behave differently. Declined; tracked upstream
-    (egui#3653, winit#1426). The `KKP_*_CODEPOINT` constants stay defined in
-    `freminal-terminal-emulator` (spec table) — only the GUI delivery is absent.
-  - **⏳ Gap (no winit `KeyCode`, not egui):** ISO_Level3_Shift / ISO_Level5_Shift
-    (57453/57454) are still not delivered. The 114.5 recon confirmed the
-    blocker moved from egui to **winit itself**: winit 0.30.13's `KeyCode` enum
-    has no variant for these keys at all; the closest concept is the logical
-    `NamedKey::AltGraph`, which carries no physical-key identity to intercept.
-    Permanent, unscheduled gap pending upstream winit support.
-- **✅ Done (101.3):** F3 is normalized to `13 ~` under KKP (was `ESC O R` SS3,
-  which collides with CPR). The legacy (non-KKP) path keeps `ESC O R` for xterm
-  terminfo compatibility.
-- **✅ Done (Task 131.3, fixes B15): one stack per screen.** The primary and
-  alternate screens each keep their own mode stack (`ScreenScoped<KittyKeyboardStack>`),
-  and the active screen's stack is the one `CSI > u`, `CSI < u`, `CSI = u` and
-  `CSI ? u` act on. The alternate stack persists between alternate-screen
-  sessions, as kitty's `alt_key_encoding_flags` does, instead of being replaced by
-  a fresh one on entry. Before, a second `?1049h` moved the alternate stack over
-  the parked main stack and the main stack was lost. RIS **and DECSTR** clear both
-  stacks, as kitty's `do_screen_reset` does (DECSTR previously left them).
-- **Done (Task 147.4): S8C1T.** Every CSI or SS3 introducer the terminal generates,
-  kitty `CSI u` and `modifyOtherKeys` included, is `0x9B` / `0x8F` under S8C1T and
-  `ESC [` / `ESC O` otherwise. kitty has no S8C1T; freminal follows xterm's
-  per-introducer rule. Alt-prefixed text and VT52 mode stay 7-bit.
-- **Done (Task 147.24): legacy Alt+text.** While `?1036` is set (the default),
-  legacy Alt+text (Alt without Ctrl) sends `ESC` followed by the text. With any
-  kitty keyboard flag active the bytes are unchanged, and Alt on text keys is still
-  not encoded as `CSI u` (Task 137). macOS Option keeps composing characters;
-  Option as Alt is Task 152.
-- **Done (Task 147.C1): mouse reports.** Mouse reports are sent as raw bytes, not
-  through the key encoder, so flag 8 (or flag 2) no longer re-encodes each byte of
-  a report as its own `CSI u`.
-- Conformant, do not touch: stack set/push/pop, `CSI ? u` query, XTGETTCAP `u`
-  (all tested). All 5 flag bits defined.
-- Base-layout sub-field always equals the key codepoint (no physical-layout map).
-- DA1 does not advertise kitty keyboard (correct — detection is via `CSI ? u`).
+- **Flag 4 (report alternate keys) alone.** The spec says the flag affects a key "only if a key
+  event was already going to be represented as an escape code due to one of the other
+  enhancements". The legacy `CSI u` fallback (for example Ctrl+Shift+a with only flag 4 set)
+  is not, so freminal sends `CSI 97;6u` without alternate keys; kitty adds them
+  (`CSI 97:65;6u`).
+- **Legacy Ctrl+Shift with a digit or punctuation key.** freminal sends
+  `CSI <unshifted key>;6u`, following the spec's legacy rule ("Any other combination of
+  modifiers with these keys is output as the appropriate CSI u escape code") and its example
+  table (Ctrl+Shift+3 is `CSI 51; 6 u`). kitty substitutes the shifted key and applies the
+  Ctrl table (Ctrl+Shift+2 is `0x00`, Ctrl+Shift+3 is `#`).
+- **Pure text (an input-method commit) under flags 8 and 16.** freminal sends
+  `CSI 0;;<code points>u`, the spec's form for text with no key ("the key number 0 must be
+  used to indicate a pure text event"). kitty writes the committed text raw. Under flag 8
+  alone, where the spec is silent, freminal follows kitty and sends the raw text.
+- **`?1036` (meta sends escape).** kitty has no such mode. With it reset, freminal ignores
+  Alt for legacy text keys, as xterm does.
+- **macOS Option with Ctrl or Cmd held.** winit applies the Option-as-Alt policy only when
+  neither Control nor Command is held, and then reports the key with Option ignored. freminal
+  drops Alt in that case in every encoding, so with `[keyboard] macos_option_as_alt` naming the
+  held Option side, Ctrl+Option+a is `CSI 97;5u` under a kitty flag rather than `CSI 97;7u`
+  (legacy: Ctrl+a, no `ESC` prefix).
+
+### Where the spec is silent and freminal follows kitty
+
+- Flag 2 alone selects the non-legacy forms (`CSI P`, `CSI A` under DECCKM), as with flag 1.
+- The base-layout key is omitted when it equals the key.
+- Modified Enter, Tab and Backspace under flag 1 are `CSI u`; unmodified they keep their legacy
+  bytes (the spec's exception exists so that `reset` can be typed).
+- A text key's release is reported under flag 2 without flag 8 (`CSI 97;1:3u`).
+- Associated text (flags 8 and 16) is omitted for a Ctrl, Alt, Super, Hyper or Meta chord.
+- Legacy Ctrl or Alt on a non-ASCII key: for exactly Ctrl, Alt or Ctrl+Alt, the base-layout key is
+  encoded when it is a legacy ASCII key (Ctrl+с on a Russian layout is `0x03`, Alt+с is `ESC c`);
+  every other case is `CSI <code point>;<m>u`.
+
+### freminal current-state: keyboard (Task 137, v0.13.1)
+
+- **Encoding.** Every key is described once, mode-free (`KeyEvent`: key identity, modifiers,
+  event type, text), and encoded per pane from the pane's modes (`KeyEvent::encode`). All five
+  progressive-enhancement flags are implemented; the legacy encoding follows the spec's tables,
+  including the Ctrl table (Ctrl+`-` is `-`), modified F3 as `CSI 13;m~`, Menu as `CSI 29~` and
+  `CSI u` for keys with no legacy form.
+- **Key identity.** The windowing layer records winit's identity for every key event (physical
+  key, location, logical key, key without modifiers, text, per-side modifiers) and the GUI builds
+  the event from it, so the unshifted key, the shifted key and the base-layout key are the
+  platform's, not guessed from the typed text. Composing modifiers (AltGr on Windows, macOS Option
+  not used as Alt) are removed.
+- **Modifiers.** Shift, Ctrl, Alt and Super come from the window's per-side tracker, including the
+  effect of a modifier key's own event; Hyper and Meta are tracked from their key events. The
+  `caps_lock` and `num_lock` bits are never set: winit exposes no lock state.
+- **Keys.** Modifier keys, lock keys (CapsLock, NumLock, ScrollLock, without the lock bits),
+  keypad keys (NumLock inferred from the key the layout reports; with NumLock on the keypad types
+  its characters, even in application keypad mode), media keys, F13–F35, Print Screen, Pause,
+  Menu, Hyper, Meta and AltGr (ISO_LEVEL3_SHIFT). Not deliverable: ISO_LEVEL5_SHIFT and
+  MEDIA_REVERSE (winit has no key for them).
+- **IME.** The terminal widget does not enable IME, so no commit reaches the encoder; the
+  pure-text path (`CSI 0;;<code points>u` under flags 8 and 16, raw UTF-8 otherwise) is ready for
+  Task 88.
+- **Broadcast input** encodes each key under each destination pane's own modes.
+
+## Splitting text into cells
+
+Reference for Task 134. The kitty text-sizing specification ends with "The
+algorithm for splitting text into cells", which every application relies on to
+predict where the cursor lands after printing text. A terminal that splits text
+differently desynchronises the application's idea of the cursor from the real one,
+so this is about ordinary text, not only OSC 66. freminal follows the algorithm for
+all text it prints.
+
+**Baseline: kitty 0.51.0** (the algorithm and kitty's reference behaviour were
+checked against that release on 2026-11-23). Where the spec is silent, freminal
+follows kitty's reference behaviour, read for what it does and not copied (kitty is
+GPLv3, freminal is MIT). Where freminal deliberately differs, the difference is
+listed under "Documented differences from kitty (text cells)" below.
+
+### What the algorithm does
+
+- **Per code point, positional.** Each code point is handled in turn against the
+  _previous cell_: the cell at `x - 1` on the cursor's row (the last column when the
+  cursor is pending-wrap), or, at the start column of a row that soft-wrapped into
+  this one, the last cell of the row above. Nothing remembers "the last cell
+  written", so a cluster continues across reads and across an SGR, and cursor
+  motion needs no special case. A position past the row's stored cells has no
+  previous cell, and a position on the continuation of a wide character resolves to
+  its head.
+- **Boundaries.** A code point starts a new cell unless UAX #29 places no extended
+  grapheme cluster boundary between the previous cell's text and it, in which case
+  it is appended to that cell. A zero-width code point with no previous cell is
+  discarded.
+- **Width.** A cell is 1 or 2 columns wide, never more (U+17D8 is width 1). The
+  width of its first code point comes from tables generated from Unicode 17.0.0
+  (regional indicators and East Asian `W` / `F` are 2, marks and `Cf` are 0, the
+  rest are 1; see "Where it lives"), and these effects change it afterwards, only
+  when the width was not set explicitly:
+  - **VS16** (`U+FE0F`) widens a one-column cell to two when the cell's text ends in
+    a code point that `emoji-sequences.txt` lists as `Basic_Emoji` followed by
+    `FE0F`;
+  - **VS15** (`U+FE0E`) narrows a two-column cell to one when the cell's text ends
+    in a code point that is a `Basic_Emoji` without `FE0F` (the spec tests the last
+    code point for both selectors, so a mark between the emoji and the selector
+    prevents the change);
+  - **SARA AM** (`U+0E33`) and **LAO AM** (`U+0EB3`), the two spacing marks that
+    carry width, widen a one-column cell to two.
+- **Cell cap.** A cell holds at most 256 bytes of text. A code point that would
+  grow it past that is discarded, so a cluster stops growing, and the cell keeps
+  what it had.
+- **Cluster table.** Cell text longer than 14 bytes is stored once per pane in an
+  append-only, deduplicated cluster table shared by both screens; the cell holds an
+  id. The table never shrinks and RIS keeps it (snapshots taken before RIS still
+  hold ids). It refuses new entries past either of two caps: 1 MiB of cluster text,
+  or 65,536 entries. From then on every new long cluster in that pane is stored as
+  U+FFFD until the pane closes. The text cap alone would allow about 69,900 entries
+  of the 15-byte minimum, so the entry cap binds for clusters of 15 or 16 bytes and
+  the text cap for longer ones. At 65,536 short entries, with each entry's
+  shared-string, list and map overhead, a full table costs roughly 5–7 MiB per pane. Each snapshot holds a read-only view of the table; the
+  first new entry interned after a snapshot copies the table's list of entry
+  handles (not the text), so a table that keeps growing while snapshots are taken
+  costs O(n) per snapshot cycle, bounded by the cap.
+- **Discarded code points.** NUL, every other control character (including the
+  UTF-8 encodings of `U+0080`..`U+009F`) and the 66 noncharacters never reach a
+  cell. Surrogates cannot occur in decoded text.
+- **Invalid UTF-8.** Each maximal subpart of an ill-formed sequence becomes one
+  U+FFFD, and the valid text on either side is kept: the bytes
+  `61 F1 80 80 E1 80 C2 62` (Unicode Table 3-8) give `a`, three U+FFFD, `b`. Before
+  Task 134 the whole read was dropped. A sequence cut off at the end of a read is
+  held back until the rest arrives.
+- **C0 controls.** The unassigned C0 bytes (`0x01`-`0x04`, `0x06`, `0x10`-`0x1A`,
+  `0x1C`-`0x1F`) are ignored in ground state; they no longer become cells. CAN and
+  SUB still cancel a sequence in the states that parse one.
+- **DECAWM off.** Text that does not fit overwrites the last column instead of
+  being discarded, a wide character covers the last two, and the cursor stays
+  pending-wrap.
+- **Explicit width.** The cell records whether its width is natural or explicit
+  (`WidthSource`), and the VS15 / VS16 / SARA AM rules above already leave an
+  explicit width alone. OSC 66 `w=` is the only thing that would set one, and
+  nothing does yet: freminal has no OSC 66 producer (Task 104).
+
+### Documented differences from kitty (text cells)
+
+1. **A mark after an erased cell attaches.** A stored blank, whether erased or
+   written, is a previous cell and accepts a combining mark or other continuing
+   code point. kitty discards a mark that follows an erased cell. A position past
+   the row's stored cells, which nothing has written, has no previous cell.
+2. **`U+1160` and `U+FFA0` are width 1.** Both are
+   `Other_Default_Ignorable_Code_Point` but neither is `M*` or `Cf`, so the spec
+   text gives them width 1. kitty's generator gives them 0.
+3. **A diacritic after a Unicode-placeholder cell is dropped when it arrives in a
+   later read.** freminal stores a placeholder cell as a blank plus an image
+   placement, not as `U+10EEEE` text, so there is no text for the diacritic to
+   attach to; the cell is left unchanged. kitty keeps `U+10EEEE` as the cell's text
+   and attaches it. Diacritics that arrive in the same read as the placeholder are
+   unaffected.
+4. **DECLRMM margins.** kitty has no left and right margins and the spec is silent.
+   Under DECLRMM the previous cell at the left margin of a soft-wrapped row is the
+   last in-margin cell of the row above, and column 0 outside the margins has no
+   previous cell, because text never wraps to it. A cursor at the left margin of a row that
+   did not soft-wrap (a hard line break) also has no previous cell, although the
+   column left of the margin may hold text: the margin is where the row's text
+   starts. Without DECLRMM the previous cell
+   at column 0 is the last cell of the soft-wrapped row above, as the spec says.
+5. **VS15 after a mark.** The spec says both variation selectors test "the last
+   code point in the previous cell", and freminal follows it for VS15 as for VS16:
+   `U+1F600 U+0301 U+FE0E` keeps two columns, because the last code point is the
+   mark. kitty narrows only a cell whose base is a natural-width, width-2 emoji
+   presentation character, testing the base, so it narrows that cell to one column.
+
+### Where it lives
+
+- **Module.** `freminal-common/src/buffer_states/unicode_cells/mod.rs` owns every
+  Unicode decision (`codepoint_width`, `is_discarded`, `decode_terminal_text`,
+  `continues_cluster`, `Segmenter`, `MAX_CELL_BYTES`). It is the only code that
+  calls `unicode-segmentation`; `unicode-width` is no longer a dependency.
+- **Tables.** `unicode_cells/tables.rs` is generated by `cargo xtask unicode-tables`
+  from the files vendored under `freminal-common/data/unicode-<major>/` (`unicode-17`
+  for Unicode 17.0.0)
+  (`EastAsianWidth.txt`, `emoji-sequences.txt`, `DerivedGeneralCategory.txt`,
+  `GraphemeBreakTest.txt`) and is not edited by hand. A test regenerates the tables
+  in memory and compares them with the committed file, and another asserts that
+  `unicode-segmentation` implements the same Unicode version (17.0.0).
+- **Conformance.** `freminal-common/tests/unicode_cells_conformance.rs` feeds every
+  vector of `GraphemeBreakTest.txt` through the segmenter: all 766 pass.
+- **Buffer.** `freminal-buffer/src/buffer/attach.rs`
+  (`previous_cell_for_attach`, `apply_attach`) finds the previous cell and applies
+  an attach, widening it (across a wrap if needed) or narrowing it;
+  `Buffer::insert_clusters` is the insert path; `Buffer::overwrite_last_columns`
+  is the DECAWM-off path. Cells above 14 bytes are interned in a per-pane cluster
+  table.
+- **Stored width.** `Cell` carries its role (narrow, wide head, wide continuation)
+  and its `WidthSource`, and `TerminalSnapshot::visible_widths` hands the GUI one
+  column count per entry of `visible_chars`, so nothing downstream recomputes a
+  width.
+- **Parser.** `FreminalAnsiParser::ansi_parser_inner_empty`
+  (`freminal-terminal-emulator/src/ansi.rs`) ignores the unassigned C0 bytes.
 
 ---
 
@@ -1750,7 +2583,9 @@ Highest-risk rendering item (multicell blocks, fractional scaling). The earlier
 claim that OSC 66 collides with Contour's ColorScheme notification was wrong:
 Contour does not use OSC 66 (its notification is `CSI ? 996 n` / `?2031`), and
 freminal's current OSC 66 handler is a vestigial no-op. Spec:
-<https://sw.kovidgoyal.net/kitty/text-sizing-protocol/>.
+<https://sw.kovidgoyal.net/kitty/text-sizing-protocol/>. The spec's algorithm for
+splitting ordinary text into cells is implemented (Task 134); see "Splitting text
+into cells". OSC 66 itself, including explicit width (`w=`), is not.
 
 ### Drag and drop — OSC 72 (v0.13.4, Task 105)
 

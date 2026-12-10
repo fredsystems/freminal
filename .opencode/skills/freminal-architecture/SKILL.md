@@ -113,7 +113,7 @@ GUI Thread (eframe update() -- pure render, NO mutation)
   storage, transport, and function parameters -- never a raw `bool`.
   Applies to `TerminalHandler`, `Buffer`, `FreminalAnsiParser`,
   `SnapshotModeFields`, `TerminalSnapshot`, and function signatures
-  like `to_payload()` / `send_terminal_inputs()`. Raw `bool` is OK
+  like `KeyEvent::encode()` / `send_terminal_inputs()`. Raw `bool` is OK
   only when no enum exists **and the value is never transported** --
   if it crosses a crate, thread, frame or public-API boundary
   (which every mode reaching the GUI does, via `TerminalSnapshot`),

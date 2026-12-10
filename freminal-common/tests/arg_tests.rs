@@ -4,7 +4,7 @@
 // https://opensource.org/licenses/MIT.
 
 use clap::Parser;
-use freminal_common::args::Args;
+use freminal_common::args::{Args, DEFAULT_APP_ID};
 use proptest::{prop_assert_eq, proptest};
 
 /// Helper: run the parser with a simple iterator of strings
@@ -374,4 +374,204 @@ proptest! {
             .collect();
         let _ = Args::try_parse_from(args); // should not panic
     }
+}
+
+#[test]
+fn parses_app_id() {
+    let args = parse_from(["freminal", "--app-id", "btop"]).unwrap();
+    assert_eq!(args.app_id.as_deref(), Some("btop"));
+    assert_eq!(args.window_app_id(), "btop");
+}
+
+#[test]
+fn parses_app_id_with_equals() {
+    let args = parse_from(["freminal", "--app-id=btop"]).unwrap();
+    assert_eq!(args.window_app_id(), "btop");
+}
+
+#[test]
+fn app_id_defaults_to_freminal() {
+    let args = parse_from(["freminal"]).unwrap();
+    assert_eq!(args.app_id, None);
+    assert_eq!(args.window_app_id(), DEFAULT_APP_ID);
+    assert_eq!(DEFAULT_APP_ID, "freminal");
+}
+
+#[test]
+fn empty_app_id_falls_back_to_default() {
+    let args = parse_from(["freminal", "--app-id", ""]).unwrap();
+    assert_eq!(args.window_app_id(), "freminal");
+    let args = parse_from(["freminal", "--app-id=  "]).unwrap();
+    assert_eq!(args.window_app_id(), "freminal");
+}
+
+#[test]
+fn missing_app_id_value_is_error() {
+    assert!(parse_from(["freminal", "--app-id"]).is_err());
+}
+
+#[test]
+fn xdg_terminal_exec_order_with_app_id() {
+    // The order xdg-terminal-exec builds: app id, dir, then -e command.
+    let args = parse_folded([
+        "freminal",
+        "--app-id",
+        "btop",
+        "--working-directory",
+        "/tmp",
+        "-e",
+        "btop",
+        "--utf-force",
+    ])
+    .unwrap();
+    assert_eq!(args.window_app_id(), "btop");
+    assert_eq!(
+        args.working_directory.as_deref(),
+        Some(std::path::Path::new("/tmp"))
+    );
+    assert_eq!(args.command, vec!["btop", "--utf-force"]);
+}
+
+#[test]
+fn hold_defaults_to_off() {
+    let args = parse_from(["freminal"]).unwrap();
+    assert!(!args.hold);
+}
+
+#[test]
+fn hold_flag_is_parsed() {
+    let args = parse_from(["freminal", "--hold"]).unwrap();
+    assert!(args.hold);
+}
+
+#[test]
+fn hold_rejects_a_value() {
+    assert!(parse_from(["freminal", "--hold=true"]).is_err());
+}
+
+#[test]
+fn xdg_terminal_exec_order_with_hold() {
+    // The order xdg-terminal-exec builds with every key present: app id, dir,
+    // hold, then the -e command.
+    let args = parse_folded([
+        "freminal",
+        "--app-id",
+        "x",
+        "--working-directory",
+        "/tmp",
+        "--hold",
+        "-e",
+        "btop",
+    ])
+    .unwrap();
+    assert!(args.hold);
+    assert_eq!(args.window_app_id(), "x");
+    assert_eq!(
+        args.working_directory.as_deref(),
+        Some(std::path::Path::new("/tmp"))
+    );
+    assert_eq!(args.command, vec!["btop"]);
+}
+
+#[test]
+fn hold_after_execute_belongs_to_the_command() {
+    // `-e` swallows everything after it, so a trailing `--hold` is part of the
+    // command and does not hold the pane.
+    let args = parse_folded(["freminal", "-e", "cmd", "--hold"]).unwrap();
+    assert_eq!(args.command, vec!["cmd", "--hold"]);
+    assert!(!args.hold);
+}
+
+#[test]
+fn hold_combines_with_a_positional_command() {
+    let args = parse_from(["freminal", "--hold", "btop"]).unwrap();
+    assert!(args.hold);
+    assert_eq!(args.command, vec!["btop"]);
+}
+
+#[test]
+fn app_id_after_execute_belongs_to_the_command() {
+    // `-e` swallows everything after it, so a trailing `--app-id` is part of
+    // the command and does not set the window app id.
+    let args = parse_folded(["freminal", "-e", "cmd", "--app-id", "x"]).unwrap();
+    assert_eq!(args.command, vec!["cmd", "--app-id", "x"]);
+    assert_eq!(args.app_id, None);
+    assert_eq!(args.window_app_id(), "freminal");
+}
+
+#[test]
+fn layout_with_execute_is_error() {
+    let err = parse_from(["freminal", "--layout", "dev", "-e", "btop"]).unwrap_err();
+    assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    let message = err.to_string();
+    assert!(message.contains("--layout"), "{message}");
+    assert!(message.contains("-e"), "{message}");
+}
+
+#[test]
+fn layout_after_execute_belongs_to_the_command() {
+    // `-e` takes everything after it, so `--layout dev` is part of the command
+    // here and no layout is requested.
+    let args = parse_folded(["freminal", "-e", "btop", "--layout", "dev"]).unwrap();
+    assert_eq!(args.layout, None);
+    assert_eq!(args.command, vec!["btop", "--layout", "dev"]);
+}
+
+#[test]
+fn layout_positionals_parse_as_command() {
+    let args = parse_folded(["freminal", "--layout", "dev", "a", "b"]).unwrap();
+    assert_eq!(args.layout.as_deref(), Some("dev"));
+    assert_eq!(args.command, vec!["a", "b"]);
+}
+
+#[test]
+fn startup_command_is_the_positional_command() {
+    let args = parse_folded(["freminal", "nvim", "notes.md"]).unwrap();
+    assert_eq!(
+        args.startup_command(),
+        Some(&["nvim".to_owned(), "notes.md".to_owned()][..])
+    );
+    assert_eq!(args.layout_positionals(), &[] as &[String]);
+}
+
+#[test]
+fn startup_command_is_the_dash_e_command() {
+    let args = parse_folded(["freminal", "-e", "btop", "--utf-force"]).unwrap();
+    assert_eq!(
+        args.startup_command(),
+        Some(&["btop".to_owned(), "--utf-force".to_owned()][..])
+    );
+    assert_eq!(args.layout_positionals(), &[] as &[String]);
+}
+
+#[test]
+fn layout_trailing_arguments_are_positionals_not_a_command() {
+    let args = parse_folded(["freminal", "--layout", "dev", "a", "b"]).unwrap();
+    assert_eq!(args.startup_command(), None);
+    assert_eq!(
+        args.layout_positionals(),
+        &["a".to_owned(), "b".to_owned()][..]
+    );
+}
+
+#[test]
+fn neither_command_nor_positionals_without_trailing_arguments() {
+    let args = parse_folded(["freminal"]).unwrap();
+    assert_eq!(args.startup_command(), None);
+    assert_eq!(args.layout_positionals(), &[] as &[String]);
+
+    let args = parse_folded(["freminal", "--layout", "dev"]).unwrap();
+    assert_eq!(args.startup_command(), None);
+    assert_eq!(args.layout_positionals(), &[] as &[String]);
+}
+
+#[test]
+fn initial_cwd_layout_positionals_use_default() {
+    // The positionals are not a program, so a fallback pane does not inherit
+    // the launch directory.
+    let args = parse_folded(["freminal", "--layout", "dev", "~/proj"]).unwrap();
+    assert_eq!(
+        args.resolve_initial_cwd(Some("/launch".into()), always_usable),
+        None
+    );
 }

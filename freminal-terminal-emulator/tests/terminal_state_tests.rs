@@ -29,10 +29,7 @@ use freminal_common::{
     config::ThemeMode,
     pty_write::PtyWrite,
 };
-use freminal_terminal_emulator::{
-    interface::{KeyModifiers, TerminalInput},
-    state::internal::TerminalState,
-};
+use freminal_terminal_emulator::state::internal::TerminalState;
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -150,146 +147,6 @@ fn test_send_focus_event_follows_s8c1t() {
     }
 }
 
-/// A key written after `ESC SP G` uses the 8-bit introducer, and
-/// DECCKM selects SS3 (`0x8F`) over CSI (`0x9B`).
-#[test]
-fn test_write_cursor_keys_follow_s8c1t() {
-    let (mut state, rx) = make_state();
-    state.handle_incoming_data(b"\x1b G");
-    drain(&rx);
-
-    state
-        .write(&TerminalInput::ArrowUp(KeyModifiers::NONE))
-        .unwrap();
-    assert_eq!(unwrap_write(rx.try_recv().unwrap()), b"\x9bA");
-
-    state.handle_incoming_data(b"\x1b[?1h");
-    drain(&rx);
-    state
-        .write(&TerminalInput::ArrowUp(KeyModifiers::NONE))
-        .unwrap();
-    assert_eq!(unwrap_write(rx.try_recv().unwrap()), b"\x8fA");
-
-    state.handle_incoming_data(b"\x1b F");
-    drain(&rx);
-    state
-        .write(&TerminalInput::ArrowUp(KeyModifiers::NONE))
-        .unwrap();
-    assert_eq!(unwrap_write(rx.try_recv().unwrap()), b"\x1bOA");
-}
-
-// ─── write ───────────────────────────────────────────────────────────────────
-
-/// `write(Ascii(b'A'))` must succeed and deliver a single byte `0x41` (`'A'`).
-#[test]
-fn test_write_ascii() {
-    let (state, rx) = make_state();
-    drain(&rx);
-
-    let result = state.write(&TerminalInput::Ascii(b'A'));
-    assert!(result.is_ok(), "write(Ascii) must return Ok");
-
-    let msg = rx.try_recv().unwrap();
-    let bytes = unwrap_write(msg);
-    assert_eq!(bytes, vec![b'A'], "Ascii(b'A') must send the byte 0x41");
-}
-
-/// `write(Enter)` must succeed and deliver a carriage-return control byte
-/// (`0x0D` — `Ctrl+M`).
-#[test]
-fn test_write_enter() {
-    let (state, rx) = make_state();
-    drain(&rx);
-
-    let result = state.write(&TerminalInput::Enter);
-    assert!(result.is_ok(), "write(Enter) must return Ok");
-
-    let msg = rx.try_recv().unwrap();
-    let bytes = unwrap_write(msg);
-    // TerminalInput::Enter → to_payload → Single(char_to_ctrl_code(b'm'))
-    // char_to_ctrl_code(b'm') = b'm' & 0x1F = 0x0D (CR)
-    assert_eq!(
-        bytes,
-        vec![0x0D],
-        "Enter must send 0x0D (Ctrl+M / CR); got {bytes:?}"
-    );
-}
-
-/// Dropping the receiver disconnects the channel.  A subsequent `write` call
-/// must return `Err` instead of panicking.
-#[test]
-fn test_write_closed_channel() {
-    let (tx, rx) = unbounded::<PtyWrite>();
-    let state = TerminalState::new(tx, None);
-    // Drop the receiver to sever the channel.
-    drop(rx);
-
-    let result = state.write(&TerminalInput::Ascii(b'X'));
-    assert!(
-        result.is_err(),
-        "write must return Err when the channel is disconnected"
-    );
-}
-
-// ─── alternate-screen scroll routing ─────────────────────────────────────────
-
-/// In alternate-screen mode, writing `ArrowUp` must send an `ArrowUp` escape
-/// sequence to the PTY (CSI A when DECCKM is off, the default).
-#[test]
-fn test_alternate_screen_write_arrow_up() {
-    let (mut state, rx) = make_state();
-
-    // Enter alternate screen via DECSET 1049.
-    state.handle_incoming_data(b"\x1b[?1049h");
-
-    // Drain any device-attribute responses or other write-backs produced by
-    // handle_incoming_data before exercising write.
-    drain(&rx);
-
-    // ArrowUp(NONE) in alternate screen → CSI A (DECCKM off by default).
-    state
-        .write(&TerminalInput::ArrowUp(KeyModifiers::NONE))
-        .unwrap();
-
-    let msg = rx.try_recv().unwrap();
-    let bytes = unwrap_write(msg);
-    assert_eq!(
-        bytes, b"\x1b[A",
-        "write(ArrowUp) in alternate screen must send ESC[A; got {bytes:?}"
-    );
-    assert!(
-        rx.try_recv().is_err(),
-        "exactly one message should be sent for arrow up"
-    );
-}
-
-/// In alternate-screen mode, writing `ArrowDown` must send an `ArrowDown` escape
-/// sequence to the PTY (CSI B when DECCKM is off, the default).
-#[test]
-fn test_alternate_screen_write_arrow_down() {
-    let (mut state, rx) = make_state();
-
-    // Enter alternate screen via DECSET 1049.
-    state.handle_incoming_data(b"\x1b[?1049h");
-    drain(&rx);
-
-    // ArrowDown(NONE) in alternate screen → CSI B (DECCKM off by default).
-    state
-        .write(&TerminalInput::ArrowDown(KeyModifiers::NONE))
-        .unwrap();
-
-    let msg = rx.try_recv().unwrap();
-    let bytes = unwrap_write(msg);
-    assert_eq!(
-        bytes, b"\x1b[B",
-        "write(ArrowDown) in alternate screen must send ESC[B; got {bytes:?}"
-    );
-    assert!(
-        rx.try_recv().is_err(),
-        "exactly one message should be sent for arrow down"
-    );
-}
-
 // ─── screen_inversion ────────────────────────────────────────────────────────
 
 /// The default state must report a normal (non-inverted) display.
@@ -372,6 +229,8 @@ fn test_skip_draw_always_enabled() {
 /// interface module — this guards the import path used by `scroll()`.
 #[test]
 fn test_key_modifiers_none_is_empty() {
+    use freminal_terminal_emulator::interface::KeyModifiers;
+
     assert!(
         KeyModifiers::NONE.is_empty(),
         "KeyModifiers::NONE must report is_empty() == true"

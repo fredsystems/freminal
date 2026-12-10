@@ -5,9 +5,18 @@
 
 use std::cell::OnceCell;
 
-use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+use freminal_common::buffer_states::{
+    cell_width::{CellWidth, WidthSource},
+    format_tag::FormatTag,
+    tchar::TChar,
+    unicode_cells::Cluster,
+};
 
-use crate::{cell::Cell, compact_row::CompactRow, response::InsertResponse};
+use crate::{
+    cell::{Cell, CellRole, natural_cluster},
+    compact_row::CompactRow,
+    response::InsertResponse,
+};
 
 /// Indicates whether a row was produced by a hard line break, a soft wrap, or as
 /// a blank scroll-fill placeholder.
@@ -147,27 +156,17 @@ pub struct Row {
     /// (`cells()`/`characters()`/`cells_mut()`, via [`Row::cells_ref`] /
     /// [`Row::cells_vec_mut`]) `debug_assert!` on an accidental direct read
     /// instead of silently returning blank content — the caller must go
-    /// through `Buffer::ensure_decompressed` first. See
-    /// [`Row::cells_for_image_scan`] for the one accessor that
-    /// deliberately does **not** assert (evicted rows, like compact rows,
-    /// are guaranteed to hold zero images, so whole-buffer image-scan
-    /// passes may safely see an empty slice for them without restoring).
+    /// through `Buffer::ensure_decompressed` first.
     evicted_to_block: bool,
 }
 
 /// Pop trailing blank cells to maintain the sparse-row invariant.
 ///
-/// A cell is a trimmable blank when it is a space, `is_blank_tag` accepts its
-/// tag, **and it carries no image placement**. An image cell is a default-tag
-/// space as far as its glyph and tag are concerned, but it is content: popping
-/// it would drop an image cell without the owning `Buffer` decrementing
-/// `image_cell_count` and could strand a cell-owned image that nothing frees.
-/// Cells that an operation intends to destroy are
-/// replaced (and accounted for) by the caller before this runs, so stopping at
-/// any remaining image cell is always correct.
+/// A cell is a trimmable blank when it is a space and `is_blank_tag` accepts
+/// its tag.
 fn trim_trailing_blanks(cells: &mut Vec<Cell>, is_blank_tag: impl Fn(&FormatTag) -> bool) {
     while let Some(last) = cells.last() {
-        if last.tchar() == &TChar::Space && is_blank_tag(last.tag()) && !last.has_image() {
+        if last.tchar() == &TChar::Space && is_blank_tag(last.tag()) {
             cells.pop();
         } else {
             break;
@@ -317,10 +316,8 @@ impl Row {
     /// Attempt to compact this row's cell storage into the space-saving
     /// [`CompactRow`] representation.
     ///
-    /// Returns `false` (no-op) when the row is already compact, or when the
-    /// row cannot be losslessly compacted (currently: any row containing an
-    /// image cell — see [`crate::compact_row::is_compactable`]). Returns
-    /// `true` when the row was converted.
+    /// Returns `false` (no-op) when the row is already compact, `true` when
+    /// the row was converted.
     ///
     /// Compact rows are never mutated in place: every mutating method
     /// decompacts back to `Live` first via [`Row::ensure_live`].
@@ -328,9 +325,7 @@ impl Row {
         if self.is_compact() {
             return false;
         }
-        let Some(compact) = CompactRow::from_row(self) else {
-            return false;
-        };
+        let compact = CompactRow::from_row(self);
         self.storage = RowStorage::Compact {
             compact,
             decompacted: OnceCell::new(),
@@ -480,46 +475,6 @@ impl Row {
         self.dirty = false;
     }
 
-    /// Count the number of cells in this row that carry an image placement.
-    ///
-    /// Used by `Buffer` to maintain its `image_cell_count` counter when rows
-    /// are cleared or drained.
-    #[must_use]
-    pub fn count_image_cells(&self) -> usize {
-        // A compact row is guaranteed to contain zero image cells (image
-        // rows opt out of compaction — see `CompactRow::from_row`), so this
-        // returns 0 immediately without triggering a decompaction. A row
-        // evicted to a compressed block is compacted first, so
-        // the same guarantee applies — and short-circuiting here (before
-        // `cells_ref`'s debug_assert) is what lets whole-buffer sweeps like
-        // `enforce_scrollback_limit`'s image accounting run safely over
-        // evicted rows without calling `Buffer::ensure_decompressed` first.
-        if self.is_compact() || self.evicted_to_block {
-            return 0;
-        }
-        self.cells_ref().iter().filter(|c| c.has_image()).count()
-    }
-
-    /// Count image cells in columns `[from..to)`.
-    ///
-    /// Columns beyond the stored cell count are treated as blank (no image).
-    #[must_use]
-    pub fn count_image_cells_in_range(&self, from: usize, to: usize) -> usize {
-        // See `count_image_cells`: a compact OR evicted row can never
-        // contain an image cell, so this short-circuits without
-        // decompacting (and without tripping `cells_ref`'s debug_assert).
-        if self.is_compact() || self.evicted_to_block {
-            return 0;
-        }
-        let cells = self.cells_ref();
-        let start = from.min(cells.len());
-        let end = to.min(cells.len());
-        if start >= end {
-            return 0;
-        }
-        cells[start..end].iter().filter(|c| c.has_image()).count()
-    }
-
     /// Logical row width (number of *columns*), not number of occupied cells.
     #[must_use]
     pub const fn max_width(&self) -> usize {
@@ -556,10 +511,6 @@ impl Row {
     /// cell at column `new_width` would be orphaned, so the head is converted
     /// to a blank using the head's own format tag (preserving background).
     ///
-    /// Image cells at or beyond `new_width` are dropped like any other cell; the
-    /// row cannot account for them, so the caller (`Buffer::set_size`, via
-    /// `clip_rows_to_width`) must reduce `image_cell_count` and free any
-    /// cell-owned image left without a cell.
     pub fn truncate_cells_to_width(&mut self, new_width: usize) {
         // Fast path: if we already have no more cells than the target width,
         // truncation is a no-op — do NOT decompact a compact row just to
@@ -587,28 +538,6 @@ impl Row {
         // so invalidate the Buffer's row cache. Matches every other mutator
         // in this file.
         self.dirty = true;
-    }
-
-    /// How many cells are currently occupied.
-    #[must_use]
-    pub fn row_width(&self) -> usize {
-        let cells = self.cells_ref();
-        let mut cols = 0;
-        let mut idx = 0;
-
-        while idx < cells.len() {
-            let cell = &cells[idx];
-            if cell.is_head() {
-                cols += cell.display_width();
-                idx += cell.display_width();
-            } else {
-                // Continuations should always follow heads,
-                // but if encountered, advance by 1 cell.
-                idx += 1;
-            }
-        }
-
-        cols
     }
 
     /// Returns the cell at the given column index, or `None` if out of bounds.
@@ -672,31 +601,6 @@ impl Row {
         self.cells_ref()
     }
 
-    /// Cells to scan for image references, for use by whole-buffer image
-    /// garbage-collection passes (e.g. `ImageStore::retain_referenced`).
-    ///
-    /// A compact row is guaranteed to contain zero image cells (image rows
-    /// opt out of compaction — see `CompactRow::from_row`), so this returns
-    /// an empty slice *without* triggering a decompaction. Scanning a
-    /// compacted scrollback row's real cells for images would otherwise
-    /// defeat its own memory savings the moment any image exists anywhere
-    /// in the buffer.
-    ///
-    /// A row evicted to a compressed block
-    /// ([`Row::is_evicted`]) is always compacted first, so the same
-    /// zero-images guarantee holds; this is also why this accessor
-    /// deliberately does **not** carry `cells_ref`'s `debug_assert` — an
-    /// evicted row legitimately reads as empty here (matching a compact
-    /// row) rather than requiring `Buffer::ensure_decompressed` first.
-    #[must_use]
-    pub fn cells_for_image_scan(&self) -> &[Cell] {
-        if self.is_compact() || self.evicted_to_block {
-            &[]
-        } else {
-            self.cells_ref()
-        }
-    }
-
     /// Returns the cells in this row as a mutable slice.
     pub fn cells_mut(&mut self) -> &mut [Cell] {
         self.cells_vec_mut().as_mut_slice()
@@ -748,7 +652,7 @@ impl Row {
             // clear head + all following continuations
             let mut idx = head;
             while idx < cells.len() && cells[idx].is_continuation() || idx == head {
-                cells[idx] = Cell::new(TChar::Space, FormatTag::default());
+                cells[idx] = Cell::blank_with_tag(FormatTag::default());
                 idx += 1;
                 if idx >= cells.len() {
                     break;
@@ -761,13 +665,119 @@ impl Row {
         if cells[col].is_head() {
             let mut idx = col + 1;
             while idx < cells.len() && cells[idx].is_continuation() {
-                cells[idx] = Cell::new(TChar::Space, FormatTag::default());
+                cells[idx] = Cell::blank_with_tag(FormatTag::default());
                 idx += 1;
             }
         }
     }
 
+    /// Replace the text of the narrow cell or wide head at `col`, keeping its
+    /// format, role and width source.
+    ///
+    /// This is the in-place half of attaching a code point to an existing
+    /// cell when the cell's width does not change. Returns `false`, changing
+    /// nothing, when there is no such cell, when the cell is a continuation
+    /// filler.
+    pub fn replace_cell_text(&mut self, col: usize, text: TChar) -> bool {
+        self.ensure_live();
+        let Some(cell) = self.cells_vec_mut().get_mut(col) else {
+            return false;
+        };
+        if cell.is_continuation() {
+            return false;
+        }
+        *cell = Cell::from_parts(text, cell.tag().clone(), cell.role(), cell.width_source());
+        self.dirty = true;
+        true
+    }
+
+    /// Turn the cell at `col` into a blank carrying the default format.
+    ///
+    /// Returns `false` when `col` is past the stored cells.
+    pub fn blank_cell(&mut self, col: usize) -> bool {
+        self.ensure_live();
+        let Some(cell) = self.cells_vec_mut().get_mut(col) else {
+            return false;
+        };
+        *cell = Cell::blank_with_tag(FormatTag::default());
+        self.dirty = true;
+        true
+    }
+
+    /// Write a double-width cell at `col`: a head holding `text` with
+    /// `head_tag` and `source`, then a continuation filler at `col + 1` carrying
+    /// `continuation_tag`.
+    ///
+    /// Whatever occupied the two columns is overwritten. A wide character
+    /// that is only partly covered is erased whole: its other half becomes a
+    /// default blank. Gaps before `col` are not created; the row is padded
+    /// with default blanks up to `col + 2`. Returns `false`, changing nothing,
+    /// when the pair does not fit in the row's width.
+    pub fn place_wide_pair(
+        &mut self,
+        col: usize,
+        text: TChar,
+        head_tag: FormatTag,
+        source: WidthSource,
+        continuation_tag: &FormatTag,
+    ) -> bool {
+        if col + 2 > self.width {
+            return false;
+        }
+        self.ensure_live();
+        self.dirty = true;
+        if self.cells_vec_mut().len() < col + 2 {
+            self.cells_vec_mut()
+                .resize(col + 2, Cell::blank_with_tag(FormatTag::default()));
+        }
+        self.cleanup_wide_overwrite(col);
+        self.cleanup_wide_overwrite(col + 1);
+        let cells = self.cells_vec_mut();
+        cells[col] = Cell::new(text, head_tag, CellWidth::Double, source);
+        cells[col + 1] = Cell::from_parts(
+            TChar::Space,
+            continuation_tag.clone(),
+            CellRole::WideContinuation,
+            WidthSource::Natural,
+        );
+        true
+    }
+
+    /// Make the wide head at `col` narrow and give it `text`.
+    ///
+    /// The head keeps its format and width source. Its continuation filler
+    /// becomes a blank that keeps the filler's own format, so a background
+    /// colour set over the wide character survives. Returns `false`, changing
+    /// nothing, when `col` is not a wide head.
+    pub fn narrow_wide_head(&mut self, col: usize, text: TChar) -> bool {
+        self.ensure_live();
+        let cells = self.cells_vec_mut();
+        let Some(head) = cells.get(col) else {
+            return false;
+        };
+        if !head.is_head() {
+            return false;
+        }
+        let narrowed = Cell::from_parts(
+            text,
+            head.tag().clone(),
+            CellRole::Narrow,
+            head.width_source(),
+        );
+        cells[col] = narrowed;
+        if let Some(filler) = cells.get_mut(col + 1)
+            && filler.is_continuation()
+        {
+            *filler = Cell::blank_with_tag(filler.tag().clone());
+        }
+        self.dirty = true;
+        true
+    }
+
     /// Insert `text` starting at `start_col`, wrapping at `self.width`.
+    ///
+    /// Each character takes its natural width (see [`natural_cluster`]). Use
+    /// [`Row::insert_clusters`] to insert text whose widths are already decided.
     ///
     /// Returns [`InsertResponse::Consumed`] with the final cursor column if all
     /// characters fit, or [`InsertResponse::Leftover`] with the index into `text`
@@ -782,13 +792,40 @@ impl Row {
         self.insert_text_with_limit(start_col, text, tag, self.width)
     }
 
-    /// Like `insert_text`, but stops at `right_limit` columns instead of
-    /// `self.width`.  Used by `Buffer::insert_text` when DECLRMM is active
-    /// to enforce the right margin.  `right_limit` must be ≤ `self.width`.
+    /// Like [`Row::insert_text`], but stops at `right_limit` columns instead of
+    /// `self.width`.
     pub fn insert_text_with_limit(
         &mut self,
         start_col: usize,
         text: &[TChar],
+        tag: &FormatTag,
+        right_limit: usize,
+    ) -> InsertResponse {
+        let clusters: Vec<Cluster> = text.iter().map(|&t| natural_cluster(t)).collect();
+        self.insert_clusters_with_limit(start_col, &clusters, tag, right_limit)
+    }
+
+    /// Insert `text` starting at `start_col`, wrapping at `self.width`, giving
+    /// every cell the width its cluster carries.
+    ///
+    /// The return value is the same as for [`Row::insert_text`], with indices
+    /// into `text`.
+    pub fn insert_clusters(
+        &mut self,
+        start_col: usize,
+        text: &[Cluster],
+        tag: &FormatTag,
+    ) -> InsertResponse {
+        self.insert_clusters_with_limit(start_col, text, tag, self.width)
+    }
+
+    /// Like [`Row::insert_clusters`], but stops at `right_limit` columns instead
+    /// of `self.width`.  Used by `Buffer::insert_clusters` when DECLRMM is
+    /// active to enforce the right margin.  `right_limit` must be ≤ `self.width`.
+    pub fn insert_clusters_with_limit(
+        &mut self,
+        start_col: usize,
+        text: &[Cluster],
         tag: &FormatTag,
         right_limit: usize,
     ) -> InsertResponse {
@@ -811,10 +848,30 @@ impl Row {
         self.dirty = true;
 
         // ---------------------------------------------------------------
+        // Reserve the destination once, so the per-cluster growth below
+        // does not reallocate cell by cell. The reserve is bounded by the
+        // row's limit: the column count stops accumulating as soon as it
+        // covers the room left, so the length of `text` (which the sender
+        // controls) never drives the allocation beyond `limit` cells.
+        // ---------------------------------------------------------------
+        let room = limit - col;
+        let mut columns = 0_usize;
+        for cluster in text {
+            columns += cluster.width.columns();
+            if columns >= room {
+                break;
+            }
+        }
+        let want = (col + columns).min(limit);
+        let cells = self.cells_vec_mut();
+        let additional = want.saturating_sub(cells.len());
+        cells.reserve(additional);
+
+        // ---------------------------------------------------------------
         // Walk each character and try to insert it.
         // ---------------------------------------------------------------
-        for (i, tchar) in text.iter().enumerate() {
-            let w = tchar.display_width().max(1);
+        for (i, cluster) in text.iter().enumerate() {
+            let w = cluster.width.columns();
 
             // If we've reached the limit, nothing else fits here.
             if col >= limit {
@@ -841,7 +898,7 @@ impl Row {
                 let pad = col - self.cells_vec_mut().len();
                 for _ in 0..pad {
                     self.cells_vec_mut()
-                        .push(Cell::new(TChar::Space, FormatTag::default()));
+                        .push(Cell::blank_with_tag(FormatTag::default()));
                 }
             }
 
@@ -859,7 +916,7 @@ impl Row {
             let target_len = (col + w).min(self.width);
             if self.cells_vec_mut().len() < target_len {
                 self.cells_vec_mut()
-                    .resize(target_len, Cell::new(TChar::Space, FormatTag::default()));
+                    .resize(target_len, Cell::blank_with_tag(FormatTag::default()));
             }
 
             // After resize, col must be within bounds; double-check defensively.
@@ -873,7 +930,12 @@ impl Row {
             // -----------------------------------------------------------
             // Insert head cell
             // -----------------------------------------------------------
-            self.cells_vec_mut()[col] = Cell::new(*tchar, tag.clone());
+            self.cells_vec_mut()[col] = Cell::new(
+                cluster.text,
+                tag.clone(),
+                cluster.width,
+                WidthSource::Natural,
+            );
 
             // -----------------------------------------------------------
             // Insert continuation cells within bounds
@@ -1041,9 +1103,6 @@ impl Row {
     /// - Wide-glyph cleanup is applied across the entire erased range: any head or
     ///   continuation cell that falls within the range is replaced, and any wide glyph
     ///   that straddles the boundary is fully blanked so no dangling continuations remain.
-    /// - Image cells outside the erased range are left in place, including when they
-    ///   are the last cells of the row; only the erased range loses its images. The
-    ///   caller accounts for image cells inside the range (`Buffer::erase_chars`).
     pub fn erase_cells_at(&mut self, col: usize, n: usize, tag: &FormatTag) {
         self.ensure_live();
         if n == 0 || col >= self.width {
@@ -1070,7 +1129,7 @@ impl Row {
                 head -= 1;
             }
             if cells[head].is_head() {
-                (head + cells[head].display_width()).min(cells.len())
+                (head + cells[head].columns()).min(cells.len())
             } else {
                 end
             }
@@ -1084,9 +1143,6 @@ impl Row {
         }
 
         // Trim trailing default blanks to maintain the sparse-row invariant.
-        // An image cell is a default-tag space too, but it is content, not a
-        // blank: ECH only erases `[col .. erase_end)`, so an image cell outside
-        // that range must survive (see `trim_trailing_blanks`).
         trim_trailing_blanks(cells, |t| *t == FormatTag::default());
     }
 
@@ -1254,7 +1310,7 @@ impl Row {
         // If the cell at `start` is a wide head, make sure we include all of its
         // continuation cells (they may already be covered, but let's be safe).
         if start < cells.len() && cells[start].is_head() {
-            let head_width = cells[start].display_width();
+            let head_width = cells[start].columns();
             logical_end = logical_end.max(start + head_width);
             end = end.max((start + head_width).min(cells.len()));
         }
@@ -1269,7 +1325,7 @@ impl Row {
             }
             if cells[head].is_head() {
                 // Replace the head+continuations with blanks rather than splitting.
-                let head_width = cells[head].display_width();
+                let head_width = cells[head].columns();
                 let replace_end = (head + head_width).min(cells.len());
                 for cell in cells.iter_mut().take(replace_end).skip(head) {
                     *cell = Cell::blank_with_tag(tag.clone());
@@ -1298,33 +1354,27 @@ impl Row {
         trim_trailing_blanks(cells, FormatTag::is_visually_default);
     }
 
-    /// Set a cell at the given column to an image placement.
+    /// Set the cell at `col` to a blank carrying `tag`.
     ///
     /// Extends the cell vector if `col` is beyond the current length,
-    /// filling gaps with blank cells.
-    pub fn set_image_cell(
-        &mut self,
-        col: usize,
-        placement: crate::image_store::ImagePlacement,
-        tag: FormatTag,
-    ) {
+    /// filling gaps with default blank cells: the columns strictly before
+    /// `col` were never explicitly written, so they do not take `tag`. A wide
+    /// glyph the cell belonged to is blanked whole. A `col` at or past the row
+    /// width is a no-op.
+    pub fn set_blank_cell(&mut self, col: usize, tag: FormatTag) {
         self.ensure_live();
         if col >= self.width {
             return;
         }
         self.dirty = true;
 
-        // Extend cells to reach the target column if needed.  The gap columns
-        // strictly before `col` were never explicitly written, so they carry
-        // the default blank tag rather than the incoming SGR `tag`; only the
-        // image cell itself (written at `col` below) uses `tag`.
         if col >= self.cells_vec_mut().len() {
             let pad = col - self.cells_vec_mut().len();
             self.cells_vec_mut().extend(std::iter::repeat_n(
                 Cell::blank_with_tag(FormatTag::default()),
                 pad,
             ));
-            // Placeholder for the image cell slot itself; overwritten below.
+            // Placeholder for the slot itself; overwritten below.
             self.cells_vec_mut()
                 .push(Cell::blank_with_tag(FormatTag::default()));
         }
@@ -1332,19 +1382,22 @@ impl Row {
         // Clean up any wide character at this position.
         self.cleanup_wide_overwrite(col);
 
-        self.cells_vec_mut()[col] = Cell::image_cell(placement, tag);
+        self.cells_vec_mut()[col] = Cell::blank_with_tag(tag);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use freminal_common::buffer_states::{
+        cell_width::{CellWidth, WidthSource},
+        format_tag::FormatTag,
+        tchar::TChar,
+    };
 
-    use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+    use freminal_common::buffer_states::unicode_cells::Cluster;
 
     use crate::{
-        cell::Cell,
-        image_store::{ImagePlacement, ImageProtocol, InlineImage},
+        cell::{Cell, CellRole, natural_cluster},
         response::InsertResponse,
     };
 
@@ -1439,10 +1492,25 @@ mod tests {
         let mut row = Row::new(10);
 
         // Build: 'a' at col 0, wide CJK glyph (head at col 1, continuation at col 2), 'b' at col 3.
-        row.cells_mut_push(Cell::new(TChar::Ascii(b'a'), FormatTag::default()));
-        row.cells_mut_push(Cell::new(TChar::from('中'), FormatTag::default()));
+        row.cells_mut_push(Cell::new(
+            TChar::Ascii(b'a'),
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        ));
+        row.cells_mut_push(Cell::new(
+            TChar::from('中'),
+            FormatTag::default(),
+            CellWidth::Double,
+            WidthSource::Natural,
+        ));
         row.cells_mut_push(Cell::wide_continuation());
-        row.cells_mut_push(Cell::new(TChar::Ascii(b'b'), FormatTag::default()));
+        row.cells_mut_push(Cell::new(
+            TChar::Ascii(b'b'),
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        ));
         for _ in 4..10 {
             row.cells_mut_push(Cell::blank_with_tag(FormatTag::default()));
         }
@@ -1486,123 +1554,6 @@ mod tests {
             !row.dirty,
             "truncate_cells_to_width must not flip the dirty flag when there is nothing to truncate"
         );
-    }
-
-    // -----------------------------------------------------------------------
-    // count_image_cells_in_range
-    // -----------------------------------------------------------------------
-
-    fn make_image_placement(image_id: u64) -> ImagePlacement {
-        ImagePlacement {
-            image_id,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Sixel,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        }
-    }
-
-    fn make_test_row_with_images() -> Row {
-        // Row of width 10: columns 2 and 5 hold image cells, rest are normal
-        let mut row = Row::new(10);
-        // Insert some normal text first to populate cells
-        let tag = FormatTag::default();
-        let text: Vec<TChar> = b"abcdefghij".iter().map(|&b| TChar::Ascii(b)).collect();
-        row.insert_text(0, &text, &tag);
-        // Overwrite cols 2 and 5 with image cells
-        row.set_image_cell(2, make_image_placement(1), tag.clone());
-        row.set_image_cell(5, make_image_placement(2), tag.clone());
-        row
-    }
-
-    #[test]
-    fn count_image_cells_in_range_mixed() {
-        let row = make_test_row_with_images();
-        // Range covering both image cells
-        assert_eq!(row.count_image_cells_in_range(0, 10), 2);
-        // Range covering only first image cell
-        assert_eq!(row.count_image_cells_in_range(0, 4), 1);
-        // Range covering only second image cell
-        assert_eq!(row.count_image_cells_in_range(4, 7), 1);
-        // Range with no image cells
-        assert_eq!(row.count_image_cells_in_range(0, 2), 0);
-        assert_eq!(row.count_image_cells_in_range(3, 5), 0);
-    }
-
-    #[test]
-    fn count_image_cells_in_range_out_of_bounds() {
-        let row = make_test_row_with_images();
-        // Range entirely beyond stored cells — should return 0
-        assert_eq!(row.count_image_cells_in_range(20, 30), 0);
-        // start >= end — should return 0
-        assert_eq!(row.count_image_cells_in_range(5, 3), 0);
-        assert_eq!(row.count_image_cells_in_range(5, 5), 0);
-    }
-
-    #[test]
-    fn count_image_cells_in_range_empty_row() {
-        let row = Row::new(80);
-        assert_eq!(row.count_image_cells_in_range(0, 80), 0);
-    }
-
-    // -----------------------------------------------------------------------
-    // get_row_width — counts columns contributed by wide-glyph heads only
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn get_row_width_ascii_chars_returns_zero() {
-        // get_row_width only counts wide-glyph heads; ASCII cells (is_wide_head=false)
-        // are not counted.
-        let mut row = Row::new(80);
-        let tag = FormatTag::default();
-        let text: Vec<TChar> = b"hello".iter().map(|&b| TChar::Ascii(b)).collect();
-        row.insert_text(0, &text, &tag);
-        // No wide glyphs → get_row_width() returns 0
-        assert_eq!(row.row_width(), 0);
-    }
-
-    #[test]
-    fn get_row_width_empty_row() {
-        let row = Row::new(80);
-        assert_eq!(row.row_width(), 0);
-    }
-
-    #[test]
-    fn get_row_width_with_wide_glyphs() {
-        let mut row = Row::new(80);
-        let tag = FormatTag::default();
-        // 'あ' is a wide character (2 columns)
-        let wide: TChar = TChar::from('あ');
-        assert_eq!(wide.display_width(), 2);
-        row.insert_text(0, &[wide], &tag);
-        // One wide glyph head contributes 2 columns
-        assert_eq!(row.row_width(), 2);
-    }
-
-    #[test]
-    fn get_row_width_multiple_wide_glyphs() {
-        let mut row = Row::new(80);
-        let tag = FormatTag::default();
-        // Two wide chars → 2 * 2 = 4
-        let text = vec![TChar::from('あ'), TChar::from('い')];
-        row.insert_text(0, &text, &tag);
-        assert_eq!(row.row_width(), 4);
-    }
-
-    #[test]
-    fn get_row_width_mixed_wide_and_ascii_counts_only_wide() {
-        let mut row = Row::new(80);
-        let tag = FormatTag::default();
-        // 'A' (ASCII, not wide head) + 'あ' (wide head, 2 cols) + 'B' (ASCII)
-        let text = vec![TChar::Ascii(b'A'), TChar::from('あ'), TChar::Ascii(b'B')];
-        row.insert_text(0, &text, &tag);
-        // Only 'あ' is a wide head → get_row_width() = 2
-        assert_eq!(row.row_width(), 2);
     }
 
     // -----------------------------------------------------------------------
@@ -1892,76 +1843,6 @@ mod tests {
         assert_eq!(row.resolve_cell(4).tchar(), &TChar::Ascii(b'C'));
     }
 
-    /// Regression: the sparse-row trim at the end of
-    /// `erase_cells_at` treated image cells (default-tag spaces) as blanks,
-    /// deleting image cells outside the erased range.
-    #[test]
-    fn erase_cells_at_does_not_trim_trailing_image_cells() {
-        let mut row = Row::new(10);
-        let tag = FormatTag::default();
-        for col in 0..2 {
-            row.set_image_cell(
-                col,
-                crate::image_store::ImagePlacement {
-                    image_id: 7,
-                    col_in_image: col,
-                    row_in_image: 0,
-                    protocol: crate::image_store::ImageProtocol::Kitty,
-                    image_number: None,
-                    placement_id: None,
-                    z_index: 0,
-                    source_crop: None,
-                    placement_instance: 1,
-                    subcell_offset: None,
-                },
-                tag.clone(),
-            );
-        }
-        assert_eq!(row.count_image_cells(), 2);
-
-        // Erase well to the right of the image: it is outside the range.
-        row.erase_cells_at(4, 3, &tag);
-
-        assert_eq!(
-            row.count_image_cells(),
-            2,
-            "image cells outside ECH survive"
-        );
-        assert!(row.cells()[0].has_image() && row.cells()[1].has_image());
-        assert_eq!(
-            row.cells().len(),
-            2,
-            "the blanks written to the right of the image are still trimmed"
-        );
-    }
-
-    #[test]
-    fn erase_cells_at_replaces_image_cells_inside_the_range() {
-        let mut row = Row::new(10);
-        let tag = FormatTag::default();
-        row.set_image_cell(
-            0,
-            crate::image_store::ImagePlacement {
-                image_id: 7,
-                col_in_image: 0,
-                row_in_image: 0,
-                protocol: crate::image_store::ImageProtocol::Kitty,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-            },
-            tag.clone(),
-        );
-
-        row.erase_cells_at(0, 1, &tag);
-
-        assert_eq!(row.count_image_cells(), 0);
-        assert!(row.cells().is_empty(), "all-blank row is trimmed to sparse");
-    }
-
     #[test]
     fn erase_cells_at_n_zero_is_noop() {
         let mut row = Row::new(10);
@@ -1987,65 +1868,75 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // retain_referenced test via image cells
+    // set_blank_cell
     // -----------------------------------------------------------------------
 
     #[test]
-    fn set_image_cell_places_image_in_row() {
-        let mut store = crate::image_store::ImageStore::new();
-        let pixels = vec![255u8; 8 * 16 * 4];
-        let image_id = crate::image_store::next_image_id();
-        store.insert(InlineImage {
-            id: image_id,
-            pixels: Arc::new(pixels),
-            width_px: 8,
-            height_px: 16,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: crate::image_store::ImageSizeMode::NativePixels,
-            frames: Vec::new(),
-            root_gap_ms: 0,
-            animation: crate::image_store::AnimationControl::default(),
-        });
-
-        let mut row = Row::new(80);
-        row.set_image_cell(0, make_image_placement(image_id), FormatTag::default());
-
-        assert!(
-            row.char_at(0).unwrap().has_image(),
-            "col 0 should be an image cell"
-        );
-        assert_eq!(row.count_image_cells(), 1);
-    }
-
-    #[test]
-    fn set_image_cell_gap_padding_uses_default_tag() {
-        // Placing an image cell past the row's current length must pad the
-        // skipped gap columns with the DEFAULT tag (those columns were never
-        // explicitly written), not the incoming SGR tag.  Only the image cell
-        // itself carries the caller's tag.
-        let image_id = crate::image_store::next_image_id();
+    fn set_blank_cell_gap_padding_uses_default_tag() {
+        // Blanking a cell past the row's current length must pad the skipped
+        // gap columns with the DEFAULT tag (those columns were never
+        // explicitly written), not the incoming SGR tag.  Only the blanked
+        // cell itself carries the caller's tag.
         let mut bce_tag = FormatTag::default();
         bce_tag
             .colors
             .set_background_color(freminal_common::colors::TerminalColor::Red);
 
         let mut row = Row::new(80);
-        // Row currently empty; place the image at column 5.
-        row.set_image_cell(5, make_image_placement(image_id), bce_tag.clone());
+        row.set_blank_cell(5, bce_tag.clone());
 
         for col in 0..5 {
             let cell = row.resolve_cell(col);
             assert_eq!(
                 cell.tag(),
                 &FormatTag::default(),
-                "col {col}: gap before an image placement must use the default tag, not the SGR bg"
+                "col {col}: gap before a blanked cell must use the default tag, not the SGR bg"
             );
         }
-        assert!(
-            row.char_at(5).unwrap().has_image(),
-            "col 5 should be the image cell"
-        );
+        let blanked = row.char_at(5).unwrap();
+        assert_eq!(blanked.tchar(), &TChar::Space);
+        assert_eq!(blanked.tag(), &bce_tag);
+        assert_eq!(blanked.role(), CellRole::Narrow);
+    }
+
+    #[test]
+    fn set_blank_cell_replaces_existing_text() {
+        let mut row = Row::new(10);
+        let tag = FormatTag::default();
+        let text: Vec<TChar> = b"abc".iter().map(|&b| TChar::Ascii(b)).collect();
+        row.insert_text(0, &text, &tag);
+
+        row.set_blank_cell(1, tag.clone());
+
+        assert_eq!(row.resolve_cell(0).tchar(), &TChar::Ascii(b'a'));
+        assert_eq!(row.resolve_cell(1).tchar(), &TChar::Space);
+        assert_eq!(row.resolve_cell(2).tchar(), &TChar::Ascii(b'c'));
+    }
+
+    #[test]
+    fn set_blank_cell_blanks_a_wide_glyph_whole() {
+        let mut row = Row::new(10);
+        let tag = FormatTag::default();
+        row.cells_mut_push(Cell::new(
+            TChar::from('あ'),
+            tag.clone(),
+            CellWidth::Double,
+            WidthSource::Natural,
+        ));
+        row.cells_mut_push(Cell::wide_continuation());
+        row.cells_mut_push(Cell::new(
+            TChar::Ascii(b'z'),
+            tag.clone(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        ));
+
+        // Blanking the continuation must not leave a head without its filler.
+        row.set_blank_cell(1, tag);
+
+        assert!(!row.resolve_cell(0).is_head(), "the head went with it");
+        assert!(!row.resolve_cell(1).is_continuation());
+        assert_eq!(row.resolve_cell(2).tchar(), &TChar::Ascii(b'z'));
     }
 
     // -----------------------------------------------------------------------
@@ -2067,7 +1958,12 @@ mod tests {
         let mut row = Row::new(10);
         assert_eq!(row.cells(), []);
 
-        row.cells_mut_push(Cell::new(TChar::Ascii(b'X'), FormatTag::default()));
+        row.cells_mut_push(Cell::new(
+            TChar::Ascii(b'X'),
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        ));
         assert_eq!(row.cells().len(), 1);
         assert_eq!(row.cells()[0].tchar(), &TChar::Ascii(b'X'));
     }
@@ -2535,32 +2431,29 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // set_image_cell beyond width is noop
+    // set_blank_cell beyond width is noop
     // -----------------------------------------------------------------------
 
     #[test]
-    fn set_image_cell_beyond_width_is_noop() {
-        let image_id = crate::image_store::next_image_id();
+    fn set_blank_cell_beyond_width_is_noop() {
         let mut row = Row::new(5);
-        row.set_image_cell(5, make_image_placement(image_id), FormatTag::default());
+        row.set_blank_cell(5, FormatTag::default());
         assert_eq!(row.cells(), []);
     }
 
     #[test]
-    fn set_image_cell_extends_cells_to_col() {
-        let image_id = crate::image_store::next_image_id();
+    fn set_blank_cell_extends_cells_to_col() {
         let mut row = Row::new(10);
-        // Row is empty, set image at col 3 — should extend to col 4
-        row.set_image_cell(3, make_image_placement(image_id), FormatTag::default());
+        row.set_blank_cell(3, FormatTag::default());
         assert!(row.cells().len() >= 4);
-        assert!(row.char_at(3).unwrap().has_image());
+        assert_eq!(row.char_at(3).unwrap().tchar(), &TChar::Space);
     }
 
     // -----------------------------------------------------------------------
     // Coverage gap tests
     // -----------------------------------------------------------------------
 
-    /// Helper: build a wide CJK `TChar` (U+4E2D '中', `display_width` = 2).
+    /// Helper: build a wide CJK `TChar` (U+4E2D, two columns).
     fn wide_tchar() -> TChar {
         TChar::from('中')
     }
@@ -2592,8 +2485,18 @@ mod tests {
         // Fill cells so we can manipulate them
         row.storage = RowStorage::Live(vec![
             Cell::wide_continuation(), // col 0: orphan continuation
-            Cell::new(TChar::Ascii(b'A'), FormatTag::default()),
-            Cell::new(TChar::Ascii(b'B'), FormatTag::default()),
+            Cell::new(
+                TChar::Ascii(b'A'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
+            Cell::new(
+                TChar::Ascii(b'B'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
         ]);
         // Overwrite col 0 — cleanup_wide_overwrite is called, finds continuation
         // at col 0, returns early (invariant violation guard).
@@ -2677,11 +2580,26 @@ mod tests {
         // Walk-back from continuation finds no head cell — uses `end` as-is.
         let mut row = Row::new(10);
         row.storage = RowStorage::Live(vec![
-            Cell::new(TChar::Ascii(b'A'), FormatTag::default()),
-            Cell::new(TChar::Ascii(b'B'), FormatTag::default()),
+            Cell::new(
+                TChar::Ascii(b'A'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
+            Cell::new(
+                TChar::Ascii(b'B'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
             Cell::wide_continuation(), // orphan continuation at col 2
             Cell::wide_continuation(), // orphan continuation at col 3
-            Cell::new(TChar::Ascii(b'C'), FormatTag::default()),
+            Cell::new(
+                TChar::Ascii(b'C'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
         ]);
         // Erase 1 cell at col 0 — end = min(0+1, 10) = 1.
         // Cell at end (col 1) is not continuation. Let's set up erase at col 0
@@ -2704,8 +2622,18 @@ mod tests {
         let mut row = Row::new(10);
         // Only 2 cells stored
         row.storage = RowStorage::Live(vec![
-            Cell::new(TChar::Ascii(b'A'), FormatTag::default()),
-            Cell::new(TChar::Ascii(b'B'), FormatTag::default()),
+            Cell::new(
+                TChar::Ascii(b'A'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
+            Cell::new(
+                TChar::Ascii(b'B'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
         ]);
         let tag = FormatTag::default();
         // Insert 2 spaces at col 1 within limit 8
@@ -2728,8 +2656,15 @@ mod tests {
         // Line 686 is a defensive guard. Let's trigger it by manipulating cells directly.
         let mut row = Row::new(5);
         // Pre-fill with 7 cells (more than width)
-        row.storage =
-            RowStorage::Live(vec![Cell::new(TChar::Ascii(b'X'), FormatTag::default()); 7]);
+        row.storage = RowStorage::Live(vec![
+            Cell::new(
+                TChar::Ascii(b'X'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural
+            );
+            7
+        ]);
         let tag = FormatTag::default();
         row.insert_spaces_at_with_right_limit(0, 1, &tag, 5);
         // After operation, cells.len should be truncated to <= width
@@ -2742,8 +2677,15 @@ mod tests {
     fn delete_cells_bounded_truncates_when_exceeding_width() {
         let mut row = Row::new(5);
         // Pre-fill with 7 cells (more than width)
-        row.storage =
-            RowStorage::Live(vec![Cell::new(TChar::Ascii(b'X'), FormatTag::default()); 7]);
+        row.storage = RowStorage::Live(vec![
+            Cell::new(
+                TChar::Ascii(b'X'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural
+            );
+            7
+        ]);
         let tag = FormatTag::default();
         row.delete_cells_at_with_right_limit(0, 1, 5, &tag);
         // After operation, cells.len should be truncated to <= width
@@ -2785,10 +2727,25 @@ mod tests {
         // Replace head+continuations with blanks (line 809-811). Line 812 closing brace.
         let mut row = Row::new(10);
         row.storage = RowStorage::Live(vec![
-            Cell::new(TChar::Ascii(b'A'), FormatTag::default()),
-            Cell::new(TChar::Ascii(b'B'), FormatTag::default()),
-            Cell::new(wide_tchar(), FormatTag::default()), // head at col 2
-            Cell::wide_continuation(),                     // continuation at col 3
+            Cell::new(
+                TChar::Ascii(b'A'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
+            Cell::new(
+                TChar::Ascii(b'B'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
+            Cell::new(
+                wide_tchar(),
+                FormatTag::default(),
+                CellWidth::Double,
+                WidthSource::Natural,
+            ), // head at col 2
+            Cell::wide_continuation(), // continuation at col 3
         ]);
         let tag = FormatTag::default();
         // Delete 3 cells starting at col 0 → end = 3.
@@ -2872,8 +2829,18 @@ mod tests {
         let mut row = Row::new(10);
         // Fill with [A, B, <blank>, <blank>, <blank>] — limit 5
         row.storage = RowStorage::Live(vec![
-            Cell::new(TChar::Ascii(b'A'), FormatTag::default()),
-            Cell::new(TChar::Ascii(b'B'), FormatTag::default()),
+            Cell::new(
+                TChar::Ascii(b'A'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
+            Cell::new(
+                TChar::Ascii(b'B'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
             Cell::blank_with_tag(FormatTag::default()),
             Cell::blank_with_tag(FormatTag::default()),
             Cell::blank_with_tag(FormatTag::default()),
@@ -2952,15 +2919,6 @@ mod tests {
     }
 
     #[test]
-    fn compact_on_image_row_is_noop() {
-        let mut row = Row::new(10);
-        row.set_image_cell(2, make_image_placement(1), FormatTag::default());
-
-        assert!(!row.compact(), "an image row must not be compactable");
-        assert!(!row.is_compact());
-    }
-
-    #[test]
     fn compact_is_noop_when_already_compact() {
         let mut row = Row::new(10);
         let tag = FormatTag::default();
@@ -2971,17 +2929,6 @@ mod tests {
         // Compacting an already-compact row is a no-op that returns `false`.
         assert!(!row.compact());
         assert!(row.is_compact());
-    }
-
-    #[test]
-    fn compact_row_has_no_image_cells() {
-        let mut row = Row::new(10);
-        let tag = FormatTag::default();
-        row.insert_text(0, &[TChar::Ascii(b'A'), TChar::Ascii(b'B')], &tag);
-        row.compact();
-
-        assert_eq!(row.count_image_cells(), 0);
-        assert_eq!(row.count_image_cells_in_range(0, 10), 0);
     }
 
     #[test]
@@ -3102,5 +3049,190 @@ mod tests {
         assert_eq!(row.cells(), []);
         // `clear()` always produces `Live` storage (see its doc comment).
         assert!(!row.is_compact());
+    }
+
+    // ── insert_clusters_with_limit: one reserve before the cluster loop ──
+
+    fn narrow_clusters(text: &[u8]) -> Vec<Cluster> {
+        text.iter()
+            .map(|&b| natural_cluster(TChar::Ascii(b)))
+            .collect()
+    }
+
+    fn head_cell(ch: u8) -> Cell {
+        Cell::new(
+            TChar::Ascii(ch),
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        )
+    }
+
+    fn live_capacity(row: &mut Row) -> usize {
+        row.cells_vec_mut().capacity()
+    }
+
+    #[test]
+    fn insert_clusters_into_empty_row_writes_exactly_the_text() {
+        let mut row = Row::new(10);
+        let resp =
+            row.insert_clusters_with_limit(0, &narrow_clusters(b"abc"), &FormatTag::default(), 10);
+        assert!(matches!(resp, InsertResponse::Consumed(3)));
+        assert_eq!(
+            row.cells(),
+            [head_cell(b'a'), head_cell(b'b'), head_cell(b'c')]
+        );
+    }
+
+    #[test]
+    fn insert_clusters_into_partially_filled_row_overwrites_and_extends() {
+        let mut row = Row::new(10);
+        let tag = FormatTag::default();
+        row.insert_clusters_with_limit(0, &narrow_clusters(b"abcd"), &tag, 10);
+        let resp = row.insert_clusters_with_limit(2, &narrow_clusters(b"XYZ"), &tag, 10);
+        assert!(matches!(resp, InsertResponse::Consumed(5)));
+        assert_eq!(
+            row.cells(),
+            [
+                head_cell(b'a'),
+                head_cell(b'b'),
+                head_cell(b'X'),
+                head_cell(b'Y'),
+                head_cell(b'Z'),
+            ]
+        );
+    }
+
+    #[test]
+    fn insert_clusters_past_the_end_pads_the_gap_with_default_blanks() {
+        let mut row = Row::new(10);
+        let resp =
+            row.insert_clusters_with_limit(3, &narrow_clusters(b"ab"), &FormatTag::default(), 10);
+        assert!(matches!(resp, InsertResponse::Consumed(5)));
+        let blank = Cell::blank_with_tag(FormatTag::default());
+        assert_eq!(
+            row.cells(),
+            [
+                blank.clone(),
+                blank.clone(),
+                blank,
+                head_cell(b'a'),
+                head_cell(b'b'),
+            ]
+        );
+    }
+
+    #[test]
+    fn insert_clusters_with_wide_clusters_writes_head_and_continuation() {
+        let mut row = Row::new(10);
+        let clusters = [
+            natural_cluster(wide_tchar()),
+            natural_cluster(TChar::Ascii(b'a')),
+            natural_cluster(wide_tchar()),
+        ];
+        let resp = row.insert_clusters_with_limit(0, &clusters, &FormatTag::default(), 10);
+        assert!(matches!(resp, InsertResponse::Consumed(5)));
+        let wide_head = Cell::new(
+            wide_tchar(),
+            FormatTag::default(),
+            CellWidth::Double,
+            WidthSource::Natural,
+        );
+        assert_eq!(
+            row.cells(),
+            [
+                wide_head.clone(),
+                Cell::wide_continuation(),
+                head_cell(b'a'),
+                wide_head,
+                Cell::wide_continuation(),
+            ]
+        );
+        assert!(live_capacity(&mut row) >= 5);
+    }
+
+    #[test]
+    fn insert_clusters_ending_exactly_at_the_limit_is_consumed() {
+        let mut row = Row::new(10);
+        let resp =
+            row.insert_clusters_with_limit(0, &narrow_clusters(b"abcd"), &FormatTag::default(), 4);
+        assert!(matches!(resp, InsertResponse::Consumed(4)));
+        assert_eq!(row.cells().len(), 4);
+    }
+
+    #[test]
+    fn insert_clusters_past_the_limit_leaves_the_rest_and_stores_only_up_to_limit() {
+        let mut row = Row::new(10);
+        let resp = row.insert_clusters_with_limit(
+            0,
+            &narrow_clusters(b"abcdef"),
+            &FormatTag::default(),
+            4,
+        );
+        assert!(matches!(
+            resp,
+            InsertResponse::Leftover {
+                leftover_start: 4,
+                final_col: 4
+            }
+        ));
+        assert_eq!(
+            row.cells(),
+            [
+                head_cell(b'a'),
+                head_cell(b'b'),
+                head_cell(b'c'),
+                head_cell(b'd')
+            ]
+        );
+    }
+
+    #[test]
+    fn insert_clusters_wide_cluster_that_straddles_the_limit_is_left_over() {
+        let mut row = Row::new(10);
+        let clusters = [
+            natural_cluster(TChar::Ascii(b'a')),
+            natural_cluster(wide_tchar()),
+        ];
+        let resp = row.insert_clusters_with_limit(0, &clusters, &FormatTag::default(), 2);
+        assert!(matches!(
+            resp,
+            InsertResponse::Leftover {
+                leftover_start: 1,
+                final_col: 1
+            }
+        ));
+        assert_eq!(row.cells(), [head_cell(b'a')]);
+    }
+
+    #[test]
+    fn insert_clusters_reserves_the_cells_it_can_write_in_one_step() {
+        let mut row = Row::new(80);
+        let text = vec![b'x'; 50];
+        row.insert_clusters_with_limit(0, &narrow_clusters(&text), &FormatTag::default(), 80);
+        let cap = live_capacity(&mut row);
+        // A single reserve from an empty vector allocates exactly what was asked
+        // for; per-cell growth would have rounded up to 64.
+        assert_eq!(cap, 50, "one reserve must cover the 50 cells written");
+    }
+
+    #[test]
+    fn insert_clusters_reserve_is_bounded_by_the_limit_not_the_text_length() {
+        let mut row = Row::new(80);
+        let text = vec![b'x'; 100_000];
+        row.insert_clusters_with_limit(0, &narrow_clusters(&text), &FormatTag::default(), 40);
+        let cap = live_capacity(&mut row);
+        // The reserve stops at the limit (40), however long the text is.
+        assert_eq!(cap, 40, "reserve must be bounded by the limit");
+        assert_eq!(row.cells().len(), 40);
+    }
+
+    #[test]
+    fn insert_clusters_reserve_for_wide_clusters_counts_two_columns_each() {
+        let mut row = Row::new(80);
+        let clusters = vec![natural_cluster(wide_tchar()); 10];
+        row.insert_clusters_with_limit(0, &clusters, &FormatTag::default(), 80);
+        assert_eq!(row.cells().len(), 20);
+        assert!(live_capacity(&mut row) >= 20);
     }
 }

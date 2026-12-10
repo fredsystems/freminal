@@ -10,12 +10,14 @@ use freminal_windowing::{PointerButtonAction, RepaintProxy, WindowId};
 
 use super::{
     PaneBorderDrag,
-    chrome_damage::{ChromeTabSnapshot, DismissiblePresence},
+    chrome_damage::{ChromeSnapshotStart, ChromeTabSnapshot, DismissiblePresence},
     published_frame_state::PublishedFrameState,
     renderer::{WindowGlTeardown, WindowPostRenderer, gl_facade::Gl},
     tabs::TabId,
     tabs::TabManager,
     terminal::FreminalTerminalWidget,
+    terminal::key_identity::KeyIdentityTable,
+    viewport_effects::{PendingViewportEffects, ViewportFacts},
     window_lifecycle::WindowLifecycleRequests,
 };
 
@@ -135,9 +137,10 @@ pub(super) fn resize_overlay_repaint_delay(
 }
 
 /// Whether an observed char-grid size change is a GENUINE OS-window resize,
-/// rather than the spurious `last_sent_size` churn caused by new
-/// window/tab/split/pane-close/zoom transitions (which reset `last_sent_size`
-/// to `(0, 0)`).
+/// rather than the spurious `last_sent_size` churn caused by pane-close and
+/// zoom transitions (which reset `last_sent_size` to `(0, 0)` to force a
+/// resend). New windows, tabs and splits do not reset it: a pane starts with
+/// the grid it was spawned at recorded as sent.
 ///
 /// `window_resized` must be true only for a real resize between two KNOWN
 /// window sizes (see `window_genuinely_resized` at the call site) — NOT for
@@ -436,9 +439,17 @@ pub(super) struct PerWindowState {
 
     /// Smart paste guard confirmation dialog for this window.
     ///
-    /// Opened by `guarded_paste` when the analyzer flags a payload, rendered
+    /// Opened by `guarded_paste_text` when the analyzer flags a payload, rendered
     /// every frame while open, and resolved when the user confirms or cancels.
     pub(super) paste_dialog: super::paste_guard::PasteDialog,
+
+    /// The guard mode of a paste requested through the binding map
+    /// (`KeyAction::Paste` / `PasteUnsafe`, the Edit menu), set when the
+    /// request is made to the windowing layer. It applies to the paste of the
+    /// next frame and expires with that frame whether or not a paste arrives,
+    /// so it cannot change the guard of a later paste; a second request before
+    /// the first resolves replaces its mode.
+    pub(super) paste_request: super::view_state::PasteRequest,
 
     /// Broadcast-input confirmation dialog for this window.
     ///
@@ -463,18 +474,29 @@ pub(super) struct PerWindowState {
     ///
     /// Encoding cannot happen inside `on_raw_key_event` itself — that
     /// callback fires outside the render/`update()` path, where the active
-    /// pane, its snapshot, and the true per-pane `super_pressed` state are
-    /// not in scope (and `super_pressed` is only updated during render, so
-    /// encoding at event time risks a stale-super hazard for chorded keys).
-    /// Instead, events are pushed here and drained once per frame on the
-    /// render path — mirroring the `pending_menu_actions` /
-    /// `pending_close_pane` deferred-queue precedent on this struct — at the
-    /// point where the active pane's fresh `super_pressed` state is
-    /// available.
-    pub(super) pending_raw_keys: Vec<(
-        freminal_windowing::RawKeyEvent,
-        freminal_windowing::RawKeyMods,
-    )>,
+    /// pane and its snapshot are not in scope. Instead, events are pushed here
+    /// and drained once per frame on the render path — mirroring the
+    /// `pending_menu_actions` / `pending_close_pane` deferred-queue precedent
+    /// on this struct. Each event carries its own key record, so the per-side
+    /// modifier state it is encoded under is the one the event arrived with.
+    pub(super) pending_raw_keys: Vec<freminal_windowing::RawKeyEvent>,
+
+    /// Key records queued by `App::on_key_record`, one per keyboard event
+    /// forwarded to egui-winit, in order.
+    ///
+    /// The windowing layer delivers them immediately before the `update` pass
+    /// whose events they index, so the queue is taken once at the top of that
+    /// pass (see `KeyIdentityTable::resolve_pass`) and is empty again for any
+    /// later pass of the same frame. It therefore cannot grow while a
+    /// window's frames are not running: the windowing layer drops records
+    /// whose events were never taken.
+    pub(super) pending_key_records: Vec<freminal_windowing::KeyRecord>,
+
+    /// The window's per-side modifier state as of the last resolved `update`
+    /// pass, advanced from every key record whether or not the frame's input
+    /// path ran for any pane. It is the single source of "is Super held":
+    /// panes read it through the pass's `KeyIdentityTable`.
+    pub(super) key_side_modifiers: freminal_windowing::SideModifiers,
 
     /// Frame-damage report for the most recent `update()` of this window,
     /// drained by `App::take_frame_damage`.
@@ -589,6 +611,19 @@ pub(super) struct PerWindowState {
     /// by the warm-up counter below.
     pub(super) prev_chrome_tab_snapshot: ChromeTabSnapshot,
 
+    /// The snapshot from the frame before [`Self::prev_chrome_tab_snapshot`],
+    /// kept only for its buffers.
+    ///
+    /// Each frame builds a new snapshot to diff against the previous one, so
+    /// two snapshots are alive at once. Rather than allocating the tab-bar
+    /// sample, pane ids and layout rects anew every frame, the frame takes
+    /// this one ([`Self::take_chrome_snapshot_buffers`]), refills it in place,
+    /// and when the frame ends the retired previous snapshot becomes the next
+    /// spare ([`Self::commit_chrome_snapshot`]). Its *contents* are stale and
+    /// are never read; a frame that is abandoned before committing simply
+    /// leaves it empty, and the next frame allocates once.
+    pub(super) chrome_snapshot_spare: ChromeTabSnapshot,
+
     /// Previous frame's `window_focused` value ("Window focus
     /// change" row). Compared each frame to the freshly-read value to
     /// detect focus in/out. `false` before the first frame.
@@ -614,6 +649,12 @@ pub(super) struct PerWindowState {
     /// the window does not busy-loop. Defaults to `None`.
     pub(super) pending_terminal_requested_delay: Option<std::time::Duration>,
 
+    /// Whether this frame changed state after the region showing it was
+    /// drawn, so the next frame must run. Set by every post-draw step of
+    /// `update()` and delivered as one repaint request at its end; see
+    /// [`super::follow_up_frame`].
+    pub(super) follow_up: super::follow_up_frame::FollowUpFrame,
+
     /// Per-frame render attribution counters (diagnostic), flushed to a
     /// `debug` log line every [`FrameStats::FLUSH_EVERY`] drawn frames. Lets
     /// a CPU investigation see, without a profiler, how many frames are
@@ -621,9 +662,107 @@ pub(super) struct PerWindowState {
     /// classes (a genuinely-unchanged redraw costs no CPU rebuild; a `Full`
     /// frame rebuilds the visible vertex data).
     pub(super) frame_stats: FrameStats,
+
+    /// Sizing of the panes in hidden tabs: keeps them at the size they would
+    /// have if shown, so the first switch to a tab shows no reflow. See
+    /// [`super::hidden_sizing`].
+    pub(super) hidden_sizing: super::hidden_sizing::HiddenSizing,
+
+    /// What the window-command drain read from egui in this window's last
+    /// frame; `None` before the first frame.
+    ///
+    /// Written by every frame's drain and read by the drain that runs while
+    /// the window receives no frames, which answers a query from the last
+    /// known viewport. See [`super::viewport_effects`].
+    pub(super) last_viewport_facts: Option<ViewportFacts>,
+
+    /// Egui side effects of window commands drained while the window received
+    /// no frame, in arrival order, bounded. The next frame applies them before
+    /// its own drain's effects. See [`super::viewport_effects`].
+    pub(super) pending_viewport_effects: PendingViewportEffects,
 }
 
 impl PerWindowState {
+    /// Resolve this window's queued key records against the egui events of
+    /// the current pass and install the resulting table on the window's
+    /// terminal widget, for every pane shown during the pass.
+    ///
+    /// Runs once per `update` pass, before anything that can return early and
+    /// whether or not any pane runs its input path: a modifier press or
+    /// release in a frame where input is suppressed is never lost, because the
+    /// queue is emptied and `key_side_modifiers` advanced regardless. A later
+    /// pass of the same frame finds an empty queue and no events, and so
+    /// installs an empty table.
+    pub(super) fn resolve_key_pass(&mut self, ctx: &egui::Context) {
+        let key_identities = ctx.input(|input| {
+            KeyIdentityTable::resolve_pass(
+                &input.raw.events,
+                &mut self.pending_key_records,
+                &mut self.key_side_modifiers,
+            )
+        });
+        self.terminal_widget.set_key_identities(key_identities);
+    }
+
+    /// Begin this frame's chrome snapshot at the moment the tab bar is about
+    /// to be drawn.
+    ///
+    /// If the live tabs still show exactly what the previous snapshot's tab-bar
+    /// sample recorded ([`super::chrome_damage::TabBarSample::still_shows`],
+    /// which is equivalent to resampling and comparing), a fresh sample would
+    /// equal it, so nothing is sampled. Otherwise the spare snapshot's tab bar
+    /// is sampled in place, as every frame once did.
+    pub(super) fn begin_chrome_snapshot(
+        &mut self,
+        title_policy: freminal_common::config::TabTitlePolicy,
+        title_separator: &str,
+        indicator: super::chrome_damage::PasswordIndicator,
+    ) -> ChromeSnapshotStart {
+        if self.prev_chrome_tab_snapshot.tab_bar.still_shows(
+            &self.tabs,
+            title_policy,
+            title_separator,
+            indicator,
+        ) {
+            return ChromeSnapshotStart::TabBarUnchanged;
+        }
+        self.chrome_snapshot_spare.tab_bar.refill(
+            &self.tabs,
+            title_policy,
+            title_separator,
+            indicator,
+        );
+        ChromeSnapshotStart::TabBarSampledIntoSpare
+    }
+
+    /// The tab-bar sample the frame that began with `start` is working from:
+    /// the previous snapshot's when nothing was sampled, else the spare's
+    /// fresh one.
+    pub(super) const fn chrome_tab_bar_sample(
+        &self,
+        start: ChromeSnapshotStart,
+    ) -> &super::chrome_damage::TabBarSample {
+        match start {
+            ChromeSnapshotStart::TabBarUnchanged => &self.prev_chrome_tab_snapshot.tab_bar,
+            ChromeSnapshotStart::TabBarSampledIntoSpare => &self.chrome_snapshot_spare.tab_bar,
+        }
+    }
+
+    /// Take the spare snapshot whose buffers this frame fills in.
+    ///
+    /// Its contents are stale; the caller overwrites every field before the
+    /// snapshot is read.
+    pub(super) fn take_chrome_snapshot_buffers(&mut self) -> ChromeTabSnapshot {
+        std::mem::take(&mut self.chrome_snapshot_spare)
+    }
+
+    /// Make `snapshot` next frame's baseline, and keep the snapshot it
+    /// replaces as the spare whose buffers the next frame reuses.
+    pub(super) fn commit_chrome_snapshot(&mut self, snapshot: ChromeTabSnapshot) {
+        self.chrome_snapshot_spare =
+            std::mem::replace(&mut self.prev_chrome_tab_snapshot, snapshot);
+    }
+
     /// Destroy every pane renderer retired since the last frame.
     /// Returns how many were destroyed.
     ///
@@ -772,13 +911,13 @@ pub(super) struct FrameStats {
     #[cfg(feature = "frame-profiling")]
     pub(super) phase_app_update_max: std::time::Duration,
     /// Frame-profiling diagnostic: cumulative per-frame fired count for
-    /// each of the 15 `chrome_damage::ChromeSignals` fields, indexed
+    /// each of the 18 `chrome_damage::ChromeSignals` fields, indexed
     /// the SAME as `ChromeSignals::named_fields()`'s array order (see that
     /// method's doc for the exhaustiveness guarantee this indexing relies
     /// on). Incremented in `app_impl.rs` right after
     /// `win.published`'s chrome signals are published for the frame.
     #[cfg(feature = "frame-profiling")]
-    pub(super) chrome_signal_fired_counts: [u64; 15],
+    pub(super) chrome_signal_fired_counts: [u64; 18],
 
     // ── Pointer-motion repaint-gate condition counters (diagnostic;
     // feature-gated) ────────────────────────────────────────────────────
@@ -834,6 +973,12 @@ pub(super) struct FrameStats {
     /// `gutter_forced` fired count (`pointer_motion::gutter_positional_force`).
     #[cfg(feature = "frame-profiling")]
     pub(super) pointer_cond_gutter_forced: std::cell::Cell<u64>,
+    /// `hover_target_forced` fired count (`pointer_motion::hover_target_force`)
+    /// — the hover target or cursor icon under the pointer differs between
+    /// the previous and current position (gutter strip, fold placeholder,
+    /// per-pane OSC 22 shape).
+    #[cfg(feature = "frame-profiling")]
+    pub(super) pointer_cond_hover_target_forced: std::cell::Cell<u64>,
     /// `scrollbar_forced` fired count — either the exact hit-rect boundary
     /// crossed (`pointer_motion::scrollbar_boundary_force`) or a scrollbar
     /// drag is in progress somewhere in the window
@@ -845,7 +990,7 @@ pub(super) struct FrameStats {
     pub(super) pointer_cond_selection_forced: std::cell::Cell<u64>,
 }
 
-/// Pointer-motion repaint-gate diagnostic (feature-gated): which of the ten
+/// Pointer-motion repaint-gate diagnostic (feature-gated): which of the
 /// top-level conditions `pointer_motion_needs_repaint_decision` considers
 /// actually FORCED a repaint for one call.
 ///
@@ -881,6 +1026,7 @@ pub(super) struct PointerMotionConditionFlags {
     pub(super) unknown_geometry: bool,
     pub(super) url_forced: bool,
     pub(super) gutter_forced: bool,
+    pub(super) hover_target_forced: bool,
     pub(super) scrollbar_forced: bool,
     pub(super) selection_forced: bool,
 }
@@ -960,6 +1106,10 @@ impl FrameStats {
         Self::bump_if(&self.pointer_cond_unknown_geometry, flags.unknown_geometry);
         Self::bump_if(&self.pointer_cond_url_forced, flags.url_forced);
         Self::bump_if(&self.pointer_cond_gutter_forced, flags.gutter_forced);
+        Self::bump_if(
+            &self.pointer_cond_hover_target_forced,
+            flags.hover_target_forced,
+        );
         Self::bump_if(&self.pointer_cond_scrollbar_forced, flags.scrollbar_forced);
         Self::bump_if(&self.pointer_cond_selection_forced, flags.selection_forced);
     }
@@ -973,7 +1123,7 @@ impl FrameStats {
         }
     }
 
-    /// The ten pointer-motion condition counters paired with their names, in
+    /// The pointer-motion condition counters paired with their names, in
     /// declaration order.
     ///
     /// Exists so the names and the counter reads cannot drift apart: keeping
@@ -982,7 +1132,7 @@ impl FrameStats {
     /// type system to catch it. Mirrors
     /// `chrome_damage::ChromeSignals::named_fields()`, which solves the same
     /// problem for the chrome signals.
-    pub(super) const fn pointer_condition_counts(&self) -> [(&'static str, u64); 10] {
+    pub(super) const fn pointer_condition_counts(&self) -> [(&'static str, u64); 11] {
         [
             ("first_motion", self.pointer_cond_first_motion.get()),
             (
@@ -1001,6 +1151,10 @@ impl FrameStats {
             ("unknown_geometry", self.pointer_cond_unknown_geometry.get()),
             ("url_forced", self.pointer_cond_url_forced.get()),
             ("gutter_forced", self.pointer_cond_gutter_forced.get()),
+            (
+                "hover_target_forced",
+                self.pointer_cond_hover_target_forced.get(),
+            ),
             ("scrollbar_forced", self.pointer_cond_scrollbar_forced.get()),
             ("selection_forced", self.pointer_cond_selection_forced.get()),
         ]
@@ -1020,6 +1174,7 @@ impl FrameStats {
         self.pointer_cond_unknown_geometry.set(0);
         self.pointer_cond_url_forced.set(0);
         self.pointer_cond_gutter_forced.set(0);
+        self.pointer_cond_hover_target_forced.set(0);
         self.pointer_cond_scrollbar_forced.set(0);
         self.pointer_cond_selection_forced.set(0);
     }
@@ -1115,10 +1270,10 @@ mod frame_profiling_tests {
     // ── Pointer-motion repaint-gate condition counters, counting FORCING
     // conditions, exhaustively over every top-level `PointerMotionInputs` term ────────
 
-    /// The ten pointer-motion condition names, in the same order
+    /// The eleven pointer-motion condition names, in the same order
     /// `record_pointer_motion_check`/the app-side flush build their
     /// parallel `counts` array.
-    const POINTER_CONDITION_NAMES: [&str; 10] = [
+    const POINTER_CONDITION_NAMES: [&str; 11] = [
         "first_motion",
         "focus_change_pending",
         "chrome_interactive",
@@ -1127,6 +1282,7 @@ mod frame_profiling_tests {
         "unknown_geometry",
         "url_forced",
         "gutter_forced",
+        "hover_target_forced",
         "scrollbar_forced",
         "selection_forced",
     ];
@@ -1139,7 +1295,7 @@ mod frame_profiling_tests {
 
     #[test]
     fn format_nonzero_pointer_condition_counts_all_zero_is_none() {
-        let counts = [0u64; 10];
+        let counts = [0u64; 11];
         assert_eq!(
             FrameStats::format_nonzero_counts(&pairs(&POINTER_CONDITION_NAMES, &counts)),
             "none"
@@ -1148,7 +1304,7 @@ mod frame_profiling_tests {
 
     #[test]
     fn format_nonzero_pointer_condition_counts_shows_only_the_nonzero_entries() {
-        let mut counts = [0u64; 10];
+        let mut counts = [0u64; 11];
         counts[6] = 12; // url_forced
         counts[7] = 3; // gutter_forced
         assert_eq!(
@@ -1159,8 +1315,8 @@ mod frame_profiling_tests {
 
     #[test]
     fn format_nonzero_pointer_condition_counts_preserves_declaration_order() {
-        let mut counts = [0u64; 10];
-        counts[9] = 1; // selection_forced
+        let mut counts = [0u64; 11];
+        counts[10] = 1; // selection_forced
         counts[0] = 1; // first_motion
         assert_eq!(
             FrameStats::format_nonzero_counts(&pairs(&POINTER_CONDITION_NAMES, &counts)),
@@ -1187,13 +1343,14 @@ mod frame_profiling_tests {
         assert_eq!(stats.pointer_cond_unknown_geometry.get(), 0);
         assert_eq!(stats.pointer_cond_url_forced.get(), 1);
         assert_eq!(stats.pointer_cond_gutter_forced.get(), 0);
+        assert_eq!(stats.pointer_cond_hover_target_forced.get(), 0);
         assert_eq!(stats.pointer_cond_scrollbar_forced.get(), 0);
         assert_eq!(stats.pointer_cond_selection_forced.get(), 0);
     }
 
     #[test]
     fn record_pointer_motion_check_counts_each_condition_independently() {
-        // All ten conditions true at once must all be counted -- several
+        // All eleven conditions true at once must all be counted -- several
         // can be true simultaneously, count each independently, do not
         // stop at the first.
         let stats = FrameStats::default();
@@ -1206,6 +1363,7 @@ mod frame_profiling_tests {
             unknown_geometry: true,
             url_forced: true,
             gutter_forced: true,
+            hover_target_forced: true,
             scrollbar_forced: true,
             selection_forced: true,
         });
@@ -1219,6 +1377,7 @@ mod frame_profiling_tests {
         assert_eq!(stats.pointer_cond_unknown_geometry.get(), 1);
         assert_eq!(stats.pointer_cond_url_forced.get(), 1);
         assert_eq!(stats.pointer_cond_gutter_forced.get(), 1);
+        assert_eq!(stats.pointer_cond_hover_target_forced.get(), 1);
         assert_eq!(stats.pointer_cond_scrollbar_forced.get(), 1);
         assert_eq!(stats.pointer_cond_selection_forced.get(), 1);
     }
@@ -1235,6 +1394,7 @@ mod frame_profiling_tests {
             unknown_geometry: true,
             url_forced: true,
             gutter_forced: true,
+            hover_target_forced: true,
             scrollbar_forced: true,
             selection_forced: true,
         });
@@ -1250,6 +1410,7 @@ mod frame_profiling_tests {
         assert_eq!(stats.pointer_cond_unknown_geometry.get(), 0);
         assert_eq!(stats.pointer_cond_url_forced.get(), 0);
         assert_eq!(stats.pointer_cond_gutter_forced.get(), 0);
+        assert_eq!(stats.pointer_cond_hover_target_forced.get(), 0);
         assert_eq!(stats.pointer_cond_scrollbar_forced.get(), 0);
         assert_eq!(stats.pointer_cond_selection_forced.get(), 0);
     }
@@ -1316,8 +1477,9 @@ mod resize_overlay_tests {
         assert!(!resize_is_genuine(false, false));
         assert!(!resize_is_genuine(false, true));
         // The spurious case: char-grid size
-        // changed (e.g. new tab/split reset last_sent_size to (0,0), or the
-        // first `None -> Some` geometry observation on launch) but the OS
+        // changed (e.g. a pane close or zoom toggle reset last_sent_size to
+        // (0,0), or the first `None -> Some` geometry observation on launch)
+        // but the OS
         // window did not genuinely resize between two known sizes.
         assert!(!resize_is_genuine(true, false));
         // The only genuine case: a real OS-window resize alongside a char-grid
@@ -1802,6 +1964,104 @@ mod held_pointer_button_tests {
             held, None,
             "releasing a button that the escape hatch declined to arm \
               must leave the (already-None) state untouched"
+        );
+    }
+}
+
+#[cfg(test)]
+mod key_pass_tests {
+    //! [`PerWindowState::resolve_key_pass`] resolves a window's queued key
+    //! records against the egui events of the pass and hands the table to the
+    //! window's terminal widget.
+
+    use crate::gui::test_support::gui_with_windows;
+    use freminal_common::config::Config;
+    use freminal_windowing::{
+        App as _, EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition,
+        ModifierSide, SideModifiers, WindowId,
+    };
+    use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey, PhysicalKey};
+
+    /// An Up arrow press, as the windowing layer reports it with Super held,
+    /// that produced the pass's event at index 0.
+    fn arrow_up_with_super_held() -> KeyRecord {
+        KeyRecord {
+            physical_key: PhysicalKey::Code(KeyCode::ArrowUp),
+            location: KeyLocation::Standard,
+            logical_key: Key::Named(NamedKey::ArrowUp),
+            key_without_modifiers: Key::Named(NamedKey::ArrowUp),
+            text: None,
+            text_with_all_modifiers: None,
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides: SideModifiers {
+                super_key: ModifierSide::Left,
+                ..SideModifiers::default()
+            },
+            emitted: EmittedEvents {
+                key: Some(EventIndex::new(0)),
+                ..EmittedEvents::default()
+            },
+            queued_at: EventIndex::new(0),
+        }
+    }
+
+    /// Run one egui pass over `events` in a headless context and return the
+    /// context, so `ctx.input` reports those events as the pass's raw input.
+    fn context_after_pass(events: Vec<egui::Event>) -> egui::Context {
+        let ctx = egui::Context::default();
+        let raw_input = egui::RawInput {
+            events,
+            ..egui::RawInput::default()
+        };
+        // No painter consumes this pass, so the texture deltas it carries must
+        // be defused explicitly.
+        ctx.run_ui(raw_input, |_| {}).drop_without_applying_deltas();
+        ctx
+    }
+
+    #[test]
+    fn pass_takes_the_queue_advances_the_modifiers_and_installs_the_table() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let id = WindowId::for_test(1);
+        gui.on_key_record(id, arrow_up_with_super_held());
+
+        let ctx = context_after_pass(vec![egui::Event::Key {
+            key: egui::Key::ArrowUp,
+            physical_key: Some(egui::Key::ArrowUp),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let window = gui.windows.get_mut(&id).expect("the fixture window exists");
+        assert!(!window.key_side_modifiers.super_key.is_held());
+
+        window.resolve_key_pass(&ctx);
+
+        assert!(
+            window.pending_key_records.is_empty(),
+            "the queue is taken once per pass"
+        );
+        assert!(
+            window.key_side_modifiers.super_key.is_held(),
+            "the window's modifier state advances from the record"
+        );
+        let table = window.terminal_widget.key_identities();
+        assert_eq!(table.len(), 1, "the table covers the pass's one event");
+        assert!(
+            table.identity_at(0).is_some(),
+            "the record resolves to the event it produced"
+        );
+
+        // A later pass of the frame finds an empty queue and no events.
+        let later = context_after_pass(Vec::new());
+        window.resolve_key_pass(&later);
+
+        assert!(window.terminal_widget.key_identities().is_empty());
+        assert!(
+            window.key_side_modifiers.super_key.is_held(),
+            "an empty pass carries the held state forward"
         );
     }
 }

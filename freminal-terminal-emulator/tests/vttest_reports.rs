@@ -750,41 +750,55 @@ fn da1_response_extension_codes_are_vttest_known() {
 /// vttest 6.2 (`tst_NLM`): CSI 20 h enables LNM; CSI 20 l disables it.
 ///
 /// When LNM is set, the terminal must send CR+LF for Enter. When reset
-/// (default), the terminal must send bare CR. This test verifies the mode
-/// set/reset via the `write()` method which calls `to_payload()` internally.
+/// (default), the terminal must send bare CR. This test feeds the mode
+/// sequences through the stream and encodes Enter under the modes the
+/// terminal then publishes.
 #[test]
-fn lnm_mode_set_and_reset_via_write() {
-    use freminal_terminal_emulator::input::TerminalInput;
+fn lnm_mode_set_and_reset_via_published_modes() {
+    use freminal_terminal_emulator::{
+        input::{
+            EncodeModes, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers,
+            TerminalInputPayload,
+        },
+        interface::TerminalEmulator,
+    };
 
-    let mut h = VtTestHelper::new_default();
-    let _ = h.drain_pty_writes();
+    let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+    let enter = KeyEvent {
+        key: KeyId::Functional(FunctionalKey::Enter),
+        mods: KeyModifiers::NONE,
+        event: KeyEventType::Press,
+        text: None,
+    };
+    let press_enter = |emu: &mut TerminalEmulator| {
+        let modes = EncodeModes::from_snapshot(&emu.build_snapshot());
+        match enter.encode(&modes) {
+            TerminalInputPayload::Single(byte) => vec![byte],
+            TerminalInputPayload::Many(bytes) => bytes.to_vec(),
+            TerminalInputPayload::Owned(bytes) => bytes,
+        }
+    };
 
     // Default state: LNM reset. Enter should produce bare CR.
-    h.write_terminal_input(&TerminalInput::Enter);
-    let response = h.drain_pty_writes_concatenated();
     assert_eq!(
-        response, b"\x0d",
+        press_enter(&mut emu),
+        b"\x0d",
         "Default LNM (reset): Enter must send bare CR"
     );
 
-    // Set LNM: CSI 20 h
-    h.feed(b"\x1b[20h");
-    let _ = h.drain_pty_writes();
-
-    // Now Enter should produce CR+LF.
-    h.write_terminal_input(&TerminalInput::Enter);
-    let response = h.drain_pty_writes_concatenated();
-    assert_eq!(response, b"\x0d\x0a", "LNM set: Enter must send CR+LF");
-
-    // Reset LNM: CSI 20 l
-    h.feed(b"\x1b[20l");
-    let _ = h.drain_pty_writes();
-
-    // Enter should again produce bare CR.
-    h.write_terminal_input(&TerminalInput::Enter);
-    let response = h.drain_pty_writes_concatenated();
+    // Set LNM: CSI 20 h. Enter should now produce CR+LF.
+    emu.handle_incoming_data(b"\x1b[20h");
     assert_eq!(
-        response, b"\x0d",
+        press_enter(&mut emu),
+        b"\x0d\x0a",
+        "LNM set: Enter must send CR+LF"
+    );
+
+    // Reset LNM: CSI 20 l. Enter should again produce bare CR.
+    emu.handle_incoming_data(b"\x1b[20l");
+    assert_eq!(
+        press_enter(&mut emu),
+        b"\x0d",
         "LNM reset: Enter must send bare CR again"
     );
 }

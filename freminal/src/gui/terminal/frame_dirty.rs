@@ -17,9 +17,12 @@ use std::time::Duration;
 
 use conv2::ConvUtil;
 use egui::Rect;
+use freminal_terminal_emulator::io::SelectionShape;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
-use crate::gui::renderer::CursorBlinkPhase;
+use crate::gui::renderer::{
+    CursorBlinkPhase, CursorDrawParams, CursorImageColors, CursorVertRange,
+};
 use crate::gui::view_state::{ImageAnimationTick, LogicalCell, ViewState};
 
 use super::cursor_appearance::{CursorAppearance, CursorFocus};
@@ -27,6 +30,9 @@ use super::widget::{
     FoldLayout, PaneRenderCache, RenderState, compute_command_block_hover_rows,
     image_pixels_changed,
 };
+
+#[doc(hidden)]
+pub mod dirty_bench;
 
 /// Per-`*_changed` dirty-tracking observations computed once per frame by
 /// [`evaluate_frame_dirty_state`].
@@ -62,6 +68,10 @@ pub(super) struct FrameDirtyObservations {
     /// in place since the last full rebuild (e.g. a Kitty `a=c` animation
     /// compose) without any accompanying cell or `run_mode` change.
     pub(super) image_pixels_changed: bool,
+    /// Whether a visible palette-indexed image was uploaded under cursor
+    /// colours that are no longer the pane's. False whenever no visible image
+    /// is palette-indexed, so a pane without one keeps its cursor-only path.
+    pub(super) indexed_image_colors_changed: bool,
     /// Whether text-blink visibility (slow or fast phase) changed since the
     /// last full rebuild.
     pub(super) text_blink_changed: bool,
@@ -100,7 +110,7 @@ pub(super) struct FrameDirtyObservations {
 /// and no row change at all. `ChangedRows::All`, `theme_changed`,
 /// `resolved_colors_changed`, `screen_inversion_changed`, `dims_changed`, `folds_changed`, and every other independently-global
 /// trigger (`text_blink_changed`, `image_frame_changed`,
-/// `image_pixels_changed`) still yield [`Self::ReevaluateFullRebuild`]
+/// `image_pixels_changed`, `indexed_image_colors_changed`) still yield [`Self::ReevaluateFullRebuild`]
 /// (the exhaustive audit of genuinely-global triggers in
 /// `Documents/DESIGN_DECISIONS.md`, "Damage Model"; image pixel mutation
 /// has no known row extent and must stay unbounded until one exists).
@@ -305,10 +315,6 @@ pub(super) struct DirtyTrackingOutcome {
     /// unioned into [`build_bounded_damage`]'s row set, and needs no second
     /// field either.
     pub(super) command_block_hover_rows: Option<(usize, usize)>,
-    /// This frame's cursor screen row, or `None` when the cursor is hidden.
-    /// Used with the prior rendered row to bound cursor damage during a full
-    /// rebuild without repeating the snapshot-to-screen translation.
-    pub(super) cursor_screen_row: Option<usize>,
     /// Whether blink, position, visibility, color, or trail state changed.
     /// The bounded-damage caller uses this same signal rather than duplicating
     /// the cursor-change predicate.
@@ -355,19 +361,89 @@ const fn effective_cursor_blink_phase(
     }
 }
 
+/// The cell extent of a cursor quad that was actually drawn, in physical
+/// pixels relative to the terminal viewport's top-left (top-left origin).
+///
+/// This is the same space [`PaneDamageRect::from_cursor_cells`] takes its
+/// `cursor_cells` in. Every cursor shape (block, underline, bar, hollow) is
+/// drawn inside this one cell-sized box, so it is the extent a later frame must
+/// repaint to erase the cursor, regardless of the shape.
+///
+/// [`PaneDamageRect::from_cursor_cells`]: crate::gui::renderer::PaneDamageRect::from_cursor_cells
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct CursorQuadRect {
+    /// Left edge, in physical pixels.
+    pub(super) x: f32,
+    /// Top edge, in physical pixels.
+    pub(super) y: f32,
+    /// Width, in physical pixels (the cell width times the row's x scale).
+    pub(super) width: f32,
+    /// Height, in physical pixels (one cell).
+    pub(super) height: f32,
+}
+
+impl CursorQuadRect {
+    /// The cell extent `params` is drawn in.
+    ///
+    /// The origin comes from [`CursorDrawParams::pixel_origin`], the same
+    /// formula the quad builders anchor their geometry on, so the rect and the
+    /// pixels cannot drift apart. The width is scaled by `x_scale` so a
+    /// DECDWL/DECDHL row's magnified cursor is fully covered.
+    #[must_use]
+    pub(super) fn of(params: &CursorDrawParams, cell_width: u32, cell_height: u32) -> Self {
+        let (x, y) = params.pixel_origin(cell_width, cell_height);
+        let cell_w = cell_width.approx_as::<f32>().unwrap_or(0.0);
+        let cell_h = cell_height.approx_as::<f32>().unwrap_or(0.0);
+        Self {
+            x,
+            y,
+            width: cell_w * params.x_scale,
+            height: cell_h,
+        }
+    }
+
+    /// The quad `params` was drawn as, or `None` when the builder emitted no
+    /// cursor geometry (`range.len == 0`: hidden, or a blinking cursor in its
+    /// off phase).
+    ///
+    /// "Drawn" is decided by the builder's own output rather than by
+    /// re-deriving the appearance and blink predicate, so this can never
+    /// disagree with what is in the decoration buffer.
+    #[must_use]
+    pub(super) fn drawn(
+        params: &CursorDrawParams,
+        cell_width: u32,
+        cell_height: u32,
+        range: CursorVertRange,
+    ) -> Option<Self> {
+        (range.len > 0).then(|| Self::of(params, cell_width, cell_height))
+    }
+
+    /// This rect as the `(x, y, width, height)` tuple
+    /// [`PaneDamageRect::from_cursor_cells`] takes.
+    ///
+    /// [`PaneDamageRect::from_cursor_cells`]: crate::gui::renderer::PaneDamageRect::from_cursor_cells
+    #[must_use]
+    pub(super) const fn as_damage_cell(self) -> (f32, f32, f32, f32) {
+        (self.x, self.y, self.width, self.height)
+    }
+}
+
 /// The cursor as it was drawn on one frame: every value the *next* frame's
 /// cursor-change detection (`cursor_state_changed`) and focus-regain
 /// re-anchor (`blink_anchor_action`) compare against.
 #[derive(Debug, Clone)]
 pub(super) struct DrawnCursor {
+    /// The quad on screen after this frame, or `None` when nothing is drawn
+    /// (hidden, or blink-off). On a frame that redrew no cursor geometry this
+    /// is the previous frame's quad, which is still what is on screen.
+    pub(super) quad: Option<CursorQuadRect>,
     /// The effective blink phase ([`DirtyTrackingOutcome::cursor_blink_phase`]).
     pub(super) blink_phase: CursorBlinkPhase,
     /// The pane/window focus the cursor was drawn with.
     pub(super) focus: CursorFocus,
     /// The cursor position in the snapshot.
     pub(super) pos: freminal_common::buffer_states::cursor::CursorPos,
-    /// The cursor's screen row ([`DirtyTrackingOutcome::cursor_screen_row`]).
-    pub(super) screen_row: Option<usize>,
     /// How the cursor was drawn ([`DirtyTrackingOutcome::cursor_appearance`]).
     pub(super) appearance: CursorAppearance,
     /// The cursor colour override in the snapshot.
@@ -394,6 +470,10 @@ impl PaneRenderCache {
     /// Advance every cursor baseline the next frame diffs against, but only
     /// for a [`CursorFrame::Drawn`] frame. See [`CursorFrame`].
     ///
+    /// The baselines include the on-screen cursor quad
+    /// ([`DrawnCursor::quad`]): a drawn frame that drew no cursor records
+    /// `None`, while a skipped frame leaves the last drawn quad in place.
+    ///
     /// `previous_cursor_focus` is deliberately held back on a skipped frame
     /// too: the blink re-anchor fires on a non-`Focused` -> `Focused`
     /// transition of it, and that must still be observed on the first *drawn*
@@ -406,9 +486,98 @@ impl PaneRenderCache {
         self.previous_cursor_blink_phase = drawn.blink_phase;
         self.previous_cursor_focus = drawn.focus;
         self.previous_cursor_pos = drawn.pos;
-        self.previous_cursor_screen_row = drawn.screen_row;
+        self.previous_cursor_quad = drawn.quad;
         self.previous_cursor_appearance = drawn.appearance;
         self.previous_cursor_color_override = drawn.color_override;
+    }
+}
+
+/// How the background image is drawn behind a pane: its opacity and fit mode.
+///
+/// Both are copied from config, never computed, so "unchanged" means
+/// bit-identical. The renderer reads them from [`RenderState`], where only a
+/// full rebuild refreshes them; [`evaluate_frame_dirty_state`] compares this
+/// frame's value with the one the last full rebuild recorded
+/// ([`PaneRenderCache::previous_bg_image`]) so an idle pane still takes that
+/// rebuild when the user changes either.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BackgroundImageStyle {
+    /// Image opacity (`0.0..=1.0`).
+    pub(super) opacity: f32,
+    /// How the image is fitted to the viewport.
+    pub(super) mode: freminal_common::config::BackgroundImageMode,
+}
+
+impl BackgroundImageStyle {
+    /// Whether `other` draws identically: same opacity bits and the same mode.
+    pub(super) fn same_as(self, other: Self) -> bool {
+        self.opacity.to_bits() == other.opacity.to_bits() && self.mode == other.mode
+    }
+}
+
+/// Whether a pane has a background image that its renderer may draw, or has
+/// an image operation queued that it has yet to apply.
+///
+/// The opacity and fit mode only reach the screen through an image, so a pane
+/// with none has nothing for a style change to repaint. `Absent` is the one
+/// state that means *no texture exists and no image operation is queued*, which
+/// is what lets the dirty decision skip all image bookkeeping for it.
+///
+/// Written by exactly two places. [`RenderState::set_pending_bg_image`], which
+/// every config apply, new window and new tab goes through, sets
+/// [`Self::Configured`] for a load and [`Self::Clearing`] for a clear, at the
+/// moment the operation is *queued*. [`RenderState::take_pending_bg_image`],
+/// which the paint callback uses to consume the queued operation, settles a
+/// consumed clear to [`Self::Absent`]. A clear therefore never reads as
+/// `Absent` while it is still queued: the pane's texture may still be on screen
+/// and the queued clear must still force the rebuild that repaints without it.
+/// A load that later fails leaves the pane `Configured` with no texture, which
+/// only costs the style comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum BackgroundImagePresence {
+    /// No image was ever queued for this pane, or the last clear was applied.
+    #[default]
+    Absent,
+    /// An image load was queued for this pane and no clear has followed.
+    Configured,
+    /// A clear was queued and the paint callback has not applied it yet.
+    Clearing,
+}
+
+/// What the command-block gutter strip and the duration labels are drawn
+/// with: the effective gutter inset and the label threshold, or no label at
+/// all.
+///
+/// Both overlays are painted by the plain egui painter every frame, outside
+/// the vertex buffers, so no content signal covers a config change to either.
+/// [`PaneRenderCache::previous_command_block_overlay_style`] holds the value
+/// the pane last drew with; a difference damages the pane's own rect.
+///
+/// Fields are the *effective* drawn state rather than raw config: the inset is
+/// already zero when command blocks are disabled or the gutter is off, and a
+/// duration label exists only when labels are enabled and command blocks are
+/// on, which is why neither is a bare `bool` here. Floats are held as bits
+/// because the values are copied from config, never computed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CommandBlockOverlayStyle {
+    /// Bits of the gutter inset in logical points (zero when no gutter).
+    gutter_inset_bits: u32,
+    /// Bits of the duration-label threshold in seconds, or `None` when no
+    /// label is drawn.
+    duration_threshold_bits: Option<u32>,
+}
+
+impl CommandBlockOverlayStyle {
+    /// The style a pane draws with this frame.
+    pub(super) fn of(
+        gutter_inset: f32,
+        config: &freminal_common::config::CommandBlocksConfig,
+    ) -> Self {
+        Self {
+            gutter_inset_bits: gutter_inset.to_bits(),
+            duration_threshold_bits: (config.enabled && config.show_duration)
+                .then_some(config.duration_threshold_secs.to_bits()),
+        }
     }
 }
 
@@ -453,6 +622,8 @@ pub(super) struct FrameDirtyContext<'a> {
     /// colour that decides which cell backgrounds are baked, so a change
     /// stales every vertex of the pane.
     pub(super) bg_opacity: f32,
+    /// The background image's opacity and fit mode this frame.
+    pub(super) bg_image: BackgroundImageStyle,
 }
 
 /// Pixel geometry [`evaluate_frame_dirty_state`] needs to translate the
@@ -532,6 +703,7 @@ pub(super) fn evaluate_frame_dirty_state(
         fold_epoch,
         command_blocks_config,
         bg_opacity,
+        bg_image,
     } = ctx;
     let FrameDirtyGeometry {
         pane_rect,
@@ -626,11 +798,12 @@ pub(super) fn evaluate_frame_dirty_state(
     // `full_pane_rebuild_damage_rect` (`widget.rs`), not
     // `PaneFrameDamage::Full`; siblings and chrome are unaffected.
     let screen_inversion_changed = cache.previous_screen_inversion != Some(snap.screen_inversion);
-    // The background opacity picks the pane base colour under DECSCNM
-    // (`pane_base_color`), which decides which cell backgrounds are baked
-    // into the instance buffer, so a change stales every vertex of THIS pane
-    // Compared by bits: the value is copied from config,
-    // never computed, so equal means bit-identical.
+    // The pane's stored `RenderState.bg_opacity` is the alpha of the base
+    // fill (`PaneBackground::opacity`), and the full-rebuild block is what
+    // refreshes it, so a change must take that path. No cell background
+    // depends on the opacity: default-background cells emit no instance and
+    // every other background is opaque. Compared by bits: the value is copied
+    // from config, never computed, so equal means bit-identical.
     //
     // Damage classification (`freminal-damage-model`): BOUNDABLE-NOW at pane
     // level, same shape as `screen_inversion_changed`: the pane full-rebuild
@@ -638,6 +811,56 @@ pub(super) fn evaluate_frame_dirty_state(
     let bg_opacity_changed = cache
         .previous_bg_opacity
         .is_none_or(|previous| previous.to_bits() != bg_opacity.to_bits());
+    // The background image: either its opacity/fit mode differs from what the
+    // last full rebuild handed the renderer, or a new image (load or clear) is
+    // queued and only the paint callback consumes it. Both reach the screen
+    // only if this pane repaints, and an idle pane would otherwise report
+    // nothing changed -> `FrameDamage::None` -> no paint callback at all.
+    //
+    // Damage classification (`freminal-damage-model`): BOUNDABLE-NOW at pane
+    // level. The image is drawn inside this pane's terminal viewport and
+    // nowhere else, so the complete extent -- old and new, which are the same
+    // rect -- is the pane's own rect, already known at the decision point
+    // (same shape as `bg_opacity_changed`). It takes the pane full-rebuild
+    // path, which reports `PaneFrameDamage::Region(pane rect)`, never `Full`;
+    // siblings and chrome are untouched. A window-level post-process shader
+    // that recomposites every pane is its own global trigger and already
+    // forces `Full`.
+    //
+    // Everything about the image is gated on the pane's presence, read under
+    // the one lock that answers "never built" below. `Absent` means no texture
+    // exists and no image operation is queued (see
+    // [`BackgroundImagePresence`]), so the pending-op flag and the style
+    // comparison are skipped. A queued clear leaves `Absent` for `Clearing`
+    // until the paint callback applies it, so it is still read here, and still
+    // rebuilds the pane that must repaint without the image. A queued op is
+    // consumed by the next paint callback, so the flag reads true for exactly
+    // one drawn frame and adds no idle repaint.
+    //
+    // A missing style baseline reports a change whatever the presence: it means
+    // no rebuild has recorded a style yet.
+    let (never_built, bg_image_presence, bg_image_load_pending) = {
+        let rs = render_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let presence = rs.bg_image_presence;
+        let pending = match presence {
+            BackgroundImagePresence::Absent => false,
+            BackgroundImagePresence::Configured | BackgroundImagePresence::Clearing => {
+                rs.pending_bg_image.is_some()
+            }
+        };
+        (rs.cursor_vert_range.is_none(), presence, pending)
+    };
+    let bg_image_changed = match bg_image_presence {
+        BackgroundImagePresence::Absent => cache.previous_bg_image.is_none(),
+        BackgroundImagePresence::Configured | BackgroundImagePresence::Clearing => {
+            bg_image_load_pending
+                || cache
+                    .previous_bg_image
+                    .is_none_or(|previous| !previous.same_as(bg_image))
+        }
+    };
     // Detect terminal grid resize (cols or rows changed).  The cell
     // background and foreground instance VBOs hold per-cell vertices
     // that encode column indices and pixel positions based on the
@@ -662,6 +885,7 @@ pub(super) fn evaluate_frame_dirty_state(
         || resolved_colors_changed
         || screen_inversion_changed
         || bg_opacity_changed
+        || bg_image_changed
         || dims_changed
         || folds_changed
         || rows_changed.any();
@@ -696,6 +920,14 @@ pub(super) fn evaluate_frame_dirty_state(
     // clamps an endpoint whose own row was evicted to the oldest retained
     // row, or clears the selection when nothing of it remains. Nothing here
     // compensates for eviction any more.
+    //
+    // We also exclude a snapshot carrying a reflow this pane has not drawn
+    // yet (`reflow_latest` against `last_rendered_reflow`). A width
+    // change re-wraps the rows, so the visible text differs from the last
+    // rendered frame even though no text was rewritten, and the selection
+    // was already translated onto its text by `follow_reflow`. A chars
+    // comparison cannot tell a re-wrap from a rewrite, so the generation is
+    // what says which one this is.
     //
     // We also exclude frames where a selection was just finalized by
     // a mouse release (`selection_committed_this_frame`). Input is
@@ -747,6 +979,7 @@ pub(super) fn evaluate_frame_dirty_state(
     if view_state.selection.has_selection()
         && rows_changed.any()
         && !snap.scroll_changed
+        && snap.reflow_latest == cache.last_rendered_reflow
         && !view_state.selection.is_selecting
         && !view_state.selection_committed_this_frame
         && cache
@@ -810,20 +1043,20 @@ pub(super) fn evaluate_frame_dirty_state(
             .saturating_sub(win_start)
             .min(snap_rows.saturating_sub(1));
 
-        let is_block = view_state.selection.is_block;
+        let shape = view_state.selection.shape;
 
         // For linear selections, when the start row is above the
         // visible window the selection begins at column 0 of the first
         // visible row.  Block selections always preserve the original
         // column bounds regardless of row clamping.
-        let s_col = if !is_block && s.row < win_start {
+        let s_col = if shape == SelectionShape::Linear && s.row < win_start {
             0
         } else {
             s.col
         };
         // Similarly, linear selections that extend below the window
         // run to the last column.  Block selections keep their column.
-        let e_col = if !is_block && e.row >= win_end {
+        let e_col = if shape == SelectionShape::Linear && e.row >= win_end {
             snap.term_width.saturating_sub(1)
         } else {
             e.col
@@ -880,6 +1113,16 @@ pub(super) fn evaluate_frame_dirty_state(
         .unwrap_or(snap.cursor_pos.y)
         .approx_as::<f32>()
         .unwrap_or(0.0);
+    // The visual position before this frame's update is the one the last
+    // drawn frame put on screen: it only changes inside this function, and a
+    // skipped frame runs no dirty evaluation. The glide's final step snaps the
+    // visual position onto the target and reports "not animating", while the
+    // real position did not move that frame, so the real-position comparison
+    // below cannot see that the quad drawn last frame was up to a snap
+    // threshold short. Exact comparison is intended: any movement of the
+    // visual position, however small, needs the quad redrawn.
+    let previous_visual_col = view_state.cursor_visual_col;
+    let previous_visual_row = view_state.cursor_visual_row;
     // Only a focused cursor glides. An inactive pane or unfocused window draws
     // a steady cursor, so a trail toward it would just keep waking the repaint
     // scheduler for an animation nobody is watching.
@@ -918,12 +1161,12 @@ pub(super) fn evaluate_frame_dirty_state(
     // the full-rebuild path below (via `image_frame_changed`) so the
     // cloned `snap_images` picks up the newly-selected frame's pixels
     // before `sync_image_textures` runs.
-    let anim_tick = view_state.tick_image_animations(&snap.images);
+    let anim_tick = view_state.tick_image_animations(snap.active_screen, snap.images());
     let image_frame_changed = !anim_tick.changed.is_empty();
 
     // ── Store-level image pixel mutation detection ────
     // A Kitty `a=c` animation compose overwrites an existing frame's
-    // pixels in place (a new `Arc<Vec<u8>>` for that frame) without
+    // pixels in place (a new `Arc<[u8]>` for that frame) without
     // touching any cell or `run_mode`, so `content_changed` and
     // `image_frame_changed` both stay false and the full-rebuild path
     // (the only path that refreshes `snap_images` and therefore
@@ -938,10 +1181,47 @@ pub(super) fn evaluate_frame_dirty_state(
     // below), so the comparison always reflects what the GPU last
     // saw.
     let image_pixels_changed = image_pixels_changed(
-        &snap.images,
-        |id| view_state.selected_frame(id),
+        snap.active_screen,
+        snap.images(),
+        |id| view_state.selected_frame(snap.active_screen, id),
         &cache.last_rendered_image_pixel_ptrs,
     );
+
+    // ── Palette-indexed image recolour ────────────────
+    // A palette-indexed image resolves indices 252 and 253 to the cursor and
+    // cursor-text colours when its texture is uploaded. The cursor colour
+    // (OSC 12) is carried separately from the resolved content colours, so a
+    // change to it takes no content trigger: without this signal it would
+    // run the cursor-only path, which never uploads image textures, and the
+    // image would keep its old colours. Theme and resolved-colour (OSC 4, 10,
+    // 11, 17, 19) changes reach the image through `content_changed` already.
+    //
+    // The comparison is against the colours as of the last FULL rebuild
+    // (`last_rebuild_cursor_colors`), not the previous frame's, because the
+    // cursor-only path advances the previous-frame baselines and would hide
+    // the difference. It is gated on a visible indexed image so every pane
+    // without one pays only an empty-or-RGBA scan of its visible images and
+    // keeps the cursor-only path for any cursor-colour change.
+    //
+    // Damage classification (`freminal-damage-model`): BOUNDABLE-WITH-WORK.
+    // The complete extent is the quads of the indexed images, but their
+    // placement rects are not available at this decision point as damage
+    // rects, so bounding them needs geometry nobody has built. It takes the
+    // pane full-rebuild path (reported as the pane's own region, never
+    // `PaneFrameDamage::Full`) because OSC 12 is rare and the signal only
+    // fires while an indexed image is on screen, which makes the over-report
+    // cheap.
+    // The colour comparison is a few bytes and usually equal, so it runs
+    // first and the image scan only when the cursor colours did change.
+    let indexed_image_colors_changed = cache.last_rebuild_cursor_colors
+        != Some(CursorImageColors::of(
+            snap.theme,
+            snap.cursor_color_override,
+        ))
+        && snap
+            .images()
+            .values()
+            .any(|img| img.pixel_format.is_indexed());
 
     // Determine whether we can take the cursor-only fast path.
     //
@@ -961,7 +1241,9 @@ pub(super) fn evaluate_frame_dirty_state(
         || snap.cursor_pos != cache.previous_cursor_pos
         || cursor_appearance != cache.previous_cursor_appearance
         || snap.cursor_color_override != cache.previous_cursor_color_override
-        || cursor_animating;
+        || cursor_animating
+        || view_state.cursor_visual_col.to_bits() != previous_visual_col.to_bits()
+        || view_state.cursor_visual_row.to_bits() != previous_visual_row.to_bits();
 
     // A text-blink visibility change requires rebuilding the foreground
     // vertex buffer (glyphs are included or excluded per run).  This is
@@ -982,11 +1264,9 @@ pub(super) fn evaluate_frame_dirty_state(
     // empty `deco_verts` whenever its cursor is blink-off or hidden, and
     // treating that as "never built" would turn every blink-on frame into a
     // full rebuild and a `Full` present.
-    let never_built = render_state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .cursor_vert_range
-        .is_none();
+    //
+    // `never_built` itself is read near the top of this function, in the same
+    // lock that answers whether a background-image load is pending.
 
     let cursor_only = !content_changed
         && !selection_changed
@@ -995,6 +1275,7 @@ pub(super) fn evaluate_frame_dirty_state(
         && !hover_changed
         && !image_frame_changed
         && !image_pixels_changed
+        && !indexed_image_colors_changed
         && cursor_state_changed
         && !never_built;
 
@@ -1022,8 +1303,9 @@ pub(super) fn evaluate_frame_dirty_state(
     // `search_highlights` at the `widget.rs` call site rather than
     // re-translating `MatchSpan`s a second time -- and the caller unions
     // all three into `changed_rows` rather than treating any of them as
-    // full-repaint-forcing). `image_frame_changed` and
-    // `image_pixels_changed` are explicitly excluded.
+    // full-repaint-forcing). `image_frame_changed`,
+    // `image_pixels_changed` and `indexed_image_colors_changed` are
+    // explicitly excluded.
     // `text_blink_changed` has no per-row bitmap. Both stay full-repaint
     // triggers here, deliberately.
     //
@@ -1055,11 +1337,13 @@ pub(super) fn evaluate_frame_dirty_state(
         && !resolved_colors_changed
         && !screen_inversion_changed
         && !bg_opacity_changed
+        && !bg_image_changed
         && !dims_changed
         && !folds_changed
         && !text_blink_changed
         && !image_frame_changed
         && !image_pixels_changed
+        && !indexed_image_colors_changed
         && (rows_changed.any() || selection_changed || hover_changed || search_changed);
 
     DirtyTrackingOutcome {
@@ -1077,6 +1361,7 @@ pub(super) fn evaluate_frame_dirty_state(
             hover_changed,
             image_frame_changed,
             image_pixels_changed,
+            indexed_image_colors_changed,
             text_blink_changed,
         },
         changed_rows: rows_changed,
@@ -1084,9 +1369,6 @@ pub(super) fn evaluate_frame_dirty_state(
         screen_selection,
         search_epoch,
         command_block_hover_rows: command_block_hover_rows_early,
-        cursor_screen_row: (cursor_appearance != CursorAppearance::Hidden)
-            .then_some(cursor_screen_row)
-            .flatten(),
         cursor_state_changed,
         cursor_blink_phase,
         cursor_appearance,
@@ -1114,14 +1396,15 @@ mod evaluate_frame_dirty_state_tests {
         CursorAppearanceInputs, CursorVisibility, EchoState, resolve_cursor_appearance,
     };
     use crate::gui::view_state::SearchState;
+    use freminal_common::buffer_states::buffer_type::BufferType;
     use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::config::CommandBlocksConfig;
     use freminal_common::config::UnfocusedCursorStyle;
     use freminal_common::cursor::CursorVisualStyle;
-    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use freminal_terminal_emulator::snapshot::{ImageKey, TerminalSnapshot};
     use freminal_terminal_emulator::{
-        AnimationControl, AnimationRunMode, ImageFrame, ImageSizeMode, InlineImage,
+        AnimationControl, AnimationRunMode, ImageFrame, ImageUsageHint, InlineImage,
     };
 
     /// The appearance of an ordinary focused, visible cursor: the default
@@ -1162,6 +1445,16 @@ mod evaluate_frame_dirty_state_tests {
         snap
     }
 
+    /// The background-image style every settled frame in these tests draws
+    /// with: opacity and mode are copied from config, so any fixed value works
+    /// as long as the cache and the context agree.
+    fn settled_bg_image_style() -> BackgroundImageStyle {
+        BackgroundImageStyle {
+            opacity: 0.5,
+            mode: freminal_common::config::BackgroundImageMode::Cover,
+        }
+    }
+
     /// A [`PaneRenderCache`] pre-populated to describe "the last full
     /// rebuild rendered exactly `snap`, with the given cursor-blink phase
     /// and cursor appearance" — i.e. a settled frame where
@@ -1177,10 +1470,12 @@ mod evaluate_frame_dirty_state_tests {
         cache.previous_resolved_colors = Some(Arc::clone(&snap.resolved_colors));
         cache.previous_screen_inversion = Some(snap.screen_inversion);
         cache.previous_bg_opacity = Some(1.0);
+        cache.previous_bg_image = Some(settled_bg_image_style());
         cache.previous_term_width = snap.term_width;
         cache.previous_term_height = snap.term_height;
         cache.previous_fold_epoch = 0;
         cache.last_rendered_visible = Some(Arc::clone(&snap.visible_chars));
+        cache.last_rendered_reflow = snap.reflow_latest;
         cache.last_rendered_row_epochs = Some(Arc::clone(&snap.row_epochs));
         cache.previous_selection = None;
         // Must agree with `previous_selection` -- see that
@@ -1201,6 +1496,12 @@ mod evaluate_frame_dirty_state_tests {
         cache.previous_cursor_pos = snap.cursor_pos;
         cache.previous_cursor_appearance = cursor_appearance;
         cache.previous_cursor_color_override = snap.cursor_color_override;
+        // The cursor colours the last full rebuild resolved indexed images
+        // under, so a settled cache agrees with `snap`'s own.
+        cache.last_rebuild_cursor_colors = Some(CursorImageColors::of(
+            snap.theme,
+            snap.cursor_color_override,
+        ));
         cache.previous_text_blink_slow_visible = true;
         cache.previous_text_blink_fast_visible = true;
         cache
@@ -1212,11 +1513,17 @@ mod evaluate_frame_dirty_state_tests {
     /// patch path to overwrite. With `false` it is a never-built render
     /// state (`cursor_vert_range == None`).
     ///
+    /// Models a pane that has a background image
+    /// ([`BackgroundImagePresence::Configured`]), so the style comparison the
+    /// tests below pin runs; the no-image pane is built explicitly where a
+    /// test is about it.
+    ///
     /// The flag is a test-fixture selector only; the production signal is the
     /// `Option` itself (see [`render_state_built_with_empty_deco_verts`] for
     /// why emptiness is not it).
     fn render_state_with_deco_verts(built: bool) -> Arc<Mutex<RenderState>> {
         let rs = new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new())));
+        rs.lock().unwrap().bg_image_presence = BackgroundImagePresence::Configured;
         if built {
             let mut guard = rs.lock().unwrap();
             guard.deco_verts.push(0.0);
@@ -1228,10 +1535,15 @@ mod evaluate_frame_dirty_state_tests {
     /// A render state that HAS been built but whose `deco_verts` is empty:
     /// the plain-shell pane (no underline/selection/search quads) whose
     /// cursor is currently blink-off or hidden, so the cursor range is
-    /// `Some { start: 0, len: 0 }`.
+    /// `Some { start: 0, len: 0 }`. Like [`render_state_with_deco_verts`] it
+    /// models a pane with a background image.
     fn render_state_built_with_empty_deco_verts() -> Arc<Mutex<RenderState>> {
         let rs = new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new())));
-        rs.lock().unwrap().cursor_vert_range = Some(CursorVertRange { start: 0, len: 0 });
+        {
+            let mut guard = rs.lock().unwrap();
+            guard.bg_image_presence = BackgroundImagePresence::Configured;
+            guard.cursor_vert_range = Some(CursorVertRange { start: 0, len: 0 });
+        }
         rs
     }
 
@@ -1295,6 +1607,7 @@ mod evaluate_frame_dirty_state_tests {
                 fold_epoch: 0,
                 command_blocks_config: &command_blocks_config,
                 bg_opacity: 1.0,
+                bg_image: settled_bg_image_style(),
             },
             view_state,
             FrameDirtyGeometry {
@@ -2463,19 +2776,18 @@ mod evaluate_frame_dirty_state_tests {
         let mut snap = base_snapshot();
         let image = InlineImage {
             id: 1,
-            pixels: Arc::new(vec![1u8; 4]),
+            pixels: Arc::from(vec![1u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
-        images.insert(1, image);
-        snap.images = Arc::new(images);
+        images.insert(1, Arc::new(image));
+        snap.images = Some(Arc::new(images));
         let cache = settled_cache(&snap, true, solid());
 
         let mut changed = snap;
@@ -2518,47 +2830,49 @@ mod evaluate_frame_dirty_state_tests {
     #[test]
     fn image_frame_change_alongside_a_row_change_still_yields_reevaluate_not_rows() {
         let mut snap = base_snapshot();
-        let frame2_pixels = Arc::new(vec![2u8; 4]);
-        let frame3_pixels = Arc::new(vec![3u8; 4]);
+        let frame2_pixels = Arc::<[u8]>::from(vec![2u8; 4]);
+        let frame3_pixels = Arc::<[u8]>::from(vec![3u8; 4]);
         let image = InlineImage {
             id: 1,
-            pixels: Arc::new(vec![1u8; 4]),
+            pixels: Arc::from(vec![1u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: vec![
                 ImageFrame {
                     pixels: Arc::clone(&frame2_pixels),
                     gap_ms: 40,
+                    usage_hint: ImageUsageHint::Persistent,
                 },
                 ImageFrame {
                     pixels: Arc::clone(&frame3_pixels),
                     gap_ms: 40,
+                    usage_hint: ImageUsageHint::Persistent,
                 },
             ],
             root_gap_ms: 40,
             animation: AnimationControl {
                 run_mode: AnimationRunMode::Running,
                 loop_count: 1,
-                current_frame: 0,
+                ..AnimationControl::default()
             },
+            usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
-        images.insert(1, image);
-        snap.images = Arc::new(images);
+        images.insert(1, Arc::new(image));
+        snap.images = Some(Arc::new(images));
 
         let mut cache = settled_cache(&snap, true, solid());
-        cache
-            .last_rendered_image_pixel_ptrs
-            .insert(1, Arc::as_ptr(&frame3_pixels).addr());
+        cache.last_rendered_image_pixel_ptrs.insert(
+            ImageKey::new(BufferType::Primary, 1),
+            Arc::as_ptr(&frame2_pixels).addr(),
+        );
 
         let mut changed = snap;
         bump_one_row_epoch(&mut changed);
 
         let mut view_state = ViewState::new();
-        view_state.seed_anim_clock_for_test(1, 1, Duration::from_millis(100), 0);
+        view_state.seed_anim_clock_for_test(1, 1, Duration::from_millis(50), 0);
         let render_state = render_state_with_deco_verts(true);
         let outcome = call(
             &changed,
@@ -3092,6 +3406,434 @@ mod evaluate_frame_dirty_state_tests {
         assert!(cache.previous_bg_opacity.is_none());
     }
 
+    // ── Background image style and pending load ──────────────────────────
+
+    /// The style `settled_cache` recorded, with one field changed.
+    fn recorded_bg_image_style_differing_in_opacity() -> BackgroundImageStyle {
+        BackgroundImageStyle {
+            opacity: 0.9,
+            ..settled_bg_image_style()
+        }
+    }
+
+    #[test]
+    fn an_unchanged_background_image_with_nothing_pending_reports_no_change() {
+        // The no-idle-repaint half: a settled pane whose image style matches
+        // what the last rebuild recorded and has nothing queued stays quiet.
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        assert!(!outcome.observations.content_changed);
+        assert_eq!(
+            super::super::widget::decide_full_rebuild(
+                outcome.rebuild,
+                outcome.observations,
+                super::super::widget::PriorVertexState::of(&render_state),
+            ),
+            None,
+            "nothing changed, so the existing buffers are reused untouched"
+        );
+    }
+
+    #[test]
+    fn a_background_image_opacity_change_rebuilds_an_otherwise_idle_pane() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        assert!(outcome.observations.content_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    #[test]
+    fn a_background_image_mode_change_rebuilds_an_otherwise_idle_pane() {
+        use freminal_common::config::BackgroundImageMode;
+
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = Some(BackgroundImageStyle {
+            mode: BackgroundImageMode::Tile,
+            ..settled_bg_image_style()
+        });
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        assert!(outcome.observations.content_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    #[test]
+    fn a_background_image_change_vetoes_the_cursor_only_fast_path() {
+        // The cursor blinked on the same frame the image style changed: the
+        // cursor-only patch would redraw with the stale style.
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(
+            &snap,
+            &mut view_state,
+            &cache,
+            &render_state,
+            false,
+            solid(),
+        );
+
+        assert_ne!(outcome.rebuild, VertexRebuild::CursorOnly);
+        assert!(outcome.observations.content_changed);
+    }
+
+    #[test]
+    fn a_background_image_change_vetoes_a_bounded_rebuild() {
+        // One changed row alone is bounded; the image is drawn across the
+        // whole pane, so a row list is not a complete extent.
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        let mut view_state = ViewState::new();
+        let render_state = render_state_built_with_empty_deco_verts();
+        let mut changed = snap;
+        bump_one_row_epoch(&mut changed);
+
+        let outcome = call(
+            &changed,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    #[test]
+    fn a_missing_background_image_baseline_reports_changed() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = None;
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        assert!(outcome.observations.content_changed);
+    }
+
+    /// A queued image load or clear is consumed only by the pane's paint
+    /// callback, which a frame that reports no damage never runs. So a
+    /// pending op must itself make the pane repaint, for both variants.
+    #[test]
+    fn a_pending_background_image_op_rebuilds_an_otherwise_idle_pane() {
+        use super::super::widget::PendingGpuOp;
+
+        for pending in [
+            PendingGpuOp::Load(std::path::PathBuf::from("/nonexistent/background.png")),
+            PendingGpuOp::Clear,
+        ] {
+            let snap = base_snapshot();
+            let cache = settled_cache(&snap, true, solid());
+            let mut view_state = ViewState::new();
+            let render_state = render_state_with_deco_verts(true);
+            render_state.lock().unwrap().pending_bg_image = Some(pending);
+
+            let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+            assert!(outcome.observations.content_changed);
+            assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+        }
+    }
+
+    /// A built render state for a pane with no background image: what
+    /// `new_render_state` returns, marked as built.
+    fn render_state_without_image() -> Arc<Mutex<RenderState>> {
+        let rs = render_state_with_deco_verts(true);
+        rs.lock().unwrap().bg_image_presence = BackgroundImagePresence::Absent;
+        rs
+    }
+
+    /// The pane's content verdict and rebuild path for `snap` against `cache`.
+    fn dirty_verdict(
+        snap: &TerminalSnapshot,
+        cache: &PaneRenderCache,
+        render_state: &Arc<Mutex<RenderState>>,
+    ) -> (bool, VertexRebuild) {
+        let outcome = call(
+            snap,
+            &mut ViewState::new(),
+            cache,
+            render_state,
+            true,
+            solid(),
+        );
+        (outcome.observations.content_changed, outcome.rebuild)
+    }
+
+    /// Where the shortcut applies (no image) and the style is steady, the
+    /// verdict is the one the full comparison gives for the same frame.
+    #[test]
+    fn a_steady_pane_without_an_image_agrees_with_the_full_comparison() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+
+        let shortcut = dirty_verdict(&snap, &cache, &render_state_without_image());
+        let full = dirty_verdict(&snap, &cache, &render_state_with_deco_verts(true));
+
+        assert_eq!(shortcut, full);
+        assert_eq!(shortcut, (false, VertexRebuild::ReevaluateFullRebuild));
+    }
+
+    /// The shortcut is what skips the comparison: with no image a differing
+    /// style repaints nothing (it is drawn through the image alone), and the
+    /// same differing style on a pane with an image still rebuilds it.
+    #[test]
+    fn the_style_is_compared_only_for_a_pane_with_an_image() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+
+        let without = dirty_verdict(&snap, &cache, &render_state_without_image());
+        let with = dirty_verdict(&snap, &cache, &render_state_with_deco_verts(true));
+
+        assert_eq!(without, (false, VertexRebuild::ReevaluateFullRebuild));
+        assert_eq!(with, (true, VertexRebuild::ReevaluateFullRebuild));
+    }
+
+    /// Without a recorded style there is nothing to compare against, so the
+    /// pane rebuilds whether or not it has an image.
+    #[test]
+    fn a_missing_style_baseline_rebuilds_a_pane_without_an_image() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = None;
+
+        let (changed, _) = dirty_verdict(&snap, &cache, &render_state_without_image());
+
+        assert!(changed);
+    }
+
+    /// Configuring an image on a pane that had none, and clearing it again,
+    /// each rebuild the pane through the real writer, and the style
+    /// comparison is live exactly while the image is.
+    #[test]
+    fn configuring_and_clearing_an_image_are_each_detected_through_the_real_writer() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        let render_state = new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new())));
+        render_state.lock().unwrap().cursor_vert_range = Some(CursorVertRange { start: 0, len: 1 });
+        let style_now = settled_bg_image_style();
+        let consume_and_record = |cache: &mut PaneRenderCache| {
+            // What the paint callback and the full rebuild do afterwards.
+            render_state.lock().unwrap().take_pending_bg_image();
+            cache.previous_bg_image = Some(style_now);
+        };
+
+        // A fresh pane has no image: steady, and the style is not compared.
+        assert_eq!(
+            render_state.lock().unwrap().bg_image_presence,
+            BackgroundImagePresence::Absent
+        );
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+
+        // none -> configured: detected, even with the recorded style stale.
+        render_state
+            .lock()
+            .unwrap()
+            .set_pending_bg_image(Some(std::path::PathBuf::from("/nonexistent/a.png")));
+        assert_eq!(
+            render_state.lock().unwrap().bg_image_presence,
+            BackgroundImagePresence::Configured
+        );
+        assert!(dirty_verdict(&snap, &cache, &render_state).0);
+        consume_and_record(&mut cache);
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+
+        // With the image live, a style change is compared and detected.
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        assert!(dirty_verdict(&snap, &cache, &render_state).0);
+        consume_and_record(&mut cache);
+
+        // configured -> none: detected, then quiet and uncompared again.
+        render_state.lock().unwrap().set_pending_bg_image(None);
+        assert_eq!(
+            render_state.lock().unwrap().bg_image_presence,
+            BackgroundImagePresence::Clearing,
+            "a queued clear is not Absent while it is still queued"
+        );
+        assert!(dirty_verdict(&snap, &cache, &render_state).0);
+        consume_and_record(&mut cache);
+        assert_eq!(
+            render_state.lock().unwrap().bg_image_presence,
+            BackgroundImagePresence::Absent,
+            "applying the clear settles the pane"
+        );
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+    }
+
+    /// A clear that is queued but not yet applied still rebuilds the pane, even
+    /// when the frame before it showed no image difference at all: the texture
+    /// the clear removes is still on screen until the pane repaints.
+    #[test]
+    fn a_queued_clear_rebuilds_a_pane_that_still_shows_the_image() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let render_state = render_state_with_deco_verts(true);
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+
+        render_state.lock().unwrap().set_pending_bg_image(None);
+
+        let (changed, rebuild) = dirty_verdict(&snap, &cache, &render_state);
+        assert!(changed);
+        assert_eq!(rebuild, VertexRebuild::ReevaluateFullRebuild);
+        // The same clear queued on a pane that has no image: nothing is on
+        // screen to remove, and the rebuild is the same one-frame cost.
+        let fresh = render_state_without_image();
+        fresh.lock().unwrap().set_pending_bg_image(None);
+        assert!(dirty_verdict(&snap, &cache, &fresh).0);
+    }
+
+    /// A load applied by a frame that evaluated nothing (a skipped draw) and
+    /// then replaced by a clear before any evaluation: the texture exists, the
+    /// recorded state never saw it, and the clear must still be detected.
+    #[test]
+    fn a_clear_queued_after_an_unobserved_load_is_still_detected() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let render_state = render_state_without_image();
+        {
+            let mut rs = render_state.lock().unwrap();
+            rs.set_pending_bg_image(Some(std::path::PathBuf::from("/nonexistent/a.png")));
+            assert!(rs.take_pending_bg_image().is_some());
+            rs.set_pending_bg_image(None);
+        }
+
+        assert!(dirty_verdict(&snap, &cache, &render_state).0);
+    }
+
+    /// Taking the queued operation settles only a pending clear, and only a
+    /// pane that is still clearing.
+    #[test]
+    fn taking_the_pending_operation_settles_only_a_clear() {
+        let mut rs = new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new())));
+        let rs = Arc::get_mut(&mut rs).unwrap().get_mut().unwrap();
+        assert!(rs.take_pending_bg_image().is_none());
+        assert_eq!(rs.bg_image_presence, BackgroundImagePresence::Absent);
+
+        rs.set_pending_bg_image(Some(std::path::PathBuf::from("/nonexistent/a.png")));
+        assert!(rs.take_pending_bg_image().is_some());
+        assert_eq!(rs.bg_image_presence, BackgroundImagePresence::Configured);
+
+        rs.set_pending_bg_image(None);
+        assert_eq!(rs.bg_image_presence, BackgroundImagePresence::Clearing);
+        assert!(rs.take_pending_bg_image().is_some());
+        assert_eq!(rs.bg_image_presence, BackgroundImagePresence::Absent);
+
+        // A clear replaced by a load before it was taken leaves the load's state.
+        rs.set_pending_bg_image(None);
+        rs.set_pending_bg_image(Some(std::path::PathBuf::from("/nonexistent/b.png")));
+        assert!(rs.take_pending_bg_image().is_some());
+        assert_eq!(rs.bg_image_presence, BackgroundImagePresence::Configured);
+    }
+
+    /// The trimmed path (no image) and the full path (an image) agree on every
+    /// frame that has no image difference, and the full path still reports
+    /// the differences the trim does not apply to.
+    #[test]
+    fn the_trimmed_and_full_paths_agree_where_the_trim_applies() {
+        let snap = base_snapshot();
+        for baseline in [
+            settled_bg_image_style(),
+            recorded_bg_image_style_differing_in_opacity(),
+        ] {
+            let mut cache = settled_cache(&snap, true, solid());
+            cache.previous_bg_image = Some(baseline);
+            let trimmed = dirty_verdict(&snap, &cache, &render_state_without_image());
+            let full = dirty_verdict(&snap, &cache, &render_state_with_deco_verts(true));
+            if baseline.same_as(settled_bg_image_style()) {
+                assert_eq!(trimmed, full);
+            } else {
+                // Only the style comparison differs, and only for a pane
+                // with no image to draw.
+                assert_eq!(trimmed, (false, VertexRebuild::ReevaluateFullRebuild));
+                assert_eq!(full, (true, VertexRebuild::ReevaluateFullRebuild));
+            }
+        }
+    }
+
+    /// Runs the real chain for an idle pane whose image opacity changed:
+    /// the dirty decision, the rebuild decision, the pane damage and the
+    /// terminal-wide frame decision. The frame must present exactly the
+    /// pane's own rect -- not `None` (the bug) and not `Full` (which would
+    /// over-report and repaint siblings and chrome).
+    #[test]
+    fn an_image_opacity_change_in_an_idle_pane_presents_that_panes_rect() {
+        use super::super::widget::{
+            FullRebuildDamage, PriorVertexState, decide_full_rebuild, pane_damage_for_full_rebuild,
+        };
+        use crate::gui::frame_damage::{PaneDamageInput, compose_with_chrome_damage};
+        use crate::gui::renderer::PaneDamageRect;
+
+        let pane_rect = PaneDamageRect {
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 300,
+        };
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+        let rebuild = decide_full_rebuild(
+            outcome.rebuild,
+            outcome.observations,
+            PriorVertexState::of(&render_state),
+        );
+        assert_eq!(rebuild, Some(FullRebuildDamage::Full));
+
+        let frame = crate::gui::frame_damage::decide_frame_damage(
+            false,
+            false,
+            &[PaneDamageInput {
+                bell_active: false,
+                cursor_damage: pane_damage_for_full_rebuild(Some(pane_rect)),
+                search_overlay_rects: Vec::new(),
+            }],
+        );
+        let composed =
+            compose_with_chrome_damage(frame, freminal_windowing::ChromeDamage::Unchanged);
+        match composed {
+            freminal_windowing::FrameDamage::Partial(rects) => assert_eq!(
+                rects,
+                vec![freminal_windowing::DamageRect {
+                    x: pane_rect.x,
+                    y: pane_rect.y,
+                    width: pane_rect.width,
+                    height: pane_rect.height,
+                }]
+            ),
+            other => panic!("expected Partial bounded to the pane, got {other:?}"),
+        }
+    }
+
     #[test]
     fn dims_change_beats_cursor_change() {
         // A terminal resize AND a cursor-blink change happen on the same
@@ -3351,19 +4093,18 @@ mod evaluate_frame_dirty_state_tests {
         let mut snap = base_snapshot();
         let image = InlineImage {
             id: 1,
-            pixels: Arc::new(vec![1u8; 4]),
+            pixels: Arc::from(vec![1u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
-        images.insert(1, image);
-        snap.images = Arc::new(images);
+        images.insert(1, Arc::new(image));
+        snap.images = Some(Arc::new(images));
         let cache = settled_cache(&snap, true, solid());
         let mut view_state = ViewState::new();
         let render_state = render_state_with_deco_verts(true);
@@ -3385,50 +4126,52 @@ mod evaluate_frame_dirty_state_tests {
     #[test]
     fn image_frame_change_beats_cursor_change() {
         // An animated image (3 frames, 40ms gap) ticks from frame 1 to
-        // frame 3 in 100ms (mirroring `tick_running_advances_by_wall_clock`
-        // in `view_state.rs`) AND the cursor blinked on the same frame.
-        // `last_rendered_image_pixel_ptrs` is pre-seeded with frame 3's
+        // frame 2 (a tick takes one step, so a clock 50ms into a 40ms gap
+        // advances exactly once) AND the cursor blinked on the same frame.
+        // `last_rendered_image_pixel_ptrs` is pre-seeded with frame 2's
         // pixel pointer so the pixel-mutation detector agrees with what
         // the tick lands on and only `image_frame_changed` fires.
         let mut snap = base_snapshot();
-        let frame2_pixels = Arc::new(vec![2u8; 4]);
-        let frame3_pixels = Arc::new(vec![3u8; 4]);
+        let frame2_pixels = Arc::<[u8]>::from(vec![2u8; 4]);
+        let frame3_pixels = Arc::<[u8]>::from(vec![3u8; 4]);
         let image = InlineImage {
             id: 1,
-            pixels: Arc::new(vec![1u8; 4]),
+            pixels: Arc::from(vec![1u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: vec![
                 ImageFrame {
                     pixels: Arc::clone(&frame2_pixels),
                     gap_ms: 40,
+                    usage_hint: ImageUsageHint::Persistent,
                 },
                 ImageFrame {
                     pixels: Arc::clone(&frame3_pixels),
                     gap_ms: 40,
+                    usage_hint: ImageUsageHint::Persistent,
                 },
             ],
             root_gap_ms: 40,
             animation: AnimationControl {
                 run_mode: AnimationRunMode::Running,
                 loop_count: 1,
-                current_frame: 0,
+                ..AnimationControl::default()
             },
+            usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
-        images.insert(1, image);
-        snap.images = Arc::new(images);
+        images.insert(1, Arc::new(image));
+        snap.images = Some(Arc::new(images));
 
         let mut cache = settled_cache(&snap, true, solid());
-        cache
-            .last_rendered_image_pixel_ptrs
-            .insert(1, Arc::as_ptr(&frame3_pixels).addr());
+        cache.last_rendered_image_pixel_ptrs.insert(
+            ImageKey::new(BufferType::Primary, 1),
+            Arc::as_ptr(&frame2_pixels).addr(),
+        );
 
         let mut view_state = ViewState::new();
-        view_state.seed_anim_clock_for_test(1, 1, Duration::from_millis(100), 0);
+        view_state.seed_anim_clock_for_test(1, 1, Duration::from_millis(50), 0);
         let render_state = render_state_with_deco_verts(true);
 
         let outcome = call(
@@ -3443,6 +4186,392 @@ mod evaluate_frame_dirty_state_tests {
         assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
         assert!(outcome.observations.image_frame_changed);
         assert!(!outcome.observations.image_pixels_changed);
+    }
+
+    // ── palette-indexed image recolour ─────────────────────
+
+    /// A 1x1 still image in `format`, with one pixel buffer of the matching
+    /// size.
+    fn still_image(format: freminal_terminal_emulator::ImagePixelFormat) -> InlineImage {
+        InlineImage {
+            id: 1,
+            pixels: Arc::from(vec![5u8; format.bytes_per_pixel()]),
+            pixel_format: format,
+            width_px: 1,
+            height_px: 1,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
+        }
+    }
+
+    /// `base_snapshot` showing one still image in `format`, plus a settled
+    /// cache that has already uploaded exactly that image, so nothing but the
+    /// test's own change can fire a trigger.
+    fn snapshot_and_cache_with_image(
+        format: freminal_terminal_emulator::ImagePixelFormat,
+    ) -> (TerminalSnapshot, PaneRenderCache) {
+        let mut snap = base_snapshot();
+        let image = still_image(format);
+        let ptr = Arc::as_ptr(&image.pixels).addr();
+        let mut images = std::collections::HashMap::new();
+        images.insert(1, Arc::new(image));
+        snap.images = Some(Arc::new(images));
+        let mut cache = settled_cache(&snap, true, solid());
+        cache
+            .last_rendered_image_pixel_ptrs
+            .insert(ImageKey::new(BufferType::Primary, 1), ptr);
+        (snap, cache)
+    }
+
+    #[test]
+    fn a_screen_switch_to_a_same_id_image_sharing_its_pixels_forces_a_full_rebuild() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        // The cache has uploaded image 1 of the primary screen. The pane now
+        // shows the alternate screen, whose image 1 is (as far as the pixel
+        // pointer goes) indistinguishable: the very same buffer. Nothing else
+        // changed, so the image signal alone has to carry the repaint.
+        let (snap, cache) = snapshot_and_cache_with_image(ImagePixelFormat::Rgba8);
+        let render_state = render_state_with_deco_verts(true);
+
+        let mut view_state = ViewState::new();
+        let steady = call(
+            &snap,
+            &mut view_state,
+            &cache,
+            &render_state,
+            false,
+            solid(),
+        );
+        assert!(
+            !steady.observations.image_pixels_changed,
+            "precondition: the settled primary screen raises no image signal"
+        );
+
+        let mut switched = snap.clone();
+        switched.active_screen = BufferType::Alternate;
+        let mut view_state = ViewState::new();
+        let outcome = call(
+            &switched,
+            &mut view_state,
+            &cache,
+            &render_state,
+            false,
+            solid(),
+        );
+
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+        assert!(outcome.observations.image_pixels_changed);
+    }
+
+    #[test]
+    fn a_screen_switch_between_same_id_images_with_different_pixels_forces_a_full_rebuild() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (snap, cache) = snapshot_and_cache_with_image(ImagePixelFormat::Rgba8);
+        let mut switched = snap;
+        switched.active_screen = BufferType::Alternate;
+        let mut images = std::collections::HashMap::new();
+        images.insert(
+            1,
+            Arc::new(InlineImage {
+                pixels: Arc::from(vec![9u8; 4]),
+                ..still_image(ImagePixelFormat::Rgba8)
+            }),
+        );
+        switched.images = Some(Arc::new(images));
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(
+            &switched,
+            &mut view_state,
+            &cache,
+            &render_state,
+            false,
+            solid(),
+        );
+
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+        assert!(outcome.observations.image_pixels_changed);
+    }
+
+    /// `snap` with its OSC 12 cursor colour set, nothing else touched.
+    fn with_cursor_colour(snap: &TerminalSnapshot) -> TerminalSnapshot {
+        let mut recoloured = snap.clone();
+        recoloured.cursor_color_override = Some((1, 2, 3));
+        recoloured
+    }
+
+    #[test]
+    fn a_cursor_colour_change_forces_a_full_rebuild_while_an_indexed_image_is_visible() {
+        use super::super::widget::{FullRebuildDamage, PriorVertexState, decide_full_rebuild};
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        for format in [ImagePixelFormat::Indexed8, ImagePixelFormat::IndexedAlpha16] {
+            let (snap, cache) = snapshot_and_cache_with_image(format);
+            let mut view_state = ViewState::new();
+            let render_state = render_state_with_deco_verts(true);
+
+            // Control: a blink alone, with the image visible, is still a
+            // cursor-only frame, so the change below is attributable to the
+            // colour and nothing else.
+            let control = call(
+                &snap,
+                &mut view_state,
+                &cache,
+                &render_state,
+                false,
+                solid(),
+            );
+            assert_eq!(control.rebuild, VertexRebuild::CursorOnly, "{format:?}");
+            assert!(!control.observations.indexed_image_colors_changed);
+
+            let recoloured = with_cursor_colour(&snap);
+            let outcome = call(
+                &recoloured,
+                &mut view_state,
+                &cache,
+                &render_state,
+                true,
+                solid(),
+            );
+
+            assert!(outcome.cursor_state_changed, "{format:?}");
+            assert!(
+                outcome.observations.indexed_image_colors_changed,
+                "{format:?}"
+            );
+            assert!(!outcome.observations.content_changed, "{format:?}");
+            assert!(!outcome.observations.image_pixels_changed, "{format:?}");
+            assert_eq!(
+                outcome.rebuild,
+                VertexRebuild::ReevaluateFullRebuild,
+                "{format:?}: the cursor-only path never uploads image textures"
+            );
+            assert_eq!(
+                decide_full_rebuild(
+                    outcome.rebuild,
+                    outcome.observations,
+                    PriorVertexState::Built
+                ),
+                Some(FullRebuildDamage::Full),
+                "{format:?}: the signal alone must run the full rebuild"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cursor_colour_change_stays_cursor_only_without_an_indexed_image() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        // No images at all, and a direct-colour image: neither may leave
+        // the cursor-only path for an OSC 12 change.
+        let (rgba_snap, rgba_cache) = snapshot_and_cache_with_image(ImagePixelFormat::Rgba8);
+        let plain_snap = base_snapshot();
+        let plain_cache = settled_cache(&plain_snap, true, solid());
+
+        for (name, snap, cache) in [
+            ("no images", plain_snap, plain_cache),
+            ("rgba image", rgba_snap, rgba_cache),
+        ] {
+            let recoloured = with_cursor_colour(&snap);
+            let mut view_state = ViewState::new();
+            let render_state = render_state_with_deco_verts(true);
+
+            let outcome = call(
+                &recoloured,
+                &mut view_state,
+                &cache,
+                &render_state,
+                true,
+                solid(),
+            );
+
+            assert!(outcome.cursor_state_changed, "{name}");
+            assert!(!outcome.observations.indexed_image_colors_changed, "{name}");
+            assert_eq!(outcome.rebuild, VertexRebuild::CursorOnly, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_cursor_colour_change_vetoes_a_bounded_rebuild_while_an_indexed_image_is_visible() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (snap, cache) = snapshot_and_cache_with_image(ImagePixelFormat::Indexed8);
+        let mut view_state = ViewState::new();
+        let render_state = render_state_built_with_empty_deco_verts();
+
+        // Control: the one changed row alone is bounded.
+        let mut rows_only = snap.clone();
+        bump_one_row_epoch(&mut rows_only);
+        let control = call(
+            &rows_only,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+        assert_eq!(control.rebuild, VertexRebuild::Bounded);
+
+        let mut changed = with_cursor_colour(&snap);
+        bump_one_row_epoch(&mut changed);
+        let outcome = call(
+            &changed,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+
+        assert!(outcome.observations.indexed_image_colors_changed);
+        assert_eq!(
+            outcome.rebuild,
+            VertexRebuild::ReevaluateFullRebuild,
+            "the image quads sit outside the changed row, so the row bound is incomplete"
+        );
+    }
+
+    #[test]
+    fn a_missing_cursor_colour_baseline_counts_as_changed_for_an_indexed_image() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (snap, mut cache) = snapshot_and_cache_with_image(ImagePixelFormat::Indexed8);
+        cache.last_rebuild_cursor_colors = None;
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        assert!(outcome.observations.indexed_image_colors_changed);
+    }
+
+    #[test]
+    fn invalidating_content_clears_the_cursor_colour_baseline() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        assert!(cache.last_rebuild_cursor_colors.is_some());
+
+        cache.invalidate_content();
+
+        assert!(cache.last_rebuild_cursor_colors.is_none());
+    }
+
+    #[test]
+    fn the_cursor_only_path_does_not_advance_the_indexed_image_baseline() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (snap, mut cache) = snapshot_and_cache_with_image(ImagePixelFormat::Indexed8);
+        let baseline = cache.last_rebuild_cursor_colors;
+        let recoloured = with_cursor_colour(&snap);
+
+        // The frame is drawn (cursor-only paths record the cursor baselines
+        // exactly like this), which moves `previous_cursor_color_override`...
+        cache.record_cursor_frame(drawn_frame(&recoloured, solid(), CursorFocus::Focused));
+        assert_eq!(cache.previous_cursor_color_override, Some((1, 2, 3)));
+
+        // ...but not the colours the image was uploaded under, so the image
+        // is still seen as stale on the next frame.
+        assert_eq!(cache.last_rebuild_cursor_colors, baseline);
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+        let outcome = call(
+            &recoloured,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+        assert!(
+            !outcome.cursor_state_changed,
+            "the cursor itself is settled"
+        );
+        assert!(outcome.observations.indexed_image_colors_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    #[test]
+    fn a_rebuild_that_records_the_new_cursor_colours_settles_the_indexed_image() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (snap, mut cache) = snapshot_and_cache_with_image(ImagePixelFormat::Indexed8);
+        let recoloured = with_cursor_colour(&snap);
+        // What the full-rebuild block records.
+        cache.last_rebuild_cursor_colors = Some(CursorImageColors::of(
+            recoloured.theme,
+            recoloured.cursor_color_override,
+        ));
+        cache.previous_cursor_color_override = recoloured.cursor_color_override;
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(
+            &recoloured,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+
+        assert!(!outcome.observations.indexed_image_colors_changed);
+    }
+
+    #[test]
+    fn a_resolved_colour_change_forces_a_full_rebuild_for_an_indexed_image() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (snap, cache) = snapshot_and_cache_with_image(ImagePixelFormat::Indexed8);
+        let changed = with_recoloured_palette(&snap);
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(
+            &changed,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+
+        assert!(
+            outcome.observations.content_changed,
+            "OSC 4/10/11/17/19 reach an indexed image through the existing trigger"
+        );
+        assert!(!outcome.observations.indexed_image_colors_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    #[test]
+    fn a_theme_change_forces_a_full_rebuild_for_an_indexed_image() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (snap, cache) = snapshot_and_cache_with_image(ImagePixelFormat::Indexed8);
+        let mut changed = snap;
+        changed.theme = &freminal_common::themes::CATPPUCCIN_LATTE;
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(
+            &changed,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+
+        assert!(
+            outcome.observations.content_changed,
+            "a theme switch reaches an indexed image through the existing trigger"
+        );
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
     }
 
     /// A focus switch (here: the pane lost focus) changes the cursor's shape
@@ -3582,8 +4711,7 @@ mod evaluate_frame_dirty_state_tests {
 
     /// A pane whose application hid the cursor (DECTCEM off) resolves to
     /// `Hidden` even when unfocused with a hollow preference, and a pane that
-    /// already was hidden stays settled -- no cursor-only rebuild, no cursor
-    /// row to damage.
+    /// already was hidden stays settled -- no cursor-only rebuild.
     #[test]
     fn dectcem_off_inactive_pane_stays_hidden() {
         let snap = base_snapshot();
@@ -3611,7 +4739,6 @@ mod evaluate_frame_dirty_state_tests {
 
         assert!(!outcome.cursor_state_changed);
         assert_eq!(outcome.cursor_appearance, CursorAppearance::Hidden);
-        assert_eq!(outcome.cursor_screen_row, None);
     }
 
     /// Fold/off-screen visibility maps ANY visible appearance to `Hidden`,
@@ -3634,29 +4761,7 @@ mod evaluate_frame_dirty_state_tests {
         );
 
         assert_eq!(outcome.cursor_appearance, CursorAppearance::Hidden);
-        assert_eq!(outcome.cursor_screen_row, None);
         assert!(outcome.cursor_state_changed);
-    }
-
-    /// A visible hollow cursor reports its screen row, so a bounded rebuild
-    /// can damage the inactive pane's cursor row.
-    #[test]
-    fn visible_hollow_cursor_reports_its_screen_row() {
-        let snap = base_snapshot();
-        let cache = settled_cache(&snap, true, CursorAppearance::Hollow);
-        let mut view_state = ViewState::new();
-        let render_state = render_state_with_deco_verts(true);
-
-        let outcome = call(
-            &snap,
-            &mut view_state,
-            &cache,
-            &render_state,
-            true,
-            CursorAppearance::Hollow,
-        );
-
-        assert!(outcome.cursor_screen_row.is_some());
     }
 
     /// What `show()` records for a drawn frame whose cursor state is exactly
@@ -3670,9 +4775,9 @@ mod evaluate_frame_dirty_state_tests {
             blink_phase: CursorBlinkPhase::On,
             focus,
             pos: snap.cursor_pos,
-            screen_row: Some(0),
             appearance,
             color_override: snap.cursor_color_override,
+            quad: None,
         })
     }
 
@@ -3724,7 +4829,10 @@ mod evaluate_frame_dirty_state_tests {
 
         cache.record_cursor_frame(drawn_frame(&moved, solid(), CursorFocus::Focused));
 
+        // The drawn frame also left the visual position on the moved cursor.
         let mut view_state = ViewState::new();
+        view_state.cursor_visual_col = 3.0;
+        view_state.cursor_visual_row = 2.0;
         let render_state = render_state_with_deco_verts(true);
         let outcome = call(
             &moved,
@@ -3807,15 +4915,14 @@ mod evaluate_frame_dirty_state_tests {
             blink_phase: CursorBlinkPhase::Off,
             focus: CursorFocus::InactivePane,
             pos: snap.cursor_pos,
-            screen_row: Some(2),
             appearance: CursorAppearance::Hollow,
             color_override: snap.cursor_color_override,
+            quad: None,
         }));
 
         assert_eq!(cache.previous_cursor_blink_phase, CursorBlinkPhase::Off);
         assert_eq!(cache.previous_cursor_focus, CursorFocus::InactivePane);
         assert_eq!(cache.previous_cursor_pos, snap.cursor_pos);
-        assert_eq!(cache.previous_cursor_screen_row, Some(2));
         assert_eq!(cache.previous_cursor_appearance, CursorAppearance::Hollow);
         assert_eq!(cache.previous_cursor_color_override, Some((9, 8, 7)));
 
@@ -3824,9 +4931,111 @@ mod evaluate_frame_dirty_state_tests {
         assert_eq!(cache.previous_cursor_blink_phase, CursorBlinkPhase::Off);
         assert_eq!(cache.previous_cursor_focus, CursorFocus::InactivePane);
         assert_eq!(cache.previous_cursor_pos, snap.cursor_pos);
-        assert_eq!(cache.previous_cursor_screen_row, Some(2));
         assert_eq!(cache.previous_cursor_appearance, CursorAppearance::Hollow);
         assert_eq!(cache.previous_cursor_color_override, Some((9, 8, 7)));
+    }
+
+    /// Draw params for a cursor at a fractional visual position, as a
+    /// trail-animated cursor has mid-flight.
+    fn quad_params(x_scale: f32) -> CursorDrawParams {
+        CursorDrawParams {
+            appearance: solid(),
+            col: 2.5,
+            row: 1.25,
+            color: [1.0, 1.0, 1.0, 1.0],
+            x_scale,
+            blink_on: CursorBlinkPhase::On,
+        }
+    }
+
+    /// The quad rect is the builders' own pixel origin plus one cell of
+    /// extent, at a fractional position.
+    #[test]
+    fn cursor_quad_rect_of_matches_pixel_origin_and_one_cell() {
+        let params = quad_params(1.0);
+        let (ox, oy) = params.pixel_origin(10, 20);
+
+        let rect = CursorQuadRect::of(&params, 10, 20);
+
+        assert_eq!(rect.x.to_bits(), ox.to_bits());
+        assert_eq!(rect.y.to_bits(), oy.to_bits());
+        assert_eq!(rect.x.to_bits(), 25.0_f32.to_bits());
+        assert_eq!(rect.y.to_bits(), 25.0_f32.to_bits());
+        assert_eq!(rect.width.to_bits(), 10.0_f32.to_bits());
+        assert_eq!(rect.height.to_bits(), 20.0_f32.to_bits());
+    }
+
+    /// On a double-width row both the origin x and the width double, so the
+    /// rect covers the magnified cursor; the y extent is unaffected.
+    #[test]
+    fn cursor_quad_rect_of_doubles_x_origin_and_width_on_a_double_width_row() {
+        let rect = CursorQuadRect::of(&quad_params(2.0), 10, 20);
+
+        assert_eq!(rect.x.to_bits(), 50.0_f32.to_bits());
+        assert_eq!(rect.y.to_bits(), 25.0_f32.to_bits());
+        assert_eq!(rect.width.to_bits(), 20.0_f32.to_bits());
+        assert_eq!(rect.height.to_bits(), 20.0_f32.to_bits());
+    }
+
+    /// A quad is reported only when the builder emitted cursor floats.
+    #[test]
+    fn cursor_quad_rect_drawn_follows_the_builders_range_length() {
+        let params = quad_params(1.0);
+        let none = CursorVertRange { start: 7, len: 0 };
+        let some = CursorVertRange { start: 7, len: 6 };
+
+        assert_eq!(CursorQuadRect::drawn(&params, 10, 20, none), None);
+        assert_eq!(
+            CursorQuadRect::drawn(&params, 10, 20, some),
+            Some(CursorQuadRect::of(&params, 10, 20))
+        );
+    }
+
+    /// The damage tuple is `(x, y, width, height)` in that order.
+    #[test]
+    fn cursor_quad_rect_as_damage_cell_is_x_y_width_height() {
+        let rect = CursorQuadRect {
+            x: 1.0,
+            y: 2.0,
+            width: 3.0,
+            height: 4.0,
+        };
+
+        assert_eq!(rect.as_damage_cell(), (1.0, 2.0, 3.0, 4.0));
+    }
+
+    /// A drawn frame records its quad, a skipped frame leaves it, and a drawn
+    /// frame with no quad (cursor hidden or blinked off) clears it.
+    #[test]
+    fn record_cursor_frame_tracks_the_drawn_quad() {
+        let mut cache = PaneRenderCache::new();
+        let snap = base_snapshot();
+        let rect = CursorQuadRect {
+            x: 5.0,
+            y: 6.0,
+            width: 7.0,
+            height: 8.0,
+        };
+        let drawn = |quad| {
+            CursorFrame::Drawn(DrawnCursor {
+                blink_phase: CursorBlinkPhase::On,
+                focus: CursorFocus::Focused,
+                pos: snap.cursor_pos,
+                appearance: solid(),
+                color_override: None,
+                quad,
+            })
+        };
+        assert_eq!(cache.previous_cursor_quad, None);
+
+        cache.record_cursor_frame(drawn(Some(rect)));
+        assert_eq!(cache.previous_cursor_quad, Some(rect));
+
+        cache.record_cursor_frame(CursorFrame::Skipped);
+        assert_eq!(cache.previous_cursor_quad, Some(rect));
+
+        cache.record_cursor_frame(drawn(None));
+        assert_eq!(cache.previous_cursor_quad, None);
     }
 
     /// Drive two consecutive frames with the trail enabled: the first
@@ -3900,5 +5109,190 @@ mod evaluate_frame_dirty_state_tests {
         assert!(!animating);
         assert!((view_state.cursor_visual_col - 3.0).abs() < f32::EPSILON);
         assert!((view_state.cursor_visual_row - 2.0).abs() < f32::EPSILON);
+    }
+
+    /// A view state mid-trail whose visual position is `visual_col` columns
+    /// from a target equal to the settled cache's cursor (the origin), with
+    /// the glide clock running.
+    fn trailing_view_state(visual_col: f32) -> ViewState {
+        let mut view_state = ViewState::new();
+        view_state.cursor_visual_col = visual_col;
+        view_state.cursor_visual_row = 0.0;
+        view_state.cursor_target_col = 0.0;
+        view_state.cursor_target_row = 0.0;
+        view_state.cursor_last_frame = Some(std::time::Instant::now());
+        view_state
+    }
+
+    /// The glide's final frame snaps the visual position onto the target
+    /// (it was within 0.01 cell) while the real cursor did not move. The
+    /// quad drawn last frame was up to 0.01 cell short, so this frame must
+    /// take the cursor-only path and draw the final quad; otherwise the quad
+    /// stays short of its target until the cursor next changes.
+    #[test]
+    fn trail_converging_frame_takes_the_cursor_only_path() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let mut view_state = trailing_view_state(0.005);
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call_with_trail(
+            &snap,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+            TrailProbe {
+                focus: CursorFocus::Focused,
+                trail_enabled: true,
+            },
+        );
+
+        assert!(!outcome.cursor_animating, "the glide ends on this frame");
+        assert_eq!(view_state.cursor_visual_col.to_bits(), 0.0_f32.to_bits());
+        assert!(outcome.cursor_state_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::CursorOnly);
+    }
+
+    /// Once the visual position already equals the target nothing moves, so
+    /// the frame reports no cursor change: the converging-frame redraw must
+    /// not turn into an endless repaint.
+    #[test]
+    fn trail_settled_frame_is_not_a_cursor_change() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let mut view_state = trailing_view_state(0.0);
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call_with_trail(
+            &snap,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+            TrailProbe {
+                focus: CursorFocus::Focused,
+                trail_enabled: true,
+            },
+        );
+
+        assert!(!outcome.cursor_animating);
+        assert!(!outcome.cursor_state_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    /// A finished block whose output rows are `output_start..=end` (logical
+    /// row numbers, equal to buffer indices because the snapshot's `row_base`
+    /// is zero).
+    fn finished_block(
+        prompt: u64,
+        output_start: u64,
+        end: u64,
+    ) -> freminal_common::buffer_states::command_block::CommandBlock {
+        use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
+        use std::time::SystemTime;
+        CommandBlock {
+            id: CommandBlockId::next(),
+            fid: "t".to_owned(),
+            prompt_start_row: RowNumber::new(prompt),
+            command_start_row: Some(RowNumber::new(prompt)),
+            output_start_row: Some(RowNumber::new(output_start)),
+            end_row: Some(RowNumber::new(end)),
+            exit_code: Some(0),
+            cwd: None,
+            started_at: SystemTime::UNIX_EPOCH,
+            executed_at: Some(SystemTime::UNIX_EPOCH),
+            finished_at: Some(SystemTime::UNIX_EPOCH),
+        }
+    }
+
+    /// The cursor quad `show` would draw for `snap` after `block` is folded:
+    /// evaluate the frame, build the draw params from the outcome and the
+    /// animated position exactly as `show` does, and take the quad's extent
+    /// at a 10x20 cell size.
+    ///
+    /// The `CursorDrawParams` construction mirrors the one in `show()`, because
+    /// `show()` cannot run without a live egui `Ui`.
+    fn quad_for_snapshot_with_fold(
+        mut snap: TerminalSnapshot,
+        block: freminal_common::buffer_states::command_block::CommandBlock,
+    ) -> CursorQuadRect {
+        let mut view_state = ViewState::new();
+        view_state.folded_blocks.insert(block.id);
+        snap.command_blocks = Arc::from(vec![block]);
+        let cache = settled_cache(&snap, true, solid());
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        let params = CursorDrawParams {
+            appearance: outcome.cursor_appearance,
+            col: view_state.cursor_visual_col,
+            row: view_state.cursor_visual_row,
+            color: [1.0, 1.0, 1.0, 1.0],
+            x_scale: outcome.cursor_x_scale,
+            blink_on: outcome.cursor_blink_phase,
+        };
+        CursorQuadRect::of(&params, 10, 20)
+    }
+
+    /// A fold above the cursor shortens the rendered window, so the cursor is
+    /// drawn on a higher screen row than `cursor_pos.y`. The drawn quad (the
+    /// extent the next frame erases) must sit on that translated row, not the
+    /// real one.
+    ///
+    /// This pins the fold translation of the animated position the recorded
+    /// quad is built from. The old untranslated `prev.y` path was removed
+    /// structurally, so there is nothing left to exercise there.
+    #[test]
+    fn cursor_quad_follows_the_fold_translated_screen_row() {
+        // Rows 1..=3 are folded into one placeholder, so the 5-row window
+        // renders as 3 rows: row 0, the placeholder, and the cursor row.
+        let mut snap = base_snapshot();
+        snap.total_rows = 5;
+        snap.cursor_pos = freminal_common::buffer_states::cursor::CursorPos { x: 0, y: 4 };
+
+        let rect = quad_for_snapshot_with_fold(snap, finished_block(0, 1, 3));
+
+        // Screen row 2 at a 20px cell height; the untranslated row 4 is 80px.
+        assert_eq!(rect.y.to_bits(), 40.0_f32.to_bits());
+        assert_ne!(
+            rect.y.to_bits(),
+            80.0_f32.to_bits(),
+            "the quad must not sit on the untranslated row"
+        );
+    }
+
+    /// With extra flattened rows above the window and a fold inside them, the
+    /// cursor row is shifted into snapshot space, collapsed through the fold,
+    /// and only then mapped to the screen. Skipping the extra-row shift or the
+    /// fold translation lands on a different row.
+    ///
+    /// This pins the fold and extra-rows translation of the animated position
+    /// the recorded quad is built from. The old untranslated `prev.y` path was
+    /// removed structurally, so there is nothing left to exercise there.
+    #[test]
+    fn cursor_quad_follows_extra_rows_and_fold_translation() {
+        // Buffer rows 0..=19, 5-row window at the bottom (start 15), two extra
+        // rows above it (flattened window starts at 13). Buffer rows 13..=16
+        // (snapshot rows 0..=3) fold into one placeholder, leaving
+        // 7 - 3 = 4 rendered rows, so nothing scrolls off.
+        let mut snap = base_snapshot();
+        snap.total_rows = 20;
+        snap.window_extra_rows = 2;
+        snap.cursor_pos = freminal_common::buffer_states::cursor::CursorPos { x: 0, y: 3 };
+
+        let rect = quad_for_snapshot_with_fold(snap, finished_block(13, 13, 16));
+
+        // Cursor snapshot row 5 -> rendered row 2 (placeholder, row 4, row 5).
+        // Screen row 2 at a 20px cell height; the untranslated row 3 is 60px.
+        assert_eq!(rect.y.to_bits(), 40.0_f32.to_bits());
+        assert_ne!(
+            rect.y.to_bits(),
+            60.0_f32.to_bits(),
+            "the quad must not sit on the untranslated row"
+        );
     }
 }

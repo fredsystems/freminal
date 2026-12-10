@@ -11,7 +11,11 @@
 
 /// Which of the two terminal buffers is currently active.
 pub mod buffer_type;
+/// `CellWidth` and `WidthSource` — the column span of a cell and where it came from.
+pub mod cell_width;
 pub mod charset;
+/// `ClusterTable` — the per-pane store of grapheme clusters too long to hold inline.
+pub mod cluster_table;
 /// `CommandBlock` — a single shell command's full lifecycle from OSC 133 markers.
 pub mod command_block;
 /// Cursor state types: position, colors, decorations, and reverse-video.
@@ -48,6 +52,8 @@ pub mod tchar;
 pub mod terminal_output;
 /// `TerminalSections` — a scrollback/visible pair of slices.
 pub mod terminal_sections;
+/// Unicode width tables and the cell-level Unicode decisions built on them.
+pub mod unicode_cells;
 /// Unicode virtual placement helpers for the Kitty graphics protocol.
 pub mod unicode_placeholder;
 /// `Url` — an OSC 8 hyperlink URL with optional ID.

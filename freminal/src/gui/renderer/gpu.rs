@@ -15,13 +15,18 @@
 //! The CPU-side instance/vertex builders live in [`super::vertex`] and are pure
 //! functions that are fully testable without a GL context.
 
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use conv2::{ApproxFrom, ConvUtil, ValueFrom};
-use tracing::error;
+use tracing::{debug, error};
 
 use super::super::atlas::GlyphAtlas;
 use super::errors::{BufferAllocError, GpuInitError, ShaderCompileError, TextureUploadError};
 use super::gl_facade::Gl;
 use super::gl_init_state::GlInitState;
+use super::image_geometry::{ImageDrawEntry, ImageLayerRanges};
+use super::image_palette::{ImagePalette, ImagePaletteGeneration, resolve_indexed};
 use super::retire::GlRetireQueue;
 use super::shaders::{
     BG_IMG_FRAG_SRC, BG_IMG_VERT_SRC, BG_INST_FRAG_SRC, BG_INST_VERT_SRC, DECO_FRAG_SRC,
@@ -29,12 +34,14 @@ use super::shaders::{
     POST_VERT_SRC,
 };
 use super::vertex::{
-    BG_INSTANCE_FLOATS, DECO_VERTEX_FLOATS, FG_INSTANCE_FLOATS, IMG_VERTEX_FLOATS, ImageDrawEntry,
-    VERTS_PER_QUAD, extract_atlas_rect, pane_base_color, quad_vertices,
+    BG_INSTANCE_FLOATS, DECO_VERTEX_FLOATS, FG_INSTANCE_FLOATS, IMG_VERTEX_FLOATS, VERTS_PER_QUAD,
+    extract_atlas_rect, pane_base_color, quad_vertices,
 };
+use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
 use freminal_common::colors::ResolvedColors;
-use freminal_terminal_emulator::InlineImage;
+use freminal_terminal_emulator::snapshot::ImageKey;
+use freminal_terminal_emulator::{ImagePixelFormat, InlineImage};
 
 // Real per-buffer upload-byte attribution, feature-gated the
 // same way `gui::renderer::profiling` itself is -- see `DrawUploadCounts`'s
@@ -80,13 +87,15 @@ type DrawUploadCounts = ();
 ///
 /// DECSCNM is the same mechanism: the pane's effective default
 /// background becomes the resolved foreground, so the fill is that colour and
-/// the sub-cell remainder strip is reversed together with the cells.
+/// the sub-cell remainder strip is reversed together with the cells, at every
+/// opacity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaneBackground {
     /// Background opacity in `0.0..=1.0` (the `background_opacity` config
-    /// value). Applied to cell backgrounds and to [`Self::base_fill`] alike,
-    /// so an overridden default background is as translucent as a cell
-    /// background would be.
+    /// value). Applied to [`Self::base_fill`] only: default-background cells
+    /// emit no instance, so the fill (or the panel beneath, when there is
+    /// none) is what shows for them, and every other cell background is
+    /// drawn opaque over it, which also means nothing composites twice.
     pub opacity: f32,
     /// The base fill (the pane's effective default background when it is
     /// not the theme's: an OSC 11 override, or the foreground under DECSCNM)
@@ -99,19 +108,16 @@ pub struct PaneBackground {
 impl PaneBackground {
     /// The base fill a pane needs, given the configured theme's background,
     /// the pane's resolved colours (theme values or OSC 10/11 overrides) and
-    /// whether DECSCNM is reversing the screen, at the pane's background
-    /// `opacity`.
+    /// whether DECSCNM is reversing the screen.
     ///
     /// The fill is the pane's *effective default background*: the resolved
-    /// background in normal video, the resolved foreground under DECSCNM at
-    /// full opacity. It covers the whole `terminal_rect`, so
-    /// the sub-cell remainder strip is inverted along with the cells. Below
-    /// full opacity DECSCNM has no foreground fill (it would double-composite
-    /// with every translucent cell background): the base
-    /// is the resolved background, as in normal video, and the remainder is
-    /// not reversed. It must agree with the cell-background skip rule in
-    /// `vertex.rs`, which skips exactly the cells whose effective background
-    /// is this colour; both therefore read `pane_base_color`.
+    /// background in normal video, the resolved foreground under DECSCNM. It
+    /// covers the whole `terminal_rect`, so the sub-cell remainder strip is
+    /// inverted along with the cells, at every opacity (the opacity itself is
+    /// applied when the fill is drawn, see [`PaneBackground::opacity`]). It
+    /// must agree with the cell-background skip rule in `vertex.rs`, which
+    /// skips exactly the cells whose effective background is this colour;
+    /// both therefore read `pane_base_color`.
     ///
     /// `Some` exactly when that colour differs from the theme background: an
     /// effective default that happens to equal it draws nothing, because the
@@ -122,9 +128,8 @@ impl PaneBackground {
         theme_background: (u8, u8, u8),
         resolved: &ResolvedColors,
         screen_inversion: ScreenInversion,
-        opacity: f32,
     ) -> Option<[f32; 3]> {
-        let effective_background = resolved.rgb(pane_base_color(screen_inversion, opacity));
+        let effective_background = resolved.rgb(pane_base_color(screen_inversion));
         if theme_background == effective_background {
             return None;
         }
@@ -141,6 +146,182 @@ impl PaneBackground {
             f32::from(b) / 255.0,
         ]
     }
+}
+
+/// The images a frame draws: the snapshot's own shared images, which are never
+/// changed here, and the frame each animated one is showing.
+#[derive(Debug, Clone, Copy)]
+pub struct SceneImages<'a> {
+    /// The images visible in the snapshot, keyed by image id.
+    pub snap_images: &'a std::collections::HashMap<u64, Arc<InlineImage>>,
+    /// For an animated image, the pixel buffer of the frame the GUI's playback
+    /// clock selected, by image id. An image with no entry shows its own
+    /// `pixels`. This is how the selected frame reaches the texture upload
+    /// without the shared image being altered.
+    pub selected_pixels: &'a std::collections::HashMap<u64, Arc<[u8]>>,
+}
+
+/// Everything one full pane draw reads that is not a GL handle: the
+/// pre-built vertex buffers, the images and the colours they resolve
+/// through, the viewport and cell geometry, and the background settings.
+///
+/// Borrowed for the duration of a single [`TerminalRenderer::draw_with_verts`]
+/// call, so a new per-frame input is one field here rather than another
+/// positional parameter on the draw entry point and on each of its callers.
+/// The GL context, the glyph atlas and the framebuffer to restore stay
+/// separate parameters: they are the renderer's collaborators, not frame
+/// data.
+#[derive(Debug, Clone, Copy)]
+pub struct FrameDrawInputs<'a> {
+    /// Cell-background instance data (one instance per painted cell run).
+    pub bg_instances: &'a [f32],
+    /// Decoration vertices: underline, strikethrough, search, hover,
+    /// selection and cursor quads.
+    pub deco_verts: &'a [f32],
+    /// Foreground glyph instance data.
+    pub fg_instances: &'a [f32],
+    /// Inline-image quad vertices.
+    pub image_verts: &'a [f32],
+    /// The per-image draw runs `image_verts` is partitioned into.
+    pub image_draw_order: &'a [ImageDrawEntry],
+    /// The ranges of `image_draw_order` each image pass draws.
+    pub image_layers: &'a ImageLayerRanges,
+    /// The images visible in this snapshot and the frame each shows.
+    pub images: SceneImages<'a>,
+    /// The screen `snap_images` belongs to. The texture cache is keyed by
+    /// screen and id, so a switch to the other screen never reuses the
+    /// textures of the screen that was showing.
+    pub active_screen: BufferType,
+    /// The pane's colours that palette-indexed images resolve through (see
+    /// [`ImagePalette`]); direct-colour images ignore them.
+    pub image_colors: &'a ImagePalette,
+    /// Viewport width in pixels.
+    pub viewport_width: i32,
+    /// Viewport height in pixels.
+    pub viewport_height: i32,
+    /// Cell width in pixels.
+    pub cell_width: f32,
+    /// Cell height in pixels.
+    pub cell_height: f32,
+    /// What the pane draws underneath its cells.
+    pub background: PaneBackground,
+    /// Background-image opacity in `0.0..=1.0`.
+    pub bg_image_opacity: f32,
+    /// How the background image is fitted to the viewport.
+    pub bg_image_mode: freminal_common::config::BackgroundImageMode,
+}
+
+/// Everything one cursor-only pane draw reads that is not a GL handle.
+///
+/// Borrowed for the duration of a single
+/// [`TerminalRenderer::draw_with_cursor_only_update`] call. It is deliberately
+/// not [`FrameDrawInputs`]: the cursor-only path re-uploads nothing but the
+/// decoration vertices and redraws the background, foreground and image
+/// buffers the last full rebuild left in place, so it neither receives those
+/// buffers nor the image map and palette. It receives only the float counts
+/// to draw from them, and the draw order the last rebuild retained.
+#[derive(Debug, Clone, Copy)]
+pub struct CursorOnlyDrawInputs<'a> {
+    /// The complete, current decoration vertices, with the cursor quad
+    /// already patched in.
+    pub deco_verts: &'a [f32],
+    /// Number of floats in the cell-background instance buffer last uploaded.
+    pub bg_inst_total_floats: usize,
+    /// Number of floats in the foreground instance buffer last uploaded.
+    pub fg_total_floats: usize,
+    /// Number of floats in the image vertex buffer last uploaded.
+    pub image_total_floats: usize,
+    /// The per-image draw runs the retained image vertices are partitioned
+    /// into.
+    pub image_draw_order: &'a [ImageDrawEntry],
+    /// The ranges of `image_draw_order` each image pass draws.
+    pub image_layers: &'a ImageLayerRanges,
+    /// The screen the retained images belong to: the screen of the last full
+    /// rebuild, whose textures are the ones to bind.
+    pub active_screen: BufferType,
+    /// Viewport width in pixels.
+    pub viewport_width: i32,
+    /// Viewport height in pixels.
+    pub viewport_height: i32,
+    /// Cell width in pixels.
+    pub cell_width: f32,
+    /// Cell height in pixels.
+    pub cell_height: f32,
+    /// What the pane draws underneath its cells.
+    pub background: PaneBackground,
+    /// Background-image opacity in `0.0..=1.0`.
+    pub bg_image_opacity: f32,
+    /// How the background image is fitted to the viewport.
+    pub bg_image_mode: freminal_common::config::BackgroundImageMode,
+}
+
+/// The per-draw uniforms of the instanced cell-background pass: the
+/// viewport and cell size in pixels.
+#[derive(Debug, Clone, Copy)]
+struct BackgroundInstanceUniforms {
+    /// Viewport width in pixels.
+    vp_w: f32,
+    /// Viewport height in pixels.
+    vp_h: f32,
+    /// Cell width in pixels.
+    cell_width: f32,
+    /// Cell height in pixels.
+    cell_height: f32,
+}
+
+/// One image pass: the slice of the draw order to draw and the size of the
+/// vertex buffer its quads sit in.
+struct ImagePass<'a> {
+    /// Number of floats in the image vertex buffer.
+    vert_floats: usize,
+    /// The whole draw order; vertex slab `n` belongs to `draw_order[n]`.
+    draw_order: &'a [ImageDrawEntry],
+    /// The screen whose textures the pass binds.
+    screen: BufferType,
+    /// The indices of `draw_order` this pass draws.
+    range: std::ops::Range<usize>,
+}
+
+/// Everything the layered pane draw reads: what lies under the cells, how
+/// much each buffer holds, which slots to draw from, and the draw order and
+/// layer ranges of the images.
+///
+/// The full and the cursor-only paths both draw the pane from this, so the
+/// order of the layers is written once.
+#[derive(Debug, Clone, Copy)]
+struct LayeredDraw<'a> {
+    /// What the pane draws underneath its cells.
+    background: PaneBackground,
+    /// Background-image opacity in `0.0..=1.0`.
+    bg_image_opacity: f32,
+    /// How the background image is fitted to the viewport.
+    bg_image_mode: freminal_common::config::BackgroundImageMode,
+    /// Floats in the cell-background instance buffer.
+    bg_inst_floats: usize,
+    /// Floats in the decoration vertex buffer.
+    deco_floats: usize,
+    /// Floats in the foreground instance buffer.
+    fg_floats: usize,
+    /// Floats in the image vertex buffer.
+    image_floats: usize,
+    /// The image draw order the image vertex buffer is partitioned into.
+    image_draw_order: &'a [ImageDrawEntry],
+    /// The ranges of `image_draw_order` each image pass draws.
+    image_layers: &'a ImageLayerRanges,
+    /// The screen whose image textures the passes bind.
+    active_screen: BufferType,
+    /// Viewport width in pixels.
+    viewport_width: i32,
+    /// Viewport height in pixels.
+    viewport_height: i32,
+    /// Cell width in pixels.
+    cell_width: f32,
+    /// Cell height in pixels.
+    cell_height: f32,
+    /// The slot of the background, foreground and image buffers.
+    buf_idx: usize,
+    /// The slot of the decoration buffer.
+    deco_buf_idx: usize,
 }
 
 // ---------------------------------------------------------------------------
@@ -208,6 +389,31 @@ const UNIT_QUAD: [f32; 12] = [
     1.0, 0.0, 1.0, 1.0, 0.0, 1.0, // triangle 2
 ];
 
+/// Which colours the pixels in an image's GL texture were resolved under.
+///
+/// A direct-colour (RGBA) image never depends on the pane's colours. A
+/// palette-indexed image is resolved to RGBA at upload, so its texture is
+/// stale the moment any colour it can resolve through changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextureColors {
+    /// RGBA pixels uploaded as they are.
+    Direct,
+    /// Palette indices resolved under this generation of the pane's colours.
+    Resolved(ImagePaletteGeneration),
+}
+
+impl TextureColors {
+    /// The colours a texture for an image in `format` must have been
+    /// uploaded under to be current against `palette`.
+    const fn wanted(format: ImagePixelFormat, palette: &ImagePalette) -> Self {
+        if format.is_indexed() {
+            Self::Resolved(palette.generation())
+        } else {
+            Self::Direct
+        }
+    }
+}
+
 /// A GL texture uploaded for one `InlineImage`, plus enough bookkeeping to
 /// detect an animation frame swap without re-uploading on
 /// every frame.
@@ -219,10 +425,59 @@ struct ImageTexture {
     /// to detect when the GUI's frame selector has swapped in a different
     /// frame's pixels for the same image id.
     uploaded_pixels_ptr: usize,
+    /// The colours the uploaded pixels were resolved under; a palette-indexed
+    /// image is re-uploaded when this no longer matches the pane's colours.
+    uploaded_colors: TextureColors,
     /// Width of the uploaded texture, in pixels.
     width_px: u32,
     /// Height of the uploaded texture, in pixels.
     height_px: u32,
+}
+
+/// The RGBA bytes to upload for one image, with what they were resolved from.
+struct ImageUpload<'a> {
+    /// The bytes handed to the texture upload: the image's own pixels
+    /// (borrowed, no copy) when it is direct-colour, or the resolved indices
+    /// (an owned buffer of exactly `width * height * 4` bytes) when it is
+    /// palette-indexed.
+    rgba: Cow<'a, [u8]>,
+    /// Pointer identity of the pixel `Arc` these bytes came from.
+    pixels_ptr: usize,
+    /// The colours `rgba` was resolved under.
+    colors: TextureColors,
+}
+
+/// The bytes to upload for `img`, or `None` for a palette-indexed image
+/// whose resolved size is not `width * height * 4` (it would make the upload
+/// read past the buffer).
+///
+/// A direct-colour image borrows its own pixels: no allocation, no copy, and
+/// unchanged behaviour. Only a palette-indexed image allocates, and only on
+/// the frames its texture is actually (re)uploaded.
+fn prepare_image_upload<'a>(
+    img: &InlineImage,
+    pixels: &'a Arc<[u8]>,
+    palette: &ImagePalette,
+) -> Option<ImageUpload<'a>> {
+    let pixels_ptr = Arc::as_ptr(pixels).addr();
+    if !img.pixel_format.is_indexed() {
+        return Some(ImageUpload {
+            rgba: Cow::Borrowed(&**pixels),
+            pixels_ptr,
+            colors: TextureColors::Direct,
+        });
+    }
+
+    let resolved = resolve_indexed(pixels, img.pixel_format, palette.colors());
+    let expected = usize::value_from(img.width_px)
+        .ok()?
+        .checked_mul(usize::value_from(img.height_px).ok()?)?
+        .checked_mul(4)?;
+    (resolved.len() == expected).then(|| ImageUpload {
+        rgba: Cow::Owned(resolved),
+        pixels_ptr,
+        colors: TextureColors::wanted(img.pixel_format, palette),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -273,10 +528,14 @@ pub struct TerminalRenderer {
     img_program: Option<glow::Program>,
     img_vao: Option<glow::VertexArray>,
     img_vbo: [Option<glow::Buffer>; 2],
-    /// Per-image GL textures, keyed by `InlineImage::id`.
+    /// Per-image GL textures, keyed by screen and `InlineImage::id`.
     ///
-    /// Populated on first use and evicted when the image is no longer visible.
-    image_textures: std::collections::HashMap<u64, ImageTexture>,
+    /// Populated on first use and evicted when the image is no longer visible
+    /// on the active screen, which includes every texture of the other screen:
+    /// the cache holds one screen's textures at a time, and a same-id image on
+    /// the other screen is uploaded afresh rather than reusing the old
+    /// texture.
+    image_textures: std::collections::HashMap<ImageKey, ImageTexture>,
 
     // ---- background image pass ----
     /// Shader program for the background image quad.
@@ -299,7 +558,6 @@ pub struct TerminalRenderer {
     bg_inst_u_viewport: Option<glow::UniformLocation>,
     bg_inst_u_cell_width: Option<glow::UniformLocation>,
     bg_inst_u_cell_height: Option<glow::UniformLocation>,
-    bg_inst_u_bg_opacity: Option<glow::UniformLocation>,
     // decorations
     deco_u_viewport: Option<glow::UniformLocation>,
     // foreground
@@ -395,7 +653,6 @@ impl TerminalRenderer {
             bg_inst_u_viewport: None,
             bg_inst_u_cell_width: None,
             bg_inst_u_cell_height: None,
-            bg_inst_u_bg_opacity: None,
             deco_u_viewport: None,
             fg_u_viewport: None,
             fg_u_atlas: None,
@@ -512,7 +769,6 @@ impl TerminalRenderer {
         self.bg_inst_u_viewport = unsafe { gl.get_uniform_location(program, "u_viewport_size") };
         self.bg_inst_u_cell_width = unsafe { gl.get_uniform_location(program, "u_cell_width") };
         self.bg_inst_u_cell_height = unsafe { gl.get_uniform_location(program, "u_cell_height") };
-        self.bg_inst_u_bg_opacity = unsafe { gl.get_uniform_location(program, "u_bg_opacity") };
 
         let vao = unsafe {
             gl.create_vertex_array()
@@ -760,32 +1016,39 @@ impl TerminalRenderer {
     /// `PaintCallback` closure, which must be `Send + Sync` and therefore
     /// cannot capture a `FontManager`.
     ///
+    /// The frame's vertex data, geometry, images and background settings
+    /// are carried by [`FrameDrawInputs`].
+    ///
     /// # Safety
     ///
     /// This method calls `glow` functions which are marked `unsafe`.  The
     /// caller is responsible for ensuring a valid GL context exists.
-    // All parameters are required GPU render inputs: vertex data, uniforms, dimensions, and
-    // flags. Grouping into a struct would not reduce the OpenGL call complexity.
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_with_verts(
         &mut self,
         gl: &Gl<'_>,
         atlas: &mut GlyphAtlas,
-        bg_instances: &[f32],
-        deco_verts: &[f32],
-        fg_instances: &[f32],
-        image_verts: &[f32],
-        image_draw_order: &[ImageDrawEntry],
-        snap_images: &std::collections::HashMap<u64, InlineImage>,
-        viewport_width: i32,
-        viewport_height: i32,
-        cell_width: f32,
-        cell_height: f32,
-        background: PaneBackground,
-        bg_image_opacity: f32,
-        bg_image_mode: freminal_common::config::BackgroundImageMode,
+        inputs: FrameDrawInputs<'_>,
         intermediate_fbo: Option<glow::Framebuffer>,
     ) -> DrawUploadCounts {
+        let FrameDrawInputs {
+            bg_instances,
+            deco_verts,
+            fg_instances,
+            image_verts,
+            image_draw_order,
+            image_layers,
+            images,
+            active_screen,
+            image_colors,
+            viewport_width,
+            viewport_height,
+            cell_width,
+            cell_height,
+            background,
+            bg_image_opacity,
+            bg_image_mode,
+        } = inputs;
+
         if !self.init_state.is_ready() {
             error!("TerminalRenderer::draw_with_verts() called before init()");
             #[cfg(feature = "frame-profiling")]
@@ -820,9 +1083,9 @@ impl TerminalRenderer {
 
         // 1b. Sync image textures (upload new, evict stale).
         #[cfg(feature = "frame-profiling")]
-        let image_texture_bytes = self.sync_image_textures(gl, snap_images);
+        let image_texture_bytes = self.sync_image_textures(gl, active_screen, images, image_colors);
         #[cfg(not(feature = "frame-profiling"))]
-        self.sync_image_textures(gl, snap_images);
+        self.sync_image_textures(gl, active_screen, images, image_colors);
 
         // 2. Upload pre-built vertex data using orphan-then-write.
         //
@@ -860,38 +1123,31 @@ impl TerminalRenderer {
         #[cfg(feature = "gpu-profiling")]
         self.gpu_profile.end_upload_begin_draw(gl, gpu_timing_frame);
 
-        // 3. Draw in order: base fill → bg image → cell backgrounds →
-        //    decorations → foreground → images.
-        let vp_w = gl_f32_i32(viewport_width);
-        let vp_h = gl_f32_i32(viewport_height);
-
-        // 3-0. OSC 11 base fill: underneath everything,
-        // including the background image. No GL call when there is no
-        // override.
-        let base_fill_bytes = self.draw_base_fill(gl, vp_w, vp_h, background);
-        #[cfg(not(feature = "frame-profiling"))]
-        let _ = base_fill_bytes;
-
-        // 3a. Background image (drawn behind everything but the base fill).
-        let bg_image_bytes =
-            self.draw_background_image(gl, vp_w, vp_h, bg_image_opacity, bg_image_mode);
-        #[cfg(not(feature = "frame-profiling"))]
-        let _ = bg_image_bytes;
-
-        // 3b. Cell backgrounds, decorations, foreground glyphs, inline images.
-        self.draw_background_instanced(
+        // 3. Draw the pane's layers, base fill first, in the order
+        //    `draw_pane_layers` documents.
+        let backdrop_bytes = self.draw_pane_layers(
             gl,
-            bg_instances.len(),
-            vp_w,
-            vp_h,
-            cell_width,
-            cell_height,
-            background.opacity,
-            buf_idx,
+            LayeredDraw {
+                background,
+                bg_image_opacity,
+                bg_image_mode,
+                bg_inst_floats: bg_instances.len(),
+                deco_floats: deco_verts.len(),
+                fg_floats: fg_instances.len(),
+                image_floats: image_verts.len(),
+                image_draw_order,
+                image_layers,
+                active_screen,
+                viewport_width,
+                viewport_height,
+                cell_width,
+                cell_height,
+                buf_idx,
+                deco_buf_idx,
+            },
         );
-        self.draw_decorations(gl, deco_verts.len(), vp_w, vp_h, deco_buf_idx);
-        self.draw_foreground(gl, fg_instances.len(), vp_w, vp_h, buf_idx);
-        self.draw_images(gl, image_verts.len(), image_draw_order, vp_w, vp_h, buf_idx);
+        #[cfg(not(feature = "frame-profiling"))]
+        let _ = backdrop_bytes;
 
         // The draw phase ends here -- every terminal draw GL
         // command above has been issued. The framebuffer-restore bind
@@ -920,7 +1176,7 @@ impl TerminalRenderer {
             decoration_vbo_bytes: deco_bytes,
             image_vertex_vbo_bytes: img_bytes,
             // The two per-draw one-quad uploads.
-            background_quad_vbo_bytes: base_fill_bytes.saturating_add(bg_image_bytes),
+            background_quad_vbo_bytes: backdrop_bytes,
             image_texture_bytes,
             atlas_full_bytes,
             atlas_subrect_bytes,
@@ -957,26 +1213,30 @@ impl TerminalRenderer {
     /// # Safety
     ///
     /// Caller must ensure a valid GL context exists.
-    // Same rationale as `draw_with_verts`: all parameters are required GPU render inputs.
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_with_cursor_only_update(
         &mut self,
         gl: &Gl<'_>,
         atlas: &mut GlyphAtlas,
-        deco_verts: &[f32],
-        bg_inst_total_floats: usize,
-        fg_total_floats: usize,
-        image_total_floats: usize,
-        image_draw_order: &[ImageDrawEntry],
-        viewport_width: i32,
-        viewport_height: i32,
-        cell_width: f32,
-        cell_height: f32,
-        background: PaneBackground,
-        bg_image_opacity: f32,
-        bg_image_mode: freminal_common::config::BackgroundImageMode,
+        inputs: CursorOnlyDrawInputs<'_>,
         intermediate_fbo: Option<glow::Framebuffer>,
     ) -> DrawUploadCounts {
+        let CursorOnlyDrawInputs {
+            deco_verts,
+            bg_inst_total_floats,
+            fg_total_floats,
+            image_total_floats,
+            image_draw_order,
+            image_layers,
+            active_screen,
+            viewport_width,
+            viewport_height,
+            cell_width,
+            cell_height,
+            background,
+            bg_image_opacity,
+            bg_image_mode,
+        } = inputs;
+
         if !self.init_state.is_ready() {
             error!("TerminalRenderer::draw_with_cursor_only_update() called before init()");
             #[cfg(feature = "frame-profiling")]
@@ -1022,41 +1282,34 @@ impl TerminalRenderer {
         #[cfg(feature = "gpu-profiling")]
         self.gpu_profile.end_upload_begin_draw(gl, gpu_timing_frame);
 
-        // 2. Draw in order: base fill → bg image → cell backgrounds →
-        //    decorations → foreground → images. The base fill is redrawn
+        // 2. Draw the pane's layers in the order `draw_pane_layers`
+        //    documents. The base fill is redrawn
         //    here exactly as on a full frame: a cursor-only present
         //    repaints the whole scissored region, so skipping the fill
         //    would reveal the theme background beneath it.
-        let vp_w = gl_f32_i32(viewport_width);
-        let vp_h = gl_f32_i32(viewport_height);
-
-        let base_fill_bytes = self.draw_base_fill(gl, vp_w, vp_h, background);
-        #[cfg(not(feature = "frame-profiling"))]
-        let _ = base_fill_bytes;
-        let bg_image_bytes =
-            self.draw_background_image(gl, vp_w, vp_h, bg_image_opacity, bg_image_mode);
-        #[cfg(not(feature = "frame-profiling"))]
-        let _ = bg_image_bytes;
-        self.draw_background_instanced(
+        let backdrop_bytes = self.draw_pane_layers(
             gl,
-            bg_inst_total_floats,
-            vp_w,
-            vp_h,
-            cell_width,
-            cell_height,
-            background.opacity,
-            buf_idx,
+            LayeredDraw {
+                background,
+                bg_image_opacity,
+                bg_image_mode,
+                bg_inst_floats: bg_inst_total_floats,
+                deco_floats: deco_verts.len(),
+                fg_floats: fg_total_floats,
+                image_floats: image_total_floats,
+                image_draw_order,
+                image_layers,
+                active_screen,
+                viewport_width,
+                viewport_height,
+                cell_width,
+                cell_height,
+                buf_idx,
+                deco_buf_idx,
+            },
         );
-        self.draw_decorations(gl, deco_verts.len(), vp_w, vp_h, deco_buf_idx);
-        self.draw_foreground(gl, fg_total_floats, vp_w, vp_h, buf_idx);
-        self.draw_images(
-            gl,
-            image_total_floats,
-            image_draw_order,
-            vp_w,
-            vp_h,
-            buf_idx,
-        );
+        #[cfg(not(feature = "frame-profiling"))]
+        let _ = backdrop_bytes;
 
         // Draw phase ends here -- see `draw_with_verts`.
         #[cfg(feature = "gpu-profiling")]
@@ -1082,7 +1335,7 @@ impl TerminalRenderer {
         #[cfg(feature = "frame-profiling")]
         UploadByteCounts {
             decoration_vbo_bytes: deco_bytes,
-            background_quad_vbo_bytes: base_fill_bytes.saturating_add(bg_image_bytes),
+            background_quad_vbo_bytes: backdrop_bytes,
             atlas_full_bytes,
             atlas_subrect_bytes,
             ..UploadByteCounts::default()
@@ -1196,29 +1449,48 @@ impl TerminalRenderer {
     /// Synchronise the set of image GL textures with the current snapshot's
     /// image map.
     ///
-    /// - New images (ID not yet in `self.image_textures`) are uploaded.
-    /// - Stale images (ID in `self.image_textures` but not in `snap_images`)
-    ///   are deleted.
+    /// `screen` is the snapshot's active screen, which `snap_images` belongs
+    /// to; textures are keyed by `(screen, id)`.
+    ///
+    /// - New images (key not yet in `self.image_textures`) are uploaded.
+    /// - Stale images (key in `self.image_textures` but not in `snap_images`
+    ///   on `screen`) are deleted. That includes every texture of the other
+    ///   screen, so a screen switch frees the old screen's textures, keeps the
+    ///   cache bounded, and uploads a same-id image on the new screen afresh
+    ///   rather than reusing the old screen's texture.
+    /// - Palette-indexed images are resolved to RGBA under `palette` before
+    ///   upload, and re-uploaded when the palette's generation changes even
+    ///   though their pixels did not (a theme switch, an OSC 4/10/11/12/17/19
+    ///   change). Direct-colour images are unaffected by `palette`.
     /// - Animated images whose GUI-selected frame changed are
-    ///   detected via `Arc` pointer identity on `img.pixels` and re-uploaded:
+    ///   detected via `Arc` pointer identity on the selected frame's pixels
+    ///   (`selected_pixels`, else the image's own `pixels`) and re-uploaded:
     ///   via `tex_sub_image_2d` when the frame's dimensions are unchanged
     ///   (the common case — animation frames share the root frame's size),
     ///   or by deleting and recreating the texture when dimensions differ.
     ///
     /// Returns the total bytes transferred to image textures this call
     /// -- the sum of every [`Self::reupload_image_texture`]
-    /// and [`Self::create_image_texture`] invoked, `0` if every image was
-    /// already up to date or `snap_images` was empty. Deleting a stale
-    /// texture (the `retain` above) transfers no bytes and is never
-    /// counted.
+    /// and [`Self::create_image_texture`] invoked (the RGBA bytes actually
+    /// handed to the driver, so a resolved indexed image counts four bytes
+    /// per pixel), `0` if every image was already up to date or
+    /// `snap_images` was empty. Deleting a stale texture (the `retain`
+    /// below) transfers no bytes and is never counted.
     fn sync_image_textures(
         &mut self,
         gl: &Gl<'_>,
-        snap_images: &std::collections::HashMap<u64, InlineImage>,
+        screen: BufferType,
+        images: SceneImages<'_>,
+        palette: &ImagePalette,
     ) -> u64 {
-        // Delete textures for images no longer in the visible snapshot.
-        self.image_textures.retain(|id, tex| {
-            if snap_images.contains_key(id) {
+        let SceneImages {
+            snap_images,
+            selected_pixels,
+        } = images;
+        // Delete textures for images no longer in the visible snapshot, and
+        // every texture of the screen that is not showing.
+        self.image_textures.retain(|key, tex| {
+            if key.screen == screen && snap_images.contains_key(&key.id) {
                 true
             } else {
                 unsafe { gl.delete_texture(tex.texture) };
@@ -1228,13 +1500,17 @@ impl TerminalRenderer {
 
         let mut bytes: u64 = 0;
         for (id, img) in snap_images {
+            let key = ImageKey::new(screen, *id);
             // Pointer identity of the currently-selected frame's pixel
             // buffer. Used only for equality comparison — never
             // dereferenced.
-            let cur_ptr = std::sync::Arc::as_ptr(&img.pixels).addr();
+            let pixels = selected_pixels.get(id).unwrap_or(&img.pixels);
+            let cur_ptr = Arc::as_ptr(pixels).addr();
+            let wanted_colors = TextureColors::wanted(img.pixel_format, palette);
 
-            let up_to_date = self.image_textures.get(id).is_some_and(|existing| {
+            let up_to_date = self.image_textures.get(&key).is_some_and(|existing| {
                 existing.uploaded_pixels_ptr == cur_ptr
+                    && existing.uploaded_colors == wanted_colors
                     && existing.width_px == img.width_px
                     && existing.height_px == img.height_px
             });
@@ -1242,40 +1518,53 @@ impl TerminalRenderer {
                 continue;
             }
 
-            let dims_match = self.image_textures.get(id).is_some_and(|existing| {
+            // A palette-indexed buffer is a quarter or a half of the texture's
+            // size, so it can never be handed to the uploader as it is (the
+            // driver would read past its end). It is resolved first, and an
+            // image whose resolved size is not `width * height * 4` is not
+            // uploaded at all.
+            let Some(upload) = prepare_image_upload(img, pixels, palette) else {
+                debug!(
+                    "skipping texture upload for image {id}: {:?} pixels do not match {}x{}",
+                    img.pixel_format, img.width_px, img.height_px
+                );
+                continue;
+            };
+
+            let dims_match = self.image_textures.get(&key).is_some_and(|existing| {
                 existing.width_px == img.width_px && existing.height_px == img.height_px
             });
 
             bytes = bytes.saturating_add(if dims_match {
-                // Same id, same dimensions, different pixel `Arc`: this is an
-                // animation frame swap. Re-upload in place via a sub-image
-                // update instead of recreating the texture.
-                self.reupload_image_texture(gl, *id, img, cur_ptr)
+                // Same id, same dimensions, different pixel `Arc` or palette:
+                // an animation frame swap or a recolour. Re-upload in place
+                // via a sub-image update instead of recreating the texture.
+                self.reupload_image_texture(gl, key, img, &upload)
             } else {
                 // No existing texture, or dimensions changed: delete any stale
                 // texture and create a fresh one.
-                self.create_image_texture(gl, *id, img, cur_ptr)
+                self.create_image_texture(gl, key, img, &upload)
             });
         }
         bytes
     }
 
-    /// Re-upload a changed frame's pixels into an existing, same-dimensioned
-    /// texture via `tex_sub_image_2d` (animation frame swap).
+    /// Re-upload a changed frame's or recoloured image's pixels into an
+    /// existing, same-dimensioned texture via `tex_sub_image_2d`.
     ///
-    /// Returns the exact bytes transferred: `img.pixels.len()`,
-    /// the slice actually handed to `tex_sub_image_2d`, or `0` if `id` no
+    /// Returns the exact bytes transferred: `upload.rgba.len()`,
+    /// the slice actually handed to `tex_sub_image_2d`, or `0` if `key` no
     /// longer has an existing texture to re-upload into.
     fn reupload_image_texture(
         &mut self,
         gl: &Gl<'_>,
-        id: u64,
+        key: ImageKey,
         img: &InlineImage,
-        cur_ptr: usize,
+        upload: &ImageUpload<'_>,
     ) -> u64 {
         let w = gl_i32_u32(img.width_px);
         let h = gl_i32_u32(img.height_px);
-        let Some(existing) = self.image_textures.get_mut(&id) else {
+        let Some(existing) = self.image_textures.get_mut(&key) else {
             return 0;
         };
         unsafe {
@@ -1290,31 +1579,33 @@ impl TerminalRenderer {
                 h,
                 glow::RGBA,
                 glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(&img.pixels)),
+                glow::PixelUnpackData::Slice(Some(&upload.rgba)),
             );
             gl.bind_texture(glow::TEXTURE_2D, None);
         }
-        existing.uploaded_pixels_ptr = cur_ptr;
-        img.pixels.len().value_as::<u64>().unwrap_or(0)
+        existing.uploaded_pixels_ptr = upload.pixels_ptr;
+        existing.uploaded_colors = upload.colors;
+        upload.rgba.len().value_as::<u64>().unwrap_or(0)
     }
 
-    /// Delete any stale texture for `id`, then create and upload a fresh GL
-    /// texture for `img`, recording its pixel-`Arc` identity and dimensions.
+    /// Delete any stale texture for `key`, then create and upload a fresh GL
+    /// texture for `img`, recording its pixel-`Arc` identity, colours and
+    /// dimensions.
     ///
-    /// Returns the exact bytes transferred: `img.pixels.len()`,
+    /// Returns the exact bytes transferred: `upload.rgba.len()`,
     /// the slice actually handed to `tex_image_2d`, or `0` if texture
     /// creation itself failed (no upload was ever issued).
     fn create_image_texture(
         &mut self,
         gl: &Gl<'_>,
-        id: u64,
+        key: ImageKey,
         img: &InlineImage,
-        cur_ptr: usize,
+        upload: &ImageUpload<'_>,
     ) -> u64 {
         let w = gl_i32_u32(img.width_px);
         let h = gl_i32_u32(img.height_px);
 
-        if let Some(stale) = self.image_textures.remove(&id) {
+        if let Some(stale) = self.image_textures.remove(&key) {
             unsafe { gl.delete_texture(stale.texture) };
         }
 
@@ -1322,7 +1613,7 @@ impl TerminalRenderer {
             match gl.create_texture() {
                 Ok(t) => t,
                 Err(e) => {
-                    error!("create image texture {id}: {e}");
+                    error!("create image texture {}: {e}", key.id);
                     return 0;
                 }
             }
@@ -1360,43 +1651,115 @@ impl TerminalRenderer {
                 0,
                 glow::RGBA,
                 glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(&img.pixels)),
+                glow::PixelUnpackData::Slice(Some(&upload.rgba)),
             );
             gl.bind_texture(glow::TEXTURE_2D, None);
         }
 
         self.image_textures.insert(
-            id,
+            key,
             ImageTexture {
                 texture: tex,
-                uploaded_pixels_ptr: cur_ptr,
+                uploaded_pixels_ptr: upload.pixels_ptr,
+                uploaded_colors: upload.colors,
                 width_px: img.width_px,
                 height_px: img.height_px,
             },
         );
 
-        img.pixels.len().value_as::<u64>().unwrap_or(0)
+        upload.rgba.len().value_as::<u64>().unwrap_or(0)
     }
 
-    /// Execute the image draw call.
+    /// Draw a pane, bottom to top: the OSC 11 base fill, the background
+    /// image, images under cell backgrounds, cell backgrounds, images under
+    /// text, decorations (selection, cursor, underlines), foreground glyphs,
+    /// images over text. An image pass with an empty range draws nothing, and
+    /// the base fill is skipped when there is no override.
     ///
-    /// Draws one textured quad per image that has vertices in `image_verts`.
-    /// Iterates `image_draw_order` — the authoritative `(z_index, id)` order
-    /// computed by [`super::vertex::build_image_verts`] — so that higher
-    /// z-index images render on top of lower ones, and so the draw order is
-    /// guaranteed to match the vertex slab order.
-    // All parameters are required GPU context and data. Image rendering requires separate
-    // texture binding, program, and geometry inputs that cannot be sensibly grouped.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_images(
-        &self,
-        gl: &Gl<'_>,
-        vert_floats: usize,
-        image_draw_order: &[ImageDrawEntry],
-        vp_w: f32,
-        vp_h: f32,
-        buf_idx: usize,
-    ) {
+    /// Returns the bytes uploaded for the base fill and the background image
+    /// quads, the only uploads this makes.
+    fn draw_pane_layers(&self, gl: &Gl<'_>, layers: LayeredDraw<'_>) -> u64 {
+        let LayeredDraw {
+            background,
+            bg_image_opacity,
+            bg_image_mode,
+            bg_inst_floats,
+            deco_floats,
+            fg_floats,
+            image_floats,
+            image_draw_order,
+            image_layers,
+            active_screen,
+            viewport_width,
+            viewport_height,
+            cell_width,
+            cell_height,
+            buf_idx,
+            deco_buf_idx,
+        } = layers;
+        let vp_w = gl_f32_i32(viewport_width);
+        let vp_h = gl_f32_i32(viewport_height);
+        let uniforms = BackgroundInstanceUniforms {
+            vp_w,
+            vp_h,
+            cell_width,
+            cell_height,
+        };
+        // The base fill is underneath everything, the background image
+        // included.
+        let base_fill_bytes = self.draw_base_fill(gl, vp_w, vp_h, background);
+        let bg_image_bytes =
+            self.draw_background_image(gl, vp_w, vp_h, bg_image_opacity, bg_image_mode);
+        let image_pass = |range: &std::ops::Range<usize>| ImagePass {
+            vert_floats: image_floats,
+            draw_order: image_draw_order,
+            screen: active_screen,
+            range: range.clone(),
+        };
+
+        self.draw_images(
+            gl,
+            image_pass(&image_layers.below_background),
+            vp_w,
+            vp_h,
+            buf_idx,
+        );
+        self.draw_background_instanced(gl, bg_inst_floats, uniforms, buf_idx);
+        self.draw_images(
+            gl,
+            image_pass(&image_layers.below_text),
+            vp_w,
+            vp_h,
+            buf_idx,
+        );
+        self.draw_decorations(gl, deco_floats, vp_w, vp_h, deco_buf_idx);
+        self.draw_foreground(gl, fg_floats, vp_w, vp_h, buf_idx);
+        self.draw_images(
+            gl,
+            image_pass(&image_layers.above_text),
+            vp_w,
+            vp_h,
+            buf_idx,
+        );
+        base_fill_bytes.saturating_add(bg_image_bytes)
+    }
+
+    /// Execute one image pass.
+    ///
+    /// Draws one textured quad per entry of `pass.range`, a range of
+    /// `pass.draw_order` — the authoritative `(z, image id, instance)` order
+    /// computed by [`super::image_geometry::build_image_verts`] — so that
+    /// higher z-index images render on top of lower ones, and so the draw
+    /// order is guaranteed to match the vertex slab order. Program, vertex
+    /// array, buffer and texture-unit state are bound once per pass; an empty
+    /// range binds and draws nothing.
+    fn draw_images(&self, gl: &Gl<'_>, pass: ImagePass<'_>, vp_w: f32, vp_h: f32, buf_idx: usize) {
+        let ImagePass {
+            vert_floats,
+            draw_order,
+            screen,
+            range,
+        } = pass;
         let (Some(prog), Some(vao), Some(vbo)) =
             (self.img_program, self.img_vao, self.img_vbo[buf_idx])
         else {
@@ -1406,6 +1769,9 @@ impl TerminalRenderer {
         if vert_floats == 0 {
             return;
         }
+        let Some(entries) = draw_order.get(range.clone()).filter(|e| !e.is_empty()) else {
+            return;
+        };
 
         // How many quads do we have in the buffer?
         let total_quads = vert_floats / (VERTS_PER_QUAD * IMG_VERTEX_FLOATS);
@@ -1427,15 +1793,19 @@ impl TerminalRenderer {
             setup_img_attribs(gl);
         }
 
-        // Draw one quad (6 vertices) per PLACEMENT, in `image_draw_order`.
+        // Draw one quad (6 vertices) per PLACEMENT, in draw order.
         // `build_image_verts` emits quads in this exact same order, so vertex
-        // slab N corresponds to `image_draw_order[N]`. The texture lookup
+        // slab N corresponds to `draw_order[N]`; the pass starts at slab
+        // `range.start`. The texture lookup
         // key is `entry.image_id` (the underlying pixel data), not
         // `entry.instance_id` — several placements may share
         // one uploaded texture.
-        let mut quad_idx: i32 = 0;
-        for entry in image_draw_order {
-            let Some(tex) = self.image_textures.get(&entry.image_id) else {
+        let mut quad_idx = gl_i32(range.start);
+        for entry in entries {
+            let Some(tex) = self
+                .image_textures
+                .get(&ImageKey::new(screen, entry.image_id))
+            else {
                 // Texture not uploaded yet (race) — skip.
                 quad_idx += 1;
                 continue;
@@ -1462,22 +1832,23 @@ impl TerminalRenderer {
     /// Execute the instanced background draw call.
     ///
     /// Each instance is one cell-sized quad; the instance buffer provides the
-    /// grid position and resolved RGBA color.  `u_bg_opacity` is applied in the
-    /// fragment shader.
-    // All parameters are required GPU render context: program, VAO, instance data, uniforms,
-    // and dimensions. No subset forms a coherent intermediate abstraction.
-    #[allow(clippy::too_many_arguments)]
+    /// grid position and resolved RGBA color.  The colour is drawn as is:
+    /// only cells whose background differs from the pane's default have an
+    /// instance (see `BG_INSTANCE_FLOATS`), and those are opaque at any
+    /// `background_opacity`; the opacity applies to the base fill alone.
     fn draw_background_instanced(
         &self,
         gl: &Gl<'_>,
         instance_floats: usize,
-        vp_w: f32,
-        vp_h: f32,
-        cell_width: f32,
-        cell_height: f32,
-        bg_opacity: f32,
+        uniforms: BackgroundInstanceUniforms,
         buf_idx: usize,
     ) {
+        let BackgroundInstanceUniforms {
+            vp_w,
+            vp_h,
+            cell_width,
+            cell_height,
+        } = uniforms;
         let (Some(prog), Some(vao), Some(unit_vbo), Some(inst_vbo)) = (
             self.bg_inst_program,
             self.bg_inst_vao,
@@ -1502,9 +1873,6 @@ impl TerminalRenderer {
             }
             if let Some(loc) = &self.bg_inst_u_cell_height {
                 gl.uniform_1_f32(Some(loc), cell_height);
-            }
-            if let Some(loc) = &self.bg_inst_u_bg_opacity {
-                gl.uniform_1_f32(Some(loc), bg_opacity);
             }
             gl.bind_vertex_array(Some(vao));
             // Re-bind both buffers into the VAO for this draw call.
@@ -1689,17 +2057,20 @@ impl TerminalRenderer {
         self.bg_img_size = None;
     }
 
-    /// Draw the OSC 11 pane base fill: one quad covering the whole GL
-    /// viewport in the overridden default-background colour.
+    /// Draw the pane base fill: one quad covering the whole GL viewport in
+    /// the pane's effective default-background colour (an OSC 11 override, or
+    /// the foreground under DECSCNM).
     ///
     /// Issues **no GL call** when `background.base_fill` is `None`, so the
     /// no-override frame is byte-for-byte what it was before this pass
     /// existed.
     ///
     /// Reuses the decoration program and VAO, whose fragment stage emits
-    /// `vec4(rgb * a, a)` -- exactly how `bg_inst.frag` treats an alpha-1.0
-    /// cell background at `u_bg_opacity` -- with `a` set to the pane's
-    /// background opacity. The quad is uploaded to its own
+    /// `vec4(rgb * a, a)`, with `a` set to the pane's background opacity.
+    /// This is the only place the opacity is applied to the pane: cells with
+    /// the pane's default background emit no instance, and every other cell
+    /// background is drawn opaque over the fill, replacing it rather than
+    /// blending with it. The quad is uploaded to its own
     /// [`Self::base_fill_vbo`], never to `deco_vbo`, so the decoration
     /// buffer's double-buffer and orphan bookkeeping is untouched.
     ///
@@ -3003,7 +3374,7 @@ mod tests {
     fn base_fill_is_none_when_the_resolved_background_is_the_themes() {
         let colors = colors_with((1, 2, 3), (30, 30, 46));
         assert_eq!(
-            PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Normal, 1.0),
+            PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Normal),
             None,
             "no override means nothing is drawn underneath the cells"
         );
@@ -3012,9 +3383,8 @@ mod tests {
     #[test]
     fn base_fill_is_some_when_the_resolved_background_differs() {
         let colors = colors_with((1, 2, 3), (255, 0, 51));
-        let fill =
-            PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Normal, 1.0)
-                .expect("a differing background needs a fill");
+        let fill = PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Normal)
+            .expect("a differing background needs a fill");
         assert!(approx_eq(fill[0], 1.0), "red channel, got {}", fill[0]);
         assert!(approx_eq(fill[1], 0.0), "green channel, got {}", fill[1]);
         assert!(approx_eq(fill[2], 0.2), "blue channel, got {}", fill[2]);
@@ -3028,14 +3398,12 @@ mod tests {
             (0, 0, 0),
             &colors_with((0, 0, 0), (255, 255, 255)),
             ScreenInversion::Normal,
-            1.0,
         )
         .unwrap();
         let b = PaneBackground::base_fill_for(
             (255, 255, 255),
             &colors_with((255, 255, 255), (0, 0, 0)),
             ScreenInversion::Normal,
-            1.0,
         )
         .unwrap();
         assert!(approx_eq(a[0], 1.0));
@@ -3047,9 +3415,8 @@ mod tests {
         // Reversed, the pane's default background is the
         // foreground, so the fill (and thus the sub-cell remainder) is it.
         let colors = colors_with((255, 0, 51), (30, 30, 46));
-        let fill =
-            PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Reversed, 1.0)
-                .expect("a reversed screen needs a fill of the foreground");
+        let fill = PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Reversed)
+            .expect("a reversed screen needs a fill of the foreground");
         assert!(approx_eq(fill[0], 1.0), "red channel, got {}", fill[0]);
         assert!(approx_eq(fill[1], 0.0), "green channel, got {}", fill[1]);
         assert!(approx_eq(fill[2], 0.2), "blue channel, got {}", fill[2]);
@@ -3062,35 +3429,9 @@ mod tests {
         // not leak into the fill.
         let colors = colors_with((30, 30, 46), (255, 0, 51));
         assert_eq!(
-            PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Reversed, 1.0),
+            PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Reversed),
             None,
             "reversed fill equals the theme background, so nothing is drawn"
-        );
-    }
-
-    #[test]
-    fn base_fill_under_decscnm_below_full_opacity_is_the_normal_base() {
-        // A foreground fill under translucent cell
-        // backgrounds would composite twice, so below full opacity the base
-        // is the resolved background, as in normal video.
-        let colors = colors_with((255, 0, 51), (30, 30, 46));
-        assert_eq!(
-            PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Reversed, 0.5),
-            None,
-            "the resolved background equals the theme's, so nothing is drawn"
-        );
-        let overridden = colors_with((255, 0, 51), (1, 2, 3));
-        let fill = PaneBackground::base_fill_for(
-            (30, 30, 46),
-            &overridden,
-            ScreenInversion::Reversed,
-            0.5,
-        )
-        .expect("an OSC 11 override still needs its fill");
-        assert!(
-            approx_eq(fill[2], 3.0 / 255.0),
-            "blue channel, got {}",
-            fill[2]
         );
     }
 
@@ -3297,14 +3638,22 @@ mod upload_byte_attribution_tests {
     // Clippy's allow-*-in-tests only recognises a bare `#[cfg(test)]`, not this `cfg(all(test, ...))` gate.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::{GlyphAtlas, ImageDrawEntry, InlineImage, PaneBackground, TerminalRenderer};
+    use super::{
+        BufferType, CursorOnlyDrawInputs, FrameDrawInputs, GlyphAtlas, ImageDrawEntry, ImageKey,
+        ImageLayerRanges, ImagePalette, InlineImage, PaneBackground, SceneImages, TerminalRenderer,
+    };
     use crate::gui::renderer::gl_facade::Gl;
     use crate::gui::renderer::gl_facade::recording::GlCallPayload;
+    use crate::gui::renderer::image_palette::{CursorImageColors, ImagePaletteColors};
     use conv2::ConvUtil;
     use freminal_common::config::BackgroundImageMode;
-    use freminal_terminal_emulator::{AnimationControl, ImageSizeMode};
+    use freminal_terminal_emulator::{AnimationControl, ImageLayer, ImageUsageHint};
     use std::collections::HashMap;
     use std::sync::Arc;
+
+    /// No animated image: every image draws its own pixels.
+    static NO_SELECTED_PIXELS: std::sync::LazyLock<HashMap<u64, Arc<[u8]>>> =
+        std::sync::LazyLock::new(HashMap::new);
 
     /// A fully opaque pane background with no OSC 11 override.
     const fn opaque_without_base_fill() -> PaneBackground {
@@ -3341,51 +3690,84 @@ mod upload_byte_attribution_tests {
             .saturating_mul(4);
         InlineImage {
             id,
-            pixels: Arc::new(vec![0u8; byte_len]),
+            pixels: Arc::from(vec![0u8; byte_len]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px,
             height_px,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         }
     }
 
-    /// All the fixed, non-attribution-relevant `draw_with_verts`
-    /// arguments this module's tests share, so each test only has to
-    /// spell out the inputs it actually varies.
-    #[allow(clippy::too_many_arguments)]
+    /// Add `img` to `images` under `id`, behind the `Arc` the snapshot's image
+    /// map holds.
+    fn put_image(images: &mut HashMap<u64, Arc<InlineImage>>, id: u64, img: InlineImage) {
+        images.insert(id, Arc::new(img));
+    }
+
+    /// A [`FrameDrawInputs`] holding no vertex data, no draw order and a
+    /// fixed 800x600 viewport of 10x20 cells over an opaque background with
+    /// no base fill, drawing `snap_images` through `image_colors`. Each test
+    /// overrides only the fields it varies, with struct-update syntax.
+    fn base_inputs<'a>(
+        snap_images: &'a HashMap<u64, Arc<InlineImage>>,
+        image_colors: &'a ImagePalette,
+    ) -> FrameDrawInputs<'a> {
+        FrameDrawInputs {
+            bg_instances: &[],
+            deco_verts: &[],
+            fg_instances: &[],
+            image_verts: &[],
+            image_draw_order: &[],
+            image_layers: &ImageLayerRanges::EMPTY,
+            images: SceneImages {
+                snap_images,
+                selected_pixels: &NO_SELECTED_PIXELS,
+            },
+            active_screen: BufferType::Primary,
+            image_colors,
+            viewport_width: 800,
+            viewport_height: 600,
+            cell_width: 10.0,
+            cell_height: 20.0,
+            background: opaque_without_base_fill(),
+            bg_image_opacity: 1.0,
+            bg_image_mode: BackgroundImageMode::default(),
+        }
+    }
+
+    /// Run one full draw of `inputs` with no framebuffer to restore.
     fn draw(
         renderer: &mut TerminalRenderer,
         gl: &Gl<'_>,
         atlas: &mut GlyphAtlas,
-        bg_instances: &[f32],
-        deco_verts: &[f32],
-        fg_instances: &[f32],
-        image_verts: &[f32],
-        image_draw_order: &[ImageDrawEntry],
-        snap_images: &HashMap<u64, InlineImage>,
+        inputs: FrameDrawInputs<'_>,
     ) -> super::UploadByteCounts {
-        renderer.draw_with_verts(
-            gl,
-            atlas,
-            bg_instances,
-            deco_verts,
-            fg_instances,
-            image_verts,
-            image_draw_order,
-            snap_images,
-            800,
-            600,
-            10.0,
-            20.0,
-            opaque_without_base_fill(),
-            1.0,
-            BackgroundImageMode::default(),
-            None,
-        )
+        renderer.draw_with_verts(gl, atlas, inputs, None)
+    }
+
+    /// A [`CursorOnlyDrawInputs`] holding no decoration vertices, zero
+    /// retained buffer floats and the same fixed viewport and cell geometry
+    /// as [`base_inputs`], over `background`.
+    fn base_cursor_only_inputs(background: PaneBackground) -> CursorOnlyDrawInputs<'static> {
+        CursorOnlyDrawInputs {
+            deco_verts: &[],
+            bg_inst_total_floats: 0,
+            fg_total_floats: 0,
+            image_total_floats: 0,
+            image_draw_order: &[],
+            image_layers: &ImageLayerRanges::EMPTY,
+            active_screen: BufferType::Primary,
+            viewport_width: 800,
+            viewport_height: 600,
+            cell_width: 10.0,
+            cell_height: 20.0,
+            background,
+            bg_image_opacity: 1.0,
+            bg_image_mode: BackgroundImageMode::default(),
+        }
     }
 
     #[test]
@@ -3401,20 +3783,19 @@ mod upload_byte_attribution_tests {
         let bg_instances = vec![1.0_f32; 8]; // 32 bytes
         let deco_verts = vec![2.0_f32; 6]; // 24 bytes
         let fg_instances = vec![3.0_f32; 4]; // 16 bytes
-        let image_verts: Vec<f32> = Vec::new();
-        let image_draw_order: Vec<ImageDrawEntry> = Vec::new();
-        let snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        let snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        let colors = ImagePalette::default();
 
         let uploads = draw(
             &mut renderer,
             &gl,
             &mut atlas,
-            &bg_instances,
-            &deco_verts,
-            &fg_instances,
-            &image_verts,
-            &image_draw_order,
-            &snap_images,
+            FrameDrawInputs {
+                bg_instances: &bg_instances,
+                deco_verts: &deco_verts,
+                fg_instances: &fg_instances,
+                ..base_inputs(&snap_images, &colors)
+            },
         );
 
         assert_eq!(uploads.background_instance_vbo_bytes, 32);
@@ -3440,28 +3821,30 @@ mod upload_byte_attribution_tests {
     fn image_vertex_and_texture_bytes_are_attributed_from_their_own_exact_payloads() {
         let (gl, mut renderer) = init_renderer();
         let mut atlas = GlyphAtlas::new(32, 128);
-        let empty: Vec<f32> = Vec::new();
-
         let image_verts = vec![9.0_f32; 24]; // 96 bytes -- one textured quad
         let image_draw_order = vec![ImageDrawEntry {
             instance_id: 0,
             image_id: 7,
+            layer: ImageLayer::AboveText,
         }];
-        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        let image_layers = ImageLayerRanges::of_sorted(&image_draw_order);
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
         let img = make_test_image(7, 4, 4); // 4*4*4 = 64 bytes
         let expected_image_texture_bytes = img.pixels.len().value_as::<u64>().unwrap_or(0);
-        snap_images.insert(7, img);
+        put_image(&mut snap_images, 7, img);
+
+        let colors = ImagePalette::default();
 
         let uploads = draw(
             &mut renderer,
             &gl,
             &mut atlas,
-            &empty,
-            &empty,
-            &empty,
-            &image_verts,
-            &image_draw_order,
-            &snap_images,
+            FrameDrawInputs {
+                image_verts: &image_verts,
+                image_draw_order: &image_draw_order,
+                image_layers: &image_layers,
+                ..base_inputs(&snap_images, &colors)
+            },
         );
 
         assert_eq!(uploads.image_vertex_vbo_bytes, 96);
@@ -3473,25 +3856,513 @@ mod upload_byte_attribution_tests {
         assert_eq!(uploads.decoration_vbo_bytes, 0);
     }
 
+    /// A still image of `width_px` x `height_px` whose buffer holds palette
+    /// indices in `format`, sized exactly as the protocol sends them.
+    fn make_indexed_test_image(
+        id: u64,
+        width_px: u32,
+        height_px: u32,
+        format: freminal_terminal_emulator::ImagePixelFormat,
+    ) -> InlineImage {
+        let pixel_count = usize::try_from(width_px)
+            .unwrap_or(0)
+            .saturating_mul(usize::try_from(height_px).unwrap_or(0));
+        InlineImage {
+            pixels: Arc::from(vec![
+                0u8;
+                pixel_count.saturating_mul(format.bytes_per_pixel())
+            ]),
+            pixel_format: format,
+            ..make_test_image(id, width_px, height_px)
+        }
+    }
+
+    /// Draw `snap_images` once with an image quad for each, under `colors`,
+    /// after a priming draw that consumes the atlas upload and an emptied
+    /// call log, so that the returned counts and the recorded calls are the
+    /// images' alone.
+    fn draw_images_after_priming(
+        gl: &Gl<'_>,
+        renderer: &mut TerminalRenderer,
+        atlas: &mut GlyphAtlas,
+        snap_images: &HashMap<u64, Arc<InlineImage>>,
+        colors: &ImagePalette,
+    ) -> super::UploadByteCounts {
+        draw(
+            renderer,
+            gl,
+            atlas,
+            base_inputs(&HashMap::new(), &ImagePalette::default()),
+        );
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        draw_images_again(gl, renderer, atlas, snap_images, colors)
+    }
+
+    /// Draw `snap_images` once more under `colors`, without priming: the
+    /// renderer keeps its textures from the previous call. The images are the
+    /// primary screen's.
+    fn draw_images_again(
+        gl: &Gl<'_>,
+        renderer: &mut TerminalRenderer,
+        atlas: &mut GlyphAtlas,
+        snap_images: &HashMap<u64, Arc<InlineImage>>,
+        colors: &ImagePalette,
+    ) -> super::UploadByteCounts {
+        draw_images_on_screen(
+            gl,
+            renderer,
+            atlas,
+            BufferType::Primary,
+            snap_images,
+            colors,
+        )
+    }
+
+    /// [`draw_images_again`] for the images of `screen`.
+    fn draw_images_on_screen(
+        gl: &Gl<'_>,
+        renderer: &mut TerminalRenderer,
+        atlas: &mut GlyphAtlas,
+        screen: BufferType,
+        snap_images: &HashMap<u64, Arc<InlineImage>>,
+        colors: &ImagePalette,
+    ) -> super::UploadByteCounts {
+        let mut ids: Vec<u64> = snap_images.keys().copied().collect();
+        ids.sort_unstable();
+        let image_verts = vec![9.0_f32; 24 * ids.len()];
+        let image_draw_order: Vec<ImageDrawEntry> = ids
+            .iter()
+            .enumerate()
+            .map(|(instance_id, &image_id)| ImageDrawEntry {
+                instance_id: u64::try_from(instance_id).unwrap_or(0),
+                image_id,
+                layer: ImageLayer::AboveText,
+            })
+            .collect();
+        let image_layers = ImageLayerRanges::of_sorted(&image_draw_order);
+        draw(
+            renderer,
+            gl,
+            atlas,
+            FrameDrawInputs {
+                image_verts: &image_verts,
+                image_draw_order: &image_draw_order,
+                image_layers: &image_layers,
+                active_screen: screen,
+                ..base_inputs(snap_images, colors)
+            },
+        )
+    }
+
+    /// Colours whose indices resolve to recognisable values: palette entry
+    /// `i` is `(i, 0, 0)` (so `(4, 0, 0)` for index 254), the default
+    /// background is `(200, 0, 0)`, and the cursor is `cursor`.
+    fn marker_colors(cursor: (u8, u8, u8)) -> ImagePaletteColors {
+        let mut palette = [(0, 0, 0); 256];
+        for (index, entry) in (0..=u8::MAX).zip(palette.iter_mut()) {
+            *entry = (index, 0, 0);
+        }
+        ImagePaletteColors::new(
+            &freminal_common::colors::ResolvedColors {
+                palette,
+                foreground: (201, 0, 0),
+                background: (200, 0, 0),
+                selection_background: (202, 0, 0),
+                selection_foreground: (203, 0, 0),
+            },
+            CursorImageColors {
+                cursor,
+                cursor_text: (204, 0, 0),
+            },
+        )
+    }
+
+    /// A pane palette holding [`marker_colors`] for `cursor`, as the
+    /// renderer's first rebuild would make it.
+    fn marker_palette(cursor: (u8, u8, u8)) -> ImagePalette {
+        let mut palette = ImagePalette::default();
+        palette.replace_if_changed(marker_colors(cursor));
+        palette
+    }
+
+    /// The bytes of the most recent `tex_image_2d` / `tex_sub_image_2d`
+    /// upload recorded by `gl`, as the facade logged them (a length only).
+    fn recorded_texture_upload_bytes(gl: &Gl<'_>, method: &str) -> Vec<u64> {
+        gl.recorded()
+            .expect("recording facade")
+            .calls()
+            .iter()
+            .filter(|call| call.method == method)
+            .filter_map(|call| match call.payload {
+                GlCallPayload::Upload { bytes } => Some(bytes),
+                GlCallPayload::None | GlCallPayload::Draw { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_indexed_image_uploads_its_resolved_rgba_alongside_a_direct_rgba_image() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (gl, mut renderer) = init_renderer();
+        let palette = marker_palette((9, 9, 9));
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(
+            &mut snap_images,
+            1,
+            make_indexed_test_image(1, 4, 4, ImagePixelFormat::Indexed8),
+        );
+        put_image(
+            &mut snap_images,
+            2,
+            make_indexed_test_image(2, 4, 4, ImagePixelFormat::IndexedAlpha16),
+        );
+        put_image(&mut snap_images, 3, make_test_image(3, 4, 4));
+
+        let mut atlas = GlyphAtlas::new(32, 128);
+        let uploads =
+            draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+
+        // Three 4x4 images, each uploaded as 4*4*4 = 64 RGBA bytes, whatever
+        // their stored format: the byte accounting reports what reached the
+        // driver, not the size of the stored indices.
+        assert_eq!(uploads.image_texture_bytes, 3 * 64);
+        let state = gl.recorded().expect("recording facade");
+        assert_eq!(state.count_of("create_texture"), 3);
+        assert_eq!(state.count_of("tex_image_2d"), 3);
+        assert_eq!(
+            recorded_texture_upload_bytes(&gl, "tex_image_2d"),
+            vec![64, 64, 64],
+            "every texture upload is exactly width x height x 4 bytes"
+        );
+    }
+
+    #[test]
+    fn a_large_indexed_image_uploads_four_bytes_per_pixel_not_its_stored_size() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (gl, mut renderer) = init_renderer();
+        let palette = marker_palette((9, 9, 9));
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(
+            &mut snap_images,
+            1,
+            make_indexed_test_image(1, 8, 6, ImagePixelFormat::Indexed8),
+        );
+        assert_eq!(snap_images[&1].pixels.len(), 8 * 6, "stored as 1 byte/px");
+
+        let mut atlas = GlyphAtlas::new(32, 128);
+        let uploads =
+            draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+
+        assert_eq!(uploads.image_texture_bytes, 8 * 6 * 4);
+        assert_eq!(
+            recorded_texture_upload_bytes(&gl, "tex_image_2d"),
+            vec![8 * 6 * 4]
+        );
+    }
+
+    #[test]
+    fn an_indexed_image_whose_size_does_not_match_its_pixels_is_not_uploaded() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (gl, mut renderer) = init_renderer();
+        let palette = marker_palette((9, 9, 9));
+        let mut malformed = make_indexed_test_image(1, 8, 8, ImagePixelFormat::Indexed8);
+        // 8x8 declared, but only 10 index bytes: resolving would give 40
+        // bytes where the texture upload reads 256.
+        malformed.pixels = Arc::from(vec![0u8; 10]);
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(&mut snap_images, 1, malformed);
+
+        let mut atlas = GlyphAtlas::new(32, 128);
+        let uploads =
+            draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+
+        assert_eq!(uploads.image_texture_bytes, 0);
+        let state = gl.recorded().expect("recording facade");
+        assert_eq!(state.count_of("create_texture"), 0);
+        assert_eq!(state.count_of("tex_image_2d"), 0);
+    }
+
+    #[test]
+    fn a_palette_change_reuploads_an_indexed_image_in_place_with_unchanged_pixels() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (gl, mut renderer) = init_renderer();
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(
+            &mut snap_images,
+            1,
+            make_indexed_test_image(1, 4, 4, ImagePixelFormat::Indexed8),
+        );
+        let mut atlas = GlyphAtlas::new(32, 128);
+
+        let mut palette = marker_palette((9, 9, 9));
+        let first =
+            draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+        assert_eq!(first.image_texture_bytes, 64);
+
+        // A rebuild that leaves every colour alone does not bump the
+        // generation: same colours, same pixel `Arc`, nothing to upload.
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        let before = palette.generation();
+        palette.replace_if_changed(marker_colors((9, 9, 9)));
+        assert_eq!(palette.generation(), before);
+        let steady = draw_images_again(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+        assert_eq!(steady.image_texture_bytes, 0);
+        assert_eq!(
+            gl.recorded()
+                .expect("recording facade")
+                .count_of("tex_sub_image_2d"),
+            0
+        );
+
+        // A different cursor colour bumps the generation: the same pixel
+        // `Arc` and the same size must be re-uploaded, in place.
+        palette.replace_if_changed(marker_colors((10, 10, 10)));
+        assert_ne!(palette.generation(), before);
+        let recoloured = draw_images_again(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+        assert_eq!(recoloured.image_texture_bytes, 64);
+        let state = gl.recorded().expect("recording facade");
+        assert_eq!(state.count_of("tex_sub_image_2d"), 1);
+        assert_eq!(state.count_of("create_texture"), 0);
+        assert_eq!(state.count_of("delete_texture"), 0);
+        assert_eq!(
+            recorded_texture_upload_bytes(&gl, "tex_sub_image_2d"),
+            vec![64]
+        );
+
+        // The same generation again is current.
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        let settled = draw_images_again(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+        assert_eq!(settled.image_texture_bytes, 0);
+    }
+
+    #[test]
+    fn a_direct_rgba_image_is_not_reuploaded_when_the_palette_changes() {
+        let (gl, mut renderer) = init_renderer();
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(&mut snap_images, 1, make_test_image(1, 4, 4));
+        let mut atlas = GlyphAtlas::new(32, 128);
+
+        let mut palette = marker_palette((9, 9, 9));
+        let first =
+            draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+        assert_eq!(first.image_texture_bytes, 64);
+
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        palette.replace_if_changed(marker_colors((10, 10, 10)));
+        let after = draw_images_again(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+        assert_eq!(after.image_texture_bytes, 0);
+        let state = gl.recorded().expect("recording facade");
+        assert_eq!(state.count_of("tex_image_2d"), 0);
+        assert_eq!(state.count_of("tex_sub_image_2d"), 0);
+    }
+
+    #[test]
+    fn replacing_an_rgba_image_with_an_indexed_one_reuploads_in_place() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (gl, mut renderer) = init_renderer();
+        let palette = marker_palette((9, 9, 9));
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(&mut snap_images, 1, make_test_image(1, 4, 4));
+        let mut atlas = GlyphAtlas::new(32, 128);
+        let first =
+            draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+        assert_eq!(first.image_texture_bytes, 64);
+
+        // Same id, same size, now indexed (a re-transmit): a new pixel `Arc`
+        // and a resolved colour source, so the texture is refreshed in place.
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        put_image(
+            &mut snap_images,
+            1,
+            make_indexed_test_image(1, 4, 4, ImagePixelFormat::Indexed8),
+        );
+        let second = draw_images_again(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+
+        assert_eq!(second.image_texture_bytes, 64);
+        let state = gl.recorded().expect("recording facade");
+        assert_eq!(state.count_of("tex_sub_image_2d"), 1);
+        assert_eq!(state.count_of("delete_texture"), 0);
+    }
+
+    /// A 4x4 image `id` whose every byte is `fill`, with its own pixel buffer.
+    fn filled_test_image(id: u64, fill: u8) -> InlineImage {
+        InlineImage {
+            pixels: Arc::from(vec![fill; 64]),
+            ..make_test_image(id, 4, 4)
+        }
+    }
+
+    #[test]
+    fn a_same_id_image_on_the_other_screen_is_uploaded_afresh() {
+        let (gl, mut renderer) = init_renderer();
+        let palette = ImagePalette::default();
+        let mut atlas = GlyphAtlas::new(32, 128);
+
+        let mut primary: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(&mut primary, 1, filled_test_image(1, 1));
+        let first = draw_images_on_screen(
+            &gl,
+            &mut renderer,
+            &mut atlas,
+            BufferType::Primary,
+            &primary,
+            &palette,
+        );
+        assert_eq!(first.image_texture_bytes, 64);
+
+        // The alternate screen's image 1: same id, same size, other pixels.
+        // Reusing the primary's texture in place would be a `tex_sub_image_2d`;
+        // the cache instead drops the primary's texture and creates one.
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        let mut alternate: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(&mut alternate, 1, filled_test_image(1, 2));
+        let second = draw_images_on_screen(
+            &gl,
+            &mut renderer,
+            &mut atlas,
+            BufferType::Alternate,
+            &alternate,
+            &palette,
+        );
+
+        assert_eq!(second.image_texture_bytes, 64);
+        let state = gl.recorded().expect("recording facade");
+        assert_eq!(state.count_of("create_texture"), 1);
+        assert_eq!(state.count_of("tex_image_2d"), 1);
+        assert_eq!(state.count_of("tex_sub_image_2d"), 0);
+        assert_eq!(state.count_of("delete_texture"), 1, "the primary's texture");
+        let keys: Vec<ImageKey> = renderer.image_textures.keys().copied().collect();
+        assert_eq!(keys, vec![ImageKey::new(BufferType::Alternate, 1)]);
+    }
+
+    #[test]
+    fn a_screen_switch_uploads_even_when_both_screens_share_one_pixel_buffer() {
+        // Pixel-pointer identity alone cannot tell the screens' images apart
+        // (a reused allocation looks the same), so the key has to.
+        let (gl, mut renderer) = init_renderer();
+        let palette = ImagePalette::default();
+        let mut atlas = GlyphAtlas::new(32, 128);
+
+        let mut images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(&mut images, 1, filled_test_image(1, 3));
+        draw_images_on_screen(
+            &gl,
+            &mut renderer,
+            &mut atlas,
+            BufferType::Primary,
+            &images,
+            &palette,
+        );
+
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        let switched = draw_images_on_screen(
+            &gl,
+            &mut renderer,
+            &mut atlas,
+            BufferType::Alternate,
+            &images,
+            &palette,
+        );
+
+        assert_eq!(switched.image_texture_bytes, 64, "uploaded, not reused");
+        assert_eq!(
+            gl.recorded()
+                .expect("recording facade")
+                .count_of("create_texture"),
+            1
+        );
+    }
+
+    #[test]
+    fn switching_screens_back_and_forth_keeps_one_screens_textures() {
+        let (gl, mut renderer) = init_renderer();
+        let palette = ImagePalette::default();
+        let mut atlas = GlyphAtlas::new(32, 128);
+        let mut images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(&mut images, 1, filled_test_image(1, 4));
+        put_image(&mut images, 2, filled_test_image(2, 5));
+
+        for screen in [
+            BufferType::Primary,
+            BufferType::Alternate,
+            BufferType::Primary,
+        ] {
+            draw_images_on_screen(&gl, &mut renderer, &mut atlas, screen, &images, &palette);
+            assert_eq!(renderer.image_textures.len(), 2, "bounded to one screen");
+            assert!(renderer.image_textures.keys().all(|k| k.screen == screen));
+        }
+
+        // A screen with no images frees everything.
+        draw_images_on_screen(
+            &gl,
+            &mut renderer,
+            &mut atlas,
+            BufferType::Alternate,
+            &HashMap::new(),
+            &palette,
+        );
+        assert!(renderer.image_textures.is_empty());
+    }
+
+    #[test]
+    fn an_indexed_image_that_leaves_the_snapshot_has_its_texture_deleted() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (gl, mut renderer) = init_renderer();
+        let palette = marker_palette((9, 9, 9));
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(
+            &mut snap_images,
+            1,
+            make_indexed_test_image(1, 4, 4, ImagePixelFormat::Indexed8),
+        );
+        let mut atlas = GlyphAtlas::new(32, 128);
+        draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        draw_images_again(&gl, &mut renderer, &mut atlas, &HashMap::new(), &palette);
+        assert_eq!(
+            gl.recorded()
+                .expect("recording facade")
+                .count_of("delete_texture"),
+            1
+        );
+    }
+
     #[test]
     fn a_second_call_reuses_the_atlas_and_a_dirty_procedural_glyph_takes_the_exact_subrect_path() {
         let (gl, mut renderer) = init_renderer();
         let mut atlas = GlyphAtlas::new(64, 256);
-        let empty: Vec<f32> = Vec::new();
-        let image_draw_order: Vec<ImageDrawEntry> = Vec::new();
-        let snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        let snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        let colors = ImagePalette::default();
 
         // First call consumes the atlas's initial `full_reupload` flag.
         let first = draw(
             &mut renderer,
             &gl,
             &mut atlas,
-            &empty,
-            &empty,
-            &empty,
-            &empty,
-            &image_draw_order,
-            &snap_images,
+            base_inputs(&snap_images, &colors),
         );
         assert!(
             first.atlas_full_bytes > 0,
@@ -3509,12 +4380,7 @@ mod upload_byte_attribution_tests {
             &mut renderer,
             &gl,
             &mut atlas,
-            &empty,
-            &empty,
-            &empty,
-            &empty,
-            &image_draw_order,
-            &snap_images,
+            base_inputs(&snap_images, &colors),
         );
 
         assert_eq!(
@@ -3533,12 +4399,7 @@ mod upload_byte_attribution_tests {
             &mut renderer,
             &gl,
             &mut atlas,
-            &empty,
-            &empty,
-            &empty,
-            &empty,
-            &image_draw_order,
-            &snap_images,
+            base_inputs(&snap_images, &colors),
         );
         assert_eq!(third.total(), 0);
     }
@@ -3547,9 +4408,8 @@ mod upload_byte_attribution_tests {
     fn the_orphan_allocation_call_is_never_folded_into_the_reported_transfer() {
         let (gl, mut renderer) = init_renderer();
         let mut atlas = GlyphAtlas::new(32, 128);
-        let empty: Vec<f32> = Vec::new();
-        let image_draw_order: Vec<ImageDrawEntry> = Vec::new();
-        let snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        let snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        let colors = ImagePalette::default();
 
         // Consume the atlas's full-reupload flag first so this test's own
         // recorded calls are exclusively the background VBO's.
@@ -3557,12 +4417,7 @@ mod upload_byte_attribution_tests {
             &mut renderer,
             &gl,
             &mut atlas,
-            &empty,
-            &empty,
-            &empty,
-            &empty,
-            &image_draw_order,
-            &snap_images,
+            base_inputs(&snap_images, &colors),
         );
         if let Some(state) = gl.recorded() {
             state.clear();
@@ -3575,12 +4430,10 @@ mod upload_byte_attribution_tests {
             &mut renderer,
             &gl,
             &mut atlas,
-            &bg_instances,
-            &empty,
-            &empty,
-            &empty,
-            &image_draw_order,
-            &snap_images,
+            FrameDrawInputs {
+                bg_instances: &bg_instances,
+                ..base_inputs(&snap_images, &colors)
+            },
         );
         assert_eq!(uploads.background_instance_vbo_bytes, 64);
 
@@ -3625,8 +4478,6 @@ mod upload_byte_attribution_tests {
     fn draw_with_cursor_only_update_uploads_only_decorations_and_atlas() {
         let (gl, mut renderer) = init_renderer();
         let mut atlas = GlyphAtlas::new(32, 128);
-        let empty: Vec<f32> = Vec::new();
-        let image_draw_order: Vec<ImageDrawEntry> = Vec::new();
 
         // A full draw must run first: the cursor-only path reuses buffers
         // a prior full rebuild uploaded.
@@ -3634,30 +4485,23 @@ mod upload_byte_attribution_tests {
             &mut renderer,
             &gl,
             &mut atlas,
-            &[1.0_f32; 8],
-            &empty,
-            &[1.0_f32; 4],
-            &empty,
-            &image_draw_order,
-            &HashMap::new(),
+            FrameDrawInputs {
+                bg_instances: &[1.0_f32; 8],
+                fg_instances: &[1.0_f32; 4],
+                ..base_inputs(&HashMap::new(), &ImagePalette::default())
+            },
         );
 
         let deco_verts = vec![4.0_f32; 6]; // 24 bytes
         let uploads = renderer.draw_with_cursor_only_update(
             &gl,
             &mut atlas,
-            &deco_verts,
-            8,
-            4,
-            0,
-            &image_draw_order,
-            800,
-            600,
-            10.0,
-            20.0,
-            opaque_without_base_fill(),
-            1.0,
-            BackgroundImageMode::default(),
+            CursorOnlyDrawInputs {
+                deco_verts: &deco_verts,
+                bg_inst_total_floats: 8,
+                fg_total_floats: 4,
+                ..base_cursor_only_inputs(opaque_without_base_fill())
+            },
             None,
         );
 
@@ -3695,24 +4539,14 @@ mod upload_byte_attribution_tests {
         atlas: &mut GlyphAtlas,
         background: PaneBackground,
     ) -> super::UploadByteCounts {
-        let empty: Vec<f32> = Vec::new();
-        renderer.draw_with_verts(
+        draw(
+            renderer,
             gl,
             atlas,
-            &empty,
-            &empty,
-            &empty,
-            &empty,
-            &[],
-            &HashMap::new(),
-            800,
-            600,
-            10.0,
-            20.0,
-            background,
-            1.0,
-            BackgroundImageMode::default(),
-            None,
+            FrameDrawInputs {
+                background,
+                ..base_inputs(&HashMap::new(), &ImagePalette::default())
+            },
         )
     }
 
@@ -3723,23 +4557,7 @@ mod upload_byte_attribution_tests {
         atlas: &mut GlyphAtlas,
         background: PaneBackground,
     ) -> super::UploadByteCounts {
-        renderer.draw_with_cursor_only_update(
-            gl,
-            atlas,
-            &[],
-            0,
-            0,
-            0,
-            &[],
-            800,
-            600,
-            10.0,
-            20.0,
-            background,
-            1.0,
-            BackgroundImageMode::default(),
-            None,
-        )
+        renderer.draw_with_cursor_only_update(gl, atlas, base_cursor_only_inputs(background), None)
     }
 
     /// Write a tiny PNG into `dir` and load it as the renderer's
@@ -3826,5 +4644,136 @@ mod upload_byte_attribution_tests {
         // Both quads on the same frame sum.
         let both = cursor_only_with_background(&mut renderer, &gl, &mut atlas, base_filled());
         assert_eq!(both.background_quad_vbo_bytes, 96 + 144);
+    }
+}
+
+/// What bytes an image's texture is uploaded with, and when that upload is
+/// current, with no GL context involved.
+#[cfg(test)]
+mod image_upload_tests {
+    use super::{
+        Cow, ImagePalette, ImagePixelFormat, InlineImage, TextureColors, prepare_image_upload,
+    };
+    use crate::gui::renderer::image_palette::{CursorImageColors, ImagePaletteColors};
+    use freminal_common::colors::ResolvedColors;
+    use freminal_terminal_emulator::{AnimationControl, ImageUsageHint};
+    use std::sync::Arc;
+
+    /// Palette entry `i` is `(i, 1, 2)`; background `(200, 1, 2)`; cursor
+    /// `cursor`.
+    fn colors(cursor: (u8, u8, u8)) -> ImagePaletteColors {
+        let mut table = [(0, 0, 0); 256];
+        for (index, entry) in (0..=u8::MAX).zip(table.iter_mut()) {
+            *entry = (index, 1, 2);
+        }
+        ImagePaletteColors::new(
+            &ResolvedColors {
+                palette: table,
+                foreground: (201, 1, 2),
+                background: (200, 1, 2),
+                selection_background: (202, 1, 2),
+                selection_foreground: (203, 1, 2),
+            },
+            CursorImageColors {
+                cursor,
+                cursor_text: (204, 1, 2),
+            },
+        )
+    }
+
+    /// A pane palette holding [`colors`] for `cursor`.
+    fn palette(cursor: (u8, u8, u8)) -> ImagePalette {
+        let mut palette = ImagePalette::default();
+        palette.replace_if_changed(colors(cursor));
+        palette
+    }
+
+    fn image(
+        width_px: u32,
+        height_px: u32,
+        format: ImagePixelFormat,
+        pixels: Vec<u8>,
+    ) -> InlineImage {
+        InlineImage {
+            id: 1,
+            pixels: Arc::from(pixels),
+            pixel_format: format,
+            width_px,
+            height_px,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
+        }
+    }
+
+    #[test]
+    fn an_indexed8_image_resolves_each_index_through_the_palette() {
+        let img = image(2, 2, ImagePixelFormat::Indexed8, vec![0, 248, 252, 254]);
+        let upload = prepare_image_upload(&img, &img.pixels, &palette((9, 8, 7))).unwrap();
+        assert_eq!(
+            upload.rgba.as_ref(),
+            [
+                0, 1, 2, 255, // palette[0]
+                200, 1, 2, 255, // default background
+                9, 8, 7, 255, // cursor
+                4, 1, 2, 255, // ANSI blue
+            ]
+        );
+        assert!(matches!(upload.rgba, Cow::Owned(_)));
+    }
+
+    #[test]
+    fn an_indexed_alpha16_image_keeps_the_stored_alpha() {
+        let img = image(2, 1, ImagePixelFormat::IndexedAlpha16, vec![5, 10, 248, 0]);
+        let upload = prepare_image_upload(&img, &img.pixels, &palette((9, 8, 7))).unwrap();
+        assert_eq!(upload.rgba.as_ref(), [5, 1, 2, 10, 200, 1, 2, 0]);
+    }
+
+    #[test]
+    fn a_direct_image_borrows_its_pixels_without_copying() {
+        let img = image(1, 1, ImagePixelFormat::Rgba8, vec![1, 2, 3, 4]);
+        let upload = prepare_image_upload(&img, &img.pixels, &palette((9, 8, 7))).unwrap();
+        assert!(matches!(upload.rgba, Cow::Borrowed(_)));
+        assert!(std::ptr::eq(upload.rgba.as_ptr(), img.pixels.as_ptr()));
+        assert_eq!(upload.colors, TextureColors::Direct);
+    }
+
+    #[test]
+    fn an_indexed_image_with_the_wrong_pixel_count_has_no_upload() {
+        let short = image(4, 4, ImagePixelFormat::Indexed8, vec![0; 15]);
+        assert!(prepare_image_upload(&short, &short.pixels, &palette((9, 8, 7))).is_none());
+        let long = image(4, 4, ImagePixelFormat::IndexedAlpha16, vec![0; 34]);
+        assert!(prepare_image_upload(&long, &long.pixels, &palette((9, 8, 7))).is_none());
+    }
+
+    #[test]
+    fn indexed_textures_are_current_until_the_palette_generation_moves() {
+        let indexed = ImagePixelFormat::Indexed8;
+        let mut pane = palette((9, 8, 7));
+        let uploaded_under = TextureColors::wanted(indexed, &pane);
+
+        // Equal colours replacing equal colours: the texture stays current.
+        pane.replace_if_changed(colors((9, 8, 7)));
+        assert_eq!(TextureColors::wanted(indexed, &pane), uploaded_under);
+
+        // Any colour change makes it stale, even if the colours later
+        // return to what the texture was resolved under.
+        pane.replace_if_changed(colors((1, 2, 3)));
+        assert_ne!(TextureColors::wanted(indexed, &pane), uploaded_under);
+        pane.replace_if_changed(colors((9, 8, 7)));
+        assert_ne!(TextureColors::wanted(indexed, &pane), uploaded_under);
+    }
+
+    #[test]
+    fn a_direct_texture_never_depends_on_the_palette_generation() {
+        let mut pane = palette((9, 8, 7));
+        let before = TextureColors::wanted(ImagePixelFormat::Rgba8, &pane);
+        pane.replace_if_changed(colors((1, 2, 3)));
+        assert_eq!(
+            TextureColors::wanted(ImagePixelFormat::Rgba8, &pane),
+            before
+        );
+        assert_eq!(before, TextureColors::Direct);
     }
 }

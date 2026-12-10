@@ -24,7 +24,6 @@ thiserror.workspace = true
 toml.workspace = true
 tracing.workspace = true
 unicode-segmentation.workspace = true
-unicode-width.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
@@ -38,8 +37,9 @@ toml.workspace = true
 [features]
 default = []
 # `test-utils` exposes `terminfo_source` (the `res/freminal.ti` text and its
-# parser) to downstream crates' table-of-truth tests; production builds never
-# enable it.
+# parser) to downstream crates' table-of-truth tests, and the `TChar`
+# constructors that segment by pure UAX #29 (`from_vec`, `from_str_lossy`,
+# `new_from_many_chars`); production builds never enable it.
 test-utils = []
 
 [lints]

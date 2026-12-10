@@ -22,14 +22,40 @@ use crate::ansi_components::tracer::lossy_sequence_for_log_bounded;
 /// protocol.
 pub const MAX_APC_BYTES: usize = 1024 * 1024;
 
+/// Whose command an APC sequence carries, as far as the parser needs to know
+/// once it has released the body.
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+enum ApcKind {
+    /// The first body byte is `G`: a kitty graphics command.
+    KittyGraphics,
+    /// Anything else.
+    Other,
+}
+
+impl ApcKind {
+    /// The kind of the sequence stored so far (`_` followed by the body).
+    fn of(sequence: &[u8]) -> Self {
+        if sequence.get(1) == Some(&b'G') {
+            Self::KittyGraphics
+        } else {
+            Self::Other
+        }
+    }
+}
+
 /// Whether an APC sequence is still being accumulated or has been dropped.
 #[derive(Eq, PartialEq, Debug)]
 enum ApcState {
     /// Bytes are accumulated in [`ApcParser::sequence`].
     Accumulating,
     /// The sequence went over [`MAX_APC_BYTES`]; its buffer was released and
-    /// only what terminator detection needs is kept.
-    Overflow { total: usize, prev: PrevByte },
+    /// only what terminator detection needs is kept, plus its [`ApcKind`] so
+    /// a dropped kitty graphics command can still be reported.
+    Overflow {
+        total: usize,
+        prev: PrevByte,
+        kind: ApcKind,
+    },
 }
 
 /// Parser for APC (Application Program Command) sequences.
@@ -40,8 +66,11 @@ enum ApcState {
 /// no interpretation of the inner bytes is performed.
 ///
 /// A sequence larger than [`MAX_APC_BYTES`] is dropped: its buffer is freed,
-/// it is consumed through its terminator, it produces no output, and one
-/// warning (introducer, cap and total length, never the payload) is logged.
+/// it is consumed through its terminator, and one warning (introducer, cap and
+/// total length, never the payload) is logged. It produces no output, except
+/// that a dropped kitty graphics sequence (first body byte `G`) produces
+/// [`TerminalOutput::KittyGraphicsDropped`], so the handler learns that a
+/// chunk of a transfer is missing.
 #[derive(Eq, PartialEq, Debug)]
 pub struct ApcParser {
     /// Accumulated sequence bytes, starting with `_`.
@@ -85,8 +114,9 @@ impl ApcParser {
     /// Accumulates bytes until a String Terminator is detected, at which
     /// point it emits `TerminalOutput::ApplicationProgramCommand` and
     /// returns `ParserOutcome::Finished`. A sequence over [`MAX_APC_BYTES`]
-    /// is consumed through its terminator and returns `Finished` without
-    /// emitting anything.
+    /// is consumed through its terminator and returns `Finished`; it emits
+    /// nothing, except `TerminalOutput::KittyGraphicsDropped` when it was a
+    /// kitty graphics sequence. CAN and SUB cancel silently either way.
     ///
     /// An ESC followed by anything other than `\` (a bare ESC) also ends the
     /// sequence. It is dispatched (or dropped, if over the cap) as if ST had
@@ -104,7 +134,7 @@ impl ApcParser {
             return self.cancel(b);
         }
 
-        if let ApcState::Overflow { total, prev } = &mut self.state {
+        if let ApcState::Overflow { total, prev, kind } = &mut self.state {
             let after_esc = *prev == PrevByte::Esc;
             let bare_esc = after_esc && b != b'\\';
             if !bare_esc {
@@ -113,9 +143,7 @@ impl ApcParser {
             let terminated = after_esc && b == b'\\';
             *prev = PrevByte::of(b);
             if terminated || bare_esc {
-                tracing::warn!(
-                    "APC sequence over the {MAX_APC_BYTES}-byte cap dropped: total length {total} bytes"
-                );
+                report_dropped(*total, *kind, output);
                 return if bare_esc {
                     ParserOutcome::FinishedAtEsc
                 } else {
@@ -170,10 +198,8 @@ impl ApcParser {
     /// the canonical `ESC \` terminator appended. An overflowed sequence is
     /// dropped, as at any other terminator.
     pub fn terminate_c1_st(&mut self, output: &mut Vec<TerminalOutput>) -> ParserOutcome {
-        if let ApcState::Overflow { total, .. } = &self.state {
-            tracing::warn!(
-                "APC sequence over the {MAX_APC_BYTES}-byte cap dropped: total length {total} bytes"
-            );
+        if let ApcState::Overflow { total, kind, .. } = &self.state {
+            report_dropped(*total, *kind, output);
             return ParserOutcome::Finished;
         }
 
@@ -197,9 +223,25 @@ impl ApcParser {
             self.state = ApcState::Overflow {
                 total: self.sequence.len(),
                 prev: PrevByte::of(last),
+                kind: ApcKind::of(&self.sequence),
             };
             self.sequence = Vec::new();
         }
+    }
+}
+
+/// Log the drop of an over-cap sequence (introducer, cap and length, never the
+/// payload) and, for a kitty graphics command, tell the handler.
+///
+/// The event goes out at the terminator, where the sequence would have been
+/// dispatched, so it stays in byte-stream order with the commands around it.
+fn report_dropped(total: usize, kind: ApcKind, output: &mut Vec<TerminalOutput>) {
+    tracing::warn!(
+        "APC sequence over the {MAX_APC_BYTES}-byte cap dropped: total length {total} bytes"
+    );
+    match kind {
+        ApcKind::KittyGraphics => output.push(TerminalOutput::KittyGraphicsDropped),
+        ApcKind::Other => {}
     }
 }
 
@@ -424,9 +466,10 @@ mod tests {
 
         let mut parser = FreminalAnsiParser::new();
         let output = parser.push(&bytes);
-        assert_eq!(output.len(), 2, "{output:?}");
-        assert!(matches!(&output[0], TerminalOutput::Sgr(_)), "{output:?}");
-        assert_eq!(output[1], TerminalOutput::Data(b"hello".to_vec()));
+        assert_eq!(output.len(), 3, "{output:?}");
+        assert_eq!(output[0], TerminalOutput::KittyGraphicsDropped);
+        assert!(matches!(&output[1], TerminalOutput::Sgr(_)), "{output:?}");
+        assert_eq!(output[2], TerminalOutput::Data(b"hello".to_vec()));
     }
 
     #[test]
@@ -437,7 +480,118 @@ mod tests {
 
         let mut parser = FreminalAnsiParser::new();
         let output = parser.push(&bytes);
-        assert_eq!(output, vec![TerminalOutput::Data(b"hello".to_vec())]);
+        assert_eq!(
+            output,
+            vec![
+                TerminalOutput::KittyGraphicsDropped,
+                TerminalOutput::Data(b"hello".to_vec())
+            ]
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Dropped kitty graphics sequences are reported
+    // ------------------------------------------------------------------
+
+    /// `ESC _` plus `body_prefix` padded with `A` to `MAX_APC_BYTES + 10`
+    /// body bytes, as a top-level parser sees it.
+    fn oversize_apc(body_prefix: &[u8]) -> Vec<u8> {
+        let mut bytes = b"\x1b_".to_vec();
+        bytes.extend_from_slice(body_prefix);
+        bytes.extend(std::iter::repeat_n(b'A', MAX_APC_BYTES + 10));
+        bytes
+    }
+
+    #[test]
+    fn dropped_kitty_graphics_apc_emits_the_event_at_st() {
+        let mut bytes = oversize_apc(b"Gm=1;");
+        bytes.extend_from_slice(b"\x1b\\hello");
+
+        let mut parser = FreminalAnsiParser::new();
+        let output = parser.push(&bytes);
+        assert_eq!(
+            output,
+            vec![
+                TerminalOutput::KittyGraphicsDropped,
+                TerminalOutput::Data(b"hello".to_vec())
+            ]
+        );
+    }
+
+    #[test]
+    fn dropped_kitty_graphics_apc_emits_the_event_at_a_bare_esc() {
+        let mut bytes = oversize_apc(b"Gm=1;");
+        bytes.extend_from_slice(b"\x1b[0m");
+
+        let mut parser = FreminalAnsiParser::new();
+        let output = parser.push(&bytes);
+        assert_eq!(output.len(), 2, "{output:?}");
+        assert_eq!(output[0], TerminalOutput::KittyGraphicsDropped);
+        assert!(matches!(&output[1], TerminalOutput::Sgr(_)), "{output:?}");
+    }
+
+    #[test]
+    fn dropped_kitty_graphics_apc_emits_the_event_at_c1_st_in_s8c1t_mode() {
+        // `ESC SP G` selects 8-bit C1 controls (S8C1T); `0x9F` then opens the
+        // APC and `0x9C` closes it.
+        let mut bytes = b"\x1b G\x9f".to_vec();
+        bytes.extend_from_slice(b"Gm=1;");
+        bytes.extend(std::iter::repeat_n(b'A', MAX_APC_BYTES + 10));
+        bytes.extend_from_slice(b"\x9chello");
+
+        let mut parser = FreminalAnsiParser::new();
+        let output = parser.push(&bytes);
+        assert_eq!(
+            output,
+            vec![
+                TerminalOutput::EightBitControl,
+                TerminalOutput::KittyGraphicsDropped,
+                TerminalOutput::Data(b"hello".to_vec())
+            ]
+        );
+    }
+
+    #[test]
+    fn dropped_non_kitty_apc_emits_nothing() {
+        for prefix in [&b"x"[..], b"", b"g", b"Xa=t;"] {
+            let mut bytes = oversize_apc(prefix);
+            bytes.extend_from_slice(b"\x1b\\hello");
+
+            let mut parser = FreminalAnsiParser::new();
+            let output = parser.push(&bytes);
+            assert_eq!(
+                output,
+                vec![TerminalOutput::Data(b"hello".to_vec())],
+                "{prefix:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cancelled_oversize_kitty_graphics_apc_emits_nothing() {
+        let mut parser = ApcParser::new();
+        let mut output = Vec::new();
+        push_all(&mut parser, b"Gm=1;", &mut output);
+        push_all(&mut parser, &vec![b'A'; MAX_APC_BYTES], &mut output);
+        let outcome = parser.apc_parser_inner(0x18, &mut output);
+        assert!(matches!(outcome, ParserOutcome::Finished), "{outcome:?}");
+        assert_eq!(output, []);
+    }
+
+    #[test]
+    fn dropped_kitty_graphics_event_is_not_logged_with_payload() {
+        let mut parser = ApcParser::new();
+        let mut output = Vec::new();
+        let events = crate::log_capture::capture(|| {
+            push_all(&mut parser, b"Gm=1;SECRETMARK", &mut output);
+            push_all(&mut parser, &vec![b'A'; MAX_APC_BYTES], &mut output);
+            parser.apc_parser_inner(0x1b, &mut output);
+            parser.apc_parser_inner(b'\\', &mut output);
+        });
+        assert_eq!(output, [TerminalOutput::KittyGraphicsDropped]);
+        let warns = crate::log_capture::warnings(&events);
+        assert_eq!(warns.len(), 1, "{events:?}");
+        assert!(!warns[0].1.contains("SECRETMARK"), "{warns:?}");
     }
 
     #[test]

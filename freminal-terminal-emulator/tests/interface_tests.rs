@@ -16,8 +16,10 @@
 
 use std::sync::Arc;
 
+use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::interface::TerminalEmulator;
+use freminal_terminal_emulator::io::SelectionShape;
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -249,7 +251,13 @@ fn test_extract_selection_text() {
     let first_visible_row = snap.row_number_at(total_rows.saturating_sub(snap.term_height));
 
     // Extract columns 0–4 of the first visible row (should include "Hello").
-    let text = emu.extract_selection_text(first_visible_row, 0, first_visible_row, 4, false);
+    let text = emu.extract_selection_text(
+        first_visible_row,
+        0,
+        first_visible_row,
+        4,
+        SelectionShape::Linear,
+    );
     assert!(
         text.starts_with("Hello"),
         "extracted text from col 0-4 must start with \"Hello\"; got: {text:?}"
@@ -266,7 +274,7 @@ fn test_extract_selection_empty() {
     let snap = emu.build_snapshot();
     let first_row = snap.row_number_at(snap.total_rows.saturating_sub(snap.term_height));
 
-    let text = emu.extract_selection_text(first_row, 0, first_row, 9, false);
+    let text = emu.extract_selection_text(first_row, 0, first_row, 9, SelectionShape::Linear);
     assert!(
         text.trim().is_empty(),
         "extracting from an empty buffer region must yield empty/whitespace; got: {text:?}"
@@ -289,8 +297,9 @@ fn test_scroll_offset_zero_in_alternate() {
     emu.set_requested_scroll_offset(5);
     let snap = emu.build_snapshot();
 
-    assert!(
-        snap.is_alternate_screen,
+    assert_eq!(
+        snap.active_screen,
+        BufferType::Alternate,
         "terminal must be on the alternate screen after \\x1b[?1049h"
     );
     assert_eq!(

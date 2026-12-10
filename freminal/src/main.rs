@@ -45,7 +45,7 @@ use tracing_subscriber::{
 // (`lib.rs`). Declaring them again here with `mod` would compile the whole GUI
 // module tree a second time into the binary and run its unit tests twice.
 use anyhow::Result;
-use freminal::{gui, shell_integration};
+use freminal::{fd_passing_probe, gui, shell_integration};
 use freminal_common::{args::Args, config, config::load_config_with_warnings};
 use freminal_terminal_emulator::recording::{
     RecordingMetadata, RecordingSwap, TopologySnapshot, empty_recording_swap, start_recording,
@@ -316,13 +316,15 @@ fn main() {
         }
     }
 
-    // Warn if both a positional command and --shell are specified.
-    // The positional command takes precedence (handled in TerminalEmulator::new).
+    // Warn if both a command-line command and --shell are specified.  The
+    // command runs in the first pane (which never starts a shell); --shell
+    // applies to the panes opened later.  `--layout` positionals are not a
+    // command, so they do not warn.
     let mut args = args;
-    if !args.command.is_empty() && args.shell.is_some() {
+    if args.startup_command().is_some() && args.shell.is_some() {
         warn!(
-            "Both --shell and a positional command were specified; \
-             the positional command takes precedence and --shell is ignored"
+            "Both --shell and a command were specified; the command runs in the \
+             first pane and --shell applies to the panes opened later"
         );
     }
 
@@ -338,7 +340,24 @@ fn main() {
     let res = normal_run(args, cfg);
 
     if let Err(e) = res {
-        error!("Failed to run terminal emulator: {}", e);
+        // The probe runs only when the windowing event loop itself failed:
+        // winit reports a failed Wayland send only as a bare exit code, so
+        // the cause has to be probed. Every other error is logged as before.
+        //
+        // `EventLoopCreation` is broader than its name: it also carries a
+        // run-time exit ("event loop exited with error"), which is the form a
+        // failed Wayland send takes. Probing for any such error is harmless:
+        // the probe uses a private socketpair, and the message differs from
+        // the plain one only when the kernel answers `ETOOMANYREFS`.
+        let message = if matches!(
+            e.downcast_ref::<freminal_windowing::Error>(),
+            Some(freminal_windowing::Error::EventLoopCreation(_))
+        ) {
+            fd_passing_probe::diagnose_run_failure(&e.to_string())
+        } else {
+            format!("Failed to run terminal emulator: {e}")
+        };
+        error!("{message}");
     }
 
     info!("Shutting down freminal");

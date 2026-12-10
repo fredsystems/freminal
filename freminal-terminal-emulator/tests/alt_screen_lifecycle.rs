@@ -8,7 +8,7 @@
 //! Every test drives a headless [`TerminalEmulator`] exactly as the PTY thread
 //! does -- raw bytes into `handle_incoming_data` -- and asserts only on what
 //! the GUI can observe: the published [`TerminalSnapshot`] (visible text,
-//! cursor, `is_alternate_screen`, image placements, `kitty_keyboard_flags`) and
+//! cursor, `active_screen`, image placements, `kitty_keyboard_flags`) and
 //! the replies written back to the PTY.  Handler-level assertions live in
 //! `alt_screen_modes.rs`, `decsc_decrc.rs`, `kitty_keyboard_stack.rs` and
 //! `reset_table.rs`; this file exists to catch the bugs those cannot see, such
@@ -19,6 +19,8 @@
 //! kitty.
 
 use crossbeam_channel::Receiver;
+use freminal_common::buffer_states::buffer_type::BufferType;
+use freminal_common::buffer_states::cluster_table::ClusterLookup;
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::interface::TerminalEmulator;
@@ -133,6 +135,11 @@ fn rows(snap: &TerminalSnapshot) -> Vec<String> {
                     row.push_str(&String::from_utf8_lossy(&buf[..usize::from(*len)]));
                 }
             }
+            TChar::Cluster(id) => {
+                if let Some(row) = out.last_mut() {
+                    row.push_str(snap.clusters.cluster_str(*id).unwrap_or("\u{FFFD}"));
+                }
+            }
         }
     }
     out.iter().map(|r| r.trim_end().to_owned()).collect()
@@ -153,9 +160,9 @@ const fn cursor(snap: &TerminalSnapshot) -> (usize, usize) {
     (snap.cursor_pos.x, snap.cursor_pos.y)
 }
 
-/// Whether any visible cell carries an image.
+/// Whether the snapshot lists a placement or a placeholder run.
 fn has_image(snap: &TerminalSnapshot) -> bool {
-    snap.visible_image_placements.iter().any(Option::is_some)
+    !snap.image_placements().is_empty() || !snap.image_placeholder_runs().is_empty()
 }
 
 /// A kitty graphics transmit-and-display of a 1x1 RGB image into one cell.
@@ -170,12 +177,12 @@ fn mode_47_enter_shows_blank_alternate_and_keeps_the_cursor() {
     let mut rig = Rig::new();
     rig.feed("PRIMARY");
     let before = rig.snap();
-    assert!(!before.is_alternate_screen);
+    assert_eq!(before.active_screen, BufferType::Primary);
     assert_eq!(cursor(&before), (7, 0));
 
     rig.feed(&AltMode::M47.enter());
     let alt = rig.snap();
-    assert!(alt.is_alternate_screen);
+    assert_eq!(alt.active_screen, BufferType::Alternate);
     assert_eq!(text(&alt), "", "a first alternate entry is blank");
     assert_eq!(cursor(&alt), (7, 0), "?47 keeps the cursor position");
 }
@@ -190,7 +197,7 @@ fn mode_47_leave_restores_primary_text_and_keeps_the_cursor_position() {
 
     rig.feed(&AltMode::M47.leave());
     let primary = rig.snap();
-    assert!(!primary.is_alternate_screen);
+    assert_eq!(primary.active_screen, BufferType::Primary);
     assert_eq!(text(&primary), "PRIMARY", "primary text intact");
     assert_eq!(
         cursor(&primary),
@@ -205,7 +212,7 @@ fn mode_1047_enter_shows_blank_alternate_and_keeps_the_cursor() {
     rig.feed("PRIMARY");
     rig.feed(&AltMode::M1047.enter());
     let alt = rig.snap();
-    assert!(alt.is_alternate_screen);
+    assert_eq!(alt.active_screen, BufferType::Alternate);
     assert_eq!(text(&alt), "");
     assert_eq!(cursor(&alt), (7, 0));
 }
@@ -219,13 +226,13 @@ fn mode_1047_leave_clears_the_alternate_and_keeps_the_cursor_position() {
 
     rig.feed(&AltMode::M1047.leave());
     let primary = rig.snap();
-    assert!(!primary.is_alternate_screen);
+    assert_eq!(primary.active_screen, BufferType::Primary);
     assert_eq!(text(&primary), "PRIMARY");
     assert_eq!(cursor(&primary), (5, 3), "?1047 leave does not restore");
 
     rig.feed(&AltMode::M1047.enter());
     let alt = rig.snap();
-    assert!(alt.is_alternate_screen);
+    assert_eq!(alt.active_screen, BufferType::Alternate);
     assert_eq!(text(&alt), "", "?1047 leave cleared the alternate screen");
 }
 
@@ -235,7 +242,7 @@ fn mode_1049_enter_shows_blank_alternate_and_keeps_the_cursor() {
     rig.feed("PRIMARY");
     rig.feed(&AltMode::M1049.enter());
     let alt = rig.snap();
-    assert!(alt.is_alternate_screen);
+    assert_eq!(alt.active_screen, BufferType::Alternate);
     assert_eq!(text(&alt), "");
     assert_eq!(cursor(&alt), (7, 0), "?1049 keeps the cursor position");
 }
@@ -250,7 +257,7 @@ fn mode_1049_leave_restores_primary_text_and_the_saved_cursor() {
 
     rig.feed(&AltMode::M1049.leave());
     let primary = rig.snap();
-    assert!(!primary.is_alternate_screen);
+    assert_eq!(primary.active_screen, BufferType::Primary);
     assert_eq!(text(&primary), "PRIMARY");
     assert_eq!(
         cursor(&primary),
@@ -285,12 +292,17 @@ fn double_enter_stays_on_the_alternate_screen_for_every_mode() {
         rig.feed("\x1b[3;1HALT");
         rig.feed(&mode.enter());
         let snap = rig.snap();
-        assert!(snap.is_alternate_screen, "{mode:?}: still on the alternate");
+        assert_eq!(
+            snap.active_screen,
+            BufferType::Alternate,
+            "{mode:?}: still on the alternate"
+        );
 
         rig.feed(&mode.leave());
         let primary = rig.snap();
-        assert!(
-            !primary.is_alternate_screen,
+        assert_eq!(
+            primary.active_screen,
+            BufferType::Primary,
             "{mode:?}: one leave returns to the primary after a double enter"
         );
         assert_eq!(text(&primary), "PRIMARY", "{mode:?}: primary text intact");
@@ -323,7 +335,7 @@ fn double_leave_stays_on_the_primary_screen_with_text_intact_for_every_mode() {
         rig.feed(&mode.leave());
         rig.feed(&mode.leave());
         let snap = rig.snap();
-        assert!(!snap.is_alternate_screen, "{mode:?}");
+        assert_eq!(snap.active_screen, BufferType::Primary, "{mode:?}");
         assert_eq!(text(&snap), "PRIMARY", "{mode:?}");
     }
 }
@@ -338,7 +350,7 @@ fn leaving_the_primary_screen_with_1049_still_performs_decrc() {
 
     rig.feed(&AltMode::M1049.leave());
     let snap = rig.snap();
-    assert!(!snap.is_alternate_screen);
+    assert_eq!(snap.active_screen, BufferType::Primary);
     assert_eq!(
         text(&snap),
         "PRIMARY",
@@ -357,7 +369,7 @@ fn leaving_the_primary_screen_with_1047_does_not_clear_the_primary() {
     rig.feed("PRIMARY");
     rig.feed(&AltMode::M1047.leave());
     let snap = rig.snap();
-    assert!(!snap.is_alternate_screen);
+    assert_eq!(snap.active_screen, BufferType::Primary);
     assert_eq!(text(&snap), "PRIMARY");
     assert_eq!(cursor(&snap), (7, 0));
 }
@@ -373,11 +385,11 @@ fn decrqm_reports_set_on_the_alternate_and_reset_on_the_primary_for_every_mode()
         );
 
         rig.feed(&mode.enter());
-        assert!(rig.snap().is_alternate_screen);
+        assert_eq!(rig.snap().active_screen, BufferType::Alternate);
         assert_eq!(rig.decrqm(mode), mode.report(1), "{mode:?}: on alternate");
 
         rig.feed(&mode.leave());
-        assert!(!rig.snap().is_alternate_screen);
+        assert_eq!(rig.snap().active_screen, BufferType::Primary);
         assert_eq!(
             rig.decrqm(mode),
             mode.report(2),
@@ -398,8 +410,9 @@ fn disallowed_alternate_screen_keeps_the_primary_snapshot_for_every_mode() {
         rig.feed("PRIMARY");
         rig.feed(&mode.enter());
         let snap = rig.snap();
-        assert!(
-            !snap.is_alternate_screen,
+        assert_eq!(
+            snap.active_screen,
+            BufferType::Primary,
             "{mode:?}: ?1046 l forbids the switch"
         );
         assert_eq!(text(&snap), "PRIMARY", "{mode:?}: primary still shown");
@@ -434,11 +447,11 @@ fn enter_47_then_leave_1049_performs_decrc_on_the_primary() {
     rig.feed("\x1b[5;5H\x1b7");
     rig.feed(&AltMode::M47.enter());
     rig.feed("\x1b[10;10HALT");
-    assert!(rig.snap().is_alternate_screen);
+    assert_eq!(rig.snap().active_screen, BufferType::Alternate);
 
     rig.feed(&AltMode::M1049.leave());
     let snap = rig.snap();
-    assert!(!snap.is_alternate_screen);
+    assert_eq!(snap.active_screen, BufferType::Primary);
     assert_eq!(text(&snap), "PRIMARY");
     assert_eq!(
         cursor(&snap),
@@ -456,7 +469,7 @@ fn enter_1049_then_leave_47_does_not_restore_the_cursor() {
 
     rig.feed(&AltMode::M47.leave());
     let snap = rig.snap();
-    assert!(!snap.is_alternate_screen);
+    assert_eq!(snap.active_screen, BufferType::Primary);
     assert_eq!(text(&snap), "PRIMARY");
     assert_eq!(
         cursor(&snap),
@@ -475,7 +488,7 @@ fn enter_1049_leave_47_then_47_reentry_does_not_clear_the_alternate() {
 
     rig.feed(&AltMode::M47.enter());
     let snap = rig.snap();
-    assert!(snap.is_alternate_screen);
+    assert_eq!(snap.active_screen, BufferType::Alternate);
     assert_eq!(
         text(&snap),
         "ALT",
@@ -491,7 +504,7 @@ fn enter_47_then_leave_1047_clears_the_alternate() {
     rig.feed("ALT");
     rig.feed(&AltMode::M1047.leave());
     let primary = rig.snap();
-    assert!(!primary.is_alternate_screen);
+    assert_eq!(primary.active_screen, BufferType::Primary);
     assert_eq!(text(&primary), "PRIMARY");
 
     rig.feed(&AltMode::M47.enter());
@@ -515,12 +528,12 @@ fn alternate_text_persists_across_47_cycles_in_the_snapshot() {
     rig.feed(&AltMode::M47.enter());
     rig.feed("ALT");
     let first_alt = rig.snap();
-    assert!(first_alt.is_alternate_screen);
+    assert_eq!(first_alt.active_screen, BufferType::Alternate);
     assert_eq!(text(&first_alt), "ALT");
 
     rig.feed(&AltMode::M47.leave());
     let primary = rig.snap();
-    assert!(!primary.is_alternate_screen);
+    assert_eq!(primary.active_screen, BufferType::Primary);
     assert_eq!(
         text(&primary),
         "PRIMARY",
@@ -529,7 +542,7 @@ fn alternate_text_persists_across_47_cycles_in_the_snapshot() {
 
     rig.feed(&AltMode::M47.enter());
     let second_alt = rig.snap();
-    assert!(second_alt.is_alternate_screen);
+    assert_eq!(second_alt.active_screen, BufferType::Alternate);
     assert_eq!(
         text(&second_alt),
         "ALT",
@@ -740,7 +753,7 @@ fn margins_set_on_the_primary_confine_scrolling_on_the_alternate_with_47() {
     rig.feed("\x1b[10;1H\n");
 
     let snap = rig.snap();
-    assert!(snap.is_alternate_screen);
+    assert_eq!(snap.active_screen, BufferType::Alternate);
     assert_eq!(row(&snap, 3), "R4", "above the region: untouched");
     assert_eq!(row(&snap, 4), "R6", "region scrolled up by one");
     assert_eq!(row(&snap, 8), "R10", "region scrolled up by one");
@@ -760,7 +773,7 @@ fn margins_survive_a_1049_round_trip_unchanged() {
     rig.feed("\x1b[10;1H\n");
 
     let snap = rig.snap();
-    assert!(!snap.is_alternate_screen);
+    assert_eq!(snap.active_screen, BufferType::Primary);
     assert_eq!(row(&snap, 3), "R4");
     assert_eq!(row(&snap, 4), "R6", "the primary margins were not reset");
     assert_eq!(row(&snap, 9), "");
@@ -777,7 +790,7 @@ fn margins_set_on_the_alternate_confine_scrolling_on_the_primary() {
     rig.feed("\x1b[10;1H\n");
 
     let snap = rig.snap();
-    assert!(!snap.is_alternate_screen);
+    assert_eq!(snap.active_screen, BufferType::Primary);
     assert_eq!(row(&snap, 4), "R6", "margins are shared between screens");
     assert_eq!(row(&snap, 10), "R11");
 }
@@ -796,12 +809,12 @@ fn kitty_image_on_the_alternate_shows_only_in_the_alternate_snapshot() {
     rig.feed("\x1b[3;3H");
     rig.feed(KITTY_IMAGE);
     let alt = rig.snap();
-    assert!(alt.is_alternate_screen);
+    assert_eq!(alt.active_screen, BufferType::Alternate);
     assert!(has_image(&alt), "the alternate snapshot shows the image");
 
     rig.feed(&AltMode::M47.leave());
     let primary = rig.snap();
-    assert!(!primary.is_alternate_screen);
+    assert_eq!(primary.active_screen, BufferType::Primary);
     assert!(
         !has_image(&primary),
         "an alternate-screen image must not appear on the primary"
@@ -843,7 +856,7 @@ fn mode_1049_enter_clears_a_parked_alternate_image() {
 
     rig.feed(&AltMode::M1049.enter());
     let alt = rig.snap();
-    assert!(alt.is_alternate_screen);
+    assert_eq!(alt.active_screen, BufferType::Alternate);
     assert!(
         !has_image(&alt),
         "?1049 enter clears the alternate's images"
@@ -881,7 +894,11 @@ fn ris_from_the_alternate_returns_to_a_blank_primary() {
 
     rig.feed("\x1bc");
     let snap = rig.snap();
-    assert!(!snap.is_alternate_screen, "RIS leaves the alternate screen");
+    assert_eq!(
+        snap.active_screen,
+        BufferType::Primary,
+        "RIS leaves the alternate screen"
+    );
     assert_eq!(text(&snap), "", "RIS clears the primary");
     assert_eq!(cursor(&snap), (0, 0), "RIS homes the cursor");
 }
@@ -898,7 +915,7 @@ fn ris_drops_the_parked_alternate_so_a_later_47_entry_is_blank() {
     rig.feed("\x1bc");
     rig.feed(&AltMode::M47.enter());
     let alt = rig.snap();
-    assert!(alt.is_alternate_screen);
+    assert_eq!(alt.active_screen, BufferType::Alternate);
     assert_eq!(text(&alt), "", "RIS dropped the parked alternate contents");
 }
 
@@ -913,7 +930,7 @@ fn ris_from_the_alternate_drops_the_alternate_image_and_both_kitty_stacks() {
 
     rig.feed("\x1bc");
     let primary = rig.snap();
-    assert!(!primary.is_alternate_screen);
+    assert_eq!(primary.active_screen, BufferType::Primary);
     assert!(!has_image(&primary));
     assert_eq!(
         primary.kitty_keyboard_flags, 0,
@@ -950,8 +967,9 @@ fn decstr_on_the_alternate_stays_on_the_alternate_with_content_and_cursor() {
 
     rig.feed("\x1b[!p");
     let after = rig.snap();
-    assert!(
-        after.is_alternate_screen,
+    assert_eq!(
+        after.active_screen,
+        BufferType::Alternate,
         "DECSTR does not leave the alternate"
     );
     assert_eq!(text(&after), "ALT", "DECSTR does not clear the screen");
@@ -1030,7 +1048,7 @@ fn primary_urls_do_not_appear_on_the_alternate_and_survive_the_round_trip() {
 
         rig.feed(&mode.enter());
         let alt = rig.snap();
-        assert!(alt.is_alternate_screen);
+        assert_eq!(alt.active_screen, BufferType::Alternate);
         assert!(
             !alt.has_urls,
             "{mode:?}: the alternate snapshot carries no URL data"
@@ -1042,7 +1060,7 @@ fn primary_urls_do_not_appear_on_the_alternate_and_survive_the_round_trip() {
 
         rig.feed(&mode.leave());
         let back = rig.snap();
-        assert!(!back.is_alternate_screen);
+        assert_eq!(back.active_screen, BufferType::Primary);
         assert!(back.has_urls, "{mode:?}: the primary link survives");
         assert_eq!(
             snapshot_urls(&back),

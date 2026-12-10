@@ -68,7 +68,7 @@ deb_depends = [
 # `cargo xtask bump-version` keeps this in sync, translating the SemVer
 # pre-release separator to the RPM tilde operator (e.g. "0.9.0~beta.2"), which
 # sorts older than the final release just like the SemVer pre-release does.
-version = "0.13.0"
+version = "0.13.1"
 assets = [
   { source = "target/release/freminal", dest = "/usr/bin/freminal", mode = "755" },
   # Ship the desktop entry (carrying StartupWMClass=freminal, which matches the
@@ -142,6 +142,10 @@ name = "chrome_cost_bench"
 
 [[bench]]
 harness = false
+name = "hidden_sizing_bench"
+
+[[bench]]
+harness = false
 name = "pane_resolution_bench"
 
 [[bench]]
@@ -161,6 +165,7 @@ conv2.workspace = true
 crossbeam-channel.workspace = true
 egui.workspace = true
 egui_glow.workspace = true
+foldhash.workspace = true
 fontdb.workspace = true
 freminal-common = { path = "../freminal-common" }
 freminal-notify = { path = "../freminal-notify" }
@@ -177,7 +182,6 @@ thiserror.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
-unicode-width.workspace = true
 winit.workspace = true
 
 # dev dependencies
@@ -189,6 +193,12 @@ freminal-common = { path = "../freminal-common", features = ["test-utils"] }
 # `test-utils` exposes the notification backend's test doubles
 # (`freminal_notify::test_support`); production builds never enable it.
 freminal-notify = { path = "../freminal-notify", features = ["test-utils"] }
+# `test-utils` exposes the keyboard golden vectors and their ratchet
+# (`freminal_terminal_emulator::test_support`), which the GUI runs through its
+# real key path, and `TerminalEmulator::backdate_time_driven_clocks`, so the PTY
+# wake-path tests can expire the `?2026` and progress clocks without sleeping;
+# production builds never enable it.
+freminal-terminal-emulator = { path = "../freminal-terminal-emulator", features = ["test-utils"] }
 # `test-utils` exposes `WindowId::for_test`, so unit tests can construct a
 # `WindowId` (it wraps a winit handle and has no production constructor).
 freminal-windowing = { path = "../freminal-windowing", features = ["test-utils"] }
@@ -207,6 +217,11 @@ sysinfo.workspace = true
 # `OpenOptionsExt::custom_flags`.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+# Safe `socketpair` / `sendmsg(SCM_RIGHTS)` for the in-flight descriptor probe
+# (`fd_passing_probe`), run after a failed windowing run.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"))'.dependencies]
+nix = { workspace = true, features = ["socket", "uio"] }
 
 [features]
 default = []

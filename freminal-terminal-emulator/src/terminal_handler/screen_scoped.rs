@@ -23,7 +23,9 @@ pub struct ScreenScoped<T> {
 }
 
 impl<T> ScreenScoped<T> {
-    /// Build from the primary-screen and alternate-screen values.
+    /// Build from the primary-screen and alternate-screen values. Production
+    /// code builds one with `Default`; tests want distinct starting values.
+    #[cfg(test)]
     #[must_use]
     pub const fn new(primary: T, alternate: T) -> Self {
         Self { primary, alternate }

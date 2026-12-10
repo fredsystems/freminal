@@ -104,8 +104,8 @@ impl Buffer {
     /// Only contiguous runs of scrollback rows (below the visible window,
     /// `0..visible_window_start(0)`) that are ALL currently
     /// [`Row::is_compact`](crate::row::Row::is_compact) and not already evicted into a block are
-    /// eligible. A `Live` (not-yet-compacted) row, an already-compressed
-    /// row, or an image row (never compact) breaks the current run —
+    /// eligible. A `Live` (not-yet-compacted) row or an already-compressed
+    /// row breaks the current run —
     /// those rows become eligible on a later tick once compaction (or a
     /// prior compression call) has processed them. A no-op (returns `0`)
     /// on the alternate screen and when there is no scrollback, no budget,
@@ -118,7 +118,7 @@ impl Buffer {
     /// compression ratio (a one-row block still pays LZ4's fixed per-call
     /// overhead) for algorithmic simplicity and testability — such a short
     /// run is rare in practice (only at scrollback's tail, near the visible
-    /// window, or where an image row bisects a run).
+    /// window, or where a not-yet-compacted row bisects a run).
     ///
     /// `budget` bounds the number of rows *actually compressed* — i.e.
     /// rows inside chunks for which `compress_scrollback_block` returned
@@ -432,6 +432,7 @@ impl BlockRowRef {
 mod tests {
     use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
 
+    use crate::placement_store::{PlacementSelector, VirtualPolicy};
     use crate::row::Row;
 
     use super::*;
@@ -832,13 +833,12 @@ mod tests {
         assert_eq!(tags_before, tags_after);
     }
 
-    /// Regression: the whole-buffer
-    /// image-clearing sweeps in `images.rs` iterate every row (including
-    /// deep scrollback) and read cells; they must skip evicted/compact rows
-    /// rather than trip the eviction `debug_assert`. An evicted row provably
-    /// holds no images, so clearing is a no-op there anyway.
+    /// Regression: placement removal over a buffer with compressed
+    /// scrollback decides by the placement store and must not read the
+    /// evicted rows' cells (which would trip the eviction `debug_assert`) or
+    /// decompress them.
     #[test]
-    fn whole_buffer_image_clear_over_compressed_scrollback_does_not_panic() {
+    fn placement_removal_over_compressed_scrollback_does_not_panic() {
         let mut buf = buffer_with_compact_scrollback(20);
         let visible_start = buf.visible_window_start(0);
         assert!(visible_start >= 2, "test needs scrollback");
@@ -846,19 +846,22 @@ mod tests {
         assert!(buf.compress_scrollback_block(0, visible_start));
         assert!(!buf.blocks.is_empty());
 
-        // Each of these walks the entire buffer, including the compressed
-        // scrollback rows. None may panic; all are no-ops over evicted rows
-        // (which carry no images), so the compressed block stays resident.
-        buf.clear_all_image_placements();
-        buf.clear_image_placements_by_id(42);
-        buf.clear_image_placements_by_number(1);
-        buf.clear_image_placements_by_z_index(0);
-        buf.clear_image_placements_in_column(0);
+        // None of these may panic or touch the compressed scrollback rows, so
+        // the compressed block stays resident.
+        buf.remove_placements_of_image(42);
+        for selector in [
+            PlacementSelector::VisibleOrBelow,
+            PlacementSelector::WithZ(0),
+            PlacementSelector::InColumn(0),
+            PlacementSelector::Image(42),
+        ] {
+            let _ = buf.remove_placements_matching(selector, VirtualPolicy::AlsoRemove);
+        }
 
         assert_eq!(
             buf.blocks.len(),
             1,
-            "image sweeps must not decompress/evict compressed rows"
+            "placement removal must not decompress/evict compressed rows"
         );
         for i in 0..visible_start {
             assert!(buf.rows[i].is_evicted(), "row {i} must stay evicted");

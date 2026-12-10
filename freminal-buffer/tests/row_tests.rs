@@ -8,6 +8,8 @@
 use freminal_buffer::cell::Cell;
 use freminal_buffer::response::InsertResponse;
 use freminal_buffer::row::Row;
+use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
+use freminal_common::buffer_states::cluster_table::ClusterTable;
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::tchar::TChar;
 
@@ -28,7 +30,7 @@ const fn ascii(c: char) -> TChar {
 // Test helper; not a #[test] fn, so clippy.toml's allow-*-in-tests does not cover it.
 #[allow(clippy::unwrap_used)]
 fn emoji(s: &str) -> TChar {
-    TChar::new_from_many_chars(s.as_bytes()).unwrap()
+    TChar::new_from_many_chars(s.as_bytes(), &mut ClusterTable::new()).unwrap()
 }
 
 //
@@ -109,8 +111,14 @@ fn insert_overflows_and_returns_leftover() {
                 &text[leftover_start..],
                 &[ascii('l'), ascii('l'), ascii('o')]
             );
-            assert_eq!(row.characters()[3], Cell::new(ascii('H'), tag()));
-            assert_eq!(row.characters()[4], Cell::new(ascii('e'), tag()));
+            assert_eq!(
+                row.characters()[3],
+                Cell::new(ascii('H'), tag(), CellWidth::Single, WidthSource::Natural)
+            );
+            assert_eq!(
+                row.characters()[4],
+                Cell::new(ascii('e'), tag(), CellWidth::Single, WidthSource::Natural)
+            );
         }
         InsertResponse::Consumed(_) => panic!("expected Leftover"),
     }
@@ -202,7 +210,10 @@ fn mixed_overflow_correct_terminal_semantics() {
     }
 
     let chars = row.characters();
-    assert_eq!(chars[2], Cell::new(ascii('A'), tag()));
+    assert_eq!(
+        chars[2],
+        Cell::new(ascii('A'), tag(), CellWidth::Single, WidthSource::Natural)
+    );
     assert!(chars[3].is_head()); // 🙂
     assert!(chars[4].is_continuation()); // 🙂
 }

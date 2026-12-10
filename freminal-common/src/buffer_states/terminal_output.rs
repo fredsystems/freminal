@@ -161,6 +161,14 @@ pub enum TerminalOutput {
     MemoryUnlock,
     DeviceControlString(Vec<u8>),
     ApplicationProgramCommand(Vec<u8>),
+    /// A kitty graphics APC (`ESC _ G ...`) was over the parser's size cap and
+    /// was dropped.
+    ///
+    /// Carries nothing from the dropped payload, which is never retained. It
+    /// is emitted at the position in the byte stream where the APC would have
+    /// been dispatched, so the handler can abandon a chunked transfer the
+    /// dropped chunk belonged to.
+    KittyGraphicsDropped,
     RequestDeviceNameAndVersion,
     RequestSecondaryDeviceAttributes {
         param: usize,
@@ -326,6 +334,7 @@ impl std::fmt::Display for TerminalOutput {
                     String::from_utf8_lossy(data)
                 )
             }
+            Self::KittyGraphicsDropped => write!(f, "KittyGraphicsDropped"),
             Self::RequestDeviceNameAndVersion => write!(f, "RequestDeviceNameAndVersion"),
             Self::RequestSecondaryDeviceAttributes { param } => {
                 write!(f, "RequestSecondaryDeviceAttributes({param})")
@@ -413,6 +422,14 @@ mod tests {
         let s = TerminalOutput::ApplicationProgramCommand(data).to_string();
         assert!(s.contains("ApplicationProgramCommand"), "got: {s}");
         assert!(s.contains("cmd"), "got: {s}");
+    }
+
+    #[test]
+    fn display_kitty_graphics_dropped_carries_no_payload() {
+        assert_eq!(
+            TerminalOutput::KittyGraphicsDropped.to_string(),
+            "KittyGraphicsDropped"
+        );
     }
 
     #[test]

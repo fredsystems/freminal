@@ -18,7 +18,10 @@ use arc_swap::ArcSwap;
 use crossbeam_channel::{Receiver, RecvError, Sender, TryRecvError, unbounded};
 use freminal_common::args::Args;
 use freminal_common::buffer_states::command_block::CommandBlock;
+use freminal_common::buffer_states::modes::sync_updates::SynchronizedUpdates;
 use freminal_common::buffer_states::modes::theme::Theming;
+use freminal_common::buffer_states::progress::ProgressReport;
+use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 use freminal_common::config::ShellIntegrationConfig;
 use freminal_common::pty_write::FreminalTerminalSize;
@@ -26,7 +29,8 @@ use freminal_common::send_or_log;
 use freminal_common::term_name::TermName;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::{
-    InputEvent, PaneSpawnEnv, PtyRead, SearchCorpus, SudoTerminfo, TermProgramEnv, WindowCommand,
+    ChildExitStatus, InputEvent, PaneProgram, PaneSpawnEnv, PtyRead, SearchCorpus, SudoTerminfo,
+    TermProgramEnv, WindowCommand,
 };
 use freminal_terminal_emulator::recording::{
     EventPayload, PtyEchoState, RecordingSwap, redact_input_for_echo,
@@ -34,6 +38,10 @@ use freminal_terminal_emulator::recording::{
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_terminal_emulator::terminal_handler::TerminalHandler;
 use freminal_windowing::{RepaintProxy, WindowId};
+
+use super::pane_exit::{HELD_STATUS_WAIT, PaneDeath, PaneExitPolicy, held_exit_bytes};
+use super::pane_spawn_site::PaneSpawnChoice;
+use super::pane_visibility::{PaneVisibility, PaneVisibilityHandle};
 
 /// Ask the system allocator to release free heap pages back to the OS.
 ///
@@ -124,28 +132,52 @@ pub(crate) fn forward_command_events(
 /// while bounding worst-case input-handling latency to one batch of parses.
 const MAX_PTY_READ_BATCH: usize = 64;
 
+/// The channel carrying `ExtractSelection` replies to the GUI.
+///
+/// Unbounded on purpose. The PTY thread answers every request, in order, and
+/// the GUI tells the replies of abandoned requests apart from the current one
+/// by counting them (see `panes::copy_request`), which only works if no reply
+/// is ever dropped. A bounded channel would force a choice between blocking
+/// the PTY thread when it is full and dropping a reply, and the PTY thread
+/// must never block on the GUI. The queue length is bounded by the number of
+/// copy requests the user has made, and the GUI empties it on every frame its
+/// pane is shown.
+fn clipboard_channel() -> (
+    crossbeam_channel::Sender<String>,
+    crossbeam_channel::Receiver<String>,
+) {
+    unbounded::<String>()
+}
+
+/// Send an `ExtractSelection` reply to the GUI. Never blocks (the channel is
+/// unbounded). A send error means the GUI dropped the pane, in which case
+/// nobody wants the text.
+fn send_clipboard_reply(clipboard_tx: &crossbeam_channel::Sender<String>, text: String) {
+    let _ = clipboard_tx.send(text);
+}
+
 /// Outcome of processing one [`InputEvent`] on the PTY consumer thread.
 /// Distinguishes "this input changed something the GUI must render"
 /// ([`InputOutcome::Repaint`]) from "this input changed nothing visible"
-/// ([`InputOutcome::NoRepaint`] — a pure child-fd write, or a read-only request
-/// whose response the GUI consumes synchronously on a side channel), so the
-/// trailing `post_event` can skip the wasteful GUI wake-up for the latter.
+/// ([`InputOutcome::NoRepaint`] — a pure child-fd write or a handler-only
+/// update), so the trailing `post_event` can skip the wasteful GUI wake-up for
+/// the latter.
 /// [`InputOutcome::Closed`] means the input channel dropped (pane teardown).
 ///
 /// Classification (verified by review):
 ///
 /// - `NoRepaint`: `Key`, `FocusChange` (child-fd writes only, no emulator state
 ///   change — the echo arrives later via `pty_read_rx`, which requests its own
-///   repaint); `ExtractSelection` (read-only; the GUI blocks on `clipboard_rx`
-///   in the SAME frame, so no future wake is needed); `HostCapabilitiesChange`
-///   (updates a handler field no snapshot carries); `Reply` (a GUI-originated
-///   reply serialised to the child fd; no emulator state change).
+///   repaint); `HostCapabilitiesChange` (updates a handler field no snapshot
+///   carries); `Reply` (a GUI-originated reply serialised to the child fd; no
+///   emulator state change); `ReflowApplied` (prunes the reflow log, which
+///   nothing on screen depends on).
 /// - `Repaint`: `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ThemeModeUpdate`, `ClearScrollback` (all mutate
-///   snapshot-visible state), and `RequestSearchBuffer` (read-only, but the GUI
-///   POLLS `search_buffer_rx` on a LATER frame, so it needs a guaranteed wake or
-///   the result can stall while the terminal is idle and the cursor-blink wake
-///   is suppressed).
+///   snapshot-visible state), and `RequestSearchBuffer` / `ExtractSelection`
+///   (read-only, but the GUI POLLS `search_buffer_rx` / `clipboard_rx` on a
+///   LATER frame, so each needs a guaranteed wake or the result can stall while
+///   the terminal is idle and the cursor-blink wake is suppressed).
 enum InputOutcome {
     Repaint,
     NoRepaint,
@@ -167,37 +199,405 @@ enum InputOutcome {
 /// - `Key` / `FocusChange`: pure child-fd writes; they mutate no emulator
 ///   state. The visible change (the echo) arrives later via `pty_read_rx`,
 ///   which requests its own repaint.
-/// - `ExtractSelection`: read-only; the result is delivered on `clipboard_tx`
-///   and the GUI consumes it with a BLOCKING `clipboard_rx.recv_timeout` in the
-///   SAME frame that requested it, so no future wake is needed.
 /// - `HostCapabilitiesChange`: updates a handler field that no snapshot
 ///   carries; it only changes how later protocol queries are answered.
 /// - `Reply`: a GUI-originated reply written to the child fd; no emulator
 ///   state change, nothing for the GUI to render.
+/// - `ReflowApplied`: prunes the reflow log, which no pixel depends on; the
+///   GUI has already applied what it acknowledges.
 ///
 /// `true` (repaint needed):
 /// - `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ThemeModeUpdate`, `ClearScrollback`: all mutate
 ///   snapshot-visible state.
-/// - `RequestSearchBuffer`: read-only, BUT the GUI POLLS `search_buffer_rx` on
-///   a LATER frame (not a blocking recv), so it needs a guaranteed wake or the
-///   result can stall while the terminal is idle and the cursor-blink wake is
-///   suppressed.
+/// - `RequestSearchBuffer` / `ExtractSelection`: read-only, BUT the GUI POLLS
+///   `search_buffer_rx` / `clipboard_rx` on a LATER frame (never a blocking
+///   recv), so each needs a guaranteed wake or the result can stall while the
+///   terminal is idle and the cursor-blink wake is suppressed. For
+///   `ExtractSelection` the wake is sent after the reply, so the frame it
+///   causes finds the reply waiting.
 const fn input_event_needs_repaint(event: &InputEvent) -> bool {
     match event {
         InputEvent::Key(_)
         | InputEvent::FocusChange(_)
-        | InputEvent::ExtractSelection { .. }
         | InputEvent::HostCapabilitiesChange(_)
-        | InputEvent::Reply(_) => false,
+        | InputEvent::Reply(_)
+        | InputEvent::ReflowApplied(_) => false,
         InputEvent::Resize(..)
         | InputEvent::ScrollOffset { .. }
         | InputEvent::ThemeChange(_)
         | InputEvent::ThemeModeUpdate(..)
         | InputEvent::RequestSearchBuffer
+        | InputEvent::ExtractSelection { .. }
         | InputEvent::AutoDetectUrls(_)
         | InputEvent::ClearScrollback
         | InputEvent::CursorConfigChange(_) => true,
+    }
+}
+
+/// Whether the PTY consumer thread asks the GUI to wake after publishing a
+/// snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepaintRequest {
+    /// Wake the GUI: what the snapshot carries needs rendering.
+    Requested,
+    /// Publish the snapshot but do not wake the GUI.
+    NotRequested,
+    /// The snapshot was published because the child produced output. Wake the
+    /// GUI unless the pane is not on screen and nothing else needs a frame
+    /// (see [`resolve_pty_output_wake`]).
+    PtyOutput,
+}
+
+/// What caused the trailing publish at the bottom of the consumer loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublishCause {
+    /// Output from the child arrived on the PTY read channel.
+    PtyRead,
+    /// A GUI input event was handled and classified as needing a repaint
+    /// (a resize answer is one).
+    Input,
+}
+
+/// The wake the trailing publish asks for, by what caused it.
+///
+/// Only plain PTY output may be dropped for a pane that is not on screen. An
+/// input event that needs a repaint keeps its wake whatever the pane's
+/// visibility: a resize answer for a hidden tab's sizing, a search or copy
+/// reply the GUI polls for.
+const fn trailing_repaint_request(cause: PublishCause) -> RepaintRequest {
+    match cause {
+        PublishCause::PtyRead => RepaintRequest::PtyOutput,
+        PublishCause::Input => RepaintRequest::Requested,
+    }
+}
+
+/// Whether the drains of one publish found window commands or finished-command
+/// events, which the GUI only handles in a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrainedOutput {
+    /// At least one window command or command event was drained.
+    Produced,
+    /// Neither was drained.
+    Absent,
+}
+
+/// Whether the child's echo state differs from the one seen at the previous
+/// PTY-output publish. The tab bar draws a lock for each tab's pane from the
+/// live echo flag, so a change has to reach a frame even for a hidden pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EchoTransition {
+    /// Echo went on or off since the previous PTY-output publish.
+    Changed,
+    /// Echo is as it was.
+    Unchanged,
+}
+
+impl EchoTransition {
+    fn between(previous: PtyEchoState, current: PtyEchoState) -> Self {
+        if previous == current {
+            Self::Unchanged
+        } else {
+            Self::Changed
+        }
+    }
+}
+
+/// Resolve a [`RepaintRequest::PtyOutput`] into a definite request. Every other
+/// request is returned as it is, so a caller that asked for a wake keeps it
+/// whatever the pane's visibility.
+///
+/// A pane in a background tab is not drawn, so a frame woken only by its plain
+/// output runs the whole egui pass and presents nothing. Output is therefore
+/// not woken for when the pane is [`PaneVisibility::Hidden`] and the publish
+/// also drained no window commands or events and saw no echo change. The
+/// snapshot is stored either way, so the frame that shows the pane later loads
+/// the latest one. Time-driven snapshot changes are not decided here:
+/// [`effective_repaint_request`] runs first and turns them into a definite
+/// request, which this function leaves alone.
+const fn resolve_pty_output_wake(
+    requested: RepaintRequest,
+    visibility: PaneVisibility,
+    drained: DrainedOutput,
+    echo: EchoTransition,
+) -> RepaintRequest {
+    match requested {
+        RepaintRequest::PtyOutput => match (visibility, drained, echo) {
+            (PaneVisibility::Hidden, DrainedOutput::Absent, EchoTransition::Unchanged) => {
+                RepaintRequest::NotRequested
+            }
+            _ => RepaintRequest::Requested,
+        },
+        RepaintRequest::Requested => RepaintRequest::Requested,
+        RepaintRequest::NotRequested => RepaintRequest::NotRequested,
+    }
+}
+
+/// Display-affecting state that changes with the passage of time rather than
+/// in response to input: `?2026` synchronized updates auto-resume after their
+/// timeout, and an OSC 9;4 progress report expires when it goes stale. Both are
+/// applied inside `build_snapshot`, so a snapshot built for any event can change
+/// what the GUI draws even when the event itself changed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TimeDrivenState {
+    synchronized_updates: SynchronizedUpdates,
+    progress: ProgressReport,
+}
+
+impl TimeDrivenState {
+    /// Read the time-driven state without mutating the emulator.
+    fn capture(emulator: &TerminalEmulator) -> Self {
+        Self {
+            synchronized_updates: emulator.internal.modes.synchronized_updates.clone(),
+            progress: emulator.internal.handler.progress(),
+        }
+    }
+}
+
+/// The wake decision for a snapshot build: a caller that asked for no wake still
+/// gets one if the build changed time-driven state (`before` differs from
+/// `after`), because the GUI would otherwise keep showing the old frame until
+/// unrelated activity. A caller that asked for a wake always gets it.
+///
+/// A [`RepaintRequest::PtyOutput`] that the build did not upgrade stays
+/// `PtyOutput`: it is still conditional on the pane's visibility, which is read
+/// only after the snapshot is stored (see [`publish_then_resolve_wake`]).
+fn effective_repaint_request(
+    requested: RepaintRequest,
+    before: &TimeDrivenState,
+    after: &TimeDrivenState,
+) -> RepaintRequest {
+    match requested {
+        RepaintRequest::Requested => RepaintRequest::Requested,
+        RepaintRequest::PtyOutput | RepaintRequest::NotRequested if before != after => {
+            RepaintRequest::Requested
+        }
+        RepaintRequest::PtyOutput => RepaintRequest::PtyOutput,
+        RepaintRequest::NotRequested => RepaintRequest::NotRequested,
+    }
+}
+
+/// What the consumer thread reads to resolve a [`RepaintRequest::PtyOutput`]:
+/// the pane's visibility and its echo flag, with the echo state seen by the
+/// previous PTY-output publish.
+struct PtyOutputWake {
+    visibility: PaneVisibilityHandle,
+    echo_off: Arc<AtomicBool>,
+    last_echo: std::cell::Cell<PtyEchoState>,
+}
+
+impl PtyOutputWake {
+    fn new(visibility: PaneVisibilityHandle, echo_off: Arc<AtomicBool>) -> Self {
+        let last_echo = std::cell::Cell::new(PtyEchoState::from_echo_off_flag(&echo_off));
+        Self {
+            visibility,
+            echo_off,
+            last_echo,
+        }
+    }
+
+    /// Resolve `requested`. The echo state is recorded only when a PTY-output
+    /// wake is being decided, so a change seen by a publish that decides no
+    /// wake (a key echo, a child exit) is still seen by the next one.
+    ///
+    /// A publish whose build upgraded the request to `Requested` (a time-driven
+    /// change) arrives here as `Requested`, so it skips the echo update too. The
+    /// cost is at most one spurious wake at the next PTY-output publish, which
+    /// then reports an echo change that the upgraded wake already delivered; a
+    /// change is never lost.
+    fn resolve(&self, requested: RepaintRequest, drained: DrainedOutput) -> RepaintRequest {
+        if requested != RepaintRequest::PtyOutput {
+            return requested;
+        }
+        let now = PtyEchoState::from_echo_off_flag(&self.echo_off);
+        let echo = EchoTransition::between(self.last_echo.replace(now), now);
+        resolve_pty_output_wake(requested, self.visibility.get(), drained, echo)
+    }
+}
+
+/// Build a snapshot, publish it, and return the wake the publish asks for (see
+/// [`effective_repaint_request`]). A [`RepaintRequest::PtyOutput`] comes back
+/// unresolved unless the build upgraded it; resolve it with
+/// [`publish_then_resolve_wake`], never before the snapshot is stored.
+fn publish_snapshot(
+    emulator: &mut TerminalEmulator,
+    arc_swap: &ArcSwap<TerminalSnapshot>,
+    requested: RepaintRequest,
+) -> RepaintRequest {
+    let before = TimeDrivenState::capture(emulator);
+    let snap = emulator.build_snapshot();
+    arc_swap.store(Arc::new(snap));
+    effective_repaint_request(requested, &before, &TimeDrivenState::capture(emulator))
+}
+
+/// Publish the snapshot, then let `resolve` settle any conditional wake.
+///
+/// The order is the consumer's half of the handshake described in
+/// [`super::pane_visibility`]: `resolve` reads the pane's visibility, and it
+/// must do so after the new snapshot is stored. Read first, a pane that is
+/// `Hidden` at the read but shown by a frame that loads the old snapshot just
+/// before the store would keep the old content with no wake pending.
+///
+/// Only a [`RepaintRequest::PtyOutput`] is conditional. A definite request, and
+/// one the build itself upgraded (synchronized-update resume, progress expiry),
+/// reaches `resolve` as `Requested` and keeps its wake.
+fn publish_then_resolve_wake(
+    emulator: &mut TerminalEmulator,
+    arc_swap: &ArcSwap<TerminalSnapshot>,
+    requested: RepaintRequest,
+    resolve: impl FnOnce(RepaintRequest) -> RepaintRequest,
+) -> RepaintRequest {
+    resolve(publish_snapshot(emulator, arc_swap, requested))
+}
+
+/// Whether the scrollback compaction/compression backlog still has work, which
+/// decides if the idle arm re-arms at the compaction cadence or may disarm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompactionBacklog {
+    Pending,
+    Drained,
+}
+
+/// How long the PTY consumer's idle arm should sleep before its next wake, or
+/// `None` to disarm it entirely (zero idle wakes).
+///
+/// The wake is the earliest of the compaction cadence (only while a backlog
+/// remains) and the exact remaining time of each pending time-driven deadline:
+/// OSC 9;4 progress staleness and the `?2026` synchronized-update timeout.
+/// `None` for a deadline means "nothing pending", never "fire now".
+fn idle_wake_delay(
+    backlog: CompactionBacklog,
+    compaction_interval: std::time::Duration,
+    progress_deadline: Option<std::time::Duration>,
+    sync_deadline: Option<std::time::Duration>,
+) -> Option<std::time::Duration> {
+    let time_driven = match (progress_deadline, sync_deadline) {
+        (Some(progress), Some(sync)) => Some(progress.min(sync)),
+        (progress, sync) => progress.or(sync),
+    };
+    match backlog {
+        CompactionBacklog::Pending => Some(time_driven.map_or(compaction_interval, |deadline| {
+            deadline.min(compaction_interval)
+        })),
+        CompactionBacklog::Drained => time_driven,
+    }
+}
+
+/// The idle-arm timer for the emulator's current state: [`idle_wake_delay`]
+/// applied to the live progress and synchronized-update deadlines.
+fn idle_deadline_for(
+    emulator: &TerminalEmulator,
+    backlog: CompactionBacklog,
+    compaction_interval: std::time::Duration,
+) -> Receiver<std::time::Instant> {
+    idle_wake_delay(
+        backlog,
+        compaction_interval,
+        emulator.internal.handler.time_until_progress_stale(),
+        emulator.time_until_sync_updates_timeout(),
+    )
+    .map_or_else(crossbeam_channel::never, crossbeam_channel::after)
+}
+
+/// What an input event did to the scrollback rows the idle tick maintains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrollbackTouch {
+    /// The event neither changed nor read any scrollback row.
+    Untouched,
+    /// The event resized the window or erased the scrollback. A resize can
+    /// rebuild every scrollback row as uncompacted (a reflow) and moves the
+    /// first visible row backwards when the window grows, so it is never
+    /// judged by the scrollback extent alone.
+    Reshaped,
+    /// The event read scrollback rows. A read decompacts rows and warms the
+    /// per-row caches that the idle tick releases again.
+    Read,
+}
+
+/// How an input event touches scrollback, for [`IdleTickArming::after_event`].
+///
+/// Total (no wildcard arm), so a future `InputEvent` variant forces an
+/// explicit decision here.
+const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
+    match event {
+        InputEvent::Key(_)
+        | InputEvent::FocusChange(_)
+        | InputEvent::HostCapabilitiesChange(_)
+        | InputEvent::Reply(_)
+        | InputEvent::ReflowApplied(_)
+        | InputEvent::ThemeChange(_)
+        | InputEvent::ThemeModeUpdate(..)
+        | InputEvent::AutoDetectUrls(_)
+        | InputEvent::CursorConfigChange(_) => ScrollbackTouch::Untouched,
+        InputEvent::Resize(..) | InputEvent::ClearScrollback => ScrollbackTouch::Reshaped,
+        InputEvent::ScrollOffset { .. }
+        | InputEvent::RequestSearchBuffer
+        | InputEvent::ExtractSelection { .. } => ScrollbackTouch::Read,
+    }
+}
+
+/// Decides, after each event, whether the idle compaction tick is armed.
+///
+/// The tick only has work when scrollback rows exist that are not yet
+/// compacted or compressed, or when a read left caches to release. Re-arming it
+/// after every event cost a wake and two scans of the scrollback per update even
+/// when nothing had entered scrollback. The tick is armed when any of these
+/// holds, and stays armed until a tick finds nothing to do:
+///
+/// - the last tick left a backlog;
+/// - the scrollback extent changed: rows left the visible window, were
+///   evicted or erased, or the active screen switched;
+/// - the event resized the window, erased scrollback or read it
+///   ([`ScrollbackTouch`]).
+///
+/// Only a scroll offset change, a search-buffer request and a selection
+/// extraction count as reads of scrollback. A snapshot build while the view is
+/// scrolled back, and output that rewrites rows already in view, also read
+/// scrollback rows (decompacting them and warming their caches) but arm
+/// nothing. The cost is bounded by the window height: at most one window's
+/// worth of rows stays decompressed until something arms the tick again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IdleTickArming {
+    backlog: CompactionBacklog,
+    extent: Option<(RowNumber, RowNumber)>,
+}
+
+impl IdleTickArming {
+    /// Starts armed: nothing is known about the scrollback yet.
+    fn new(emulator: &TerminalEmulator) -> Self {
+        Self {
+            backlog: CompactionBacklog::Pending,
+            extent: emulator.internal.handler.buffer().scrollback_extent(),
+        }
+    }
+
+    /// The backlog to arm the idle tick with after `touch` and whatever the
+    /// emulator did with it. The extent is compared for inequality, not for
+    /// advance: it moves backwards when a taller window pulls rows back into
+    /// view.
+    fn after_event(
+        &mut self,
+        touch: ScrollbackTouch,
+        emulator: &TerminalEmulator,
+    ) -> CompactionBacklog {
+        let extent = emulator.internal.handler.buffer().scrollback_extent();
+        if touch != ScrollbackTouch::Untouched || extent != self.extent {
+            self.backlog = CompactionBacklog::Pending;
+        }
+        self.extent = extent;
+        self.backlog
+    }
+
+    /// Arm the tick regardless of what changed (a pane whose child ended).
+    fn force_pending(&mut self, emulator: &TerminalEmulator) -> CompactionBacklog {
+        self.extent = emulator.internal.handler.buffer().scrollback_extent();
+        self.backlog = CompactionBacklog::Pending;
+        self.backlog
+    }
+
+    /// Record what a tick left behind.
+    const fn ticked(&mut self, backlog: CompactionBacklog) {
+        self.backlog = backlog;
     }
 }
 
@@ -356,10 +756,11 @@ pub struct TabChannels {
 
     /// Signals that the PTY process has exited.
     ///
-    /// The PTY consumer thread sends `()` on this channel when the child
-    /// process exits or the PTY read channel closes.  The GUI polls this
-    /// to close the tab (or the whole app if it was the last tab).
-    pub pty_dead_rx: Receiver<()>,
+    /// The PTY consumer thread sends a [`PaneDeath`] on this channel when the
+    /// child process exits or the PTY read channel closes.  The GUI polls this
+    /// to close the pane ([`PaneDeath::Closed`]) or to keep it open showing
+    /// the child's last output ([`PaneDeath::Held`]).
+    pub pty_dead_rx: Receiver<PaneDeath>,
 
     /// Receiver for [`CommandFinishedEvent`]s produced by OSC 133 D markers.
     ///
@@ -390,6 +791,11 @@ pub struct TabChannels {
     /// window that is not redrawing).
     pub window_cmd_budget: WindowCommandBudget,
 
+    /// Whether this pane's tab is the one its window shows. The GUI writes it
+    /// each frame; the PTY consumer thread reads it to decide whether plain
+    /// output is worth a frame. See [`PaneVisibilityHandle`].
+    pub visibility: PaneVisibilityHandle,
+
     /// OS process ID of the PTY child shell.
     ///
     /// Used for CWD discovery via `crate::gui::platform::read_cwd` when
@@ -414,6 +820,40 @@ pub struct TabChannels {
     /// the right parser is selected.  `None` when a positional `command`
     /// was specified or when no shell could be resolved.
     pub shell_program: Option<std::path::PathBuf>,
+
+    /// The grid `(columns, rows)` the PTY and the terminal model were created
+    /// at.
+    ///
+    /// Both start at this grid, so it has in effect already been sent to the
+    /// pane.  [`crate::gui::panes::Pane::from_channels`] seeds the pane's
+    /// last-sent size from it, so a pane spawned at its real size is not sent a
+    /// redundant `Resize` (and the child no redundant `SIGWINCH`) on its first
+    /// frame.  `(0, 0)` means "nothing sent yet" and forces a resend.
+    pub spawn_grid: (usize, usize),
+
+    /// The pixel size `(width, height)` of one cell the pane was spawned at.
+    ///
+    /// The cell size the spawn was measured at, not a quotient of the PTY's
+    /// pixel size: it is the very value the frame loop compares against, so a
+    /// pane spawned at its real cell size is not sent a `Resize` for a rounding
+    /// difference. [`crate::gui::panes::Pane::from_channels`] seeds the pane's
+    /// last-sent cell size from it. `(0, 0)` when `spawn_grid` is `(0, 0)`.
+    pub spawn_cell_px: (usize, usize),
+}
+
+/// What a pane is spawned at: the size its child and model start with, and the
+/// cell pixel size that size was measured from.
+///
+/// The two travel together because the PTY size alone does not say what the
+/// cell size was (a pixel size is the grid at the cell size, and is `0` before
+/// the font is measured). The GUI measures the cell once per spawn and the
+/// frame loop compares against that same measurement.
+#[derive(Debug, Clone)]
+pub struct SpawnSize {
+    /// The size the child process and the terminal model start at.
+    pub terminal: FreminalTerminalSize,
+    /// The pixel size `(width, height)` of one cell the size was measured at.
+    pub cell_px: (usize, usize),
 }
 
 /// Most Report-class window commands that may be outstanding (sent by the PTY
@@ -702,10 +1142,14 @@ fn apply_initial_state(handler: &mut TerminalHandler, initial_state: PtyTabIniti
 
 /// Per-pane configuration forwarded to the PTY child process.
 ///
-/// Carries optional overrides from a layout file: shell binary, extra
-/// environment variables, and working directory.  All fields are `None`
-/// / empty when spawning a regular (non-layout) pane.
+/// Carries what the pane runs ([`PaneProgram`]) and optional overrides from a
+/// layout file: shell binary, extra environment variables, and working
+/// directory.  The overrides are `None` / empty when spawning a regular
+/// (non-layout) pane.
 pub struct PtyTabConfig<'a> {
+    /// What the child runs and what the pane does when it exits, chosen by
+    /// `pane_spawn_choice` for the site that spawns the pane.
+    pub spawn: PaneSpawnChoice<'a>,
     /// Working directory for the child process.
     pub cwd: Option<&'a Path>,
     /// Shell executable override (replaces the global `--shell` / default shell).
@@ -728,6 +1172,15 @@ pub struct PtyTabConfig<'a> {
     /// [`TermName::resolve`] (a `TERM` in `extra_env` wins over `[shell] term`).
     /// It is the child's `TERM` and what XTGETTCAP `TN` reports.
     pub term: TermName,
+}
+
+/// What the PTY consumer thread knows about its pane's child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChildLife {
+    /// The child may still read what is written to the PTY.
+    Running,
+    /// The child has ended (a held pane): writes to the PTY have no reader.
+    Ended,
 }
 
 /// Convert the `[shell_integration] set_term_program` TOML toggle into the typed
@@ -756,6 +1209,104 @@ pub(super) const fn sudo_terminfo_from_config(
     }
 }
 
+/// What each [`spawn_pty_tab`] call on the current thread was asked to run, for
+/// tests that drive a spawn entry point and check which spawn site it passed.
+///
+/// Compiled only for tests, and per thread, so tests running side by side do
+/// not see each other's spawns. [`spawn_pty_tab`] records its call before it
+/// starts anything, so a spawn that then fails is still recorded.
+#[cfg(test)]
+pub(super) mod spawn_recorder {
+    use std::cell::RefCell;
+
+    use freminal_terminal_emulator::io::PaneProgram;
+
+    use crate::gui::pane_exit::PaneExitPolicy;
+    use crate::gui::pane_spawn_site::PaneSpawnChoice;
+
+    /// What a recorded spawn ran: [`PaneProgram`] with its borrow replaced by
+    /// owned data.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(in crate::gui) enum RecordedProgram {
+        /// The user's shell.
+        Shell,
+        /// This program and its arguments.
+        Command(Vec<String>),
+    }
+
+    /// One recorded [`spawn_pty_tab`](super::spawn_pty_tab) call.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(in crate::gui) struct RecordedSpawn {
+        /// What the child ran.
+        pub program: RecordedProgram,
+        /// What the pane does when the child exits.
+        pub exit_policy: PaneExitPolicy,
+    }
+
+    thread_local! {
+        static SPAWNS: RefCell<Vec<RecordedSpawn>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Record the spawn choice of one [`spawn_pty_tab`](super::spawn_pty_tab) call.
+    pub(super) fn record(choice: &PaneSpawnChoice<'_>) {
+        let program = match choice.program {
+            PaneProgram::Shell => RecordedProgram::Shell,
+            PaneProgram::Command(argv) => RecordedProgram::Command(argv.to_vec()),
+        };
+        SPAWNS.with_borrow_mut(|spawns| {
+            spawns.push(RecordedSpawn {
+                program,
+                exit_policy: choice.exit_policy,
+            });
+        });
+    }
+
+    /// The spawns recorded on this thread since the last call, in order.
+    ///
+    /// Only the Unix tests read the record: they spawn a real shell.
+    #[cfg(unix)]
+    pub(in crate::gui) fn take() -> Vec<RecordedSpawn> {
+        SPAWNS.with_borrow_mut(std::mem::take)
+    }
+}
+
+/// The grid a freshly spawned pane reports as sent to its child, as columns
+/// then rows.
+///
+/// The model falls back to the default grid when either axis of the spawn size
+/// is zero, so nothing matching was sent to the child: that case reports
+/// `(0, 0)` ("nothing sent") rather than a half-real grid.
+const fn reported_spawn_grid(initial_size: &FreminalTerminalSize) -> (usize, usize) {
+    if initial_size.width == 0 || initial_size.height == 0 {
+        (0, 0)
+    } else {
+        (initial_size.width, initial_size.height)
+    }
+}
+
+/// The grid and the cell pixel size a freshly spawned pane reports as sent.
+///
+/// The cell size is the one the spawn was given. A zero axis means no grid was
+/// sent, so no cell size was sent either: both are `(0, 0)`, which forces the
+/// first frame to send them.
+const fn reported_spawn(spawn_size: &SpawnSize) -> ((usize, usize), (usize, usize)) {
+    let grid = reported_spawn_grid(&spawn_size.terminal);
+    if grid.0 == 0 {
+        ((0, 0), (0, 0))
+    } else {
+        (grid, spawn_size.cell_px)
+    }
+}
+
+/// The shell whose history seeds the command palette: an explicit
+/// `shell_override` wins, else `--shell`, else `$SHELL`.
+fn resolve_history_shell(args: &Args, shell_override: Option<&str>) -> Option<std::path::PathBuf> {
+    shell_override
+        .map(std::path::PathBuf::from)
+        .or_else(|| args.shell.as_deref().map(std::path::PathBuf::from))
+        .or_else(|| std::env::var_os("SHELL").map(std::path::PathBuf::from))
+}
+
 /// Spawn a new PTY-backed terminal and its consumer thread.
 ///
 /// Creates a `TerminalEmulator`, sets the given theme and initial cursor
@@ -774,15 +1325,19 @@ pub fn spawn_pty_tab(
     scrollback_limit: usize,
     initial_state: PtyTabInitialState,
     repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
-    initial_size: FreminalTerminalSize,
+    spawn_size: SpawnSize,
     tab_cfg: PtyTabConfig<'_>,
 ) -> Result<TabChannels> {
+    #[cfg(test)]
+    spawn_recorder::record(&tab_cfg.spawn);
+    let (spawn_grid, spawn_cell_px) = reported_spawn(&spawn_size);
     let (mut terminal, pty_read_rx) = TerminalEmulator::new(
         args,
         Some(scrollback_limit),
-        initial_size,
+        spawn_size.terminal,
         tab_cfg.recording_pane_id,
         PaneSpawnEnv {
+            program: tab_cfg.spawn.program,
             cwd: tab_cfg.cwd,
             extra_env: tab_cfg.extra_env,
             shell_override: tab_cfg.shell_override,
@@ -813,17 +1368,21 @@ pub fn spawn_pty_tab(
     let (input_tx, input_rx) = unbounded::<InputEvent>();
     let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
     let window_cmd_budget = WindowCommandBudget::default();
-    let (clipboard_tx, clipboard_rx) = crossbeam_channel::bounded::<String>(1);
+    let (clipboard_tx, clipboard_rx) = clipboard_channel();
     let (search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
-    let (pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded::<()>(1);
+    let (pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
     let (command_event_tx, command_event_rx) = unbounded::<CommandFinishedEvent>();
 
     let repaint_handle_pty = Arc::clone(repaint_handle);
+    // `Shown` until the GUI has placed the pane: waking as before is the safe
+    // answer. The first frame after the pane is added corrects a background
+    // tab's pane to `Hidden`.
+    let visibility = PaneVisibilityHandle::default();
 
     // Resolve the shell program (if any) and kick off the asynchronous
     // shell-history loader for the command-history palette.  Mirrors the resolution logic
     // in `freminal_terminal_emulator::io::pty::resolve_command`:
-    // explicit `--command` wins (no shell -> no history), else
+    // an explicit command wins (no shell -> no history), else
     // shell_override, else --shell, else `$SHELL`.  The loader thread
     // writes the parsed history into `history_seed` once; the slot is
     // empty until then and the palette degrades gracefully to
@@ -834,12 +1393,11 @@ pub fn spawn_pty_tab(
     // `OSC 1338`-supplied HISTFILE path (and pick the right parser).
     let history_seed: crate::gui::shell_history::SharedSeededHistory =
         crate::gui::shell_history::new_seeded_history();
-    let shell_program: Option<std::path::PathBuf> = if args.command.is_empty() {
-        let resolved_shell: Option<std::path::PathBuf> = tab_cfg
-            .shell_override
-            .map(std::path::PathBuf::from)
-            .or_else(|| args.shell.as_deref().map(std::path::PathBuf::from))
-            .or_else(|| std::env::var_os("SHELL").map(std::path::PathBuf::from));
+    let shell_program: Option<std::path::PathBuf> = if matches!(
+        tab_cfg.spawn.program,
+        PaneProgram::Shell | PaneProgram::Command([])
+    ) {
+        let resolved_shell = resolve_history_shell(args, tab_cfg.shell_override);
         if let Some(program) = resolved_shell.as_ref() {
             // Snapshot the parent process env once for the loader thread
             // so it sees the same HISTFILE / HOME / XDG_DATA_HOME freminal
@@ -852,6 +1410,7 @@ pub fn spawn_pty_tab(
                 program.clone(),
                 env_snapshot,
                 Arc::clone(&history_seed),
+                crate::gui::shell_history::repaint_wake(Arc::clone(repaint_handle)),
             );
         }
         resolved_shell
@@ -872,13 +1431,17 @@ pub fn spawn_pty_tab(
         pty_dead_tx,
         tab_cfg.recording_swap,
         tab_cfg.recording_pane_id,
+        tab_cfg.spawn.exit_policy,
         command_event_tx,
         reader_shutdown,
         Arc::clone(&echo_off),
         window_cmd_budget.clone(),
+        visibility.clone(),
     );
 
     Ok(TabChannels {
+        spawn_grid,
+        spawn_cell_px,
         arc_swap: arc_swap_gui,
         input_tx,
         window_cmd_rx,
@@ -887,6 +1450,7 @@ pub fn spawn_pty_tab(
         pty_dead_rx,
         echo_off,
         window_cmd_budget,
+        visibility,
         child_pid,
         command_event_rx,
         history_seed,
@@ -902,8 +1466,10 @@ pub fn spawn_pty_tab(
 /// - Publishes snapshots via `ArcSwap` after each batch
 /// - Sends window commands back to the GUI
 ///
-/// The thread exits when the input channel closes (GUI exited), the PTY
-/// read channel closes (shell exited), or the child-exit signal fires.
+/// The thread exits when the input channel closes (GUI exited).  For a pane
+/// that closes on exit it also exits when the PTY read channel closes (shell
+/// exited) or the child-exit signal fires; a held pane instead shows how the
+/// child ended and keeps serving input until the input channel closes.
 // Inherently large: the PTY consumer thread event loop. Each section handles a different
 // signal (PTY read, GUI input, child exit) and must remain together for clarity.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
@@ -914,16 +1480,18 @@ fn spawn_pty_consumer_thread(
     window_cmd_tx: Sender<WindowCommand>,
     clipboard_tx: Sender<String>,
     search_buffer_tx: Sender<SearchCorpus>,
-    child_exit_rx: Option<Receiver<()>>,
+    child_exit_rx: Option<Receiver<ChildExitStatus>>,
     arc_swap: Arc<ArcSwap<TerminalSnapshot>>,
     repaint_handle: Arc<OnceLock<(RepaintProxy, WindowId)>>,
-    pty_dead_tx: Sender<()>,
+    pty_dead_tx: Sender<PaneDeath>,
     recording_swap: RecordingSwap,
     recording_pane_id: u32,
+    exit_policy: PaneExitPolicy,
     command_event_tx: Sender<CommandFinishedEvent>,
     reader_shutdown: Arc<AtomicBool>,
     echo_off: Arc<AtomicBool>,
     window_cmd_budget: WindowCommandBudget,
+    visibility: PaneVisibilityHandle,
 ) {
     let thread_name = format!("freminal-pty-consumer-{recording_pane_id}");
     if let Err(e) = std::thread::Builder::new()
@@ -1013,7 +1581,13 @@ fn spawn_pty_consumer_thread(
 
             let mut emulator = terminal;
 
-            let child_exit = child_exit_rx.unwrap_or_else(crossbeam_channel::never::<()>);
+            // Both are replaced by `never()` once a held pane's child has
+            // ended, so the loop keeps serving `input_rx` without spinning on
+            // exhausted channels.
+            let mut pty_read_rx = pty_read_rx;
+            let mut child_exit =
+                child_exit_rx.unwrap_or_else(crossbeam_channel::never::<ChildExitStatus>);
+            let mut child_life = ChildLife::Running;
 
             // Window commands dropped at their class cap; only
             // used to rate-limit the warning, one total per class.
@@ -1033,19 +1607,21 @@ fn spawn_pty_consumer_thread(
             // requests its own, necessary, repaint). Mirrors the existing
             // `idle_deadline` arm's "byte-identical snapshot -> no spurious wake"
             // discipline, applied per-`InputEvent`-variant.
+            let output_wake = PtyOutputWake::new(visibility, Arc::clone(&echo_off));
+
             let post_event = |emulator: &mut TerminalEmulator,
                               window_cmd_tx: &crossbeam_channel::Sender<WindowCommand>,
                               arc_swap: &ArcSwap<TerminalSnapshot>,
                               repaint_handle: &OnceLock<(RepaintProxy, WindowId)>,
-                              request_repaint: bool| {
+                              request_repaint: RepaintRequest| {
                 let cmds = std::mem::take(&mut emulator.internal.window_commands);
+                let had_commands = !cmds.is_empty();
                 for cmd in cmds {
                     let wc = match &cmd {
                             WindowManipulation::ReportWindowState
                             | WindowManipulation::ReportWindowPositionWholeWindow
                             | WindowManipulation::ReportWindowPositionTextArea
                             | WindowManipulation::ReportWindowSizeInPixels
-                            | WindowManipulation::ReportWindowTextAreaSizeInPixels
                             | WindowManipulation::ReportRootWindowSizeInPixels
                             | WindowManipulation::ReportIconLabel
                             | WindowManipulation::ReportTitle
@@ -1088,21 +1664,51 @@ fn spawn_pty_consumer_thread(
                 // handler and forward them to the GUI tagged with
                 // this pane's recording_pane_id.
                 let events = emulator.internal.handler.drain_command_events();
+                let drained = if had_commands || !events.is_empty() {
+                    DrainedOutput::Produced
+                } else {
+                    DrainedOutput::Absent
+                };
                 forward_command_events(events, recording_pane_id, &command_event_tx);
 
-                let snap = emulator.build_snapshot();
-                arc_swap.store(Arc::new(snap));
+                // A `NotRequested` caller is still woken when the build itself
+                // resumed synchronized updates or expired progress: those change
+                // what the GUI draws with no input to announce them. Only a
+                // PTY-output wake is conditional on the pane being on screen,
+                // and that is decided after the snapshot is stored, never
+                // before: see `publish_then_resolve_wake`.
+                let request_repaint =
+                    publish_then_resolve_wake(emulator, arc_swap, request_repaint, |published| {
+                        output_wake.resolve(published, drained)
+                    });
 
-                if request_repaint && let Some((proxy, wid)) = repaint_handle.get() {
-                    // 16ms == the 60fps frame budget and the same floor
-                    // enforced everywhere else. The previous
-                    // 8ms value bypassed that floor via the unclamped
-                    // `RequestRepaintAfter` proxy path, letting a bursty
-                    // PTY stream drive the GUI toward ~120fps. The event
-                    // loop now also clamps this path to 16ms, so this is
-                    // belt-and-braces: request the correct delay AND rely
-                    // on the floor as a backstop.
-                    proxy.request_repaint_after(*wid, std::time::Duration::from_millis(16));
+                if request_repaint == RepaintRequest::Requested
+                    && let Some((proxy, wid)) = repaint_handle.get()
+                {
+                    // A zero delay asks for the next frame. The windowing layer
+                    // paces it: it floors the wake to one refresh period of the
+                    // window's monitor, so a bursty PTY stream cannot drive
+                    // the GUI faster than the display refreshes, and it waits
+                    // a few milliseconds so the rest of a chunked update is
+                    // drawn by the same frame.
+                    proxy.request_repaint_after(*wid, std::time::Duration::ZERO);
+                }
+            };
+
+            // Helper closure: a held pane's child has ended.  Show how it
+            // ended, locally, publish that, and tell the GUI to keep the pane.
+            let hold_pane = |emulator: &mut TerminalEmulator, status: ChildExitStatus| {
+                emulator.handle_incoming_data(&held_exit_bytes(status));
+                post_event(
+                    emulator,
+                    &window_cmd_tx,
+                    &arc_swap,
+                    &repaint_handle,
+                    RepaintRequest::Requested,
+                );
+                let _ = pty_dead_tx.send(PaneDeath::Held);
+                if let Some((proxy, wid)) = repaint_handle.get() {
+                    proxy.request_repaint(*wid);
                 }
             };
 
@@ -1111,7 +1717,8 @@ fn spawn_pty_consumer_thread(
                 |emulator: &mut TerminalEmulator,
                  msg: std::result::Result<InputEvent, crossbeam_channel::RecvError>,
                  clipboard_tx: &crossbeam_channel::Sender<String>,
-                 search_buffer_tx: &crossbeam_channel::Sender<SearchCorpus>|
+                 search_buffer_tx: &crossbeam_channel::Sender<SearchCorpus>,
+                 child_life: ChildLife|
                  -> InputOutcome {
                     let Ok(event) = msg else {
                         info!("Input channel closed; consumer thread exiting");
@@ -1128,6 +1735,12 @@ fn spawn_pty_consumer_thread(
                     };
 
                     match event {
+                        // The child has ended: nothing reads these, and the
+                        // GUI already closes the pane on input meant for it,
+                        // so one that still arrives is dropped without a PTY
+                        // write or an error.
+                        InputEvent::Key(_) | InputEvent::Reply(_) | InputEvent::FocusChange(_)
+                            if child_life == ChildLife::Ended => {}
                         InputEvent::Resize(w, h, pw, ph) => {
                             // Only ever the last of a run of queued resizes
                             // (`coalesce_queued_resizes`), so the
@@ -1212,17 +1825,25 @@ fn spawn_pty_consumer_thread(
                             start_col,
                             end_row,
                             end_col,
-                            is_block,
+                            reflow,
+                            shape,
                         } => {
-                            // Read-only extraction; the result is sent on
-                            // `clipboard_tx` here and the GUI consumes it with a
-                            // BLOCKING `clipboard_rx.recv_timeout` in the SAME
-                            // frame that requested it, so no future GUI wake is
-                            // needed (NoRepaint).
-                            let text = emulator.extract_selection_text(
-                                start_row, start_col, end_row, end_col, is_block,
+                            // Read-only extraction. The reply is sent first, then
+                            // the trailing `post_event` wakes the GUI
+                            // (classified Repaint), so the frame that wake
+                            // causes finds the reply already waiting. The rows
+                            // are carried through any reflow that landed after
+                            // the GUI numbered them.
+                            let text = emulator.extract_selection_text_since(
+                                reflow, start_row, start_col, end_row, end_col, shape,
                             );
-                            let _ = clipboard_tx.send(text);
+                            send_clipboard_reply(clipboard_tx, text);
+                        }
+                        InputEvent::ReflowApplied(generation) => {
+                            // Emulator bookkeeping, not a child write, so it is
+                            // handled even once the child has ended (the guard
+                            // arm above names only the child-bound events).
+                            emulator.acknowledge_reflow(generation);
                         }
                         InputEvent::RequestSearchBuffer => {
                             // Read-only, BUT the GUI POLLS `search_buffer_rx` on a
@@ -1267,6 +1888,10 @@ fn spawn_pty_consumer_thread(
             // would just be re-faulted by the next slice) and never on a
             // trivial re-arm that did nothing.
             let mut work_since_trim = false;
+
+            // Whether the idle tick is armed after an event; see
+            // `IdleTickArming`.
+            let mut arming = IdleTickArming::new(&emulator);
 
             // An input event the resize-coalescing drain had to
             // take off `input_rx` to find the end of a run of queued
@@ -1320,20 +1945,47 @@ fn spawn_pty_consumer_thread(
                                     }
                                     emulator.handle_incoming_data(data);
                                 });
-                                idle_deadline = crossbeam_channel::after(IDLE_COMPACTION_INTERVAL);
+                                // The idle deadline is re-armed after the
+                                // trailing `post_event` at the bottom of the loop.
                                 None
                             } else {
-                                info!("PTY read channel closed; signaling tab death");
-                                post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, true);
-                                let _ = pty_dead_tx.send(());
-                                if let Some((proxy, wid)) = repaint_handle.get() {
-                                    proxy.request_repaint(*wid);
+                                match exit_policy {
+                                    PaneExitPolicy::Close => {
+                                        info!("PTY read channel closed; signaling tab death");
+                                        post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, RepaintRequest::Requested);
+                                        let _ = pty_dead_tx.send(PaneDeath::Closed);
+                                        if let Some((proxy, wid)) = repaint_handle.get() {
+                                            proxy.request_repaint(*wid);
+                                        }
+                                        return;
+                                    }
+                                    PaneExitPolicy::Hold => {
+                                        // A child that closed its end of the
+                                        // PTY but keeps running shows as
+                                        // `[process exited]` once the bounded
+                                        // wait passes, and its later status is
+                                        // discarded with the receiver below.
+                                        info!("PTY read channel closed; holding the pane");
+                                        let status = child_exit
+                                            .recv_timeout(HELD_STATUS_WAIT)
+                                            .unwrap_or(ChildExitStatus::Unknown);
+                                        hold_pane(&mut emulator, status);
+                                        pty_read_rx = crossbeam_channel::never::<PtyRead>();
+                                        child_exit = crossbeam_channel::never::<ChildExitStatus>();
+                                        child_life = ChildLife::Ended;
+                                        let backlog = arming.force_pending(&emulator);
+                                        idle_deadline = idle_deadline_for(
+                                            &emulator,
+                                            backlog,
+                                            IDLE_COMPACTION_INTERVAL,
+                                        );
+                                        continue;
+                                    }
                                 }
-                                return;
                             }
                         }
                         recv(input_rx) -> msg => Some(msg),
-                        recv(child_exit) -> _ => {
+                        recv(child_exit) -> status => {
                             info!("Child process exited; draining remaining PTY output");
                             let drain_deadline = std::time::Duration::from_millis(200);
                             while let Ok(read) = pty_read_rx.recv_timeout(drain_deadline) {
@@ -1342,13 +1994,34 @@ fn spawn_pty_consumer_thread(
                                 );
                             }
 
-                            info!("PTY drain complete; signaling tab death");
-                            post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, true);
-                            let _ = pty_dead_tx.send(());
-                            if let Some((proxy, wid)) = repaint_handle.get() {
-                                proxy.request_repaint(*wid);
+                            match exit_policy {
+                                PaneExitPolicy::Close => {
+                                    info!("PTY drain complete; signaling tab death");
+                                    post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, RepaintRequest::Requested);
+                                    let _ = pty_dead_tx.send(PaneDeath::Closed);
+                                    if let Some((proxy, wid)) = repaint_handle.get() {
+                                        proxy.request_repaint(*wid);
+                                    }
+                                    return;
+                                }
+                                PaneExitPolicy::Hold => {
+                                    info!("PTY drain complete; holding the pane");
+                                    hold_pane(
+                                        &mut emulator,
+                                        status.unwrap_or(ChildExitStatus::Unknown),
+                                    );
+                                    pty_read_rx = crossbeam_channel::never::<PtyRead>();
+                                    child_exit = crossbeam_channel::never::<ChildExitStatus>();
+                                    child_life = ChildLife::Ended;
+                                    let backlog = arming.force_pending(&emulator);
+                                    idle_deadline = idle_deadline_for(
+                                        &emulator,
+                                        backlog,
+                                        IDLE_COMPACTION_INTERVAL,
+                                    );
+                                    continue;
+                                }
                             }
-                            return;
                         }
                         recv(idle_deadline) -> _ => {
                             // Snapshot content is byte-identical after compaction
@@ -1359,14 +2032,16 @@ fn spawn_pty_consumer_thread(
                             // idle/battery goal. `continue` at the bottom still
                             // skips the trailing unconditional `post_event` call.
                             //
-                            // A second, independent
-                            // reason for this arm to fire: OSC 9;4 progress
-                            // staleness expiry (below), which — unlike
-                            // compaction/compression — CAN change what the GUI
-                            // renders (the progress bar disappearing), so it is
-                            // allowed its own conditional `post_event` call
-                            // further down, gated on `progress_became_inactive`
-                            // so a tick that finds nothing stale stays silent.
+                            // Two further, independent reasons for this arm to
+                            // fire: OSC 9;4 progress staleness expiry and the
+                            // `?2026` synchronized-update timeout (both below),
+                            // which — unlike compaction/compression — CAN
+                            // change what the GUI renders (the progress bar
+                            // disappearing, drawing resuming), so they are
+                            // allowed their own conditional `post_event` call,
+                            // gated on `progress_became_inactive` /
+                            // `sync_timeout_due` so a tick that finds nothing
+                            // due stays silent.
                             //
                             // Compact first, compress second: a row must be
                             // compacted before it is a
@@ -1396,31 +2071,41 @@ fn spawn_pty_consumer_thread(
                             let progress_became_inactive = was_progress_active
                                 && !emulator.internal.handler.progress().is_active();
 
-                            // Exact remaining time until the (possibly
-                            // just-expired) progress report goes stale, or
-                            // `None` when no progress is active. `None` here
-                            // means "no progress deadline to race against" —
-                            // NOT "arm immediately" — so it must never be
-                            // treated as a zero duration below.
-                            let progress_deadline =
-                                emulator.internal.handler.time_until_progress_stale();
+                            // `?2026` synchronized updates: the 200 ms
+                            // auto-resume is applied only inside
+                            // `build_snapshot()`, so a program that set DontDraw
+                            // and went silent froze the display until unrelated
+                            // activity. `Some(ZERO)` means the deadline has
+                            // elapsed but no snapshot has applied it yet.
+                            let sync_timeout_due = emulator.time_until_sync_updates_timeout()
+                                == Some(std::time::Duration::ZERO);
 
-                            if compacted > 0 || compressed > 0 {
+                            if progress_became_inactive || sync_timeout_due {
+                                // The cases this arm publishes: staleness expiry
+                                // or the synchronized-update timeout actually
+                                // changes what the GUI would render (the
+                                // progress bar disappearing, drawing resuming),
+                                // so unlike the byte-identical
+                                // compaction/compression case this needs a real
+                                // snapshot + repaint, not a silent tick. Done
+                                // before re-arming so the deadlines below
+                                // reflect the post-resume state.
+                                post_event(
+                                    &mut emulator,
+                                    &window_cmd_tx,
+                                    &arc_swap,
+                                    &repaint_handle,
+                                    RepaintRequest::Requested,
+                                );
+                            }
+
+                            let backlog = if compacted > 0 || compressed > 0 {
                                 // More may remain — keep draining on the next
-                                // tick. If an active progress deadline falls
-                                // sooner than the next compaction slice, arm for
-                                // that instead so staleness expiry is not
-                                // delayed behind an ongoing drain; otherwise
-                                // (the common case, no active progress or a
-                                // deadline farther out than the next slice) arm
-                                // at the compaction cadence exactly as before.
+                                // tick (unless a time-driven deadline falls
+                                // sooner, so progress staleness and the sync
+                                // timeout are not delayed behind a drain).
                                 work_since_trim = true;
-                                idle_deadline = match progress_deadline {
-                                    Some(remaining) if remaining < IDLE_COMPACTION_INTERVAL => {
-                                        crossbeam_channel::after(remaining)
-                                    }
-                                    _ => crossbeam_channel::after(IDLE_COMPACTION_INTERVAL),
-                                };
+                                CompactionBacklog::Pending
                             } else {
                                 // Both backlogs fully drained. If we actually did
                                 // work since the last trim, release the freed
@@ -1434,41 +2119,30 @@ fn spawn_pty_consumer_thread(
                                     release_freed_heap();
                                     work_since_trim = false;
                                 }
-                                // Stay armed at the EXACT progress staleness
-                                // deadline while progress is still active —
-                                // `never()` would permanently disarm this arm
-                                // and a stale progress report on a truly idle
-                                // pane (no further compaction/compression work,
-                                // no PTY/GUI activity) would never be
-                                // re-checked, let alone expire. Once progress is
-                                // inactive (here or already, e.g. a normal
-                                // `s=0` clear), fall back to `never()` exactly
-                                // as before.
-                                idle_deadline = progress_deadline.map_or_else(
-                                    crossbeam_channel::never,
-                                    crossbeam_channel::after,
-                                );
-                            }
+                                CompactionBacklog::Drained
+                            };
 
-                            if progress_became_inactive {
-                                // The one case this arm publishes: staleness
-                                // expiry actually changed what the GUI would
-                                // render, so unlike the byte-identical
-                                // compaction/compression case this needs a real
-                                // snapshot + repaint, not a silent tick.
-                                post_event(
-                                    &mut emulator,
-                                    &window_cmd_tx,
-                                    &arc_swap,
-                                    &repaint_handle,
-                                    true,
-                                );
-                            }
+                            // Stay armed at the EXACT remaining time of each
+                            // pending time-driven deadline (progress staleness,
+                            // `?2026` timeout) — `never()` would permanently
+                            // disarm this arm and a stale report on a truly idle
+                            // pane (no compaction work, no PTY/GUI activity)
+                            // would never be re-checked. With nothing pending
+                            // and no backlog it is `never()`: zero idle wakes.
+                            arming.ticked(backlog);
+                            idle_deadline =
+                                idle_deadline_for(&emulator, backlog, IDLE_COMPACTION_INTERVAL);
                             continue;
                         }
                     }
                 };
 
+                let cause = if input_msg.is_some() {
+                    PublishCause::Input
+                } else {
+                    PublishCause::PtyRead
+                };
+                let mut touch = ScrollbackTouch::Untouched;
                 if let Some(msg) = input_msg {
                     // A resize superseded by a LATER queued resize
                     // is never applied — only the last of a run reaches the
@@ -1478,7 +2152,16 @@ fn spawn_pty_consumer_thread(
                     // resize, in its original order, through this same path.
                     let CoalescedInput { now, next } = coalesce_queued_resizes(msg, &input_rx);
                     carried_input = next;
-                    match handle_input(&mut emulator, now, &clipboard_tx, &search_buffer_tx) {
+                    touch = now
+                        .as_ref()
+                        .map_or(ScrollbackTouch::Untouched, input_event_scrollback_touch);
+                    match handle_input(
+                        &mut emulator,
+                        now,
+                        &clipboard_tx,
+                        &search_buffer_tx,
+                        child_life,
+                    ) {
                         InputOutcome::Closed => {
                             // The GUI dropped the pane's input channel — the
                             // pane/tab/window is being torn down while the
@@ -1494,37 +2177,48 @@ fn spawn_pty_consumer_thread(
                             // byte written to the child fd). Still fall through
                             // to `post_event` so any window-command/command-event
                             // drains and the snapshot store run — but tell it NOT
-                            // to request a GUI wake. `request_repaint =
-                            // false` below.
-                            idle_deadline =
-                                crossbeam_channel::after(IDLE_COMPACTION_INTERVAL);
+                            // to request a GUI wake — unless the build itself
+                            // resumed synchronized updates or expired progress,
+                            // which `post_event` detects and wakes for anyway.
                             post_event(
                                 &mut emulator,
                                 &window_cmd_tx,
                                 &arc_swap,
                                 &repaint_handle,
-                                false,
+                                RepaintRequest::NotRequested,
+                            );
+                            let backlog = arming.after_event(touch, &emulator);
+                            idle_deadline = idle_deadline_for(
+                                &emulator,
+                                backlog,
+                                IDLE_COMPACTION_INTERVAL,
                             );
                             continue;
                         }
                         InputOutcome::Repaint => {
-                            idle_deadline =
-                                crossbeam_channel::after(IDLE_COMPACTION_INTERVAL);
                             // Fall through to the trailing `post_event` (with
-                            // `request_repaint = true`).
+                            // `RepaintRequest::Requested`).
                         }
                     }
                 }
 
                 // Reached by the `pty_read_rx` arm (real screen change) and the
-                // `input_rx` `Repaint` arm — both genuinely need a GUI wake.
+                // `input_rx` `Repaint` arm. Both need a GUI wake, except plain
+                // output from a pane that is not on screen (see
+                // `resolve_pty_output_wake`).
                 post_event(
                     &mut emulator,
                     &window_cmd_tx,
                     &arc_swap,
                     &repaint_handle,
-                    true,
+                    trailing_repaint_request(cause),
                 );
+                // Re-armed AFTER the snapshot build: a `?2026` DontDraw clock
+                // starts inside `build_snapshot`, so its deadline is only
+                // knowable now.
+                let backlog = arming.after_event(touch, &emulator);
+                idle_deadline =
+                    idle_deadline_for(&emulator, backlog, IDLE_COMPACTION_INTERVAL);
             }
         })
     {
@@ -1535,6 +2229,7 @@ fn spawn_pty_consumer_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::buffer_states::progress::ProgressUpdate;
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::host_capabilities::{
         HostCapabilities, Osc99ActivationReport, Osc99AutoExpiry, Osc99BodySupport,
@@ -1542,7 +2237,8 @@ mod tests {
         Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
     };
     use freminal_common::pty_write::PtyWrite;
-    use freminal_terminal_emulator::io::{GuiReply, WindowStateReport};
+    use freminal_terminal_emulator::ReflowGeneration;
+    use freminal_terminal_emulator::io::{GuiReply, SelectionShape, WindowStateReport};
 
     /// Helper: build a fresh `CommandBlock` with the given fid.
     fn block_with_fid(fid: &str) -> CommandBlock {
@@ -1662,7 +2358,13 @@ mod tests {
             emu.handle_incoming_data(&read.buf[0..read.read_amount]);
         });
 
-        let text = emu.extract_selection_text(RowNumber::ZERO, 0, RowNumber::ZERO, 5, false);
+        let text = emu.extract_selection_text(
+            RowNumber::ZERO,
+            0,
+            RowNumber::ZERO,
+            5,
+            SelectionShape::Linear,
+        );
         assert!(
             text.contains("ABCDEF"),
             "batched chunks must be parsed in arrival order; got: {text:?}"
@@ -1812,18 +2514,10 @@ mod tests {
         use freminal_common::cursor::CursorVisualStyle;
         use freminal_common::themes::DRACULA;
 
-        // NoRepaint: pure child-fd writes (Key/FocusChange) and the
-        // synchronously-consumed ExtractSelection.
+        // NoRepaint: pure child-fd writes (Key/FocusChange).
         assert!(!input_event_needs_repaint(&InputEvent::Key(vec![b'a'])));
         assert!(!input_event_needs_repaint(&InputEvent::FocusChange(true)));
         assert!(!input_event_needs_repaint(&InputEvent::FocusChange(false)));
-        assert!(!input_event_needs_repaint(&InputEvent::ExtractSelection {
-            start_row: RowNumber::ZERO,
-            start_col: 0,
-            end_row: RowNumber::new(1),
-            end_col: 1,
-            is_block: false,
-        }));
         // HostCapabilitiesChange only updates a handler field no snapshot
         // carries.
         assert!(!input_event_needs_repaint(
@@ -1835,8 +2529,8 @@ mod tests {
         )));
 
         // Repaint: everything that mutates snapshot-visible state, plus
-        // RequestSearchBuffer (polled on a later frame -> needs a guaranteed
-        // wake).
+        // RequestSearchBuffer and ExtractSelection (their replies are polled
+        // on a later frame -> need a guaranteed wake).
         assert!(input_event_needs_repaint(&InputEvent::Resize(
             80, 24, 8, 16
         )));
@@ -1852,11 +2546,51 @@ mod tests {
             true,
         )));
         assert!(input_event_needs_repaint(&InputEvent::RequestSearchBuffer));
+        assert!(input_event_needs_repaint(&InputEvent::ExtractSelection {
+            start_row: RowNumber::ZERO,
+            start_col: 0,
+            end_row: RowNumber::new(1),
+            end_col: 1,
+            reflow: ReflowGeneration::ZERO,
+            shape: SelectionShape::Linear,
+        }));
+        // ReflowApplied only prunes the reflow log; nothing visible changes.
+        assert!(!input_event_needs_repaint(&InputEvent::ReflowApplied(
+            ReflowGeneration::ZERO.next()
+        )));
         assert!(input_event_needs_repaint(&InputEvent::AutoDetectUrls(true)));
         assert!(input_event_needs_repaint(&InputEvent::ClearScrollback));
         assert!(input_event_needs_repaint(&InputEvent::CursorConfigChange(
             CursorVisualStyle::VerticalLineCursorBlink,
         )));
+    }
+
+    /// The reply channel has no capacity limit, so replies sent while the GUI
+    /// is not receiving (a hidden pane, a stalled frame) never block the PTY
+    /// thread, and none is dropped: the GUI's request counting depends on
+    /// that. A bounded channel fails the capacity assertion at once instead of
+    /// hanging the send loop.
+    #[test]
+    fn clipboard_replies_never_block_the_pty_thread_or_get_dropped() {
+        let (tx, rx) = clipboard_channel();
+        assert_eq!(tx.capacity(), None, "the reply channel must be unbounded");
+
+        for i in 0..1_000 {
+            send_clipboard_reply(&tx, format!("reply {i}"));
+        }
+
+        let received: Vec<String> = rx.try_iter().collect();
+        assert_eq!(received.len(), 1_000);
+        assert_eq!(received.first().map(String::as_str), Some("reply 0"));
+        assert_eq!(received.last().map(String::as_str), Some("reply 999"));
+    }
+
+    /// A dropped receiver (pane teardown) makes the reply a silent no-op.
+    #[test]
+    fn clipboard_reply_to_a_dropped_receiver_is_ignored() {
+        let (tx, rx) = clipboard_channel();
+        drop(rx);
+        send_clipboard_reply(&tx, "orphan".to_owned());
     }
 
     // ---------------------------------------------------------------
@@ -2009,7 +2743,7 @@ mod tests {
         let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
         let (search_buffer_tx, _search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
-        let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<()>(1);
+        let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
         let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
 
         for event in events {
@@ -2030,10 +2764,12 @@ mod tests {
             pty_dead_tx,
             recording_swap,
             7,
+            PaneExitPolicy::Close,
             command_event_tx,
             Arc::new(AtomicBool::new(false)),
             echo_off,
             WindowCommandBudget::default(),
+            PaneVisibilityHandle::default(),
         );
 
         // The emulator owns every sender of `write_rx`, so the channel
@@ -2183,6 +2919,382 @@ mod tests {
                 .collect();
             assert_eq!(inputs, vec![(7, expected_recorded)], "echo_off={echo_off}");
         }
+    }
+
+    /// Every endpoint a test needs to drive a headless consumer thread through
+    /// a child exit.
+    struct ExitHarness {
+        input_tx: Sender<InputEvent>,
+        pty_read_tx: Sender<PtyRead>,
+        child_exit_tx: Sender<ChildExitStatus>,
+        arc_swap: Arc<ArcSwap<TerminalSnapshot>>,
+        pty_dead_rx: Receiver<PaneDeath>,
+        write_rx: Receiver<PtyWrite>,
+        visibility: PaneVisibilityHandle,
+    }
+
+    /// Start a headless consumer thread with a fake child-exit channel.
+    fn exit_harness(exit_policy: PaneExitPolicy) -> ExitHarness {
+        let (terminal, write_rx) = TerminalEmulator::new_headless(None);
+        let (pty_read_tx, pty_read_rx) = unbounded::<PtyRead>();
+        let (input_tx, input_rx) = unbounded::<InputEvent>();
+        let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
+        let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
+        let (search_buffer_tx, _search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+        let (pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
+        let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
+        let (child_exit_tx, child_exit_rx) = crossbeam_channel::bounded::<ChildExitStatus>(1);
+        let arc_swap = Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty()));
+        let visibility = PaneVisibilityHandle::default();
+
+        spawn_pty_consumer_thread(
+            terminal,
+            pty_read_rx,
+            input_rx,
+            window_cmd_tx,
+            clipboard_tx,
+            search_buffer_tx,
+            Some(child_exit_rx),
+            Arc::clone(&arc_swap),
+            Arc::new(OnceLock::new()),
+            pty_dead_tx,
+            freminal_terminal_emulator::recording::empty_recording_swap(),
+            7,
+            exit_policy,
+            command_event_tx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            WindowCommandBudget::default(),
+            visibility.clone(),
+        );
+
+        ExitHarness {
+            input_tx,
+            pty_read_tx,
+            child_exit_tx,
+            arc_swap,
+            pty_dead_rx,
+            write_rx,
+            visibility,
+        }
+    }
+
+    fn pty_read(text: &str) -> PtyRead {
+        PtyRead {
+            buf: text.as_bytes().to_vec(),
+            read_amount: text.len(),
+        }
+    }
+
+    /// The visible text of a snapshot: every ASCII glyph, in order, with row
+    /// breaks and padding dropped.
+    fn visible_text(snap: &TerminalSnapshot) -> String {
+        snap.visible_chars
+            .iter()
+            .filter_map(|c| match c {
+                freminal_common::buffer_states::tchar::TChar::Ascii(b) if *b != b' ' => {
+                    Some(char::from(*b))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// A key that reaches a held pane's PTY thread anyway (a running pane's
+    /// broadcast fan-out goes straight to `input_tx`) is dropped: nothing is
+    /// written to the PTY, the pane is not closed (no second death signal) and
+    /// the thread keeps serving the input behind it.
+    #[test]
+    fn a_key_arriving_on_a_held_pane_is_dropped_and_the_pane_stays_open() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+
+        h.input_tx
+            .send(InputEvent::Key(b"broadcast".to_vec()))
+            .unwrap();
+        h.input_tx.send(resize(90)).unwrap();
+        loop {
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Ok(PtyWrite::Resize(size)) => {
+                    assert_eq!(size.width, 90, "the thread kept serving input");
+                    break;
+                }
+                Ok(PtyWrite::ApplyPendingResize) => {}
+                other => panic!("the key must not reach the PTY: {other:?}"),
+            }
+        }
+        assert!(
+            h.pty_dead_rx.try_recv().is_err(),
+            "the pane is not closed by a dropped key"
+        );
+    }
+
+    /// Wait until the published snapshot satisfies `done`, returning it.
+    fn wait_for_snapshot(
+        h: &ExitHarness,
+        done: impl Fn(&TerminalSnapshot) -> bool,
+    ) -> Arc<TerminalSnapshot> {
+        let deadline = std::time::Instant::now() + EXIT_WAIT;
+        loop {
+            let snap = h.arc_swap.load_full();
+            if done(&snap) {
+                return snap;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the expected snapshot was never published"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Feed a line wider than 40 columns at 80 columns, then narrow the pane
+    /// to 40, and return the first snapshot published at 40 columns.
+    ///
+    /// Waiting for the final width, not merely for any reflow, matters: the
+    /// reflow from the first resize is published before the narrowing is
+    /// applied, and acknowledging that earlier generation would leave the later
+    /// one in the log. Nothing is sent after the narrowing, so the returned
+    /// snapshot's latest generation is the last the pane will ever have.
+    fn reflowed_snapshot(h: &ExitHarness) -> Arc<TerminalSnapshot> {
+        h.input_tx.send(resize(80)).unwrap();
+        h.pty_read_tx
+            .send(pty_read(&format!("{}\r\n", "x".repeat(60))))
+            .unwrap();
+        h.input_tx.send(resize(40)).unwrap();
+        wait_for_snapshot(h, |snap| {
+            snap.term_width == 40 && snap.reflow_latest > ReflowGeneration::ZERO
+        })
+    }
+
+    /// The GUI's acknowledgement reaches the emulator and the snapshot the
+    /// thread publishes next no longer carries the reflows it covers.
+    #[test]
+    fn reflow_applied_prunes_the_published_reflow_log() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        let reflowed = reflowed_snapshot(&h);
+        let latest = reflowed.reflow_latest;
+        assert!(
+            reflowed.reflow_log.is_some(),
+            "the reflow is in the log until it is acknowledged"
+        );
+
+        h.input_tx.send(InputEvent::ReflowApplied(latest)).unwrap();
+        let pruned = wait_for_snapshot(&h, |snap| snap.reflow_log.is_none());
+        assert_eq!(
+            pruned.reflow_latest, latest,
+            "acknowledging does not move the latest generation"
+        );
+    }
+
+    /// The acknowledgement is emulator bookkeeping, so a held pane (whose
+    /// child has ended) still applies it.
+    #[test]
+    fn reflow_applied_is_handled_after_the_child_has_ended() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        let reflowed = reflowed_snapshot(&h);
+        let latest = reflowed.reflow_latest;
+
+        h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+
+        h.input_tx.send(InputEvent::ReflowApplied(latest)).unwrap();
+        wait_for_snapshot(&h, |snap| snap.reflow_log.is_none());
+    }
+
+    /// A held pane drains the child's output, shows the status line in the
+    /// published snapshot, signals `Held`, drops input meant for the child
+    /// (nothing reaches the PTY, the status line included), keeps applying
+    /// resizes, and ends only when the input channel closes.
+    #[test]
+    fn held_pane_shows_the_status_line_and_keeps_serving_input() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        h.pty_read_tx.send(pty_read("hello")).unwrap();
+        h.child_exit_tx.send(ChildExitStatus::Exited(3)).unwrap();
+
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        let text = visible_text(&h.arc_swap.load());
+        assert!(text.contains("hello"), "the final output stays: {text}");
+        assert!(
+            text.contains("[processexitedwithstatus3]"),
+            "the status line is shown: {text}"
+        );
+
+        // Input meant for the child is dropped; the resize behind it is not.
+        h.input_tx.send(InputEvent::Key(b"x".to_vec())).unwrap();
+        h.input_tx
+            .send(InputEvent::Reply(GuiReply::WindowState(
+                WindowStateReport::Normal,
+            )))
+            .unwrap();
+        h.input_tx.send(InputEvent::FocusChange(true)).unwrap();
+        h.input_tx.send(resize(100)).unwrap();
+        loop {
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Ok(PtyWrite::Resize(size)) => {
+                    assert_eq!(size.width, 100);
+                    break;
+                }
+                Ok(PtyWrite::ApplyPendingResize) => {}
+                other => panic!("a held pane must write nothing but the resize: {other:?}"),
+            }
+        }
+
+        // No second death signal, and the thread ends with the input channel.
+        assert!(h.pty_dead_rx.try_recv().is_err());
+        drop(h.input_tx);
+        loop {
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    panic!("the held pane's thread must end when the input channel closes")
+                }
+                Ok(_) => {}
+            }
+        }
+    }
+
+    /// When the read channel closes before the child-exit message, the held
+    /// pane waits for the status instead of reporting it unknown.
+    #[test]
+    fn held_pane_waits_for_the_status_when_the_read_channel_closes_first() {
+        // Which branch this reaches is decided by timing: the 100 ms sleep
+        // makes the read-closed-first branch the likely one, but the thread
+        // may see the status first. The assertion holds on either branch (the
+        // line carries the real status, never "unknown"), so this pins the
+        // observable result and cannot flake.
+        let h = exit_harness(PaneExitPolicy::Hold);
+        h.pty_read_tx.send(pty_read("bye")).unwrap();
+        drop(h.pty_read_tx);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        h.child_exit_tx.send(ChildExitStatus::Exited(9)).unwrap();
+
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        let text = visible_text(&h.arc_swap.load());
+        assert!(text.contains("bye"), "{text}");
+        assert!(text.contains("[processexitedwithstatus9]"), "{text}");
+    }
+
+    /// With no status arriving, the held pane falls back to the unknown line
+    /// after its bounded wait.
+    #[test]
+    fn held_pane_without_a_status_shows_the_unknown_line() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        drop(h.pty_read_tx);
+
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        let text = visible_text(&h.arc_swap.load());
+        assert!(text.contains("[processexited]"), "{text}");
+        // Keeps the sender alive until here so the wait really timed out.
+        drop(h.child_exit_tx);
+    }
+
+    /// The status line is readable and dim whatever the program left behind:
+    /// reverse video, colour, concealed text, DEC special graphics designated
+    /// and shifted out, and a control sequence cut off in the middle.
+    #[test]
+    fn held_line_is_plain_dim_ascii_after_a_program_leaves_a_messy_state() {
+        use freminal_common::buffer_states::cursor::StateColors;
+        use freminal_common::buffer_states::fonts::{
+            BlinkState, FontDecorationFlags, FontDecorations, FontWeight,
+        };
+        use freminal_common::buffer_states::tchar::TChar;
+
+        let h = exit_harness(PaneExitPolicy::Hold);
+        // Reverse, red, concealed, DEC special graphics in G0 and G1 with G1
+        // shifted out (so letters would become line-drawing glyphs), a glyph,
+        // then the start of a CSI sequence that is never finished.
+        h.pty_read_tx
+            .send(pty_read("\x1b[7m\x1b[31m\x1b[8m\x1b(0\x1b)0\x0eqq\x1b[3"))
+            .unwrap();
+        h.child_exit_tx.send(ChildExitStatus::Exited(3)).unwrap();
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+
+        let snap = h.arc_swap.load();
+        let text = visible_text(&snap);
+        assert!(
+            text.ends_with("[processexitedwithstatus3]"),
+            "the line reads as plain ASCII: {text}"
+        );
+
+        let ascii = |c: &TChar, want: u8| matches!(c, TChar::Ascii(b) if *b == want);
+        let start = snap
+            .visible_chars
+            .iter()
+            .position(|c| ascii(c, b'['))
+            .expect("the status line is on screen");
+        let end = snap
+            .visible_chars
+            .iter()
+            .position(|c| ascii(c, b']'))
+            .expect("the status line is on screen");
+
+        let mut dim = FontDecorationFlags::empty();
+        dim.insert(FontDecorations::Faint);
+        for index in start..=end {
+            let tag = snap
+                .visible_tags
+                .iter()
+                .find(|t| t.start <= index && index < t.end)
+                .expect("every cell has a tag");
+            assert_eq!(tag.colors, StateColors::default(), "cell {index}");
+            assert_eq!(tag.font_weight, FontWeight::Normal, "cell {index}");
+            assert_eq!(tag.font_decorations, dim, "cell {index}: only dim");
+            assert_eq!(tag.blink, BlinkState::None, "cell {index}");
+        }
+    }
+
+    /// A signal death is shown with the signal's name.
+    #[cfg(unix)]
+    #[test]
+    fn held_pane_names_the_signal() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        h.child_exit_tx
+            .send(ChildExitStatus::Signalled(15))
+            .unwrap();
+
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        let text = visible_text(&h.arc_swap.load());
+        assert!(text.contains("[processexitedwithsignalSIGTERM]"), "{text}");
+    }
+
+    /// A `Close` pane behaves as before: `Closed` is signalled, the thread
+    /// ends without waiting for the input channel, and no status line is added.
+    #[test]
+    fn closing_pane_signals_closed_and_ends_on_child_exit() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        h.pty_read_tx.send(pty_read("hello")).unwrap();
+        h.child_exit_tx.send(ChildExitStatus::Exited(3)).unwrap();
+
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Closed));
+        let text = visible_text(&h.arc_swap.load());
+        assert!(text.contains("hello"), "{text}");
+        assert!(!text.contains("processexited"), "{text}");
+        // The thread ended with the input channel still open.
+        loop {
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    panic!("a closing pane's thread must end on child exit")
+                }
+                Ok(_) => {}
+            }
+        }
+        drop(h.input_tx);
+    }
+
+    /// Same, when the read channel closes first.
+    #[test]
+    fn closing_pane_signals_closed_when_the_read_channel_closes() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        drop(h.pty_read_tx);
+
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Closed));
+        drop(h.child_exit_tx);
+        drop(h.input_tx);
     }
 
     fn report_command() -> WindowCommand {
@@ -2434,7 +3546,7 @@ mod tests {
         let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
         let (search_buffer_tx, _search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
-        let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<()>(1);
+        let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
         let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
         let budget = WindowCommandBudget::default();
 
@@ -2451,10 +3563,12 @@ mod tests {
             pty_dead_tx,
             freminal_terminal_emulator::recording::empty_recording_swap(),
             7,
+            PaneExitPolicy::Close,
             command_event_tx,
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
             budget.clone(),
+            PaneVisibilityHandle::default(),
         );
 
         // DA1 is answered on the PTY thread itself, after everything above in
@@ -2500,8 +3614,9 @@ mod tests {
         const FLOOD: usize = 1000;
         const VIEWPORT: usize = 5;
 
-        // `CSI 14 t` is a Report; `CSI 22 ; 0 t` (title stack push) is Viewport.
-        let mut bytes = b"\x1b[14t".repeat(FLOOD);
+        // `CSI 14 ; 2 t` is a Report (the GUI answers the window size);
+        // `CSI 22 ; 0 t` (title stack push) is Viewport.
+        let mut bytes = b"\x1b[14;2t".repeat(FLOOD);
         bytes.extend(b"\x1b[22;0t".repeat(VIEWPORT));
         let (reports, viewport, budget) = flood_undrained_consumer(bytes);
 
@@ -2555,5 +3670,1088 @@ mod tests {
         );
         cfg.sudo_preserve_terminfo = false;
         assert_eq!(sudo_terminfo_from_config(&cfg), SudoTerminfo::Unchanged);
+    }
+
+    // ── time-driven wake decisions ────────────────────────────────────────
+
+    /// A `TimeDrivenState` with synchronized updates and progress as given.
+    fn time_state(
+        synchronized_updates: SynchronizedUpdates,
+        progress: ProgressUpdate,
+    ) -> TimeDrivenState {
+        let mut report = ProgressReport::default();
+        report.apply(progress);
+        TimeDrivenState {
+            synchronized_updates,
+            progress: report,
+        }
+    }
+
+    const MS_50: std::time::Duration = std::time::Duration::from_millis(50);
+    const MS_100: std::time::Duration = std::time::Duration::from_millis(100);
+    const MS_200: std::time::Duration = std::time::Duration::from_millis(200);
+    const SEC_15: std::time::Duration = std::time::Duration::from_secs(15);
+
+    #[test]
+    fn requested_repaint_is_never_downgraded() {
+        let state = time_state(SynchronizedUpdates::Draw, ProgressUpdate::Clear);
+        assert_eq!(
+            effective_repaint_request(RepaintRequest::Requested, &state, &state),
+            RepaintRequest::Requested,
+            "a caller that wants a wake keeps it even when nothing time-driven changed"
+        );
+    }
+
+    #[test]
+    fn no_repaint_stays_silent_when_nothing_time_driven_changed() {
+        let state = time_state(
+            SynchronizedUpdates::DontDraw,
+            ProgressUpdate::InProgress(40),
+        );
+        assert_eq!(
+            effective_repaint_request(RepaintRequest::NotRequested, &state, &state.clone()),
+            RepaintRequest::NotRequested
+        );
+    }
+
+    #[test]
+    fn no_repaint_wakes_when_the_build_resumed_synchronized_updates() {
+        let before = time_state(SynchronizedUpdates::DontDraw, ProgressUpdate::Clear);
+        let after = time_state(SynchronizedUpdates::Draw, ProgressUpdate::Clear);
+        assert_eq!(
+            effective_repaint_request(RepaintRequest::NotRequested, &before, &after),
+            RepaintRequest::Requested,
+            "resuming drawing changes what the GUI renders"
+        );
+    }
+
+    #[test]
+    fn no_repaint_wakes_when_the_build_expired_progress() {
+        let before = time_state(SynchronizedUpdates::Draw, ProgressUpdate::InProgress(70));
+        let after = time_state(SynchronizedUpdates::Draw, ProgressUpdate::Clear);
+        assert_eq!(
+            effective_repaint_request(RepaintRequest::NotRequested, &before, &after),
+            RepaintRequest::Requested,
+            "an expired progress bar changes what the GUI renders"
+        );
+    }
+
+    #[test]
+    fn publish_snapshot_stores_the_snapshot_and_stays_silent_when_unchanged() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[?2026h\x1b]9;4;1;40\x07hello");
+        let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
+
+        // Both time-driven states are fresh, so building another snapshot
+        // changes neither and a no-wake caller stays un-woken.
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(request, RepaintRequest::NotRequested);
+        assert!(
+            arc_swap.load().skip_draw,
+            "the published snapshot reflects the still-active synchronized update"
+        );
+
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::Requested);
+        assert_eq!(request, RepaintRequest::Requested);
+    }
+
+    #[test]
+    fn idle_wake_delay_disarms_with_nothing_pending() {
+        assert_eq!(
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None),
+            None,
+            "no backlog and no deadline must keep the idle arm disarmed"
+        );
+    }
+
+    #[test]
+    fn idle_wake_delay_uses_the_compaction_cadence_while_a_backlog_remains() {
+        assert_eq!(
+            idle_wake_delay(CompactionBacklog::Pending, MS_100, None, None),
+            Some(MS_100)
+        );
+        // Deadlines farther out than the next slice do not delay the drain.
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Pending,
+                MS_100,
+                Some(SEC_15),
+                Some(MS_200)
+            ),
+            Some(MS_100)
+        );
+    }
+
+    #[test]
+    fn idle_wake_delay_arms_for_the_sync_deadline_alone() {
+        assert_eq!(
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, Some(MS_50)),
+            Some(MS_50)
+        );
+    }
+
+    #[test]
+    fn idle_wake_delay_arms_for_the_progress_deadline_alone() {
+        assert_eq!(
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, Some(SEC_15), None),
+            Some(SEC_15)
+        );
+    }
+
+    #[test]
+    fn idle_wake_delay_picks_the_earlier_of_progress_and_sync() {
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                Some(SEC_15),
+                Some(MS_200)
+            ),
+            Some(MS_200),
+            "the sync timeout is sooner than progress staleness"
+        );
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                Some(MS_50),
+                Some(MS_200)
+            ),
+            Some(MS_50),
+            "progress staleness is sooner than the sync timeout"
+        );
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Pending,
+                MS_100,
+                Some(MS_200),
+                Some(MS_50)
+            ),
+            Some(MS_50),
+            "a deadline sooner than the compaction slice wins over the cadence"
+        );
+    }
+
+    #[test]
+    fn idle_wake_delay_passes_an_elapsed_deadline_through_as_zero() {
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                None,
+                Some(std::time::Duration::ZERO)
+            ),
+            Some(std::time::Duration::ZERO),
+            "an already-due sync timeout must fire immediately, not disarm"
+        );
+    }
+
+    #[test]
+    fn idle_deadline_for_is_disarmed_for_a_quiet_emulator() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.build_snapshot();
+        // `never()` has capacity 0; `after()` has capacity 1.
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            Some(0),
+            "a quiet drained pane must not wake at all"
+        );
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Pending, MS_100).capacity(),
+            Some(1),
+            "a pending backlog re-arms at the compaction cadence"
+        );
+    }
+
+    // ---------------------------------------------------------------
+    // Idle tick arming.
+    // ---------------------------------------------------------------
+
+    /// A 20x4 emulator whose idle tick has just run and found nothing to do.
+    fn settled_emulator() -> (
+        TerminalEmulator,
+        IdleTickArming,
+        crossbeam_channel::Receiver<PtyWrite>,
+    ) {
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(20, 4, 8, 16);
+        let _ = emu.build_snapshot();
+        let mut arming = IdleTickArming::new(&emu);
+        assert_eq!(arming.backlog, CompactionBacklog::Pending, "starts armed");
+        arming.ticked(CompactionBacklog::Drained);
+        (emu, arming, write_rx)
+    }
+
+    /// Feed `n` lines, enough to push the first of them into scrollback.
+    fn feed_lines(emu: &mut TerminalEmulator, n: usize) {
+        for i in 0..n {
+            emu.handle_incoming_data(format!("line {i}\r\n").as_bytes());
+        }
+    }
+
+    /// A PTY update: no input event, just output.
+    fn after_output(arming: &mut IdleTickArming, emu: &TerminalEmulator) -> CompactionBacklog {
+        arming.after_event(ScrollbackTouch::Untouched, emu)
+    }
+
+    /// Whether the idle arm would be armed at all with `backlog` for `emu`.
+    fn tick_is_armed(emu: &TerminalEmulator, backlog: CompactionBacklog) -> bool {
+        idle_deadline_for(emu, backlog, MS_100).capacity() == Some(1)
+    }
+
+    #[test]
+    fn an_update_that_does_not_scroll_leaves_the_tick_unarmed() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+
+        emu.handle_incoming_data(b"hi\r\nthere");
+        let backlog = after_output(&mut arming, &emu);
+        assert_eq!(backlog, CompactionBacklog::Drained);
+        assert!(!tick_is_armed(&emu, backlog));
+
+        // Rewriting the visible rows in place is still not scrolling.
+        emu.handle_incoming_data(b"\x1b[1;1Hrewritten\x1b[2;1H\x1b[K");
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Drained);
+    }
+
+    #[test]
+    fn a_steady_update_that_does_not_scroll_stays_unarmed_with_scrollback_present() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 12);
+        let _ = after_output(&mut arming, &emu);
+        arming.ticked(CompactionBacklog::Drained);
+
+        // A spinner redrawing one cell of the bottom row.
+        for frame in ["|", "/", "-", "\\"] {
+            emu.handle_incoming_data(format!("\r{frame}").as_bytes());
+            assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Drained);
+        }
+    }
+
+    #[test]
+    fn output_that_scrolls_arms_the_tick() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+
+        feed_lines(&mut emu, 10);
+
+        let backlog = after_output(&mut arming, &emu);
+        assert_eq!(backlog, CompactionBacklog::Pending);
+        assert!(tick_is_armed(&emu, backlog));
+    }
+
+    #[test]
+    fn output_that_scrolls_at_the_scrollback_limit_arms_the_tick() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(Some(5));
+        emu.handle_resize_event(20, 4, 8, 16);
+        feed_lines(&mut emu, 30);
+        let mut arming = IdleTickArming::new(&emu);
+        arming.ticked(CompactionBacklog::Drained);
+
+        // Every further line evicts the oldest row as well as scrolling.
+        emu.handle_incoming_data(b"evicting\r\n");
+
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+    }
+
+    #[test]
+    fn a_pending_backlog_re_arms_the_tick() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        arming.ticked(CompactionBacklog::Pending);
+
+        emu.handle_incoming_data(b"no scroll");
+
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+    }
+
+    #[test]
+    fn events_in_the_middle_of_a_drain_do_not_lose_the_backlog() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 10);
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+
+        // The tick compacted something and left more; then quiet events land.
+        arming.ticked(CompactionBacklog::Pending);
+        emu.handle_incoming_data(b"x");
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+        assert_eq!(
+            arming.after_event(
+                input_event_scrollback_touch(&InputEvent::Key(vec![b'a'])),
+                &emu
+            ),
+            CompactionBacklog::Pending
+        );
+
+        // Only a tick that finds nothing disarms it.
+        arming.ticked(CompactionBacklog::Drained);
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Drained);
+    }
+
+    #[test]
+    fn a_resize_arms_the_tick() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 10);
+        let _ = after_output(&mut arming, &emu);
+
+        // A taller window moves the first visible row backwards.
+        arming.ticked(CompactionBacklog::Drained);
+        emu.handle_resize_event(20, 8, 8, 16);
+        assert_eq!(
+            arming.after_event(
+                input_event_scrollback_touch(&InputEvent::Resize(20, 8, 8, 16)),
+                &emu
+            ),
+            CompactionBacklog::Pending,
+            "growing the window pulls rows back out of scrollback"
+        );
+
+        // A reflow renumbers every row.
+        arming.ticked(CompactionBacklog::Drained);
+        emu.handle_resize_event(10, 8, 8, 16);
+        assert_eq!(
+            arming.after_event(
+                input_event_scrollback_touch(&InputEvent::Resize(10, 8, 8, 16)),
+                &emu
+            ),
+            CompactionBacklog::Pending
+        );
+    }
+
+    #[test]
+    fn a_resize_arms_the_tick_even_when_the_scrollback_extent_is_unchanged() {
+        // No scrollback yet, so a height change moves nothing the extent sees.
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        let extent = emu.internal.handler.buffer().scrollback_extent();
+
+        emu.handle_resize_event(20, 6, 8, 16);
+        assert_eq!(emu.internal.handler.buffer().scrollback_extent(), extent);
+
+        assert_eq!(
+            arming.after_event(
+                input_event_scrollback_touch(&InputEvent::Resize(20, 6, 8, 16)),
+                &emu
+            ),
+            CompactionBacklog::Pending
+        );
+    }
+
+    #[test]
+    fn clearing_the_scrollback_arms_the_tick() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 10);
+        let _ = after_output(&mut arming, &emu);
+        arming.ticked(CompactionBacklog::Drained);
+
+        // The GUI's clear, which the extent also sees: the oldest retained
+        // row is now the first visible one.
+        emu.internal.handler.buffer_mut().erase_scrollback();
+        assert_eq!(
+            arming.after_event(
+                input_event_scrollback_touch(&InputEvent::ClearScrollback),
+                &emu
+            ),
+            CompactionBacklog::Pending
+        );
+
+        // The same erase driven by the child (ED 3) has no input event, so
+        // only the extent can announce it.
+        feed_lines(&mut emu, 10);
+        let _ = after_output(&mut arming, &emu);
+        arming.ticked(CompactionBacklog::Drained);
+        emu.handle_incoming_data(b"\x1b[3J");
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+    }
+
+    #[test]
+    fn a_full_reset_arms_the_tick() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 10);
+        let _ = after_output(&mut arming, &emu);
+        arming.ticked(CompactionBacklog::Drained);
+
+        emu.handle_incoming_data(b"\x1bc");
+
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+    }
+
+    #[test]
+    fn switching_screens_arms_the_tick_each_way() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 10);
+        let _ = after_output(&mut arming, &emu);
+        arming.ticked(CompactionBacklog::Drained);
+
+        emu.handle_incoming_data(b"\x1b[?1049h");
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+
+        // Nothing on the alternate screen scrolls into scrollback.
+        arming.ticked(CompactionBacklog::Drained);
+        feed_lines(&mut emu, 10);
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Drained);
+
+        // The primary scrollback is back, and may have undrained rows.
+        emu.handle_incoming_data(b"\x1b[?1049l");
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Pending);
+    }
+
+    #[test]
+    fn reading_scrollback_arms_the_tick() {
+        let (emu, mut arming, _write_rx) = settled_emulator();
+
+        for event in [
+            InputEvent::ScrollOffset {
+                offset: 3,
+                extra_rows: 0,
+            },
+            InputEvent::RequestSearchBuffer,
+            InputEvent::ExtractSelection {
+                start_row: RowNumber::ZERO,
+                start_col: 0,
+                end_row: RowNumber::new(1),
+                end_col: 1,
+                reflow: ReflowGeneration::ZERO,
+                shape: SelectionShape::Linear,
+            },
+        ] {
+            arming.ticked(CompactionBacklog::Drained);
+            assert_eq!(
+                arming.after_event(input_event_scrollback_touch(&event), &emu),
+                CompactionBacklog::Pending,
+                "{event:?} reads rows the tick has to tidy up after"
+            );
+        }
+    }
+
+    #[test]
+    fn input_events_that_leave_scrollback_alone_do_not_arm_the_tick() {
+        use freminal_common::config::ThemeMode;
+        use freminal_common::cursor::CursorVisualStyle;
+        use freminal_common::themes::DRACULA;
+
+        let (emu, mut arming, _write_rx) = settled_emulator();
+
+        for event in [
+            InputEvent::Key(vec![b'a']),
+            InputEvent::FocusChange(true),
+            InputEvent::HostCapabilitiesChange(HostCapabilities::default()),
+            InputEvent::Reply(GuiReply::WindowState(WindowStateReport::Normal)),
+            InputEvent::ReflowApplied(ReflowGeneration::ZERO.next()),
+            InputEvent::ThemeChange(&DRACULA),
+            InputEvent::ThemeModeUpdate(ThemeMode::Auto, true),
+            InputEvent::AutoDetectUrls(true),
+            InputEvent::CursorConfigChange(CursorVisualStyle::VerticalLineCursorBlink),
+        ] {
+            assert_eq!(
+                arming.after_event(input_event_scrollback_touch(&event), &emu),
+                CompactionBacklog::Drained,
+                "{event:?} must not arm the tick"
+            );
+        }
+    }
+
+    #[test]
+    fn force_pending_arms_the_tick_and_tracks_the_extent() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+
+        assert_eq!(arming.force_pending(&emu), CompactionBacklog::Pending);
+
+        // The extent was taken at the force, so scrolling-free output after it
+        // does not look like movement once a tick has drained the backlog.
+        arming.ticked(CompactionBacklog::Drained);
+        emu.handle_incoming_data(b"hi");
+        assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Drained);
+    }
+
+    #[test]
+    fn idle_deadline_for_arms_for_a_running_sync_update() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[?2026h");
+
+        // Before the snapshot starts the clock there is no deadline to arm.
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            Some(0)
+        );
+
+        let _ = emu.build_snapshot();
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            Some(1),
+            "a silent program holding DontDraw must leave the arm armed for the timeout"
+        );
+    }
+
+    #[test]
+    fn no_repaint_publish_after_the_sync_timeout_wakes_and_resumes_drawing() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[?2026hhello");
+        let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
+
+        // The first publish starts the clock; nothing has expired yet.
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(request, RepaintRequest::NotRequested);
+        assert!(arc_swap.load().skip_draw, "drawing is still suppressed");
+
+        emu.backdate_time_driven_clocks(MS_200 + MS_50);
+
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(
+            request,
+            RepaintRequest::Requested,
+            "the timeout resuming drawing must wake the GUI even though the caller did not ask"
+        );
+        assert!(
+            !arc_swap.load().skip_draw,
+            "the stored snapshot carries the resumed drawing state"
+        );
+
+        // The timeout was applied once: the next publish is silent again.
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(request, RepaintRequest::NotRequested);
+    }
+
+    #[test]
+    fn no_repaint_publish_after_progress_goes_stale_wakes_and_clears_it() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b]9;4;1;40\x07");
+        let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
+        assert!(arc_swap.load().progress.is_active());
+
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(request, RepaintRequest::NotRequested);
+
+        emu.backdate_time_driven_clocks(
+            TerminalHandler::PROGRESS_STALE_TIMEOUT + std::time::Duration::from_secs(1),
+        );
+
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(
+            request,
+            RepaintRequest::Requested,
+            "an expired progress bar must wake the GUI even though the caller did not ask"
+        );
+        assert!(
+            !arc_swap.load().progress.is_active(),
+            "the stored snapshot no longer shows the stale progress report"
+        );
+    }
+
+    #[test]
+    fn idle_deadline_for_a_running_sync_update_is_the_remaining_time() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[?2026h");
+        let _ = emu.build_snapshot();
+
+        let fresh = emu
+            .time_until_sync_updates_timeout()
+            .expect("the first snapshot started the clock");
+        emu.backdate_time_driven_clocks(MS_100);
+        let aged = emu
+            .time_until_sync_updates_timeout()
+            .expect("the clock is still running");
+
+        assert!(
+            aged <= fresh.saturating_sub(MS_100),
+            "backdating by 100 ms must shorten the remaining time by at least 100 ms \
+             (was {fresh:?}, now {aged:?})"
+        );
+        assert!(
+            aged <= MS_100,
+            "no more than 100 ms of the 200 ms can remain"
+        );
+
+        // The idle delay the wake arm would choose is exactly that remaining time.
+        let progress = emu.internal.handler.time_until_progress_stale();
+        assert_eq!(
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, progress, Some(aged)),
+            Some(aged)
+        );
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, SEC_15).capacity(),
+            Some(1),
+            "the live emulator arms the idle timer for the running timeout"
+        );
+    }
+
+    #[test]
+    fn idle_deadline_for_an_expired_sync_update_fires_immediately() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[?2026h");
+        let _ = emu.build_snapshot();
+        emu.backdate_time_driven_clocks(MS_200 + MS_50);
+
+        assert_eq!(
+            emu.time_until_sync_updates_timeout(),
+            Some(std::time::Duration::ZERO),
+            "the timeout has elapsed but no snapshot has applied it"
+        );
+        let deadline = idle_deadline_for(&emu, CompactionBacklog::Drained, SEC_15);
+        assert!(
+            deadline.try_recv().is_ok(),
+            "a due timeout arms the idle timer for an immediate wake, not the 15 s cadence"
+        );
+    }
+
+    /// Spawns a trivial child through `spawn_pty_tab` at `initial_size` and
+    /// returns the grid and the cell pixel size the tab reports.
+    #[cfg(unix)]
+    fn spawn_report_for(initial_size: SpawnSize) -> ((usize, usize), (usize, usize)) {
+        let command = [
+            String::from("/bin/sh"),
+            String::from("-c"),
+            String::from(":"),
+        ];
+        let cwd = std::env::temp_dir();
+        let args = <Args as clap::Parser>::parse_from(["freminal"]);
+        let channels = spawn_pty_tab(
+            &args,
+            100,
+            PtyTabInitialState {
+                theme: &freminal_common::themes::CATPPUCCIN_MOCHA,
+                auto_detect_urls: false,
+                cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
+                host_capabilities: HostCapabilities::default(),
+            },
+            &Arc::new(OnceLock::new()),
+            initial_size,
+            PtyTabConfig {
+                spawn: PaneSpawnChoice {
+                    program: PaneProgram::Command(&command),
+                    exit_policy: PaneExitPolicy::Close,
+                },
+                cwd: Some(&cwd),
+                shell_override: None,
+                extra_env: None,
+                recording_swap: RecordingSwap::default(),
+                recording_pane_id: 0,
+                term_program: TermProgramEnv::Omit,
+                sudo_terminfo: SudoTerminfo::Unchanged,
+                term: TermName::default(),
+            },
+        )
+        .expect("spawn a PTY child");
+        (channels.spawn_grid, channels.spawn_cell_px)
+    }
+
+    /// Spawns a trivial child at `initial_size` and returns the grid the tab
+    /// reports.
+    #[cfg(unix)]
+    fn spawn_grid_for(initial_size: FreminalTerminalSize) -> (usize, usize) {
+        spawn_report_for(SpawnSize {
+            terminal: initial_size,
+            cell_px: (7, 15),
+        })
+        .0
+    }
+
+    /// `spawn_pty_tab` records the grid it starts the child at, as columns then
+    /// rows, so the pane's first-frame size matches the PTY. The two axes
+    /// differ here so a swapped pair cannot pass.
+    #[cfg(unix)]
+    #[test]
+    fn spawn_pty_tab_reports_the_spawn_grid_as_columns_then_rows() {
+        let grid = spawn_grid_for(FreminalTerminalSize {
+            width: 132,
+            height: 43,
+            pixel_width: 132 * 7,
+            pixel_height: 43 * 15,
+        });
+
+        assert_eq!(grid, (132, 43));
+    }
+
+    /// A zero axis makes the model start at the default grid, so nothing
+    /// matching was sent: the reported grid is `(0, 0)`, not the non-zero axis.
+    #[cfg(unix)]
+    #[test]
+    fn spawn_pty_tab_reports_no_grid_when_an_axis_is_zero() {
+        let zero_width = spawn_grid_for(FreminalTerminalSize {
+            width: 0,
+            height: 43,
+            pixel_width: 0,
+            pixel_height: 43 * 15,
+        });
+        let zero_height = spawn_grid_for(FreminalTerminalSize {
+            width: 132,
+            height: 0,
+            pixel_width: 132 * 7,
+            pixel_height: 0,
+        });
+
+        assert_eq!(zero_width, (0, 0));
+        assert_eq!(zero_height, (0, 0));
+    }
+
+    /// The reported cell size is the one the spawn was given, not a quotient of
+    /// the pixel size: the two differ here (a pixel size that is not a whole
+    /// multiple of the grid) so a division could not pass.
+    #[cfg(unix)]
+    #[test]
+    fn spawn_pty_tab_reports_the_cell_size_it_was_given() {
+        let (grid, cell_px) = spawn_report_for(SpawnSize {
+            terminal: FreminalTerminalSize {
+                width: 132,
+                height: 43,
+                pixel_width: 1000,
+                pixel_height: 700,
+            },
+            cell_px: (7, 16),
+        });
+
+        assert_eq!(grid, (132, 43));
+        assert_eq!(cell_px, (7, 16));
+    }
+
+    /// A zero axis reports no grid, so it reports no cell size either: the
+    /// first frame sends both.
+    #[cfg(unix)]
+    #[test]
+    fn spawn_pty_tab_reports_no_cell_size_when_it_reports_no_grid() {
+        let (grid, cell_px) = spawn_report_for(SpawnSize {
+            terminal: FreminalTerminalSize {
+                width: 0,
+                height: 43,
+                pixel_width: 0,
+                pixel_height: 43 * 15,
+            },
+            cell_px: (7, 15),
+        });
+
+        assert_eq!(grid, (0, 0));
+        assert_eq!(cell_px, (0, 0));
+    }
+
+    // ── hidden-pane wake decisions ────────────────────────────────────────
+
+    const VISIBILITIES: [PaneVisibility; 2] = [PaneVisibility::Shown, PaneVisibility::Hidden];
+
+    /// Plain output from a pane that is not on screen, with nothing else to
+    /// deliver, is the one case that does not wake the GUI.
+    #[test]
+    fn hidden_pane_plain_output_requests_no_repaint() {
+        assert_eq!(
+            resolve_pty_output_wake(
+                RepaintRequest::PtyOutput,
+                PaneVisibility::Hidden,
+                DrainedOutput::Absent,
+                EchoTransition::Unchanged,
+            ),
+            RepaintRequest::NotRequested
+        );
+    }
+
+    /// A shown pane wakes for its output whatever else the publish found.
+    #[test]
+    fn shown_pane_output_always_requests_a_repaint() {
+        for drained in [DrainedOutput::Produced, DrainedOutput::Absent] {
+            for echo in [EchoTransition::Changed, EchoTransition::Unchanged] {
+                assert_eq!(
+                    resolve_pty_output_wake(
+                        RepaintRequest::PtyOutput,
+                        PaneVisibility::Shown,
+                        drained,
+                        echo,
+                    ),
+                    RepaintRequest::Requested,
+                    "drained={drained:?} echo={echo:?}"
+                );
+            }
+        }
+    }
+
+    /// Window commands (including the ones that drive replies) and
+    /// command-finished events are only handled in a frame, so a hidden pane
+    /// that produced one still wakes.
+    #[test]
+    fn hidden_pane_output_with_a_window_command_or_event_requests_a_repaint() {
+        assert_eq!(
+            resolve_pty_output_wake(
+                RepaintRequest::PtyOutput,
+                PaneVisibility::Hidden,
+                DrainedOutput::Produced,
+                EchoTransition::Unchanged,
+            ),
+            RepaintRequest::Requested
+        );
+    }
+
+    /// The tab bar draws a lock from the live echo flag, so a hidden pane whose
+    /// echo flipped wakes, both ways, and a pane whose echo did not flip does
+    /// not.
+    #[test]
+    fn hidden_pane_echo_transition_requests_a_repaint_in_both_directions() {
+        for (before, after, expected) in [
+            (
+                PtyEchoState::Echoing,
+                PtyEchoState::EchoOff,
+                RepaintRequest::Requested,
+            ),
+            (
+                PtyEchoState::EchoOff,
+                PtyEchoState::Echoing,
+                RepaintRequest::Requested,
+            ),
+            (
+                PtyEchoState::EchoOff,
+                PtyEchoState::EchoOff,
+                RepaintRequest::NotRequested,
+            ),
+            (
+                PtyEchoState::Echoing,
+                PtyEchoState::Echoing,
+                RepaintRequest::NotRequested,
+            ),
+        ] {
+            assert_eq!(
+                resolve_pty_output_wake(
+                    RepaintRequest::PtyOutput,
+                    PaneVisibility::Hidden,
+                    DrainedOutput::Absent,
+                    EchoTransition::between(before, after),
+                ),
+                expected,
+                "{before:?} -> {after:?}"
+            );
+        }
+    }
+
+    /// A request that is already definite is never changed by visibility: a
+    /// child exit, an idle-arm timeout and a resize answer for a hidden tab's
+    /// sizing all ask for `Requested` and keep it; a `NotRequested` publish
+    /// (a key echo) stays quiet.
+    #[test]
+    fn a_definite_request_is_unchanged_by_visibility() {
+        for visibility in VISIBILITIES {
+            for drained in [DrainedOutput::Produced, DrainedOutput::Absent] {
+                for echo in [EchoTransition::Changed, EchoTransition::Unchanged] {
+                    assert_eq!(
+                        resolve_pty_output_wake(
+                            RepaintRequest::Requested,
+                            visibility,
+                            drained,
+                            echo,
+                        ),
+                        RepaintRequest::Requested
+                    );
+                    assert_eq!(
+                        resolve_pty_output_wake(
+                            RepaintRequest::NotRequested,
+                            visibility,
+                            drained,
+                            echo,
+                        ),
+                        RepaintRequest::NotRequested
+                    );
+                }
+            }
+        }
+    }
+
+    /// Only a publish caused by PTY output is conditional. An input event that
+    /// needs a repaint (a `Resize`, whose answer a hidden tab's sizing waits
+    /// for) always wakes.
+    #[test]
+    fn only_a_pty_read_publish_is_conditional_on_visibility() {
+        assert_eq!(
+            trailing_repaint_request(PublishCause::PtyRead),
+            RepaintRequest::PtyOutput
+        );
+        assert_eq!(
+            trailing_repaint_request(PublishCause::Input),
+            RepaintRequest::Requested
+        );
+        assert!(input_event_needs_repaint(&resize(80)));
+    }
+
+    /// A hidden pane's output still wakes when the snapshot build changed
+    /// time-driven state: the build upgrades the request to a definite one
+    /// before the visibility decision runs, and that decision leaves it alone.
+    #[test]
+    fn hidden_pane_output_still_wakes_for_a_time_driven_change() {
+        let before = time_state(SynchronizedUpdates::DontDraw, ProgressUpdate::Clear);
+        let after = time_state(SynchronizedUpdates::Draw, ProgressUpdate::Clear);
+        let hidden_quiet = |published| {
+            resolve_pty_output_wake(
+                published,
+                PaneVisibility::Hidden,
+                DrainedOutput::Absent,
+                EchoTransition::Unchanged,
+            )
+        };
+        assert_eq!(
+            hidden_quiet(effective_repaint_request(
+                RepaintRequest::PtyOutput,
+                &before,
+                &after
+            )),
+            RepaintRequest::Requested
+        );
+        assert_eq!(
+            hidden_quiet(effective_repaint_request(
+                RepaintRequest::PtyOutput,
+                &before,
+                &before.clone()
+            )),
+            RepaintRequest::NotRequested
+        );
+    }
+
+    /// The snapshot is stored before the consumer reads the pane's visibility.
+    /// Read first, a frame that shows the pane could load the old snapshot
+    /// between the read and the store and nothing would wake it for the new
+    /// one.
+    #[test]
+    fn the_visibility_decision_runs_after_the_snapshot_is_stored() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
+        assert!(!visible_text(&arc_swap.load()).contains("published"));
+        emu.handle_incoming_data(b"published");
+
+        let mut stored_when_resolved = None;
+        let request = publish_then_resolve_wake(
+            &mut emu,
+            &arc_swap,
+            RepaintRequest::PtyOutput,
+            |published| {
+                stored_when_resolved = Some(visible_text(&arc_swap.load()).contains("published"));
+                resolve_pty_output_wake(
+                    published,
+                    PaneVisibility::Hidden,
+                    DrainedOutput::Absent,
+                    EchoTransition::Unchanged,
+                )
+            },
+        );
+
+        assert_eq!(
+            stored_when_resolved,
+            Some(true),
+            "the new snapshot must already be stored when visibility is read"
+        );
+        assert_eq!(request, RepaintRequest::NotRequested);
+    }
+
+    /// Resolving after the publish keeps the wakes `publish_snapshot` itself
+    /// upgrades: a hidden pane whose synchronized update timed out and resumed
+    /// drawing is woken, and the resolver is handed a definite request.
+    #[test]
+    fn a_wake_upgraded_by_the_publish_survives_a_hidden_pane() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        // Built before synchronized updates start, so the first publish below is
+        // the first build that sees them and starts their timeout clock.
+        let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
+        emu.handle_incoming_data(b"\x1b[?2026hhello");
+        let hidden_quiet = |published| {
+            resolve_pty_output_wake(
+                published,
+                PaneVisibility::Hidden,
+                DrainedOutput::Absent,
+                EchoTransition::Unchanged,
+            )
+        };
+
+        // The first build in the suppressed-drawing mode starts the clock:
+        // nothing has expired yet, so a hidden pane stays quiet.
+        let request =
+            publish_then_resolve_wake(&mut emu, &arc_swap, RepaintRequest::PtyOutput, hidden_quiet);
+        assert_eq!(request, RepaintRequest::NotRequested);
+
+        emu.backdate_time_driven_clocks(MS_200 + MS_50);
+        let mut handed_to_resolver = None;
+        let request = publish_then_resolve_wake(
+            &mut emu,
+            &arc_swap,
+            RepaintRequest::PtyOutput,
+            |published| {
+                handed_to_resolver = Some(published);
+                hidden_quiet(published)
+            },
+        );
+        assert_eq!(handed_to_resolver, Some(RepaintRequest::Requested));
+        assert_eq!(request, RepaintRequest::Requested);
+    }
+
+    /// The consumer's resolver reads the shared handle and the live echo flag,
+    /// and tells an echo change from an unchanged one against the previous
+    /// PTY-output publish.
+    #[test]
+    fn the_consumer_resolver_reads_visibility_and_tracks_echo_between_publishes() {
+        let visibility = PaneVisibilityHandle::default();
+        let echo_off = Arc::new(AtomicBool::new(false));
+        let wake = PtyOutputWake::new(visibility.clone(), Arc::clone(&echo_off));
+        let output =
+            |wake: &PtyOutputWake| wake.resolve(RepaintRequest::PtyOutput, DrainedOutput::Absent);
+
+        // A shown pane wakes.
+        assert_eq!(output(&wake), RepaintRequest::Requested);
+
+        let _ = visibility.set(PaneVisibility::Hidden);
+        assert_eq!(output(&wake), RepaintRequest::NotRequested, "unchanged");
+
+        echo_off.store(true, Ordering::Relaxed);
+        assert_eq!(output(&wake), RepaintRequest::Requested, "echo went off");
+        assert_eq!(
+            output(&wake),
+            RepaintRequest::NotRequested,
+            "the change is reported once"
+        );
+
+        echo_off.store(false, Ordering::Relaxed);
+        assert_eq!(output(&wake), RepaintRequest::Requested, "echo came back");
+        assert_eq!(output(&wake), RepaintRequest::NotRequested);
+    }
+
+    /// A publish that decides no PTY-output wake leaves an echo change for the
+    /// next one to report.
+    #[test]
+    fn a_definite_request_does_not_consume_an_echo_change() {
+        let visibility = PaneVisibilityHandle::new(PaneVisibility::Hidden);
+        let echo_off = Arc::new(AtomicBool::new(false));
+        let wake = PtyOutputWake::new(visibility, Arc::clone(&echo_off));
+
+        echo_off.store(true, Ordering::Relaxed);
+        assert_eq!(
+            wake.resolve(RepaintRequest::NotRequested, DrainedOutput::Absent),
+            RepaintRequest::NotRequested
+        );
+        assert_eq!(
+            wake.resolve(RepaintRequest::Requested, DrainedOutput::Absent),
+            RepaintRequest::Requested
+        );
+        assert_eq!(
+            wake.resolve(RepaintRequest::PtyOutput, DrainedOutput::Absent),
+            RepaintRequest::Requested,
+            "the change survived the publishes that decided no output wake"
+        );
+    }
+
+    /// A `PtyOutput` the build did not upgrade stays pending for the
+    /// visibility decision rather than being settled early.
+    #[test]
+    fn an_unchanged_pty_output_request_stays_pending() {
+        let state = time_state(SynchronizedUpdates::Draw, ProgressUpdate::Clear);
+        assert_eq!(
+            effective_repaint_request(RepaintRequest::PtyOutput, &state, &state),
+            RepaintRequest::PtyOutput
+        );
+    }
+
+    /// Skipping the wake must not skip the publish: a hidden pane's output
+    /// still reaches the snapshot, so the frame that shows its tab draws the
+    /// latest screen.
+    #[test]
+    fn a_hidden_pane_still_publishes_every_snapshot_and_a_shown_pane_resumes() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        let _ = h.visibility.set(PaneVisibility::Hidden);
+
+        h.pty_read_tx.send(pty_read("hidden")).unwrap();
+        let snap = wait_for_snapshot(&h, |s| visible_text(s).contains("hidden"));
+        assert!(visible_text(&snap).contains("hidden"));
+
+        let _ = h.visibility.set(PaneVisibility::Shown);
+        h.pty_read_tx.send(pty_read("shown")).unwrap();
+        let snap = wait_for_snapshot(&h, |s| visible_text(s).contains("shown"));
+        assert!(
+            visible_text(&snap).contains("hidden"),
+            "the earlier output is still on screen"
+        );
     }
 }

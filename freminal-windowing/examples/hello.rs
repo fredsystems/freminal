@@ -49,6 +49,7 @@ fn main() {
         transparent: false,
         icon: None,
         app_id: Some("freminal-hello".to_owned()),
+        option_as_alt: freminal_windowing::OptionAsAlt::None,
     };
 
     if let Err(e) = freminal_windowing::run(config, HelloApp) {

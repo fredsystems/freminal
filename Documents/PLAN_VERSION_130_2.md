@@ -20,6 +20,10 @@ multiple cursors. Every task is an enriched stub, decomposed at activation.
 | 143 | DECCARA / DECSACE                     | v0.13.2   | M     | Planned | 128, 140                 |
 | 144 | Color Control (OSC 21) & Colour Stack | v0.13.2   | L     | Planned | 128, 129, 130, 132       |
 | 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned | 129; maintainer decision |
+| 160 | Shared Main-Thread Clipboard          | v0.13.2   | M     | Planned | 156 (hybrid clipboard)   |
+| 161 | PRIMARY Selection                     | v0.13.2   | M     | Planned | 160                      |
+| 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Planned | 156                      |
+| 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Planned | 156                      |
 
 ---
 
@@ -126,6 +130,14 @@ DECRARA is out of scope; kitty does not implement it.
   shows through. A replace blend for the fill would fix it but needs `blend_func` in the
   frozen GL facade; decide here alongside per-colour opacity.
 
+**Absorbs 136 D4 follow-up (user ruling 2026-12-06).** Task 136.16 makes freminal follow
+kitty's `background_opacity` rule: below full opacity only default-background cells are
+translucent and every other background is opaque, with the base fill drawn only under
+default-background cells and outside the grid. kitty's exception list,
+`transparent_background_colors` (each colour translucent at its own `@alpha`, settable through
+OSC 21 `transparent_background_colorN`), is added here, on top of 136.16's per-cell base fill.
+Re-check the R18 note above against 136.16's per-cell fill before deciding on `blend_func`.
+
 ## Task 145 — Kitty Shell-Integration Compatibility (stub, v0.13.2; decision-gated)
 
 **Goal.** Accept the shell-integration escape codes that kitty's own scripts, fish 3.8+ and
@@ -188,3 +200,90 @@ forward into v0.13.0 as cleanup.
 - Extras while scrolled back: hide, or draw at screen coordinates.
 - Extras in inactive panes: follow Task 127's hollow rule, or hide.
 - Resize: clip out-of-range extras.
+
+## Task 160 — Shared main-thread clipboard (stub, v0.13.2)
+
+**Goal.** Remove the clipboard's cross-thread wakeups on every Wayland compositor, GNOME
+included. Added on 2026-12-08 (maintainer decision) from Task 156's P2 investigation (156.8),
+which put the hybrid data-control clipboard in v0.13.1 and this option here.
+
+**Finding (156.8).** egui-winit creates one smithay-clipboard worker per window, each with its
+own event queue on freminal's Wayland connection. Every compositor event for freminal wakes the
+main thread and each worker, and they then wake each other: about 6 of 17 wakes per small update.
+A worker must track keyboard focus, input serials and selection offers continuously (the core
+`wl_data_device` clipboard only serves the focused client, and setting a selection needs a recent
+input serial), so a lazily started worker misses GNOME's selection, and an own connection has no
+focus or serial and loses every copy.
+
+**Approach (to be confirmed at activation).** One clipboard for the whole application, driven
+from the main thread on winit's own Wayland connection (Wayland has one selection per seat):
+track focus, the latest serial and the current offer from events the main thread already
+receives; copy creates the data source itself; paste reads the offer through a pipe that joins
+what the event loop waits on, so a paste from another client cannot stall while freminal is
+idle. Hooks into egui-winit's copy, paste and platform-clipboard paths. Removes the
+second-window paste workaround. Costs: one `unsafe` call (winit exposes its connection only as a
+raw display pointer; attaching a Wayland client to it is an unsafe constructor), which needs the
+maintainer's explicit approval at activation; about 500 lines; medium-high risk. Possibly
+upstreamable to smithay-clipboard later.
+
+**Verification.** The attribution method of Task 156 (wakes per update, per thread) on Hyprland
+and GNOME; the manual clipboard checklist from 156's hybrid subtask on GNOME, KDE and Hyprland.
+
+## Task 161 — PRIMARY selection (stub, v0.13.2)
+
+**Goal.** freminal takes part in the PRIMARY selection, as other Linux terminals do: selecting
+text makes it the PRIMARY selection, and a middle click pastes PRIMARY. Added on 2026-12-08
+(maintainer decision), after the Task 156 clipboard checklist found that no freminal version has
+ever set or read PRIMARY, on either clipboard backend (smithay before 156.19, arboard and
+wl-clipboard-rs after); egui-winit uses the regular clipboard only.
+
+**Scope (confirmed at activation).** Set PRIMARY when a selection is made or extended (Wayland:
+`zwp_primary_selection` or data-control's primary; X11: the PRIMARY atom), and clear ownership
+the way peers do when the selection is cleared; paste PRIMARY on middle click, through the
+existing paste path so bracketed paste, the paste guard and broadcast apply; a config toggle
+for each (copy-on-select and middle-click paste), defaulting to on as in other terminals, wired
+per `freminal-config-options`; middle click still goes to the application when mouse reporting
+is on, with the usual Shift override. Works on both clipboard backends, and with Task 160's
+shared clipboard if that lands first (one clipboard object owns both selections).
+
+**Verification.** Unit tests for the selection-to-PRIMARY and middle-click paths; the manual
+checklist from Task 156 (select in freminal then `wl-paste --primary`; select elsewhere then
+middle-click into freminal; with mouse reporting on and off) on Hyprland, GNOME and KDE.
+
+## Task 162 — Full-redraw shaping cost on slow CPUs (stub, v0.13.2)
+
+**Goal.** A frame that reshapes most of the screen fits comfortably in a 144 Hz frame budget
+(6.94 ms, target under 4 ms) on slow hardware. Added on 2026-12-09 (maintainer decision) from
+Task 156's frame-time measurement.
+
+**Finding (Task 156, laptop run).** On a Ryzen AI 7 PRO 360 (Radeon 880M) on battery in
+power-saver with the CPU capped at 2.0 GHz, scrolling, output floods and typing stayed at
+1–2 ms per frame at p99, but btop's full-screen redraws took up to 5.2 ms, with shaping up to
+3.2 ms of it (0.74 ms on the 9950X desktop). Task 156's P5 made unchanged lines nearly free;
+lines whose content changed still go through full shaping, so a program that redraws the whole
+screen every frame pays this every frame.
+
+**Approach (decided at activation, from a profile).** Profile cold shaping per line on a
+full-screen redraw (cluster lookup, font fallback, harfrust shaping, glyph resolution, run
+building) on a frequency-capped build; candidates include caching shaped runs by content across
+rows (a redraw often moves identical lines), shaping only the changed span of a line, and
+cheaper fallback resolution. Benchmarks: the existing `shaping_*` cold rows, plus a full-redraw
+row at the laptop's frequency where possible; Task 156's `--frame-times` mode on the laptop for
+the end-to-end check.
+
+## Task 163 — Output-flood CPU against the peers (stub, v0.13.2)
+
+**Goal.** Under a raw output flood freminal uses no more CPU than WezTerm and Ghostty, as Task
+125 measured it doing. Added on 2026-12-09 (maintainer decision) from Task 156's final matched
+comparison, entry 156.C16.
+
+**Finding (156.17).** At 144 Hz with equal grids, the `throughput` (`seq`) workload costs freminal
+1806 ms/s against WezTerm's 1663 and Ghostty's 1564 (+9% and +15%). The Phase 2 starting point
+measured the same, so Task 156 did not cause it; Task 125 had freminal at or below both peers on
+matched workloads, so it may have arrived since. Freminal now presents 143.8 frames/s on this
+workload at 12.6 ms CPU per frame, almost all of it parsing.
+
+**Approach (at activation).** Run the matched runner's confirm pass first; then `perf` on the
+PTY reader and emulator threads (instruction counts against identical work, as in Task 156);
+bisect against Task 125's merge if the gap is real and new. Work alongside Task 162 where the
+cost is shared.

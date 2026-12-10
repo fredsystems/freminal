@@ -3,10 +3,12 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+pub mod child_exit_status;
+pub use child_exit_status::ChildExitStatus;
 pub mod gui_reply;
 pub use gui_reply::{GuiReply, Osc99CloseTracking, WindowStateReport};
 pub mod pane_spawn_env;
-pub use pane_spawn_env::PaneSpawnEnv;
+pub use pane_spawn_env::{PaneProgram, PaneSpawnEnv};
 pub mod pty;
 pub use pty::{FreminalPtyInputOutput, PtySpawnConfig, ReplyQueue};
 pub mod shell_features;
@@ -22,11 +24,27 @@ use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
 use freminal_common::config::ThemeMode;
 use freminal_common::themes::ThemePalette;
 
+use crate::reflow_log::ReflowGeneration;
 use crate::snapshot::BufferExtent;
 
 pub struct PtyRead {
     pub buf: Vec<u8>,
     pub read_amount: usize,
+}
+
+/// The geometry of a text selection.
+///
+/// Carried on the input channel with [`InputEvent::ExtractSelection`] so the
+/// PTY thread extracts the same text the GUI highlights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SelectionShape {
+    /// A stream selection: from the anchor to the end in reading order, with
+    /// every row between the two endpoints taken whole.
+    #[default]
+    Linear,
+    /// A rectangular selection: the block between the two corners, covering
+    /// the same column range on every row.
+    Block,
 }
 
 /// Events sent from the GUI thread to the PTY processing thread.
@@ -100,10 +118,15 @@ pub enum InputEvent {
         start_col: usize,
         end_row: RowNumber,
         end_col: usize,
-        /// When `true` the selection is a rectangular block: every row from
-        /// `start_row` to `end_row` is extracted between `start_col` and
-        /// `end_col` (the same column range on each row).
-        is_block: bool,
+        /// The reflow generation the request's row numbers are in. The PTY
+        /// thread translates them through any later reflows before
+        /// extracting, so a resize that lands between the GUI forming the
+        /// request and the PTY thread serving it does not change the text.
+        reflow: ReflowGeneration,
+        /// With [`SelectionShape::Block`] the selection is a rectangular
+        /// block: every row from `start_row` to `end_row` is extracted between
+        /// `start_col` and `end_col` (the same column range on each row).
+        shape: SelectionShape,
     },
     /// Erase the scrollback buffer, leaving the visible display intact.
     ///
@@ -140,6 +163,17 @@ pub enum InputEvent {
     /// It writes only to the child fd, so it requests no repaint, and it is not
     /// recorded to FREC.
     Reply(GuiReply),
+    /// The GUI has translated its row anchors through every reflow up to and
+    /// including this generation; the PTY thread drops those entries from the
+    /// reflow log.
+    ///
+    /// Sent on the same input channel as [`InputEvent::Resize`], so it is
+    /// ordered with resizes: the resize coalescer collapses only a run of
+    /// consecutive resizes and never moves another event across one. It is
+    /// emulator bookkeeping rather than a write to the child, so it is handled
+    /// even after the child has ended, and it changes nothing visible, so it
+    /// requests no repaint.
+    ReflowApplied(ReflowGeneration),
 }
 
 /// The full buffer as one `TChar` corpus, tagged with the rows it was cut from.
@@ -158,6 +192,17 @@ pub struct SearchCorpus {
     /// Scrollback followed by the visible window, rows separated by
     /// [`TChar::NewLine`].
     pub chars: Vec<TChar>,
+    /// One column span per entry of `chars`: 1 for a narrow cell, 2 for a
+    /// wide cell head, and 0 at each [`TChar::NewLine`].
+    ///
+    /// Continuation cells are not entries of `chars`, so they have no entry
+    /// here either.
+    pub widths: Vec<u8>,
+    /// Resolves the `TChar::Cluster` cells in `chars` to text.
+    ///
+    /// Taken in the same call that cut `chars`, so it resolves every id in the
+    /// corpus however far the live table has since moved on.
+    pub clusters: freminal_common::buffer_states::cluster_table::ClusterTableView,
 }
 
 /// Commands sent from the PTY processing thread to the GUI thread.

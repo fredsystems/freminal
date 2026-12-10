@@ -18,8 +18,15 @@
 //! the tree structure — they just own their `TerminalEmulator` and publish
 //! snapshots via `ArcSwap`.
 
+pub(crate) mod copy_request;
+mod pane_life;
+pub(crate) mod reflow_anchors;
+
+pub use pane_life::{PaneExit, PaneInputGate, PaneLife};
+
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -31,11 +38,13 @@ use freminal_common::geometry::{Point, Rect, point};
 use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
+use super::pane_exit::PaneDeath;
+use super::pane_visibility::PaneVisibilityHandle;
 use super::pty::{CommandFinishedEvent, WindowCommandBudget};
 use super::terminal::PaneRenderCache;
 use super::terminal::RenderState;
 use super::title_stack::TitleStack;
-use super::view_state::ViewState;
+use super::view_state::{PaneSizeChange, ViewState};
 
 /// Maximum number of completed command blocks retained per pane.
 ///
@@ -162,10 +171,15 @@ pub struct Pane {
 
     /// Signals that this pane's PTY process has exited.
     ///
-    /// The PTY consumer thread sends `()` when the child exits or the PTY read
-    /// channel closes. The GUI polls this to close the pane (or the whole
-    /// tab when it is the last remaining pane).
-    pub pty_dead_rx: Receiver<()>,
+    /// The PTY consumer thread sends a [`PaneDeath`] when the child exits or
+    /// the PTY read channel closes. The GUI polls this (through
+    /// [`Pane::poll_exit`]) to close the pane (or the whole tab when it is the
+    /// last remaining pane), or to keep it open when it is held.
+    pub pty_dead_rx: Receiver<PaneDeath>,
+
+    /// Whether the pane's child is running, ended with the pane held open, or
+    /// the user asked to close a held pane.  See [`PaneLife`].
+    pub life: PaneLife,
 
     /// Pane title, set by OSC 0/2 escape sequences.
     ///
@@ -175,14 +189,6 @@ pub struct Pane {
 
     /// Whether a bell has fired in this pane and not yet been cleared.
     pub bell_active: bool,
-
-    /// Pending "Copy to clipboard" request triggered outside the widget
-    /// (e.g. from the Edit menu).  The widget drains this flag on its next
-    /// `show()` call: if set, it waits briefly for the PTY thread to reply
-    /// on `clipboard_rx` with the extracted selection text, then copies to
-    /// the system clipboard.  This is the menu-side analogue of the
-    /// `clipboard_pending` flag used by the in-widget keybinding path.
-    pub pending_copy: bool,
 
     /// Per-pane title stack for `SaveWindowTitleToStack` /
     /// `RestoreWindowTitleFromStack` (CSI 22/23 t). Each pane maintains its
@@ -208,6 +214,14 @@ pub struct Pane {
     /// stops queueing a class at its cap (`MAX_OUTSTANDING_REPORTS`,
     /// `MAX_OUTSTANDING_VIEWPORT_COMMANDS`).
     pub window_cmd_budget: WindowCommandBudget,
+
+    /// Whether this pane's tab is the one the window shows.
+    ///
+    /// Written by the GUI once per frame (see
+    /// [`crate::gui::pane_visibility::sync`]) and read by this pane's PTY
+    /// consumer thread, which skips the GUI wake for plain output while the
+    /// pane is hidden. Starts [`PaneVisibility::Shown`](crate::gui::pane_visibility::PaneVisibility::Shown).
+    pub visibility: PaneVisibilityHandle,
 
     /// Per-pane GPU resources (renderer, glyph atlas, vertex buffers).
     ///
@@ -302,6 +316,39 @@ pub struct Pane {
 }
 
 impl Pane {
+    /// Tell this pane's PTY thread its size, if it differs from what it was
+    /// last told.
+    ///
+    /// `grid` is the pane's size in character cells and `cell_px` the pixel
+    /// size of one cell. The size is sent as one `InputEvent::Resize` when the
+    /// grid or the cell pixel size changed: a font or display scale change can
+    /// change the cell size and leave the grid alone, and the PTY thread
+    /// re-derives what every placed image covers from the cell size.
+    ///
+    /// Returns what was sent: [`PaneSizeChange::Unchanged`] when nothing was
+    /// (the size had not changed, or the PTY thread is gone and the send
+    /// failed, in which case the size is not recorded and the next frame
+    /// tries again).
+    pub fn send_size_if_changed(
+        &mut self,
+        grid: (usize, usize),
+        cell_px: (usize, usize),
+    ) -> PaneSizeChange {
+        let change = self.view_state.pane_size_change(grid, cell_px);
+        if change == PaneSizeChange::Unchanged {
+            return change;
+        }
+        if let Err(e) = self
+            .input_tx
+            .send(InputEvent::Resize(grid.0, grid.1, cell_px.0, cell_px.1))
+        {
+            tracing::error!("Failed to send resize event for {}: {e}", self.id);
+            return PaneSizeChange::Unchanged;
+        }
+        self.view_state.record_sent_size(grid, cell_px);
+        change
+    }
+
     /// Construct a `Pane` from the channels returned by
     /// [`crate::gui::pty::spawn_pty_tab`] (or by the split-pane spawn
     /// path) and the window's shared `WindowPostRenderer` handle.
@@ -322,6 +369,9 @@ impl Pane {
         window_post: Arc<Mutex<crate::gui::renderer::WindowPostRenderer>>,
         title: String,
     ) -> Self {
+        let mut view_state = super::view_state::ViewState::new();
+        view_state.last_sent_size = channels.spawn_grid;
+        view_state.last_sent_cell_px = channels.spawn_cell_px;
         Self {
             id: pane_id,
             arc_swap: channels.arc_swap,
@@ -331,13 +381,14 @@ impl Pane {
             clipboard_rx: channels.clipboard_rx,
             search_buffer_rx: channels.search_buffer_rx,
             pty_dead_rx: channels.pty_dead_rx,
+            life: PaneLife::Running,
             title,
             bell_active: false,
-            pending_copy: false,
             title_stack: TitleStack::new(),
-            view_state: super::view_state::ViewState::new(),
+            view_state,
             echo_off: channels.echo_off,
             window_cmd_budget: channels.window_cmd_budget,
+            visibility: channels.visibility,
             child_pid: channels.child_pid,
             render_state: super::terminal::new_render_state(window_post),
             render_cache: PaneRenderCache::new(),
@@ -695,10 +746,25 @@ impl PaneNode {
 
     /// Compute the layout rectangle for each leaf pane.
     fn layout(&self, rect: Rect, out: &mut Vec<(PaneId, Rect)>) {
+        // The visitor never breaks, so the walk always completes.
+        let _ = self.try_for_each_layout(rect, &mut |pane, pane_rect| {
+            out.push((pane.id, pane_rect));
+            ControlFlow::<()>::Continue(())
+        });
+    }
+
+    /// Call `visit` with each leaf pane and its layout rectangle, in the order
+    /// [`Self::layout`] lists them, stopping at the first break.
+    ///
+    /// [`Self::layout`] is built on this, so the two cannot disagree; nothing
+    /// is allocated here.
+    fn try_for_each_layout<B>(
+        &self,
+        rect: Rect,
+        visit: &mut impl FnMut(&Pane, Rect) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
         match self {
-            Self::Leaf(pane) => {
-                out.push((pane.id, rect));
-            }
+            Self::Leaf(pane) => visit(pane, rect),
             Self::Split {
                 direction,
                 ratio,
@@ -706,8 +772,8 @@ impl PaneNode {
                 second,
             } => {
                 let (r1, r2) = split_rect(rect, *direction, *ratio);
-                first.layout(r1, out);
-                second.layout(r2, out);
+                first.try_for_each_layout(r1, visit)?;
+                second.try_for_each_layout(r2, visit)
             }
         }
     }
@@ -1121,6 +1187,26 @@ impl PaneTree {
         let mut result = Vec::with_capacity(root.pane_count());
         root.layout(rect, &mut result);
         Ok(result)
+    }
+
+    /// Call `visit` with each leaf pane and its layout rectangle, in the
+    /// order [`PaneTree::layout`] returns them, stopping at the first
+    /// [`ControlFlow::Break`], whose value is returned.
+    ///
+    /// This is [`PaneTree::layout`] without the `Vec`: it allocates nothing,
+    /// for callers that run every frame and usually only compare what they
+    /// see.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PaneError::InvalidState`] if the tree is empty (bug).
+    pub fn try_for_each_layout<B>(
+        &self,
+        rect: Rect,
+        mut visit: impl FnMut(&Pane, Rect) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, PaneError> {
+        let root = self.root()?;
+        Ok(root.try_for_each_layout(rect, &mut visit))
     }
 
     /// Compute the split borders for the current tree layout.
@@ -1744,47 +1830,114 @@ mod tests {
     /// Uses disconnected channels that will fail on send/recv, which is fine
     /// for testing the pane data model.
     fn dummy_pane(id: PaneId, title: &str) -> Pane {
-        let arc_swap = Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty()));
-        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
-        let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded();
-        let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
-        let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
-        let (_pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded(1);
-        let (_command_event_tx, command_event_rx) = crossbeam_channel::unbounded();
-
-        Pane {
-            id,
-            arc_swap,
-            reply_tx: Arc::new(input_tx.clone()),
-            input_tx,
-            window_cmd_rx,
-            clipboard_rx,
-            search_buffer_rx,
-            pty_dead_rx,
-            title: title.to_owned(),
-            bell_active: false,
-            pending_copy: false,
-            title_stack: TitleStack::new(),
-            view_state: ViewState::new(),
-            echo_off: Arc::new(AtomicBool::new(false)),
-            window_cmd_budget: WindowCommandBudget::default(),
-            child_pid: None,
-            render_state: crate::gui::terminal::new_render_state(Arc::new(std::sync::Mutex::new(
-                crate::gui::renderer::WindowPostRenderer::new(),
-            ))),
-            render_cache: crate::gui::terminal::PaneRenderCache::new(),
-            command_event_rx,
-            recent_commands: VecDeque::new(),
-            history_seed: crate::gui::shell_history::new_seeded_history(),
-            shell_program: None,
-            shell_histfile_last_seen: None,
-            command_texts: HashMap::new(),
-        }
+        let (mut pane, _input_rx) = crate::gui::app_impl::window_bench::detached_pane(id);
+        title.clone_into(&mut pane.title);
+        pane
     }
 
     /// Create a dummy pane from a `PaneId` (for use as a `make_pane` closure).
     fn make_dummy(id: PaneId) -> Pane {
         dummy_pane(id, &format!("pane-{id}"))
+    }
+
+    /// A dummy pane whose resize events can be read back.
+    fn pane_with_input_rx(id: PaneId) -> (Pane, Receiver<InputEvent>) {
+        let mut pane = dummy_pane(id, "sizing");
+        let (tx, rx) = crossbeam_channel::unbounded();
+        pane.input_tx = tx;
+        (pane, rx)
+    }
+
+    fn resizes(rx: &Receiver<InputEvent>) -> Vec<(usize, usize, usize, usize)> {
+        rx.try_iter()
+            .filter_map(|event| match event {
+                InputEvent::Resize(cols, rows, cell_w, cell_h) => {
+                    Some((cols, rows, cell_w, cell_h))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_first_size_is_sent_as_a_grid_change() {
+        let (mut pane, rx) = pane_with_input_rx(PaneId(1));
+
+        let change = pane.send_size_if_changed((80, 24), (8, 16));
+
+        assert_eq!(change, PaneSizeChange::Grid);
+        assert_eq!(resizes(&rx), vec![(80, 24, 8, 16)]);
+    }
+
+    #[test]
+    fn an_unchanged_grid_and_cell_size_send_nothing() {
+        let (mut pane, rx) = pane_with_input_rx(PaneId(1));
+        pane.send_size_if_changed((80, 24), (8, 16));
+        let _ = resizes(&rx);
+
+        let change = pane.send_size_if_changed((80, 24), (8, 16));
+
+        assert_eq!(change, PaneSizeChange::Unchanged);
+        assert_eq!(resizes(&rx), Vec::new());
+    }
+
+    #[test]
+    fn a_new_cell_size_on_an_unchanged_grid_sends_one_resize_and_is_not_a_grid_change() {
+        let (mut pane, rx) = pane_with_input_rx(PaneId(1));
+        pane.send_size_if_changed((80, 24), (8, 16));
+        let _ = resizes(&rx);
+
+        let change = pane.send_size_if_changed((80, 24), (9, 18));
+
+        assert_eq!(
+            change,
+            PaneSizeChange::CellSizeOnly,
+            "the resize overlay keys on a grid change, not this"
+        );
+        assert_eq!(resizes(&rx), vec![(80, 24, 9, 18)]);
+        // Recorded: the same size again is quiet.
+        assert_eq!(
+            pane.send_size_if_changed((80, 24), (9, 18)),
+            PaneSizeChange::Unchanged
+        );
+        assert_eq!(resizes(&rx), Vec::new());
+    }
+
+    #[test]
+    fn a_new_grid_is_sent_and_reported_as_a_grid_change() {
+        let (mut pane, rx) = pane_with_input_rx(PaneId(1));
+        pane.send_size_if_changed((80, 24), (8, 16));
+        let _ = resizes(&rx);
+
+        let change = pane.send_size_if_changed((70, 24), (8, 16));
+
+        assert_eq!(change, PaneSizeChange::Grid);
+        assert_eq!(resizes(&rx), vec![(70, 24, 8, 16)]);
+    }
+
+    #[test]
+    fn a_pane_whose_size_was_forgotten_sends_again_even_with_the_same_cell_size() {
+        let (mut pane, rx) = pane_with_input_rx(PaneId(1));
+        pane.send_size_if_changed((80, 24), (8, 16));
+        let _ = resizes(&rx);
+
+        pane.view_state.forget_sent_size();
+        let change = pane.send_size_if_changed((80, 24), (8, 16));
+
+        assert_eq!(change, PaneSizeChange::Grid);
+        assert_eq!(resizes(&rx), vec![(80, 24, 8, 16)]);
+    }
+
+    #[test]
+    fn a_failed_send_is_not_recorded_so_the_next_frame_tries_again() {
+        // The default dummy pane's receiver is dropped: every send fails.
+        let mut pane = dummy_pane(PaneId(1), "gone");
+
+        let change = pane.send_size_if_changed((80, 24), (8, 16));
+
+        assert_eq!(change, PaneSizeChange::Unchanged);
+        assert_eq!(pane.view_state.last_sent_size, (0, 0));
+        assert_eq!(pane.view_state.last_sent_cell_px, (0, 0));
     }
 
     #[test]
@@ -1816,6 +1969,96 @@ mod tests {
         assert_eq!(pane2.view_state.scroll_offset, 0);
     }
 
+    // ── spawn grid seeding ──────────────────────────────
+
+    /// Build a pane through `from_channels` whose channels carry `spawn_grid`.
+    fn pane_from_channels_with_spawn_grid(spawn_grid: (usize, usize)) -> Pane {
+        pane_from_channels_with_spawn_size(spawn_grid, (0, 0)).0
+    }
+
+    /// Build a pane through `from_channels` whose channels carry `spawn_grid`
+    /// and `spawn_cell_px`.
+    fn pane_from_channels_with_spawn_size(
+        spawn_grid: (usize, usize),
+        spawn_cell_px: (usize, usize),
+    ) -> (Pane, Receiver<InputEvent>) {
+        let (input_tx, input_rx) = crossbeam_channel::unbounded::<InputEvent>();
+        let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded();
+        let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
+        let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+        let (_pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded(1);
+        let (_command_event_tx, command_event_rx) = crossbeam_channel::unbounded();
+
+        let channels = crate::gui::pty::TabChannels {
+            arc_swap: Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty())),
+            input_tx,
+            window_cmd_rx,
+            clipboard_rx,
+            search_buffer_rx,
+            pty_dead_rx,
+            command_event_rx,
+            echo_off: Arc::new(AtomicBool::new(false)),
+            window_cmd_budget: WindowCommandBudget::default(),
+            visibility: PaneVisibilityHandle::default(),
+            child_pid: None,
+            history_seed: crate::gui::shell_history::new_seeded_history(),
+            shell_program: None,
+            spawn_grid,
+            spawn_cell_px,
+        };
+        let window_post = Arc::new(Mutex::new(crate::gui::renderer::WindowPostRenderer::new()));
+        let pane = Pane::from_channels(PaneId(0), channels, window_post, "p".to_owned());
+        (pane, input_rx)
+    }
+
+    /// The PTY and model start at the spawn grid, so a pane's last-sent size
+    /// starts there too: a pane already at its real size sends no `Resize`.
+    #[test]
+    fn from_channels_starts_last_sent_size_at_the_spawn_grid() {
+        let pane = pane_from_channels_with_spawn_grid((132, 43));
+        assert_eq!(pane.view_state.last_sent_size, (132, 43));
+    }
+
+    /// A zero spawn grid means "nothing sent yet", the value that forces the
+    /// first frame to send a `Resize`.
+    #[test]
+    fn from_channels_zero_spawn_grid_leaves_last_sent_size_unset() {
+        let pane = pane_from_channels_with_spawn_grid((0, 0));
+        assert_eq!(pane.view_state.last_sent_size, (0, 0));
+    }
+
+    /// The cell size the spawn was measured at is what the pane has last
+    /// sent, so the first frame at that cell size sees no change.
+    #[test]
+    fn from_channels_starts_last_sent_cell_px_at_the_spawn_cell() {
+        let (pane, _rx) = pane_from_channels_with_spawn_size((132, 43), (7, 15));
+        assert_eq!(pane.view_state.last_sent_cell_px, (7, 15));
+    }
+
+    /// A freshly spawned pane whose grid and cell are what it was spawned at
+    /// sends no `Resize` on its first frame.
+    #[test]
+    fn a_freshly_spawned_pane_at_its_spawn_grid_and_cell_sends_no_resize() {
+        let (mut pane, rx) = pane_from_channels_with_spawn_size((132, 43), (7, 15));
+
+        let change = pane.send_size_if_changed((132, 43), (7, 15));
+
+        assert_eq!(change, PaneSizeChange::Unchanged);
+        assert!(resizes(&rx).is_empty(), "no spurious first Resize");
+    }
+
+    /// The spawn seed does not hide a real change: a different cell size on
+    /// the first frame is still sent.
+    #[test]
+    fn a_freshly_spawned_pane_is_sent_a_cell_size_that_differs_from_its_spawn_cell() {
+        let (mut pane, rx) = pane_from_channels_with_spawn_size((132, 43), (7, 15));
+
+        let change = pane.send_size_if_changed((132, 43), (8, 16));
+
+        assert_eq!(change, PaneSizeChange::CellSizeOnly);
+        assert_eq!(resizes(&rx), vec![(132, 43, 8, 16)]);
+    }
+
     // ── reply handle liveness ───────────────────────────
 
     /// A `Pane` built by `from_channels` holds the only strong handles on its
@@ -1845,9 +2088,12 @@ mod tests {
             command_event_rx,
             echo_off: Arc::new(AtomicBool::new(false)),
             window_cmd_budget: WindowCommandBudget::default(),
+            visibility: PaneVisibilityHandle::default(),
             child_pid: None,
             history_seed: crate::gui::shell_history::new_seeded_history(),
             shell_program: None,
+            spawn_grid: (0, 0),
+            spawn_cell_px: (0, 0),
         };
         let window_post = Arc::new(Mutex::new(crate::gui::renderer::WindowPostRenderer::new()));
         let pane = Pane::from_channels(PaneId(0), channels, window_post, "p".to_owned());
@@ -2152,6 +2398,48 @@ mod tests {
         assert_eq!(layout[2].0, PaneId(1));
         assert!((layout[2].1.width() - 400.0).abs() < 0.01);
         assert!((layout[2].1.height() - 600.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn try_for_each_layout_visits_what_layout_returns_and_stops_at_a_break() {
+        let mut tree = PaneTree::new(make_dummy(PaneId(0)));
+        let mut id_gen = PaneIdGenerator::new(1);
+        tree.split(
+            PaneId(0),
+            SplitDirection::Horizontal,
+            &mut id_gen,
+            make_dummy,
+        )
+        .unwrap();
+        tree.split(PaneId(0), SplitDirection::Vertical, &mut id_gen, make_dummy)
+            .unwrap();
+        tree.resize_split(PaneId(0), SplitDirection::Horizontal, 0.1)
+            .unwrap();
+        let rect = Rect::from_min_max(point(0.0, 0.0), point(800.0, 600.0));
+
+        let mut visited = Vec::new();
+        let flow = tree
+            .try_for_each_layout(rect, |pane, pane_rect| {
+                visited.push((pane.id, pane_rect));
+                ControlFlow::<()>::Continue(())
+            })
+            .unwrap();
+        assert_eq!(flow, ControlFlow::Continue(()));
+        assert_eq!(visited, tree.layout(rect).unwrap());
+
+        let mut seen = 0;
+        let flow = tree
+            .try_for_each_layout(rect, |pane, _| {
+                seen += 1;
+                if seen == 2 {
+                    ControlFlow::Break(pane.id)
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap();
+        assert_eq!(flow, ControlFlow::Break(PaneId(2)));
+        assert_eq!(seen, 2, "the third pane was not visited");
     }
 
     #[test]

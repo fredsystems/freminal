@@ -18,12 +18,19 @@ use winit::window::{Window, WindowAttributes};
 
 use crate::egui_integration::EguiState;
 use crate::error::Error;
+use crate::frame_pacing::frame_interval;
+use crate::frame_watchdog::FrameWatchdog;
 use crate::gl_context::GlState;
+use crate::input_since_frame::InputSinceFrame;
 use crate::monitor_size::RefreshCause;
+use crate::repaint_schedule::{
+    FrameFollowUp, MIN_REPAINT_INTERVAL, RepaintSchedule, clamp_repaint_delay,
+};
 use crate::{
-    App, FrameSignals, GlContextState, PointerButton, PointerButtonAction, PointerButtonEvent,
-    PointerMotionEvent, PointerMotionPositions, PointerPresenceLoss, RawKeyEvent, RawKeyMods,
-    UserEvent, WindowConfig, WindowGeometry, WindowHandle, WindowId, WindowOp,
+    App, FrameSignals, GlContextState, KeyRepeat, PointerButton, PointerButtonAction,
+    PointerButtonEvent, PointerMotionEvent, PointerMotionPositions, PointerPresenceLoss,
+    RawKeyEvent, UserAttention, UserEvent, WindowConfig, WindowFocusState, WindowGeometry,
+    WindowHandle, WindowId, WindowMinimizedState, WindowOp,
 };
 
 use conv2::{ApproxFrom, ConvUtil, RoundToZero};
@@ -59,33 +66,116 @@ fn logical_coord_to_i32(v: f64) -> i32 {
     })
 }
 
-/// Minimum interval between *delay-scheduled* repaints — the 60fps frame
-/// budget.
-///
-/// Every path that schedules a repaint *after a delay* (both the cross-thread
-/// [`UserEvent::RequestRepaintAfter`] and the same-thread
-/// [`WindowOp::RequestRepaintAfter`], plus egui's own
-/// `frame_output.repaint_delay`) floors that delay to this value so that no
-/// single source can drive the GUI faster than ~60fps while idle. (Discrete
-/// *immediate* repaints — `RequestRepaint`, resize/scale/occlusion redraws —
-/// are one-shot responses to real events, not continuous streams, and are
-/// intentionally not throttled here.)
-///
-/// This closes a loophole where the cross-thread
-/// [`UserEvent::RequestRepaintAfter`] path (used by the PTY consumer thread)
-/// accepted an unclamped sub-16ms delay and `min`'d below any already-floored
-/// deadline, letting a bursty PTY output stream (btop, htop, vim, less) drive
-/// ~40+ full frames/sec for a screen that visually changes ~2x/sec.
-const MIN_REPAINT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+/// The earlier of two optional instants; `None` only when both are `None`.
+fn earlier_of(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
 
-/// Floor a requested repaint delay to [`MIN_REPAINT_INTERVAL`].
+/// Map winit's `Focused` payload to the focus state the app is told.
+const fn focus_state_from(focused: bool) -> WindowFocusState {
+    if focused {
+        WindowFocusState::Focused
+    } else {
+        WindowFocusState::Unfocused
+    }
+}
+
+/// Map `Window::is_minimized` to the minimized state the app is told.
 ///
-/// Pure so it can be unit-tested without a running event loop. A caller may
-/// legitimately request a longer delay (e.g. a 500ms cursor-blink wake or a
-/// 250ms toast-fade); those pass through unchanged. Only sub-16ms requests
-/// are raised to the floor.
-fn clamp_repaint_delay(delay: std::time::Duration) -> std::time::Duration {
-    delay.max(MIN_REPAINT_INTERVAL)
+/// winit answers `None` where the platform cannot tell, which is reported as
+/// unknown rather than guessed.
+const fn minimized_state_from(minimized: Option<bool>) -> WindowMinimizedState {
+    match minimized {
+        Some(true) => WindowMinimizedState::Minimized,
+        Some(false) => WindowMinimizedState::NotMinimized,
+        None => WindowMinimizedState::Unknown,
+    }
+}
+
+/// Re-sample whether `window` is minimized into its tracked geometry.
+fn record_minimized(geometry: &RefCell<HashMap<WindowId, WindowGeometry>>, window: &Window) {
+    geometry
+        .borrow_mut()
+        .entry(WindowId(window.id()))
+        .or_default()
+        .minimized = minimized_state_from(window.is_minimized());
+}
+
+/// What the event loop does about a [`WindowOp::RequestClose`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestCloseOutcome {
+    /// The app agreed: close the window.
+    Close,
+    /// The app vetoed the close: the window stays open.
+    Keep,
+    /// The window was already gone (an earlier op in the same batch closed
+    /// it): the app is not asked about it again.
+    AlreadyClosed,
+}
+
+/// Whether a window the loop still tracks is open, for [`request_close_outcome`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowPresence {
+    /// The window is in the loop's map.
+    Open,
+    /// The window is not in the loop's map.
+    Gone,
+}
+
+impl WindowPresence {
+    /// Presence of the window `id` in `windows`.
+    fn of<V>(windows: &HashMap<winit::window::WindowId, V>, id: winit::window::WindowId) -> Self {
+        if windows.contains_key(&id) {
+            Self::Open
+        } else {
+            Self::Gone
+        }
+    }
+}
+
+/// Decide a [`WindowOp::RequestClose`]: an OS-style close request the app
+/// answers.
+///
+/// `app_agrees` is the app's [`App::on_close_requested`] verdict (`true`
+/// closes). It is asked only for a window that is still open, so a window an
+/// earlier op of the same batch already closed is never asked about twice.
+fn request_close_outcome(
+    presence: WindowPresence,
+    app_agrees: impl FnOnce() -> bool,
+) -> RequestCloseOutcome {
+    match presence {
+        WindowPresence::Gone => RequestCloseOutcome::AlreadyClosed,
+        WindowPresence::Open if app_agrees() => RequestCloseOutcome::Close,
+        WindowPresence::Open => RequestCloseOutcome::Keep,
+    }
+}
+
+/// The windows among `watchdogs` whose requested redraw has gone unanswered
+/// past its deadline at `now`, in iteration order.
+///
+/// Taking the expiry disarms each watchdog, so a window is reported once per
+/// arming, not on every call.
+fn take_expired_windows<'a>(
+    watchdogs: impl IntoIterator<Item = (winit::window::WindowId, &'a mut FrameWatchdog)>,
+    now: Instant,
+) -> Vec<winit::window::WindowId> {
+    watchdogs
+        .into_iter()
+        .filter_map(|(id, watchdog)| watchdog.take_expired(now).then_some(id))
+        .collect()
+}
+
+/// The winit attention type for `kind`, `None` to cancel a request.
+const fn winit_user_attention(kind: UserAttention) -> Option<winit::window::UserAttentionType> {
+    match kind {
+        UserAttention::Informational => Some(winit::window::UserAttentionType::Informational),
+        UserAttention::Critical => Some(winit::window::UserAttentionType::Critical),
+        UserAttention::Reset => None,
+    }
 }
 
 /// Fallback wake interval used when pointer motion was
@@ -135,8 +225,11 @@ const SUPPRESSED_POINTER_FALLBACK_DELAY: std::time::Duration =
 /// `on_window_event` (egui's pointer state must stay fresh), so they sit in
 /// that queue and egui re-arms an immediate frame from *inside* the frame —
 /// a self-sustaining ~60fps loop that input-side suppression alone cannot
-/// break. When `suppressed_only` holds, that zero is attributable to those
-/// events and is overridden with whatever the app itself asked for.
+/// break. When `input` is [`InputSinceFrame::SuppressedPointerOnly`], that
+/// zero is attributable to those events and is overridden with whatever the
+/// app itself asked for. Any other classification — including
+/// [`InputSinceFrame::RealInput`] that merely *also* saw suppressed motion —
+/// leaves egui's delay alone, because a real event needs its follow-up frame.
 ///
 /// The fallback is deliberately bounded, NOT `Duration::MAX`: the app requests
 /// nothing when it has no blink schedule to honour (e.g. `DECTCEM` hid the
@@ -147,18 +240,173 @@ const SUPPRESSED_POINTER_FALLBACK_DELAY: std::time::Duration =
 /// Pure so the liveness-critical substitution is unit-testable without a live
 /// event loop — this is the highest-risk logic here.
 fn effective_repaint_delay(
-    suppressed_only: bool,
+    input: InputSinceFrame,
     repaint_delay: std::time::Duration,
     app_requested_delay: Option<std::time::Duration>,
 ) -> std::time::Duration {
-    if suppressed_only && repaint_delay.is_zero() {
+    if input == InputSinceFrame::SuppressedPointerOnly && repaint_delay.is_zero() {
         app_requested_delay.unwrap_or(SUPPRESSED_POINTER_FALLBACK_DELAY)
     } else {
         repaint_delay
     }
 }
 
-/// Returns `true` for the narrow set of physical keys that egui 0.35 cannot
+/// What a key press means to the windowing layer's paste handling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PasteShortcut {
+    /// Not a paste shortcut: egui-winit sees the event as usual.
+    None,
+    /// The keyboard's Paste key, or Cmd + V on macOS (with any other
+    /// modifiers). The windowing layer injects the clipboard text as a paste
+    /// event and egui-winit never sees the key, so no key record exists.
+    PasteOnly,
+    /// A lone Ctrl + V (off macOS). The key reaches egui-winit as a key, so the
+    /// application can receive it, and the clipboard text is appended as a
+    /// paste event for egui text fields; the key's record claims both.
+    CtrlV,
+}
+
+/// Whether the clipboard is read for a paste shortcut press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipboardRead {
+    Fetch,
+    Skip,
+}
+
+/// Whether `logical` / `physical` identify the V key.
+///
+/// An ASCII character key is compared with `v` as typed (so a Dvorak layout,
+/// whose physical `KeyV` produces `k`, is not V). Any other logical key (a
+/// non-Latin layout, a dead key) falls back to the physical position, the same
+/// base-layout rule the keyboard encoder uses.
+fn is_v_key(logical: &winit::keyboard::Key, physical: winit::keyboard::PhysicalKey) -> bool {
+    match logical {
+        winit::keyboard::Key::Character(c) if c.as_str().is_ascii() => {
+            c.as_str().eq_ignore_ascii_case("v")
+        }
+        _ => physical == winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyV),
+    }
+}
+
+/// Classify a key event as a paste shortcut. Only presses qualify.
+///
+/// Ctrl + Shift + V, Ctrl + Alt + V and Ctrl + Shift + Alt + V are not paste
+/// shortcuts here: they reach egui-winit as ordinary keys and the application
+/// layer's key bindings decide what they mean.
+fn paste_shortcut(
+    logical: &winit::keyboard::Key,
+    physical: winit::keyboard::PhysicalKey,
+    mods: egui::Modifiers,
+    key_state: winit::event::ElementState,
+) -> PasteShortcut {
+    if key_state != winit::event::ElementState::Pressed {
+        return PasteShortcut::None;
+    }
+    if matches!(
+        logical,
+        winit::keyboard::Key::Named(winit::keyboard::NamedKey::Paste)
+    ) {
+        return PasteShortcut::PasteOnly;
+    }
+    if !is_v_key(logical, physical) {
+        return PasteShortcut::None;
+    }
+    if mods.mac_cmd {
+        PasteShortcut::PasteOnly
+    } else if mods.command_only() {
+        PasteShortcut::CtrlV
+    } else {
+        PasteShortcut::None
+    }
+}
+
+/// Whether the clipboard is read for `shortcut` pressed as `repeat`.
+///
+/// A held Ctrl + V would otherwise read the clipboard on every auto-repeat
+/// for text the application layer does not use. The Paste key and Cmd + V
+/// read on every press, as they always have.
+const fn clipboard_read_for(shortcut: PasteShortcut, repeat: KeyRepeat) -> ClipboardRead {
+    match (shortcut, repeat) {
+        (PasteShortcut::None, _) | (PasteShortcut::CtrlV, KeyRepeat::Repeat) => ClipboardRead::Skip,
+        (PasteShortcut::PasteOnly, _) | (PasteShortcut::CtrlV, KeyRepeat::First) => {
+            ClipboardRead::Fetch
+        }
+    }
+}
+
+/// Clipboard text as pasted: Windows line endings become `\n`.
+fn normalize_clipboard_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+/// Read the clipboard through whichever window has a working one.
+///
+/// On Wayland, egui-winit creates a per-window smithay-clipboard instance and
+/// only the first receives `wl_data_device` events, so a read through a child
+/// window silently fails. Every paste path reads here instead of through the
+/// window it targets.
+fn read_shared_clipboard<K, W: PasteWindow>(windows: &mut HashMap<K, W>) -> Option<String> {
+    windows
+        .values_mut()
+        .find_map(PasteWindow::clipboard_text)
+        .map(|text| normalize_clipboard_newlines(&text))
+}
+
+/// The part of a window that clipboard handling touches, so the choice of
+/// which window receives a requested paste is testable without a live winit
+/// `Window`.
+trait PasteWindow {
+    /// Read the clipboard through this window's egui-winit clipboard.
+    fn clipboard_text(&mut self) -> Option<String>;
+
+    /// Queue `text` as an `Event::Paste` in this window's egui input.
+    fn inject_paste(&mut self, text: String);
+
+    /// Schedule an immediate frame for the input just injected.
+    fn schedule_input_repaint(&mut self);
+}
+
+impl PasteWindow for WindowState {
+    fn clipboard_text(&mut self) -> Option<String> {
+        self.egui.clipboard_text()
+    }
+
+    fn inject_paste(&mut self, text: String) {
+        self.egui.inject_paste(text);
+    }
+
+    fn schedule_input_repaint(&mut self) {
+        self.schedule.request_next_frame(Instant::now());
+        // Real input scheduled a frame — see the pointer fast path for why
+        // this invalidates the suppression premise.
+        self.input_since_frame.record_real_input();
+    }
+}
+
+/// Serve a [`WindowOp::RequestPaste`]: read the shared clipboard and inject
+/// it into the window `target` names, and no other, then schedule that
+/// window's repaint.
+///
+/// One request yields exactly one paste event, even for an empty clipboard,
+/// so the application can match the request it made to the event it
+/// receives. A `target` that is no longer in `windows` (closed since the
+/// request) injects nothing.
+///
+/// The winit `EventLoopProxy` wake-up and the egui-winit clipboard read behind
+/// [`PasteWindow::clipboard_text`] need a live event loop and are not covered
+/// by unit tests.
+fn serve_paste_request<K: Eq + std::hash::Hash, W: PasteWindow>(
+    windows: &mut HashMap<K, W>,
+    target: &K,
+) {
+    let text = read_shared_clipboard(windows).unwrap_or_default();
+    if let Some(window) = windows.get_mut(target) {
+        window.inject_paste(text);
+        window.schedule_input_repaint();
+    }
+}
+
+/// Returns `true` for the narrow set of physical keys that the pinned egui cannot
 /// deliver: print/pause/menu keys, keypad operators and digits, and the
 /// media keys winit's `KeyCode` exposes. These are intercepted
 /// BEFORE egui-winit sees them and routed to [`App::on_raw_key_event`]
@@ -285,7 +533,7 @@ fn pointer_button_event_for(
 }
 
 /// Should THIS `CursorMoved` event actually schedule a
-/// repaint (i.e. set `WindowState::repaint_at`)?
+/// repaint (i.e. request a next frame on `WindowState::schedule`)?
 ///
 /// `chrome_drag_latched` (`chrome_drag_pressed_count > 0`) always forces
 /// `true` — a chrome-border drag in progress must keep repainting regardless
@@ -370,8 +618,8 @@ struct WindowState {
     window: Window,
     gl: GlState,
     egui: EguiState,
-    /// Next scheduled repaint time (if any).
-    repaint_at: Option<Instant>,
+    /// This window's pending repaint deadlines.
+    schedule: RepaintSchedule,
     /// Pointer-motion history: owns the last-observed
     /// `CursorMoved` position and builds the `PointerMotionPositions` pair
     /// `App::pointer_motion_needs_repaint` needs. `None`/cleared before the
@@ -396,21 +644,60 @@ struct WindowState {
     /// repaint (up to the ~500ms blink interval). `true` before the first
     /// `CursorMoved`, matching this trait method's conservative default.
     pointer_motion_needed_last: bool,
-    /// Set when a `CursorMoved` was suppressed; cleared when
-    /// the next frame consumes it.
+    /// What kind of input arrived since the last frame; consumed by the next
+    /// frame.
     ///
-    /// Suppressed events are still handed to `on_window_event` (egui's pointer
-    /// state must stay fresh), so they queue in egui's `RawInput.events` until
-    /// the next `take_egui_input`. `InputState::wants_repaint_after` returns
-    /// `Duration::ZERO` whenever that queue is non-empty, so egui re-arms a
-    /// 16ms frame from *inside* the frame no matter how thoroughly we
-    /// suppressed the input-side scheduling — a self-sustaining ~60fps loop.
-    /// This flag lets the `RedrawRequested` arm recognise that specific case
-    /// and substitute the app's own requested delay for egui's zero.
-    suppressed_pointer_since_last_frame: bool,
+    /// Suppressed pointer events are still handed to `on_window_event` (egui's
+    /// pointer state must stay fresh), so they queue in egui's
+    /// `RawInput.events` until the next `take_egui_input`.
+    /// `InputState::wants_repaint_after` returns `Duration::ZERO` whenever
+    /// that queue is non-empty, so egui re-arms a 16ms frame from *inside* the
+    /// frame no matter how thoroughly we suppressed the input-side scheduling
+    /// — a self-sustaining ~60fps loop. This classification lets the
+    /// `RedrawRequested` arm recognise that specific case (only suppressed
+    /// motion arrived) and substitute the app's own requested delay for
+    /// egui's zero, without mistaking real input that was also followed by
+    /// suppressed motion for it.
+    input_since_frame: InputSinceFrame,
+    /// Notices a requested redraw that no frame answers, which happens on
+    /// platforms that withhold frames from a hidden window. Armed by
+    /// [`Self::request_redraw`], cleared by every frame that runs.
+    frame_watchdog: FrameWatchdog,
 }
 
 impl WindowState {
+    /// Ask winit for a redraw of this window and start timing the answer.
+    ///
+    /// Every redraw request in the event loop goes through here so the
+    /// watchdog sees all of them: a request that is not followed by a frame
+    /// within the watchdog interval is reported to the app.
+    fn request_redraw(&mut self, now: Instant) {
+        self.window.request_redraw();
+        self.frame_watchdog.arm(now);
+    }
+
+    /// Re-derive the PTY frame interval from the cached monitor refresh rate.
+    ///
+    /// Reads the cache the monitor-size refresh maintains, so it costs no
+    /// monitor query: call it wherever that cache may have changed.
+    ///
+    /// The cache is refreshed only by geometry events (`Moved`, `Resized`,
+    /// `ScaleFactorChanged`, and the deferred retry). A refresh-rate change on
+    /// the same monitor (a display mode change that does not move or resize the
+    /// window) is therefore picked up only at the next such event. The wrong
+    /// interval until then is a pacing error, not a correctness one, and on
+    /// Wayland frame callbacks throttle redraws regardless.
+    fn sync_pty_frame_interval(&mut self) {
+        self.schedule
+            .set_pty_frame_interval(frame_interval(self.egui.monitor_refresh_millihertz()));
+    }
+
+    /// The earliest instant this window needs the loop to wake, from its
+    /// repaint schedule or its frame watchdog.
+    fn next_wake(&self) -> Option<Instant> {
+        earlier_of(self.schedule.earliest(), self.frame_watchdog.deadline())
+    }
+
     /// Release this window's GPU resources before its state is dropped.
     ///
     /// Makes the window's GL context current, runs `before_painter` (the
@@ -443,6 +730,64 @@ impl WindowState {
     }
 }
 
+/// Translate a [`WindowConfig`] into the winit attributes the window is
+/// created with.
+fn window_attributes(config: &WindowConfig) -> WindowAttributes {
+    let mut attrs = WindowAttributes::default().with_title(&config.title);
+
+    if let Some((w, h)) = config.inner_size {
+        attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(w, h));
+    }
+
+    if let Some((x, y)) = config.position {
+        attrs = attrs.with_position(winit::dpi::LogicalPosition::new(x, y));
+    }
+
+    if config.transparent {
+        attrs = attrs.with_transparent(true);
+    }
+
+    if let Some(ref icon_data) = config.icon {
+        if let Ok(icon) = winit::window::Icon::from_rgba(
+            icon_data.rgba.clone(),
+            icon_data.width,
+            icon_data.height,
+        ) {
+            attrs = attrs.with_window_icon(Some(icon));
+        } else {
+            error!("Failed to create window icon from RGBA data");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::wayland::WindowAttributesExtWayland;
+        if let Some(ref app_id) = config.app_id {
+            attrs = attrs.with_name(app_id, "");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::WindowAttributesExtMacOS;
+        attrs = attrs.with_option_as_alt(config.option_as_alt.to_winit());
+    }
+
+    attrs
+}
+
+/// Apply an Option-as-Alt setting to an existing window.
+#[cfg(target_os = "macos")]
+fn apply_option_as_alt(window: &winit::window::Window, value: crate::OptionAsAlt) {
+    use winit::platform::macos::WindowExtMacOS;
+    window.set_option_as_alt(value.to_winit());
+}
+
+/// Option composition is a macOS behaviour; other platforms have nothing to
+/// change.
+#[cfg(not(target_os = "macos"))]
+const fn apply_option_as_alt(_window: &winit::window::Window, _value: crate::OptionAsAlt) {}
+
 /// Main application handler that owns the `App` and all window state.
 struct Handler<A: App> {
     app: A,
@@ -460,39 +805,7 @@ struct Handler<A: App> {
 
 impl<A: App> Handler<A> {
     fn create_window_from_config(&mut self, event_loop: &ActiveEventLoop, config: &WindowConfig) {
-        let mut attrs = WindowAttributes::default().with_title(&config.title);
-
-        if let Some((w, h)) = config.inner_size {
-            attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(w, h));
-        }
-
-        if let Some((x, y)) = config.position {
-            attrs = attrs.with_position(winit::dpi::LogicalPosition::new(x, y));
-        }
-
-        if config.transparent {
-            attrs = attrs.with_transparent(true);
-        }
-
-        if let Some(ref icon_data) = config.icon {
-            if let Ok(icon) = winit::window::Icon::from_rgba(
-                icon_data.rgba.clone(),
-                icon_data.width,
-                icon_data.height,
-            ) {
-                attrs = attrs.with_window_icon(Some(icon));
-            } else {
-                error!("Failed to create window icon from RGBA data");
-            }
-        }
-
-        #[cfg(target_os = "linux")]
-        {
-            use winit::platform::wayland::WindowAttributesExtWayland;
-            if let Some(ref app_id) = config.app_id {
-                attrs = attrs.with_name(app_id, "");
-            }
-        }
+        let attrs = window_attributes(config);
 
         let window = match event_loop.create_window(attrs) {
             Ok(w) => w,
@@ -522,17 +835,22 @@ impl<A: App> Handler<A> {
         let window_id = WindowId(winit_id);
         let phys = window.inner_size();
 
-        let state = WindowState {
+        let mut schedule = RepaintSchedule::default();
+        schedule.request_next_frame(Instant::now());
+        let mut state = WindowState {
             window,
             gl,
             egui,
-            repaint_at: Some(Instant::now()),
+            schedule,
             pointer_history: PointerMotionHistory::default(),
             chrome_drag_pressed_count: 0,
             pointer_motion_needed_last: true,
-            suppressed_pointer_since_last_frame: false,
+            input_since_frame: InputSinceFrame::default(),
+            frame_watchdog: FrameWatchdog::default(),
         };
 
+        state.sync_pty_frame_interval();
+        let minimized = minimized_state_from(state.window.is_minimized());
         self.windows.insert(winit_id, state);
 
         // Seed geometry from the freshly-created window so the app can query
@@ -556,16 +874,20 @@ impl<A: App> Handler<A> {
                     logical_dim_to_u32(logical_size.height),
                 )),
                 position: outer_pos_logical,
+                focus: WindowFocusState::default(),
+                minimized,
             },
         );
 
         // Track the first window as the primary clipboard source.
 
         // Request an immediate redraw so the first frame renders as soon as
-        // the event loop is ready.  `repaint_at` alone only fires in
+        // the event loop is ready.  The schedule alone only fires in
         // `about_to_wait`, which may not schedule a second frame quickly
         // enough for the terminal to display the initial shell prompt.
-        self.windows[&winit_id].window.request_redraw();
+        if let Some(state) = self.windows.get_mut(&winit_id) {
+            state.request_redraw(Instant::now());
+        }
 
         let handle = WindowHandle {
             proxy: &self.proxy,
@@ -605,7 +927,7 @@ impl<A: App> Handler<A> {
     fn earliest_deadline(&self) -> Option<Instant> {
         self.windows
             .values()
-            .filter_map(|state| state.repaint_at)
+            .filter_map(WindowState::next_wake)
             .min()
     }
 
@@ -623,10 +945,26 @@ impl<A: App> Handler<A> {
                         event_loop.exit();
                     }
                 }
+                WindowOp::RequestClose(id) => {
+                    // Same path as an OS close request: the app decides. Ops
+                    // were drained above, so anything queued from here on
+                    // waits for the next pass. `on_close_requested` takes no
+                    // handle, so it cannot queue any itself.
+                    let presence = WindowPresence::of(&self.windows, id.0);
+                    if request_close_outcome(presence, || self.app.on_close_requested(id))
+                        == RequestCloseOutcome::Close
+                    {
+                        self.close_window(id.0);
+                        if self.windows.is_empty() {
+                            event_loop.exit();
+                        }
+                    }
+                }
                 WindowOp::RequestRepaint(id) => {
                     if let Some(state) = self.windows.get_mut(&id.0) {
-                        state.repaint_at = Some(Instant::now());
-                        state.window.request_redraw();
+                        let now = Instant::now();
+                        state.schedule.request_next_frame(now);
+                        state.request_redraw(now);
                     }
                 }
                 WindowOp::RequestRepaintAfter(id, delay) => {
@@ -637,17 +975,30 @@ impl<A: App> Handler<A> {
                         // the "no scheduling path can drive the GUI past
                         // ~60fps" invariant true for every caller, present and
                         // future.
-                        let deadline = Instant::now() + clamp_repaint_delay(delay);
-                        state.repaint_at = Some(
-                            state
-                                .repaint_at
-                                .map_or(deadline, |existing| existing.min(deadline)),
-                        );
+                        //
+                        // An explicit deadline, not a next-frame request: an
+                        // earlier frame (a 16ms follow-up, say) must not spend
+                        // it, so it is kept until a frame runs at or after it.
+                        state
+                            .schedule
+                            .request_at_or_after(Instant::now() + clamp_repaint_delay(delay));
                     }
                 }
                 WindowOp::SetTitle(id, title) => {
                     if let Some(state) = self.windows.get(&id.0) {
                         state.window.set_title(&title);
+                    }
+                }
+                WindowOp::RequestUserAttention(id, kind) => {
+                    if let Some(state) = self.windows.get(&id.0) {
+                        state
+                            .window
+                            .request_user_attention(winit_user_attention(kind));
+                    }
+                }
+                WindowOp::SetOptionAsAlt(id, value) => {
+                    if let Some(state) = self.windows.get(&id.0) {
+                        apply_option_as_alt(&state.window, value);
                     }
                 }
                 WindowOp::SetVisible(id, visible) => {
@@ -665,6 +1016,7 @@ impl<A: App> Handler<A> {
                         state.window.focus_window();
                     }
                 }
+                WindowOp::RequestPaste(id) => serve_paste_request(&mut self.windows, &id.0),
             }
         }
     }
@@ -838,27 +1190,28 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     ),
                 }
 
-                // `suppressed_pointer_since_last_frame` must
-                // mean "the ONLY input since the last frame was pointer
-                // motion we classified as needing no frame". So ANY event
-                // that genuinely schedules — a click, a wheel tick, a
-                // pointer enter/leave, or a `CursorMoved` the app said
-                // mattered — invalidates that premise and clears the flag.
+                // `InputSinceFrame::SuppressedPointerOnly` must mean "the
+                // ONLY input since the last frame was pointer motion we
+                // classified as needing no frame". So ANY event that
+                // genuinely schedules — a click, a wheel tick, a pointer
+                // enter/leave, or a `CursorMoved` the app said mattered —
+                // records real input, and a suppressed motion arriving
+                // afterwards can no longer downgrade it.
                 //
                 // Without this, a suppressed motion followed by a click
-                // would leave the flag set when the click's own frame runs,
-                // and the `RedrawRequested` override would then substitute
-                // the app's long delay for the immediate follow-up frame the
-                // click legitimately needed.
-                state.suppressed_pointer_since_last_frame = !schedule_repaint;
-
+                // would leave the classification suppressed-only when the
+                // click's own frame runs, and the `RedrawRequested` override
+                // would then substitute the app's long delay for the
+                // immediate follow-up frame the click legitimately needed.
+                // Likewise a click followed by a suppressed motion must not
+                // be reclassified as suppressed-only.
                 if schedule_repaint {
-                    let deadline = Instant::now() + MIN_REPAINT_INTERVAL;
-                    state.repaint_at = Some(
-                        state
-                            .repaint_at
-                            .map_or(deadline, |existing| existing.min(deadline)),
-                    );
+                    state.input_since_frame.record_real_input();
+                    state
+                        .schedule
+                        .request_next_frame(Instant::now() + MIN_REPAINT_INTERVAL);
+                } else {
+                    state.input_since_frame.record_suppressed_pointer();
                 }
             }
             self.update_control_flow(event_loop);
@@ -872,47 +1225,78 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
         // reads silently fail on child windows — and egui-winit still swallows
         // the keypress.  We fix this by reading clipboard from whichever window
         // has a working clipboard and injecting Event::Paste into the target.
+        //
+        // Only the Paste key and macOS Cmd + V are taken whole (`PasteOnly`).
+        // A lone Ctrl + V is a key the application may want (vim's visual-block
+        // mode, readline's quoted-insert), so it is forwarded as a key with the
+        // clipboard text appended for egui text fields (`CtrlV`).
         if let winit::event::WindowEvent::KeyboardInput {
             event:
                 winit::event::KeyEvent {
                     ref logical_key,
-                    state: winit::event::ElementState::Pressed,
+                    physical_key,
+                    state: key_state,
+                    repeat,
                     ..
                 },
+            is_synthetic,
             ..
         } = event
         {
-            let is_paste = self.windows.get(&winit_id).is_some_and(|state| {
-                let mods = state.egui.modifiers();
-                matches!(
-                    logical_key,
-                    winit::keyboard::Key::Named(winit::keyboard::NamedKey::Paste)
-                ) || (mods.command
-                    && matches!(
-                        logical_key,
-                        winit::keyboard::Key::Character(c)
-                            if c.as_str().eq_ignore_ascii_case("v")
-                    ))
-            });
+            let shortcut = self
+                .windows
+                .get(&winit_id)
+                .map_or(PasteShortcut::None, |state| {
+                    paste_shortcut(logical_key, physical_key, state.egui.modifiers(), key_state)
+                });
+            // egui-winit ignores a press winit synthesised at a focus change,
+            // so it produces no key for a paste to accompany.
+            let shortcut = if is_synthetic && shortcut == PasteShortcut::CtrlV {
+                PasteShortcut::None
+            } else {
+                shortcut
+            };
+            let key_repeat = if repeat {
+                KeyRepeat::Repeat
+            } else {
+                KeyRepeat::First
+            };
+            let text = match clipboard_read_for(shortcut, key_repeat) {
+                ClipboardRead::Fetch => read_shared_clipboard(&mut self.windows),
+                ClipboardRead::Skip => None,
+            };
 
-            if is_paste {
-                let text = self
-                    .windows
-                    .values_mut()
-                    .find_map(|state| state.egui.clipboard_text());
-
-                if let Some(text) = text {
-                    let text = text.replace("\r\n", "\n");
-                    if !text.is_empty()
+            match shortcut {
+                PasteShortcut::None => {}
+                PasteShortcut::PasteOnly => {
+                    if let Some(text) = text
+                        && !text.is_empty()
                         && let Some(state) = self.windows.get_mut(&winit_id)
                     {
                         state.egui.inject_paste(text);
-                        state.repaint_at = Some(Instant::now());
+                        state.schedule.request_next_frame(Instant::now());
                         // Real input scheduled a frame — see the pointer fast
                         // path for why this invalidates the suppression premise.
-                        state.suppressed_pointer_since_last_frame = false;
+                        state.input_since_frame.record_real_input();
                         // Don't pass to egui-winit — it would produce a
                         // duplicate paste on windows where its clipboard works.
+                        self.update_control_flow(event_loop);
+                        return;
+                    }
+                }
+                PasteShortcut::CtrlV => {
+                    if let Some(state) = self.windows.get_mut(&winit_id) {
+                        let paste = text.filter(|text| !text.is_empty());
+                        let response =
+                            state
+                                .egui
+                                .forward_paste_shortcut(&state.window, &event, paste);
+                        // Real input scheduled a frame — see the pointer fast
+                        // path for why this invalidates the suppression premise.
+                        state.input_since_frame.record_real_input();
+                        if response.repaint {
+                            state.schedule.request_next_frame(Instant::now());
+                        }
                         self.update_control_flow(event_loop);
                         return;
                     }
@@ -920,17 +1304,19 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
             }
         }
 
-        // Intercept the narrow set of physical keys egui 0.35 cannot deliver
+        // Intercept the narrow set of physical keys the pinned egui cannot deliver
         // (keypad operators/digits, media, print/pause/menu)
         // BEFORE egui-winit sees them, and route them to
         // `App::on_raw_key_event` instead. Every other key falls through to
         // egui unchanged — this must stay narrow (see `is_blocked_key`).
+        //
+        // The app receives the key's record, built by the window's own key
+        // recorder so the per-side modifier state is applied; it has no egui
+        // events. No policy is decided here.
         if let winit::event::WindowEvent::KeyboardInput {
             event:
                 winit::event::KeyEvent {
                     physical_key: winit::keyboard::PhysicalKey::Code(key_code),
-                    state: key_state,
-                    repeat,
                     ..
                 },
             ..
@@ -938,24 +1324,14 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
             && is_blocked_key(key_code)
         {
             if let Some(state) = self.windows.get_mut(&winit_id) {
-                let mods = state.egui.modifiers();
-                let raw_event = RawKeyEvent {
-                    key_code,
-                    pressed: key_state == winit::event::ElementState::Pressed,
-                    repeat,
-                };
-                let raw_mods = RawKeyMods {
-                    shift: mods.shift,
-                    ctrl: mods.ctrl,
-                    alt: mods.alt,
-                    super_key: mods.command,
-                };
-                self.app
-                    .on_raw_key_event(WindowId(winit_id), raw_event, raw_mods);
-                state.repaint_at = Some(Instant::now());
+                if let Some(record) = state.egui.record_intercepted_key(&event) {
+                    self.app
+                        .on_raw_key_event(WindowId(winit_id), RawKeyEvent { record });
+                }
+                state.schedule.request_next_frame(Instant::now());
                 // Real input scheduled a frame — see the pointer fast path for
                 // why this invalidates the suppression premise.
-                state.suppressed_pointer_since_last_frame = false;
+                state.input_since_frame.record_real_input();
             }
             // Don't pass to egui-winit — this key has no egui `Key` variant
             // and would otherwise be silently dropped.
@@ -967,20 +1343,20 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
         let egui_consumed = if let Some(state) = self.windows.get_mut(&winit_id) {
             let response = state.egui.on_window_event(&state.window, &event);
 
-            // Real input that schedules a frame invalidates the suppression
-            // premise — see the pointer fast path for why.
+            // Real input invalidates the suppression premise — see the
+            // pointer fast path for why.
             //
             // `RedrawRequested` MUST be excluded: `egui-winit` reports
             // `repaint: true` unconditionally for it, and it is the event
             // that drives every frame, so treating it as "real input" here
-            // would clear the flag every single frame, defeating the
+            // would record real input every single frame, defeating the
             // `RedrawRequested` override entirely.
             if !matches!(event, WindowEvent::RedrawRequested) {
-                state.suppressed_pointer_since_last_frame = false;
+                state.input_since_frame.record_real_input();
             }
 
             if response.repaint {
-                state.repaint_at = Some(Instant::now());
+                state.schedule.request_next_frame(Instant::now());
             }
 
             response.consumed
@@ -998,22 +1374,42 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     }
                 }
             }
-            WindowEvent::Focused(false) => {
-                // Safety net: a chrome-border drag interrupted by
-                // focus loss (e.g. alt-tab mid-drag) must not leave the latch
-                // stuck non-zero, which would force every subsequent pointer
-                // event `Full` forever.
-                if let Some(state) = self.windows.get_mut(&winit_id) {
-                    state.chrome_drag_pressed_count = 0;
+            WindowEvent::Focused(focused) => {
+                let focus = focus_state_from(focused);
+                self.geometry
+                    .borrow_mut()
+                    .entry(WindowId(winit_id))
+                    .or_default()
+                    .focus = focus;
+                if let Some(state) = self.windows.get(&winit_id) {
+                    record_minimized(&self.geometry, &state.window);
                 }
-                // Same pointer-presence-loss
-                // notification as `CursorLeft` — losing focus means no
-                // further pointer/button events are guaranteed to arrive for
-                // this window until it regains focus, so any held-button
-                // state the app derived from earlier observations can no
-                // longer be trusted.
-                self.app
-                    .on_pointer_presence_lost(WindowId(winit_id), PointerPresenceLoss::FocusLost);
+                if focus == WindowFocusState::Unfocused {
+                    // Safety net: a chrome-border drag interrupted by
+                    // focus loss (e.g. alt-tab mid-drag) must not leave the latch
+                    // stuck non-zero, which would force every subsequent pointer
+                    // event `Full` forever.
+                    if let Some(state) = self.windows.get_mut(&winit_id) {
+                        state.chrome_drag_pressed_count = 0;
+                    }
+                    // Same pointer-presence-loss
+                    // notification as `CursorLeft` — losing focus means no
+                    // further pointer/button events are guaranteed to arrive for
+                    // this window until it regains focus, so any held-button
+                    // state the app derived from earlier observations can no
+                    // longer be trusted.
+                    self.app.on_pointer_presence_lost(
+                        WindowId(winit_id),
+                        PointerPresenceLoss::FocusLost,
+                    );
+                }
+            }
+            WindowEvent::Occluded(_) => {
+                // Occlusion is the moment a window is most likely to have just
+                // been minimized or restored.
+                if let Some(state) = self.windows.get(&winit_id) {
+                    record_minimized(&self.geometry, &state.window);
+                }
             }
             WindowEvent::Resized(size) => {
                 let scale = self
@@ -1029,14 +1425,16 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     } else {
                         state.gl.resize(w, h);
                     }
-                    state.repaint_at = Some(Instant::now());
-                    state.window.request_redraw();
+                    let now = Instant::now();
+                    state.schedule.request_next_frame(now);
+                    state.request_redraw(now);
                 }
                 // A resize can carry the window to another monitor.
                 if let Some(state) = self.windows.get_mut(&winit_id) {
                     state
                         .egui
                         .refresh_monitor_size(&state.window, scale, RefreshCause::Geometry);
+                    state.sync_pty_frame_interval();
                 }
                 // Track geometry in logical pixels (matches WindowConfig).
                 let logical: winit::dpi::LogicalSize<f64> = size.to_logical(scale);
@@ -1057,6 +1455,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     state
                         .egui
                         .refresh_monitor_size(&state.window, scale, RefreshCause::Geometry);
+                    state.sync_pty_frame_interval();
                 }
                 let logical: winit::dpi::LogicalPosition<f64> = pos.to_logical(scale);
                 let mut geom = self.geometry.borrow_mut();
@@ -1075,6 +1474,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                         scale_factor,
                         RefreshCause::ScaleFactor,
                     );
+                    state.sync_pty_frame_interval();
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -1105,8 +1505,25 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     return;
                 }
 
+                // A frame is running, so the redraw that was asked for was
+                // not withheld. A failed `make_current` above is not a frame.
+                state.frame_watchdog.frame_ran();
+                // The frame starts here; the schedule paces PTY-requested
+                // frames from this instant, not from when the frame ends.
+                state.schedule.begin_frame(Instant::now());
+
                 // Collect raw input, let app hook modify it, then run the frame.
-                let mut raw_input = state.egui.take_egui_input(&state.window);
+                //
+                // The key records are taken with the events they index and are
+                // delivered to the app below, inside the first update pass:
+                // egui hands only that pass the events, so only that pass may
+                // receive the records.
+                let taken = state.egui.take_egui_input(&state.window);
+                // `take_egui_input` retries a debounced monitor refresh, which
+                // can have changed the refresh rate.
+                state.sync_pty_frame_interval();
+                let mut raw_input = taken.raw_input;
+                let mut key_records = taken.key_records;
                 app.raw_input_hook(window_id, &mut raw_input);
 
                 // Fetch the partial-present flag up front (immutable borrow of
@@ -1122,6 +1539,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     raw_input,
                     present_flag.as_ref(),
                     |ctx, gl| {
+                        key_records.deliver_once(|record| app.on_key_record(window_id, record));
                         app.update(window_id, ctx, gl, &handle);
                         FrameSignals {
                             frame_damage: app.take_frame_damage(window_id),
@@ -1150,26 +1568,25 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 // inject `Event::Paste` here, mirroring the keyboard paste
                 // interceptor. The cross-window `find_map` works around the
                 // Wayland per-window clipboard quirk documented there.
-                if paste_requested {
-                    let text = windows
-                        .values_mut()
-                        .find_map(|state| state.egui.clipboard_text());
-                    if let Some(text) = text {
-                        let text = text.replace("\r\n", "\n");
-                        if !text.is_empty()
-                            && let Some(state) = windows.get_mut(&winit_id)
-                        {
-                            state.egui.inject_paste(text);
-                            state.repaint_at = Some(Instant::now());
-                        }
-                    }
-                }
+                //
+                // The injected paste sits in egui's queue until the NEXT
+                // frame, so that frame must run: `follow_up` tells the
+                // schedule to request it after this frame's own scheduling.
+                let follow_up = if paste_requested
+                    && let Some(text) = read_shared_clipboard(windows)
+                    && !text.is_empty()
+                    && let Some(state) = windows.get_mut(&winit_id)
+                {
+                    state.egui.inject_paste(text);
+                    FrameFollowUp::InjectedInput
+                } else {
+                    FrameFollowUp::None
+                };
 
                 let Some(state) = windows.get_mut(&winit_id) else {
                     self.update_control_flow(event_loop);
                     return;
                 };
-                state.repaint_at = None;
 
                 // Honour egui's repaint_delay but clamp to the shared
                 // MIN_REPAINT_INTERVAL floor to prevent unbounded rendering
@@ -1191,22 +1608,31 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 // zero. This overrides egui's judgement, but on OUR evidence
                 // (we classified the events) rather than by pattern-matching
                 // egui internals.
-                // NOTE for future refactors: this `mem::take` deliberately sits
+                // NOTE for future refactors: this `take` deliberately sits
                 // AFTER the `make_current` and window-lookup early-returns
-                // above. If we bail before this point the flag is simply left
-                // set for the next successful pass, which is correct — do not
-                // move it earlier without re-checking that.
-                let suppressed_only =
-                    std::mem::take(&mut state.suppressed_pointer_since_last_frame);
+                // above. If we bail before this point the classification is
+                // simply left in place for the next successful pass, which is
+                // correct — do not move it earlier without re-checking that.
+                let input_since_frame = state.input_since_frame.take();
                 let effective_delay = effective_repaint_delay(
-                    suppressed_only,
+                    input_since_frame,
                     frame_output.repaint_delay,
                     frame_output.app_requested_delay,
                 );
 
-                if effective_delay < std::time::Duration::from_hours(1) {
-                    let deadline = Instant::now() + clamp_repaint_delay(effective_delay);
-                    state.repaint_at = Some(deadline);
+                // This frame satisfied every next-frame request and every
+                // explicit deadline at or before now; explicit deadlines still
+                // in the future survive it. The effective delay replaces the
+                // cleared next-frame request, and an injected paste is
+                // scheduled after that so the replacement cannot erase it.
+                state
+                    .schedule
+                    .finish_frame(Instant::now(), effective_delay, follow_up);
+                match follow_up {
+                    FrameFollowUp::None => {}
+                    // The injected paste is input the next frame consumes, so
+                    // it counts as real input for that frame.
+                    FrameFollowUp::InjectedInput => state.input_since_frame.record_real_input(),
                 }
 
                 // Process any ops queued during update.
@@ -1246,32 +1672,44 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     // throttled to the shared MIN_REPAINT_INTERVAL floor (same
                     // as window_event / RequestRepaintAfter) to prevent
                     // unbounded rendering.
-                    let min_deadline = Instant::now() + MIN_REPAINT_INTERVAL;
-                    state.repaint_at = Some(
-                        state
-                            .repaint_at
-                            .map_or(min_deadline, |existing| existing.min(min_deadline)),
-                    );
+                    state
+                        .schedule
+                        .request_next_frame(Instant::now() + MIN_REPAINT_INTERVAL);
                 }
             }
             UserEvent::RequestRepaintAfter(id, delay) => {
                 if let Some(state) = self.windows.get_mut(&id.0) {
-                    // Clamp the caller-supplied delay to the same 16ms floor
-                    // the in-frame `frame_output.repaint_delay` path and the
-                    // `RequestRepaint` arm enforce. Without this
-                    // floor, a cross-thread caller (the PTY consumer thread's
-                    // `post_event`) could request an 8ms wake that `min`s
-                    // below any 16ms-floored deadline already scheduled,
-                    // defeating the floor entirely and letting a bursty PTY
-                    // output stream drive the GUI past 60fps. Flooring here
-                    // closes the loophole for every caller of this path, not
-                    // just the one we know about today.
-                    let deadline = Instant::now() + clamp_repaint_delay(delay);
-                    state.repaint_at = Some(
-                        state
-                            .repaint_at
-                            .map_or(deadline, |existing| existing.min(deadline)),
-                    );
+                    // The schedule floors the caller-supplied delay to this
+                    // window's PTY frame interval, one refresh period of its
+                    // monitor, so `Duration::ZERO` means "the next frame". The
+                    // other repaint paths (the in-frame
+                    // `frame_output.repaint_delay`, `RequestRepaint`, the
+                    // same-thread `WindowOp`) still floor at
+                    // `MIN_REPAINT_INTERVAL`. Without a floor, a cross-thread
+                    // caller (the PTY consumer thread's `post_event`) could
+                    // request a wake that `min`s below any deadline already
+                    // scheduled and drive the GUI faster than the display can
+                    // show, so the floor applies to every caller of this path,
+                    // not just the one we know about today.
+                    //
+                    // The delay is measured from the start of the last frame,
+                    // not from now, so frames still begin at least a delay
+                    // apart; but a request never runs sooner than a short
+                    // coalescing window from now, so the rest of a chunked
+                    // update that arrives just after it is drawn by the same
+                    // frame instead of a second one. See
+                    // `RepaintSchedule::request_throttled_frame`.
+                    //
+                    // This is a throttled "soonest frame" wake, so any frame
+                    // that runs satisfies it (a next-frame request), unlike
+                    // `WindowOp::RequestRepaintAfter`'s at-or-after deadline.
+                    // The deadline is always in the future and cannot spin the
+                    // loop: `take_due` spends it when it fires, even if the
+                    // platform withholds the frame, and only another request
+                    // can schedule more.
+                    state
+                        .schedule
+                        .request_throttled_frame(Instant::now(), delay);
                 }
             }
         }
@@ -1285,19 +1723,57 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Check if any windows need repaint based on timers.
-        // Clear `repaint_at` immediately so spurious wake-ups between
+        // Clear the due deadlines immediately so spurious wake-ups between
         // now and the actual `RedrawRequested` delivery don't re-fire
         // `request_redraw()` on every pass through `about_to_wait`.
         let now = Instant::now();
         let ids: Vec<winit::window::WindowId> = self.windows.keys().copied().collect();
-        for winit_id in ids {
-            if let Some(state) = self.windows.get_mut(&winit_id)
-                && let Some(deadline) = state.repaint_at
-                && deadline <= now
+        for winit_id in &ids {
+            if let Some(state) = self.windows.get_mut(winit_id)
+                && state.schedule.take_due(now)
             {
-                state.repaint_at = None;
-                state.window.request_redraw();
+                state.request_redraw(now);
             }
+        }
+
+        // A window whose requested redraw has gone unanswered past the
+        // watchdog deadline is being withheld frames (see `FrameWatchdog`).
+        // Tell the app so it can do the work that must not wait for a frame.
+        let expired = take_expired_windows(
+            self.windows
+                .iter_mut()
+                .map(|(id, state)| (*id, &mut state.frame_watchdog)),
+            now,
+        );
+        let mut hook_ran = false;
+        for winit_id in &expired {
+            // Split borrows by destructuring, as the `RedrawRequested` arm does.
+            let Self {
+                app,
+                windows,
+                proxy,
+                pending_ops,
+                geometry,
+                ..
+            } = self;
+            let Some(state) = windows.get(winit_id) else {
+                continue;
+            };
+            // The one consumer of the minimized state outside a frame is the
+            // hook below, so this is where it must be fresh: sampling it on
+            // every resize event instead would cost a platform round trip per
+            // event of a drag.
+            record_minimized(geometry, &state.window);
+            let handle = WindowHandle {
+                proxy,
+                pending_ops,
+                geometry,
+            };
+            app.on_frame_withheld(WindowId(*winit_id), &handle);
+            hook_ran = true;
+        }
+        if hook_ran {
+            self.process_pending_ops(event_loop);
         }
 
         self.update_control_flow(event_loop);
@@ -1468,59 +1944,197 @@ pub fn run(config: WindowConfig, app: impl App + 'static) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        App, MIN_REPAINT_INTERVAL, PointerMotionHistory, SUPPRESSED_POINTER_FALLBACK_DELAY,
-        ViewportCommandFlags, WindowId, clamp_repaint_delay, effective_repaint_delay,
-        is_blocked_key, logical_coord_to_i32, logical_dim_to_u32, physical_to_logical_pos,
-        pointer_button_event_for, should_schedule_cursor_moved, update_chrome_drag_latch,
-        viewport_command_flags,
+        App, ClipboardRead, PasteShortcut, PasteWindow, PointerMotionHistory, RequestCloseOutcome,
+        SUPPRESSED_POINTER_FALLBACK_DELAY, ViewportCommandFlags, WindowId, WindowPresence,
+        clipboard_read_for, earlier_of, effective_repaint_delay, focus_state_from, is_blocked_key,
+        logical_coord_to_i32, logical_dim_to_u32, minimized_state_from,
+        normalize_clipboard_newlines, paste_shortcut, physical_to_logical_pos,
+        pointer_button_event_for, request_close_outcome, serve_paste_request,
+        should_schedule_cursor_moved, take_expired_windows, update_chrome_drag_latch,
+        viewport_command_flags, winit_user_attention,
     };
+    use crate::KeyRepeat;
+    use crate::frame_watchdog::{FRAME_WITHHELD_AFTER, FrameWatchdog};
+    use crate::input_since_frame::InputSinceFrame;
     use crate::tests::DummyApp;
     use crate::{
         PointerButton, PointerButtonAction, PointerButtonEvent, PointerMotionEvent,
         PointerMotionPositions,
     };
-    use winit::keyboard::KeyCode;
+    use crate::{UserAttention, WindowFocusState, WindowMinimizedState};
+    use std::collections::HashMap;
+    use winit::event::ElementState;
+    use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey, SmolStr};
 
     #[test]
-    fn clamp_repaint_delay_raises_sub_floor_delays_to_the_floor() {
-        // The PTY consumer thread once requested an 8ms
-        // repaint delay through the unclamped cross-thread path, bypassing the
-        // 60fps floor and letting bursty output (btop, htop, vim, less) drive
-        // the GUI past 60fps. Any sub-16ms request must now be raised.
+    fn earlier_of_picks_the_earlier_and_ignores_none() {
+        let now = std::time::Instant::now();
+        let later = now + std::time::Duration::from_millis(5);
+        assert_eq!(earlier_of(Some(now), Some(later)), Some(now));
+        assert_eq!(earlier_of(Some(later), Some(now)), Some(now));
+        assert_eq!(earlier_of(Some(later), None), Some(later));
+        assert_eq!(earlier_of(None, Some(now)), Some(now));
+        assert_eq!(earlier_of(None, None), None);
+    }
+
+    #[test]
+    fn watchdog_deadline_is_the_wake_when_no_repaint_is_scheduled() {
+        // A window with nothing scheduled must still wake for its watchdog,
+        // or `ControlFlow::Wait` would sleep through a withheld frame.
+        let now = std::time::Instant::now();
+        let mut watchdog = FrameWatchdog::default();
+        watchdog.arm(now);
         assert_eq!(
-            clamp_repaint_delay(std::time::Duration::from_millis(8)),
-            MIN_REPAINT_INTERVAL,
-            "the historical 8ms bypass must be floored to 16ms"
-        );
-        assert_eq!(
-            clamp_repaint_delay(std::time::Duration::ZERO),
-            MIN_REPAINT_INTERVAL,
-            "a zero-delay (immediate) request must still respect the floor"
-        );
-        assert_eq!(
-            clamp_repaint_delay(std::time::Duration::from_millis(15)),
-            MIN_REPAINT_INTERVAL,
-            "just-below-floor must be raised"
+            earlier_of(None, watchdog.deadline()),
+            Some(now + FRAME_WITHHELD_AFTER)
         );
     }
 
     #[test]
-    fn clamp_repaint_delay_passes_through_at_and_above_the_floor() {
-        // Exactly the floor is unchanged.
+    fn watchdog_deadline_yields_to_an_earlier_scheduled_repaint() {
+        let now = std::time::Instant::now();
+        let mut watchdog = FrameWatchdog::default();
+        watchdog.arm(now);
+        let scheduled = now + std::time::Duration::from_millis(16);
         assert_eq!(
-            clamp_repaint_delay(MIN_REPAINT_INTERVAL),
-            MIN_REPAINT_INTERVAL
+            earlier_of(Some(scheduled), watchdog.deadline()),
+            Some(scheduled)
         );
-        // Longer legitimate delays (cursor-blink ~500ms, toast-fade ~250ms)
-        // must pass through untouched — the floor is a minimum, not a cap.
-        for ms in [17u64, 50, 100, 250, 500, 1000] {
-            let d = std::time::Duration::from_millis(ms);
-            assert_eq!(
-                clamp_repaint_delay(d),
-                d,
-                "delay {ms}ms >= floor must pass through unchanged"
-            );
-        }
+    }
+
+    fn winit_window(n: u64) -> winit::window::WindowId {
+        winit::window::WindowId::from(n)
+    }
+
+    #[test]
+    fn a_close_request_for_an_open_window_closes_it_when_the_app_agrees() {
+        // `DummyApp` agrees to every close.
+        let mut app = DummyApp::default();
+        let id = WindowId(winit_window(1));
+
+        let outcome = request_close_outcome(WindowPresence::Open, || app.on_close_requested(id));
+
+        assert_eq!(outcome, RequestCloseOutcome::Close);
+    }
+
+    #[test]
+    fn a_close_request_the_app_vetoes_keeps_the_window() {
+        let outcome = request_close_outcome(WindowPresence::Open, || false);
+
+        assert_eq!(outcome, RequestCloseOutcome::Keep);
+    }
+
+    #[test]
+    fn a_close_request_for_a_window_already_closed_does_not_ask_the_app() {
+        let mut asked = false;
+
+        let outcome = request_close_outcome(WindowPresence::Gone, || {
+            asked = true;
+            true
+        });
+
+        assert_eq!(outcome, RequestCloseOutcome::AlreadyClosed);
+        assert!(!asked, "the app is not asked about a window that is gone");
+    }
+
+    #[test]
+    fn window_presence_follows_the_map() {
+        let mut windows: HashMap<winit::window::WindowId, &str> = HashMap::new();
+        windows.insert(winit_window(1), "open");
+
+        assert_eq!(
+            WindowPresence::of(&windows, winit_window(1)),
+            WindowPresence::Open
+        );
+        assert_eq!(
+            WindowPresence::of(&windows, winit_window(2)),
+            WindowPresence::Gone
+        );
+    }
+
+    #[test]
+    fn only_windows_past_their_deadline_are_reported_withheld() {
+        let now = std::time::Instant::now();
+        let mut expired = FrameWatchdog::default();
+        expired.arm(now);
+        let mut pending = FrameWatchdog::default();
+        pending.arm(now + FRAME_WITHHELD_AFTER);
+        let mut disarmed = FrameWatchdog::default();
+        let at = now + FRAME_WITHHELD_AFTER;
+
+        let reported = take_expired_windows(
+            [
+                (winit_window(1), &mut expired),
+                (winit_window(2), &mut pending),
+                (winit_window(3), &mut disarmed),
+            ],
+            at,
+        );
+
+        assert_eq!(
+            reported,
+            [winit_window(1)],
+            "window 2 was armed later and window 3 has no request outstanding"
+        );
+    }
+
+    #[test]
+    fn a_withheld_window_is_reported_once_until_it_is_armed_again() {
+        let now = std::time::Instant::now();
+        let mut watchdog = FrameWatchdog::default();
+        watchdog.arm(now);
+        let at = now + FRAME_WITHHELD_AFTER;
+
+        let first = take_expired_windows([(winit_window(1), &mut watchdog)], at);
+        let second = take_expired_windows([(winit_window(1), &mut watchdog)], at);
+        watchdog.arm(at);
+        let rearmed = take_expired_windows(
+            [(winit_window(1), &mut watchdog)],
+            at + FRAME_WITHHELD_AFTER,
+        );
+
+        assert_eq!(first, [winit_window(1)]);
+        assert_eq!(second, [], "the expiry disarmed it");
+        assert_eq!(rearmed, [winit_window(1)], "a new request arms it again");
+    }
+
+    #[test]
+    fn user_attention_maps_onto_winit_and_reset_cancels() {
+        assert_eq!(
+            winit_user_attention(UserAttention::Informational),
+            Some(winit::window::UserAttentionType::Informational)
+        );
+        assert_eq!(
+            winit_user_attention(UserAttention::Critical),
+            Some(winit::window::UserAttentionType::Critical)
+        );
+        assert_eq!(winit_user_attention(UserAttention::Reset), None);
+    }
+
+    #[test]
+    fn focus_event_maps_to_named_focus_state() {
+        assert_eq!(focus_state_from(true), WindowFocusState::Focused);
+        assert_eq!(focus_state_from(false), WindowFocusState::Unfocused);
+    }
+
+    #[test]
+    fn minimized_sample_maps_unknown_platform_answer_to_unknown() {
+        assert_eq!(
+            minimized_state_from(Some(true)),
+            WindowMinimizedState::Minimized
+        );
+        assert_eq!(
+            minimized_state_from(Some(false)),
+            WindowMinimizedState::NotMinimized
+        );
+        assert_eq!(minimized_state_from(None), WindowMinimizedState::Unknown);
+    }
+
+    #[test]
+    fn window_geometry_defaults_to_unknown_focus_and_minimized() {
+        let geometry = crate::WindowGeometry::default();
+        assert_eq!(geometry.focus, WindowFocusState::Unknown);
+        assert_eq!(geometry.minimized, WindowMinimizedState::Unknown);
     }
 
     #[test]
@@ -2075,6 +2689,7 @@ mod tests {
 
     const MS16: std::time::Duration = std::time::Duration::from_millis(16);
     const MS500: std::time::Duration = std::time::Duration::from_millis(500);
+    const SUPPRESSED: InputSinceFrame = InputSinceFrame::SuppressedPointerOnly;
 
     #[test]
     fn effective_repaint_delay_substitutes_app_delay_when_suppressed_and_egui_wants_immediate() {
@@ -2083,7 +2698,7 @@ mod tests {
         // 500ms blink wake. Without the substitution this is a 16ms-floored
         // frame, i.e. ~60fps for zero visible change.
         assert_eq!(
-            effective_repaint_delay(true, std::time::Duration::ZERO, Some(MS500)),
+            effective_repaint_delay(SUPPRESSED, std::time::Duration::ZERO, Some(MS500)),
             MS500
         );
     }
@@ -2093,7 +2708,7 @@ mod tests {
         // Cursor hidden via DECTCEM (btop/vim): the app requests no delay at
         // all. Must NOT become `Duration::MAX`/no-schedule — that stalls the
         // window until an unrelated event arrives.
-        let got = effective_repaint_delay(true, std::time::Duration::ZERO, None);
+        let got = effective_repaint_delay(SUPPRESSED, std::time::Duration::ZERO, None);
         assert_eq!(got, SUPPRESSED_POINTER_FALLBACK_DELAY);
         assert!(
             got < std::time::Duration::from_secs(1),
@@ -2122,10 +2737,53 @@ mod tests {
         // Nothing was suppressed, so egui's request is authoritative even when
         // it is zero — a real interaction needs the immediate frame.
         assert_eq!(
-            effective_repaint_delay(false, std::time::Duration::ZERO, Some(MS500)),
+            effective_repaint_delay(
+                InputSinceFrame::Nothing,
+                std::time::Duration::ZERO,
+                Some(MS500)
+            ),
             std::time::Duration::ZERO
         );
-        assert_eq!(effective_repaint_delay(false, MS16, Some(MS500)), MS16);
+        assert_eq!(
+            effective_repaint_delay(InputSinceFrame::Nothing, MS16, Some(MS500)),
+            MS16
+        );
+    }
+
+    #[test]
+    fn effective_repaint_delay_substitutes_only_for_suppressed_pointer_only() {
+        // A key press followed by a suppressed `CursorMoved` before the frame
+        // runs is `RealInput`, not suppressed-only: the key's follow-up frame
+        // must stay immediate instead of becoming the 500ms blink wake.
+        let mut input = InputSinceFrame::default();
+        input.record_real_input();
+        input.record_suppressed_pointer();
+        assert_eq!(
+            effective_repaint_delay(input, std::time::Duration::ZERO, Some(MS500)),
+            std::time::Duration::ZERO
+        );
+        assert_eq!(
+            effective_repaint_delay(input, std::time::Duration::ZERO, None),
+            std::time::Duration::ZERO
+        );
+
+        // Nothing at all since the last frame: egui's request is authoritative.
+        assert_eq!(
+            effective_repaint_delay(
+                InputSinceFrame::Nothing,
+                std::time::Duration::ZERO,
+                Some(MS500)
+            ),
+            std::time::Duration::ZERO
+        );
+
+        // Suppressed motion alone still substitutes.
+        let mut input = InputSinceFrame::default();
+        input.record_suppressed_pointer();
+        assert_eq!(
+            effective_repaint_delay(input, std::time::Duration::ZERO, Some(MS500)),
+            MS500
+        );
     }
 
     #[test]
@@ -2133,8 +2791,8 @@ mod tests {
         // Suppression only ever reinterprets a ZERO delay. A non-zero egui
         // request is a genuine animation/timer cadence and must survive, or we
         // would stutter egui-driven animations.
-        assert_eq!(effective_repaint_delay(true, MS16, Some(MS500)), MS16);
-        assert_eq!(effective_repaint_delay(true, MS16, None), MS16);
+        assert_eq!(effective_repaint_delay(SUPPRESSED, MS16, Some(MS500)), MS16);
+        assert_eq!(effective_repaint_delay(SUPPRESSED, MS16, None), MS16);
     }
 
     #[test]
@@ -2143,7 +2801,7 @@ mod tests {
         // through untouched so the caller's `< 1 hour` check still parks the
         // window correctly.
         assert_eq!(
-            effective_repaint_delay(false, std::time::Duration::MAX, None),
+            effective_repaint_delay(InputSinceFrame::Nothing, std::time::Duration::MAX, None),
             std::time::Duration::MAX
         );
     }
@@ -2258,5 +2916,277 @@ mod tests {
         assert!(physical_to_logical_pos(pos, -1.0).is_none());
         assert!(physical_to_logical_pos(pos, f64::NAN).is_none());
         assert!(physical_to_logical_pos(pos, f64::INFINITY).is_none());
+    }
+
+    // ── paste shortcut classification ────────────────────────────────────
+
+    fn ch(c: &str) -> Key {
+        Key::Character(SmolStr::new(c))
+    }
+
+    fn code(code: KeyCode) -> PhysicalKey {
+        PhysicalKey::Code(code)
+    }
+
+    /// Off-macOS Ctrl: egui sets both `ctrl` and `command`.
+    fn ctrl() -> egui::Modifiers {
+        egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        }
+    }
+
+    /// macOS Cmd: egui sets both `mac_cmd` and `command`.
+    fn cmd() -> egui::Modifiers {
+        egui::Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        }
+    }
+
+    fn press(logical: &Key, physical: KeyCode, mods: egui::Modifiers) -> PasteShortcut {
+        paste_shortcut(logical, code(physical), mods, ElementState::Pressed)
+    }
+
+    #[test]
+    fn a_lone_ctrl_v_is_the_ctrl_v_shortcut() {
+        assert_eq!(press(&ch("v"), KeyCode::KeyV, ctrl()), PasteShortcut::CtrlV);
+        assert_eq!(press(&ch("V"), KeyCode::KeyV, ctrl()), PasteShortcut::CtrlV);
+    }
+
+    #[test]
+    fn ctrl_v_with_any_other_modifier_is_not_a_paste_shortcut() {
+        let shift = egui::Modifiers {
+            shift: true,
+            ..ctrl()
+        };
+        let alt = egui::Modifiers {
+            alt: true,
+            ..ctrl()
+        };
+        let both = egui::Modifiers {
+            shift: true,
+            alt: true,
+            ..ctrl()
+        };
+        for mods in [shift, alt, both] {
+            assert_eq!(press(&ch("V"), KeyCode::KeyV, mods), PasteShortcut::None);
+        }
+    }
+
+    #[test]
+    fn v_without_a_command_modifier_is_not_a_paste_shortcut() {
+        assert_eq!(
+            press(&ch("v"), KeyCode::KeyV, egui::Modifiers::NONE),
+            PasteShortcut::None
+        );
+    }
+
+    #[test]
+    fn cmd_v_pastes_with_any_extra_modifiers() {
+        assert_eq!(
+            press(&ch("v"), KeyCode::KeyV, cmd()),
+            PasteShortcut::PasteOnly
+        );
+        let with_alt = egui::Modifiers { alt: true, ..cmd() };
+        assert_eq!(
+            press(&ch("v"), KeyCode::KeyV, with_alt),
+            PasteShortcut::PasteOnly
+        );
+        let with_shift = egui::Modifiers {
+            shift: true,
+            ..cmd()
+        };
+        assert_eq!(
+            press(&ch("V"), KeyCode::KeyV, with_shift),
+            PasteShortcut::PasteOnly
+        );
+    }
+
+    #[test]
+    fn the_paste_key_pastes_whatever_is_held() {
+        let key = Key::Named(NamedKey::Paste);
+        for mods in [egui::Modifiers::NONE, ctrl(), cmd()] {
+            assert_eq!(
+                paste_shortcut(&key, code(KeyCode::KeyP), mods, ElementState::Pressed),
+                PasteShortcut::PasteOnly
+            );
+        }
+    }
+
+    #[test]
+    fn a_release_is_never_a_paste_shortcut() {
+        assert_eq!(
+            paste_shortcut(
+                &ch("v"),
+                code(KeyCode::KeyV),
+                ctrl(),
+                ElementState::Released
+            ),
+            PasteShortcut::None
+        );
+        assert_eq!(
+            paste_shortcut(
+                &Key::Named(NamedKey::Paste),
+                code(KeyCode::KeyV),
+                egui::Modifiers::NONE,
+                ElementState::Released
+            ),
+            PasteShortcut::None
+        );
+    }
+
+    #[test]
+    fn a_non_latin_layout_uses_the_physical_v_key() {
+        // A Cyrillic layout types `м` at the V position.
+        assert_eq!(press(&ch("м"), KeyCode::KeyV, ctrl()), PasteShortcut::CtrlV);
+        // A non-Latin character at some other position is not V.
+        assert_eq!(press(&ch("м"), KeyCode::KeyM, ctrl()), PasteShortcut::None);
+    }
+
+    #[test]
+    fn a_latin_layout_that_moves_v_does_not_use_the_physical_key() {
+        // Dvorak types `k` at the physical V position: Ctrl+K, not paste.
+        assert_eq!(press(&ch("k"), KeyCode::KeyV, ctrl()), PasteShortcut::None);
+        // ...and types `v` at another position: that is Ctrl+V.
+        assert_eq!(
+            press(&ch("v"), KeyCode::Period, ctrl()),
+            PasteShortcut::CtrlV
+        );
+    }
+
+    #[test]
+    fn only_the_first_ctrl_v_press_reads_the_clipboard() {
+        assert_eq!(
+            clipboard_read_for(PasteShortcut::CtrlV, KeyRepeat::First),
+            ClipboardRead::Fetch
+        );
+        assert_eq!(
+            clipboard_read_for(PasteShortcut::CtrlV, KeyRepeat::Repeat),
+            ClipboardRead::Skip
+        );
+    }
+
+    #[test]
+    fn the_paste_key_and_cmd_v_read_the_clipboard_on_every_press() {
+        for repeat in [KeyRepeat::First, KeyRepeat::Repeat] {
+            assert_eq!(
+                clipboard_read_for(PasteShortcut::PasteOnly, repeat),
+                ClipboardRead::Fetch
+            );
+            assert_eq!(
+                clipboard_read_for(PasteShortcut::None, repeat),
+                ClipboardRead::Skip
+            );
+        }
+    }
+
+    #[test]
+    fn clipboard_text_has_unix_line_endings() {
+        assert_eq!(normalize_clipboard_newlines("a\r\nb\r\n"), "a\nb\n");
+        assert_eq!(normalize_clipboard_newlines("a\nb\rc"), "a\nb\rc");
+        assert_eq!(normalize_clipboard_newlines(""), "");
+    }
+
+    /// A window that records what it was asked to do. `clipboard` is what a
+    /// read through it returns (`None` models a window whose clipboard does
+    /// not work, as on a Wayland child window).
+    #[derive(Default)]
+    struct FakeWindow {
+        clipboard: Option<String>,
+        pastes: Vec<String>,
+        repaints: usize,
+    }
+
+    impl PasteWindow for FakeWindow {
+        fn clipboard_text(&mut self) -> Option<String> {
+            self.clipboard.clone()
+        }
+
+        fn inject_paste(&mut self, text: String) {
+            self.pastes.push(text);
+        }
+
+        fn schedule_input_repaint(&mut self) {
+            self.repaints += 1;
+        }
+    }
+
+    fn two_windows(first_clipboard: Option<&str>) -> HashMap<u32, FakeWindow> {
+        HashMap::from([
+            (
+                1,
+                FakeWindow {
+                    clipboard: first_clipboard.map(str::to_owned),
+                    ..FakeWindow::default()
+                },
+            ),
+            (2, FakeWindow::default()),
+        ])
+    }
+
+    #[test]
+    fn requested_paste_goes_to_the_named_window_only() {
+        let mut windows = two_windows(Some("clip"));
+
+        serve_paste_request(&mut windows, &2);
+
+        assert_eq!(windows[&2].pastes, ["clip"]);
+        assert!(
+            windows[&1].pastes.is_empty(),
+            "the window that owns the clipboard must not receive a paste it \
+             was not named for"
+        );
+    }
+
+    #[test]
+    fn requested_paste_schedules_a_repaint_of_the_named_window_only() {
+        let mut windows = two_windows(Some("clip"));
+
+        serve_paste_request(&mut windows, &2);
+
+        assert_eq!(windows[&2].repaints, 1);
+        assert_eq!(windows[&1].repaints, 0);
+    }
+
+    #[test]
+    fn requested_paste_with_an_empty_clipboard_still_injects_one_empty_paste() {
+        let mut windows = two_windows(Some(""));
+
+        serve_paste_request(&mut windows, &2);
+
+        assert_eq!(windows[&2].pastes, [""]);
+        assert_eq!(windows[&2].repaints, 1);
+    }
+
+    #[test]
+    fn requested_paste_with_no_readable_clipboard_still_injects_one_empty_paste() {
+        let mut windows = two_windows(None);
+
+        serve_paste_request(&mut windows, &2);
+
+        assert_eq!(windows[&2].pastes, [""]);
+        assert_eq!(windows[&1].pastes, Vec::<String>::new());
+    }
+
+    #[test]
+    fn requested_paste_normalises_windows_line_endings() {
+        let mut windows = two_windows(Some("a\r\nb"));
+
+        serve_paste_request(&mut windows, &1);
+
+        assert_eq!(windows[&1].pastes, ["a\nb"]);
+    }
+
+    #[test]
+    fn requested_paste_for_a_closed_window_injects_nothing() {
+        let mut windows = two_windows(Some("clip"));
+
+        serve_paste_request(&mut windows, &99);
+
+        assert!(windows.values().all(|w| w.pastes.is_empty()));
+        assert!(windows.values().all(|w| w.repaints == 0));
     }
 }

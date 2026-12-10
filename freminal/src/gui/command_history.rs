@@ -51,6 +51,7 @@ use std::collections::VecDeque;
 
 use crossbeam_channel::Sender;
 use egui::{self, Align2, Area, Color32, Frame, Key, Order, Pos2, Rect, Ui};
+use freminal_common::buffer_states::cluster_table::ClusterLookup;
 use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId, CommandStatus};
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_terminal_emulator::io::InputEvent;
@@ -58,7 +59,7 @@ use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use tracing::{debug, error, trace, warn};
 
 use super::command_blocks::BlockRows;
-use super::panes::PaneId;
+use super::panes::{Pane, PaneId, PaneInputGate};
 use super::view_state::CommandHistoryState;
 
 /// Cap on the number of entries actually rendered in the scrollable list.
@@ -193,7 +194,11 @@ pub fn extract_command_text(snap: &TerminalSnapshot, block: &CommandBlock) -> Op
         // its indent into the palette display as extra spaces after
         // the joiner.
         let mut row_text = String::new();
-        append_row_text(&snap.visible_chars[row_start..row_end], &mut row_text);
+        append_row_text(
+            &snap.visible_chars[row_start..row_end],
+            &snap.clusters,
+            &mut row_text,
+        );
         let trimmed_row = row_text.trim();
         if !trimmed_row.is_empty() {
             if !out.is_empty() {
@@ -217,12 +222,12 @@ pub fn extract_command_text(snap: &TerminalSnapshot, block: &CommandBlock) -> Op
 /// Append the textual content of one snapshot row's `TChar` slice into
 /// `out`.  Stops at the first `NewLine` (which terminates the row in
 /// the flat buffer) and silently skips invalid UTF-8 cells.
-fn append_row_text(row: &[TChar], out: &mut String) {
+fn append_row_text(row: &[TChar], clusters: &impl ClusterLookup, out: &mut String) {
     for tc in row {
         if matches!(tc, TChar::NewLine) {
             break;
         }
-        if let Ok(text) = std::str::from_utf8(tc.as_bytes()) {
+        if let Ok(text) = std::str::from_utf8(tc.as_bytes_with(clusters)) {
             out.push_str(text);
         }
     }
@@ -357,6 +362,33 @@ pub fn send_command_text(input_tx: &Sender<InputEvent>, text: &str) -> bool {
             );
             false
         }
+    }
+}
+
+/// What submitting a palette entry to a pane did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandSubmit {
+    /// The text was sent to the pane's program.
+    Sent,
+    /// The send failed (the PTY thread is gone); the failure is logged.
+    SendFailed,
+    /// The pane is held (its program has ended): nothing was sent and the pane
+    /// is marked to close, as for any other input meant for the program.
+    ClosedHeldPane,
+}
+
+/// Submit the selected command text to `pane`, through the pane's input gate.
+///
+/// A recalled command is input meant for the program, so a held pane closes
+/// instead of receiving it. Otherwise this is [`send_command_text`].
+pub fn submit_command_text(pane: &mut Pane, text: &str) -> CommandSubmit {
+    if pane.gate_input() == PaneInputGate::CloseHeldPane {
+        return CommandSubmit::ClosedHeldPane;
+    }
+    if send_command_text(&pane.input_tx, text) {
+        CommandSubmit::Sent
+    } else {
+        CommandSubmit::SendFailed
     }
 }
 
@@ -1008,6 +1040,46 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded::<InputEvent>();
         drop(rx);
         assert!(!send_command_text(&tx, "ls"));
+    }
+
+    // ── submit_command_text ─────────────────────────────────────────
+
+    /// Run `submit_command_text` against the only pane of a one-pane window in
+    /// `life`; return the outcome, what reached the pane's PTY thread, and the
+    /// pane's life afterwards.
+    fn submit_to_pane(
+        life: crate::gui::panes::PaneLife,
+    ) -> (CommandSubmit, Vec<InputEvent>, crate::gui::panes::PaneLife) {
+        use crate::gui::test_support::gui_with_windows;
+        let (mut gui, panes) = gui_with_windows(&freminal_common::config::Config::default(), &[1]);
+        let window_id = freminal_windowing::WindowId::for_test(1);
+        let (_pane_id, input_rx) = &panes[0][0];
+        let win = gui.windows.get_mut(&window_id).expect("window 1 exists");
+        let pane = win
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("active pane");
+        pane.life = life;
+
+        let outcome = submit_command_text(pane, "ls -la");
+        (outcome, input_rx.try_iter().collect(), pane.life)
+    }
+
+    #[test]
+    fn submitting_to_a_running_pane_sends_the_text() {
+        let (outcome, sent, life) = submit_to_pane(crate::gui::panes::PaneLife::Running);
+        assert_eq!(outcome, CommandSubmit::Sent);
+        assert!(matches!(sent.as_slice(), [InputEvent::Key(b)] if b == b"ls -la"));
+        assert_eq!(life, crate::gui::panes::PaneLife::Running);
+    }
+
+    #[test]
+    fn submitting_to_a_held_pane_closes_it_and_sends_nothing() {
+        let (outcome, sent, life) = submit_to_pane(crate::gui::panes::PaneLife::Held);
+        assert_eq!(outcome, CommandSubmit::ClosedHeldPane);
+        assert!(sent.is_empty(), "nothing is sent: {sent:?}");
+        assert_eq!(life, crate::gui::panes::PaneLife::CloseRequested);
     }
 
     // ── EntryKind status badges (regression guard for commit 3 polish) ──

@@ -13,7 +13,6 @@ use freminal_common::{
             MouseModeNumber, ReportMode,
             alt_sends_escape::AltSendsEscape,
             alternate_scroll::AlternateScroll,
-            decanm::Decanm,
             decarm::Decarm,
             decbkm::Decbkm,
             decckm::Decckm,
@@ -41,10 +40,15 @@ use std::{fmt::Write as _, time::Instant};
 
 use crate::{
     ansi::{FreminalAnsiParser, Utf8Tracker, apply_parser_mode_change},
-    ansi_components::tracer::BoundedDisplay,
-    input::{KeyEventMeta, TerminalInput, TerminalInputPayload},
-    io::PtyWrite,
+    ansi_components::{
+        dcs::{ReplayModes, passthrough_payload_is_kitty_graphics},
+        tracer::BoundedDisplay,
+    },
+    input::{FocusReport, TerminalInputPayload},
+    io::{FreminalTerminalSize, PtyWrite},
 };
+
+use conv2::ValueFrom;
 
 use crate::terminal_handler::TerminalHandler as NewHandler;
 
@@ -79,13 +83,6 @@ fn hex_preview(data: &[u8], max_bytes: usize) -> String {
         out.push_str("...");
     }
     out
-}
-
-/// The parser's DECANM / S8C1T state at one point of the byte stream.
-#[derive(Clone, Copy, Debug)]
-struct WireModes {
-    vt52_mode: Decanm,
-    s8c1t_mode: S8c1t,
 }
 
 #[derive(Debug)]
@@ -125,13 +122,72 @@ impl TerminalState {
     ///
     /// `scrollback_limit` overrides the default scrollback history size when
     /// `Some(n)` is provided.  `None` keeps the compiled-in default (10000).
+    ///
+    /// The terminal starts at the default grid size with an unknown cell
+    /// pixel size; use [`Self::with_size`] when the real size is known at
+    /// construction.
     #[must_use]
     pub fn new(
         write_tx: crossbeam_channel::Sender<PtyWrite>,
         scrollback_limit: Option<usize>,
     ) -> Self {
+        Self::with_size(
+            write_tx,
+            scrollback_limit,
+            &FreminalTerminalSize {
+                width: usize::from(DEFAULT_WIDTH),
+                height: usize::from(DEFAULT_HEIGHT),
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+        )
+    }
+
+    /// Create a new `TerminalState` whose terminal model starts at `initial_size`.
+    ///
+    /// A pane's child process is told its size when it is spawned, so the model
+    /// must hold the same grid from the first byte: a model that started at the
+    /// default size would report that size until the first resize reached it.
+    ///
+    /// An axis of `0` falls back to the default width or height.  The cell
+    /// pixel size is `pixel_width / width` by `pixel_height / height` and is
+    /// recorded as known (so size queries answer with it) only when both
+    /// results are non-zero; otherwise the cell size stays unknown until a
+    /// resize carries one.
+    ///
+    /// `scrollback_limit` is as for [`Self::new`].
+    #[must_use]
+    pub fn with_size(
+        write_tx: crossbeam_channel::Sender<PtyWrite>,
+        scrollback_limit: Option<usize>,
+        initial_size: &FreminalTerminalSize,
+    ) -> Self {
+        let width = if initial_size.width == 0 {
+            usize::from(DEFAULT_WIDTH)
+        } else {
+            initial_size.width
+        };
+        let height = if initial_size.height == 0 {
+            usize::from(DEFAULT_HEIGHT)
+        } else {
+            initial_size.height
+        };
+        // Divide by the size as given, not the fallback: a pixel size spanning
+        // a grid of unknown extent says nothing about the cell.
+        let cell_pixel_width = initial_size
+            .pixel_width
+            .checked_div(initial_size.width)
+            .and_then(|px| u32::value_from(px).ok())
+            .unwrap_or(0);
+        let cell_pixel_height = initial_size
+            .pixel_height
+            .checked_div(initial_size.height)
+            .and_then(|px| u32::value_from(px).ok())
+            .unwrap_or(0);
+
         let handler = {
-            let mut h = NewHandler::new(DEFAULT_WIDTH as usize, DEFAULT_HEIGHT as usize);
+            let mut h = NewHandler::new(width, height)
+                .with_reported_cell_size(cell_pixel_width, cell_pixel_height);
             if let Some(limit) = scrollback_limit {
                 h = h.with_scrollback_limit(limit);
             }
@@ -213,13 +269,13 @@ impl TerminalState {
             return;
         }
 
-        let to_write = if focused {
-            TerminalInput::InFocus
+        let report = if focused {
+            FocusReport::Gained
         } else {
-            TerminalInput::LostFocus
+            FocusReport::Lost
         };
 
-        if let Err(e) = self.write(&to_write) {
+        if let Err(e) = self.write_focus_report(report) {
             error!("Failed to write focus change: {e}");
         }
 
@@ -533,7 +589,7 @@ impl TerminalState {
     /// is written back to the parser so a mode change that arrived inside a
     /// tmux passthrough payload (which the outer parser never emitted) also
     /// governs the following reads.
-    fn process_parsed_outputs(&mut self, parsed: &[TerminalOutput], entry_modes: WireModes) {
+    fn process_parsed_outputs(&mut self, parsed: &[TerminalOutput], entry_modes: ReplayModes) {
         let mut wire_modes = entry_modes;
         self.process_outputs_at_depth(parsed, 0, &mut wire_modes);
         self.parser.vt52_mode = wire_modes.vt52_mode;
@@ -545,7 +601,8 @@ impl TerminalState {
     /// Top-level PTY outputs are depth 0.  The payload of a tmux DCS found at
     /// depth `d` is processed at depth `d + 1`.  A payload that would be
     /// processed at a depth above [`MAX_TMUX_PASSTHROUGH_DEPTH`] is dropped
-    /// with a payload-free debug line.
+    /// with a payload-free debug line, and a dropped kitty graphics payload is
+    /// reported to the handler as a dropped command.
     ///
     /// For each output: (a) the handler applies it, (b) the `TerminalState`
     /// mode flags are synced, (c) `ResetDevice` applies the `TerminalState`
@@ -556,17 +613,11 @@ impl TerminalState {
     /// parser's end-of-read mode): a payload is a complete sequence, so it
     /// must neither splice into nor leave residue in whatever sequence the
     /// outer parser is part-way through.
-    ///
-    /// The end-of-batch housekeeping (`finish_output_batch`) is deliberately
-    /// **not** run here: it is a per-PTY-read cost (see
-    /// `prune_evicted_real_placements`), and nested payloads are part of the
-    /// same read.  `handle_incoming_data` runs it once per PTY read, after every
-    /// segment.
     fn process_outputs_at_depth(
         &mut self,
         outputs: &[TerminalOutput],
         depth: usize,
-        wire_modes: &mut WireModes,
+        wire_modes: &mut ReplayModes,
     ) {
         for output in outputs {
             self.handler.process_output_in_batch(output);
@@ -589,7 +640,7 @@ impl TerminalState {
     /// through a fresh parser, one nesting level below `depth`.
     ///
     /// See [`Self::process_outputs_at_depth`] for the depth semantics.
-    fn process_tmux_passthrough_queue(&mut self, depth: usize, wire_modes: &mut WireModes) {
+    fn process_tmux_passthrough_queue(&mut self, depth: usize, wire_modes: &mut ReplayModes) {
         let queued = self.handler.take_tmux_passthrough_queue();
         for payload in queued {
             let payload_depth = depth + 1;
@@ -598,6 +649,13 @@ impl TerminalState {
                     "tmux passthrough payload dropped: nesting depth {payload_depth} exceeds {MAX_TMUX_PASSTHROUGH_DEPTH} ({} bytes)",
                     payload.len()
                 );
+                // The payload is never parsed, so a kitty graphics chunk in it
+                // is missing from the stream: tell the handler, at the point
+                // the payload would have run, so an open transfer is abandoned.
+                if passthrough_payload_is_kitty_graphics(&payload, *wire_modes) {
+                    self.handler
+                        .process_output_in_batch(&TerminalOutput::KittyGraphicsDropped);
+                }
                 continue;
             }
             let mut parser = FreminalAnsiParser::new();
@@ -771,7 +829,7 @@ impl TerminalState {
         // it, as it does when the read ends at the wrapper.
         let mut rest = incoming.as_slice();
         loop {
-            let entry_modes = WireModes {
+            let entry_modes = ReplayModes {
                 vt52_mode: self.parser.vt52_mode,
                 s8c1t_mode: self.parser.s8c1t_mode,
             };
@@ -792,10 +850,6 @@ impl TerminalState {
             rest = remaining;
         }
 
-        // The end-of-batch housekeeping is a per-read cost, so it runs once
-        // after every segment of the read, not once per segment.
-        self.handler.finish_output_batch();
-
         // Drain window commands queued by the new handler into the shared vec
         // so that the GUI's existing drain loop in handle_window_manipulation
         // can consume them.
@@ -812,51 +866,169 @@ impl TerminalState {
         debug!("Finished handling incoming data");
     }
 
-    /// Write data to the terminal
+    /// Write a focus report to the terminal, framed in the application's
+    /// current S8C1T mode.
     ///
     /// # Errors
-    /// Will return an error if the write fails
-    pub fn write(&self, to_write: &TerminalInput) -> Result<(), InternalStateError> {
-        let decckm = self.cursor_key_mode();
-        let modify_other_keys = self.handler.modify_other_keys_level();
-        let application_escape_key = self.handler.application_escape_key();
-        let backarrow_sends_bs = self.modes.backarrow_key_mode;
-        let line_feed_mode = self.modes.line_feed_mode;
-        let kitty_keyboard_flags = self.handler.kitty_keyboard_flags();
-        match to_write.to_payload(
-            decckm,
-            modify_other_keys,
-            application_escape_key,
-            backarrow_sends_bs,
-            line_feed_mode,
-            kitty_keyboard_flags,
-            *self.handler.s8c1t_mode(),
-            &KeyEventMeta::PRESS,
-        ) {
-            TerminalInputPayload::Single(c) => {
-                self.write_tx
-                    .send(PtyWrite::Write(vec![c]))
-                    .map_err(|e| InternalStateError::PtySendFailed(e.to_string()))?;
-            }
-            TerminalInputPayload::Many(to_write) => {
-                self.write_tx
-                    .send(PtyWrite::Write(to_write.to_vec()))
-                    .map_err(|e| InternalStateError::PtySendFailed(e.to_string()))?;
-            }
-            TerminalInputPayload::Owned(bytes) => {
-                self.write_tx
-                    .send(PtyWrite::Write(bytes))
-                    .map_err(|e| InternalStateError::PtySendFailed(e.to_string()))?;
-            }
-        }
-
-        Ok(())
+    /// Will return an error if the PTY write channel is closed
+    fn write_focus_report(&self, report: FocusReport) -> Result<(), InternalStateError> {
+        let bytes = match report.encode(*self.handler.s8c1t_mode()) {
+            TerminalInputPayload::Single(c) => vec![c],
+            TerminalInputPayload::Many(bytes) => bytes.to_vec(),
+            TerminalInputPayload::Owned(bytes) => bytes,
+        };
+        self.write_tx
+            .send(PtyWrite::Write(bytes))
+            .map_err(|e| InternalStateError::PtySendFailed(e.to_string()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── Starting size ──────────────────────────────────────────────
+
+    /// A state built at `size`, and the receiver of everything it writes to the PTY.
+    fn state_with_size(
+        size: &FreminalTerminalSize,
+    ) -> (TerminalState, crossbeam_channel::Receiver<PtyWrite>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        (TerminalState::with_size(tx, None, size), rx)
+    }
+
+    /// Feed `bytes` and return everything written to the PTY meanwhile.
+    fn feed(
+        state: &mut TerminalState,
+        rx: &crossbeam_channel::Receiver<PtyWrite>,
+        bytes: &[u8],
+    ) -> Vec<u8> {
+        state.handle_incoming_data(bytes);
+        rx.try_iter()
+            .filter_map(|msg| match msg {
+                PtyWrite::Write(bytes) => Some(bytes),
+                PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    /// An 80x24 grid of 9x17 pixel cells, as the whole-window pixel size.
+    fn size_80x24_cells_9x17() -> FreminalTerminalSize {
+        FreminalTerminalSize {
+            width: 80,
+            height: 24,
+            pixel_width: 80 * 9,
+            pixel_height: 24 * 17,
+        }
+    }
+
+    #[test]
+    fn with_size_starts_the_grid_at_the_given_size() {
+        let (mut state, _rx) = state_with_size(&size_80x24_cells_9x17());
+        assert_eq!(state.win_size(), (80, 24));
+    }
+
+    #[test]
+    fn with_size_zero_axes_fall_back_to_the_default_grid() {
+        let default = (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT));
+        let zero_axis = |width, height| FreminalTerminalSize {
+            width,
+            height,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+
+        let (mut both, _rx) = state_with_size(&zero_axis(0, 0));
+        assert_eq!(both.win_size(), default);
+
+        let (mut no_width, _rx) = state_with_size(&zero_axis(0, 24));
+        assert_eq!(no_width.win_size(), (default.0, 24));
+
+        let (mut no_height, _rx) = state_with_size(&zero_axis(80, 0));
+        assert_eq!(no_height.win_size(), (80, default.1));
+    }
+
+    #[test]
+    fn new_starts_at_the_default_grid_with_an_unknown_cell_size() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut state = TerminalState::new(tx, None);
+        assert_eq!(
+            state.win_size(),
+            (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT))
+        );
+        assert_eq!(feed(&mut state, &rx, b"\x1b[16t"), b"\x1b[6;0;0t".to_vec());
+    }
+
+    #[test]
+    fn with_size_answers_size_queries_with_the_given_size_before_any_resize() {
+        let (mut state, rx) = state_with_size(&size_80x24_cells_9x17());
+
+        // CSI 14 t: text area in pixels, height then width (24 x 17, 80 x 9).
+        assert_eq!(
+            feed(&mut state, &rx, b"\x1b[14t"),
+            b"\x1b[4;408;720t".to_vec()
+        );
+        // CSI 16 t: cell size in pixels, height then width.
+        assert_eq!(feed(&mut state, &rx, b"\x1b[16t"), b"\x1b[6;17;9t".to_vec());
+        // CSI 18 t: text area in characters, rows then columns.
+        assert_eq!(
+            feed(&mut state, &rx, b"\x1b[18t"),
+            b"\x1b[8;24;80t".to_vec()
+        );
+    }
+
+    #[test]
+    fn with_size_and_no_pixel_size_leaves_the_cell_size_unknown() {
+        let (mut state, rx) = state_with_size(&FreminalTerminalSize {
+            width: 80,
+            height: 24,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+
+        assert_eq!(state.win_size(), (80, 24));
+        assert_eq!(feed(&mut state, &rx, b"\x1b[14t"), b"\x1b[4;0;0t".to_vec());
+        assert_eq!(feed(&mut state, &rx, b"\x1b[16t"), b"\x1b[6;0;0t".to_vec());
+        assert_eq!(
+            feed(&mut state, &rx, b"\x1b[18t"),
+            b"\x1b[8;24;80t".to_vec()
+        );
+    }
+
+    #[test]
+    fn with_size_and_one_zero_pixel_axis_leaves_the_cell_size_unknown() {
+        let (mut state, rx) = state_with_size(&FreminalTerminalSize {
+            width: 80,
+            height: 24,
+            pixel_width: 80 * 9,
+            pixel_height: 0,
+        });
+        assert_eq!(feed(&mut state, &rx, b"\x1b[16t"), b"\x1b[6;0;0t".to_vec());
+    }
+
+    #[test]
+    fn with_size_and_a_zero_grid_axis_leaves_the_cell_size_unknown() {
+        // A pixel size over a grid of unknown width gives no cell width.
+        let (mut state, rx) = state_with_size(&FreminalTerminalSize {
+            width: 0,
+            height: 24,
+            pixel_width: 720,
+            pixel_height: 24 * 17,
+        });
+        assert_eq!(feed(&mut state, &rx, b"\x1b[16t"), b"\x1b[6;0;0t".to_vec());
+    }
+
+    #[test]
+    fn with_size_cell_size_is_replaced_by_the_first_resize() {
+        let (mut state, rx) = state_with_size(&size_80x24_cells_9x17());
+        state.set_win_size(100, 30, 10, 20);
+        assert_eq!(
+            feed(&mut state, &rx, b"\x1b[16t"),
+            b"\x1b[6;20;10t".to_vec()
+        );
+        assert_eq!(state.win_size(), (100, 30));
+    }
 
     // ── Bounded trace logging ──────────────────────────────────────
 
@@ -1091,37 +1263,6 @@ mod tests {
         assert!(state.leftover_data.is_none());
     }
 
-    // ── send_terminal_input via write() ──────────────────────────────────────
-
-    #[test]
-    fn write_ascii_sends_single_byte_to_channel() {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let state = TerminalState::new(tx, None);
-        state
-            .write(&crate::input::TerminalInput::Ascii(b'A'))
-            .expect("write should succeed");
-        let msg = rx.try_recv().expect("should have received a message");
-        match msg {
-            PtyWrite::Write(bytes) => assert_eq!(bytes, vec![b'A']),
-            PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => panic!("unexpected resize"),
-        }
-    }
-
-    #[test]
-    fn write_enter_sends_carriage_return() {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let state = TerminalState::new(tx, None);
-        state
-            .write(&crate::input::TerminalInput::Enter)
-            .expect("write should succeed");
-        let msg = rx.try_recv().expect("should have received a message");
-        // Default LNM=Normal → Enter sends CR (0x0D)
-        match msg {
-            PtyWrite::Write(bytes) => assert_eq!(bytes, vec![b'\r']),
-            PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => panic!("unexpected resize"),
-        }
-    }
-
     // ══════════════════════════════════════════════════════════════════════════
     //  Coverage gap tests
     // ══════════════════════════════════════════════════════════════════════════
@@ -1237,30 +1378,6 @@ mod tests {
         assert!(state.leftover_data.is_none());
     }
 
-    // ── Lines 674-675: write() with Owned payload ───────────────────────────
-    #[test]
-    fn write_arrow_with_modifier_sends_owned_payload() {
-        use crate::input::{KeyModifiers, TerminalInput};
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let state = TerminalState::new(tx, None);
-        // Arrow right with Shift produces an Owned payload (modified_csi_final)
-        let shift = KeyModifiers {
-            shift: true,
-            ..KeyModifiers::NONE
-        };
-        state
-            .write(&TerminalInput::ArrowRight(shift))
-            .expect("write should succeed");
-        let msg = rx.try_recv().expect("should have received a message");
-        match msg {
-            PtyWrite::Write(bytes) => {
-                // Shift+Right = ESC [ 1 ; 2 C
-                assert_eq!(bytes, b"\x1b[1;2C");
-            }
-            PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => panic!("unexpected resize"),
-        }
-    }
-
     /// Wrap `inner` in `levels` nested `ESC P tmux; ... ESC \` envelopes.
     fn tmux_nest(inner: &[u8], levels: usize) -> Vec<u8> {
         let mut bytes = inner.to_vec();
@@ -1305,6 +1422,272 @@ mod tests {
             text.contains("depth 5"),
             "drop line must carry the depth: {text}"
         );
+    }
+
+    /// First chunk of a 2x2 transfer of image 7, still expecting more data.
+    const KITTY_FIRST_CHUNK: &[u8] = b"\x1b_Ga=t,f=24,s=2,v=2,i=7,m=1;AAAAAAAA\x1b\\";
+    /// A middle chunk of that transfer.
+    const KITTY_MIDDLE_CHUNK: &[u8] = b"\x1b_Gm=1;AAAA\x1b\\";
+    /// The reply to a transfer abandoned after a chunk of it was lost.
+    const KITTY_EFBIG_REPLY: &[u8] =
+        b"\x1b_Gi=7;EFBIG:chunked transfer exceeds the size limit\x1b\\";
+
+    #[test]
+    fn dropped_kitty_chunk_is_reported_at_its_position_in_the_stream() {
+        // The abandon reply for the lost chunk must precede the reply to the
+        // CPR that follows it in the same read.
+        let mut wire = KITTY_FIRST_CHUNK.to_vec();
+        wire.extend_from_slice(&tmux_nest(
+            KITTY_MIDDLE_CHUNK,
+            MAX_TMUX_PASSTHROUGH_DEPTH + 1,
+        ));
+        wire.extend_from_slice(b"\x1b[6n");
+        assert_eq!(
+            pty_replies(&wire),
+            vec![KITTY_EFBIG_REPLY.to_vec(), b"\x1b[1;1R".to_vec()]
+        );
+    }
+
+    #[test]
+    fn kitty_chunk_wrapped_far_beyond_the_depth_cap_is_still_reported() {
+        // The payload dropped at the cap is itself a tmux wrapper (ESC doubled
+        // once more inside it) around the kitty chunk.
+        let mut wire = KITTY_FIRST_CHUNK.to_vec();
+        wire.extend_from_slice(&tmux_nest(
+            KITTY_MIDDLE_CHUNK,
+            MAX_TMUX_PASSTHROUGH_DEPTH + 3,
+        ));
+        assert_eq!(pty_replies(&wire), vec![KITTY_EFBIG_REPLY.to_vec()]);
+    }
+
+    #[test]
+    fn non_kitty_payloads_dropped_for_depth_report_nothing() {
+        // An OSC and a non-graphics APC in the middle of a transfer leave it
+        // intact, so the next chunk is appended without a reply.
+        for inner in [&b"\x1b]0;title\x07"[..], b"\x1b_Aignored\x1b\\"] {
+            let mut wire = KITTY_FIRST_CHUNK.to_vec();
+            wire.extend_from_slice(&tmux_nest(inner, MAX_TMUX_PASSTHROUGH_DEPTH + 1));
+            wire.extend_from_slice(b"\x1b[6n");
+            assert_eq!(pty_replies(&wire), vec![b"\x1b[1;1R".to_vec()]);
+        }
+    }
+
+    #[test]
+    fn kitty_chunk_after_another_sequence_in_a_payload_dropped_for_depth_is_reported() {
+        // The dropped payload is an SGR followed by the chunk, not the chunk
+        // alone: the hole in the transfer is the same.
+        let mut inner = b"\x1b[m".to_vec();
+        inner.extend_from_slice(KITTY_MIDDLE_CHUNK);
+        let mut wire = KITTY_FIRST_CHUNK.to_vec();
+        wire.extend_from_slice(&tmux_nest(&inner, MAX_TMUX_PASSTHROUGH_DEPTH + 1));
+        wire.extend_from_slice(b"\x1b[6n");
+        assert_eq!(
+            pty_replies(&wire),
+            vec![KITTY_EFBIG_REPLY.to_vec(), b"\x1b[1;1R".to_vec()]
+        );
+    }
+
+    #[test]
+    fn kitty_chunk_beyond_the_examined_prefix_of_a_dropped_payload_is_not_reported() {
+        // The chunk starts after the bounded prefix that classifies a dropped
+        // payload, so the payload is treated as not carrying graphics.
+        let mut inner = b"\x1b[m".to_vec();
+        inner.resize(4096, b'x');
+        inner.extend_from_slice(KITTY_MIDDLE_CHUNK);
+        let mut wire = KITTY_FIRST_CHUNK.to_vec();
+        wire.extend_from_slice(&tmux_nest(&inner, MAX_TMUX_PASSTHROUGH_DEPTH + 1));
+        wire.extend_from_slice(b"\x1b[6n");
+        assert_eq!(pty_replies(&wire), vec![b"\x1b[1;1R".to_vec()]);
+    }
+
+    #[test]
+    fn eight_bit_apc_in_a_payload_dropped_for_depth_reports_nothing() {
+        // `ESC 0x9F` is not an APC to the parser that replays a payload, so
+        // there is no kitty command to be missing, with 8-bit controls in
+        // force or not.
+        let mut inner = b"\x1b\x9f".to_vec();
+        inner.extend_from_slice(&KITTY_MIDDLE_CHUNK[2..]);
+        for s8c1t in [&b""[..], b"\x1b G"] {
+            let mut wire = s8c1t.to_vec();
+            wire.extend_from_slice(KITTY_FIRST_CHUNK);
+            wire.extend_from_slice(&tmux_nest(&inner, MAX_TMUX_PASSTHROUGH_DEPTH + 1));
+            let replies = pty_replies(&wire);
+            assert!(
+                replies.iter().all(|r| !r.windows(5).any(|w| w == b"EFBIG")),
+                "{s8c1t:?}: {replies:?}"
+            );
+        }
+    }
+
+    /// The abandon reply under S8C1T, which frames replies with 8-bit C1 controls.
+    const KITTY_EFBIG_REPLY_8BIT: &[u8] =
+        b"\x9fGi=7;EFBIG:chunked transfer exceeds the size limit\x9c";
+    /// A successful transfer's reply under S8C1T.
+    const KITTY_OK_REPLY_8BIT: &[u8] = b"\x9fGi=7;OK\x9c";
+
+    /// The SGR and 8-bit C1 APC chunk that make up a middle chunk whose kitty
+    /// command is introduced by `0x9F` and is not the payload's first sequence.
+    const EIGHT_BIT_MIDDLE_PAYLOAD: &[u8] = b"\x1b[m\x9fGm=1;AAAA\x1b\\";
+
+    #[test]
+    fn eight_bit_apc_after_another_sequence_in_a_payload_dropped_for_depth_is_reported_under_s8c1t()
+    {
+        // Under S8C1T the replay parser would have run the `0x9F G` chunk, so
+        // the dropped payload leaves a hole: one abandon reply, in stream
+        // order.
+        let mut wire = b"\x1b G".to_vec();
+        wire.extend_from_slice(KITTY_FIRST_CHUNK);
+        wire.extend_from_slice(&tmux_nest(
+            EIGHT_BIT_MIDDLE_PAYLOAD,
+            MAX_TMUX_PASSTHROUGH_DEPTH + 1,
+        ));
+        wire.extend_from_slice(b"\x1b[6n");
+        assert_eq!(
+            pty_replies(&wire),
+            vec![KITTY_EFBIG_REPLY_8BIT.to_vec(), b"\x9b1;1R".to_vec()]
+        );
+    }
+
+    #[test]
+    fn eight_bit_apc_after_another_sequence_in_a_payload_dropped_for_depth_reports_nothing_in_seven_bit_mode()
+     {
+        // Without S8C1T the `0x9F` is text: no kitty command was lost.
+        let mut wire = KITTY_FIRST_CHUNK.to_vec();
+        wire.extend_from_slice(&tmux_nest(
+            EIGHT_BIT_MIDDLE_PAYLOAD,
+            MAX_TMUX_PASSTHROUGH_DEPTH + 1,
+        ));
+        wire.extend_from_slice(b"\x1b[6n");
+        assert_eq!(pty_replies(&wire), vec![b"\x1b[1;1R".to_vec()]);
+    }
+
+    #[test]
+    fn utf8_continuation_0x9f_in_a_payload_dropped_for_depth_reports_nothing_under_s8c1t() {
+        // `ß` is C3 9F: that 0x9F is text even with 8-bit controls in force.
+        let mut wire = b"\x1b G".to_vec();
+        wire.extend_from_slice(KITTY_FIRST_CHUNK);
+        wire.extend_from_slice(&tmux_nest(
+            b"\x1b[m\xc3\x9fGm=1;AAAA\x1b\\",
+            MAX_TMUX_PASSTHROUGH_DEPTH + 1,
+        ));
+        wire.extend_from_slice(b"\x1b[6n");
+        assert_eq!(pty_replies(&wire), vec![b"\x9b1;1R".to_vec()]);
+    }
+
+    /// First chunk of a displayed 2x2 transfer of image 7, expecting more data.
+    const KITTY_DISPLAY_FIRST_CHUNK: &[u8] =
+        b"\x1b_Ga=T,f=24,s=2,v=2,c=1,r=1,i=7,m=1;AAAAAAAA\x1b\\";
+
+    #[test]
+    fn tmux_wrapped_kitty_chunk_over_the_dcs_cap_abandons_the_transfer_once() {
+        const CAP: usize = 256;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut state = TerminalState::new(tx, None);
+        state.set_win_size(80, 24, 8, 16);
+        state.parser = FreminalAnsiParser::with_dcs_cap(CAP);
+        let replies = |rx: &crossbeam_channel::Receiver<PtyWrite>| -> Vec<Vec<u8>> {
+            rx.try_iter()
+                .filter_map(|msg| match msg {
+                    PtyWrite::Write(bytes) => Some(bytes),
+                    PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => None,
+                })
+                .collect()
+        };
+
+        // Chunk 1, then a middle chunk whose wrapper is over the cap, then the
+        // final chunk.
+        let mut middle = b"\x1b_Gm=1;".to_vec();
+        middle.extend(std::iter::repeat_n(b'A', CAP * 2));
+        middle.extend_from_slice(b"\x1b\\");
+        state.handle_incoming_data(KITTY_DISPLAY_FIRST_CHUNK);
+        state.handle_incoming_data(&tmux_nest(&middle, 1));
+        state.handle_incoming_data(b"\x1b_Gm=0;AAAAAAAA\x1b\\");
+
+        assert_eq!(replies(&rx), vec![KITTY_EFBIG_REPLY.to_vec()]);
+        assert!(
+            state.handler.buffer().placements().is_empty(),
+            "an abandoned transfer must not place an image"
+        );
+
+        // The final chunk ended the transfer: the next command is accepted.
+        state.handle_incoming_data(b"\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1,i=7,q=2;AAAA\x1b\\");
+        assert!(
+            !state.handler.buffer().placements().is_empty(),
+            "the command after the dropped chunk must work"
+        );
+        assert_eq!(replies(&rx), Vec::<Vec<u8>>::new());
+    }
+
+    /// Run a displayed transfer whose middle chunk is `inner` padded past a
+    /// 256-byte DCS cap inside one tmux wrapper, after `s8c1t` is fed. Returns
+    /// the replies and whether an image was placed.
+    fn run_transfer_with_oversize_wrapper(s8c1t: &[u8], inner: &[u8]) -> (Vec<Vec<u8>>, bool) {
+        const CAP: usize = 256;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut state = TerminalState::new(tx, None);
+        state.set_win_size(80, 24, 8, 16);
+        state.parser = FreminalAnsiParser::with_dcs_cap(CAP);
+        state.handle_incoming_data(s8c1t);
+        let mut middle = inner.to_vec();
+        middle.extend(std::iter::repeat_n(b'A', CAP * 2));
+        middle.extend_from_slice(b"\x1b\\");
+        state.handle_incoming_data(KITTY_DISPLAY_FIRST_CHUNK);
+        state.handle_incoming_data(&tmux_nest(&middle, 1));
+        state.handle_incoming_data(b"\x1b_Gm=0;AAAAAAAA\x1b\\");
+        let replies = rx
+            .try_iter()
+            .filter_map(|msg| match msg {
+                PtyWrite::Write(bytes) => Some(bytes),
+                PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => None,
+            })
+            .collect();
+        let placed = !state.handler.buffer().placements().is_empty();
+        (replies, placed)
+    }
+
+    #[test]
+    fn oversize_wrapper_around_an_eight_bit_apc_chunk_abandons_the_transfer_under_s8c1t() {
+        let (replies, placed) = run_transfer_with_oversize_wrapper(b"\x1b G", b"\x1b[m\x9fGm=1;");
+        assert_eq!(replies, vec![KITTY_EFBIG_REPLY_8BIT.to_vec()]);
+        assert!(!placed, "an abandoned transfer must not place an image");
+    }
+
+    #[test]
+    fn oversize_wrapper_around_an_eight_bit_apc_chunk_reports_nothing_in_seven_bit_mode() {
+        // The `0x9F` is text, so the dropped wrapper held no kitty command and
+        // the transfer completes around it.
+        let (replies, placed) = run_transfer_with_oversize_wrapper(b"", b"\x1b[m\x9fGm=1;");
+        assert_eq!(replies, vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
+        assert!(placed);
+    }
+
+    #[test]
+    fn oversize_wrapper_around_a_utf8_continuation_0x9f_reports_nothing_under_s8c1t() {
+        let (replies, placed) =
+            run_transfer_with_oversize_wrapper(b"\x1b G", b"\x1b[m\xc3\x9fGm=1;");
+        assert_eq!(replies, vec![KITTY_OK_REPLY_8BIT.to_vec()]);
+        assert!(placed);
+    }
+
+    #[test]
+    fn tmux_wrapped_kitty_chunk_at_the_dcs_cap_is_processed() {
+        // The same transfer with a wrapper at the cap completes: the cap, not
+        // the wrapper, decides.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut state = TerminalState::new(tx, None);
+        state.set_win_size(80, 24, 8, 16);
+        state.parser = FreminalAnsiParser::with_dcs_cap(4096);
+        state.handle_incoming_data(KITTY_DISPLAY_FIRST_CHUNK);
+        state.handle_incoming_data(&tmux_nest(b"\x1b_Gm=1;\x1b\\", 1));
+        state.handle_incoming_data(b"\x1b_Gm=0;AAAAAAAA\x1b\\");
+        let replies: Vec<Vec<u8>> = rx
+            .try_iter()
+            .filter_map(|msg| match msg {
+                PtyWrite::Write(bytes) => Some(bytes),
+                PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => None,
+            })
+            .collect();
+        assert_eq!(replies, vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
     }
 
     #[test]

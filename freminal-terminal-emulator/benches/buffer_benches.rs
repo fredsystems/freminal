@@ -13,11 +13,19 @@
 //! - `build_snapshot()` on a pre-populated emulator
 //! - End-to-end alternate-screen transitions (parse `?1049h`/`?1049l` ->
 //!   `build_snapshot()`)
+//! - `build_snapshot()` with visible kitty image placements and Unicode
+//!   placeholder cells, kitty `a=p` placement bursts, and text inserted over
+//!   images (all through the byte path)
 //! - Sustained output at the default 10,000-row scrollback capacity
 //!   (`handle_incoming_data()` with every line feed evicting a row)
 //! - Sixel decoding (`parse_sixel()`) of a 400x300 image
-//! - Keyboard encoding (`TerminalInput::to_payload`) over a representative key
-//!   mix, legacy and kitty-keyboard paths
+//! - Key-event encoding (`KeyEvent::encode`) over a representative key mix and
+//!   over a mix exercising every kitty-keyboard flag
+//!
+//! Every `build_snapshot()` fixture measures the steady state: its setup
+//! resize's reflow is acknowledged, as the GUI does on its next frame, so
+//! snapshots carry no reflow log. `build_snapshot_80x24_clean_pending_reflow`
+//! is the one exception and isolates the cost while a reflow is unacknowledged.
 
 // Benchmark harness, not production code: unwrap/expect on setup is acceptable.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -25,14 +33,19 @@
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use freminal_common::buffer_states::{
     modes::{
-        application_escape_key::ApplicationEscapeKey, decbkm::Decbkm, decckm::Decckm, lnm::Lnm,
+        application_escape_key::ApplicationEscapeKey, decanm::Decanm, decbkm::Decbkm,
+        decckm::Decckm, keypad::KeypadMode, lnm::Lnm, meta_sends_escape::MetaSendsEscape,
         s8c1t::S8c1t,
     },
     sixel::parse_sixel,
+    tchar::TChar,
 };
 use freminal_terminal_emulator::{
     ansi::FreminalAnsiParser,
-    input::{KeyEventMeta, KeyModifiers, TerminalInput, TerminalInputPayload},
+    input::{
+        EncodeModes, FunctionKeyNumber, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers,
+        KeypadKey, TerminalInputPayload, TextKey,
+    },
     interface::TerminalEmulator,
     state::internal::TerminalState,
 };
@@ -140,6 +153,111 @@ fn bursty_payload() -> Vec<Vec<u8>> {
 }
 
 // ---------------------------------------------------------------
+// Non-ASCII corpora
+//
+// The same text families as the ASCII payloads above, in UTF-8, so the parser
+// and handler are measured on multi-byte, wide and multi-scalar graphemes.
+// ---------------------------------------------------------------
+
+/// The non-ASCII text families the benchmarks exercise alongside the ASCII
+/// payloads. Every grapheme cluster in every family is at most 16 UTF-8 bytes
+/// (the inline capacity of `TChar::Utf8`); a longer cluster would make the
+/// handler drop the whole chunk and the workload would measure nothing. A corpus is lines of ASCII spaces and
+/// `\n` between non-ASCII words, the same shape as the ASCII payload.
+#[derive(Clone, Copy)]
+enum NonAsciiCorpus {
+    /// Wide (two-column) Han, Hiragana, Katakana and Hangul text: every
+    /// grapheme is a single wide scalar.
+    Cjk,
+    /// Latin letters followed by one or more combining marks: multi-scalar
+    /// grapheme clusters that occupy a single column.
+    Combining,
+    /// Single emoji, emoji with a variation selector, skin-tone modifiers,
+    /// ZWJ sequences, flag pairs and a keycap: wide multi-scalar clusters.
+    EmojiZwjFlags,
+    /// ASCII words interleaved with the other three families.
+    Mixed,
+}
+
+impl NonAsciiCorpus {
+    const ALL: [Self; 4] = [Self::Cjk, Self::Combining, Self::EmojiZwjFlags, Self::Mixed];
+
+    /// Benchmark-id suffix for this family.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Cjk => "cjk",
+            Self::Combining => "combining",
+            Self::EmojiZwjFlags => "emoji_zwj_flags",
+            Self::Mixed => "mixed",
+        }
+    }
+
+    /// The fixed text a payload repeats.
+    const fn seed(self) -> &'static str {
+        match self {
+            Self::Cjk => {
+                "日本語のテキストを表示します 漢字かなカナ\n\
+                 한국어 텍스트 렌더링 시험 입니다\n\
+                 中文字符宽度测试 全角文字混合\n\
+                 東京 大阪 京都 名古屋 札幌 福岡\n"
+            }
+            Self::Combining => {
+                "cafe\u{301} re\u{301}sume\u{301} nai\u{308}ve a\u{308}\u{304} o\u{302}\u{323} n\u{303}\n\
+                 u\u{308}\u{301}\u{300} a\u{300}\u{301}\u{302}\u{303}\u{304} e\u{301} i\u{308} o\u{308}\n\
+                 t\u{300}\u{301}h\u{302}\u{303}e\u{304}\u{305} q\u{306}u\u{307}i\u{308}c\u{309}k\u{30a}\n"
+            }
+            Self::EmojiZwjFlags => {
+                "\u{1F600} \u{1F680} \u{1F389} \u{2764}\u{FE0F} \u{2600}\u{FE0F} \u{2714}\u{FE0F}\n\
+                 \u{1F44D}\u{1F3FD} \u{1F44B}\u{1F3FB} \u{1F9D1}\u{1F3FF}\n\
+                 \u{1F468}\u{200D}\u{1F4BB} \u{1F469}\u{200D}\u{1F680} \
+                 \u{1F469}\u{1F3FD}\u{200D}\u{1F4BB} \u{1F3F3}\u{FE0F}\u{200D}\u{1F308}\n\
+                 \u{1F1FA}\u{1F1F8} \u{1F1EF}\u{1F1F5} \u{1F1E9}\u{1F1EA} \u{1F1EB}\u{1F1F7} 1\u{FE0F}\u{20E3}\n"
+            }
+            Self::Mixed => {
+                "Build \u{2714}\u{FE0F} finished in 日本語 mode for na\u{ef}ve and nai\u{308}ve\n\
+                 deploy \u{1F680} to \u{1F1FA}\u{1F1F8} region \u{1F468}\u{200D}\u{1F4BB} on-call: 山田 さん\n\
+                 n\u{303}o\u{308} warning \u{26A0}\u{FE0F} disk 92% 한국어 ok \u{1F44D}\u{1F3FD}\n\
+                 plain ascii line with no special characters at all, only words\n"
+            }
+        }
+    }
+}
+
+/// `kind`'s seed repeated as many whole times as fit in `target_bytes` (at
+/// least once), as UTF-8 bytes ending on a line boundary.
+fn non_ascii_payload(kind: NonAsciiCorpus, target_bytes: usize) -> Vec<u8> {
+    let seed = kind.seed();
+    let text = seed.repeat((target_bytes / seed.len()).max(1));
+    text.into_bytes()
+}
+
+/// A screen's worth of `non_ascii_payload` text with CR LF line ends, so each
+/// line starts at column 0 and the visible window fills the way a real
+/// program's output does.
+fn non_ascii_screen_payload(kind: NonAsciiCorpus) -> Vec<u8> {
+    let text = String::from_utf8(non_ascii_payload(kind, 4096))
+        .expect("a payload built from a str is valid UTF-8");
+    text.replace('\n', "\r\n").into_bytes()
+}
+
+/// Verify (once, outside timing) that feeding `payload` leaves non-ASCII cells
+/// in the visible buffer, so a benchmark built on it measures real text.
+fn assert_payload_inserts_text(payload: &[u8]) {
+    let mut emulator = TerminalEmulator::dummy_for_bench();
+    emulator.internal.set_win_size(80, 24, 8, 16);
+    emulator.internal.handle_incoming_data(payload);
+    let (chars, _, _, _) = emulator
+        .internal
+        .handler
+        .buffer_mut()
+        .visible_as_tchars_and_tags(0);
+    assert!(
+        chars.iter().any(|t| matches!(t, TChar::Utf8(..))),
+        "non-ASCII payload must insert multi-byte cells"
+    );
+}
+
+// ---------------------------------------------------------------
 // Real-world colored scrollback corpora (memory bench)
 //
 // These generate authentic ANSI byte streams that are fed through the REAL
@@ -225,6 +343,27 @@ fn bench_parse_plain_text(c: &mut Criterion) {
             BatchSize::SmallInput,
         );
     });
+
+    // Non-ASCII workloads: the same ~4 KB parser pass over each corpus.
+    for kind in NonAsciiCorpus::ALL {
+        let non_ascii = non_ascii_payload(kind, 4096);
+        group.throughput(Throughput::Bytes(
+            conv2::ConvUtil::value_as::<u64>(non_ascii.len()).unwrap(),
+        ));
+
+        group.bench_function(
+            BenchmarkId::new(format!("parser_push_{}", kind.label()), non_ascii.len()),
+            |b| {
+                b.iter_batched(
+                    FreminalAnsiParser::new,
+                    |mut parser| {
+                        std::hint::black_box(parser.push(&non_ascii));
+                    },
+                    BatchSize::SmallInput,
+                );
+            },
+        );
+    }
 
     group.finish();
 }
@@ -415,61 +554,155 @@ fn bench_parse_sixel(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
-// bench_to_payload — keyboard encoding
+// bench_encode_key — key-event encoding
 // ---------------------------------------------------------------
 
-/// A representative key mix: printable and control keys, arrows in both
-/// cursor-key modes, modified arrows, Home/End, the `CSI ~` keys, function
-/// keys in the SS3 and CSI forms, and the focus reports.
-fn key_mix() -> Vec<(TerminalInput, Decckm)> {
+/// The modes `KeyEvent::encode` is benchmarked under, with `kitty_keyboard_flags` set.
+const fn encode_modes(kitty_keyboard_flags: u32) -> EncodeModes {
+    EncodeModes {
+        cursor_key_app_mode: Decckm::Ansi,
+        keypad_app_mode: KeypadMode::Numeric,
+        modify_other_keys: 0,
+        application_escape_key: ApplicationEscapeKey::Reset,
+        backarrow_sends_bs: Decbkm::BackarrowSendsDel,
+        line_feed_mode: Lnm::LineFeed,
+        s8c1t: S8c1t::SevenBit,
+        kitty_keyboard_flags,
+        meta_sends_escape: MetaSendsEscape::Set,
+        vt52: Decanm::Ansi,
+    }
+}
+
+fn text_event(c: char, mods: KeyModifiers, event: KeyEventType, text: Option<&str>) -> KeyEvent {
+    KeyEvent {
+        key: KeyId::Text(TextKey {
+            unshifted: c,
+            shifted: None,
+            base_layout: None,
+        }),
+        mods,
+        event,
+        text: text.map(Into::into),
+    }
+}
+
+const fn functional_event(key: FunctionalKey, mods: KeyModifiers, event: KeyEventType) -> KeyEvent {
+    KeyEvent {
+        key: KeyId::Functional(key),
+        mods,
+        event,
+        text: None,
+    }
+}
+
+const fn function_key(n: u8) -> FunctionalKey {
+    FunctionalKey::F(FunctionKeyNumber::new(n).unwrap())
+}
+
+/// A representative key mix: printable and control keys, arrows, Home/End, the
+/// `CSI ~` keys, and function keys in the SS3 and CSI forms.
+fn event_mix() -> Vec<KeyEvent> {
     let shift = KeyModifiers {
         shift: true,
         ..KeyModifiers::NONE
     };
+    let ctrl = KeyModifiers {
+        ctrl: true,
+        ..KeyModifiers::NONE
+    };
     let none = KeyModifiers::NONE;
+    let press = KeyEventType::Press;
     vec![
-        (TerminalInput::Ascii(b'a'), Decckm::Ansi),
-        (TerminalInput::Ctrl(b'c'), Decckm::Ansi),
-        (TerminalInput::Enter, Decckm::Ansi),
-        (TerminalInput::Backspace, Decckm::Ansi),
-        (TerminalInput::ArrowUp(none), Decckm::Ansi),
-        (TerminalInput::ArrowDown(none), Decckm::Application),
-        (TerminalInput::ArrowLeft(shift), Decckm::Ansi),
-        (TerminalInput::Home(none), Decckm::Application),
-        (TerminalInput::End(none), Decckm::Ansi),
-        (TerminalInput::Delete(none), Decckm::Ansi),
-        (TerminalInput::PageUp(shift), Decckm::Ansi),
-        (TerminalInput::FunctionKey(1, none), Decckm::Ansi),
-        (TerminalInput::FunctionKey(5, none), Decckm::Ansi),
-        (TerminalInput::FunctionKey(9, shift), Decckm::Ansi),
-        (TerminalInput::InFocus, Decckm::Ansi),
-        (TerminalInput::LostFocus, Decckm::Ansi),
+        text_event('a', none, press, Some("a")),
+        text_event('c', ctrl, press, None),
+        functional_event(FunctionalKey::Enter, none, press),
+        functional_event(FunctionalKey::Backspace, none, press),
+        functional_event(FunctionalKey::Up, none, press),
+        functional_event(FunctionalKey::Down, none, press),
+        functional_event(FunctionalKey::Left, shift, press),
+        functional_event(FunctionalKey::Home, none, press),
+        functional_event(FunctionalKey::End, none, press),
+        functional_event(FunctionalKey::Delete, none, press),
+        functional_event(FunctionalKey::PageUp, shift, press),
+        functional_event(function_key(1), none, press),
+        functional_event(function_key(5), none, press),
+        functional_event(function_key(9), shift, press),
     ]
 }
 
-fn bench_to_payload(c: &mut Criterion) {
-    let keys = key_mix();
-    let mut group = c.benchmark_group("bench_to_payload");
-    group.throughput(Throughput::Elements(
-        u64::try_from(keys.len()).unwrap_or(u64::MAX),
-    ));
+/// A mix for every kitty-keyboard flag: modified text keys, every event type,
+/// keypad keys, and events carrying associated text.
+fn full_event_mix() -> Vec<KeyEvent> {
+    let shift = KeyModifiers {
+        shift: true,
+        ..KeyModifiers::NONE
+    };
+    let ctrl = KeyModifiers {
+        ctrl: true,
+        ..KeyModifiers::NONE
+    };
+    let alt = KeyModifiers {
+        alt: true,
+        ..KeyModifiers::NONE
+    };
+    let ctrl_shift = KeyModifiers {
+        ctrl: true,
+        shift: true,
+        ..KeyModifiers::NONE
+    };
+    let none = KeyModifiers::NONE;
+    let (press, repeat, release) = (
+        KeyEventType::Press,
+        KeyEventType::Repeat,
+        KeyEventType::Release,
+    );
+    vec![
+        text_event('a', none, press, Some("a")),
+        text_event('a', shift, press, Some("A")),
+        text_event('a', alt, press, Some("a")),
+        text_event('c', ctrl, press, None),
+        text_event('c', ctrl_shift, release, None),
+        text_event('1', shift, repeat, Some("!")),
+        text_event('e', none, press, Some("\u{e9}")),
+        text_event('a', none, release, Some("a")),
+        functional_event(FunctionalKey::Enter, none, press),
+        functional_event(FunctionalKey::Tab, shift, press),
+        functional_event(FunctionalKey::Escape, none, release),
+        functional_event(FunctionalKey::Up, ctrl, repeat),
+        functional_event(function_key(3), shift, release),
+        functional_event(function_key(14), none, press),
+        functional_event(FunctionalKey::Keypad(KeypadKey::Digit5), none, press),
+        functional_event(FunctionalKey::Keypad(KeypadKey::Add), shift, repeat),
+        functional_event(FunctionalKey::Keypad(KeypadKey::Enter), none, release),
+        KeyEvent {
+            key: KeyId::PureText,
+            mods: none,
+            event: press,
+            text: Some("ab".into()),
+        },
+    ]
+}
 
-    // Legacy path (no kitty-keyboard flags) and kitty path (disambiguate).
-    for (id, kitty_flags) in [("legacy_mix", 0_u32), ("kkp_mix", 1_u32)] {
+fn bench_encode_key(c: &mut Criterion) {
+    let mix = event_mix();
+    let full_mix = full_event_mix();
+    let mut group = c.benchmark_group("bench_encode_key");
+
+    // IDs are fixed so results stay comparable across encoder revisions.
+    for (id, events, kitty_flags) in [
+        ("legacy_mix", &mix, 0_u32),
+        ("kkp_mix", &mix, 1_u32),
+        ("kkp_full_mix", &full_mix, 31_u32),
+    ] {
+        let modes = encode_modes(kitty_flags);
+        group.throughput(Throughput::Elements(
+            u64::try_from(events.len()).unwrap_or(u64::MAX),
+        ));
         group.bench_function(id, |b| {
             b.iter(|| {
                 let mut total = 0_usize;
-                for (key, decckm) in &keys {
-                    let payload = std::hint::black_box(key).to_payload(
-                        *decckm,
-                        0,
-                        ApplicationEscapeKey::Reset,
-                        Decbkm::BackarrowSendsDel,
-                        Lnm::LineFeed,
-                        kitty_flags,
-                        S8c1t::SevenBit,
-                        &KeyEventMeta::PRESS,
-                    );
+                for event in events {
+                    let payload = std::hint::black_box(event).encode(&modes);
                     total += match payload {
                         TerminalInputPayload::Single(_) => 1,
                         TerminalInputPayload::Many(bytes) => bytes.len(),
@@ -557,6 +790,31 @@ fn bench_handle_incoming_data(c: &mut Criterion) {
         );
     });
 
+    // Non-ASCII workloads: the same ~4 KB feed over each corpus.
+    for kind in NonAsciiCorpus::ALL {
+        let non_ascii = non_ascii_payload(kind, 4096);
+        assert_payload_inserts_text(&non_ascii);
+        group.throughput(Throughput::Bytes(
+            conv2::ConvUtil::value_as::<u64>(non_ascii.len()).unwrap(),
+        ));
+
+        group.bench_function(
+            BenchmarkId::new(
+                format!("handle_incoming_data_{}", kind.label()),
+                non_ascii.len(),
+            ),
+            |b| {
+                b.iter_batched(
+                    TerminalState::default,
+                    |mut state| {
+                        state.handle_incoming_data(&non_ascii);
+                    },
+                    BatchSize::SmallInput,
+                );
+            },
+        );
+    }
+
     group.finish();
 }
 
@@ -608,10 +866,31 @@ fn bench_data_and_format_for_gui(c: &mut Criterion) {
     group.finish();
 }
 
+/// Put `emulator` into the steady state the GUI sees: the setup resize's
+/// reflow is acknowledged, as the GUI does on its next frame, so snapshots
+/// carry no reflow log.
+///
+/// Acknowledges the newest reflow generation straight from the handler and
+/// asserts the log is empty afterwards. It builds no snapshot, so it neither
+/// warms caches nor marks rows clean: a fixture's own snapshot builds are the
+/// same with or without it. Call it from fixture setup, never from a timed
+/// routine.
+fn settle_setup_reflow(emulator: &mut TerminalEmulator) {
+    let latest = emulator.internal.handler.reflow_log().latest();
+    emulator.acknowledge_reflow(latest);
+    assert!(
+        emulator.internal.handler.reflow_log().is_empty(),
+        "steady-state fixture must carry no reflow log"
+    );
+}
+
 // ---------------------------------------------------------------
 // bench_build_snapshot — snapshot production cost on pre-populated emulator
 //
-// Two sub-benchmarks:
+// Every fixture measures the steady state: its setup resize's reflow is
+// acknowledged, as the GUI does on its next frame, so snapshots carry no
+// reflow log. `build_snapshot_80x24_clean_pending_reflow` is the one
+// exception.
 //
 //   build_snapshot_80x24_dirty
 //     Measures the *dirty path*: every iteration re-marks all visible rows
@@ -624,6 +903,10 @@ fn bench_data_and_format_for_gui(c: &mut Criterion) {
 //     whose rows are all clean (no mutation since the last snapshot).  This
 //     reflects the typical cost when the PTY is idle and the GUI polls for
 //     a fresh snapshot — the cached vectors are simply cloned.
+//
+//   build_snapshot_80x24_clean_pending_reflow
+//     The clean path without the acknowledgement: every snapshot carries one
+//     pending reflow entry, as between a resize and the GUI's next frame.
 //
 //   build_snapshot_80x24_partial_dirty
 //     Measures the *partial-dirty path*: exactly ONE visible row is dirtied
@@ -640,10 +923,17 @@ fn bench_data_and_format_for_gui(c: &mut Criterion) {
 fn bench_build_snapshot(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_build_snapshot");
     group.throughput(Throughput::Elements((80 * 24) as u64));
+    // 100 samples over 5 s: the per-iteration ids below vary by a few percent
+    // per sample, so the file-wide 10 samples cannot resolve a 5% change.
+    group.sample_size(100);
+    group.measurement_time(Duration::from_secs(5));
 
     // ── Dirty path ──────────────────────────────────────────────────────────
     // Re-feed the fill payload before every snapshot call so every visible
-    // row is dirty.  Uses iter_batched to set up state per-sample.
+    // row is dirty. Uses iter_batched with one input per iteration: a batch of
+    // freshly set-up emulators held alive together grows with criterion's
+    // iteration count and makes later samples slower (colder caches), so each
+    // timed call runs right after its own setup with one emulator alive.
     group.bench_function("build_snapshot_80x24_dirty", |b| {
         b.iter_batched(
             || {
@@ -652,12 +942,13 @@ fn bench_build_snapshot(c: &mut Criterion) {
                 let payload = cup_writes_payload(80, 24);
                 let parsed = emulator.internal.parser.push(&payload);
                 emulator.internal.handler.process_outputs(&parsed);
+                settle_setup_reflow(&mut emulator);
                 emulator
             },
             |mut emulator| {
                 std::hint::black_box(emulator.build_snapshot());
             },
-            criterion::BatchSize::SmallInput,
+            criterion::BatchSize::PerIteration,
         );
     });
 
@@ -672,8 +963,35 @@ fn bench_build_snapshot(c: &mut Criterion) {
         emulator.internal.handler.process_outputs(&parsed);
         // Warm the cache: first build_snapshot marks all rows clean.
         let _ = emulator.build_snapshot();
+        settle_setup_reflow(&mut emulator);
 
         group.bench_function("build_snapshot_80x24_clean", |b| {
+            b.iter(|| {
+                std::hint::black_box(emulator.build_snapshot());
+            });
+        });
+    }
+
+    // ── Clean path, reflow not yet acknowledged ─────────────────────────────
+    // The same fixture as above without the acknowledgement, so every snapshot
+    // carries the pending reflow entry from the setup resize. This isolates
+    // the per-snapshot cost while a reflow is unacknowledged, i.e. between a
+    // resize and the GUI's next frame.
+    {
+        let mut emulator = TerminalEmulator::dummy_for_bench();
+        emulator.internal.set_win_size(80, 24, 8, 16);
+        let payload = cup_writes_payload(80, 24);
+        let parsed = emulator.internal.parser.push(&payload);
+        emulator.internal.handler.process_outputs(&parsed);
+        let warm = emulator.build_snapshot();
+        assert_eq!(
+            warm.reflow_log.as_ref().map(|log| log.entries().len()),
+            Some(1),
+            "fixture must carry exactly one pending reflow entry"
+        );
+        drop(warm);
+
+        group.bench_function("build_snapshot_80x24_clean_pending_reflow", |b| {
             b.iter(|| {
                 std::hint::black_box(emulator.build_snapshot());
             });
@@ -694,6 +1012,7 @@ fn bench_build_snapshot(c: &mut Criterion) {
                 emulator.internal.handler.process_outputs(&parsed);
                 // Warm the cache: mark all rows clean.
                 let _ = emulator.build_snapshot();
+                settle_setup_reflow(&mut emulator);
                 // Dirty exactly one visible row: move to row 12, col 1, write
                 // a single character.
                 let edit = b"\x1b[12;1HZ";
@@ -704,9 +1023,37 @@ fn bench_build_snapshot(c: &mut Criterion) {
             |mut emulator| {
                 std::hint::black_box(emulator.build_snapshot());
             },
-            criterion::BatchSize::SmallInput,
+            criterion::BatchSize::PerIteration,
         );
     });
+
+    // ── Dirty path over non-ASCII text ──────────────────────────────────────
+    // Same shape as the dirty path above: a freshly filled emulator and one
+    // timed snapshot, so every visible row is dirty. The screen is filled
+    // through `handle_incoming_data` with each non-ASCII corpus.
+    for kind in NonAsciiCorpus::ALL {
+        let screen = non_ascii_screen_payload(kind);
+        assert_payload_inserts_text(&screen);
+
+        group.bench_function(
+            format!("build_snapshot_80x24_dirty_{}", kind.label()),
+            |b| {
+                b.iter_batched(
+                    || {
+                        let mut emulator = TerminalEmulator::dummy_for_bench();
+                        emulator.internal.set_win_size(80, 24, 8, 16);
+                        emulator.internal.handle_incoming_data(&screen);
+                        settle_setup_reflow(&mut emulator);
+                        emulator
+                    },
+                    |mut emulator| {
+                        std::hint::black_box(emulator.build_snapshot());
+                    },
+                    criterion::BatchSize::PerIteration,
+                );
+            },
+        );
+    }
 
     group.finish();
 }
@@ -716,6 +1063,8 @@ fn bench_build_snapshot(c: &mut Criterion) {
 //
 // Pre-populates 10,000 rows of scrollback, then measures snapshot building.
 // The visible window is 80×24 at the bottom, but Arc<Vec<Row>> wraps all rows.
+// Both fixtures acknowledge their setup resize's reflow, as the GUI does on its
+// next frame, so snapshots carry no reflow log.
 // ---------------------------------------------------------------
 fn bench_build_snapshot_with_scrollback(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_build_snapshot_with_scrollback");
@@ -738,6 +1087,7 @@ fn bench_build_snapshot_with_scrollback(c: &mut Criterion) {
                 let mut emulator = TerminalEmulator::dummy_for_bench();
                 emulator.internal.set_win_size(80, 24, 8, 16);
                 emulator.internal.handle_incoming_data(&payload);
+                settle_setup_reflow(&mut emulator);
                 emulator
             },
             |mut emulator| {
@@ -754,6 +1104,7 @@ fn bench_build_snapshot_with_scrollback(c: &mut Criterion) {
         emulator.internal.handle_incoming_data(&payload);
         // Warm cache
         let _ = emulator.build_snapshot();
+        settle_setup_reflow(&mut emulator);
 
         group.bench_function("snapshot_10k_scrollback_clean", |b| {
             b.iter(|| {
@@ -773,6 +1124,9 @@ fn bench_build_snapshot_with_scrollback(c: &mut Criterion) {
 // (`fid`, `cwd`), so the copy is O(blocks) allocations whether or not any
 // block changed. This group measures that cost with 0 / 500 / 10 000 blocks
 // (10 000 is the retained-block cap at the default scrollback limit):
+//
+// Every fixture acknowledges its setup resize's reflow, as the GUI does on its
+// next frame, so snapshots carry no reflow log.
 //
 //   clean_<N>
 //     Snapshot already built, nothing changed -- the repeat-snapshot path.
@@ -819,6 +1173,10 @@ fn bench_build_snapshot_command_blocks(c: &mut Criterion) {
         let held = emulator.internal.handler.buffer().command_blocks().len();
         assert_eq!(held, blocks, "fixture must hold exactly {blocks} blocks");
 
+        // Acknowledge the setup resize's reflow, as the GUI does on its next
+        // frame. The `text_change` case below reuses this emulator.
+        settle_setup_reflow(&mut emulator);
+
         group.bench_function(BenchmarkId::new("clean", blocks), |b| {
             b.iter(|| std::hint::black_box(emulator.build_snapshot()));
         });
@@ -852,6 +1210,371 @@ fn bench_build_snapshot_command_blocks(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// Kitty graphics fixtures (byte path only)
+//
+// Everything below is built from kitty graphics APC sequences fed through
+// `handle_incoming_data` and observed through `build_snapshot`, so the
+// workloads depend only on the wire protocol and the public snapshot, not on
+// how the emulator stores placements internally.
+// ---------------------------------------------------------------
+
+/// Width of the emulator grid the kitty-graphics groups use.
+const KITTY_COLS: usize = 80;
+/// Height of the emulator grid the kitty-graphics groups use.
+const KITTY_ROWS: usize = 24;
+/// Pixel width of the transmitted test image.
+const KITTY_IMAGE_WIDTH: usize = 16;
+/// Pixel height of the transmitted test image.
+const KITTY_IMAGE_HEIGHT: usize = 32;
+
+/// Standard (padded) base64 of `data`.
+fn base64_encode(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).copied().map_or(0, u32::from);
+        let b2 = chunk.get(2).copied().map_or(0, u32::from);
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        let sextet =
+            |shift: u32| char::from(ALPHABET[usize::try_from((n >> shift) & 0x3F).unwrap()]);
+        out.push(sextet(18));
+        out.push(sextet(12));
+        out.push(if chunk.len() > 1 { sextet(6) } else { '=' });
+        out.push(if chunk.len() > 2 { sextet(0) } else { '=' });
+    }
+    out
+}
+
+/// A quiet (`q=2`) kitty transmit-only (`a=t`) of a 16x32 RGBA image with
+/// image id `id`. The pixel data is a deterministic gradient.
+fn kitty_transmit(id: u32) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(KITTY_IMAGE_WIDTH * KITTY_IMAGE_HEIGHT * 4);
+    for y in 0..KITTY_IMAGE_HEIGHT {
+        for x in 0..KITTY_IMAGE_WIDTH {
+            pixels.push(u8::try_from(x * 16).unwrap());
+            pixels.push(u8::try_from(y * 8).unwrap());
+            pixels.push(128);
+            pixels.push(255);
+        }
+    }
+    format!(
+        "\x1b_Ga=t,f=32,s={KITTY_IMAGE_WIDTH},v={KITTY_IMAGE_HEIGHT},i={id},q=2;{}\x1b\\",
+        base64_encode(&pixels)
+    )
+    .into_bytes()
+}
+
+/// 1-based `(row, col)` of grid slot `slot`: slots are 4 columns apart, 20 per
+/// row, on every other row starting at row 2, so 2x1-cell placements never
+/// touch each other and the last row stays free for text.
+const fn kitty_grid_slot(slot: usize) -> (usize, usize) {
+    (2 + 2 * (slot / 20), 1 + 4 * (slot % 20))
+}
+
+/// `count` quiet kitty puts of image `id` at consecutive grid slots, each
+/// preceded by a CUP and carrying `C=1` so the cursor does not move. `cells` is
+/// the `(c, r)` size of every put; `key` says whether each put names its own
+/// placement id.
+fn kitty_put_run(
+    id: u32,
+    count: usize,
+    cells: (usize, usize),
+    distinct_p: KittyPlacementKey,
+) -> Vec<u8> {
+    let (c, r) = cells;
+    let mut out = Vec::new();
+    for slot in 0..count {
+        let (row, col) = kitty_grid_slot(slot);
+        out.extend_from_slice(format!("\x1b[{row};{col}H").as_bytes());
+        let p = match distinct_p {
+            KittyPlacementKey::Distinct => format!(",p={}", slot + 1),
+            KittyPlacementKey::Omitted => String::new(),
+        };
+        out.extend_from_slice(format!("\x1b_Ga=p,i={id}{p},c={c},r={r},C=1,q=2\x1b\\").as_bytes());
+    }
+    out
+}
+
+/// Whether each kitty put in a run names its own placement id.
+#[derive(Clone, Copy)]
+enum KittyPlacementKey {
+    /// Every put carries a distinct `p=` key.
+    Distinct,
+    /// No put carries a `p=` key.
+    Omitted,
+}
+
+/// A fresh 80x24 emulator that has been fed the transmit of image `id`.
+fn kitty_emulator_with_image(id: u32) -> TerminalEmulator {
+    let mut emulator = TerminalEmulator::dummy_for_bench();
+    emulator
+        .internal
+        .set_win_size(KITTY_COLS, KITTY_ROWS, 8, 16);
+    emulator.internal.handle_incoming_data(&kitty_transmit(id));
+    emulator
+}
+
+/// Number of image entries in `emulator`'s next snapshot: the listed
+/// placements plus the cells of every placeholder run.
+fn visible_image_entries(emulator: &mut TerminalEmulator) -> usize {
+    let snapshot = emulator.build_snapshot();
+    let run_cells: usize = snapshot
+        .image_placeholder_runs()
+        .iter()
+        .map(|run| usize::try_from(run.len).unwrap())
+        .sum();
+    snapshot.image_placements().len() + run_cells
+}
+
+/// Assert (outside timing) that `emulator`'s snapshot shows exactly
+/// `expected_entries` image entries (listed placements plus placeholder-run
+/// cells), and that it holds image data iff any are expected, so a benchmark
+/// built on the fixture measures what it claims.
+fn assert_image_entries(emulator: &mut TerminalEmulator, expected_entries: usize, what: &str) {
+    assert_eq!(
+        visible_image_entries(emulator),
+        expected_entries,
+        "{what}: visible image entry count"
+    );
+    assert_eq!(
+        emulator.build_snapshot().images().is_empty(),
+        expected_entries == 0,
+        "{what}: snapshot image map must be non-empty iff images are visible"
+    );
+}
+
+// ---------------------------------------------------------------
+// bench_build_snapshot_images
+//
+// `build_snapshot` assembles the placement list, the placeholder runs and the
+// image map for the visible window on every call. This group measures that cost with
+// 0 / 8 / 64 visible kitty placements (2x1 cells each, laid out on a grid so
+// none overlap and none scroll off) and with one image shown through a 10x5
+// block of Unicode placeholder cells. Every fixture acknowledges its setup
+// resize's reflow, as the GUI does on its next frame, so snapshots carry no
+// reflow log:
+//
+//   clean/<N>
+//     Snapshot already built, nothing changed -- the repeat-snapshot path.
+//   text_change/<N>
+//     One short line rewritten on the last row (never over an image) between
+//     snapshots, the images untouched. The cursor never reaches the bottom
+//     margin as a line feed, so nothing scrolls and every placement stays
+//     visible on every iteration; the group asserts that after measurement.
+//   placeholder/1x10x5
+//     One image, one virtual placement, displayed by 50 placeholder cells
+//     (10 columns x 5 rows, row diacritics, colour-inherited ids), then the
+//     same text-change measurement.
+// ---------------------------------------------------------------
+
+/// Image id used by the Unicode-placeholder case (must be < 256 so it fits
+/// the 256-colour foreground that encodes it).
+const KITTY_PLACEHOLDER_ID: u32 = 42;
+
+/// Combining marks that encode placeholder rows 0..5.
+const PLACEHOLDER_ROW_DIACRITICS: [char; 5] =
+    ['\u{0305}', '\u{030D}', '\u{030E}', '\u{0310}', '\u{0312}'];
+
+/// A 10x5 block of Unicode placeholder cells for [`KITTY_PLACEHOLDER_ID`],
+/// positioned with CUP per row from row 2, column 1.
+fn placeholder_block_payload() -> Vec<u8> {
+    let mut out = Vec::new();
+    for (row, diacritic) in PLACEHOLDER_ROW_DIACRITICS.iter().enumerate() {
+        out.extend_from_slice(
+            format!("\x1b[{};1H\x1b[38;5;{KITTY_PLACEHOLDER_ID}m", row + 2).as_bytes(),
+        );
+        let mut cells = String::from('\u{10EEEE}');
+        cells.push(*diacritic);
+        cells.extend(std::iter::repeat_n('\u{10EEEE}', 9));
+        out.extend_from_slice(cells.as_bytes());
+        out.extend_from_slice(b"\x1b[0m");
+    }
+    out
+}
+
+fn bench_build_snapshot_images(c: &mut Criterion) {
+    // Every grid placement covers 2x1 cells.
+    const PLACEMENT_CELLS: usize = 2;
+
+    let mut group = c.benchmark_group("bench_build_snapshot_images");
+    group.throughput(Throughput::Elements(1));
+
+    // Alternating one-line rewrite on the last row, clear of every image.
+    let change = |flip: bool| -> &'static [u8] {
+        if flip {
+            b"\x1b[24;1Hbuild x"
+        } else {
+            b"\x1b[24;1Hbuild y"
+        }
+    };
+
+    for count in [0usize, 8, 64] {
+        let build = || {
+            let mut emulator = kitty_emulator_with_image(1);
+            emulator.internal.handle_incoming_data(&kitty_put_run(
+                1,
+                count,
+                (PLACEMENT_CELLS, 1),
+                KittyPlacementKey::Distinct,
+            ));
+            let _ = emulator.build_snapshot();
+            settle_setup_reflow(&mut emulator);
+            emulator
+        };
+        let expected_entries = count;
+
+        let mut emulator = build();
+        assert_image_entries(&mut emulator, expected_entries, "fixture");
+        group.bench_function(BenchmarkId::new("clean", count), |b| {
+            b.iter(|| std::hint::black_box(emulator.build_snapshot()));
+        });
+        assert_image_entries(&mut emulator, expected_entries, "after clean");
+
+        let mut emulator = build();
+        let mut flip = false;
+        group.bench_function(BenchmarkId::new("text_change", count), |b| {
+            b.iter(|| {
+                flip = !flip;
+                emulator.internal.handle_incoming_data(change(flip));
+                std::hint::black_box(emulator.build_snapshot())
+            });
+        });
+        assert_image_entries(&mut emulator, expected_entries, "after text_change");
+    }
+
+    // One virtual placement shown through a 10x5 block of placeholder cells.
+    {
+        let mut emulator = kitty_emulator_with_image(KITTY_PLACEHOLDER_ID);
+        emulator.internal.handle_incoming_data(
+            format!("\x1b_Ga=p,U=1,i={KITTY_PLACEHOLDER_ID},c=10,r=5,q=2\x1b\\").as_bytes(),
+        );
+        emulator
+            .internal
+            .handle_incoming_data(&placeholder_block_payload());
+        let _ = emulator.build_snapshot();
+        settle_setup_reflow(&mut emulator);
+        assert_image_entries(&mut emulator, 50, "placeholder fixture");
+
+        let mut flip = false;
+        group.bench_function("placeholder/1x10x5", |b| {
+            b.iter(|| {
+                flip = !flip;
+                emulator.internal.handle_incoming_data(change(flip));
+                std::hint::black_box(emulator.build_snapshot())
+            });
+        });
+        assert_image_entries(&mut emulator, 50, "placeholder after text_change");
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
+// bench_kitty_place
+//
+// The cost of placing images: parsing and executing a burst of kitty `a=p`
+// puts against an image that is already transmitted. Each timed call feeds
+// 64 puts (a CUP, then a 2x1-cell put with `C=1`) through
+// `handle_incoming_data` on a fresh 80x24 emulator, so placements never
+// accumulate across iterations.
+//
+//   p0
+//     No `p=` key: the 64 puts coexist as 64 independent placements.
+//   pN
+//     `p=1..=64`: 64 distinct placement ids.
+//
+// Each case asserts once, outside timing, that the burst leaves 64 placements
+// visible.
+// ---------------------------------------------------------------
+fn bench_kitty_place(c: &mut Criterion) {
+    const PUTS: usize = 64;
+
+    let mut group = c.benchmark_group("bench_kitty_place");
+    group.throughput(Throughput::Elements(u64::try_from(PUTS).unwrap()));
+
+    for (id, key) in [
+        ("p0", KittyPlacementKey::Omitted),
+        ("pN", KittyPlacementKey::Distinct),
+    ] {
+        let puts = kitty_put_run(1, PUTS, (2, 1), key);
+
+        let mut check = kitty_emulator_with_image(1);
+        check.internal.handle_incoming_data(&puts);
+        assert_image_entries(&mut check, PUTS, id);
+
+        group.bench_function(id, |b| {
+            b.iter_batched_ref(
+                || kitty_emulator_with_image(1),
+                |emulator| {
+                    emulator.internal.handle_incoming_data(&puts);
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
+// bench_insert_text_over_images
+//
+// The cost of writing ordinary text onto a screen that carries images:
+// 8 placements of 4x2 cells spread over the upper 16 rows, then a full
+// 24x80-character screen of printable text written with one CUP per row (no
+// line feeds, so nothing scrolls) through `handle_incoming_data`. The text
+// lands on the cells the images cover, so this isolates whatever per-cell
+// work inserting text does where images live. A fresh emulator per batch
+// keeps every timed call starting from the same 8 placements.
+// ---------------------------------------------------------------
+fn bench_insert_text_over_images(c: &mut Criterion) {
+    // 8 placements of 4x2 cells, two rows apart, columns spread out.
+    let mut placements = Vec::new();
+    for slot in 0..8usize {
+        let row = 1 + 2 * slot;
+        let col = 1 + 8 * slot;
+        placements.extend_from_slice(format!("\x1b[{row};{col}H").as_bytes());
+        placements.extend_from_slice(
+            format!("\x1b_Ga=p,i=1,p={},c=4,r=2,C=1,q=2\x1b\\", slot + 1).as_bytes(),
+        );
+    }
+    let build = || {
+        let mut emulator = kitty_emulator_with_image(1);
+        emulator.internal.handle_incoming_data(&placements);
+        emulator
+    };
+
+    let mut text = Vec::with_capacity(KITTY_ROWS * (KITTY_COLS + 8));
+    for row in 1..=KITTY_ROWS {
+        text.extend_from_slice(format!("\x1b[{row};1H").as_bytes());
+        text.extend((0..KITTY_COLS).map(|i| b'a' + u8::try_from((row + i) % 26).unwrap()));
+    }
+
+    let mut fixture = build();
+    assert_image_entries(&mut fixture, 8, "fixture");
+    let before = visible_image_entries(&mut fixture);
+    fixture.internal.handle_incoming_data(&text);
+    assert!(
+        visible_image_entries(&mut fixture) <= before,
+        "text must not add image entries"
+    );
+
+    let mut group = c.benchmark_group("bench_insert_text_over_images");
+    group.throughput(Throughput::Bytes(u64::try_from(text.len()).unwrap()));
+    group.bench_function("full_screen_8_placements", |b| {
+        b.iter_batched_ref(
+            build,
+            |emulator| {
+                emulator.internal.handle_incoming_data(&text);
+            },
+            BatchSize::SmallInput,
+        );
+    });
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // bench_sustained_output_at_capacity
 //
 // Profiling found that sustained output (`seq`, `cat` of a large file) is
@@ -868,11 +1591,13 @@ fn bench_build_snapshot_command_blocks(c: &mut Criterion) {
 //     through `TerminalState::handle_incoming_data` in a single call. Each of
 //     the 200 line feeds evicts one row.
 //
-// A fresh emulator is pre-filled in the untimed setup for every iteration
-// (`iter_batched_ref` + `BatchSize::PerIteration`), and dropped outside the
-// timed span, so every timed iteration starts from exactly the same
-// at-capacity state. The pre-fill is 10,100 lines — past the 10,031-row
-// (`height + limit`) capacity — and the setup asserts that.
+// One emulator is pre-filled outside the timed loop and every timed burst runs
+// on it, so each burst evicts 200 rows from a full scrollback and each sample
+// averages many bursts on a warmed heap: the steady state sustained output
+// reaches. A burst leaves the emulator exactly at capacity, which is asserted
+// before and after measurement. The pre-fill is 10,100 lines — past the
+// 10,031-row (`height + limit`) capacity. (Building a fresh emulator per burst
+// made every sample a single burst on a freshly built heap.)
 // ---------------------------------------------------------------
 fn bench_sustained_output_at_capacity(c: &mut Criterion) {
     const WIDTH: usize = 124;
@@ -904,9 +1629,7 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
         emulator
     };
 
-    // Verify once, outside timing, that the setup really lands at capacity.
-    {
-        let emulator = build_at_capacity();
+    let assert_at_capacity = |emulator: &TerminalEmulator| {
         let buffer = emulator.internal.handler.buffer();
         assert_eq!(buffer.scrollback_limit(), DEFAULT_LIMIT);
         assert_eq!(
@@ -914,23 +1637,22 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
             HEIGHT + DEFAULT_LIMIT,
             "emulator must sit exactly at the default scrollback capacity"
         );
+    };
+
+    let mut emulator = build_at_capacity();
+    assert_at_capacity(&emulator);
+
+    {
+        let mut group = c.benchmark_group("bench_sustained_output_at_capacity");
+        group.throughput(Throughput::Bytes(burst.len() as u64));
+        group.bench_function("seq_200_burst", |b| {
+            b.iter(|| emulator.internal.handle_incoming_data(&burst));
+        });
+        group.finish();
     }
 
-    let mut group = c.benchmark_group("bench_sustained_output_at_capacity");
-    group.throughput(Throughput::Bytes(burst.len() as u64));
-    // Per-group override of the file-wide 2 s: a burst takes ~4.5 ms and 10
-    // samples with a fresh at-capacity emulator each exceed the default budget.
-    group.measurement_time(Duration::from_secs(3));
-
-    group.bench_function("seq_200_burst", |b| {
-        b.iter_batched_ref(
-            build_at_capacity,
-            |emulator| emulator.internal.handle_incoming_data(&burst),
-            BatchSize::PerIteration,
-        );
-    });
-
-    group.finish();
+    // Outside the timed spans: bursts kept the emulator at capacity.
+    assert_at_capacity(&emulator);
 }
 
 // ---------------------------------------------------------------
@@ -947,6 +1669,8 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
 // `interface.rs` around the alternate-screen enter/leave handling),
 // forcing the next `build_snapshot()` to rebuild rather than reuse the
 // cached visible-row vectors. This group quantifies that end-to-end cost.
+// Every fixture acknowledges its setup resize's reflow, as the GUI does on its
+// next frame, so snapshots carry no reflow log.
 //
 // Three sub-benchmarks:
 //
@@ -969,10 +1693,13 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
 fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_alt_screen_transition_e2e");
     group.throughput(Throughput::Elements((80 * 24) as u64));
+    // `iter_batched_ref` keeps dropping the emulator out of the timed span:
+    // with `iter_batched` the routine consumed it by value, and the drop of
+    // its rows dominated what was measured.
 
     // ── Enter alternate screen ───────────────────────────────────────────────
     group.bench_function("enter_alt_80x24", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || {
                 let mut emulator = TerminalEmulator::dummy_for_bench();
                 emulator.internal.set_win_size(80, 24, 8, 16);
@@ -981,9 +1708,10 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
                 emulator.internal.handler.process_outputs(&parsed);
                 // Warm the cache on the primary screen before entering alt.
                 let _ = emulator.build_snapshot();
+                settle_setup_reflow(&mut emulator);
                 emulator
             },
-            |mut emulator| {
+            |emulator| {
                 let parsed = emulator.internal.parser.push(b"\x1b[?1049h");
                 emulator.internal.handler.process_outputs(&parsed);
                 std::hint::black_box(emulator.build_snapshot());
@@ -994,7 +1722,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
 
     // ── Leave alternate screen, restore primary ──────────────────────────────
     group.bench_function("leave_alt_to_primary_80x24", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || {
                 let mut emulator = TerminalEmulator::dummy_for_bench();
                 emulator.internal.set_win_size(80, 24, 8, 16);
@@ -1003,6 +1731,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
                 emulator.internal.handler.process_outputs(&parsed);
                 // Warm the cache on the primary screen.
                 let _ = emulator.build_snapshot();
+                settle_setup_reflow(&mut emulator);
                 // Enter alternate and establish an alt-screen snapshot baseline.
                 let parsed = emulator.internal.parser.push(b"\x1b[?1049h");
                 emulator.internal.handler.process_outputs(&parsed);
@@ -1015,7 +1744,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
                 let _ = emulator.build_snapshot();
                 emulator
             },
-            |mut emulator| {
+            |emulator| {
                 let parsed = emulator.internal.parser.push(b"\x1b[?1049l");
                 emulator.internal.handler.process_outputs(&parsed);
                 std::hint::black_box(emulator.build_snapshot());
@@ -1026,7 +1755,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
 
     // ── Full round trip: enter alt, snapshot, leave alt, snapshot ────────────
     group.bench_function("alt_roundtrip_80x24", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || {
                 let mut emulator = TerminalEmulator::dummy_for_bench();
                 emulator.internal.set_win_size(80, 24, 8, 16);
@@ -1035,9 +1764,10 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
                 emulator.internal.handler.process_outputs(&parsed);
                 // Warm the cache on the primary screen.
                 let _ = emulator.build_snapshot();
+                settle_setup_reflow(&mut emulator);
                 emulator
             },
-            |mut emulator| {
+            |emulator| {
                 let parsed = emulator.internal.parser.push(b"\x1b[?1049h");
                 emulator.internal.handler.process_outputs(&parsed);
                 std::hint::black_box(emulator.build_snapshot());
@@ -1186,7 +1916,7 @@ criterion_group!(
         bench_parse_osc9,
         bench_parse_kitty_apc_chunks,
         bench_parse_sixel,
-        bench_to_payload,
+        bench_encode_key,
         bench_parse_cup_writes,
         bench_parse_bursty,
         bench_handle_incoming_data,
@@ -1195,6 +1925,9 @@ criterion_group!(
         bench_build_snapshot,
         bench_build_snapshot_with_scrollback,
         bench_build_snapshot_command_blocks,
+        bench_build_snapshot_images,
+        bench_kitty_place,
+        bench_insert_text_over_images,
         bench_sustained_output_at_capacity,
         bench_alt_screen_transition_e2e,
         bench_scrollback_memory_realworld,

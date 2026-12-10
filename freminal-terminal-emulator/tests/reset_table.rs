@@ -159,7 +159,12 @@ fn first_row_after_irm(reset: RisAfterIrm) -> String {
     let rows = rig.state.handler.buffer().visible_rows(0);
     let row = rows.first().expect("first visible row");
     (0..3)
-        .map(|col| row.resolve_cell(col).tchar().to_string())
+        .map(|col| {
+            row.resolve_cell(col)
+                .tchar()
+                .display_with(rig.state.handler.buffer().clusters())
+                .to_string()
+        })
         .collect::<String>()
 }
 
@@ -276,7 +281,7 @@ fn ris_abandons_an_in_flight_kitty_chunked_transfer() {
     rig.feed(format!("\x1b_Ga=T,f=100,q=2,m=1;{head}\x1b\\").as_bytes());
     rig.feed(format!("\x1b_Gm=0;{tail}\x1b\\").as_bytes());
     assert!(
-        rig.state.handler.buffer().has_any_image_cell(),
+        !rig.state.handler.buffer().placements().is_empty(),
         "sanity: the uninterrupted chunked transfer places an image"
     );
 
@@ -285,7 +290,7 @@ fn ris_abandons_an_in_flight_kitty_chunked_transfer() {
     rig.feed(RIS);
     rig.feed(format!("\x1b_Gm=0;{tail}\x1b\\").as_bytes());
     assert!(
-        !rig.state.handler.buffer().has_any_image_cell(),
+        rig.state.handler.buffer().placements().is_empty(),
         "a continuation chunk after RIS must not complete the abandoned transfer"
     );
 }
@@ -300,7 +305,7 @@ fn ris_abandons_an_in_flight_iterm2_multipart_transfer() {
     rig.feed(osc(&format!("FilePart={PNG_1X1_B64}")).as_bytes());
     rig.feed(osc("FileEnd").as_bytes());
     assert!(
-        rig.state.handler.buffer().has_any_image_cell(),
+        !rig.state.handler.buffer().placements().is_empty(),
         "sanity: the uninterrupted multipart transfer places an image"
     );
 
@@ -310,7 +315,7 @@ fn ris_abandons_an_in_flight_iterm2_multipart_transfer() {
     rig.feed(RIS);
     rig.feed(osc("FileEnd").as_bytes());
     assert!(
-        !rig.state.handler.buffer().has_any_image_cell(),
+        rig.state.handler.buffer().placements().is_empty(),
         "FileEnd after RIS must not complete the abandoned transfer"
     );
 }
@@ -560,11 +565,12 @@ fn decstr_on_the_alternate_screen_leaves_the_primary_saved_charset_alone() {
     rig.feed(b"q");
 
     let handler = &rig.state.handler;
-    let cell_text = handler
-        .buffer()
-        .visible_rows(0)
-        .first()
-        .map(|row| row.resolve_cell(0).tchar().to_string());
+    let cell_text = handler.buffer().visible_rows(0).first().map(|row| {
+        row.resolve_cell(0)
+            .tchar()
+            .display_with(handler.buffer().clusters())
+            .to_string()
+    });
     assert_eq!(
         cell_text.as_deref(),
         Some("\u{2500}"),

@@ -66,10 +66,11 @@ impl CompressedBlock {
         // `compact_row.rs`.
         let row_count = u32::value_from(rows.len()).unwrap_or(u32::MAX);
 
-        let mut plain = Vec::new();
+        let mut plain =
+            Vec::with_capacity(4 + rows.iter().map(CompactRow::encoded_len_hint).sum::<usize>());
         plain.extend_from_slice(&row_count.to_le_bytes());
         for row in rows {
-            plain.extend_from_slice(&row.to_bytes());
+            row.write_bytes(&mut plain);
         }
 
         let decompressed_len = u32::value_from(plain.len()).unwrap_or(u32::MAX);
@@ -184,6 +185,8 @@ mod tests {
         colors::TerminalColor,
     };
 
+    use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
+
     use crate::row::{LineWidth, Row, RowJoin, RowOrigin};
 
     use super::*;
@@ -203,10 +206,7 @@ mod tests {
     /// comes back byte-for-byte identical (compared via the rebuilt `Row`,
     /// mirroring `compact_row.rs`'s `assert_round_trip_exact`).
     fn assert_block_round_trip_exact(rows: &[Row]) {
-        let compact_rows: Vec<CompactRow> = rows
-            .iter()
-            .map(|r| CompactRow::from_row(r).expect("row should be compactable"))
-            .collect();
+        let compact_rows: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
 
         let block = CompressedBlock::from_rows(&compact_rows);
         assert_eq!(block.row_count(), rows.len());
@@ -283,10 +283,7 @@ mod tests {
 
         // `cells()` equality already covers the colours; pin the palette
         // indices explicitly so a lossy encoding cannot hide behind it.
-        let compact: Vec<CompactRow> = rows
-            .iter()
-            .map(|r| CompactRow::from_row(r).expect("row should be compactable"))
-            .collect();
+        let compact: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
         let decoded = CompressedBlock::from_rows(&compact)
             .decompress()
             .expect("block should decompress");
@@ -299,6 +296,50 @@ mod tests {
             TerminalColor::PaletteIndex(255)
         );
         assert_eq!(tag.colors.underline_color, TerminalColor::PaletteIndex(7));
+    }
+
+    #[test]
+    fn round_trip_clusters_of_every_size() {
+        use freminal_common::buffer_states::cluster_table::ClusterTable;
+
+        let tag = freminal_common::buffer_states::format_tag::FormatTag::default();
+        let mut table = ClusterTable::new();
+        let texts: Vec<String> = [15usize, 17, 64, 256]
+            .iter()
+            .map(|&len| {
+                let mut text = String::from(if len % 2 == 1 { "a" } else { "\u{00E9}" });
+                while text.len() < len {
+                    text.push('\u{0301}');
+                }
+                assert_eq!(text.len(), len);
+                text
+            })
+            .collect();
+        let rows: Vec<Row> = texts
+            .iter()
+            .map(|text| {
+                let cluster = TChar::from_cluster(text, &mut table);
+                assert!(matches!(cluster, TChar::Cluster(_)), "len {}", text.len());
+                let mut row = Row::new(20);
+                row.insert_text(0, &[TChar::Ascii(b'x'), cluster, TChar::from('é')], &tag);
+                row
+            })
+            .collect();
+        assert_block_round_trip_exact(&rows);
+
+        // After the block round trip, the decoded cluster cells still resolve
+        // through the table to the original text.
+        let compact: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
+        let decoded = CompressedBlock::from_rows(&compact)
+            .decompress()
+            .expect("block should decompress");
+        for (text, row) in texts.iter().zip(decoded.iter()) {
+            let rebuilt = row.to_row();
+            assert_eq!(
+                rebuilt.cells()[1].tchar().as_bytes_with(&table),
+                text.as_bytes()
+            );
+        }
     }
 
     #[test]
@@ -384,7 +425,12 @@ mod tests {
                 LineWidth::DoubleHeightBottom,
             ] {
                 let tag = freminal_common::buffer_states::format_tag::FormatTag::default();
-                let cells = vec![crate::cell::Cell::new(TChar::Ascii(b'x'), tag)];
+                let cells = vec![crate::cell::Cell::new(
+                    TChar::Ascii(b'x'),
+                    tag,
+                    CellWidth::Single,
+                    WidthSource::Natural,
+                )];
                 let mut row = Row::from_cells(10, origin, RowJoin::NewLogicalLine, cells);
                 row.line_width = line_width;
                 rows.push(row);
@@ -409,7 +455,7 @@ mod tests {
                 let text = "the quick brown fox jumps over the lazy dog ".repeat(2);
                 let chars: Vec<TChar> = text.bytes().map(TChar::Ascii).collect();
                 row.insert_text(0, &chars, &tag);
-                CompactRow::from_row(&row).expect("row should be compactable")
+                CompactRow::from_row(&row)
             })
             .collect();
 
@@ -429,10 +475,7 @@ mod tests {
     #[test]
     fn decompress_into_reuses_scratch_buffer() {
         let rows = [ascii_row(20, "hello world"), ascii_row(20, "goodbye world")];
-        let compact_rows: Vec<CompactRow> = rows
-            .iter()
-            .map(|r| CompactRow::from_row(r).unwrap())
-            .collect();
+        let compact_rows: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
         let block = CompressedBlock::from_rows(&compact_rows);
 
         let mut scratch = Vec::new();
@@ -451,10 +494,7 @@ mod tests {
     #[test]
     fn heap_bytes_reports_compressed_buffer_capacity() {
         let rows = [ascii_row(20, "hello world"), ascii_row(20, "goodbye world")];
-        let compact_rows: Vec<CompactRow> = rows
-            .iter()
-            .map(|r| CompactRow::from_row(r).unwrap())
-            .collect();
+        let compact_rows: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
         let block = CompressedBlock::from_rows(&compact_rows);
 
         // `heap_bytes` reports the compressed payload's allocation *capacity*
@@ -476,10 +516,7 @@ mod tests {
     #[test]
     fn malformed_compressed_bytes_returns_none_not_panic() {
         let rows = [ascii_row(20, "hello world")];
-        let compact_rows: Vec<CompactRow> = rows
-            .iter()
-            .map(|r| CompactRow::from_row(r).unwrap())
-            .collect();
+        let compact_rows: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
         let mut block = CompressedBlock::from_rows(&compact_rows);
 
         // Corrupt the compressed payload in place.
@@ -493,10 +530,7 @@ mod tests {
     #[test]
     fn truncated_compressed_bytes_returns_none_not_panic() {
         let rows: Vec<Row> = (0..8).map(|i| ascii_row(40, &format!("row {i}"))).collect();
-        let compact_rows: Vec<CompactRow> = rows
-            .iter()
-            .map(|r| CompactRow::from_row(r).unwrap())
-            .collect();
+        let compact_rows: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
         let mut block = CompressedBlock::from_rows(&compact_rows);
 
         block.compressed.truncate(block.compressed.len() / 2);
@@ -513,10 +547,7 @@ mod tests {
         // recorded `row_count` disagrees with what's actually baked into
         // the compressed payload, to exercise the consistency check.
         let rows = [ascii_row(20, "hello"), ascii_row(20, "world")];
-        let compact_rows: Vec<CompactRow> = rows
-            .iter()
-            .map(|r| CompactRow::from_row(r).unwrap())
-            .collect();
+        let compact_rows: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
         let mut block = CompressedBlock::from_rows(&compact_rows);
         block.row_count = 99; // now disagrees with the baked-in prefix
 

@@ -34,11 +34,17 @@
 
 use std::collections::HashMap;
 
-use conv2::ConvUtil;
+use conv2::{ConvUtil, ValueFrom};
 
 use super::gl_facade::Gl;
 use super::gl_facade::recording::GlCall;
-use super::gpu::{PaneBackground, TerminalRenderer};
+use super::gpu::{
+    CursorOnlyDrawInputs, FrameDrawInputs, PaneBackground, SceneImages, TerminalRenderer,
+};
+use super::image_geometry::{
+    CellGrid, ImageDrawEntry, ImageLayerRanges, ImageVertsInput, ScreenRows, build_image_verts,
+};
+use super::image_palette::ImagePalette;
 use super::toast_pass::{ToastQuad, ToastRenderer};
 use super::toast_text_pass::{ToastTextRenderer, ToastTextRun};
 use super::vertex::{
@@ -49,16 +55,25 @@ use crate::gui::atlas::GlyphAtlas;
 use crate::gui::colors::cursor_f;
 use crate::gui::font_manager::FontManager;
 use crate::gui::ligature_shaping::LigatureShaping;
-use crate::gui::shaping::ShapingCache;
+use crate::gui::shaping::{ShapedLine, ShapingCache, VisibleContent, VisibleRowKeys};
 use crate::gui::terminal::cursor_appearance::CursorAppearance;
+use freminal_common::buffer_states::buffer_type::BufferType;
+use freminal_common::buffer_states::cluster_table::ClusterTableView;
 use freminal_common::buffer_states::cursor::{ReverseVideo, StateColors};
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
+use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_common::colors::{ColorPalette, DynamicColorOverrides, ResolvedColors, TerminalColor};
 use freminal_common::config::BackgroundImageMode;
 use freminal_common::cursor::CursorVisualStyle;
 use freminal_common::themes::CATPPUCCIN_MOCHA;
+use freminal_terminal_emulator::{
+    AnimationControl, ImageLayer, ImagePixelFormat, ImageSizeMode, ImageUsageHint, InlineImage,
+    PlacementInstance, PlacementSize, PlacementsGeneration, ResolvedPlacement, RowClip,
+    io::SelectionShape,
+};
+use std::sync::Arc;
 
 /// Deterministic cell content for a synthetic grid, plus a single
 /// full-span format tag.
@@ -74,6 +89,36 @@ use freminal_common::themes::CATPPUCCIN_MOCHA;
 /// with [`SyntheticFrame::with_explicit_background_cell`].
 pub const EXPLICIT_BACKGROUND: TerminalColor = TerminalColor::Blue;
 
+/// Shape the frame's synthetic grid through `shaping`, unkeyed and with
+/// ligatures off, one entry per row.
+fn shape_synthetic_grid(
+    shaping: &mut ShapingCache,
+    font_manager: &mut FontManager,
+    frame: &SyntheticFrame,
+    cell_width: f32,
+) -> Vec<Arc<ShapedLine>> {
+    let (chars, widths, tags) = synthetic_grid(
+        frame.cols,
+        frame.rows,
+        frame.reversed_cell,
+        frame.explicit_background_cell,
+    );
+    shaping.shape_visible(
+        &VisibleContent {
+            chars: &chars,
+            widths: &widths,
+            tags: &tags,
+            clusters: &ClusterTableView::default(),
+            term_width: frame.cols,
+            line_widths: &[],
+            row_keys: VisibleRowKeys::none(),
+        },
+        font_manager,
+        cell_width,
+        LigatureShaping::Disabled,
+    )
+}
+
 /// `reversed_cell` is the `(col, row)` of one cell drawn with SGR 7
 /// (reverse video) and `explicit_background_cell` of one cell drawn with the
 /// explicit background [`EXPLICIT_BACKGROUND`]; every other cell has the
@@ -84,14 +129,19 @@ fn synthetic_grid(
     rows: usize,
     reversed_cell: Option<(usize, usize)>,
     explicit_background_cell: Option<(usize, usize)>,
-) -> (Vec<TChar>, Vec<FormatTag>) {
+) -> (Vec<TChar>, Vec<u8>, Vec<FormatTag>) {
     let mut chars = Vec::with_capacity(rows * (cols + 1));
+    // The column span of each entry: one column per ASCII cell, none for the
+    // row separator.
+    let mut widths = Vec::with_capacity(rows * (cols + 1));
     for row in 0..rows {
         for col in 0..cols {
             let offset = u8::try_from((col + row) % 26).unwrap_or(0);
             chars.push(TChar::Ascii(b'a' + offset));
+            widths.push(1);
         }
         chars.push(TChar::NewLine);
+        widths.push(0);
     }
     let total = chars.len();
     let span = |start: usize, end: usize, colors: StateColors| FormatTag {
@@ -131,7 +181,7 @@ fn synthetic_grid(
     if next < total {
         tags.push(span(next, total, plain));
     }
-    (chars, tags)
+    (chars, widths, tags)
 }
 
 /// The colours every synthetic frame resolves against: the Mocha theme with
@@ -144,19 +194,26 @@ fn synthetic_colors() -> ResolvedColors {
     )
 }
 
-/// The cursor draw parameters for a synthetic frame at the origin in the
-/// theme's cursor color: a steady solid block, a steady hollow block (an
-/// unfocused pane), or nothing when the frame hides it.
-const fn synthetic_cursor(frame: &SyntheticFrame) -> CursorDrawParams {
+/// The cursor draw parameters for a synthetic frame in the theme's cursor
+/// color: a steady solid block, a steady hollow block (an unfocused pane), or
+/// nothing when the frame hides it.
+///
+/// The position is the frame's [`SyntheticFrame::cursor_position_centicells`]
+/// (the cell origin by default). Public so a pixel test can derive the quad
+/// the renderer really draws from the very parameters the renderer draws
+/// with, rather than from a copy of them.
+#[must_use]
+pub fn synthetic_cursor(frame: &SyntheticFrame) -> CursorDrawParams {
     let appearance = match frame.cursor {
         CursorPresence::Shown => CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady),
         CursorPresence::Hollow => CursorAppearance::Hollow,
         CursorPresence::Hidden => CursorAppearance::Hidden,
     };
+    let (col_centi, row_centi) = frame.cursor_position_centicells;
     CursorDrawParams {
         appearance,
-        col: 0.0,
-        row: 0.0,
+        col: f32::from(col_centi) / 100.0,
+        row: f32::from(row_centi) / 100.0,
         color: cursor_f(&CATPPUCCIN_MOCHA, None),
         x_scale: 1.0,
         blink_on: CursorBlinkPhase::On,
@@ -181,6 +238,71 @@ pub enum ToastPresence {
     Present,
     /// No toast is drawn.
     Absent,
+}
+
+/// The row number of the grid's first row in a synthetic frame: far enough
+/// from row 0 that a placement can start above the grid.
+const GRID_FIRST_ROW: u64 = 1_000_000;
+
+/// How many images one [`SyntheticFrame`] can carry.
+pub const MAX_SYNTHETIC_IMAGES: usize = 6;
+
+/// A solid-colour image placed over a rectangle of cells of a synthetic
+/// frame, drawn through the real image path (placement, geometry, texture
+/// upload and layered pass).
+///
+/// Every pixel the image covers reads back as exactly [`Self::rgba`] when it
+/// is opaque. [`Self::stretched`] is a single pixel stretched over its cells;
+/// a native-size image has a real pixel size and is drawn at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyntheticImage {
+    /// The placement's `z`; it decides the layer
+    /// ([`ImageLayer::from_z`]) and the order within it.
+    pub z_index: i32,
+    /// `(col, row)` of the top-left cell.
+    pub origin: (usize, usize),
+    /// `(cols, rows)` the image covers: the placement's stored footprint.
+    pub span: (u32, u32),
+    /// The image's colour, straight (non-premultiplied) RGBA.
+    pub rgba: [u8; 4],
+    /// The image's pixel size `(width, height)`.
+    pub source_px: (u32, u32),
+    /// How the image fills its span.
+    pub mode: ImageSizeMode,
+    /// How many rows of the placement lie above the first row of the grid: its
+    /// origin row is that many rows before [`Self::origin`]'s row, in the
+    /// scrollback, as an image taller than the screen has after it scrolled.
+    pub rows_above_grid: u32,
+}
+
+impl SyntheticImage {
+    /// A single pixel stretched over `span` cells.
+    #[must_use]
+    pub const fn stretched(
+        z_index: i32,
+        origin: (usize, usize),
+        span: (u32, u32),
+        rgba: [u8; 4],
+    ) -> Self {
+        Self {
+            z_index,
+            origin,
+            span,
+            rgba,
+            source_px: (1, 1),
+            mode: ImageSizeMode::ExplicitCells,
+            rows_above_grid: 0,
+        }
+    }
+
+    /// The image's pixels: [`Self::rgba`] repeated over `source_px`, held to
+    /// at least one pixel.
+    fn pixel_data(&self) -> Vec<u8> {
+        let pixels = usize::value_from(self.source_px.0.max(1))
+            .unwrap_or(1)
+            .saturating_mul(usize::value_from(self.source_px.1.max(1)).unwrap_or(1));
+        self.rgba.repeat(pixels)
+    }
 }
 
 /// A description of one synthetic frame to drive through the headless
@@ -219,6 +341,13 @@ pub struct SyntheticFrame {
     /// `background_opacity` config value scaled by 100 so the frame stays
     /// `Eq`. Defaults to `100`.
     pub opacity_percent: u8,
+    /// The cursor's `(col, row)` visual position in hundredths of a cell,
+    /// so a frame can place it at a fractional, trail-animated position
+    /// while staying `Eq`. Defaults to `(0, 0)`, the cell origin.
+    pub cursor_position_centicells: (u16, u16),
+    /// The images placed over the grid, in the order they were added. Image
+    /// `n` (counting from zero) has image id `n + 1`.
+    pub images: [Option<SyntheticImage>; MAX_SYNTHETIC_IMAGES],
 }
 
 impl SyntheticFrame {
@@ -237,6 +366,28 @@ impl SyntheticFrame {
             reversed_cell: None,
             explicit_background_cell: None,
             opacity_percent: 100,
+            cursor_position_centicells: (0, 0),
+            images: [None; MAX_SYNTHETIC_IMAGES],
+        }
+    }
+
+    /// Place a solid-colour image over the grid. Ignored when the frame
+    /// already carries [`MAX_SYNTHETIC_IMAGES`] images.
+    #[must_use]
+    pub fn with_image(mut self, image: SyntheticImage) -> Self {
+        if let Some(slot) = self.images.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(image);
+        }
+        self
+    }
+
+    /// Place the cursor at `(col, row)`, each in hundredths of a cell
+    /// (`250` is two and a half cells).
+    #[must_use]
+    pub const fn with_cursor_at_centicells(self, col: u16, row: u16) -> Self {
+        Self {
+            cursor_position_centicells: (col, row),
+            ..self
         }
     }
 
@@ -315,7 +466,6 @@ impl SyntheticFrame {
                 CATPPUCCIN_MOCHA.background,
                 &synthetic_colors(),
                 self.screen_inversion,
-                opacity,
             ),
             ScreenInversion::Normal => self.base_fill.map(PaneBackground::fill_channels),
         };
@@ -325,6 +475,106 @@ impl SyntheticFrame {
     /// The background opacity in `0.0..=1.0`.
     fn opacity(&self) -> f32 {
         f32::from(self.opacity_percent) / 100.0
+    }
+}
+
+/// What a frame's images become: the textures' source images, the vertex data
+/// of their quads and the draw order and layer ranges over them, built by the
+/// same [`build_image_verts`] a real pane uses.
+#[derive(Default)]
+struct ImageScene {
+    images: HashMap<u64, Arc<InlineImage>>,
+    verts: Vec<f32>,
+    draw_order: Vec<ImageDrawEntry>,
+    layers: ImageLayerRanges,
+}
+
+impl ImageScene {
+    /// The images of this scene as the renderer draws them, each showing its
+    /// own pixels except where `selected_pixels` names another buffer.
+    const fn draw_images<'a>(
+        &'a self,
+        selected_pixels: &'a HashMap<u64, Arc<[u8]>>,
+    ) -> SceneImages<'a> {
+        SceneImages {
+            snap_images: &self.images,
+            selected_pixels,
+        }
+    }
+
+    /// The scene of `frame`'s images on cells of `cell_px` pixels.
+    fn of(frame: &SyntheticFrame, cell_px: (u32, u32)) -> Self {
+        let mut images = HashMap::new();
+        let mut placements = Vec::new();
+        for (index, image) in frame.images.iter().flatten().enumerate() {
+            let image_id = index.value_as::<u64>().unwrap_or(0) + 1;
+            images.insert(
+                image_id,
+                Arc::new(InlineImage {
+                    id: image_id,
+                    pixels: Arc::from(image.pixel_data()),
+                    pixel_format: ImagePixelFormat::Rgba8,
+                    width_px: image.source_px.0,
+                    height_px: image.source_px.1,
+                    frames: Vec::new(),
+                    root_gap_ms: 0,
+                    animation: AnimationControl::default(),
+                    usage_hint: ImageUsageHint::Persistent,
+                }),
+            );
+            placements.push(ResolvedPlacement {
+                instance: PlacementInstance::new(),
+                image_id,
+                layer: ImageLayer::from_z(image.z_index),
+                z_index: image.z_index,
+                origin_row: RowNumber::new(
+                    GRID_FIRST_ROW
+                        .saturating_add(image.origin.1.value_as::<u64>().unwrap_or(0))
+                        .saturating_sub(u64::from(image.rows_above_grid)),
+                ),
+                origin_col: image.origin.0.value_as::<i64>().unwrap_or(0),
+                size: PlacementSize {
+                    cols: image.span.0,
+                    rows: image.span.1,
+                    mode: image.mode,
+                },
+                source_crop: None,
+                subcell_offset: None,
+                clip: RowClip::default(),
+                revision: PlacementsGeneration::default(),
+            });
+        }
+
+        let screen_row_of: &dyn Fn(i64) -> Option<i64> = &Some;
+        let rows = ScreenRows {
+            window_start: RowNumber::new(GRID_FIRST_ROW),
+            window_rows: frame.rows,
+            screen_row_of,
+        };
+        let mut verts = Vec::new();
+        let mut draw_order = Vec::new();
+        let layers = build_image_verts(
+            &ImageVertsInput {
+                placements: &placements,
+                runs: &[],
+                images: &images,
+                rows: &rows,
+                grid: CellGrid {
+                    cols: frame.cols,
+                    rows: frame.rows,
+                    cell_width: cell_px.0,
+                    cell_height: cell_px.1,
+                },
+            },
+            &mut verts,
+            &mut draw_order,
+        );
+        Self {
+            images,
+            verts,
+            draw_order,
+            layers,
+        }
     }
 }
 
@@ -359,9 +609,9 @@ pub struct HeadlessRenderer {
     /// Length (in `f32`s) of the last foreground instance buffer built; see
     /// `last_bg_floats`.
     last_fg_floats: usize,
-    /// Length (in `f32`s) of the last image vertex buffer built; see
-    /// `last_bg_floats`.
-    last_image_floats: usize,
+    /// The last frame's images: their vertex buffer and the draw order and
+    /// layer ranges over it; see `last_bg_floats`.
+    last_images: ImageScene,
 }
 
 impl HeadlessRenderer {
@@ -384,7 +634,7 @@ impl HeadlessRenderer {
             toast_text: ToastTextRenderer::new(),
             last_bg_floats: 0,
             last_fg_floats: 0,
-            last_image_floats: 0,
+            last_images: ImageScene::default(),
         })
     }
 
@@ -405,6 +655,20 @@ impl HeadlessRenderer {
         self.toast_pill.init(gl)?;
         self.toast_text.init(gl)?;
         Ok(())
+    }
+
+    /// The `(width, height)` of one cell in physical pixels at the current
+    /// font metrics.
+    ///
+    /// Public so a pixel test can compute the same pixel extents the renderer
+    /// draws at before any GL context exists; like [`Self::new`] it touches no
+    /// GL.
+    #[must_use]
+    pub const fn cell_size_px(&self) -> (u32, u32) {
+        (
+            self.font_manager.cell_width(),
+            self.font_manager.cell_height(),
+        )
     }
 
     /// Pixel dimensions of `frame` at the current font metrics.
@@ -437,13 +701,6 @@ impl HeadlessRenderer {
     /// afterwards when `frame.toast` is [`ToastPresence::Present`].
     pub fn draw_frame(&mut self, gl: &Gl<'_>, frame: &SyntheticFrame) {
         let (vp_w, vp_h) = self.viewport_px(frame);
-        let (chars, tags) = synthetic_grid(
-            frame.cols,
-            frame.rows,
-            frame.reversed_cell,
-            frame.explicit_background_cell,
-        );
-
         // Split borrow: `build_foreground_instances` needs `&mut atlas`
         // alongside `&font_manager`, and `draw_with_verts` needs `&mut
         // atlas` alongside `&mut renderer`. Destructuring gives each field
@@ -463,23 +720,13 @@ impl HeadlessRenderer {
         let cell_width_f32: f32 = cell_width.value_as().unwrap_or(0.0);
         let cell_height_f32: f32 = cell_height.value_as().unwrap_or(0.0);
 
-        let lines = shaping.shape_visible(
-            &chars,
-            &tags,
-            frame.cols,
-            font_manager,
-            cell_width_f32,
-            LigatureShaping::Disabled,
-            &[],
-        );
+        let lines = shape_synthetic_grid(shaping, font_manager, frame, cell_width_f32);
 
         let cursor = synthetic_cursor(frame);
         let colors = synthetic_colors();
-        let mut bg = Vec::new();
-        let mut deco = Vec::new();
+        let (mut bg, mut deco) = (Vec::new(), Vec::new());
         let _cursor_range = build_background_instances(
             &BackgroundFrame {
-                opacity: frame.opacity(),
                 shaped_lines: &lines,
                 cell_width,
                 cell_height,
@@ -489,7 +736,7 @@ impl HeadlessRenderer {
                 stroke_size: font_manager.stroke_size(),
                 cursor: &cursor,
                 selection: None,
-                selection_is_block: false,
+                selection_shape: SelectionShape::Linear,
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: frame.cols,
@@ -515,28 +762,39 @@ impl HeadlessRenderer {
             &mut fg,
         );
 
+        let scene = ImageScene::of(frame, (cell_width, cell_height));
+        // A synthetic image is never animated, so every image draws its own
+        // pixels.
+        let no_selected_pixels = HashMap::new();
+
         renderer.draw_with_verts(
             gl,
             atlas,
-            &bg,
-            &deco,
-            &fg,
-            &[],
-            &[],
-            &HashMap::new(),
-            vp_w,
-            vp_h,
-            cell_width_f32,
-            cell_height_f32,
-            frame.pane_background(),
-            1.0,
-            BackgroundImageMode::default(),
+            FrameDrawInputs {
+                bg_instances: &bg,
+                deco_verts: &deco,
+                fg_instances: &fg,
+                image_verts: &scene.verts,
+                image_draw_order: &scene.draw_order,
+                image_layers: &scene.layers,
+                images: scene.draw_images(&no_selected_pixels),
+                // A synthetic scene has the one screen.
+                active_screen: BufferType::Primary,
+                image_colors: &ImagePalette::default(),
+                viewport_width: vp_w,
+                viewport_height: vp_h,
+                cell_width: cell_width_f32,
+                cell_height: cell_height_f32,
+                background: frame.pane_background(),
+                bg_image_opacity: 1.0,
+                bg_image_mode: BackgroundImageMode::default(),
+            },
             None,
         );
 
         self.last_bg_floats = bg.len();
         self.last_fg_floats = fg.len();
-        self.last_image_floats = 0;
+        self.last_images = scene;
 
         if frame.toast == ToastPresence::Present {
             self.draw_toast(gl, vp_w, vp_h);
@@ -591,18 +849,22 @@ impl HeadlessRenderer {
         self.renderer.draw_with_cursor_only_update(
             gl,
             &mut self.atlas,
-            &deco,
-            self.last_bg_floats,
-            self.last_fg_floats,
-            self.last_image_floats,
-            &[],
-            vp_w,
-            vp_h,
-            cell_width_f32,
-            cell_height_f32,
-            frame.pane_background(),
-            1.0,
-            BackgroundImageMode::default(),
+            CursorOnlyDrawInputs {
+                deco_verts: &deco,
+                bg_inst_total_floats: self.last_bg_floats,
+                fg_total_floats: self.last_fg_floats,
+                image_total_floats: self.last_images.verts.len(),
+                image_draw_order: &self.last_images.draw_order,
+                image_layers: &self.last_images.layers,
+                active_screen: BufferType::Primary,
+                viewport_width: vp_w,
+                viewport_height: vp_h,
+                cell_width: cell_width_f32,
+                cell_height: cell_height_f32,
+                background: frame.pane_background(),
+                bg_image_opacity: 1.0,
+                bg_image_mode: BackgroundImageMode::default(),
+            },
             None,
         );
     }

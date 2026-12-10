@@ -86,7 +86,7 @@ fn screen_text(state: &TerminalState) -> Vec<String> {
                     if cell.is_continuation() {
                         continue;
                     }
-                    line.push_str(&cell.tchar().to_string());
+                    line.push_str(&cell.tchar().display_with(buffer.clusters()).to_string());
                 }
             }
             line.trim_end().to_owned()
@@ -413,7 +413,7 @@ fn inner_osc_title_reaches_window_commands() {
 #[test]
 fn inner_kitty_query_reply_is_unwrapped() {
     let (mut state, rx) = make_state();
-    state.handle_incoming_data(&tmux_wrap(b"\x1b_Ga=q,f=24,i=31;AAAA\x1b\\"));
+    state.handle_incoming_data(&tmux_wrap(b"\x1b_Ga=q,f=24,s=1,v=1,i=31;AAAA\x1b\\"));
     assert_eq!(replies(&rx), vec![b"\x1b_Gi=31;OK\x1b\\".to_vec()]);
 }
 
@@ -496,14 +496,19 @@ const KITTY_TRANSMIT_AND_PLACE: &[u8] = b"\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1,i=7,q=2
 /// `a=p` (put) of the image transmitted above.
 const KITTY_PUT: &[u8] = b"\x1b_Ga=p,c=1,r=1,i=7,q=2\x1b\\";
 
-/// `(row, col)` of every visible cell that carries an image placement.
+/// `(row, col)` of the origin cell of every placement in the visible window.
 fn image_cells(state: &TerminalState) -> Vec<(usize, usize)> {
-    state
-        .handler
-        .visible_image_placements(0)
+    let buffer = state.handler.buffer();
+    let window_start = buffer.placement_window(0, 0).0;
+    buffer
+        .placements_in_window(0, 0)
         .iter()
-        .enumerate()
-        .filter_map(|(index, placement)| placement.as_ref().map(|_| (index / WIDTH, index % WIDTH)))
+        .filter_map(|placement| {
+            Some((
+                placement.origin_row.rows_after(window_start)?,
+                usize::try_from(placement.origin_col).ok()?,
+            ))
+        })
         .collect()
 }
 
@@ -918,4 +923,224 @@ fn a_bare_esc_after_a_vt52_payload_starts_a_vt52_escape_across_a_split() {
         (before.0, before.1 - 1),
         "VT52 ESC A is cursor up"
     );
+}
+
+// ─── dropped kitty chunks inside a chunked transfer ─────────────────────────
+
+/// Deepest nesting `TerminalState` processes (see `MAX_TMUX_PASSTHROUGH_DEPTH`).
+const MAX_NEST: usize = 4;
+
+/// First chunk of a 2x2 RGB transfer-and-display of image 7 (6 of 12 bytes).
+const KITTY_FIRST_CHUNK: &[u8] = b"\x1b_Ga=T,f=24,s=2,v=2,c=1,r=1,i=7,m=1;AAAAAAAA\x1b\\";
+/// A middle chunk: more data follows, and it carries no pixels the image
+/// needs, so completing the transfer without it still yields a full image.
+const KITTY_MIDDLE_CHUNK: &[u8] = b"\x1b_Gm=1;\x1b\\";
+/// The final chunk (the other 6 bytes).
+const KITTY_FINAL_CHUNK: &[u8] = b"\x1b_Gm=0;AAAAAAAA\x1b\\";
+/// The reply to a chunked transfer abandoned after a lost chunk.
+const KITTY_EFBIG_REPLY_7: &[u8] = b"\x1b_Gi=7;EFBIG:chunked transfer exceeds the size limit\x1b\\";
+
+/// A chunked transfer whose middle chunk arrives wrapped in `levels` tmux
+/// envelopes, then the replies and image placements it leaves behind.
+fn run_transfer_with_wrapped_middle(
+    middle: &[u8],
+    levels: usize,
+) -> (Vec<Vec<u8>>, Vec<(usize, usize)>) {
+    let (mut state, rx) = make_state();
+    state.handle_incoming_data(KITTY_FIRST_CHUNK);
+    state.handle_incoming_data(&tmux_nest(middle, levels));
+    state.handle_incoming_data(KITTY_FINAL_CHUNK);
+    (replies(&rx), image_cells(&state))
+}
+
+#[test]
+fn kitty_chunk_dropped_for_nesting_depth_abandons_the_transfer() {
+    // Without a report, the transfer would be assembled around the hole and
+    // the image placed. With it, exactly one EFBIG is written and nothing is
+    // stored.
+    for levels in [MAX_NEST + 1, MAX_NEST + 2] {
+        let (replies, cells) = run_transfer_with_wrapped_middle(KITTY_MIDDLE_CHUNK, levels);
+        assert_eq!(
+            replies,
+            vec![KITTY_EFBIG_REPLY_7.to_vec()],
+            "{levels} levels"
+        );
+        assert_eq!(cells, vec![], "no image may be stored ({levels} levels)");
+    }
+}
+
+#[test]
+fn kitty_chunk_dropped_for_nesting_depth_leaves_the_next_command_working() {
+    let (mut state, rx) = make_state();
+    state.handle_incoming_data(KITTY_FIRST_CHUNK);
+    state.handle_incoming_data(&tmux_nest(KITTY_MIDDLE_CHUNK, MAX_NEST + 1));
+    state.handle_incoming_data(KITTY_FINAL_CHUNK);
+    assert_eq!(replies(&rx), vec![KITTY_EFBIG_REPLY_7.to_vec()]);
+
+    // The swallowed final chunk ended the transfer: a fresh one is accepted.
+    state.handle_incoming_data(KITTY_TRANSMIT_AND_PLACE);
+    assert_eq!(image_cells(&state), vec![(0, 0)]);
+    assert_eq!(
+        replies(&rx),
+        Vec::<Vec<u8>>::new(),
+        "q=2 silences the reply"
+    );
+}
+
+#[test]
+fn kitty_chunk_at_the_nesting_cap_is_processed_and_completes_the_transfer() {
+    let (replies, cells) = run_transfer_with_wrapped_middle(KITTY_MIDDLE_CHUNK, MAX_NEST);
+    assert_eq!(replies, vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
+    assert_eq!(cells, vec![(0, 0)]);
+}
+
+#[test]
+fn non_kitty_payload_dropped_for_nesting_depth_does_not_disturb_a_transfer() {
+    // An OSC title nested too deep is dropped silently; the transfer around
+    // it is untouched and completes.
+    let (replies, cells) = run_transfer_with_wrapped_middle(b"\x1b]0;title\x07", MAX_NEST + 1);
+    assert_eq!(replies, vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
+    assert_eq!(cells, vec![(0, 0)]);
+
+    // So is another APC that is not a kitty graphics command.
+    let (replies, cells) = run_transfer_with_wrapped_middle(b"\x1b_Aignored\x1b\\", MAX_NEST + 1);
+    assert_eq!(replies, vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
+    assert_eq!(cells, vec![(0, 0)]);
+}
+
+// ─── an 8-bit APC after another sequence in a dropped payload ───────────────
+
+/// A middle chunk that is an SGR followed by a kitty command introduced by the
+/// 8-bit C1 APC (`0x9F`): the command is the payload's second sequence.
+const SGR_THEN_EIGHT_BIT_KITTY_MIDDLE: &[u8] = b"\x1b[m\x9fGm=1;\x1b\\";
+/// The abandon reply under S8C1T, which frames replies with 8-bit C1 controls.
+const KITTY_EFBIG_REPLY_7_8BIT: &[u8] =
+    b"\x9fGi=7;EFBIG:chunked transfer exceeds the size limit\x9c";
+/// A successful transfer's reply under S8C1T.
+const KITTY_OK_REPLY_7_8BIT: &[u8] = b"\x9fGi=7;OK\x9c";
+
+/// `run_transfer_with_wrapped_middle`, with `set_s8c1t` fed first.
+fn run_transfer_with_wrapped_middle_after(
+    set_s8c1t: &[u8],
+    middle: &[u8],
+    levels: usize,
+) -> (TerminalState, Receiver<PtyWrite>) {
+    let (mut state, rx) = make_state();
+    state.handle_incoming_data(set_s8c1t);
+    state.handle_incoming_data(KITTY_FIRST_CHUNK);
+    state.handle_incoming_data(&tmux_nest(middle, levels));
+    state.handle_incoming_data(KITTY_FINAL_CHUNK);
+    (state, rx)
+}
+
+#[test]
+fn eight_bit_apc_after_another_sequence_in_a_depth_dropped_payload_abandons_the_transfer() {
+    // Under S8C1T the replay would have run the `0x9F G` chunk, so its loss
+    // is reported: one EFBIG, no image, and the next command works.
+    let (mut state, rx) = run_transfer_with_wrapped_middle_after(
+        b"\x1b G",
+        SGR_THEN_EIGHT_BIT_KITTY_MIDDLE,
+        MAX_NEST + 1,
+    );
+    assert_eq!(replies(&rx), vec![KITTY_EFBIG_REPLY_7_8BIT.to_vec()]);
+    assert_eq!(image_cells(&state), vec![], "no image may be stored");
+
+    state.handle_incoming_data(KITTY_TRANSMIT_AND_PLACE);
+    assert_eq!(image_cells(&state), vec![(0, 0)]);
+    assert_eq!(replies(&rx), Vec::<Vec<u8>>::new());
+}
+
+#[test]
+fn eight_bit_apc_after_another_sequence_in_a_depth_dropped_payload_is_text_in_seven_bit_mode() {
+    // Without S8C1T the `0x9F` is text and no kitty command was lost: the
+    // transfer completes around it.
+    let (state, rx) =
+        run_transfer_with_wrapped_middle_after(b"", SGR_THEN_EIGHT_BIT_KITTY_MIDDLE, MAX_NEST + 1);
+    assert_eq!(replies(&rx), vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
+    assert_eq!(image_cells(&state), vec![(0, 0)]);
+}
+
+#[test]
+fn utf8_continuation_0x9f_in_a_depth_dropped_payload_is_not_a_lost_kitty_command() {
+    let (state, rx) = run_transfer_with_wrapped_middle_after(
+        b"\x1b G",
+        b"\x1b[m\xc3\x9fGm=1;\x1b\\",
+        MAX_NEST + 1,
+    );
+    assert_eq!(replies(&rx), vec![KITTY_OK_REPLY_7_8BIT.to_vec()]);
+    assert_eq!(image_cells(&state), vec![(0, 0)]);
+}
+
+/// A payload that selects S8C1T (`ESC SP G`) and then nests a wrapper around
+/// the SGR-then-8-bit-APC chunk: replayed, the chunk would run under S8C1T.
+fn s8c1t_then_nested_eight_bit_kitty_middle() -> Vec<u8> {
+    let mut payload = b"\x1b G".to_vec();
+    payload.extend_from_slice(&tmux_wrap(SGR_THEN_EIGHT_BIT_KITTY_MIDDLE));
+    payload
+}
+
+#[test]
+fn nested_wrapper_after_s8c1t_in_a_depth_dropped_payload_abandons_the_transfer() {
+    // The whole payload is dropped for depth, so the S8C1T it sets never takes
+    // effect; the loss of the chunk inside its nested wrapper is still
+    // reported, classified under the mode the payload itself switched to.
+    let (mut state, rx) = make_state();
+    state.handle_incoming_data(KITTY_FIRST_CHUNK);
+    state.handle_incoming_data(&tmux_nest(
+        &s8c1t_then_nested_eight_bit_kitty_middle(),
+        MAX_NEST + 1,
+    ));
+    state.handle_incoming_data(KITTY_FINAL_CHUNK);
+    assert_eq!(replies(&rx), vec![KITTY_EFBIG_REPLY_7.to_vec()]);
+    assert_eq!(image_cells(&state), vec![], "no image may be stored");
+}
+
+#[test]
+fn nested_wrapper_without_s8c1t_in_a_depth_dropped_payload_is_not_a_lost_kitty_command() {
+    // Without the `ESC SP G` the nested wrapper's `0x9F` is text.
+    let (state, rx) = run_transfer_with_wrapped_middle_after(
+        b"",
+        &tmux_wrap(SGR_THEN_EIGHT_BIT_KITTY_MIDDLE),
+        MAX_NEST + 1,
+    );
+    assert_eq!(replies(&rx), vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
+    assert_eq!(image_cells(&state), vec![(0, 0)]);
+}
+
+// ─── an oversize kitty APC, 7-bit or 8-bit introducer ───────────────────────
+
+/// A middle chunk longer than the APC cap, introduced by `introducer`
+/// (`ESC _` or the 8-bit C1 APC `0x9F`), then the ST.
+fn oversize_middle_chunk(introducer: &[u8]) -> Vec<u8> {
+    let mut chunk = introducer.to_vec();
+    chunk.extend_from_slice(b"Gm=1;");
+    chunk.extend(std::iter::repeat_n(
+        b'A',
+        freminal_terminal_emulator::ansi_components::apc::MAX_APC_BYTES + 16,
+    ));
+    chunk.extend_from_slice(b"\x1b\\");
+    chunk
+}
+
+#[test]
+fn oversize_kitty_apc_abandons_the_transfer_once_with_either_introducer() {
+    for (introducer, set_s8c1t) in [(&b"\x1b_"[..], &b""[..]), (b"\x9f", b"\x1b G")] {
+        let (mut state, rx) = make_state();
+        state.handle_incoming_data(set_s8c1t);
+        state.handle_incoming_data(KITTY_FIRST_CHUNK);
+        state.handle_incoming_data(&oversize_middle_chunk(introducer));
+        state.handle_incoming_data(KITTY_FINAL_CHUNK);
+
+        let replies = replies(&rx);
+        assert_eq!(replies.len(), 1, "{introducer:?}: {replies:?}");
+        assert!(
+            replies[0].windows(10).any(|w| w == b"i=7;EFBIG:"),
+            "{introducer:?}: {replies:?}"
+        );
+        assert_eq!(
+            image_cells(&state),
+            vec![],
+            "no image may be stored ({introducer:?})"
+        );
+    }
 }

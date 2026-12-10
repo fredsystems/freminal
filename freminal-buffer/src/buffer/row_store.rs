@@ -341,9 +341,11 @@ impl RowStore {
             .zip(self.cache[evicted.clone()].iter_mut())
             .zip(self.blocks[evicted].iter_mut())
         {
-            // Dropping the old values frees their payloads right here.
-            drop(std::mem::replace(row, dead_row()));
-            drop(entry.take());
+            // Assigning drops the old values in place, which frees their
+            // payloads right here without first moving a row and a cache
+            // entry out of their slots.
+            *row = dead_row();
+            *entry = None;
             if let Some(block_ref) = block.take() {
                 let id = block_ref.block_id();
                 run = match run {

@@ -16,12 +16,16 @@
 //! reflow produces no extra blank rows.
 
 use freminal_buffer::row::{Row, RowJoin};
+use freminal_common::buffer_states::cluster_table::ClusterTable;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 
 fn row_text(row: &Row) -> String {
+    // The rows these tests read hold only ASCII, so no cluster is ever
+    // resolved; an empty table makes any cluster show up as U+FFFD.
+    let clusters = ClusterTable::new();
     row.characters()
         .iter()
-        .map(freminal_buffer::cell::Cell::into_utf8)
+        .map(|cell| cell.into_utf8(&clusters))
         .collect::<String>()
         .trim_end()
         .to_string()

@@ -1,6 +1,63 @@
 # Escape Sequence Gaps
 
-Last updated: 2026-11-20 — Task 147 (v0.13.0 correctness cleanup). Added: the
+Last updated: 2026-12-07 — Task 137 (kitty keyboard protocol conformance). Closed and
+removed from "Keyboard Gaps": the GUI-layer conformance row, the application-keypad
+modifier and VT52 keypad row, the `modifyOtherKeys` Alt row, the hyper/meta row and the
+lock-keys-as-keys row (lock keys now report under flag 8, without lock bits); the
+ISO_Level3/5 row is narrowed to ISO_Level5 and a MEDIA_REVERSE row and an IME row are
+added. `?1035` leaves "DEC Private Mode Gaps" and the not-planned lists: it is reported
+permanently set. The summary paragraph and lists are updated to match.
+
+Also 2026-12-07 — Task 136 (kitty graphics placement model). Closed and
+removed from "DCS / Graphics Gaps": the "Kitty graphics placement model and
+z-layers" row (images always drew over text with no negative-z layering; text and
+EL / ED 0 / ED 1 / ECH / ICH / DCH destroyed image tiles; a placement pre-cleared
+unrelated images; overlapping placements could not coexist and size was shared per
+image; `c` or `r` alone did not derive the other axis; the cursor after a
+placement went to column 0 of the next row and the screen scrolled past DECSTBM
+margins; relative children did not follow a moved parent, lowercase deletes did not
+cascade, re-putting a child left stale cells, a self-parent answered `ECYCLE`;
+Unicode placeholders stretched, ignored an unset placement id, refused 16-colour
+ids, inherited from the last placeholder processed, and a delete or re-transmit
+erased the placeholder cells; `d=a` / `d=A` wiped virtual placements and `d=n` /
+`d=N` ignored `p`; the same id on both screens shared a texture and animation
+clock). Nothing remains open for kitty graphics: the table keeps only the kitten
+transport row, which is not planned. The deliberate differences from kitty are in
+`KITTY_PROTOCOL_REFERENCE.md` ("Documented differences from kitty (graphics)").
+
+Earlier: 2026-12-06 — Task 152 (macOS Option as Alt). Closed and removed:
+the "macOS Option as Alt" row in "Keyboard Gaps", its bullet in the summary list
+and its entry under "Priority 2 — Polish", which is now empty. The option
+`macos_option_as_alt` in the `[keyboard]` section (`left`, `right`, `both`;
+default `none`) makes the named Option side act as Alt on macOS, and `?1036`
+prefixes ESC for it (Shift still applies; Ctrl+Option and Cmd+Option are
+unaffected).
+
+Earlier: 2026-11-23 — Task 134 (Unicode width and segmentation
+conformance). No gap row is added or closed: the C0 and DECAWM behaviour 134
+changes (unassigned C0 bytes ignored in ground state, DECAWM off overwriting the
+last column) was never listed as a gap. The OSC 66 row stays open: ordinary text
+now follows the text-sizing cell-splitting algorithm, but OSC 66 itself, including
+explicit width (`w=`), is still not implemented (Task 104).
+
+Earlier: 2026-11-22 — Task 135 (kitty graphics conformance, v0.13.1). Closed
+and removed from "DCS / Graphics Gaps": the "Kitty graphics conformance" row
+(replies to id-less commands and the reply gate, both-ids `EINVAL`, the code set,
+client and assigned id ranges, re-transmit deleting placements, `a=q` as a full
+load, `S=` / `O=` for files, shared-memory names, the 10000 px and 400 MiB limits
+and bounded inflate, animation edits, gaps, seek and loop reset, `d=f` / `d=F`,
+`t=t` deletion on a failed read and the Windows identity check, dropped oversize
+chunks) and the `CSI 14 t` item (`CSI 14 t` is now the pane's text area,
+`CSI 14 ; 2 t` the window, `CSI 15 t` the monitor, `TIOCGWINSZ` carries real
+pixels). New in the same task and not gaps: feature queries (`a=q,e=`), indexed
+colour (`f=8` / `f=16`) and the usage hint (`N`). The "Kitty graphics placement
+model and z-layers" row stays open and is reworded to list what remains (z layering,
+text and erase destroying tiles, `c` / `r` aspect, cursor after placement,
+relative-placement follow and cascade, placeholder aspect and inheritance, `d=a` /
+`d=n`, self-parent `EINVAL`, the same id on both screens), Planned v0.13.1
+Task 136.
+
+Earlier: 2026-11-20 — Task 147 (v0.13.0 correctness cleanup). Added: the
 multi-byte designators (`ESC ( % 5`) as not planned (Task 147 review). Closed and
 removed: the DECRC scroll-region clamp row (a decision, not a gap: DECRC with
 DECOM set clamps to the screen only, as kitty, Ghostty and WezTerm do; xterm alone
@@ -23,8 +80,8 @@ title and icon replies in S8C1T mode (`charproc.c:8950-8973`,
 (147.21; the `?1034` row described `?1036` and is corrected), the HP escapes
 `ESC F`, `ESC l` and `ESC m` (147.23), XTSMTITLE / XTRMTITLE (147.9), and the
 96-character charset designators and GR application to bytes `0x80` and above
-(147.20). New open row: macOS Option as Alt (Task 152; 147.24 shipped `?1036`
-without the macOS half). Alt on text keys is no longer dropped on the legacy
+(147.20). The macOS Option as Alt row that 147.24 left open (it shipped `?1036`
+without the macOS half) was closed by Task 152. Alt on text keys is no longer dropped on the legacy
 keyboard path (147.24); under a kitty keyboard flag it still is (Task 137).
 XTSMGRAPHICS, `?1036` and `?1039` need no gap row. The XTGETTCAP expansion (147.22)
 moved to Task 151.
@@ -380,32 +437,27 @@ visual + audible.
 Blinking text renders. IRM is implemented. DCS sub-commands (DECRQSS, XTGETTCAP) and the
 APC parser (dispatching `_G…` to Kitty graphics) are implemented. Sixel and iTerm2 inline
 images (OSC 1337) are fully implemented (Task 13). The Kitty graphics protocol is
-implemented (Tasks 13, 100) but **not conformant**: the 2026-10-08 audit found about
-30 deviations, tracked by Tasks 135 and 136 (v0.13.1). The Kitty keyboard protocol
-(Task 35, the Task 101 encoding-only wins, and Task 114's raw-winit delivery of
-keypad/media/print/pause/menu keys) has a sound encoder, but the GUI layer feeding it
-drops Super on text keys, Alt on text keys while a kitty flag is active (legacy Alt+text sends ESC since Task 147.24) and modified Enter; that is Task 137 (v0.13.1). The
-lock-key half of Task 114 was reverted (see below). OSC 99 is conformant with kitty 0.49.2
+conformant with kitty 0.51.0 (Tasks 135 and 136, v0.13.1), apart from the deliberate
+differences recorded in `KITTY_PROTOCOL_REFERENCE.md`. The Kitty keyboard protocol
+is conformant with the specification (Task 137, v0.13.1) apart from the lock-state bits,
+two keys winit cannot name and IME (see "Keyboard Gaps"). OSC 99 is conformant with kitty 0.49.2
 (Task 138, v0.13.0, including 138.C4 and 138.C5), and so is OSC 22 pointer shapes
 (Task 139, v0.13.0). Underlines and SGR parity (Task 140, v0.13.0) are closed. The
 remaining gaps are:
 
 - **Kitty protocol compliance (v0.13.x):** see the 2026-10-08 audit in
-  `PLAN_VERSION_130.md` and the "Kitty Protocol Gaps" tables below. Graphics (Tasks 135,
-  136), keyboard (Task 137), misc extensions (Task 141), unscroll (Task 142), DECCARA/DECSACE
+  `PLAN_VERSION_130.md` and the "Kitty Protocol Gaps" tables below. Misc extensions
+  (Task 141), unscroll (Task 142), DECCARA/DECSACE
   (Task 143), colour control (Task 144), multiple cursors (Task 103), text sizing
   (Task 104), file transfer (Task 102), clipboard (Task 146), drag and drop (Task 105)
 - **OSC gaps:** OSC 66 (kitty text sizing; a vestigial no-op, Task 104)
-- **Keyboard gaps:** `caps_lock`/`num_lock` decoration bits + CapsLock/NumLock/ScrollLock
-  transition events (reverted — not producible uniformly across platforms),
-  ISO_Level3/5_Shift (no winit `KeyCode` variant), and hyper/meta modifier bits
-  (no platform source) — all tracked upstream, unscheduled
-- **macOS Option as Alt:** Option keeps composing characters on macOS; `?1036`
-  prefixes ESC for Alt on the other platforms (Task 152, v0.13.1)
+- **Keyboard gaps:** the `caps_lock` / `num_lock` modifier bits (winit exposes no lock
+  state), ISO_Level5_Shift and MEDIA_REVERSE (winit has no key for them) — tracked
+  upstream, unscheduled; IME commits (Task 88)
 - **Charset gaps:** only the 96-character designators and GR application to bytes
   `0x80` and above, both not planned (G0 to G3, SO/SI and single shifts work since
   Task 147.20)
-- **Rare/low-priority, not planned:** KAM, SRM, `?1001`, `?1034` and `?1035`
+- **Rare/low-priority, not planned:** KAM, SRM, `?1001` and `?1034`
   (recognised, not implemented), the HP escapes `ESC F` / `ESC l` / `ESC m`,
   XTSMTITLE / XTRMTITLE, DECSCA/selective-erase (no per-cell protected bit) and
   SGR 8 conceal (parsed, ignored)
@@ -467,42 +519,26 @@ One gap, unrelated to cursor save/restore, surfaced during the DECSTR
 
 ## Keyboard Gaps
 
-The kitty keyboard protocol is **not yet 1:1 compliant**. The 2026-10-08 audit found
-the encoder machinery sound (Task 35, the Task 101 encoding-only wins, and Task 114's
-raw-winit delivery of keypad operators/directional/KP_Begin, media keys, and
-PrintScreen/Pause/Menu) but the GUI layer feeding it is not: Super is never applied to
-text keys, Alt is applied to them only on the legacy path (Task 147.24), modified Enter is dropped, Enter/Tab/Backspace/Escape carry no modifiers,
-key identity comes from typed text, the flag-4 shifted-key rule is violated, and F13–F35
-are unreachable. That work is **Task 137 (v0.13.1)**, which also needs architecture
-sign-off. Separately, the **lock-state half of Task 114 was reverted** because it cannot
-be produced correctly or uniformly:
+The kitty keyboard protocol is conformant with the specification (Task 137): every
+progressive-enhancement flag, the legacy encoding, modifier, lock, keypad and media keys,
+F13–F35, Menu, Hyper and Meta, and AltGr as ISO_LEVEL3_SHIFT. What remains is what the
+platform layer cannot deliver:
 
-- **`caps_lock`/`num_lock` decoration + CapsLock/NumLock/ScrollLock transition
-  events** — the spec asks the terminal to (a) decorate key reports with lock
-  state and (b) emit lock-key press/release events. Neither is achievable
-  uniformly: on **Wayland** the compositor consumes the lock keys and sends only
-  `wl_keyboard.modifiers` (winit delivers no `KeyboardInput`), so neither the
-  state nor the transition is observable; on **Windows/macOS** the OS query is a
-  level (current on/off) sampled only at focus-gain, so decoration is stale
-  mid-focus and the transition is never observable. Only X11 could do both, which
-  would make one platform behave fundamentally differently. Reverted rather than
-  half-shipped; tracked upstream (egui#3653, egui#2041, winit#1426; alacritty#7937
-  is the same limitation in another kitty-protocol terminal).
-- **ISO_Level3/5_Shift** is blocked on **winit**: winit 0.30.13's `KeyCode` enum
-  has no variant for these keys (the closest concept is the logical
-  `NamedKey::AltGraph`, which carries no physical-key identity to intercept).
-- **hyper/meta modifier bits** have no source on any platform freminal targets.
+- **`caps_lock` / `num_lock` modifier bits.** winit 0.30 exposes no lock state, so the bits
+  are never set. The CapsLock, NumLock and ScrollLock keys themselves are reported under
+  flag 8, without the bits. NumLock is inferred per keypad key from the key the layout
+  reports, which is enough for the keypad's encoding. On Wayland the compositor may consume
+  the lock keys entirely. Tracked upstream (egui#3653, egui#2041, winit#1426).
+- **ISO_Level5_Shift and MEDIA_REVERSE.** winit 0.30 has no key for either.
+- **IME commits.** The terminal widget does not enable IME, so no commit reaches the encoder;
+  the encoder's pure-text path is ready for Task 88.
 
-| Feature                                 | Importance | Type            | Planned          | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| --------------------------------------- | ---------- | --------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| caps_lock / num_lock modifier state     | medium     | not implemented | —                | Bits 64 / 128 — no uniform cross-platform source (Wayland compositor-consumed; Win/macOS level-only query). Reverted; tracked upstream (egui#3653, winit#1426)                                                                                                                                                                                                                                                                           |
-| CapsLock / NumLock / ScrollLock as keys | low        | not implemented | —                | `CSI 57358 u` / `57359 u` / `57360 u` — transition not observable off X11 (Wayland consumes; Win/macOS give a level, not an edge). Declined; tracked upstream                                                                                                                                                                                                                                                                            |
-| ISO_Level3/5_Shift                      | low        | not implemented | —                | `CSI 57453 u` / `57454 u` — no winit `KeyCode` variant (winit 0.30.13; closest is the logical `NamedKey::AltGraph`); blocked on upstream winit, unscheduled                                                                                                                                                                                                                                                                              |
-| hyper / meta modifier bits              | low        | not implemented | —                | Modifier bits 16 / 32 — no platform source on any target; `KeyModifiers` fields exist but stay `0`                                                                                                                                                                                                                                                                                                                                       |
-| Kitty keyboard conformance (GUI layer)  | high       | partial         | v0.13.1 Task 137 | Super never applied to text keys; Alt applied only on the legacy path (Task 147.24), not under a kitty flag; modified Enter dropped; Enter/Tab/BS/Esc carry no modifiers; key identity from typed text; flag-4 shifted-key rule violated; F13–F35 unreachable                                                                                                                                                                            |
-| macOS Option as Alt                     | medium     | not implemented | v0.13.1 Task 152 | Option keeps composing characters on macOS (Option+b types the composed character), so `?1036` prefixes ESC for Alt on the other platforms only. A `[keyboard] macos_option_as_alt` option was built in Task 147.24, found not to work (egui supplies the Option-composed character, so `both` sent `ESC` plus that character) and removed; Task 152 carries the base key through the windowing layer and adds per-side `left` / `right` |
-| Application keypad modifiers            | low        | not implemented | v0.13.1 Task 137 | Application-keypad keys (DECPAM) send the plain VT220 `SS3` form with no modifier parameter; xterm adds one (`SS3 <mod> <final>`, `input.c:1394-1396`). In VT52 mode the keypad keys should send `ESC ? <final>` (xterm `input.c:855-859`); freminal sends the ANSI forms                                                                                                                                                                |
-| `modifyOtherKeys` Alt+letter            | low        | partial         | v0.13.1 Task 137 | Under `modifyOtherKeys`, xterm sends some Alt+letter keys as `CSI 27 ; mod ; code ~`; freminal always uses the ESC prefix for them                                                                                                                                                                                                                                                                                                       |
+| Feature                             | Importance | Type            | Planned         | Notes                                                                                                                                       |
+| ----------------------------------- | ---------- | --------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| caps_lock / num_lock modifier state | medium     | not implemented | —               | Bits 64 / 128 — winit exposes no lock state. The lock keys report under flag 8 without the bits; tracked upstream (egui#3653, winit#1426)   |
+| ISO_Level5_Shift                    | low        | not implemented | —               | `CSI 57454 u` — winit 0.30 has no key for it (ISO_Level3_Shift is reported from winit's `AltGraph`); blocked on upstream winit, unscheduled |
+| MEDIA_REVERSE                       | low        | not implemented | —               | `CSI 57431 u` — winit 0.30 has no key for it; blocked on upstream winit, unscheduled                                                        |
+| IME commits                         | medium     | not implemented | v0.16.0 Task 88 | The terminal widget does not enable IME; the encoder's pure-text path (`CSI 0 ;; <code points> u` under flags 8 and 16) is ready            |
 
 ---
 
@@ -571,15 +607,15 @@ issue #528).
 
 ## DEC Private Mode Gaps
 
-`?1001`, `?1034` and `?1035` are typed and recognised: set and reset log at
-`debug!` and change nothing, and DECRQM answers `Ps = 0`.
+`?1001` and `?1034` are typed and recognised: set and reset log at
+`debug!` and change nothing, and DECRQM answers `Ps = 0`. (`?1035` is reported
+permanently set, Task 137; see `ESCAPE_SEQUENCE_COVERAGE.md`.)
 
-| Mode  | Name                                     | Importance  | Type            | Planned | Notes                                                                                                                                                                                                     |
-| ----- | ---------------------------------------- | ----------- | --------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ?1001 | Hilite Mouse                             | not planned | not implemented | —       | kitty, Ghostty and WezTerm do not implement it, and WezTerm's docs warn that it can hang the terminal. The old alias to `?1000` is removed, so `?1001h` followed by a click sends no report (Task 147.21) |
-| ?1034 | Meta Sets Eighth Bit                     | not planned | not implemented | —       | Ghostty, WezTerm and kitty do not implement it, and it conflicts with UTF-8 input. (This row used to describe the ESC prefix, which is `?1036`, implemented.) (Task 147.21)                               |
-| ?1035 | NumLock Overrides the Application Keypad | not planned | not implemented | —       | winit exposes no NumLock state (Task 114.11), so the mode cannot be honoured. If lock state becomes available it belongs with Task 137 K14 (Task 147.21)                                                  |
-| ?1039 | Alt Sends Escape                         | low         | partial         | —       | Stored and reported by DECRQM, with no further effect, as in Ghostty (Task 147.24)                                                                                                                        |
+| Mode  | Name                 | Importance  | Type            | Planned | Notes                                                                                                                                                                                                     |
+| ----- | -------------------- | ----------- | --------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ?1001 | Hilite Mouse         | not planned | not implemented | —       | kitty, Ghostty and WezTerm do not implement it, and WezTerm's docs warn that it can hang the terminal. The old alias to `?1000` is removed, so `?1001h` followed by a click sends no report (Task 147.21) |
+| ?1034 | Meta Sets Eighth Bit | not planned | not implemented | —       | Ghostty, WezTerm and kitty do not implement it, and it conflicts with UTF-8 input. (This row used to describe the ESC prefix, which is `?1036`, implemented.) (Task 147.21)                               |
+| ?1039 | Alt Sends Escape     | low         | partial         | —       | Stored and reported by DECRQM, with no further effect, as in Ghostty (Task 147.24)                                                                                                                        |
 
 Fully implemented and removed from prior gap lists during v0.3.0–v0.7.0:
 `?2 (DECANM/VT52)`, `?66 (DECNKM)`, `?67 (DECBKM)`, `?69 (DECLRMM)`, `?1007 (AlternateScroll)`,
@@ -590,27 +626,24 @@ Fully implemented and removed from prior gap lists during v0.3.0–v0.7.0:
 ## DCS / Graphics Gaps
 
 The table below lists the remaining DCS and graphics gaps. Sixel (DCS) and iTerm2
-inline images (OSC 1337 `File=` / `MultipartFile=`) are otherwise fully implemented. The Kitty graphics
-protocol (APC `_G`, Tasks 13, 100) is implemented but **not conformant**: the
-2026-10-08 audit found about 30 deviations, five of them high-severity (replies to
-id-less commands, `t=t` deleting arbitrary files — closed by 126.2 —, text and erase
-destroying image tiles, an image placement pre-clearing others below it, no
-negative-z layering, and the wrong cursor-after-placement rule). They are tracked
-by Task 135 (conformance) and Task 136 (placement model and z-layers), both
-v0.13.1.
+inline images (OSC 1337 `File=` / `MultipartFile=`) are fully implemented. The Kitty
+graphics protocol (APC `_G`) conforms to kitty 0.51.0: the 2026-10-08 audit's
+protocol-level deviations (Task 135) and its placement-model deviations (Task 136:
+text and erase commands destroying image tiles, z layering, the cursor rule, the
+relative-placement and Unicode-placeholder rules, the delete family) are all
+closed. The deliberate differences from kitty are listed in
+`KITTY_PROTOCOL_REFERENCE.md` ("Documented differences from kitty (graphics)").
 
-| Behaviour                                   | Importance | Type            | Planned          | Notes                                                                                                                                                                                                                                                                                                                                                                         |
-| ------------------------------------------- | ---------- | --------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Kitty graphics conformance                  | high       | partial         | v0.13.1 Task 135 | About 30 deviations: replies to id-less commands, text and erase destroy image tiles, `S=`/`O=` ignored for files, `CSI 14 t` reports the OS window rectangle for every pane                                                                                                                                                                                                  |
-| Kitty graphics placement model and z-layers | high       | partial         | v0.13.1 Task 136 | Placing an image pre-clears others below; no negative-z layering; cursor-after-placement rule wrong                                                                                                                                                                                                                                                                           |
-| Kitty kitten transport (`DCS @kitty-…`)     | low        | not implemented | —                | Not implemented and not planned: private kitten plumbing (`@kitty-print`, `echo`, `ssh`, `ask`, `clone`, `edit`) and the `@kitty-cmd` remote-control API are out of scope (`PLAN_VERSION_130.md` Out of scope). Consumed silently since Task 129.14: no warn, and a dedicated debug line with the length only (the generic, bounded `DCS received` debug line still applies). |
+| Behaviour                               | Importance | Type            | Planned | Notes                                                                                                                                                                                                                                                                                                                                                                         |
+| --------------------------------------- | ---------- | --------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Kitty kitten transport (`DCS @kitty-…`) | low        | not implemented | —       | Not implemented and not planned: private kitten plumbing (`@kitty-print`, `echo`, `ssh`, `ask`, `clone`, `edit`) and the `@kitty-cmd` remote-control API are out of scope (`PLAN_VERSION_130.md` Out of scope). Consumed silently since Task 129.14: no warn, and a dedicated debug line with the length only (the generic, bounded `DCS received` debug line still applies). |
 
-Task 100 added the Kitty graphics feature surface — animation,
-image-number references, relative placements, storage quotas + eviction,
-shared memory (`t=s`, POSIX and Windows), zlib (`o=z`), source-rect crop,
-delete-target correctness, and z-index render ordering — but did not make it
-conformant (Tasks 135, 136; see above). The APC parser dispatches `_G…` to the
-Kitty handler; non-Kitty APCs are logged and ignored, which is spec-compliant.
+The Kitty graphics feature surface — animation, image-number references,
+relative placements, storage quotas + eviction, shared memory (`t=s`, POSIX and
+Windows), zlib (`o=z`), source-rect crop, delete targets, indexed colour, feature
+queries, the usage hint, z-index layering and the placement model — is conformant.
+The APC parser dispatches `_G…` to the Kitty handler; non-Kitty APCs are logged
+and ignored, which is spec-compliant.
 
 ---
 
@@ -640,15 +673,13 @@ during CSI sequence parsing, per ECMA-48. This is verified by unit tests. This i
 
 ### Priority 2 — Polish
 
-| Item                | Rationale                                              | Planned          |
-| ------------------- | ------------------------------------------------------ | ---------------- |
-| macOS Option as Alt | Option keeps composing characters; see "Keyboard Gaps" | v0.13.1 Task 152 |
+No open items.
 
 ### Priority 3 — Low priority / optional
 
 | Item                                                  | Rationale                                                                                       | Planned     |
 | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ----------- |
-| KAM, SRM, `?1001`, `?1034`, `?1035`                   | Recognised, not implemented; reasons under "CSI Standard Mode Gaps" and "DEC Private Mode Gaps" | Not planned |
+| KAM, SRM, `?1001`, `?1034`                            | Recognised, not implemented; reasons under "CSI Standard Mode Gaps" and "DEC Private Mode Gaps" | Not planned |
 | HP `ESC F` / `ESC l` / `ESC m`, XTSMTITLE / XTRMTITLE | Recognised and ignored, as kitty, Ghostty and WezTerm do                                        | Not planned |
 | 96-character designators, GR on `0x80` and above      | No modern reference implements them; those bytes are UTF-8                                      | Not planned |
 | DECSCA / selective erase                              | No per-cell protected-character bit in buffer model                                             | —           |

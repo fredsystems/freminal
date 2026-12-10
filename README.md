@@ -215,18 +215,21 @@ The pane's terminfo directory is a temporary directory private to your user (mod
 freminal [OPTIONS] [COMMAND]...
 ```
 
-| Flag / Argument               | Description                                                            |
-| ----------------------------- | ---------------------------------------------------------------------- |
-| `[COMMAND]...`                | Program to run instead of the default shell (exits when program exits) |
-| `-e <COMMAND>...`             | Same as `[COMMAND]...`; everything after `-e` is the command           |
-| `--working-directory <DIR>`   | Directory the first tab starts in                                      |
-| `--shell <PATH>`              | Shell to run (overrides config file and default shell)                 |
-| `--config <PATH>`             | Path to a TOML config file (overrides default config search)           |
-| `--recording-path <PATH>`     | Path to write a session recording                                      |
-| `--write-logs-to-file[=BOOL]` | Write logs to a file in the current directory (default: false)         |
-| `--show-all-debug`            | Show all debug output                                                  |
-| `-h, --help`                  | Print help                                                             |
-| `-V, --version`               | Print version                                                          |
+| Flag / Argument               | Description                                                             |
+| ----------------------------- | ----------------------------------------------------------------------- |
+| `[COMMAND]...`                | Program to run in the first pane instead of the default shell           |
+| `-e <COMMAND>...`             | Same as `[COMMAND]...`; everything after `-e` is the command            |
+| `--working-directory <DIR>`   | Directory the first tab starts in                                       |
+| `--layout <NAME>`             | Layout to load on startup; trailing arguments are its `$1`, `$2`        |
+| `--app-id <ID>`               | Window app id / WM_CLASS of every terminal window (default: `freminal`) |
+| `--hold`                      | Keep the first pane open after its program exits; any key closes it     |
+| `--shell <PATH>`              | Shell to run (overrides config file and default shell)                  |
+| `--config <PATH>`             | Path to a TOML config file (overrides default config search)            |
+| `--recording-path <PATH>`     | Path to write a session recording                                       |
+| `--write-logs-to-file[=BOOL]` | Write logs to a file in the current directory (default: false)          |
+| `--show-all-debug`            | Show all debug output                                                   |
+| `-h, --help`                  | Print help                                                              |
+| `-V, --version`               | Print version                                                           |
 
 Examples:
 
@@ -236,15 +239,41 @@ freminal yazi                         # launch yazi; exit when it exits
 freminal -- nvim -u NONE file.txt     # launch nvim with arguments
 freminal -e nvim -u NONE file.txt     # same, in the form launchers use
 freminal --shell /bin/zsh             # override shell
+freminal --layout dev ~/proj          # load the "dev" layout; ~/proj is its $1
+freminal --app-id btop -e btop        # window class "btop" for compositor rules
+freminal --hold -e make test          # keep the output on screen after make exits
 freminal --recording-path ~/rec.frec  # record this session to disk
 ```
 
 `-e` is the form application launchers, `$TERMINAL` and `x-terminal-emulator`
 callers use to open `Terminal=true` desktop entries (btop, yazi, nvim, ...). The
-desktop entry also declares `X-TerminalArgExec=-e` and
-`X-TerminalArgDir=--working-directory`, so launchers that follow the
+desktop entry also declares `X-TerminalArgExec=-e`,
+`X-TerminalArgDir=--working-directory`, `X-TerminalArgAppId=--app-id` and
+`X-TerminalArgHold=--hold`, so launchers that follow the
 [xdg-terminal-exec](https://github.com/Vladimir-csp/xdg-terminal-exec) spec
-know how to pass a command and a start directory to Freminal.
+know how to pass a command, a start directory, a window app id and a request to
+keep the terminal open to Freminal.
+
+`--app-id` sets the Wayland `app_id` and the X11 `WM_CLASS` of every terminal
+window Freminal opens (the Settings window keeps its own id). Compositor window
+rules and taskbar grouping can then treat each TUI application, such as btop,
+as its own application. It has no effect on macOS or Windows.
+
+`--hold` keeps the first pane open after its program exits: the pane keeps its
+final output and shows a dim `[process exited with status N]` line (or the
+signal that ended the program, such as `SIGTERM`). Any key or paste then closes
+the pane; Freminal's own shortcuts (copy, scroll, search, new tab, ...) keep
+working while it is held. No shell is started in its place. It applies to the
+first pane only, so new tabs, splits and new windows close when their program
+exits.
+
+A command runs only in the first pane. New tabs, splits and new windows open
+your shell (honouring `--shell` and the config) rather than running the command
+again. A command also skips a configured `[startup] layout` and the restored
+last session, so `freminal -e btop` opens btop alone. With `--layout`, the
+trailing arguments are not a command: they are the layout's `$1`, `$2` (see
+[the layout format](Documents/LAYOUT_FORMAT.md)), every pane runs its own shell
+or `command`, and `-e` cannot be combined with `--layout`.
 
 Without `--working-directory`, a command starts in the directory Freminal was
 launched from (`cd ~/proj && freminal nvim notes.md` opens `~/proj/notes.md`),
