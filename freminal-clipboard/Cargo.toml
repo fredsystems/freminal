@@ -24,6 +24,9 @@ tracing.workspace = true
 
 # The Wayland guest clipboard exists on the Wayland platforms only.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# `fs` for `fcntl` and `poll` for `poll`: the send thread makes its pipe
+# non-blocking and waits for it to become writable, with a timeout.
+nix = { workspace = true, features = ["fs", "poll"] }
 smithay-client-toolkit.workspace = true
 wayland-backend.workspace = true
 wayland-client.workspace = true

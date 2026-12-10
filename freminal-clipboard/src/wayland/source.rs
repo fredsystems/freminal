@@ -1,0 +1,615 @@
+//! Selection sources the guest owns: what is offered, the local copy kept for
+//! each selection, and serving the compositor's `send` requests.
+//!
+//! When another client pastes, the compositor passes the guest the write end
+//! of a pipe and a MIME type. The text is written on a short-lived thread, so
+//! the main thread never waits for a slow or absent reader.
+
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::{AsFd, OwnedFd};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use nix::errno::Errno;
+use nix::fcntl::{FcntlArg, OFlag, fcntl};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use smithay_client_toolkit::data_device_manager::WritePipe;
+use smithay_client_toolkit::data_device_manager::data_source::CopyPasteSource;
+use smithay_client_toolkit::primary_selection::selection::PrimarySelectionSource;
+use wayland_client::protocol::wl_data_source::WlDataSource;
+use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
+
+use crate::SelectionKind;
+
+/// The MIME types a copy offers, in the order they are advertised. Every one
+/// is a spelling of plain text that pasting clients commonly ask for: the
+/// MIME form with an explicit charset, the X11 atoms that bridges still use,
+/// and the bare MIME form.
+pub const OFFERED_MIME_TYPES: [&str; 5] = [
+    "text/plain;charset=utf-8",
+    "UTF8_STRING",
+    "TEXT",
+    "STRING",
+    "text/plain",
+];
+
+/// How long a send may make no progress before it is abandoned. It bounds a
+/// reader that never reads: without it the send thread would wait on a full
+/// pipe forever.
+pub const SEND_STALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Whether `mime` is one of the types a copy offers.
+pub fn is_offered(mime: &str) -> bool {
+    OFFERED_MIME_TYPES.contains(&mime)
+}
+
+/// The protocol object behind a copy, kept so the selection stays ours and so
+/// dropping it releases it.
+pub enum SourceObject {
+    /// A `wl_data_source` for the clipboard.
+    Clipboard(CopyPasteSource),
+    /// A `zwp_primary_selection_source_v1` for PRIMARY.
+    Primary(PrimarySelectionSource),
+}
+
+impl SourceObject {
+    /// Whether this is the clipboard source `source` refers to.
+    pub fn is_clipboard(&self, source: &WlDataSource) -> bool {
+        matches!(self, Self::Clipboard(held) if held.inner() == source)
+    }
+
+    /// Whether this is the PRIMARY source `source` refers to.
+    pub fn is_primary(&self, source: &ZwpPrimarySelectionSourceV1) -> bool {
+        matches!(self, Self::Primary(held) if held.inner() == source)
+    }
+}
+
+/// One selection we own: the source that announced it and the text behind it.
+struct Held<S> {
+    source: S,
+    text: Arc<str>,
+}
+
+/// The selection we currently own for each kind, with its local copy.
+///
+/// The source is generic so the bookkeeping is plain logic that tests can run
+/// without a compositor. Whether a source named by an event is the one held is
+/// decided by a caller-supplied predicate, for the same reason.
+pub struct OwnedSelections<S> {
+    clipboard: Option<Held<S>>,
+    primary: Option<Held<S>>,
+}
+
+impl<S> Default for OwnedSelections<S> {
+    fn default() -> Self {
+        Self {
+            clipboard: None,
+            primary: None,
+        }
+    }
+}
+
+impl<S> OwnedSelections<S> {
+    const fn slot(&self, kind: SelectionKind) -> Option<&Held<S>> {
+        match kind {
+            SelectionKind::Clipboard => self.clipboard.as_ref(),
+            SelectionKind::Primary => self.primary.as_ref(),
+        }
+    }
+
+    const fn slot_mut(&mut self, kind: SelectionKind) -> &mut Option<Held<S>> {
+        match kind {
+            SelectionKind::Clipboard => &mut self.clipboard,
+            SelectionKind::Primary => &mut self.primary,
+        }
+    }
+
+    /// Makes `source` the owner of `kind`, with `text` as its local copy, and
+    /// hands back the source it displaced. The caller drops that source only
+    /// after the new one has been announced to the compositor, so the
+    /// displaced source is never the live selection when it is destroyed.
+    pub fn replace(&mut self, kind: SelectionKind, source: S, text: Arc<str>) -> Option<S> {
+        self.slot_mut(kind)
+            .replace(Held { source, text })
+            .map(|displaced| displaced.source)
+    }
+
+    /// Drops the selection for `kind`, and its local copy, if the source held
+    /// for it satisfies `is_current`. A cancellation naming any other source
+    /// (an older one that was replaced) leaves the newer copy alone. Returns
+    /// the dropped source, if any.
+    pub fn cancel(
+        &mut self,
+        kind: SelectionKind,
+        is_current: impl FnOnce(&S) -> bool,
+    ) -> Option<S> {
+        let slot = self.slot_mut(kind);
+        if slot.as_ref().is_some_and(|held| is_current(&held.source)) {
+            slot.take().map(|held| held.source)
+        } else {
+            None
+        }
+    }
+
+    /// The text to serve for `kind`, if the source held for it satisfies
+    /// `is_current`. A request addressed to a source that is no longer held
+    /// is answered with nothing rather than with a newer selection's text.
+    pub fn text_if_current(
+        &self,
+        kind: SelectionKind,
+        is_current: impl FnOnce(&S) -> bool,
+    ) -> Option<Arc<str>> {
+        self.slot(kind)
+            .filter(|held| is_current(&held.source))
+            .map(|held| Arc::clone(&held.text))
+    }
+
+    /// The text this process currently owns for `kind`, whichever source
+    /// announced it.
+    // TODO(160.5): serves a paste of our own selection; un-gate it then.
+    #[cfg(test)]
+    pub fn own_text(&self, kind: SelectionKind) -> Option<Arc<str>> {
+        self.slot(kind).map(|held| Arc::clone(&held.text))
+    }
+}
+
+/// How a send ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendOutcome {
+    /// Every byte was written and the pipe closed.
+    Complete,
+    /// The reader closed its end before everything was written.
+    ReaderClosed,
+    /// The reader stopped taking data for the whole stall timeout.
+    Stalled,
+    /// The pipe could not be prepared or written for another reason.
+    Failed(io::ErrorKind),
+}
+
+/// Writes `data` to `fd` and closes it, giving up when no byte can be written
+/// for `stall`.
+///
+/// The descriptor shares an open file description with the reader's side of
+/// the exchange, and a reader that wants to poll its pipe makes that
+/// description non-blocking. A plain blocking `write_all` then fails partway
+/// with `EAGAIN`. This function therefore makes the descriptor non-blocking
+/// itself, so it behaves the same whichever the reader chose, and waits for
+/// writability with `poll`, bounded by the stall timeout. Polling rather than
+/// merely clearing the flag is what bounds a reader that never reads: a
+/// blocking write to a full pipe nobody drains would park the thread forever.
+/// The stall clock restarts after every write that makes progress, so a slow
+/// but live reader is never cut off.
+pub fn write_with_stall_timeout(fd: OwnedFd, data: &[u8], stall: Duration) -> SendOutcome {
+    if let Err(errno) = set_nonblocking(&fd) {
+        return SendOutcome::Failed(io::Error::from(errno).kind());
+    }
+    // The file owns the descriptor from here and closes it on every return.
+    let mut file = File::from(fd);
+    let mut remaining = data;
+    let mut last_progress = Instant::now();
+    while !remaining.is_empty() {
+        let Some(wait) = stall
+            .checked_sub(last_progress.elapsed())
+            .filter(|wait| !wait.is_zero())
+        else {
+            return SendOutcome::Stalled;
+        };
+        match wait_writable(&file, wait) {
+            Ok(()) => {}
+            Err(errno) => return SendOutcome::Failed(io::Error::from(errno).kind()),
+        }
+        match file.write(remaining) {
+            Ok(0) => return SendOutcome::Failed(io::ErrorKind::WriteZero),
+            Ok(written) => {
+                remaining = remaining.get(written..).unwrap_or_default();
+                last_progress = Instant::now();
+            }
+            // Not writable after all, or interrupted: wait again. The stall
+            // deadline above still applies, so this cannot spin forever.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                return SendOutcome::ReaderClosed;
+            }
+            Err(error) => return SendOutcome::Failed(error.kind()),
+        }
+    }
+    SendOutcome::Complete
+}
+
+/// Sets `O_NONBLOCK` on `fd`, if it is not set already.
+fn set_nonblocking(fd: &OwnedFd) -> Result<(), Errno> {
+    let flags = OFlag::from_bits_truncate(fcntl(fd, FcntlArg::F_GETFL)?);
+    if !flags.contains(OFlag::O_NONBLOCK) {
+        fcntl(fd, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
+    }
+    Ok(())
+}
+
+/// Waits up to `wait` for `file` to be writable. Returning without it being
+/// so (a timeout) is fine: the caller's write then reports `WouldBlock` and
+/// the stall deadline decides.
+fn wait_writable(file: &File, wait: Duration) -> Result<(), Errno> {
+    let timeout = PollTimeout::try_from(wait).unwrap_or(PollTimeout::MAX);
+    let mut fds = [PollFd::new(file.as_fd(), PollFlags::POLLOUT)];
+    match poll(&mut fds, timeout) {
+        Ok(_) | Err(Errno::EINTR) => Ok(()),
+        Err(errno) => Err(errno),
+    }
+}
+
+/// Answers a `send` request for the selection `kind`.
+///
+/// `text` is what the source behind the request holds, or `None` when it is
+/// no longer held. A MIME type that was not offered, or no text, closes the
+/// pipe without writing, which the reader sees as an empty paste.
+///
+/// The pipe's file descriptor is duplicated and `pipe` dropped here, on the
+/// calling thread: the toolkit's pipe wrapper is registered for an event
+/// loop's readiness handling and must not be written to or dropped from
+/// another thread. The duplicate and a share of the text go to a short-lived
+/// thread, which writes them and closes the duplicate.
+pub fn serve(kind: SelectionKind, mime: &str, text: Option<Arc<str>>, pipe: WritePipe) {
+    let Some(text) = text.filter(|_| is_offered(mime)) else {
+        tracing::debug!(?kind, mime, "guest clipboard refused a send request");
+        return;
+    };
+    let fd = match pipe.as_fd().try_clone_to_owned() {
+        Ok(fd) => fd,
+        Err(error) => {
+            tracing::warn!(%error, ?kind, "guest clipboard could not duplicate the send pipe");
+            return;
+        }
+    };
+    drop(pipe);
+    let spawned = std::thread::Builder::new()
+        .name("freminal-clip-send".to_owned())
+        .spawn(move || {
+            let bytes = text.len();
+            let outcome = write_with_stall_timeout(fd, text.as_bytes(), SEND_STALL_TIMEOUT);
+            match outcome {
+                SendOutcome::Failed(error) => {
+                    tracing::warn!(?kind, bytes, ?error, "guest clipboard send failed");
+                }
+                outcome => tracing::debug!(?kind, bytes, ?outcome, "guest clipboard send ended"),
+            }
+        });
+    // On failure the closure, with the duplicate, was dropped: the pipe is
+    // closed and the reader sees an empty paste.
+    if let Err(error) = spawned {
+        tracing::warn!(%error, ?kind, "guest clipboard could not start a send thread");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{PipeReader, Read};
+    use std::thread;
+
+    use super::*;
+
+    fn pipe() -> (PipeReader, OwnedFd) {
+        let (reader, writer) = io::pipe().expect("pipe");
+        (reader, OwnedFd::from(writer))
+    }
+
+    /// Reads to end of file on another thread.
+    fn read_all(mut reader: PipeReader) -> thread::JoinHandle<Vec<u8>> {
+        thread::spawn(move || {
+            let mut buffer = Vec::new();
+            reader.read_to_end(&mut buffer).expect("read");
+            buffer
+        })
+    }
+
+    fn payload(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|index| u8::try_from(index % 251).expect("fits"))
+            .collect()
+    }
+
+    fn is_nonblocking(fd: &OwnedFd) -> bool {
+        let flags = OFlag::from_bits_truncate(fcntl(fd, FcntlArg::F_GETFL).expect("getfl"));
+        flags.contains(OFlag::O_NONBLOCK)
+    }
+
+    // -- mime list ---------------------------------------------------------
+
+    #[test]
+    fn every_offered_type_is_recognised_and_others_are_not() {
+        for mime in OFFERED_MIME_TYPES {
+            assert!(is_offered(mime), "{mime}");
+        }
+        assert!(!is_offered("text/html"));
+        assert!(!is_offered("image/png"));
+        assert!(!is_offered(""));
+        // Matching is exact: MIME types are not case-folded here.
+        assert!(!is_offered("utf8_string"));
+    }
+
+    #[test]
+    fn offered_types_lead_with_utf8_and_keep_the_five_spellings() {
+        assert_eq!(OFFERED_MIME_TYPES[0], "text/plain;charset=utf-8");
+        assert_eq!(
+            OFFERED_MIME_TYPES,
+            [
+                "text/plain;charset=utf-8",
+                "UTF8_STRING",
+                "TEXT",
+                "STRING",
+                "text/plain"
+            ]
+        );
+    }
+
+    // -- local copies ------------------------------------------------------
+
+    fn text(value: &str) -> Arc<str> {
+        Arc::from(value)
+    }
+
+    #[test]
+    fn a_new_store_owns_nothing() {
+        let store = OwnedSelections::<u32>::default();
+        assert_eq!(store.own_text(SelectionKind::Clipboard), None);
+        assert_eq!(store.own_text(SelectionKind::Primary), None);
+    }
+
+    #[test]
+    fn replace_stores_the_copy_per_kind() {
+        let mut store = OwnedSelections::default();
+        assert_eq!(
+            store.replace(SelectionKind::Clipboard, 1_u32, text("clip")),
+            None
+        );
+        assert_eq!(
+            store.replace(SelectionKind::Primary, 2_u32, text("prim")),
+            None
+        );
+        assert_eq!(
+            store.own_text(SelectionKind::Clipboard).as_deref(),
+            Some("clip")
+        );
+        assert_eq!(
+            store.own_text(SelectionKind::Primary).as_deref(),
+            Some("prim")
+        );
+    }
+
+    #[test]
+    fn replace_hands_back_the_displaced_source() {
+        let mut store = OwnedSelections::default();
+        store.replace(SelectionKind::Clipboard, 1_u32, text("old"));
+        assert_eq!(
+            store.replace(SelectionKind::Clipboard, 2, text("new")),
+            Some(1)
+        );
+        assert_eq!(
+            store.own_text(SelectionKind::Clipboard).as_deref(),
+            Some("new")
+        );
+    }
+
+    #[test]
+    fn a_stale_cancel_keeps_the_newer_copy() {
+        let mut store = OwnedSelections::default();
+        store.replace(SelectionKind::Clipboard, 1_u32, text("old"));
+        store.replace(SelectionKind::Clipboard, 2, text("new"));
+        // The compositor cancels the source we replaced.
+        assert_eq!(
+            store.cancel(SelectionKind::Clipboard, |held| *held == 1),
+            None
+        );
+        assert_eq!(
+            store.own_text(SelectionKind::Clipboard).as_deref(),
+            Some("new")
+        );
+    }
+
+    #[test]
+    fn cancelling_the_current_source_drops_its_copy() {
+        let mut store = OwnedSelections::default();
+        store.replace(SelectionKind::Clipboard, 7_u32, text("mine"));
+        assert_eq!(
+            store.cancel(SelectionKind::Clipboard, |held| *held == 7),
+            Some(7)
+        );
+        assert_eq!(store.own_text(SelectionKind::Clipboard), None);
+    }
+
+    #[test]
+    fn cancelling_one_kind_leaves_the_other() {
+        let mut store = OwnedSelections::default();
+        store.replace(SelectionKind::Clipboard, 1_u32, text("clip"));
+        store.replace(SelectionKind::Primary, 2_u32, text("prim"));
+        assert_eq!(
+            store.cancel(SelectionKind::Primary, |held| *held == 2),
+            Some(2)
+        );
+        assert_eq!(store.own_text(SelectionKind::Primary), None);
+        assert_eq!(
+            store.own_text(SelectionKind::Clipboard).as_deref(),
+            Some("clip")
+        );
+    }
+
+    #[test]
+    fn cancel_of_an_empty_kind_does_nothing() {
+        let mut store = OwnedSelections::<u32>::default();
+        assert_eq!(store.cancel(SelectionKind::Clipboard, |_| true), None);
+    }
+
+    #[test]
+    fn text_is_served_only_for_the_held_source() {
+        let mut store = OwnedSelections::default();
+        store.replace(SelectionKind::Clipboard, 2_u32, text("new"));
+        assert_eq!(
+            store
+                .text_if_current(SelectionKind::Clipboard, |held| *held == 2)
+                .as_deref(),
+            Some("new")
+        );
+        assert_eq!(
+            store.text_if_current(SelectionKind::Clipboard, |held| *held == 1),
+            None
+        );
+        assert_eq!(
+            store.text_if_current(SelectionKind::Primary, |_| true),
+            None
+        );
+    }
+
+    // -- the send writer ---------------------------------------------------
+
+    #[test]
+    fn writer_delivers_everything_and_closes_the_pipe() {
+        let (reader, writer) = pipe();
+        let data = payload(1000);
+        let received = read_all(reader);
+        let outcome = write_with_stall_timeout(writer, &data, SEND_STALL_TIMEOUT);
+        assert_eq!(outcome, SendOutcome::Complete);
+        // End of file reaching the reader proves the descriptor was closed.
+        assert_eq!(received.join().expect("reader"), data);
+    }
+
+    #[test]
+    fn writer_sends_an_empty_payload_and_closes() {
+        let (reader, writer) = pipe();
+        let received = read_all(reader);
+        assert_eq!(
+            write_with_stall_timeout(writer, &[], SEND_STALL_TIMEOUT),
+            SendOutcome::Complete
+        );
+        assert_eq!(received.join().expect("reader"), Vec::<u8>::new());
+    }
+
+    /// The reader made the pipe non-blocking and drains it in small, slow
+    /// reads, so the write meets a full pipe many times over. A plain
+    /// blocking `write_all` fails with `EAGAIN` here.
+    #[test]
+    fn writer_survives_a_nonblocking_pipe_with_a_slow_reader() {
+        let (mut reader, writer) = pipe();
+        set_nonblocking(&writer).expect("set non-blocking");
+        assert!(is_nonblocking(&writer));
+        let data = payload(4 * 1024 * 1024);
+        let expected = data.clone();
+        let received = thread::spawn(move || {
+            let mut buffer = Vec::new();
+            let mut chunk = [0_u8; 16 * 1024];
+            loop {
+                thread::sleep(Duration::from_millis(1));
+                match reader.read(&mut chunk).expect("read") {
+                    0 => break,
+                    count => buffer.extend_from_slice(chunk.get(..count).expect("in range")),
+                }
+            }
+            buffer
+        });
+        let outcome = write_with_stall_timeout(writer, &data, Duration::from_secs(5));
+        assert_eq!(outcome, SendOutcome::Complete);
+        assert!(received.join().expect("reader") == expected, "bytes differ");
+    }
+
+    /// The premise of the slow-reader test: a plain write to a full
+    /// non-blocking pipe fails with `WouldBlock` rather than waiting.
+    #[test]
+    fn a_plain_write_to_a_full_nonblocking_pipe_would_block() {
+        let (_reader, writer) = pipe();
+        set_nonblocking(&writer).expect("set non-blocking");
+        let mut file = File::from(writer);
+        let data = payload(4 * 1024 * 1024);
+        let error = file.write_all(&data).expect_err("the pipe fills up");
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn writer_makes_a_blocking_descriptor_non_blocking_itself() {
+        // Complete runs against a descriptor that starts blocking: the write
+        // must not depend on the reader's choice either way.
+        let (reader, writer) = pipe();
+        assert!(!is_nonblocking(&writer));
+        let data = payload(512 * 1024);
+        let received = read_all(reader);
+        let outcome = write_with_stall_timeout(writer, &data, Duration::from_secs(5));
+        assert_eq!(outcome, SendOutcome::Complete);
+        assert!(received.join().expect("reader") == data, "bytes differ");
+    }
+
+    #[test]
+    fn writer_gives_up_on_a_reader_that_never_reads() {
+        // The reader stays open but is never read, so the pipe fills.
+        let (_reader, writer) = pipe();
+        let data = payload(4 * 1024 * 1024);
+        let started = Instant::now();
+        let outcome = write_with_stall_timeout(writer, &data, Duration::from_millis(100));
+        assert_eq!(outcome, SendOutcome::Stalled);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_reader_that_closes_early_ends_the_write_quietly() {
+        let (reader, writer) = pipe();
+        drop(reader);
+        let data = payload(1000);
+        assert_eq!(
+            write_with_stall_timeout(writer, &data, SEND_STALL_TIMEOUT),
+            SendOutcome::ReaderClosed
+        );
+    }
+
+    #[test]
+    fn a_reader_that_closes_midway_ends_the_write_quietly() {
+        let (mut reader, writer) = pipe();
+        let data = payload(4 * 1024 * 1024);
+        let closer = thread::spawn(move || {
+            let mut chunk = [0_u8; 4096];
+            let _ = reader.read(&mut chunk).expect("read");
+            drop(reader);
+        });
+        let outcome = write_with_stall_timeout(writer, &data, Duration::from_secs(5));
+        closer.join().expect("closer");
+        assert_eq!(outcome, SendOutcome::ReaderClosed);
+    }
+
+    // -- serving a request -------------------------------------------------
+
+    fn write_pipe() -> (PipeReader, WritePipe) {
+        let (reader, writer) = pipe();
+        (reader, WritePipe::from(writer))
+    }
+
+    #[test]
+    fn serve_writes_the_text_off_the_calling_thread() {
+        let (reader, pipe) = write_pipe();
+        let received = read_all(reader);
+        serve(
+            SelectionKind::Clipboard,
+            "text/plain;charset=utf-8",
+            Some(text("héllo")),
+            pipe,
+        );
+        assert_eq!(received.join().expect("reader"), "héllo".as_bytes());
+    }
+
+    #[test]
+    fn serve_closes_the_pipe_for_a_type_that_was_not_offered() {
+        let (reader, pipe) = write_pipe();
+        serve(SelectionKind::Clipboard, "text/html", Some(text("x")), pipe);
+        assert_eq!(read_all(reader).join().expect("reader"), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn serve_closes_the_pipe_when_the_source_is_no_longer_held() {
+        let (reader, pipe) = write_pipe();
+        serve(SelectionKind::Primary, "STRING", None, pipe);
+        assert_eq!(read_all(reader).join().expect("reader"), Vec::<u8>::new());
+    }
+}

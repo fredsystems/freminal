@@ -13,10 +13,12 @@
 //! belongs to, so the guest only drains what is already queued.
 
 mod seat;
+mod source;
 mod state;
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 use wayland_backend::client::{Backend as ForeignBackend, WaylandError};
 use wayland_client::globals::registry_queue_init;
@@ -76,15 +78,25 @@ impl WaylandBackend {
         }
     }
 
-    pub fn set_text(&self, kind: SelectionKind, _text: String) -> Result<(), ClipboardError> {
+    /// Takes ownership of the selection `kind` with `text` and sends the
+    /// request to the compositor. The text is kept as the local copy, and
+    /// served to whoever pastes it, until the selection is taken away.
+    ///
+    /// A compositor refuses a selection without a recent serial and keyboard
+    /// focus, so without them this fails with [`ClipboardError::NoSerial`]
+    /// before anything is sent.
+    pub fn set_text(&mut self, kind: SelectionKind, text: String) -> Result<(), ClipboardError> {
         if !self.supports(kind) {
             return Err(ClipboardError::Unsupported);
         }
-        // A compositor refuses a selection without a recent serial and focus,
-        // so that is reported first, whatever the rest of the copy does.
-        self.state.copy_authority()?;
-        // TODO(160.4): create the selection source and call `set_selection`.
-        Err(ClipboardError::Unsupported)
+        self.state
+            .copy_text(kind, Arc::from(text), &self.queue.handle())?;
+        // A broken connection means nothing will be delivered, so the copy
+        // has failed and the backend is unavailable.
+        self.flush().map_err(|error| {
+            tracing::warn!(%error, "guest clipboard flush failed after a copy");
+            ClipboardError::Unavailable
+        })
     }
 
     pub fn request_text(&mut self, kind: SelectionKind, token: ReadToken) {
@@ -107,14 +119,21 @@ impl WaylandBackend {
         if let Err(error) = self.queue.dispatch_pending(&mut self.state) {
             tracing::warn!(%error, "guest clipboard dispatch failed");
         }
+        if let Err(error) = self.flush() {
+            tracing::warn!(%error, "guest clipboard flush failed");
+        }
+    }
+
+    /// Flushes the guest's requests to the compositor. A full socket is not a
+    /// failure: the requests stay buffered and the windowing library flushes
+    /// the connection again on its next pass.
+    fn flush(&self) -> Result<(), WaylandError> {
         match self.connection.flush() {
-            Ok(()) => {}
-            // The socket is full; the windowing library flushes again on its
-            // next pass.
             Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 tracing::debug!("guest clipboard flush would block");
+                Ok(())
             }
-            Err(error) => tracing::warn!(%error, "guest clipboard flush failed"),
+            result => result,
         }
     }
 }

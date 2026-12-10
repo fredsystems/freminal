@@ -7,6 +7,7 @@
 //! on its own event queue rather than a calloop loop.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use smithay_client_toolkit::data_device_manager::data_device::{DataDevice, DataDeviceHandler};
 use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
@@ -40,7 +41,8 @@ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
 
 use super::seat::SeatTracker;
-use crate::ClipboardError;
+use super::source::{self, OFFERED_MIME_TYPES, OwnedSelections, SourceObject};
+use crate::{ClipboardError, SelectionKind};
 
 /// The first protocol version of `wl_keyboard` and `wl_pointer` that has a
 /// `release` request.
@@ -83,6 +85,8 @@ pub struct GuestState {
     primary_manager: Option<PrimarySelectionManagerState>,
     seats: HashMap<SeatKey, SeatObjects>,
     tracker: SeatTracker<SeatKey>,
+    /// The selections this clipboard currently owns, with their local copies.
+    owned: OwnedSelections<SourceObject>,
 }
 
 impl GuestState {
@@ -124,6 +128,7 @@ impl GuestState {
             primary_manager,
             seats,
             tracker,
+            owned: OwnedSelections::default(),
         })
     }
 
@@ -135,6 +140,58 @@ impl GuestState {
     /// The seat and serial a copy would use now, or why there is none.
     pub fn copy_authority(&self) -> Result<(SeatKey, u32), ClipboardError> {
         self.tracker.copy_authority()
+    }
+
+    /// Takes ownership of the selection `kind` with `text`, announcing a new
+    /// source on the seat that last had input. The request is only queued;
+    /// the caller flushes the connection.
+    ///
+    /// # Errors
+    ///
+    /// [`ClipboardError::NoSerial`] without keyboard focus or an input serial
+    /// (the compositor would refuse the selection anyway),
+    /// [`ClipboardError::Unavailable`] when that seat has no data device for
+    /// `kind`, and [`ClipboardError::Unsupported`] for PRIMARY when the
+    /// compositor has no such protocol.
+    pub fn copy_text(
+        &mut self,
+        kind: SelectionKind,
+        text: Arc<str>,
+        queue_handle: &QueueHandle<Self>,
+    ) -> Result<(), ClipboardError> {
+        let (seat, serial) = self.copy_authority()?;
+        let objects = self.seats.get(&seat).ok_or(ClipboardError::Unavailable)?;
+        let source = match kind {
+            SelectionKind::Clipboard => {
+                let device = objects
+                    .data_device
+                    .as_ref()
+                    .ok_or(ClipboardError::Unavailable)?;
+                let source = self
+                    .data_device_manager
+                    .create_copy_paste_source(queue_handle, OFFERED_MIME_TYPES);
+                source.set_selection(device, serial);
+                SourceObject::Clipboard(source)
+            }
+            SelectionKind::Primary => {
+                let manager = self
+                    .primary_manager
+                    .as_ref()
+                    .ok_or(ClipboardError::Unsupported)?;
+                let device = objects
+                    .primary_device
+                    .as_ref()
+                    .ok_or(ClipboardError::Unavailable)?;
+                let source = manager.create_selection_source(queue_handle, OFFERED_MIME_TYPES);
+                source.set_selection(device, serial);
+                SourceObject::Primary(source)
+            }
+        };
+        // The displaced source is dropped (destroyed) here, after the new one
+        // was announced: destroying the live selection's source first would
+        // clear the selection for an instant.
+        drop(self.owned.replace(kind, source, text));
+        Ok(())
     }
 }
 
@@ -278,10 +335,9 @@ impl Dispatch<WlKeyboard, SeatKey> for GuestState {
     }
 }
 
-// The handlers below satisfy the delegates' trait bounds. Selection offers
-// are tracked by the data devices themselves, and no selection source of this
-// clipboard exists yet, so there is nothing for them to do.
-// TODO(160.4): serve `send_request` and `cancelled` for our own sources.
+// The device, offer and drag-and-drop handlers below satisfy the delegates'
+// trait bounds: the data devices track selection offers themselves, and the
+// guest takes part in no drag and drop.
 // TODO(160.5): read the current offers when a paste is requested.
 
 impl DataDeviceHandler for GuestState {
@@ -319,13 +375,26 @@ impl DataSourceHandler for GuestState {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlDataSource,
-        _: String,
-        _: WritePipe,
+        source: &WlDataSource,
+        mime: String,
+        pipe: WritePipe,
     ) {
+        let text = self
+            .owned
+            .text_if_current(SelectionKind::Clipboard, |held| held.is_clipboard(source));
+        source::serve(SelectionKind::Clipboard, &mime, text, pipe);
     }
 
-    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        // Another client took the selection. Only the source we hold counts:
+        // a replaced source's late cancellation must not drop the newer copy.
+        let dropped = self
+            .owned
+            .cancel(SelectionKind::Clipboard, |held| held.is_clipboard(source));
+        if dropped.is_some() {
+            tracing::debug!("guest clipboard selection was taken by another client");
+        }
+    }
 
     fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
 
@@ -369,18 +438,28 @@ impl PrimarySelectionSourceHandler for GuestState {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &ZwpPrimarySelectionSourceV1,
-        _: String,
-        _: WritePipe,
+        source: &ZwpPrimarySelectionSourceV1,
+        mime: String,
+        pipe: WritePipe,
     ) {
+        let text = self
+            .owned
+            .text_if_current(SelectionKind::Primary, |held| held.is_primary(source));
+        source::serve(SelectionKind::Primary, &mime, text, pipe);
     }
 
     fn cancelled(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &ZwpPrimarySelectionSourceV1,
+        source: &ZwpPrimarySelectionSourceV1,
     ) {
+        let dropped = self
+            .owned
+            .cancel(SelectionKind::Primary, |held| held.is_primary(source));
+        if dropped.is_some() {
+            tracing::debug!("guest primary selection was taken by another client");
+        }
     }
 }
 

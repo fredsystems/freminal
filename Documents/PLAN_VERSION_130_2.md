@@ -850,6 +850,17 @@ confirmed the premises):
 
 ### 160.4 — Wayland guest: copy (clipboard and PRIMARY)
 
+**Done (2026-12-10).**
+
+- The send thread duplicates the fd, makes it non-blocking, and polls it for
+  writability. It gives up after 2 s with no progress, and the stall clock restarts
+  after every write that makes progress. It reports a `SendOutcome`.
+- A `cancelled` for a replaced source is ignored.
+- `nix` (`fs`, `poll`) was added from the workspace, at the version already locked.
+- The tests include the slow non-blocking reader (4 MiB), a reader that stalls, and
+  readers that close early.
+- `own_text` is test-only until 160.5 uses it.
+
 - **Scope:** `freminal-clipboard/src/wayland/` (`source.rs`, plus wiring in `state.rs` and
   `mod.rs`).
 - **What:**
