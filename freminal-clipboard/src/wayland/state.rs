@@ -40,6 +40,7 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1;
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
 
+use super::offer::CurrentOffer;
 use super::seat::SeatTracker;
 use super::source::{self, OFFERED_MIME_TYPES, OwnedSelections, SourceObject};
 use crate::{ClipboardError, SelectionKind};
@@ -53,7 +54,7 @@ const RELEASE_SINCE_VERSION: u32 = 3;
 /// `ObjectId` itself cannot key a map (it carries an atomic liveness flag),
 /// and the numeric id is unique among the connection's live objects, which is
 /// all a seat table needs: a seat's entries are removed with the seat.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SeatKey(u32);
 
 impl SeatKey {
@@ -192,6 +193,50 @@ impl GuestState {
         // clear the selection for an instant.
         drop(self.owned.replace(kind, source, text));
         Ok(())
+    }
+}
+
+impl GuestState {
+    /// The text this process owns for `kind`, if any: the local copy that a
+    /// paste of our own selection is answered from.
+    pub fn own_text(&self, kind: SelectionKind) -> Option<Arc<str>> {
+        self.owned.own_text(kind)
+    }
+
+    /// The compositor's current offer for `kind`.
+    ///
+    /// The data devices track the offer themselves: it is the one the
+    /// compositor last announced as the selection, and stays until it is
+    /// replaced or cleared. The seat read is the one that last had input and
+    /// keyboard focus. With no such seat (the window is not focused) it is
+    /// the lowest-numbered seat that holds an offer, which is the only seat
+    /// on virtually every system. The compositor sends no selection to an
+    /// unfocused client, so that offer is the one from the last time the
+    /// keyboard was here and may be out of date.
+    pub fn current_offer(&self, kind: SelectionKind) -> Option<CurrentOffer> {
+        let offer_of = |seat: &SeatKey| -> Option<CurrentOffer> {
+            let objects = self.seats.get(seat)?;
+            match kind {
+                SelectionKind::Clipboard => objects
+                    .data_device
+                    .as_ref()?
+                    .data()
+                    .selection_offer()
+                    .map(CurrentOffer::Clipboard),
+                SelectionKind::Primary => objects
+                    .primary_device
+                    .as_ref()?
+                    .data()
+                    .selection_offer()
+                    .map(CurrentOffer::Primary),
+            }
+        };
+        if let Ok((seat, _)) = self.copy_authority() {
+            return offer_of(&seat);
+        }
+        let mut seats: Vec<SeatKey> = self.seats.keys().copied().collect();
+        seats.sort_unstable();
+        seats.iter().find_map(offer_of)
     }
 }
 
@@ -337,8 +382,8 @@ impl Dispatch<WlKeyboard, SeatKey> for GuestState {
 
 // The device, offer and drag-and-drop handlers below satisfy the delegates'
 // trait bounds: the data devices track selection offers themselves, and the
-// guest takes part in no drag and drop.
-// TODO(160.5): read the current offers when a paste is requested.
+// guest takes part in no drag and drop. A paste reads the current offer on
+// demand through `GuestState::current_offer`, so no handler tracks one.
 
 impl DataDeviceHandler for GuestState {
     fn enter(

@@ -878,6 +878,19 @@ confirmed the premises):
 
 ### 160.5 — Wayland guest: paste (own and foreign selections)
 
+**Done (2026-12-10).**
+
+- Reads go through a shared `CompletionQueue` (a mutex plus the waker). The waker is
+  called after the lock is released.
+- `read_limited` polls the pipe and applies the cap and the stall timeout. Both are
+  parameters, so tests can use small values.
+- A new payload-free error, `ClipboardError::TimedOut`.
+- A paste uses the offer of the focused seat, which is the latest one. With no focused
+  seat, it uses the lowest-numbered seat that holds an offer.
+- An unsupported kind completes `Unsupported`.
+- **Note for 160.6:** a read thread can call the waker after the event loop has exited,
+  so the waker must tolerate that. An `EventLoopProxy` send that fails is ignored.
+
 - **Scope:** `freminal-clipboard/src/wayland/` (`offer.rs`, plus wiring in `state.rs`).
 - **What:**
   - Track the current `wl_data_offer` and primary offer, with their mime types.

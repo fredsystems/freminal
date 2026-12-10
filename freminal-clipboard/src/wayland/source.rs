@@ -147,8 +147,6 @@ impl<S> OwnedSelections<S> {
 
     /// The text this process currently owns for `kind`, whichever source
     /// announced it.
-    // TODO(160.5): serves a paste of our own selection; un-gate it then.
-    #[cfg(test)]
     pub fn own_text(&self, kind: SelectionKind) -> Option<Arc<str>> {
         self.slot(kind).map(|held| Arc::clone(&held.text))
     }

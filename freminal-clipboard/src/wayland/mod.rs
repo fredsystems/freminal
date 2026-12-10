@@ -12,6 +12,7 @@
 //! windowing library: libwayland hands each event to the queue its object
 //! belongs to, so the guest only drains what is already queued.
 
+mod offer;
 mod seat;
 mod source;
 mod state;
@@ -27,6 +28,7 @@ use wayland_client::{Connection, EventQueue};
 use crate::{
     Backend, Clipboard, ClipboardError, CompletedRead, ReadOutcome, ReadToken, SelectionKind, Waker,
 };
+use offer::{CompletionQueue, CurrentOffer, PastePlan};
 use state::GuestState;
 
 /// The guest clipboard's connection, queue and protocol state.
@@ -39,8 +41,8 @@ pub struct WaylandBackend {
     state: GuestState,
     queue: EventQueue<GuestState>,
     connection: Connection,
-    waker: Waker,
-    completed: Vec<CompletedRead>,
+    /// Finished reads, shared with the read threads that complete them.
+    completed: Arc<CompletionQueue>,
 }
 
 impl WaylandBackend {
@@ -66,8 +68,7 @@ impl WaylandBackend {
             state,
             queue,
             connection,
-            waker,
-            completed: Vec::new(),
+            completed: Arc::new(CompletionQueue::new(waker)),
         })
     }
 
@@ -99,18 +100,76 @@ impl WaylandBackend {
         })
     }
 
-    pub fn request_text(&mut self, kind: SelectionKind, token: ReadToken) {
-        // TODO(160.5): read our own copy, or the current offer, for `kind`.
+    /// Starts a read of the selection `kind`; the answer arrives through
+    /// [`WaylandBackend::take_completed`].
+    ///
+    /// A selection this process owns is answered from its local copy, and an
+    /// empty or unreadable one at once; both go through the same queue as a
+    /// read from another client, which is done on a short-lived thread so
+    /// the main thread never waits for the selection's owner.
+    pub fn request_text(&self, kind: SelectionKind, token: ReadToken) {
+        if !self.supports(kind) {
+            self.complete(kind, token, ReadOutcome::Unsupported);
+            return;
+        }
+        let own = self.state.own_text(kind);
+        // With a local copy the offer is not looked at: the copy answers.
+        let offer = if own.is_some() {
+            None
+        } else {
+            self.state.current_offer(kind)
+        };
+        let mime_types = offer.as_ref().map(CurrentOffer::mime_types);
+        match offer::plan_paste(own, mime_types.as_deref()) {
+            PastePlan::Local(text) => {
+                self.complete(kind, token, ReadOutcome::Text(String::from(&*text)));
+            }
+            PastePlan::Nothing => self.complete(kind, token, ReadOutcome::Empty),
+            PastePlan::Receive(mime) => match offer {
+                Some(offer) => self.receive(kind, token, &offer, &mime),
+                // A type was chosen from an offer's list, so there is one.
+                None => self.complete(kind, token, ReadOutcome::Empty),
+            },
+        }
+    }
+
+    /// Asks the owner of `offer` for `mime` and reads the answer on a thread.
+    fn receive(&self, kind: SelectionKind, token: ReadToken, offer: &CurrentOffer, mime: &str) {
+        let reader = match offer::begin_receive(offer, mime) {
+            Ok(reader) => reader,
+            Err(error) => {
+                self.complete(kind, token, ReadOutcome::Failed(error));
+                return;
+            }
+        };
+        // The request must reach the compositor before anything waits on the
+        // pipe, or the owner is never asked to write.
+        if let Err(error) = self.flush() {
+            tracing::warn!(%error, ?kind, "guest clipboard flush failed after a paste request");
+            self.complete(
+                kind,
+                token,
+                ReadOutcome::Failed(ClipboardError::Unavailable),
+            );
+            return;
+        }
+        tracing::debug!(?kind, mime, "guest clipboard asked for the selection");
+        if let Err(error) = offer::spawn_read(reader, kind, token, Arc::clone(&self.completed)) {
+            self.complete(kind, token, ReadOutcome::Failed(error));
+        }
+    }
+
+    /// Completes a request at once, from the calling thread.
+    fn complete(&self, kind: SelectionKind, token: ReadToken, outcome: ReadOutcome) {
         self.completed.push(CompletedRead {
             token,
             kind,
-            outcome: ReadOutcome::Unsupported,
+            outcome,
         });
-        (self.waker)();
     }
 
-    pub fn take_completed(&mut self) -> Vec<CompletedRead> {
-        std::mem::take(&mut self.completed)
+    pub fn take_completed(&self) -> Vec<CompletedRead> {
+        self.completed.take()
     }
 
     /// Dispatches the events already queued for the guest, then flushes its

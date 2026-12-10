@@ -38,6 +38,10 @@ pub enum ClipboardError {
     /// seen yet.
     #[error("no input serial is available to authorise the copy")]
     NoSerial,
+    /// A read received no data for too long and was abandoned: the selection's
+    /// owner did not write, or stopped writing.
+    #[error("the selection's owner stopped sending data")]
+    TimedOut,
     /// The operating-system clipboard reported a failure.
     #[error("clipboard backend error: {0}")]
     Backend(BackendFailure),
