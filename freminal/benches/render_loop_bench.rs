@@ -1115,6 +1115,251 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// bench_shaping_full_redraw — fixture for a screen on which every row
+// changed between frames
+// ---------------------------------------------------------------
+
+/// One frame: the flat characters, their column spans, the format tags and
+/// the per-row content epochs.
+type FullRedrawFrame = (Vec<TChar>, Vec<u8>, Vec<FormatTag>, Vec<u64>);
+
+/// Whether the `ShapingCache` is emptied before each shape.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FullRedrawCacheState {
+    Warm,
+    Cold,
+}
+
+const FULL_REDRAW_NUM_FRAMES: usize = 30;
+const FULL_REDRAW_ROW_LABELS: [&str; 8] = ["cpu", "mem", "net", "dsk", "swp", "tmp", "prc", "ld "];
+const FULL_REDRAW_PALETTE: [TerminalColor; 12] = [
+    TerminalColor::Default,
+    TerminalColor::Red,
+    TerminalColor::Green,
+    TerminalColor::Yellow,
+    TerminalColor::Blue,
+    TerminalColor::Magenta,
+    TerminalColor::Cyan,
+    TerminalColor::BrightBlack,
+    TerminalColor::BrightGreen,
+    TerminalColor::BrightYellow,
+    TerminalColor::PaletteIndex(39),
+    TerminalColor::Custom(255, 135, 0),
+];
+
+/// A digit that differs between consecutive frames and between rows.
+fn full_redraw_digit(frame: usize, line: usize, k: usize) -> String {
+    char::from(b'0' + u8::try_from((frame * 7 + line * 13 + k * 3) % 10).unwrap()).to_string()
+}
+
+/// A braille cell (U+2800–U+28FF) that differs between consecutive frames.
+fn full_redraw_braille(frame: usize, line: usize, k: usize) -> String {
+    let dots = u32::try_from((frame * 37 + line * 11 + k * 5) % 256).unwrap();
+    char::from_u32(0x2800 + dots).unwrap().to_string()
+}
+
+/// The cells of one row, each with its column span; they total `width`.
+fn full_redraw_row_cells(
+    width: usize,
+    height: usize,
+    line: usize,
+    frame: usize,
+) -> Vec<(String, usize)> {
+    let one = |s: &str| (s.to_owned(), 1usize);
+    let (left, right) = if line == 0 {
+        ("┌", "┐")
+    } else if line + 1 == height {
+        ("└", "┘")
+    } else if line % 8 == 7 {
+        ("├", "┤")
+    } else {
+        ("│", "│")
+    };
+    let bordered = left != "│";
+    let mut cells = vec![one(left)];
+    if bordered {
+        cells.push(one("─"));
+    }
+    cells.push(one(" "));
+    cells.extend(
+        FULL_REDRAW_ROW_LABELS[line % FULL_REDRAW_ROW_LABELS.len()]
+            .chars()
+            .map(|ch| {
+                let mut buf = [0u8; 4];
+                one(ch.encode_utf8(&mut buf))
+            }),
+    );
+    cells.push(one(" "));
+    let digits = if bordered { 3 } else { 4 };
+    cells.extend((0..digits).map(|k| (full_redraw_digit(frame, line, k), 1)));
+    if !bordered {
+        cells.push(one("%"));
+        cells.push(one(" "));
+        cells.push(one("°"));
+        cells.push(one("µ"));
+        cells.push(one(" "));
+        if line.is_multiple_of(5) {
+            cells.push(("日".to_owned(), 2));
+            cells.push(("本".to_owned(), 2));
+            cells.push(one(" "));
+        }
+    }
+    let used: usize = cells.iter().map(|(_, span)| span).sum();
+    let fill = width - 1 - used;
+    if bordered {
+        cells.extend((0..fill).map(|_| one("─")));
+    } else {
+        cells.extend((0..fill).map(|k| (full_redraw_braille(frame, line, k), 1)));
+    }
+    cells.push(one(right));
+    cells
+}
+
+/// One frame of `width`x`height`: rows separated by `NewLine`, a width per
+/// entry as the snapshot carries it, tags contiguous and sorted by start,
+/// and epochs fresh for this frame.
+fn full_redraw_build_frame(width: usize, height: usize, frame: usize) -> FullRedrawFrame {
+    let mut chars = Vec::new();
+    for line in 0..height {
+        if line > 0 {
+            chars.push(TChar::NewLine);
+        }
+        let cells = full_redraw_row_cells(width, height, line, frame);
+        let total: usize = cells.iter().map(|(_, span)| span).sum();
+        assert_eq!(total, width, "row {line} of frame {frame} is not full");
+        chars.extend(cells.iter().map(|(cell, _)| cell_tchar(cell)));
+    }
+    let widths = natural_cell_widths(&chars);
+    let mut tags = Vec::new();
+    let (mut start, mut k) = (0usize, 0usize);
+    while start < chars.len() {
+        let end = (start + 3 + k % 4).min(chars.len());
+        tags.push(FormatTag {
+            start,
+            end,
+            colors: StateColors {
+                color: FULL_REDRAW_PALETTE[(k * 5 + frame) % FULL_REDRAW_PALETTE.len()],
+                ..StateColors::default()
+            },
+            ..FormatTag::default()
+        });
+        start = end;
+        k += 1;
+    }
+    let epochs = row_epochs(line_count(&chars), u64::try_from(frame).unwrap());
+    (chars, widths, tags, epochs)
+}
+
+/// One row: shape every frame in turn on a persistent fixture, asserting a
+/// miss for every line of every shape. `FullRedrawCacheState::Cold` empties the
+/// `ShapingCache` before each shape.
+fn full_redraw_run_case(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    (grid, mode): (&str, &str),
+    frames: &[FullRedrawFrame],
+    width: usize,
+    ligatures: LigatureShaping,
+    cache_state: FullRedrawCacheState,
+) {
+    let name = format!("{grid}/{mode}");
+    let lines = u64::try_from(line_count(&frames[0].0)).unwrap();
+    group.bench_function(BenchmarkId::new(grid, mode), |b| {
+        let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
+        let mut cache = ShapingCache::new();
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let shape = |cache: &mut ShapingCache, fm: &mut FontManager, frame: &FullRedrawFrame| {
+            let (chars, widths, tags, epochs) = frame;
+            std::hint::black_box(cache.shape_visible(
+                &VisibleContent {
+                    chars,
+                    widths,
+                    tags,
+                    clusters: &ClusterTableView::default(),
+                    term_width: width,
+                    line_widths: &[],
+                    row_keys: VisibleRowKeys::new(RowNumber::ZERO, epochs),
+                },
+                fm,
+                cell_w,
+                ligatures,
+            ));
+        };
+        // Shape every frame once: this loads any fallback face the content
+        // needs and fills the cache before anything is timed.
+        for frame in frames {
+            shape(&mut cache, &mut fm, frame);
+        }
+        let mut idx = 0usize;
+
+        b.iter(|| {
+            let frame = &frames[idx % frames.len()];
+            idx += 1;
+            if cache_state == FullRedrawCacheState::Cold {
+                cache.clear();
+            }
+            let before = cache.stats().misses;
+            shape(&mut cache, &mut fm, frame);
+            assert_eq!(
+                cache.stats().misses - before,
+                lines,
+                "{name}: not every line was a miss"
+            );
+        });
+    });
+}
+
+/// Cost of shaping a screen on which every row changed, with the
+/// `FontManager` and `ShapingCache` persisting across frames.
+///
+/// The content models a btop-like full-screen TUI: box-drawing borders and
+/// separators, labelled rows of digits, braille graph cells, a few non-ASCII
+/// symbols and, on every fifth row, two width-2 cells. A palette of twelve
+/// colours changes every three to six cells, so every row is several runs.
+/// A cycle of 30 frames changes the digits and graph cells of every row, so
+/// each row of each frame is a line-cache miss: the work measured is the whole
+/// screen being segmented and shaped, with epochs that are fresh per frame.
+///
+/// Each iteration asserts that exactly one miss per row was counted, so the
+/// row measures the full re-shape it names rather than a silent cache hit.
+/// The `ligatures_on_cold` row clears the `ShapingCache` before every shape,
+/// so the line and run caches contribute nothing and the font manager's
+/// cached faces and shape plans are the only state carried over.
+fn bench_shaping_full_redraw(c: &mut Criterion) {
+    let mut group = c.benchmark_group("shaping_full_redraw");
+    for (width, height) in [(124usize, 31usize), (200, 50)] {
+        let frames: Vec<FullRedrawFrame> = (0..FULL_REDRAW_NUM_FRAMES)
+            .map(|frame| full_redraw_build_frame(width, height, frame))
+            .collect();
+        group.throughput(Throughput::Elements(u64::try_from(width * height).unwrap()));
+        let grid = format!("w{width}x{height}");
+        for (mode, ligatures) in [
+            ("ligatures_on", LigatureShaping::Enabled),
+            ("ligatures_off", LigatureShaping::Disabled),
+        ] {
+            full_redraw_run_case(
+                &mut group,
+                (&grid, mode),
+                &frames,
+                width,
+                ligatures,
+                FullRedrawCacheState::Warm,
+            );
+        }
+        if width == 124 {
+            full_redraw_run_case(
+                &mut group,
+                (&grid, "ligatures_on_cold"),
+                &frames,
+                width,
+                LigatureShaping::Enabled,
+                FullRedrawCacheState::Cold,
+            );
+        }
+    }
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // Helper: build shaped lines for a given terminal size
 // ---------------------------------------------------------------
 
@@ -2649,6 +2894,7 @@ criterion_group!(
         bench_arcswap_roundtrip,
         bench_shaping_ligatures,
         bench_shaping_crossframe,
+        bench_shaping_full_redraw,
         bench_bg_instances,
         bench_bg_instances_decorated,
         bench_bg_instances_decorated_dhl,

@@ -971,6 +971,10 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
     same baseline;
   - record the CPU settings (R6).
 - **Verification:** the commands above, plus `cargo bench --no-run --all`.
+- **Ruling (2026-12-10):** module-level helpers are allowed: `full_redraw_`-prefixed, next to the
+  bench, editing no existing item, and with no `too_many_lines` allow.
+- **Done (code, 2026-12-10):** five IDs; the fixture per frame is 31/50 lines, 860/2230 tags,
+  and 30 frames. The `before_162` capture is still open (quiet slot).
 
 ### 162.2 — Profile (READ-ONLY, quiet slot)
 
