@@ -997,7 +997,11 @@ fn bump_version(new_version: &str) -> Result<()> {
     // 4. Refresh the workspace members' versions in the fuzz crate's own
     // lockfile. `fuzz/` is a separate workspace, so `cargo check` at the root
     // never touches `fuzz/Cargo.lock`; left stale, every fuzz run rewrites it.
-    cmd!("cargo", "update", "--workspace", "--offline")
+    // `--workspace` keeps every registry dependency at its locked version.
+    // Not `--offline`: re-resolving still needs the index entry of every
+    // locked crate, and a fresh CI runner has none cached for the fuzz-only
+    // dependencies (`libfuzzer-sys`), so the nightly build failed there.
+    cmd!("cargo", "update", "--workspace")
         .dir("fuzz")
         .run()
         .wrap_err("failed to refresh fuzz/Cargo.lock")?;
