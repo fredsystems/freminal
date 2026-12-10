@@ -99,9 +99,17 @@ path.write_text(path.read_text(encoding="utf-8").replace(token, sys.argv[3]), en
 PY
 }
 
+# Render every fixture for one window into RUN_DIR. TERMINAL only matters for
+# freminal-base, the second Freminal build: it renders the same freminal.toml as
+# freminal unless FREMINAL_BASE_CONFIG names another template (for an older build
+# that rejects newer keys), which goes through the same token substitution.
 parity_render_fixtures() {
-	local source_dir=$1 run_dir=$2 _terminal=$3 cursor=$4 marker=$5
+	local source_dir=$1 run_dir=$2 terminal=$3 cursor=$4 marker=$5
 	local blink_bool='' cursor_style=''
+	local freminal_template="${source_dir}/freminal.toml"
+	if [[ ${terminal} == freminal-base && -v FREMINAL_BASE_CONFIG ]]; then
+		freminal_template=${FREMINAL_BASE_CONFIG}
+	fi
 
 	case "${cursor}" in
 	blink)
@@ -119,7 +127,7 @@ parity_render_fixtures() {
 	esac
 
 	install -m 0600 "${source_dir}/shell.rc" "${run_dir}/shell.rc"
-	install -m 0600 "${source_dir}/freminal.toml" "${run_dir}/freminal.toml"
+	install -m 0600 "${freminal_template}" "${run_dir}/freminal.toml"
 	install -m 0600 "${source_dir}/wezterm.lua" "${run_dir}/wezterm.lua"
 	install -m 0600 "${source_dir}/ghostty.conf" "${run_dir}/ghostty.conf"
 	install -m 0600 "${source_dir}/btop.conf" "${run_dir}/btop.conf"

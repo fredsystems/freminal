@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Reproducible Freminal/WezTerm/Ghostty parity capture driver.
+# Reproducible Freminal/WezTerm/Ghostty parity capture driver. A second Freminal
+# build (freminal-base) can run beside the first for build-against-build pairs.
 #
 # The measured terminals launch the NixOS system bash (see workloads.sh); this
 # driver itself runs under whatever bash `env` finds.
@@ -126,40 +127,70 @@ usage() {
 		'PARITY_SCOPE=freminal-only (frametimes sets it for its own preflight and guards) needs no' \
 		'peer terminal, GPU tool, perf or sudo.' \
 		'' \
-		'PARITY_TERMINALS (space separated subset of: freminal wezterm ghostty; default all three)' \
-		'limits the multi-terminal commands (screen, steady, series, latency, confirm,' \
-		'pointer-screen, collector-smoke) to those terminals. A subset run has no paired summary.' \
+		'PARITY_TERMINALS (space separated subset of: freminal freminal-base wezterm ghostty;' \
+		'default: freminal wezterm ghostty) limits the multi-terminal commands (screen, steady,' \
+		'series, latency, confirm, pointer-screen, collector-smoke) to those terminals. Two or' \
+		'more terminals, one of them a Freminal build, get a paired summary; one terminal has none.' \
 		'preflight and collector-preflight, and the environment record, then leave out the peers' \
 		'it does not name: they need not be installed and are recorded as not-selected.' \
 		'' \
-		'TERMINAL: freminal | wezterm | ghostty' \
+		'freminal-base is a second Freminal build, launched exactly like freminal from' \
+		'FREMINAL_BASE_BIN (required, and checked before any window, when it is selected).' \
+		'FREMINAL_BASE_CONFIG optionally names another freminal.toml template for it, for an' \
+		'older build that rejects newer keys.' \
+		'' \
+		'TERMINAL: freminal | freminal-base | wezterm | ghostty' \
 		'CURSOR: blink | steady'
 }
 
-# The terminals the multi-terminal commands measure, in the order a repeat rotates
-# through them. PARITY_TERMINALS selects a subset; the subset keeps this order, so
-# the default set and its rotation are exactly the three-terminal ones.
-readonly -a ALL_TERMINALS=(freminal wezterm ghostty)
-declare -a EFFECTIVE_TERMINALS=("${ALL_TERMINALS[@]}")
+# Every terminal a run can measure, in the order a repeat rotates through them
+# (freminal-base, the second Freminal build, sits after freminal), and the set
+# measured when PARITY_TERMINALS is unset. PARITY_TERMINALS selects any subset of
+# the known ones; the subset keeps the known order, so the default set and its
+# rotation are exactly the three-terminal ones.
+readonly -a KNOWN_TERMINALS=(freminal freminal-base wezterm ghostty)
+readonly -a DEFAULT_TERMINALS=(freminal wezterm ghostty)
+declare -a EFFECTIVE_TERMINALS=("${DEFAULT_TERMINALS[@]}")
 
-# Resolve PARITY_TERMINALS into EFFECTIVE_TERMINALS. Unset means every terminal.
+# Reject, with status 2, a freminal-base whose inputs are unusable: no binary
+# named in FREMINAL_BASE_BIN, a binary that is not executable, or a fixture
+# override (FREMINAL_BASE_CONFIG, optional) that is not a file. Run for a selected
+# freminal-base before any window or prompt.
+parity_check_base_inputs() {
+	local bin=${FREMINAL_BASE_BIN:-} config=${FREMINAL_BASE_CONFIG:-}
+	if [[ -z ${bin} ]]; then
+		printf 'freminal-base is selected but FREMINAL_BASE_BIN is not set\n' >&2
+		return 2
+	fi
+	if [[ ! -x ${bin} || -d ${bin} ]]; then
+		printf 'freminal-base is selected but FREMINAL_BASE_BIN is not an executable file: %s\n' "${bin}" >&2
+		return 2
+	fi
+	if [[ -v FREMINAL_BASE_CONFIG && ! -f ${config} ]]; then
+		printf 'FREMINAL_BASE_CONFIG is not a file: %s\n' "${config}" >&2
+		return 2
+	fi
+}
+
+# Resolve PARITY_TERMINALS into EFFECTIVE_TERMINALS. Unset means the default set.
 # An empty value, an unknown name or a repeated name is rejected (status 2), so
-# the caller can stop before any window or prompt.
+# the caller can stop before any window or prompt; so is a selected freminal-base
+# without a usable binary or fixture.
 parity_resolve_terminals() {
 	local -a requested=() resolved=()
 	local name known seen=' '
 	if [[ ! -v PARITY_TERMINALS ]]; then
-		EFFECTIVE_TERMINALS=("${ALL_TERMINALS[@]}")
+		EFFECTIVE_TERMINALS=("${DEFAULT_TERMINALS[@]}")
 		return 0
 	fi
 	read -r -d '' -a requested <<<"${PARITY_TERMINALS}" || true
 	if ((${#requested[@]} == 0)); then
-		printf 'PARITY_TERMINALS is empty; name at least one of: %s\n' "${ALL_TERMINALS[*]}" >&2
+		printf 'PARITY_TERMINALS is empty; name at least one of: %s\n' "${KNOWN_TERMINALS[*]}" >&2
 		return 2
 	fi
 	for name in "${requested[@]}"; do
-		if [[ " ${ALL_TERMINALS[*]} " != *" ${name} "* ]]; then
-			printf 'unknown terminal in PARITY_TERMINALS: %s\nknown: %s\n' "${name}" "${ALL_TERMINALS[*]}" >&2
+		if [[ " ${KNOWN_TERMINALS[*]} " != *" ${name} "* ]]; then
+			printf 'unknown terminal in PARITY_TERMINALS: %s\nknown: %s\n' "${name}" "${KNOWN_TERMINALS[*]}" >&2
 			return 2
 		fi
 		if [[ ${seen} == *" ${name} "* ]]; then
@@ -168,24 +199,46 @@ parity_resolve_terminals() {
 		fi
 		seen+="${name} "
 	done
-	for known in "${ALL_TERMINALS[@]}"; do
+	for known in "${KNOWN_TERMINALS[@]}"; do
 		if [[ ${seen} == *" ${known} "* ]]; then
 			resolved+=("${known}")
 		fi
 	done
+	# Checked before the set is assigned, so a rejected value leaves it unchanged.
+	if [[ ${seen} == *" freminal-base "* ]]; then
+		parity_check_base_inputs || return
+	fi
 	EFFECTIVE_TERMINALS=("${resolved[@]}")
 }
 
-# True when every terminal is measured; summarize.py pairs Freminal with both
-# peers and only accepts a complete set.
-parity_full_terminal_set() {
-	((${#EFFECTIVE_TERMINALS[@]} == ${#ALL_TERMINALS[@]}))
-}
-
 # True when NAME is in the effective set. Before anything resolves PARITY_TERMINALS
-# the set is all three, so every terminal is selected.
+# the set is the default three, so freminal-base is not selected.
 parity_terminal_selected() {
 	[[ " ${EFFECTIVE_TERMINALS[*]} " == *" $1 "* ]]
+}
+
+# True when summarize.py has something to pair: two or more terminals, at least
+# one of them a Freminal build (every pair is a Freminal build against another
+# terminal). One terminal, or two peers alone, have no paired summary.
+parity_can_summarise() {
+	((${#EFFECTIVE_TERMINALS[@]} >= 2)) &&
+		{ parity_terminal_selected freminal || parity_terminal_selected freminal-base; }
+}
+
+# True for both Freminal builds. They are launched, checked and logged alike.
+parity_is_freminal_build() {
+	[[ $1 == freminal || $1 == freminal-base ]]
+}
+
+# The stem of a terminal's log files in its run directory. Both Freminal builds
+# write freminal.stdout.log and freminal.stderr.log (each in its own run directory),
+# which is the name every log reader looks for.
+parity_log_stem() {
+	if parity_is_freminal_build "$1"; then
+		printf 'freminal\n'
+	else
+		printf '%s\n' "$1"
+	fi
 }
 
 parity_tree_tids() {
@@ -297,6 +350,7 @@ record_metadata() {
 		printf 'git_commit=%s\n' "$(git rev-parse HEAD)"
 		printf 'freminal_bin=%s\n' "$(realpath -m "${freminal_bin}")"
 		printf 'freminal_bin_sha256=%s\n' "$(sha256sum "${freminal_bin}" | cut -d' ' -f1)"
+		parity_record_base
 		printf 'freminal_rust_log=%s\n' "${PARITY_FREMINAL_RUST_LOG}"
 		printf 'expected_renderer=%s\n' "${PARITY_EXPECTED_RENDERER}"
 		printf 'allow_gpu_unavailable=%s\n' "${PARITY_ALLOW_GPU_UNAVAILABLE}"
@@ -342,6 +396,26 @@ parity_record_peer() {
 	printf '%s_bin=%s\n' "${name}" "$(realpath -m "${bin}")"
 	printf '%s_bin_sha256=%s\n' "${name}" "$(sha256sum "${bin}" | cut -d' ' -f1)"
 	"${bin}" --version
+}
+
+# Record the second Freminal build: its binary's path and sha256, and the fixture
+# it renders (the shared default, or the override's path and sha256). Like a peer,
+# it is recorded as not selected when the effective set leaves it out.
+parity_record_base() {
+	local config
+	if ! parity_terminal_selected freminal-base; then
+		printf 'freminal_base_bin=not-selected\n'
+		return 0
+	fi
+	printf 'freminal_base_bin=%s\n' "$(realpath -m "${FREMINAL_BASE_BIN}")"
+	printf 'freminal_base_bin_sha256=%s\n' "$(sha256sum "${FREMINAL_BASE_BIN}" | cut -d' ' -f1)"
+	if [[ -v FREMINAL_BASE_CONFIG ]]; then
+		config=$(realpath -m "${FREMINAL_BASE_CONFIG}")
+		printf 'freminal_base_config=%s\n' "${config}"
+		printf 'freminal_base_config_sha256=%s\n' "$(sha256sum "${config}" | cut -d' ' -f1)"
+	else
+		printf 'freminal_base_config=default\n'
+	fi
 }
 
 # Record a workload tool's effective path and sha256. These tools are only
@@ -665,10 +739,16 @@ launch_terminal() {
 	local pty pid start shell_pid shell_start expected_class expected_exe_root mapped_exe
 	local exe_match=tree
 	local launcher_pid launcher_start
+	# Both Freminal builds run the same way; only the binary (and optionally the
+	# fixture template) differs.
+	if [[ ${terminal} == freminal-base ]]; then
+		parity_check_base_inputs || return
+		freminal_bin=${FREMINAL_BASE_BIN}
+	fi
 	mkdir -p "${run_dir}"/{home,config,cache,state,data}
 	hyprctl clients -j | jq -r '.[].address' >"${run_dir}/preexisting-windows"
 	parity_render_fixtures "${SCRIPT_DIR}" "${run_dir}" "${terminal}" "${cursor}" "${marker}"
-	if [[ ${terminal} == freminal ]]; then
+	if parity_is_freminal_build "${terminal}"; then
 		# A fresh isolated XDG state otherwise opens the first-run welcome
 		# overlay, contaminating every sample. Seed only the persisted onboarding
 		# bit; all other application state remains fresh for each run.
@@ -676,7 +756,10 @@ launch_terminal() {
 		printf 'first_run_complete = true\n' >"${run_dir}/state/freminal/state.toml"
 	fi
 	case "${terminal}" in
-	freminal)
+	freminal | freminal-base)
+		# Both builds open a window of class `freminal`. Runs are sequential and
+		# the window wait matches the new address and this run's own config root,
+		# so a window of the other build is never taken for this one.
 		expected_class=freminal
 		expected_exe_root=$(realpath -m "${freminal_bin}")
 		# A nix package's bin/freminal is a makeWrapper script that execs
@@ -840,7 +923,7 @@ smoke() {
 	else
 		printf 'unavailable\n' >"${run_dir}/gpu-process-status"
 	fi
-	if [[ ${terminal} == freminal ]]; then
+	if parity_is_freminal_build "${terminal}"; then
 		printf 'Freminal profiling output: %s\n' "${run_dir}/freminal.stdout.log"
 	fi
 	printf 'Smoke window is correctly sized and will close in 5 seconds.\n'
@@ -1129,7 +1212,7 @@ capture_one() {
 	verify_grid "${run_dir}"
 	verify_grid_stable "${run_dir}" "${workload}"
 	record_gpu_status "${pid}" "${run_dir}"
-	if [[ ${terminal} == freminal ]]; then
+	if parity_is_freminal_build "${terminal}"; then
 		verify_freminal_renderer "${run_dir}"
 	fi
 	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "before the capture interval" "${run_dir}"
@@ -1206,11 +1289,11 @@ run_series_capture() {
 	done
 }
 
-# A subset run measures fewer than the three terminals summarize.py pairs, so
-# there is no summary; say so and name the raw CSV(s) the numbers are in.
+# A set summarize.py cannot pair (a single terminal, or peers alone) gets no
+# summary; say so and name the raw CSV(s) the numbers are in.
 parity_subset_notice() {
-	printf 'PARITY_TERMINALS=%s is a subset run: there is no paired summary (summarize.py needs all of %s). Raw results: %s\n' \
-		"${EFFECTIVE_TERMINALS[*]}" "${ALL_TERMINALS[*]}" "$*"
+	printf 'PARITY_TERMINALS=%s has no paired summary (summarize.py needs two or more terminals, one of them a Freminal build). Raw results: %s\n' \
+		"${EFFECTIVE_TERMINALS[*]}" "$*"
 }
 
 run_series() {
@@ -1218,7 +1301,7 @@ run_series() {
 	shift 2
 	parity_resolve_terminals || return
 	run_series_capture "${label}" "${output_dir}" "$@"
-	if parity_full_terminal_set; then
+	if parity_can_summarise; then
 		python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" \
 			"${output_dir}/${label}-samples.csv" |
 			tee "${output_dir}/${label}-summary.txt"
@@ -1262,13 +1345,13 @@ frame_window_open() {
 	launch_terminal "${terminal}" "${cursor}" "${marker}" "${run_dir}"
 	FRAME_PID=${LAUNCHED_PID}
 	FRAME_RUN_DIR=${run_dir}
-	FRAME_LOG="${run_dir}/${terminal}.stderr.log"
+	FRAME_LOG="${run_dir}/$(parity_log_stem "${terminal}").stderr.log"
 	verify_series_geometry "${run_dir}" "${terminal}"
 	prepare_workload_before_warmup "${workload}" "${run_dir}"
 	sleep "${SAMPLE_WARMUP}"
 	verify_grid "${run_dir}"
 	verify_grid_stable "${run_dir}" "${workload}"
-	if [[ ${terminal} == freminal ]]; then
+	if parity_is_freminal_build "${terminal}"; then
 		verify_freminal_renderer "${run_dir}"
 	fi
 	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "before the ${phase}" "${run_dir}"
@@ -1348,7 +1431,7 @@ run_measured_series() {
 		"Together they spawn ${window_count} sequential windows and take about $((seconds / 60)) minutes."
 	run_series_capture "${label}" "${output_dir}" "$@"
 	run_steady_frames "${output_dir}" "${frames_csv}" "$@"
-	if parity_full_terminal_set; then
+	if parity_can_summarise; then
 		python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" \
 			--frames "${frames_csv}" "${output_dir}/${label}-samples.csv" |
 			tee "${output_dir}/${label}-summary.txt"

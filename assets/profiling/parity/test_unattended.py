@@ -883,13 +883,13 @@ class CaptureSteadyTests(unittest.TestCase):
         self.assertEqual(list(self.root.glob("freminal-*-*")), [], "no raw output directory")
 
     def test_a_set_terminal_subset_is_refused_before_anything_runs(self) -> None:
-        for value in ("freminal wezterm", "freminal wezterm ghostty", "", "nonsense"):
+        for value in ("freminal wezterm", "freminal wezterm ghostty", "freminal freminal-base", "", "nonsense"):
             for args in ((), ("--unattended",)):
                 with self.subTest(value=value, args=args):
                     result = self.capture(*args, PARITY_TERMINALS=value)
                     self.assertEqual(result.returncode, 2, result.stderr + result.stdout)
                     self.assertIn("PARITY_TERMINALS is set", result.stderr)
-                    self.assertIn("paired three-terminal summary", result.stderr)
+                    self.assertIn("default three-terminal comparison", result.stderr)
                     self.assert_nothing_ran()
 
     def test_the_terminal_subset_is_refused_even_without_a_usable_session(self) -> None:

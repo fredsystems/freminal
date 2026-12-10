@@ -49,9 +49,9 @@
 #                        `none` records the GPU metric as unavailable)
 #   PARITY_EXPECTED_RENDERER  renderer substring (default: any-hardware)
 #   PARITY_ALLOW_GPU_UNAVAILABLE  see run-matrix.sh
-#   PARITY_TERMINALS     NOT accepted by the steady capture: its report is the
-#                        paired three-terminal summary, which a subset run does
-#                        not produce, so a set value (even an empty one) is
+#   PARITY_TERMINALS     NOT accepted by the steady capture: its report is defined
+#                        as the default three-terminal comparison (freminal,
+#                        wezterm, ghostty), so a set value (even an empty one) is
 #                        refused with exit status 2 before anything runs.
 #                        --prepare-only passes it to `run-matrix.sh preflight`,
 #                        which skips the peers it does not name and rejects a bad
@@ -210,21 +210,20 @@ parse_args() {
 	fi
 }
 
-# The steady capture's report is the paired three-terminal summary, and
-# run-matrix.sh writes none for a subset run, so a set PARITY_TERMINALS would
-# spend a whole matrix producing a report with no summary. Refuse it before any
-# preflight, build, prompt or window. The other modes never run a multi-terminal
-# command, so the variable cannot change what they measure: --prepare-only opens
-# no window and only passes it on to `run-matrix.sh preflight` (which skips the
-# peers it does not name and rejects a bad value), --frame-times runs under
-# PARITY_SCOPE=freminal-only, which leaves it unread, and --live-reading never
-# calls the runner.
+# The steady capture's report is defined as the default three-terminal comparison,
+# so a set PARITY_TERMINALS would spend a whole matrix measuring a different set
+# than the report describes. Refuse it before any preflight, build, prompt or
+# window. The other modes never run a multi-terminal command, so the variable
+# cannot change what they measure: --prepare-only opens no window and only passes
+# it on to `run-matrix.sh preflight` (which skips the peers it does not name and
+# rejects a bad value), --frame-times runs under PARITY_SCOPE=freminal-only, which
+# leaves it unread, and --live-reading never calls the runner.
 reject_terminal_subset() {
 	[[ ${MODE} == full && ${PASS} == steady && -v PARITY_TERMINALS ]] || return 0
 	printf '%s\n' \
 		"capture-steady.sh: PARITY_TERMINALS is set (${PARITY_TERMINALS@Q}), but the steady capture" \
-		'reports the paired three-terminal summary, which a subset run does not produce.' \
-		'Unset PARITY_TERMINALS, or run run-matrix.sh steady directly for a subset.' >&2
+		'reports the default three-terminal comparison (freminal, wezterm, ghostty).' \
+		'Unset PARITY_TERMINALS, or run run-matrix.sh steady directly for another set.' >&2
 	exit 2
 }
 

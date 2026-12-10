@@ -379,10 +379,10 @@ other hardware:
   `makeWrapper` script that execs `.freminal-wrapped`, so the mapped process
   executable is a sibling file. This is the rule the peers already use. A
   `FREMINAL_BIN` outside `/nix/store` keeps the exact-match check.
-- `PARITY_TERMINALS` is a space-separated subset of `freminal wezterm ghostty`
-  (default: all three) that limits `screen`, `steady`, `series`, `latency`,
-  `confirm`, `pointer-screen` and `collector-smoke` to those terminals; see
-  "Terminal subsets" below.
+- `PARITY_TERMINALS` is a space-separated subset of `freminal freminal-base
+  wezterm ghostty` (default: `freminal wezterm ghostty`) that limits `screen`,
+  `steady`, `series`, `latency`, `confirm`, `pointer-screen` and
+  `collector-smoke` to those terminals; see "Terminal subsets" below.
 
 The maintainer's laptop (a Ryzen AI 7 PRO 360 with a Radeon 880M iGPU, Hyprland,
 a 60 Hz `eDP-1` panel) is measured with the iGPU's address and the
@@ -411,19 +411,75 @@ and compare only captures taken in the same state.
 example `PARITY_TERMINALS=freminal` with `FREMINAL_BIN` pointing at an older build
 to measure that build alone. It is validated once, before any window or prompt:
 an unknown name, an empty value or a repeated name exits with status 2. The
-subset keeps the canonical order (Freminal, WezTerm, Ghostty), and the per-repeat
-rotation runs over the chosen terminals only; the announced window count and
-the `terminals=` line in `environment.txt` follow the subset. A peer the subset
-leaves out does not have to be installed: `preflight` and `collector-preflight`
-(which read the variable too, so they reject a bad value) do not require it, and
-`environment.txt` records it as `wezterm_bin=not-selected` or
-`ghostty_bin=not-selected` instead of its checksum and version. With the variable
-unset every command behaves exactly as before.
+subset keeps the canonical order (Freminal, Freminal base, WezTerm, Ghostty), and
+the per-repeat rotation runs over the chosen terminals only; the announced window
+count and the `terminals=` line in `environment.txt` follow the subset. A peer
+the subset leaves out does not have to be installed: `preflight` and
+`collector-preflight` (which read the variable too, so they reject a bad value)
+do not require it, and `environment.txt` records it as `wezterm_bin=not-selected`
+or `ghostty_bin=not-selected` instead of its checksum and version. With the
+variable unset every command behaves exactly as before.
 
-`summarize.py` pairs Freminal with both peers, so a subset run has no paired
-summary: the runner skips it, writes no `LABEL-summary.txt`, and prints the
+A set of two or more terminals, at least one of them a Freminal build, gets a
+paired summary (next section); a single terminal, or the two peers alone, has
+nothing to pair: the runner writes no `LABEL-summary.txt` and prints the
 `LABEL-samples.csv` (and, for `steady` and `series`, `LABEL-frames.csv`) to read
-instead. The `latency` summary does not need the full set and is still written.
+instead. The `latency` summary does not need a pair and is always written.
+
+#### A second Freminal build in the same run
+
+`freminal-base` is a fourth terminal: a second Freminal build measured in the same
+run and rotation as the first, so a build can be compared with the head by paired
+repeats instead of across two runs (`summarize.py` cannot pair samples from
+different runs). It is never in the default set; name it in `PARITY_TERMINALS`,
+and it sits right after `freminal` in the canonical order:
+
+```sh
+FREMINAL_BASE_BIN=/path/to/older/freminal \
+PARITY_TERMINALS='freminal freminal-base' \
+  assets/profiling/parity/run-matrix.sh series flood /tmp/parity-flood throughput
+```
+
+- It is launched exactly like `freminal`: the same isolated environment, the same
+  `RUST_LOG`, the same first-run state seed, the window class `freminal` and the
+  same executable-root rule (a Nix store binary is accepted anywhere under its
+  store root, anything else must match exactly). Runs are sequential and the
+  window wait matches the new window's own per-run config directory, so the two
+  builds' windows are never confused. Each build writes its logs to
+  `freminal.stdout.log` and `freminal.stderr.log` in its own run directory
+  (`raw/<workload>/repeat-N/freminal-base/`), which is where every log reader
+  looks.
+- `FREMINAL_BASE_BIN` is required when `freminal-base` is selected and must be an
+  executable file; otherwise the run exits with status 2 before any window or
+  prompt. `FREMINAL_BIN` (the head build) is still required as before.
+- It renders the same `freminal.toml` fixture as `freminal`.
+  `FREMINAL_BASE_CONFIG` optionally names a different template for it, for an old
+  build that rejects newer keys; the template goes through the same `@TOKEN@`
+  substitution and a missing file is rejected up front, with status 2.
+- `environment.txt` records `freminal_base_bin` and `freminal_base_bin_sha256`,
+  and `freminal_base_config=default` or the override's path with
+  `freminal_base_config_sha256`. When `freminal-base` is not selected it records
+  `freminal_base_bin=not-selected`.
+- Every step that checks a Freminal build (the renderer check, the GPU and grid
+  checks, the log parsing) treats `freminal-base` as a Freminal build. Three
+  passes are about the head build specifically and never run the second build:
+  `profile-smoke`, `frametimes` (and `capture-steady.sh --frame-times`), and the
+  build and instrumentation checks in `capture-steady.sh`.
+
+`summarize.py` summarises the terminals the samples contain (two or more, one of
+them a Freminal build) and requires every one of them to carry the same repeat IDs
+and the expected number of them. The default `freminal wezterm ghostty` set is
+reported as it always was: one worst-peer row per workload. Any other set also
+gets a `paired deltas` section after those rows, with one row per workload for
+each pair, `first - second` paired by repeat, with the usual median, interval and
+`material` flag:
+
+- `freminal` against `freminal-base`, when both are present;
+- each Freminal build present against each peer present, `freminal` first.
+
+With both Freminal builds and both peers the worst-peer row for `freminal` is
+kept too. The `--frames` medians table lists every present terminal in canonical
+order and widens its terminal column for `freminal-base`.
 
 ### Shell and environment
 
@@ -836,7 +892,8 @@ sample columns unchanged.
   short interval the split is coarse, and `task_clock` is the precise total.
 - **Frame pass.** One repeat per workload and terminal, launched with
   `WAYLAND_DEBUG=1` added to the isolated environment and nothing else changed,
-  with every terminal's stderr redirected to `<terminal>.stderr.log`. No
+  with every terminal's stderr redirected to `<terminal>.stderr.log` (both
+  Freminal builds write `freminal.stderr.log`, each in its own run directory). No
   `perf` or `sudo` collectors run, and the pass's CPU is not recorded:
   debug logging costs CPU. After the warm-up the runner records the log's byte
   size, sleeps the interval, records it again (workload liveness is asserted at
@@ -1126,14 +1183,14 @@ build and use a binary; recorded as such), `PARITY_GPU_PCI`,
 `PARITY_STEADY_DURATION`, `PARITY_STEADY_REPEATS` (for a shortened smoke run) and
 `TMPDIR`.
 
-`PARITY_TERMINALS` is **not** an override here: the steady capture's report is the
-paired three-terminal summary, which `run-matrix.sh` does not write for a subset
-run, so a set `PARITY_TERMINALS` (even an empty one) is refused with exit status 2
-before any preflight, build, prompt or window. `--prepare-only` passes it through to
+`PARITY_TERMINALS` is **not** an override here: the steady capture's report is
+defined as the default three-terminal comparison (freminal, wezterm, ghostty), so a
+set `PARITY_TERMINALS` (even an empty one) is refused with exit status 2 before any
+preflight, build, prompt or window. `--prepare-only` passes it through to
 `run-matrix.sh preflight`, which skips the peers it does not name and rejects a bad
 value; `--frame-times` (`PARITY_SCOPE=freminal-only`) leaves it unread, and
-`--live-reading` never calls the runner. For a subset run use `run-matrix.sh steady`
-directly.
+`--live-reading` never calls the runner. For any other set, including a second
+Freminal build, use `run-matrix.sh steady` directly.
 
 ### Unattended steady capture
 
@@ -1382,7 +1439,8 @@ WezTerm, Ghostty, `btop`, `htop` and `watch` binaries, the nixpkgs revision, the
 GPU PCI address, the grid mode and target, the Freminal `RUST_LOG` filter, and
 the expected renderer string. WezTerm and Ghostty stderr go to `wezterm.stderr.log` and
 `ghostty.stderr.log` beside each sample (Freminal's already went to
-`freminal.stderr.log`), so a terminal's own diagnostics are kept with the run.
+`freminal.stderr.log`; the second Freminal build's does too, in its own run
+directory), so a terminal's own diagnostics are kept with the run.
 
 Cleanup runs on every exit path: INT and TERM now exit after cleanup (they
 previously resumed the series), one failed kill does not stop the rest, and the
