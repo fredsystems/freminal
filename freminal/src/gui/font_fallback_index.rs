@@ -17,7 +17,10 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Instant;
 
+use arc_swap::ArcSwapOption;
 use conv2::ValueFrom;
 use fontdb::{Database, Source};
 
@@ -191,6 +194,103 @@ impl FallbackIndex {
     #[must_use]
     pub const fn face_count(&self) -> usize {
         self.faces.len()
+    }
+}
+
+/// Shared, lock-free access to a [`FallbackIndex`] that is built in the
+/// background.
+///
+/// Scanning every installed font's character map takes long enough that doing
+/// it on start-up would delay the first window, so it runs on its own thread
+/// and publishes the finished index with a single atomic store. Until then
+/// [`Self::get`] returns `None` and callers keep using their on-demand walk;
+/// readers never block and never see a partially built index.
+///
+/// The index lives only in memory for the life of the process and is never
+/// written to disk, so there is no cache to invalidate: a font installed
+/// while freminal is running is picked up the next time it starts. The build
+/// thread scans its own font database and shares nothing with any window's.
+#[derive(Debug, Clone)]
+pub struct FallbackIndexHandle {
+    slot: Arc<ArcSwapOption<FallbackIndex>>,
+}
+
+impl Default for FallbackIndexHandle {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl FallbackIndexHandle {
+    /// A handle that never becomes ready. For tests and benchmarks that need
+    /// the "index not built yet" behaviour without a background thread.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            slot: Arc::new(ArcSwapOption::empty()),
+        }
+    }
+
+    /// A handle that is already ready with `index`. For tests and benchmarks
+    /// that need a populated index without scanning the system fonts.
+    #[must_use]
+    pub fn ready(index: FallbackIndex) -> Self {
+        Self {
+            slot: Arc::new(ArcSwapOption::from_pointee(index)),
+        }
+    }
+
+    /// Start building an index of the system fonts on a background thread
+    /// and return the handle it will publish into.
+    ///
+    /// If the thread cannot be spawned the failure is logged and the handle
+    /// simply stays empty, which leaves callers on their on-demand walk.
+    #[must_use]
+    pub fn spawn_system_build() -> Self {
+        // The join handle is dropped on purpose: the thread is detached and
+        // reports its result only through the handle's slot.
+        let (handle, _detached) = Self::spawn_build_with(|| {
+            let mut db = Database::new();
+            db.load_system_fonts();
+            db
+        });
+        handle
+    }
+
+    /// Start a build whose font database comes from `load`, which runs on
+    /// the new thread. Returns the handle and the thread's join handle
+    /// (`None` if the thread could not be spawned) so a test can wait for
+    /// completion deterministically.
+    fn spawn_build_with(
+        load: impl FnOnce() -> Database + Send + 'static,
+    ) -> (Self, Option<JoinHandle<()>>) {
+        let handle = Self::empty();
+        let slot = Arc::clone(&handle.slot);
+
+        let spawned = std::thread::Builder::new()
+            .name("freminal-font-index".to_owned())
+            .spawn(move || {
+                let started = Instant::now();
+                let index = FallbackIndex::build(&load());
+                let faces = index.face_count();
+                slot.store(Some(Arc::new(index)));
+                tracing::info!(elapsed = ?started.elapsed(), faces, "built font fallback index");
+            });
+
+        match spawned {
+            Ok(join) => (handle, Some(join)),
+            Err(error) => {
+                tracing::warn!(%error, "could not start the font fallback index thread");
+                (handle, None)
+            }
+        }
+    }
+
+    /// The published index, or `None` while it is still being built (or if
+    /// it never will be).
+    #[must_use]
+    pub fn get(&self) -> Option<Arc<FallbackIndex>> {
+        self.slot.load_full()
     }
 }
 
@@ -492,5 +592,51 @@ mod tests {
         for cp in [0, 9, 21, 29, 31, 39, 51, MAX_CODEPOINT] {
             assert!(!face.covers(cp), "{cp} should not be covered");
         }
+    }
+
+    #[test]
+    fn empty_handle_stays_empty() {
+        let handle = FallbackIndexHandle::empty();
+        let clone = handle.clone();
+        assert!(handle.get().is_none());
+        assert!(clone.get().is_none());
+        assert!(FallbackIndexHandle::default().get().is_none());
+    }
+
+    #[test]
+    fn ready_handle_returns_the_index_to_every_clone() {
+        let (_dir, db, _paths) = database_from_files(&[("thai.ttf", THAI)]);
+        let handle = FallbackIndexHandle::ready(FallbackIndex::build(&db));
+        let clone = handle.clone();
+        let from_original = handle.get().expect("ready handle holds an index");
+        let from_clone = clone.get().expect("clones share the slot");
+        assert_eq!(from_original.face_count(), 1);
+        assert!(Arc::ptr_eq(&from_original, &from_clone));
+    }
+
+    #[test]
+    fn background_build_publishes_one_index_after_the_thread_finishes() {
+        let (dir, db, paths) =
+            database_from_files(&[("caskaydia.ttf", CASKAYDIA), ("thai.ttf", THAI)]);
+        // The thread owns the database; the temp dir must outlive it.
+        let (handle, join) = FallbackIndexHandle::spawn_build_with(move || db);
+        join.expect("thread spawned")
+            .join()
+            .expect("build thread did not panic");
+
+        let first = handle
+            .get()
+            .expect("index is published once the thread ends");
+        let second = handle.get().expect("index stays published");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "reads must return the one published index"
+        );
+        assert_eq!(first.face_count(), 2);
+        assert_eq!(
+            first.lookup('A').map(|l| &*l.path),
+            Some(paths[0].as_path())
+        );
+        drop(dir);
     }
 }

@@ -1337,6 +1337,9 @@ font-zoom stall found before the v0.13.1 tag.
     the walk.
 - **Tests:** an empty handle stays empty, a ready handle returns the index, and a build
   through a test database publishes once.
+- **Done (2026-12-10):** the handle and its three tests. Wiring it into app start-up and the
+  widget moved to the 164.3 commit, because `FontManager::set_fallback_index` is part of
+  164.3 and a stored handle nobody reads would be dead code.
 
 ### 164.3 — Use the index in `try_system_fallback`; bound the cache
 
