@@ -1364,6 +1364,14 @@ font-zoom stall found before the v0.13.1 tag.
   - without an index, the behaviour matches today's;
   - the cap clears;
   - the #608 tests stay green.
+- **Done (2026-12-10):** 6 tests, and the app wiring deferred from 164.2.
+  - The handle lives in `StartupState`, which is the `FreminalGui` constructor's
+    production-only source. `load` spawns the build; `Default` leaves it empty for tests.
+  - The handle reaches `FontManager` through a new parameter on
+    `FreminalTerminalWidget::new`.
+  - A new helper, `new_terminal_widget_or_exit`, avoids a `too_many_lines` allow.
+  - A failed read of the winning face is cached as a miss; the walk never runs once the
+    index is ready.
 
 ### 164.4 — Benchmark and before/after (quiet slot)
 

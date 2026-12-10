@@ -13,7 +13,7 @@ use tracing::{debug, error};
 use super::pane_spawn_site::PaneSpawnSite;
 use super::settings_dispatch::option_as_alt_for;
 use super::window::PerWindowState;
-use super::{FreminalGui, panes, renderer, rendering, tabs, terminal};
+use super::{FreminalGui, panes, renderer, rendering, tabs};
 
 /// Pre-allocated `(repaint_handle, window_post)` pair passed to
 /// `build_window_from_pending_layout` for the first window.  The first
@@ -806,11 +806,7 @@ impl FreminalGui {
             (rh, wp)
         };
 
-        let terminal_widget = terminal::FreminalTerminalWidget::new(ctx, &self.config)
-            .unwrap_or_else(|e| {
-                tracing::error!("fatal: failed to initialise terminal widget (font manager): {e}");
-                std::process::exit(1);
-            });
+        let terminal_widget = self.new_terminal_widget_or_exit(ctx);
         let (cell_w, cell_h) = terminal_widget.cell_size();
         let initial_size = Self::compute_initial_size(inner_size.0, inner_size.1, cell_w, cell_h);
 

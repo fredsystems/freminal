@@ -191,7 +191,7 @@ pub(super) fn gui_with_windows(
     let mut ids = PaneIdGenerator::new(0);
     let mut panes = Vec::new();
     for (n, &count) in (1_u64..).zip(tab_counts) {
-        let widget = FreminalTerminalWidget::new(&ctx, config)
+        let widget = FreminalTerminalWidget::new(&ctx, config, gui.fallback_index.clone())
             .unwrap_or_else(|e| panic!("terminal widget: {e}"));
         let (first, first_rx) = tab_with_input_rx(TabId::first(), ids.next_id());
         let mut window = FreminalGui::new_per_window_state(
@@ -333,8 +333,12 @@ impl ShowHarness {
         let mut config = Config::default();
         config.cursor.trail = false;
         let ctx = egui::Context::default();
-        let widget = FreminalTerminalWidget::new(&ctx, &config)
-            .unwrap_or_else(|e| panic!("terminal widget: {e}"));
+        let widget = FreminalTerminalWidget::new(
+            &ctx,
+            &config,
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .unwrap_or_else(|e| panic!("terminal widget: {e}"));
 
         let (cell_w, cell_h) = widget.cell_size();
         let (mut emulator, pty_write_rx) =

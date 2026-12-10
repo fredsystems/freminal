@@ -7,6 +7,7 @@
 
 use crate::gui::{
     folding::{RenderedRow, RowMap, compute_fold_ranges},
+    font_fallback_index::FallbackIndexHandle,
     fonts::{FontConfig, setup_font_files},
     icons::ChromeIcon,
     mouse::PreviousMouseState,
@@ -3156,6 +3157,7 @@ impl FreminalTerminalWidget {
     pub fn new(
         ctx: &Context,
         config: &Config,
+        fallback_index: FallbackIndexHandle,
     ) -> Result<Self, crate::gui::font_manager::FontManagerError> {
         let font_config = FontConfig {
             size: config.font.size,
@@ -3166,8 +3168,11 @@ impl FreminalTerminalWidget {
 
         let pixels_per_point = ctx.pixels_per_point();
 
+        let mut font_manager = FontManager::new(config, pixels_per_point)?;
+        font_manager.set_fallback_index(fallback_index);
+
         Ok(Self {
-            font_manager: FontManager::new(config, pixels_per_point)?,
+            font_manager,
             toggles: WidgetDisplayToggles {
                 ligatures: LigatureShaping::from_config(&config.font),
                 cursor_trail: config.cursor.trail,
@@ -5823,8 +5828,12 @@ mod visual_preview_tests {
 
     fn widget() -> FreminalTerminalWidget {
         let ctx = egui::Context::default();
-        FreminalTerminalWidget::new(&ctx, &Config::default())
-            .expect("widget construction must succeed with the bundled default font")
+        FreminalTerminalWidget::new(
+            &ctx,
+            &Config::default(),
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font")
     }
 
     #[test]
@@ -10537,8 +10546,12 @@ mod pane_cursor_focus_geometry_tests {
     #[test]
     fn unfocused_cursor_style_is_cached_at_construction_and_on_config_apply() {
         let ctx = egui::Context::default();
-        let mut widget = FreminalTerminalWidget::new(&ctx, &Config::default())
-            .expect("widget construction must succeed with the bundled default font");
+        let mut widget = FreminalTerminalWidget::new(
+            &ctx,
+            &Config::default(),
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
         assert_eq!(
             widget.unfocused_cursor_style,
             Config::default().cursor.unfocused_style,
@@ -10558,8 +10571,12 @@ mod pane_cursor_focus_geometry_tests {
         let ctx = egui::Context::default();
         let mut configured = Config::default();
         configured.keyboard.macos_option_as_alt = MacosOptionAsAlt::Left;
-        let mut widget = FreminalTerminalWidget::new(&ctx, &configured)
-            .expect("widget construction must succeed with the bundled default font");
+        let mut widget = FreminalTerminalWidget::new(
+            &ctx,
+            &configured,
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
         assert_eq!(
             widget.macos_option_as_alt,
             MacosOptionAsAlt::Left,

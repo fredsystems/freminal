@@ -507,10 +507,16 @@ struct FreminalGui {
     /// whether the session needs saving.  The thread also wakes the event loop
     /// via the repaint proxy so this is observed promptly even at idle.
     session_save_due: Arc<std::sync::atomic::AtomicBool>,
+
+    /// Coverage index of the installed fonts, built once on a background
+    /// thread when the app starts and handed to every terminal widget so each
+    /// window's font manager finds fallback faces without scanning files.
+    fallback_index: font_fallback_index::FallbackIndexHandle,
 }
 
-/// What [`FreminalGui`] starts from that production reads off the filesystem:
-/// the persisted app and window state and the layout library.
+/// What [`FreminalGui`] starts from that production reads off the filesystem
+/// or starts as a side effect: the persisted app and window state, the layout
+/// library, and the background build of the font fallback index.
 ///
 /// [`StartupState::load`] is the production source; tests inject
 /// [`StartupState::default`] (empty) through
@@ -524,6 +530,10 @@ struct StartupState {
     discovered_layouts: Vec<freminal_common::layout::LayoutSummary>,
     /// Layout files that failed to parse, as `(path, error)`.
     layout_errors: Vec<(std::path::PathBuf, String)>,
+    /// Coverage index of the installed fonts, shared with every window's
+    /// terminal widget. Empty by default, so construction under test starts
+    /// no thread and scans no fonts.
+    fallback_index: font_fallback_index::FallbackIndexHandle,
 }
 
 impl StartupState {
@@ -581,6 +591,7 @@ impl StartupState {
                 .unwrap_or_default(),
             discovered_layouts,
             layout_errors,
+            fallback_index: font_fallback_index::FallbackIndexHandle::spawn_system_build(),
         }
     }
 }
@@ -623,6 +634,7 @@ impl FreminalGui {
             window_state,
             discovered_layouts,
             layout_errors,
+            fallback_index,
         } = startup;
 
         // Push pending shader to the shared WindowPostRenderer.  The first
@@ -744,6 +756,7 @@ impl FreminalGui {
             fatal_error: None,
             last_session_fingerprint: None,
             session_save_due: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            fallback_index,
         };
 
         if !layout_errors.is_empty() {
