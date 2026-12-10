@@ -9535,7 +9535,8 @@ from 11,976 to 11,620 tests.
 
   The results are recorded here when they are run.
 
-  Status: not yet run (maintainer).
+  Status: run by the maintainer on 2026-12-10 on Wayland (Hyprland) against the integration
+  branch; no differences reported. macOS and Windows go with the Task 152 follow-up.
 
 **Done** (2026-12-07; written by the task lead after the documentation implementer was blocked
 twice by a provider filter). `KITTY_PROTOCOL_REFERENCE.md`: the keyboard section's opening,
