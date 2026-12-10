@@ -1473,11 +1473,27 @@ two-stage pattern as Task 163.
   - corpus growth, and the minimisation (`-merge`) at the end;
   - artifacts, logs and `fuzz/target` builds;
   - whatever else turns up.
-- Identify which alert fires (its rule and threshold) and whether its timing correlates with
-  a phase of the run, from the alert history if it is reachable read-only, otherwise from
-  the rule and the run timestamps.
-- **The answer to (b), in part:** which writes could move to `tmpfs`, be batched, or be
-  avoided. For each mitigation, give the memory it would cost on fredhub.
+- **Heat: the maintainer's observations (2026-12-10).**
+  - The drive-temperature warning usually arrives 30–45 minutes after fuzzing starts.
+  - The cause may not be disk writes at all: fredhub's case is poorly ventilated, and the
+    CPU at about 95 °C under the 8 fuzz workers may be heating the whole case, drives
+    included.
+  - So identify which alert fires (its rule and threshold). Then use the Prometheus
+    metrics for fredhub over the seven runs (read-only HTTP API queries; find the server
+    and metric names from the monitoring configuration in `~/GitHub/nixos`) to line up, per
+    run:
+    - CPU temperature and load;
+    - drive temperature;
+    - disk write rate;
+    - the run's phases (build, each target, minimisation).
+  - Conclude whether the drive heat follows CPU heat, disk writes, or both. Run no query
+    that writes or changes anything on the monitoring side.
+- **The answer to (b), in part:**
+  - whether the heat is driven by the CPU (worker count, session length, duty cycle) or by
+    the disk;
+  - independently of that, which writes could move to `tmpfs`, be batched, or be avoided.
+    Cutting unnecessary disk load is worth doing even if it is not the cause of the heat.
+    For each mitigation, give the memory it would cost on fredhub.
 - **Stop:** report. Any measurement on fredhub itself needs the maintainer's go-ahead.
 
 ### 165.3 — Coverage-gap audit against the v0.13.x surface (READ-ONLY)
