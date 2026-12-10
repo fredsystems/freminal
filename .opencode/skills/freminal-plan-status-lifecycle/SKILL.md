@@ -151,7 +151,9 @@ completed plan in `Documents/`.
   merged long ago). Reconcile it — but if reconciling reveals a task
   that was reverted or partially landed, stop and ask rather than
   guessing its true status.
-- A version's tasks are all `Complete` but the version was never
-  formally "released" / tagged. Marking the version-row `Complete` is
-  correct (it reflects task completion, not a release); flag the tagging
-  question to the maintainer separately.
+- A version's tasks are all `Complete`, its work is on `main`, but the
+  version was never formally "released" / tagged. Marking the
+  version-row `Complete` is correct (it reflects task completion, not a
+  release); flag the tagging question to the maintainer separately. A
+  version still on an integration branch stays `In progress` until that
+  branch merges to `main`, however many of its tasks are `Complete`.

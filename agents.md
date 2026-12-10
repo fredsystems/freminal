@@ -317,14 +317,19 @@ suppressions in freminal-common`. Combining multiple subtasks into
 
 - Create one with
   `git worktree add -b <branch> /home/fred/GitHub/freminal-<n> <base>`.
+- Once per clone, enable per-worktree config (the next command fails
+  without it): `git config extensions.worktreeConfig true`.
 - Point its hooks at the main checkout with an **absolute** path:
   `git -C <worktree> config --worktree core.hooksPath /home/fred/GitHub/freminal/.git/hooks`.
   The absolute path is mandatory -- the shared relative `.git/hooks`
   resolves from the worktree's own `.git` file, not the main checkout,
   and silently breaks there. Also link `.pre-commit-config.yaml` from
   the main checkout.
-- Run cargo through `nix develop <worktree> --command …`. An agent
-  shell's ambient `cargo` can be stale relative to the worktree's own
+- Run cargo from inside the worktree, through its dev shell:
+  `cd <worktree> && nix develop <worktree> --command …`. `nix develop`
+  keeps the caller's working directory, so run from the main checkout
+  it builds and tests the main checkout's code. An agent shell's
+  ambient `cargo` can be stale relative to the worktree's own
   `flake.lock`.
 - Never run prettier (or any formatter) over a whole plan document.
   The pre-commit hook excludes `.md` from prettier, so a whole-file
