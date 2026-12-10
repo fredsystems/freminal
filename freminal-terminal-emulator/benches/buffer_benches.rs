@@ -18,6 +18,8 @@
 //!   images (all through the byte path)
 //! - Sustained output at the default 10,000-row scrollback capacity
 //!   (`handle_incoming_data()` with every line feed evicting a row)
+//! - The flood pipeline: 4 KiB `seq` chunks through `handle_incoming_data()`
+//!   in batches of 64 and 1, each batch followed by one `build_snapshot()`
 //! - Sixel decoding (`parse_sixel()`) of a 400x300 image
 //! - Key-event encoding (`KeyEvent::encode`) over a representative key mix and
 //!   over a mix exercising every kitty-keyboard flag
@@ -1656,6 +1658,122 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// bench_flood_pipeline
+//
+// The PTY consumer thread drains up to `MAX_PTY_READ_BATCH` (64) received
+// chunks per wake, feeds each to `TerminalEmulator::handle_incoming_data`, and
+// then publishes ONE snapshot built by `build_snapshot()`. This group mirrors
+// that per-drain work on a 124x31 emulator (the matched-protocol grid) whose
+// scrollback is already at the default 10,000-row capacity, so every line
+// feed evicts a row, and measures the whole drain: the parse and buffer work
+// plus the snapshot build and its drop (the publish replaces, and so drops,
+// the previous snapshot).
+//
+// The input is a continuous `seq` stream (`1\r\n2\r\n...`, as a PTY delivers
+// it after ONLCR) cut into exactly 4,096-byte chunks, so lines straddle chunk
+// boundaries as they do for real PTY reads.
+//
+//   seq_batch64
+//     Timed: 64 chunks, each through `handle_incoming_data`, then one
+//     `build_snapshot()`. The full-drain case a flood produces.
+//
+//   seq_batch1
+//     Timed: 1 chunk through `handle_incoming_data`, then one
+//     `build_snapshot()`. The same drain at batch size one, so the snapshot
+//     build is amortised over 64x fewer bytes.
+//
+// Throughput is the bytes fed per iteration. Not covered: the channel hop
+// from the reader thread, the consumer wake, and the `ArcSwap` store itself
+// (the snapshot is dropped in place instead); none of those are reachable
+// from this crate.
+//
+// The chunks are precomputed as a ring and cycled, so no allocation happens
+// in the timed region and the numbers keep changing between iterations. One
+// emulator per id persists across iterations: the steady state at capacity,
+// as in `bench_sustained_output_at_capacity`. The pre-fill is past the
+// 10,031-row (`height + limit`) capacity, one warm-up snapshot is built (the
+// PTY thread has always published one already) and the setup reflow is
+// acknowledged, as the GUI does on its next frame. Capacity is asserted before
+// and after measurement.
+// ---------------------------------------------------------------
+fn bench_flood_pipeline(c: &mut Criterion) {
+    const WIDTH: usize = 124;
+    const HEIGHT: usize = 31;
+    const DEFAULT_LIMIT: usize = 10_000;
+    const FILL_LINES: usize = 10_100;
+    const CHUNK_BYTES: usize = 4096;
+    // A multiple of every batch size below, so a ring pass is a whole number
+    // of batches.
+    const RING_CHUNKS: usize = 256;
+
+    // Pre-fill payload: dense 80-column-ish lines as shell output would be.
+    let mut fill = Vec::with_capacity(FILL_LINES * 82);
+    for row in 0..FILL_LINES {
+        for col in 0..80 {
+            fill.push(b'a' + u8::try_from((row + col) % 26).unwrap());
+        }
+        fill.extend_from_slice(b"\r\n");
+    }
+
+    // A continuous `seq` stream, long enough for the ring, cut to whole chunks.
+    let mut stream = Vec::with_capacity(RING_CHUNKS * CHUNK_BYTES + 16);
+    let mut n: usize = 1;
+    while stream.len() < RING_CHUNKS * CHUNK_BYTES {
+        stream.extend_from_slice(n.to_string().as_bytes());
+        stream.extend_from_slice(b"\r\n");
+        n += 1;
+    }
+    let (whole_chunks, _) = stream.as_chunks::<CHUNK_BYTES>();
+    let ring = &whole_chunks[..RING_CHUNKS];
+
+    let build_at_capacity = || {
+        let mut emulator = TerminalEmulator::dummy_for_bench();
+        emulator.internal.set_win_size(WIDTH, HEIGHT, 8, 16);
+        emulator.handle_incoming_data(&fill);
+        // The PTY thread has published a snapshot before any flood starts.
+        let _ = emulator.build_snapshot();
+        settle_setup_reflow(&mut emulator);
+        emulator
+    };
+
+    let assert_at_capacity = |emulator: &TerminalEmulator| {
+        let buffer = emulator.internal.handler.buffer();
+        assert_eq!(buffer.scrollback_limit(), DEFAULT_LIMIT);
+        assert_eq!(
+            buffer.heap_bytes().total_rows,
+            HEIGHT + DEFAULT_LIMIT,
+            "emulator must sit exactly at the default scrollback capacity"
+        );
+    };
+
+    let mut group = c.benchmark_group("flood_pipeline");
+    for (id, chunks_per_batch) in [("seq_batch64", 64_usize), ("seq_batch1", 1_usize)] {
+        let mut emulator = build_at_capacity();
+        assert_at_capacity(&emulator);
+
+        group.throughput(Throughput::Bytes(
+            u64::try_from(chunks_per_batch * CHUNK_BYTES).unwrap(),
+        ));
+        let mut next = 0_usize;
+        group.bench_function(id, |b| {
+            b.iter(|| {
+                for _ in 0..chunks_per_batch {
+                    emulator.handle_incoming_data(&ring[next]);
+                    next = (next + 1) % RING_CHUNKS;
+                }
+                // Dropped inside the timed region, as the publish drops the
+                // previous snapshot.
+                std::hint::black_box(emulator.build_snapshot());
+            });
+        });
+
+        // Outside the timed spans: drains kept the emulator at capacity.
+        assert_at_capacity(&emulator);
+    }
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // bench_alt_screen_transition_e2e — end-to-end alternate-screen transition
 // cost, driven through the REAL parser and `build_snapshot()`.
 //
@@ -1929,6 +2047,7 @@ criterion_group!(
         bench_kitty_place,
         bench_insert_text_over_images,
         bench_sustained_output_at_capacity,
+        bench_flood_pipeline,
         bench_alt_screen_transition_e2e,
         bench_scrollback_memory_realworld,
 );
