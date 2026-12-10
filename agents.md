@@ -326,7 +326,7 @@ suppressions in freminal-common`. Combining multiple subtasks into
   and silently breaks there. Also link `.pre-commit-config.yaml` from
   the main checkout.
 - Run cargo from inside the worktree, through its dev shell:
-  `cd <worktree> && nix develop <worktree> --command …`. `nix develop`
+  `cd <worktree> && nix develop . --command …`. `nix develop`
   keeps the caller's working directory, so run from the main checkout
   it builds and tests the main checkout's code. An agent shell's
   ambient `cargo` can be stale relative to the worktree's own

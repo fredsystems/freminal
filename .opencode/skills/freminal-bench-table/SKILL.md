@@ -244,7 +244,9 @@ following the hard way:
   same commit do not; the cause is Criterion's baseline loading interacting with the bench
   binary's own allocation pattern, not production code (Task 156.13 gate). Run the binary with
   `--bench`, or Criterion runs it in test mode and reports no timings:
-  `CRITERION_HOME=<dir> target/release/deps/render_loop_bench-<hash> --bench render_terminal_text_bursty`.
+  `CRITERION_HOME="$(mktemp -d)" target/release/deps/render_loop_bench-<hash> --bench render_terminal_text_bursty`.
+  Use a fresh `CRITERION_HOME` for every run: with an earlier result in the directory, Criterion
+  prints a baseline comparison again. Compare the runs' own timings.
 - **`bench_idle_compaction_tick` / `bench_idle_compression_tick` are bimodal** on the maintainer's
   desktop — two stable clusters, not one noisy one. A single `cargo bench` comparison can land on
   either cluster on either side and report a swing that is only which cluster it hit. Gate these
