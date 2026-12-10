@@ -142,6 +142,10 @@ name = "chrome_cost_bench"
 
 [[bench]]
 harness = false
+name = "font_fallback_bench"
+
+[[bench]]
+harness = false
 name = "hidden_sizing_bench"
 
 [[bench]]

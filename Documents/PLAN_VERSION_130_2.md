@@ -1392,6 +1392,16 @@ font-zoom stall found before the v0.13.1 tag.
   - `index` must be at least 100× faster than `walk`;
   - if the real build exceeds 2 s on this laptop, stop for the maintainer (the `read-fonts`
     question).
+- **Ruling (2026-12-10):** the `walk` row reaches the fixture through
+  `#[doc(hidden)] pub FontManager::replace_font_database_for_bench`, as `window_bench`
+  and `dirty_bench` do. It is never called from production code.
+- **Code done (2026-12-10):** the five rows build, and the single-execution `-- --test` smoke
+  passes.
+  - The `fallback_lookup` rows use plane 16 PUA codepoints. CaskaydiaCove maps plane 15,
+    from U+F0001.
+  - They clear the caches through a scale-change `rebuild` before each run of at most
+    4000 resolutions.
+  - Still open: the quiet-slot before/after capture and the real system build time.
 
 ### 164.5 — End-to-end check (needs go-ahead)
 

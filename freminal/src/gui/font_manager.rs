@@ -1338,6 +1338,16 @@ impl FontManager {
         self.fallback_index = handle;
     }
 
+    /// Replace the font database the uncached walk searches.
+    ///
+    /// Exists only so benchmarks can measure fallback discovery against a
+    /// fixed set of fonts instead of whatever the host has installed. It is
+    /// not supported API and must not be called from production code.
+    #[doc(hidden)]
+    pub fn replace_font_database_for_bench(&mut self, db: Database) {
+        self.font_db = db;
+    }
+
     /// Replace the font database the uncached walk searches, so a test does
     /// not depend on the fonts installed on the machine running it.
     #[cfg(test)]
