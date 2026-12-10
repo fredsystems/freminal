@@ -82,6 +82,29 @@ the integration branch but not yet on `main`". If that distinction ever
 matters, record it in the Completion Tracking `Notes` column, not as a
 new status value.
 
+## Integration-branch versions: three documents, one merge event
+
+The v0.13.x point releases add two more documents that carry the same task
+status as `MASTER_PLAN.md`: the overview's task table in `PLAN_VERSION_130.md`
+and the activated version's own task table in its own
+`PLAN_VERSION_130_N.md`. When a task merges into the integration branch (for
+example `v0.13.1-conformance`), the orchestrator marks it `Complete` in all
+three, in the same change: MASTER_PLAN's Task Summary and Completion
+Tracking tables, the overview's task table, and the version plan's own task
+table. Missing one leaves the plan set contradicting itself about a task
+that, by the `main`-lag caveat above, is genuinely done.
+
+**The VERSION row is a different event and stays `In progress`.** Even once
+every task in a version reads `Complete` in all three documents, the Version
+Roadmap row in `MASTER_PLAN.md`, the Milestone row in `PLAN_VERSION_130.md`,
+and the `Status:` line at the top of the version's own plan document all
+stay `In progress` until the integration branch itself merges into `main`.
+That merge -- not the last member task's merge -- is the version's own
+completion event. Do not apply the merge-time rule's "flip the parent
+version's Status ... iff every task in that version is now `Complete`"
+literally to an integration-branch version: there, every task being
+`Complete` is necessary but not sufficient.
+
 ## Consistency check (run it on every MASTER_PLAN edit)
 
 Before finishing any edit to `MASTER_PLAN.md`, verify all three:
