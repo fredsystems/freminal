@@ -1151,20 +1151,83 @@ Added on 2026-12-09 from 156.C16.
   `flood_pipeline/seq_batch1` use only public APIs. The `before_163` capture is still
   open and waits for a quiet slot.
 
+### 163.2b — Runner: a second freminal build as a fourth terminal
+
+Added on 2026-12-10 by orchestrator ruling. With a freminal-only subset run, an old build
+could only be compared with the head across two separate runs, and `summarize.py` cannot
+pair samples from different runs. A fourth terminal puts both builds in one run, in one
+rotation, with paired repeats.
+
+- **Scope:**
+  - `assets/profiling/parity/run-matrix.sh`, `workloads.sh` and `summarize.py`;
+  - their tests under `assets/profiling/parity/`;
+  - `Documents/PROFILING.md`.
+- **What:**
+  - **The new terminal.** Add `freminal-base`. It is launched exactly like `freminal`: the
+    same isolated environment, RUST_LOG, first-run state seed, window class and
+    executable-root rule. Its binary comes from `FREMINAL_BASE_BIN`.
+  - **Selecting it.** `freminal-base` is valid in `PARITY_TERMINALS`, and its canonical
+    position is after `freminal`.
+    - The default set stays `freminal wezterm ghostty`, so behaviour without the variable
+      does not change.
+    - When `freminal-base` is selected, `FREMINAL_BASE_BIN` must be set and executable.
+      If it is not, the run is rejected with status 2 before any window or prompt.
+    - The selected set rotates per repeat in the same way as today.
+  - **Its fixture.** `freminal-base` renders the same `freminal.toml` fixture as `freminal`.
+    `FREMINAL_BASE_CONFIG` optionally names a different fixture template for it, for an old
+    build that rejects newer keys. That template goes through the same token substitution,
+    and a missing file is rejected up front.
+  - **Metadata.** `environment.txt` records:
+    - the base binary's path and sha256;
+    - the effective base fixture (the default, or the override path and its sha256).
+  - **Every per-terminal path that today special-cases `freminal`** treats `freminal-base`
+    as a freminal build, unless the path is about the head build specifically (record any
+    such case in the report). This covers renderer validation, log parsing, the GPU and
+    grid checks, `capture-steady.sh`'s expectations if it is affected, and the
+    per-terminal medians table order.
+  - **`summarize.py`: paired deltas for any pair of the selected terminals.**
+    - It accepts the set of terminals actually present.
+    - It requires every present terminal to carry the same repeat IDs, and the expected
+      number of them.
+    - It reports a paired median delta with its 95% interval for:
+      - `freminal` against `freminal-base`, when both are present;
+      - each freminal build present against each peer present.
+    - Output for the existing three-terminal set is unchanged byte for byte. This includes
+      the "worst peer" row.
+    - Pairs are added as further rows or sections.
+    - Once `summarize.py` can summarise any set of two or more terminals, the subset-run
+      skip from 163.1 is replaced by a summary of that set. A single-terminal set still
+      has no summary.
+- **Tests:**
+  - parsing and validation of `freminal-base`, including a missing or non-executable
+    `FREMINAL_BASE_BIN` and a missing `FREMINAL_BASE_CONFIG`;
+  - rotation with four terminals;
+  - its launch arguments and fixture selection (with stubs, no window);
+  - the metadata lines;
+  - `summarize.py`:
+    - the three-terminal output is unchanged (a golden test);
+    - a four-terminal set gives every required pair;
+    - a two-terminal set gives one pair;
+    - mismatched repeat IDs are rejected;
+  - the runner's existing tests stay green.
+- **Verification:** the runner's test command, plus `cargo xtask lint-markdown`.
+
 ### 163.3 — Laptop A/B against the peers (quiet slot, needs go-ahead)
 
 - **Scope:** no source change.
 - **What:**
   1. Build release binaries of `5a3e1a48` (the Task 125 merge) and the integration head.
   2. If the fixture `freminal.toml` contains keys the old build rejects, use that commit's
-     fixture for that build, and record the fact.
-  3. Run `run-matrix.sh confirm` on `throughput`, first for the head against WezTerm and
-     Ghostty, then for the old build alone through `PARITY_TERMINALS`, in the same session
-     and with the same CPU settings.
+     fixture for the old build through `FREMINAL_BASE_CONFIG`, and record the fact.
+  3. Run one `run-matrix.sh confirm` on `throughput` with all four terminals
+     (`PARITY_TERMINALS="freminal freminal-base wezterm ghostty"`). `FREMINAL_BIN` is the
+     head and `FREMINAL_BASE_BIN` is `5a3e1a48`. Hold the CPU settings fixed and record
+     them.
   4. Run the desktop guards as always, with lan-mouse and 1Password stopped.
 - **Deliverable:**
   - the confirmed gap against each peer on this machine (paired median delta and 95% CI);
-  - whether the old build is lower than the head.
+  - whether the old build is lower than the head (the paired `freminal` against
+    `freminal-base` delta and its 95% CI).
 - **Stop:** report. Three outcomes:
   - no material gap on this machine: the task goes to 163.8 and closes;
   - a gap that is not new: go to 163.4 without 163.5;
@@ -1247,6 +1310,9 @@ becomes a `163.CN` entry.
   - **Scope:** `workloads.sh` and `test_series.py`.
   - **Verification:** the runner suite, run repeatedly in parallel under load.
   - **Schedule:** Task 163, before 163.3.
+  - **Done (`208f6576`):** the loop's clock now goes through `parity_now_seconds`. A
+    deterministic regression test was added, and 20 suite runs under 5-way parallel load
+    all passed.
 - **163.C2 — `capture-steady.sh` and `PARITY_TERMINALS`.**
   - **Surface:** `capture-steady.sh` runs `run-matrix.sh steady` and expects its paired
     summary.
