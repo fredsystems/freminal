@@ -16,14 +16,17 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
 
-import test_unattended as base
-from frame_times import MANIFEST_COLUMNS
-from test_frame_times import line as frame_line
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import test_unattended as base  # noqa: E402
+from frame_times import MANIFEST_COLUMNS  # noqa: E402
+from test_frame_times import line as frame_line  # noqa: E402
 
 PARITY = base.PARITY
 BASH = base.BASH

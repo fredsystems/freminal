@@ -399,6 +399,12 @@ impl PtyOutputWake {
     /// Resolve `requested`. The echo state is recorded only when a PTY-output
     /// wake is being decided, so a change seen by a publish that decides no
     /// wake (a key echo, a child exit) is still seen by the next one.
+    ///
+    /// A publish whose build upgraded the request to `Requested` (a time-driven
+    /// change) arrives here as `Requested`, so it skips the echo update too. The
+    /// cost is at most one spurious wake at the next PTY-output publish, which
+    /// then reports an echo change that the upgraded wake already delivered; a
+    /// change is never lost.
     fn resolve(&self, requested: RepaintRequest, drained: DrainedOutput) -> RepaintRequest {
         if requested != RepaintRequest::PtyOutput {
             return requested;
@@ -4629,8 +4635,10 @@ mod tests {
     #[test]
     fn a_wake_upgraded_by_the_publish_survives_a_hidden_pane() {
         let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
-        emu.handle_incoming_data(b"\x1b[?2026hhello");
+        // Built before synchronized updates start, so the first publish below is
+        // the first build that sees them and starts their timeout clock.
         let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
+        emu.handle_incoming_data(b"\x1b[?2026hhello");
         let hidden_quiet = |published| {
             resolve_pty_output_wake(
                 published,
@@ -4640,7 +4648,8 @@ mod tests {
             )
         };
 
-        // Starts the clock: nothing has expired, so a hidden pane stays quiet.
+        // The first build in the suppressed-drawing mode starts the clock:
+        // nothing has expired yet, so a hidden pane stays quiet.
         let request =
             publish_then_resolve_wake(&mut emu, &arc_swap, RepaintRequest::PtyOutput, hidden_quiet);
         assert_eq!(request, RepaintRequest::NotRequested);

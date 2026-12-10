@@ -13266,6 +13266,22 @@ scheduled.
       root, as their docstrings say to. Make the imports independent of the working
       directory.
   - **Scheduled:** this task, before the final report.
+  - **Done (this commit).**
+    - **Ctrl-C test:** it restores `SIG_DFL` for SIGINT in the child. It passes with SIGINT
+      ignored and in 8 parallel runs.
+    - **`stop_runner`:** it TERMs the runner, then `pkill -P` its children. Behind the idle
+      inhibitor (unattended) it does that one level down. That case was found in lead
+      review: the runner's own foreground `sleep` had held its trap for up to a sample.
+      - `pkill -TERM -P` turned out to match nothing with this procps, so it is plain
+        `pkill -P`.
+      - The fixtures use an env shebang and `sleep 300`.
+      - The new unattended test times out against the previous `stop_runner`.
+    - **CAP_SYS_ADMIN:** bit 21 is exempt too, with a test.
+    - **Shared helper:** `close_dead_panes_and_record_visibility` is shared by `update()` and
+      the frameless pass; removing its sync fails the existing test.
+    - **Accepted gap:** the pre-loop and end-of-frame syncs inside `update()` stay untested,
+      because no harness runs `update()`.
+    - **Nits:** all fixed.
 
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 

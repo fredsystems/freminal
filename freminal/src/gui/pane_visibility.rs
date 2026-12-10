@@ -19,19 +19,31 @@
 //!
 //! - The consumer stores the new snapshot, and only then loads the visibility.
 //!   It reads `Hidden` only to skip the wake for plain output.
-//! - The GUI stores `Shown`, and only then loads the snapshot it draws. It does
-//!   so before the pane loop (after anything that can change the active tab
-//!   earlier in the frame), and again at the end of the frame for a tab
-//!   switched during it; a change at the end asks for a follow-up frame whose
-//!   load comes after the store.
+//! - The GUI stores `Shown`, and only then loads the snapshot it draws. It syncs
+//!   before the frame's first snapshot load (after the dead-pane poll, which can
+//!   close the active tab) and again immediately before the pane loop (after the
+//!   menu bar and tab bar, which can switch tabs). A tab switched later in the
+//!   frame, by a key action, a new tab or a layout load, is recorded by the sync
+//!   at the end of the frame, which asks for a follow-up frame whose load comes
+//!   after the store.
 //!
-//! Both variables are accessed with `SeqCst` (the snapshot cell's `store` and
-//! `load` are `SeqCst` too), so they sit in one total order. If the consumer's
-//! load reads `Hidden`, the GUI's `Shown` store comes after that load, so the
-//! consumer's snapshot store came before the GUI's snapshot load and the GUI
-//! sees the new snapshot. Otherwise the consumer reads `Shown` and wakes. With
-//! weaker orderings both sides could miss the other's write and the frame would
-//! draw the old snapshot with no wake pending.
+//!   The force-close dialog's tab close also runs after the pre-loop sync. That is
+//!   safe: the frame's pane layout was taken earlier, so the pane loop still
+//!   draws the previous tab's panes, and the end-of-frame sync and follow-up
+//!   cover the tab it reveals.
+//!
+//! Both variables are accessed with `SeqCst`, so they sit in one total order. The
+//! snapshot cell is an `ArcSwap` with the default strategy, and arc-swap documents
+//! under "Atomic orderings" that each concurrently callable operation on it
+//! contains at least one `SeqCst` read-write operation, so operations on different
+//! instances have a defined global order. (In the 1.9.x implementation `store` is
+//! a `SeqCst` swap and `load` reads the pointer with `SeqCst`; the handshake relies
+//! on the documented guarantee, not on those details.) If the consumer's load
+//! reads `Hidden`, the GUI's `Shown` store comes after that load, so the
+//! consumer's snapshot store came before the GUI's snapshot load and the GUI sees
+//! the new snapshot. Otherwise the consumer reads `Shown` and wakes. With weaker
+//! orderings both sides could miss the other's write and the frame would draw the
+//! old snapshot with no wake pending.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};

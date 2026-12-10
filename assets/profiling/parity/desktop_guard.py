@@ -46,9 +46,11 @@ Three checks, run before every window:
   guard never stops or starts anything. PARITY_ALLOW_INPUT_SHARING=1 accepts the
   risk and turns the refusal into a warning.
 
-``fd-headroom`` is skipped, with a warning, when the process is root or holds
-CAP_SYS_RESOURCE (bit 24 of CapEff in /proc/self/status): the kernel does not
-enforce the in-flight limit on either, so the bisect would read 0 and pass.
+``fd-headroom`` is skipped, with a warning, when the process holds CAP_SYS_RESOURCE
+(bit 24 of CapEff in /proc/self/status) or CAP_SYS_ADMIN (bit 21): the kernel's
+in-flight check (``too_many_unix_fds``) is capability-based and exempts a process
+with either, so the bisect would read 0 and pass. Running as root is treated the
+same, as a proxy for holding both.
 
 Usage::
 
@@ -315,7 +317,8 @@ def find_stuck_readers(rows: list[SocketRow], max_queue: int, allow: frozenset[s
         elif who and all(name.casefold() in allowed for name in who):
             reports.warnings.append(f"allowed ({', '.join(who)}): {message}")
             return
-        elif kind == "x11":
+        elif kind == "x11" and who:
+            # With no visible owner there is no name for the allowance to match.
             text = f"{message} ({X11_ALLOWANCE})"
         else:
             text = message
@@ -499,9 +502,11 @@ def _report(reports: StuckReports) -> list[str]:
     return reports.problems
 
 
-# Bit of the effective capability set that exempts a process from the kernel's
-# in-flight descriptor check (CAP_SYS_RESOURCE, like root).
+# Bits of the effective capability set that exempt a process from the kernel's
+# in-flight descriptor check: `too_many_unix_fds` returns early for
+# `capable(CAP_SYS_RESOURCE) || capable(CAP_SYS_ADMIN)`.
 CAP_SYS_RESOURCE_BIT = 24
+CAP_SYS_ADMIN_BIT = 21
 
 
 def effective_capabilities(status_text: str) -> int | None:
@@ -518,14 +523,18 @@ def effective_capabilities(status_text: str) -> int | None:
 def fd_limit_exemption(euid: int, status_text: str) -> str | None:
     """Why the kernel would not enforce the in-flight limit on this process, if so.
 
-    Root and any process holding CAP_SYS_RESOURCE are exempt, so the bisect would
-    read 0 and pass whatever the real count is.
+    The kernel exempts a process by capability (CAP_SYS_RESOURCE or CAP_SYS_ADMIN),
+    not by uid; root is checked first as a proxy for holding both. An exempt process
+    makes the bisect read 0 and pass whatever the real count is.
     """
     if euid == 0:
         return "running as root"
     capabilities = effective_capabilities(status_text)
-    if capabilities is not None and capabilities >> CAP_SYS_RESOURCE_BIT & 1:
-        return "running with CAP_SYS_RESOURCE"
+    if capabilities is not None:
+        if capabilities >> CAP_SYS_RESOURCE_BIT & 1:
+            return "running with CAP_SYS_RESOURCE"
+        if capabilities >> CAP_SYS_ADMIN_BIT & 1:
+            return "running with CAP_SYS_ADMIN"
     return None
 
 

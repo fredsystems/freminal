@@ -141,7 +141,8 @@ class FdLimitExemptionTests(unittest.TestCase):
     # CapEff as /proc/self/status prints it: bit 24 set, then a mask without it.
     WITH_CAP = "Name:\tpython3\nCapPrm:\t0000000001000000\nCapEff:\t0000000001000000\nCapBnd:\t000001ffffffffff\n"
     WITHOUT_CAP = "Name:\tpython3\nCapEff:\t0000000000000000\n"
-    OTHER_CAPS = "CapEff:\t000001fffeffffff\n"  # everything but bit 24
+    ONLY_SYS_ADMIN = "CapEff:\t0000000000200000\n"  # bit 21
+    OTHER_CAPS = "CapEff:\t000001fffedfffff\n"  # every capability but bits 21 and 24
 
     def test_the_effective_mask_is_read_from_the_status_text(self) -> None:
         self.assertEqual(dg.effective_capabilities(self.WITH_CAP), 1 << 24)
@@ -151,6 +152,7 @@ class FdLimitExemptionTests(unittest.TestCase):
 
     def test_cap_sys_resource_is_detected_by_bit_24_only(self) -> None:
         self.assertEqual(dg.fd_limit_exemption(1000, self.WITH_CAP), "running with CAP_SYS_RESOURCE")
+        self.assertEqual(dg.fd_limit_exemption(1000, self.ONLY_SYS_ADMIN), "running with CAP_SYS_ADMIN")
         self.assertIsNone(dg.fd_limit_exemption(1000, self.WITHOUT_CAP))
         self.assertIsNone(dg.fd_limit_exemption(1000, self.OTHER_CAPS))
         self.assertIsNone(dg.fd_limit_exemption(1000, ""), "an unreadable status is not an exemption")
@@ -162,6 +164,7 @@ class FdLimitExemptionTests(unittest.TestCase):
         for euid, status, reason in (
             (0, self.WITHOUT_CAP, "running as root"),
             (1000, self.WITH_CAP, "running with CAP_SYS_RESOURCE"),
+            (1000, self.ONLY_SYS_ADMIN, "running with CAP_SYS_ADMIN"),
         ):
             with self.subTest(reason=reason):
                 stderr = io.StringIO()
@@ -280,6 +283,17 @@ class StuckReaderTests(unittest.TestCase):
     def test_a_socket_with_a_visible_owner_gets_no_threshold_note(self) -> None:
         reports = self.find(row(recv=90_000, local_inode=5, procs=(("lan-mouse", 4242),)))
         self.assertNotIn("No process name is visible", reports.problems[0])
+
+    def test_an_ownerless_x11_queue_offers_no_allowance_it_cannot_honour(self) -> None:
+        reports = self.find(row(recv=90_000, local="/tmp/.X11-unix/X0", local_inode=5), allow=("steam",))
+        (problem,) = reports.problems
+        self.assertNotIn("accepts it", problem)
+        self.assertNotIn("PARITY_STUCK_READER_ALLOW=<name>", problem)
+        self.assertIn("the only way past this refusal is raising PARITY_MAX_STUCK_QUEUE_BYTES", problem)
+
+    def test_an_x11_queue_with_an_owner_still_offers_the_allowance(self) -> None:
+        reports = self.find(*self.XWAYLAND_TO_1PASSWORD)
+        self.assertIn("PARITY_STUCK_READER_ALLOW=<name> accepts it", reports.problems[0])
 
     def test_a_large_send_q_on_an_ordinary_process_is_not_the_display_server_check(self) -> None:
         self.assertEqual(self.find(row(send=500_000, local_inode=5, procs=(("brave", 6666),))).problems, [])

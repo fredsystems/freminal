@@ -15,6 +15,7 @@ use freminal_common::send_or_log;
 use freminal_common::term_name::{TermName, TermPlatform};
 use freminal_notify::PlainSink;
 use freminal_terminal_emulator::io::InputEvent;
+use freminal_terminal_emulator::recording::RecordingSwap;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::{GlContextState, WindowId};
 use tracing::{debug, error, trace, warn};
@@ -62,6 +63,28 @@ use super::{FreminalGui, PaneBorderDrag};
 
 #[doc(hidden)]
 pub mod window_bench;
+
+/// Close the window's dead panes, and when the window survives record which of
+/// its panes are in the shown tab.
+///
+/// Closing the active tab makes a hidden tab the shown one. A hidden pane's
+/// consumer may have published without a wake, so its pane is marked `Shown`
+/// before any snapshot is loaded for drawing: either the consumer now wakes the
+/// window, or the load sees what it published (see `pane_visibility`). A
+/// revealed pane also owes the window a follow-up frame. The frame and the
+/// frameless pass both run this, so they cannot disagree about it. A tab
+/// switched later in a frame is covered by the syncs before the pane loop and at
+/// the end of the frame.
+fn close_dead_panes_and_record_visibility(
+    win: &mut PerWindowState,
+    recording_swap: &RecordingSwap,
+) -> DeadPaneOutcome {
+    let outcome = process_dead_panes(win, recording_swap);
+    if outcome == DeadPaneOutcome::Continue {
+        pane_visibility::sync_and_owe_follow_up(&win.tabs, &mut win.follow_up);
+    }
+    outcome
+}
 
 /// A window's focus and minimized state for a pass that has no frame to read
 /// them from.
@@ -2203,7 +2226,11 @@ impl freminal_windowing::App for FreminalGui {
         // itself close the window, so a `CloseWindow` outcome means the
         // caller must perform the reinsert-and-close dance that the
         // original inline code did directly.
-        match process_dead_panes(&mut win, &self.recording_swap) {
+        //
+        // Closing the active tab reveals a hidden one, so the same helper records
+        // which panes are shown before any snapshot is loaded for drawing (see
+        // `close_dead_panes_and_record_visibility`).
+        match close_dead_panes_and_record_visibility(&mut win, &self.recording_swap) {
             DeadPaneOutcome::Continue => {}
             DeadPaneOutcome::CloseWindow => {
                 // Reinserts without draining `win.lifecycle_requests`.
@@ -2219,15 +2246,6 @@ impl freminal_windowing::App for FreminalGui {
                 return;
             }
         }
-
-        // Record which panes are in the shown tab before any snapshot is
-        // loaded for drawing. Closing the active tab above can reveal a tab that
-        // was hidden, and a hidden pane's consumer may have published without a
-        // wake; storing `Shown` first means either it wakes now or the load
-        // below sees what it published (see `pane_visibility`). A tab switched
-        // after this point is covered by the sync before the pane loop, or by
-        // the one at the end of the frame.
-        pane_visibility::sync_and_owe_follow_up(&win.tabs, &mut win.follow_up);
 
         // Load the latest snapshot from the PTY thread — no lock, single atomic load.
         let (snap, pane_scroll_offset) = {
@@ -5165,13 +5183,8 @@ impl FreminalGui {
             || system_notifications(self),
         );
 
-        let outcome = process_dead_panes(&mut win, &self.recording_swap);
+        let outcome = close_dead_panes_and_record_visibility(&mut win, &self.recording_swap);
         if outcome == DeadPaneOutcome::Continue {
-            // Closing the active tab makes another one the shown tab. Record
-            // it, so the panes it reveals wake the window for their output
-            // again and the frame that finally draws it is owed.
-            pane_visibility::sync_and_owe_follow_up(&win.tabs, &mut win.follow_up);
-
             if let Some(facts) = win.last_viewport_facts.as_mut() {
                 let (cell_w, cell_h) = win.terminal_widget.cell_size();
                 let (events, effects) = drain_window_commands_without_frame(

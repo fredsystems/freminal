@@ -581,11 +581,12 @@ anything itself. Three checks:
   printing the count, the 1024 limit desktop applications run with, and how to find
   the holder: `ss -xpn` for a socket with a large queue, or one process with
   hundreds of sockets.
-  The kernel does not enforce the limit on root or on a process holding
-  `CAP_SYS_RESOURCE` (bit 24 of `CapEff` in `/proc/self/status`), where the probe
-  would read 0 and pass whatever the real count is; the check warns and skips
-  itself in either case. `--max` and `--max-queue` must be at least 1, like the
-  environment variables.
+  The kernel's in-flight check (`too_many_unix_fds`) exempts by capability, not
+  by uid: a process holding `CAP_SYS_RESOURCE` (bit 24 of `CapEff` in
+  `/proc/self/status`) or `CAP_SYS_ADMIN` (bit 21) is not subject to it, and the
+  probe would read 0 and pass whatever the real count is. The check warns and
+  skips itself for either capability, and for uid 0 as a proxy for holding both. `--max` and `--max-queue` must be at least
+  1, like the environment variables.
 - **Stuck readers.** From `ss -xpn`: a stream socket owned by a display server
   whose Send-Q exceeds `PARITY_MAX_STUCK_QUEUE_BYTES` (default 65536) means the
   compositor or X server cannot deliver to its peer, which is named by resolving
@@ -606,8 +607,9 @@ anything itself. Three checks:
   before the fd-headroom check stopped it.) The refusal says so. A queue on a
   socket whose owner `ss -p` cannot resolve (another user's daemon) has no name
   for the allowance to match, so it always refuses; the refusal says that the only
-  way past it is raising `PARITY_MAX_STUCK_QUEUE_BYTES`. A missing `ss` refuses
-  rather than assuming health.
+  way past it is raising `PARITY_MAX_STUCK_QUEUE_BYTES`, and an ownerless X11 queue
+  does not offer the allowance either. A missing `ss` refuses rather than assuming
+  health.
 - **Input sharing.** A running `lan-mouse`, `input-leap`/`input-leaps`/
   `input-leapc`, `barrier`/`barriers`/`barrierc`, `deskflow` (`-server`, `-client`,
   `-core`), `synergy` (`s`, `c`, `-core`) or `waynergy`, found by executable

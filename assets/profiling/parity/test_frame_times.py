@@ -9,13 +9,16 @@ Run with: python3 -m unittest assets/profiling/parity/test_frame_times.py
 from __future__ import annotations
 
 import io
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-import frame_times
-from frame_times import Frame
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import frame_times  # noqa: E402
+from frame_times import Frame  # noqa: E402
 
 ESC = "\x1b"
 

@@ -1221,12 +1221,38 @@ stop_runner() {
 	fi
 	# Before the runner wrote its pid there is only the job itself.
 	: "${pid:=${job}}"
-	# Behind an idle inhibitor the recorded process is the wrapper, which may
-	# not pass the signal on, so its children are asked to stop as well.
-	if [[ $(cat "/proc/${pid}/comm" 2>/dev/null) != run-matrix.sh ]]; then
-		pkill -TERM -P "${pid}" 2>/dev/null
+	# Stop the runner, then the foreground command it is waiting on. The runner
+	# is a bash script that is usually in a long foreground `sleep` (a sample),
+	# and bash holds a trap until the foreground command ends, so TERM alone
+	# would leave `wait` blocked for up to the length of the sample. Ending that
+	# command lets the pending trap run at once, which is why the order matters:
+	# with the command ended first, the runner would start its next sleep before
+	# the TERM arrived.
+	if [[ ${ATTENDANCE} == unattended && ${#INHIBIT_CMD[@]} -gt 0 ]]; then
+		# The recorded process is the idle inhibitor, which runs the real runner
+		# as its child and does not pass a TERM on. The same two steps apply one
+		# level down: the runner, then the command it is sitting in. The
+		# children are listed first because they are reparented once the
+		# inhibitor exits. Before the runner has started there is nothing below
+		# the inhibitor, so it is stopped itself.
+		local -a runners=()
+		mapfile -t runners < <(pgrep -P "${pid}")
+		if [[ ${#runners[@]} -eq 0 ]]; then
+			kill -TERM "${pid}" 2>/dev/null
+		fi
+		local runner_pid
+		for runner_pid in "${runners[@]}"; do
+			kill -TERM "${runner_pid}" 2>/dev/null
+			# (`pkill` sends TERM by default; the `-TERM` spelling is not
+			# accepted by every procps.)
+			pkill -P "${runner_pid}" 2>/dev/null
+		done
+	else
+		# The recorded process is the runner itself (or, before it has written
+		# its pid, the plain subshell that stands in for it).
+		kill -TERM "${pid}" 2>/dev/null
+		pkill -P "${pid}" 2>/dev/null
 	fi
-	kill -TERM "${pid}" 2>/dev/null
 	wait "${job}" 2>/dev/null
 }
 

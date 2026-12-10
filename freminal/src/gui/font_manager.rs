@@ -147,8 +147,9 @@ type GlyphCache = HashMap<(char, GlyphStyle), (FaceId, u16), GlyphHashState>;
 /// bucket count a power of two, so holding 65 536 entries takes 131 072
 /// buckets: 131 072 times 33 bytes, about 4.1 MiB. A real session resolves a
 /// few hundred distinct glyphs, and even a CJK-heavy one stays near 20 000
-/// codepoints times the one or two styles it uses, so it never reaches the cap. Reaching it means output that is
-/// enumerating glyphs, and clearing then costs only re-resolution.
+/// codepoints times the one or two styles it uses, so it never reaches the
+/// cap. Reaching it means output that is enumerating glyphs, and clearing then
+/// costs only re-resolution.
 const GLYPH_CACHE_CAP: usize = 65_536;
 
 /// Errors that can occur when constructing or rebuilding a [`FontManager`].
