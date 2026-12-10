@@ -12789,6 +12789,19 @@ the preparation.
 A `reviewer` pass over the whole branch diff against this section. Every finding is fixed or
 scheduled.
 
+**Done (2026-12-09).** Two reviewer passes:
+
+- **First pass, over the whole branch:**
+  - R1 (blocking) became 156.C18.
+  - R2 and R10 were fixed in the plan.
+  - R3 and R11 became 156.C19.
+  - R4-R6, R13 and R14 became 156.C20.
+  - R7-R9 and R12 became 156.C21.
+- **Second pass, over the fixes:** no blocking findings. Four should-fix and eight nits
+  became 156.C22.
+
+Every entry is fixed, and C18-C22 are each gated.
+
 ### Cleanup entries (Task 156)
 
 - **156.C1 — `nix build .#freminal` fails in its check phase.** Surface: 156.2 (building the
@@ -13266,7 +13279,7 @@ scheduled.
       root, as their docstrings say to. Make the imports independent of the working
       directory.
   - **Scheduled:** this task, before the final report.
-  - **Done (this commit).**
+  - **Done (`e6b547e0`).**
     - **Ctrl-C test:** it restores `SIG_DFL` for SIGINT in the child. It passes with SIGINT
       ignored and in 8 parallel runs.
     - **`stop_runner`:** it TERMs the runner, then `pkill -P` its children. Behind the idle
@@ -13282,6 +13295,8 @@ scheduled.
     - **Accepted gap:** the pre-loop and end-of-frame syncs inside `update()` stay untested,
       because no harness runs `update()`.
     - **Nits:** all fixed.
+    - **Gate (quiet):** every render-loop and `hidden_sizing` row is within 5% of
+      `before_156p2`.
 
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 
