@@ -108,6 +108,12 @@
       "matchPackageNames": ["unicode-segmentation", "unicode-width"]
     },
     {
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["unicode-segmentation"],
+      "description": "unicode-segmentation is held below 1.14 because its Unicode version must equal freminal's width tables, which follow the Unicode version kitty's text-sizing spec names (17); 1.14 moves to Unicode 18. Raise it together with the tables (cargo xtask unicode-tables) once kitty's spec moves.",
+      "allowedVersions": "<1.14"
+    },
+    {
       "groupName": "windows platform apis",
       "matchManagers": ["cargo"],
       "matchPackageNames": ["winapi", "winreg", "shared_library"]
