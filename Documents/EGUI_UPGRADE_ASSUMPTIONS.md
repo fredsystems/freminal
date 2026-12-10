@@ -37,10 +37,14 @@ To contain that risk:
   disabled (`open-pull-requests-limit: 0`).
 - **Before bumping any crate in the egui stack, walk every row of the table
   below** against the new version's source, and run the pixel-level
-  verification: the two offscreen GL pixel harnesses (the renderer's
-  `pixel_harness` tests in `freminal`, and the egui-level `paint_frame`
-  harness, `freminal-windowing/src/frame_paint_harness.rs`, behind the
-  `gl-offscreen` feature), plus a manual visual smoke of every scenario in
+  verification: the two offscreen GL pixel harnesses, run in the `gl-pixel`
+  dev shell as
+  `FREMINAL_REQUIRE_GL=1 xvfb-run -a cargo test -p freminal --features gl-pixel pixel_harness`
+  (the renderer) and
+  `FREMINAL_REQUIRE_GL=1 xvfb-run -a cargo test -p freminal-windowing --features gl-offscreen`
+  (the egui-level `paint_frame` harness,
+  `freminal-windowing/src/frame_paint_harness.rs`); without
+  `FREMINAL_REQUIRE_GL=1` they skip silently when no GL context exists. Plus a manual visual smoke of every scenario in
   the "Symptom if broken" column that they do not paint (open overlays left
   idle, an OS dark/light switch, a DPI/scale-factor change).
 
@@ -538,6 +542,16 @@ Behaviour changes outside the table, checked against freminal:
   refresh rate itself (`freminal-windowing/src/monitor_size.rs`).
 - egui-winit now resends the IME cursor area only when it changed or the IME
   may have lost it (focus gained, `Ime::Enabled`, IME re-allowed).
+- `Primitive::Clear` sets `glClearColor` and a scissor that
+  `prepare_painting` does not reset (an A1 nuance). Only `EmbeddedView` emits
+  `Shape::Clear`; freminal uses no embedded views and emits none.
+- New delayed hover-highlight animations (panel and window resize lines,
+  scroll areas) call `request_repaint_after_secs`: another egui-internal
+  writer of the shared `repaint_delay` beside those A10 names.
+- Debug builds record every `Id` source in a global map
+  (`id_source::end_pass`); release builds are unaffected.
+- `UiBuilder::sizing_pass` is no longer OR-ed with the parent's value; a child
+  inherits it only when the builder leaves it unset.
 
 Absorbed alongside, as ordinary compile-time API changes: `ColorImage`'s
 fields became private behind accessors, `size` became `resolution` on
@@ -551,8 +565,9 @@ Pixel verification: both offscreen harnesses pass under `FREMINAL_REQUIRE_GL=1`
 in the `gl-pixel` dev shell with `xvfb-run` (the `freminal` `pixel_harness`
 tests, and `freminal-windowing` with `gl-offscreen`). The manual smoke of the
 scenarios the harnesses do not paint (overlays left idle, an OS theme switch,
-a scale-factor change, multi-pane with a post-process shader) was left to the
-maintainer's review of the bump.
+a scale-factor change, multi-pane with a post-process shader) is still
+outstanding: this lane could not open windows, so the maintainer runs it
+before the bump merges.
 
 ### 0.36.2 → 0.37.0
 

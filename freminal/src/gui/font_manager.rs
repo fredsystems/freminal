@@ -355,7 +355,8 @@ impl LoadedFace {
 /// instance). The cheap borrowing view, `harfrust::ShaperFont`, is rebuilt from
 /// it on every shape call ([`FontManager::shape_cached`]); building it reuses
 /// the font's cached layout data and allocates nothing of consequence. `Font`
-/// owns its bytes, so no self-referential storage is needed to cache it.
+/// holds a shared owner of the face's bytes (see [`harfrust_font`]) and has no
+/// lifetime, so no self-referential storage is needed to cache it.
 struct CachedShaper {
     /// The expensive, reusable per-face font and shaping data.
     font: harfrust::Font,
@@ -923,8 +924,13 @@ impl FontManager {
         let options = harfrust::ShapeOptions::new()
             .plan(Some(&plan))
             .features(features);
-        harfrust::shape(&shaper_font, &mut buffer, options).ok()?;
-        Some(buffer)
+        match harfrust::shape(&shaper_font, &mut buffer, options) {
+            Ok(()) => Some(buffer),
+            Err(error) => {
+                tracing::warn!(?face_id, %error, "harfrust rejected the cached shape plan");
+                None
+            }
+        }
     }
 
     /// Drop every cached shaper, shape plan and units-per-em value whose
@@ -964,7 +970,7 @@ impl FontManager {
         Some(CachedShaper { font })
     }
 
-    /// Number of shaper-data entries currently cached in [`Self::shaper_cache`].
+    /// Number of per-face font entries currently cached in [`Self::shaper_cache`].
     ///
     /// Test-only: exposes cache population without leaking internals into
     /// the production API.

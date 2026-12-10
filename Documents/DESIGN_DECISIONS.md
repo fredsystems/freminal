@@ -2587,8 +2587,8 @@ allowed. Every duplicate crate version is **transitive** and cannot be fixed by
 changing one of our direct dependencies: they are dominated by the exact-pinned
 egui 0.38 / winit 0.30 windowing stack (objc2 0.5/0.6, smithay-client-toolkit
 0.19/0.20, calloop, rustix 0.38/1, windows-sys 0.52-0.61), plus `thiserror` 1
-via `conv2`, `skrifa` / `read-fonts` via `swash`, and `windows-sys` 0.101 via clap's
-`anstyle` crates. A lint that can only be satisfied
+via `conv2`, `skrifa` / `read-fonts` via `swash`, and `windows-sys` 0.101 via `polling`,
+`async-signal`, `dirs-sys`, `os_pipe` and clap's `anstyle` crates. A lint that can only be satisfied
 by moving that stack would be permanently red or permanently suppressed.
 Duplicate tracking therefore moved to `deny.toml` (`[bans] multiple-versions =
 "warn"`), where `cargo deny check` lists them without failing the build.

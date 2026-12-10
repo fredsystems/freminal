@@ -54,11 +54,13 @@ runtime.
    headless-verifiable subset (callback ordering, atlas-growth detection logic,
    the FULL/REPLAY decision, the damage composition). The load-bearing failures
    are pixel-only. You must additionally run the pixel-level verification:
-   - both offscreen GL pixel harnesses, in the `gl-pixel` dev shell under
-     `xvfb-run`: `cargo test -p freminal --features gl-pixel pixel_harness`
+   - both offscreen GL pixel harnesses, in the `gl-pixel` dev shell:
+     `FREMINAL_REQUIRE_GL=1 xvfb-run -a cargo test -p freminal --features gl-pixel pixel_harness`
      (the terminal renderer) and
-     `cargo test -p freminal-windowing --features gl-offscreen` (the egui-level
-     `paint_frame` path), AND
+     `FREMINAL_REQUIRE_GL=1 xvfb-run -a cargo test -p freminal-windowing --features gl-offscreen`
+     (the egui-level `paint_frame` path). Without `FREMINAL_REQUIRE_GL=1` a
+     missing GL context makes them skip and report a pass that painted
+     nothing. AND
    - a manual visual smoke of every "Symptom if broken" scenario in the
      assumptions doc that the harnesses do not paint (an open context
      menu / search bar / command palette / URL-hover tooltip left idle, an OS
