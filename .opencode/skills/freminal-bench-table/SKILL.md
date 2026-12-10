@@ -229,6 +229,43 @@ work of one drag (spread over the drag and the following settle, not a
 per-frame cost). Neither is comparable across machines with a different core
 count without noting the batch size.
 
+## Gate rules in this repo
+
+The generic regression threshold lives in `performance-benchmarks`; the gate actually run in
+this repo is tighter, and the v0.13.1 conformance work (Tasks 134-137, 152-159) learned the
+following the hard way:
+
+- **The gate is 5%, not the shared skill's 15%** (maintainer rule, confirmed on two interleaved
+  passes). A row over 5%, confirmed on a re-run, is a stop for the maintainer — report it rather
+  than optimising around it or widening the tolerance yourself.
+- **`render_terminal_text_bursty` is read from alternated direct runs of the bench binary (with
+  `CRITERION_HOME` set), never from `cargo bench`'s baseline comparison.** Comparison mode
+  reports a double-digit regression (15-21% across the gate history) that direct runs of the
+  same commit do not; the cause is Criterion's baseline loading interacting with the bench
+  binary's own allocation pattern, not production code (Task 156.13 gate). Run the binary with
+  `--bench`, or Criterion runs it in test mode and reports no timings:
+  `CRITERION_HOME="$(mktemp -d)" target/release/deps/render_loop_bench-<hash> --bench render_terminal_text_bursty`.
+  Use a fresh `CRITERION_HOME` for every run: with an earlier result in the directory, Criterion
+  prints a baseline comparison again. Compare the runs' own timings.
+- **`bench_idle_compaction_tick` / `bench_idle_compression_tick` are bimodal** on the maintainer's
+  desktop — two stable clusters, not one noisy one. A single `cargo bench` comparison can land on
+  either cluster on either side and report a swing that is only which cluster it hit. Gate these
+  by alternating old and new binaries over several runs and reading the clusters, not a single
+  comparison.
+- **Some shaping/damage rows move a few percent from code layout alone**, with no change on
+  their measured path. `shaping_ligatures/shape_visible_cache_hit` and
+  `damage_decision/bounded_scattered_rows` have both done this repeatedly across the v0.13.1
+  gate history. Settle these with alternated runs, and instruction counts if still ambiguous,
+  before calling a result real or noise.
+- **Every subtask that touches a crate on a benchmarked hot path gets its own gate before the
+  next subtask starts** — including a new module with no behaviour change, or a dependency
+  feature flag. Batching subtasks before gating loses the ability to attribute a regression to
+  the one that caused it.
+- **Quiet the machine before every capture, not just the first one.** Poll CPU pressure and idle
+  time the way `assets/profiling/parity/capture-steady.sh`'s quiet check does: PSI `some avg10`
+  below 2.00 and mean `vmstat` idle at least 90% before capturing. A run started on a machine
+  that never went quiet is unusable; it is not something to discount after the fact.
+
 ## Where the rest of the policy lives
 
 The before/after capture procedure, the 15% regression threshold,

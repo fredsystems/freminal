@@ -4,8 +4,8 @@ Part of v0.13.x "Kitty: Full Protocol Compliance". The compliance audit, common-
 analysis, reference specs and cross-milestone design decisions live in the overview,
 `PLAN_VERSION_130.md`. This document holds the v0.13.1 tasks only.
 
-**Status:** In progress (activated 2026-11-21 on integration branch `v0.13.1-conformance`,
-version `0.13.1-beta.1`).
+**Status:** Complete (activated 2026-11-21 on integration branch `v0.13.1-conformance`,
+version `0.13.1-beta.1`; merged to `main` via PR #604, `1356f20f`, 2026-12-10).
 
 The heavy conformance work on protocols freminal already ships: Unicode width and
 segmentation, graphics, the graphics placement model, keyboard, and macOS Option as Alt.
@@ -4560,9 +4560,10 @@ section; R9 linked in Task 136's activation note (orchestrator-authorised); R10 
 
 ## Task 136 — Graphics Placement Model & Z-Layers (v0.13.1)
 
-**Status:** In progress. Decomposed 2026-12-06 on `task-136/placement-model` (cut from
+**Status:** Complete. Decomposed 2026-12-06 on `task-136/placement-model` (cut from
 `v0.13.1-conformance` at `2eb2e1da`); the maintainer ruled D1–D6 on 2026-12-06 (see
-"Maintainer rulings" below) and implementation started from 136.1. Absorbs Task 135 part B.
+"Maintainer rulings" below) and implementation ran from 136.1. Absorbs Task 135 part B.
+Merged into `v0.13.1-conformance` 2026-12-08.
 
 **Goal.** Give kitty placements a first-class model, independent of text cells, so that
 text and images coexist, erases leave images alone, z-index layering works and placements

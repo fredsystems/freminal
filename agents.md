@@ -279,6 +279,22 @@ skill expands the "what done means" definition.
   the `flake-dev-shell-discipline` skill: add to `flake.nix`, then
   stop and wait for the user to run `nix develop`.
 
+### Performance parity harness (desktop)
+
+`assets/profiling/parity/` drives real `freminal`, WezTerm and Ghostty windows
+with synthetic input (`wtype`) to measure matched workloads -- see
+`Documents/PROFILING.md`. Because it opens real windows and drives real input
+on the maintainer's desktop, running it needs the maintainer's explicit
+go-ahead; it is not something an agent starts unattended the way a benchmark
+or test run is. Before that run: stop input-sharing tools (`lan-mouse` and
+similar) and quit, or otherwise make reading again, any client that has
+stopped reading its socket (an idle 1Password has done this). The harness's
+own desktop guards (in-flight fd headroom, stuck display-server readers,
+input-sharing detection) refuse the run otherwise, and that refusal is
+correct: it is protecting the user's own desktop processes from the load the
+harness generates. Never work around a refusal by raising its limits or
+disabling a check -- fix the condition it is reporting.
+
 ---
 
 ## Branch & Commit Workflow
@@ -296,6 +312,29 @@ suppressions in freminal-common`. Combining multiple subtasks into
   intermediate states.
 - `--no-verify` is forbidden on commits. See `precommit-fix-loop` if a
   hook rejects.
+
+### Worktrees
+
+- Create one with
+  `git worktree add -b <branch> /home/fred/GitHub/freminal-<n> <base>`.
+- Once per clone, enable per-worktree config (the next command fails
+  without it): `git config extensions.worktreeConfig true`.
+- Point its hooks at the main checkout with an **absolute** path:
+  `git -C <worktree> config --worktree core.hooksPath /home/fred/GitHub/freminal/.git/hooks`.
+  The absolute path is mandatory -- the shared relative `.git/hooks`
+  resolves from the worktree's own `.git` file, not the main checkout,
+  and silently breaks there. Also link `.pre-commit-config.yaml` from
+  the main checkout.
+- Run cargo from inside the worktree, through its dev shell:
+  `cd <worktree> && nix develop . --command …`. `nix develop`
+  keeps the caller's working directory, so run from the main checkout
+  it builds and tests the main checkout's code. An agent shell's
+  ambient `cargo` can be stale relative to the worktree's own
+  `flake.lock`.
+- Never run prettier (or any formatter) over a whole plan document.
+  The pre-commit hook excludes `.md` from prettier, so a whole-file
+  run reformats sections the task never touched. `cargo xtask
+  lint-markdown` is the check to run instead.
 
 ---
 
