@@ -1211,6 +1211,10 @@ rotation, with paired repeats.
     - mismatched repeat IDs are rejected;
   - the runner's existing tests stay green.
 - **Verification:** the runner's test command, plus `cargo xtask lint-markdown`.
+- **Done (2026-12-10, `9c1b572f`):** the runner suite has 609 tests. The default
+  three-terminal output is pinned by golden tests. A set of two or more terminals that
+  includes a freminal build now gets a summary. The head-only passes are `profile-smoke`,
+  `frametimes` and `capture-steady.sh`.
 
 ### 163.3 — Laptop A/B against the peers (quiet slot, needs go-ahead)
 
