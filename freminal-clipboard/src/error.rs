@@ -1,0 +1,44 @@
+//! The clipboard error type.
+//!
+//! No variant carries clipboard text: clipboard contents are user data and an
+//! error value is routinely logged, so the type is built to make leaking them
+//! impossible rather than merely unlikely.
+
+/// Why an operating-system clipboard call failed, without any clipboard
+/// content or backend-supplied free text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BackendFailure {
+    /// The selection is held by another party and could not be opened.
+    #[error("the clipboard is held by another party")]
+    Occupied,
+    /// The text could not be converted to or from the platform format.
+    #[error("the clipboard text could not be converted")]
+    ConversionFailure,
+    /// The selection has no content in the requested format.
+    #[error("the clipboard has no content in the requested format")]
+    ContentNotAvailable,
+    /// Any other backend failure. The backend's own description is dropped
+    /// deliberately: it is free text, and could in principle echo content.
+    #[error("the clipboard backend failed")]
+    Other,
+}
+
+/// A clipboard operation failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ClipboardError {
+    /// The selection kind or operation is not available on this platform or
+    /// compositor (for example PRIMARY on macOS and Windows).
+    #[error("the selection is not supported here")]
+    Unsupported,
+    /// The backend could not be brought up (no operating-system clipboard, or
+    /// the compositor offers no data-device manager).
+    #[error("the clipboard backend is unavailable")]
+    Unavailable,
+    /// A copy needs the serial of a recent user input event and none has been
+    /// seen yet.
+    #[error("no input serial is available to authorise the copy")]
+    NoSerial,
+    /// The operating-system clipboard reported a failure.
+    #[error("clipboard backend error: {0}")]
+    Backend(BackendFailure),
+}

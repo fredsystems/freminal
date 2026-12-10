@@ -737,6 +737,15 @@ confirmed the premises):
 
 ### 160.2 — Crate scaffold, public API and the arboard backend
 
+**Done (2026-12-10).**
+
+- arboard is built with `wayland-data-control`.
+- `raw-window-handle` was left out because nothing uses it yet (`cargo machete`). 160.3
+  adds it if it needs it.
+- `ClipboardError` has four variants: `Unsupported`, `Unavailable`, `NoSerial` and
+  `Backend(BackendFailure)`, and none of them carries text.
+- The tests run against a fake system clipboard, through a seam.
+
 - **Scope:**
   - new `freminal-clipboard/` (`Cargo.toml`, `src/lib.rs`, `src/arboard_backend.rs`,
     `src/error.rs`);

@@ -1561,6 +1561,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "freminal-clipboard"
+version = "0.13.2-beta.1"
+dependencies = [
+ "arboard",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "freminal-common"
 version = "0.13.2-beta.1"
 dependencies = [
