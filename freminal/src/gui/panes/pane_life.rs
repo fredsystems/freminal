@@ -202,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_death_forgets_the_reaped_childs_pid() {
+    fn a_held_death_forgets_the_reaped_child_pid() {
         let (mut pane, tx) = pane_with_death_sender();
         pane.child_pid = Some(4242);
         assert_eq!(pane.poll_exit(), PaneExit::Keep);

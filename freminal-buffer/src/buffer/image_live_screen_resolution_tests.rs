@@ -199,7 +199,7 @@ fn resolved_row(buf: &Buffer, instance: PlacementInstance) -> Option<RowNumber> 
 // ----- deletes -------------------------------------------------------------
 
 #[test]
-fn a_delete_at_a_virtual_parents_childs_drawn_cell_removes_it() {
+fn a_delete_at_a_virtual_parent_child_drawn_cell_removes_it() {
     let mut buf = screen();
     put_placeholder(&mut buf, (1, 3));
     let child = child_of_virtual(&mut buf, (2, 1));
