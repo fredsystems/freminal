@@ -20,6 +20,7 @@ pub mod atlas;
 pub mod box_drawing;
 pub mod colors;
 pub mod folding;
+pub mod font_fallback_index;
 pub mod font_manager;
 pub mod fonts;
 pub mod history_file_reader;

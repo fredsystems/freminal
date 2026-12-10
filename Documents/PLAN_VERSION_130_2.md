@@ -1318,6 +1318,8 @@ font-zoom stall found before the v0.13.1 tag.
   - an uncovered codepoint (U+FFFFF) returns `None`;
   - a corrupt file is skipped;
   - empty databases.
+- **Done (2026-12-10):** `font_fallback_index.rs` with 14 tests. Faces whose charmap is
+  empty are skipped as well, because a truncated file can parse yet map nothing. See 164.C1.
 
 ### 164.2 — `FallbackIndexHandle`: background build, shared per process
 
@@ -1395,3 +1397,20 @@ font-zoom stall found before the v0.13.1 tag.
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `164.CN` entry.
+
+### Cleanup entries
+
+- **164.C1 — Index build cost on a malformed format-12 `cmap`.**
+  - *Surface:* review of 164.1. `FallbackIndex::build` uses swash's `Charmap::enumerate`,
+    which walks every codepoint of each format-12 group, `start..=end`. Codepoints above
+    U+10FFFF are dropped, but they are still iterated.
+  - *Impact:* a malformed installed font with a group spanning up to 2^32 codepoints makes
+    the background build take a very long time. It never blocks the GUI, because lookups
+    use the walk until the index is ready. Only installed system fonts are indexed, never
+    bytes from terminal output.
+  - *Fix and approach:* clamp each group to U+10FFFF before iterating. That needs either
+    our own format-12 group reader or `read-fonts`, which is the same question the 164.4
+    build-time gate raises.
+  - *Verification:* a synthetic font with an oversized group builds in bounded time.
+  - *Scheduling:* decided together with the 164.4 build-time gate (the `read-fonts`
+    question goes to the maintainer there). Until then, record the measured build time.
