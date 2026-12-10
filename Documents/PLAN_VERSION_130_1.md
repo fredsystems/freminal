@@ -14703,6 +14703,14 @@ After every v0.13.1 task has merged into `v0.13.1-conformance` and that branch h
    binary or only dev and `xtask` dependencies. Optional: a step that tries `cargo update -p` for
    each affected crate and reports whether that alone clears the check. Issue #603's body is the
    example of what it produces today. `ci-workflow-setup` applies.
+4. **Font-zoom stall** (maintainer decision, 2026-12-10). The egui upgrade's manual smoke on the
+   laptop found that a font zoom step (Ctrl+= / Ctrl+-) shows after a visible delay; it predates
+   the dependency bump. A `--frame-times` log put it in one frame of 540–824 ms, almost all
+   shaping: `set_font_size` and `update_pixels_per_point` discarded the discovered system
+   fallback faces, the codepoint-to-face cache and the resolved glyphs, so the next frame
+   re-read installed font files from disk to find them again. None of those depends on size or
+   DPI; the fix keeps them and drops only the fallback cell metrics. The walk over installed
+   fonts itself is Task 164 in v0.13.2.
 
 **The `v0.13.1-conformance` to `main` pull request** (maintainer instruction, 2026-12-08) names
 every issue this version addresses with a closing keyword, so each closes on merge:

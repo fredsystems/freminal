@@ -24,6 +24,7 @@ multiple cursors. Every task is an enriched stub, decomposed at activation.
 | 161 | PRIMARY Selection                     | v0.13.2   | M     | Planned | 160                      |
 | 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Planned | 156                      |
 | 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Planned | 156                      |
+| 164 | System Fallback Coverage Index        | v0.13.2   | M     | Planned | None                     |
 
 ---
 
@@ -287,3 +288,26 @@ workload at 12.6 ms CPU per frame, almost all of it parsing.
 PTY reader and emulator threads (instruction counts against identical work, as in Task 156);
 bisect against Task 125's merge if the gap is real and new. Work alongside Task 162 where the
 cost is shared.
+
+## Task 164 — System fallback coverage index (stub, v0.13.2)
+
+**Goal.** Finding the system font that covers a character the primary, bundled and emoji
+faces lack never reads every installed font file. Added on 2026-12-10 (maintainer decision)
+from the font-zoom stall found on the laptop before the v0.13.1 tag.
+
+**Finding.** `find_system_face_for_char` in `freminal/src/gui/font_manager.rs` walks every
+`fontdb` face, reads its file with `std::fs::read` and parses it until one has the glyph. A
+codepoint no installed font covers reads every font file. Before the v0.13.1 tag, a size or
+DPI change also discarded the discovered faces, so every zoom step repeated the walk: on a
+Ryzen AI 7 laptop at 2.0 GHz the zoom frame took 540–824 ms, almost all of it shaping. The
+narrow fix shipped with v0.13.1 keeps the discovered faces, the codepoint-to-face cache and
+their shaping data across size and DPI changes; the walk itself still runs the first time a
+session meets each uncovered codepoint (a new icon in a prompt, a CJK or emoji character).
+
+**Approach (at activation).** Build a coverage index once, off the GUI thread or lazily per
+face: each face's cmap ranges (or a per-face codepoint set), so a lookup is a range search
+instead of file reads; memory-map rather than read whole files; cache misses ("no installed
+font covers this") for the session. Decide at activation whether to persist the index across
+runs (keyed by the font directory's contents) and how a font installed while freminal runs is
+picked up. Measure the first-use cost of an uncovered codepoint and of a screen of icons on the
+laptop with `--frame-times` before and after; add a benchmark for the lookup.
