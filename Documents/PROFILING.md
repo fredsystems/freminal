@@ -413,7 +413,11 @@ to measure that build alone. It is validated once, before any window or prompt:
 an unknown name, an empty value or a repeated name exits with status 2. The
 subset keeps the canonical order (Freminal, WezTerm, Ghostty), and the per-repeat
 rotation runs over the chosen terminals only; the announced window count and
-the `terminals=` line in `environment.txt` follow the subset. With the variable
+the `terminals=` line in `environment.txt` follow the subset. A peer the subset
+leaves out does not have to be installed: `preflight` and `collector-preflight`
+(which read the variable too, so they reject a bad value) do not require it, and
+`environment.txt` records it as `wezterm_bin=not-selected` or
+`ghostty_bin=not-selected` instead of its checksum and version. With the variable
 unset every command behaves exactly as before.
 
 `summarize.py` pairs Freminal with both peers, so a subset run has no paired
@@ -1125,9 +1129,11 @@ build and use a binary; recorded as such), `PARITY_GPU_PCI`,
 `PARITY_TERMINALS` is **not** an override here: the steady capture's report is the
 paired three-terminal summary, which `run-matrix.sh` does not write for a subset
 run, so a set `PARITY_TERMINALS` (even an empty one) is refused with exit status 2
-before any preflight, build, prompt or window. It has no effect on `--frame-times`
-(Freminal only), `--live-reading` or `--prepare-only`; for a subset run use
-`run-matrix.sh steady` directly.
+before any preflight, build, prompt or window. `--prepare-only` passes it through to
+`run-matrix.sh preflight`, which skips the peers it does not name and rejects a bad
+value; `--frame-times` (`PARITY_SCOPE=freminal-only`) leaves it unread, and
+`--live-reading` never calls the runner. For a subset run use `run-matrix.sh steady`
+directly.
 
 ### Unattended steady capture
 

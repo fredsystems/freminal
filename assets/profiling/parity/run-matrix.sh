@@ -129,6 +129,8 @@ usage() {
 		'PARITY_TERMINALS (space separated subset of: freminal wezterm ghostty; default all three)' \
 		'limits the multi-terminal commands (screen, steady, series, latency, confirm,' \
 		'pointer-screen, collector-smoke) to those terminals. A subset run has no paired summary.' \
+		'preflight and collector-preflight, and the environment record, then leave out the peers' \
+		'it does not name: they need not be installed and are recorded as not-selected.' \
 		'' \
 		'TERMINAL: freminal | wezterm | ghostty' \
 		'CURSOR: blink | steady'
@@ -178,6 +180,12 @@ parity_resolve_terminals() {
 # peers and only accepts a complete set.
 parity_full_terminal_set() {
 	((${#EFFECTIVE_TERMINALS[@]} == ${#ALL_TERMINALS[@]}))
+}
+
+# True when NAME is in the effective set. Before anything resolves PARITY_TERMINALS
+# the set is all three, so every terminal is selected.
+parity_terminal_selected() {
+	[[ " ${EFFECTIVE_TERMINALS[*]} " == *" $1 "* ]]
 }
 
 parity_tree_tids() {
@@ -303,12 +311,8 @@ record_metadata() {
 		printf 'equal_grid=%s\n' "$(parity_equal_grid_mode)"
 		printf 'target_grid_rows_cols=%s\n' "$(parity_target_grid)"
 		printf 'nixpkgs_rev=%s\n' "${PARITY_NIXPKGS_REV}"
-		printf 'wezterm_bin=%s\n' "$(realpath -m "${WEZTERM_BIN}")"
-		printf 'wezterm_bin_sha256=%s\n' "$(sha256sum "${WEZTERM_BIN}" | cut -d' ' -f1)"
-		"${WEZTERM_BIN}" --version
-		printf 'ghostty_bin=%s\n' "$(realpath -m "${GHOSTTY_BIN}")"
-		printf 'ghostty_bin_sha256=%s\n' "$(sha256sum "${GHOSTTY_BIN}" | cut -d' ' -f1)"
-		"${GHOSTTY_BIN}" --version
+		parity_record_peer wezterm "${WEZTERM_BIN}"
+		parity_record_peer ghostty "${GHOSTTY_BIN}"
 		parity_record_tool btop "${BTOP_BIN}"
 		parity_record_tool htop "${HTOP_BIN}"
 		parity_record_tool watch "${WATCH_BIN}"
@@ -323,6 +327,21 @@ record_metadata() {
 		fi
 		lspci -nnk
 	} >"${output_dir}/environment.txt"
+}
+
+# Record a peer terminal's path, checksum and version. A terminal outside the
+# effective set is never run or read, so a subset run does not need it installed;
+# it is recorded as not selected rather than left out, so the file still shows
+# that the peer was not measured.
+parity_record_peer() {
+	local name=$1 bin=$2
+	if ! parity_terminal_selected "${name}"; then
+		printf '%s_bin=not-selected\n' "${name}"
+		return 0
+	fi
+	printf '%s_bin=%s\n' "${name}" "$(realpath -m "${bin}")"
+	printf '%s_bin_sha256=%s\n' "${name}" "$(sha256sum "${bin}" | cut -d' ' -f1)"
+	"${bin}" --version
 }
 
 # Record a workload tool's effective path and sha256. These tools are only
@@ -534,12 +553,16 @@ preflight() {
 	# Reject a malformed grid setting before any window spawns.
 	parity_equal_grid_mode >/dev/null
 	parity_target_grid >/dev/null
-	if ! parity_freminal_only; then
+	# A peer is required only when the run measures it: PARITY_SCOPE=freminal-only
+	# measures none, and PARITY_TERMINALS leaves out the ones it does not name.
+	if ! parity_freminal_only && parity_terminal_selected wezterm; then
 		[[ -x "${WEZTERM_BIN}" ]] || {
 			printf 'missing pinned WezTerm: %s\n' "${WEZTERM_BIN}" >&2
 			printf 'realise it with: %s\n' "$(parity_pin_build_command "${PARITY_WEZTERM_ATTR}")" >&2
 			return 1
 		}
+	fi
+	if ! parity_freminal_only && parity_terminal_selected ghostty; then
 		[[ -x "${GHOSTTY_BIN}" ]] || {
 			printf 'missing pinned Ghostty: %s\n' "${GHOSTTY_BIN}" >&2
 			printf 'realise it with: %s\n' "$(parity_pin_build_command "${PARITY_GHOSTTY_ATTR}")" >&2
@@ -1700,6 +1723,16 @@ main() {
 	case "${command}" in
 	screen | steady | series | latency | pointer-screen | collector-smoke | confirm)
 		parity_resolve_terminals || return
+		;;
+	esac
+	# The preflights check the peers the run will measure, so they need the set.
+	# PARITY_SCOPE=freminal-only checks no peer whatever the set is, so under it
+	# the variable stays unread and a bad value cannot break the frame-times pass.
+	case "${command}" in
+	preflight | collector-preflight)
+		if ! parity_freminal_only; then
+			parity_resolve_terminals || return
+		fi
 		;;
 	esac
 	# Every command that touches the session resolves its environment first, so

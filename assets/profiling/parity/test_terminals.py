@@ -215,6 +215,171 @@ class CaptureLoopTests(TerminalsTestCase):
 
 
 @unittest.skipUnless(BASH and JQ, "needs bash and jq")
+class PeerRequirementTests(TerminalsTestCase):
+    """A peer terminal is checked, run and recorded only when the effective set
+    names it. WEZTERM_BIN and GHOSTTY_BIN point at paths that do not exist unless a
+    test installs one, so a check that still touched an unselected peer would fail."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.tools = self.root / "tools"
+        self.tools.mkdir()
+        write_executable(self.tools / "freminal", f"#!{BASH}\n:\n")
+        write_executable(self.session.bin / "lspci", f"#!{BASH}\n:\n")
+
+    def install(self, name: str) -> None:
+        write_executable(self.tools / name, f"#!{BASH}\necho '{name} 0.0'\n")
+
+    def env(self, **extra: str) -> dict[str, str]:
+        env = {
+            "WEZTERM_BIN": str(self.tools / "wezterm"),
+            "GHOSTTY_BIN": str(self.tools / "ghostty"),
+            "FREMINAL_BIN": str(self.tools / "freminal"),
+            "PARITY_GPU_PCI": "none",
+        }
+        env.update(extra)
+        return env
+
+    def preflight(self, **extra: str):
+        return self.run_script(
+            """
+            require_command() { :; }
+            parity_require_system_bash() { :; }
+            parity_resource_guard() { :; }
+            parity_preflight_tool() { :; }
+            parity_resolve_terminals || exit
+            preflight
+            """,
+            **self.env(**extra),
+        )
+
+    def metadata(self, **extra: str) -> list[str]:
+        out = self.root / "meta"
+        out.mkdir(exist_ok=True)
+        result = self.run_script(
+            f"git() {{ echo deadbeef; }}; parity_resolve_terminals; record_metadata '{out}'",
+            **self.env(**extra),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return (out / "environment.txt").read_text(encoding="utf-8").splitlines()
+
+    def test_a_freminal_only_subset_preflights_without_either_peer(self) -> None:
+        result = self.preflight(PARITY_TERMINALS="freminal")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("missing pinned", result.stderr)
+        self.assertIn("Preflight passed", result.stdout)
+
+    def test_a_freminal_only_subset_records_the_peers_as_not_selected(self) -> None:
+        lines = self.metadata(PARITY_TERMINALS="freminal")
+        self.assertIn("wezterm_bin=not-selected", lines)
+        self.assertIn("ghostty_bin=not-selected", lines)
+        self.assertIn("terminals=freminal", lines)
+        self.assertFalse([line for line in lines if line.startswith(("wezterm_bin_sha256", "ghostty_bin_sha256"))])
+
+    def test_a_subset_with_wezterm_still_requires_wezterm_but_not_ghostty(self) -> None:
+        result = self.preflight(PARITY_TERMINALS="freminal wezterm")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"missing pinned WezTerm: {self.tools}/wezterm", result.stderr)
+        self.assertNotIn("Ghostty", result.stderr)
+        self.install("wezterm")
+        result = self.preflight(PARITY_TERMINALS="freminal wezterm")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_subset_with_wezterm_records_wezterm_and_not_ghostty(self) -> None:
+        self.install("wezterm")
+        lines = self.metadata(PARITY_TERMINALS="wezterm freminal")
+        self.assertIn(f"wezterm_bin={self.tools}/wezterm", lines)
+        self.assertTrue(any(line.startswith("wezterm_bin_sha256=") for line in lines))
+        self.assertIn("wezterm 0.0", lines)
+        self.assertIn("ghostty_bin=not-selected", lines)
+        self.assertFalse([line for line in lines if line.startswith("ghostty_bin_sha256")])
+
+    def test_a_subset_with_ghostty_requires_ghostty_but_not_wezterm(self) -> None:
+        result = self.preflight(PARITY_TERMINALS="ghostty")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"missing pinned Ghostty: {self.tools}/ghostty", result.stderr)
+        self.assertNotIn("WezTerm", result.stderr)
+
+    def test_the_default_set_still_requires_both_peers(self) -> None:
+        result = self.preflight()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("missing pinned WezTerm", result.stderr)
+        self.install("wezterm")
+        result = self.preflight()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("missing pinned Ghostty", result.stderr)
+        self.install("ghostty")
+        result = self.preflight()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_default_metadata_records_both_peers_in_full(self) -> None:
+        self.install("wezterm")
+        self.install("ghostty")
+        lines = self.metadata()
+        self.assertEqual(
+            [line for line in lines if not line.startswith("terminals=") and ("wezterm" in line or "ghostty" in line)],
+            [
+                f"wezterm_bin={self.tools}/wezterm",
+                next(line for line in lines if line.startswith("wezterm_bin_sha256=")),
+                "wezterm 0.0",
+                f"ghostty_bin={self.tools}/ghostty",
+                next(line for line in lines if line.startswith("ghostty_bin_sha256=")),
+                "ghostty 0.0",
+            ],
+        )
+        self.assertNotIn("not-selected", "\n".join(lines))
+
+    def test_the_default_metadata_still_fails_without_a_peer(self) -> None:
+        out = self.root / "meta"
+        out.mkdir()
+        result = self.run_script(
+            f"git() {{ echo deadbeef; }}; parity_resolve_terminals; record_metadata '{out}'", **self.env()
+        )
+        self.assertNotEqual(result.returncode, 0)
+
+    def run_main(self, command: str, **extra: str):
+        return self.run_script(
+            f"""
+            require_command() {{ :; }}
+            parity_require_system_bash() {{ :; }}
+            parity_resource_guard() {{ :; }}
+            parity_preflight_tool() {{ :; }}
+            parity_resolve_session_env() {{ return 0; }}
+            collector_preflight() {{ :; }}
+            main {command}
+            """,
+            **self.env(**extra),
+        )
+
+    def test_the_preflight_commands_resolve_the_set_themselves(self) -> None:
+        for command in ("preflight", "collector-preflight"):
+            with self.subTest(command=command):
+                result = self.run_main(command, PARITY_TERMINALS="freminal")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Preflight passed", result.stdout)
+                result = self.run_main(command, PARITY_TERMINALS="freminal wezterm")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("missing pinned WezTerm", result.stderr)
+
+    def test_the_preflight_commands_reject_a_bad_value_they_would_otherwise_use(self) -> None:
+        for command in ("preflight", "collector-preflight"):
+            with self.subTest(command=command):
+                result = self.run_main(command, PARITY_TERMINALS="kitty")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("unknown terminal in PARITY_TERMINALS: kitty", result.stderr)
+
+    def test_under_the_freminal_only_scope_the_variable_stays_unread(self) -> None:
+        result = self.run_main("preflight", PARITY_TERMINALS="kitty", PARITY_SCOPE="freminal-only")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("PARITY_TERMINALS", result.stderr)
+
+    def test_the_default_preflight_command_is_unchanged(self) -> None:
+        result = self.run_main("preflight")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("missing pinned WezTerm", result.stderr)
+
+
+@unittest.skipUnless(BASH and JQ, "needs bash and jq")
 class SummaryTests(TerminalsTestCase):
     def series(self, command: str, **env: str):
         stubs = PASS_STUBS.format(root=self.root)
@@ -355,7 +520,7 @@ class MainTests(TerminalsTestCase):
         self.assertNotIn("PARITY_TERMINALS", result.stderr)
 
     def test_the_single_terminal_commands_ignore_the_variable(self) -> None:
-        for command in ("preflight", "smoke freminal blink", "frametimes", "collector-smoke-one freminal"):
+        for command in ("smoke freminal blink", "frametimes", "collector-smoke-one freminal"):
             with self.subTest(command=command):
                 result = self.main(command, PARITY_TERMINALS="kitty")
                 self.assertNotIn("unknown terminal in PARITY_TERMINALS", result.stderr)
