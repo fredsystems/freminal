@@ -89,8 +89,8 @@
     {
       "matchManagers": ["cargo"],
       "matchPackageNames": ["harfrust"],
-      "description": "harfrust is held below 0.13 because epaint (egui 0.37) declares the 0.12 line, and harfrust 0.13+ requires a newer read-fonts, which would duplicate the read-fonts/font-types stack (our shaping and egui's text layout must share one copy). Bump it together with the egui stack. Remove or raise once epaint's own declared harfrust requirement moves.",
-      "allowedVersions": "<0.13"
+      "description": "harfrust is held below 0.16 because epaint (egui 0.38) declares the 0.15 line, and harfrust 0.16 requires read-fonts 0.47 (epaint and skrifa 0.49 use 0.46), which would duplicate the read-fonts/font-types stack (our shaping and egui's text layout must share one copy). Bump it together with the egui stack. Remove or raise once epaint's own declared harfrust requirement moves.",
+      "allowedVersions": "<0.16"
     },
     {
       "groupName": "clap",
@@ -106,6 +106,12 @@
       "groupName": "unicode",
       "matchManagers": ["cargo"],
       "matchPackageNames": ["unicode-segmentation", "unicode-width"]
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["unicode-segmentation"],
+      "description": "unicode-segmentation is held below 1.14 because its Unicode version must equal freminal's width tables, which follow the Unicode version kitty's text-sizing spec names (17); 1.14 moves to Unicode 18. Raise it together with the tables (cargo xtask unicode-tables) once kitty's spec moves.",
+      "allowedVersions": "<1.14"
     },
     {
       "groupName": "windows platform apis",

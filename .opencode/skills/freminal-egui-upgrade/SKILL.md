@@ -10,12 +10,13 @@ re-recording / re-tessellating / re-painting chrome on frames where the
 chrome did not change. To do this it depends on a set of **undocumented,
 internal behaviours** of the egui stack (`egui`, `epaint`, `egui_glow`,
 `egui-winit`) at the exact version pinned in the workspace `Cargo.toml`
-(currently **0.37.0**) — things that are not part of any
+(currently **0.38.0**) — things that are not part of any
 crate's public API contract and can change silently across versions.
 
-The failure mode is the dangerous kind: **no compile error, no headless
-test failure** (the repo has no headless-GL harness), just wrong pixels,
-ghosted chrome, or stale overlays at runtime.
+The failure mode is the dangerous kind: **no compile error, no ordinary
+test failure** (only the offscreen GL pixel harnesses in the `gl-pixel` dev
+shell look at pixels), just wrong pixels, ghosted chrome, or stale overlays at
+runtime.
 
 ## The rules
 
@@ -53,12 +54,18 @@ ghosted chrome, or stale overlays at runtime.
    headless-verifiable subset (callback ordering, atlas-growth detection logic,
    the FULL/REPLAY decision, the damage composition). The load-bearing failures
    are pixel-only. You must additionally run the pixel-level verification:
-   - the 436.9 pixel harness once it exists, OR
-   - until then, a manual visual smoke of every "Symptom if broken" scenario in
-     the assumptions doc (idle blink, multi-pane + active post-process shader,
-     atlas growth from a never-before-seen glyph, an open context
+   - both offscreen GL pixel harnesses, in the `gl-pixel` dev shell:
+     `FREMINAL_REQUIRE_GL=1 xvfb-run -a cargo test -p freminal --features gl-pixel pixel_harness`
+     (the terminal renderer) and
+     `FREMINAL_REQUIRE_GL=1 xvfb-run -a cargo test -p freminal-windowing --features gl-offscreen`
+     (the egui-level `paint_frame` path). Without `FREMINAL_REQUIRE_GL=1` a
+     missing GL context makes them skip and report a pass that painted
+     nothing. AND
+   - a manual visual smoke of every "Symptom if broken" scenario in the
+     assumptions doc that the harnesses do not paint (an open context
      menu / search bar / command palette / URL-hover tooltip left idle, an OS
-     dark/light switch, a DPI/scale-factor change).
+     dark/light switch, a DPI/scale-factor change, multi-pane with an active
+     post-process shader).
 
 6. **Only after all of the above passes may the exact pins move**, and the
    verification log at the bottom of the assumptions doc gains an entry.

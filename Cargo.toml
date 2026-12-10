@@ -19,7 +19,7 @@ keywords = ["emulator", "terminal", "terminal-emulator", "tty", "vt100"]
 categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 arboard = "3.7.0"
 arc-swap = "1.9.5"
 assert_cmd = "2.2.2"
@@ -29,7 +29,7 @@ assert_cmd = "2.2.2"
 async-io = "2.6.0"
 bitflags = "2.13.2"
 cargo_metadata = "0.23.1"
-clap = { version = "4.6.9", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive"] }
 clap-cargo = { version = "0.19.1", features = ["cargo_metadata"] }
 clap-verbosity-flag = "3.0.4"
 color-eyre = "0.6.5"
@@ -45,17 +45,17 @@ duct = "1.1.2"
 # deliberate, re-verified change against every assumption in
 # `Documents/EGUI_UPGRADE_ASSUMPTIONS.md`. egui / egui_glow / egui-winit must
 # move in lockstep, so all three are exact-pinned together.
-# `monochrome_emoji_fonts`: egui 0.37 split its bundled emoji fallbacks
+# `monochrome_emoji_fonts`: since 0.37, egui splits its bundled emoji fallbacks
 # (NotoEmoji, emoji-icon-font) out of `default_fonts`; this keeps the chrome
 # font stack `FontDefinitions::default()` built under 0.36.
-egui = { version = "=0.37.0", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts", "persistence"] }
-egui_glow = { version = "=0.37.0", default-features = false }
+egui = { version = "=0.38.0", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts", "persistence"] }
+egui_glow = { version = "=0.38.0", default-features = false }
 # egui-winit's default features are disabled only to stop it re-enabling
 # `winit/default` (which pulls `wayland-csd-adwaita` -> ab_glyph -> ttf-parser,
 # RUSTSEC-2026-0192); the list below is its default set minus `winit/default`. The version
 # pin is unchanged and the `EGUI_UPGRADE_ASSUMPTIONS.md` checklist still
 # governs any bump.
-egui-winit = { version = "=0.37.0", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
+egui-winit = { version = "=0.38.0", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
 filedescriptor = "0.8.3"
 flate2 = "1.1.11"
 # Direct dependency for the glyph cache's keyed hasher (`foldhash::fast::RandomState`).
@@ -66,8 +66,8 @@ fontdb = "0.24.0"
 futures = "0.3.34"
 # `StreamExt` (the signal pumps) and `FutureExt::or` (the call deadline) for the
 # Linux/BSD notification service.
-futures-lite = "2.6.1"
-# Held at 0.17 deliberately: `egui_glow` 0.37.0 declares `glow = "0.17.0"`, and
+futures-lite = "2.7.0"
+# Held at 0.17 deliberately: `egui_glow` 0.38.0 declares `glow = "0.17.0"`, and
 # upstream cannot move to 0.18 because wgpu 30's `wgpu-hal` pins glow 0.17 (a
 # bump would split glow into two versions in egui's own graph). We hand
 # `Arc<glow::Context>` straight to `egui_glow::Painter`, so a mismatch here is
@@ -78,7 +78,7 @@ futures-lite = "2.6.1"
 glow = "0.17.0"
 glutin = "0.32.3"
 glutin-winit = "0.5.0"
-harfrust = "0.12.0"
+harfrust = "0.15.0"
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 libc = "0.2.191"
 log = "0.4.35"
@@ -99,16 +99,16 @@ proptest = "1.12.0"
 raw-window-handle = "0.6.2"
 regex = "1.13.2"
 rmp-serde = "1.3.1"
-rustc-hash = "2.1.3"
+rustc-hash = "2.1.4"
 semver = "1.0.28"
 serde = { version = "1.0.230", features = ["derive"] }
-serial2 = "0.2.39"
+serial2 = "0.2.40"
 shared_library = "0.1.9"
 shell-words = "1.1.1"
 smol = "2.0.2"
 swash = "0.2.10"
 sys-locale = "0.3.2"
-sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 tar = "0.4.46"
 # Direct dependency for every Windows notification: the OSC 99 untracked leg
 # (built directly so its image is an `appLogoOverride`) and OSC 9 / 777 /
@@ -118,13 +118,17 @@ tauri-winrt-notification = "0.8.1"
 tempfile = "3.27.0"
 test-log = { version = "0.2.21", features = ["trace"] }
 thiserror = "2.0.21"
-toml = "1.2.2"
+toml = "1.2.3"
 tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-log = "0.2.0"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "parking_lot"] }
+# Held on the 1.13 line: its Unicode version must equal the width tables'
+# (`freminal-common/src/buffer_states/unicode_cells/tables.rs`), which follow
+# the version kitty's text-sizing spec names (Unicode 17). 1.14 moves to
+# Unicode 18; bump it only together with the tables, once kitty's spec does.
 unicode-segmentation = "1.13.3"
-vergen = { version = "10.0.4", features = ["build", "cargo", "rustc", "si"] }
+vergen = { version = "10.1.0", features = ["build", "cargo", "rustc", "si"] }
 winapi = "0.3.9"
 # default-features is off because winit's default `wayland-csd-adwaita` pulls
 # sctk-adwaita -> ab_glyph -> owned_ttf_parser -> ttf-parser (unmaintained,
@@ -139,7 +143,7 @@ winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "
 winreg = "0.56.0"
 # Direct dependency of `freminal-windowing` only for the Wayland data-control
 # probe (`wl_clipboard_rs::utils`); it is already in the graph through arboard's
-# `wayland-data-control`, which egui-winit 0.37 enables. Default features are
+# `wayland-data-control`, which egui-winit 0.38 enables. Default features are
 # off, matching arboard's own dependency on it, so the feature set is unchanged.
 wl-clipboard-rs = { version = "0.9.5", default-features = false }
 # Direct dependency for the Linux/BSD notification service: one D-Bus
@@ -154,7 +158,7 @@ wl-clipboard-rs = { version = "0.9.5", default-features = false }
 # `tracing`, with no `log` fallback), so the `zbus=warn` filters in `main.rs`
 # only have an effect with it. Listed with `default-features = false` so the
 # choice is explicit and a future default (for example `tokio`) cannot slip in.
-zbus = { version = "6.5.0", default-features = false, features = ["default-rt", "proxy", "tracing"] }
+zbus = { version = "6.6.0", default-features = false, features = ["default-rt", "proxy", "tracing"] }
 
 # Members opt in with `[lints] workspace = true`. Every member does, including
 # the vendored `portable-pty` (see `portable-pty/vendored.md`).
@@ -188,18 +192,24 @@ cast_possible_wrap = "deny"
 # The duplicate versions are all transitive and not fixable by pinning our
 # direct dependencies (`cargo tree --workspace -d --target all -e normal,build`):
 #   - hashbrown 0.15 and foldhash 0.1 via arboard's `wayland-data-control`
-#     (wl-clipboard-rs -> petgraph), which egui-winit 0.37 enables;
-#   - the exact-pinned egui 0.37 / winit 0.30 windowing stack: objc2 0.5/0.6
-#     and its siblings (block2, objc2-app-kit, objc2-foundation, objc2-ui-kit,
-#     objc2-core-foundation), smithay-client-toolkit 0.19/0.20, calloop
+#     (wl-clipboard-rs -> petgraph), which egui-winit 0.38 enables;
+#   - the exact-pinned egui 0.38 / winit 0.30 windowing stack: objc2 0.5/0.6
+#     and its siblings (block2, objc2-app-kit, objc2-foundation, objc2-ui-kit),
+#     smithay-client-toolkit 0.19/0.20, calloop
 #     0.13/0.14 and calloop-wayland-source, rustix 0.38/1 with linux-raw-sys,
-#     windows-sys 0.52-0.61 with windows-targets and the windows_* target
-#     crates, bitflags 1 (core-graphics), redox_syscall 0.4/0.5/0.9, jni-sys
-#     0.3/0.4 (ndk), downcast-rs 1 (wayland-backend);
+#     windows-sys 0.52/0.59/0.61, bitflags 1 (core-graphics), redox_syscall
+#     0.4/0.5/0.9, jni-sys 0.3/0.4 (ndk), downcast-rs 1 (wayland-backend);
 #   - thiserror 1 via conv2 and calloop;
-#   - getrandom 0.3 and r-efi 5/6 via ahash (egui);
-#   - miniz_oxide 0.8 via png / backtrace vs 0.9 via flate2;
-#   - syn 3 via the zbus / bon proc-macros.
+#   - windows-sys and windows-link 0.101 on Windows via polling (async-io),
+#     async-signal, dirs-sys (directories), os_pipe (duct) and clap's
+#     anstyle-query / anstyle-wincon;
+#   - miniz_oxide 0.8 via png vs 0.9 via flate2 and backtrace;
+#   - syn 2 via older proc-macros (tracing-attributes, thiserror-impl 1,
+#     zerocopy-derive, num_enum_derive, test-log, enumn, the jni macros,
+#     windows-implement / windows-interface) beside syn 3;
+#   - skrifa 0.44 / 0.49 and read-fonts 0.41 / 0.46 via swash 0.2.10, which caps
+#     skrifa at 0.44, while epaint (egui 0.38) and harfrust 0.15 share the
+#     0.49 / 0.46 pair.
 # Duplicate tracking lives in `deny.toml` (`[bans] multiple-versions = "warn"`);
 # `cargo deny check` lists them. Revisit when the windowing stack moves.
 multiple_crate_versions = "allow"

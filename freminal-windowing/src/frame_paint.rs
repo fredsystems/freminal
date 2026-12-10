@@ -900,7 +900,7 @@ fn clear_clip_and_publish<S: FrameSurface>(
     // is sufficient: a `Primitive::Callback`'s `clip_rect` becomes the GL
     // scissor `egui_glow::Painter::paint_primitives` sets before invoking
     // the callback, and `set_clip_rect` clamps `max` to `>= min` (verified
-    // against egui_glow 0.36.1), so a primitive fully outside the region
+    // against egui_glow 0.38.0), so a primitive fully outside the region
     // scissors to zero area and draws nothing -- no separate zero-size
     // check needed here. `redraw_clip` is `None` whenever `presentation`
     // is `Full`, so this is a no-op on a full frame.

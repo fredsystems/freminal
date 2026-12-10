@@ -38,6 +38,7 @@ is therefore never a reason to upgrade; "kitty's spec page now says a newer vers
 | `freminal-common/tests/unicode_cells_conformance.rs`                        | `GraphemeBreakTest.txt` vectors for the segmentation loop                  |
 | `assets/ci/unicode-version-watch.sh` + its workflow in `.github/workflows/` | Weekly watcher; opens an issue when versions drift                         |
 | `ATTRIBUTIONS.md`, `Documents/KITTY_PROTOCOL_REFERENCE.md`                  | Name the version and the data's provenance                                 |
+| `renovate.json` hold and `Cargo.toml` comment on `unicode-segmentation`     | Keep the crate on the tables' Unicode line; raise both with an upgrade     |
 
 `unicode-segmentation` is the one crate allowed to know about UAX #29, and only the
 `unicode_cells` module may reference it. Its Unicode version must equal the tables'; the
@@ -65,6 +66,9 @@ Only after kitty's text-sizing spec page says its algorithm is based on the new 
    `UNICODE_VERSION` equals the new version. If no such release exists yet, the upgrade
    is blocked: stop and report rather than shipping tables and segmentation on different
    versions.
+   Raise the `renovate.json` `unicode-segmentation` `allowedVersions` hold and the
+   comment above the workspace `Cargo.toml` entry to the new release line in the same
+   change, or Renovate keeps refusing the bump.
 6. **Update the literals that name the version**: the conformance test's expected
    `GraphemeBreakTest.txt` line count and its doc comments, the version assertions in
    `unicode_cells/mod.rs`, and the generator's own tests that spell out the version.

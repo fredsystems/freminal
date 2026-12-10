@@ -323,9 +323,9 @@ pub fn build_visuals(
     visuals.extreme_bg_color = rgb_to_color32(palette.chrome_role(ChromeRole::SurfaceVariant));
     // `faint_bg_color` backs striped-grid alternate rows — the chrome surface.
     visuals.faint_bg_color = rgb_to_color32(palette.chrome_role(ChromeRole::Surface));
-    // `code_bg_color` backs inline `code` spans — the hover surface reads as a
+    // `code.bg_color` backs inline `code` spans — the hover surface reads as a
     // slightly raised inline block.
-    visuals.code_bg_color = rgb_to_color32(palette.chrome_role(ChromeRole::SurfaceHover));
+    visuals.code.bg_color = rgb_to_color32(palette.chrome_role(ChromeRole::SurfaceHover));
 
     // ── Semantic foreground colors (previously hard-coded orange/red/blue) ────
     //
@@ -652,8 +652,8 @@ mod tests {
             "faint_bg_color must be palette-derived, not the egui dark default"
         );
         assert_ne!(
-            v.code_bg_color, dark_default.code_bg_color,
-            "code_bg_color must be palette-derived, not the egui dark default"
+            v.code.bg_color, dark_default.code.bg_color,
+            "code.bg_color must be palette-derived, not the egui dark default"
         );
     }
 

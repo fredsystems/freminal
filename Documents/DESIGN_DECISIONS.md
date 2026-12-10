@@ -18,13 +18,17 @@ emoji) and font metrics.
 
 harfrust (the HarfBuzz project's Rust port, built on the fontations `read-fonts` crate) replaced
 `rustybuzz` in #530, after rustybuzz was archived and left unmaintained (RUSTSEC-2026-0206). It is
-held to the 0.12 line that `epaint` declares, so that `read-fonts` / `font-types` are shared with
-egui's text layout and with swash's `skrifa` rather than duplicated. It is therefore bumped
-together with the egui stack; `renovate.json` enforces `<0.13`.
+held to the 0.15 line that `epaint` declares, so that `read-fonts` / `font-types` are shared with
+egui's text layout rather than duplicated. It is therefore bumped together with the egui stack;
+`renovate.json` enforces `<0.16`. swash 0.2.10 caps `skrifa` at 0.44, so since egui 0.38 it
+keeps its own older `skrifa` / `read-fonts` copy; swash only rasterises, and no font type crosses
+between it and harfrust.
 
-`FontManager` caches the owned `harfrust::ShaperData` per face and rebuilds the cheap
-`FontRef` / `Shaper` borrow views on every shape call, which avoids self-referential storage.
-Compiled shape plans are cached under `(FaceId, LigatureShaping, Script, Direction)`.
+`FontManager` caches the owned `harfrust::Font` per face (it shares the face's bytes) and
+rebuilds the cheap `harfrust::ShaperFont` borrow view on every shape call, which avoids
+self-referential storage. Compiled shape plans are cached under
+`(FaceId, LigatureShaping, Option<Script>, Direction)`; the script is the buffer's own optional
+script, the same value a one-shot shape call plans for.
 `LigatureShaping` owns the full OpenType feature list for each mode, so the key fully determines
 the plan's inputs and one caller (for example toast text) can never decide the plan another
 caller (the terminal grid) gets. `shape_cached` takes the text and builds the harfrust buffer
@@ -32,6 +36,18 @@ itself (no language set; script and direction guessed), so the plan key captures
 the plan. `FontManager::rebuild` clears both caches; a font size or DPI change evicts only the
 `FaceId::System` entries (system face ids are reassigned), because shaping data and plans are
 size-independent and every other entry stays valid.
+
+**Cold-shaping cost of harfrust 0.15 (accepted by the maintainer).** Moving from harfrust 0.12 to
+0.15 made shaping with a new `FontManager` much slower: `shape_visible_clusters` +83%,
+`shape_placeholder_line` +37–41%. Warm paths are flat or faster (`shape_visible_persistent_fm_cache`
+−1.2%, ligatures on −18%). User-space `perf` puts nearly all of the increase in harfrust's lazy
+per-lookup accelerator build (`get_lookup` → `build_lookup`), about five times the work of 0.12's
+equivalent. It runs once per lookup per `harfrust::Font`, and the `Font` is cached per face, so in
+the app it is a one-off per face per session (again after a font change, or for system fallback
+faces after a size or DPI change). The `harfrust::ShaperFont` view is still built on every shape
+call, as 0.12 rebuilt its `Shaper`: it borrows the cached `Font`, so caching it per face would
+need self-referential storage, and therefore `unsafe`. Its per-call cost does not show on the
+warm benchmarks.
 
 Toast text deliberately shapes with ligatures disabled (`TOAST_LIGATURE_SHAPING`, one constant
 shared by measurement and drawing), so the shared plan cache never mixes feature sets. Until the
@@ -2581,9 +2597,10 @@ with a comment saying why. Production code never does.
 `clippy::multiple_crate_versions` (part of the `cargo` group) is explicitly
 allowed. Every duplicate crate version is **transitive** and cannot be fixed by
 changing one of our direct dependencies: they are dominated by the exact-pinned
-egui 0.37 / winit 0.30 windowing stack (objc2 0.5/0.6, smithay-client-toolkit
+egui 0.38 / winit 0.30 windowing stack (objc2 0.5/0.6, smithay-client-toolkit
 0.19/0.20, calloop, rustix 0.38/1, windows-sys 0.52-0.61), plus `thiserror` 1
-via `conv2` and `getrandom` 0.3 via `ahash`. A lint that can only be satisfied
+via `conv2`, `skrifa` / `read-fonts` via `swash`, and `windows-sys` 0.101 via `polling`,
+`async-signal`, `dirs-sys`, `os_pipe` and clap's `anstyle` crates. A lint that can only be satisfied
 by moving that stack would be permanently red or permanently suppressed.
 Duplicate tracking therefore moved to `deny.toml` (`[bans] multiple-versions =
 "warn"`), where `cargo deny check` lists them without failing the build.

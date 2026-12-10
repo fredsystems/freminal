@@ -349,21 +349,17 @@ impl LoadedFace {
 
 /// Per-face shaping state cached across shape calls.
 ///
-/// Holds the expensive, owned `harfrust::ShaperData` (the per-font OpenType
-/// caches and table ranges) together with the `Arc<[u8]>` font bytes it was
-/// built from. The cheap borrowing views — `harfrust::FontRef` and
-/// `harfrust::Shaper` — are rebuilt from `bytes` on every shape call
-/// ([`FontManager::shape_cached`]); building them allocates nothing and only
-/// slices precomputed table ranges. `ShaperData` itself carries no lifetime, so
-/// no self-referential storage is needed to cache it.
+/// Holds the owned `harfrust::Font` parsed from the face's bytes. It is the
+/// expensive, reusable part: it carries the parsed font tables and the
+/// per-font OpenType layout caches, and cloning it is cheap (clones share one
+/// instance). The cheap borrowing view, `harfrust::ShaperFont`, is rebuilt from
+/// it on every shape call ([`FontManager::shape_cached`]); building it reuses
+/// the font's cached layout data and allocates nothing of consequence. `Font`
+/// holds a shared owner of the face's bytes (see [`harfrust_font`]) and has no
+/// lifetime, so no self-referential storage is needed to cache it.
 struct CachedShaper {
-    /// The font bytes `data` was built from. The same allocation as the
-    /// owning [`LoadedFace`] (a refcount bump, not a copy).
-    bytes: Arc<[u8]>,
-    /// The collection index `data` was built for.
-    index: u32,
-    /// The expensive, reusable per-face shaping data.
-    data: harfrust::ShaperData,
+    /// The expensive, reusable per-face font and shaping data.
+    font: harfrust::Font,
 }
 
 /// Cache key for a compiled `harfrust::ShapePlan`.
@@ -372,11 +368,13 @@ struct CachedShaper {
 /// feature list, see [`LigatureShaping::features`]), and the buffer's guessed
 /// script/direction. `harfrust::Script` and `harfrust::Direction` already
 /// implement `Copy + Eq + Hash`, so no synthetic hashable representation is
-/// needed.
+/// needed. The script is the buffer's own `Option<Script>`: a run whose every
+/// character is Common/Inherited/Unknown has no script, and that is the exact
+/// value a one-shot shape call would plan for.
 type PlanKey = (
     FaceId,
     LigatureShaping,
-    harfrust::Script,
+    Option<harfrust::Script>,
     harfrust::Direction,
 );
 
@@ -499,7 +497,7 @@ pub struct FontManager {
 
     /// Per-face cache of `harfrust` shaping data.
     /// Populated lazily by [`Self::build_cached_shaper`] (invoked from
-    /// [`Self::shape_cached`]). A cached `ShaperData` is tied to the exact
+    /// [`Self::shape_cached`]). A cached `harfrust::Font` is tied to the exact
     /// bytes and collection index it was built from, so an entry must be
     /// dropped whenever its `FaceId` may start naming different bytes:
     ///
@@ -509,17 +507,17 @@ pub struct FontManager {
     ///   [`Self::evict_system_face_shaping_caches`]). They drop `system_faces`,
     ///   which `FaceId::System(idx)` indexes into, so the same id can name a
     ///   different font afterwards. Every other entry survives: those faces'
-    ///   bytes are not touched by a size or DPI change, and `ShaperData` is
+    ///   bytes are not touched by a size or DPI change, and `harfrust::Font` is
     ///   independent of size (shaping sets no scale, so positions are in font
     ///   units).
     ///
     /// `None` means the face is not loaded, its collection index does not fit
-    /// in `u32`, or it failed to parse as a `harfrust::FontRef`.
+    /// in `u32`, or it failed to parse as a `harfrust::Font`.
     shaper_cache: RefCell<FxHashMap<FaceId, Option<CachedShaper>>>,
 
     /// Per-`(face, ligatures, script, direction)` cache of compiled
     /// `harfrust::ShapePlan`s. Plan compilation is the
-    /// second-most expensive part of cold shaping after shaper-data
+    /// second-most expensive part of cold shaping after font
     /// construction; caching it avoids recompiling an identical plan on every
     /// shape call. Invalidated together with `shaper_cache` and for the same
     /// reason: a plan is compiled against a specific face's bytes, so `rebuild`
@@ -848,38 +846,37 @@ impl FontManager {
         self.loaded_face(face_id).map(|f| f.index)
     }
 
-    /// Shape `text` for `face_id` using cached `harfrust::ShaperData` and a
+    /// Shape `text` for `face_id` using a cached `harfrust::Font` and a
     /// cached compiled `harfrust::ShapePlan`, instead of
-    /// rebuilding the per-font shaping data and recompiling the plan on every
-    /// call.
+    /// re-parsing the font and recompiling the plan on every call.
     ///
-    /// The input `harfrust::UnicodeBuffer` is built here (`new`, `push_str`,
+    /// The input `harfrust::Buffer` is built here (`new`, `push_str`,
     /// `guess_segment_properties`) rather than supplied by the caller. harfrust
     /// does not guess segment properties on its own, and both are required:
-    /// `ShapePlan::new` asserts the direction is not `Invalid`, and shaping
+    /// `ShapePlan::new` panics if the direction is `Invalid`, and shaping
     /// with a plan requires the plan's script/direction to equal the buffer's
-    /// (in harfrust 0.12 this is an always-on `assert_eq!` in
-    /// `shape_with_plan`; the crate's rustdoc describes it as debug-only, so a
-    /// harfrust bump must re-check which it is).
+    /// (harfrust 0.15 reports a mismatch as a `ShapeError` rather than shaping
+    /// with the wrong plan).
     ///
-    /// The plan key `(FaceId, LigatureShaping, Script, Direction)` captures
-    /// every plan input: the buffer is built here with no language set
-    /// (language is always `None`), and script and direction are guessed here,
-    /// so a caller cannot shape with a language, script or direction the key
-    /// does not record. The plan's features come from `ligatures.features()`,
-    /// which is also passed to `ShapeOptions::features`.
+    /// The plan key `(FaceId, LigatureShaping, Option<Script>, Direction)`
+    /// captures every plan input: the buffer is built here with no language
+    /// set (language is always `None`), and script and direction are guessed
+    /// here, so a caller cannot shape with a language, script or direction the
+    /// key does not record. The plan's features come from
+    /// `ligatures.features()`, which is also passed to
+    /// `ShapeOptions::features`.
     ///
     /// Returns `None` if the face is not loaded or fails to parse as a
-    /// `harfrust::FontRef` — callers must fall back to tofu glyphs in that
-    /// case.
+    /// `harfrust::Font`, or if harfrust rejects the shape call — callers must
+    /// fall back to tofu glyphs in that case.
     #[must_use]
     pub(crate) fn shape_cached(
         &self,
         face_id: FaceId,
         ligatures: LigatureShaping,
         text: &str,
-    ) -> Option<harfrust::GlyphBuffer> {
-        let mut buffer = harfrust::UnicodeBuffer::new();
+    ) -> Option<harfrust::Buffer> {
+        let mut buffer = harfrust::Buffer::new();
         buffer.push_str(text);
         buffer.guess_segment_properties();
 
@@ -890,9 +887,8 @@ impl FontManager {
 
         let shaper_cache = self.shaper_cache.borrow();
         let cached = shaper_cache.get(&face_id)?.as_ref()?;
-        // Cheap per-call borrow views over the cached bytes and shaper data.
-        let font_ref = harfrust::FontRef::from_index(&cached.bytes, cached.index).ok()?;
-        let shaper = cached.data.shaper(&font_ref).build();
+        // Cheap per-call borrow view over the cached font.
+        let shaper_font = harfrust::ShaperFont::new(&cached.font);
 
         let features = ligatures.features();
         let script = buffer.script();
@@ -904,31 +900,18 @@ impl FontManager {
         // — holding the `Ref` across that call would panic at runtime.
         let cached_plan = self.plan_cache.borrow().get(&plan_key).cloned();
         let plan = cached_plan.unwrap_or_else(|| {
-            // We pass `Some(script)` where an uncached `Shaper::shape` (no
-            // plan supplied) passes the buffer's raw `Option<Script>` (which
-            // is `None` for a run whose every char is Common/Inherited/Unknown,
-            // e.g. pure ASCII punctuation). We cannot reach that raw `Option`
-            // through harfrust's public API — `UnicodeBuffer::script()`
-            // collapses `None` to `script::UNKNOWN` — and reimplementing the
-            // guesser to recover it would risk drifting from harfrust. This
-            // collapse is safe: when a plan is supplied, `Shaper::shape`
-            // matches it to the buffer with an `assert_eq!` (always-on in
-            // harfrust 0.12, not a `debug_assert`; its rustdoc calls it
-            // debug-only, so re-check on a harfrust bump) of
-            // `buffer.script.unwrap_or(UNKNOWN)` against
-            // `plan.script.unwrap_or(UNKNOWN)`, so harfrust itself treats
-            // `None` and `Some(UNKNOWN)` as equivalent for plan selection, and
-            // no real font registers a `zzzz` (UNKNOWN) OpenType script tag,
-            // so the compiled plan is identical either way. That same assert
-            // also guarantees that a mismatch between `PlanKey` and the buffer
-            // would panic rather than silently mis-shape; the key's
-            // script/direction are taken from this very buffer, so it cannot
-            // fire. The output-identity test shapes pure-Common-script runs
-            // (`->`, `!=`) against the uncached path to guard this.
+            // The plan is built from the buffer's own raw script and
+            // direction, exactly as a one-shot `harfrust::shape` call with no
+            // plan would build it. The key's script/direction are taken from
+            // this very buffer, so the plan always matches it; if it ever did
+            // not, `harfrust::shape` returns a `ShapeError` rather than
+            // shaping with the wrong plan. The output-identity test shapes
+            // pure-Common-script runs (`->`, `!=`) against the uncached path
+            // to guard this.
             let plan = Arc::new(harfrust::ShapePlan::new(
-                &shaper,
+                &cached.font,
                 direction,
-                Some(script),
+                script,
                 None,
                 features,
             ));
@@ -941,7 +924,13 @@ impl FontManager {
         let options = harfrust::ShapeOptions::new()
             .plan(Some(&plan))
             .features(features);
-        Some(shaper.shape(buffer, options))
+        match harfrust::shape(&shaper_font, &mut buffer, options) {
+            Ok(()) => Some(buffer),
+            Err(error) => {
+                tracing::warn!(?face_id, %error, "harfrust rejected the cached shape plan");
+                None
+            }
+        }
     }
 
     /// Drop every cached shaper, shape plan and units-per-em value whose
@@ -950,7 +939,7 @@ impl FontManager {
     /// Called when `system_faces` has just been cleared (`set_font_size`,
     /// `update_pixels_per_point`): `FaceId::System(idx)` indexes into that
     /// vector, so after repopulation the same id can name a different font and
-    /// a cached `ShaperData` / `ShapePlan` for it would shape with the wrong
+    /// a cached `harfrust::Font` / `ShapePlan` for it would shape with the wrong
     /// one. Primary, bundled and emoji entries are kept: those faces are only
     /// replaced in `rebuild`, and their shaping data and plans do not depend
     /// on size or DPI.
@@ -969,21 +958,19 @@ impl FontManager {
     /// Build (but do not cache) a [`CachedShaper`] for `face_id`. Called from
     /// [`Self::shape_cached`] on a shaper-cache miss.
     ///
-    /// Parses the font once (to validate it and build the `ShaperData`) and
-    /// returns `None` if the face is not loaded, its collection index does not
-    /// fit in `u32`, or it fails to parse. An index that does not fit is a
+    /// Parses the font once (to validate it and build the `harfrust::Font`)
+    /// and returns `None` if the face is not loaded, its collection index does
+    /// not fit in `u32`, or it fails to parse. An index that does not fit is a
     /// failure rather than silently falling back to index 0, which would shape
     /// with a different face than the one requested.
     fn build_cached_shaper(&self, face_id: FaceId) -> Option<CachedShaper> {
         let loaded = self.loaded_face(face_id)?;
         let index = u32::value_from(loaded.index).ok()?;
-        let bytes = loaded.arc_bytes();
-        let font_ref = harfrust::FontRef::from_index(&bytes, index).ok()?;
-        let data = harfrust::ShaperData::new(&font_ref);
-        Some(CachedShaper { bytes, index, data })
+        let font = harfrust_font(loaded.arc_bytes(), index)?;
+        Some(CachedShaper { font })
     }
 
-    /// Number of shaper-data entries currently cached in [`Self::shaper_cache`].
+    /// Number of per-face font entries currently cached in [`Self::shaper_cache`].
     ///
     /// Test-only: exposes cache population without leaking internals into
     /// the production API.
@@ -1170,7 +1157,7 @@ impl FontManager {
         self.system_fallback_cache.clear();
         self.system_faces.clear();
         self.fallback_metrics_cache.borrow_mut().clear();
-        // The font family may have changed, so a cached `harfrust::ShaperData`
+        // The font family may have changed, so a cached `harfrust::Font`
         // (built from a specific `FaceId`'s byte buffer) or `ShapePlan`
         // (compiled against a specific face) may now reference the wrong
         // font entirely — this clear is required for correctness, not just
@@ -1225,7 +1212,7 @@ impl FontManager {
         // into it, so cached shaping data for a `System` id may name a
         // different font once the vector is repopulated: evict those entries.
         // A size change does not touch the primary, bundled or emoji faces'
-        // bytes (only `rebuild` replaces them), and `ShaperData` / `ShapePlan`
+        // bytes (only `rebuild` replaces them), and `harfrust::Font` / `ShapePlan`
         // are independent of size (no scale is set; positions are font
         // units), so the other entries stay valid.
         self.evict_system_face_shaping_caches();
@@ -1276,7 +1263,7 @@ impl FontManager {
         // into it, so cached shaping data for a `System` id may name a
         // different font once the vector is repopulated: evict those entries.
         // A DPI change does not touch the primary, bundled or emoji faces'
-        // bytes (only `rebuild` replaces them), and `ShaperData` / `ShapePlan`
+        // bytes (only `rebuild` replaces them), and `harfrust::Font` / `ShapePlan`
         // are independent of DPI (no scale is set; positions are font units),
         // so the other entries stay valid.
         self.evict_system_face_shaping_caches();
@@ -1756,6 +1743,15 @@ const fn read_os2_win_metrics(os2_data: &[u8]) -> Option<(u16, u16)> {
     let win_ascent = u16::from_be_bytes([os2_data[74], os2_data[75]]);
     let win_descent = u16::from_be_bytes([os2_data[76], os2_data[77]]);
     Some((win_ascent, win_descent))
+}
+
+/// Parse the font at collection `index` of `bytes` as a `harfrust::Font`.
+///
+/// `bytes` is shared, not copied: the font holds a second owner of the same
+/// allocation. Returns `None` if the data holds no supported font at `index`.
+fn harfrust_font(bytes: Arc<[u8]>, index: u32) -> Option<harfrust::Font> {
+    let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(bytes);
+    harfrust::Font::new(harfrust::font::Blob::from(shared), index)
 }
 
 /// Convert a font size in typographic points to pixels-per-em (ppem).
@@ -2695,22 +2691,23 @@ mod tests {
         let bytes = fm.face_data(face_id).expect("face must be loaded");
         let index = u32::value_from(fm.face_index(face_id).expect("face must be loaded"))
             .expect("face index must fit in u32");
-        let font_ref = harfrust::FontRef::from_index(bytes, index).expect("face must parse");
-        let shaper_data = harfrust::ShaperData::new(&font_ref);
-        let shaper = shaper_data.shaper(&font_ref).build();
-        let mut buffer = harfrust::UnicodeBuffer::new();
+        let font = harfrust::Font::new(bytes.to_vec(), index).expect("face must parse");
+        let shaper_font = harfrust::ShaperFont::new(&font);
+        let mut buffer = harfrust::Buffer::new();
         buffer.push_str(text);
         buffer.guess_segment_properties();
-        let output = shaper.shape(
-            buffer,
+        harfrust::shape(
+            &shaper_font,
+            &mut buffer,
             harfrust::ShapeOptions::new().features(ligatures.features()),
-        );
-        flatten_glyph_buffer(&output)
+        )
+        .expect("reference shape must succeed");
+        flatten_glyph_buffer(&buffer)
     }
 
     /// Flatten a shaped buffer to
     /// `(glyph_id, cluster, x_advance, y_advance, x_offset, y_offset)` tuples.
-    fn flatten_glyph_buffer(output: &harfrust::GlyphBuffer) -> Vec<(u32, u32, i32, i32, i32, i32)> {
+    fn flatten_glyph_buffer(output: &harfrust::Buffer) -> Vec<(u32, u32, i32, i32, i32, i32)> {
         output
             .glyph_infos()
             .iter()
@@ -2819,7 +2816,7 @@ mod tests {
         );
     }
 
-    // --- shape_cached reuses the ShaperData + ShapePlan caches ---
+    // --- shape_cached reuses the Font + ShapePlan caches ---
 
     #[test]
     fn shape_cached_reuses_shaper_and_plan_across_calls() {
@@ -3055,14 +3052,11 @@ mod tests {
             let loaded = fm
                 .loaded_face(FaceId::PrimaryRegular)
                 .expect("primary regular must be loaded");
-            let bytes = loaded.arc_bytes();
-            let font_ref = harfrust::FontRef::from_index(&bytes, 0).expect("face must parse");
-            let data = harfrust::ShaperData::new(&font_ref);
-            let shaper = data.shaper(&font_ref).build();
+            let font = harfrust_font(loaded.arc_bytes(), 0).expect("face must parse");
             Arc::new(harfrust::ShapePlan::new(
-                &shaper,
+                &font,
                 harfrust::Direction::LeftToRight,
-                Some(harfrust::script::LATIN),
+                Some(harfrust::Script::LATIN),
                 None,
                 LigatureShaping::Disabled.features(),
             ))
@@ -3072,7 +3066,7 @@ mod tests {
             (
                 FaceId::System(0),
                 LigatureShaping::Disabled,
-                harfrust::script::LATIN,
+                Some(harfrust::Script::LATIN),
                 harfrust::Direction::LeftToRight,
             ),
             plan,
@@ -3136,7 +3130,7 @@ mod tests {
 
     /// After `change` drops `system_faces`, `FaceId::System(0)` can name a
     /// different font. Shaping it must use the new font's bytes, not a stale
-    /// cached `ShaperData` built from the previous occupant of index 0.
+    /// cached `harfrust::Font` built from the previous occupant of index 0.
     fn assert_system_face_reshaped_after(change: impl FnOnce(&mut FontManager), what: &str) {
         let mut fm = default_manager();
 
@@ -3166,7 +3160,7 @@ mod tests {
         assert_ne!(
             italic_on_system, bold_on_system,
             "{what}: bold and italic must ligate `->` differently, otherwise this test \
-             cannot detect a stale ShaperData"
+             cannot detect a stale Font"
         );
     }
 

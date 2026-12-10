@@ -1696,7 +1696,7 @@ mod tests {
             .iter()
             .filter_map(|clipped| match &clipped.primitive {
                 Primitive::Callback(cb) => Some(cb.rect),
-                Primitive::Mesh(_) => None,
+                Primitive::Mesh(_) | Primitive::Clear(_) => None,
             })
             .collect()
     }
