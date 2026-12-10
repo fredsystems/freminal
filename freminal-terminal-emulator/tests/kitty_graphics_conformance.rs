@@ -2205,6 +2205,18 @@ mod shared_memory {
     }
 
     impl ShmObject {
+        /// The object's size as the kernel reports it. Linux reports exactly
+        /// the bytes it was sized to; XNU rounds a shared-memory object up to
+        /// whole pages, and a range inside that rounding reads as zeros.
+        fn reported_len(&self) -> u64 {
+            let fd = shm_open(self.name.as_str(), OFlag::O_RDONLY, Mode::empty())
+                .or_panic("reopening the shared memory object");
+            std::fs::File::from(fd)
+                .metadata()
+                .or_panic("measuring the shared memory object")
+                .len()
+        }
+
         /// Create and fill a POSIX shared-memory object (every platform but
         /// macOS: XNU shared-memory objects support `write`/`pwrite`
         /// everywhere else, so a plain `write_all` after `ftruncate` works).
@@ -2349,8 +2361,14 @@ mod shared_memory {
     fn a_range_past_the_end_of_the_object_fails_uniformly() {
         let mut term = Term::allowing();
         let object = ShmObject::create(unique_name("/"), &[1, 2, 3, 4]);
+        // Start two bytes before the reported end, so the four-byte range runs
+        // past it on every platform (the end is page-rounded on macOS).
+        let offset = object.reported_len() - 2;
         assert_host_failure(
-            &term.send("a=t,i=1,t=s,f=32,s=1,v=1,O=2,S=4", object.name.as_bytes()),
+            &term.send(
+                &format!("a=t,i=1,t=s,f=32,s=1,v=1,O={offset},S=4"),
+                object.name.as_bytes(),
+            ),
             "i=1",
         );
     }
