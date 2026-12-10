@@ -265,6 +265,12 @@ following the hard way:
   time the way `assets/profiling/parity/capture-steady.sh`'s quiet check does: PSI `some avg10`
   below 2.00 and mean `vmstat` idle at least 90% before capturing. A run started on a machine
   that never went quiet is unusable; it is not something to discount after the fact.
+- **Cold shaping rows since harfrust 0.15.** Rows that build a fresh `FontManager` on every
+  iteration (`shaping_ligatures/shape_visible_clusters`, `shape_placeholder_line/*`, and any
+  similar row) include harfrust's per-face lookup-accelerator build. That step made them much
+  slower when harfrust moved from 0.12 to 0.15, and the maintainer accepted the cost (see
+  `Documents/DESIGN_DECISIONS.md`, the harfrust entry). Compare these rows only against a base
+  that already uses harfrust 0.15 or later, and do not flag that step again.
 
 ## Where the rest of the policy lives
 

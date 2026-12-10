@@ -37,6 +37,18 @@ the plan. `FontManager::rebuild` clears both caches; a font size or DPI change e
 `FaceId::System` entries (system face ids are reassigned), because shaping data and plans are
 size-independent and every other entry stays valid.
 
+**Cold-shaping cost of harfrust 0.15 (accepted by the maintainer).** Moving from harfrust 0.12 to
+0.15 made shaping with a new `FontManager` much slower: `shape_visible_clusters` +83%,
+`shape_placeholder_line` +37–41%. Warm paths are flat or faster (`shape_visible_persistent_fm_cache`
+−1.2%, ligatures on −18%). User-space `perf` puts nearly all of the increase in harfrust's lazy
+per-lookup accelerator build (`get_lookup` → `build_lookup`), about five times the work of 0.12's
+equivalent. It runs once per lookup per `harfrust::Font`, and the `Font` is cached per face, so in
+the app it is a one-off per face per session (again after a font change, or for system fallback
+faces after a size or DPI change). The `harfrust::ShaperFont` view is still built on every shape
+call, as 0.12 rebuilt its `Shaper`: it borrows the cached `Font`, so caching it per face would
+need self-referential storage, and therefore `unsafe`. Its per-call cost does not show on the
+warm benchmarks.
+
 Toast text deliberately shapes with ligatures disabled (`TOAST_LIGATURE_SHAPING`, one constant
 shared by measurement and drawing), so the shared plan cache never mixes feature sets. Until the
 fix in #530 the plan key ignored the feature list, so a toast could switch ligatures on in the
