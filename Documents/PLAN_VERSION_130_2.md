@@ -4,8 +4,9 @@ Part of v0.13.x "Kitty: Full Protocol Compliance". The compliance audit, common-
 analysis, reference specs and cross-milestone design decisions live in the overview,
 `PLAN_VERSION_130.md`. This document holds the v0.13.2 tasks only.
 
-**Status:** In progress. Tasks 160–164 were activated and decomposed on 2026-12-10; Tasks
-103 and 141–145 remain enriched stubs.
+**Status:** In progress. Tasks 160–164 were activated and decomposed on 2026-12-10, and
+Task 165 (fuzzing review) was added the same day; Tasks 103 and 141–145 remain enriched
+stubs.
 
 New kitty protocols of small and medium size: the misc-protocol extensions, unscroll,
 DECCARA, colour control and the colour stack, kitty shell-integration compatibility, and
@@ -28,6 +29,7 @@ below, under "Activation 1".
 | 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Planned | 156                      |
 | 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Planned | 156                      |
 | 164 | System Fallback Coverage Index        | v0.13.2   | M     | Planned | None                     |
+| 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Planned | None                     |
 
 ---
 
@@ -262,6 +264,7 @@ passes over the current code (one per task); the seams below come from those pas
 | B    | `task-164/fallback-index`      | `/home/fred/GitHub/freminal-164` | Now                                          |
 | C    | `task-162/full-redraw-shaping` | `/home/fred/GitHub/freminal-162` | Now                                          |
 | D    | `task-163/flood-cpu`           | `/home/fred/GitHub/freminal-163` | Now                                          |
+| E    | `task-165/fuzz-review`         | `/home/fred/GitHub/freminal-165` | When the maintainer schedules it             |
 
 How the parallel lanes avoid each other:
 
@@ -282,6 +285,10 @@ How the parallel lanes avoid each other:
   Task 164 adds a new file, `freminal/benches/font_fallback_bench.rs`, and does not edit
   `render_loop_bench.rs`.
 - **Lanes A and D** touch nothing the others touch.
+- **Lane E (Task 165)** works in `fuzz/`, `.github/workflows/fuzz-nightly.yml`, the fuzz
+  jobs of `.github/workflows/ci.yml` and the fuzz modules of `xtask`. Its one possible
+  overlap is `ci.yml`, which 160.10 also edits (a new job). Whichever lands second rebases
+  its `ci.yml` hunk; the two edits are in different jobs.
 - **Task 161 runs after 160** because it is written against 160's clipboard API.
 
 **Quiet slots.** Builds in the four lanes may overlap. Benchmark captures and harness runs
@@ -1395,3 +1402,150 @@ font-zoom stall found before the v0.13.1 tag.
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `164.CN` entry.
+
+---
+
+## Task 165 — Fuzzing review: time, load and coverage (v0.13.2)
+
+**Goal.** Base the nightly fuzz job on measurements from its own runs. Added on 2026-12-10
+(maintainer request), after the first week of full nightly runs. The maintainer asked four
+questions:
+
+- **(a)** Is each target getting the right share of the time?
+- **(b)** Does the session need to be this long? The machine that runs it, fredhub, raises
+  drive-temperature alerts during the run.
+- **(c)** Do the targets cover what v0.13.0 and v0.13.1 added?
+- **(d)** Anything else that is relevant.
+
+**Current state (2026-12-10).**
+
+- **The run.** `fuzz-nightly.yml` is dispatched daily at 01:00 UTC by github-ci-exporter's
+  scheduler. It runs on fredhub, a self-hosted runner, with `--on-crash keep-going`, 8 fork
+  workers and a 300 min job timeout. It pulls the persistent corpus first and minimises,
+  commits and pushes it at the end.
+- **The time plan.** `fuzz/nightly-plan.txt` totals 200 min. Its weights come from a single
+  long run on 2026-10-18, before most of the v0.13.0 and v0.13.1 work landed.
+- **The data.** Seven complete runs (2026-12-04 to 2026-12-10, about 3.5 h each) are the
+  first data set. Earlier dispatches were skips that lasted seconds.
+- **The 11 targets:**
+  - `ansi_parser`, `terminal_state`, `terminal_state_host_media`;
+  - `kitty_graphics_parse`, `sixel_parse`, `osc99_parse`, `base64`, `compact_row`;
+  - `config_toml`, `layout_toml`, `frec_parse`.
+- **Not in this repository.** The runner's systemd unit and the scheduler live in
+  `fredsystems/nixos` (`hosts/linux/fredhub/configuration.nix`,
+  `modules/monitoring/master/github-ci-exporter.nix`, and the alert rules under
+  `modules/monitoring/master/alert-rules/`). Task 165 reads them, and proposes any change to
+  them to the maintainer; it does not edit that repository.
+
+**Approach.** Measure and audit first (165.1–165.3), then put one proposal to the maintainer
+(165.4). The implementation subtasks are decomposed from his rulings (165.5). It is the same
+two-stage pattern as Task 163.
+
+### 165.1 — Per-target time and yield from the nightly runs (READ-ONLY)
+
+- **Scope:** no file changes. Read the seven complete runs with `gh run view --log` (and
+  the `fuzz-nightly-findings` artifacts, where present), the corpus repository's history
+  (`cargo xtask fuzz-corpus pull` into a scratch directory under `/tmp/opencode`, read-only
+  afterwards), `fuzz/README.md`, `fuzz/nightly-plan.txt`, and the workflow.
+- **Deliverable, per target and per run:**
+  - planned minutes, actual minutes, and any scaling for a late start;
+  - executions per second;
+  - `cov` and `ft` at start and end, and the share of the growth in the last quarter of the
+    run (the metric `nightly-plan.txt` is tuned on);
+  - corpus file count and bytes before and after the push's minimisation;
+  - findings (crash, OOM, timeout, slow unit), deduplicated across runs.
+- **Also per run:** the time spent outside fuzzing (toolchain and build, corpus pull,
+  minimisation and push), and the run's start and end times against the 08:00 UTC window.
+- **The answer to (a):** which targets have plateaued over the seven runs (no new `cov` or
+  `ft` across nights), which are still growing, and how many minutes the current plan gives
+  to each. Report it in this section as a table.
+- **Stop:** report. No changes.
+
+### 165.2 — Disk load on fredhub (READ-ONLY)
+
+- **Scope:** no file changes. Read the workflow, `xtask`'s fuzz modules, the libFuzzer
+  options the job passes, `fuzz/README.md`, and the fredhub runner and alert-rule
+  configuration in `~/GitHub/nixos`.
+- **What:** list every source of disk writes during a run, with where it writes and, from
+  the logs and the code, roughly how much:
+  - fork mode's per-job temporary directories and the inputs it writes and merges back
+    (`TMPDIR`);
+  - corpus growth, and the minimisation (`-merge`) at the end;
+  - artifacts, logs and `fuzz/target` builds;
+  - whatever else turns up.
+- Identify which alert fires (its rule and threshold) and whether its timing correlates with
+  a phase of the run, from the alert history if it is reachable read-only, otherwise from
+  the rule and the run timestamps.
+- **The answer to (b), in part:** which writes could move to `tmpfs`, be batched, or be
+  avoided. For each mitigation, give the memory it would cost on fredhub.
+- **Stop:** report. Any measurement on fredhub itself needs the maintainer's go-ahead.
+
+### 165.3 — Coverage-gap audit against the v0.13.x surface (READ-ONLY)
+
+- **Scope:** no file changes. Read every fuzz target and its harness code in `fuzz/src`,
+  the dictionaries in `fuzz/dict`, the seeds in `fuzz/seeds`, and the code the targets
+  drive.
+- **What:**
+  1. **List the untrusted-input surfaces.** List every place freminal acts on bytes from
+     terminal output, a file, or another process (the `freminal-trust-boundary` list). Add
+     the surfaces v0.13.0 and v0.13.1 added or changed: the CSI router (Task 128); the kitty
+     wire infrastructure (129: APC/OSC/DCS caps, base64); the reverse path (130:
+     XTGETTCAP, DECRQSS, DA, the bounded reply queue, tmux passthrough); the colour spec
+     parser (132); OSC 99 (138); OSC 22 (139); SGR and underline parsing (140); Unicode
+     width and segmentation (134); graphics placement and deletion (135, 136); keyboard
+     protocol queries and modes (137); and the shell-integration OSCs (133, 1338, 7).
+  2. **Map each surface to the targets that reach it.** Where the tooling allows, use a
+     source-based coverage report of the current corpus (`cargo fuzz coverage` per target).
+     If the fuzz dev shell lacks the tooling, this stops for the maintainer under
+     `flake-dev-shell-discipline`; the audit falls back to reasoning from the harness code
+     and marks each result "unmeasured".
+  3. **Check the dictionaries and seeds.** Do they contain the tokens for the new sequences
+     (the CSI prefix and intermediate forms, kitty keyboard queries, the OSC numbers above,
+     XTGETTCAP names, the placement keys)?
+- **The answer to (c):** a table of surfaces, the targets that reach them, measured or
+  reasoned coverage, and the gaps ranked by trust-boundary risk. Each gap gets a proposed
+  remedy: a new target, a harness extension, or seeds and dictionary tokens only.
+- **Stop:** report.
+
+### 165.4 — Proposal to the maintainer (orchestrator)
+
+- **What:** from 165.1–165.3, one proposal with a recommendation on each point:
+  - **(a)** a new `nightly-plan.txt`, with the per-target minutes and their reasons;
+  - **(b)** the session length and cadence: a shorter nightly, a rotation that runs
+    different targets on different nights, or a short nightly plus a weekly long run. Also
+    the worker count, and the disk-load mitigations from 165.2, including any change to the
+    runner's unit in `fredsystems/nixos`, which the maintainer makes himself;
+  - **(c)** new targets and harness extensions, in priority order, plus dictionary and seed
+    additions;
+  - **(d)** anything else 165.1–165.3 surfaced, for example:
+    - a committed report script, so future retunes do not repeat 165.1 by hand;
+    - the noise in the findings issue and how it is deduplicated;
+    - the growth of the corpus repository;
+    - the value of the advisory `fuzz-smoke` job;
+    - how long `fuzz-replay` adds to required CI;
+    - the nightly toolchain pin.
+- **Stop:** for the maintainer's rulings. Nothing is implemented before them.
+
+### 165.5 — Implementation decomposition (orchestrator)
+
+After the rulings, the implementation subtasks are written here as 165.5a, 165.5b and so on,
+each with the full subtask contract. Expected shapes:
+
+- a time-plan change to `nightly-plan.txt` and `fuzz/README.md`;
+- workflow and `xtask` changes for the cadence, the worker count and `TMPDIR`;
+- one subtask per new target, following `fuzz/README.md` "Adding a new target", each with
+  seeds, dictionary tokens, a `fuzz-replay` entry and a short local run;
+- dictionary and seed additions to existing targets;
+- documentation.
+
+### 165.6 — Verification run (needs go-ahead)
+
+- **What:** one `fuzz-nightly.yml` dispatch with the new plan, using `window: none`, at a
+  time the maintainer chooses.
+- **Deliverable:** the 165.1 metrics for that run, compared with the seven-run baseline,
+  and whether the drive-temperature alert fired.
+
+### 165.7 — Review
+
+A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
+becomes a `165.CN` entry.
