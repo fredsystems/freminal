@@ -1127,6 +1127,9 @@ Added on 2026-12-09 from 156.C16.
 - **Tests:** the runner's existing shell tests, plus subset parsing and the rejection of an
   unknown terminal.
 - **Verification:** the runner's own test command, plus `cargo xtask lint-markdown`.
+- **Done (2026-12-10, `010b9665`):** `PARITY_TERMINALS` is validated before any window
+  opens. A subset run skips `summarize.py` and names its CSVs. The new tests are in
+  `test_terminals.py`, and the laptop settings are in `PROFILING.md`.
 
 ### 163.2 — Benchmark: the whole PTY-thread flood pipeline
 
@@ -1144,6 +1147,9 @@ Added on 2026-12-09 from 156.C16.
   benchmark and the parser, handler and snapshot rows named in recon, and record the CPU
   settings.
 - **Verification:** the commands above, plus `cargo bench --no-run --all`.
+- **Done (code) (2026-12-10, `67325cf2`):** `flood_pipeline/seq_batch64` and
+  `flood_pipeline/seq_batch1` use only public APIs. The `before_163` capture is still
+  open and waits for a quiet slot.
 
 ### 163.3 — Laptop A/B against the peers (quiet slot, needs go-ahead)
 
@@ -1224,6 +1230,36 @@ They are confirmed or dropped by 163.4.
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `163.CN` entry.
+
+### Cleanup entries
+
+- **163.C1 — Flaky page-scroll runner test.**
+  - **Surface:** `test_series.py`,
+    `PageScrollWorkloadTests.test_keys_go_in_batches_with_shift_held_across_each_batch`.
+  - **Impact:** it fails about once in ten runs of the runner suite under load, typing one
+    batch too few. It existed before Task 163, and it makes the runner's test command
+    unreliable.
+  - **Cause:** the test's `wtype` stub advances bash's `SECONDS` by one per batch, but
+    `SECONDS` also advances in real time. A real second boundary inside the loop ends it
+    one batch early.
+  - **Approach:** give `parity_page_scroll_loop` a clock seam that the test can replace
+    entirely, rather than adding to `SECONDS`.
+  - **Scope:** `workloads.sh` and `test_series.py`.
+  - **Verification:** the runner suite, run repeatedly in parallel under load.
+  - **Schedule:** Task 163, before 163.3.
+- **163.C2 — `capture-steady.sh` and `PARITY_TERMINALS`.**
+  - **Surface:** `capture-steady.sh` runs `run-matrix.sh steady` and expects its paired
+    summary.
+  - **Impact:** with `PARITY_TERMINALS` exported, the summary is missing.
+  - **Approach:** make `capture-steady.sh` reject (or unset) a subset, and test it.
+  - **Schedule:** Task 163, before 163.3.
+- **163.C3 — Subset runs still check peer binaries.**
+  - **Surface:** a subset run still checksums the peer binaries in `record_metadata`, and
+    may still require them.
+  - **Impact:** a freminal-only run needs WezTerm and Ghostty installed.
+  - **Approach:** limit the peer metadata and preflight checks to the effective terminal
+    set, and test it.
+  - **Schedule:** Task 163, before 163.3.
 
 ---
 
