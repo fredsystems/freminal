@@ -38,7 +38,7 @@ use freminal::gui::renderer::{
     BackgroundFrame, CursorBlinkPhase, CursorDrawParams, FgRenderOptions, PaneDamageRect,
     PaneFrameDamage, build_background_instances, build_foreground_instances,
 };
-use freminal::gui::shaping::ShapingCache;
+use freminal::gui::shaping::{ShapingCache, VisibleContent, VisibleRowKeys};
 use freminal::gui::terminal::cursor_appearance::CursorAppearance;
 use freminal::gui::terminal::damage_bench::{
     BenchLayout, CursorQuadPx, DamageGeometryPx, aggregate, bounded_frame, cursor_only_frame,
@@ -53,6 +53,7 @@ use freminal_common::buffer_states::cursor::StateColors;
 use freminal_common::buffer_states::fonts::{FontDecorationFlags, FontDecorations, UnderlineStyle};
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
+use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_common::colors::{ColorPalette, DynamicColorOverrides, ResolvedColors, TerminalColor};
 use freminal_common::config::Config;
@@ -454,6 +455,20 @@ fn bench_arcswap_roundtrip(c: &mut Criterion) {
 // bench_shaping_ligatures
 // ---------------------------------------------------------------
 
+/// How many lines `chars` splits into at its `NewLine` separators.
+fn line_count(chars: &[TChar]) -> usize {
+    chars.iter().filter(|c| matches!(c, TChar::NewLine)).count() + 1
+}
+
+/// Content epochs for `lines` lines, as the buffer stamps them: distinct
+/// across generations, so a line that changed between two generations has a
+/// different epoch and a line that did not keeps the one it had.
+fn row_epochs(lines: usize, generation: u64) -> Vec<u64> {
+    let lines = u64::try_from(lines).unwrap();
+    let first = generation * lines + 1;
+    (first..first + lines).collect()
+}
+
 /// The column span of each entry of an ASCII-and-`NewLine` payload, as the
 /// snapshot's `visible_widths` carries it: one column per character, none for
 /// the row separator.
@@ -586,6 +601,67 @@ fn ligature_heavy_visible_chars(
     (chars, tags)
 }
 
+/// One screen shaped once, then shaped again unchanged on every iteration:
+/// every line is a cache hit.
+///
+/// With `line_epochs` every line carries its buffer row's content epoch, as the
+/// render loop gives it, and a hit is found by its key. With `None` no line has
+/// a key, so every hit is found by hashing the line's characters.
+fn bench_shape_unchanged_redraw(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    name: &str,
+    (chars, widths, tags): (&[TChar], &[u8], &[FormatTag]),
+    width: usize,
+    line_epochs: Option<&[u64]>,
+) {
+    let keys = line_epochs.map_or(VisibleRowKeys::none(), |e| {
+        VisibleRowKeys::new(RowNumber::ZERO, e)
+    });
+    group.bench_function(name, |b| {
+        let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
+        let mut cache = ShapingCache::new();
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        // Prime the cache.
+        let _ = cache.shape_visible(
+            &VisibleContent {
+                chars,
+                widths,
+                tags,
+                clusters: &ClusterTableView::default(),
+                term_width: width,
+                line_widths: &[],
+                row_keys: keys,
+            },
+            &mut fm,
+            cell_w,
+            LigatureShaping::Disabled,
+        );
+
+        b.iter(|| {
+            std::hint::black_box(cache.shape_visible(
+                &VisibleContent {
+                    chars,
+                    widths,
+                    tags,
+                    clusters: &ClusterTableView::default(),
+                    term_width: width,
+                    line_widths: &[],
+                    row_keys: keys,
+                },
+                &mut fm,
+                cell_w,
+                LigatureShaping::Disabled,
+            ));
+        });
+        // The row measures the lookup it names, not a silent fallback.
+        assert_eq!(
+            cache.stats().keyed_hits > 0,
+            line_epochs.is_some(),
+            "{name}: keyed hits do not match the keys given"
+        );
+    });
+}
+
 /// Partial-dirty path: prime the cache, then change a
 /// single visible row's content each sample and re-shape. `ShapingCache` is
 /// per-row content-hashed, so only the one changed row re-shapes (harfrust)
@@ -604,6 +680,7 @@ fn bench_shape_partial_dirty(group: &mut BenchmarkGroup<'_, WallTime>) {
     // The edited variant only replaces a character in place, so the base
     // spans stay parallel to it.
     let base_widths = ascii_widths(&base_chars);
+    let base_epochs = row_epochs(line_count(&base_chars), 0);
     group.bench_function("shape_visible_partial_dirty_200x50", |b| {
         // `iter_batched_ref` (not `iter_batched`): the routine takes the
         // primed `FontManager`/`ShapingCache` by `&mut`, so their teardown
@@ -621,15 +698,18 @@ fn bench_shape_partial_dirty(group: &mut BenchmarkGroup<'_, WallTime>) {
                 let cell_w = fm.cell_width() as f32;
                 // Prime the cache with the base content.
                 let _ = cache.shape_visible(
-                    &base_chars,
-                    &base_widths,
-                    &base_tags,
-                    &ClusterTableView::default(),
-                    width,
+                    &VisibleContent {
+                        chars: &base_chars,
+                        widths: &base_widths,
+                        tags: &base_tags,
+                        clusters: &ClusterTableView::default(),
+                        term_width: width,
+                        line_widths: &[],
+                        row_keys: VisibleRowKeys::new(RowNumber::ZERO, &base_epochs),
+                    },
                     &mut fm,
                     cell_w,
                     LigatureShaping::Disabled,
-                    &[],
                 );
                 // Produce a variant with exactly one row changed. Rows are
                 // NewLine-delimited; flip one character on the ~middle row.
@@ -652,19 +732,28 @@ fn bench_shape_partial_dirty(group: &mut BenchmarkGroup<'_, WallTime>) {
                 if let Some(slot) = edited.get_mut(target) {
                     *slot = freminal_common::buffer_states::tchar::TChar::Ascii(b'Q');
                 }
-                (fm, cache, cell_w, edited)
+                // The buffer gives the edited row a fresh epoch and leaves
+                // every other row's alone.
+                let mut edited_epochs = base_epochs.clone();
+                if let Some(slot) = edited_epochs.get_mut(mid) {
+                    *slot = u64::try_from(base_epochs.len()).unwrap() + 1;
+                }
+                (fm, cache, cell_w, edited, edited_epochs)
             },
-            |(fm, cache, cell_w, edited)| {
+            |(fm, cache, cell_w, edited, edited_epochs)| {
                 std::hint::black_box(cache.shape_visible(
-                    edited,
-                    &base_widths,
-                    &base_tags,
-                    &ClusterTableView::default(),
-                    width,
+                    &VisibleContent {
+                        chars: edited,
+                        widths: &base_widths,
+                        tags: &base_tags,
+                        clusters: &ClusterTableView::default(),
+                        term_width: width,
+                        line_widths: &[],
+                        row_keys: VisibleRowKeys::new(RowNumber::ZERO, edited_epochs),
+                    },
                     fm,
                     *cell_w,
                     LigatureShaping::Disabled,
-                    &[],
                 ));
             },
             BatchSize::SmallInput,
@@ -699,15 +788,18 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
                     #[allow(clippy::cast_precision_loss)]
                     let cell_w = fm.cell_width() as f32;
                     std::hint::black_box(cache.shape_visible(
-                        &chars,
-                        &widths,
-                        &tags,
-                        &ClusterTableView::default(),
-                        width,
+                        &VisibleContent {
+                            chars: &chars,
+                            widths: &widths,
+                            tags: &tags,
+                            clusters: &ClusterTableView::default(),
+                            term_width: width,
+                            line_widths: &[],
+                            row_keys: VisibleRowKeys::none(),
+                        },
                         fm,
                         cell_w,
                         ligatures,
-                        &[],
                     ));
                 },
                 BatchSize::SmallInput,
@@ -715,39 +807,26 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
         });
     }
 
-    // Also benchmark cache hit path (second call with same data).
-    group.bench_function("shape_visible_cache_hit", |b| {
-        let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
-        let mut cache = ShapingCache::new();
-        #[allow(clippy::cast_precision_loss)]
-        let cell_w = fm.cell_width() as f32;
-        // Prime the cache.
-        let _ = cache.shape_visible(
-            &chars,
-            &widths,
-            &tags,
-            &ClusterTableView::default(),
-            width,
-            &mut fm,
-            cell_w,
-            LigatureShaping::Disabled,
-            &[],
-        );
-
-        b.iter(|| {
-            std::hint::black_box(cache.shape_visible(
-                &chars,
-                &widths,
-                &tags,
-                &ClusterTableView::default(),
-                width,
-                &mut fm,
-                cell_w,
-                LigatureShaping::Disabled,
-                &[],
-            ));
-        });
-    });
+    // Also benchmark cache hit path (second call with same data). The keyed
+    // row is the render loop's: every line carries its buffer row's content
+    // epoch. The hash-only row gives no line a key, so every hit is found by
+    // hashing the line's characters.
+    let epochs = row_epochs(line_count(&chars), 0);
+    let screen = (chars.as_slice(), widths.as_slice(), tags.as_slice());
+    bench_shape_unchanged_redraw(
+        &mut group,
+        "shape_visible_cache_hit",
+        screen,
+        width,
+        Some(&epochs),
+    );
+    bench_shape_unchanged_redraw(
+        &mut group,
+        "shape_visible_cache_hit_hash_only",
+        screen,
+        width,
+        None,
+    );
 
     bench_shape_partial_dirty(&mut group);
 
@@ -777,15 +856,18 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
             |(fm, cache)| {
                 let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
                 std::hint::black_box(cache.shape_visible(
-                    &cluster_chars,
-                    &cluster_widths,
-                    &cluster_tags,
-                    &ClusterTableView::default(),
-                    width,
+                    &VisibleContent {
+                        chars: &cluster_chars,
+                        widths: &cluster_widths,
+                        tags: &cluster_tags,
+                        clusters: &ClusterTableView::default(),
+                        term_width: width,
+                        line_widths: &[],
+                        row_keys: VisibleRowKeys::none(),
+                    },
                     fm,
                     cell_w,
                     LigatureShaping::Disabled,
-                    &[],
                 ));
             },
             BatchSize::SmallInput,
@@ -885,6 +967,14 @@ fn bench_shape_scroll_by_one_line(
         .collect();
 
     let window_widths: Vec<Vec<u8>> = windows.iter().map(|w| ascii_widths(w)).collect();
+    // Scrolling moves every row to another position, so the buffer stamps each
+    // position of each window afresh: no line of one window shares a key with
+    // the line of the previous window it replaces.
+    let window_epochs: Vec<Vec<u64>> = windows
+        .iter()
+        .enumerate()
+        .map(|(top, w)| row_epochs(line_count(w), u64::try_from(top).unwrap()))
+        .collect();
 
     group.bench_function("shape_visible_scroll_by_one_line", |b| {
         let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
@@ -895,17 +985,22 @@ fn bench_shape_scroll_by_one_line(
         b.iter(|| {
             let w = &windows[idx % windows.len()];
             let w_widths = &window_widths[idx % windows.len()];
+            let w_epochs = &window_epochs[idx % windows.len()];
+            let first_row = RowNumber::new(u64::try_from(idx % windows.len()).unwrap());
             idx += 1;
             std::hint::black_box(cache.shape_visible(
-                w,
-                w_widths,
-                &tags,
-                &ClusterTableView::default(),
-                width,
+                &VisibleContent {
+                    chars: w,
+                    widths: w_widths,
+                    tags: &tags,
+                    clusters: &ClusterTableView::default(),
+                    term_width: width,
+                    line_widths: &[],
+                    row_keys: VisibleRowKeys::new(first_row, w_epochs),
+                },
                 &mut fm,
                 cell_w,
                 LigatureShaping::Disabled,
-                &[],
             ));
         });
     });
@@ -938,6 +1033,12 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
         .map(|(chars, _)| ascii_widths(chars))
         .unwrap_or_default();
 
+    // Every frame changes every row (see `crossframe_shaping_frames`), so each
+    // frame's rows carry epochs no earlier frame had.
+    let frame_epochs: Vec<Vec<u64>> = (0..num_frames)
+        .map(|frame| row_epochs(line_count(&frames[frame].0), u64::try_from(frame).unwrap()))
+        .collect();
+
     let mut group = c.benchmark_group("shaping_crossframe");
     group.throughput(Throughput::Elements(total_chars));
 
@@ -950,17 +1051,21 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
 
         b.iter(|| {
             let (frame_chars, frame_tags) = &frames[idx % frames.len()];
+            let epochs = &frame_epochs[idx % frames.len()];
             idx += 1;
             std::hint::black_box(cache.shape_visible(
-                frame_chars,
-                &frame_widths,
-                frame_tags,
-                &ClusterTableView::default(),
-                width,
+                &VisibleContent {
+                    chars: frame_chars,
+                    widths: &frame_widths,
+                    tags: frame_tags,
+                    clusters: &ClusterTableView::default(),
+                    term_width: width,
+                    line_widths: &[],
+                    row_keys: VisibleRowKeys::new(RowNumber::ZERO, epochs),
+                },
                 &mut fm,
                 cell_w,
                 LigatureShaping::Disabled,
-                &[],
             ));
         });
     });
@@ -985,37 +1090,23 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
     {
         let (chars, tags) = ligature_heavy_visible_chars(width, height);
         let widths = ascii_widths(&chars);
-        group.bench_function("shape_visible_identical_redraw", |b| {
-            let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
-            let mut cache = ShapingCache::new();
-            #[allow(clippy::cast_precision_loss)]
-            let cell_w = fm.cell_width() as f32;
-            let _ = cache.shape_visible(
-                &chars,
-                &widths,
-                &tags,
-                &ClusterTableView::default(),
-                width,
-                &mut fm,
-                cell_w,
-                LigatureShaping::Disabled,
-                &[],
-            );
-
-            b.iter(|| {
-                std::hint::black_box(cache.shape_visible(
-                    &chars,
-                    &widths,
-                    &tags,
-                    &ClusterTableView::default(),
-                    width,
-                    &mut fm,
-                    cell_w,
-                    LigatureShaping::Disabled,
-                    &[],
-                ));
-            });
-        });
+        // Keyed as the render loop keys it, and with no keys for comparison.
+        let epochs = row_epochs(line_count(&chars), 0);
+        let screen = (chars.as_slice(), widths.as_slice(), tags.as_slice());
+        bench_shape_unchanged_redraw(
+            &mut group,
+            "shape_visible_identical_redraw",
+            screen,
+            width,
+            Some(&epochs),
+        );
+        bench_shape_unchanged_redraw(
+            &mut group,
+            "shape_visible_identical_redraw_hash_only",
+            screen,
+            width,
+            None,
+        );
     }
 
     bench_shape_scroll_by_one_line(&mut group, width, height);
@@ -1044,15 +1135,18 @@ fn build_shaped_lines_for_size(
     #[allow(clippy::cast_precision_loss)]
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
-        &chars,
-        &ascii_widths(&chars),
-        &tags,
-        &ClusterTableView::default(),
-        width,
+        &VisibleContent {
+            chars: &chars,
+            widths: &ascii_widths(&chars),
+            tags: &tags,
+            clusters: &ClusterTableView::default(),
+            term_width: width,
+            line_widths: &[],
+            row_keys: VisibleRowKeys::none(),
+        },
         &mut fm,
         cell_w,
         LigatureShaping::Disabled,
-        &[],
     );
     (lines, fm)
 }
@@ -1128,15 +1222,18 @@ fn build_shaped_lines_for_background_corpus(
     #[allow(clippy::cast_precision_loss)]
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
-        &chars,
-        &ascii_widths(&chars),
-        &tags,
-        &ClusterTableView::default(),
-        width,
+        &VisibleContent {
+            chars: &chars,
+            widths: &ascii_widths(&chars),
+            tags: &tags,
+            clusters: &ClusterTableView::default(),
+            term_width: width,
+            line_widths: &[],
+            row_keys: VisibleRowKeys::none(),
+        },
         &mut fm,
         cell_w,
         LigatureShaping::Disabled,
-        &[],
     );
     (lines, fm)
 }
@@ -1236,15 +1333,18 @@ fn build_shaped_lines_for_decorated_size(
     #[allow(clippy::cast_precision_loss)]
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
-        &chars,
-        &ascii_widths(&chars),
-        &tags,
-        &ClusterTableView::default(),
-        width,
+        &VisibleContent {
+            chars: &chars,
+            widths: &ascii_widths(&chars),
+            tags: &tags,
+            clusters: &ClusterTableView::default(),
+            term_width: width,
+            line_widths,
+            row_keys: VisibleRowKeys::none(),
+        },
         &mut fm,
         cell_w,
         LigatureShaping::Disabled,
-        line_widths,
     );
     (lines, fm)
 }
@@ -1274,15 +1374,18 @@ fn build_shaped_lines_for_indexed_size(
     #[allow(clippy::cast_precision_loss)]
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
-        &snap.visible_chars,
-        &snap.visible_widths,
-        &snap.visible_tags,
-        &snap.clusters,
-        width,
+        &VisibleContent {
+            chars: &snap.visible_chars,
+            widths: &snap.visible_widths,
+            tags: &snap.visible_tags,
+            clusters: &snap.clusters,
+            term_width: width,
+            line_widths: &[],
+            row_keys: VisibleRowKeys::none(),
+        },
         &mut fm,
         cell_w,
         LigatureShaping::Disabled,
-        &[],
     );
     (lines, fm)
 }

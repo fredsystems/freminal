@@ -47,6 +47,11 @@
 //! up the new monitor; the per-frame check compares timestamps only and
 //! queries the monitor at most once per owed refresh.
 //!
+//! The same query also reads the monitor's refresh rate, which paces
+//! PTY-requested frames (see [`crate::frame_pacing`]); it is cached and
+//! refreshed with the size, so a window moved to a monitor with a different
+//! rate picks it up at the same points.
+//!
 //! `None` (compositors that cannot report a monitor, e.g. some Wayland
 //! setups) is a valid, expected value and is injected as-is.
 
@@ -116,6 +121,12 @@ pub enum DeferredRefresh {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MonitorSize {
     logical: Option<egui::Vec2>,
+    /// The monitor's refresh rate in millihertz, or `None` when unknown.
+    ///
+    /// Read from the same monitor query as the size, so it is refreshed at
+    /// the same points and costs no extra round trip. It paces PTY-requested
+    /// frames (see [`crate::frame_pacing`]); egui never sees it.
+    refresh_millihertz: Option<u32>,
     /// When the monitor was last queried; `None` for a value never queried.
     queried_at: Option<Instant>,
     /// Whether a deferred geometry refresh is owed.
@@ -123,17 +134,25 @@ pub struct MonitorSize {
 }
 
 impl MonitorSize {
-    /// Convert a physical monitor size to logical points.
+    /// Build from what the monitor reported: its physical size and its
+    /// refresh rate in millihertz (`None` when the platform does not say).
     ///
-    /// `None` for a scale factor winit would reject (non-finite, zero or
-    /// negative; `to_logical` panics on those) rather than panicking.
-    pub(crate) fn from_physical(size: PhysicalSize<u32>, scale_factor: f64) -> Self {
-        if !validate_scale_factor(scale_factor) {
-            return Self::default();
-        }
-        let logical = size.to_logical::<f32>(scale_factor);
+    /// Converts the physical size to logical points. An unusable
+    /// `scale_factor` (non-finite, zero or negative; `to_logical` panics on
+    /// those) loses only the size rather than panicking; the refresh rate does
+    /// not depend on it and is kept.
+    pub(crate) fn from_monitor(
+        size: PhysicalSize<u32>,
+        scale_factor: f64,
+        refresh_millihertz: Option<u32>,
+    ) -> Self {
+        let logical = validate_scale_factor(scale_factor).then(|| {
+            let logical = size.to_logical::<f32>(scale_factor);
+            egui::vec2(logical.width, logical.height)
+        });
         Self {
-            logical: Some(egui::vec2(logical.width, logical.height)),
+            logical,
+            refresh_millihertz,
             queried_at: None,
             deferred: DeferredRefresh::Clear,
         }
@@ -148,12 +167,21 @@ impl MonitorSize {
         let measured = window
             .current_monitor()
             .map_or_else(Self::default, |monitor| {
-                Self::from_physical(monitor.size(), scale_factor)
+                Self::from_monitor(
+                    monitor.size(),
+                    scale_factor,
+                    monitor.refresh_rate_millihertz(),
+                )
             });
         Self {
             queried_at,
             ..measured
         }
+    }
+
+    /// The cached refresh rate in millihertz, or `None` when unknown.
+    pub(crate) const fn refresh_millihertz(self) -> Option<u32> {
+        self.refresh_millihertz
     }
 
     /// Whether `cause` should re-query the monitor at `now` (see
@@ -266,6 +294,7 @@ mod tests {
         let then = Instant::now();
         let cached = MonitorSize {
             logical: SIZE,
+            refresh_millihertz: None,
             queried_at: Some(then),
             deferred: DeferredRefresh::Clear,
         };
@@ -293,6 +322,7 @@ mod tests {
         let now = Instant::now();
         let mut size = MonitorSize {
             logical: Some(egui::vec2(1920.0, 1080.0)),
+            refresh_millihertz: None,
             queried_at: Some(now),
             deferred: DeferredRefresh::Clear,
         };
@@ -305,26 +335,26 @@ mod tests {
 
     #[test]
     fn physical_size_is_divided_by_scale_factor() {
-        let size = MonitorSize::from_physical(PhysicalSize::new(3840, 2160), 2.0);
+        let size = MonitorSize::from_monitor(PhysicalSize::new(3840, 2160), 2.0, None);
         assert_eq!(size.logical(), Some(egui::vec2(1920.0, 1080.0)));
     }
 
     #[test]
     fn unit_scale_factor_is_identity() {
-        let size = MonitorSize::from_physical(PhysicalSize::new(2560, 1440), 1.0);
+        let size = MonitorSize::from_monitor(PhysicalSize::new(2560, 1440), 1.0, None);
         assert_eq!(size.logical(), Some(egui::vec2(2560.0, 1440.0)));
     }
 
     #[test]
     fn fractional_scale_factor_is_supported() {
-        let size = MonitorSize::from_physical(PhysicalSize::new(3000, 1500), 1.5);
+        let size = MonitorSize::from_monitor(PhysicalSize::new(3000, 1500), 1.5, None);
         assert_eq!(size.logical(), Some(egui::vec2(2000.0, 1000.0)));
     }
 
     #[test]
     fn invalid_scale_factors_yield_unknown_rather_than_panicking() {
         for scale in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let size = MonitorSize::from_physical(PhysicalSize::new(1920, 1080), scale);
+            let size = MonitorSize::from_monitor(PhysicalSize::new(1920, 1080), scale, None);
             assert_eq!(size.logical(), None, "scale factor {scale}");
         }
     }
@@ -337,7 +367,7 @@ mod tests {
     #[test]
     fn inject_sets_monitor_size_on_the_current_viewport() {
         let mut raw_input = egui::RawInput::default();
-        let size = MonitorSize::from_physical(PhysicalSize::new(3840, 2160), 2.0);
+        let size = MonitorSize::from_monitor(PhysicalSize::new(3840, 2160), 2.0, None);
 
         size.inject(&mut raw_input);
 
@@ -351,7 +381,7 @@ mod tests {
     fn inject_creates_the_viewport_entry_when_absent() {
         let mut raw_input = egui::RawInput::default();
         raw_input.viewports.clear();
-        let size = MonitorSize::from_physical(PhysicalSize::new(1000, 500), 1.0);
+        let size = MonitorSize::from_monitor(PhysicalSize::new(1000, 500), 1.0, None);
 
         size.inject(&mut raw_input);
 
@@ -364,7 +394,7 @@ mod tests {
     #[test]
     fn inject_unknown_clears_a_previous_size() {
         let mut raw_input = egui::RawInput::default();
-        MonitorSize::from_physical(PhysicalSize::new(1000, 500), 1.0).inject(&mut raw_input);
+        MonitorSize::from_monitor(PhysicalSize::new(1000, 500), 1.0, None).inject(&mut raw_input);
 
         MonitorSize::default().inject(&mut raw_input);
 
@@ -380,11 +410,42 @@ mod tests {
             .or_default()
             .title = Some("freminal".to_string());
 
-        MonitorSize::from_physical(PhysicalSize::new(1000, 500), 1.0).inject(&mut raw_input);
+        MonitorSize::from_monitor(PhysicalSize::new(1000, 500), 1.0, None).inject(&mut raw_input);
 
         let info = raw_input.viewport();
         assert_eq!(info.title.as_deref(), Some("freminal"));
         assert_eq!(info.focused, None);
         assert_eq!(info.inner_rect, None);
+    }
+
+    #[test]
+    fn the_refresh_rate_comes_from_the_monitor_it_was_built_from() {
+        let fast = MonitorSize::from_monitor(PhysicalSize::new(2560, 1440), 1.0, Some(144_000));
+        let slow = MonitorSize::from_monitor(PhysicalSize::new(1920, 1080), 1.0, Some(60_000));
+
+        assert_eq!(fast.refresh_millihertz(), Some(144_000));
+        assert_eq!(slow.refresh_millihertz(), Some(60_000));
+        assert_eq!(MonitorSize::default().refresh_millihertz(), None);
+    }
+
+    #[test]
+    fn moving_to_a_monitor_with_another_refresh_rate_changes_the_pacing_interval() {
+        use crate::frame_pacing::frame_interval;
+
+        let on_fast = MonitorSize::from_monitor(PhysicalSize::new(2560, 1440), 1.0, Some(144_000));
+        let on_slow = MonitorSize::from_monitor(PhysicalSize::new(1920, 1080), 1.0, Some(60_000));
+
+        let fast = frame_interval(on_fast.refresh_millihertz());
+        let slow = frame_interval(on_slow.refresh_millihertz());
+
+        assert!(fast < slow, "{fast:?} should be shorter than {slow:?}");
+    }
+
+    #[test]
+    fn an_unusable_scale_factor_loses_the_size_but_keeps_the_refresh_rate() {
+        let size = MonitorSize::from_monitor(PhysicalSize::new(1920, 1080), 0.0, Some(144_000));
+
+        assert_eq!(size.logical(), None);
+        assert_eq!(size.refresh_millihertz(), Some(144_000));
     }
 }

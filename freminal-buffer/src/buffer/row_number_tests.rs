@@ -1250,3 +1250,128 @@ fn growing_the_height_clamps_a_surviving_blocks_later_boundaries() {
     assert_eq!(block.end_row, Some(top));
     assert!(buf.row_index_of(block.end_row.unwrap()).is_some());
 }
+
+/// Print `n` lines so that the first `n - 1` of them scroll the window.
+fn scroll_lines(buf: &mut Buffer, n: usize) {
+    for i in 0..n {
+        line(buf, &format!("l{i}"));
+    }
+}
+
+#[test]
+fn scrollback_extent_is_absent_on_the_alternate_screen() {
+    let mut buf = Buffer::new(20, 3);
+    scroll_lines(&mut buf, 6);
+    assert!(buf.scrollback_extent().is_some());
+
+    buf.switch_to_alternate();
+    assert_eq!(buf.scrollback_extent(), None);
+
+    buf.switch_to_primary();
+    assert!(buf.scrollback_extent().is_some());
+}
+
+#[test]
+fn scrollback_extent_holds_still_while_output_does_not_scroll() {
+    let mut buf = Buffer::new(20, 4);
+    scroll_lines(&mut buf, 8);
+    let before = buf.scrollback_extent();
+
+    // Rewriting rows inside the window, moving the cursor and erasing in
+    // place push nothing into scrollback.
+    buf.set_cursor_pos(Some(0), Some(1));
+    buf.insert_text(&text("overwritten"));
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.handle_cr();
+    assert_eq!(buf.scrollback_extent(), before);
+}
+
+#[test]
+fn scrollback_extent_first_visible_row_advances_when_output_scrolls() {
+    let mut buf = Buffer::new(20, 4);
+    scroll_lines(&mut buf, 8);
+    let (base, first_visible) = buf.scrollback_extent().unwrap();
+
+    line(&mut buf, "one more");
+    let (new_base, new_first_visible) = buf.scrollback_extent().unwrap();
+
+    assert_eq!(new_base, base, "no eviction below the scrollback limit");
+    assert!(new_first_visible > first_visible);
+}
+
+#[test]
+fn scrollback_extent_keeps_moving_at_the_scrollback_limit() {
+    // 3 visible rows + 5 scrollback: after the limit every scroll evicts.
+    let mut buf = small_buffer();
+    scroll_lines(&mut buf, 20);
+    let (base, first_visible) = buf.scrollback_extent().unwrap();
+
+    line(&mut buf, "evicts");
+    let (new_base, new_first_visible) = buf.scrollback_extent().unwrap();
+
+    assert!(new_base > base, "the oldest row was evicted");
+    assert!(
+        new_first_visible > first_visible,
+        "the window start still advances at capacity"
+    );
+}
+
+#[test]
+fn scrollback_extent_changes_when_the_scrollback_is_erased() {
+    let mut buf = Buffer::new(20, 4);
+    scroll_lines(&mut buf, 8);
+    let before = buf.scrollback_extent();
+
+    buf.erase_scrollback();
+
+    let (base, first_visible) = buf.scrollback_extent().unwrap();
+    assert_ne!(buf.scrollback_extent(), before);
+    assert_eq!(
+        base, first_visible,
+        "erasing leaves no scrollback: the oldest retained row is the first visible one"
+    );
+}
+
+#[test]
+fn scrollback_extent_first_visible_row_moves_backwards_when_the_window_grows() {
+    let mut buf = Buffer::new(20, 4);
+    scroll_lines(&mut buf, 12);
+    let (_, first_visible) = buf.scrollback_extent().unwrap();
+
+    // A taller window pulls scrollback rows back into view.
+    let _ = buf.set_size(20, 8, 0);
+
+    let (_, grown_first_visible) = buf.scrollback_extent().unwrap();
+    assert!(
+        grown_first_visible < first_visible,
+        "growing the height moves the window start backwards"
+    );
+}
+
+#[test]
+fn scrollback_extent_first_visible_row_advances_when_the_window_shrinks() {
+    let mut buf = Buffer::new(20, 8);
+    scroll_lines(&mut buf, 12);
+    let (_, first_visible) = buf.scrollback_extent().unwrap();
+
+    let _ = buf.set_size(20, 4, 0);
+
+    let (_, shrunk_first_visible) = buf.scrollback_extent().unwrap();
+    assert!(shrunk_first_visible > first_visible);
+}
+
+#[test]
+fn scrollback_extent_is_renumbered_forward_by_a_width_reflow() {
+    let mut buf = Buffer::new(20, 4);
+    scroll_lines(&mut buf, 12);
+    let before = buf.scrollback_extent().unwrap();
+
+    for width in [10, 30, 20] {
+        let _ = buf.set_size(width, 4, 0);
+        let after = buf.scrollback_extent().unwrap();
+        assert_ne!(after, before);
+    }
+    let (base, first_visible) = buf.scrollback_extent().unwrap();
+    assert!(base > before.0, "a reflow installs rows at fresh numbers");
+    assert!(first_visible > before.1);
+}

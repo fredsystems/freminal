@@ -20,5 +20,6 @@
 #[macro_use]
 extern crate tracing;
 
+pub mod fd_passing_probe;
 pub mod gui;
 pub mod shell_integration;

@@ -1233,11 +1233,13 @@ mod spawn_site_tests {
     /// panes that no longer exist.
     #[test]
     fn a_runtime_layout_load_resets_the_windows_hidden_sizing() {
-        use crate::gui::hidden_sizing::{FontSizes, HiddenGeometry};
+        use crate::gui::hidden_sizing::{CellSizes, FontSizes, HiddenGeometry};
         use crate::gui::pane_grid::PaneGridMetrics;
         use freminal_common::geometry::{Rect, point};
 
-        let mut gui = gui_started_with_hold_and_a_command();
+        // Two tabs: a window with no hidden pane runs no hidden-pane sizing,
+        // so only this one records a frame.
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[2]);
         {
             let win = gui
                 .windows
@@ -1262,7 +1264,7 @@ mod spawn_site_tests {
                         active: 14.0,
                     },
                 },
-                (10, 20),
+                CellSizes::new((10, 20), 1.0, &|_| None),
                 0,
             );
             assert!(win.hidden_sizing.has_laid_out(), "the frame was recorded");

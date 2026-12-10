@@ -143,12 +143,22 @@ impl Tab {
     /// available (the UI layer substitutes a `"Shell"` placeholder).
     #[must_use]
     pub fn display_name(&self, policy: TabTitlePolicy, separator: &str) -> Cow<'_, str> {
+        self.display_name_for(self.active_pane(), policy, separator)
+    }
+
+    /// [`Self::display_name`] for a caller that has already resolved this
+    /// tab's active pane (`pane` must be [`Self::active_pane`]), so a pass
+    /// that also needs the pane for something else walks the tree once.
+    #[must_use]
+    pub fn display_name_for<'a>(
+        &'a self,
+        pane: Option<&'a Pane>,
+        policy: TabTitlePolicy,
+        separator: &str,
+    ) -> Cow<'a, str> {
         // The OSC title lives on the active pane. An unresolved active pane
         // is a programming bug; treat it as an empty OSC title.
-        let osc = self
-            .active_pane()
-            .map(|p| p.title.as_str())
-            .filter(|t| !t.is_empty());
+        let osc = pane.map(|p| p.title.as_str()).filter(|t| !t.is_empty());
         let custom = self.custom_name.as_deref().filter(|c| !c.is_empty());
 
         match (custom, osc) {

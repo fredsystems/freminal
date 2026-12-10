@@ -319,6 +319,67 @@ Task 125 compares Freminal with pinned WezTerm and Ghostty binaries under
 matched configurations. The fixtures live under `assets/profiling/parity/` and
 must not read normal terminal, shell, or `btop` configuration.
 
+### Pinned builds
+
+`assets/profiling/parity/pins.sh` (sourced by `run-matrix.sh`, never executed)
+pins every external binary a measurement uses to the out path of one nixpkgs
+attribute at the nixpkgs revision this repository's `flake.lock` locks
+(`c555305170f8bdcc9d420912c04cdf3d6d61d08c`, x86_64-linux):
+
+- `wezterm` 0-unstable-2026-11-20 (nixpkgs attribute `wezterm`)
+- `ghostty` 1.4.0 (`ghostty`)
+- `btop` 1.4.8 (`btop`)
+- `htop` 3.5.3 (`htop`)
+- `watch` from procps-ng 4.0.7 (`procps`)
+
+Store paths are garbage-collected, so a pin can be absent on a host. The runner
+fails before any window spawns when a binary the requested workloads need is not
+executable, and names the command that realises it:
+
+```sh
+nix build github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c#htop
+```
+
+That builds the same derivation, so the out path matches the pin. `pins.sh`
+also defines `parity_pin_table`, one `ATTR OUT_PATH` line per pin, so a script
+can build each attribute at the pinned revision and assert the out path. To move
+the pins, take the new revision from `flake.lock` and run
+`nix eval --raw --inputs-from . nixpkgs#ATTR.outPath` for each attribute.
+
+`WEZTERM_BIN`, `GHOSTTY_BIN`, `BTOP_BIN`, `HTOP_BIN` and `WATCH_BIN` default to
+the pinned binaries and may be overridden from the environment; the effective
+paths and their SHA-256 go into `environment.txt` either way. `run-matrix.sh
+preflight` reports (without failing) a workload tool that has not been
+realised.
+
+The rendered fixtures were re-verified against these builds without opening a
+window: the rendered `ghostty.conf` loads with
+`ghostty +validate-config --config-file=<rendered>` (exit status 0, no output),
+and the rendered `wezterm.lua` loads with
+`wezterm --config-file <rendered> show-keys` (exit status 0, empty stderr, and
+the F6-F9 bindings listed). Each loader was checked to fail on a deliberately
+bad key as a negative control (`bogus-key: unknown field` for Ghostty, a
+non-zero exit for WezTerm). Re-run both after moving a pin.
+
+### Hardware portability
+
+The runner defaults to the maintainer's discrete AMD GPU but can be driven on
+other hardware:
+
+- `PARITY_GPU_PCI` is the PCI address of the GPU whose DRM render node and
+  fdinfo the GPU metric reads (default `0000:03:00.0`). The value `none` skips
+  every `amdgpu_top` and DRM-fdinfo step (the overhead control, GPU discovery
+  and the `gfx` counter), records `gpu_status=unavailable`, and still requires
+  `PARITY_ALLOW_GPU_UNAVAILABLE=1`. With `none`, `amdgpu_top` is not required
+  and `environment.txt` records its absence instead of failing.
+- `PARITY_EXPECTED_RENDERER=any-hardware` accepts any Freminal renderer that is
+  not a software rasteriser. The software check is unconditional.
+- A Freminal executable inside the Nix store is accepted anywhere under its
+  store root, not only at the exact path: the nix package's `bin/freminal` is a
+  `makeWrapper` script that execs `.freminal-wrapped`, so the mapped process
+  executable is a sibling file. This is the rule the peers already use. A
+  `FREMINAL_BIN` outside `/nix/store` keeps the exact-match check.
+
 ### Shell and environment
 
 All three terminals run
@@ -336,23 +397,97 @@ that bit, a deliberately fresh XDG state opens the welcome modal and measures
 onboarding chrome instead of the requested workload. No other application
 state is reused or seeded.
 
-The controlled terminal state is a matched PTY grid in Hyprland's stable tiled
-allocation, CaskaydiaCove Nerd Font at 12
+The controlled terminal state is a matched PTY grid (see "Equal PTY grids"
+below), CaskaydiaCove Nerd Font at 12
 points, 1.05 line height, enabled ligatures, opaque background, block cursor,
 no cursor trail, no background image, and no custom shader. Blink and steady
 cursor modes are separate fixtures. Scrollback capacity has headroom above the
-10,000-line scrolling corpus in every terminal.
+10,000-line scrolling corpus in every terminal: 20,000 lines in each (Ghostty
+1.4.0 through `scrollback-limit-lines`, with its byte limit removed so the line
+limit is the only bound; its older `scrollback-limit` key is only accepted
+through a compatibility handler that converts it to bytes).
 
-Hyprland controls geometry. Every test window spawns into the same tiled slot
-with the pointer left at the same position, so outer pixel bounds are stable
-between runs. The driver persists the first sample's Hyprland monitor,
-workspace, position, and size tuple and rejects any later sample in that series
-that differs. `stty` against the spawned shell's PTY records each terminal's
-actual grid. CaskaydiaCove's integer-pixel metrics differ by backend, so forcing
-an exact common grid would require unequal font sizes or coarse cell-width
-steps; that is a worse confound than recording the difference. Synthetic
-workloads stay within the common 124x31 region. `btop` remains a product-level
-same-window-size workload and is not claimed to be cell-count-normalized.
+### Equal PTY grids
+
+Every sample is measured at the same PTY grid in all three terminals, 31 rows
+by 124 columns by default, so `btop` and `htop` (which fill whatever grid they
+get) compare like for like. Earlier runs let Hyprland tile each window, which
+ignores the peers' 124x31 requests, and Freminal has no cells-based size option;
+the first steady smoke delivered 123x29 (Freminal), 137x29 (WezTerm) and 139x31
+(Ghostty), a cell-count skew of about 17% in Freminal's favour. The method that
+replaces recording the difference:
+
+1. After the window maps, its shell is ready and it has focus, and before the
+   first grid read or anything is typed, the runner floats only that window
+   (`setfloating` on its address) and resizes it by exact pixels
+   (`resizewindowpixel exact W H` on its address), then centres it. No window
+   rule, `hyprctl keyword` or other compositor setting changes, and the window
+   is killed at the end of the sample like any other.
+2. It reads the PTY grid with `stty -F <pty> size` after a settle delay, polling
+   until two consecutive reads agree (bounded). It starts from the window's
+   current pixel size and grid and adjusts width against columns and height
+   against rows independently: a proportional estimate first (slightly high,
+   because a window has chrome beyond its grid), then bisection once a size
+   below the target and a size above it are both known. The cell count is a step
+   function of the pixel size, so this converges in a handful of attempts. After
+   10 attempts, or if the bracket closes without a size giving the target, the
+   sample fails with every attempt listed.
+3. Once the target is reached and the window centred, the grid is read again and
+   must still equal the target; that final read is the one recorded in `grid`.
+   After the warm-up the shell's grid is compared with the recorded one and a
+   sample whose grid changed is rejected (the chrome workloads, which open tabs
+   and splits on purpose, are exempt). Every sample's grid must equal the target.
+4. `equal-grid.txt` in each sample directory records the mode, target, every
+   attempt (pixel size and resulting grid), the final pixel size and grid, and
+   which dispatcher syntax worked.
+
+Hyprland 0.55 and later evaluate `hyprctl dispatch` arguments as Lua
+(`hl.dsp.window.float`, `hl.dsp.window.resize`, `hl.dsp.window.center`, each
+taking `window = "address:0x..."`), while earlier versions and hyprlang configs
+take the legacy dispatcher names. The runner tries the Lua form first, falls
+back to the legacy form, remembers which succeeded, and requires the reply `ok`.
+Because a dispatcher that cannot find its window acts on the active one, the
+runner checks that the window is the active window before every dispatch. The
+runner's `hyprctl dispatch` calls were checked against Hyprland 0.57.2 by
+constructing the dispatchers with `hyprctl repl` (which builds but does not run
+them) and by reading the 0.57 and 0.54 dispatcher references.
+
+Every sample records where Hyprland put its window in `hyprland-geometry.tsv`
+(monitor name, monitor scale, workspace, position and pixel size, tab-separated;
+the raw client and monitor lists are `hyprland-client.json` and
+`hyprland-monitors.json`). Geometry is compared per terminal, because pixel sizes
+legitimately differ between terminals: each terminal's samples are compared with
+that terminal's own first sample in the series. What must match depends on the
+mode:
+
+- **Equalised grids (default).** The same monitor (by name), the same monitor
+  scale and the same workspace, and the grid equal to the target (checked
+  separately, for every sample). Position and pixel size are recorded but are
+  not fatal: any width or height inside a grid's pixel bracket gives the target
+  grid, and the resize loop's starting size and the centring differ between
+  windows, so the same grid can legitimately sit at a different size (a laptop
+  run saw 1269x676 at 326,241 and then 1270x687 at 325,236, both 31x124). When
+  position or size differs from the terminal's first sample the runner prints
+  one `note:` line saying so and carries on. A different monitor, scale or
+  workspace rejects the sample.
+- **Tiled windows (`PARITY_EQUAL_GRID=0`).** The whole record must match the
+  first sample exactly, position and size included, because the tile fixes the
+  window's size.
+
+- `PARITY_EQUAL_GRID=0` turns equalisation off (default `1`). With it off the
+  windows are tiled and the grids differ as before; the grid is still recorded.
+- `PARITY_TARGET_ROWS` and `PARITY_TARGET_COLS` set the target (defaults 31 and
+  124, the fixtures' request). `run-matrix.sh preflight` rejects malformed
+  values.
+
+CaskaydiaCove's integer-pixel metrics still differ by backend, so the pixel
+sizes differ; no font or size setting is changed to force equality. Freminal is
+measured as shipped: its menu bar stays (`hide_menu_bar = false` in the
+fixture), so its window is taller than the peers' for the same grid. Synthetic
+workloads stay within the target grid (the 100-character status line and the
+one-cell spinner fit), and `btop` and `htop` fill it. With equalisation off,
+`btop` and `htop` are product-level same-window-size workloads and are not
+cell-count-normalized.
 
 ### Window-spawn discipline
 
@@ -414,6 +549,84 @@ Teardown is PID/start-time scoped. The driver records the launched PID and
 `/proc/<pid>/stat` start time, discovers only its descendants, sends `TERM`, and
 uses `KILL` only for surviving members of that exact tree. Process-name and
 pattern-based cleanup (`pkill`, `killall`, or `pkill -f`) is forbidden.
+
+### Desktop resource guards
+
+On 2026-12-08 the maintainer's own Freminal died twice with `Io error: Too many
+references: cannot splice (os error 109)` (`ETOOMANYREFS`). The kernel counts, per
+user, the file descriptors in flight in unix-socket messages (`SCM_RIGHTS`: the
+keymaps and buffers Wayland clients send) and refuses another when that count
+exceeds the sender's soft `RLIMIT_NOFILE`, 1024 for most desktop applications.
+The count had been pushed up by a client that stopped reading its Wayland socket
+(213 KB queued from Hyprland) and by a portal holding about 830 stale EIS sockets,
+and the harness fed it: every `wtype` run creates a virtual keyboard and uploads a
+keymap fd, about 540 per latency pass and 600 per 30-second `page-scroll-fast`
+window. Input-sharing tools such as lan-mouse receive every virtual keyboard and
+pointer the harness creates, which makes them an amplifier.
+
+Two changes follow. Key sequences are batched: one `wtype` invocation per latency
+window, and one per roughly one-second batch for `page-scroll-fast`; command
+workloads already used one each. And `desktop_guard.py check` runs before every
+window, **attended or not** (it protects the user's own processes), in `preflight`
+and `session-guard` (which also runs the session guards and reports everything at
+once), and in the per-window check of `capture_one`, `capture_frames_one` and
+`capture_latency_one`. A failure stops the run through the normal cleanup path
+before another window or virtual device is created. It never stops or starts
+anything itself. Three checks:
+
+- **In-flight fds.** The probe sends one fd over a socketpair under a lowered soft
+  `RLIMIT_NOFILE` and bisects for the smallest limit the kernel accepts, which is
+  the user's in-flight count (exact within the search; about twenty sends, nothing
+  left in flight). It refuses at or above `PARITY_MAX_INFLIGHT_FDS` (default 256),
+  printing the count, the 1024 limit desktop applications run with, and how to find
+  the holder: `ss -xpn` for a socket with a large queue, or one process with
+  hundreds of sockets.
+  The kernel's in-flight check (`too_many_unix_fds`) exempts by capability, not
+  by uid: a process holding `CAP_SYS_RESOURCE` (bit 24 of `CapEff` in
+  `/proc/self/status`) or `CAP_SYS_ADMIN` (bit 21) is not subject to it, and the
+  probe would read 0 and pass whatever the real count is. The check warns and
+  skips itself for either capability, and for uid 0 as a proxy for holding both. `--max` and `--max-queue` must be at least
+  1, like the environment variables.
+- **Stuck readers.** From `ss -xpn`: a stream socket owned by a display server
+  whose Send-Q exceeds `PARITY_MAX_STUCK_QUEUE_BYTES` (default 65536) means the
+  compositor or X server cannot deliver to its peer, which is named by resolving
+  the peer inode in the same output; any socket with a Recv-Q above the same
+  threshold names its owner. A display server is a Wayland server socket
+  (`.../wayland-N`, Hyprland or a nested compositor) or an X server (Xwayland, a
+  socket under `.X11-unix/`, abstract `@/tmp/.X11-unix/X0` included); a client's
+  own unread queue counts as a display-server queue when its peer is one. Names in
+  `PARITY_STUCK_READER_ALLOW` (comma separated, as `ss` prints them, for example
+  `1password`) are known benign and become warnings, **but only for X11 queues**
+  (the core X11 protocol carries no file descriptors) and for queues with no
+  display server at either end. A **Wayland queue always refuses**, in either
+  direction and whatever the allowance says: Wayland messages carry file
+  descriptors (keymaps, buffers) that stay in flight until the client reads them,
+  so a client that stopped reading is exactly what exhausts the user's in-flight
+  limit. (A first version let `PARITY_STUCK_READER_ALLOW=1password`, meant for
+  Xwayland, silence Hyprland as well, and 277 fds piled up over a 2.5 hour run
+  before the fd-headroom check stopped it.) The refusal says so. A queue on a
+  socket whose owner `ss -p` cannot resolve (another user's daemon) has no name
+  for the allowance to match, so it always refuses; the refusal says that the only
+  way past it is raising `PARITY_MAX_STUCK_QUEUE_BYTES`, and an ownerless X11 queue
+  does not offer the allowance either. A missing `ss` refuses rather than assuming
+  health.
+- **Input sharing.** A running `lan-mouse`, `input-leap`/`input-leaps`/
+  `input-leapc`, `barrier`/`barriers`/`barrierc`, `deskflow` (`-server`, `-client`,
+  `-core`), `synergy` (`s`, `c`, `-core`) or `waynergy`, found by executable
+  basename in `/proc` (nix `.name-wrapped` forms included), or any process whose
+  socket is connected to an EIS socket under `/run/user` (an input-capture
+  session, resolved from the same `ss` output). The refusal names the process and
+  pid and prints `systemctl --user stop <unit>` and `systemctl --user start
+  <unit>` when it runs as a systemd user unit (read from `/proc/PID/cgroup`), or
+  the pid and "stop it and restart it afterwards" otherwise. Nothing in the
+  portal's D-Bus state is observable read-only; on the maintainer's host
+  lan-mouse's input-capture session showed no EIS connection while idle, so the
+  name list is what catches it. `PARITY_ALLOW_INPUT_SHARING=1` accepts the risk to
+  your desktop processes and turns the refusal into a warning.
+
+The knobs are recorded in the runner's `environment.txt`. With any of these tools
+running, `preflight` and so `capture-steady.sh --prepare-only` refuse until you
+stop it or set the override.
 
 ### Staged parity protocol
 
@@ -500,8 +713,14 @@ mixing sequential runs.
 
 Terminal order rotates by repeat to reduce thermal/order bias. The deterministic
 summary uses seed 125 and 10,000 bootstrap resamples (`summarize.py`, covered
-by `test_summarize.py`: `python3 -m unittest
-assets/profiling/parity/test_summarize.py`). Screening selects work; a
+by `test_summarize.py`; `wayland_frames.py` is covered by
+`test_wayland_frames.py`; the scripted workloads by `test_workloads.py`; the
+grid equalisation, against fake `hyprctl` and `stty` executables injected on
+`PATH`, by `test_grid.py`: `python3 -m unittest
+assets/profiling/parity/test_summarize.py
+assets/profiling/parity/test_wayland_frames.py
+assets/profiling/parity/test_workloads.py
+assets/profiling/parity/test_grid.py`). Screening selects work; a
 material final gap is declared only from confirmation when the paired median
 task-clock delta is at least 0.5 ms per wall-second and its bootstrap 95%
 confidence interval excludes zero. A bootstrap percentile interval over fewer
@@ -512,16 +731,576 @@ material screen result as "screen only"; only samples of five or more print
 `ci95_high` field names and adds `n_pairs` and `interval_kind` (`range` or
 `ci95`).
 
+### Steady workloads
+
+`screen` measures bursty and idle cases. The steady workloads measure what a
+terminal costs while an application keeps a full screen changing at its own
+modest cadence, which is where idle-ish background CPU hides. Each runs in the
+fixture shell exactly like the other shell-driven workloads:
+
+- `idle-steady`: an idle prompt with a steady cursor (the baseline).
+- `btop-default`: `btop` with the fixture config and `--update 2000`, 2000 ms
+  being `btop`'s own default `update_ms`. The existing `btop` workload (1000 ms)
+  is unchanged.
+- `htop`: `htop` at its default refresh delay (no `-d`); the isolated
+  `HOME`/XDG directories keep the operator's `htoprc` out of the run.
+- `watch`: `watch -n 0.5 date +%T.%N`, whose output changes on every refresh.
+- `spinner`: a shell loop rewriting one cell at 10 Hz (a carriage return, then
+  one of `| / - \` in turn, `sleep 0.1`). Its loop is a script file (see below).
+- `status-line`: every 0.5 s save the cursor (`ESC 7`), move to the last row
+  (`CSI 999;1 H`), print a fixed 100-character text whose only changing
+  character is a final digit `n % 10`, and restore the cursor (`ESC 8`). The
+  shell, not `wtype`, expands the escapes, as in the other workloads. Its loop
+  is a script file (see below).
+
+`spinner` and `status-line` do not type their loop. A long line typed through
+`wtype` into the terminal under test can lose or reorder keystrokes, which
+leaves a broken line and no loop (a smoke run lost a Ghostty `status-line`
+sample to a shell with no live child). The runner instead writes the loop to
+`home/w.bash` in the run's isolated `HOME` and types only `. ~/w.bash`. The
+script's first action creates `home/workload-started`; when the liveness check
+fails, its message says `loop never started` (no marker) or `loop started, then
+exited` (marker present). Before typing, the runner also checks from
+`/proc/<shell>/environ` that the shell's `HOME` is that isolated directory. The
+other workloads, including those the earlier published numbers depend on, keep
+their original typed lines. `test_workloads.py` runs each script body for about
+a second and checks the bytes it emits.
+
+All five new workloads and `idle-steady` run with a **steady cursor**. A
+blinking cursor adds a frame at the blink rate in every terminal, which would
+confound frames per application update; `btop` and `htop` hide the cursor
+anyway. All five are in the live-child liveness check.
+
+```sh
+assets/profiling/parity/run-matrix.sh steady /tmp/freminal-parity-steady
+```
+
+`steady` is two passes and spawns 72 sequential windows (six workloads, three
+terminals, three CPU repeats plus one frame repeat). With a five-second warm-up
+and 30-second interval that is approximately 42 minutes of warm-up and
+measurement, plus window start and teardown. `PARITY_STEADY_DURATION` (seconds)
+and `PARITY_STEADY_REPEATS` shorten it for smoke use; the CPU pass is
+`run_series` under the label `steady`, so its `steady-samples.csv` keeps the
+sample columns unchanged.
+
+- **CPU pass.** The three-repeat counter pass records, per terminal process,
+  task-clock, user and system time, cycles, instructions, context switches and
+  scheduler wakeups; the per-second figures in the summary are the medians
+  across repeats. The user/system split comes from `/proc/<pid>/stat` ticks, so
+  it resolves only to one clock tick (`getconf CLK_TCK`, normally 10 ms): over a
+  short interval the split is coarse, and `task_clock` is the precise total.
+- **Frame pass.** One repeat per workload and terminal, launched with
+  `WAYLAND_DEBUG=1` added to the isolated environment and nothing else changed,
+  with every terminal's stderr redirected to `<terminal>.stderr.log`. No
+  `perf` or `sudo` collectors run, and the pass's CPU is not recorded:
+  debug logging costs CPU. After the warm-up the runner records the log's byte
+  size, sleeps the interval, records it again (workload liveness is asserted at
+  both ends), and `wayland_frames.py LOG START END` counts the requests between
+  those offsets into `steady-frames.csv` with the columns `workload`,
+  `terminal`, `wall_seconds`, `toplevel_commits`, `toplevel_buffer_commits`,
+  `frame_callbacks`, `all_commits`.
+
+`wayland_frames.py` identifies the **toplevel** surface (the `wl_surface` passed
+to `xdg_wm_base.get_xdg_surface` whose `xdg_surface` later requested
+`get_toplevel`, tracking `destroy` so a reused object id is not mistaken for the
+old one) from the whole log up to the end offset, and counts only complete log
+lines inside the window. Cursor and sub-surface commits are excluded from the
+toplevel counts. A **toplevel buffer commit** is a toplevel `wl_surface.commit`
+preceded by a `wl_surface.attach` since that surface's previous commit; it is
+the number of frames the terminal presented. A frame the terminal runs without
+presenting (no new buffer attached) is **not** counted, so this figure is the
+compositor-visible frame rate; Freminal's internal frame counts come from the
+`frame-profiling` feature instead.
+
+The final summary prints the usual paired-delta lines, then a table of
+per-workload, per-terminal medians across repeats, per wall-second: `cpu_ms/s`
+(task-clock), `user_ms/s`, `system_ms/s`, `wakeups/s`, `frames/s`
+(`toplevel_buffer_commits / wall_seconds`) and `commits/s`
+(`toplevel_commits / wall_seconds`). A metric that was not collected, or a frame
+row that is missing, prints as `n/a`, never as zero. Each row also shows the PTY
+`grid` the terminal delivered (`ROWSxCOLS`, or `mixed` when the repeats
+differed) and its `cells` count (median across repeats). With equal grids (the
+default) every row shows the target grid. `cpu/kcell` is task-clock ms/s divided
+by the grid's cell count, times 1,000, beside the raw `cpu_ms/s`: a fallback and
+cross-check for runs with equalisation off (where `btop` and `htop` fill
+whatever grid they get, so a larger grid costs the peer more) or a host that
+could not reach the target. It is computed per repeat from that repeat's own
+grid and then medianed, so a `mixed` grid is still normalised correctly; it is
+`n/a` when no grid was recorded. The table and the paired lines are written to
+`steady-summary.txt`.
+
+### Custom series and continuous-update workloads
+
+`steady` is a fixed list of six workloads. `run-matrix.sh series` runs the same
+two passes over any workloads the runner knows:
+
+```sh
+run-matrix.sh series LABEL OUTPUT_DIR WORKLOAD [WORKLOAD...] [--assume-ready | --unattended]
+```
+
+`LABEL` (lowercase letters, digits, `-`, `_`) names the output files:
+`LABEL-samples.csv` and `LABEL-frames.csv` from the CPU pass and the
+`WAYLAND_DEBUG` frame pass, and `LABEL-summary.txt`, the same
+`summarize.py --frames` summary `steady` produces. `PARITY_SERIES_DURATION`
+(default 30 seconds) and `PARITY_SERIES_REPEATS` (default 3) set the interval and
+the CPU repeats; the warm-up is 5 seconds, and the frame pass is one repeat, as
+for `steady`. Everything is validated before the first window opens: an unknown
+workload (the error lists the known ones), a repeated workload, a bad label or a
+non-integer knob exits with status 2. `pointer` (it needs a person) and
+`key-latency` (it has its own command) are not series workloads. `steady` is the
+same code with its fixed list and its own `PARITY_STEADY_*` knobs.
+
+A workload driven by synthetic input (`typing`, `scrollback`, `page-scroll-fast`)
+now also runs its input loop during the frame pass, for the whole interval,
+instead of leaving the window idle; the CPU pass already did.
+
+Two workloads exist for continuous updates, both with a steady cursor like the
+steady set:
+
+- `throughput`: an unthrottled stream, `while :; do seq 1 100000; done`, as fast
+  as the terminal lets the shell write. It is a loop, so, like `spinner` and
+  `status-line`, it is written to a script in the run's isolated HOME and only
+  `. ~/w.bash` is typed. The output backpressure sets the pace, so it measures
+  how a terminal copes with a flood rather than a fixed update rate.
+- `page-scroll-fast`: continuous scrolling through scrollback. After
+  `seq 1 20000` is typed, a loop sends Shift+PageUp / Shift+PageDown every 50 ms
+  in sweeps of 40 pages up and then 40 down (`PARITY_PAGE_SCROLL_PAGES`), so the
+  view keeps travelling over changing content. The keys go in batches of 20
+  (`PARITY_PAGE_SCROLL_BATCH`, about a second), one `wtype` invocation per batch
+  with Shift held across it (`-M shift -k Page_Up -s 50 -k Page_Up … -m shift`),
+  and the focus guard runs before each batch (see "Desktop resource guards"). Freminal binds Shift+Up/Shift+Down to line scrolling, but WezTerm and
+  Ghostty have no default line-scroll key (`wezterm show-keys` and `ghostty
+  +list-keybinds --default` list only Shift+PageUp/PageDown, Shift+Home/End), so
+  there is no common line-wise key; Shift+PageUp/PageDown is the one pair all
+  three share, and this is it at a faster cadence than `scrollback`'s 250 ms,
+  hence the name.
+
+`sustained-output-varying` (a fresh 200-line block every 20 ms, so every frame
+changes) was confirm-only; it is also a series workload and needs no change for
+the frame pass. It keeps its blinking cursor. For example:
+
+```sh
+run-matrix.sh series flood /tmp/freminal-flood throughput sustained-output-varying page-scroll-fast
+```
+
+### Keystroke latency
+
+`run-matrix.sh latency` measures how long each terminal takes, on the client
+side, to put a typed character on screen. In each of Freminal, WezTerm and
+Ghostty, launched with `WAYLAND_DEBUG=1` exactly as the steady frame pass does
+(same fixture shell, same grid equalisation, steady cursor), it injects single
+keys with `wtype -k` into the shell's prompt, which echoes them. The keys
+alternate `a` and `BackSpace` so the line never grows and every press changes
+the screen. The whole sequence is **one `wtype` invocation**
+(`-k a -s 150 -k BackSpace -s 150 …`), with the focus guard before it and again
+after it (a window fails if focus left); batching changes nothing that is
+measured, because `key_latency.py` anchors on the press events in the terminal's
+own Wayland log, not on when `wtype` ran, and the expected-press-count check is
+unchanged.
+
+```sh
+FREMINAL_BIN=/path/to/freminal assets/profiling/parity/run-matrix.sh latency /tmp/freminal-latency
+```
+
+`--assume-ready` and `--unattended` behave as for `steady`; `FREMINAL_BIN`
+selects the Freminal build, so the command can be run once per build to compare
+two. Knobs: `PARITY_LATENCY_REPEATS` (windows per terminal, default 3, the
+terminals rotating between repeats), `PARITY_LATENCY_KEYS` (keys per window,
+default 60) and `PARITY_LATENCY_INTERVAL_MS` (spacing, default 150, which must
+comfortably exceed one 16 ms frame plus coalescing so each key is drawn before
+the next arrives). The default run is nine windows of about twenty seconds. It
+also needs `sudo` (one `sudo -v`, then `sudo -n`) for the PTY-read recorder
+below, and checks before any window that `sudo perf record` of the tracepoint
+works.
+
+**Why the echo must be anchored.** The first buffer commit after a key press is
+*not* the echo: WezTerm, for one, commits a frame about 0.3 ms after every press,
+before the shell can have answered, and draws the echo in a later commit. So the
+runner also records when the echo reaches the terminal. During the typing it runs
+`sudo perf record -k CLOCK_MONOTONIC -e syscalls:sys_exit_read --filter 'ret > 0
+&& ret < 8' -p <terminal pid>` over all threads of the terminal process. An echo
+is one byte (`a`) or three or four (the BackSpace redraw); `eventfd` and
+`timerfd` reads return 8 and larger reads are program output, so `ret < 8` keeps
+the echoes; Wayland traffic is `recvmsg`, not `read`. Any small read by any thread
+counts, so an unrelated one between a press and its echo would shorten the echo
+figure; the reads are kept (`reads.txt`) for inspection.
+
+**What is measured.** `key_latency.py LOG START END --reads reads.txt --clock
+clock-samples` reads the terminal's own protocol log and those reads. For every
+distinct key press (a `wl_keyboard.key` event with state 1) it reports:
+
+- `echo_ms`: the press to the first qualifying PTY read after it and before the
+  next press (the shell's echo arriving).
+- `total_ms`, **the number to quote**: the press to the first toplevel buffer
+  commit (a `wl_surface.commit` on the toplevel preceded by an `attach`) at or
+  after that read and before the next press: the frame that shows the echoed
+  character.
+- `render_ms` = `total_ms - echo_ms`: echo arrival to that frame committed.
+- `first_commit_ms`: the press to the first buffer commit after it, whatever
+  caused it. It may precede the echo and is kept for reference only.
+
+All figures are client side. They exclude the compositor's input routing before
+the event and its composition and scanout after the commit, which are the same
+for every terminal.
+
+**Clocks.** libwayland stamps each log line `[HH:MM:SS.uuuuuu]` with the **UTC**
+time of day of `CLOCK_REALTIME` (a log written at 13:55 local time in UTC-7 ends
+at 20:55), not local time. `perf` cannot stamp tracepoint events with
+`CLOCK_REALTIME` on the kernels checked (`wrong clockid`), but `CLOCK_MONOTONIC`
+works, so the reads are recorded on that clock. The runner samples both clocks
+just before the first key and just after the last (`key_latency.py
+--clock-sample`); `key_latency.py` interpolates the offset between the two
+samples, reduces the read times to the UTC time of day and unwraps them against
+the log, which also handles a reading that crosses midnight. Checked on a host
+with a child process that stamped `time.time()` after each read: the mapped read
+times were 2 to 39 µs before those stamps.
+
+**Presses.** Details that decide whether a number is trustworthy:
+
+- A terminal can bind several `wl_keyboard` objects (Freminal's clipboard worker
+  has its own), so one physical press arrives once on each. The `time` argument
+  cannot identify it: wtype's virtual keyboard sends `time` 0 on every event and
+  reuses a few key codes. Presses on *different* keyboard objects with the same
+  key code, logged within 5 ms of each other (the copies arrive microseconds
+  apart), are the same press and the earliest log line wins; presses on the same
+  object are always distinct. A window must contain exactly the typed number of
+  presses.
+- Releases (state 0) and compositor repeats (state 2) are not presses. A commit
+  with no new buffer is not a frame, and cursor or sub-surface commits are not
+  the toplevel.
+- A press with no qualifying read, or no commit after it, before the next press
+  (or within a second, for the last) is **missed** for that column: counted, left
+  out of the statistics, never reported as zero.
+
+**Reading it.** The runner writes `latency-samples.csv`
+(`terminal,repeat,key_index,total_ms,render_ms,echo_ms,first_commit_ms`; a blank
+is a missed figure), the raw per-window files under `raw-latency/` (the protocol
+log, `reads.data`, `reads.txt`, `clock-samples`, `key-latency-rows`), and
+`latency-summary.txt`, which is also printed: one table per figure, in the order
+total, render, echo, first_commit, each with per terminal `n`, `missed`, `median`,
+`p90`, `iqr` (interquartile range, the spread), `min`, `max` in milliseconds over
+every key of every repeat, and the median of each repeat so drift or one bad
+window is visible. Percentiles are linearly interpolated. Compare `total` medians
+first and p90 for the tail; the `render` and `echo` tables say whether a
+difference comes from the terminal's rendering or from how soon it reads the
+echo. A large `iqr` or differing repeat medians mean the run was noisy. `key_latency.py
+--summary latency-samples.csv` reproduces the tables from the CSV.
+
+### Laptop / other-host capture
+
+`capture-steady.sh` runs the steady workloads on a machine that has only a
+checkout of this repository, Nix, and a Hyprland session (NixOS with the same
+desktop profile as the maintainer's workstation: `hyprctl`, `sudo` and
+`/run/current-system/sw/bin/bash` on the system path). It reads no build cache
+from any worktree:
+
+```sh
+assets/profiling/parity/capture-steady.sh [--prepare-only] [OUTPUT_FILE]
+```
+
+It works from any directory, resolves the repository root from its own
+location, and does the following before the first window opens:
+
+- **Freminal** is built through the flake at the exact checked-out commit
+  (`builtins.getFlake "git+file://<root>?rev=<HEAD>"`, package
+  `packages.<system>.freminal`, evaluated purely), so the build is sandboxed and
+  independent of `target/`. The package's check phase is disabled
+  (`doCheck = false`, recorded as `freminal_check_phase=skipped`): the tests are
+  not what is measured, and the release binary is the same either way. A dirty
+  working tree is warned about
+  and recorded (`worktree_dirty=yes`): only committed changes are in the build,
+  but the fixtures and scripts are read from the working tree.
+- **WezTerm, Ghostty, `btop`, `htop` and `watch`** are realised with
+  `nix build github:NixOS/nixpkgs/<rev>#<attr>` for every line of
+  `parity_pin_table`, and the run fails unless each printed out path equals the
+  pin, so the laptop measures the same binaries as the workstation.
+- **Runner tools** (`perf`, `wtype`, `jq`, `pciutils`, `python3`, and
+  `amdgpu_top` when an amdgpu GPU is in use) are built from the same nixpkgs
+  revision and put first on `PATH` for the runner, so the laptop needs none of
+  them installed.
+- **GPU**: unless `PARITY_GPU_PCI` is set, the PCI address of the first
+  DRM render node under `/sys/class/drm` whose driver is `amdgpu` is used; with none,
+  `PARITY_GPU_PCI=none` and `PARITY_ALLOW_GPU_UNAVAILABLE=1` record the GPU
+  metric as unavailable. `PARITY_EXPECTED_RENDERER` defaults to `any-hardware`.
+  On a machine with more than one amdgpu device (an iGPU plus a dGPU) the first
+  node may not be the one Freminal renders on; set `PARITY_GPU_PCI` to the right
+  address in that case.
+- **Preflight** checks the Wayland and Hyprland session, that the CaskaydiaCove
+  Nerd Font is installed (WezTerm and Ghostty need it; Freminal bundles its
+  own), the system bash, and `run-matrix.sh preflight`.
+
+Then it runs `run-matrix.sh steady` in a raw directory outside the repository
+(`${TMPDIR:-/tmp}/freminal-steady-<host>-<timestamp>`). The maintainer's part is
+the same as for any steady run: authorise the matrix once at the runner's prompt,
+enter the `sudo` password once, press Enter at each per-window prompt, and then
+leave every spawned window focused and untouched. Plan for the builds (which are
+fast when the binary cache has the pins, and a full release compile of Freminal
+otherwise) plus the approximately 42 minutes of windows described above. Run it
+at the power state you want recorded, and note it: the script records the AC
+adapter, battery, `platform_profile`, `powerprofilesctl` and cpufreq governor
+either way, but not the intent. `--prepare-only` stops after the builds,
+preflight and system-info capture, opens no window, and writes the result file
+with a `prepare-only` marker, which is how to check a new machine before a
+42-minute run.
+
+Everything worth sending back is written to **one plain-text file**, by default
+`~/freminal-steady-<host>-<timestamp>.txt` (or `OUTPUT_FILE`), even when the run
+fails part-way. Its sections are delimited `==== <name> ====`:
+
+- `capture-header`: the script's commit, the flake reference and out path of
+  Freminal, which environment overrides were set, the GPU decision, timestamps
+  and exit statuses.
+- `pins-verified`, then `system-info`: hostname, kernel and command line, CPU
+  model, `lscpu`, cpufreq driver, governor, energy performance preference and
+  min/max frequencies (summarised with counts across policies), `amd_pstate`
+  status, platform profile, power-profiles-daemon state, AC and battery state,
+  `perf_event_paranoid`, the monitors' resolution and refresh rate, and the DRM
+  render nodes with their drivers.
+- `quiet-before` and `quiet-after`: PSI CPU `some avg10` and the mean `vmstat 1
+  5` idle column taken just before and just after the run. `quiet=yes` needs
+  `avg10` below 2.00 and mean idle at least 90; otherwise the script warns and
+  records `quiet=no` but does not stop. Because `avg10` is a decaying 10-second
+  average that the preceding builds inflate, the "before" check retries up to 6
+  times, 10 seconds apart, until it passes and records every attempt
+  (`attempts=N`); the "after" check is a single sample.
+- `environment.txt`, `steady-summary.txt`, `steady-samples.csv`,
+  `steady-frames.csv`: the runner's own outputs, unchanged.
+- `gl-renderer`: each distinct Freminal renderer string seen in the samples,
+  with a count.
+- `failure`, only when something failed: the exit statuses and the tails of the
+  script's log and of the runner's output (the full logs stay in the raw
+  directory).
+
+The per-sample raw files remain in the raw directory, which is printed at the
+end. Overrides, all optional: `FREMINAL_FLAKE_REF` (a flake reference that
+names a flake, not an attribute; the package is always
+`packages.<system>.freminal`, built with its check phase disabled), `FREMINAL_BIN` (skip the
+build and use a binary; recorded as such), `PARITY_GPU_PCI`,
+`PARITY_EXPECTED_RENDERER`, `PARITY_ALLOW_GPU_UNAVAILABLE`,
+`PARITY_STEADY_DURATION`, `PARITY_STEADY_REPEATS` (for a shortened smoke run) and
+`TMPDIR`.
+
+### Unattended steady capture
+
+`capture-steady.sh --unattended` runs the steady matrix with nobody at the
+machine (for example from an agent shell while the maintainer is remote). The
+default stays interactive. It is for the steady capture only: combining it with
+`--live-reading` is rejected, and `--prepare-only --unattended` runs the checks
+below (and the inhibitor probe) without opening a window, which is how to see
+whether a host is ready:
+
+```sh
+assets/profiling/parity/capture-steady.sh --unattended [OUTPUT_FILE]
+```
+
+What it changes:
+
+- **No prompts.** It passes `--assume-ready --unattended` to
+  `run-matrix.sh steady`, skipping the matrix authorisation and the per-window
+  "desktop is ready" prompt. `--unattended` on the runner implies
+  `--assume-ready`.
+- **Session guards, before any window.** `run-matrix.sh session-guard` (also
+  usable on its own; it opens no window) fails, naming every problem, unless:
+  the session is not locked (logind `LockedHint` of `$XDG_SESSION_ID`, or the
+  user's Display session when that is unset, is not `yes`, and no lock screen
+  client is running among the user's processes: `hyprlock`, `swaylock`,
+  `gtklock`, `waylock`, `i3lock` or `xsecurelock`, matched on the executable's
+  basename and never by a pattern kill); every monitor in `hyprctl monitors all
+  -j` is enabled (`disabled` false) with DPMS on (`dpmsStatus` true); and `sudo
+  -n true` succeeds, because the wakeup collectors run under `sudo perf` and
+  would otherwise wait for a password nobody can type. Hyprland itself exposes
+  no lock state, so lock detection rests on logind and the lock-client scan; a
+  lock screen that does neither would not be seen.
+- **An idle and sleep inhibitor for the run only.** The runner is started under
+  `systemd-inhibit --what=idle:sleep --who=freminal-parity --mode=block`, so the
+  lock timer, screen blanking and suspend are held off while it runs and released
+  when it exits, however it ends. Whether the idle daemon honours a logind
+  inhibitor depends on the daemon; if the host cannot grant one the header says
+  `idle_inhibitor=unavailable` and the run continues on the per-window check
+  alone. No global configuration is changed.
+- **A check before every window.** Whatever the inhibitor does, the runner
+  repeats the session guard immediately before each `capture_one` and
+  `capture_frames_one` window and, if it fails (the screen was locked or
+  blanked, a monitor dropped, sudo started asking), aborts through the normal
+  cleanup path with the reason on stderr, before any further window opens.
+  Completed samples are kept; the result file's `failure` section carries the
+  runner's output tail.
+
+The run never depends on the calling shell's inherited session environment
+(an agent shell can lose `WAYLAND_DISPLAY` and `HYPRLAND_INSTANCE_SIGNATURE`
+part-way). Every mode that touches the session, and every `run-matrix.sh`
+command that does, first verifies or derives `XDG_RUNTIME_DIR` (`/run/user/<uid>`
+if unset and owned by you), `WAYLAND_DISPLAY` (a set value must be a socket; an
+unset one is derived only when exactly one `wayland-N` socket exists, ignoring
+lock files and other applications' sockets) and `HYPRLAND_INSTANCE_SIGNATURE` (a
+set value must have `hypr/<sig>/.socket.sock` and answer `hyprctl version`; an
+unset one is derived only when exactly one instance under `hypr/` answers, and
+stale instance directories are skipped). It exports the results, fails with the
+candidates listed when a value is ambiguous or wrong, and records each value and
+whether it was inherited or derived (`session_*` lines in the capture header,
+and in the runner's `environment.txt`). A `--live-reading` run, which can go on
+without a compositor, only loses its window and monitor sections if this fails.
+
+It records `unattended=yes` (or `no`) in the result file's `capture-header`,
+`idle_inhibitor=...` there, and `unattended=` in the runner's `environment.txt`.
+`PARITY_PROC_ROOT` and `PARITY_PSI_FILE` replace `/proc` and
+`/proc/pressure/cpu` for the guard's lock-client scan and the quiet check; they
+exist for the tests (`test_unattended.py`) and are not needed in use.
+
+### Live per-thread reading (own config)
+
+The matched harness runs every terminal on a fixed configuration and window, so
+it cannot say what the Freminal you actually run costs. When a live figure
+disagrees with the harness (for example `btop` showing Freminal at 0.3% of a
+16-thread machine, about 48 ms/s, where the harness measures about 7 ms/s with
+`btop` inside it), use the live reading. It opens no window, builds no Freminal
+and starts no benchmark: it measures the already-running Freminal, with `btop`
+inside it, exactly as you use it.
+
+```sh
+assets/profiling/parity/capture-steady.sh --live-reading [--pid PID] [--seconds N] [OUTPUT_FILE]
+```
+
+`--seconds` defaults to 60. The process is `--pid`, or else the single process
+you own whose executable is `freminal` or `.freminal-wrapped`; with zero or
+several it fails and lists the candidates with their window titles. `--pid`
+accepts any process you own (useful for a self-test) and refuses one owned by
+another user. From a terminal the reading starts five seconds after the
+instructions, so you can switch to the Freminal window; then keep it as you
+normally use it and do not type, click or move the pointer over it. When it ends
+you are asked to type the CPU% `btop` shows for Freminal (free text, may be
+blank; recorded verbatim). The result is `~/freminal-live-<host>-<timestamp>.txt`
+with the usual `==== name ====` sections:
+
+- `system-info` and `quiet-before` / `quiet-after`: the same power, governor and
+  CPU state as the steady capture. The quiet check is a single sample and does
+  not retry, because `btop` and Freminal are deliberately running.
+- `live-state`: the executable path and SHA-256, the command line, the thread
+  count, the child and descendant processes (a proxy for panes and tabs), every
+  configuration layer in effect copied verbatim (`--config` alone if given, else
+  `/etc/freminal/config.toml`, `$XDG_CONFIG_HOME/freminal/config.toml`, then
+  `$FREMINAL_CONFIG`), the effective `cursor.blink` and `cursor.shape` (the
+  built-in defaults, from `CursorConfig::default()`, are `blink = true` and
+  `shape = "block"`), the Hyprland window (size, position, floating, fullscreen,
+  monitor, workspace) with its monitor's resolution, refresh rate and scale, the
+  PTY grid read with `stty -F` on the child shell's pty (`unknown` if it cannot
+  be found), and `btop`'s pid, `update_ms` and `proc_per_core` from the `btop`
+  configuration it is actually using.
+- `live-reading`: from `/proc`, every two seconds, per-thread `utime + stime`
+  ticks and names, the process total, and the all-CPU tick total. It reports, per
+  thread and for the process, ms/s of one core and the share of all CPUs, the
+  process's `btop_equivalent_pct` per interval as min, median and max, the DRM
+  `drm-engine-gfx` delta as GPU ms/s (taken from whichever render node the
+  process holds open; `unavailable`, never zero, when there is none), and
+  voluntary and non-voluntary context switches per thread as a wakeup proxy that
+  needs no `sudo`. A thread that appears mid-reading is attributed in full and a
+  thread that exits is listed, with its unread final ticks shown as unattributed
+  process time. The arithmetic is in `live_reading.py`, tested by
+  `test_live_reading.py` against synthetic `/proc` contents.
+- `pidstat`: the raw per-thread `pidstat -t -u -p PID 2 N/2` output over the
+  same interval, from the pinned nixpkgs `sysstat` (its store path is in the
+  header; it is built, not added to `pins.sh`).
+- `btop-reported-cpu`: what you typed.
+
+To compare with `btop`: `btop`'s default (`proc_per_core = false`) shows the
+process's share of all CPUs, which is `process_share_of_all_cpus_pct`, and the
+report's `btop_equivalent_pct` when the setting is false or unknown. With
+`proc_per_core = true` `btop` multiplies that by the CPU count, and the report
+does the same, so a core's worth reads 100%. Compare the number you typed with
+the min/median/max: `btop` redraws every `update_ms` (2000 by default), so one
+displayed value is one interval's figure and should fall near that range. If it
+does, and the per-thread table shows where the time goes, the difference from the
+harness is in your configuration or window (blinking cursor, cursor trail,
+theme, tabs and panes, a maximised window), which the recorded configuration and
+window state identify.
+
+### Per-frame GUI-thread timings (`--frame-times`)
+
+The Tier 1 lines are 120-frame sums and maxima, so they cannot say how often a
+single frame blew a budget. A frame-profiling build also writes **one line per
+frame** under the tracing target `freminal::frame_times`, emitted by
+`EguiState::run_frame` after `phase_total` is sampled (so the logging itself is
+outside the number it reports):
+
+```text
+frame times window_id=… frame=N present=full|partial|none total_us=… egui_pass_us=…
+  snapshot_us=… shaping_us=… vertex_us=… tessellate_us=… gl_submit_us=… callback_us=… swap_us=…
+```
+
+| Field | Meaning |
+| --- | --- |
+| `total_us` | the whole of `run_frame` (the windowing `phase_total`) |
+| `egui_pass_us` | `run_ui`, which contains `App::update` and so the three rows below it |
+| `snapshot_us` | `arc_swap.load()` of the panes' snapshots in `update` (a few nanoseconds of work; the figure is mostly timer cost) |
+| `shaping_us` | `ShapingCache::shape_visible`; zero on a frame that did not rebuild the pane |
+| `vertex_us` | the background and foreground instance builds; zero on a frame that did not rebuild |
+| `tessellate_us`, `gl_submit_us`, `swap_us` | tessellation, `paint_primitives` (which includes the terminal paint callback) and the buffer swap; all zero when `present=none` |
+| `callback_us` | the terminal paint callback's own CPU time; **nested inside** `gl_submit_us`, not additional to it |
+
+The freminal-side phases reach the windowing line through a thread-local sink
+(`freminal_windowing::frame_times`): `update` and the paint callback run on the
+same thread inside `run_frame`, the sink is drained into the line and reset each
+frame, and it is also drained at the start of a frame so nothing recorded outside
+one is attributed to the next. A default build has none of it.
+
+`capture-steady.sh --frame-times` runs this unattended and produces one result
+file:
+
+```sh
+assets/profiling/parity/capture-steady.sh --frame-times --unattended [OUTPUT_FILE]
+```
+
+It builds the flake package with `cargoBuildFeatures = [ "freminal/frame-profiling" ]`
+(the flake package does not expose features, and `buildFeatures` is consumed
+before `overrideAttrs` can touch it), refuses a binary that lacks the
+`freminal::frame_times` string, runs **only Freminal** through
+`run-matrix.sh frametimes` (no peers, no `perf`, no `sudo`, so the session guard
+does not ask for it; the fd headroom, stuck-reader and input-sharing guards still
+run before every window) on the equalised grid, and measures these workloads, 90
+seconds each after a 5 second warm-up: `page-scroll-fast` (Shift+PageUp/PageDown
+through a 20000-line scrollback), `throughput` (a `seq` flood),
+`sustained-output-varying`, `btop-default` and `typing`. About ten minutes in all.
+There is **no wheel workload**: `wtype` cannot send a pointer axis event and no
+tool that can (`wlrctl`, `ydotool`) is in the dev shell; keyboard paging drives
+the same scroll-offset and rebuild path. `PARITY_FRAMETIMES_DURATION`,
+`PARITY_FRAMETIMES_WARMUP`, `PARITY_FRAMETIMES_REPEATS` and
+`PARITY_FRAMETIMES_WORKLOADS` (space separated) shape the run; ten seconds each is
+a fine smoke.
+
+`frame_times.py` reads the byte range of each window's `freminal.stdout.log`
+written during the measured interval (warm-up and teardown excluded) and reports,
+per workload: median, p90, p99 and max of every phase and of the total, frames per
+second, how many frames went over 6.94 ms and over 4 ms, how many frames had any
+single phase over 1 ms, and the five slowest frames with the dominant part of a
+disjoint split (snapshot, shaping, vertex, `egui_other` = `egui_pass` minus those
+three, tessellate, `gl_submit`, swap, and `residual` = total minus everything
+measured). Statistics cover every frame the handler ran, including frames that
+presented nothing, so read `frames/s` and the `presented:` counts alongside the
+percentiles. The per-frame CSVs stay in the raw directory
+(`<raw>/frame-times/<workload>-repeat-N.csv`); the result file carries the header
+(commit, build, CPU model, governor, power state, monitors), the table and the
+interval manifest. The instrumented build is not release-identical and the
+per-frame log line costs two writes per frame (stdout and the rolling file
+appender), so compare frame times only against other frame-times runs.
+
 ### Sample integrity checks
 
 The driver fails a sample, rather than recording a number that does not mean
 what its label says:
 
 - **Workload liveness.** Shell-driven workloads (`sparse-row`, `btop`,
+  `btop-default`, `htop`, `watch`, `spinner`, `status-line`,
   `sustained-output*`, `streaming-output`) must have a live child of the
-  fixture shell both before the interval and at its end. The typing and
+  fixture shell both before the interval and at its end (the scripted
+  workloads add whether their loop ever started to the failure message). The typing and
   scrollback input loops must still be running half a second after they start
   and must reach their deadline.
+- **Window geometry and grid.** Each sample's Hyprland geometry is compared with
+  the first sample of the same terminal, and its PTY grid must equal the target
+  when equalisation is on and must not change after launch. With equalised grids
+  only the monitor, its scale and the workspace must match (a position or size
+  difference is noted, not fatal); with `PARITY_EQUAL_GRID=0` the whole record
+  must match exactly. See "Equal PTY grids".
 - **Focus.** Synthetic input is sent only to the window this run spawned. Every
   input-loop iteration (and the pre-warm-up typing) first checks that the
   Hyprland active window is that window, and the loop stops, failing the
@@ -531,20 +1310,24 @@ what its label says:
 - **Renderer identity.** Each Freminal sample's `Active OpenGL renderer` line is
   parsed from `freminal.stdout.log` and saved as `gl-renderer`. A software
   rasteriser (`llvmpipe`, `softpipe`, `swrast`) or a renderer that does not
-  contain `PARITY_EXPECTED_RENDERER` (default `AMD Radeon RX 7900 XTX`) fails
-  the sample.
+  contain `PARITY_EXPECTED_RENDERER` (default `AMD Radeon RX 7900 XTX`; the
+  value `any-hardware` accepts any non-software renderer) fails the sample.
 - **GPU fdinfo.** A terminal process that exposes no `drm-engine-gfx` fdinfo on
   the expected render node fails the sample. Set
   `PARITY_ALLOW_GPU_UNAVAILABLE=1` to record it anyway; `gpu_gfx_ns` is then
-  blank, never zero, and `gpu_status` says `unavailable`.
+  blank, never zero, and `gpu_status` says `unavailable`. `PARITY_GPU_PCI=none`
+  takes this path for every sample without probing.
 - **Counter sanity.** A `drm-engine-gfx` counter that goes backwards, or a
   terminal GUI thread created during the interval, invalidates the sample.
 
 The sample CSV therefore ends with `gpu_status` and `exited_tids` columns after
 `grid_cols`; `summarize.py` reads only the columns it needs and ignores the
 rest. `environment.txt` records the resolved path and SHA-256 of the Freminal,
-WezTerm and Ghostty binaries, the Freminal `RUST_LOG` filter, and the expected
-renderer string.
+WezTerm, Ghostty, `btop`, `htop` and `watch` binaries, the nixpkgs revision, the
+GPU PCI address, the grid mode and target, the Freminal `RUST_LOG` filter, and
+the expected renderer string. WezTerm and Ghostty stderr go to `wezterm.stderr.log` and
+`ghostty.stderr.log` beside each sample (Freminal's already went to
+`freminal.stderr.log`), so a terminal's own diagnostics are kept with the run.
 
 Cleanup runs on every exit path: INT and TERM now exit after cleanup (they
 previously resumed the series), one failed kill does not stop the rest, and the
@@ -644,6 +1427,39 @@ count for a mean. Read them with these rules:
   validates that the lifecycle is correct (samples complete on a later frame,
   nothing leaks, nothing drops); its durations say nothing about a real GPU.
   Findings use real-hardware runs only.
+
+## Clipboard backend on Wayland: attribution and manual checklist
+
+On Wayland, egui-winit starts one smithay-clipboard worker thread per window, and
+each worker wakes on every event the window's display connection receives. When
+the compositor offers a data-control global (`ext-data-control` or
+`zwlr-data-control`), freminal hides the Wayland display handle from egui-winit,
+so the worker is never started and arboard with wl-clipboard-rs serve egui-winit's
+clipboard and PRIMARY calls over connections of their own. Freminal's terminal
+selection does not use PRIMARY on either path: it never sets it, and it does not
+consume egui-winit's middle-click paste event. Only egui-winit's own PRIMARY handling
+(a settled selection in a chrome text field, and its read on a middle press) uses it.
+Terminal-text PRIMARY is a missing feature, planned as Task 161. Compositors without
+data-control (GNOME) keep the smithay path. The choice is made once per process
+and logged once at `info` as `clipboard backend chosen`, for example
+`DataControl(Offered)` or `Smithay(Absent)`; the log carries no clipboard
+content.
+
+**Attribution.** With a spinner running, `ps -T -p <pid> -o comm` lists a
+`smithay-clipboard` thread per window on the smithay path and none on the
+data-control path, and the wakeups per second fall (about 6 of 17 per update was
+the source-reading estimate; measure it).
+
+**Manual checklist** (Hyprland now; GNOME and KDE where available). Note the
+`clipboard backend chosen` line first, and repeat the list on each backend.
+
+- Copy in one window and paste in a second window.
+- Copy in freminal, leave freminal idle, then paste in another application.
+- PRIMARY: N/A until Task 161. Terminal-text PRIMARY selection (select to set,
+  middle-click to paste) is not implemented on any backend, so selecting terminal
+  text does not change `wl-paste --primary`.
+- Copy from an unfocused window (OSC 52 from a background job).
+- GNOME should report `Smithay(Absent)` and behave exactly as before.
 
 ## What this cannot measure
 

@@ -1,5 +1,8 @@
-#!/run/current-system/sw/bin/bash
+#!/usr/bin/env bash
 # Reproducible Freminal/WezTerm/Ghostty parity capture driver.
+#
+# The measured terminals launch the NixOS system bash (see workloads.sh); this
+# driver itself runs under whatever bash `env` finds.
 
 set -euo pipefail
 
@@ -7,29 +10,78 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 readonly SCRIPT_DIR
 # shellcheck source=assets/profiling/parity/workloads.sh
 source "${SCRIPT_DIR}/workloads.sh"
+# shellcheck source=assets/profiling/parity/pins.sh
+source "${SCRIPT_DIR}/pins.sh"
 
-readonly WEZTERM_BIN="/nix/store/mmvpz8sgpp4gg1lwsjv68knvkzqmsdwk-wezterm-0-unstable-2026-09-17/bin/wezterm"
-readonly GHOSTTY_BIN="/nix/store/i5zqr903i6yb642h9amwh5174n5bmfc4-ghostty-1.3.1/bin/ghostty"
+# Peers and workload tools default to the pinned nixpkgs builds in pins.sh. Each
+# may be overridden from the environment; the effective paths and their sha256
+# go into environment.txt.
+readonly WEZTERM_BIN="${WEZTERM_BIN:-${PARITY_WEZTERM_OUT}/bin/wezterm}"
+readonly GHOSTTY_BIN="${GHOSTTY_BIN:-${PARITY_GHOSTTY_OUT}/bin/ghostty}"
+readonly BTOP_BIN="${BTOP_BIN:-${PARITY_BTOP_OUT}/bin/btop}"
+readonly HTOP_BIN="${HTOP_BIN:-${PARITY_HTOP_OUT}/bin/htop}"
+readonly WATCH_BIN="${WATCH_BIN:-${PARITY_WATCH_OUT}/bin/watch}"
 readonly SCREEN_WARMUP=5
 readonly SCREEN_DURATION=20
 readonly SCREEN_REPEATS=3
 readonly CONFIRM_WARMUP=10
 readonly CONFIRM_DURATION=60
 readonly CONFIRM_REPEATS=7
-readonly AMDGPU_PCI="0000:03:00.0"
+# Steady-workload pass: five full-screen workloads that keep changing at their
+# own cadence, measured for longer than a screen sample so the cadence averages
+# out. PARITY_STEADY_DURATION and PARITY_STEADY_REPEATS shorten it for smoke use.
+readonly STEADY_WARMUP=5
+readonly STEADY_DEFAULT_DURATION=30
+readonly STEADY_DEFAULT_REPEATS=3
+readonly -a STEADY_WORKLOADS=(idle-steady btop-default htop watch spinner status-line)
+# Keystroke-latency pass (the `latency` command): PARITY_LATENCY_REPEATS windows
+# per terminal, each typing PARITY_LATENCY_KEYS single keys PARITY_LATENCY_INTERVAL_MS
+# apart. The interval must comfortably exceed one 16 ms frame plus coalescing so
+# each key is drawn before the next arrives.
+readonly LATENCY_DEFAULT_REPEATS=3
+readonly LATENCY_DEFAULT_KEYS=60
+readonly LATENCY_DEFAULT_INTERVAL_MS=150
+# Seconds to let the last key's frame land before the interval's end offset.
+readonly LATENCY_SETTLE_SECONDS=0.5
+# Seconds for `perf record` to attach before the first key is typed.
+readonly LATENCY_RECORDER_ARM_SECONDS=1
+readonly LATENCY_CSV_HEADER='terminal,repeat,key_index,total_ms,render_ms,echo_ms,first_commit_ms'
+readonly STEADY_FRAMES_CSV_HEADER='workload,terminal,wall_seconds,toplevel_commits,toplevel_buffer_commits,frame_callbacks,all_commits'
+# PCI address of the GPU whose DRM render node and fdinfo the GPU metric reads.
+# The value `none` skips every amdgpu_top and DRM-fdinfo step and records the
+# GPU metric as unavailable (which still needs PARITY_ALLOW_GPU_UNAVAILABLE=1).
+readonly PARITY_GPU_PCI="${PARITY_GPU_PCI:-0000:03:00.0}"
 # Substring the Freminal `Active OpenGL renderer` line must contain. Override
-# only when measuring on different hardware.
+# only when measuring on different hardware. The value `any-hardware` accepts
+# any renderer that is not a software rasteriser (that check is unconditional).
 readonly PARITY_EXPECTED_RENDERER="${PARITY_EXPECTED_RENDERER:-AMD Radeon RX 7900 XTX}"
 # Set PARITY_ALLOW_GPU_UNAVAILABLE=1 to record (rather than reject) a sample
 # whose process exposes no DRM fdinfo; gpu_gfx_ns is then blank, never zero.
 readonly PARITY_ALLOW_GPU_UNAVAILABLE="${PARITY_ALLOW_GPU_UNAVAILABLE:-0}"
 readonly SAMPLE_CSV_HEADER='repeat,workload,terminal,wall_seconds,task_clock_ms,user_task_clock_ms,kernel_task_clock_ms,cycles,instructions,context_switches,wakeups,gpu_gfx_ns,grid_rows,grid_cols,gpu_status,exited_tids'
 readonly PARITY_FREMINAL_RUST_LOG='none,freminal::frame_profiling=debug,freminal::live_render_profile=debug,freminal_windowing::frame_profiling=debug,freminal_windowing::gl_context=info,freminal::gpu_timing=debug,freminal_windowing::gpu_timing=debug'
+# The frame-times pass adds the per-frame target (it needs a frame-profiling build).
+readonly PARITY_FRAMETIMES_RUST_LOG="${PARITY_FREMINAL_RUST_LOG},freminal::frame_times=debug"
+# Frame-times pass: one window per workload, freminal only, for
+# PARITY_FRAMETIMES_DURATION seconds after PARITY_FRAMETIMES_WARMUP seconds of
+# warm-up, repeated PARITY_FRAMETIMES_REPEATS times. PARITY_FRAMETIMES_WORKLOADS
+# (space separated) replaces the default list. There is no wheel workload: wtype
+# cannot send a pointer axis event, and no tool that can is in the dev shell.
+readonly FRAMETIMES_DEFAULT_WARMUP=5
+readonly FRAMETIMES_DEFAULT_DURATION=90
+readonly FRAMETIMES_DEFAULT_REPEATS=1
+readonly -a FRAMETIMES_WORKLOADS=(page-scroll-fast throughput sustained-output-varying btop-default typing)
+readonly FRAMETIMES_MANIFEST_HEADER='repeat,workload,log,start_bytes,end_bytes,wall_seconds'
+# The RUST_LOG the next freminal window is launched with.
+FREMINAL_RUST_LOG=${PARITY_FREMINAL_RUST_LOG}
 SAMPLE_WARMUP=${SCREEN_WARMUP}
 SAMPLE_DURATION=${SCREEN_DURATION}
 SAMPLE_REPEATS=${SCREEN_REPEATS}
+# Window geometry is compared per terminal: with equal PTY grids the pixel sizes
+# legitimately differ between terminals, so each terminal's samples are compared
+# with that terminal's own first sample.
 GEOMETRY_BASELINE_FILE=
-GEOMETRY_BASELINE_INITIALIZED=false
+declare -A GEOMETRY_BASELINE_SEEN=()
 
 declare -a OWNED_PIDS=()
 declare -A OWNED_START_TIMES=()
@@ -39,6 +91,13 @@ declare -a COLLECTOR_PIDS=()
 declare -A COLLECTOR_START_TIMES=()
 INPUT_LOOP_PID=
 ASSUME_READY=false
+# `unattended` (--unattended) skips every prompt and checks, before each window,
+# that the session is still unlocked, awake and sudo-capable; `attended` is the
+# default.
+ATTENDANCE=attended
+# `wayland` adds WAYLAND_DEBUG=1 to the launched terminal's environment (the
+# steady frame pass); `none` leaves the environment untouched.
+PROTOCOL_LOG_MODE=none
 LAUNCHED_PID=
 LAUNCHED_SHELL_PID=
 
@@ -52,8 +111,20 @@ usage() {
 		'  run-matrix.sh collector-smoke-one TERMINAL [OUTPUT_DIR] [--assume-ready]' \
 		'  run-matrix.sh collector-smoke [OUTPUT_DIR] [--assume-ready]' \
 		'  run-matrix.sh screen [OUTPUT_DIR] [--assume-ready]' \
+		'  run-matrix.sh steady [OUTPUT_DIR] [--assume-ready | --unattended]' \
+		'  run-matrix.sh series LABEL OUTPUT_DIR WORKLOAD [WORKLOAD...] [--assume-ready | --unattended]' \
+		'  run-matrix.sh latency [OUTPUT_DIR] [--assume-ready | --unattended]' \
+		'  run-matrix.sh frametimes [OUTPUT_DIR] [--assume-ready | --unattended]' \
+		'  run-matrix.sh session-guard' \
 		'  run-matrix.sh pointer-screen [OUTPUT_DIR]' \
 		'  run-matrix.sh confirm OUTPUT_DIR WORKLOAD [WORKLOAD...] [--assume-ready]' \
+		'' \
+		'--unattended implies --assume-ready and aborts the run before any window if the session' \
+		'is locked, a monitor is off or disabled, or sudo would prompt; session-guard runs those' \
+		'checks once and opens no window.' \
+		'' \
+		'PARITY_SCOPE=freminal-only (frametimes sets it for its own preflight and guards) needs no' \
+		'peer terminal, GPU tool, perf or sudo.' \
 		'' \
 		'TERMINAL: freminal | wezterm | ghostty' \
 		'CURSOR: blink | steady'
@@ -130,12 +201,17 @@ parity_tree_cpu_ticks() {
 	printf '%s %s\n' "${fields[11]}" "${fields[12]}"
 }
 
+# True unless PARITY_GPU_PCI=none, which disables every GPU collector step.
+parity_gpu_enabled() {
+	[[ ${PARITY_GPU_PCI} != none ]]
+}
+
 parity_expected_render_node() {
 	local node
-	for node in "/sys/bus/pci/devices/${AMDGPU_PCI}/drm"/render*; do
+	for node in "/sys/bus/pci/devices/${PARITY_GPU_PCI}/drm"/render*; do
 		[[ -e ${node} ]] && printf '/dev/dri/%s\n' "${node##*/}" && return 0
 	done
-	printf 'no DRM render node for %s\n' "${AMDGPU_PCI}" >&2
+	printf 'no DRM render node for %s\n' "${PARITY_GPU_PCI}" >&2
 	return 1
 }
 
@@ -153,8 +229,11 @@ parity_verify_process_gpu() {
 }
 
 record_metadata() {
-	local output_dir=$1
+	local output_dir=$1 unattended=no
 	local freminal_bin=${FREMINAL_BIN:-${PWD}/target/release/freminal}
+	if [[ ${ATTENDANCE} == unattended ]]; then
+		unattended=yes
+	fi
 	{
 		printf 'captured_at=%s\n' "$(date --iso-8601=seconds)"
 		printf 'git_commit=%s\n' "$(git rev-parse HEAD)"
@@ -163,18 +242,49 @@ record_metadata() {
 		printf 'freminal_rust_log=%s\n' "${PARITY_FREMINAL_RUST_LOG}"
 		printf 'expected_renderer=%s\n' "${PARITY_EXPECTED_RENDERER}"
 		printf 'allow_gpu_unavailable=%s\n' "${PARITY_ALLOW_GPU_UNAVAILABLE}"
+		printf 'unattended=%s\n' "${unattended}"
+		parity_session_env_report
+		printf 'guard_max_inflight_fds=%s\n' "${PARITY_MAX_INFLIGHT_FDS:-default}"
+		printf 'guard_max_stuck_queue_bytes=%s\n' "${PARITY_MAX_STUCK_QUEUE_BYTES:-default}"
+		printf 'guard_stuck_reader_allow=%s\n' "${PARITY_STUCK_READER_ALLOW:-}"
+		printf 'guard_allow_input_sharing=%s\n' "${PARITY_ALLOW_INPUT_SHARING:-0}"
+		printf 'gpu_pci=%s\n' "${PARITY_GPU_PCI}"
+		printf 'equal_grid=%s\n' "$(parity_equal_grid_mode)"
+		printf 'target_grid_rows_cols=%s\n' "$(parity_target_grid)"
+		printf 'nixpkgs_rev=%s\n' "${PARITY_NIXPKGS_REV}"
 		printf 'wezterm_bin=%s\n' "$(realpath -m "${WEZTERM_BIN}")"
 		printf 'wezterm_bin_sha256=%s\n' "$(sha256sum "${WEZTERM_BIN}" | cut -d' ' -f1)"
 		"${WEZTERM_BIN}" --version
 		printf 'ghostty_bin=%s\n' "$(realpath -m "${GHOSTTY_BIN}")"
 		printf 'ghostty_bin_sha256=%s\n' "$(sha256sum "${GHOSTTY_BIN}" | cut -d' ' -f1)"
 		"${GHOSTTY_BIN}" --version
+		parity_record_tool btop "${BTOP_BIN}"
+		parity_record_tool htop "${HTOP_BIN}"
+		parity_record_tool watch "${WATCH_BIN}"
 		uname -a
 		hyprctl version
-		hyprctl monitors -j
-		amdgpu_top --list
+		if parity_gpu_enabled; then
+			hyprctl monitors -j
+			amdgpu_top --list
+		else
+			hyprctl monitors -j || printf 'hyprctl monitors unavailable\n'
+			printf 'amdgpu_top skipped (PARITY_GPU_PCI=none)\n'
+		fi
 		lspci -nnk
 	} >"${output_dir}/environment.txt"
+}
+
+# Record a workload tool's effective path and sha256. These tools are only
+# needed by some workloads, so a missing one is recorded rather than fatal here;
+# the workload preflight is what rejects a run that needs it.
+parity_record_tool() {
+	local name=$1 bin=$2
+	printf '%s_bin=%s\n' "${name}" "$(realpath -m "${bin}")"
+	if [[ -x ${bin} ]]; then
+		printf '%s_bin_sha256=%s\n' "${name}" "$(sha256sum "${bin}" | cut -d' ' -f1)"
+	else
+		printf '%s_bin_sha256=unavailable\n' "${name}"
+	fi
 }
 
 collector_preflight() {
@@ -190,8 +300,9 @@ collector_preflight() {
 
 collector_overhead_control() {
 	local output_dir=$1
+	parity_gpu_enabled || return 0
 	perf stat -x, -o "${output_dir}/amdgpu-top-overhead.perf.csv" \
-		-- amdgpu_top --json --process --no-pc --pci "${AMDGPU_PCI}" -s 100ms -n 20 \
+		-- amdgpu_top --json --process --no-pc --pci "${PARITY_GPU_PCI}" -s 100ms -n 20 \
 		>"${output_dir}/amdgpu-top-overhead.json"
 }
 
@@ -208,8 +319,10 @@ capture_collectors() {
 		return 1
 	}
 	printf 'gpu-discovery\n' >"${run_dir}/collector-stage"
-	amdgpu_top --json --process --no-pc --pci "${AMDGPU_PCI}" -n 1 \
-		>"${run_dir}/amdgpu-processes.json"
+	if parity_gpu_enabled; then
+		amdgpu_top --json --process --no-pc --pci "${PARITY_GPU_PCI}" -n 1 \
+			>"${run_dir}/amdgpu-processes.json"
+	fi
 	gpu_status=$(<"${run_dir}/gpu-process-status")
 	if [[ ${gpu_status} == available ]]; then
 		gpu_before=$(parity_drm_gfx_ns "${root}") || {
@@ -353,19 +466,35 @@ require_command() {
 
 preflight() {
 	local command
+	local -a commands=(wtype hyprctl python3 jq install stat tac
+		paste awk tee realpath date readlink getconf grep cmp tr sha256sum cut)
 	parity_require_system_bash
-	for command in perf wtype amdgpu_top hyprctl python3 jq install stat tac \
-		paste awk tee realpath date lspci readlink getconf grep cmp tr sha256sum cut sudo; do
+	# A freminal-only run starts no perf collector and reads no GPU or scheduler
+	# counter, so it does not need those tools.
+	if ! parity_freminal_only; then
+		commands+=(perf lspci sudo)
+	fi
+	for command in "${commands[@]}"; do
 		require_command "${command}"
 	done
-	[[ -x "${WEZTERM_BIN}" ]] || {
-		printf 'missing pinned WezTerm\n' >&2
-		return 1
-	}
-	[[ -x "${GHOSTTY_BIN}" ]] || {
-		printf 'missing pinned Ghostty\n' >&2
-		return 1
-	}
+	if parity_gpu_enabled && ! parity_freminal_only; then
+		require_command amdgpu_top
+	fi
+	# Reject a malformed grid setting before any window spawns.
+	parity_equal_grid_mode >/dev/null
+	parity_target_grid >/dev/null
+	if ! parity_freminal_only; then
+		[[ -x "${WEZTERM_BIN}" ]] || {
+			printf 'missing pinned WezTerm: %s\n' "${WEZTERM_BIN}" >&2
+			printf 'realise it with: %s\n' "$(parity_pin_build_command "${PARITY_WEZTERM_ATTR}")" >&2
+			return 1
+		}
+		[[ -x "${GHOSTTY_BIN}" ]] || {
+			printf 'missing pinned Ghostty: %s\n' "${GHOSTTY_BIN}" >&2
+			printf 'realise it with: %s\n' "$(parity_pin_build_command "${PARITY_GHOSTTY_ATTR}")" >&2
+			return 1
+		}
+	fi
 	[[ -n "${WAYLAND_DISPLAY:-}" && -n "${XDG_RUNTIME_DIR:-}" ]] || {
 		printf 'Wayland session variables are unavailable\n' >&2
 		return 1
@@ -379,8 +508,28 @@ preflight() {
 		printf 'profile-smoke additionally requires a build with --features frame-profiling,gpu-profiling.\n' >&2
 		return 1
 	fi
-	printf 'Tracefs access is intentionally root-only; measurement capture will request sudo -v.\n'
+	# The steady workloads need tools the other workloads do not; report a
+	# missing one here without failing, and let the workload preflight reject a
+	# run that actually needs it.
+	parity_preflight_tool btop "${BTOP_BIN}" "${PARITY_BTOP_ATTR}"
+	parity_preflight_tool htop "${HTOP_BIN}" "${PARITY_HTOP_ATTR}"
+	parity_preflight_tool watch "${WATCH_BIN}" "${PARITY_WATCH_ATTR}"
+	# The desktop must be in a state to be given windows and virtual input devices.
+	parity_resource_guard || return 1
+	if ! parity_freminal_only; then
+		printf 'Tracefs access is intentionally root-only; measurement capture will request sudo -v.\n'
+	fi
 	printf 'Preflight passed without spawning a window.\n'
+}
+
+parity_preflight_tool() {
+	local name=$1 bin=$2 attr=$3
+	if [[ -x ${bin} ]]; then
+		return 0
+	fi
+	printf 'note: %s is not executable (%s); workloads that use it will refuse to run.\n' \
+		"${name}" "${bin}"
+	printf '      realise it with: %s\n' "$(parity_pin_build_command "${attr}")"
 }
 
 interaction_notice() {
@@ -395,6 +544,10 @@ interaction_notice() {
 	else
 		printf '%s\n' 'Interaction required: none. Leave the window focused; do not type, click, resize, or move the pointer over it.'
 	fi
+	if [[ $(parity_equal_grid_mode) == equalise ]]; then
+		printf '%s\n' \
+			"The runner floats this one window and resizes it to a $(parity_target_grid | awk '{ print $2 "x" $1 }') grid (columns x rows) before measuring."
+	fi
 	if [[ ${ASSUME_READY} == false ]]; then
 		read -r -p 'Press Enter when the desktop is ready, or Ctrl-C to cancel. '
 	fi
@@ -403,6 +556,10 @@ interaction_notice() {
 isolated_env() {
 	local run_dir=$1
 	shift
+	local -a protocol_log_env=()
+	if [[ ${PROTOCOL_LOG_MODE} == wayland ]]; then
+		protocol_log_env=(WAYLAND_DEBUG=1)
+	fi
 	env -i \
 		HOME="${run_dir}/home" \
 		PATH="/run/current-system/sw/bin" \
@@ -424,6 +581,7 @@ isolated_env() {
 		PARITY_GRID_REPORT_FILE="${run_dir}/grid" \
 		PARITY_FORCE_TERMINAL_ROWS="${PARITY_FORCE_TERMINAL_ROWS:-}" \
 		PARITY_FORCE_TERMINAL_COLS="${PARITY_FORCE_TERMINAL_COLS:-}" \
+		"${protocol_log_env[@]}" \
 		"$@"
 }
 
@@ -431,6 +589,7 @@ launch_terminal() {
 	local terminal=$1 cursor=$2 marker=$3 run_dir=$4
 	local freminal_bin=${FREMINAL_BIN:-${PWD}/target/release/freminal}
 	local pty pid start shell_pid shell_start expected_class expected_exe_root mapped_exe
+	local exe_match=tree
 	local launcher_pid launcher_start
 	mkdir -p "${run_dir}"/{home,config,cache,state,data}
 	hyprctl clients -j | jq -r '.[].address' >"${run_dir}/preexisting-windows"
@@ -446,7 +605,16 @@ launch_terminal() {
 	freminal)
 		expected_class=freminal
 		expected_exe_root=$(realpath -m "${freminal_bin}")
-		isolated_env "${run_dir}" env RUST_LOG="${PARITY_FREMINAL_RUST_LOG}" \
+		# A nix package's bin/freminal is a makeWrapper script that execs
+		# .freminal-wrapped from the same store path, so the mapped executable
+		# is anywhere under that store root. A binary outside the store is
+		# its own mapped executable and must match exactly.
+		if [[ ${expected_exe_root} =~ ^(/nix/store/[^/]+)/ ]]; then
+			expected_exe_root=${BASH_REMATCH[1]}
+		else
+			exe_match=exact
+		fi
+		isolated_env "${run_dir}" env RUST_LOG="${FREMINAL_RUST_LOG}" \
 			"${freminal_bin}" --config "${run_dir}/freminal.toml" -- \
 			"${PARITY_SYSTEM_BASH}" --noprofile --rcfile "${run_dir}/shell.rc" -i \
 			>"${run_dir}/freminal.stdout.log" 2>"${run_dir}/freminal.stderr.log" &
@@ -454,12 +622,14 @@ launch_terminal() {
 	wezterm)
 		expected_class=org.wezfurlong.wezterm
 		expected_exe_root=${WEZTERM_BIN%/bin/*}
-		isolated_env "${run_dir}" "${WEZTERM_BIN}" --config-file "${run_dir}/wezterm.lua" start --always-new-process &
+		isolated_env "${run_dir}" "${WEZTERM_BIN}" --config-file "${run_dir}/wezterm.lua" start --always-new-process \
+			2>"${run_dir}/wezterm.stderr.log" &
 		;;
 	ghostty)
 		expected_class=com.mitchellh.ghostty
 		expected_exe_root=${GHOSTTY_BIN%/bin/*}
-		isolated_env "${run_dir}" "${GHOSTTY_BIN}" --config-default-files=false --config-file="${run_dir}/ghostty.conf" &
+		isolated_env "${run_dir}" "${GHOSTTY_BIN}" --config-default-files=false --config-file="${run_dir}/ghostty.conf" \
+			2>"${run_dir}/ghostty.stderr.log" &
 		;;
 	*)
 		printf 'unknown terminal: %s\n' "${terminal}" >&2
@@ -478,9 +648,10 @@ launch_terminal() {
 		"${run_dir}/preexisting-windows" "${expected_class}" "${run_dir}/config"
 	pid=${PARITY_NEW_WINDOW_PID}
 	mapped_exe=$(readlink -f "/proc/${pid}/exe")
-	if [[ ${terminal} == freminal ]]; then
+	if [[ ${exe_match} == exact ]]; then
 		[[ ${mapped_exe} == "${expected_exe_root}" ]] || {
-			printf 'mapped Freminal PID %s has unexpected executable %s\n' "${pid}" "${mapped_exe}" >&2
+			printf 'mapped %s PID %s has unexpected executable %s\n' \
+				"${terminal}" "${pid}" "${mapped_exe}" >&2
 			return 1
 		}
 	elif [[ ${mapped_exe} != "${expected_exe_root}"/* ]]; then
@@ -501,23 +672,54 @@ launch_terminal() {
 		OWNED_PIDS+=("${shell_pid}")
 	fi
 	parity_wait_focused "${PARITY_NEW_WINDOW_ADDRESS}"
-	hyprctl clients -j | jq --arg address "${PARITY_NEW_WINDOW_ADDRESS}" \
-		'.[] | select(.address == $address)' >"${run_dir}/hyprland-client.json"
 	pty=$(parity_pty_path "${shell_pid}")
+	# Float and resize this one window to the target grid before anything is
+	# typed and before the grid is read; then insist it still has focus.
+	parity_equalise_grid "${PARITY_NEW_WINDOW_ADDRESS}" "${pty}" "${run_dir}/equal-grid.txt"
+	parity_wait_focused "${PARITY_NEW_WINDOW_ADDRESS}"
+	parity_capture_geometry "${PARITY_NEW_WINDOW_ADDRESS}" "${run_dir}"
 	stty -F "${pty}" size >"${run_dir}/grid"
 	LAUNCHED_PID=${pid}
 	LAUNCHED_SHELL_PID=${shell_pid}
 }
 
 verify_grid() {
-	local run_dir=$1 grid rows cols
+	local run_dir=$1 grid rows cols target target_rows target_cols
 	grid=$(<"${run_dir}/grid")
 	read -r rows cols <<<"${grid}"
 	if ((rows <= 0 || cols <= 0)); then
 		printf 'invalid PTY grid: %s\n' "${grid}" >&2
 		return 1
 	fi
+	if [[ $(parity_equal_grid_mode) == equalise ]]; then
+		target=$(parity_target_grid)
+		read -r target_rows target_cols <<<"${target}"
+		if ((rows != target_rows || cols != target_cols)); then
+			printf 'PTY grid %sx%s (rows x cols) is not the target %sx%s; sample is invalid\n' \
+				"${rows}" "${cols}" "${target_rows}" "${target_cols}" >&2
+			return 1
+		fi
+	fi
 	printf 'Observed PTY grid: %sx%s\n' "${cols}" "${rows}"
+}
+
+# After the warm-up the shell's PTY must still have the grid recorded at launch:
+# a terminal that re-laid itself out late would otherwise be measured at a size
+# the recorded grid does not describe. The chrome workloads open tabs and splits
+# on purpose, which resizes the original pane, so they are exempt.
+verify_grid_stable() {
+	local run_dir=$1 workload=$2 recorded current pty
+	case "${workload}" in
+	chrome-blink | chrome-steady) return 0 ;;
+	esac
+	pty=$(parity_pty_path "${LAUNCHED_SHELL_PID}")
+	recorded=$(<"${run_dir}/grid")
+	current=$(stty -F "${pty}" size)
+	if [[ ${current} != "${recorded}" ]]; then
+		printf 'PTY grid changed from %s to %s (rows cols) after launch; sample is invalid\n' \
+			"${recorded}" "${current}" >&2
+		return 1
+	fi
 }
 
 ensure_external_output() {
@@ -530,20 +732,23 @@ ensure_external_output() {
 	esac
 }
 
+# Compare a sample's Hyprland geometry with the first sample of the same terminal
+# in this series, and reject drift. What must match depends on the grid mode (see
+# parity_geometry_compare): the whole record with tiled windows, the monitor, its
+# scale and the workspace with equalised grids. Every sample's record is kept in
+# its own hyprland-geometry.tsv either way.
 verify_series_geometry() {
-	local run_dir=$1 current
+	local run_dir=$1 terminal=$2 current baseline
 	[[ -n ${GEOMETRY_BASELINE_FILE} ]] || return 0
+	baseline="${GEOMETRY_BASELINE_FILE%.tsv}-${terminal}.tsv"
 	current="${run_dir}/hyprland-geometry.tsv"
-	jq -r '[.monitor, .workspace.id, .at[0], .at[1], .size[0], .size[1]] | @tsv' \
-		"${run_dir}/hyprland-client.json" >"${current}"
-	if [[ ${GEOMETRY_BASELINE_INITIALIZED} == false ]]; then
-		cp "${current}" "${GEOMETRY_BASELINE_FILE}"
-		GEOMETRY_BASELINE_INITIALIZED=true
-	elif ! cmp -s "${current}" "${GEOMETRY_BASELINE_FILE}"; then
-		printf 'Hyprland geometry differs from the first sample; refusing incomparable capture\n' >&2
-		printf 'expected: %s\nactual:   %s\n' \
-			"$(<"${GEOMETRY_BASELINE_FILE}")" "$(<"${current}")" >&2
-		return 1
+	parity_geometry_record "${run_dir}" >"${current}" || return 1
+	if [[ -z ${GEOMETRY_BASELINE_SEEN[${terminal}]:-} ]]; then
+		cp "${current}" "${baseline}"
+		GEOMETRY_BASELINE_SEEN[${terminal}]=1
+	else
+		parity_geometry_compare "$(parity_equal_grid_mode)" \
+			"$(<"${baseline}")" "$(<"${current}")" "${terminal}"
 	fi
 }
 
@@ -556,7 +761,7 @@ smoke() {
 	pid=${LAUNCHED_PID}
 	sleep "${SAMPLE_WARMUP}"
 	verify_grid "${run_dir}"
-	if parity_verify_process_gpu "${pid}"; then
+	if parity_gpu_enabled && parity_verify_process_gpu "${pid}"; then
 		printf 'available\n' >"${run_dir}/gpu-process-status"
 	else
 		printf 'unavailable\n' >"${run_dir}/gpu-process-status"
@@ -585,7 +790,9 @@ profile_smoke() {
 	parity_start_workload sustained-output "${SAMPLE_DURATION}" "${run_dir}" >/dev/null
 	sleep "$((SAMPLE_WARMUP + SAMPLE_DURATION))"
 	verify_grid "${run_dir}"
-	parity_verify_process_gpu "${pid}"
+	if parity_gpu_enabled; then
+		parity_verify_process_gpu "${pid}"
+	fi
 	output=$(<"${run_dir}/freminal.stdout.log")
 	verify_freminal_renderer "${run_dir}"
 	[[ ${output} == *'live render-work profile'* ]] || {
@@ -613,7 +820,8 @@ profile_smoke() {
 # blank GPU cell. A silently-zero GPU column would read as "GPU idle".
 record_gpu_status() {
 	local pid=$1 run_dir=$2
-	if parity_verify_process_gpu "${pid}" &&
+	if parity_gpu_enabled &&
+		parity_verify_process_gpu "${pid}" &&
 		parity_drm_gfx_ns "${pid}" >/dev/null; then
 		printf 'available\n' >"${run_dir}/gpu-process-status"
 		return 0
@@ -646,15 +854,16 @@ verify_freminal_renderer() {
 		return 1
 		;;
 	esac
-	if [[ ${renderer} != *"${PARITY_EXPECTED_RENDERER}"* ]]; then
+	if [[ ${PARITY_EXPECTED_RENDERER} != any-hardware &&
+		${renderer} != *"${PARITY_EXPECTED_RENDERER}"* ]]; then
 		printf 'Freminal renderer %q does not match expected %q\n' \
 			"${renderer}" "${PARITY_EXPECTED_RENDERER}" >&2
 		return 1
 	fi
 }
 
-# True when the shell has had a live child (the workload's `btop`, `seq`, or
-# `sleep`) within about two seconds. Shell-driven loops spend nearly all their
+# True when the shell has had a live child (the workload's `btop`, `htop`,
+# `watch`, `seq`, or `sleep`) within about two seconds. Shell-driven loops spend nearly all their
 # time in `sleep`, so a window this wide cannot miss one by timing alone.
 parity_shell_has_child() {
 	local shell_pid=$1 file i
@@ -677,12 +886,24 @@ parity_shell_has_child() {
 # the workload (typing into a not-yet-ready shell, a crashed btop, a loop that
 # was never entered).
 assert_workload_live() {
-	local workload=$1 shell_pid=$2 phase=$3
+	local workload=$1 shell_pid=$2 phase=$3 run_dir=${4:-}
+	local detail=''
 	case "${workload}" in
-	sparse-row | btop | sustained-output | sustained-output-varying | sustained-output-marked | streaming-output)
+	sparse-row | btop | btop-default | htop | watch | spinner | status-line | throughput | \
+		sustained-output | sustained-output-varying | sustained-output-marked | streaming-output)
 		parity_shell_has_child "${shell_pid}" || {
-			printf 'workload %s is not running %s (shell %s has no live child); sample is invalid\n' \
-				"${workload}" "${phase}" "${shell_pid}" >&2
+			# A scripted workload writes a marker as its first action, which
+			# separates "never started" (the sourcing line failed or was not
+			# received) from "started, then exited".
+			if parity_workload_is_scripted "${workload}" && [[ -n ${run_dir} ]]; then
+				if [[ -e "${run_dir}/home/${PARITY_WORKLOAD_STARTED_MARKER}" ]]; then
+					detail='; loop started, then exited'
+				else
+					detail='; loop never started'
+				fi
+			fi
+			printf 'workload %s is not running %s (shell %s has no live child%s); sample is invalid\n' \
+				"${workload}" "${phase}" "${shell_pid}" "${detail}" >&2
 			return 1
 		}
 		;;
@@ -701,6 +922,9 @@ start_input_loop() {
 		;;
 	scrollback)
 		parity_scroll_loop "${SAMPLE_DURATION}" &
+		;;
+	page-scroll-fast)
+		parity_page_scroll_loop "${SAMPLE_DURATION}" &
 		;;
 	*)
 		return 0
@@ -738,7 +962,13 @@ finish_input_loop() {
 
 cursor_for_workload() {
 	case "$1" in
-	idle-steady | chrome-steady) printf 'steady\n' ;;
+	# The steady workloads run with a steady cursor: a blinking cursor adds a
+	# frame at the blink rate in every terminal, which would confound frames per
+	# application update. btop and htop hide the cursor anyway.
+	idle-steady | chrome-steady | btop-default | htop | watch | spinner | status-line | key-latency | \
+		throughput | page-scroll-fast)
+		printf 'steady\n'
+		;;
 	*) printf 'blink\n' ;;
 	esac
 }
@@ -747,18 +977,25 @@ prepare_workload_before_warmup() {
 	local workload=$1 run_dir=$2
 	# Everything below types into the spawned window; never into another one.
 	case "${workload}" in
-	idle-blink | idle-steady | pointer) ;;
+	idle-blink | idle-steady | key-latency | pointer) ;;
 	*) parity_focus_guard ;;
 	esac
+	if parity_workload_is_scripted "${workload}"; then
+		parity_verify_shell_home "${LAUNCHED_SHELL_PID}" "${run_dir}"
+	fi
 	case "${workload}" in
 	chrome-blink | chrome-steady)
 		parity_setup_chrome_topology
 		;;
-	btop | sparse-row | sustained-output | sustained-output-varying | sustained-output-marked | streaming-output)
+	btop | btop-default | htop | watch | spinner | status-line | throughput | sparse-row | \
+		sustained-output | sustained-output-varying | sustained-output-marked | streaming-output)
 		parity_start_workload "${workload}" "${SAMPLE_DURATION}" "${run_dir}" >/dev/null
 		;;
 	scrollback)
 		wtype 'seq 1 10000' -k Return
+		;;
+	page-scroll-fast)
+		wtype 'seq 1 20000' -k Return
 		;;
 	esac
 }
@@ -775,27 +1012,56 @@ start_workload_after_warmup() {
 	esac
 }
 
+# Before every window, attended or not: the desktop's own processes must not be
+# near a fault the harness could tip over (see parity_resource_guard), then, for an
+# unattended run, the session guard below. Failing here ends the run through the
+# normal cleanup path before another virtual input device or window is created.
+window_guards() {
+	local terminal=$1 workload=$2
+	if ! parity_resource_guard >/dev/null; then
+		printf 'aborting before the %s window for workload %s: the desktop is not in a state to be given more windows and virtual input devices\n' \
+			"${terminal}" "${workload}" >&2
+		return 1
+	fi
+	unattended_window_guard "${terminal}" "${workload}"
+}
+
+# Before every window of an unattended run: the session must still be unlocked,
+# awake and sudo-capable. Nothing is running yet at this point, so failing here
+# ends the run through the normal cleanup path with no half-measured window.
+unattended_window_guard() {
+	local terminal=$1 workload=$2
+	[[ ${ATTENDANCE} == unattended ]] || return 0
+	if ! parity_session_guard >/dev/null; then
+		printf 'aborting before the %s window for workload %s: the session changed during an unattended run\n' \
+			"${terminal}" "${workload}" >&2
+		return 1
+	fi
+}
+
 capture_one() {
 	local output_dir=$1 repeat=$2 workload=$3 terminal=$4 csv=$5
 	local cursor run_dir pid
+	window_guards "${terminal}" "${workload}" || return 1
 	cursor=$(cursor_for_workload "${workload}")
 	interaction_notice "${terminal}" "${cursor}" "${workload}"
 	run_dir="${output_dir}/raw/${workload}/repeat-${repeat}/${terminal}"
 	mkdir -p "${run_dir}"
 	launch_terminal "${terminal}" "${cursor}" "${workload}-${repeat}-${terminal}" "${run_dir}"
 	pid=${LAUNCHED_PID}
-	verify_series_geometry "${run_dir}"
+	verify_series_geometry "${run_dir}" "${terminal}"
 	prepare_workload_before_warmup "${workload}" "${run_dir}"
 	sleep "${SAMPLE_WARMUP}"
 	verify_grid "${run_dir}"
+	verify_grid_stable "${run_dir}" "${workload}"
 	record_gpu_status "${pid}" "${run_dir}"
 	if [[ ${terminal} == freminal ]]; then
 		verify_freminal_renderer "${run_dir}"
 	fi
-	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "before the capture interval"
+	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "before the capture interval" "${run_dir}"
 	start_workload_after_warmup "${workload}" "${run_dir}"
 	capture_collectors "${pid}" "${SAMPLE_DURATION}" "${run_dir}" "${workload}"
-	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "at the end of the capture interval"
+	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "at the end of the capture interval" "${run_dir}"
 	append_sample_csv "${csv}" "${repeat}" "${workload}" "${terminal}" "${run_dir}"
 	parity_terminate_tree "${pid}" "${OWNED_START_TIMES[${pid}]}"
 	if [[ ${LAUNCHED_SHELL_PID} != "${pid}" ]]; then
@@ -807,7 +1073,7 @@ capture_one() {
 matrix_output_dir() {
 	local arg
 	for arg in "$@"; do
-		if [[ ${arg} != --assume-ready ]]; then
+		if [[ ${arg} != --assume-ready && ${arg} != --unattended ]]; then
 			printf '%s\n' "${arg}"
 			return 0
 		fi
@@ -815,7 +1081,18 @@ matrix_output_dir() {
 	printf '%s/freminal-parity-%(%Y%m%d-%H%M%S)T\n' "${TMPDIR:-/tmp}" -1
 }
 
-run_series() {
+# Ask once before a whole pass; every later window then runs without a prompt.
+authorize_matrix() {
+	if [[ ${ASSUME_READY} == false ]]; then
+		read -r -p 'Press Enter to authorize the complete matrix, or Ctrl-C to cancel. '
+		ASSUME_READY=true
+	fi
+}
+
+# Run the CPU/counter capture for every workload x terminal x repeat and leave
+# the samples in ${output_dir}/${label}-samples.csv. Summarising is the caller's
+# job: run_series does the paired-delta summary, run_steady adds the frame table.
+run_series_capture() {
 	local label=$1 output_dir=$2
 	shift 2
 	local -a workloads=("$@")
@@ -823,13 +1100,11 @@ run_series() {
 	ensure_external_output "${output_dir}"
 	for workload in "${workloads[@]}"; do
 		# Fail before any window spawns rather than mid-series.
-		if [[ ${workload} == btop ]]; then
-			parity_btop_bin >/dev/null
-		fi
+		parity_workload_preflight "${workload}"
 	done
 	mkdir -p "${output_dir}/raw"
 	GEOMETRY_BASELINE_FILE="${output_dir}/${label}-hyprland-geometry.tsv"
-	GEOMETRY_BASELINE_INITIALIZED=false
+	GEOMETRY_BASELINE_SEEN=()
 	csv="${output_dir}/${label}-samples.csv"
 	printf '%s\n' "${SAMPLE_CSV_HEADER}" >"${csv}"
 
@@ -839,10 +1114,7 @@ run_series() {
 		"This ${label} pass spawns ${window_count} sequential windows and takes about $((seconds / 60)) minutes." \
 		'All non-pointer windows must remain focused and untouched.' \
 		"Pointer runs pause after warm-up and request ${SAMPLE_DURATION} seconds of physical movement."
-	if [[ ${ASSUME_READY} == false ]]; then
-		read -r -p 'Press Enter to authorize the complete matrix, or Ctrl-C to cancel. '
-		ASSUME_READY=true
-	fi
+	authorize_matrix
 
 	collector_preflight
 	record_metadata "${output_dir}"
@@ -857,7 +1129,14 @@ run_series() {
 			done
 		done
 	done
-	python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" "${csv}" |
+}
+
+run_series() {
+	local label=$1 output_dir=$2
+	shift 2
+	run_series_capture "${label}" "${output_dir}" "$@"
+	python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" \
+		"${output_dir}/${label}-samples.csv" |
 		tee "${output_dir}/${label}-summary.txt"
 	printf 'Parity raw results: %s\n' "${output_dir}"
 }
@@ -871,6 +1150,399 @@ run_screen() {
 	run_series screen "${output_dir}" \
 		idle-blink idle-steady typing sparse-row btop scrollback sustained-output \
 		sustained-output-marked streaming-output chrome-blink chrome-steady
+}
+
+# Size of a log file in bytes; the frame pass cuts the WAYLAND_DEBUG stream at
+# these offsets so the counted window excludes warm-up and teardown.
+parity_log_size() {
+	stat -c %s "$1"
+}
+
+# Launch one terminal for a protocol-logged pass and take it to the start of
+# its measurement interval: guard, launch, geometry check, workload preparation,
+# warm-up, grid and renderer checks, workload liveness. The terminal's stderr log
+# holds the Wayland protocol trace. Leaves FRAME_PID, FRAME_RUN_DIR and FRAME_LOG
+# for the caller; frame_window_close tears the window down.
+FRAME_PID=
+FRAME_RUN_DIR=
+FRAME_LOG=
+frame_window_open() {
+	local run_dir=$1 workload=$2 terminal=$3 marker=$4 phase=$5 cursor
+	window_guards "${terminal}" "${workload}" || return 1
+	cursor=$(cursor_for_workload "${workload}")
+	interaction_notice "${terminal}" "${cursor}" "${workload}"
+	mkdir -p "${run_dir}"
+	launch_terminal "${terminal}" "${cursor}" "${marker}" "${run_dir}"
+	FRAME_PID=${LAUNCHED_PID}
+	FRAME_RUN_DIR=${run_dir}
+	FRAME_LOG="${run_dir}/${terminal}.stderr.log"
+	verify_series_geometry "${run_dir}" "${terminal}"
+	prepare_workload_before_warmup "${workload}" "${run_dir}"
+	sleep "${SAMPLE_WARMUP}"
+	verify_grid "${run_dir}"
+	verify_grid_stable "${run_dir}" "${workload}"
+	if [[ ${terminal} == freminal ]]; then
+		verify_freminal_renderer "${run_dir}"
+	fi
+	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "before the ${phase}" "${run_dir}"
+}
+
+frame_window_close() {
+	parity_terminate_tree "${FRAME_PID}" "${OWNED_START_TIMES[${FRAME_PID}]}"
+	if [[ ${LAUNCHED_SHELL_PID} != "${FRAME_PID}" ]]; then
+		parity_terminate_tree \
+			"${LAUNCHED_SHELL_PID}" "${OWNED_START_TIMES[${LAUNCHED_SHELL_PID}]}"
+	fi
+}
+
+# One frame-pass sample: same launch, warm-up and liveness checks as capture_one,
+# but no perf/sudo collectors (WAYLAND_DEBUG logging costs CPU, so this pass
+# records protocol activity only). wayland_frames.py counts the interval between
+# two byte offsets of the stderr log.
+capture_frames_one() {
+	local output_dir=$1 workload=$2 terminal=$3 frames_csv=$4
+	local start_bytes end_bytes start_time end_time wall counts
+	frame_window_open "${output_dir}/raw-frames/${workload}/${terminal}" \
+		"${workload}" "${terminal}" "${workload}-frames-${terminal}" 'frame interval' || return 1
+	start_bytes=$(parity_log_size "${FRAME_LOG}")
+	start_time=$(date +%s.%N)
+	# A workload driven by synthetic input (typing, scrolling) types for the whole
+	# interval and the loop's end is the interval's end; the others just wait.
+	start_input_loop "${workload}"
+	if [[ -n ${INPUT_LOOP_PID} ]]; then
+		finish_input_loop
+	else
+		sleep "${SAMPLE_DURATION}"
+	fi
+	end_bytes=$(parity_log_size "${FRAME_LOG}")
+	end_time=$(date +%s.%N)
+	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "at the end of the frame interval" "${FRAME_RUN_DIR}"
+	wall=$(awk -v a="${start_time}" -v b="${end_time}" 'BEGIN { printf "%.3f", b - a }')
+	counts=$(python3 "${SCRIPT_DIR}/wayland_frames.py" "${FRAME_LOG}" "${start_bytes}" "${end_bytes}")
+	printf '%s\n' "${counts}" >"${FRAME_RUN_DIR}/frame-counts"
+	printf '%s,%s,%s,%s\n' "${workload}" "${terminal}" "${wall}" "${counts}" >>"${frames_csv}"
+	frame_window_close
+}
+
+# Frame pass: one repeat of every steady workload x terminal, each launched with
+# WAYLAND_DEBUG=1 in its environment and nothing else changed.
+run_steady_frames() {
+	local output_dir=$1 frames_csv=$2
+	shift 2
+	local workload terminal
+	printf '%s\n' "${STEADY_FRAMES_CSV_HEADER}" >"${frames_csv}"
+	PROTOCOL_LOG_MODE=wayland
+	for workload in "$@"; do
+		for terminal in freminal wezterm ghostty; do
+			capture_frames_one "${output_dir}" "${workload}" "${terminal}" "${frames_csv}"
+		done
+	done
+	PROTOCOL_LOG_MODE=none
+}
+
+# Two passes over WORKLOADS for LABEL: DURATION-second samples repeated REPEATS
+# times with the perf/sudo collectors (LABEL-samples.csv), then one frame-count
+# pass with WAYLAND_DEBUG=1 (LABEL-frames.csv), then the combined summary
+# (LABEL-summary.txt). `steady` and `series` are both this.
+run_measured_series() {
+	local label=$1 output_dir=$2 duration=$3 repeats=$4
+	shift 4
+	local frames_csv window_count seconds
+	SAMPLE_WARMUP=${STEADY_WARMUP}
+	SAMPLE_DURATION=${duration}
+	SAMPLE_REPEATS=${repeats}
+	frames_csv="${output_dir}/${label}-frames.csv"
+	window_count=$(($# * 3 * (repeats + 1)))
+	seconds=$((window_count * (SAMPLE_WARMUP + SAMPLE_DURATION)))
+	printf '%s\n' \
+		"The ${label} run is two passes: ${repeats} CPU repeat(s), then one frame-count pass." \
+		"Together they spawn ${window_count} sequential windows and take about $((seconds / 60)) minutes."
+	run_series_capture "${label}" "${output_dir}" "$@"
+	run_steady_frames "${output_dir}" "${frames_csv}" "$@"
+	python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" \
+		--frames "${frames_csv}" "${output_dir}/${label}-samples.csv" |
+		tee "${output_dir}/${label}-summary.txt"
+	printf 'Parity raw results: %s\n' "${output_dir}"
+}
+
+run_steady() {
+	local output_dir duration repeats
+	output_dir=$(matrix_output_dir "$@")
+	duration=${PARITY_STEADY_DURATION:-${STEADY_DEFAULT_DURATION}}
+	repeats=${PARITY_STEADY_REPEATS:-${STEADY_DEFAULT_REPEATS}}
+	[[ ${duration} =~ ^[1-9][0-9]*$ && ${repeats} =~ ^[1-9][0-9]*$ ]] || {
+		printf 'PARITY_STEADY_DURATION and PARITY_STEADY_REPEATS must be positive integers\n' >&2
+		return 2
+	}
+	run_measured_series steady "${output_dir}" "${duration}" "${repeats}" "${STEADY_WORKLOADS[@]}"
+}
+
+# `series LABEL OUTPUT_DIR WORKLOAD...`: the steady pass over any workloads the
+# runner knows. Everything is checked before the first window opens.
+run_custom_series() {
+	local label output_dir duration repeats arg workload
+	local -a workloads=() chosen=()
+	for arg in "$@"; do
+		[[ ${arg} == --assume-ready || ${arg} == --unattended ]] && continue
+		if [[ -z ${label:-} ]]; then
+			label=${arg}
+		elif [[ -z ${output_dir:-} ]]; then
+			output_dir=${arg}
+		else
+			workloads+=("${arg}")
+		fi
+	done
+	if [[ -z ${label:-} || -z ${output_dir:-} || ${#workloads[@]} -eq 0 ]]; then
+		printf 'usage: run-matrix.sh series LABEL OUTPUT_DIR WORKLOAD [WORKLOAD...] [--assume-ready | --unattended]\n' >&2
+		return 2
+	fi
+	if [[ ! ${label} =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+		printf 'series LABEL must be lowercase letters, digits, - or _ (it names the output files): %s\n' "${label}" >&2
+		return 2
+	fi
+	for workload in "${workloads[@]}"; do
+		if ! parity_workload_known "${workload}"; then
+			printf 'unknown workload for series: %s\nknown: %s\n' "${workload}" "${PARITY_SERIES_WORKLOADS[*]}" >&2
+			return 2
+		fi
+		if [[ " ${chosen[*]:-} " == *" ${workload} "* ]]; then
+			printf 'workload given twice: %s\n' "${workload}" >&2
+			return 2
+		fi
+		chosen+=("${workload}")
+	done
+	duration=${PARITY_SERIES_DURATION:-${STEADY_DEFAULT_DURATION}}
+	repeats=${PARITY_SERIES_REPEATS:-${STEADY_DEFAULT_REPEATS}}
+	[[ ${duration} =~ ^[1-9][0-9]*$ && ${repeats} =~ ^[1-9][0-9]*$ ]] || {
+		printf 'PARITY_SERIES_DURATION and PARITY_SERIES_REPEATS must be positive integers\n' >&2
+		return 2
+	}
+	run_measured_series "${label}" "${output_dir}" "${duration}" "${repeats}" "${workloads[@]}"
+}
+
+# The reads the terminal process makes of its PTY are the echo's arrival. perf
+# cannot stamp tracepoint events with CLOCK_REALTIME, so they are recorded on
+# CLOCK_MONOTONIC and key_latency.py maps them onto the log's clock with the
+# clock samples taken around the typing. Echoes are 1 byte (`a`) or 3-4 (the
+# BackSpace redraw); eventfd and timerfd reads return 8 and are excluded, and
+# Wayland traffic is recvmsg, not read.
+LATENCY_PERF_RECORD=(perf record -k CLOCK_MONOTONIC -e syscalls:sys_exit_read --filter 'ret > 0 && ret < 8')
+LATENCY_RECORDER_PID=
+
+# Before any window: sudo works and perf can record that tracepoint on that clock.
+latency_preflight() {
+	local output_dir=$1 probe
+	probe="${output_dir}/reads-preflight.data"
+	sudo -v
+	if ! sudo -n "${LATENCY_PERF_RECORD[@]}" -o "${probe}" -- true >/dev/null 2>&1; then
+		printf 'sudo perf record of syscalls:sys_exit_read on CLOCK_MONOTONIC failed; the echo arrival cannot be recorded\n' >&2
+		return 1
+	fi
+	sudo -n rm -f "${probe}"
+}
+
+# Start recording every thread of the terminal process (PID) into RUN_DIR/reads.data
+# and give perf a moment to attach. Registered as a collector so an abort stops it.
+latency_recorder_start() {
+	local run_dir=$1 pid=$2
+	sudo -n "${LATENCY_PERF_RECORD[@]}" -p "${pid}" -o "${run_dir}/reads.data" \
+		2>"${run_dir}/reads.perf.log" &
+	LATENCY_RECORDER_PID=$!
+	parity_register_collector "${LATENCY_RECORDER_PID}"
+	sleep "${LATENCY_RECORDER_ARM_SECONDS}"
+	kill -0 "${LATENCY_RECORDER_PID}" 2>/dev/null || {
+		printf 'perf record exited before the keys were typed: %s\n' "$(<"${run_dir}/reads.perf.log")" >&2
+		return 1
+	}
+}
+
+# Stop the recorder and turn its data into text (RUN_DIR/reads.txt).
+latency_recorder_stop() {
+	local run_dir=$1
+	parity_stop_collector "${LATENCY_RECORDER_PID}" "${COLLECTOR_START_TIMES[${LATENCY_RECORDER_PID}]:-}"
+	wait "${LATENCY_RECORDER_PID}" || true
+	COLLECTOR_PIDS=()
+	COLLECTOR_START_TIMES=()
+	LATENCY_RECORDER_PID=
+	# `tee` writes the file as the invoking user; the data file itself is root's.
+	if ! sudo -n perf script -i "${run_dir}/reads.data" -F comm,tid,time,event,trace \
+		2>"${run_dir}/reads.script.log" | tee "${run_dir}/reads.txt" >/dev/null; then
+		printf 'perf script failed: %s\n' "$(<"${run_dir}/reads.script.log")" >&2
+		return 1
+	fi
+}
+
+# One `mono_us,real_us` line: the offset between the clocks perf and the log use.
+latency_clock_sample() {
+	python3 "${SCRIPT_DIR}/key_latency.py" --clock-sample >>"$1"
+}
+
+# One latency window: record the PTY reads while the keys are typed, then turn the
+# stderr log's key presses and toplevel buffer commits and those reads into one
+# `terminal,repeat,key_index,total_ms,render_ms,echo_ms,first_commit_ms` row per
+# key. key_latency.py fails the window unless exactly the keys typed were seen.
+capture_latency_one() {
+	local output_dir=$1 repeat=$2 terminal=$3 csv=$4 keys=$5 interval_ms=$6
+	local start_bytes end_bytes rows index fields clock
+	frame_window_open "${output_dir}/raw-latency/repeat-${repeat}/${terminal}" \
+		key-latency "${terminal}" "key-latency-${repeat}-${terminal}" 'key sequence' || return 1
+	clock="${FRAME_RUN_DIR}/clock-samples"
+	: >"${clock}"
+	latency_recorder_start "${FRAME_RUN_DIR}" "${FRAME_PID}" || return 1
+	start_bytes=$(parity_log_size "${FRAME_LOG}")
+	latency_clock_sample "${clock}"
+	parity_latency_keys "${keys}" "${interval_ms}" || return 1
+	sleep "${LATENCY_SETTLE_SECONDS}"
+	latency_clock_sample "${clock}"
+	end_bytes=$(parity_log_size "${FRAME_LOG}")
+	latency_recorder_stop "${FRAME_RUN_DIR}" || return 1
+	rows=$(python3 "${SCRIPT_DIR}/key_latency.py" "${FRAME_LOG}" "${start_bytes}" "${end_bytes}" \
+		--expect "${keys}" --reads "${FRAME_RUN_DIR}/reads.txt" --clock "${clock}") ||
+		return 1
+	printf '%s\n' "${rows}" >"${FRAME_RUN_DIR}/key-latency-rows"
+	while IFS=, read -r index fields; do
+		printf '%s,%s,%s,%s\n' "${terminal}" "${repeat}" "${index}" "${fields}" >>"${csv}"
+	done <<<"${rows}"
+	frame_window_close
+}
+
+# Keystroke latency: PARITY_LATENCY_REPEATS windows per terminal in rotating
+# order, each launched with WAYLAND_DEBUG=1 and the steady pass's grid
+# equalisation, each typing PARITY_LATENCY_KEYS single keys into the fixture
+# shell's prompt, spaced PARITY_LATENCY_INTERVAL_MS apart.
+run_latency() {
+	local output_dir repeats keys interval_ms csv repeat index terminal offset window_count seconds
+	output_dir=$(matrix_output_dir "$@")
+	repeats=${PARITY_LATENCY_REPEATS:-${LATENCY_DEFAULT_REPEATS}}
+	keys=${PARITY_LATENCY_KEYS:-${LATENCY_DEFAULT_KEYS}}
+	interval_ms=${PARITY_LATENCY_INTERVAL_MS:-${LATENCY_DEFAULT_INTERVAL_MS}}
+	[[ ${repeats} =~ ^[1-9][0-9]*$ && ${keys} =~ ^[1-9][0-9]*$ && ${interval_ms} =~ ^[1-9][0-9]*$ ]] || {
+		printf 'PARITY_LATENCY_REPEATS, PARITY_LATENCY_KEYS and PARITY_LATENCY_INTERVAL_MS must be positive integers\n' >&2
+		return 2
+	}
+	ensure_external_output "${output_dir}"
+	mkdir -p "${output_dir}/raw-latency"
+	SAMPLE_WARMUP=${STEADY_WARMUP}
+	SAMPLE_DURATION=$((keys * interval_ms / 1000 + 1))
+	SAMPLE_REPEATS=${repeats}
+	GEOMETRY_BASELINE_FILE="${output_dir}/latency-hyprland-geometry.tsv"
+	GEOMETRY_BASELINE_SEEN=()
+	csv="${output_dir}/latency-samples.csv"
+	printf '%s\n' "${LATENCY_CSV_HEADER}" >"${csv}"
+	window_count=$((repeats * 3))
+	seconds=$((window_count * (SAMPLE_WARMUP + SAMPLE_DURATION + 5)))
+	printf '%s\n' \
+		"The latency pass spawns ${window_count} sequential windows (${repeats} per terminal), each typing ${keys} keys ${interval_ms} ms apart, and takes about $((seconds / 60 + 1)) minutes." \
+		'All windows must remain focused and untouched.'
+	authorize_matrix
+	latency_preflight "${output_dir}"
+	record_metadata "${output_dir}"
+	local -a terminals=(freminal wezterm ghostty)
+	PROTOCOL_LOG_MODE=wayland
+	for ((repeat = 1; repeat <= repeats; repeat++)); do
+		offset=$(((repeat - 1) % ${#terminals[@]}))
+		for ((index = 0; index < ${#terminals[@]}; index++)); do
+			terminal=${terminals[$(((index + offset) % ${#terminals[@]}))]}
+			capture_latency_one "${output_dir}" "${repeat}" "${terminal}" "${csv}" "${keys}" "${interval_ms}"
+		done
+	done
+	PROTOCOL_LOG_MODE=none
+	python3 "${SCRIPT_DIR}/key_latency.py" --summary "${csv}" | tee "${output_dir}/latency-summary.txt"
+	printf 'Parity raw results: %s\n' "${output_dir}"
+}
+
+# One frame-times sample: freminal only, the same launch, warm-up and liveness
+# checks as the frame pass, no perf/sudo collectors and no Wayland protocol log
+# (neither belongs in a pass whose subject is the GUI thread's own frame time).
+# The measured interval is the byte range of freminal's stdout log written between
+# the end of warm-up and the end of the workload; frame_times.py reads that range.
+capture_frametimes_one() {
+	local output_dir=$1 repeat=$2 workload=$3 manifest=$4
+	local log start_bytes end_bytes start_time end_time wall
+	frame_window_open "${output_dir}/raw-frametimes/${workload}/repeat-${repeat}" \
+		"${workload}" freminal "${workload}-frametimes-${repeat}" 'frame-times interval' || return 1
+	log="${FRAME_RUN_DIR}/freminal.stdout.log"
+	start_bytes=$(parity_log_size "${log}")
+	start_time=$(date +%s.%N)
+	# A workload driven by synthetic input (typing, paging) runs for the whole
+	# interval and the loop's end is the interval's end; the others just wait.
+	start_input_loop "${workload}"
+	if [[ -n ${INPUT_LOOP_PID} ]]; then
+		finish_input_loop
+	else
+		sleep "${SAMPLE_DURATION}"
+	fi
+	end_bytes=$(parity_log_size "${log}")
+	end_time=$(date +%s.%N)
+	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "at the end of the frame-times interval" "${FRAME_RUN_DIR}"
+	wall=$(awk -v a="${start_time}" -v b="${end_time}" 'BEGIN { printf "%.3f", b - a }')
+	printf '%s,%s,%s,%s,%s,%s\n' "${repeat}" "${workload}" "${log}" "${start_bytes}" "${end_bytes}" "${wall}" >>"${manifest}"
+	frame_window_close
+}
+
+# Frame times: freminal only, PARITY_FRAMETIMES_REPEATS passes over the workloads,
+# each in its own window. Needs a freminal built with `--features frame-profiling`;
+# without it the log has no frame_times lines and the report refuses the run.
+run_frametimes() {
+	local output_dir warmup duration repeats repeat workload manifest window_count seconds
+	local -a workloads=()
+	export PARITY_SCOPE=freminal-only
+	output_dir=$(matrix_output_dir "$@")
+	warmup=${PARITY_FRAMETIMES_WARMUP:-${FRAMETIMES_DEFAULT_WARMUP}}
+	duration=${PARITY_FRAMETIMES_DURATION:-${FRAMETIMES_DEFAULT_DURATION}}
+	repeats=${PARITY_FRAMETIMES_REPEATS:-${FRAMETIMES_DEFAULT_REPEATS}}
+	[[ ${warmup} =~ ^[1-9][0-9]*$ && ${duration} =~ ^[1-9][0-9]*$ && ${repeats} =~ ^[1-9][0-9]*$ ]] || {
+		printf 'PARITY_FRAMETIMES_WARMUP, PARITY_FRAMETIMES_DURATION and PARITY_FRAMETIMES_REPEATS must be positive integers\n' >&2
+		return 2
+	}
+	if [[ -n ${PARITY_FRAMETIMES_WORKLOADS:-} ]]; then
+		read -ra workloads <<<"${PARITY_FRAMETIMES_WORKLOADS}"
+	else
+		workloads=("${FRAMETIMES_WORKLOADS[@]}")
+	fi
+	((${#workloads[@]} > 0)) || {
+		printf 'PARITY_FRAMETIMES_WORKLOADS names no workload\n' >&2
+		return 2
+	}
+	for workload in "${workloads[@]}"; do
+		parity_workload_known "${workload}" || {
+			printf 'unknown workload for frametimes: %s\nknown: %s\n' "${workload}" "${PARITY_SERIES_WORKLOADS[*]}" >&2
+			return 2
+		}
+		# Fail before any window spawns rather than mid-run.
+		parity_workload_preflight "${workload}"
+	done
+	ensure_external_output "${output_dir}"
+	mkdir -p "${output_dir}/raw-frametimes"
+	SAMPLE_WARMUP=${warmup}
+	SAMPLE_DURATION=${duration}
+	SAMPLE_REPEATS=${repeats}
+	FREMINAL_RUST_LOG=${PARITY_FRAMETIMES_RUST_LOG}
+	GEOMETRY_BASELINE_FILE="${output_dir}/frametimes-hyprland-geometry.tsv"
+	GEOMETRY_BASELINE_SEEN=()
+	manifest="${output_dir}/frametimes-intervals.csv"
+	printf '%s\n' "${FRAMETIMES_MANIFEST_HEADER}" >"${manifest}"
+	{
+		printf 'workloads=%s\n' "${workloads[*]}"
+		printf 'warmup_seconds=%s\nduration_seconds=%s\nrepeats=%s\n' "${warmup}" "${duration}" "${repeats}"
+		printf 'rust_log=%s\n' "${FREMINAL_RUST_LOG}"
+		printf 'equal_grid=%s\ntarget_grid_rows_cols=%s\n' "$(parity_equal_grid_mode)" "$(parity_target_grid)"
+		printf 'wheel_workload=not available (wtype sends no pointer axis events)\n'
+	} >"${output_dir}/frametimes-config.txt"
+	window_count=$((repeats * ${#workloads[@]}))
+	seconds=$((window_count * (warmup + duration + 15)))
+	printf '%s\n' \
+		"The frame-times pass spawns ${window_count} sequential freminal windows and takes about $((seconds / 60 + 1)) minutes." \
+		'Every window must remain focused and untouched.'
+	authorize_matrix
+	for ((repeat = 1; repeat <= repeats; repeat++)); do
+		for workload in "${workloads[@]}"; do
+			capture_frametimes_one "${output_dir}" "${repeat}" "${workload}" "${manifest}"
+		done
+	done
+	python3 "${SCRIPT_DIR}/frame_times.py" report --manifest "${manifest}" \
+		--csv-dir "${output_dir}/frame-times" | tee "${output_dir}/frame-times-summary.txt"
+	printf 'Frame-times raw results: %s\n' "${output_dir}"
 }
 
 run_pointer_screen() {
@@ -899,7 +1571,7 @@ run_collector_smoke_one() {
 	ensure_external_output "${output_dir}"
 	mkdir -p "${output_dir}/raw"
 	GEOMETRY_BASELINE_FILE="${output_dir}/collector-smoke-one-hyprland-geometry.tsv"
-	GEOMETRY_BASELINE_INITIALIZED=false
+	GEOMETRY_BASELINE_SEEN=()
 	csv="${output_dir}/collector-smoke-one-samples.csv"
 	printf '%s\n' "${SAMPLE_CSV_HEADER}" >"${csv}"
 	SAMPLE_WARMUP=5
@@ -915,7 +1587,7 @@ run_confirmation() {
 	local -a workloads=()
 	local arg
 	for arg in "$@"; do
-		[[ ${arg} == --assume-ready ]] || workloads+=("${arg}")
+		[[ ${arg} == --assume-ready || ${arg} == --unattended ]] || workloads+=("${arg}")
 	done
 	((${#workloads[@]} > 0)) || {
 		printf 'confirmation requires at least one workload\n' >&2
@@ -929,8 +1601,19 @@ run_confirmation() {
 
 parse_args() {
 	local arg
+	# An `if`, not `[[ ]] && ...`: a false test as the function's last command
+	# would return 1 and end the script under `set -e` whenever the final
+	# argument is not --assume-ready.
 	for arg in "$@"; do
-		[[ ${arg} == --assume-ready ]] && ASSUME_READY=true
+		case "${arg}" in
+		--assume-ready)
+			ASSUME_READY=true
+			;;
+		--unattended)
+			ASSUME_READY=true
+			ATTENDANCE=unattended
+			;;
+		esac
 	done
 }
 
@@ -939,12 +1622,27 @@ main() {
 		usage
 		return 2
 	}
-	local command=$1 terminal
+	local command=$1 terminal guard_status
 	shift
 	parse_args "$@"
+	# Every command that touches the session resolves its environment first, so
+	# a shell without WAYLAND_DISPLAY or HYPRLAND_INSTANCE_SIGNATURE still works.
+	case "${command}" in
+	preflight | collector-preflight | session-guard | smoke | profile-smoke | screen | steady | \
+		series | latency | frametimes | pointer-screen | collector-smoke | collector-smoke-one | confirm)
+		parity_resolve_session_env || return 1
+		;;
+	esac
 	case "${command}" in
 	preflight)
 		preflight
+		;;
+	session-guard)
+		# Both guards always run, so every problem is reported at once.
+		guard_status=0
+		parity_session_guard || guard_status=1
+		parity_resource_guard || guard_status=1
+		return "${guard_status}"
 		;;
 	collector-preflight)
 		preflight
@@ -962,6 +1660,18 @@ main() {
 		;;
 	screen)
 		run_screen "$@"
+		;;
+	steady)
+		run_steady "$@"
+		;;
+	series)
+		run_custom_series "$@"
+		;;
+	latency)
+		run_latency "$@"
+		;;
+	frametimes)
+		run_frametimes "$@"
 		;;
 	pointer-screen)
 		run_pointer_screen "$@"

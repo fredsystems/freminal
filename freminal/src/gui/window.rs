@@ -716,17 +716,22 @@ impl PerWindowState {
         &mut self,
         title_policy: freminal_common::config::TabTitlePolicy,
         title_separator: &str,
+        indicator: super::chrome_damage::PasswordIndicator,
     ) -> ChromeSnapshotStart {
         if self.prev_chrome_tab_snapshot.tab_bar.still_shows(
             &self.tabs,
             title_policy,
             title_separator,
+            indicator,
         ) {
             return ChromeSnapshotStart::TabBarUnchanged;
         }
-        self.chrome_snapshot_spare
-            .tab_bar
-            .refill(&self.tabs, title_policy, title_separator);
+        self.chrome_snapshot_spare.tab_bar.refill(
+            &self.tabs,
+            title_policy,
+            title_separator,
+            indicator,
+        );
         ChromeSnapshotStart::TabBarSampledIntoSpare
     }
 

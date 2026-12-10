@@ -28,7 +28,7 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | 153 | Cursor-Trail Damage (#592)               | v0.13.1   | M     | Complete    | 134 (merge order only)         |
 | 154 | xdg-terminal-exec: --app-id, --hold      | v0.13.1   | S     | Complete    | `main` merged (#594, #595)     |
 | 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | Complete    | None                           |
-| 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | Planned     | None (Phase 2: its Phase 1)    |
+| 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | Complete    | None (Phase 2: its Phase 1)    |
 | 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | Complete    | 155 (windowing scheduler)      |
 | 158 | Hidden-Tab Sizing (first-switch flash)   | v0.13.1   | M     | Complete    | 154 (shared files)             |
 | 159 | GUI Anchors Through Reflow               | v0.13.1   | S     | Complete    | 158 (same lane)                |
@@ -11341,6 +11341,12 @@ over a changing command, a spinner, a status line redrawing one cell) to the mat
 recording for each terminal CPU per second (user and system), frames drawn per second, and
 wakeups per second.
 
+Done: `run-matrix.sh steady` (idle-steady, btop-default, htop, watch, spinner, status-line;
+steady cursor), a CPU pass plus a `WAYLAND_DEBUG` frame pass counted by `wayland_frames.py`
+(toplevel buffer commits = frames presented), the `summarize.py --frames` table, peers and
+tools re-pinned in `pins.sh` to flake.lock's nixpkgs (the old store paths had been collected),
+and `PARITY_GPU_PCI=none` / `any-hardware` for other hardware. Not yet run live.
+
 #### 156.2 — The laptop capture command
 
 Scope: a script under `assets/profiling/parity/` and its documentation.
@@ -11349,6 +11355,13 @@ What: one command the maintainer runs on the laptop that runs 156.1's workloads 
 Ghostty and WezTerm and writes one result file to send back, including the CPU model,
 frequency governor and kernel. It must run without the development worktree's build cache
 (it builds or fetches pinned binaries itself).
+
+Done: `assets/profiling/parity/capture-steady.sh [--prepare-only] [OUTPUT_FILE]`. It builds
+freminal from the checked-out commit through the flake (sandboxed, check phase off, see
+156.C1), realises and verifies the pins and the runner's tools from the pinned nixpkgs,
+detects the GPU, records system info and a quiet check, then runs `run-matrix.sh steady` and
+writes one text file (written on failure too). `--prepare-only` was verified on this host
+without opening a window.
 
 #### 156.3 — Where freminal's CPU goes
 
@@ -11359,6 +11372,95 @@ What: for each steady workload, per-thread and per-phase CPU: parser, buffer, sn
 damage decision, vertex rebuild, egui, GL submission and idle wakeups; frames and wakeups per
 application update; the same at a pinned low CPU frequency, to bring laptop-scale costs within
 reach on this machine. Compare against the peers' frame and wakeup counts.
+
+Findings so far (2026-12-08). These are attribution runs, not matched timing. Task 159's
+builds were running alongside, so absolute CPU figures here are not comparable with the
+harness. The build is release with frame pointers and `frame-profiling`, at `59dfb5d2`.
+Each run was 20 s in one freminal window running the workload as its own command, with a
+steady cursor. Wakeups were counted with `sched:sched_waking` on freminal's threads, then
+classified by the waker and its kernel callchain.
+
+The spinner costs about 17 wakeups per update (10 Hz); the status line about 20 per update
+(2 Hz). Per spinner update:
+
+| Wakes | Thread woken                 | Source                                                      |
+| ----- | ---------------------------- | ----------------------------------------------------------- |
+| 2.9   | `smithay-clipboard` worker   | Hyprland socket write (compositor events)                   |
+| 2.8   | main                         | Hyprland socket write                                       |
+| 3.1   | main and clipboard, each way | futex ping-pong between the two                             |
+| 1.8   | main                         | timerfd (the 16 ms `WaitUntil` and the follow-up frame)     |
+| 1.0   | main                         | eventfd from the PTY consumer (`RequestRepaintAfter`)       |
+| 2.0   | main and `cs0`               | Mesa command-submission thread, one round trip per frame    |
+| 1.0   | PTY consumer                 | channel from the reader                                     |
+| ~0.8  | PTY consumer                 | the 100 ms idle compaction tick, re-armed after each update |
+| 1.0   | PTY reader                   | the tty                                                     |
+
+Causes, largest first:
+
+- **The clipboard worker, about 6 of 17.** `smithay-clipboard`, created through
+  egui-winit, shares winit's Wayland connection. Every compositor event batch wakes both
+  threads, and libwayland's read coordination then wakes them across to each other. It
+  costs little CPU (about 1% of samples) but the most wakeups. WezTerm has no such thread.
+- **Two frames per update.** The `frame-profiling` counters show about 20 frames run per
+  second at 10 updates per second. About half resolve to `FrameDamage::None`: the 16 ms
+  follow-up repaint requested at `app_impl.rs:4224` because the snapshot was new. Each such
+  frame still runs the full egui pass. The compositor events per frame (frame done, buffer
+  release) double with them.
+- **Two main-thread wakes before every frame.** The PTY's `RequestRepaintAfter` only arms a
+  16 ms timer, and the frame runs on the timer wake.
+- **The idle compaction tick.** It is re-armed after every update even with nothing to
+  compact, and scans scrollback each time.
+
+CPU profile (spinner, `cycles:u`, frame pointers): the main thread is 95% of samples. Of
+these, `run_frame` is 80% and the egui pass 48%. `App::update` is 34%, made up of the menu bar
+about 12%, the tab bar panel about 15%, and the terminal panel about 13%. Swap and Mesa flush
+are 20%. Halving the frames, and so dropping the `None` follow-up's egui pass, is the largest
+lever; skipping unchanged chrome layout is next. The idle run wakes 2.4 times a second (main
+1.1, clipboard 1.3).
+
+**WezTerm, same method (spinner):** about 8.2 wakes per update.
+
+- main ← compositor socket: 2.0
+- main ← its own I/O thread (pipe): 1.0
+- main ↔ Mesa `cs0`: 2.0
+- PTY reader: 1.0
+- a parser thread: 1.0 from main, plus 1.0 from its own timer
+
+It draws one frame per update and has no clipboard thread.
+
+**Prototypes.** Built in a throwaway copy of the tree (`target/proto-clip`, never committed),
+spinner, 20 s.
+
+- **egui-winit without its `clipboard` feature** (arboard only, so no `smithay-clipboard`
+  worker): the worker thread is gone, and wakes fall from about 17 to 10.5 per update.
+- **No 16 ms follow-up repaint for a new snapshot** (`content_wants_repaint` dropped from
+  the delay), on top of the clipboard change:
+
+  | Metric                         | Follow-up kept | Follow-up dropped     |
+  | ------------------------------ | -------------- | --------------------- |
+  | frames drawn                   | 1320           | 600 (all `None` gone) |
+  | instructions:u (process, 20 s) | 143.8 M        | 98.6 M (-31%)         |
+  | wakes per update               | 11.1           | 9.6                   |
+
+  Spinner output was still correct by eye in both runs, but no pixel check was made.
+
+**Pointer motion.** By code reading (no live run), motion the gate classifies as needing no
+frame schedules none. It still costs the egui-winit event translation and
+`resolve_pointer_observations`, which calls `PaneTree::layout` (a `Vec`) and two snapshot
+loads per event. The maintainer's laptop read is that freminal's motion spikes are as good as
+the peers' or better. A matched `pointer-screen` run belongs to Phase 2's verification, not
+here.
+
+**Hypotheses.**
+
+- (a) Parser and (b) buffer: minor on these workloads. The PTY consumer thread is about 3% of
+  samples. The exception is the idle compaction tick's two full scrollback scans per update,
+  which an empty harness scrollback under-represents.
+- (c) Damage: the CPU rebuilds the whole pane every drawn frame (see 156.4).
+- (d) egui per frame: confirmed. The egui pass is about 48% of samples, and chrome (menu bar
+  plus tab bar) about 27%, even when only one cell changed.
+- (e) Frames and wakeups: confirmed as the main gap. There are two frames per update, and
+  about twice WezTerm's wakes.
 
 #### 156.4 — Damage extent and present cost
 
@@ -11373,6 +11475,51 @@ Input from Task 155 (155.C8): PTY output in a background tab wakes the GUI at 16
 a whole frame whose damage is `FrameDamage::None`. Count these wakes and their cost in 156.3
 and include them in 156.4's frames-versus-changed-cells account.
 
+Findings (2026-12-08, by code reading with citations from the 156.4 audit; the frame counts
+are from the `frame-profiling` runs in 156.3):
+
+- **The bounding box.** `DamageHistory::redraw_region` (`frame_paint.rs:189-215`) unions
+  this frame's rects with the previous frame's (buffer age is 2), so a frame's damage becomes
+  one box. That box drives the scissored clear, the clip of every egui primitive, the
+  terminal callback's scissor and the swap damage.
+- **Rects are always full pane width.** `build_bounded_damage` (`widget.rs:2880-3009`) emits
+  one full-width rect per contiguous run of changed rows, plus the cursor cells. A one-cell
+  change therefore damages a whole row, and the box only ever saves vertical space.
+- **The CPU rebuilds the whole pane on every drawn frame.** `VertexRebuild::Bounded` changes
+  only the damage that is reported (`frame_dirty.rs:127-132`). `shape_visible` still hashes
+  every line; the background, foreground and decoration instance buffers are cleared and
+  rebuilt for all rows (`renderer/vertex.rs:503-526`, `748-761`); and the upload is
+  whole-buffer (`gpu.rs:2671-2687`).
+- **The GPU draws every instance** and lets the scissor clip (`gpu.rs:1681-1745`). Its cost is
+  every instance through the vertex stage, plus the box area through the fill stage.
+- **Cells changed versus work done:**
+  - spinner: 1 cell changes per update. The damage is 1 row plus the cursor; the box is that
+    row. The CPU rebuilds about 3844 cells for each of two frames per update.
+  - status line: 1 cell changes, on the bottom row. The box spans from the cursor row to the
+    bottom (nearly the whole pane, because of the age-2 union), and the CPU work is the whole
+    pane again.
+  - btop: scattered rows, so the box is about the whole pane.
+- **What multi-rect present would cost.** The EGL helper already takes a rect list
+  (`gl_context.rs:82-120`); only the call site passes one. Correct per-rect drawing needs N
+  scissored passes, or a stencil mask, because a single egui clip cannot express disjoint
+  rects and translucent primitives would double-blend. That is about 600-900 lines with
+  tests, at medium-high risk. The gain is only fill-stage and compositor damage area, and
+  only for vertical gaps. The cheap part is passing the per-rect list to
+  `swap_buffers_with_damage` while still drawing the box: about 30 lines, compositor damage
+  only. No prototype was built, because the CPU-side rebuild, not the box, dominates.
+- **Background tabs (155.C8).** `post_event` (`pty.rs:1402`) asks for a 16 ms repaint
+  whatever the pane's visibility. The frame then runs the full egui pass and resolves to
+  `None`. A hidden pane can still need a frame for some things: window commands and query
+  replies drained in the frame, command-finished events, dead panes, and hidden-tab sizing.
+  So any suppression must keep those paths.
+
+  Measured (build `59dfb5d2`, two tabs; the spinner in the hidden tab, the visible tab
+  idle): freminal runs about 10 frames a second, one per background update, and nearly
+  all of them are `FrameDamage::None`. Per update that is about 3.3 main-thread wakes, about
+  1 wake of the clipboard worker, about 2 PTY-consumer wakes and 1 PTY-reader wake. The process
+  executes 80 M user instructions in 20 s. That is about 55% of a visible spinner's
+  instruction count, for nothing presented.
+
 #### 156.5 — Findings and fix proposal
 
 Scope: this plan document.
@@ -11381,8 +11528,1775 @@ What: a ranked list of causes with measured shares, laptop results included, and
 Phase 2 fix list with estimated gains and risks. Stop: the maintainer rules on the fix list,
 then Phase 2 is decomposed.
 
+Input recorded 2026-12-08: the laptop capture (Daytona, Ryzen AI 7 PRO 360 / Radeon 880M, on
+battery, power-saver, `powersave`/EPP `power`, capped at 2.0 GHz, the state of the original
+0.3% reading; script at `bbf29683`, tree clean; quiet before and after). The table gives
+medians of 3 x 30 s, all grids 31x124, and frames/s from the `WAYLAND_DEBUG` pass:
+
+| Workload     | freminal ms/s | WezTerm ms/s | Ghostty ms/s | freminal / WezTerm wakeups/s | frames/s (all three) |
+| ------------ | ------------- | ------------ | ------------ | ---------------------------- | -------------------- |
+| idle-steady  | 0.24          | 0.18         | 6.58         | 2.1 / 1.7                    | 0 / 0 / 1.7          |
+| btop-default | 6.83          | 8.75         | 11.92        | 21.8 / 17.1                  | 1.0 / 2.5 / 3.3      |
+| htop         | 4.65          | 4.36         | 8.74         | 25.6 / 15.4                  | 0.6 / 0.6 / 2.0      |
+| watch        | 7.44          | 4.89         | 8.02         | 40.7 / 17.4                  | 2.0 each             |
+| status-line  | 7.19          | 4.58         | 7.87         | 40.2 / 17.7                  | 2.0 each             |
+| spinner      | 28.95         | 17.32        | 29.93        | 188.2 / 78.2                 | 9.9 / 9.6 / 9.6      |
+
+Reading:
+
+- The harness does not reproduce "freminal 0.3% in btop, peers 0.0%". In btop freminal is
+  below both peers. btop's default per-process figure is a share of all 16 threads, so 0.3%
+  is about 48 ms/s of one core, about 7x what freminal measures here.
+- The real gap is small updates. At the same frame rate freminal spends 1.5-1.7x WezTerm's
+  CPU and wakes about 2.2x as often per frame. The desktop (9950X smoke) shows the same
+  ratios.
+- The eyeball reading is therefore not this harness's configuration. Candidates for 156.3:
+  - the maintainer's real config (blinking cursor, theme, opacity, tabs, panes, shell
+    integration) and a maximised 1920x1200 window, against the fixture's 124x31;
+  - btop's tick-granular sampling at 2 s (one 10 ms tick is 0.03% of 16 threads);
+  - GPU time, which btop does not attribute.
+
+  The measurement that settles it is a per-thread `/proc` reading (`pidstat -t`) of
+  freminal running btop under the maintainer's own config and window size.
+
+Maintainer's eyeball read, 2026-12-08: the laptop on battery and power-saver, his full system
+config (blinking cursor and the rest) on all three terminals. The build was the 156 branch:
+integration `dd82ca96` (Tasks 134, 135A, 137, 152-155, 157, 158; no 136) plus the Phase 1
+scripts. btop's default figure is a share of all 16 threads, so 0.1% is about 16 ms/s of
+one core.
+
+- freminal running btop shows about 0.3% at start, then settles to 0.0% and stays there.
+  Before, it never settled.
+- The older system-installed freminal also tends towards 0.0%.
+- Moving the mouse over the window gives spikes of about 0.1%, occasionally slightly
+  higher. These look as good as or better than WezTerm's and Ghostty's.
+
+Conclusions:
+
+- The original steady 0.3% does not reproduce on the current build, either by eye or in the
+  harness.
+- The measured remaining gap is small-update workloads. On spinner, status-line and watch,
+  freminal uses about 1.6x WezTerm's CPU and wakes about 2.2x as often per frame.
+- Pointer motion is added to 156.3's list. The harness's existing `pointer` workload
+  (`run-matrix.sh pointer-screen`, physical motion) covers it.
+
+**Ranked causes (156.3/156.4, 2026-12-08).** Shares are for the spinner unless stated.
+
+1. **A second, empty frame after every update.** A new snapshot requests a 16 ms repaint
+   (`app_impl.rs:3474`, `4224`). The next frame finds nothing new, resolves to
+   `FrameDamage::None` and still runs the full egui pass. That is half of all frames drawn.
+   The prototype removing it cut process instructions by 31% and wakes by about 1.5 per
+   update.
+2. **egui-winit's `smithay-clipboard` worker.** It shares winit's Wayland connection, so every
+   compositor event batch wakes it and the main thread, which then wake each other. That is
+   about 6 of 17 wakes per update, and it also wakes on every pointer and key event. It costs
+   little CPU (about 1% of samples).
+3. **Chrome laid out every frame.** The menu bar and tab bar are about 27% of samples. The
+   egui pass is about 48% in total, even when one cell changed.
+4. **The whole pane is rebuilt on the CPU every drawn frame.** Every line is hashed in
+   `shape_visible`, all instance buffers are rebuilt, and the upload is whole-buffer. The
+   terminal panel is about 13% of samples on the spinner; full-screen apps carry more.
+5. **The deferred frame.** The PTY's repaint request only arms a 16 ms timer, which costs
+   1 extra wake per update and adds 16 ms of latency.
+6. **The idle compaction tick.** It is re-armed after every update and does two full
+   scrollback scans. That is about 0.8 wakes per update, and the scans grow with scrollback
+   depth, so the empty harness scrollback under-states the cost.
+7. **Background-tab output (155.C8).** Each background update costs one full egui pass that
+   resolves to `None`.
+8. **The bounding box.** It is not a CPU cost. It matters only for GPU fill and compositor
+   damage, and the rects are already full-width rows.
+
+Laptop numbers, for scale: spinner 29.0 ms/s against WezTerm 17.3, with the same ratios as the
+desktop. Removing causes 1, 2, 5 and 6 brings freminal to about WezTerm's wake count, 8-9 per
+update. Removing cause 1 alone cuts the main-thread CPU for small updates by about a third.
+
+**Proposed Phase 2 fix list (for the maintainer's ruling).**
+
+| #   | Fix                                                                                                                                       | Estimated gain                                                    | Risk / cost                                                                                                                                                                                                            |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P1  | Drop the 16 ms follow-up repaint for a new snapshot; keep the blink and animation terms                                                   | half the frames on small updates; ~30% CPU; ~1.5 wakes/update     | Low-medium, small. Anything that relied on a second frame must be found; verify with the frame-profiling counters and pixel tests                                                                                      |
+| P2  | egui-winit `clipboard` feature off (arboard / `wl-clipboard-rs` only)                                                                     | ~6 wakes per update and per input batch; worker thread gone       | **Decision.** GNOME lacks wlr data-control and falls back to the XWayland X11 clipboard. PRIMARY needs data-control. A middle click costs a fresh connection round trip. One line plus manual tests on each compositor |
+| P3  | Run the PTY-requested frame at `max(now, last_frame + 16 ms)` (or a 2-4 ms coalescing window)                                             | 1 wake per update; up to 16 ms less latency                       | Medium: chunked bursts may render twice. Measure on btop and sustained output                                                                                                                                          |
+| P4  | Arm the idle compaction tick only when the scrollback boundary moved or a backlog remains                                                 | ~0.8 wakes and two O(scrollback) scans per update                 | Low, small. Check whether the row number can move backwards on reflow or resize                                                                                                                                        |
+| P5  | Skip re-hashing unchanged lines in `shape_visible` (row epoch / `Arc` identity; the committed candidate)                                  | 80-90% of `shape_visible_cache_hit`; helps btop and full rewrites | Medium; adds an input to `shape_visible`; benchmarks gate it                                                                                                                                                           |
+| P6  | 136.C37: glyph cache hasher. Use a _keyed_ fast hasher (`foldhash`'s per-process `RandomState`), not unkeyed Fx; bound the cache (156.C2) | about 15-20% of `shape_visible_partial_dirty`                     | Low. Keeps seeded HashDoS resistance at near-Fx speed; adds `foldhash` as a direct dependency (it is already in the graph)                                                                                             |
+| P7  | 155.C8: a per-pane "shown" flag; a hidden pane's pure output posts no repaint                                                             | ~55% of a visible update's cost, per hidden update                | Medium: replies, command-finished events, dead panes and hidden sizing still need frames (Task 157 paths)                                                                                                              |
+| P8  | Pass the per-rect list to `swap_buffers_with_damage`, still drawing the box                                                               | compositor damage area only                                       | Low, about 30 lines; optional                                                                                                                                                                                          |
+| P9  | 158.C3 (hidden tabs with their own font zoom) and 158.C8 (hidden-tab sizing allocates per frame)                                          | as recorded in Task 158                                           | As recorded                                                                                                                                                                                                            |
+
+Not proposed:
+
+- **Multi-rect drawing** (N scissored passes or a stencil mask): 600-900 lines at medium-high
+  risk, for fill-stage savings only.
+- **Chrome layout caching** (cause 3): a chrome cache was tried and deleted in Task 124. P1
+  already halves chrome passes. A fresh design would need its own task.
+- **Incremental per-row instance rebuild:** Task 125 measured and refuted the fixed-stride
+  relayout. Revisit only if P5 leaves the rebuild dominant.
+- **Pointer-motion per-event costs:** these run with no frame, and the eyeball read is parity.
+  A matched `pointer-screen` run joins Phase 2's verification instead.
+
 Carried into Phase 2 from Task 158 (include when Phase 2 is decomposed): 158.C3 (hidden tabs with
 their own font zoom are not pre-sized) and 158.C8 (hidden-tab sizing allocates per frame).
+
+### Phase 2 subtasks (Task 156)
+
+**Ruling (maintainer, 2026-12-08).**
+
+- P1, P3, P4, P5, P6 (with 156.C2), P7, P8 and P9 ship in v0.13.1.
+- P2 is investigated first. The maintainer wants a variant that keeps today's clipboard
+  behaviour, PRIMARY included, on GNOME, KDE and wlroots: an own Wayland connection, or a
+  lazily started worker. Nothing changes until the options are ruled on.
+
+**Common to every implementation subtask.**
+
+- Verification is as for Task 134: `cargo xtask test` and `cargo clippy --all-targets
+  --all-features -- -D warnings`, plus the subtask's own commands. Prohibitions and the stop
+  condition are as for Task 134 too.
+- Commands run through `nix develop <worktree> --command`.
+- `freminal-source-comments`, `freminal-numeric-conversions`,
+  `freminal-state-representation` and `rust-best-practices` apply.
+- **Benchmark gate.** Every subtask on a hot path compares its named benchmark groups against
+  the 156.6 baseline (`before_156p2`) and against the previous subtask's numbers. A regression
+  over **5%** in any named group stops the subtask (`performance-benchmarks` procedure,
+  quiet slot only). The numbers are recorded in the subtask's done note.
+- **Gate after every hot-crate change (maintainer rule, 2026-12-09).** Every subtask that
+  touches a crate on a benchmarked hot path gets its own gate capture before the next
+  subtask starts, even when it only adds a module or a feature flag. 156.C4 is the example:
+  it added a module and nix features to `freminal` and regressed shaping (156.C6).
+- **Frame scheduling.** P1, P3 and P7 touch the scheduling that Tasks 155 and 157 rebuilt.
+  Their tests stay green and unweakened: the missing-repaint audit tests, the repaint
+  schedule tests, the frame watchdog, and the frameless drain of window commands and replies.
+  No test is deleted or loosened. A changed expectation is justified in the done note.
+
+#### 156.6 — Baselines (quiet slot)
+
+Scope: no source change.
+
+- Release benchmark baseline `before_156p2` at the Phase 1 head for these groups:
+  - `shaping_ligatures`, `shaping_crossframe`, `shape_placeholder_line`
+  - `damage_decision`
+  - `hidden_sizing`
+  - `bench_idle_compaction_tick`, `bench_idle_compression_tick`
+  - `render_terminal_text`, `render_terminal_text_bursty`
+  - `bench_sustained_output_at_capacity`
+- A steady-harness run on this machine at the default 3 x 30 s, for the end comparison in
+  156.17.
+
+Recorded in the done note. Needs the orchestrator's GO.
+
+**Done (2026-12-08).** Both baselines were captured at `7e2e1f8f` (Task 159 merged), on a quiet
+machine (PSI 0.14, 96% idle).
+
+Criterion baseline `before_156p2`: 33 benchmarks, log in `target/bench156/before_156p2.log`.
+The anchors are:
+
+| Benchmark                                               | Time     |
+| ------------------------------------------------------- | -------- |
+| `shaping_ligatures/shape_visible_cache_hit`             | 3.31 µs  |
+| `shaping_ligatures/shape_visible_partial_dirty_200x50`  | 20.45 µs |
+| `shaping_crossframe/shape_visible_identical_redraw`     | 8.53 µs  |
+| `shaping_crossframe/shape_visible_scroll_by_one_line`   | 195.6 µs |
+| `hidden_sizing/steady/16x4`                             | 1.439 µs |
+| `bench_idle_compaction_tick/compact/1024`               | 1.539 ms |
+| `bench_idle_compression_tick/compress/4096`             | 5.12 ms  |
+| `bench_sustained_output_at_capacity/seq_200_burst`      | 25.86 µs |
+| `render_terminal_text/feed_data_incremental/1000_lines` | 1.219 ms |
+| `damage_decision/bounded_row_and_cursor_move`           | 42.3 ns  |
+
+Steady harness, run unattended (`capture-steady.sh --unattended`, script `d53cd036`,
+3 x 30 s, all grids 31x124; quiet before and after, runner exit 0). Result in
+`target/bench156/steady-baseline-156p2.txt`. Medians:
+
+| Workload     | freminal ms/s | WezTerm ms/s | Ghostty ms/s | wakeups/s (fr / Wez) | frames/s (fr / Wez) |
+| ------------ | ------------- | ------------ | ------------ | -------------------- | ------------------- |
+| idle-steady  | 0.055         | 0.049        | 1.588        | 2.1 / 1.9            | 0 / 0               |
+| btop-default | 1.886         | 2.416        | 2.697        | 32.3 / 18.2          | 1.87 / 2.67         |
+| htop         | 1.350         | 1.361        | 2.416        | 20.7 / 15.9          | 0.67 / 0.63         |
+| watch        | 1.685         | 0.983        | 2.102        | 39.8 / 17.7          | 2.0 / 2.0           |
+| status-line  | 1.705         | 1.111        | 2.445        | 40.2 / 17.9          | 2.0 / 2.0           |
+| spinner      | 5.484         | 2.379        | 5.999        | 194.0 / 81.4         | 10.2 / 9.9          |
+
+#### 156.7 — P1: no follow-up repaint for a new snapshot
+
+- **Scope:** `freminal/src/gui/app_impl.rs` (the per-pane repaint-delay block around
+  `content_wants_repaint`, and the `request_repaint_after` call it feeds) and its tests.
+- **What:**
+  - A new snapshot no longer requests a 16 ms repaint. The PTY thread's own wake already
+    pairs every `build_snapshot` with a frame.
+  - The cursor-blink, text-blink and animation delay terms stay as they are, and so does the
+    `pending_terminal_requested_delay` hand-off.
+  - The `blink_wake_suppressed` diagnostic keeps its meaning: rename the gated signal if
+    needed, do not change what the counter counts.
+- **Tests:**
+  - A frame that observes a new snapshot with nothing animating requests no repaint delay.
+  - A frame with a blinking cursor, blinking text or a cursor-trail animation still requests
+    its delay.
+  - The Task 155 missing-repaint tests stay green. In particular, a snapshot published while a
+    frame is running is drawn by the next wake.
+- **Verification:** the commands above, plus one attribution run (`frame-profiling`, the
+  spinner) showing no `FrameDamage::None` follow-up frames, recorded in the done note.
+
+**Done.** The per-pane repaint decision is now `pane_repaint_need`, which asks only for the
+text-blink tick and the cursor-blink period. The `BlinkWakeGate` diagnostic keeps its
+condition.
+
+- **Wake-pairing audit:** every snapshot publish goes through `post_event` and
+  `request_repaint_after`. Inputs that change nothing visible leave `row_epochs` unchanged.
+  A mid-frame publish is drawn by the next wake.
+- **Tests:** 8 new, and 6 of them fail with the old content term restored. The trail test
+  goes through `ShowHarness`.
+- **Attribution (spinner, frame-profiling build):** 600 frames drawn, 0 `FrameDamage::None`.
+  That is about 10 frames/s for 10 updates/s. Process user instructions over 20 s were
+  101 M.
+- **btop (156.C3 check):** two 40 s harness frame passes gave one frame per update.
+- **Gate capture (2026-12-08, quiet, against `before_156p2`, all 156.6 groups):**
+  - Every group is within 5% except three, and none of those three touches code that P1
+    changes. `git diff 7e2e1f8f 540f12d5` shows no change in `freminal-buffer`,
+    `freminal-terminal-emulator`, `freminal-common`, `shaping.rs` or `font_manager.rs`.
+  - `shaping_ligatures/shape_visible/ligatures_off` read +6.2% (CI +0.4 to +13.6%), then +7.5%
+    and +4.2% on reruns. A/B runs alternating the baseline commit's bench binary with the
+    current one, at 40 samples each, gave 204.9, 199.6, 192.4 and 199.6 µs: noise of about
+    ±5%, with no ordering effect.
+  - `bench_idle_compaction_tick` and `bench_idle_compression_tick` are bimodal on this
+    machine. The same unchanged binary reads compaction at 0.88 ms or 1.5 ms, and compression
+    at 4.4 to 5.9 ms, from run to run. Their `before_156p2` baseline was re-saved with the
+    same code (1.52 ms and 4.36 ms).
+  - Any later gate on these groups (156.10) uses alternated A/B runs of the baseline binary
+    against the new one, not a single comparison.
+  - Notable improvements: `shaping_crossframe/shape_visible_identical_redraw` -10.6% and
+    `shape_visible_partial_dirty_200x50` -4.9%. Both are also outside P1's code, so they are
+    noise or layout effects too.
+
+#### 156.8 — P2 investigation: clipboard without the per-event worker wakes (READ-ONLY plus throwaway prototypes)
+
+- **Scope:**
+  - read: egui-winit 0.37, smithay-clipboard 0.7.3, winit 0.30, arboard 3.7,
+    wl-clipboard-rs 0.9;
+  - prototypes only in a throwaway copy under `target/`. Nothing is committed except this
+    plan's findings.
+- **What:** options that remove the worker's per-event wakes and keep today's behaviour on
+  GNOME, KDE and wlroots, PRIMARY included. For each option:
+  - feasibility;
+  - whether it needs `unsafe` (the repo forbids it unless requested) or a fork or patch of
+    egui-winit;
+  - focus and serial requirements;
+  - its behaviour on each compositor family, reasoned from the protocols each supports;
+  - the wake saving, measured with a prototype where one can be built.
+
+  Candidates:
+  - an own Wayland connection for the clipboard, with how it obtains focus and serials;
+  - a worker started on first clipboard use and stopped after idle;
+  - a filtered or separate event queue so the worker wakes only for its own objects;
+  - an upstream fix to smithay-clipboard or egui-winit;
+  - keeping today's behaviour.
+- **Stop:** report the options to the maintainer. No change ships from this subtask.
+
+**Findings (2026-12-08, from source reading; no prototype built).**
+
+Why the worker wakes:
+
+- **The worker shares the display fd.** smithay-clipboard's worker polls winit's display fd
+  through its own calloop `WaylandSource`. It has to track keyboard focus, serials and
+  selection offers continuously, so it cannot poll only on demand: idle wakes are inherent
+  to any second thread on that fd.
+- **One worker per window.** egui-winit builds a `Clipboard` for each window, so N windows
+  run N workers.
+- **winit exposes nothing better.** It has no `Connection`, queue or serial, so any clipboard
+  on winit's connection needs one `unsafe` call (`Backend::from_foreign_display`), as
+  egui-winit makes today.
+- **Mutter sends no selection to a late-bound data device.** A data device bound while the
+  client already has focus gets no selection event. This is the cause of the existing
+  second-window paste workaround (`event_loop.rs:1205-1214`), and it rules out a lazily
+  started worker on GNOME.
+
+The options:
+
+| # | Option | Wakes saved | GNOME / KDE / wlroots / PRIMARY kept | `unsafe` | Size, risk |
+| - | ------ | ----------- | ------------------------------------ | -------- | ---------- |
+| 1 | **Hybrid.** Probe for a data-control global (`wl_clipboard_rs::utils::is_primary_selection_supported`). If one exists, egui-winit gets a display-handle wrapper so it uses arboard and wl-clipboard-rs, which use their own connections and need no focus or serials. Otherwise (GNOME) the smithay path runs as today. | ~6 of 17 per update on Hyprland, Sway, KWin, niri and COSMIC; none on GNOME | GNOME unchanged; KDE and wlroots keep copy, paste and PRIMARY over data-control | No | ~100-200 lines plus tests; low-medium risk |
+| 2 | **Shared single-instance clipboard dispatched on the main thread** ("guest mode": its own queue on winit's connection, `dispatch_pending` from an `App` hook; sctk `data_device` and primary selection, adapted from MIT smithay-clipboard code) | ~6 of 17 on every compositor, and no per-window multiplication | Yes, the same protocols; it also removes the second-window paste quirk | Yes, one call | ~500 lines plus three egui-winit seams plus a `ControlFlow` change (winit swallows a socket wake that dispatches nothing for winit under `Wait`, so a `send` for our own selection would stall); medium-high risk |
+| 3 | Option 2, upstreamed to smithay-clipboard as a guest mode | As 2 | Yes | Yes | Depends on upstream; no existing upstream issue found |
+| 4 | arboard only, on every compositor | All | **No.** GNOME falls back to the XWayland X11 clipboard; PRIMARY depends on data-control | No | One line |
+| 5 | Lazy worker | Partial | **No** on GNOME (late-bound device) | Yes | - |
+| 6 | Own connection with the core protocols | All | **No.** No focus or serial, so copies are dropped | Yes | - |
+
+Differences of the hybrid on data-control compositors:
+
+- **Unfocused copy and paste work too**, which goes beyond today's behaviour.
+- **Each paste opens a connection and round-trips** (about 1-3 ms, as OSC 52 reads already
+  do).
+- **A copy leaves a serving thread** that idles until the selection is replaced.
+- **Newline normalisation is already freminal's own**, so behaviour is unchanged there.
+
+Unverified:
+
+- whether KWin gates ext-data-control behind a desktop-file privilege;
+- whether sandboxed sessions hide the global (the probe would then fall back to smithay).
+
+Manual checks needed before relying on any option:
+
+- GNOME: copy and paste in a second window, and another app pasting after freminal copies
+  while freminal is idle;
+- KDE: the probe result and a paste;
+- Hyprland and Sway: middle-click PRIMARY.
+
+**Recommendation:** option 1 now. Whether GNOME also gets option 2 is a separate decision,
+because it needs `unsafe` approval. If it does, it sits behind the same probe as the
+non-data-control path.
+
+**Ruling (maintainer, 2026-12-08):** option 1 ships in v0.13.1 as 156.19. Option 2 is
+Task 160 in v0.13.2.
+
+**Process note:** the read-only investigator's `curl` created an empty file in
+`/tmp/opencode`, a breach of its read-only class. It deleted the file at once.
+
+#### 156.9 — P3: run a PTY-requested frame without the fixed 16 ms wait
+
+- **Scope:**
+  - `freminal-windowing/src/repaint_schedule.rs`: record the time the last frame started;
+  - the `UserEvent::RequestRepaintAfter` handling in `freminal-windowing/src/event_loop.rs`;
+  - their tests.
+- **What:**
+  - A repaint requested with a delay `d` gets the deadline `max(now, last_frame_start + d)`
+    when a frame has run, and `now + d` otherwise, instead of `now + d` always. The schedule's
+    existing clamp and park rules apply to the result.
+  - The frame watchdog and the occluded-window path (Task 157) are untouched.
+- **Tests:**
+  - A request arriving 20 ms after the last frame is due at once.
+  - A request arriving 5 ms after it is due at `last + 16 ms`.
+  - With no previous frame, today's behaviour holds.
+  - The existing schedule tests stay green.
+- **Verification:** the commands above. The frame counts for `sustained-output` and btop are
+  rechecked in 156.17, to catch bursts that now render twice.
+
+**Stopped (2026-12-08): frames rise.** The change was implemented and passed tests, clippy and
+check-windows, but it is not committed.
+
+Frame counts are presented frames, from `WAYLAND_DEBUG`, with frame-profiling builds. The
+workload runs as the window's own command (btop through the harness frame pass). Columns are
+before P3 (156.7 build) and after P3:
+
+| Workload                                  | Before | After      |
+| ----------------------------------------- | ------ | ---------- |
+| redraw in 2 chunks 3 ms apart, 2/s, 20 s  | 40     | 80         |
+| same, chunks 10 ms apart                  | 39     | 78         |
+| sustained-output-varying, 20 s            | 832    | 949 (+14%) |
+| sustained-output (identical screen), 20 s | 61     | 43         |
+| btop-default, 30 s                        | 31     | 45 (+45%)  |
+
+**What the numbers mean:**
+
+- **Before P3, the 16 ms deferral coalesced.** Each chunked update was one frame, with commits
+  500 ms apart. With P3, the first chunk renders at once and the second 16 ms later.
+- **btop writes its 2 s redraw in more than one chunk** (the 1 s clock is a single write), so
+  it gains a frame on those updates.
+- **The saving and the coalescing are the same timer.** P3's saving is the timer wake. That
+  timer is also what coalesces, so a short coalescing window (`max(now + c, last + 16 ms)`,
+  with c about 4 ms) keeps both the timer wake and the frame count. It would gain only
+  latency (16 ms becomes c).
+
+Decision for the maintainer:
+
+- (a) drop P3;
+- (b) take the coalescing window, for latency only;
+- (c) take P3 as ruled, accepting extra frames for chunked redraws.
+
+**Ruling (2026-12-08):** option (b), a coalescing window. The maintainer then directed a further
+change, **option 1**: PTY-requested frames are paced from the window's monitor refresh rate
+(clamped to 30-240 Hz, 60 Hz fallback), and the 4 ms coalescing window stays. It is built
+uncommitted (`target/release-p3/freminal`; patch `target/release-p3/uncommitted.patch`).
+
+At 60 Hz option 1 behaves as the 4 ms-window build, not as P1. The deadline is
+`max(now + 4 ms, last frame start + 16.67 ms)`, so a single update after idle shows up to
+12 ms sooner, and a redraw written in chunks more than 4 ms apart takes two frames.
+
+**Measurement (2026-12-08, 19:16-21:45).** P1 (`target/release-p1`) against option 1, at
+144 Hz, unattended, 3 x 30 s. The desktop guards were clean: lan-mouse and 1Password were
+stopped for the run, with no allowances. freminal medians:
+
+| Workload                 | CPU ms/s P1 | CPU ms/s opt 1 | wakeups/s P1 | wakeups/s opt 1 | frames/s P1 | frames/s opt 1 | CPU ms/frame P1 | CPU ms/frame opt 1 |
+| ------------------------ | ----------- | -------------- | ------------ | --------------- | ----------- | -------------- | --------------- | ------------------ |
+| idle-steady              | 0.057       | 0.062          | 2.1          | 2.1             | 0           | 0              | -               | -                  |
+| btop-default             | 1.618       | 1.921          | 20.4         | 26.3            | 1.00        | 1.50           | 1.62            | 1.28               |
+| htop                     | 1.228       | 1.230          | 20.4         | 18.9            | 0.63        | 0.63           | 1.94            | 1.94               |
+| watch                    | 1.471       | 1.548          | 37.5         | 37.5            | 2.00        | 2.00           | 0.74            | 0.77               |
+| status-line              | 1.552       | 1.685          | 38.1         | 38.1            | 2.00        | 2.00           | 0.78            | 0.84               |
+| spinner                  | 5.472       | 5.642          | 181.0        | 180.9           | 9.93        | 9.93           | 0.55            | 0.57               |
+| page-scroll-fast         | 12.717      | 12.993         | 490.1        | 490.3           | 21.0        | 21.1           | 0.60            | 0.62               |
+| sustained-output-varying | 19.922      | 19.363         | 761.0        | 761.0           | 47.5        | 47.4           | 0.42            | 0.41               |
+| throughput (`seq` flood) | 1786        | 1815           | 94044        | 89164           | 60.8        | 143.8          | 29.4            | 12.6               |
+
+Keystroke latency, median total (p90), in ms:
+
+| Build    | freminal    | WezTerm     | Ghostty      |
+| -------- | ----------- | ----------- | ------------ |
+| P1       | 2.38 (2.54) | 0.37 (0.44) | 7.42 (10.05) |
+| Option 1 | 2.43 (2.56) | 0.31 (0.44) | 7.38 (10.09) |
+
+The peers were unchanged between the two sessions.
+
+**Ruling (maintainer, 2026-12-08): option 1 is adopted.** That is refresh-rate pacing with the
+4 ms coalescing window, including the 60 Hz behaviour as measured. btop's +0.5 frames/s and
++0.3 ms/s, from the window splitting its two writes 12-13 ms apart, is the accepted cost.
+
+**Done.** What changed:
+
+- **`freminal-windowing/src/frame_pacing.rs`:** converts a monitor refresh rate to a frame
+  interval, clamped to 30-240 Hz with a 60 Hz fallback.
+- **`MonitorSize`:** caches the refresh rate from its existing monitor query.
+- **`RepaintSchedule`:** gains `last_frame_start` and `pty_frame_interval`, set from the cache
+  at window creation, `Moved`, `Resized`, `ScaleFactorChanged` and the deferred retry.
+- **`request_throttled_frame`:** the deadline is
+  `max(now + 4 ms, last frame start + max(delay, interval))`, or `now + delay` before the
+  first frame.
+- **The PTY thread:** passes `Duration::ZERO`, meaning the next frame.
+- **Unchanged:** egui's own delay, pointer scheduling, follow-ups and the other repaint
+  paths keep their 16 ms floor. The watchdog and the occluded-window path are untouched.
+
+Tests cover the conversion and clamping, the deadline arithmetic at 60 and 144 Hz on both
+sides of the window and interval boundary, merging, no re-arm, and a monitor change.
+
+**Gate capture (2026-12-09, quiet).** Against `before_156p2`:
+
+- Every `damage_decision`, `hidden_sizing`, `render_terminal_text*` and sustained-output
+  group is within 5%. The idle-tick groups read 21-41% faster, because they are bimodal.
+- `shape_placeholder_line/typical_w80` (+9%) and `ligatures_off` (+5%) are noise. Alternated
+  runs show the head as fast as or faster than the baseline.
+- **Real:** `shape_visible_cache_hit` +8% and `shape_visible_identical_redraw` +5 to +15%,
+  reproducible in alternated runs.
+- Bisected with bench binaries built at each commit, the step is at `8a8b38b5` (156.C4), not
+  156.9:
+  - `540f12d5` and `0edb275f`: 3.22-3.39 µs and 7.8-8.1 µs;
+  - `8a8b38b5` and HEAD: 3.62-3.68 µs and 9.2-9.4 µs.
+- No shaping code changed. So 156.9 passes its gate against the previous subtask, and the
+  regression is 156.C6.
+
+#### 156.19 — P2: hybrid clipboard (runs after 156.9)
+
+Maintainer ruling 2026-12-08: option 1 of the 156.8 findings. Option 2, the single shared
+main-thread clipboard, is Task 160 in v0.13.2.
+
+- **Scope:**
+  - `freminal-windowing/src/egui_integration.rs` (how `egui_winit::State` is given its
+    display handle);
+  - a new module in `freminal-windowing` for the protocol check and the display-handle
+    wrapper (`freminal-module-cohesion`);
+  - `Cargo.toml` and `freminal-windowing/Cargo.toml`, only if `wl-clipboard-rs` must become
+    a direct dependency for the probe (it is already in the graph through arboard);
+  - tests;
+  - `Documents/PROFILING.md`, or the clipboard notes, for the manual checklist.
+- **What:**
+  - Once per process on Wayland, check whether the compositor offers a data-control global
+    (`ext-data-control` or `zwlr-data-control`). Use `wl_clipboard_rs::utils` or an
+    equivalent, and no `unsafe`.
+  - When one is offered, give each window's `egui_winit::State` a display-handle wrapper that
+    makes egui-winit skip smithay-clipboard. Copy, paste and PRIMARY then go through arboard
+    and wl-clipboard-rs, and the smithay worker thread is never started.
+  - When none is offered, or the check fails or times out, pass the real handle. GNOME then
+    behaves exactly as today.
+  - X11, macOS and Windows are unchanged.
+  - Log the chosen path once at `info`, with no payload.
+  - Keep the existing cross-window paste workaround (`event_loop.rs`) on the smithay path.
+    On the data-control path, record whether it is still needed.
+- **Tests:**
+  - The path-selection logic, for each probe outcome: present, absent, error and
+    non-Wayland.
+  - The wrapper's display handle makes egui-winit build no smithay clipboard on the
+    data-control path. Assert through egui-winit's observable behaviour, or a seam, not by
+    re-implementing it.
+  - The smithay path receives the real handle.
+- **Verification:**
+  - the commands above;
+  - an attribution run (spinner) showing no `smithay-clipboard` thread and the wakes gone,
+    recorded in the done note;
+  - a manual checklist for the maintainer, on Hyprland now and on GNOME and KDE where
+    available:
+    - copy and paste in a second window;
+    - paste in another application after copying in freminal, with freminal left idle;
+    - middle-click PRIMARY;
+    - copy from an unfocused window (OSC 52).
+
+#### 156.20 — Keystroke-to-screen latency (measurement)
+
+Maintainer request, 2026-12-08: "freminal feels slower than Ghostty".
+
+- **Scope:** `assets/profiling/parity/` (a latency workload, its parser and tests) and
+  `Documents/PROFILING.md`.
+- **What:**
+  - In each of freminal, WezTerm and Ghostty, launched by the matched runner with
+    `WAYLAND_DEBUG=1`, inject single keys with `wtype` into an interactive shell that echoes
+    them, with enough repetitions for a median and spread (at least 50 keys, spaced so each
+    is drawn before the next).
+  - For each key, measure from the client's `wl_keyboard.key` press event to the first
+    toplevel buffer commit after it. Both timestamps come from the client's own log, so
+    compositor and scan-out time, which is the same for every terminal, is excluded.
+  - Report the median, p90 and spread per terminal.
+- **Runs:**
+  - Now, for the 156.7 (P1) build against the 156.9 (P3, coalescing window) build, and for
+    the peers.
+  - Again in 156.17's final comparison.
+- **Tests:** the parser, against synthetic logs: several keyboard objects (freminal's
+  clipboard worker binds its own), key repeat, a missing commit, and a commit without a new
+  buffer.
+
+**Done (tooling) and first results (2026-12-08).** `run-matrix.sh latency` anchors on the
+echo's arrival.
+
+- **How the echo is anchored:** the terminal's PTY reads of 1-7 bytes are recorded with
+  `sudo perf` on `CLOCK_MONOTONIC`. They are mapped to libwayland's UTC wall-clock timestamps
+  through clock samples taken before and after the keys; the mapping was checked to within a
+  few tens of µs.
+- **The four figures:**
+  - `total`: press to the first buffer commit at or after the echo read;
+  - `render`: that commit minus the echo read;
+  - `echo`: press to the echo read;
+  - `first_commit`: the old figure, for reference only.
+
+Run: 3 windows x 60 keys per terminal, 150 ms apart, grid 31x124, plain release builds;
+Task 159's lane was idle. Medians in ms (p90):
+
+| Build          | freminal total | WezTerm total | Ghostty total | freminal echo | freminal render |
+| -------------- | -------------- | ------------- | ------------- | ------------- | --------------- |
+| P1             | 2.47 (2.64)    | 0.34 (0.39)   | 7.06 (10.43)  | 0.31          | 2.12            |
+| P3 4 ms window | 2.45 (2.62)    | 0.34 (0.39)   | 6.76 (10.26)  | 0.32          | 2.10            |
+
+**Caveat: `total` is a lower bound for freminal.** A key press starts a frame at once (egui
+asks for an immediate repaint on input). If that frame loads the snapshot before the
+PTY thread has published the echo, it commits after the echo read without showing it. The
+echo then waits for the next PTY-requested frame. A third of freminal's presses show two
+commits.
+
+Taking the last commit before the next press as an upper bound:
+
+| Build          | Median   | p90      | Max      |
+| -------------- | -------- | -------- | -------- |
+| P1             | 2.55 ms  | 6.39 ms  | 35.8 ms  |
+| P3 4 ms window | 2.54 ms  | 6.22 ms  | 8.0 ms   |
+
+The window removes the long tail: an echo that missed the key's frame now waits 4 ms, not up
+to 16 ms or more.
+
+**Reading:**
+
+- freminal's median echo is well under Ghostty's (about 2.5 against 7 ms) and well over
+  WezTerm's (0.34 ms).
+- The gap to WezTerm is render time. freminal's frame takes about 2.1 ms from echo to
+  commit, against WezTerm's 0.27 ms.
+
+**Done (code); the attribution run and the manual checklist are pending.**
+
+- **Module:** `freminal-windowing/src/clipboard_backend.rs`, Linux and BSD only. It holds:
+  - `DataControlProbe`: `Offered`, `OfferedWithoutPrimary`, `Absent`, `NoSeat`, `Failed`,
+    `TimedOut`;
+  - `ClipboardBackend`: `DataControl`, `Smithay`, `Platform`;
+  - `select_backend`;
+  - a once-per-process probe (`wl_clipboard_rs::utils::is_primary_selection_supported` on a
+    short-lived thread with a 500 ms deadline, logged once at `info`);
+  - `ClipboardDisplayTarget`, which returns `Err(HandleError::Unavailable)` on the
+    data-control path.
+- **Why the wrapper is enough:** egui-winit 0.37 uses the display target only for its
+  clipboard (`lib.rs:155`, `:172`), and `init_smithay_clipboard` (`clipboard.rs:358-374`)
+  returns `None` on an `Err` handle while arboard still initialises.
+- **`OfferedWithoutPrimary` stays on smithay.** Correction (2026-12-09): this keeps
+  egui-winit's own PRIMARY support, not terminal PRIMARY.
+  - egui-winit sets PRIMARY from `OutputCommand::TextSelectionSettled` (`lib.rs:1244`),
+    which a settled selection in a chrome text field produces.
+  - It reads PRIMARY on a middle press into `Event::MiddleClickPaste` (`lib.rs:887-897`).
+  - Freminal's terminal selection never emits the former and never consumes the latter (only
+    `key_record.rs:267` names it). So terminal-text PRIMARY was never implemented on either
+    backend, and 156.19 changed nothing there.
+  - The maintainer's laptop check confirms it: `wl-paste --primary` is unchanged by terminal
+    selection on `DataControl(Offered)`. It is a missing feature, planned as Task 161
+    (PRIMARY Selection, v0.13.2); see 156.C8.
+- **Maintainer's manual checklist (2026-12-09, laptop, Hyprland, log
+  `backend=DataControl(Offered)`):** passed.
+  - Copy and paste in a second window works.
+  - Paste in another application after an idle copy works.
+  - OSC 52 works with `allow_clipboard_write = "all"`. Under `"active_pane"` an unfocused
+    pane's write is dropped, which is by design.
+  - PRIMARY is N/A until Task 161.
+- **The cross-window paste workaround** is kept. It is still needed on the smithay path and
+  harmless on data-control.
+- **Dependency:** `wl-clipboard-rs` 0.9.5 is a direct, target-gated dependency of
+  `freminal-windowing`.
+- **Tests:** 14. The manual checklist is in `PROFILING.md`.
+
+**Gate capture (2026-12-09, quiet).** Against `before_156p2`, everything is within 5%
+except the shaping rows:
+
+- `shape_placeholder_line/{typical,wide}` read +7% and +16%. Alternated runs of the baseline,
+  156.10 and 156.19 binaries, three rounds, span 59-85 µs with no ordering, so it is noise.
+- `shape_visible_cache_hit` read +10%. The alternated runs:
+
+  | Binary   | Range        |
+  | -------- | ------------ |
+  | baseline | 3.32-3.47 µs |
+  | 156.10   | 3.32-3.51 µs |
+  | 156.19   | 3.59-3.64 µs |
+
+  That is +4-8%. 156.19 changes no shaping code; it changes `freminal-windowing`, a dependency
+  of the crate under test. So this is the 156.C6 layout effect again, which went from
+  +8-10% at 156.C4 to baseline at 156.10 and now +4-8%. It is folded into 156.C6, settled at
+  156.11's gate.
+
+**Attribution run (2026-12-09, 06:57).** Frame-profiling build of `be3ff378`, spinner, 20 s,
+with lan-mouse and 1Password stopped and the guard clean.
+
+- No `smithay-clipboard` thread exists.
+- Wakes per second: main 59.9, PTY reader 9.9, PTY consumer 9.9, Mesa `cs0` 9.9. That is
+  about 9.0 per update, against about 17 before Phase 2 and WezTerm's 8.2.
+
+#### 156.10 — P4: arm the idle compaction tick only when scrollback changed
+
+- **Scope:**
+  - `freminal/src/gui/pty.rs`: the consumer's `idle_deadline` arming and `idle_wake_delay`;
+  - a read-only accessor on `Buffer` or the emulator, if one is needed (`freminal-buffer`,
+    `freminal-terminal-emulator`, the accessor and its test only);
+  - tests.
+- **What:** after an event, the consumer re-arms `CompactionBacklog::Pending` only if one of
+  these holds; otherwise it keeps `Drained`:
+  - the last tick left a backlog;
+  - the scrollback boundary advanced, meaning rows left the visible window (the first
+    logical row of the visible window moved);
+  - a resize, reflow, clear or alternate-screen switch happened.
+
+  The progress and sync deadlines still arm through `idle_wake_delay`. `work_since_trim` keeps
+  its semantics.
+
+  First establish, in a test, whether the boundary signal can move backwards on reflow or
+  resize. If it can, that event class arms `Pending` unconditionally.
+- **Tests:**
+  - An update that does not scroll leaves the tick unarmed.
+  - Output that scrolls arms it.
+  - A pending backlog re-arms it.
+  - Resize and clear arm it.
+  - Mid-drain events do not lose a backlog.
+- **Benchmarks:** `bench_idle_compaction_tick` and `bench_idle_compression_tick`, which must
+  be unchanged.
+
+**Done.**
+
+- **Accessor:** `Buffer::scrollback_extent()` returns the oldest retained row and the first
+  visible row on the primary screen, and `None` on the alternate screen.
+- **Arming state:** `IdleTickArming` re-arms `Pending` when that extent changes in any
+  direction, when the input is `Reshaped` (resize or clear scrollback), or when the input is
+  `Read` (scroll offset, search buffer, selection extract). It also keeps a pending backlog.
+- **Accepted extension, `Read`:** reading scrollback decompacts rows and warms their caches,
+  and the tick releases them.
+- **Backwards movement:** the first visible row moves back when the window grows, so a
+  resize arms unconditionally. A width reflow renumbers forward.
+- **Trim:** an owed trim cannot be stranded. `work_since_trim` is set only by a tick that did
+  work, which leaves `Pending`, and only a tick sets `Drained`.
+- **Tests:** 8 accessor tests and 14 arming tests on a real headless emulator. The loop's
+  choice of touch value per site rests on review.
+
+**Gate capture (2026-12-09, quiet).** Against `before_156p2`, everything is within 5%
+except three, and none of the three holds up in alternated runs:
+
+- `damage_decision/aggregate_mixed_panes` read +13% in the Criterion run. Alternated runs of
+  the baseline, 156.9 and 156.10 bench binaries, three rounds, gave 55.9-59.0 ns,
+  54.2-60.6 ns and 56.8-59.6 ns, with no separation.
+- `shape_placeholder_line/{typical,wide}` (+7% and +10%) are noise: all three binaries span
+  55-77 µs.
+- The idle-tick groups call buffer methods this subtask does not change.
+- `shape_visible_cache_hit` is back to 3.35-3.49 µs, the baseline's 3.32-3.47 µs, from 156.9's
+  3.60-3.66 µs. That supports 156.C6 being code layout; 156.C6 stays open until 156.11's gate.
+
+#### 156.11 — P5: skip re-hashing lines whose content cannot have changed (committed candidate)
+
+- **Scope:**
+  - `freminal/src/gui/shaping.rs` (`ShapingCache::shape_visible`);
+  - its call site in `freminal/src/gui/terminal/widget.rs`;
+  - the snapshot field that carries per-row content identity, if it is not already reachable
+    (`freminal-terminal-emulator` snapshot, read-only use);
+  - `freminal/benches/render_loop_bench.rs` (bench inputs only);
+  - tests.
+- **What:**
+  - `shape_visible` takes a per-line content key: the row's logical number and content epoch
+    (`freminal-row-addressing`; never a screen position).
+  - For each line whose key matches the key stored with its cached run, it reuses the run
+    without hashing the characters. A hit then costs per line, not per character.
+  - The content hash stays the fallback, and the authority on a key mismatch.
+  - Lines with no stable key (placeholders, search overlays, anything synthesised for the
+    frame) always hash.
+  - Reflow, font, size and ligature changes must invalidate every key: reflow renumbers rows,
+    and the others invalidate the runs.
+- **Tests:**
+  - A differential test: the keyed path and the hash-only path produce identical runs over a
+    sequence of frames with edits, scrolls, reflows and font changes.
+  - A key match with changed content cannot occur through the public paths. Pin the epoch rule
+    with a test.
+- **Benchmarks:** `shaping_ligatures` (`shape_visible_cache_hit`,
+  `shape_visible_partial_dirty_200x50`) and `shaping_crossframe` should improve. Every other
+  named group may move by at most 5%.
+
+**Done.**
+
+- **No snapshot field was needed.**
+  - `row_epochs` holds per-row content epochs. The buffer keeps an old epoch only when the
+    row renders identically (`row_renders_identically`, a superset of what the line hash
+    covers), and stamps are never reused.
+  - Window row `i` is `row_number_at(flat_window_start + i)`.
+- **Keys:** `VisibleRowKeys` and `LineKey { row: RowNumber, epoch }` live in a new module,
+  `gui/shaping/row_keys.rs`.
+- **Cache entries** become `CachedLine { key, hash, shaped }`. Lookup works in three stages:
+  - if every key matches, the stored lines are returned without splitting or hashing;
+  - otherwise a key match reuses the line, and a mismatch falls back to the content hash,
+    which stays the authority;
+  - unkeyed lines and wrong-count keys are always hashed.
+- **Invalidation:** font, size and ligature changes go through the existing `clear()`.
+- **Edits outside the stated scope** (accepted): `headless.rs`, `vertex.rs` and
+  `placement.rs` pass `VisibleRowKeys::none()`.
+- **Tests:**
+  - a 20-frame differential test against a real emulator, which also pins the epoch rule
+    (no key recurs with different content);
+  - 6 lookup tests and 4 key tests.
+  - A mutation (`key == Some(k)` changed to `key.is_some()`) fails 4 tests.
+- **New hash-only bench rows** keep the old path measurable.
+- **Signature:** `shape_visible` now takes 10 parameters. Bundling its inputs is 156.C10.
+
+**Gate capture (2026-12-09, quiet).** Against `before_156p2`, with `--baseline-lenient` for
+the two new hash-only rows:
+
+- **Improved:**
+  - `shape_visible_cache_hit` -85%;
+  - `shape_visible_identical_redraw` -94%;
+  - `shape_visible_partial_dirty_200x50` -29%.
+- **Hash-only rows:** 3.37 µs and 8.81 µs, at the baseline's old-path figures (3.31 and
+  8.53 µs).
+- **Over 5% in the Criterion run, noise in alternated runs** (156.19 against 156.11, three
+  rounds):
+
+  | Benchmark                                               | Criterion | 156.19       | 156.11                          |
+  | ------------------------------------------------------- | --------- | ------------ | ------------------------------- |
+  | `render_terminal_text_bursty/feed_data_bursty_5_rounds` | +17%      | 437-453 µs   | 443-450 µs (one 497 µs outlier) |
+  | `hidden_sizing/steady/1x1`                              | +6%       | 13.5-13.8 ns | 13.8-13.9 ns                    |
+  | `shape_placeholder_line/typical_w80`                    | +5%       | 58.6-74.4 µs | 58.8-76.7 µs                    |
+
+- Everything else is within 5%.
+
+#### 156.12 — P6 and 156.C2: glyph cache hasher and bound
+
+- **Scope:**
+  - `freminal/src/gui/font_manager.rs` (`glyph_cache`);
+  - `Cargo.toml` and `freminal/Cargo.toml` (`foldhash` as a direct dependency, alphabetical,
+    full semver; it is already in the graph);
+  - tests.
+- **What:**
+  - `glyph_cache` uses `foldhash::fast::RandomState`, a per-process seed, so it stays keyed.
+  - The cache is capped by a named constant. Size it so a normal session never reaches it:
+    state the reasoning, and measure the entry size.
+  - At the cap, the cache is cleared before the insert (the simplest bounded policy). That
+    costs re-resolution only. Record the choice per `freminal-trust-boundary`.
+- **Tests:** a boundary test at the cap, inserting past it, checks the length never exceeds
+  the cap and lookups after the clear still resolve correctly.
+- **Benchmarks:** `shaping_ligatures` (`shape_visible_partial_dirty_200x50`) and
+  `shaping_crossframe` must improve or hold.
+
+**Done.**
+
+- **Hasher:** `glyph_cache` is a `GlyphCache` using `foldhash::fast::RandomState`. That is
+  foldhash 0.2.0, already in the graph through `hashbrown` 0.17, so no new version enters.
+  Its global seed is generated once per process. foldhash does not claim full HashDoS
+  resistance; the cap is what bounds the map.
+- **Cap:** `GLYPH_CACHE_CAP` = 65,536 entries. A key is 8 bytes and a value 24. At the cap the
+  table has 131,072 buckets (load at most 7/8), about 4.1 MiB with control bytes (corrected in
+  156.C20); a CJK-heavy session uses about 20k entries. At the cap the cache is cleared before
+  the insert, which costs re-resolution only.
+- **Tests:** the entry-size pin, the cap boundary (fills to the cap, one more leaves 1, never
+  above the cap over 2 further caps' worth), and resolution after a clear. Disabling the
+  clear fails 2 tests.
+- **The implementer's alternated runs:**
+  - `persistent_fm_cache` -15%;
+  - `scroll_by_one_line` -30%;
+  - `partial_dirty_200x50` about -7% (noisy);
+  - `identical_redraw` flat (keyed).
+- **156.C2 is fixed here.**
+
+**Gate capture (2026-12-09, quiet).** Against `before_156p2`:
+
+- **Improved:**
+  - `scroll_by_one_line` -27%;
+  - `persistent_fm_cache` -15%;
+  - `partial_dirty_200x50` -33%;
+  - `ligatures_off` -8%.
+- **Unchanged:** the keyed rows stay at -85% and -94%.
+- **Over 5% in the Criterion run, noise in alternated runs** (156.19 against 156.12, three
+  rounds):
+  - `render_terminal_text_bursty` +18%: 441-447 µs against 448 µs.
+  - `hidden_sizing/steady/1x1` +6%: 13.4-13.7 ns against 13.9 ns.
+- **The `render_terminal_text_bursty` row reads about +17% in every full-group Criterion run
+  since 156.11, but is flat in isolated alternated runs.** I read that as an order effect
+  inside the group run. The maintainer asked for one more piece of evidence before the final
+  review (2026-12-09), folded into the 156.13 gate:
+  - run the full render-loop group with the `before_156p2` baseline binary, alternated with
+    head;
+  - if the baseline shows the same in-group penalty, it is the harness;
+  - if only head does, attribute what in 156.11 or later changed its behaviour under group
+    conditions (cache or allocator state).
+- Everything else is within 5%.
+
+#### 156.13 — P7: no repaint for a hidden pane's plain output
+
+- **Scope:**
+  - `freminal/src/gui/pty.rs`: `post_event` and its repaint request;
+  - the pane-visibility handle:
+    - a new type in its own module under `freminal/src/gui/`, per `freminal-module-cohesion`;
+    - the field on `Pane` in `freminal/src/gui/panes/`;
+    - where the PTY consumer receives it;
+  - the place the GUI sets it each frame from the active tab's layout (`app_impl.rs`, the
+    active pane loop);
+  - tests.
+- **What:**
+  - Add a named enum, `PaneVisibility { Shown, Hidden }`, carried in an atomic (not a `bool`;
+    `freminal-state-representation`).
+  - The GUI sets the active tab's panes to `Shown` and all others to `Hidden` each frame, and
+    on a tab switch before the switching frame ends.
+  - `post_event` skips `request_repaint_after` only when all of these hold:
+    - the pane is `Hidden`;
+    - the wake came from PTY output, not from an input event;
+    - it produced no window commands or events;
+    - the snapshot carries no time-driven repaint request (`effective_repaint_request`).
+
+    Everything else still wakes as today: replies and window commands (Task 157's frameless
+    drain), command-finished events, a child exit, resize answers for hidden-tab sizing.
+- **Tests:**
+  - Hidden pane output requests no repaint.
+  - The same output with a window command, an event, a child exit or a resize answer still
+    requests one.
+  - A shown pane is unaffected.
+  - Switching to the tab draws the latest snapshot. The Task 157 hidden-window reply tests
+    stay green.
+- **Verification:** the commands above, plus one attribution run with the `bgtab` layout
+  showing no frames for background output, recorded in the done note.
+
+**Done.**
+
+- **Visibility handle:** `gui/pane_visibility.rs` holds `PaneVisibility { Shown, Hidden }`
+  and `PaneVisibilityHandle` (`Arc<AtomicU8>`, Relaxed, default `Shown`). `sync(&TabManager)`
+  runs once at the end of each window's `update()`.
+- **Wake decision:** `post_event` resolves `RepaintRequest::PtyOutput` through the pure
+  `resolve_pty_output_wake` before `effective_repaint_request`. Snapshots are always
+  published.
+- **A fifth no-skip condition (maintainer confirmed, 2026-12-09):** a hidden pane's
+  PTY-output wake is kept when the pane's `echo_off` changed since the last PTY-output
+  decision.
+  - **Why:** the tab bar draws a password lock on every tab from that tab's active pane's
+    `echo_off` atomic (`menu.rs:690-693`). The PTY reader updates the atomic only on an
+    output burst, so skipping that wake would leave the lock stale on a background tab.
+  - **Effect:** it keeps today's behaviour, and ordinary background output keeps the
+    saving.
+- **Per-frame hidden-pane reads checked** (complete list in the commit message): echo_off is
+  the only case.
+  - Titles, the bell, pending events and user attention come from window commands or events
+    that still wake.
+  - Hidden sizing and copy are refreshed by their own wakes.
+  - Reflow anchors are translated lazily at the start of the next frame.
+  - Other snapshot readers read on demand.
+- **Pure move outside the stated scope:** `spawn_pty_tab`'s shell resolution moved into
+  `resolve_history_shell` to stay under `too_many_lines`.
+- **Tests:** 14 new, each failing under a mutation. The 155 and 157 scheduling tests are
+  unchanged.
+- **Found:** a pre-existing damage gap, 156.C12.
+
+**Gate capture (2026-12-09, quiet).** Against `before_156p2`, every group is within 5% except
+`render_terminal_text_bursty` (+18%). The keyed shaping rows hold at -85% and -94%.
+
+The bursty check (maintainer, folded into this gate). Measured head (156.13) against the
+baseline binary (`7e2e1f8f`), alternated, full render-loop group; medians of
+`feed_data_bursty_5_rounds`:
+
+| How the group is run                                                           | baseline   | head (156.11 and later) |
+| ------------------------------------------------------------------------------ | ---------- | ----------------------- |
+| `cargo bench`, no baseline comparison (2 rounds)                               | 453-457 µs | 451-458 µs              |
+| binary run directly, with or without `--baseline-lenient` (3 rounds)           | 445-459 µs | 445-458 µs              |
+| bursty filter only, any mode                                                   | 445-455 µs | 443-462 µs              |
+| `cargo bench` with `--baseline before_156p2` / `--baseline-lenient` (3 rounds) | 452-455 µs | **534-548 µs**          |
+
+- **Only head shows the penalty,** and only when `cargo bench` runs the group in
+  baseline-comparison mode. In every other way of running the same binary, at the same
+  commit, it is at baseline. The gate history puts the step at 156.11 (`fdc1aea7`); the
+  156.10 and 156.19 gates read 443-451 µs.
+- **Production code is not the cause.** The measured path,
+  `TerminalEmulator::handle_incoming_data` in `freminal-terminal-emulator`, is unchanged since
+  the baseline. The only change below `freminal` is 156.10's read-only `scrollback_extent`
+  accessor and its tests. `bench_sustained_output_at_capacity`, which drives the same
+  emulator path, is flat in every gate.
+- **What 156.11 changed in the bench binary:** new bench rows and helpers in
+  `render_loop_bench.rs`. Together with Criterion's baseline loading, that changes the
+  process state the earlier allocation-heavy `iter_batched` bench runs in.
+- **Conclusion:** a bench-harness artefact of the 156.11 bench binary under
+  comparison-mode runs, not a product regression.
+- **Rule for this row (maintainer, 2026-12-09):** from now on its gate figure comes from
+  alternated runs of the baseline and head binaries run directly (`CRITERION_HOME` set), not
+  from `cargo bench`'s comparison.
+
+**Attribution run (2026-12-09, 10:59).** Frame-profiling build of `25c07cc9`, `bgtab` layout
+(spinner in the hidden tab, the visible tab idle), 20 s, guard clean:
+
+- **Main thread:** 0.7 wakes/s, against about 3.3 per background update before (156.4). Fewer
+  than 120 frames ran, so no frame-profiling flush was logged: no frames for background
+  output.
+- **PTY threads:** reader and consumer at 9.9/s each, which is the output itself.
+- **Process user instructions:** 3.1 M over 20 s, against 80 M before.
+
+#### 156.14 — P8: per-rect swap damage
+
+- **Scope:**
+  - `freminal-windowing/src/frame_paint.rs`: the partial-present decision carries the rect
+    list alongside the box;
+  - `freminal-windowing/src/egui_integration.rs`: the swap call;
+  - `freminal-windowing/src/lib.rs`, only if `PresentRegion` must carry the list;
+  - tests.
+- **What:**
+  - Clearing, clipping and drawing still use the one bounding box.
+  - The swap reports the frame's rects unioned with the buffer-age history's rects, as a
+    list. This is correct because everything drawn inside the box but outside the rects is
+    unchanged.
+  - Use a named cap on the rect count; above it the swap reports the box.
+  - Rects are clamped to the surface and converted exactly as the box is today. Share the
+    function, do not copy it.
+- **Tests:**
+  - The swap list covers every rect of this frame and of the history.
+  - Above the cap the swap reports the box.
+  - A `Full` entry in the history reports the full surface.
+  - The existing partial-present tests stay green.
+  - The call-recording harness shows one `eglSwapBuffersWithDamage` with N rects.
+
+**Done.**
+
+- **What the compositor is told.** `EGL_KHR_swap_buffers_with_damage` defines the rects as
+  surface damage against the previous presented content, and they are a hint. The strict
+  need is this frame's own rects; the contract's set, this frame united with the buffer-age
+  history, is a safe over-report and is what is implemented. It never under-reports.
+- **Where the list lives.** `DamageHistory::swap_damage_rects` produces it, sharing
+  `previous_frames` with `redraw_region`, and `FramePresentation::Partial { region,
+  swap_rects }` carries it to the swap. The contract named the decision as the carrier; the
+  presentation is used instead because the pixel harness asserts on the decision's fields.
+- **Properties of the list.**
+  - The cap is `MAX_SWAP_DAMAGE_RECTS = 16`; above it the swap reports the box.
+  - Exact duplicates are folded.
+  - Rects are clamped to the surface, and a rect with no area is dropped. If nothing remains
+    the swap reports the box.
+  - A `Full` among the contributing frames reports the whole surface.
+- **Unchanged.** Clear, clip, draw and `PresentRegion` stay on the box.
+- **Tests.** 11 new, at the decision level: the call-recording harness wraps `glow`, which
+  does not include the EGL swap. The two mutation checks (recording before deriving, and
+  dropping the cap) both fail tests.
+- **The skill** `freminal-damage-model` section 5 now states that the swap may report a list
+  inside the box, with the never-under-report rule.
+- **Found:** 156.C13.
+
+**Gate capture (2026-12-09, quiet).** Against `before_156p2` everything is within 5% except
+three rows, each settled by alternated direct runs:
+
+| Row                                  | `cargo bench` comparison | Alternated direct runs                                          |
+| ------------------------------------ | ------------------------ | --------------------------------------------------------------- |
+| `render_terminal_text_bursty`        | +15%                     | baseline 448-455 µs, head 447-452 µs (rule from 156.13)         |
+| `shape_placeholder_line/typical_w80` | +8%                      | baseline 59-64 µs, head 59-69 µs: noise                         |
+| `hidden_sizing/steady/1x1`           | +6%                      | baseline 13.4-13.6 ns, 156.19 13.5-13.6 ns, head 13.98-14.05 ns |
+
+`hidden_sizing/steady/1x1` is +3-4.5% in alternated runs, inside the gate. It has drifted
+up about 4% over Phase 2 and is re-read at 156.15, which works on this path.
+
+#### 156.15 — P9a: 158.C8, hidden-tab sizing without per-frame allocation
+
+As recorded in 158.C8. **Benchmark:** `hidden_sizing` (`steady/16x4`) drops. The other IDs
+may move by at most 5%.
+
+**Done.** With scope widened to `panes/mod.rs` and `pane_grid.rs` (orchestrator decision,
+additive visitors):
+
+- **Visitors.**
+  - `PaneTree::try_for_each_layout` visits each leaf's pane and rect without allocating;
+    `PaneNode::layout` is now built on it.
+  - `pane_grid::try_for_each_pane_grid` yields each pane's id, pane and grid; it is shared
+    with `tab_pane_layout`. `tab_pane_grids` is now test-only.
+- **Steady check.** `HiddenSizing::nothing_to_retarget` returns early (`Keep`) only when the
+  state is `Targeted`, the geometry and cell size are unchanged, and the walked targets equal
+  the stored key in order and count.
+  - Grids are computed, not shortcut by pane id, because split ratios have no generation
+    counter.
+  - The steady frame allocates nothing: perf shows malloc and free at about 0.01%, against
+    4% before.
+- **Tests.** Differential tests against the slow path for each key input (7 geometry and cell
+  inputs, tab and pane changes, hidden ratio, zoom and font), visitor-equivalence tests, and
+  a frame-level ratio-change test. Mutations fail them.
+- **The implementer's alternated runs.**
+
+  | Benchmark        | Change |
+  | ---------------- | ------ |
+  | `steady/16x4`    | -24%   |
+  | `drag/16x4`      | -6%    |
+  | `active_grid/4`  | -3%    |
+  | `steady/1x1`     | flat   |
+  | `follow_reflows` | flat   |
+
+  `steady/1x1`'s remaining cost is the scheduler path in `hidden_resize.rs`.
+
+**Gate capture (2026-12-09).** Against `before_156p2`:
+
+- **`hidden_sizing`:** `steady/16x4` -25%, `drag/16x4` -6%, `active_grid/4` -1%,
+  `follow_reflows` +2%.
+- **`steady/1x1` +6%** in the Criterion run. Alternated against the baseline binary it is
+  13.92-14.04 ns against 13.40-13.74 ns (+2-4%): inside the gate, the same as at 156.14.
+- **`render_terminal_text_bursty`:** read as before from direct runs.
+- Everything else is within 5%.
+- CPU pressure read 2.51 at the start, from the bench build just before. It was 0.03 after,
+  at 96% idle.
+
+#### 156.16 — P9b: 158.C3, hidden panes with their own font zoom are pre-sized
+
+As recorded in 158.C3. The `FontManager` gains cell metrics for a font size other than the
+current one, with no atlas rebuild. **Test:** a hidden tab zoomed to another size has its real
+grid before first show. **Benchmarks:** `hidden_sizing` holds within 5%.
+
+**Done.**
+
+- **`FontManager::cell_size_at(size)`.** It calls the same `compute_cell_metrics` that
+  `set_font_size` does, with no atlas, glyph or shaping-cache work.
+  - It memoises up to 32 sizes, cleared by `rebuild` and by a pixels-per-point change.
+  - A test pins it against a fresh manager after `set_font_size` across 4 scale and
+    line-height combinations and 7 sizes.
+- **`CellSizes`.** It replaces `size_window_panes`' and `HiddenSizing::frame`'s cell-size
+  parameter: the active size, the scale, and a measuring closure.
+- **Zoomed hidden tabs are measured, not skipped.**
+  - A hidden tab whose active-pane font differs from the shown one gets a
+    `ZoomedTab { tab, cell_px }` in the stored key.
+  - Its grid, and the resize it is sent, use that tab's own cell size.
+  - The steady check compares it, and the steady path still allocates nothing.
+  - Putting the cell size on each target cost +10% on `steady/16x4`, so it is stored per tab.
+- **Call sites outside the listed scope:** the `widget.rs` wrapper, and the call sites in
+  `app_impl.rs`, `window_bench.rs` and `layout_ops.rs`.
+- **Tests.** 7 `FontManager` tests and 10 hidden-sizing tests. The headline is
+  `a_zoomed_hidden_tab_shown_for_the_first_time_is_not_resized`: after the switch, the live
+  pass finds the grid and cell size already sent. Five mutation checks fail 2-7 tests each.
+
+**Gate capture (2026-12-09, quiet: PSI 0.53, 97% idle).** Against `before_156p2`:
+
+- **`hidden_sizing`:** `steady/16x4` -24%, `drag/16x4` -4%, `active_grid/4` -4%,
+  `follow_reflows` +4%.
+- **`steady/1x1`:** +6% in the Criterion run, +3-4.6% alternated against the baseline binary
+  (13.85-13.99 ns against 13.32-13.59 ns): inside the gate.
+- **`render_terminal_text_bursty`:** +1% in `cargo bench`'s comparison mode. The 156.11
+  in-group artefact is gone with this commit's bench-binary change, which supports the
+  harness explanation.
+- Everything else is within 5%.
+
+#### 156.17 — Final matched comparison (quiet slot)
+
+Scope: no source change. A release build of the Phase 2 head, then:
+
+- the steady harness on this machine at 3 x 30 s, against the Phase 1 baseline from 156.6 and
+  against the peers;
+- the benchmark groups named in 156.6, against `before_156p2`;
+- the `pointer-screen` workload (physical motion, needs the maintainer).
+
+Recorded in the plan: per workload, CPU, wakes per update and frames per second. The laptop
+capture is optional, at the maintainer's choice. Needs the orchestrator's GO.
+
+**Addition (maintainer, 2026-12-09): per-phase frame-time breakdown.**
+
+- **Build and setting:** the `frame-profiling` feature, at 144 Hz.
+- **Scenarios:**
+  - btop;
+  - scrolling a large scrollback, by keyboard and, if the harness can drive it, by mouse
+    wheel;
+  - a spinner;
+  - typing;
+  - an output flood.
+- **What is reported:** median and p99 for each phase (snapshot load, shaping, vertex build,
+  egui pass, GL submit, swap) and for the total frame time.
+- **Flags:** any single frame or operation over 1 ms, with its phase.
+- **Scope:** recorded in the plan and not chased here. Anything slow goes to the maintainer
+  to schedule: this version, v0.13.2, or `FUTURE_PLANS.md` B.19 (the over-1 ms hitch hunt).
+- **Before the run:** check that the existing frame-profiling counters cover each phase as
+  named. Where they do not, add the counter in 156.17's preparation (feature-gated, no
+  default-build change) and say so.
+- **Windows:** it opens windows, so lan-mouse and 1Password must be stopped first, as for
+  every window run.
+
+**Preparation (2026-12-09, after the frame-times merge `80eeca66`).**
+
+- **Counters:** the merged `freminal::frame_times` line covers every requested phase:
+  - snapshot load (`snapshot_us`);
+  - shaping (`shaping_us`);
+  - vertex build (`vertex_us`);
+  - the egui pass (`egui_pass_us`, which contains those three);
+  - GL submit (`gl_submit_us`, with the terminal callback as `callback_us`);
+  - swap (`swap_us`);
+  - the total (`total_us`).
+
+  No counter needs adding.
+- **Builds:** `target/release-base/freminal` is the `before_156p2` tree (`7e2e1f8f`), and
+  `target/release-head/freminal` is `80eeca66`. The frame-times run builds the instrumented
+  head through the flake.
+- **156.C15 re-measure** (quiet, alternated, 3 rounds): `bounded_scattered_rows` is
+  185.5-189.0 ns at head against 177.6-187.5 ns at baseline, +1-4%, inside the gate.
+  **156.C15 is settled.**
+- **Run plan:** base, then head, each against WezTerm and Ghostty in the same session: steady
+  (3 x 30 s), the `flood` series and latency. Then the head frame-time breakdown at 144 Hz.
+  About 2 h 40 min, unattended. `pointer-screen` needs the maintainer's physical mouse and is
+  listed separately.
+
+**Early run (2026-12-09).** The maintainer needed the laptop numbers before 156.17. The
+instrumentation was built on `task-156/frame-times` (`563bb27e`):
+
+- **Per-frame line:** a `freminal::frame_times` line per frame, gated behind
+  `frame-profiling`, with `total`, `egui_pass` (containing `snapshot`, `shaping` and
+  `vertex`), `tessellate`, `gl_submit` (containing the terminal `callback`), `swap`, and
+  the present kind.
+- **Capture mode:** `capture-steady.sh --frame-times`, freminal only. Keyboard paging stands
+  in for the mouse wheel, which `wtype` cannot drive.
+
+Totals in ms, median / p99 / max. The desktop smoke is a 9950X with an RX 7900 XTX at 144 Hz,
+10 s per workload. The laptop is a Ryzen AI 7 PRO 360 with a Radeon 880M, on battery,
+power-saver, capped at 2.0 GHz, 60 Hz, 90 s per workload.
+
+| Workload                 | Desktop            | Laptop             | Laptop frames > 4 ms | Laptop frames > 6.94 ms |
+| ------------------------ | ------------------ | ------------------ | -------------------- | ----------------------- |
+| page-scroll-fast         | 0.07 / 0.41 / 0.50 | 0.56 / 2.25 / 3.79 | 0                    | 0                       |
+| throughput (`seq` flood) | 0.28 / 0.45 / 0.69 | 1.11 / 1.63 / 3.81 | 0                    | 0                       |
+| sustained-output-varying | 0.23 / 0.44 / 0.50 | 1.04 / 2.07 / 3.77 | 0                    | 0                       |
+| btop-default             | 0.74 / 1.25 / 1.25 | 2.67 / 5.14 / 5.16 | 14                   | 0                       |
+| typing                   | 0.06 / 0.36 / 0.67 | 0.57 / 2.15 / 8.63 | 1                    | 1                       |
+
+- **Most workloads keep a margin to 144 Hz** even on the throttled laptop. Their p99 totals
+  are 1.6-2.3 ms against a 6.94 ms budget, and only one frame exceeded 6.94 ms.
+- **The one exception (typing):** frame 68, early in the run, took 8.6 ms, of which `swap`
+  was 7.1 ms.
+- **btop is the hard case.** Its full redraws are dominated by cold shaping, up to 3.2 ms on
+  the laptop against 0.74 ms on the desktop. 14 frames exceeded 4 ms. See 156.C11.
+- **What `swap` measures.** The timer (`egui_integration.rs`, `swap_start` to
+  `swap_elapsed`) brackets `window.pre_present_notify()` and `eglSwapBuffers(WithDamage)`.
+  - The swap interval is `DontWait` (`gl_context.rs`), so EGL does not block on vblank.
+  - Two things inside the call still cost time. One is CPU driver work: the command-stream
+    flush, `dri_flush`, which was about 18% of samples in 156.3. The other is a wait inside
+    Mesa's Wayland EGL for a free buffer when the compositor still holds the others.
+  - It does not include waiting for the Wayland frame callback: winit withholds
+    `RedrawRequested` while a callback is outstanding, outside the timed span.
+  - So the laptop's 1-3 ms `swap` values, and the 7.1 ms outlier, are most likely
+    buffer-release waits at 60 Hz, not freminal's own work. They are not separated by this
+    instrumentation.
+
+**Results (2026-12-09, 13:23-16:03, unattended, desktop guards clean).** The `before_156p2`
+build (`7e2e1f8f`, "base") and head (`7888981a`, "head") were each run against WezTerm and
+Ghostty in the same session, at 144 Hz, 3 x 30 s, medians. The peer columns are from the head
+session. The peers moved within noise between the two sessions: the largest change was
+WezTerm `watch` at 1.04 to 1.22 ms/s.
+
+| Workload                 | CPU ms/s base | CPU ms/s head | CPU ms/s WezTerm | CPU ms/s Ghostty |
+| ------------------------ | ------------- | ------------- | ---------------- | ---------------- |
+| idle-steady              | 0.061         | 0.036         | 0.078            | 1.618            |
+| btop-default             | 1.831         | 1.751         | 2.347            | 2.670            |
+| htop                     | 1.338         | 1.124         | 1.346            | 2.299            |
+| watch                    | 1.629         | 1.354         | 1.221            | 1.936            |
+| status-line              | 1.722         | 1.372         | 0.791            | 2.434            |
+| spinner                  | 6.152         | 4.906         | 2.950            | 5.739            |
+| page-scroll-fast         | 12.948        | 11.282        | 17.305           | 16.396           |
+| sustained-output-varying | 19.730        | 17.932        | 31.857           | 31.429           |
+| throughput (`seq` flood) | 1796          | 1806          | 1663             | 1564             |
+
+| Workload                 | wakeups/s base | wakeups/s head | wakeups/s WezTerm | wakeups/s Ghostty |
+| ------------------------ | -------------- | -------------- | ----------------- | ----------------- |
+| idle-steady              | 2.2            | 0.7            | 2.3               | 31.8              |
+| btop-default             | 21.4           | 14.8           | 18.2              | 68.4              |
+| htop                     | 23.4           | 13.1           | 14.2              | 53.0              |
+| watch                    | 39.6           | 22.4           | 17.7              | 39.7              |
+| status-line              | 40.2           | 22.6           | 17.9              | 50.3              |
+| spinner                  | 195.3          | 110.3          | 81.6              | 174.4             |
+| page-scroll-fast         | 492.1          | 279.9          | 319.5             | 391.9             |
+| sustained-output-varying | 779.8          | 476.5          | 666.3             | 940.8             |
+| throughput (`seq` flood) | 90823          | 92562          | 65449             | 50352             |
+
+| Workload                 | frames/s base | frames/s head | CPU ms/frame base | CPU ms/frame head | CPU ms/frame WezTerm | CPU ms/frame Ghostty |
+| ------------------------ | ------------- | ------------- | ----------------- | ----------------- | -------------------- | -------------------- |
+| idle-steady              | 0             | 0             | -                 | -                 | -                    | 0.97                 |
+| btop-default             | 1.00          | 1.50          | 1.83              | 1.17              | 0.86                 | 0.71                 |
+| htop                     | 0.63          | 0.63          | 2.11              | 1.78              | 2.13                 | 0.91                 |
+| watch                    | 2.00          | 2.00          | 0.81              | 0.68              | 0.61                 | 0.97                 |
+| status-line              | 2.00          | 2.00          | 0.86              | 0.69              | 0.40                 | 0.87                 |
+| spinner                  | 10.23         | 9.93          | 0.60              | 0.49              | 0.30                 | 0.58                 |
+| page-scroll-fast         | 21.05         | 21.10         | 0.61              | 0.53              | 0.41                 | 0.70                 |
+| sustained-output-varying | 47.86         | 47.36         | 0.41              | 0.38              | 0.42                 | 0.65                 |
+| throughput (`seq` flood) | 61.1          | 143.8         | 29.4              | 12.6              | 11.5                 | 10.9                 |
+
+WezTerm presents about 2x the frames of the others on `page-scroll-fast` and
+`sustained-output-varying` (42.6 and 76.2 frames/s); everyone else is at 2-3.8 frames/s on
+btop, where freminal presents 1.5.
+
+- **Head against base:** CPU is lower on every steady workload, by 4-20% (btop -4%, htop
+  -16%, watch -17%, status-line -20%, spinner -20%, page-scroll -13%, sustained output -9%).
+  Wakeups fall by 31-68%. On the flood, CPU is flat (+0.5%) while frames go from 61 to
+  143.8/s, so CPU per frame falls from 29.4 to 12.6 ms.
+- **Head against the peers:** below Ghostty on every workload but the flood, and below
+  WezTerm on idle, btop, htop, page-scroll and sustained output. Above WezTerm on watch
+  (+11%), status-line (+73%), spinner (+66%) and the flood (+9%). Spinner wakes are 11.1 per
+  update against WezTerm's 8.2.
+- **Frame-count recheck (156.9):** `sustained-output-varying` presents 47.4 frames/s at head
+  against 47.9 at base, so no burst renders twice. btop's 1.0 to 1.5 frames/s is the cost
+  accepted with option 1.
+- **The flood gap is not from this task:** base is +10% against WezTerm in the base session
+  as well. The runner marks it "material, screen only: confirm before claiming". See
+  156.C16.
+
+Keystroke latency, median total (p90), in ms, 180 presses per terminal:
+
+| Build | freminal    | WezTerm     | Ghostty      |
+| ----- | ----------- | ----------- | ------------ |
+| base  | 2.42 (2.55) | 0.36 (0.45) | 7.26 (10.08) |
+| head  | 2.36 (2.54) | 0.34 (0.46) | 7.36 (10.24) |
+
+Unchanged. 2.17 ms of freminal's 2.36 ms is from the echo's arrival to the frame commit. That
+is not the 4 ms coalescing window: it is below the window, and the P1 build, which had no
+window, measured the same 2.12 ms (156.20). It is unattributed.
+
+**Frame-time breakdown (head, `frame-profiling` build, 144 Hz, 90 s per workload).** The
+budget is 6.94 ms. No frame in any workload exceeded 4 ms. Median / p99 in ms:
+
+| Workload                 | frames | snapshot      | shaping       | vertex        | egui pass     | GL submit     | swap          | total         |
+| ------------------------ | ------ | ------------- | ------------- | ------------- | ------------- | ------------- | ------------- | ------------- |
+| btop-default             | 136    | 0.000 / 0.000 | 0.131 / 0.925 | 0.117 / 0.168 | 0.440 / 1.157 | 0.074 / 0.118 | 0.141 / 0.208 | 0.752 / 1.369 |
+| page-scroll-fast         | 6853   | 0.000 / 0.000 | 0.000 / 0.082 | 0.000 / 0.007 | 0.054 / 0.178 | 0.000 / 0.021 | 0.000 / 0.173 | 0.057 / 0.382 |
+| spinner                  | 894    | 0.000 / 0.000 | 0.021 / 0.037 | 0.002 / 0.005 | 0.133 / 0.227 | 0.009 / 0.025 | 0.127 / 0.280 | 0.295 / 0.548 |
+| typing                   | 7841   | 0.000 / 0.000 | 0.000 / 0.034 | 0.000 / 0.003 | 0.040 / 0.175 | 0.000 / 0.018 | 0.000 / 0.161 | 0.058 / 0.351 |
+| throughput (`seq` flood) | 12938  | 0.000 / 0.000 | 0.057 / 0.093 | 0.004 / 0.007 | 0.148 / 0.254 | 0.009 / 0.022 | 0.087 / 0.169 | 0.265 / 0.467 |
+| sustained-output-varying | 4262   | 0.000 / 0.000 | 0.046 / 0.079 | 0.005 / 0.008 | 0.112 / 0.239 | 0.022 / 0.074 | 0.065 / 0.138 | 0.214 / 0.483 |
+
+`frames` counts every frame the handler ran, including the ones that presented nothing (4959
+on page-scroll, 5156 on typing), which is why those medians are near zero.
+
+**Over 1 ms (flagged, not chased; see 156.C17):**
+
+- **btop-default:** 25 of 136 frames had a total over 1 ms (max 1.451). `egui_pass` was over
+  1 ms in 6 frames. The dominant phase in every slow frame is shaping (0.79-0.98 ms), on the
+  full redraw btop asks for: the desktop face of 156.C11.
+- **spinner:** one frame of 894 took 1.519 ms, with shaping at 1.042 ms.
+- **throughput:** four frames of 12938 took over 1 ms: 2.083 ms (`egui_other` 1.895), 2.037
+  ms (`swap` 1.865), 2.030 ms (`gl_submit` 1.642, the terminal callback 1.636) and 1.142 ms
+  (`swap` 0.895).
+- **page-scroll-fast, typing, sustained-output-varying:** none.
+
+**Not run:** `pointer-screen` (skipped by maintainer ruling, 2026-12-09: his hands-on read
+stands) and the laptop capture (optional; the laptop frame times are above). The
+benchmark groups against `before_156p2` were gated at each subtask, and 156.C15 was settled in
+the preparation.
+
+**Done (2026-12-09).**
+
+#### 156.18 — Final review
+
+A `reviewer` pass over the whole branch diff against this section. Every finding is fixed or
+scheduled.
+
+**Done (2026-12-09).** Two reviewer passes:
+
+- **First pass, over the whole branch:**
+  - R1 (blocking) became 156.C18.
+  - R2 and R10 were fixed in the plan.
+  - R3 and R11 became 156.C19.
+  - R4-R6, R13 and R14 became 156.C20.
+  - R7-R9 and R12 became 156.C21.
+- **Second pass, over the fixes:** no blocking findings. Four should-fix and eight nits
+  became 156.C22.
+
+Every entry is fixed, and C18-C22 are each gated.
+
+### Cleanup entries (Task 156)
+
+- **156.C1 — `nix build .#freminal` fails in its check phase.** Surface: 156.2 (building the
+  package at `8ae33527` for the capture script). Impact: the flake package does not build on
+  `v0.13.1-conformance`. Twelve `freminal` lib tests, `gui::layout_ops::spawn_site_tests::*`
+  (9) and `gui::tab_spawning::spawn_site_tests::*` (3, added by 158.6), fail inside the nix
+  build sandbox (for example "StartupLayoutFirstPane: the leaf spawned") and pass under
+  `cargo test`. That breaks `nix build`, `nix profile install` and any packaging that runs
+  the check phase. Scope of fix: those test modules (most likely a real PTY or shell spawn the
+  sandbox refuses, like the three `echo_off_event_driven_tests` already skipped in
+  `checkFlags`), or `flake.nix` `checkFlags`. Approach: find what the sandbox refuses; make
+  the tests hermetic (the spawn recorder should not need a real PTY). Skip them in
+  `checkFlags` only if they are genuinely PTY tests. Verification: `nix build .#freminal`
+  succeeds, and the twelve tests still run under `cargo xtask test`. The capture script
+  sidesteps it by building with `doCheck = false`. Scheduled: the maintainer is fixing it on a
+  separate branch (decision 2026-12-07), not in Task 159. **Done** (`8945bc96`): the sandbox
+  HOME does not exist and portable-pty starts a cwd-less child in `$HOME`; the spawn and
+  echo_off tests now use cwd `/`, and the `checkFlags` skips are gone. The capture script keeps
+  `doCheck = false` (the tests are not what it measures).
+- **156.C2 — `FontManager`'s glyph cache is unbounded.** Surface: 156.3, while reviewing
+  136.C37.
+  - **Problem:** `glyph_cache: HashMap<(char, GlyphStyle), (FaceId, u16)>`
+    (`freminal/src/gui/font_manager.rs:460`) is cleared only on font changes
+    (`font_manager.rs:1078`, `1128`, `1178`). A program can print every codepoint in every
+    style, and the cache keeps every entry.
+  - **Impact:** memory grows with distinct (codepoint, style) pairs, which is terminal-controlled
+    (`freminal-trust-boundary`). It is bounded only by Unicode times styles: millions of
+    entries, tens of MB or more. It also amplifies any hash-collision attack until P6
+    lands.
+  - **Fix:** cap the cache with a named constant. Clear it, or evict, at the cap, with a
+    boundary test.
+  - **Verification:** a test that inserts past the cap and checks the size stays bounded, and
+    the shaping benchmarks unchanged.
+  - **Scheduled:** Task 156 Phase 2, with P6 (the same map).
+- **156.C3 — btop sometimes draws two frames per update.** Surface: the 156.6 baseline, where
+  btop ran at 1.87 frames/s against Phase 1's 1.0. Attribution (2026-12-08):
+  - **It is not Tasks 136 or 159.** In the harness's own frame pass (window floated to
+    31x124, `WAYLAND_DEBUG`), frame-profiling builds of `bbf29683` (before Task 136) and
+    `7e2e1f8f` (after both) each present exactly 30 frames in 30 s. The baseline's own
+    Nix binary, re-run twice the same way, also presents 30 and 30.
+  - **What the baseline recorded instead.** Its Wayland log shows two presented frames per
+    btop update, exactly 16 ms apart (`0.016 / 0.984 s` gaps). They switched back to one
+    frame per update for the last three updates.
+  - **btop writes once per update.** `strace` of btop at 124x31 shows one 104-byte write per
+    second (its clock). So the second frame is not a second chunk of output.
+  - **What the second frame is.** It is the 16 ms follow-up repaint that P1 removes. In that
+    run it presented, with damage, where it normally resolves to `FrameDamage::None`. What
+    damaged it is not yet identified. Intermittent damage on a frame with no new content
+    would be a bug in its own right.
+  - **The second frame repeats the first's damage.** In the baseline log, both frames report
+    the same damage: the clock row, `damage_buffer(15, 39, 1248, 22)`. So the follow-up
+    frame saw that row's damage again.
+  - **Not reproduced since.** Five later harness passes of 30-70 s each, frame-profiling and
+    Nix builds, gave one frame per update.
+
+  Scope of fix: wherever that damage comes from. Approach: reproduce with the frame-profiling
+  build under the harness (repeated btop frame passes); log the follow-up frame's damage
+  composition (pane rects against chrome signals); then fix the source. Removing the
+  follow-up in P1 must not hide this. A frame with no new content must not present, so after
+  P1 the same reproduction must show no second frame from any other trigger. Verification:
+  repeated runs present one frame per btop update. Scheduled: investigated alongside
+  156.7's attribution run, before 156.7 is committed.
+
+  **Resolved (2026-12-08): not a freminal bug.** btop writes from two threads. `strace -f`
+  of the live btop shows its main thread writing the clock (104 bytes) every second, and
+  every 2 s a second thread writing the data update (about 13 KB) 12-13 ms later. The
+  earlier `strace -p` followed only the main thread. Under the old fixed 16 ms deadline the
+  two writes normally land in one frame, but a frame sometimes starts between them, which
+  gives the two frames 16 ms apart seen in the baseline. Whatever the pacing, a frame that
+  shows new content is correct.
+- **156.C4 — freminal exits when the Wayland connection fails with ETOOMANYREFS.**
+  - **Surface:** 2026-12-08, 13:57 and 15:27. The maintainer's freminal died twice: "Io
+    error: Too many references: cannot splice (os error 109)", then "event loop exited with
+    error: Exit Failure: 1".
+  - **Cause:** user fred's SCM_RIGHTS fds in flight reached the per-user limit. The kernel
+    checks that limit against the sender's `RLIMIT_NOFILE` soft limit, which is 1024 for
+    desktop-launched apps. Two processes had stopped draining their sockets: lan-mouse, with
+    213 KB queued from Hyprland, and xdg-desktop-portal-hyprland, holding about 830 stale EIS
+    sockets from lan-mouse's input-capture reconnect storm. The harness's many `wtype` calls
+    fed both (156.C5).
+  - **Why it is fatal:** winit's Wayland loop exits with code 1 on any flush error (see
+    `winit` `wayland/event_loop/mod.rs`, the flush before each poll), and libwayland makes
+    the connection fatal after a failed send. There is no recovery in the process.
+  - **Ruling (maintainer, 2026-12-08):** freminal does **not** raise its `RLIMIT_NOFILE`. That
+    would paper over a broken system state; a healthy system never reaches the limit. The
+    proposed raise, and the spawn-path work to restore the limit for children, are dropped.
+  - **Fix:** when the event loop exits because a Wayland send failed with ETOOMANYREFS
+    (os error 109), freminal logs and reports a clear, actionable error that names the
+    condition. For example: "Wayland connection failed: too many file descriptors are in
+    flight for this user; another program is holding them (check for a client that has
+    stopped reading, such as an input-sharing tool)". Other errors are unchanged.
+    - **Classification:** winit reports a failed Wayland flush only as `ExitFailure(1)`, with
+      no errno. So after such an exit freminal probes the condition directly: it passes one fd
+      over a fresh socketpair with `SCM_RIGHTS`, using a safe API, and checks for
+      ETOOMANYREFS.
+  - **Verification:** a test of the classification (ETOOMANYREFS gives the actionable
+    message; any other outcome leaves the original error), and the existing error path
+    unchanged.
+  - **Scheduled:** Task 156 Phase 2, now; maintainer approved 2026-12-08.
+  - **Done:** `freminal/src/fd_passing_probe.rs` holds `FdPassOutcome` and the probe, which
+    uses nix's safe `socketpair` and `sendmsg` with `ScmRights` and needs no `unsafe`.
+    `main.rs` probes only when the windowing run fails with its event-loop error; `run.rs`
+    now keeps the typed error. Four tests.
+- **156.C5 — the harness can push the user's in-flight fds to the limit.**
+  - **Surface:** the same two episodes. Each `wtype` invocation creates a virtual keyboard
+    and uploads a keymap. That was about 540 per latency pass and about 600 per 30 s
+    `page-scroll-fast` window, against about 72 per steady pass.
+  - **Fix:**
+    - one `wtype` per window, batched with `-s` delays; page-scroll in batches of about 1 s,
+      with the focus guard between batches;
+    - an fd-headroom guard: the socketpair threshold test, against a named threshold, before
+      the run and before every window;
+    - a stuck-reader guard: `ss -xpn` against a named queue threshold, naming the process.
+  - **Verification:** tests with a fake `ss`, a stubbed probe and the batched argument lists.
+    The latency measurement still anchors on the press timestamps.
+  - **Scheduled:** now, before any further harness run; maintainer approved 2026-12-08.
+- **156.C8 — terminal-text PRIMARY selection is not implemented.**
+  - **Surface:** the maintainer's 156.19 checklist (laptop, Hyprland,
+    `DataControl(Offered)`). Selecting terminal text does not change `wl-paste --primary`.
+  - **Finding:** freminal sets no PRIMARY from a terminal selection. It does not consume
+    egui-winit's `Event::MiddleClickPaste`; the middle button goes to mouse reporting and the
+    pane's own handling (`terminal/input.rs`). This is true on both backends, so it is a
+    missing feature, not a regression.
+  - **Scope of a fix:**
+    - on selection settle, set PRIMARY (egui `OutputCommand::TextSelectionSettled` with the
+      selection text, or a direct clipboard call);
+    - on middle-click without mouse reporting, paste PRIMARY through the existing paste path,
+      with bracketed paste and the paste guard;
+    - a config option, since some users disable select-to-copy;
+    - tests and a `config_example.toml` entry (`freminal-config-options`).
+  - **Scheduled:** Task 161 (PRIMARY Selection, v0.13.2), which depends on Task 160.
+- **156.C9 — stale reason in a clipboard source comment.**
+  - **Surface:** the 156.19 PRIMARY correction (2026-12-09).
+  - **Problem:** `freminal-windowing/src/clipboard_backend.rs:112` says that data-control
+    without PRIMARY "would lose middle-click paste that smithay's primary-selection device
+    provides". Terminal PRIMARY was never implemented (156.C8, Task 161), so what smithay
+    keeps there is egui-winit's own PRIMARY support for chrome text fields.
+  - **Fix:** a one-line comment correction. Behaviour is unchanged.
+  - **Verification:** the reviewer checks the comment in 156.18.
+  - **Scheduled:** fixed before 156.18's final review, whether or not another subtask touches
+    `freminal-windowing`.
+  - **Done (2026-12-09):** the comment now names egui-winit's own PRIMARY support.
+- **156.C10 — `shape_visible` takes too many parameters.**
+  - **Surface:** 156.11. It now has 10 parameters, behind an existing
+    `#[allow(clippy::too_many_arguments)]`; `freminal-extend-or-extract` applies.
+  - **Fix:** bundle its inputs into one named struct. Keep the call sites (the widget,
+    `headless.rs`, tests, benches) mechanical. Remove the `allow`.
+  - **Verification:** no `too_many_arguments` allow on `shape_visible`; tests and benchmarks
+    unchanged.
+  - **Scheduled:** within Task 156, before 156.18.
+  - **Done (2026-12-09):** `shape_visible(&VisibleContent, &mut FontManager, cell_width,
+    LigatureShaping)`. `VisibleContent` lives in the new `gui/shaping/visible_content.rs` and
+    holds the read-only window data: chars, widths, tags, clusters, `term_width`,
+    `line_widths` and `row_keys`. The `allow` is gone. Two `too_many_lines` trips were fixed
+    by extraction: `headless.rs` `shape_synthetic_grid`, and the test helper
+    `assert_runs_match`. No behaviour change.
+  - **Gate (quiet, PSI 0.44):** every render-loop row is within 5% of the previous figures
+    (`cache_hit` -85%, `identical_redraw` -94%, `scroll_by_one_line` -32%,
+    `partial_dirty` -35%, the rest -5% to -1%). The `hidden_sizing` rows match 156.16.
+- **156.C11 — cold full-redraw shaping on slow CPUs.**
+  - **Surface:** the laptop frame-times run (2026-12-09). On btop's full redraws, shaping
+    takes up to 3.2 ms per full screen at 2.0 GHz, against 0.74 ms on the desktop. That puts
+    btop's p99 frame at 5.1 ms, 14 frames over the 4 ms target, and none over 6.94 ms.
+  - **Why P5 does not help:** 156.11 made unchanged lines free. btop rewrites most lines on
+    each refresh, so they miss the line cache and go through the run cache and face
+    resolution.
+  - **Possible approaches, not decided:**
+    - a finer-grained run cache;
+    - caching per style run across rows;
+    - moving shaping off the GUI thread for rows not yet visible.
+  - **Scheduled:** Task 162 (Full-Redraw Shaping Cost, v0.13.2).
+- **156.C12 — the tab-bar lock icon is not part of the chrome damage sample.**
+  - **Surface:** the 156.13 review (2026-12-09).
+  - **Problem:** `TabBarSample` (`chrome_damage.rs`, about line 360) does not include the
+    per-tab password lock (`echo_off`). A frame whose only change is a lock appearing or
+    disappearing can resolve to `FrameDamage::None` and not present it. This is true before
+    and after 156.13.
+  - **Fix:** add each tab's lock state to `TabBarSample` so a change is chrome damage
+    (`freminal-damage-model`: a bounded tab-bar change, not a global one).
+  - **Verification:** a test that toggling a tab's `echo_off` changes the sample and yields
+    chrome damage; the existing chrome-damage tests stay green.
+  - **Scheduled:** within Task 156, before 156.18.
+  - **Done (2026-12-09).**
+    - **Sample:** `TabBarSample::tab_locks: Vec<EchoState>`, filled through
+      `TabBarSample::lock_of(tab, PasswordIndicator)`, the single definition the tab bar now
+      also draws from (`menu.rs`). It is `Normal`, without reading the atomic, when
+      `password_indicator` is off.
+    - **Damage:** a lock change folds into `tab_title_changed`, a bounded tab-bar label
+      change, not a global one.
+    - **Tests:** 5 new, covering the sample, the diff, any-tab staging, the indicator off,
+      and the frame that draws the lock presenting. Three mutations fail them.
+    - **Gate breach and fix.** The commit read `stage_chrome_steady_frame` at +34%
+      (31.7 → 42 ns), which was real added work.
+      - The follow-up resolves each tab's active pane once (`Tab::display_name_for`) and
+        folds the bell dot and lock into one `TabBadges` slot per tab. The atomic is not read
+        with the indicator off.
+      - Alternated runs: 30.2-31.3 ns against 42.7-43.2 ns before, with the baseline at
+        31.7 ns.
+      - `#[inline]` on `badges_of` was needed: without it the `pointer_gate_*` rows read +5.3%
+        with no shared code path, which is layout, the same family as 156.C15.
+      - The three mutations were re-run on the restructured code and are all caught.
+    - **Gate (quiet, PSI 0.61):** every row within 5% of `before_156p2`.
+      `stage_chrome_steady_frame` is -3.9%, `bounded_scattered_rows` +0.0% (see 156.C15),
+      and the `pointer_gate_*` rows are -1.2% and -0.6%.
+- **156.C13 — a `Full` history entry with an unrepresentable size is dropped from the
+  redraw box.**
+  - **Surface:** the 156.14 review (2026-12-09).
+  - **Problem:** `damage_bbox` (`frame_paint.rs`) returns `None` when a `Full` entry's
+    surface size cannot be represented as `i32`, and the buffer-age union then silently
+    skips it. The redraw box would then be narrower than a stale back buffer needs.
+  - **Impact:** unreachable for real surfaces, but it fails open.
+  - **Fix:** make an unrepresentable `Full` contribution force a full redraw, failing closed,
+    in both `redraw_region` and `swap_damage_rects`.
+  - **Verification:** a unit test with an oversized surface size.
+  - **Scheduled:** within Task 156, before 156.18.
+  - **Done (2026-12-09).**
+    - **The fix:** `DamageHistory::redraw_region` returns `None`, the existing full-redraw
+      fallback, when a previous `Full` entry's whole-surface rect cannot be built. Partial
+      entries and a bad size alone behave as before.
+    - **`swap_damage_rects` needed no code change:** `clamped_swap_rects` already fails
+      closed on the surface rect, and its box comes from the fixed `redraw_region`.
+    - **Tests:** 4 new on an oversized surface. Both mutations fail them; the swap test was
+      widened so that the second mutation is caught.
+    - **Gate (quiet, PSI 0.59):** every render-loop and `hidden_sizing` row is within 5% of
+      `before_156p2`.
+- **156.C14 — hidden-tab sizing still does scheduler work in a window with no hidden panes.**
+  - **Surface:** the 156.14-156.16 gates. `hidden_sizing/steady/1x1` (one tab, no hidden
+    pane) is +3-4.6% against `before_156p2` in alternated runs (13.85-14.05 ns against
+    13.32-13.74 ns), creeping across Phase 2 and close to the gate.
+  - **Why it was not fixed earlier:** the maintainer asked 156.15 for an early return in that
+    case. 156.15 made the empty walk free, but `HiddenSizing::frame` still runs its recency
+    bookkeeping and the scheduler's `promote` and `poll` (`hidden_resize.rs`) every frame.
+    That is the remaining ~13.8 ns, so no early return was added.
+  - **Fix:** when the window has no hidden pane, no work in flight and nothing queued,
+    `frame` returns before the recency, scheduler and layout steps. It must not drop a
+    pending completion when the last hidden tab closes.
+  - **Verification:**
+    - a test that a single-tab window skips the hidden-sizing work entirely, observed
+      through the scheduler or recency state, or a seam;
+    - a test that work in flight when the last hidden tab closes still completes;
+    - `steady/1x1` gated with alternated runs against the baseline binary.
+  - **Scheduled:** its own small subtask right after 156.C10, before 156.C12 and 156.C13.
+  - **Done (2026-12-09).**
+    - **The skip:** `HiddenSizing::frame` returns at once when `tab_count() == 1` and
+      `HiddenResizeScheduler::is_idle()`. Only panes of non-active tabs are hidden, so one
+      tab means no hidden pane.
+    - **Reset on the skip path:** `forget_targets` resets the stored layout, so a tab opened
+      later is sized from scratch.
+    - **Last hidden tab closing with work tracked:** the scheduler is not idle, so the full
+      path runs until the work is released.
+    - **Test edit outside the stated scope:** `layout_ops.rs`
+      `a_runtime_layout_load_resets_the_windows_hidden_sizing` now uses a two-tab window,
+      because the one-tab recording it asserted is skipped by design.
+    - **Tests:** 6 new, and four mutations fail them.
+    - **Alternated against 156.C10:** `steady/1x1` 13.9 ns down to 3.58 ns (-74%); the
+      multi-tab IDs are unchanged within noise.
+    - **Gate against `before_156p2` (quiet):** `steady/1x1` -73%, `steady/16x4` -23%,
+      `drag` -5%, the rest within 2%. `damage_decision/bounded_scattered_rows` breached; see
+      156.C15.
+- **156.C15 — `damage_decision/bounded_scattered_rows` +17-23% after 156.C14, from code layout.**
+  - **Surface:** the 156.C14 gate (2026-12-09).
+  - **Measurement:** alternated runs, after the quiet check, of bench binaries built at each
+    commit:
+
+    | Binary                  | Time       |
+    | ----------------------- | ---------- |
+    | baseline `7e2e1f8f`     | 179-186 ns |
+    | 156.15, 156.16, 156.C10 | 181-193 ns |
+    | 156.C14 (`df59cbfd`)    | 209-225 ns |
+
+    The step is at 156.C14.
+  - **156.C14 does not touch the damage code.** It changes `hidden_sizing.rs`,
+    `hidden_resize.rs` and a `layout_ops.rs` test; `build_bounded_damage` (`widget.rs`) is
+    unchanged.
+  - **`perf stat`, equal 6 s runs, 156.C10 against 156.C14:**
+
+    | Counter              | 156.C10 | 156.C14 |
+    | -------------------- | ------- | ------- |
+    | cycles               | 33.6 G  | 33.9 G  |
+    | instructions retired | 175 G   | 151 G   |
+    | branch misses        | 39 M    | 84 M    |
+    | L1 icache misses     | 12.5 M  | 232 M   |
+
+    The same work retires fewer instructions per cycle because of instruction-cache and
+    branch-predictor aliasing. That is code layout in the `freminal` crate, not added work.
+  - **Absolute cost:** about 30 ns per frame on a 4-pane scattered-rows damage decision.
+  - **Approach (decision needed):**
+    - (a) accept it as layout noise, re-measured at 156.17;
+    - (b) try to stabilise the layout of the damage hot path, for example
+      `#[inline(never)]` on `build_bounded_damage`'s helpers or keeping the hot functions
+      together, measured on both the gate and a rebuilt neighbour;
+    - (c) investigate further.
+  - **Scheduled (maintainer ruling, 2026-12-09):** re-measure at 156.17, alternated against
+    the baseline binary. If it is still over 5% there, try stabilising the layout, or
+    attribute it further, before 156.18. It is not carried into the release.
+- **156.C7 — `cargo deny` advisories against `serde_json` 1.0.154.**
+  - **Surface:** the 156.19 verification (2026-12-09). `cargo deny check advisories` reports
+    RUSTSEC-2026-0649, -0650 and -0659 against `serde_json` 1.0.154.
+  - **Cause:** these are new upstream advisories. `Cargo.lock` at HEAD carries the same
+    version, so they are not caused by this task.
+  - **Impact:** the required `cargo deny` CI job fails until `serde_json` is bumped.
+  - **Fix:** bump `serde_json` to a fixed version.
+  - **Verification:** `cargo deny check` is clean.
+  - **Scheduled:** the v0.13.1 release sequence, item 2 (dependency bump). It is the
+    orchestrator's to move earlier if CI on `v0.13.1-conformance` needs it.
+- **156.C6 — shaping cache-hit benchmarks regressed with 156.C4.**
+  - **Surface:** the 156.9 gate capture (2026-12-09). From `0edb275f` to `8a8b38b5`,
+    `shaping_ligatures/shape_visible_cache_hit` went from about 3.3 to 3.65 µs (+8-10%) and
+    `shaping_crossframe/shape_visible_identical_redraw` from about 8.0 to 9.3 µs (+15%).
+  - **Cause:** 156.C4 changed no shaping code. It added the `fd_passing_probe` module and
+    nix's `socket` and `uio` features to the `freminal` crate. The likely cause is code
+    layout or codegen in the hot loop; this loop has been layout-sensitive before.
+  - **Impact:** a gate breach (over 5%) on the cache-hit path, which 156.11 (P5) rewrites.
+  - **Approach:** confirm the cause by building 156.C4 without the probe module, then
+    without the nix features. If it is layout alone, re-measure after 156.11, whose change
+    removes most of that loop's work. Otherwise move the probe out of the hot crate's
+    codegen unit, for example into `freminal-windowing` or a cold `#[inline(never)]` path.
+  - **Verification:** both benchmarks within 5% of `before_156p2`, or beaten by 156.11.
+  - **Recurrence:** at 156.19, `cache_hit` was again +4-8% (alternated runs) with no shaping
+    change; at 156.10 it had been back at baseline. This is consistent with code layout, set
+    by unrelated crate changes.
+  - **Settled (2026-12-09, 156.11 gate):** `shape_visible_cache_hit` is -85% and
+    `shape_visible_identical_redraw` -94% against `before_156p2`, far inside 5%. The old path,
+    measured by the hash-only rows, is at baseline (3.37 and 8.81 µs). No further
+    investigation is needed.
+  - **Scheduled (maintainer ruling, 2026-12-09):** re-measure after 156.11 (P5). If P5's
+    gate does not bring both benchmarks back within 5% of `before_156p2` (alternated runs),
+    investigate the cause as in the approach above before Phase 2 ends. It is not carried
+    into the release.
+- **156.C16 — the `seq` flood costs 9% more CPU than WezTerm and 15% more than Ghostty.**
+  - **Surface:** 156.17 (2026-12-09).
+  - **Measurement:** freminal 1806 ms/s at head and 1796 at base, against WezTerm 1663 and
+    1638 and Ghostty 1564 and 1556 in the same sessions. All three present about 144
+    frames/s at head. The runner marks the WezTerm gap material, but only as a screen: its
+    `confirm` pass has not been run.
+  - **Cause:** not from this task, because base has the same gap. Task 125 recorded freminal
+    at or below both peers on every matched workload, so it is either new since Task 125 or
+    workload-specific. Not attributed.
+  - **Impact:** about 0.14-0.24 of a core more than the peers during a sustained flood.
+    Nothing user-visible at 144 Hz.
+  - **Fix:** run `run-matrix.sh confirm` on `throughput`, then attribute with `perf` (PTY
+    thread parsing, buffer writes, or snapshot publication) and bisect against Task 125's
+    merge if it is new.
+  - **Verification:** the confirm pass and the steady `throughput` row against both peers.
+  - **Scheduled (maintainer ruling, 2026-12-09):** Task 163, "Output-flood CPU against the
+    peers", in v0.13.2.
+- **156.C17 — frames over 1 ms in the 156.17 breakdown.**
+  - **Surface:** 156.17 (2026-12-09), desktop at 144 Hz.
+  - **Cases:**
+    - btop's full redraws, 25 of 136 frames, up to 1.45 ms, dominated by shaping. This is
+      156.C11 (Task 162) seen on the desktop.
+    - one spinner frame at 1.52 ms (shaping 1.04 ms);
+    - four flood frames at 1.1-2.1 ms, each in a different phase (`egui_other`, `swap`,
+      `gl_submit`).
+  - **Impact:** none of them threatens the 6.94 ms budget: no frame exceeded 4 ms.
+  - **Fix:** for btop, Task 162. For the isolated spikes, find out whether they recur in
+    one phase, with the per-frame CSVs and a longer run.
+  - **Verification:** a repeat of the breakdown shows no frame over 1 ms outside btop's full
+    redraw.
+  - **Scheduled (maintainer ruling, 2026-12-09):** btop goes to Task 162 (v0.13.2) with
+    156.C11. The isolated spinner and flood spikes go to `FUTURE_PLANS.md` B.19 (the over-1 ms
+    hitch hunt).
+- **156.C18 — a hidden pane's publish can be lost when its tab becomes visible (review R1,
+  blocking).**
+  - **Surface:** the 156.18 review.
+  - **Cause:** the race has two halves:
+    - `post_event` (`pty.rs`) reads the pane's visibility before it publishes the snapshot;
+    - the GUI marks the active tab's panes `Shown` only at the end of `update()`
+      (`pane_visibility::sync`).
+  - **How it is lost:** the PTY thread reads `Hidden`, a frame loads the old snapshot, and
+    the new one lands afterwards with no wake. The plainest path is `process_dead_panes`
+    closing the active tab at the top of `update()`.
+  - **Impact:** a missed repaint. The pane shows stale content until its next output or
+    input.
+  - **Fix:**
+    - publish first, then read visibility;
+    - the GUI stores `Shown` before any pane snapshot is loaded, by running `sync` after
+      anything that changes the active tab and before the pane loop, as well as at the end;
+    - both sides use `SeqCst`, a store-then-load handshake on two variables;
+    - `sync` reports a Hidden to Shown change, which requests a follow-up frame;
+    - the module doc is corrected.
+  - **Verification:** a regression test, plus `cargo xtask test` and clippy.
+  - **Done (`7584c8db`).** `publish_then_resolve_wake` stores the snapshot before the
+    visibility read. `sync_and_owe_follow_up` runs at four points: after the first
+    `process_dead_panes`, before the pane loop, at the end of `update()`, and in the
+    frameless pass. It requests a follow-up frame when it reveals a pane. Both sides of the
+    cell are `SeqCst`. Seven tests, three of them confirmed by mutation.
+    - **Gate (quiet):** every render-loop and `hidden_sizing` row is within 5% of
+      `before_156p2`.
+    - **Borderline row:** `hidden_sizing/follow_reflows/steady/16x4` read +4.97%. Alternated
+      runs read 859-863 ns at baseline against 859-868 ns at head, so it is noise.
+- **156.C19 — the fd-passing probe's tests depend on the host (review R3, R11).**
+  - **Tests:** `probe_on_a_healthy_system_delivers_the_descriptor` fails on a host at the
+    in-flight limit, and the errno classification is untested.
+  - **Error name:** the probe hangs off `Error::EventLoopCreation`, which also carries
+    run-time exits.
+  - **Fix:**
+    - extract the classification as a pure function and test its three outcomes;
+    - the live test asserts only "not `Failed`";
+    - comment the match in `main.rs`.
+  - **Scheduled:** this task, before the final report.
+  - **Done (f49dacb4).** `classify_send` is a pure `const fn` with three tests, the live
+    test accepts `Delivered` or `TooManyInFlight`, and `main.rs` explains the match.
+- **156.C20 — review nits in the Rust changes (R4, R5, R6, R13, R14).**
+  - **R4:** the glyph-cache memory figure: 65 536 entries need 131 072 buckets, about 4 MiB.
+  - **R5:** a refresh-rate change on the same monitor is picked up only at the next
+    geometry event. Document it.
+  - **R6:** the clipboard probe's abandoned thread can keep its Wayland connection. State it
+    in the `probe_within` doc.
+  - **R13:** the idle tick does not count snapshot builds while the view is scrolled back as
+    reads of scrollback. The cost is bounded by the window height. Document it.
+  - **R14:** a new bench `as f32` under an `allow`. Use `conv2`.
+  - **Scheduled:** this task, before the final report.
+  - **Done (`5418cfec`).**
+    - R4, R5, R6 and R13 are documented at `GLYPH_CACHE_CAP`, `sync_pty_frame_interval`,
+      `probe_within` and `process_backend`, and `IdleTickArming`.
+    - The 156.12 done note's figure is corrected.
+    - R14 uses `conv2::ConvUtil::approx_as` with no `allow`.
+    - **Gate (quiet, at `5418cfec`, covering C19 and C20):** every render-loop and
+      `hidden_sizing` row is within 5% of `before_156p2`.
+- **156.C21 — review findings in the parity harness (R7, R8, R9, R12).**
+  - **R7:** `desktop_guard.py` accepts `--max 0` and `--max-queue 0`; require at least 1.
+  - **R8:** the stuck-reader message must say that a socket with no visible owner can only
+    be passed by raising `PARITY_MAX_STUCK_QUEUE_BYTES`.
+  - **R9:** the fd-headroom check also cannot see a process with `CAP_SYS_RESOURCE`. Say so.
+  - **R12:** `capture-steady.sh` must forward SIGTERM to the runner, or kill its process
+    group, before `finalize` runs the after-run quiet check.
+  - **Scheduled:** this task, before the final report.
+  - **Done (`8a087738`).**
+    - **R7:** `--max` and `--max-queue` below 1 are usage errors.
+    - **R8:** an ownerless queue's refusal names `PARITY_MAX_STUCK_QUEUE_BYTES` as the only
+      way past.
+    - **R9:** fd headroom warns and skips for root and for `CAP_SYS_RESOURCE` (bit 24 of
+      `CapEff`).
+    - **R12:** the runner runs as a background job the script `wait`s for. Bash defers traps
+      during a foreground pipeline, so TERM had done nothing until the matrix finished.
+      `stop_runner` TERMs it, and the inhibitor's children, before `finalize` measures.
+      Ctrl-C is forwarded as TERM.
+    - **Tests:** 11 in `test_desktop_guard.py` and 2 in `test_unattended.py`. The 2 fail
+      against the pre-change script.
+    - `PROFILING.md` is updated.
+- **156.C22 — second-pass review findings on the C18-C21 fixes.**
+  - **Surface:** the 156.18 re-review of `1fa25c4c..8a087738`. No finding is blocking.
+  - **Should-fix:**
+    - **Ctrl-C test:** the new test in `test_unattended.py` times out when the test runner
+      starts with SIGINT ignored, because bash cannot trap a signal ignored at entry.
+      Restore `SIG_DFL` in the child.
+    - **`stop_runner` check:** `run-matrix.sh` runs through `/usr/bin/env bash`, so `comm`
+      is `bash` and the `comm` check never matches. The `pkill` of the children always
+      fires, and it must: it interrupts the foreground `sleep` that holds the runner's TERM
+      trap. Make that deliberate and documented. Give the test fixture an env-style shebang
+      and a long foreground sleep, so the real path is tested.
+    - **CAP_SYS_ADMIN:** the kernel's in-flight check (`too_many_unix_fds`) also exempts
+      `CAP_SYS_ADMIN` (bit 21). Test both bits, and update the docstring and `PROFILING.md`.
+    - **Untested syncs:** removing the `update()` syncs fails no test. Move
+      `process_dead_panes` and the sync into one helper, called from `update()` and the
+      frameless pass, so the existing test pins both. Record the other two sites as an
+      accepted gap, since no harness runs `update()`.
+  - **Nits:**
+    - **Force-close doc:** the force-close `close_tab` runs after the pre-loop sync. That is
+      safe, because the layout was already taken and the end-of-frame sync covers it.
+      Document it in the `pane_visibility` doc.
+    - **Echo bookkeeping:** a publish the build upgraded skips the `last_echo` update, which
+      costs at most one spurious wake. Document it.
+    - **arc-swap ordering:** cite arc-swap's documented ordering guarantee, and scope the
+      per-operation `SeqCst` claim to 1.9.x.
+    - **Test clock:** the `a_wake_upgraded_by_the_publish_survives_a_hidden_pane` clock
+      comment is wrong. Build the initial snapshot before `CSI ? 2026 h`.
+    - **Line length:** an over-long comment line in `font_manager.rs`.
+    - **X11 refusal text:** an ownerless X11 queue's refusal contradicts itself. Drop
+      `X11_ALLOWANCE` when no owner is visible.
+    - **Plan hashes:** C20 and C21 named "this commit". Fixed with this entry.
+    - **Repo-root runs (pre-existing):** `test_frame_times.py` and
+      `test_frame_times_capture.py` fail with `ModuleNotFoundError` when run from the repo
+      root, as their docstrings say to. Make the imports independent of the working
+      directory.
+  - **Scheduled:** this task, before the final report.
+  - **Done (`e6b547e0`).**
+    - **Ctrl-C test:** it restores `SIG_DFL` for SIGINT in the child. It passes with SIGINT
+      ignored and in 8 parallel runs.
+    - **`stop_runner`:** it TERMs the runner, then `pkill -P` its children. Behind the idle
+      inhibitor (unattended) it does that one level down. That case was found in lead
+      review: the runner's own foreground `sleep` had held its trap for up to a sample.
+      - `pkill -TERM -P` turned out to match nothing with this procps, so it is plain
+        `pkill -P`.
+      - The fixtures use an env shebang and `sleep 300`.
+      - The new unattended test times out against the previous `stop_runner`.
+    - **CAP_SYS_ADMIN:** bit 21 is exempt too, with a test.
+    - **Shared helper:** `close_dead_panes_and_record_visibility` is shared by `update()` and
+      the frameless pass; removing its sync fails the existing test.
+    - **Accepted gap:** the pre-loop and end-of-frame syncs inside `update()` stay untested,
+      because no harness runs `update()`.
+    - **Nits:** all fixed.
+    - **Gate (quiet):** every render-loop and `hidden_sizing` row is within 5% of
+      `before_156p2`.
 
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 
@@ -12528,25 +14442,25 @@ Same benches as 159.0 on the branch; the `freminal-row-addressing` skill text an
 quiet-checked), then an interleaved base (`529b14cd`, `git archive`, own target dir) / head
 (`68b287fe`) re-measure, two passes, base and head alternating:
 
-| Benchmark | Before | After | Change |
-| --- | --- | --- | --- |
-| `bench_build_snapshot/build_snapshot_80x24_clean` | 105.0 ns | 113.2 ns | +7.9% / +8.2% |
-| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_clean` | 105.1 ns | 113.1 ns | +7.7% / +9.5% |
-| `bench_build_snapshot_command_blocks/clean/0` | 106.5 ns | 116.2 ns | +9.1% / +6.7% |
-| `bench_build_snapshot_command_blocks/clean/500` | 149.7 ns | 156.5 ns | +4.6% / +6.6% |
-| `bench_build_snapshot_command_blocks/clean/10000` | 770.5 ns | 795.3 ns | +3.2% / +7.1% |
-| `bench_build_snapshot_images/clean/0` | 107.3 ns | 116.6 ns | +8.7% / +5.2% |
-| `bench_build_snapshot_images/clean/8` | 210.8 ns | 219.6 ns | +4.2% / +4.5% |
-| `bench_build_snapshot_images/clean/64` | 582.6 ns | 582.5 ns | 0.0% / +0.3% |
-| `buffer_resize/shrink_height/20` | 1.944 ms | 1.889 ms | −2.8% / −1.9% |
-| `buffer_resize/reflow_width_emoji_zwj_flags/40` | 2.435 ms | 2.439 ms | +0.2% / 0.0% |
-| other `buffer_resize` IDs | | | −3.0% to +3.6% |
-| dirty / partial-dirty `bench_build_snapshot*` | | | −5.3% to +3.5% (saved baseline) |
-| `render_terminal_text_snapshot`, `_arcswap` | | | not significant (saved baseline) |
-| `damage_decision` (12 IDs) | | | −2.1% to +5.0% / +2.7% (`drain_window_commands_steady`) |
-| `hidden_sizing` steady / drag / active_grid | | | +4.4% / +0.5% at most |
-| `reflow_full_depth` (9 IDs) | | | −5.6% to +7.3%, no ID over 5% in both passes |
-| `hidden_sizing/follow_reflows/steady/16x4` (new) | — | 864.7 ns | 64 panes, 13.5 ns each |
+| Benchmark                                                            | Before   | After    | Change                                                  |
+| -------------------------------------------------------------------- | -------- | -------- | ------------------------------------------------------- |
+| `bench_build_snapshot/build_snapshot_80x24_clean`                    | 105.0 ns | 113.2 ns | +7.9% / +8.2%                                           |
+| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_clean` | 105.1 ns | 113.1 ns | +7.7% / +9.5%                                           |
+| `bench_build_snapshot_command_blocks/clean/0`                        | 106.5 ns | 116.2 ns | +9.1% / +6.7%                                           |
+| `bench_build_snapshot_command_blocks/clean/500`                      | 149.7 ns | 156.5 ns | +4.6% / +6.6%                                           |
+| `bench_build_snapshot_command_blocks/clean/10000`                    | 770.5 ns | 795.3 ns | +3.2% / +7.1%                                           |
+| `bench_build_snapshot_images/clean/0`                                | 107.3 ns | 116.6 ns | +8.7% / +5.2%                                           |
+| `bench_build_snapshot_images/clean/8`                                | 210.8 ns | 219.6 ns | +4.2% / +4.5%                                           |
+| `bench_build_snapshot_images/clean/64`                               | 582.6 ns | 582.5 ns | 0.0% / +0.3%                                            |
+| `buffer_resize/shrink_height/20`                                     | 1.944 ms | 1.889 ms | −2.8% / −1.9%                                           |
+| `buffer_resize/reflow_width_emoji_zwj_flags/40`                      | 2.435 ms | 2.439 ms | +0.2% / 0.0%                                            |
+| other `buffer_resize` IDs                                            |          |          | −3.0% to +3.6%                                          |
+| dirty / partial-dirty `bench_build_snapshot*`                        |          |          | −5.3% to +3.5% (saved baseline)                         |
+| `render_terminal_text_snapshot`, `_arcswap`                          |          |          | not significant (saved baseline)                        |
+| `damage_decision` (12 IDs)                                           |          |          | −2.1% to +5.0% / +2.7% (`drain_window_commands_steady`) |
+| `hidden_sizing` steady / drag / active_grid                          |          |          | +4.4% / +0.5% at most                                   |
+| `reflow_full_depth` (9 IDs)                                          |          |          | −5.6% to +7.3%, no ID over 5% in both passes            |
+| `hidden_sizing/follow_reflows/steady/16x4` (new)                     | —        | 864.7 ns | 64 panes, 13.5 ns each                                  |
 
 - The two `buffer_resize` rows over 5% against the morning's saved baseline do not reproduce
   interleaved against a base build: drift, not this branch.

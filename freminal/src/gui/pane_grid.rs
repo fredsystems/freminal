@@ -15,11 +15,13 @@
 //! Everything here is a pure function over
 //! [`freminal_common::geometry::Rect`].
 
+use std::ops::ControlFlow;
+
 use conv2::ConvUtil;
 use freminal_common::geometry::{Rect, point};
 use tracing::error;
 
-use super::panes::PaneId;
+use super::panes::{Pane, PaneId};
 use super::tabs::Tab;
 
 /// Width, in logical pixels, of the border drawn between adjacent panes.
@@ -63,6 +65,40 @@ pub(super) struct TabPaneLayout {
     pub(super) multiplicity: PaneMultiplicity,
 }
 
+/// The border width and multiplicity of `tab`'s layout: the part of a
+/// [`TabPaneLayout`] that does not need the pane rectangles.
+fn tab_layout_shape(tab: &Tab) -> (f32, PaneMultiplicity) {
+    let multiplicity = PaneMultiplicity::from_count(tab.pane_tree.pane_count().unwrap_or(1));
+    let border_width = match (tab.zoomed_pane, multiplicity) {
+        (Some(_), _) | (None, PaneMultiplicity::Single) => 0.0,
+        (None, PaneMultiplicity::Multiple) => PANE_BORDER_WIDTH,
+    };
+    (border_width, multiplicity)
+}
+
+/// Call `visit` with each visible pane of `tab` and its rectangle inside
+/// `central_rect`, in layout order, stopping at the first
+/// [`ControlFlow::Break`], whose value is returned.
+///
+/// A zoomed pane is visited alone, covering `central_rect`. An empty tree (a
+/// bug elsewhere) visits nothing. Nothing is allocated.
+///
+/// Each visit carries the pane itself so a caller that needs it does not
+/// search the tree again. It is `None` only when the tab's zoom names a pane
+/// the tree no longer holds, which the layout reports all the same.
+fn try_for_each_pane_rect<B>(
+    tab: &Tab,
+    central_rect: Rect,
+    mut visit: impl FnMut(PaneId, Option<&Pane>, Rect) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    if let Some(zoomed_id) = tab.zoomed_pane {
+        return visit(zoomed_id, tab.pane_tree.find(zoomed_id), central_rect);
+    }
+    tab.pane_tree
+        .try_for_each_layout(central_rect, |pane, rect| visit(pane.id, Some(pane), rect))
+        .unwrap_or(ControlFlow::Continue(()))
+}
+
 /// Lay out `tab`'s visible panes inside `central_rect`.
 ///
 /// A zoomed pane fills `central_rect` alone with no border. Otherwise the
@@ -70,22 +106,15 @@ pub(super) struct TabPaneLayout {
 /// [`PANE_BORDER_WIDTH`] border when there is more than one of them. An empty
 /// tree (a bug elsewhere) yields no panes.
 pub(super) fn tab_pane_layout(tab: &Tab, central_rect: Rect) -> TabPaneLayout {
-    let multiplicity = PaneMultiplicity::from_count(tab.pane_tree.pane_count().unwrap_or(1));
-
-    if let Some(zoomed_id) = tab.zoomed_pane {
-        return TabPaneLayout {
-            panes: vec![(zoomed_id, central_rect)],
-            border_width: 0.0,
-            multiplicity,
-        };
-    }
-
-    let border_width = match multiplicity {
-        PaneMultiplicity::Single => 0.0,
-        PaneMultiplicity::Multiple => PANE_BORDER_WIDTH,
-    };
+    let (border_width, multiplicity) = tab_layout_shape(tab);
+    let mut panes = Vec::with_capacity(tab.pane_tree.pane_count().unwrap_or(1));
+    // The visitor never breaks, so the walk always completes.
+    let _ = try_for_each_pane_rect(tab, central_rect, |id, _, rect| {
+        panes.push((id, rect));
+        ControlFlow::<()>::Continue(())
+    });
     TabPaneLayout {
-        panes: tab.pane_tree.layout(central_rect).unwrap_or_default(),
+        panes,
         border_width,
         multiplicity,
     }
@@ -186,27 +215,43 @@ pub(super) fn pane_grid(content_rect: Rect, metrics: &PaneGridMetrics) -> PaneGr
     PaneGrid { cols, rows }
 }
 
+/// Call `visit` with the character grid of every visible pane of `tab` laid
+/// out in `central_rect`, in layout order, stopping at the first
+/// [`ControlFlow::Break`], whose value is returned.
+///
+/// [`tab_pane_grids`] is built on this, so a caller that only compares the
+/// grids (one that runs every frame and usually finds them unchanged) sees
+/// exactly the ones it would have collected, without allocating.
+///
+/// Each visit carries the pane too (see [`try_for_each_pane_rect`]).
+pub(super) fn try_for_each_pane_grid<B>(
+    tab: &Tab,
+    central_rect: Rect,
+    metrics: &PaneGridMetrics,
+    mut visit: impl FnMut(PaneId, Option<&Pane>, PaneGrid) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    let (border_width, multiplicity) = tab_layout_shape(tab);
+    try_for_each_pane_rect(tab, central_rect, |id, pane, pane_rect| {
+        let content_rect = pane_content_rect(pane_rect, central_rect, multiplicity, border_width);
+        visit(id, pane, pane_grid(content_rect, metrics))
+    })
+}
+
 /// The character grid of every visible pane of `tab` laid out in
 /// `central_rect`, in layout order.
+#[cfg(test)]
 pub(super) fn tab_pane_grids(
     tab: &Tab,
     central_rect: Rect,
     metrics: &PaneGridMetrics,
 ) -> Vec<(PaneId, PaneGrid)> {
-    let layout = tab_pane_layout(tab, central_rect);
-    layout
-        .panes
-        .into_iter()
-        .map(|(id, pane_rect)| {
-            let content_rect = pane_content_rect(
-                pane_rect,
-                central_rect,
-                layout.multiplicity,
-                layout.border_width,
-            );
-            (id, pane_grid(content_rect, metrics))
-        })
-        .collect()
+    let mut grids = Vec::new();
+    // The visitor never breaks, so the walk always completes.
+    let _ = try_for_each_pane_grid(tab, central_rect, metrics, |id, _, grid| {
+        grids.push((id, grid));
+        ControlFlow::<()>::Continue(())
+    });
+    grids
 }
 
 #[cfg(test)]
@@ -529,5 +574,67 @@ mod tests {
         let grids = tab_pane_grids(&tab, rect(0.0, 0.0, 800.0, 600.0), &METRICS);
 
         assert_eq!(grids, vec![(right, PaneGrid { cols: 80, rows: 30 })]);
+    }
+    #[test]
+    fn the_grid_visitor_stops_at_the_first_break_and_returns_its_value() {
+        let mut ids = PaneIdGenerator::new(0);
+        let (tab, left, right) = side_by_side_tab(&mut ids);
+        let central = rect(0.0, 0.0, 800.0, 600.0);
+
+        let mut visited = Vec::new();
+        let flow = try_for_each_pane_grid(&tab, central, &METRICS, |id, _, _| {
+            visited.push(id);
+            ControlFlow::Break(id)
+        });
+        assert_eq!(flow, ControlFlow::Break(left));
+        assert_eq!(visited, vec![left], "the second pane was not visited");
+
+        let mut all = Vec::new();
+        let flow = try_for_each_pane_grid(&tab, central, &METRICS, |id, _, grid| {
+            all.push((id, grid));
+            ControlFlow::<()>::Continue(())
+        });
+        assert_eq!(flow, ControlFlow::Continue(()));
+        assert_eq!(
+            all.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![left, right]
+        );
+    }
+
+    #[test]
+    fn the_grid_visitor_agrees_with_the_collected_layout_for_split_zoomed_and_single_tabs() {
+        let central = rect(0.0, 0.0, 805.0, 600.0);
+        let metrics = PaneGridMetrics {
+            gutter_inset_logical: 15.0,
+            ..METRICS
+        };
+        let mut ids = PaneIdGenerator::new(0);
+        let (split, _, right) = side_by_side_tab(&mut ids);
+        let mut zoomed = side_by_side_tab(&mut ids).0;
+        zoomed.zoomed_pane = Some(right);
+        let (single, _) = single_pane_tab(&mut ids);
+
+        for tab in [&split, &zoomed, &single] {
+            let layout = tab_pane_layout(tab, central);
+            let expected: Vec<(PaneId, PaneGrid)> = layout
+                .panes
+                .iter()
+                .map(|(id, pane_rect)| {
+                    let content = pane_content_rect(
+                        *pane_rect,
+                        central,
+                        layout.multiplicity,
+                        layout.border_width,
+                    );
+                    (*id, pane_grid(content, &metrics))
+                })
+                .collect();
+            let mut visited = Vec::new();
+            let _ = try_for_each_pane_grid(tab, central, &metrics, |id, _, grid| {
+                visited.push((id, grid));
+                ControlFlow::<()>::Continue(())
+            });
+            assert_eq!(visited, expected);
+        }
     }
 }

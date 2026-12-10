@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHasher;
 
-use conv2::ConvUtil;
+use conv2::{ConvUtil, ValueFrom};
 
 use freminal_common::buffer_states::{
     cluster_table::ClusterLookup,
@@ -31,11 +31,16 @@ use super::font_manager::{FaceId, FontManager, GlyphStyle};
 use super::ligature_shaping::LigatureShaping;
 
 mod placement;
+mod row_keys;
+mod visible_content;
 
 use placement::{
     GlyphScratch, GlyphTemplate, ShaperOutput, TemplateGlyph, build_shaped_glyphs,
     build_shaped_run_from_template, build_tofu_glyphs,
 };
+use row_keys::LineKey;
+pub use row_keys::VisibleRowKeys;
+pub use visible_content::VisibleContent;
 
 // ---------------------------------------------------------------------------
 //  Public types
@@ -143,9 +148,11 @@ pub struct ShapedLine {
 
 /// Per-line shaping cache.
 ///
-/// Stores `(content_hash, Arc<ShapedLine>)` per row index.  On each snapshot,
-/// only re-shape rows whose content hash changed.  Cache hits return an `Arc`
-/// clone (refcount bump) instead of a deep clone.
+/// Stores a `CachedLine` (content key, content hash and the shaped line) per
+/// row index.  On each snapshot, only re-shape rows whose content changed.  A
+/// row is recognised as unchanged by its content key when the caller supplies
+/// one, and by its content hash otherwise.  Cache hits return an `Arc` clone
+/// (refcount bump) instead of a deep clone.
 ///
 /// A second, content-addressed cache
 /// (`RunCache`) sits alongside the line cache. The line cache is keyed by line
@@ -156,8 +163,8 @@ pub struct ShapedLine {
 /// `(face_id, ligatures, run text)` instead, so it can still hit across that
 /// shift.
 pub struct ShapingCache {
-    /// Per-line cache: `(hash, shaped_line)`.
-    entries: Vec<Option<(u64, Arc<ShapedLine>)>>,
+    /// Per-line cache, one slot per line of the previous call.
+    entries: Vec<Option<CachedLine>>,
     /// Cumulative hit/miss tally across every
     /// [`Self::shape_visible`] call since the last [`Self::reset_stats`].
     stats: ShapingCacheStats,
@@ -166,6 +173,22 @@ pub struct ShapingCache {
     /// Buffers the glyph placement of a run-cache miss fills and clears,
     /// kept between runs so a miss does not allocate them again.
     glyph_scratch: GlyphScratch,
+}
+
+/// One line of the line cache: the shaped line and the two ways of
+/// recognising that a later line has the same content.
+struct CachedLine {
+    /// The content key the line was shaped under, when its caller supplied one.
+    ///
+    /// A later line with the same key has the same content and reuses
+    /// `shaped` without hashing its characters. A `None` key, or one that does
+    /// not match, leaves the decision to `hash`.
+    key: Option<LineKey>,
+    /// Hash of the line's characters, widths, tags and line width. The
+    /// authority whenever `key` does not decide.
+    hash: u64,
+    /// The shaped line.
+    shaped: Arc<ShapedLine>,
 }
 
 /// Content-addressed key for [`RunCache`].
@@ -258,6 +281,9 @@ impl RunCache {
 pub struct ShapingCacheStats {
     /// Lines served by an `Arc` refcount bump.
     pub hits: u64,
+    /// Of [`Self::hits`], the lines recognised by their content key, without
+    /// hashing their characters.
+    pub keyed_hits: u64,
     /// Lines re-segmented and re-shaped through harfrust.
     pub misses: u64,
     /// Runs served from `RunCache` (current or previous
@@ -368,6 +394,7 @@ impl ShapingCache {
     pub const fn reset_stats(&mut self) {
         self.stats = ShapingCacheStats {
             hits: 0,
+            keyed_hits: 0,
             misses: 0,
             run_hits: 0,
             run_misses: 0,
@@ -376,33 +403,55 @@ impl ShapingCache {
 
     /// Shape all visible lines, using cached results where possible.
     ///
-    /// `visible_chars`, `visible_widths` and `visible_tags` come directly
-    /// from the `TerminalSnapshot`; `visible_widths` is the column span of
-    /// each `visible_chars` entry and must be the same length.  The function
-    /// splits them into per-line segments, hashes each line, and only
-    /// re-shapes lines whose hash changed.
+    /// `content` is the visible window of a `TerminalSnapshot`: its
+    /// `chars`, `widths` and `tags` come directly from the snapshot, and
+    /// `widths` is the column span of each `chars` entry and must be the same
+    /// length.  The function splits them into per-line segments and only
+    /// re-shapes lines whose content changed.
+    ///
+    /// A line's cached run is found two ways. When `content.row_keys` gives
+    /// the line a key and that key equals the one stored with the cached run,
+    /// the run is reused without looking at the line's characters, so a hit
+    /// costs per line rather than per character. Otherwise the line is
+    /// hashed, and the hash decides: a key mismatch never forces a re-shape
+    /// and never prevents one. A line without a key (past the end of the
+    /// keys, or any line of [`VisibleRowKeys::none`]) is always found by
+    /// hashing.
+    ///
+    /// A key identifies content only for the font, size, ligature setting and
+    /// width the cached run was shaped with. The cache must be
+    /// [cleared](Self::clear) when any of them changes, exactly as it must
+    /// be for hash lookups.
+    ///
+    /// `font_manager` is the only argument the call mutates besides the
+    /// cache, which is why it is not part of the read-only `content`.
     ///
     /// Returns a `Vec<Arc<ShapedLine>>` with one entry per visible line.
     /// Cache hits are cheap `Arc` refcount bumps — no deep clone.
-    // `visible_line_widths` must accompany per-line data for correct shaping;
-    // bundling it into a struct would just wrap an existing slice parameter.
-    #[allow(clippy::too_many_arguments)]
-    pub fn shape_visible(
+    pub fn shape_visible<C: ClusterLookup>(
         &mut self,
-        visible_chars: &[TChar],
-        visible_widths: &[u8],
-        visible_tags: &[FormatTag],
-        clusters: &impl ClusterLookup,
-        term_width: usize,
+        content: &VisibleContent<'_, C>,
         font_manager: &mut FontManager,
         cell_width: f32,
         ligatures: LigatureShaping,
-        visible_line_widths: &[LineWidth],
     ) -> Vec<Arc<ShapedLine>> {
+        // Every line keyed and unchanged: nothing to split, hash or shape.
+        if let Some(reused) = self.reuse_all_keyed(content.row_keys) {
+            return reused;
+        }
+
         // The cache holds one entry per line of the previous call, which is
         // the right size whenever the screen height has not changed.
-        let lines = split_into_lines(visible_chars, visible_widths, self.entries.len());
+        let lines = split_into_lines(content.chars, content.widths, self.entries.len());
         let line_count = lines.len();
+
+        // Keys that do not line up with the lines belong to some other
+        // window; trusting one could reuse the wrong line, so none is used.
+        let row_keys = if content.row_keys.len() == line_count {
+            content.row_keys
+        } else {
+            VisibleRowKeys::none()
+        };
 
         // Resize cache to match line count.
         self.entries.resize_with(line_count, || None);
@@ -423,59 +472,86 @@ impl ShapingCache {
         let mut run_cache_rotated = false;
 
         for (line_idx, &(line_chars, line_widths)) in lines.iter().enumerate() {
-            let lw = visible_line_widths
+            let lw = content
+                .line_widths
                 .get(line_idx)
                 .copied()
                 .unwrap_or_default();
+            let key = row_keys.key(line_idx);
 
-            // Include line_width in hash so cache invalidates when DECDWL/DECDHL changes.
-            let mut line_hash = hash_line(
-                line_chars,
-                line_widths,
-                visible_tags,
-                clusters,
-                global_offset,
-            );
-            {
-                let mut h = FxHasher::default();
-                line_hash.hash(&mut h);
-                std::mem::discriminant(&lw).hash(&mut h);
-                line_hash = h.finish();
-            }
+            let keyed_hit = key.and_then(|key| {
+                self.entries
+                    .get(line_idx)
+                    .and_then(|e| e.as_ref())
+                    .filter(|cached| cached.key == Some(key))
+                    .map(|cached| Arc::clone(&cached.shaped))
+            });
 
-            let shaped = if let Some((_h, shaped_line)) = self
-                .entries
-                .get(line_idx)
-                .and_then(|e| e.as_ref())
-                .filter(|(h, _)| *h == line_hash)
-            {
-                // Cache hit — reuse via Arc refcount bump.
+            let shaped = if let Some(shaped_line) = keyed_hit {
+                // The key says the content is the one already shaped, so the
+                // characters are not hashed.
                 self.stats.hits = self.stats.hits.saturating_add(1);
-                Arc::clone(shaped_line)
+                self.stats.keyed_hits = self.stats.keyed_hits.saturating_add(1);
+                shaped_line
             } else {
-                // Cache miss — segment and shape.
-                self.stats.misses = self.stats.misses.saturating_add(1);
-                if !run_cache_rotated {
-                    self.run_cache.rotate();
-                    run_cache_rotated = true;
-                }
-                let runs = segment_line(
+                // Include line_width in hash so cache invalidates when DECDWL/DECDHL changes.
+                let mut line_hash = hash_line(
                     line_chars,
                     line_widths,
-                    visible_tags,
-                    clusters,
+                    content.tags,
+                    content.clusters,
                     global_offset,
-                    term_width,
-                    font_manager,
                 );
-                let shaped_runs =
-                    self.shape_runs_via_run_cache(&runs, font_manager, cell_width, ligatures);
-                let shaped_line = Arc::new(ShapedLine {
-                    runs: shaped_runs,
-                    line_width: lw,
-                });
-                self.entries[line_idx] = Some((line_hash, Arc::clone(&shaped_line)));
-                shaped_line
+                {
+                    let mut h = FxHasher::default();
+                    line_hash.hash(&mut h);
+                    std::mem::discriminant(&lw).hash(&mut h);
+                    line_hash = h.finish();
+                }
+
+                if let Some(cached) = self
+                    .entries
+                    .get_mut(line_idx)
+                    .and_then(|e| e.as_mut())
+                    .filter(|cached| cached.hash == line_hash)
+                {
+                    // Cache hit — reuse via Arc refcount bump. The content is
+                    // the cached content, so the line's key (if it has one)
+                    // now names it.
+                    self.stats.hits = self.stats.hits.saturating_add(1);
+                    if key.is_some() {
+                        cached.key = key;
+                    }
+                    Arc::clone(&cached.shaped)
+                } else {
+                    // Cache miss — segment and shape.
+                    self.stats.misses = self.stats.misses.saturating_add(1);
+                    if !run_cache_rotated {
+                        self.run_cache.rotate();
+                        run_cache_rotated = true;
+                    }
+                    let runs = segment_line(
+                        line_chars,
+                        line_widths,
+                        content.tags,
+                        content.clusters,
+                        global_offset,
+                        content.term_width,
+                        font_manager,
+                    );
+                    let shaped_runs =
+                        self.shape_runs_via_run_cache(&runs, font_manager, cell_width, ligatures);
+                    let shaped_line = Arc::new(ShapedLine {
+                        runs: shaped_runs,
+                        line_width: lw,
+                    });
+                    self.entries[line_idx] = Some(CachedLine {
+                        key,
+                        hash: line_hash,
+                        shaped: Arc::clone(&shaped_line),
+                    });
+                    shaped_line
+                }
             };
 
             result.push(shaped);
@@ -485,6 +561,41 @@ impl ShapingCache {
         }
 
         result
+    }
+
+    /// The previous call's lines, when `row_keys` is exactly the set of keys
+    /// they were shaped under, and `None` otherwise.
+    ///
+    /// The all-hit case of [`Self::shape_visible`] (a redraw that changed
+    /// nothing), answered from the keys alone: no line is split, hashed or
+    /// shaped. Counts every line as a keyed hit, as the line-by-line path
+    /// would.
+    ///
+    /// Returns `None` for an empty `row_keys`, since an unkeyed call is
+    /// answered by hashing and an empty window still has one (empty) line.
+    fn reuse_all_keyed(&mut self, row_keys: VisibleRowKeys<'_>) -> Option<Vec<Arc<ShapedLine>>> {
+        let count = row_keys.len();
+        if count == 0 || count != self.entries.len() {
+            return None;
+        }
+        let all_match = self.entries.iter().enumerate().all(|(line_idx, entry)| {
+            entry
+                .as_ref()
+                .is_some_and(|cached| cached.key.is_some() && cached.key == row_keys.key(line_idx))
+        });
+        if !all_match {
+            return None;
+        }
+        let lines = self
+            .entries
+            .iter()
+            .flatten()
+            .map(|cached| Arc::clone(&cached.shaped))
+            .collect();
+        let reused = u64::value_from(count).unwrap_or(u64::MAX);
+        self.stats.hits = self.stats.hits.saturating_add(reused);
+        self.stats.keyed_hits = self.stats.keyed_hits.saturating_add(reused);
+        Some(lines)
     }
 
     /// Shape `runs` (all belonging to one line-cache-missed line), consulting
@@ -1420,15 +1531,18 @@ mod tests {
         let widths: Vec<u8> = vec![1, 0, 2, 1];
         let tags = vec![make_tag(0, 3), make_bold_tag(3, 4)];
         let lines = cache.shape_visible(
-            &chars,
-            &widths,
-            &tags,
-            &ClusterTableView::default(),
-            80,
+            &VisibleContent {
+                chars: &chars,
+                widths: &widths,
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             &mut fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
         );
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1].runs.len(), 2);
@@ -1444,15 +1558,18 @@ mod tests {
         let tags = vec![make_tag(0, 2)];
         for widths in [[1u8, 1], [2, 1]] {
             let _ = cache.shape_visible(
-                &chars,
-                &widths,
-                &tags,
-                &ClusterTableView::default(),
-                80,
+                &VisibleContent {
+                    chars: &chars,
+                    widths: &widths,
+                    tags: &tags,
+                    clusters: &ClusterTableView::default(),
+                    term_width: 80,
+                    line_widths: &[],
+                    row_keys: VisibleRowKeys::none(),
+                },
                 &mut fm,
                 cell_w,
                 LigatureShaping::Disabled,
-                &[],
             );
         }
         assert_eq!(cache.stats().misses, 2, "a width change must re-shape");
@@ -1671,29 +1788,35 @@ mod tests {
 
         // First call — cache miss.
         let r1 = cache.shape_visible(
-            &chars,
-            &natural_widths(&chars),
-            &tags,
-            &ClusterTableView::default(),
-            80,
+            &VisibleContent {
+                chars: &chars,
+                widths: &natural_widths(&chars),
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             &mut fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
         );
         assert_eq!(r1.len(), 1);
 
         // Second call with identical input — cache hit.
         let r2 = cache.shape_visible(
-            &chars,
-            &natural_widths(&chars),
-            &tags,
-            &ClusterTableView::default(),
-            80,
+            &VisibleContent {
+                chars: &chars,
+                widths: &natural_widths(&chars),
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             &mut fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
         );
         assert_eq!(r2.len(), 1);
 
@@ -1712,29 +1835,35 @@ mod tests {
         let tags = vec![make_tag(0, 10)];
 
         let _ = cache.shape_visible(
-            &chars1,
-            &natural_widths(&chars1),
-            &tags,
-            &ClusterTableView::default(),
-            80,
+            &VisibleContent {
+                chars: &chars1,
+                widths: &natural_widths(&chars1),
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             &mut fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
         );
 
         // Change content.
         let chars2 = vec![TChar::Ascii(b'Y')];
         let r2 = cache.shape_visible(
-            &chars2,
-            &natural_widths(&chars2),
-            &tags,
-            &ClusterTableView::default(),
-            80,
+            &VisibleContent {
+                chars: &chars2,
+                widths: &natural_widths(&chars2),
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             &mut fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
         );
 
         // Should still produce valid output (cache miss, re-shaped).
@@ -3254,15 +3383,18 @@ mod tests {
             let chars = vec![TChar::Ascii(b'a'), middle, TChar::Ascii(b'b')];
             let mut cache = ShapingCache::new();
             let lines = cache.shape_visible(
-                &chars,
-                &widths,
-                &tags,
-                table,
-                80,
+                &VisibleContent {
+                    chars: &chars,
+                    widths: &widths,
+                    tags: &tags,
+                    clusters: table,
+                    term_width: 80,
+                    line_widths: &[],
+                    row_keys: VisibleRowKeys::none(),
+                },
                 fm,
                 cell_w,
                 LigatureShaping::Disabled,
-                &[],
             );
             lines[0]
                 .runs
@@ -3704,7 +3836,7 @@ mod tests {
 /// "Damage Model" / "Shaping: run-level cache".
 #[cfg(test)]
 mod shaping_cache_hit_rate {
-    use super::{FormatTag, ShapingCache, ShapingCacheStats};
+    use super::{FormatTag, ShapingCache, ShapingCacheStats, VisibleContent, VisibleRowKeys};
     use crate::gui::font_manager::FontManager;
     use crate::gui::ligature_shaping::LigatureShaping;
     use crate::gui::test_support::natural_widths;
@@ -3749,15 +3881,18 @@ mod shaping_cache_hit_rate {
         #[allow(clippy::cast_precision_loss)]
         let cell_w = fm.cell_width() as f32;
         let _ = cache.shape_visible(
-            chars,
-            &natural_widths(chars),
-            &tags,
-            &ClusterTableView::default(),
-            width,
+            &VisibleContent {
+                chars,
+                widths: &natural_widths(chars),
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: width,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
         );
         cache.stats()
     }
@@ -3970,15 +4105,18 @@ mod cell_cluster_shaping {
         let cell_w = cell_px(fm);
         let mut cache = ShapingCache::new();
         let mut lines = cache.shape_visible(
-            chars,
-            widths,
-            &one_tag(),
-            table,
-            80,
+            &VisibleContent {
+                chars,
+                widths,
+                tags: &one_tag(),
+                clusters: table,
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
             fm,
             cell_w,
             LigatureShaping::Disabled,
-            &[],
         );
         assert_eq!(lines.len(), 1);
         lines.remove(0)
@@ -4376,15 +4514,18 @@ mod cell_cluster_shaping {
         let mut shape = |cell: &str| {
             let chars = vec![TChar::from_cluster(cell, &mut ClusterTable::new())];
             cache.shape_visible(
-                &chars,
-                &[1],
-                &one_tag(),
-                &table,
-                80,
+                &VisibleContent {
+                    chars: &chars,
+                    widths: &[1],
+                    tags: &one_tag(),
+                    clusters: &table,
+                    term_width: 80,
+                    line_widths: &[],
+                    row_keys: VisibleRowKeys::none(),
+                },
                 &mut fm,
                 cell_w,
                 LigatureShaping::Disabled,
-                &[],
             )
         };
         let first = shape("e\u{0301}");
@@ -4419,5 +4560,235 @@ mod cell_cluster_shaping {
         assert_eq!(cache.stats().run_misses, 2, "two keys, two shapes");
         assert_eq!(a.glyphs.iter().map(|g| g.cell_width).sum::<usize>(), 1);
         assert_eq!(b.glyphs.iter().map(|g| g.cell_width).sum::<usize>(), 2);
+    }
+}
+
+/// The line cache's two ways of recognising an unchanged line: by the content
+/// key its caller gave it, and by hashing its characters.
+#[cfg(test)]
+mod keyed_lookup {
+    use super::{ShapingCache, VisibleContent, VisibleRowKeys};
+    use crate::gui::font_manager::FontManager;
+    use crate::gui::ligature_shaping::LigatureShaping;
+    use crate::gui::test_support::{natural_widths, test_font_manager};
+    use freminal_common::buffer_states::cluster_table::ClusterTableView;
+    use freminal_common::buffer_states::format_tag::FormatTag;
+    use freminal_common::buffer_states::row_number::RowNumber;
+    use freminal_common::buffer_states::tchar::TChar;
+
+    /// `rows` as the newline-separated characters `shape_visible` takes.
+    fn screen(rows: &[&str]) -> Vec<TChar> {
+        let mut out = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            if i > 0 {
+                out.push(TChar::NewLine);
+            }
+            out.extend(row.bytes().map(TChar::Ascii));
+        }
+        out
+    }
+
+    fn shape(
+        cache: &mut ShapingCache,
+        fm: &mut FontManager,
+        chars: &[TChar],
+        keys: VisibleRowKeys<'_>,
+    ) -> Vec<std::sync::Arc<super::ShapedLine>> {
+        let tags = [FormatTag {
+            start: 0,
+            end: chars.len(),
+            ..FormatTag::default()
+        }];
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        cache.shape_visible(
+            &VisibleContent {
+                chars,
+                widths: &natural_widths(chars),
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: keys,
+            },
+            fm,
+            cell_w,
+            LigatureShaping::Disabled,
+        )
+    }
+
+    const ROWS: [&str; 3] = ["alpha", "bravo", "charlie"];
+
+    /// A line whose key matches is reused without looking at its characters:
+    /// handed different characters under the same keys, the cache returns the
+    /// line it already holds. That is the whole saving, and why a key must
+    /// never be reused for other content.
+    #[test]
+    fn a_matching_key_reuses_the_line_without_hashing_it() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let epochs = [1, 2, 3];
+        let keys = VisibleRowKeys::new(RowNumber::new(10), &epochs);
+        let original = screen(&ROWS);
+        shape(&mut cache, &mut fm, &original, keys);
+        let before = cache.stats();
+
+        let other = screen(&["xxxxx", "yyyyy", "zzzzzzz"]);
+        let lines = shape(&mut cache, &mut fm, &other, keys);
+        let after = cache.stats();
+        assert_eq!(after.keyed_hits - before.keyed_hits, 3);
+        assert_eq!(after.misses, before.misses, "nothing was re-shaped");
+        // The glyphs are the original text's: alpha has five columns.
+        let columns: Vec<usize> = lines
+            .iter()
+            .map(|l| {
+                l.runs
+                    .iter()
+                    .flat_map(|r| r.glyphs.iter())
+                    .map(|g| g.cell_width)
+                    .sum()
+            })
+            .collect();
+        assert_eq!(columns, vec![5, 5, 7]);
+    }
+
+    /// A line whose key changed is decided by its hash, both ways: unchanged
+    /// content is a hit that adopts the new key, changed content re-shapes.
+    #[test]
+    fn a_changed_key_is_decided_by_the_content_hash() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let old = [1, 2, 3];
+        let chars = screen(&ROWS);
+        shape(
+            &mut cache,
+            &mut fm,
+            &chars,
+            VisibleRowKeys::new(RowNumber::new(0), &old),
+        );
+        cache.reset_stats();
+
+        // Same content, new keys: three hash hits, no keyed hit.
+        let renumbered = [7, 8, 9];
+        shape(
+            &mut cache,
+            &mut fm,
+            &chars,
+            VisibleRowKeys::new(RowNumber::new(0), &renumbered),
+        );
+        let stats = cache.stats();
+        assert_eq!((stats.hits, stats.keyed_hits, stats.misses), (3, 0, 0));
+
+        // The new keys now name the content: a keyed hit.
+        shape(
+            &mut cache,
+            &mut fm,
+            &chars,
+            VisibleRowKeys::new(RowNumber::new(0), &renumbered),
+        );
+        assert_eq!(cache.stats().keyed_hits, 3);
+
+        // New keys and changed content on the middle row: it re-shapes, the
+        // others hash-hit.
+        cache.reset_stats();
+        let changed = screen(&["alpha", "BRAVO", "charlie"]);
+        let again = [11, 12, 13];
+        shape(
+            &mut cache,
+            &mut fm,
+            &changed,
+            VisibleRowKeys::new(RowNumber::new(0), &again),
+        );
+        let stats = cache.stats();
+        assert_eq!((stats.hits, stats.keyed_hits, stats.misses), (2, 0, 1));
+    }
+
+    /// The same epochs on another row number are another key: a reflow or a
+    /// screen switch renumbers rows, and the old keys stop matching.
+    #[test]
+    fn a_different_row_number_is_a_different_key() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let epochs = [1, 2, 3];
+        let chars = screen(&ROWS);
+        shape(
+            &mut cache,
+            &mut fm,
+            &chars,
+            VisibleRowKeys::new(RowNumber::new(5), &epochs),
+        );
+        cache.reset_stats();
+        shape(
+            &mut cache,
+            &mut fm,
+            &chars,
+            VisibleRowKeys::new(RowNumber::new(6), &epochs),
+        );
+        assert_eq!(cache.stats().keyed_hits, 0);
+        assert_eq!(cache.stats().hits, 3, "the hash still finds them");
+    }
+
+    /// A line with no key is always hashed, and so is every line when the keys
+    /// do not line up with the lines.
+    #[test]
+    fn lines_without_a_key_are_hashed() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let chars = screen(&ROWS);
+        let two = [1, 2];
+        let keys = VisibleRowKeys::new(RowNumber::new(0), &two);
+        shape(&mut cache, &mut fm, &chars, keys);
+        cache.reset_stats();
+        shape(&mut cache, &mut fm, &chars, keys);
+        assert_eq!(cache.stats().hits, 3);
+        assert_eq!(cache.stats().keyed_hits, 0, "keys of the wrong count");
+
+        let three = [1, 2, 3];
+        let keys = VisibleRowKeys::new(RowNumber::new(0), &three);
+        shape(&mut cache, &mut fm, &chars, keys);
+        cache.reset_stats();
+        shape(&mut cache, &mut fm, &chars, keys);
+        assert_eq!(cache.stats().keyed_hits, 3);
+        shape(&mut cache, &mut fm, &chars, VisibleRowKeys::none());
+        assert_eq!(cache.stats().keyed_hits, 3, "no keys, no keyed hits");
+    }
+
+    /// Clearing the cache (a font, size or ligature change) drops every key.
+    #[test]
+    fn clearing_the_cache_drops_every_key() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let epochs = [1, 2, 3];
+        let keys = VisibleRowKeys::new(RowNumber::new(0), &epochs);
+        let chars = screen(&ROWS);
+        shape(&mut cache, &mut fm, &chars, keys);
+        cache.clear();
+        cache.reset_stats();
+        shape(&mut cache, &mut fm, &chars, keys);
+        assert_eq!(cache.stats().keyed_hits, 0);
+        assert_eq!(cache.stats().misses, 3, "every line shaped afresh");
+    }
+
+    /// A line count that changed is not served from the old lines.
+    #[test]
+    fn a_different_line_count_is_not_reused() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let three = [1, 2, 3];
+        let chars = screen(&ROWS);
+        shape(
+            &mut cache,
+            &mut fm,
+            &chars,
+            VisibleRowKeys::new(RowNumber::new(0), &three),
+        );
+        let two = [1, 2];
+        let shorter = screen(&ROWS[..2]);
+        let lines = shape(
+            &mut cache,
+            &mut fm,
+            &shorter,
+            VisibleRowKeys::new(RowNumber::new(0), &two),
+        );
+        assert_eq!(lines.len(), 2);
     }
 }

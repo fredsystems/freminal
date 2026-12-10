@@ -27,6 +27,7 @@ pub mod ligature_shaping;
 pub mod mouse;
 pub mod pane_exit;
 pub mod pane_spawn_site;
+pub mod pane_visibility;
 pub mod panes;
 pub mod pty;
 pub mod renderer;

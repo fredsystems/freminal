@@ -138,6 +138,7 @@ mod tests {
     use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
     use super::*;
+    use crate::gui::pane_visibility::PaneVisibilityHandle;
     use crate::gui::panes::PaneId;
     use crate::gui::pty::{TabChannels, WindowCommandBudget};
     use crate::gui::renderer::WindowPostRenderer;
@@ -160,6 +161,7 @@ mod tests {
             command_event_rx,
             echo_off: Arc::new(AtomicBool::new(false)),
             window_cmd_budget: WindowCommandBudget::default(),
+            visibility: PaneVisibilityHandle::default(),
             child_pid: None,
             history_seed: new_seeded_history(),
             shell_program: None,

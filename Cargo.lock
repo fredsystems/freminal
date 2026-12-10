@@ -1512,6 +1512,7 @@ dependencies = [
  "crossbeam-channel",
  "egui",
  "egui_glow",
+ "foldhash 0.2.0",
  "fontdb",
  "freminal-common",
  "freminal-notify",
@@ -1521,6 +1522,7 @@ dependencies = [
  "harfrust",
  "image",
  "libc",
+ "nix",
  "open",
  "regex",
  "rustc-hash",
@@ -1633,6 +1635,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "winit",
+ "wl-clipboard-rs",
 ]
 
 [[package]]
@@ -2470,6 +2473,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

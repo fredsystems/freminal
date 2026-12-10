@@ -1338,6 +1338,7 @@ mod placement_paths_tests {
     use super::*;
     use crate::gui::font_manager::{FontManager, GlyphStyle};
     use crate::gui::ligature_shaping::LigatureShaping;
+    use crate::gui::shaping::{VisibleContent, VisibleRowKeys};
     use crate::gui::test_support::{natural_widths, test_font_manager, text_run};
     use freminal_common::buffer_states::{
         cluster_table::ClusterTable,
@@ -1568,6 +1569,30 @@ mod placement_paths_tests {
             .is_some()
     }
 
+    /// Assert `actual` places every glyph of every run exactly as `expected`
+    /// does, bit for bit.
+    fn assert_runs_match(actual: &[ShapedRun], expected: &[ShapedRun], ligatures: LigatureShaping) {
+        assert_eq!(actual.len(), expected.len(), "{ligatures:?}: runs");
+        for (r, (a, e)) in actual.iter().zip(expected).enumerate() {
+            assert_eq!(a.col_start, e.col_start, "{ligatures:?}: run {r} column");
+            assert_eq!(a.glyphs.len(), e.glyphs.len(), "{ligatures:?}: run {r}");
+            for (i, (ag, eg)) in a.glyphs.iter().zip(&e.glyphs).enumerate() {
+                let ctx = format!("{ligatures:?}: run {r} glyph {i}");
+                assert_eq!(ag.glyph_id, eg.glyph_id, "{ctx}: id");
+                assert_eq!(ag.x_px.to_bits(), eg.x_px.to_bits(), "{ctx}: x");
+                assert_eq!(
+                    ag.y_offset.to_bits(),
+                    eg.y_offset.to_bits(),
+                    "{ctx}: y offset"
+                );
+                assert_eq!(ag.face_id, eg.face_id, "{ctx}: face");
+                assert_eq!(ag.is_color, eg.is_color, "{ctx}: colour");
+                assert_eq!(ag.cell_width, eg.cell_width, "{ctx}: columns");
+                assert_eq!(ag.source_char, eg.source_char, "{ctx}: source");
+            }
+        }
+    }
+
     /// One line through `ShapingCache::shape_visible` in which some runs take
     /// the single-code-point placement (ASCII and box drawing in the primary
     /// face) and others the general one (a Thai cell in the fixture face, an
@@ -1644,38 +1669,23 @@ mod placement_paths_tests {
 
             let actual = ShapingCache::new()
                 .shape_visible(
-                    &chars,
-                    &widths,
-                    &tags,
-                    &table,
-                    80,
+                    &VisibleContent {
+                        chars: &chars,
+                        widths: &widths,
+                        tags: &tags,
+                        clusters: &table,
+                        term_width: 80,
+                        line_widths: &[],
+                        row_keys: VisibleRowKeys::none(),
+                    },
                     &mut fm,
                     cell_w,
                     ligatures,
-                    &[],
                 )
                 .remove(0);
             let expected = runs_placed_by_cell(&fm, &runs, ligatures, cell_w);
 
-            assert_eq!(actual.runs.len(), expected.len(), "{ligatures:?}: runs");
-            for (r, (a, e)) in actual.runs.iter().zip(&expected).enumerate() {
-                assert_eq!(a.col_start, e.col_start, "{ligatures:?}: run {r} column");
-                assert_eq!(a.glyphs.len(), e.glyphs.len(), "{ligatures:?}: run {r}");
-                for (i, (ag, eg)) in a.glyphs.iter().zip(&e.glyphs).enumerate() {
-                    let ctx = format!("{ligatures:?}: run {r} glyph {i}");
-                    assert_eq!(ag.glyph_id, eg.glyph_id, "{ctx}: id");
-                    assert_eq!(ag.x_px.to_bits(), eg.x_px.to_bits(), "{ctx}: x");
-                    assert_eq!(
-                        ag.y_offset.to_bits(),
-                        eg.y_offset.to_bits(),
-                        "{ctx}: y offset"
-                    );
-                    assert_eq!(ag.face_id, eg.face_id, "{ctx}: face");
-                    assert_eq!(ag.is_color, eg.is_color, "{ctx}: colour");
-                    assert_eq!(ag.cell_width, eg.cell_width, "{ctx}: columns");
-                    assert_eq!(ag.source_char, eg.source_char, "{ctx}: source");
-                }
-            }
+            assert_runs_match(&actual.runs, &expected, ligatures);
         }
     }
 

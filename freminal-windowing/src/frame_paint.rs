@@ -112,6 +112,15 @@ pub enum PartialPresentDecision {
     },
 }
 
+/// The most rects a buffer swap reports to the compositor
+/// ([`DamageHistory::swap_damage_rects`]). Past it the swap reports the one
+/// bounding box instead: each rect costs the compositor a region operation,
+/// and a frame that damages this many separate areas gains little from
+/// listing them. Frame damage is one full-width rect per run of changed rows
+/// plus the cursor, over at most [`DamageHistory::MAX_DEPTH`] frames, so a
+/// typical frame is far below this.
+pub const MAX_SWAP_DAMAGE_RECTS: usize = 16;
+
 /// Bounded record of the last few *presented* frames' own declared
 /// [`FrameDamage`], used by [`decide_partial_present`] to reconstruct the
 /// redraw region a stale back buffer needs.
@@ -185,6 +194,10 @@ impl DamageHistory {
     /// - `age` requires more of the previous `age - 1` frames than
     ///   [`Self::MAX_DEPTH`] retains, or than have been recorded yet (e.g.
     ///   the first few frames after window creation).
+    /// - a [`FrameDamage::Full`] frame contributes (this frame's own or a
+    ///   historical one) but `size_px` cannot be represented, so its
+    ///   whole-surface box cannot be built. A full frame is never narrowed to
+    ///   the other frames' boxes.
     #[must_use]
     pub fn redraw_region(
         &self,
@@ -192,6 +205,74 @@ impl DamageHistory {
         age: u32,
         size_px: [u32; 2],
     ) -> Option<DamageRect> {
+        let previous = self.previous_frames(age)?;
+        let mut union = damage_bbox(current, size_px)?;
+        for entry in previous {
+            match damage_bbox(entry, size_px) {
+                Some(bbox) => union = union_rect(union, bbox),
+                // A `Full` frame touched the whole surface, and a stale back
+                // buffer needs all of it redrawn; skipping its box would
+                // report a narrower region than the buffer requires. When
+                // the surface size cannot be represented the box cannot be
+                // built, so fall back to a full frame instead.
+                None if matches!(entry, FrameDamage::Full) => return None,
+                None => {}
+            }
+        }
+        Some(union)
+    }
+
+    /// The rect list the buffer swap reports to the compositor for a frame
+    /// whose redraw region is `region` (what [`Self::redraw_region`]
+    /// returned for the same `current`, `age` and `size_px`): this frame's
+    /// own rects together with the rects of the same previous frames
+    /// `redraw_region` folded in, as a list rather than their bounding box.
+    ///
+    /// The list is a hint to the compositor about which parts of the surface
+    /// it must recompose. Everything inside `region` but outside the list is
+    /// redrawn with the content it already had, so the compositor can keep
+    /// what it has there. Clearing, clipping and drawing still use `region`
+    /// alone. Reporting more than the compositor strictly needs is always
+    /// safe; reporting less is not, so this never drops a rect except one
+    /// that has no area on the surface after clamping.
+    ///
+    /// Every returned rect lies inside `region` (the rects are clamped to the
+    /// surface, and `region` is the bounding box of the unclamped ones).
+    /// Returns `vec![region]` instead of a list when:
+    /// - the rects are more than [`MAX_SWAP_DAMAGE_RECTS`] after exact
+    ///   duplicates are folded together;
+    /// - nothing is left after clamping to the surface;
+    /// - the rects cannot be derived at all (the same conditions under which
+    ///   `redraw_region` returns `None`).
+    ///
+    /// A [`FrameDamage::Full`] entry among the contributors reports the whole
+    /// surface as the single rect, since every other rect is inside it. The
+    /// result is never empty (an empty list to
+    /// `eglSwapBuffersWithDamage` means "the whole surface", the opposite of
+    /// "nothing changed").
+    ///
+    /// Call this before recording `current` into the history with
+    /// [`Self::push`], exactly as `redraw_region` is.
+    #[must_use]
+    pub fn swap_damage_rects(
+        &self,
+        current: &FrameDamage,
+        age: u32,
+        size_px: [u32; 2],
+        region: DamageRect,
+    ) -> Vec<DamageRect> {
+        self.clamped_swap_rects(current, age, size_px)
+            .filter(|rects| !rects.is_empty() && rects.len() <= MAX_SWAP_DAMAGE_RECTS)
+            .unwrap_or_else(|| vec![region])
+    }
+
+    /// The previous frames' own declared damage a back buffer `age` frames
+    /// stale needs folded into this frame's, closest first; `None` when `age`
+    /// is `0` or needs more history than is retained or recorded (see
+    /// [`Self::redraw_region`]). The one place the age-to-history mapping
+    /// lives, shared by the redraw region and the swap rect list so the two
+    /// can never cover different frames.
+    fn previous_frames(&self, age: u32) -> Option<impl Iterator<Item = &FrameDamage>> {
         if age == 0 {
             return None;
         }
@@ -201,17 +282,48 @@ impl DamageHistory {
         if needed > Self::MAX_DEPTH || needed > self.entries.len() {
             return None;
         }
-        let mut union = damage_bbox(current, size_px)?;
         // `entries` is most-recent-last; the previous `needed` frames are
         // the last `needed` entries, walked newest-first (order does not
         // matter for a commutative union, but this reads as "closest
         // history first").
-        for entry in self.entries.iter().rev().take(needed) {
-            if let Some(bbox) = damage_bbox(entry, size_px) {
-                union = union_rect(union, bbox);
+        Some(self.entries.iter().rev().take(needed))
+    }
+
+    /// The deduplicated rects of `current` and the previous frames `age`
+    /// needs, clamped to the surface -- or just the whole surface when any
+    /// of them is [`FrameDamage::Full`]. `None` when the history cannot
+    /// supply `age`, the surface size is unrepresentable, or the rects pass
+    /// [`MAX_SWAP_DAMAGE_RECTS`] (the caller's fallback is the same in every
+    /// case, and stopping at the cap bounds the work on a very large list).
+    fn clamped_swap_rects(
+        &self,
+        current: &FrameDamage,
+        age: u32,
+        size_px: [u32; 2],
+    ) -> Option<Vec<DamageRect>> {
+        let surface = whole_surface_rect(size_px)?;
+        let mut rects: Vec<DamageRect> = Vec::new();
+        for damage in std::iter::once(current).chain(self.previous_frames(age)?) {
+            match damage {
+                FrameDamage::None => {}
+                FrameDamage::Full => return Some(vec![surface]),
+                FrameDamage::Partial(list) => {
+                    for rect in list {
+                        let Some(clamped) = intersect_rect(*rect, surface) else {
+                            continue;
+                        };
+                        if rects.contains(&clamped) {
+                            continue;
+                        }
+                        if rects.len() >= MAX_SWAP_DAMAGE_RECTS {
+                            return None;
+                        }
+                        rects.push(clamped);
+                    }
+                }
             }
         }
-        Some(union)
+        Some(rects)
     }
 }
 
@@ -268,6 +380,25 @@ fn whole_surface_rect(size_px: [u32; 2]) -> Option<DamageRect> {
 /// The bounding box of `rects`, or `None` if `rects` is empty.
 fn bbox_of_rects(rects: &[DamageRect]) -> Option<DamageRect> {
     rects.iter().copied().reduce(union_rect)
+}
+
+/// The overlap of `a` and `b`, or `None` when it has no area.
+fn intersect_rect(a: DamageRect, b: DamageRect) -> Option<DamageRect> {
+    let min_x = a.x.max(b.x);
+    let min_y = a.y.max(b.y);
+    let max_x = a.x.saturating_add(a.width).min(b.x.saturating_add(b.width));
+    let max_y =
+        a.y.saturating_add(a.height)
+            .min(b.y.saturating_add(b.height));
+    if max_x <= min_x || max_y <= min_y {
+        return None;
+    }
+    Some(DamageRect {
+        x: min_x,
+        y: min_y,
+        width: max_x - min_x,
+        height: max_y - min_y,
+    })
 }
 
 /// The smallest [`DamageRect`] containing both `a` and `b`.
@@ -585,7 +716,7 @@ pub struct PaintFrameOutput {
 /// caller should still clear+paint+swap fully, or skip all three. Per
 /// `freminal-state-representation`, the fix is a named domain enum, not a
 /// second bool bolted onto the existing `Option`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FramePresentation {
     /// Nothing changed this frame ([`crate::FrameDamage::None`]): no clear,
     /// no GL primitive paint, no `pre_present_notify`, no buffer swap. Not
@@ -595,12 +726,20 @@ pub enum FramePresentation {
     /// The whole surface was cleared and must be redrawn and presented via
     /// a full `swap_buffers`.
     Full,
-    /// Only this region was cleared/redrawn; present via
-    /// `swap_buffers_with_damage` restricted to it. The same region every
+    /// Only `region` was cleared/redrawn, and the frame is presented via
+    /// `swap_buffers_with_damage`. `region` is the same region every
     /// unclipped primitive was clipped to before painting (see
     /// [`DamageHistory::redraw_region`]'s doc for why a single bounding box
-    /// is sufficient for v1).
-    Partial(DamageRect),
+    /// is sufficient for drawing); `swap_rects` is what the swap reports to
+    /// the compositor, which can be narrower than `region` (see
+    /// [`DamageHistory::swap_damage_rects`]).
+    Partial {
+        /// The bounding box cleared, clipped to and drawn.
+        region: DamageRect,
+        /// The rects the swap reports. Never empty, and every rect is inside
+        /// `region`.
+        swap_rects: Vec<DamageRect>,
+    },
 }
 
 /// Everything [`paint_frame`] needs from the
@@ -645,6 +784,15 @@ impl ResolvedPartialPresent {
             size_px,
             || surface.back_buffer_age(),
         );
+        // The swap's rect list must be derived before `frame_damage` is
+        // recorded: like the redraw region, it folds `frame_damage` into the
+        // frames BEFORE it.
+        let swap_rects = match decision {
+            PartialPresentDecision::Taken { age, region } => {
+                history.swap_damage_rects(&frame_damage, age, size_px, region)
+            }
+            _ => Vec::new(),
+        };
         if !matches!(decision, PartialPresentDecision::NoPresentation) {
             history.push(frame_damage);
         }
@@ -665,7 +813,9 @@ impl ResolvedPartialPresent {
         let presentation = if matches!(decision, PartialPresentDecision::NoPresentation) {
             FramePresentation::None
         } else {
-            partial.map_or(FramePresentation::Full, FramePresentation::Partial)
+            partial.map_or(FramePresentation::Full, |region| {
+                FramePresentation::Partial { region, swap_rects }
+            })
         };
 
         Self {
@@ -692,7 +842,7 @@ impl ResolvedPartialPresent {
         all(target_os = "linux", feature = "gl-offscreen")
     ))]
     const fn reported_decision(&self) -> PartialPresentDecision {
-        if matches!(self.presentation, FramePresentation::Partial(_)) {
+        if matches!(self.presentation, FramePresentation::Partial { .. }) {
             self.decision
         } else if let PartialPresentDecision::Taken { age, .. } = self.decision {
             PartialPresentDecision::BlockedByBufferAge { age }
@@ -716,7 +866,7 @@ impl ResolvedPartialPresent {
 fn clear_clip_and_publish<S: FrameSurface>(
     surface: &S,
     clear_color: [f32; 4],
-    presentation: FramePresentation,
+    presentation: &FramePresentation,
     redraw_clip: Option<egui::Rect>,
     present_flag: Option<&std::sync::Arc<std::sync::Mutex<crate::PresentRegion>>>,
     primitives: [&mut Vec<egui::ClippedPrimitive>; 3],
@@ -734,7 +884,9 @@ fn clear_clip_and_publish<S: FrameSurface>(
     // `should_paint` gate), so the fallback-to-`clear_to` half of this
     // match is reached only by `Full`.
     match presentation {
-        FramePresentation::Partial(region) => surface.clear_region_to(clear_color, region),
+        FramePresentation::Partial { region, .. } => {
+            surface.clear_region_to(clear_color, *region);
+        }
         FramePresentation::Full | FramePresentation::None => {
             surface.clear_to(clear_color);
         }
@@ -773,7 +925,7 @@ fn clear_clip_and_publish<S: FrameSurface>(
     // keep seeing.
     if let Some(flag) = present_flag {
         let region = match presentation {
-            FramePresentation::Partial(region) => crate::PresentRegion::Region(region),
+            FramePresentation::Partial { region, .. } => crate::PresentRegion::Region(*region),
             FramePresentation::Full | FramePresentation::None => crate::PresentRegion::Full,
         };
         let mut guard = flag
@@ -1066,7 +1218,7 @@ where
         size_px,
         pixels_per_point,
     );
-    let presentation = resolved.presentation;
+    let presentation = &resolved.presentation;
     let redraw_clip = resolved.redraw_clip;
 
     // `FramePresentation::None` means nothing changed this
@@ -1202,12 +1354,14 @@ where
     PaintFrameOutput {
         platform_output: full_output.platform_output,
         viewport_output: full_output.viewport_output,
-        presentation,
+        // `decision` is evaluated before `presentation` moves out of
+        // `resolved`: the reported decision is derived from it.
         #[cfg(any(
             feature = "frame-profiling",
             all(target_os = "linux", feature = "gl-offscreen")
         ))]
         decision: resolved.reported_decision(),
+        presentation: resolved.presentation,
         terminal_requested_delay: signals.terminal_requested_delay,
         #[cfg(feature = "frame-profiling")]
         profiling: PaintFrameProfiling {
@@ -1222,8 +1376,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        DamageHistory, FramePresentation, FrameSurface, PartialPresentDecision,
-        PartialPresentSupport, ResolvedPartialPresent, decide_partial_present,
+        DamageHistory, FramePresentation, FrameSurface, MAX_SWAP_DAMAGE_RECTS,
+        PartialPresentDecision, PartialPresentSupport, ResolvedPartialPresent,
+        decide_partial_present,
     };
     use crate::{DamageRect, FrameDamage};
 
@@ -1734,6 +1889,69 @@ mod tests {
         );
     }
 
+    /// A surface size whose width cannot be represented as `i32`, so no
+    /// whole-surface rect exists for it.
+    const OVERSIZED_PX: [u32; 2] = [u32::MAX, 480];
+
+    #[test]
+    fn redraw_region_is_none_when_a_full_history_entry_has_an_unrepresentable_surface() {
+        // The newest and an older contributing entry, at the depths that
+        // reach them.
+        for (entries, age) in [
+            (vec![FrameDamage::Full], 2),
+            (
+                vec![FrameDamage::Full, FrameDamage::Partial(vec![rect_at(20)])],
+                3,
+            ),
+        ] {
+            let mut history = DamageHistory::new();
+            for entry in entries {
+                history.push(entry);
+            }
+            let current = FrameDamage::Partial(vec![rect_at(0)]);
+            assert_eq!(
+                history.redraw_region(&current, age, OVERSIZED_PX),
+                None,
+                "age {age}: a full frame must not be narrowed to the partial boxes"
+            );
+        }
+    }
+
+    #[test]
+    fn redraw_region_still_unions_partial_entries_on_an_unrepresentable_surface() {
+        // Only a `Full` contribution needs the surface size; partial boxes
+        // do not, so they keep their normal union.
+        let mut history = DamageHistory::new();
+        history.push(FrameDamage::Partial(vec![rect_at(20)]));
+        let current = FrameDamage::Partial(vec![rect_at(0)]);
+        assert_eq!(
+            history.redraw_region(&current, 2, OVERSIZED_PX),
+            Some(DamageRect {
+                x: 0,
+                y: 0,
+                width: 30,
+                height: 10,
+            })
+        );
+    }
+
+    #[test]
+    fn a_full_history_entry_on_an_unrepresentable_surface_blocks_the_partial_present() {
+        let mut history = DamageHistory::new();
+        history.push(FrameDamage::Full);
+        let current = FrameDamage::Partial(vec![rect_at(0)]);
+        assert_eq!(
+            decide_partial_present(
+                &current,
+                PartialPresentSupport::Supported,
+                &history,
+                OVERSIZED_PX,
+                || 2,
+            ),
+            PartialPresentDecision::BlockedByBufferAge { age: 2 }
+        );
+    }
+
     #[test]
     fn push_evicts_the_oldest_entry_beyond_max_depth() {
         let mut history = DamageHistory::new();
@@ -1748,6 +1966,318 @@ mod tests {
             DamageHistory::MAX_DEPTH,
             "pushing beyond MAX_DEPTH must evict the oldest entry, not grow unbounded"
         );
+    }
+
+    // ── `DamageHistory::swap_damage_rects` ───────────────────────────────
+
+    /// The whole test surface as a rect.
+    fn surface_rect() -> DamageRect {
+        DamageRect {
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 480,
+        }
+    }
+
+    /// The bounding box `redraw_region` reports for `current` at `age`,
+    /// panicking if it is not reconstructable -- the box the swap list is
+    /// derived alongside, exactly as `decide_partial_present` supplies it.
+    fn region_for(history: &DamageHistory, current: &FrameDamage, age: u32) -> DamageRect {
+        history
+            .redraw_region(current, age, SIZE_PX)
+            .expect("the test history must reconstruct this age")
+    }
+
+    fn swap_rects_for(history: &DamageHistory, current: &FrameDamage, age: u32) -> Vec<DamageRect> {
+        history.swap_damage_rects(current, age, SIZE_PX, region_for(history, current, age))
+    }
+
+    fn inside(inner: DamageRect, outer: DamageRect) -> bool {
+        inner.x >= outer.x
+            && inner.y >= outer.y
+            && inner.x + inner.width <= outer.x + outer.width
+            && inner.y + inner.height <= outer.y + outer.height
+    }
+
+    /// The swap list reports every rect of this frame AND of the history
+    /// frames the buffer age folds in -- not their bounding box -- and each
+    /// one lies inside the box that is cleared, clipped and drawn.
+    #[test]
+    fn swap_rects_cover_every_rect_of_this_frame_and_the_history() {
+        let mut history = DamageHistory::new();
+        history.push(FrameDamage::Partial(vec![rect_at(200), rect_at(300)]));
+        let current = FrameDamage::Partial(vec![rect_at(0), rect_at(100)]);
+
+        let region = region_for(&history, &current, 2);
+        let rects = swap_rects_for(&history, &current, 2);
+
+        for expected in [rect_at(0), rect_at(100), rect_at(200), rect_at(300)] {
+            assert!(
+                rects.contains(&expected),
+                "{expected:?} missing from {rects:?}"
+            );
+        }
+        assert_eq!(
+            rects.len(),
+            4,
+            "no rect beyond the four declared: {rects:?}"
+        );
+        assert!(
+            rects.iter().all(|r| inside(*r, region)),
+            "every swap rect must lie inside the drawn box {region:?}: {rects:?}"
+        );
+        assert_ne!(
+            rects,
+            vec![region],
+            "the list must not collapse to the bounding box (it spans the gaps)"
+        );
+    }
+
+    /// Buffer age 1 needs no history: the swap reports this frame's rects
+    /// only, even when the history holds more.
+    #[test]
+    fn swap_rects_at_age_one_ignore_the_history() {
+        let mut history = DamageHistory::new();
+        history.push(FrameDamage::Partial(vec![rect_at(200)]));
+        let current = FrameDamage::Partial(vec![rect_at(0)]);
+
+        assert_eq!(swap_rects_for(&history, &current, 1), vec![rect_at(0)]);
+    }
+
+    /// A rect repeated across the frame and the history is reported once:
+    /// the steady spinner damages the same rows every frame.
+    #[test]
+    fn swap_rects_fold_exact_duplicates() {
+        let mut history = DamageHistory::new();
+        history.push(FrameDamage::Partial(vec![rect_at(0), rect_at(50)]));
+        let current = FrameDamage::Partial(vec![rect_at(50), rect_at(0)]);
+
+        let rects = swap_rects_for(&history, &current, 2);
+        assert_eq!(rects.len(), 2, "duplicates must be folded: {rects:?}");
+        assert!(rects.contains(&rect_at(0)) && rects.contains(&rect_at(50)));
+    }
+
+    /// Exactly at the cap the list is still reported; one over it, the swap
+    /// reports the bounding box alone.
+    #[test]
+    fn swap_rects_above_the_cap_report_the_bounding_box() {
+        let distinct = |count: usize| -> FrameDamage {
+            FrameDamage::Partial(
+                (0..count)
+                    .map(|i| rect_at(i32::try_from(i).unwrap_or(0) * 20))
+                    .collect(),
+            )
+        };
+        let history = DamageHistory::new();
+
+        let at_cap = distinct(MAX_SWAP_DAMAGE_RECTS);
+        let rects = swap_rects_for(&history, &at_cap, 1);
+        assert_eq!(
+            rects.len(),
+            MAX_SWAP_DAMAGE_RECTS,
+            "the cap itself is allowed"
+        );
+
+        let over_cap = distinct(MAX_SWAP_DAMAGE_RECTS + 1);
+        let region = region_for(&history, &over_cap, 1);
+        assert_eq!(
+            swap_rects_for(&history, &over_cap, 1),
+            vec![region],
+            "above the cap the swap must report the one bounding box"
+        );
+    }
+
+    /// The cap counts the union of this frame and the history, not each
+    /// frame's list on its own.
+    #[test]
+    fn swap_rects_cap_counts_this_frame_plus_history() {
+        let half = MAX_SWAP_DAMAGE_RECTS / 2 + 1;
+        let run = |first: usize| -> FrameDamage {
+            FrameDamage::Partial(
+                (first..first + half)
+                    .map(|i| rect_at(i32::try_from(i).unwrap_or(0) * 20))
+                    .collect(),
+            )
+        };
+        let mut history = DamageHistory::new();
+        history.push(run(half));
+        let current = run(0);
+
+        let region = region_for(&history, &current, 2);
+        assert_eq!(swap_rects_for(&history, &current, 2), vec![region]);
+    }
+
+    /// A `Full` entry among the history frames means the whole surface
+    /// changed, so the swap reports the whole surface -- as one rect,
+    /// because every other rect is inside it.
+    #[test]
+    fn swap_rects_with_a_full_history_entry_report_the_whole_surface() {
+        let mut history = DamageHistory::new();
+        history.push(FrameDamage::Full);
+        let current = FrameDamage::Partial(vec![rect_at(0)]);
+
+        assert_eq!(region_for(&history, &current, 2), surface_rect());
+        assert_eq!(swap_rects_for(&history, &current, 2), vec![surface_rect()]);
+    }
+
+    /// A `Full` entry older than the age needs is not folded in.
+    #[test]
+    fn swap_rects_ignore_a_full_entry_older_than_the_age_needs() {
+        let mut history = DamageHistory::new();
+        history.push(FrameDamage::Full);
+        history.push(FrameDamage::Partial(vec![rect_at(100)]));
+        let current = FrameDamage::Partial(vec![rect_at(0)]);
+
+        let rects = swap_rects_for(&history, &current, 2);
+        assert_eq!(rects.len(), 2);
+        assert!(rects.contains(&rect_at(0)) && rects.contains(&rect_at(100)));
+    }
+
+    /// Rects are clamped to the surface: the part outside is cut, and a rect
+    /// with no area on the surface is dropped.
+    #[test]
+    fn swap_rects_are_clamped_to_the_surface() {
+        let history = DamageHistory::new();
+        let current = FrameDamage::Partial(vec![
+            DamageRect {
+                x: 600,
+                y: 470,
+                width: 100,
+                height: 100,
+            },
+            DamageRect {
+                x: 700,
+                y: 0,
+                width: 10,
+                height: 10,
+            },
+        ]);
+
+        assert_eq!(
+            swap_rects_for(&history, &current, 1),
+            vec![DamageRect {
+                x: 600,
+                y: 470,
+                width: 40,
+                height: 10,
+            }]
+        );
+    }
+
+    /// Nothing left after clamping falls back to the box, never an empty
+    /// list (an empty list means "the whole surface" to EGL, the opposite
+    /// of the intent, and the box is the safe over-report).
+    #[test]
+    fn swap_rects_with_nothing_on_the_surface_report_the_box() {
+        let history = DamageHistory::new();
+        let current = FrameDamage::Partial(vec![DamageRect {
+            x: 700,
+            y: 0,
+            width: 10,
+            height: 10,
+        }]);
+
+        let region = region_for(&history, &current, 1);
+        assert_eq!(swap_rects_for(&history, &current, 1), vec![region]);
+    }
+
+    /// A `Full` contributor on a surface with no whole-surface rect is never
+    /// dropped from the list: the swap reports the caller's box, not the
+    /// partial rects of the other frames.
+    #[test]
+    fn swap_rects_report_the_box_for_a_full_entry_on_an_unrepresentable_surface() {
+        let mut history = DamageHistory::new();
+        history.push(FrameDamage::Full);
+        let current = FrameDamage::Partial(vec![rect_at(0)]);
+        // Wider than the one partial rect, as a box that folded the full
+        // frame in would be.
+        let region = DamageRect {
+            x: 0,
+            y: 0,
+            width: 1000,
+            height: 1000,
+        };
+
+        assert_eq!(
+            history.swap_damage_rects(&current, 2, OVERSIZED_PX, region),
+            vec![region]
+        );
+    }
+
+    /// An age the history cannot supply falls back to the box rather than
+    /// reporting a list that misses frames.
+    #[test]
+    fn swap_rects_for_an_unreconstructable_age_report_the_box() {
+        let history = DamageHistory::new();
+        let current = FrameDamage::Partial(vec![rect_at(0)]);
+        let region = rect_at(0);
+
+        assert_eq!(
+            history.swap_damage_rects(&current, 2, SIZE_PX, region),
+            vec![region]
+        );
+        assert_eq!(
+            history.swap_damage_rects(&current, 0, SIZE_PX, region),
+            vec![region]
+        );
+    }
+
+    /// End to end through `resolve`: the `Partial` presentation carries the
+    /// box for drawing and the list for the swap, and the list is derived
+    /// BEFORE this frame is recorded (recording first would make an age-2
+    /// query fold this frame in twice and miss the previous one).
+    #[test]
+    fn resolve_carries_the_box_and_the_swap_list_in_the_partial_presentation() {
+        let mut history = DamageHistory::new();
+        let age_one = FakeSurface {
+            support: PartialPresentSupport::Supported,
+            age: 1,
+        };
+        let age_two = FakeSurface {
+            support: PartialPresentSupport::Supported,
+            age: 2,
+        };
+
+        // Frame 1 at age 1: only its own rect, list == [that rect].
+        let first = ResolvedPartialPresent::resolve(
+            &age_one,
+            FrameDamage::Partial(vec![rect_at(0)]),
+            &mut history,
+            SIZE_PX,
+            1.0,
+        );
+        assert_eq!(
+            first.presentation,
+            FramePresentation::Partial {
+                region: rect_at(0),
+                swap_rects: vec![rect_at(0)],
+            }
+        );
+
+        // Frame 2 at age 2: this frame's rect and frame 1's, two rects, one
+        // box spanning both.
+        let second = ResolvedPartialPresent::resolve(
+            &age_two,
+            FrameDamage::Partial(vec![rect_at(100)]),
+            &mut history,
+            SIZE_PX,
+            1.0,
+        );
+        let FramePresentation::Partial { region, swap_rects } = second.presentation else {
+            panic!("frame 2 must take the partial path");
+        };
+        assert_eq!(
+            region,
+            DamageRect {
+                x: 0,
+                y: 0,
+                width: 110,
+                height: 10,
+            }
+        );
+        assert_eq!(swap_rects.len(), 2, "one rect per frame: {swap_rects:?}");
+        assert!(swap_rects.contains(&rect_at(0)) && swap_rects.contains(&rect_at(100)));
     }
 }
 

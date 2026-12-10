@@ -129,8 +129,9 @@ use crate::gui::frame_drain::{
 };
 use crate::gui::geometry_interop;
 use crate::gui::hidden_resize::SETTLE_DELAY;
-use crate::gui::hidden_sizing::{FontSizes, HiddenGeometry, HiddenSizing};
+use crate::gui::hidden_sizing::{CellSizes, FontSizes, HiddenGeometry, HiddenSizing};
 use crate::gui::pane_grid::{PaneGridMetrics, pane_content_rect, pane_grid, tab_pane_layout};
+use crate::gui::pane_visibility::PaneVisibilityHandle;
 use crate::gui::panes::reflow_anchors::follow_reflows_in_tabs;
 use crate::gui::panes::{Pane, PaneId, PaneIdGenerator, SplitDirection};
 use crate::gui::pointer_motion::{
@@ -387,6 +388,7 @@ impl WindowFixture {
         let start = win.begin_chrome_snapshot(
             self.config.tab_title.policy,
             &self.config.tab_title.separator,
+            chrome_damage::PasswordIndicator::from_config(self.config.security.password_indicator),
         );
         let signals = super::stage_chrome_frame(
             win,
@@ -536,6 +538,7 @@ pub fn detached_pane(id: PaneId) -> (Pane, Receiver<InputEvent>) {
         view_state: ViewState::new(),
         echo_off: Arc::new(AtomicBool::new(false)),
         window_cmd_budget: WindowCommandBudget::default(),
+        visibility: PaneVisibilityHandle::default(),
         child_pid: None,
         render_state: new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new()))),
         render_cache: PaneRenderCache::new(),
@@ -707,7 +710,8 @@ impl HiddenSizingFixture {
                     active: HIDDEN_FONT_SIZE,
                 },
             },
-            HIDDEN_CELL_PX,
+            // No hidden tab is zoomed, so no other size is ever measured.
+            CellSizes::new(HIDDEN_CELL_PX, 1.0, &|_| None),
             0,
         )
     }
@@ -1044,7 +1048,7 @@ mod tests {
     //! Each timed method must return exactly what the real code returns for
     //! the same state, so the seam cannot drift from production.
     use super::*;
-    use crate::gui::chrome_damage::{ChromeLayoutSample, TabBarSample};
+    use crate::gui::chrome_damage::{ChromeLayoutSample, PasswordIndicator, TabBarSample};
     use crate::gui::pane_grid::tab_pane_grids;
     use crate::gui::test_support::gui_with_windows;
     use freminal_windowing::{App, PointerMotionPositions, WindowId};
@@ -1123,6 +1127,7 @@ mod tests {
                 &win.tabs,
                 fixture.config.tab_title.policy,
                 &fixture.config.tab_title.separator,
+                PasswordIndicator::from_config(fixture.config.security.password_indicator),
             ),
             ChromeLayoutSample::of(
                 win.published.chrome_head_rects(),

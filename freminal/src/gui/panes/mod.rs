@@ -26,6 +26,7 @@ pub use pane_life::{PaneExit, PaneInputGate, PaneLife};
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -38,6 +39,7 @@ use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
 use super::pane_exit::PaneDeath;
+use super::pane_visibility::PaneVisibilityHandle;
 use super::pty::{CommandFinishedEvent, WindowCommandBudget};
 use super::terminal::PaneRenderCache;
 use super::terminal::RenderState;
@@ -213,6 +215,14 @@ pub struct Pane {
     /// `MAX_OUTSTANDING_VIEWPORT_COMMANDS`).
     pub window_cmd_budget: WindowCommandBudget,
 
+    /// Whether this pane's tab is the one the window shows.
+    ///
+    /// Written by the GUI once per frame (see
+    /// [`crate::gui::pane_visibility::sync`]) and read by this pane's PTY
+    /// consumer thread, which skips the GUI wake for plain output while the
+    /// pane is hidden. Starts [`PaneVisibility::Shown`](crate::gui::pane_visibility::PaneVisibility::Shown).
+    pub visibility: PaneVisibilityHandle,
+
     /// Per-pane GPU resources (renderer, glyph atlas, vertex buffers).
     ///
     /// Each pane owns an independent `RenderState` so that panes can maintain
@@ -378,6 +388,7 @@ impl Pane {
             view_state,
             echo_off: channels.echo_off,
             window_cmd_budget: channels.window_cmd_budget,
+            visibility: channels.visibility,
             child_pid: channels.child_pid,
             render_state: super::terminal::new_render_state(window_post),
             render_cache: PaneRenderCache::new(),
@@ -735,10 +746,25 @@ impl PaneNode {
 
     /// Compute the layout rectangle for each leaf pane.
     fn layout(&self, rect: Rect, out: &mut Vec<(PaneId, Rect)>) {
+        // The visitor never breaks, so the walk always completes.
+        let _ = self.try_for_each_layout(rect, &mut |pane, pane_rect| {
+            out.push((pane.id, pane_rect));
+            ControlFlow::<()>::Continue(())
+        });
+    }
+
+    /// Call `visit` with each leaf pane and its layout rectangle, in the order
+    /// [`Self::layout`] lists them, stopping at the first break.
+    ///
+    /// [`Self::layout`] is built on this, so the two cannot disagree; nothing
+    /// is allocated here.
+    fn try_for_each_layout<B>(
+        &self,
+        rect: Rect,
+        visit: &mut impl FnMut(&Pane, Rect) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
         match self {
-            Self::Leaf(pane) => {
-                out.push((pane.id, rect));
-            }
+            Self::Leaf(pane) => visit(pane, rect),
             Self::Split {
                 direction,
                 ratio,
@@ -746,8 +772,8 @@ impl PaneNode {
                 second,
             } => {
                 let (r1, r2) = split_rect(rect, *direction, *ratio);
-                first.layout(r1, out);
-                second.layout(r2, out);
+                first.try_for_each_layout(r1, visit)?;
+                second.try_for_each_layout(r2, visit)
             }
         }
     }
@@ -1161,6 +1187,26 @@ impl PaneTree {
         let mut result = Vec::with_capacity(root.pane_count());
         root.layout(rect, &mut result);
         Ok(result)
+    }
+
+    /// Call `visit` with each leaf pane and its layout rectangle, in the
+    /// order [`PaneTree::layout`] returns them, stopping at the first
+    /// [`ControlFlow::Break`], whose value is returned.
+    ///
+    /// This is [`PaneTree::layout`] without the `Vec`: it allocates nothing,
+    /// for callers that run every frame and usually only compare what they
+    /// see.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PaneError::InvalidState`] if the tree is empty (bug).
+    pub fn try_for_each_layout<B>(
+        &self,
+        rect: Rect,
+        mut visit: impl FnMut(&Pane, Rect) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, PaneError> {
+        let root = self.root()?;
+        Ok(root.try_for_each_layout(rect, &mut visit))
     }
 
     /// Compute the split borders for the current tree layout.
@@ -1953,6 +1999,7 @@ mod tests {
             command_event_rx,
             echo_off: Arc::new(AtomicBool::new(false)),
             window_cmd_budget: WindowCommandBudget::default(),
+            visibility: PaneVisibilityHandle::default(),
             child_pid: None,
             history_seed: crate::gui::shell_history::new_seeded_history(),
             shell_program: None,
@@ -2041,6 +2088,7 @@ mod tests {
             command_event_rx,
             echo_off: Arc::new(AtomicBool::new(false)),
             window_cmd_budget: WindowCommandBudget::default(),
+            visibility: PaneVisibilityHandle::default(),
             child_pid: None,
             history_seed: crate::gui::shell_history::new_seeded_history(),
             shell_program: None,
@@ -2350,6 +2398,48 @@ mod tests {
         assert_eq!(layout[2].0, PaneId(1));
         assert!((layout[2].1.width() - 400.0).abs() < 0.01);
         assert!((layout[2].1.height() - 600.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn try_for_each_layout_visits_what_layout_returns_and_stops_at_a_break() {
+        let mut tree = PaneTree::new(make_dummy(PaneId(0)));
+        let mut id_gen = PaneIdGenerator::new(1);
+        tree.split(
+            PaneId(0),
+            SplitDirection::Horizontal,
+            &mut id_gen,
+            make_dummy,
+        )
+        .unwrap();
+        tree.split(PaneId(0), SplitDirection::Vertical, &mut id_gen, make_dummy)
+            .unwrap();
+        tree.resize_split(PaneId(0), SplitDirection::Horizontal, 0.1)
+            .unwrap();
+        let rect = Rect::from_min_max(point(0.0, 0.0), point(800.0, 600.0));
+
+        let mut visited = Vec::new();
+        let flow = tree
+            .try_for_each_layout(rect, |pane, pane_rect| {
+                visited.push((pane.id, pane_rect));
+                ControlFlow::<()>::Continue(())
+            })
+            .unwrap();
+        assert_eq!(flow, ControlFlow::Continue(()));
+        assert_eq!(visited, tree.layout(rect).unwrap());
+
+        let mut seen = 0;
+        let flow = tree
+            .try_for_each_layout(rect, |pane, _| {
+                seen += 1;
+                if seen == 2 {
+                    ControlFlow::Break(pane.id)
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap();
+        assert_eq!(flow, ControlFlow::Break(PaneId(2)));
+        assert_eq!(seen, 2, "the third pane was not visited");
     }
 
     #[test]

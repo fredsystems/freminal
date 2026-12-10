@@ -38,8 +38,9 @@
 //! Like [`super::frame_damage`], every function here is pure — no `self`,
 //! no `egui` context, no window state — so it is directly unit-testable.
 
-use crate::gui::panes::PaneId;
+use crate::gui::panes::{Pane, PaneId};
 use crate::gui::tabs::{Tab, TabId, TabManager};
+use crate::gui::terminal::cursor_appearance::EchoState;
 
 /// Number of frames after window creation during which chrome is always
 /// forced `Changed`. The font atlas, layout, and
@@ -324,10 +325,17 @@ impl TabBellDot {
     /// the tab bar draws from it and [`TabBarSample`] diffs it.
     #[must_use]
     pub fn of(tab: &Tab, activity: TabActivity) -> Self {
+        Self::of_pane(tab.active_pane(), activity)
+    }
+
+    /// [`Self::of`] for a caller that has already resolved the tab's active
+    /// pane.
+    #[must_use]
+    pub fn of_pane(active_pane: Option<&Pane>, activity: TabActivity) -> Self {
         match activity {
             TabActivity::Active => Self::Hidden,
             TabActivity::Background => {
-                if tab.active_pane().is_some_and(|pane| pane.bell_active) {
+                if active_pane.is_some_and(|pane| pane.bell_active) {
                     Self::Shown
                 } else {
                     Self::Hidden
@@ -346,8 +354,30 @@ pub enum TabActivity {
     Background,
 }
 
+/// Whether the `[security] password_indicator` option asks for a lock icon
+/// while a pane is in echo-off mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordIndicator {
+    /// The lock icon is drawn while the pane's echo is off.
+    Enabled,
+    /// No lock icon is ever drawn.
+    Disabled,
+}
+
+impl PasswordIndicator {
+    /// Build from the raw `[security] password_indicator` config toggle.
+    #[must_use]
+    pub const fn from_config(password_indicator: bool) -> Self {
+        if password_indicator {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        }
+    }
+}
+
 /// What the tab bar shows: the tab set, which tab is active, each tab's
-/// label and each tab's bell dot.
+/// label, each tab's bell dot and each tab's password lock.
 ///
 /// Sampled at the moment the tab bar is drawn, **before** anything that can
 /// change those values later in the same frame (the window-command drain that
@@ -366,8 +396,22 @@ pub struct TabBarSample {
     /// Each tab's resolved display name (under the active `TabTitlePolicy`),
     /// in the same order as `tab_ids` — captures rename / OSC-title changes.
     pub tab_titles: Vec<String>,
-    /// Each tab's bell dot, in the same order as `tab_ids`.
-    pub tab_bell_dots: Vec<TabBellDot>,
+    /// Each tab's bell dot and password lock, in the same order as `tab_ids`.
+    pub tab_badges: Vec<TabBadges>,
+}
+
+/// The small marks the tab bar draws on a tab besides its label.
+///
+/// One entry per tab, so a frame that compares the sample against the live
+/// tabs reads both marks from one pane lookup and one slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabBadges {
+    /// The tab's bell dot.
+    pub bell_dot: TabBellDot,
+    /// The tab's password lock as the bar draws it: [`EchoState::EchoOff`]
+    /// only when the indicator is enabled and the tab's active pane is in
+    /// echo-off mode.
+    pub lock: EchoState,
 }
 
 impl TabBarSample {
@@ -380,9 +424,10 @@ impl TabBarSample {
         tabs: &TabManager,
         title_policy: freminal_common::config::TabTitlePolicy,
         title_separator: &str,
+        indicator: PasswordIndicator,
     ) -> Self {
         let mut sample = Self::default();
-        sample.refill(tabs, title_policy, title_separator);
+        sample.refill(tabs, title_policy, title_separator, indicator);
         sample
     }
 
@@ -395,6 +440,7 @@ impl TabBarSample {
         tabs: &TabManager,
         title_policy: freminal_common::config::TabTitlePolicy,
         title_separator: &str,
+        indicator: PasswordIndicator,
     ) {
         let active_index = tabs.active_index();
         self.active_tab_id = Some(tabs.active_tab().id);
@@ -411,12 +457,32 @@ impl TabBarSample {
                 None => self.tab_titles.push(title.into_owned()),
             }
         }
-        self.tab_bell_dots.clear();
-        self.tab_bell_dots.extend(
-            tabs.iter()
-                .enumerate()
-                .map(|(index, tab)| Self::bell_dot_at(tab, index, active_index)),
-        );
+        self.tab_badges.clear();
+        self.tab_badges
+            .extend(tabs.iter().enumerate().map(|(index, tab)| {
+                Self::badges_of(tab.active_pane(), index, active_index, indicator)
+            }));
+    }
+
+    /// The password lock the bar draws for `tab`. This is the single
+    /// definition: the tab bar draws from it and the sample diffs it, so a
+    /// lock appearing or disappearing is reported exactly when it is drawn.
+    /// With the indicator disabled the lock is never drawn, so the pane's
+    /// echo state is not observed at all.
+    #[must_use]
+    pub fn lock_of(tab: &Tab, indicator: PasswordIndicator) -> EchoState {
+        Self::lock_of_pane(tab.active_pane(), indicator)
+    }
+
+    /// [`Self::lock_of`] for a caller that has already resolved the tab's
+    /// active pane. With the indicator disabled the pane is not read.
+    fn lock_of_pane(active_pane: Option<&Pane>, indicator: PasswordIndicator) -> EchoState {
+        match indicator {
+            PasswordIndicator::Disabled => EchoState::Normal,
+            PasswordIndicator::Enabled => EchoState::from_echo_off(
+                active_pane.is_some_and(|p| p.echo_off.load(std::sync::atomic::Ordering::Relaxed)),
+            ),
+        }
     }
 
     /// Whether `tabs` still shows exactly what this sample recorded, decided
@@ -432,39 +498,64 @@ impl TabBarSample {
         tabs: &TabManager,
         title_policy: freminal_common::config::TabTitlePolicy,
         title_separator: &str,
+        indicator: PasswordIndicator,
     ) -> bool {
         let count = tabs.tab_count();
         if self.active_tab_id != Some(tabs.active_tab().id)
             || self.tab_ids.len() != count
             || self.tab_titles.len() != count
-            || self.tab_bell_dots.len() != count
+            || self.tab_badges.len() != count
         {
             return false;
         }
         let active_index = tabs.active_index();
-        tabs.iter()
-            .zip(&self.tab_ids)
-            .zip(&self.tab_titles)
-            .zip(&self.tab_bell_dots)
-            .enumerate()
-            .all(|(index, (((tab, id), title), dot))| {
-                tab.id == *id
-                    && tab.display_name(title_policy, title_separator).as_ref() == title.as_str()
-                    && Self::bell_dot_at(tab, index, active_index) == *dot
-            })
+        // Every recorded list was just checked to hold `count` entries, so
+        // looking each up by tab position cannot miss.
+        let (ids, titles, badges) = (
+            self.tab_ids.as_slice(),
+            self.tab_titles.as_slice(),
+            self.tab_badges.as_slice(),
+        );
+        tabs.iter().enumerate().all(|(index, tab)| {
+            // One walk of the pane tree per tab serves the title and both
+            // badges.
+            let pane = tab.active_pane();
+            let (Some(id), Some(title), Some(badge)) =
+                (ids.get(index), titles.get(index), badges.get(index))
+            else {
+                return false;
+            };
+            tab.id == *id
+                && Self::badges_of(pane, index, active_index, indicator) == *badge
+                && tab
+                    .display_name_for(pane, title_policy, title_separator)
+                    .as_ref()
+                    == title.as_str()
+        })
     }
 
-    /// The bell dot the bar draws for the tab at `index`, given which index is
-    /// the active tab.
-    fn bell_dot_at(tab: &Tab, index: usize, active_index: usize) -> TabBellDot {
-        TabBellDot::of(
-            tab,
-            if index == active_index {
-                TabActivity::Active
-            } else {
-                TabActivity::Background
-            },
-        )
+    /// The badges the bar draws for the tab at `index` whose active pane is
+    /// `active_pane`, given which index is the active tab.
+    #[inline]
+    fn badges_of(
+        active_pane: Option<&Pane>,
+        index: usize,
+        active_index: usize,
+        indicator: PasswordIndicator,
+    ) -> TabBadges {
+        TabBadges {
+            bell_dot: TabBellDot::of_pane(active_pane, Self::activity_at(index, active_index)),
+            lock: Self::lock_of_pane(active_pane, indicator),
+        }
+    }
+
+    /// Whether the tab at `index` is the active one.
+    const fn activity_at(index: usize, active_index: usize) -> TabActivity {
+        if index == active_index {
+            TabActivity::Active
+        } else {
+            TabActivity::Background
+        }
     }
 }
 
@@ -750,7 +841,7 @@ pub fn diff_tab_snapshots(
         tab_set_changed: prev.tab_bar.tab_ids != current.tab_bar.tab_ids
             || prev.tab_bar.active_tab_id != current.tab_bar.active_tab_id,
         tab_title_changed: prev.tab_bar.tab_titles != current.tab_bar.tab_titles
-            || prev.tab_bar.tab_bell_dots != current.tab_bar.tab_bell_dots,
+            || prev.tab_bar.tab_badges != current.tab_bar.tab_badges,
         pane_layout_changed: prev.pane_ids != current.pane_ids
             || prev.zoomed_pane != current.zoomed_pane
             || prev.layout != current.layout,
@@ -860,14 +951,15 @@ pub fn pane_forces_foreground_overlay_open(inputs: PaneForegroundOverlayInputs) 
 mod tests {
     use super::{
         BellFlash, ChromeLayoutSample, ChromeSignals, ChromeTabSnapshot, DismissiblePresence,
-        MenuDropdown, OpenPopup, PaneForegroundOverlayInputs, PopupPresence, RecordingDot,
-        TabBarSample, TabBellDot, WARMUP_FRAMES, decide_chrome_damage, diff_tab_snapshots,
-        dismissible_presence_transitioned, is_chrome_warming_up,
+        MenuDropdown, OpenPopup, PaneForegroundOverlayInputs, PasswordIndicator, PopupPresence,
+        RecordingDot, TabBadges, TabBarSample, TabBellDot, WARMUP_FRAMES, decide_chrome_damage,
+        diff_tab_snapshots, dismissible_presence_transitioned, is_chrome_warming_up,
         pane_forces_foreground_overlay_open, point_in_chrome_rects,
     };
     use crate::gui::panes::{PaneId, PaneIdGenerator};
     use crate::gui::search::SearchOverlaySafety;
     use crate::gui::tabs::TabId;
+    use crate::gui::terminal::cursor_appearance::EchoState;
     use freminal_windowing::ChromeDamage;
 
     /// A `PaneId` distinct from [`PaneId::first`], for tests that need two
@@ -875,6 +967,18 @@ mod tests {
     /// its module, so a second id must come from a generator.
     fn second_pane_id() -> PaneId {
         PaneIdGenerator::new(1).next_id()
+    }
+
+    fn bell_dots(sample: &TabBarSample) -> Vec<TabBellDot> {
+        sample.tab_badges.iter().map(|b| b.bell_dot).collect()
+    }
+
+    fn locks(sample: &TabBarSample) -> Vec<EchoState> {
+        sample.tab_badges.iter().map(|b| b.lock).collect()
+    }
+
+    fn badges(bell_dot: TabBellDot, lock: EchoState) -> TabBadges {
+        TabBadges { bell_dot, lock }
     }
 
     #[test]
@@ -1268,7 +1372,10 @@ mod tests {
                 tab_ids: vec![TabId::first()],
                 active_tab_id: Some(TabId::first()),
                 tab_titles: vec!["shell".to_owned()],
-                tab_bell_dots: vec![TabBellDot::Hidden],
+                tab_badges: vec![TabBadges {
+                    bell_dot: TabBellDot::Hidden,
+                    lock: EchoState::Normal,
+                }],
             },
             pane_ids: vec![PaneId::first()],
             zoomed_pane: None,
@@ -1372,16 +1479,81 @@ mod tests {
             }
         }
 
-        let sample = TabBarSample::sample(&tabs, TabTitlePolicy::Prefix, ": ");
+        let sample = TabBarSample::sample(
+            &tabs,
+            TabTitlePolicy::Prefix,
+            ": ",
+            PasswordIndicator::Enabled,
+        );
 
         assert_eq!(sample.tab_ids.len(), 2);
         assert_eq!(sample.active_tab_id, Some(tabs.active_tab().id));
         assert_eq!(sample.tab_titles, ["title-0", "title-1"]);
         assert_eq!(
-            sample.tab_bell_dots,
+            bell_dots(&sample),
             [TabBellDot::Hidden, TabBellDot::Shown],
             "only the background tab shows its bell"
         );
+    }
+
+    #[test]
+    fn tab_bar_sample_reads_each_tabs_lock_only_when_the_indicator_is_enabled() {
+        use crate::gui::test_support::window_of;
+        use freminal_common::config::TabTitlePolicy;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let (tabs, _receivers) = window_of(&mut ids, 2);
+        let policy = TabTitlePolicy::Prefix;
+        let set_echo_off = |index: usize, echo_off: bool| {
+            let pane = tabs
+                .iter()
+                .nth(index)
+                .and_then(crate::gui::tabs::Tab::active_pane)
+                .expect("the tab has an active pane");
+            pane.echo_off
+                .store(echo_off, std::sync::atomic::Ordering::Relaxed);
+        };
+
+        let before = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        assert_eq!(locks(&before), [EchoState::Normal, EchoState::Normal]);
+
+        set_echo_off(1, true);
+        let after = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        assert_eq!(locks(&after), [EchoState::Normal, EchoState::EchoOff]);
+        assert_ne!(after, before, "a lock appearing changes the sample");
+        assert!(
+            !before.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled),
+            "the recorded sample no longer matches the tab bar"
+        );
+        assert!(after.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled));
+
+        let hidden = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Disabled);
+        assert_eq!(
+            hidden, before,
+            "with the indicator off the lock is never drawn, so it is not sampled"
+        );
+        assert!(hidden.still_shows(&tabs, policy, ": ", PasswordIndicator::Disabled));
+    }
+
+    #[test]
+    fn tab_snapshot_diff_reports_a_lock_as_a_label_change() {
+        let sample = |locks: Vec<EchoState>| ChromeTabSnapshot {
+            tab_bar: TabBarSample {
+                tab_ids: vec![TabId::first(), TabId::offset(1)],
+                tab_badges: locks
+                    .into_iter()
+                    .map(|lock| badges(TabBellDot::Hidden, lock))
+                    .collect(),
+                ..TabBarSample::default()
+            },
+            ..ChromeTabSnapshot::default()
+        };
+        let prev = sample(vec![EchoState::Normal, EchoState::Normal]);
+        let current = sample(vec![EchoState::Normal, EchoState::EchoOff]);
+        let diff = diff_tab_snapshots(&prev, &current);
+        assert!(diff.tab_title_changed, "the tab gained a lock");
+        assert!(!diff.tab_set_changed);
+        assert!(!diff_tab_snapshots(&prev, &prev.clone()).tab_title_changed);
     }
 
     #[test]
@@ -1399,15 +1571,16 @@ mod tests {
             }
         }
         let policy = TabTitlePolicy::Prefix;
-        let sample = TabBarSample::sample(&tabs, policy, ": ");
+        let sample = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
 
         // Whatever `still_shows` says must be what comparing a fresh sample
         // says; it only avoids building that sample.
         let agrees = |tabs: &TabManager, expected: bool, what: &str| {
-            let resampled = TabBarSample::sample(tabs, policy, ": ") == sample;
+            let resampled =
+                TabBarSample::sample(tabs, policy, ": ", PasswordIndicator::Enabled) == sample;
             assert_eq!(resampled, expected, "{what}: sample equality");
             assert_eq!(
-                sample.still_shows(tabs, policy, ": "),
+                sample.still_shows(tabs, policy, ": ", PasswordIndicator::Enabled),
                 expected,
                 "{what}: still_shows"
             );
@@ -1479,13 +1652,19 @@ mod tests {
         let policy = TabTitlePolicy::Prefix;
 
         // Shrinking: a buffer that held three tabs is refilled for one.
-        let mut sample = TabBarSample::sample(&three, policy, ": ");
-        sample.refill(&one, policy, ": ");
-        assert_eq!(sample, TabBarSample::sample(&one, policy, ": "));
+        let mut sample = TabBarSample::sample(&three, policy, ": ", PasswordIndicator::Enabled);
+        sample.refill(&one, policy, ": ", PasswordIndicator::Enabled);
+        assert_eq!(
+            sample,
+            TabBarSample::sample(&one, policy, ": ", PasswordIndicator::Enabled)
+        );
 
         // Growing: and back to three.
-        sample.refill(&three, policy, ": ");
-        assert_eq!(sample, TabBarSample::sample(&three, policy, ": "));
+        sample.refill(&three, policy, ": ", PasswordIndicator::Enabled);
+        assert_eq!(
+            sample,
+            TabBarSample::sample(&three, policy, ": ", PasswordIndicator::Enabled)
+        );
     }
 
     #[test]
@@ -1515,7 +1694,10 @@ mod tests {
         let prev = ChromeTabSnapshot {
             tab_bar: TabBarSample {
                 tab_ids: vec![TabId::first(), TabId::offset(1)],
-                tab_bell_dots: vec![TabBellDot::Hidden, TabBellDot::Hidden],
+                tab_badges: vec![
+                    badges(TabBellDot::Hidden, EchoState::Normal),
+                    badges(TabBellDot::Hidden, EchoState::Normal),
+                ],
                 ..TabBarSample::default()
             },
             ..ChromeTabSnapshot::default()
@@ -1523,7 +1705,10 @@ mod tests {
         let current = ChromeTabSnapshot {
             tab_bar: TabBarSample {
                 tab_ids: vec![TabId::first(), TabId::offset(1)],
-                tab_bell_dots: vec![TabBellDot::Hidden, TabBellDot::Shown],
+                tab_badges: vec![
+                    badges(TabBellDot::Hidden, EchoState::Normal),
+                    badges(TabBellDot::Shown, EchoState::Normal),
+                ],
                 ..TabBarSample::default()
             },
             ..ChromeTabSnapshot::default()

@@ -55,7 +55,7 @@ use crate::gui::atlas::GlyphAtlas;
 use crate::gui::colors::cursor_f;
 use crate::gui::font_manager::FontManager;
 use crate::gui::ligature_shaping::LigatureShaping;
-use crate::gui::shaping::ShapingCache;
+use crate::gui::shaping::{ShapedLine, ShapingCache, VisibleContent, VisibleRowKeys};
 use crate::gui::terminal::cursor_appearance::CursorAppearance;
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::cluster_table::ClusterTableView;
@@ -88,6 +88,36 @@ use std::sync::Arc;
 /// The explicit (non-default) background colour of the cell a frame marks
 /// with [`SyntheticFrame::with_explicit_background_cell`].
 pub const EXPLICIT_BACKGROUND: TerminalColor = TerminalColor::Blue;
+
+/// Shape the frame's synthetic grid through `shaping`, unkeyed and with
+/// ligatures off, one entry per row.
+fn shape_synthetic_grid(
+    shaping: &mut ShapingCache,
+    font_manager: &mut FontManager,
+    frame: &SyntheticFrame,
+    cell_width: f32,
+) -> Vec<Arc<ShapedLine>> {
+    let (chars, widths, tags) = synthetic_grid(
+        frame.cols,
+        frame.rows,
+        frame.reversed_cell,
+        frame.explicit_background_cell,
+    );
+    shaping.shape_visible(
+        &VisibleContent {
+            chars: &chars,
+            widths: &widths,
+            tags: &tags,
+            clusters: &ClusterTableView::default(),
+            term_width: frame.cols,
+            line_widths: &[],
+            row_keys: VisibleRowKeys::none(),
+        },
+        font_manager,
+        cell_width,
+        LigatureShaping::Disabled,
+    )
+}
 
 /// `reversed_cell` is the `(col, row)` of one cell drawn with SGR 7
 /// (reverse video) and `explicit_background_cell` of one cell drawn with the
@@ -671,13 +701,6 @@ impl HeadlessRenderer {
     /// afterwards when `frame.toast` is [`ToastPresence::Present`].
     pub fn draw_frame(&mut self, gl: &Gl<'_>, frame: &SyntheticFrame) {
         let (vp_w, vp_h) = self.viewport_px(frame);
-        let (chars, widths, tags) = synthetic_grid(
-            frame.cols,
-            frame.rows,
-            frame.reversed_cell,
-            frame.explicit_background_cell,
-        );
-
         // Split borrow: `build_foreground_instances` needs `&mut atlas`
         // alongside `&font_manager`, and `draw_with_verts` needs `&mut
         // atlas` alongside `&mut renderer`. Destructuring gives each field
@@ -697,22 +720,11 @@ impl HeadlessRenderer {
         let cell_width_f32: f32 = cell_width.value_as().unwrap_or(0.0);
         let cell_height_f32: f32 = cell_height.value_as().unwrap_or(0.0);
 
-        let lines = shaping.shape_visible(
-            &chars,
-            &widths,
-            &tags,
-            &ClusterTableView::default(),
-            frame.cols,
-            font_manager,
-            cell_width_f32,
-            LigatureShaping::Disabled,
-            &[],
-        );
+        let lines = shape_synthetic_grid(shaping, font_manager, frame, cell_width_f32);
 
         let cursor = synthetic_cursor(frame);
         let colors = synthetic_colors();
-        let mut bg = Vec::new();
-        let mut deco = Vec::new();
+        let (mut bg, mut deco) = (Vec::new(), Vec::new());
         let _cursor_range = build_background_instances(
             &BackgroundFrame {
                 shaped_lines: &lines,

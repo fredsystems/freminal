@@ -165,6 +165,7 @@ conv2.workspace = true
 crossbeam-channel.workspace = true
 egui.workspace = true
 egui_glow.workspace = true
+foldhash.workspace = true
 fontdb.workspace = true
 freminal-common = { path = "../freminal-common" }
 freminal-notify = { path = "../freminal-notify" }
@@ -216,6 +217,11 @@ sysinfo.workspace = true
 # `OpenOptionsExt::custom_flags`.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+# Safe `socketpair` / `sendmsg(SCM_RIGHTS)` for the in-flight descriptor probe
+# (`fd_passing_probe`), run after a failed windowing run.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"))'.dependencies]
+nix = { workspace = true, features = ["socket", "uio"] }
 
 [features]
 default = []
