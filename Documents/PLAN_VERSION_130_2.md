@@ -2096,6 +2096,8 @@ not need the new tools, so work continues meanwhile.
     build script must re-run.
   - The standard workspace verification.
 
+- **Done (2026-12-11).** Confirmed cause: Cargo reported `StaleItem(MissingFile .../.git/packed-refs)`. Directives are now emitted only for existing paths. The second no-op build compiles nothing (workspace and `cargo fuzz build`), and a new commit still re-runs the script.
+
 #### 165.5b — Time plan
 
 - **Scope:** `fuzz/nightly-plan.txt` and `fuzz/README.md`.
