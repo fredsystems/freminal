@@ -1402,6 +1402,31 @@ font-zoom stall found before the v0.13.1 tag.
   - They clear the caches through a scale-change `rebuild` before each run of at most
     4000 resolutions.
   - Still open: the quiet-slot before/after capture and the real system build time.
+- **Capture (2026-12-10 16:09):**
+  - *Machine (R6):* on battery, `power-saver` profile (`low-power`), governor
+    `powersave`, EPP `power`, a 2.0 GHz frequency cap. Criterion data is saved as
+    `after_164` in this worktree.
+
+    | Row                                     | Time      |
+    | --------------------------------------- | --------- |
+    | `fallback_index/build/200_faces`        | 1.4996 ms |
+    | `fallback_index/lookup/hit`             | 12.190 ns |
+    | `fallback_index/lookup/miss`            | 528.28 ns |
+    | `fallback_lookup/uncovered/walk` (old)  | 5.1624 ms |
+    | `fallback_lookup/uncovered/index` (new) | 832.21 ns |
+
+  - *Gate:* `index` is about 6,200× faster than `walk`, well past the 100× gate. **Passed.**
+  - *Shaping regression gate:* the `render_loop_bench` shaping groups were run in two
+    interleaved passes. The base was the `task-162` tree at `48dce4a8`, which is
+    integration plus a bench-only commit; the head was this branch.
+    - 11 of 12 rows passed or improved.
+    - `shaping_ligatures/shape_visible_partial_dirty_200x50` was flagged: +8.58%
+      (p = 0.08, not significant) in pass 1 and +16.69% (significant) in pass 2.
+    - The same base binary read 39.17, 37.57 and 48.35 µs across three runs, so the flag
+      may be noise. See 164.C2.
+  - *Real system index build time and face count:* deferred to 164.5. They come from the
+    `info` log of a real app start, which opens a window and needs the maintainer's
+    go-ahead. The 2 s `read-fonts` stop and 164.C1 are decided then.
 
 ### 164.5 — End-to-end check (needs go-ahead)
 
@@ -1435,3 +1460,42 @@ becomes a `164.CN` entry.
   - *Verification:* a synthetic font with an oversized group builds in bounded time.
   - *Scheduling:* decided together with the 164.4 build-time gate (the `read-fonts`
     question goes to the maintainer there). Until then, record the measured build time.
+- **164.C2 — `partial_dirty_200x50` gate flag.**
+  - *Surface:* the 164.4 quiet slot (2026-12-10). In pass 2,
+    `shaping_ligatures/shape_visible_partial_dirty_200x50` read +16.69% (significant); in
+    pass 1 it read +8.58% (p = 0.08). The same base binary read 39.17, 37.57 and
+    48.35 µs across three runs.
+  - *Impact:* none known.
+    - The timed routine reshapes one edited ASCII row. The Task 164 code it can reach is
+      the one-line `SystemFace` indirection in `loaded_face`.
+    - `try_system_fallback` runs only in the untimed setup: there, `FontManager::new` has an
+      empty handle, so the walk runs exactly as on base.
+    - A layout shift from the new `FontManager` field is the only other candidate.
+  - *Approach:* decide whether the flag is noise or real by two checks.
+    1. **Instruction counts**, which are insensitive to contention. `perf stat` over a
+       whole Criterion process cannot isolate this row, because its per-batch setup
+       (`FontManager::new` plus a full-screen priming shape) dwarfs the timed routine.
+       Use a scratch probe outside the repository instead:
+       - Copy each tree with `git archive` into `/tmp/opencode/c2/{base,head}`: base is
+         `48dce4a8`, head is the branch tip. The base copy and its bench build
+         (`/tmp/opencode/c2/base-target`) already exist.
+       - In each copy, gate `main` of `render_loop_bench.rs` on an environment variable
+         `C2_PROBE=<K>,<0|1>`. With it set, run the row's setup K times; when the flag is
+         `1`, also run its routine once after each setup.
+       - Run each mode five times:
+         `perf stat -x, -e instructions:u -r 5 env C2_PROBE=200,0 <binary>` and the same
+         with `C2_PROBE=200,1`.
+       - Per-routine instructions = (mode `1` - mode `0`) / 200, for base and head.
+    2. **Alternated timing** (in a quiet slot), from `/home/fred/GitHub/freminal-164`:
+       - with `B=/tmp/opencode/c2/base-target/release/build/freminal/3f7c184cfff037ec/out/render_loop_bench-3f7c184cfff037ec`
+         and `H=target/release/build/freminal/3f7c184cfff037ec/out/render_loop_bench-3f7c184cfff037ec`;
+       - run `for i in 1 2 3 4 5; do for x in $B $H; do CRITERION_HOME=/tmp/opencode/c2/crit-$i-$(basename $(dirname $(dirname $x))) $x --bench 'shaping_ligatures/shape_visible_partial_dirty_200x50$' --measurement-time 10 --sample-size 50; done; done`
+         (base and head alternate, ten runs in total), and compare the medians.
+  - *Verdict rule:* if instructions differ by under 1% and the alternated medians overlap,
+    it is noise and the entry closes. Otherwise it is real: attribute it (`perf record` on
+    the probe) and report to the orchestrator. Do not fix it without the orchestrator's
+    decision.
+  - *Status (2026-12-11):* both bench binaries are built. Nothing has run: the maintainer
+    paused every benchmark-binary run, `perf stat` included.
+  - *Scheduling:* this task, before 164.6. Both halves run when bench runs resume; the
+    timing half needs a quiet slot.
