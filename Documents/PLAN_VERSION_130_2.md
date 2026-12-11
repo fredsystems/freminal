@@ -1223,6 +1223,45 @@ re-profile (instruction counts and shares, frame-pointer build), then a decision
 - **Tests:** a line of repeated glyphs resolves once (through the existing glyph-cache stats
   seam); the output is unchanged.
 - **Gate:** `before_162`, 5%.
+- **Re-profile after 162.5 (2026-12-11).**
+  - **Method:** the same as 162.2. A frame-pointer `profiling` build, recorded with
+    `--call-graph fp --user-callchains` on `shaping_full_redraw/w124x31/ligatures_on` (30k
+    samples). Shares are of criterion's `Bencher::iter` span.
+  - **Load:** the load average was about 30 because other lanes were building, so only
+    shares and instruction counts are used.
+  - **Instructions:** the same `--test` delta as 162.2 is 326 M (it was 625 M at 162.2) for
+    `FontManager::new` plus 31 shapes. That is about **9–10 M instructions per frame**,
+    against 19–20 M at 162.2.
+  - **Wall time:** the quiet-slot 4 medians for this row are 1.035–1.046 ms.
+- **Top inclusive:**
+  - `shape_runs_via_run_cache`: 58.7%.
+  - `shape_run_canonical`: 37.4%.
+  - harfrust (`shape_cached`): 31.9%, of which GSUB is 14.0%.
+  - `RunCache::rotate`: 7.4%.
+  - `resolve_glyph`: 4.9%.
+  - `push_non_ascii_cell_to_run`: 4.2%.
+  - `build_shaped_run_from_template`: 3.0%.
+- **Top self:**
+  - harfrust GSUB: 9.3%.
+  - `shape_visible`, with the segmentation inlined into it: 8.7%.
+  - `shape_run_via_run_cache`: 7.2%.
+  - `resolve_glyph`: 4.9%.
+  - `_int_malloc`: 4.3%.
+  - `free`: 3.8%.
+  - `from_utf8`: 2.7%.
+- **Decision data for 162.7.** `resolve_glyph` is 4.9% of the timed span, all of it. The memo
+  saves only the cells that repeat the previous cell's `(char, style)`, so its ceiling is
+  below 5%. **Recommendation under R8: not needed.**
+- **Decision data for 162.10.** Its condition is the w124x31 `ligatures_on` row being above
+  ~1.5 ms. It is at 1.035–1.046 ms after 162.5, so **the condition is not met** and 162.10
+  is not scheduled.
+- **New finding: freeing the previous generation (`RunCache::rotate`, 7.4%).**
+  - It is dropping the previous generation's map: the `RawTable` drop is 7.2% and the
+    `Vec<RunEntry>` drop 4.7%.
+  - At 162.2 it was 1.7%. With 162.4's layout, each entry costs one extra allocation and
+    free: the `Vec` bucket.
+  - On content that changes every frame, every entry is freed at the next rotation, so that
+    cost is paid once per run per frame. See 162.C1.
 
 ### 162.8 — End-to-end check (needs go-ahead)
 
@@ -1253,6 +1292,23 @@ becomes a `162.CN` entry.
   with colour applied per cell at vertex build? Report the seams, the risks (for example
   ligatures that span a colour change), and the expected saving.
 - **No implementation** without the maintainer's decision.
+
+### 162.C1 — Run-cache bucket allocation (found by the re-profile after 162.5)
+
+- **Surface:** the `RunGeneration` type (`foldhash::HashMap<u64, Vec<RunEntry>>`) and
+  `RunCache::{get, insert, rotate}` in `freminal/src/gui/shaping.rs`.
+- **Impact:** every cached run costs an extra `Vec` allocation and free, because almost
+  every bucket holds one entry. Rotation drops the previous generation, and that is 7.4% of
+  `shaping_full_redraw/w124x31/ligatures_on` (1.7% before 162.4).
+- **Scope of fix:** the run cache only. One possibility is to store the first entry inline,
+  with a rare overflow on collision, or to use hashbrown's `HashTable<RunEntry>` keyed by
+  the stored hash. Either removes the per-entry bucket allocation and keeps lookups
+  allocation-free.
+- **Verification:** the run-cache tests, including the forced-collision test; the gate is
+  `shaping_full_redraw` and `shaping_crossframe` at 5%.
+- **Scheduling:** awaiting the orchestrator's R8 ruling, made together with the 162.7
+  decision. Either it is implemented in this task if the fix stays a few lines and contained,
+  or it is dropped by ruling.
 
 ---
 
