@@ -1018,6 +1018,87 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
     subtask for it.
 - **Stop:** report. No code.
 
+**Findings (2026-12-11):**
+
+- **Setup.**
+  - The machine was on AC, power-saver, with a 2.0 GHz cap.
+  - Two other lanes were profiling at the same time, so these findings use only sample
+    shares and instruction counts. No wall time is used.
+  - The bench binary was built under the `profiling` profile (release plus debug info).
+  - **DWARF unwinding did not work.** With `perf_event_paranoid = 2`, `perf record`
+    accepts a call graph only together with `--user-callchains`. Even then, about 85% of
+    the DWARF samples came back without a stack.
+  - **The attribution therefore comes from a frame-pointer build:** the same profile
+    with `RUSTFLAGS="-C force-frame-pointers=yes"`, in a separate target directory,
+    recorded with `--call-graph fp --user-callchains`, 29k samples.
+  - Shares are of the samples under criterion's `Bencher::iter`, the timed span, which
+    holds 85% of all samples.
+  - The DWARF run's self profile agrees with the frame-pointer run.
+  - The data is in `/tmp/opencode/p162/` (not durable).
+- **Instructions (`perf stat -e instructions:u`).**
+  - Method: one `--test` pass (setup, 30 priming shapes and one timed shape), minus a pass
+    whose filter matches no row.
+  - That difference is 625 M instructions for `w124x31/ligatures_on` and 2,404 M for
+    `w200x50/ligatures_on`. It covers `FontManager::new` plus 31 shapes.
+  - That gives about **19–20 M instructions per 124×31 frame**.
+  - `ligatures_on_cold` is the same as the warm row to within 0.1%. The run cache saves
+    almost nothing on this content, because every frame's digits and braille are new runs.
+- **Top self symbols** (% of the timed span):
+  - `ShapingCache::shape_visible`: 42.9%. Most of it is code inlined into it.
+  - `FontManager::resolve_glyph`: 5.4%.
+  - harfrust `apply_layout_table<Gsub>`: 5.2%.
+  - SipHash `write`: 5.2%.
+  - `_int_malloc`: 2.4%.
+  - the `RunCacheKey` `HashMap` lookup: 2.4%.
+  - harfrust `apply_forward`: 2.3%.
+- **Top inclusive symbols:**
+  - `shape_visible`: 98%.
+  - `shape_run_via_run_cache`: 36%.
+  - `shape_run_canonical`: 21%.
+  - `shape_cached` (harfrust): 18.5%.
+  - the `RunCacheKey` hash, lookup and insert: 10.2%.
+  - `push_non_ascii_cell_to_run`: 5.9%.
+  - `resolve_glyph`: 5.4%.
+- **Share per candidate:**
+
+| Subtask             | Candidate                         | Share of timed span | Verdict                         |
+| ------------------- | --------------------------------- | ------------------- | ------------------------------- |
+| 162.3 tag cursor    | `tag_at_position` reverse scan    | ~36%                | Needed, dominant                |
+|                     | `hash_line` tag walk              | ~0.6%               | Folded into 162.3 (same cursor) |
+| 162.4 run-cache key | `RunCacheKey` SipHash and lookup  | ~10.2%              | Needed                          |
+|                     | key-clone allocations             | ~2.0%               |                                 |
+| 162.5 per-run alloc | `String`/`Vec` growth and frees   | ~6–7%               | Needed (marginal)               |
+| 162.6 harfrust buf  | allocation under `shape_cached`   | ~0.5%               | Not needed (162.2)              |
+| 162.7 glyph memo    | `resolve_glyph` (whole lookup)    | ~5.4%               | Re-measure after 162.3          |
+
+- **Notes on the shares.**
+  - **162.3.** The two hottest instructions in the profile are both in `tag_at_position`'s
+    loop (`shaping.rs:870-871`, inlined through `segment_line` into `shape_visible`). They
+    make up about 85% of `shape_visible`'s self time.
+  - **The scan explains the superlinear baseline.** Its cost grows with cells × tags. From
+    124×31 to 200×50 that product grows 6.7×, against 2.6× more cells, and the median
+    grew 4.06×.
+  - **162.5.** The ~6–7% is allocation and free under `push_non_ascii_cell_to_run` (3.2%),
+    `shape_visible` (2.4%) and `shape_runs_via_run_cache` (1.2%).
+  - **162.6.** No `Buffer::new` appears under `shape_cached` at all.
+  - **162.7.** The memo could save only the share of cells that repeat the previous cell's
+    `(char, style)`, so it is below 5% today.
+- **Shares grow after 162.3.** Removing ~36% scales every remaining share by about 1.56×.
+  - `resolve_glyph` would be ~8.5%.
+  - The 162.5 allocations would be ~10%.
+  - That is why 162.7 is re-profiled after 162.3, not dropped.
+- **Recommended order:**
+  1. 162.3.
+  2. 162.4.
+  3. 162.5.
+  4. Re-profile, then decide 162.7.
+  - 162.6 is not needed.
+- **Not a candidate but large:** harfrust shaping itself, about 18.5% inclusive with `calt`
+  on (GSUB 5.2% self). It is inherent work for the runs that miss the run cache, and none
+  of 162.3–162.7 touches it. Fewer, longer runs, for example by not splitting runs when
+  only the colour changes, would cut it. That is a design question for the orchestrator,
+  not a subtask proposal. No other non-candidate symbol is above 2%.
+
 ### 162.3 — Tag cursor (candidate 2)
 
 - **Scope:** `freminal/src/gui/shaping.rs` (`segment_line`, `tag_at_position` and its
