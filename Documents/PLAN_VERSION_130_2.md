@@ -1905,27 +1905,63 @@ They are confirmed or dropped by 163.4.
   the buffer at each read boundary, which costs one allocation per 4 KiB read, about one
   per 500 lines.
 
-### 163.6d — Eviction compaction: measure, then decide (no implementation yet)
+### 163.6d — Eviction compaction: box the cache entry, then divisor 1 (two gated diffs)
 
-- **Scope:** measurement only, in a scratch copy, in a quiet slot. No source change.
-- **What:**
-  - Measure `cycles:u` with the 163.4 per-line method, three or more interleaved runs per
-    variant, for three variants:
-    - (1) the head after 163.6a–c;
-    - (2) the head with `COMPACT_LIVE_DIVISOR = 1`;
-    - (3) the head with the cache entry boxed (`Option<Box<RowCacheEntry>>`).
+**Maintainer ruling (2026-12-11):** do both, subject to measurement. This waits for the
+orchestrator's go after 163.6c.
 
-    Instruction counts cannot show this change, because the copy is `rep movsb`.
-  - Report each variant's change per line, plus `bench_lf_eviction_*` and `flood_pipeline/*`.
-- **Memory trade-off of the divisor change, for the maintainer.**
-  - With divisor 1, the dead slots can reach 1× the live rows instead of 0.5×.
-  - At the default 10,000 rows and 284 bytes per slot, the worst case grows from about
-    1.4 MB to 2.8 MB per primary buffer, per pane.
-  - The boxed entry halves the slot to 148 bytes instead. That halves the copying and also
-    shrinks the dead-slot memory, at the cost of one more allocation per flattened visible
-    row.
-- **Then:** the orchestrator decides with the numbers. If either variant is taken, it gets
-  its own 163.6e contract under R8.
+- **Scope:**
+  - `freminal-buffer/src/buffer/row_store.rs`;
+  - `freminal-buffer/src/buffer/flatten.rs`, and every reader and writer of `RowStore`'s
+    cache table (`cache`, `cache_mut`, `split_mut` users, named in the report);
+  - `Buffer::heap_bytes` in `freminal-buffer/src/buffer/mod.rs`.
+- **Two separate diffs, in this order. Each is gated, then committed, on its own.**
+  1. **163.6d-1, box the cache entry.**
+     - The cache table holds `Option<Box<RowCacheEntry>>`: 8 bytes instead of 144.
+     - Readers and writers deref through the box, and no behaviour changes.
+     - `heap_bytes` counts each boxed entry's allocation where it counts the entry today.
+  2. **163.6d-2, `COMPACT_LIVE_DIVISOR` from 2 to 1.** Update the constant's doc comment,
+     including the memory bound.
+- **The point to check first, for 163.6d-1:** whether boxing adds a heap allocation on the
+  per-line path.
+  - It should not: a cache entry is built only when a visible row is flattened, not per
+    line feed.
+  - But the window profile shows cache entries being freed at eviction (7.0%). A box adds
+    one allocation per flattened row, which in a flood is about one per snapshot per
+    visible row.
+  - **Count the allocations per line on `flood_pipeline/seq_batch1` before and after.** If
+    boxing adds allocations that cancel 163.6b's gain, stop and report before committing.
+- **Tests:**
+  - **163.6d-1:** the existing flatten, cache-invalidation and eviction tests stay green.
+    Add a size assertion: an `Option<Box<RowCacheEntry>>` slot is one word.
+  - **163.6d-2:** a compaction-threshold test at the new divisor, at its boundary.
+  - **Both:** `heap_bytes` tests updated for the new accounting.
+- **Gate:** each diff gets its own run in a quiet slot, as an interleaved base/head pair,
+  reporting **cycles**, not only instructions.
+  - **Rows:** `flood_pipeline/seq_batch64`, `flood_pipeline/seq_batch1`, every
+    `bench_lf_eviction_*` row, and `bench_handle_incoming_data/*`.
+  - **Pass:** the eviction or flood rows improve, and nothing regresses by more than 5%.
+- **Worst-case dead-slot memory, per pane, at the default 10,000-row scrollback.** Record
+  it in the plan, and keep `heap_bytes` consistent with it.
+
+  | Layout                     | Slot bytes (`Row` + cache + block) | Dead-slot bound | Worst case |
+  | -------------------------- | ---------------------------------- | --------------- | ---------- |
+  | Today (unboxed, divisor 2) | 128 + 144 + 12 = 284               | 0.5 × live      | ≈ 1.42 MB  |
+  | Boxed, divisor 2           | 128 + 8 + 12 = 148                 | 0.5 × live      | ≈ 0.74 MB  |
+  | Boxed, divisor 1           | 148                                | 1 × live        | ≈ 1.48 MB  |
+
+  - **Correction for the maintainer:** the ruling's figure of "≈ 80 KB boxed even at
+    divisor 1" counts only the cache column (8 bytes × 10k).
+  - A dead slot also keeps a 128-byte placeholder `Row` and a 12-byte block reference.
+  - So with both changes the worst case stays about where it is today (1.48 MB against
+    1.42 MB), not 80 KB.
+  - Shrinking the placeholder `Row` is the `Row`-shrink option that 163.4b rejected under
+    R8.
+- **Unchanged by boxing:** the live table. Boxing moves 136 bytes per live row with a
+  `Some` entry out of the table onto the heap. Rows with `None`, the usual case in
+  scrollback, save the full 136 bytes.
+- **Expected gain:** at most about 4–8% of the loop, from the profile shares. Instruction
+  counts cannot show it, because the copy is `rep movsb`.
 
 ### 163.7 — Final matched comparison (quiet slot, needs go-ahead)
 
@@ -1977,6 +2013,47 @@ becomes a `163.CN` entry.
   - **Schedule:** Task 163, before 163.3.
   - **Done (`45ef6bda`):** the preflight checks and `environment.txt` now cover only the
     selected peers. Unselected peers are recorded as `not-selected`.
+- **163.C4 — The 163.6c gate regressed the non-ASCII parser rows.**
+  - **Surface:** `bench_parse_plain_text`, gate 4. `parser_push_cjk` +21.5% / +22.9%,
+    `combining` +13.6% / +13.5% and `emoji_zwj_flags` +34.1% / +26.6%, while ASCII
+    improved by 16–17%. The full handle path stayed within ±4.2%, and the flood rows were
+    unchanged.
+  - **Cause, found in a scratch probe:**
+    - **The probe:** a scratch example ran `FreminalAnsiParser::push` over each 4 KiB
+      corpus 20,000 times, under `perf stat`, base `24bebfe4` against head.
+    - **Instructions fell for every corpus,** by 11–15% per push. So the parser is not
+      doing more work: no extra allocations and no extra regrowth. The emitted `Data`
+      capacities are equal for CJK and slightly larger for combining and emoji.
+    - **Branch mispredictions are what rose.** Per push, CJK went from 158 to 1,373,
+      emoji from 288 to 1,955 and combining from 358 to 1,271, while ASCII fell from 335
+      to 96. `perf record -e branch-misses` puts them in `push_to_limit` and
+      `ansi_parser_inner_empty`, the per-byte loop, not in the allocator.
+    - **Why:** the larger body of `push_data_if_non_empty` (the `with_capacity` and `min`)
+      pushed it past the inliner's threshold. It became an out-of-line function, which
+      changed the hot loop's code layout, and the branches taken on non-ASCII bytes now
+      mispredict.
+    - This is a code-generation effect, not an allocation effect.
+  - **Fix measured in the probe: `#[inline]` on `push_data_if_non_empty`** (one line).
+    Cycles per push against base, with the machine loaded (load average about 26), so read
+    them as indicative:
+
+    | Corpus    | Base | Head as gated | `#[inline]` |
+    | --------- | ---- | ------------- | ----------- |
+    | ASCII     | 110k | 90k           | 90k (−18%)  |
+    | CJK       | 104k | 138k          | 94k (−10%)  |
+    | Combining | 115k | 128k          | 101k (−12%) |
+    | Emoji     | 112k | 156k          | 105k (−6%)  |
+
+    Branch misses with `#[inline]` are back near base (339, 451 and 327 per push).
+    Instructions stay 11–13% lower than base.
+  - **Another variant tested:** keeping the cold part out of line (`#[inline(never)]`)
+    left the mispredictions in place, so inlining is the fix.
+  - **Risk:** the result depends on the inliner. The gate's ASCII and non-ASCII
+    `bench_parse_plain_text` rows are the guard against it drifting back.
+  - **Recommendation (a):** add `#[inline]` to 163.6c, then re-run 163.6c's gate. R8:
+    one line, no new invariant, and the ASCII gain is kept.
+  - **Scope:** `freminal-terminal-emulator/src/ansi.rs`.
+  - **Schedule:** Task 163, as part of 163.6c before its commit, on the orchestrator's go.
 
 ---
 
