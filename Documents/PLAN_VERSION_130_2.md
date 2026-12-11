@@ -1229,6 +1229,10 @@ becomes a `163.CN` entry.
 
 ## Task 164 — System fallback coverage index (v0.13.2)
 
+**Status: done (2026-12-11).** Subtasks 164.1–164.6 are complete. 164.C1–C3 are closed;
+164.C4 and 164.C5 are scheduled as Tasks 166 and 167. Merging into the integration branch is
+the orchestrator's step.
+
 **Goal.** Finding the system font that covers a character missing from the primary, bundled
 and emoji faces never reads every installed font file. Added on 2026-12-10 from the
 font-zoom stall found before the v0.13.1 tag.
@@ -1440,6 +1444,26 @@ font-zoom stall found before the v0.13.1 tag.
     clear.
 - **Deliverable:** the first-use frame times, and the zoom frame times, against the
   540–824 ms recorded before v0.13.1.
+- **Done (2026-12-11, about 13:45 MST):**
+  - *Machine:* on AC, `power-saver`, 2.0 GHz cap.
+  - *Builds:* the frame-times builds of `7e7e61bd` (before) and `b326a969` (after).
+  - *Artifacts:* `/tmp/opencode/desktop-1/w164.5-{before,after}-*`, from the runbook
+    `RUNBOOK.md` and the analyser `analyze-164.5.py`.
+
+  | Step                           | Before slowest frame          | After slowest frame          |
+  | ------------------------------ | ----------------------------- | ---------------------------- |
+  | First use of U+13000           | 115.7 ms (shaping 108.4)      | 8.8 ms (shaping 0.6)         |
+  | Screen of Nerd icons and CJK   | 147.7 ms (shaping 142.0)      | 42.8 ms (shaping 36.7)       |
+  | Each settings Apply or preview | 223–236 ms (shaping 0.2)      | 222–238 ms (shaping 0.2)     |
+
+  - The Apply and preview frames are spent in `egui_other`, not shaping, and they are the
+    same in both builds. They are outside Task 164's code path; see 164.C5.
+  - *Real system index:* built in 438.6 ms over 4770 faces, under the 2 s stop, so the
+    `read-fonts` question does not arise.
+  - *Maintainer's observations:*
+    - In the after build, new text in the grid did not show until he moved the pointer
+      over the grid (164.C4).
+    - Both builds resize the text twice, once for the preview and once on Apply (164.C5).
 
 ### 164.6 — Review
 
@@ -1460,7 +1484,7 @@ becomes a `164.CN` entry.
   - **R7, fixed:** the plan's row wording now says the rows time `resolve_glyph`; the
     markdown lint passes.
   - **R8:** became 164.C3 and was fixed.
-  - Still open in this task: 164.5, which waits for the maintainer's desktop session.
+  - 164.5 ran afterwards; its findings are 164.C4 and 164.C5.
 
 ### Cleanup entries
 
@@ -1478,6 +1502,13 @@ becomes a `164.CN` entry.
   - *Verification:* a synthetic font with an oversized group builds in bounded time.
   - *Scheduling:* decided together with the 164.4 build-time gate (the `read-fonts`
     question goes to the maintainer there). Until then, record the measured build time.
+  - **Closed (2026-12-11):** the real build took 438.6 ms over 4770 faces, about 92 µs per
+    face on average.
+    - The `info` log has no per-face timings, but one pathological format-12 group would add
+      seconds, and the total rules that out on this machine.
+    - The residual risk is a single malformed font installed later. It costs only
+      background-thread time; until the index is ready, lookups use the walk.
+    - That risk is accepted; reopen the entry if a slow build is ever reported.
 - **164.C2 — `partial_dirty_200x50` gate flag.**
   - *Surface:* the 164.4 quiet slot (2026-12-10). In pass 2,
     `shaping_ligatures/shape_visible_partial_dirty_200x50` read +16.69% (significant); in
@@ -1545,3 +1576,69 @@ becomes a `164.CN` entry.
   - *Verification:* `cargo xtask lint-markdown`.
   - *Scheduling:* this branch; the orchestrator approved editing the skill file.
   - **Fixed (2026-12-11)** in the 164.6 review-fix commit.
+- **164.C4 — Grid text not shown until the pointer moves (164.5 observation).**
+  - *Surface:* the 164.5 after run. The maintainer could not say at which step it
+    happened. The evidence comes from the frame-times logs, read only, with the main window
+    and the settings window separated by `window_id`.
+  - *Evidence 1 — output bursts:* every burst got a frame that rebuilt the terminal
+    promptly.
+    - The U+13000 frame came 14 ms after its marker, and the icons/CJK frame 50 ms after.
+    - The main-window frames that followed until the next burst have `vertex_us = 0`: the
+      snapshot did not change, so no output arrived after the drawn frame.
+    - So there is no lost PTY wake for the output steps.
+  - *Evidence 2 — font changes:*
+    - Every font change (preview or Apply) is drawn by a 222–238 ms main-window frame with
+      `present = "partial"` that rebuilds every instance (`vertex_us` about 5 ms).
+    - A second `partial` frame follows 5 ms later.
+    - Then, 1–3 s later, comes a `present = "full"` frame with no content change
+      (`vertex_us` about 40 µs, `shaping_us` 2–3). That is the pattern of a pointer move.
+    - **The same sequence is in the before build** (frames 175–177, 207–209, 236–238,
+      261–263, 296–298).
+  - *Interpretation, not confirmed:*
+    - A frame that changes every glyph is presented as partial, and the screen is only fully
+      updated by the next full present, which a pointer move triggers.
+    - That matches "new text does not show until the pointer is over the grid".
+    - A font metrics change is a global damage trigger (`freminal-damage-model`), so a
+      partial present there is suspect.
+    - The logs record only partial or full, not the present region, so whether the region
+      left rows stale is unproven.
+  - *Task 164's paths:* none of them touches repaint or damage.
+    - `FallbackIndexHandle` publishes once, before the first frame (log 20:47:42.279; first
+      frame 42.329).
+    - `try_system_fallback` returns glyph choices only.
+    - `new_terminal_widget_or_exit` and `StartupState` affect only construction.
+  - *Verdict:* not attributable to Task 164 on this evidence. The most likely cause is a
+    pre-existing damage or present-region gap on the font-change frame, present in both
+    builds.
+  - *Next step:* reproduce headless, if the damage or present-region decision for a
+    font-size rebuild can be driven by a test, and assert that it is `Full`. Otherwise
+    take a desktop run with damage-region logging.
+  - Do not fix without the orchestrator's decision.
+  - **Scheduled (2026-12-11, maintainer decision):** Task 166, v0.13.2.
+- **164.C5 — Font size applied twice, and a ~230 ms `egui_other` stall on each change
+  (pre-existing).**
+  - *Surface:* 164.5. Both builds resize the text twice for one change: once while the
+    size is typed (the Settings preview) and again on Apply.
+  - *The stall:* each resize costs 222–238 ms in `egui_other` with shaping at 0.2 ms, the
+    same in both builds.
+  - *Confirmed by reading code:*
+    - Each font change calls `fonts::setup_font_files` (`FreminalTerminalWidget`,
+      `apply_config_changes`, or `flush_egui_fonts_if_dirty` on the next frame).
+    - With the default `FontConfig` (`enable_emoji_fallback: true`), it runs
+      `emoji_fonts::add_emoji_fallback`. That builds a new `fontdb::Database`, calls
+      `load_system_fonts()` (4770 faces here), then `std::fs::read`s candidate files.
+    - With a user font family set, `find_system_font_by_name` does a second full
+      `load_system_fonts()`.
+    - `add_last_resort_system_fonts` reads fixed fallback files.
+    - `ctx.set_fonts` then rebuilds egui's chrome font atlas.
+    - The system scan is the likely bulk of the 230 ms. The split against `set_fonts` is
+      not measured.
+  - *Fix options:*
+    - Resolve the chrome emoji and named-font data once per process, or reuse the cached
+      `FontDefinitions` data when only the size changes. A size change does not alter
+      which faces egui needs.
+    - Separately, decide whether the preview should resize the grid at all, or only Apply
+      should.
+  - *Verification:* the Apply and preview frames fall well below 50 ms in a `--frame-times`
+    run, and the existing font tests pass.
+  - **Scheduled (2026-12-11, maintainer decision):** Task 167, v0.13.2.
