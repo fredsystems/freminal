@@ -30,6 +30,8 @@ below, under "Activation 1".
 | 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Planned | 156                      |
 | 164 | System Fallback Coverage Index        | v0.13.2   | M     | Planned | None                     |
 | 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Planned | None                     |
+| 166 | Full Present After a Font Change      | v0.13.2   | S     | Planned | 164                      |
+| 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Planned | 164                      |
 
 ---
 
@@ -280,6 +282,8 @@ passes over the current code (one per task); the seams below come from those pas
 | C    | `task-162/full-redraw-shaping` | `/home/fred/GitHub/freminal-162` | Now                                          |
 | D    | `task-163/flood-cpu`           | `/home/fred/GitHub/freminal-163` | Now                                          |
 | E    | `task-165/fuzz-review`         | `/home/fred/GitHub/freminal-165` | When the maintainer schedules it             |
+| F    | `task-166/font-change-present` | `/home/fred/GitHub/freminal-166` | After 164 merges                             |
+| B    | `task-167/chrome-font-reuse`   | `/home/fred/GitHub/freminal-167` | After 164 merges (lane B again)              |
 
 How the parallel lanes avoid each other:
 
@@ -1580,3 +1584,109 @@ each with the full subtask contract. Expected shapes:
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `165.CN` entry.
+
+---
+
+## Task 166 — Full present after a font change (v0.13.2)
+
+**Goal.** A frame that changes the terminal's font size or font is presented in full, so the
+grid never shows stale content until the pointer moves. Added on 2026-12-11 (maintainer
+decision) from 164.C4.
+
+**Finding (164.C4, from the 164.5 frame logs).**
+
+- After a font-size change through Settings (the preview while typing, or Apply), the
+  frame that rebuilds every glyph is presented as a *partial* update. A full present follows
+  1–3 s later, when something else triggers one, such as a pointer move.
+- It happens in both the old build (`7e7e61bd`) and the 164 build, so Task 164 did not cause
+  it.
+- Not yet proven: the logs do not record the present region.
+
+**Decided at activation.** A change of font size, font family, line height or DPI changes
+every cell's geometry. Under `freminal-damage-model` it is a **GLOBAL** trigger, so `Full`
+is correct here: this is not a case for bounding.
+
+### 166.1 — Audit and failing test
+
+- **Scope:** reading `freminal/src/gui/frame_damage.rs`, `chrome_damage.rs`,
+  `terminal/widget.rs` (the font-change paths near `setup_font_files`, lines ~3257 and
+  ~5635), the `*_changed` signals feeding `PaneFrameDamage`/`FrameDamage`, and
+  `freminal-windowing`'s present-region path. Write a test in the owning module.
+- **What:** find where a font change should raise full damage and why it does not. Write a
+  headless test that changes the font size on a widget with content and asserts that the
+  resulting frame's damage is `Full` and its present region covers the whole surface. The
+  test must fail on the current code.
+- **Stop:** if the audit shows a different cause (for example, the present is full but the
+  swap is skipped), report it before writing the test.
+
+### 166.2 — Fix
+
+- **Scope:** the file the audit names, plus the test from 166.1.
+- **What:** the font-change signal feeds the damage derivation as a global trigger. Follow
+  `freminal-damage-model`'s precedence chain (monotonic toward `Full`), with no new
+  `bool` signal (`freminal-state-representation`).
+- **Tests:** 166.1's test passes; the existing damage tests stay green.
+- **Gate:** the `damage_decision` benchmark rows against the base, in a quiet slot.
+
+### 166.3 — Manual check (maintainer)
+
+On Hyprland: change the font size through Settings (preview and Apply) several times. The
+grid redraws at the new size at once, without moving the pointer.
+
+### 166.4 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `166.CN` entry.
+
+---
+
+## Task 167 — Font-change stall: reuse the chrome fonts (v0.13.2)
+
+**Goal.** Changing the font size no longer stalls a frame for about 230 ms. Added on
+2026-12-11 (maintainer decision) from 164.C5.
+
+**Finding (164.C5, from the 164.5 frame logs and code reading).**
+
+- Every font change, the preview while typing the size and the Apply alike, takes about
+  230 ms in `egui_other`, with 0.2 ms of shaping, in both builds.
+- Each change calls `fonts::setup_font_files` (`freminal/src/gui/fonts.rs:88`). By default it
+  builds a fresh `fontdb::Database`, scans every installed system font and reads candidate
+  files for the emoji fallback (`add_emoji_fallback`, line 377). With a user font family it
+  scans again (`find_system_font_by_name`, line 262). Then egui rebuilds its font atlas.
+- The split between the scan and the atlas rebuild is not measured.
+- Settings previewing the size as it is typed is by design
+  (`freminal-pending-visual-preview`), so the cost is paid twice per change. The fix is to
+  make the change cheap, not to remove the preview.
+
+### 167.1 — Measure the split
+
+- **Scope:** no source change, or a throwaway probe outside the repository.
+- **What:** with the frame-profiling build on this laptop (R6), measure how much of a
+  font-change frame is `setup_font_files` (and within it, the database scan and the file
+  reads) and how much is egui's atlas rebuild and `set_fonts`.
+- **Deliverable:** the split, written into this section. It decides 167.2's shape.
+- **Needs the maintainer's go-ahead** if it opens a window; a headless probe does not.
+
+### 167.2 — Resolve the chrome font files once
+
+- **Scope:** `freminal/src/gui/fonts.rs`, the widget's font-change paths in
+  `terminal/widget.rs`, and tests.
+- **What (adjusted by 167.1's split):**
+  - Resolve the system font files `setup_font_files` needs (the emoji fallback and any
+    named family) once per process, keyed by family name, and reuse the resolved bytes.
+    A family change resolves the new family once. No full database scan per change.
+  - If egui's `FontDefinitions` do not depend on the size, a size-only change does not call
+    `set_fonts` at all.
+  - Keep R8 in mind: the simplest form that removes the scan.
+- **Tests:** a size-only change does not rebuild the font definitions; a family change
+  resolves the new family once; the existing font tests stay green.
+- **Gate:** a font-change frame, measured as in 167.1, before and after. Target: well
+  under one 60 Hz frame on this laptop.
+
+### 167.3 — Manual check (maintainer)
+
+Change the font size through Settings several times, with the default font and with a named
+system family: no visible stall at the preview or at Apply.
+
+### 167.4 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.CN` entry.
