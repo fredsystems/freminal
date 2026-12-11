@@ -1683,6 +1683,31 @@ They are confirmed or dropped by 163.4.
     `bench_parse_bursty`, `buffer_insert_large_line`, `buffer_insert_chunks`,
     `bench_insert_with_color_changes`, `bench_lf_heavy` and `softwrap_heavy`.
 - **Expected:** about −12% instructions per line (163.4b).
+- **Done (`104b78c5`). The gate passed** in quiet slot 2 (2026-12-11 10:20).
+  - **Settings:** AC, power-saver, 2.0 GHz cap.
+  - **Base:** `987d433a`.
+  - **Runs:** two interleaved passes. The insert rows ran with
+    `MALLOC_TRIM_THRESHOLD_=2147483648` on both sides.
+  - **Results**, change in each pass:
+
+    | Row                                 | Change                     |
+    | ----------------------------------- | -------------------------- |
+    | `handle_incoming_data_4096`         | −30.0% / −29.7%            |
+    | `handle_incoming_data_mixed`        | −13.6% / −14.8%            |
+    | `handle_incoming_data_combining`    | −5.4% / −8.0%              |
+    | `handle_sgr_indexed`                | −10.4% / −13.6%            |
+    | `seq_200_burst`                     | −14.4% / −14.3%            |
+    | `flood_pipeline/seq_batch64`        | −10.8% / −19.9%            |
+    | `flood_pipeline/seq_batch1`         | −12.2% / −19.3%            |
+    | `bench_parse_plain_text`            | flat                       |
+    | `bench_lf_eviction_at_capacity`     | −30% to −48%               |
+    | `bench_lf_eviction_scaling`         | −28% to −39%               |
+    | `bench_lf_eviction_long_run`        | −37.5% / −38.9%            |
+    | `buffer_insert_large_line`          | −41.9% / −45.6%            |
+    | `buffer_insert_chunks`              | −35% to −46%               |
+    | `buffer_insert_chunks` (CJK; emoji) | −5.6% / −7.1%; −15% / −16% |
+
+  - No row regressed. The logs are in `/tmp/opencode/quiet-slot-2/` (`G163*`).
 
 ### 163.6b — Reuse the evicted row's cell vector (P2)
 
