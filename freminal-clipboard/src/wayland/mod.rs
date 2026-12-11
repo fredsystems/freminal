@@ -11,6 +11,12 @@
 //! [`Clipboard::dispatch`], which never blocks. Socket reads stay with the
 //! windowing library: libwayland hands each event to the queue its object
 //! belongs to, so the guest only drains what is already queued.
+//!
+//! A paste made while no window of the application has focus uses the last
+//! selection offer the guest knew of. Under the core protocol the compositor
+//! sends a client a selection only while one of its surfaces has keyboard
+//! focus, so an unfocused client has no newer offer to read: a copy made in
+//! another application meanwhile becomes visible on the next focus.
 
 mod offer;
 mod seat;

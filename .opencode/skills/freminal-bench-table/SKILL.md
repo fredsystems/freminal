@@ -229,6 +229,22 @@ work of one drag (spread over the drag and the following settle, not a
 per-frame cost). Neither is comparable across machines with a different core
 count without noting the batch size.
 
+## freminal-windowing/benches/clipboard_routing_bench.rs
+
+Every drawn frame passes egui's platform output through
+`route_clipboard_commands`, which takes the commands the clipboard owns
+(`CopyText`, `TextSelectionSettled`) out before egui-winit sees them. The group
+drives the real function through the hidden `clipboard_bench` seam, with the
+command list built in setup so only the routing is timed.
+`ClipboardHost::dispatch` is not benched: the arboard backend opens the real OS
+clipboard when constructed and the Wayland guest needs a live display. Group
+and IDs:
+
+| Group ID            | ID        | What it isolates                                                                                                |
+| ------------------- | --------- | --------------------------------------------------------------------------------------------------------------- |
+| `clipboard_routing` | `empty`   | Routing an empty command list: the steady-frame cost every drawn frame pays                                     |
+| `clipboard_routing` | `typical` | One `CopyText` among three `OpenUrl` commands: the split into a selection write and the commands left for winit |
+
 ## Gate rules in this repo
 
 The generic regression threshold lives in `performance-benchmarks`; the gate actually run in

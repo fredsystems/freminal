@@ -10,12 +10,14 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::time::Instant;
 
+use freminal_clipboard::BackendKind;
 use tracing::{debug, error, info};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowAttributes};
 
+use crate::clipboard::{ClipboardHost, idle_control_flow};
 use crate::egui_integration::EguiState;
 use crate::error::Error;
 use crate::frame_pacing::frame_interval;
@@ -23,14 +25,17 @@ use crate::frame_watchdog::FrameWatchdog;
 use crate::gl_context::GlState;
 use crate::input_since_frame::InputSinceFrame;
 use crate::monitor_size::RefreshCause;
+use crate::paste::{
+    PasteAction, PasteTarget, PasteWindow, PendingPastes, ShortcutPlatform, paste_action,
+};
 use crate::repaint_schedule::{
     FrameFollowUp, MIN_REPAINT_INTERVAL, RepaintSchedule, clamp_repaint_delay,
 };
 use crate::{
-    App, FrameSignals, GlContextState, KeyRepeat, PointerButton, PointerButtonAction,
-    PointerButtonEvent, PointerMotionEvent, PointerMotionPositions, PointerPresenceLoss,
-    RawKeyEvent, UserAttention, UserEvent, WindowConfig, WindowFocusState, WindowGeometry,
-    WindowHandle, WindowId, WindowMinimizedState, WindowOp,
+    App, FrameSignals, GlContextState, PointerButton, PointerButtonAction, PointerButtonEvent,
+    PointerMotionEvent, PointerMotionPositions, PointerPresenceLoss, RawKeyEvent, UserAttention,
+    UserEvent, WindowConfig, WindowFocusState, WindowGeometry, WindowHandle, WindowId,
+    WindowMinimizedState, WindowOp,
 };
 
 use conv2::{ApproxFrom, ConvUtil, RoundToZero};
@@ -251,126 +256,7 @@ fn effective_repaint_delay(
     }
 }
 
-/// What a key press means to the windowing layer's paste handling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PasteShortcut {
-    /// Not a paste shortcut: egui-winit sees the event as usual.
-    None,
-    /// The keyboard's Paste key, or Cmd + V on macOS (with any other
-    /// modifiers). The windowing layer injects the clipboard text as a paste
-    /// event and egui-winit never sees the key, so no key record exists.
-    PasteOnly,
-    /// A lone Ctrl + V (off macOS). The key reaches egui-winit as a key, so the
-    /// application can receive it, and the clipboard text is appended as a
-    /// paste event for egui text fields; the key's record claims both.
-    CtrlV,
-}
-
-/// Whether the clipboard is read for a paste shortcut press.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ClipboardRead {
-    Fetch,
-    Skip,
-}
-
-/// Whether `logical` / `physical` identify the V key.
-///
-/// An ASCII character key is compared with `v` as typed (so a Dvorak layout,
-/// whose physical `KeyV` produces `k`, is not V). Any other logical key (a
-/// non-Latin layout, a dead key) falls back to the physical position, the same
-/// base-layout rule the keyboard encoder uses.
-fn is_v_key(logical: &winit::keyboard::Key, physical: winit::keyboard::PhysicalKey) -> bool {
-    match logical {
-        winit::keyboard::Key::Character(c) if c.as_str().is_ascii() => {
-            c.as_str().eq_ignore_ascii_case("v")
-        }
-        _ => physical == winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyV),
-    }
-}
-
-/// Classify a key event as a paste shortcut. Only presses qualify.
-///
-/// Ctrl + Shift + V, Ctrl + Alt + V and Ctrl + Shift + Alt + V are not paste
-/// shortcuts here: they reach egui-winit as ordinary keys and the application
-/// layer's key bindings decide what they mean.
-fn paste_shortcut(
-    logical: &winit::keyboard::Key,
-    physical: winit::keyboard::PhysicalKey,
-    mods: egui::Modifiers,
-    key_state: winit::event::ElementState,
-) -> PasteShortcut {
-    if key_state != winit::event::ElementState::Pressed {
-        return PasteShortcut::None;
-    }
-    if matches!(
-        logical,
-        winit::keyboard::Key::Named(winit::keyboard::NamedKey::Paste)
-    ) {
-        return PasteShortcut::PasteOnly;
-    }
-    if !is_v_key(logical, physical) {
-        return PasteShortcut::None;
-    }
-    if mods.mac_cmd {
-        PasteShortcut::PasteOnly
-    } else if mods.command_only() {
-        PasteShortcut::CtrlV
-    } else {
-        PasteShortcut::None
-    }
-}
-
-/// Whether the clipboard is read for `shortcut` pressed as `repeat`.
-///
-/// A held Ctrl + V would otherwise read the clipboard on every auto-repeat
-/// for text the application layer does not use. The Paste key and Cmd + V
-/// read on every press, as they always have.
-const fn clipboard_read_for(shortcut: PasteShortcut, repeat: KeyRepeat) -> ClipboardRead {
-    match (shortcut, repeat) {
-        (PasteShortcut::None, _) | (PasteShortcut::CtrlV, KeyRepeat::Repeat) => ClipboardRead::Skip,
-        (PasteShortcut::PasteOnly, _) | (PasteShortcut::CtrlV, KeyRepeat::First) => {
-            ClipboardRead::Fetch
-        }
-    }
-}
-
-/// Clipboard text as pasted: Windows line endings become `\n`.
-fn normalize_clipboard_newlines(text: &str) -> String {
-    text.replace("\r\n", "\n")
-}
-
-/// Read the clipboard through whichever window has a working one.
-///
-/// On Wayland, egui-winit creates a per-window smithay-clipboard instance and
-/// only the first receives `wl_data_device` events, so a read through a child
-/// window silently fails. Every paste path reads here instead of through the
-/// window it targets.
-fn read_shared_clipboard<K, W: PasteWindow>(windows: &mut HashMap<K, W>) -> Option<String> {
-    windows
-        .values_mut()
-        .find_map(PasteWindow::clipboard_text)
-        .map(|text| normalize_clipboard_newlines(&text))
-}
-
-/// The part of a window that clipboard handling touches, so the choice of
-/// which window receives a requested paste is testable without a live winit
-/// `Window`.
-trait PasteWindow {
-    /// Read the clipboard through this window's egui-winit clipboard.
-    fn clipboard_text(&mut self) -> Option<String>;
-
-    /// Queue `text` as an `Event::Paste` in this window's egui input.
-    fn inject_paste(&mut self, text: String);
-
-    /// Schedule an immediate frame for the input just injected.
-    fn schedule_input_repaint(&mut self);
-}
-
 impl PasteWindow for WindowState {
-    fn clipboard_text(&mut self) -> Option<String> {
-        self.egui.clipboard_text()
-    }
-
     fn inject_paste(&mut self, text: String) {
         self.egui.inject_paste(text);
     }
@@ -380,29 +266,6 @@ impl PasteWindow for WindowState {
         // Real input scheduled a frame — see the pointer fast path for why
         // this invalidates the suppression premise.
         self.input_since_frame.record_real_input();
-    }
-}
-
-/// Serve a [`WindowOp::RequestPaste`]: read the shared clipboard and inject
-/// it into the window `target` names, and no other, then schedule that
-/// window's repaint.
-///
-/// One request yields exactly one paste event, even for an empty clipboard,
-/// so the application can match the request it made to the event it
-/// receives. A `target` that is no longer in `windows` (closed since the
-/// request) injects nothing.
-///
-/// The winit `EventLoopProxy` wake-up and the egui-winit clipboard read behind
-/// [`PasteWindow::clipboard_text`] need a live event loop and are not covered
-/// by unit tests.
-fn serve_paste_request<K: Eq + std::hash::Hash, W: PasteWindow>(
-    windows: &mut HashMap<K, W>,
-    target: &K,
-) {
-    let text = read_shared_clipboard(windows).unwrap_or_default();
-    if let Some(window) = windows.get_mut(target) {
-        window.inject_paste(text);
-        window.schedule_input_repaint();
     }
 }
 
@@ -794,6 +657,11 @@ struct Handler<A: App> {
     initial_config: Option<WindowConfig>,
     windows: HashMap<winit::window::WindowId, WindowState>,
     proxy: EventLoopProxy<UserEvent>,
+    /// The process's clipboard, started with the first window and released in
+    /// `exiting`.
+    clipboard: ClipboardHost,
+    /// The clipboard reads started for pastes and not yet answered.
+    pastes: PendingPastes<winit::window::WindowId>,
     /// Scratch buffer for pending `WindowOp`s queued by `WindowHandle`.
     pending_ops: RefCell<Vec<WindowOp>>,
     /// Last-known geometry for each window, updated on Resized / Moved.
@@ -814,6 +682,10 @@ impl<A: App> Handler<A> {
                 return;
             }
         };
+
+        // Before the window is mapped, so the Wayland guest's data device
+        // exists before the compositor decides what to send it.
+        self.clipboard.ensure_started(&window, &self.proxy);
 
         let gl = match GlState::new(event_loop, &window, config.transparent) {
             Ok(gl) => gl,
@@ -878,8 +750,6 @@ impl<A: App> Handler<A> {
                 minimized,
             },
         );
-
-        // Track the first window as the primary clipboard source.
 
         // Request an immediate redraw so the first frame renders as soon as
         // the event loop is ready.  The schedule alone only fires in
@@ -1016,18 +886,39 @@ impl<A: App> Handler<A> {
                         state.window.focus_window();
                     }
                 }
-                WindowOp::RequestPaste(id) => serve_paste_request(&mut self.windows, &id.0),
+                WindowOp::RequestPaste(id) => {
+                    self.request_paste(id.0, PasteTarget::Application);
+                }
             }
         }
     }
 
-    /// Update `ControlFlow` based on the nearest repaint deadline.
+    /// Starts a clipboard read for a paste into `window`. The text is injected
+    /// when the read completes, which can be before this returns (arboard) or
+    /// on a later wake (another Wayland client has to send it). Returns how
+    /// many pastes were delivered before returning.
+    fn request_paste(&mut self, window: winit::window::WindowId, target: PasteTarget) -> usize {
+        self.pastes
+            .request(&mut self.clipboard, &mut self.windows, window, target)
+    }
+
+    /// Delivers the pastes whose clipboard reads have completed.
+    fn serve_completed_pastes(&mut self) -> usize {
+        self.pastes
+            .serve_completed(&mut self.clipboard, &mut self.windows)
+    }
+
+    /// Update `ControlFlow` based on the nearest repaint deadline and the
+    /// clipboard backend (see [`idle_control_flow`]).
     fn update_control_flow(&self, event_loop: &ActiveEventLoop) {
-        if let Some(deadline) = self.earliest_deadline() {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
-        } else {
-            event_loop.set_control_flow(ControlFlow::Wait);
-        }
+        // Before the first window there is no clipboard yet, and nothing for
+        // the far deadline to serve.
+        let backend = self.clipboard.backend().unwrap_or(BackendKind::Arboard);
+        event_loop.set_control_flow(idle_control_flow(
+            backend,
+            self.earliest_deadline(),
+            Instant::now(),
+        ));
     }
 }
 
@@ -1220,77 +1111,66 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
 
         // Intercept paste shortcuts before egui-winit can consume them.
         //
-        // On Wayland, egui-winit creates a per-window smithay-clipboard instance.
-        // Only the first instance receives wl_data_device events, so clipboard
-        // reads silently fail on child windows — and egui-winit still swallows
-        // the keypress.  We fix this by reading clipboard from whichever window
-        // has a working clipboard and injecting Event::Paste into the target.
+        // egui-winit's clipboard is an in-memory stub, so its own paste
+        // shortcut would swallow the key and paste nothing. Freminal reads the
+        // clipboard itself (asynchronously, see `paste`) and injects the text
+        // as an `Event::Paste` for the window the key was pressed in.
         //
-        // Only the Paste key and macOS Cmd + V are taken whole (`PasteOnly`).
-        // A lone Ctrl + V is a key the application may want (vim's visual-block
-        // mode, readline's quoted-insert), so it is forwarded as a key with the
-        // clipboard text appended for egui text fields (`CtrlV`).
+        // The Paste key, macOS Cmd + V and Shift + Insert (Windows, or any
+        // platform with a text field focused) are taken whole. A lone Ctrl + V
+        // in the terminal is a key the application may want (vim's
+        // visual-block mode, readline's quoted-insert), so it is forwarded as
+        // a key with egui-winit's clipboard shortcuts off for that one event
+        // and nothing is pasted; in a text field it is a paste like the rest.
         if let winit::event::WindowEvent::KeyboardInput {
             event:
                 winit::event::KeyEvent {
                     ref logical_key,
                     physical_key,
                     state: key_state,
-                    repeat,
                     ..
                 },
             is_synthetic,
             ..
         } = event
         {
-            let shortcut = self
+            let action = self
                 .windows
                 .get(&winit_id)
-                .map_or(PasteShortcut::None, |state| {
-                    paste_shortcut(logical_key, physical_key, state.egui.modifiers(), key_state)
+                .map_or(PasteAction::Ignore, |state| {
+                    paste_action(
+                        ShortcutPlatform::HOST,
+                        state.egui.focused_widget(),
+                        logical_key,
+                        physical_key,
+                        state.egui.modifiers(),
+                        key_state,
+                    )
                 });
             // egui-winit ignores a press winit synthesised at a focus change,
-            // so it produces no key for a paste to accompany.
-            let shortcut = if is_synthetic && shortcut == PasteShortcut::CtrlV {
-                PasteShortcut::None
-            } else {
-                shortcut
-            };
-            let key_repeat = if repeat {
-                KeyRepeat::Repeat
-            } else {
-                KeyRepeat::First
-            };
-            let text = match clipboard_read_for(shortcut, key_repeat) {
-                ClipboardRead::Fetch => read_shared_clipboard(&mut self.windows),
-                ClipboardRead::Skip => None,
+            // so it produces no key for a paste to accompany, and a text
+            // field never pastes for one.
+            let action = match action {
+                PasteAction::ForwardAsKey | PasteAction::Paste(PasteTarget::TextField)
+                    if is_synthetic =>
+                {
+                    PasteAction::Ignore
+                }
+                other => other,
             };
 
-            match shortcut {
-                PasteShortcut::None => {}
-                PasteShortcut::PasteOnly => {
-                    if let Some(text) = text
-                        && !text.is_empty()
-                        && let Some(state) = self.windows.get_mut(&winit_id)
-                    {
-                        state.egui.inject_paste(text);
-                        state.schedule.request_next_frame(Instant::now());
-                        // Real input scheduled a frame — see the pointer fast
-                        // path for why this invalidates the suppression premise.
-                        state.input_since_frame.record_real_input();
-                        // Don't pass to egui-winit — it would produce a
-                        // duplicate paste on windows where its clipboard works.
-                        self.update_control_flow(event_loop);
-                        return;
-                    }
+            match action {
+                PasteAction::Ignore => {}
+                PasteAction::Paste(target) => {
+                    // Don't pass to egui-winit: its stub clipboard would
+                    // produce an empty paste.
+                    self.request_paste(winit_id, target);
+                    self.update_control_flow(event_loop);
+                    return;
                 }
-                PasteShortcut::CtrlV => {
+                PasteAction::ForwardAsKey => {
                     if let Some(state) = self.windows.get_mut(&winit_id) {
-                        let paste = text.filter(|text| !text.is_empty());
-                        let response =
-                            state
-                                .egui
-                                .forward_paste_shortcut(&state.window, &event, paste);
+                        let response = state.egui.forward_paste_shortcut(&state.window, &event);
                         // Real input scheduled a frame — see the pointer fast
                         // path for why this invalidates the suppression premise.
                         state.input_since_frame.record_real_input();
@@ -1485,6 +1365,8 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     proxy,
                     pending_ops,
                     geometry,
+                    clipboard,
+                    pastes,
                     ..
                 } = self;
                 let Some(state) = windows.get_mut(&winit_id) else {
@@ -1549,6 +1431,9 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     },
                 );
 
+                // Text egui copied this frame goes to the system clipboard.
+                clipboard.write_copies(frame_output.copies);
+
                 // Process egui viewport commands.
                 let mut should_close = false;
                 let mut paste_requested = false;
@@ -1565,19 +1450,16 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 // right-click "Paste" menu entry). egui-winit does not action
                 // this command itself in our custom integration — unlike
                 // eframe, which we replaced — so we read the clipboard and
-                // inject `Event::Paste` here, mirroring the keyboard paste
-                // interceptor. The cross-window `find_map` works around the
-                // Wayland per-window clipboard quirk documented there.
+                // inject `Event::Paste` here, as the keyboard paste
+                // interceptor does.
                 //
-                // The injected paste sits in egui's queue until the NEXT
+                // An injected paste sits in egui's queue until the NEXT
                 // frame, so that frame must run: `follow_up` tells the
-                // schedule to request it after this frame's own scheduling.
+                // schedule to request it after this frame's own scheduling. A
+                // read that completes later schedules its own frame.
                 let follow_up = if paste_requested
-                    && let Some(text) = read_shared_clipboard(windows)
-                    && !text.is_empty()
-                    && let Some(state) = windows.get_mut(&winit_id)
+                    && pastes.request(clipboard, windows, winit_id, PasteTarget::Terminal) > 0
                 {
-                    state.egui.inject_paste(text);
                     FrameFollowUp::InjectedInput
                 } else {
                     FrameFollowUp::None
@@ -1712,6 +1594,11 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                         .request_throttled_frame(Instant::now(), delay);
                 }
             }
+            UserEvent::ClipboardReadReady => {
+                let held = self.clipboard.pump();
+                let delivered = self.serve_completed_pastes();
+                debug!(held, delivered, "clipboard woke the event loop");
+            }
         }
 
         // Ensure the event loop wakes at the earliest deadline so timer-based
@@ -1722,6 +1609,11 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // The Wayland guest's own queue is drained here: a request from another
+        // client reaches only that queue, and this is the one place every wake
+        // passes through.
+        self.clipboard.dispatch();
+
         // Check if any windows need repaint based on timers.
         // Clear the due deadlines immediately so spurious wake-ups between
         // now and the actual `RedrawRequested` delivery don't re-fire
@@ -1780,6 +1672,11 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        // First, before any window and before winit drops the event loop:
+        // `run_app` disconnects the Wayland display when the loop is dropped,
+        // which happens before the handler is, and the guest clipboard must be
+        // gone by then.
+        self.clipboard.release();
         // The event loop is shutting down irreversibly. Any windows still in
         // the map (e.g. when `exit()` was called without routing every window
         // through `close_window`) must have their egui-glow painters torn down
@@ -1930,6 +1827,8 @@ pub fn run(config: WindowConfig, app: impl App + 'static) -> Result<(), Error> {
         initial_config: Some(config),
         windows: HashMap::new(),
         proxy,
+        clipboard: ClipboardHost::new(),
+        pastes: PendingPastes::default(),
         pending_ops: RefCell::new(Vec::new()),
         geometry: RefCell::new(HashMap::new()),
     };
@@ -1944,16 +1843,13 @@ pub fn run(config: WindowConfig, app: impl App + 'static) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        App, ClipboardRead, PasteShortcut, PasteWindow, PointerMotionHistory, RequestCloseOutcome,
-        SUPPRESSED_POINTER_FALLBACK_DELAY, ViewportCommandFlags, WindowId, WindowPresence,
-        clipboard_read_for, earlier_of, effective_repaint_delay, focus_state_from, is_blocked_key,
-        logical_coord_to_i32, logical_dim_to_u32, minimized_state_from,
-        normalize_clipboard_newlines, paste_shortcut, physical_to_logical_pos,
-        pointer_button_event_for, request_close_outcome, serve_paste_request,
-        should_schedule_cursor_moved, take_expired_windows, update_chrome_drag_latch,
-        viewport_command_flags, winit_user_attention,
+        App, PointerMotionHistory, RequestCloseOutcome, SUPPRESSED_POINTER_FALLBACK_DELAY,
+        ViewportCommandFlags, WindowId, WindowPresence, earlier_of, effective_repaint_delay,
+        focus_state_from, is_blocked_key, logical_coord_to_i32, logical_dim_to_u32,
+        minimized_state_from, physical_to_logical_pos, pointer_button_event_for,
+        request_close_outcome, should_schedule_cursor_moved, take_expired_windows,
+        update_chrome_drag_latch, viewport_command_flags, winit_user_attention,
     };
-    use crate::KeyRepeat;
     use crate::frame_watchdog::{FRAME_WITHHELD_AFTER, FrameWatchdog};
     use crate::input_since_frame::InputSinceFrame;
     use crate::tests::DummyApp;
@@ -1963,8 +1859,7 @@ mod tests {
     };
     use crate::{UserAttention, WindowFocusState, WindowMinimizedState};
     use std::collections::HashMap;
-    use winit::event::ElementState;
-    use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey, SmolStr};
+    use winit::keyboard::KeyCode;
 
     #[test]
     fn earlier_of_picks_the_earlier_and_ignores_none() {
@@ -2916,277 +2811,5 @@ mod tests {
         assert!(physical_to_logical_pos(pos, -1.0).is_none());
         assert!(physical_to_logical_pos(pos, f64::NAN).is_none());
         assert!(physical_to_logical_pos(pos, f64::INFINITY).is_none());
-    }
-
-    // ── paste shortcut classification ────────────────────────────────────
-
-    fn ch(c: &str) -> Key {
-        Key::Character(SmolStr::new(c))
-    }
-
-    fn code(code: KeyCode) -> PhysicalKey {
-        PhysicalKey::Code(code)
-    }
-
-    /// Off-macOS Ctrl: egui sets both `ctrl` and `command`.
-    fn ctrl() -> egui::Modifiers {
-        egui::Modifiers {
-            ctrl: true,
-            command: true,
-            ..egui::Modifiers::NONE
-        }
-    }
-
-    /// macOS Cmd: egui sets both `mac_cmd` and `command`.
-    fn cmd() -> egui::Modifiers {
-        egui::Modifiers {
-            mac_cmd: true,
-            command: true,
-            ..egui::Modifiers::NONE
-        }
-    }
-
-    fn press(logical: &Key, physical: KeyCode, mods: egui::Modifiers) -> PasteShortcut {
-        paste_shortcut(logical, code(physical), mods, ElementState::Pressed)
-    }
-
-    #[test]
-    fn a_lone_ctrl_v_is_the_ctrl_v_shortcut() {
-        assert_eq!(press(&ch("v"), KeyCode::KeyV, ctrl()), PasteShortcut::CtrlV);
-        assert_eq!(press(&ch("V"), KeyCode::KeyV, ctrl()), PasteShortcut::CtrlV);
-    }
-
-    #[test]
-    fn ctrl_v_with_any_other_modifier_is_not_a_paste_shortcut() {
-        let shift = egui::Modifiers {
-            shift: true,
-            ..ctrl()
-        };
-        let alt = egui::Modifiers {
-            alt: true,
-            ..ctrl()
-        };
-        let both = egui::Modifiers {
-            shift: true,
-            alt: true,
-            ..ctrl()
-        };
-        for mods in [shift, alt, both] {
-            assert_eq!(press(&ch("V"), KeyCode::KeyV, mods), PasteShortcut::None);
-        }
-    }
-
-    #[test]
-    fn v_without_a_command_modifier_is_not_a_paste_shortcut() {
-        assert_eq!(
-            press(&ch("v"), KeyCode::KeyV, egui::Modifiers::NONE),
-            PasteShortcut::None
-        );
-    }
-
-    #[test]
-    fn cmd_v_pastes_with_any_extra_modifiers() {
-        assert_eq!(
-            press(&ch("v"), KeyCode::KeyV, cmd()),
-            PasteShortcut::PasteOnly
-        );
-        let with_alt = egui::Modifiers { alt: true, ..cmd() };
-        assert_eq!(
-            press(&ch("v"), KeyCode::KeyV, with_alt),
-            PasteShortcut::PasteOnly
-        );
-        let with_shift = egui::Modifiers {
-            shift: true,
-            ..cmd()
-        };
-        assert_eq!(
-            press(&ch("V"), KeyCode::KeyV, with_shift),
-            PasteShortcut::PasteOnly
-        );
-    }
-
-    #[test]
-    fn the_paste_key_pastes_whatever_is_held() {
-        let key = Key::Named(NamedKey::Paste);
-        for mods in [egui::Modifiers::NONE, ctrl(), cmd()] {
-            assert_eq!(
-                paste_shortcut(&key, code(KeyCode::KeyP), mods, ElementState::Pressed),
-                PasteShortcut::PasteOnly
-            );
-        }
-    }
-
-    #[test]
-    fn a_release_is_never_a_paste_shortcut() {
-        assert_eq!(
-            paste_shortcut(
-                &ch("v"),
-                code(KeyCode::KeyV),
-                ctrl(),
-                ElementState::Released
-            ),
-            PasteShortcut::None
-        );
-        assert_eq!(
-            paste_shortcut(
-                &Key::Named(NamedKey::Paste),
-                code(KeyCode::KeyV),
-                egui::Modifiers::NONE,
-                ElementState::Released
-            ),
-            PasteShortcut::None
-        );
-    }
-
-    #[test]
-    fn a_non_latin_layout_uses_the_physical_v_key() {
-        // A Cyrillic layout types `м` at the V position.
-        assert_eq!(press(&ch("м"), KeyCode::KeyV, ctrl()), PasteShortcut::CtrlV);
-        // A non-Latin character at some other position is not V.
-        assert_eq!(press(&ch("м"), KeyCode::KeyM, ctrl()), PasteShortcut::None);
-    }
-
-    #[test]
-    fn a_latin_layout_that_moves_v_does_not_use_the_physical_key() {
-        // Dvorak types `k` at the physical V position: Ctrl+K, not paste.
-        assert_eq!(press(&ch("k"), KeyCode::KeyV, ctrl()), PasteShortcut::None);
-        // ...and types `v` at another position: that is Ctrl+V.
-        assert_eq!(
-            press(&ch("v"), KeyCode::Period, ctrl()),
-            PasteShortcut::CtrlV
-        );
-    }
-
-    #[test]
-    fn only_the_first_ctrl_v_press_reads_the_clipboard() {
-        assert_eq!(
-            clipboard_read_for(PasteShortcut::CtrlV, KeyRepeat::First),
-            ClipboardRead::Fetch
-        );
-        assert_eq!(
-            clipboard_read_for(PasteShortcut::CtrlV, KeyRepeat::Repeat),
-            ClipboardRead::Skip
-        );
-    }
-
-    #[test]
-    fn the_paste_key_and_cmd_v_read_the_clipboard_on_every_press() {
-        for repeat in [KeyRepeat::First, KeyRepeat::Repeat] {
-            assert_eq!(
-                clipboard_read_for(PasteShortcut::PasteOnly, repeat),
-                ClipboardRead::Fetch
-            );
-            assert_eq!(
-                clipboard_read_for(PasteShortcut::None, repeat),
-                ClipboardRead::Skip
-            );
-        }
-    }
-
-    #[test]
-    fn clipboard_text_has_unix_line_endings() {
-        assert_eq!(normalize_clipboard_newlines("a\r\nb\r\n"), "a\nb\n");
-        assert_eq!(normalize_clipboard_newlines("a\nb\rc"), "a\nb\rc");
-        assert_eq!(normalize_clipboard_newlines(""), "");
-    }
-
-    /// A window that records what it was asked to do. `clipboard` is what a
-    /// read through it returns (`None` models a window whose clipboard does
-    /// not work, as on a Wayland child window).
-    #[derive(Default)]
-    struct FakeWindow {
-        clipboard: Option<String>,
-        pastes: Vec<String>,
-        repaints: usize,
-    }
-
-    impl PasteWindow for FakeWindow {
-        fn clipboard_text(&mut self) -> Option<String> {
-            self.clipboard.clone()
-        }
-
-        fn inject_paste(&mut self, text: String) {
-            self.pastes.push(text);
-        }
-
-        fn schedule_input_repaint(&mut self) {
-            self.repaints += 1;
-        }
-    }
-
-    fn two_windows(first_clipboard: Option<&str>) -> HashMap<u32, FakeWindow> {
-        HashMap::from([
-            (
-                1,
-                FakeWindow {
-                    clipboard: first_clipboard.map(str::to_owned),
-                    ..FakeWindow::default()
-                },
-            ),
-            (2, FakeWindow::default()),
-        ])
-    }
-
-    #[test]
-    fn requested_paste_goes_to_the_named_window_only() {
-        let mut windows = two_windows(Some("clip"));
-
-        serve_paste_request(&mut windows, &2);
-
-        assert_eq!(windows[&2].pastes, ["clip"]);
-        assert!(
-            windows[&1].pastes.is_empty(),
-            "the window that owns the clipboard must not receive a paste it \
-             was not named for"
-        );
-    }
-
-    #[test]
-    fn requested_paste_schedules_a_repaint_of_the_named_window_only() {
-        let mut windows = two_windows(Some("clip"));
-
-        serve_paste_request(&mut windows, &2);
-
-        assert_eq!(windows[&2].repaints, 1);
-        assert_eq!(windows[&1].repaints, 0);
-    }
-
-    #[test]
-    fn requested_paste_with_an_empty_clipboard_still_injects_one_empty_paste() {
-        let mut windows = two_windows(Some(""));
-
-        serve_paste_request(&mut windows, &2);
-
-        assert_eq!(windows[&2].pastes, [""]);
-        assert_eq!(windows[&2].repaints, 1);
-    }
-
-    #[test]
-    fn requested_paste_with_no_readable_clipboard_still_injects_one_empty_paste() {
-        let mut windows = two_windows(None);
-
-        serve_paste_request(&mut windows, &2);
-
-        assert_eq!(windows[&2].pastes, [""]);
-        assert_eq!(windows[&1].pastes, Vec::<String>::new());
-    }
-
-    #[test]
-    fn requested_paste_normalises_windows_line_endings() {
-        let mut windows = two_windows(Some("a\r\nb"));
-
-        serve_paste_request(&mut windows, &1);
-
-        assert_eq!(windows[&1].pastes, ["a\nb"]);
-    }
-
-    #[test]
-    fn requested_paste_for_a_closed_window_injects_nothing() {
-        let mut windows = two_windows(Some("clip"));
-
-        serve_paste_request(&mut windows, &99);
-
-        assert!(windows.values().all(|w| w.pastes.is_empty()));
-        assert!(windows.values().all(|w| w.repaints == 0));
     }
 }

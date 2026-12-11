@@ -918,6 +918,40 @@ confirmed the premises):
 
 ### 160.6 — Windowing: create, own and dispatch; egui-winit's clipboard off
 
+**Done (2026-12-11), together with 160.7 and 160.8 in one commit.**
+
+- **160.6:**
+  - `ClipboardHost` (`freminal-windowing/src/clipboard.rs`) is created right after the
+    first window and released in `exiting`. It holds the clipboard in `ManuallyDrop`, so
+    no other path drops it after the display is gone.
+  - `freminal-windowing` has one `unsafe` block.
+  - `idle_control_flow` uses `WaitUntil(now + 1 h)` for the Wayland guest only.
+  - The waker ignores a failed send.
+  - smithay-clipboard, sctk 0.20, calloop 0.14 and the `wl-clipboard-rs` direct dependency
+    are gone.
+- **160.7:** `route_clipboard_commands` runs before `handle_platform_output`. The copies
+  are written right after `run_frame`, because a seventh parameter would trip
+  `too_many_arguments`.
+- **160.8:**
+  - The new `paste.rs` holds `PendingPastes` and the pure `paste_action`. At most
+    `MAX_PENDING_PASTES` (16) reads may be in flight (160.C3).
+  - Windows Shift+Insert still pastes into the terminal.
+  - An empty paste from a shortcut delivers nothing. An application request always gets
+    one event.
+- **New bench:** `freminal-windowing/benches/clipboard_routing_bench.rs`, group
+  `clipboard_routing`.
+- **Gate (quiet slot 2, 2026-12-11 10:20; AC, power-saver, 2.0 GHz cap):**
+  - Base `5540b06a`, two interleaved passes. No regression over 5% reproduced.
+  - `damage_decision/stage_chrome_steady_frame`: +3.80% and +2.36% (about 85 ns). This is
+    under the gate, but it is a small and consistent rise.
+  - `pointer_gate_*`: noise.
+  - `drain_window_commands_*`: flat or faster.
+  - `chrome` construct and tessellate: flat.
+  - `render_terminal_text_bursty`, direct medians: base 1.404 and 1.418 ms, head 1.406
+    and 1.412 ms.
+  - `clipboard_routing` (absolute): `empty` 23.9 ns, `typical` 214.8 ns.
+  - The logs are in `/tmp/opencode/quiet-slot-2/`.
+
 - **Scope:**
   - `freminal-windowing/Cargo.toml` (add `freminal-clipboard`; remove `wl-clipboard-rs`);
   - workspace `Cargo.toml` (remove `"clipboard"` from `egui-winit`'s feature list; remove
@@ -1029,6 +1063,13 @@ confirmed the premises):
   - the reply carries the same bytes as before for a given text.
 - **Not in scope:** the OSC 52 `p`/`s` selectors still write the regular clipboard. The
   selector is a separate protocol decision, not taken here.
+- **Also in this subtask:**
+  - **160.C1:** the binding-map paste moves onto the token API, so its guard mode
+    survives an asynchronous read. Scope adds `freminal/src/gui/view_state.rs`
+    (`PasteRequest`) and `freminal/src/gui/actions.rs`.
+  - **160.C2:** fix the stale clipboard comments and delete the dead Ctrl+V paste path.
+    Scope adds `freminal/src/gui/terminal/{widget,input,key_input}.rs` and
+    `key_vector_tests/emission.rs`.
 
 ### 160.10 — Live Wayland test under a headless compositor (sway, by ruling)
 
@@ -1104,6 +1145,62 @@ confirmed the premises):
 - A `reviewer` pass over the whole task diff against this section, checking the `unsafe`
   contract, thread lifetimes, the caps, and that no clipboard text appears in logs.
 - Every finding is fixed or becomes a `160.CN` entry.
+
+### Task 160 cleanup entries
+
+#### 160.C1 — Binding-map paste guard mode expires before an asynchronous paste lands
+
+- **Where:**
+  - `freminal/src/gui/view_state.rs`: `PasteRequest::advance` expires a request one frame
+    after it was made.
+  - `freminal/src/gui/actions.rs`: `request_paste`.
+- **Impact:**
+  - Since 160.8, a paste from another Wayland client arrives through an asynchronous read.
+    It can land more than one frame after the request.
+  - The binding's guard mode (for example `PasteUnsafe`, the bypass) has expired by then.
+    The paste falls back to the mode the event implies, so a bypassing paste can be
+    guarded.
+  - Synchronous backends (arboard, and our own selection) are unaffected.
+- **Fix:**
+  - Move the binding-map paste onto the 160.9 token API (`request_clipboard_text` and
+    `App::on_clipboard_text`), so the guard mode travels with the read's token.
+  - Retire the frame-counted `PasteRequest` expiry for that path.
+- **Verification:** a test showing that a completion arriving several frames later still
+  applies its own guard mode, and that a request with no completion leaves nothing stale.
+- **Schedule:** 160.9. It touches the same app files.
+
+#### 160.C2 — Stale app-side clipboard comments and a dead Ctrl+V paste path
+
+- **Where:**
+  - comments in `freminal/src/gui/actions.rs`, `terminal/widget.rs` and
+    `terminal/input.rs` that still say egui-winit, or "whichever window", reads the
+    clipboard;
+  - `key_input.rs` and `key_vector_tests/emission.rs`, which still handle a paste
+    appended to a Ctrl+V key record. Production no longer produces one.
+- **Impact:** misleading comments and dead handling. There is no behaviour change.
+- **Fix:** correct the comments, and delete the dead path together with its tests.
+- **Schedule:** 160.9, which touches the app crate.
+
+#### 160.C3 — No bound on in-flight pastes
+
+- **Where:** `freminal-windowing/src/paste.rs`.
+- **Impact:** an auto-repeated Paste key can queue foreign reads without limit, and each
+  read costs a thread and a pipe.
+- **Fix:** a named cap. A request over the cap completes at once as a failed read: an
+  application request still gets its one empty paste.
+- **Schedule:** fixed in 160.8, before the shared 160.6–160.8 commit.
+
+#### 160.C4 — Middle-click PRIMARY paste into egui text fields
+
+- **Where:** egui-winit with `clipboard` off never emits `MiddleClickPaste` (160.1,
+  point 6).
+- **Impact:**
+  - On Linux, a middle click in a Settings text field pastes nothing. Before this task,
+    egui-winit's own PRIMARY read served it.
+  - Terminal PRIMARY was never implemented, and is Task 161.
+- **Fix:** Task 161 injects `egui::Event::MiddleClickPaste` from a PRIMARY read made
+  through the clipboard. `TextEdit` consumes it.
+- **Schedule:** Task 161, which owns PRIMARY, including middle-click paste.
 
 ---
 
@@ -1236,6 +1333,9 @@ there.
     guard, broadcast and the held-pane gate then apply unchanged.
   - Empty or unsupported completions do nothing.
   - `PasteGuardMode::resolve` ignores outstanding `PasteRequest`s for `PasteOrigin::Primary`.
+  - **160.C4:** a middle press over a focused egui text field (Linux only) reads PRIMARY
+    through the same request and injects `egui::Event::MiddleClickPaste { pos, text }`.
+    egui-winit with `clipboard` off no longer does this.
 - **Tests:**
   - the gating matrix (reporting × Shift × config × supported);
   - an inactive pane is focused, then pasted into;

@@ -19,15 +19,7 @@
 
 pub mod error;
 
-// Only where egui-winit has a smithay-clipboard to turn off.
-#[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
-mod clipboard_backend;
+mod clipboard;
 mod egui_integration;
 mod event_loop;
 mod frame_paint;
@@ -70,7 +62,28 @@ mod input_since_frame;
 mod key_record;
 mod modifier_tracker;
 mod monitor_size;
+mod paste;
 mod repaint_schedule;
+
+/// Benchmark seam for the per-frame clipboard command routing.
+///
+/// `route_clipboard_commands` stays crate-private; this re-exposes only that
+/// function so `benches/clipboard_routing_bench.rs` can time it without
+/// widening the crate's real API. Not part of the supported interface.
+#[doc(hidden)]
+pub mod clipboard_bench {
+    use freminal_clipboard::SelectionKind;
+
+    /// Takes the clipboard-owned commands out of `commands` and returns the
+    /// selection writes, exactly as the frame path does before egui-winit sees
+    /// the platform output.
+    #[must_use]
+    pub fn route_clipboard_commands(
+        commands: &mut Vec<egui::OutputCommand>,
+    ) -> Vec<(SelectionKind, String)> {
+        crate::egui_integration::route_clipboard_commands(commands)
+    }
+}
 
 pub use error::Error;
 pub use event_loop::run;
@@ -972,12 +985,13 @@ impl WindowHandle<'_> {
     /// Request a paste into a window: the windowing layer reads the clipboard
     /// and queues one `egui::Event::Paste` for that window's next frame.
     ///
-    /// The read goes through whichever window has a working clipboard (a
-    /// Wayland child window's own clipboard cannot be read), and Windows line
+    /// The read is asynchronous: another client may have to send the text, so
+    /// the event can arrive a few frames after the request, and Windows line
     /// endings are normalised to `\n`. Each request yields exactly one
-    /// `Event::Paste`, with empty text when the clipboard holds none, and that
-    /// event has no key record. What the paste means (a guarded or an unguarded
-    /// paste) is the application's to remember; this only moves the text.
+    /// `Event::Paste`, with empty text when the clipboard holds none or cannot
+    /// be read, and that event has no key record. What the paste means (a
+    /// guarded or an unguarded paste) is the application's to remember; this
+    /// only moves the text.
     pub fn request_paste(&self, id: WindowId) {
         self.pending_ops
             .borrow_mut()
@@ -1046,6 +1060,9 @@ impl RepaintProxy {
 pub(crate) enum UserEvent {
     RequestRepaint(WindowId),
     RequestRepaintAfter(WindowId, Duration),
+    /// A clipboard read finished on another thread, or the clipboard's own
+    /// connection has events to dispatch. Sent by the clipboard's waker.
+    ClipboardReadReady,
 }
 
 /// Internal window operations queued by [`WindowHandle`].
