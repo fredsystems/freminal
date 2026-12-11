@@ -126,11 +126,11 @@ fn manager(fixture: &Fixture, handle: FallbackIndexHandle) -> FontManager {
 
 /// Check that nothing resolves any codepoint a `fallback_lookup` row uses, so
 /// every timed resolution really is an uncovered one.
-fn assert_cycle_is_uncovered(fixture: &Fixture, index: &FallbackIndex) {
-    let mut fm = manager(
-        fixture,
-        FallbackIndexHandle::ready(FallbackIndex::build(&fixture.db)),
-    );
+fn assert_cycle_is_uncovered(fixture: &Fixture, handle: &FallbackIndexHandle) {
+    let Some(index) = handle.get() else {
+        panic!("the handle must be ready");
+    };
+    let mut fm = manager(fixture, handle.clone());
     let style = GlyphStyle::new(false, false);
     for n in 0..CHUNK {
         let c = uncovered_codepoint(n);
@@ -195,8 +195,8 @@ fn bench_index(c: &mut Criterion, fixture: &Fixture) {
 }
 
 fn bench_fallback_lookup(c: &mut Criterion, fixture: &Fixture) {
-    let index = FallbackIndex::build(&fixture.db);
-    assert_cycle_is_uncovered(fixture, &index);
+    let ready = FallbackIndexHandle::ready(FallbackIndex::build(&fixture.db));
+    assert_cycle_is_uncovered(fixture, &ready);
 
     let mut group = c.benchmark_group("fallback_lookup");
 
@@ -206,7 +206,7 @@ fn bench_fallback_lookup(c: &mut Criterion, fixture: &Fixture) {
         b.iter_custom(|iters| time_uncovered(&mut walk, &mut walk_scaled, iters));
     });
 
-    let mut indexed = manager(fixture, FallbackIndexHandle::ready(index));
+    let mut indexed = manager(fixture, ready);
     let mut indexed_scaled = false;
     group.bench_function("uncovered/index", |b| {
         b.iter_custom(|iters| time_uncovered(&mut indexed, &mut indexed_scaled, iters));

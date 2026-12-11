@@ -334,24 +334,60 @@ mod tests {
         (dir, db, paths)
     }
 
-    /// Reference answer: the same `charmap().map(c) != 0` check the on-demand
-    /// walk uses, applied to each face's bytes in database order.
-    fn reference_lookup(db: &Database, c: char) -> Option<(PathBuf, u32)> {
-        for info in db.faces() {
-            let covered = db
-                .with_face_data(info.id, |data, index| {
-                    swash::FontRef::from_index(data, usize_from_u32(index))
-                        .is_some_and(|f| f.charmap().map(c) != 0)
-                })
-                .unwrap_or(false);
-            if covered {
+    /// One face's file bytes, read once so the reference check does not touch
+    /// the filesystem per codepoint.
+    struct ReferenceFace {
+        path: PathBuf,
+        index: u32,
+        bytes: Vec<u8>,
+    }
+
+    /// Read every file-backed face of `db`, in database order.
+    fn read_reference_faces(db: &Database) -> Vec<ReferenceFace> {
+        db.faces()
+            .filter_map(|info| {
                 let (Source::File(path) | Source::SharedFile(path, _)) = &info.source else {
-                    continue;
+                    return None;
                 };
-                return Some((path.clone(), info.index));
-            }
-        }
-        None
+                // A face whose file is gone keeps its place with no bytes, so
+                // it is parsed as "covers nothing", as the index treats it.
+                let bytes = db
+                    .with_face_data(info.id, |data, _| data.to_vec())
+                    .unwrap_or_default();
+                Some(ReferenceFace {
+                    path: path.clone(),
+                    index: info.index,
+                    bytes,
+                })
+            })
+            .collect()
+    }
+
+    /// Each face's parsed character map, in database order; `None` for a face
+    /// that does not parse.
+    fn reference_charmaps(
+        faces: &[ReferenceFace],
+    ) -> Vec<(&ReferenceFace, Option<swash::Charmap<'_>>)> {
+        faces
+            .iter()
+            .map(|face| {
+                let charmap = swash::FontRef::from_index(&face.bytes, usize_from_u32(face.index))
+                    .map(|font| font.charmap());
+                (face, charmap)
+            })
+            .collect()
+    }
+
+    /// Reference answer: the same `charmap().map(c) != 0` check the on-demand
+    /// walk uses, applied to each parsed face in database order.
+    fn reference_lookup(
+        charmaps: &[(&ReferenceFace, Option<swash::Charmap<'_>>)],
+        c: char,
+    ) -> Option<(PathBuf, u32)> {
+        charmaps
+            .iter()
+            .find(|(_, charmap)| charmap.is_some_and(|m| m.map(c) != 0))
+            .map(|(face, _)| (face.path.clone(), face.index))
     }
 
     fn locate(index: &FallbackIndex, c: char) -> Option<(PathBuf, u32)> {
@@ -428,12 +464,14 @@ mod tests {
         sample.extend(0..=0x1_FFFF);
         sample.extend([0x2_0000, 0xE_0001, 0xF_FFFF, MAX_CODEPOINT]);
 
+        let reference_faces = read_reference_faces(&db);
+        let charmaps = reference_charmaps(&reference_faces);
         let mut hits = 0_usize;
         for cp in sample {
             let Some(c) = char::from_u32(cp) else {
                 continue; // surrogate
             };
-            let expected = reference_lookup(&db, c);
+            let expected = reference_lookup(&charmaps, c);
             assert_eq!(
                 locate(&index, c),
                 expected,
@@ -476,7 +514,11 @@ mod tests {
         let index = FallbackIndex::build(&db);
         // Supplementary private use plane: no bundled font maps it.
         assert_eq!(index.lookup('\u{FFFFF}'), None);
-        assert_eq!(reference_lookup(&db, '\u{FFFFF}'), None);
+        let reference_faces = read_reference_faces(&db);
+        assert_eq!(
+            reference_lookup(&reference_charmaps(&reference_faces), '\u{FFFFF}'),
+            None
+        );
     }
 
     /// Index three faces, damage the file behind one of them, and check the
@@ -512,6 +554,8 @@ mod tests {
             Some(victim),
             "a skipped face must never be returned"
         );
+        let reference_faces = read_reference_faces(&db);
+        let charmaps = reference_charmaps(&reference_faces);
         for survivor in [&paths[0], &paths[2]] {
             let first = after
                 .faces
@@ -520,7 +564,7 @@ mod tests {
                 .and_then(|f| f.ranges.first())
                 .and_then(|&(start, _)| char::from_u32(start))
                 .expect("a surviving face keeps its coverage");
-            assert_eq!(locate(&after, first), reference_lookup(&db, first));
+            assert_eq!(locate(&after, first), reference_lookup(&charmaps, first));
             assert!(after.lookup(first).is_some());
         }
     }

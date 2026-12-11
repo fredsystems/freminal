@@ -174,6 +174,16 @@ pub(super) fn gui_with_windows(
     config: &Config,
     tab_counts: &[u64],
 ) -> (FreminalGui, Vec<WindowPanes>) {
+    gui_with_startup(config, tab_counts, StartupState::default())
+}
+
+/// [`gui_with_windows`] over the given startup state, for a test that needs
+/// the app to start from something other than the empty default.
+pub(super) fn gui_with_startup(
+    config: &Config,
+    tab_counts: &[u64],
+    startup: StartupState,
+) -> (FreminalGui, Vec<WindowPanes>) {
     let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
     let repaint_handle = Arc::new(OnceLock::new());
     // Empty injected state: the fixture must not read the developer's
@@ -185,14 +195,14 @@ pub(super) fn gui_with_windows(
         None,
         Arc::clone(&window_post),
         Arc::new(arc_swap::ArcSwapOption::empty()),
-        StartupState::default(),
+        startup,
     );
     let ctx = egui::Context::default();
     let mut ids = PaneIdGenerator::new(0);
     let mut panes = Vec::new();
     for (n, &count) in (1_u64..).zip(tab_counts) {
-        let widget = FreminalTerminalWidget::new(&ctx, config, gui.fallback_index.clone())
-            .unwrap_or_else(|e| panic!("terminal widget: {e}"));
+        // The widget a production window gets, built the way production builds it.
+        let widget = gui.new_terminal_widget_or_exit(&ctx);
         let (first, first_rx) = tab_with_input_rx(TabId::first(), ids.next_id());
         let mut window = FreminalGui::new_per_window_state(
             first,

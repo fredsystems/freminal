@@ -1383,7 +1383,9 @@ font-zoom stall found before the v0.13.1 tag.
     - `fallback_index/build/200_faces`;
     - `fallback_index/lookup/{hit,miss}`;
     - `fallback_lookup/uncovered/{walk,index}`, which is `try_system_fallback` for a new
-      uncovered codepoint on a fresh cache, with an empty versus a ready handle.
+      uncovered codepoint on a fresh cache, with an empty versus a ready handle. (As built,
+      both rows time `FontManager::resolve_glyph`, so they also include the
+      primary, bundled and emoji checks, which cost the same in both rows.)
   - Take the "before" figure from the `walk` row on the same fixture, in the same quiet
     session, and record the CPU settings (R6).
   - Also record, once, the real system index's build time and face count on this laptop,
@@ -1443,6 +1445,22 @@ font-zoom stall found before the v0.13.1 tag.
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `164.CN` entry.
+
+- **Done (2026-12-11):** the reviewer found nothing blocking; it reported 2 should-fix and
+  6 nits.
+  - **R1, fixed:** a test checks that two windows' font managers share the one app index.
+    The test fixture now builds widgets through the production helper.
+  - **R2, fixed:** a test checks that a face loaded by the walk and the index name the
+    same locator, and that the face is reused with no file read.
+  - **R3, fixed:** the walk accepts `SharedFile` sources, as the index does; there is a
+    test for it.
+  - **R4, fixed:** the reference lookup in the index test parses each face once.
+  - **R5, fixed:** one database seam; the test-only setter is gone.
+  - **R6, fixed:** the bench builds the ready index once.
+  - **R7, fixed:** the plan's row wording now says the rows time `resolve_glyph`; the
+    markdown lint passes.
+  - **R8:** became 164.C3 and was fixed.
+  - Still open in this task: 164.5, which waits for the maintainer's desktop session.
 
 ### Cleanup entries
 
@@ -1517,3 +1535,13 @@ becomes a `164.CN` entry.
     - Head is typically +5.9%, but the ranges overlap and head is more erratic.
   - **Closed (2026-12-11): noise, borderline.** The instruction counts show no extra work,
     and the timing ranges overlap. The scratch directory `/tmp/opencode/c2` was deleted.
+- **164.C3 — `freminal-bench-table` does not list `font_fallback_bench`.**
+  - *Surface:* the 164.6 review.
+  - *Impact:* an agent changing system font fallback is not pointed at
+    `freminal/benches/font_fallback_bench.rs` or its rows.
+  - *Fix:* add the file and its five rows, `fallback_index/build/200_faces`,
+    `fallback_index/lookup/{hit,miss}` and `fallback_lookup/uncovered/{walk,index}`, to
+    `.opencode/skills/freminal-bench-table/SKILL.md`, under font fallback.
+  - *Verification:* `cargo xtask lint-markdown`.
+  - *Scheduling:* this branch; the orchestrator approved editing the skill file.
+  - **Fixed (2026-12-11)** in the 164.6 review-fix commit.

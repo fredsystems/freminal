@@ -1340,19 +1340,19 @@ impl FontManager {
 
     /// Replace the font database the uncached walk searches.
     ///
-    /// Exists only so benchmarks can measure fallback discovery against a
-    /// fixed set of fonts instead of whatever the host has installed. It is
+    /// Exists only so benchmarks and tests can run fallback discovery against
+    /// a fixed set of fonts instead of whatever the host has installed. It is
     /// not supported API and must not be called from production code.
     #[doc(hidden)]
     pub fn replace_font_database_for_bench(&mut self, db: Database) {
         self.font_db = db;
     }
 
-    /// Replace the font database the uncached walk searches, so a test does
-    /// not depend on the fonts installed on the machine running it.
+    /// The coverage-index handle this manager resolves fallback faces
+    /// through, so a test can check which index a window was given.
     #[cfg(test)]
-    fn set_font_db_for_test(&mut self, db: Database) {
-        self.font_db = db;
+    pub(crate) const fn fallback_index(&self) -> &FallbackIndexHandle {
+        &self.fallback_index
     }
 
     /// Record the outcome of a fallback search for `codepoint`, clearing the
@@ -1799,9 +1799,11 @@ fn load_system_face(locator: &FaceLocator) -> Option<SystemFace> {
 ///
 /// This opens every file-backed face in turn until one covers the codepoint,
 /// so it is the slow path used only while the coverage index is not ready.
+/// It considers the same faces the coverage index does: those whose source is
+/// a file, whether or not the database also holds a mapping of it.
 fn find_system_face_for_char(font_db: &Database, c: char) -> Option<SystemFace> {
     for face in font_db.faces() {
-        if let fontdb::Source::File(path) = &face.source
+        if let fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) = &face.source
             && let Ok(bytes) = read_face_file(path)
             && let Some(loaded) =
                 LoadedFace::from_owned(bytes, usize::value_from(face.index).unwrap_or(0))
@@ -3312,7 +3314,7 @@ mod tests {
         codepoints: &[char],
     ) -> FontManager {
         let mut fm = default_manager();
-        fm.set_font_db_for_test(fixture.db.clone());
+        fm.replace_font_database_for_bench(fixture.db.clone());
         fm.set_fallback_index(handle);
         for &c in codepoints {
             assert!(!fm.primary.regular.has_glyph(c), "primary covers {c:?}");
@@ -3427,6 +3429,56 @@ mod tests {
         assert_eq!(fm.try_system_fallback(thai_cp), None);
         assert_eq!(face_file_reads(), 0, "the loaded face must not be re-read");
         assert_eq!(fm.system_faces.len(), 1);
+    }
+
+    #[test]
+    fn walk_then_index_agree_on_the_face_and_a_loaded_face_is_reused() {
+        let fixture = fallback_fixture();
+        let [first, second] = thai_codepoints();
+        let mut fm = fallback_manager(&fixture, FallbackIndexHandle::empty(), &[first, second]);
+
+        fm.try_system_fallback(first).expect("the walk finds Thai");
+        let walked = fm.system_faces[0].locator.clone().expect("locator kept");
+
+        // The index finishes building mid-session.
+        let handle = ready_handle(&fixture);
+        let index = handle.get().expect("ready handle holds an index");
+        fm.set_fallback_index(handle);
+        assert_eq!(
+            index.lookup(first),
+            Some(&walked),
+            "the walk and the index must name the same face"
+        );
+
+        FACE_FILE_READS.with(|reads| reads.set(0));
+        let (face_id, _) = fm
+            .try_system_fallback(second)
+            .expect("the Thai face covers it");
+        assert_eq!(face_id, FaceId::System(0));
+        assert_eq!(face_file_reads(), 0, "the face the walk loaded is reused");
+        assert_eq!(fm.system_faces.len(), 1);
+    }
+
+    #[test]
+    fn the_walk_also_considers_faces_the_database_holds_a_mapping_of() {
+        let dir = tempfile::tempdir().unwrap();
+        let thai = dir.path().join("thai.ttf");
+        std::fs::write(&thai, THAI).unwrap();
+        let mut db = Database::new();
+        db.load_font_source(fontdb::Source::SharedFile(
+            thai.clone(),
+            Arc::new(THAI.to_vec()),
+        ));
+        let [thai_cp, _] = thai_codepoints();
+        let mut fm = default_manager();
+        fm.replace_font_database_for_bench(db);
+        fm.set_fallback_index(FallbackIndexHandle::empty());
+
+        let (face_id, gid) = fm.try_system_fallback(thai_cp).expect("walk finds Thai");
+        assert_eq!(face_id, FaceId::System(0));
+        assert_ne!(gid, 0);
+        let locator = fm.system_faces[0].locator.as_ref().expect("locator kept");
+        assert_eq!(&*locator.path, thai.as_path());
     }
 
     #[test]

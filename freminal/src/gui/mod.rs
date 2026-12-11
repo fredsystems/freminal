@@ -1108,3 +1108,51 @@ mod toast_wake_tests {
         assert_eq!(sink.requests(), []);
     }
 }
+
+#[cfg(test)]
+mod fallback_index_sharing_tests {
+    use super::StartupState;
+    use super::font_fallback_index::{FallbackIndex, FallbackIndexHandle};
+    use super::test_support::gui_with_startup;
+    use freminal_common::config::Config;
+    use freminal_windowing::WindowId;
+    use std::sync::Arc;
+
+    static THAI: &[u8] =
+        include_bytes!("../../tests/data/fonts/NotoSansThai/NotoSansThai-Subset.ttf");
+
+    #[test]
+    fn every_window_resolves_fallback_faces_through_the_one_app_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("thai.ttf");
+        std::fs::write(&path, THAI).unwrap();
+        let mut db = fontdb::Database::new();
+        db.load_font_file(&path).unwrap();
+        let handle = FallbackIndexHandle::ready(FallbackIndex::build(&db));
+        let shared = handle.get().expect("the handle starts ready");
+        assert_eq!(shared.face_count(), 1);
+
+        let startup = StartupState {
+            fallback_index: handle,
+            ..StartupState::default()
+        };
+        let (mut gui, _panes) = gui_with_startup(&Config::default(), &[1, 1], startup);
+
+        for n in 1..=2 {
+            let window = gui
+                .windows
+                .get_mut(&WindowId::for_test(n))
+                .expect("the window exists");
+            let seen = window
+                .terminal_widget
+                .font_manager_mut()
+                .fallback_index()
+                .get()
+                .expect("the window's font manager has the ready index");
+            assert!(
+                Arc::ptr_eq(&seen, &shared),
+                "window {n} must share the app's index, not build its own"
+            );
+        }
+    }
+}

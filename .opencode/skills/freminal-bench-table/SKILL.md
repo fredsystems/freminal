@@ -206,6 +206,28 @@ Note: `bench_lf_heavy` / `bench_lf_heavy_bce` (4,100 LFs) no longer reach
 capacity since the default scrollback rose to 10,000 (Task 118); they measure
 buffer growth, not eviction. Use the groups above for eviction.
 
+## freminal/benches/font_fallback_bench.rs
+
+System font fallback, which finds a face for a codepoint that the primary, bundled and emoji
+faces do not cover. The fixture is built once, outside timed code: a tempdir of 200 font files
+made from the bundled fonts, loaded into a `fontdb::Database`. Run this bench for any change to
+`gui/font_fallback_index.rs` or to the system-fallback part of `gui/font_manager.rs`
+(`try_system_fallback`, `find_system_face_for_char`).
+
+- **`fallback_index/build/200_faces`:** `FallbackIndex::build` over the fixture. This is the
+  one-time cost paid by the background `freminal-font-index` thread.
+- **`fallback_index/lookup/hit`:** a lookup the first face covers (`A`), the best case.
+- **`fallback_index/lookup/miss`:** a lookup no face covers, which binary-searches every face
+  and is the worst case.
+- **`fallback_lookup/uncovered/walk`:** `FontManager::resolve_glyph` for a new uncovered
+  codepoint with an empty index handle, so it takes the per-file walk.
+- **`fallback_lookup/uncovered/index`:** the same with a ready handle. The gate is that
+  `index` is at least 100× faster than `walk`.
+
+The walk row scales with the bytes in the fixture, so compare it only with itself. The
+`fallback_lookup` rows reach the fixture through the hidden
+`FontManager::replace_font_database_for_bench` hook.
+
 ## freminal/benches/hidden_sizing_bench.rs
 
 Hidden-tab sizing keeps every hidden pane at the grid it would have if its tab
