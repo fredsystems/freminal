@@ -1846,7 +1846,7 @@ Notes on the table:
     - the nightly toolchain pin.
 - **Stop:** for the maintainer's rulings. Nothing is implemented before them.
 
-**Proposal (drafted 2026-12-11; awaiting the maintainer's rulings).** Each item gives its
+**Proposal (drafted 2026-12-11; approved in full on 2026-12-11, see 165.5).** Each item gives its
 benefit and a plain complexity estimate (R8), and ends with a recommendation.
 
 **(a) Time plan.**
@@ -2025,15 +2025,298 @@ benefit and a plain complexity estimate (R8), and ends with a recommendation.
 
 ### 165.5 — Implementation decomposition (orchestrator)
 
-After the rulings, the implementation subtasks are written here as 165.5a, 165.5b and so on,
-each with the full subtask contract. Expected shapes:
+**Maintainer rulings on 165.4 (2026-12-11).** Every recommendation was approved:
 
-- a time-plan change to `nightly-plan.txt` and `fuzz/README.md`;
-- workflow and `xtask` changes for the cadence, the worker count and `TMPDIR`;
-- one subtask per new target, following `fuzz/README.md` "Adding a new target", each with
-  seeds, dictionary tokens, a `fuzz-replay` entry and a short local run;
-- dictionary and seed additions to existing targets;
-- documentation.
+- **(a)** the 90-minute time plan.
+- **(b)** Keep 8 workers. Move `TMPDIR` to the work directory's tmpfs, and measure the effect
+  in 165.6. Drop to 4 workers only if 165.6 shows that is needed to keep the drive under
+  50 °C.
+- **(c)** The harness work, in the proposed order. There is no `freminal-notify` icon target
+  and no shell-history extraction.
+- **(d)** Fix 165.C1; lane E's scope is widened to `freminal-terminal-emulator/build.rs`.
+  Lower the overhead allowance from 45 to 25 min. Add `cargo xtask fuzz-report`. Add
+  `llvm-tools-preview` to the fuzz toolchain in `flake.nix`.
+- Case cooling and alert thresholds stay with the maintainer, in the nixos repository and
+  outside this task.
+
+**Order.** The subtasks run in the order 165.5a to 165.5o, one implementer at a time. Each
+is reviewed, verified and committed before the next starts. After 165.5e is committed, the
+task lead reports to the maintainer, who confirms a fresh `nix develop`. Later subtasks do
+not need the new tools, so work continues meanwhile.
+
+**Standing rules for every 165.5 subtask.**
+
+- **Where:** work only in `/home/fred/GitHub/freminal-165`. Run cargo through the dev shells
+  with `CARGO_BUILD_JOBS=4`:
+  - `nix develop . --command …` for the workspace;
+  - `nix develop .#fuzz --command …` for fuzzing.
+- **Scope:** touch only the files listed in the subtask. Any change to non-fuzz production
+  code, other than `freminal-terminal-emulator/build.rs` in 165.5a, is a stop.
+- **Verification**, as applicable:
+  - for the workspace: `cargo xtask test`,
+    `cargo clippy --all-targets --all-features -- -D warnings` and `cargo machete`;
+  - for `fuzz/` or `xtask/src/fuzz/`: also `nix develop .#fuzz --command cargo xtask
+    fuzz-replay`, and a short local run of each changed target
+    (`cargo xtask fuzz <t> --time 60` to `300`, never more than 5 min);
+  - for any `.md`: `cargo xtask lint-markdown`.
+- **Prohibitions:**
+  - no long fuzz sessions and no dispatch of `fuzz-nightly.yml`;
+  - nothing that opens a window;
+  - no commits; the task lead commits;
+  - no git state changes;
+  - no `flake.nix` edit outside 165.5e.
+- **Source comments** follow `freminal-source-comments`: no task numbers.
+- **Corpus:** a harness change that alters how a target reads its input keeps the existing
+  seeds and regressions passing in `fuzz-replay`. It also says in the target's `//!` doc how
+  the input is now laid out.
+- **Stop when** the deliverable is done. Report the files changed, a summary and the
+  verification results.
+
+#### 165.5a — 165.C1: stop the emulator crate rebuilding on every invocation
+
+- **Scope:** `freminal-terminal-emulator/build.rs` only.
+- **What:**
+  1. Confirm the cause first. In a fresh clone or worktree, run the same build twice and
+     read Cargo's fingerprint log
+     (`CARGO_LOG=cargo::core::compiler::fingerprint=info`) to see which path or variable
+     marks the build script stale.
+  2. Then fix it in `emit_git_rerun_directives`, or wherever the log points. Emit
+     `rerun-if-changed` only for paths that exist. Keep a directive on the git directory
+     itself (or on the refs) so that a later tag or commit still re-runs the script and
+     `VERGEN_GIT_DESCRIBE` stays fresh.
+  3. If vergen's own output (timestamp or sysinfo) is the cause instead, stop and report
+     with the evidence. That is a product decision about what the About modal shows.
+- **Tests:** a build script has no unit tests. The verification below is the test.
+- **Verification:**
+  - Run two consecutive no-op `cargo build -p freminal-terminal-emulator` invocations. The
+    second must not compile `freminal-terminal-emulator`.
+  - Run two consecutive `nix develop .#fuzz --command cargo fuzz build terminal_state`
+    invocations (in `fuzz/`). The second must not compile the emulator.
+  - After a new commit (an empty commit in a throwaway clone under `/tmp/opencode`), the
+    build script must re-run.
+  - The standard workspace verification.
+
+#### 165.5b — Time plan
+
+- **Scope:** `fuzz/nightly-plan.txt` and `fuzz/README.md`.
+- **What:** set the 165.4 (a) minutes (90 in total). Rewrite the header comment so its
+  reasons come from 165.1 (the 2026-12-04 to 12-11 runs, not the 2026-10-18 run), and drop
+  the stale "open sixel crash" line. Change the README's "(200 minutes in total)" to 90.
+- **Verification:** `cargo xtask lint-markdown`. The workflow's awk sum over the file gives
+  90 and names every target.
+
+#### 165.5c — `TMPDIR` on the work directory's tmpfs
+
+- **Scope:** `.github/workflows/fuzz-nightly.yml`; also `fuzz/README.md` ("Nightly run").
+- **What:**
+  - In the "Fuzz all targets" and "Push corpus" steps, create `${RUNNER_TEMP}/tmp` and
+    export `TMPDIR` to it before `nix develop`. `RUNNER_TEMP` is under the runner's
+    `RuntimeDirectory`, which is tmpfs. libFuzzer's fork and merge temp directories then
+    stay in RAM.
+  - Remove the directory at the start of each of those steps.
+  - Document why in the workflow comment, citing the 165.2 measurement in prose only, with
+    no task numbers.
+  - The pull step needs no change: it writes only the corpus checkout.
+- **Verification:**
+  - `actionlint`, if it is in the dev shell; otherwise the pre-commit hooks.
+  - A local dry run of the step's shell fragment with `RUNNER_TEMP` set to a scratch
+    directory, to show `nix develop` then reports `TMPDIR` under it.
+
+#### 165.5d — Overhead allowance 45 → 25 minutes
+
+- **Scope:** `.github/workflows/fuzz-nightly.yml`.
+- **What:** `OVERHEAD_MIN` falls from 55 to 35 (25 plus the 10-minute reporting margin) and
+  `overhead=45` becomes 25. Update the matching comments. The measured overhead is 12–16 min.
+- **Verification:**
+  - With the 90-minute plan, the budget check passes (90 + 25 ≤ 290).
+  - A late start still scales: work through the arithmetic for a 05:00 UTC start in the
+    report.
+
+#### 165.5e — `llvm-tools-preview` on the fuzz toolchain
+
+- **Scope:** `flake.nix`, the `fuzzToolchain` binding and its comment only. Keep the hunk
+  self-contained: lane A's 160.10 edits a different shell later. Also `fuzz/README.md`, a
+  short "Coverage" note.
+- **What:**
+  - Make `fuzzToolchain` `pkgs.rust-bin.nightly.${fuzzNightlyDate}.default.override {
+    extensions = [ "llvm-tools-preview" ]; }`.
+  - Keep the date unless the extension is missing for it.
+  - Document `cargo fuzz coverage <t>` (run from `fuzz/`) and where `llvm-cov` lives in the
+    sysroot.
+- **Verification:**
+  - `nix develop .#fuzz --command bash -c 'ls "$(rustc --print sysroot)"/lib/rustlib/*/bin'`
+    lists `llvm-profdata` and `llvm-cov`.
+  - `cargo xtask fuzz-replay` still passes in the new shell.
+  - `nix flake check`, if it is cheap; otherwise the nix pre-commit hooks.
+- **Then:** report to the maintainer so he can confirm a fresh `nix develop`.
+
+#### 165.5f — `terminal_state`: OSC 99 handler reached
+
+- **Scope:** `fuzz/fuzz_targets/terminal_state.rs`, `fuzz/seeds/terminal_state/`,
+  `fuzz/README.md` (the Targets row).
+- **What:**
+  - Before feeding bytes, call `set_host_capabilities` (on `emulator.internal.handler`) with
+    `osc99: Osc99Support::Supported(...)` and every optional feature on. Leave
+    `kitty_file_transmission` refused.
+  - Header bytes do not change.
+  - Add seeds for OSC 99 multi-chunk reassembly, `p=?`, an icon payload, buttons, close and
+    alive.
+- **Tests:** `fuzz-replay` passes. The new seeds reach the handler: check in a debug run
+  that `handle_osc99` gets past its early return, then remove the check.
+- **Verification:** the standard verification, plus `cargo xtask fuzz terminal_state
+  --time 120`.
+
+#### 165.5g — `terminal_state`: resize on populated content
+
+- **Scope:** as 165.5f.
+- **What:** derive a resize point from the existing header, with no new header bytes. At one
+  chunk index, call `set_win_size` with a different size and a different cell size, then
+  keep feeding bytes. That exercises reflow remap, placement rescale and eviction, and
+  saved-cursor and anchor translation. Choose the index and the second size
+  deterministically from the header bytes; the `//!` doc says how.
+- **Tests:** `fuzz-replay`. Add seeds with placements, a prompt mark and scrollback before
+  the resize point.
+- **Verification:** the standard verification, plus `--time 120`.
+
+#### 165.5h — `terminal_state`: idle-tick compaction, compression, scrolled snapshots
+
+- **Scope:** as 165.5f.
+- **What:**
+  - Every N chunks (a named constant), make the idle-tick calls the GUI makes on the PTY
+    thread: `handler.buffer_mut().compact_idle_scrollback(budget)`, then
+    `compress_idle_scrollback(budget)` when compaction returned 0. Use the same order as
+    `freminal/src/gui/pty.rs`, and name the budgets.
+  - Before some snapshots, call `set_requested_scroll_window(offset, extra)`, with values
+    derived from the header or the chunk index, so the scrolled and fold-extended flatten
+    paths run.
+- **Tests:** `fuzz-replay`, and a seed with enough scrollback for compaction to have rows to
+  work on.
+- **Verification:** the standard verification, plus `--time 120`.
+
+#### 165.5i — Throughput, and the size table (fixes 165.C2)
+
+- **Scope:** `fuzz/fuzz_targets/terminal_state.rs`, `fuzz/src/lib.rs` (a shared size-table
+  helper with unit tests), `xtask/src/fuzz/args.rs` (a per-target `-max_len` table with a
+  unit test), `fuzz/README.md`.
+- **What:**
+  1. Build at most a named number of snapshots per input, evenly spaced, plus the last,
+     instead of one every 4 chunks.
+  2. Map the column and row bytes through a table that keeps the edge sizes: widths 1–5, 8,
+     10, 20, 40, 80, 132, 200, 256 and 300, and rows to match. This fixes 165.C2.
+  3. Set `-max_len` per target: `terminal_state` 32 KiB, `sixel_parse` 8 KiB, every other
+     target 64 KiB as now. Document the table in the README.
+- **Tests:**
+  - unit tests for the size table and the snapshot spacing (in `fuzz/src/lib.rs`);
+  - an `xtask` unit test for the `-max_len` mapping;
+  - `fuzz-replay`.
+- **Verification:**
+  - the standard verification;
+  - `--time 120` on `terminal_state` and on `sixel_parse`;
+  - report exec/s before and after for both, from short runs of equal length on this
+    machine.
+
+#### 165.5j — Reply-bytes invariant in `terminal_state`
+
+- **Scope:** `fuzz/fuzz_targets/terminal_state.rs`, `fuzz/src/lib.rs` (the checker, with unit
+  tests), `fuzz/README.md`.
+- **What:**
+  - **First**, list every reply the handler can write (`freminal-reply-path`) and check
+    against the specs which of them can carry application-supplied text.
+  - **Then**, instead of dropping the drained `PtyWrite`s, assert on each reply that it
+    contains no CR, LF, NUL or DEL, no C0 other than ESC and BEL, and no tmux `DCS tmux;`
+    framing.
+  - **Stop and report** if a spec allows any of these in a legitimate reply.
+- **Tests:**
+  - checker unit tests, both accepting and rejecting;
+  - `fuzz-replay`.
+- **Verification:** the standard verification, plus `--time 120`.
+- **On a finding:** an assertion failure found by the short run is a finding. Report it; do
+  not fix production code.
+
+#### 165.5k — New target `gui_reply`
+
+- **Scope:**
+  - new `fuzz/fuzz_targets/gui_reply.rs`;
+  - `fuzz/Cargo.toml` (a `[[bin]]`);
+  - `fuzz/seeds/gui_reply/` and `fuzz/regressions/gui_reply/.gitkeep`;
+  - `fuzz/nightly-plan.txt` (2 min, taken from `ansi_parser`'s 4);
+  - `fuzz/README.md`.
+- **What:**
+  - Build each `GuiReply` variant from the input (arbitrary strings and numbers) and call
+    `TerminalEmulator::write_gui_reply` with S8C1T both on and off.
+  - Assert the 165.5j invariant on the written bytes, sharing its checker.
+  - Follow "Adding a new target".
+- **Tests:** `fuzz-replay` and `cargo xtask fuzz-list`.
+- **Verification:** the standard verification, plus `--time 120`.
+
+#### 165.5l — Dictionaries and seeds
+
+- **Scope:**
+  - new `fuzz/dict/{kitty_graphics,osc99,sixel,config_toml,layout_toml}.dict`;
+  - `fuzz/dict/ansi.dict`;
+  - `xtask/src/fuzz/dictionary.rs` (the mapping and its test);
+  - new seed files under `fuzz/seeds/terminal_state/` and `fuzz/seeds/kitty_graphics_parse/`;
+  - `fuzz/README.md`.
+- **What:**
+  - Add the missing tokens from 165.3 C. Take kitty keys from the kitty spec, and TOML keys
+    from `config_example.toml` and `LAYOUT_FORMAT.md`.
+  - Add the missing seeds from 165.3 C, including a valid PNG and an `o=z` payload.
+  - Follow the existing byte-exact seed rules.
+- **Tests:** the `xtask` dictionary test, and `fuzz-replay`.
+- **Verification:** the standard verification, plus 60 s each on the five newly mapped
+  targets.
+
+#### 165.5m — New target `string_caps`
+
+- **Scope:** as 165.5k, for `string_caps`. Also the per-target `-max_len` table in
+  `xtask/src/fuzz/args.rs`, if it needs its own entry.
+- **What:**
+  - Decode a short spec: an introducer (APC, OSC, DCS, CSI params, OSC 52), a block of up to
+    64 bytes, a repeat count clamped to just past the largest cap, and a terminator.
+  - Expand it in pieces into `TerminalEmulator::handle_incoming_data`, so the 1 MiB APC and
+    OSC caps, the 64 MiB DCS cap and the OSC 52 cap are reached without a 64 MiB input.
+  - Assert that memory stays bounded by checking the snapshot or the handler state the cap
+    protects. Where no observable exists, assert "no panic" only, and say so in the `//!`
+    doc.
+  - Add a nightly-plan entry of 2 min, taken from `osc99_parse` and `base64` (1 min each).
+- **Tests:** `fuzz-replay`.
+- **Verification:**
+  - the standard verification, plus `--time 120`;
+  - report the slowest input's time (libFuzzer `-print_final_stats`);
+  - stop if one input exceeds the 25 s timeout.
+
+#### 165.5n — `layout_toml` round trip
+
+- **Scope:** `fuzz/fuzz_targets/layout_toml.rs` and `fuzz/README.md`.
+- **What:** after `resolve`, parse `to_toml_string` again with `from_str_content`, and assert
+  equality on the parsed `Layout` (or on a second serialisation, if `Layout` is not
+  `PartialEq`).
+- **Stop** if a short run finds a mismatch that is a real production bug. Report it; do not
+  fix it.
+- **Verification:** the standard verification, plus `--time 120`.
+
+#### 165.5o — `cargo xtask fuzz-report`
+
+- **Scope:** a new `xtask/src/fuzz/report.rs`, its registration in `xtask/src/fuzz/mod.rs`
+  and `xtask/src/main.rs`, and `fuzz/README.md`.
+- **What:**
+  - `cargo xtask fuzz-report <log>...` reads one or more downloaded nightly logs
+    (`gh run view --log` output). Downloading is left to the user, so no GitHub access is
+    built in.
+  - It prints, per run and per target: planned and actual minutes, `cov` and `ft` at start
+    and end, the last-quarter share of growth, exec/s, the corpus count before and after
+    the push's minimisation, and the finding counts.
+  - It also prints the time outside fuzzing: pull, per-target build, and push.
+  - Output is a markdown table.
+- **Tests:** unit tests on a trimmed fixture log committed under `xtask` test data. Cover:
+  - a normal run;
+  - a target with no stats lines;
+  - a scaled (late) run;
+  - ANSI colour codes in the log.
+- **Verification:**
+  - the standard verification;
+  - run the command on one real downloaded log (scratch under `/tmp/opencode`, deleted
+    afterwards) and compare its figures with the 165.1 table.
 
 ### 165.6 — Verification run (needs go-ahead)
 
