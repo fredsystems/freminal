@@ -1480,6 +1480,71 @@ two-stage pattern as Task 163.
   to each. Report it in this section as a table.
 - **Stop:** report. No changes.
 
+**Findings (2026-12-11; done).**
+
+- **Data.** There are eight complete runs, not seven: 2026-12-04 to 2026-12-11.
+  - The first seven fuzzed pre-v0.13.1 code (`c4cbd6b2`, `21d55b56`, `9d6a2c18`).
+  - The 12-11 run (`c70db3dc`) is the first on v0.13.1 code (PR #604), and the first to
+    include `terminal_state_host_media`.
+  - Sources: the run logs, step timings, `fuzz-nightly-findings` artifacts and the corpus
+    repository's commits and tree, read through `gh` into `/tmp/opencode` and deleted
+    afterwards.
+- **What the numbers mean.** `cov` and `ft` are the fork-mode parent's totals. exec/s is total
+  executions over wall time, summed across the 8 workers. "Last quarter" is the share of a
+  run's growth that came in its final 25% of time, as a median over the 12-04 to 12-10 runs.
+
+| Target                      | Plan | `cov`, 12-04 → 12-10       | Last-quarter cov/ft | exec/s | `cov`, 12-11    | Verdict             |
+| --------------------------- | ---- | -------------------------- | ------------------- | ------ | --------------- | ------------------- |
+| `terminal_state`            | 50   | 17,370 → 18,099; +50–130/n | 0.19 / 0.11         | ~575   | 20,225 → 21,255 | Growing; v0.13.1    |
+| `terminal_state_host_media` | 10   | not in those runs          | —                   | —      | 3,287 → 4,317   | New; growing        |
+| `frec_parse`                | 30   | 21,107 → 21,585; +30–85/n  | 0.28 / 0.24         | ~220k  | 21,587 → 21,634 | Slow growth         |
+| `config_toml`               | 30   | 6,798 → 7,148; +40/n       | 0.16 / 0.20         | ~63k   | 7,147 → 7,214   | Slow growth         |
+| `layout_toml`               | 30   | 5,559 → 5,778; +0–45/n     | 0.06 / 0.15         | ~44k   | 5,771 → 5,811   | Slowing             |
+| `ansi_parser`               | 25   | 5,878 → 5,890 after 1st n  | 0.00 / 0.13         | ~23k   | 5,890, flat     | Plateaued           |
+| `compact_row`               | 5    | 793, flat                  | 0 / 0               | ~500k  | 1,069 → 1,153   | Flat; v0.13.1 grows |
+| `kitty_graphics_parse`      | 5    | 551, flat                  | 0 / 0               | ~730k  | 573 → 599       | Flat; v0.13.1 grows |
+| `osc99_parse`               | 10   | 707, flat                  | 0 / 0               | ~240k  | 707, flat       | Plateaued           |
+| `sixel_parse`               | 10   | 362, flat                  | 0 / 0               | ~3.8k  | 363, flat       | Plateaued; slow     |
+| `base64`                    | 5    | 297, flat                  | 0 / 0               | ~115k  | 296, flat       | Plateaued           |
+
+(`/n` is per night.)
+
+- **`ft` growth.** It follows `cov`. `terminal_state` went from 88.9k to 98.2k over the seven
+  nights, then from 105.5k to 124.4k on 12-11. `ansi_parser` added about 70 a night. The flat
+  targets added 0–2.
+- **Corpus files before and after the push's minimisation.** Medians over the seven runs:
+  - `terminal_state`: 10,778 → 10,485. Every other target lost under 1%.
+  - On 12-11: `terminal_state` 15,049 → 12,605, `compact_row` 1,034 → 803,
+    `terminal_state_host_media` 883 → 662.
+  - The corpus repository holds 43,500 files: about 60 MB in its tree, 22 MB packed. It
+    grows by about 0.2–0.5 MB a night.
+- **Findings: none in the eight runs.** Every target ended at `oom/timeout/crash: 0/0/0`, and
+  every `findings.md` lists 0. The tracking issue #571 is closed. All of its traffic came from
+  the October runs; one comment reported 57,876 finding files.
+- **Timing.** No run was scaled. Runs started at 01:00–01:02 UTC; 12-04, the last `schedule:`
+  run, started at 01:57. They ended at 04:31–04:46, more than 3 h before the 08:00 limit.
+  Actual minutes matched the plan to within 0.3 min.
+- **Time outside fuzzing: 12–16 min per run.**
+  - Pull: 0.4–0.7 min.
+  - Builds and corpus load inside the fuzz step: 5.5–6.8 min.
+  - Push: 5.7–8.8 min.
+  - Most of this is **22 rebuilds**. `cargo fuzz build <t>` runs once per target in the fuzz
+    step and again in the push step. Each one recompiles `freminal-terminal-emulator` and
+    `freminal-fuzz`, at about 25 s each, about 9.5 min a night (165.C1).
+  - The workflow allows 45 min for this overhead.
+- **Answer to (a).**
+  - **Wasted time.** 55 of the 200 minutes went to targets that found nothing new for seven
+    nights: `ansi_parser` 25, `osc99_parse` 10, `sixel_parse` 10, `base64` 5,
+    `kitty_graphics_parse` 5. `compact_row` (5) was also flat until v0.13.1 arrived.
+  - **Low-risk inputs.** 90 minutes went to the three local-file parsers (`frec_parse`,
+    `config_toml`, `layout_toml`). They grow slowly and steadily, but their inputs are files
+    the user loads, not terminal output.
+  - **The trust boundary.** `terminal_state` is the target that sits on it. It grew every
+    night, gained 1,030 edges on the first v0.13.1 night, and is the slowest target per input
+    (165.3 D).
+  - **A stale comment.** `nightly-plan.txt` says `sixel_parse` is throttled by an open crash.
+    That crash is fixed; its slowness is intrinsic (165.3 D).
+
 ### 165.2 — Disk load on fredhub (READ-ONLY)
 
 - **Scope:** no file changes. Read the workflow, `xtask`'s fuzz modules, the libFuzzer
@@ -1515,6 +1580,87 @@ two-stage pattern as Task 163.
     For each mitigation, give the memory it would cost on fredhub.
 - **Stop:** report. Any measurement on fredhub itself needs the maintainer's go-ahead.
 
+**Findings (2026-12-11; done).** Sources: the workflow, `xtask/src/fuzz/args.rs`, the run
+logs, fredhub's runner unit (`hosts/linux/fredhub/configuration.nix`) and the upstream
+`services.github-runners` module, the alert rules, and Prometheus on corehub
+(`192.168.31.20:9090`, read-only `query_range`, 1-min steps, 00:00–06:30 UTC on 2026-12-03 to
+2026-12-11; 12-03 had no run and is the control). Series used, for `hostname="fredhub"`:
+
+- CPU: `node_hwmon_temp_celsius` (`Tctl`), and busy share
+  `1 - avg(rate(node_cpu_seconds_total{mode="idle"}))`.
+- Case: the mainboard-ambient sensor (`cros_ec` `temp3`).
+- Drive: `smartctl_device_temperature{temperature_type="current"}` (what the alert reads) and
+  the NVMe hwmon sensors.
+- Disk: `rate(node_disk_written_bytes_total{device="nvme0n1"})`.
+
+- **The alert.** `SmartDriveHot` (`alert-rules/smart-alerts.yaml`):
+  `smartctl_device_temperature{temperature_type="current"} >= 50` held for 30 min, severity
+  `warning`. On every run the drive crossed 50 °C **5–7 min after the CPU load started**, so
+  the alert fires 35–37 min in, plus scrape and evaluation delay. That matches the 30–45 min
+  the maintainer sees. The drive then sat at 57 °C (median) for 204–242 min a night.
+- **Heat verdict: driven by the CPU and the case, not by disk writes.**
+  - Over all eight run windows, drive temperature correlates with:
+    - `Tctl`: r = 0.95;
+    - mainboard ambient: r = 0.99;
+    - CPU busy: r = 0.89;
+    - disk write rate: r = 0.20.
+  - Per target, the drive sat at 57.0–58.2 °C whether the target wrote 0.7 MB/s (`base64`) or
+    10.4 MB/s (`frec_parse`).
+  - During the runs, `Tctl` held at **99–100 °C** (the CPU's limit). CPU busy was only about
+    25% (8 of 32 threads) and the mainboard ambient was 63–65 °C. The cooling saturates at
+    about 8 busy threads.
+  - On the control night, a 15-min fleet-CI burst at 12–18% CPU took the ambient from 37 to
+    54 °C and the drive from 33 to 53 °C. That burst also wrote at 55–61 MB/s. Its write spikes
+    lifted the NVMe controller sensor by up to 25 °C at once, but the composite temperature
+    the alert reads followed the ambient.
+  - **Inference:** 4 workers (12.5%) would very probably still pass 50 °C, only more slowly.
+    This is not measured; 165.6 can measure it with the maintainer's go-ahead.
+- **Disk writes during a run.** Average 3.7–4.2 MB/s, p95 8–11 MB/s, peaks to 29 MB/s during
+  the push. The idle baseline is 0.03–0.3 MB/s. That is **about 50–90 GB written a night**,
+  roughly 20–30 TB a year. The drive was at 2% of its endurance in August.
+- **Where the writes come from:**
+  - **libFuzzer fork mode's temp directory (the main source).** Each target's log shows
+    `starting to fuzz in /tmp/nix-shell.XXXX/libFuzzerTemp.FuzzWithFork<pid>.dir`. `nix develop`
+    puts `TMPDIR` under `/tmp`. The runner unit has `PrivateTmp=true` (upstream default), which
+    is a private directory on the root ext4 NVMe; fredhub has no tmpfs `/tmp`.
+    - Every fork job (150–211 per target per run) gets a seed-list file, a log, and a directory
+      of new inputs, and the parent merges them back.
+    - Write rate follows corpus size times job turnover: `frec_parse` (10.8k files) 10.4 MB/s,
+      `ansi_parser` 5.9, `config_toml` 4.4, `layout_toml` 3.9, `terminal_state` 2.2 (slow jobs),
+      `base64` 0.7.
+  - **The push step's merges.** They also use `TMPDIR`; one control file was 1.2 MB, with
+    peaks up to 29 MB/s.
+  - **Not on disk.**
+    - The runner's work directory is the unit's `RuntimeDirectory`,
+      `/run/github-runner/freminal-fuzz`, which is tmpfs. That is also `HOME`.
+    - So the checkout, `fuzz/target`, the corpus (`RUNNER_TEMP`), the artifacts, the 22 cargo
+      rebuilds and the nix eval cache are all in RAM. The unit cleans the work directory at
+      start, so the "non-ephemeral" build cache lasts only until the next service restart.
+  - **Small or unmeasured:** the runner's `_diag` logs in its `StateDirectory` (on disk), and
+    nix store paths substituted when `flake.lock` changes.
+- **Ways to cut disk writes, whatever caused the heat:**
+  1. **Point `TMPDIR` at tmpfs.**
+     - Repository side: export `TMPDIR="${RUNNER_TEMP}/tmp"` in the fuzz and push steps before
+       `nix develop`. It is already tmpfs, about 4 lines.
+     - nixos side, the alternative: a tmpfs `/tmp` for the unit through
+       `TemporaryFileSystem=/tmp:size=…`, set by the maintainer.
+     - Removes almost all of the 50–90 GB a night.
+     - **Memory cost:** what the fork temp directory holds at once: 8 in-flight jobs' seed
+       lists, logs and new inputs, plus one merge control file. The estimate is tens of MB,
+       and well under 1 GiB worst case, charged to the unit's `MemoryMax=40G`. This is **not
+       measured**: 165.6 samples it with `du` at the maintainer's go-ahead.
+  2. **Build once per run.** Saves about 9.5 min of full-CPU compile a night (heat, not disk:
+     the target directory is already on tmpfs). See 165.C1 and 165.4 (d).
+  3. **Shorter sessions.** Writes scale with fuzzing minutes; see 165.4 (b).
+  - Nothing else is worth batching: corpus and artifact writes are already in RAM.
+- **Answer to (b), part.**
+  - The heat comes from CPU duty: 8 workers at about 100 °C `Tctl` in a poorly ventilated case.
+  - **At 8 workers the alert fires on any session longer than about 35 min.** No session
+    length within reason avoids it.
+  - What reduces it is **less CPU time** (fewer fuzzing minutes, fewer rebuilds), **better
+    cooling**, or **an alert ruling**. The last two are the maintainer's, in the nixos
+    repository.
+
 ### 165.3 — Coverage-gap audit against the v0.13.x surface (READ-ONLY)
 
 - **Scope:** no file changes. Read every fuzz target and its harness code in `fuzz/src`,
@@ -1542,6 +1688,145 @@ two-stage pattern as Task 163.
   remedy: a new target, a harness extension, or seeds and dictionary tokens only.
 - **Stop:** report.
 
+**Findings (2026-12-11; done).** All coverage below is **unmeasured** and reasoned from the
+harness code and the code it reaches.
+
+- **Tooling.** The fuzz shell has `cargo-fuzz` 0.13.2 and the pinned nightly
+  (`rustc 1.102.0-nightly 2026-11-13`), but no `llvm-profdata` or `llvm-cov`. That toolchain's
+  `rustlib/bin` has no LLVM tools, so `cargo fuzz coverage` cannot produce a report.
+- **What measuring needs.** The `llvm-tools-preview` extension on `fuzzToolchain` in
+  `flake.nix`, for example `rust-bin.nightly.<date>.default.override { extensions = [
+  "llvm-tools-preview" ]; }`. That is a flake change for the maintainer under
+  `flake-dev-shell-discipline`, proposed in 165.4 (d).
+
+**Harness facts the mapping depends on.**
+
+- **`terminal_state`** (`fuzz_targets/terminal_state.rs`):
+  - uses `TerminalEmulator::new_headless(None)` and resizes once, before any bytes;
+  - feeds the input in chunks, builds a snapshot every 4 chunks, and clears window commands
+    and drains replies;
+  - leaves its host capabilities at their defaults: OSC 99 `Unsupported`, kitty file transfer
+    `Refused`. `terminal_state_host_media` turns on only file transfer.
+- **`ansi_parser`** drives the parser only.
+- **Every target** runs with `-max_len=65536`.
+
+**A. Surfaces and reach.**
+
+- **Reached:**
+  - the CSI router with prefix and intermediate forms;
+  - kitty chunk assembly and `base64`;
+  - tmux passthrough;
+  - colour specs (through OSC 4/10–19/104);
+  - OSC 99 parsing, OSC 22, SGR with colon sub-parameters, and OSC 133/1338/7, 8, 0/1/2;
+  - kitty graphics parsing, placement, relative placement, z-layers, the delete targets, and
+    host media (`terminal_state_host_media`);
+  - sixel, DECSLRM, DECDWL and wrap;
+  - config, FREC and compact rows.
+- **Partly reached:**
+  - **Replies.** XTGETTCAP, DECRQSS, DA, DECRQM, DSR/CPR and `CSI t` are generated, but
+    nothing checks their bytes.
+  - **Size caps.** APC/OSC at 1 MiB, DCS at 64 MiB and OSC 52 cannot be reached with 64 KiB
+    inputs.
+  - **Unicode width and segmentation.** Reached only through printing, with no invariants.
+  - **Kitty PNG and zlib decode.** One valid PNG seed; checksums block random mutation.
+  - **Kitty keyboard.** `CSI = f;m u` has no seed or token.
+  - **iTerm2 `File=`.** In the dictionary, but no seed.
+  - **Layout.** No round-trip check, and `apply_variables` is skipped on purpose.
+- **Not reached:**
+  - **The OSC 99 handler** (reassembly, the pending map and its caps, icons, the `p=?` reply).
+    `notify_99.rs` returns early when OSC 99 is `Unsupported`.
+  - **Resize or cell-size change on populated content** (reflow remap, placement rescale and
+    eviction, anchors).
+  - **Scrollback compaction, LZ4 compression, decompress-on-read, and the scrolled snapshot
+    window.** These are called only from `freminal/src/gui/pty.rs`.
+  - **The bounded reply queue and byte budget.** `new_headless` uses an unbounded channel.
+  - **`write_gui_reply` and its sanitisers.**
+  - **`freminal-notify` icon decode and markup escape** on OSC 99 payloads. That module is
+    private and not a fuzz dependency.
+  - **The OSC 1338 HISTFILE history parsers.** They live in the binary crate, behind an
+    allow-list and `SymlinkPolicy::Refuse`.
+
+**B. Gaps, ranked by trust-boundary risk, with remedies.**
+
+| #   | Risk   | Gap                                                             | Remedy                                                                | Complexity                          |
+| --- | ------ | --------------------------------------------------------------- | --------------------------------------------------------------------- | ----------------------------------- |
+| 1   | High   | OSC 99 handler never runs                                       | `terminal_state`: OSC 99 supported, feature bits from the header byte | ~10 lines; no invariant             |
+| 2   | High   | No resize or cell-size change mid-stream                        | `terminal_state`: `set_win_size` at a header-chosen chunk             | ~15 lines; no invariant             |
+| 3   | High   | Compaction, compression, scrolled snapshots unreached           | `terminal_state`: idle-tick calls every N chunks; set a scroll window | ~15 lines; optional differential    |
+| 4   | High   | Reply bytes unchecked; GUI-reply sanitisers and budget unfuzzed | Reply invariant; new `gui_reply` target; bounded channel with budget  | ~25 + ~40 + ~20 lines; 2 invariants |
+| 5   | Medium | Size caps above 64 KiB unreachable                              | New `string_caps` target expanding a short repeat spec                | ~40 lines; output-bounded check     |
+| 6   | Medium | `freminal-notify` icon decode on untrusted bytes                | New target plus a feature-gated re-export (outside lane E's files)    | ~40 lines; pulls `zbus` into fuzz   |
+| 7   | Medium | Valid PNG and zlib payloads rare                                | Seeds and dictionary tokens only                                      | Seeds only                          |
+| 8   | Medium | Five targets have no dictionary                                 | Dictionaries for kitty, OSC 99, sixel, config and layout              | 5 files; ~10 lines of `xtask`       |
+| 9   | Low    | No direct `parse_color_spec` target                             | Small new target                                                      | ~15 lines; stable re-parse          |
+| 10  | Low    | No Unicode differential target                                  | New target over `segment`, `graphemes`, widths                        | ~35 lines; spec check first         |
+| 11  | Low    | Layout has no round trip                                        | `to_toml_string` then re-parse equality                               | ~8 lines                            |
+| 12  | Low    | Shell-history parsers in the binary crate                       | Needs an extraction first (`freminal-extend-or-extract`)              | ~150 lines moved; low value         |
+
+Notes on the table:
+
+- **Gap 4's reply invariant:** no CR, LF, NUL or DEL, no C0 except ESC and BEL, and no
+  `DCS tmux;` framing. Before enabling it, confirm that no kitty reply echoes application text
+  legitimately.
+- **Gap 5's risk:** the worst-case run time per input.
+
+**C. Dictionary and seed tokens.**
+
+- **`ansi.dict` has:**
+  - C0/C1 controls, DA1 and `[>c`, DSR `6n`, `CSI t`, `[>1u` and `[?u`, and `38;2;`, `48;5;`,
+    `58;5;1m`;
+  - OSC 0, 2, 7, 8, 22 (all forms), 52, 99, `133;A`, `1337;File=`, `1338;HISTFILE=`;
+  - DCS `+q`, `$q`, sixel and `tmux;`;
+  - most kitty keys, including `P/Q/H/V`, `z`, `C`, `U` and the delete targets `I`, `x`, `Y`,
+    `z`, `p`;
+  - the sixel tokens, and wide, combining and ZWJ UTF-8.
+- **`ansi.dict` lacks:**
+  - **CSI forms:** `[<u`, `[=1;1u`, `[=c`, `[>q`, the DECRQM forms (`$p`), `[ q`, `[!p`,
+    XTSMGRAPHICS, `[14t`/`16t`/`18t`/`21t`, `[?996n`.
+  - **Modes:** `?3 ?40 ?47 ?1047 ?1048 ?80 ?1070 ?2027 ?2031 ?2048 ?1016 ?1004 ?7727`.
+  - **OSC:** 1, 4, 9 (including `9;4`), 10–19, 104, 110–119, 777, 66.
+  - **ESC and SGR:** S7C1T/S8C1T and doubled ESC; `[4:3m`, `[58:2::`, `[59m`, `[38:2::`,
+    `[21m`, `[53m`.
+  - **DECRQSS and XTGETTCAP:** the DECRQSS arguments, and the XTGETTCAP hex names (`RGB`, `Tc`,
+    `Su`, `Ms`, `Smulx`, `Setulc`, `query-os-name`, `u`).
+  - **Kitty keys:** `a=q/f/a/c`, `t=f/t/s`, `o=z`, `f=24/32`, `i= I= p= s= v= S= O= r= q=`, and
+    the delete targets `a A n N c C f F q Q r R i`.
+  - **PNG signature and chunk tags.**
+- **`seeds/terminal_state` (46 files) lacks:** `CSI = f;m u`, `rgbi:`, OSC 1338/9/777/66 and
+  110–119, iTerm2 `File=`, XTSMGRAPHICS, `?3h`/`?40`, `?1070`, `?2027`, `?2048`, `58:2::`, and
+  the DECRQSS `SP q` and `"p` forms.
+- **No dictionary:** `kitty_graphics_parse`, `osc99_parse`, `sixel_parse`, `config_toml`,
+  `layout_toml`. Each has an obvious one: its own keys, or its sections and keys.
+
+**D. Throughput (reasoned).**
+
+- **`terminal_state` at about 70 exec/s per worker.**
+  - **Snapshots.** One per 4 chunks; the mean chunk is about 65 bytes (`fuzz/src/lib.rs`). A
+    64 KiB input therefore builds about 250 snapshots, and up to about 6,500 for a low seed
+    byte.
+  - **Grid size.** The grid is uniform up to 256 × 120, a mean of about 9,000 cells, and each
+    snapshot flattens it.
+  - **Cheap fixes:**
+    - cap snapshots per input (for example 32 evenly spaced, plus the last);
+    - map the size bytes to a table that keeps the edge widths (1–5, 80, 132, 256);
+    - lower `-max_len` for this target to 16–32 KiB (the largest seed is 16 KiB).
+  - **Header-range bug (165.C2).** The header's `cols = 1 + b % 300` on a `u8` never exceeds
+    256.
+- **`sixel_parse` at about 3.8k exec/s.** The cost is in the data: a raster declared up to
+  4096 × 4096 (64 MiB, zero-filled), and `!9999~` repeats (about 60k pixel writes per 7 bytes).
+  The corpus skews toward large canvases. The cheap fix is a per-target `-max_len` of 4–8 KiB.
+  Do not cap the raster in the harness: the cap-boundary regressions must replay.
+- **Answer to (c).**
+  - **v0.13.1's new handler code** is reachable only through `terminal_state`, which explains
+    its jump on 12-11.
+  - **The biggest gaps are code `terminal_state` never calls:**
+    - the OSC 99 handler;
+    - resize on populated content;
+    - the idle-tick compaction and compression;
+    - checks on the bytes of the replies it does generate.
+  - **The parse-only targets** have plateaued. What they need is dictionaries and seeds, not
+    time.
+
 ### 165.4 — Proposal to the maintainer (orchestrator)
 
 - **What:** from 165.1–165.3, one proposal with a recommendation on each point:
@@ -1560,6 +1845,183 @@ two-stage pattern as Task 163.
     - how long `fuzz-replay` adds to required CI;
     - the nightly toolchain pin.
 - **Stop:** for the maintainer's rulings. Nothing is implemented before them.
+
+**Proposal (drafted 2026-12-11; awaiting the maintainer's rulings).** Each item gives its
+benefit and a plain complexity estimate (R8), and ends with a recommendation.
+
+**(a) Time plan.**
+
+- **Proposed `nightly-plan.txt`: 90 min, down from 200.**
+
+  | Target                      | Min |
+  | --------------------------- | --- |
+  | `terminal_state`            | 40  |
+  | `terminal_state_host_media` | 12  |
+  | `frec_parse`                | 8   |
+  | `config_toml`               | 6   |
+  | `layout_toml`               | 6   |
+  | `compact_row`               | 4   |
+  | `kitty_graphics_parse`      | 4   |
+  | `ansi_parser`               | 4   |
+  | `sixel_parse`               | 2   |
+  | `osc99_parse`               | 2   |
+  | `base64`                    | 2   |
+
+- **Reasons:**
+  - The terminal-stream targets carry the trust boundary and are still growing: 52 of 90
+    minutes, 58% against 30% today.
+  - `compact_row` and `kitty_graphics_parse` started growing again on v0.13.1 code.
+  - The three local-file parsers keep a top-up. Their growth is slow and their risk is low.
+  - The four plateaued parse-only targets get 2–4 min each. Their gains will come from the
+    dictionaries in (c), not from time.
+  - **Retune** after the (c) harness changes land, since they change `terminal_state`'s
+    exec/s and reach.
+- **Benefit:** about 55% less CPU-hot time a night. The fuzzing minutes saved are the ones
+  165.1 shows produced nothing.
+- **Complexity:** edit one file and the README's total. No code.
+- **Recommendation:** take it.
+
+**(b) Session length, cadence, workers and disk.**
+
+- **Options:**
+  - **B1. One shorter nightly**, the (a) plan, about 105 min with overhead. No new
+    mechanism.
+  - **B2. Short nightly plus a weekly long run.** A second plan file, a workflow input to pick
+    it, and a weekly scheduler entry in `github-ci-exporter.nix`. About 20 lines here plus a
+    nixos change. It buys depth for slow growers.
+  - **B3. Fewer workers (4).** No code (the `jobs` input). Probably still passes 50 °C, only
+    later (165.2). It halves the throughput per minute.
+- **Recommendation:**
+  - **Take B1 now**, keep 8 workers, and **measure in 165.6** (window `none`, the new plan).
+  - **Revisit B2** only if `terminal_state` coverage stalls under B1.
+  - **Skip B3 unless 165.6 shows it keeps the drive under 50 °C.** A one-off run at 4 workers
+    can test that, with the maintainer's go-ahead.
+- **The alert.** No session length within reason stops `SmartDriveHot` firing: the drive
+  passes 50 °C 5–7 min into any 8-worker load. Ending it needs **case cooling**, or **a
+  per-host threshold or `for:`** on fredhub. Both are the maintainer's calls, in hardware and
+  the nixos repository.
+- **Disk.**
+  - **Take:** `TMPDIR` on the work directory's tmpfs (165.2, mitigation 1).
+    - **Benefit:** removes about 50–90 GB of NVMe writes a night.
+    - **Complexity:** about 4 workflow lines; no nixos change.
+    - **Memory:** estimated tens of MB, confirmed in 165.6.
+  - **Alternative:** the same through the runner unit in nixos (`TemporaryFileSystem=/tmp`).
+    That one is the maintainer's to make.
+
+**(c) Targets and harness, in priority order.**
+
+1. **`terminal_state` reach.** These are gaps 1–3, one subtask each, with seeds:
+   - turn on OSC 99 support from header bits;
+   - one resize or cell-size change mid-stream;
+   - an idle-tick compaction and compression call, plus a scrolled snapshot window.
+   - **Benefit:** the highest-risk unreached code.
+   - **Complexity:** about 10–15 lines each, no new invariants.
+   - **Recommendation:** take all three.
+2. **`terminal_state` throughput** (165.3 D):
+   - a cap on snapshots per input;
+   - a table for the size bytes, which also fixes 165.C2;
+   - a per-target `-max_len` for `terminal_state` (32 KiB) and `sixel_parse` (8 KiB), through
+     a table in `xtask/src/fuzz/args.rs`.
+   - **Benefit:** probably several times the exec/s on the most valuable target. This is
+     measured in 165.6.
+   - **Complexity:** about 20 harness lines, plus about 20 `xtask` lines with a unit test.
+   - **Recommendation:** take it.
+3. **Reply bytes** (gap 4):
+   - first the invariant in `terminal_state`, after a spec check of which replies may echo
+     text;
+   - then a `gui_reply` target;
+   - the bounded-channel variant last.
+   - **Benefit:** guards the one path where a terminal writes back to the application (reply
+     injection).
+   - **Complexity:** about 25, 40 and 20 lines, with two new invariants.
+   - **Recommendation:** take the invariant and `gui_reply`; defer the budget variant to a
+     later retune.
+4. **Dictionaries and seeds** (gaps 7 and 8, and list C):
+   - new dictionaries for the five targets that have none;
+   - the missing `ansi.dict` tokens;
+   - the missing `terminal_state` seeds, including PNG and `o=z` payloads.
+   - **Benefit:** the cheapest way to move the plateaued parse targets.
+   - **Complexity:** data files, plus about 10 lines of `xtask` (`dictionary_for_target` and
+     its test).
+   - **Recommendation:** take it.
+5. **`string_caps` target** (gap 5).
+   - **Benefit:** reaches caps above 64 KiB.
+   - **Complexity:** about 40 lines; the risk is slow inputs.
+   - **Recommendation:** take it after items 1–4, with its own `-max_len`.
+6. **Low-risk extras** (gaps 9–11): a colour-spec target, a Unicode differential target, and a
+   layout round trip.
+   - **Benefit:** low.
+   - **Complexity:** 8–35 lines each. The Unicode invariants need a spec check.
+   - **Recommendation:** take only the layout round trip (8 lines); schedule the other two
+     with a later Unicode or colour change.
+7. **Not recommended now:**
+   - **The `freminal-notify` icon-decode target** (gap 6). It needs a visibility seam in
+     another crate, and pulls `zbus` into the fuzz build. Schedule it with the next
+     `freminal-notify` change.
+   - **The shell-history extraction** (gap 12). About 150 lines moved for a parser whose input
+     is the user's own file.
+
+**(d) Other.**
+
+- **Build once per run.**
+  - Stop the 22 rebuilds (about 9.5 min a night of compile at full CPU):
+    - fix the `build.rs` rerun cause (165.C1);
+    - and/or have `xtask` build every target once per run, with the push step reusing the
+      binaries.
+  - **Complexity:** a few `build.rs` lines (outside lane E's files) or about 30 `xtask` lines.
+  - **Recommendation:** fix the cause (165.C1). Add the `xtask` change only if the cause
+    cannot be fixed cleanly.
+- **Lower the workflow's overhead allowance** from 45 to 25 min. The measured overhead is
+  12–16 min. One line in two places. **Recommendation:** take it with (a).
+- **Committed report.**
+  - A `cargo xtask fuzz-report <log>` that turns a downloaded nightly log into the 165.1 table
+    (per-target plan and actual minutes, `cov`/`ft` start and end, last-quarter share,
+    exec/s, findings).
+  - **Benefit:** every retune stops repeating 165.1 by hand.
+  - **Complexity:** about 250 lines with tests.
+  - **Recommendation:** take it. Drive-temperature correlation stays out of it: Prometheus
+    access is machine-specific.
+- **Findings issue.** No noise now: zero findings in eight runs, and #571 is closed. The
+  October flood came from crashes since fixed. Name-based deduplication works.
+  **Recommendation:** no change.
+- **Corpus growth.** 22 MB packed, growing about 0.2–0.5 MB a night. **Recommendation:** no
+  change. Squash it if it passes about 200 MB.
+- **`fuzz-smoke` (advisory).** Median 9.0 min (max 10.3) per CI run. It runs in parallel with
+  `build-and-check` (median 16.5 min), so it adds no wall time, only hosted-runner minutes.
+  The nightly finds what it would. **Recommendation:** keep it; it catches a crash on the PR
+  that introduces it, a day before the nightly would.
+- **`fuzz-replay` (required).** Median 4.2 min (max 5.5), in parallel, never the critical
+  path. **Recommendation:** no change.
+- **Nightly toolchain pin** (`2026-11-14`). It is fine as it is. **Recommendation:** add
+  `llvm-tools-preview` to `fuzzToolchain` so `cargo fuzz coverage` works.
+  - **Benefit:** measured coverage for future gap audits, and for 165.6.
+  - **Complexity:** a one-line `flake.nix` change, then a `nix develop` restart.
+  - This is the maintainer's to approve (`flake-dev-shell-discipline`).
+  - Bump the date at the same time only if the extension needs it.
+
+**Cleanup entries.**
+
+- **165.C1 — `freminal-terminal-emulator` rebuilds on every cargo invocation in CI.**
+  - **Where:** `freminal-terminal-emulator/build.rs`, `emit_git_rerun_directives`. It emits
+    `rerun-if-changed` for `git rev-parse --git-path` results (`HEAD`, `packed-refs`, `refs`).
+    Its own comment says a missing path is "re-evaluated each build". Cargo treats a missing
+    path as always stale.
+  - **Likely trigger:** a fresh `actions/checkout` clone has no `packed-refs`. This is likely,
+    not confirmed.
+  - **Impact:** 22 rebuilds of about 25 s per nightly run. Probably the same in every CI job
+    that builds twice.
+  - **Fix:** emit the directive only for paths that exist, plus `rerun-if-changed` on the git
+    directory so a later `packed-refs` is still noticed. Confirm the cause first, with
+    `CARGO_LOG=cargo::core::compiler::fingerprint=info` on a fresh clone.
+  - **Verification:** a second `cargo fuzz build` in a fresh clone compiles nothing.
+  - **Scheduling:** 165.5, if the maintainer extends lane E's scope to this file. Otherwise,
+    the next task that touches the build scripts.
+- **165.C2 — `terminal_state` header width never exceeds 256.**
+  - **Where:** `fuzz_targets/terminal_state.rs`, `cols = 1 + b % 300` on a `u8`.
+  - **Impact:** widths 257–300 are never tried.
+  - **Fix:** the size table in (c) item 2.
+  - **Verification:** a unit test of the mapping.
+  - **Scheduling:** 165.5, with (c) item 2.
 
 ### 165.5 — Implementation decomposition (orchestrator)
 
