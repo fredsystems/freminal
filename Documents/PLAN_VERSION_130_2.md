@@ -264,6 +264,11 @@ passes over the current code (one per task); the seams below come from those pas
     measurement or study that needed them is recorded;
   - `cargo clean` of the main checkout, or anything outside this effort's own worktrees and
     scratch directories, happens only with the maintainer's agreement.
+- **R10 — PR scope (2026-12-11).** The integration branch `v0.13.2-protocols` reaches `main`
+  as one PR containing Activation 1 only: Tasks 160–167, plus any follow-on work they produce
+  (a bug found along the way, a cleanup entry scheduled into this batch). Tasks 103 and
+  141–145 are a separate, later PR on their own integration branch, cut from `main` after
+  this one merges.
 
 ### Branch topology and lanes
 
