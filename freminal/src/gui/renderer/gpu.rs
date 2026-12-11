@@ -2880,7 +2880,8 @@ pub struct WindowPostRenderer {
     /// Pending shader source to compile on the next `PaintCallback`.
     ///
     /// `Some(Some(src))` → compile `src` as the user fragment shader.
-    /// `Some(None)` → revert to passthrough and destroy the FBO.
+    /// `Some(None)` → revert to passthrough and destroy the FBO; applied
+    /// before the panes draw (see [`Self::prepare_for_pane_draws`]).
     /// `None` → no change pending.
     pub pending_shader: Option<Option<String>>,
 
@@ -3189,6 +3190,55 @@ impl WindowPostRenderer {
         self.fbo = Some(fbo);
         self.fbo_texture = Some(tex);
         self.fbo_size = Some((w, h));
+    }
+
+    /// Queue the removal of the user shader, if there is one to remove.
+    ///
+    /// With a shader active this queues a clear ([`Self::pending_shader`] =
+    /// `Some(None)`). With none active there is nothing to clear and no
+    /// passthrough recompile is needed, so any compile that has not yet been
+    /// consumed is cancelled instead (`None`).
+    pub fn request_shader_clear(&mut self) {
+        self.pending_shader = self.is_active().then_some(None);
+    }
+
+    /// Get the window FBO ready for the panes that draw next, in the pre-pane
+    /// callback of a frame.
+    ///
+    /// A pending clear is consumed here rather than in the post pass: the
+    /// panes choose their render target by [`Self::is_active`] when they
+    /// draw, so clearing afterwards would destroy an FBO they had just drawn
+    /// into and lose the frame. A clear never creates the FBO; it destroys it
+    /// if it exists, and the panes then draw to egui's framebuffer.
+    ///
+    /// Otherwise (a pending compile or an active shader) the FBO is created or
+    /// resized to `(w, h)` physical pixels, cleared to transparent, and
+    /// `restore_fbo` (egui's framebuffer) is bound again for the panes.
+    pub fn prepare_for_pane_draws(
+        &mut self,
+        gl: &Gl<'_>,
+        w: i32,
+        h: i32,
+        restore_fbo: Option<glow::Framebuffer>,
+    ) {
+        if matches!(self.pending_shader, Some(None)) {
+            self.pending_shader = None;
+            if self.is_active() {
+                self.clear_shader(gl);
+            }
+            return;
+        }
+
+        self.ensure_fbo(gl, w, h);
+        if let Some(fbo) = self.fbo {
+            unsafe {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+                gl.clear_color(0.0, 0.0, 0.0, 0.0);
+                gl.clear(glow::COLOR_BUFFER_BIT);
+                // Restore egui's FBO.
+                gl.bind_framebuffer(glow::FRAMEBUFFER, restore_fbo);
+            }
+        }
     }
 
     /// Compile and install a user fragment shader.
@@ -4775,5 +4825,154 @@ mod image_upload_tests {
             before
         );
         assert_eq!(before, TextureColors::Direct);
+    }
+}
+
+/// How [`WindowPostRenderer`] hands the render target to the panes, driven
+/// against the recording GL facade. The panes pick their target with
+/// `is_active()` when they draw, so `is_active()` right after the pre-pane
+/// step is what decides whether a frame's grid lands in egui's framebuffer or
+/// in the window FBO.
+#[cfg(all(test, feature = "gl-recording"))]
+mod window_post_prepare_tests {
+    // Clippy's allow-*-in-tests only recognises a bare `#[cfg(test)]`, not this `cfg(all(test, ...))` gate.
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::WindowPostRenderer;
+    use crate::gui::renderer::gl_facade::Gl;
+
+    const SHADER_SRC: &str = "void main() {}";
+
+    fn framebuffers_created(gl: &Gl<'_>) -> usize {
+        gl.recorded()
+            .expect("a recording Gl always has state")
+            .succeeded_count_of("create_framebuffer")
+    }
+
+    fn calls_of(gl: &Gl<'_>, method: &str) -> usize {
+        gl.recorded()
+            .expect("a recording Gl always has state")
+            .count_of(method)
+    }
+
+    /// A renderer with an active window FBO, as after a shader was installed.
+    fn active_renderer(gl: &Gl<'_>) -> WindowPostRenderer {
+        let mut wpr = WindowPostRenderer::new();
+        wpr.init(gl).expect("recording init succeeds");
+        wpr.ensure_fbo(gl, 64, 32);
+        assert!(wpr.is_active(), "setup: the FBO exists");
+        wpr
+    }
+
+    #[test]
+    fn a_pending_clear_without_an_fbo_creates_none_and_stays_inactive() {
+        let gl = Gl::recording();
+        let mut wpr = WindowPostRenderer::new();
+        wpr.pending_shader = Some(None);
+
+        wpr.prepare_for_pane_draws(&gl, 64, 32, None);
+
+        assert!(
+            !wpr.is_active(),
+            "the panes must draw to egui's framebuffer, not an FBO nothing composites"
+        );
+        assert_eq!(wpr.pending_shader, None, "the clear is consumed");
+        assert_eq!(
+            framebuffers_created(&gl),
+            0,
+            "a clear never creates the FBO"
+        );
+        assert_eq!(calls_of(&gl, "clear"), 0, "nothing is cleared either");
+    }
+
+    #[test]
+    fn a_pending_clear_with_an_active_fbo_deactivates_before_the_panes_draw() {
+        let gl = Gl::recording();
+        let mut wpr = active_renderer(&gl);
+        wpr.pending_shader = Some(None);
+
+        wpr.prepare_for_pane_draws(&gl, 64, 32, None);
+
+        assert!(!wpr.is_active(), "the panes draw to egui's framebuffer");
+        assert_eq!(wpr.pending_shader, None, "the clear is consumed");
+        assert_eq!(
+            calls_of(&gl, "delete_framebuffer"),
+            1,
+            "the FBO is destroyed"
+        );
+        assert_eq!(framebuffers_created(&gl), 1, "and none is created again");
+    }
+
+    #[test]
+    fn a_pending_compile_creates_and_clears_the_fbo() {
+        let gl = Gl::recording();
+        let mut wpr = WindowPostRenderer::new();
+        wpr.pending_shader = Some(Some(SHADER_SRC.to_owned()));
+
+        wpr.prepare_for_pane_draws(&gl, 64, 32, None);
+
+        assert!(wpr.is_active(), "the panes draw into the FBO this frame");
+        assert_eq!(framebuffers_created(&gl), 1);
+        assert_eq!(calls_of(&gl, "clear"), 1, "cleared to transparent once");
+        assert_eq!(
+            wpr.pending_shader,
+            Some(Some(SHADER_SRC.to_owned())),
+            "the compile is left for the post pass"
+        );
+    }
+
+    #[test]
+    fn an_active_shader_with_nothing_pending_clears_the_fbo_each_frame() {
+        let gl = Gl::recording();
+        let mut wpr = active_renderer(&gl);
+
+        wpr.prepare_for_pane_draws(&gl, 64, 32, None);
+
+        assert!(wpr.is_active());
+        assert_eq!(framebuffers_created(&gl), 1, "same size: the FBO is reused");
+        assert_eq!(calls_of(&gl, "clear"), 1);
+    }
+
+    #[test]
+    fn requesting_a_clear_with_no_shader_active_queues_nothing() {
+        let mut wpr = WindowPostRenderer::new();
+
+        wpr.request_shader_clear();
+
+        assert_eq!(wpr.pending_shader, None);
+    }
+
+    #[test]
+    fn requesting_a_clear_with_no_shader_active_cancels_a_pending_compile() {
+        let mut wpr = WindowPostRenderer::new();
+        wpr.pending_shader = Some(Some(SHADER_SRC.to_owned()));
+
+        wpr.request_shader_clear();
+
+        assert_eq!(
+            wpr.pending_shader, None,
+            "the removed shader must not compile"
+        );
+    }
+
+    #[test]
+    fn requesting_a_clear_with_a_shader_active_queues_a_clear() {
+        let gl = Gl::recording();
+        let mut wpr = active_renderer(&gl);
+
+        wpr.request_shader_clear();
+
+        assert_eq!(wpr.pending_shader, Some(None));
+    }
+
+    #[test]
+    fn requesting_a_clear_with_a_shader_active_replaces_a_pending_compile() {
+        let gl = Gl::recording();
+        let mut wpr = active_renderer(&gl);
+        wpr.pending_shader = Some(Some(SHADER_SRC.to_owned()));
+
+        wpr.request_shader_clear();
+
+        assert_eq!(wpr.pending_shader, Some(None));
     }
 }

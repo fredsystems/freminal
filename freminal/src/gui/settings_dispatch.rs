@@ -432,7 +432,7 @@ impl FreminalGui {
         if !has_shader_path {
             for win in with_current(self.windows.values(), current.as_deref()) {
                 if let Ok(mut wpr) = win.window_post.lock() {
-                    wpr.pending_shader = Some(None);
+                    wpr.request_shader_clear();
                 }
             }
         } else if let Some(ref p) = self.config.shader.path {
@@ -1265,7 +1265,7 @@ impl FreminalGui {
         let Some(p) = path else {
             for win in self.windows.values() {
                 if let Ok(mut wpr) = win.window_post.lock() {
-                    wpr.pending_shader = Some(None);
+                    wpr.request_shader_clear();
                 }
             }
             self.shader_error_route = visual_preview::shader_error_route_for(origin);
@@ -1717,6 +1717,61 @@ mod tests {
         for (_, rx) in windows.iter().flatten() {
             assert_eq!(capability_changes(rx), Vec::<HostCapabilities>::new());
         }
+    }
+
+    // ── Shader hand-off of `apply_config_state` ──────
+
+    /// How many windows have a shader change (compile or clear) queued.
+    fn windows_with_a_pending_shader(gui: &crate::gui::FreminalGui) -> usize {
+        gui.windows
+            .values()
+            .filter(|win| {
+                win.window_post
+                    .lock()
+                    .expect("the window post renderer lock is not poisoned")
+                    .pending_shader
+                    .is_some()
+            })
+            .count()
+    }
+
+    #[test]
+    fn applying_a_config_with_no_shader_before_or_after_queues_no_shader_change() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1, 1]);
+        assert!(
+            gui.config.shader.path.is_none(),
+            "setup: no shader configured"
+        );
+
+        let mut new = Config::default();
+        new.cursor.blink = !new.cursor.blink;
+        gui.apply_config_state(new, None);
+
+        assert_eq!(
+            windows_with_a_pending_shader(&gui),
+            0,
+            "nothing to clear: a queued clear would make the next frame recompile the \
+             passthrough shader and draw the panes into an FBO that is then destroyed"
+        );
+    }
+
+    #[test]
+    fn applying_a_config_with_no_shader_cancels_a_compile_not_yet_consumed() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        for win in gui.windows.values() {
+            win.window_post
+                .lock()
+                .expect("the window post renderer lock is not poisoned")
+                .pending_shader = Some(Some("void main() {}".to_owned()));
+        }
+
+        gui.apply_config_state(Config::default(), None);
+
+        assert_eq!(
+            windows_with_a_pending_shader(&gui),
+            0,
+            "the shader the user just removed must not compile"
+        );
     }
 
     // ── Session-only menu bar override across a config commit ──────

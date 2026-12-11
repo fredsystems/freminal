@@ -3063,17 +3063,19 @@ impl freminal_windowing::App for FreminalGui {
                     .map_or(0, |list| list.all_entries().len())
             });
 
-            // ── Pre-clear the window post-processing FBO ──────────
+            // ── Prepare the window post-processing FBO ────────────
             //
             // When a user GLSL shader is active (or about to become active),
             // all panes render into a shared window FBO.  We clear it once
             // per frame here, before any pane draws into it, so stale content
             // from the previous frame does not bleed through.
             //
-            // We also schedule the pre-clear when `pending_shader` is set so
+            // We also schedule this callback when `pending_shader` is set so
             // that the very first frame after a shader is enabled already has
-            // the FBO ready for pane callbacks.  The `ensure_fbo` call inside
-            // the callback creates the FBO on-demand if it doesn't exist yet.
+            // the FBO ready for pane callbacks.  A pending shader *clear* is
+            // applied here too, before the panes draw: the FBO is gone by the
+            // time they run, so they render to egui's framebuffer on that
+            // frame instead of into an FBO that nothing would composite.
             {
                 let wpr_guard = win
                     .window_post
@@ -3093,19 +3095,12 @@ impl freminal_windowing::App for FreminalGui {
                             let mut wpr = wpr_for_clear
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            wpr.ensure_fbo(gl, vp.width_px, vp.height_px);
-                            if let Some(fbo) = wpr.fbo() {
-                                unsafe {
-                                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-                                    gl.clear_color(0.0, 0.0, 0.0, 0.0);
-                                    gl.clear(glow::COLOR_BUFFER_BIT);
-                                    // Restore egui's FBO.
-                                    gl.bind_framebuffer(
-                                        glow::FRAMEBUFFER,
-                                        painter.intermediate_fbo(),
-                                    );
-                                }
-                            }
+                            wpr.prepare_for_pane_draws(
+                                gl,
+                                vp.width_px,
+                                vp.height_px,
+                                painter.intermediate_fbo(),
+                            );
                         })),
                     });
                 }
@@ -3834,6 +3829,10 @@ impl freminal_windowing::App for FreminalGui {
             // When a user GLSL shader is active, the window FBO now contains
             // the composited terminal content from all panes.  We draw it
             // through the user shader back to egui's framebuffer.
+            //
+            // A pending shader clear never reaches this callback: the
+            // pre-pane callback consumed it before the panes drew, so the
+            // `None` arm below is only a safety net.
             //
             // This callback is registered BEFORE pane borders so the borders
             // are painted on top of the shader output.
