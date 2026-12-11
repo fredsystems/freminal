@@ -1148,8 +1148,32 @@ Added on 2026-12-09 from 156.C16.
   settings.
 - **Verification:** the commands above, plus `cargo bench --no-run --all`.
 - **Done (code) (2026-12-10, `67325cf2`):** `flood_pipeline/seq_batch64` and
-  `flood_pipeline/seq_batch1` use only public APIs. The `before_163` capture is still
-  open and waits for a quiet slot.
+  `flood_pipeline/seq_batch1` use only public APIs.
+- **Baseline `before_163` (captured 2026-12-10 16:09 in the orchestrator's quiet slot,
+  saved in this worktree's `target/criterion`):**
+  - **Machine state:**
+    - on battery (AC offline, discharging, 54%);
+    - `powerprofilesctl` set to power-saver, platform profile `low-power`;
+    - all 16 CPUs on the `powersave` governor with EPP `power`;
+    - `scaling_max_freq` and `cpuinfo_max_freq` capped at 2.0 GHz.
+
+    Every later A/B against this baseline must hold these settings.
+  - **Rows (Criterion median):**
+
+    | Benchmark                                                            | Median    |
+    | -------------------------------------------------------------------- | --------- |
+    | `flood_pipeline/seq_batch64`                                         | 21.293 ms |
+    | `flood_pipeline/seq_batch1`                                          | 365.06 µs |
+    | `bench_sustained_output_at_capacity/seq_200_burst`                   | 75.239 µs |
+    | `bench_handle_incoming_data/handle_incoming_data_4096`               | 229.97 µs |
+    | `bench_parse_plain_text/parser_push/4096`                            | 50.551 µs |
+    | `bench_parse_bursty/bursty_10_small_plus_1_large`                    | 238.10 µs |
+    | `bench_parse_cup_writes/parse_and_handle_80x24`                      | 105.58 µs |
+    | `bench_build_snapshot/build_snapshot_80x24_dirty`                    | 36.011 µs |
+    | `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_dirty` | 6.8349 ms |
+
+    The remaining rows of the run are in the capture log. The log itself is a
+    temporary file, not kept in the repository.
 
 ### 163.2b — Runner: a second freminal build as a fourth terminal
 
