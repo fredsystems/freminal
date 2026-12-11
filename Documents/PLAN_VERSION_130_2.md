@@ -974,7 +974,32 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
 - **Ruling (2026-12-10):** module-level helpers are allowed: `full_redraw_`-prefixed, next to the
   bench, editing no existing item, and with no `too_many_lines` allow.
 - **Done (code, 2026-12-10):** five IDs; the fixture per frame is 31/50 lines, 860/2230 tags,
-  and 30 frames. The `before_162` capture is still open (quiet slot).
+  and 30 frames.
+- **Baseline `before_162` (captured 2026-12-10 16:09, quiet slot):**
+  - **Machine (R6):** battery (Discharging, 54%), `powerprofilesctl` power-saver, platform
+    profile `low-power`, governor `powersave` and EPP `power` on all 16 CPUs, max frequency
+    capped at 2.0 GHz.
+  - **Where it is stored:** saved as `before_162` under the worktree's `target/criterion`.
+  - **Variance:** `shape_visible_partial_dirty_200x50` is noisy (37.6–48.4 µs across runs);
+    compare it over at least two passes.
+
+| Benchmark                                                     | Median    |
+| ------------------------------------------------------------- | --------- |
+| `shaping_full_redraw/w124x31/ligatures_on`                    | 2.2845 ms |
+| `shaping_full_redraw/w124x31/ligatures_off`                   | 2.1172 ms |
+| `shaping_full_redraw/w124x31/ligatures_on_cold`               | 2.4358 ms |
+| `shaping_full_redraw/w200x50/ligatures_on`                    | 9.2728 ms |
+| `shaping_full_redraw/w200x50/ligatures_off`                   | 9.2871 ms |
+| `shaping_ligatures/shape_visible/ligatures_off`               | 483.38 µs |
+| `shaping_ligatures/shape_visible/ligatures_on`                | 1.2986 ms |
+| `shaping_ligatures/shape_visible_cache_hit`                   | 1.4258 µs |
+| `shaping_ligatures/shape_visible_cache_hit_hash_only`         | 10.352 µs |
+| `shaping_ligatures/shape_visible_partial_dirty_200x50`        | 48.354 µs |
+| `shaping_ligatures/shape_visible_clusters`                    | 2.6933 ms |
+| `shaping_crossframe/shape_visible_persistent_fm_cache`        | 914.74 µs |
+| `shaping_crossframe/shape_visible_identical_redraw`           | 1.3985 µs |
+| `shaping_crossframe/shape_visible_identical_redraw_hash_only` | 24.601 µs |
+| `shaping_crossframe/shape_visible_scroll_by_one_line`         | 383.52 µs |
 
 ### 162.2 — Profile (READ-ONLY, quiet slot)
 
