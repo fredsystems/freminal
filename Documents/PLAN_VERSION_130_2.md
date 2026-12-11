@@ -938,7 +938,8 @@ Added on 2026-12-09 from 156.C11 and 156.C17.
 baseline. 162.2 profiles it. Subtasks 162.3–162.7 are the candidate fixes, each with its
 design already decided. A fix is implemented only if 162.2 attributes at least 5% of the
 benchmark's time to it. One that is not needed is marked "not needed (162.2)" and keeps its
-number. The order of 162.3–162.7 is set by 162.2's ranking.
+number. The order of 162.3–162.7 is set by 162.2's ranking. Ruling (2026-12-11): 162.3, then 162.4, then 162.5, then a
+re-profile (instruction counts and shares, frame-pointer build), then a decision on 162.7.
 
 ### 162.1 — Benchmark: `shaping_full_redraw` (then a quiet-slot baseline)
 
@@ -1154,6 +1155,9 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
 
 ### 162.6 — Reuse the harfrust buffer (candidate 3)
 
+**Not needed (162.2).** Allocation under `shape_cached` is ~0.5% of the benchmark (ruling,
+2026-12-11). The number is kept.
+
 - **Scope:** `freminal/src/gui/font_manager.rs` (`shape_cached` only, and one new field
   beside `plan_cache`) and its tests.
 - **What:**
@@ -1192,6 +1196,18 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `162.CN` entry.
+
+### 162.10 — Colour-agnostic shaping runs (conditional)
+
+- **Origin:** 162.2 found harfrust shaping at ~18.5% of the benchmark. Runs split on colour,
+  which the shaper never reads (ruling, 2026-12-11).
+- **Condition:** scheduled only if, after the re-profile that follows 162.5,
+  `shaping_full_redraw/w124x31/ligatures_on` is still above ~1.5 ms in the power-saver
+  setting (R6).
+- **Scope:** READ-ONLY audit. Can runs split on face- and ligature-relevant properties only,
+  with colour applied per cell at vertex build? Report the seams, the risks (for example
+  ligatures that span a colour change), and the expected saving.
+- **No implementation** without the maintainer's decision.
 
 ---
 
