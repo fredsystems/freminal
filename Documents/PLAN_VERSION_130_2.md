@@ -1184,6 +1184,19 @@ re-profile (instruction counts and shares, frame-pointer build), then a decision
 - **Tests:** the existing tests stay green; one new test checks that runs built across two
   lines with reused scratch equal fresh ones.
 - **Gate:** `before_162`, 5%.
+- **Done (2026-12-11, R8 minimal form).** A run that ends mid-line takes an exact-size clone
+  of the line's buffers, which are then cleared and reused (`segment_line` and
+  `shape_placeholder_line`). That is +7/−2 production lines and one test.
+  - **Not done, by R8:** scratch fields on `ShapingCache`, and the `runs` capacity hint.
+  - **Already met:** `build_shaped_run_from_template` already allocates once, exactly
+    sized.
+  - **Gate:** quiet slot 4; AC, power-saver; base `ec961289`; logs are in
+    `/tmp/opencode/quiet-slot-4/`, the `G162*` files.
+  - **Results:** the five `shaping_full_redraw` rows are −2.8% to −4.2% and −3.1% to
+    −5.3% over the two passes, with w124x31 `ligatures_on` at 1.035–1.046 ms on head.
+    `cache_hit_hash_only` is −5.3/−4.7%, and `identical_redraw_hash_only` is −5.4/−6.4%.
+    `partial_dirty_200x50` is −2.9/+8.1%, which was not reproduced. The other rows are flat.
+  - Kept under R8: the win is small but clear, and the code is simple.
 
 ### 162.6 — Reuse the harfrust buffer (candidate 3)
 

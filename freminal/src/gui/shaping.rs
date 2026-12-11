@@ -1074,10 +1074,15 @@ fn segment_line(
                 font_decorations: current_tag.font_decorations,
                 colors: current_tag.colors,
                 url: current_tag.url.clone(),
-                text: std::mem::take(&mut run_text),
-                char_widths: std::mem::take(&mut run_char_widths),
+                text: run_text.clone(),
+                char_widths: run_char_widths.clone(),
                 blink: current_tag.blink,
             });
+
+            // The run owns exactly-sized copies; the scratch keeps its
+            // capacity for the next run.
+            run_text.clear();
+            run_char_widths.clear();
 
             // Start new run.
             run_col_start += run_col_count;
@@ -1302,10 +1307,12 @@ pub fn shape_placeholder_line(
                 font_decorations: FontDecorationFlags::empty(),
                 colors,
                 url: None,
-                text: std::mem::take(&mut run_text),
-                char_widths: std::mem::take(&mut run_char_widths),
+                text: run_text.clone(),
+                char_widths: run_char_widths.clone(),
                 blink: BlinkState::None,
             });
+            run_text.clear();
+            run_char_widths.clear();
             run_col_start += run_col_count;
             run_col_count = 0;
             current_face = face;
@@ -1605,6 +1612,53 @@ mod tests {
         assert_eq!(runs[0].char_widths, vec![2]);
         assert_eq!(runs[1].col_start, 2);
         assert_eq!(runs[1].col_count, 1);
+    }
+
+    /// A long run followed by shorter ones: each run holds exactly its own
+    /// text and widths, nothing of an earlier, longer run survives in the
+    /// reused scratch, and segmenting the same line twice gives the same runs.
+    #[test]
+    fn segment_line_scratch_reuse_leaks_nothing_between_runs_or_lines() {
+        let mut fm = test_font_manager();
+        let chars: Vec<TChar> = "abcdefghijk".chars().map(TChar::from).collect();
+        let widths = natural_widths(&chars);
+        // Runs split at chars 0..6, 6..9, 9..11 (long run first, shorter after).
+        let tags = vec![
+            make_tag(0, 6),
+            make_bold_tag(6, 9),
+            make_colored_tag(9, 11, freminal_common::colors::TerminalColor::Red),
+        ];
+        let segment = |fm: &mut _| {
+            segment_line(
+                &chars,
+                &widths,
+                &tags,
+                &ClusterTableView::default(),
+                0,
+                80,
+                fm,
+            )
+        };
+
+        let first = segment(&mut fm);
+        let second = segment(&mut fm);
+
+        let texts: Vec<&str> = first.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["abcdef", "ghi", "jk"]);
+        let char_widths: Vec<&[usize]> = first.iter().map(|r| r.char_widths.as_slice()).collect();
+        assert_eq!(
+            char_widths,
+            [&[1, 1, 1, 1, 1, 1][..], &[1, 1, 1][..], &[1, 1][..]]
+        );
+        let cols: Vec<(usize, usize)> = first.iter().map(|r| (r.col_start, r.col_count)).collect();
+        assert_eq!(cols, [(0, 6), (6, 3), (9, 2)]);
+
+        assert_eq!(second.len(), first.len());
+        for (a, b) in first.iter().zip(&second) {
+            assert_eq!(a.text, b.text);
+            assert_eq!(a.char_widths, b.char_widths);
+            assert_eq!((a.col_start, a.col_count), (b.col_start, b.col_count));
+        }
     }
 
     #[test]
