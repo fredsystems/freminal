@@ -1631,6 +1631,147 @@ code:
 
 They are confirmed or dropped by 163.4.
 
+**Outcome (2026-12-11).**
+
+- **The parser candidate** is confirmed in its capped, cheap form as 163.6c.
+- **The per-output fold is dropped under R8:** 163.4 measured at most about 2–2.5% for it.
+- **163.4b added three more:** P1 (163.6a), P2 (163.6b) and the compaction question
+  (163.6d).
+
+**Common to 163.6a–c.**
+
+- **Verification:** the "Verification commands" above, plus `cargo bench --no-run --all`.
+- **Gate:** the orchestrator runs it in a quiet slot, as an interleaved base/head pair on
+  this laptop, with the `before_163` CPU settings (power-saver, 2.0 GHz cap) recorded.
+  - "Base" is the commit before the subtask. The `freminal-buffer` rows have no
+    `before_163` capture, so the interleaved base is their reference.
+  - **Pass:** the subtask's target rows improve, and no listed row regresses by more than
+    5%.
+- **Commit:** the implementation stays uncommitted until the gate passes. Each subtask
+  starts only after the previous one is committed.
+- **Rules:** freminal-source-comments, freminal-numeric-conversions and the standing
+  prohibitions apply.
+
+### 163.6a — Append a character without writing a blank first (P1)
+
+- **Scope:** `freminal-buffer/src/row.rs`, `Row::insert_clusters_with_limit` and its tests
+  in the same file.
+- **What:**
+  - **The fast path.** When the cluster is one column wide and `col == cells.len()`, push the
+    final `Cell` (text, `tag.clone()`, the cluster's width, `WidthSource::Natural`) and
+    advance one column.
+  - **Today's path is unchanged for everything else:** the blank-then-overwrite `resize`
+    for a gap before `col`, for a wide head and its continuation, and for an overwrite
+    with the wide-debris cleanup.
+  - **Unchanged too:** the limit and `Leftover` checks before the push, and the up-front
+    `reserve`.
+  - The comment says why: appending needs no blank placeholder.
+- **Tests:**
+  - **Append equivalence.** A row filled by appends equals a row built with
+    `Row::from_cells` from the same final cells. Cover a tag with colours and a URL, and
+    check `dirty`.
+  - **The mixed sequence.** Within one insert: append, then a gap (padded with default
+    blanks, not the text's tag), then a wide character at the end, then an overwrite.
+  - **The right limit:** with DECLRMM's `right_limit` below the width, appends stop with
+    `Leftover` at the limit.
+  - Every test fails if the fast path writes the wrong cell, or skips the limit or the
+    padding.
+- **Gate rows:**
+  - **Target:** `flood_pipeline/seq_batch64`, `flood_pipeline/seq_batch1`, and
+    `bench_sustained_output_at_capacity/seq_200_burst`.
+  - **No regression:** `bench_handle_incoming_data/*`, `bench_parse_cup_writes`,
+    `bench_parse_bursty`, `buffer_insert_large_line`, `buffer_insert_chunks`,
+    `bench_insert_with_color_changes`, `bench_lf_heavy` and `softwrap_heavy`.
+- **Expected:** about −12% instructions per line (163.4b).
+
+### 163.6b — Reuse the evicted row's cell vector (P2)
+
+- **Scope:**
+  - `freminal-buffer/src/row.rs`, for an accessor that takes a live row's cell vector;
+  - `freminal-buffer/src/buffer/row_store.rs`, for the spare, its handling and its tests;
+  - `freminal-buffer/src/buffer/lines.rs`, for the new-row sites in `handle_lf`;
+  - and the buffer's `heap_bytes` accounting, wherever it lives (named in the report).
+- **What:**
+  - **The spare.** `RowStore` holds one spare `Vec<Cell>`: empty, with its capacity kept.
+  - **Filling it.** `evict_front` moves an evicted row's cell vector into the spare when
+    all of these hold:
+    - the row is `Live` and not `evicted_to_block`;
+    - its capacity is larger than the spare's;
+    - its capacity is at most `MAX_SPARE_CELL_CAPACITY` = **512 cells** (32 KiB), a named
+      constant.
+
+    The vector is cleared before it is kept.
+  - **Using it.** The row-creating sites in `handle_lf` take the spare through
+    `Row::from_cells`. These are the full-screen fast path and the "outside DECSTBM, above
+    the last row" path. Every other row-creating site is unchanged.
+  - **Keeping it consistent.**
+    - `Default`, `FromIterator`, `from_rows_at`, `replace_all`, `take_rows` and `Clone`
+      leave the spare empty or carry it correctly.
+    - The spare is never visible as a row.
+    - Its capacity is counted in `heap_bytes`.
+  - **Must not change:**
+    - `RowNumber`s, row epochs, cache entries and block references;
+    - how compressed or `Compact` rows are evicted;
+    - any reader's behaviour.
+- **Tests:**
+  - At capacity, the spare is reused: the new row's capacity comes from the evicted row,
+    and the spare is empty afterwards.
+  - A `Compact`, or block-evicted, front row leaves the spare as it was.
+  - A row above the cap is not kept.
+  - The spare is never observable through `Deref`, `len` or iteration.
+  - `heap_bytes` includes the spare.
+  - The existing eviction, anchor and reflow tests stay green.
+- **Gate rows:**
+  - **Target:** `flood_pipeline/*`, `seq_200_burst` and `bench_lf_eviction_at_capacity`.
+  - **No regression:** the 163.6a list, plus `bench_lf_eviction_scaling`,
+    `bench_lf_eviction_long_run`, `reflow_full_depth` and the memory bench
+    `buffer_memory_bench`. The memory figure may grow by at most one spare per buffer.
+- **Expected:** about −10% instructions per line on top of 163.6a.
+
+### 163.6c — Keep the parser `Data` buffer's capacity, capped (P4)
+
+- **Scope:** `freminal-terminal-emulator/src/ansi.rs`, `push_data_if_non_empty` and its
+  tests.
+- **What:**
+  - **The change.** Replace `std::mem::take(data)` with
+    `std::mem::replace(data, Vec::with_capacity(c))`. Here `c` is `data.capacity()` capped
+    at `MAX_CARRIED_DATA_CAPACITY` = **256 bytes**, a named constant.
+  - **The cap's reason**, stated in the comment: without it, one long `Data` run would make
+    every later line allocate that much.
+  - The emitted `TerminalOutput::Data` is byte-for-byte unchanged.
+- **Tests:**
+  - After a short `Data` is emitted, the parser's buffer keeps a capacity of at least the
+    run length, up to the cap.
+  - After a run longer than the cap, the carried capacity is exactly the cap.
+  - The output sequences are unchanged across chunk splits (the existing parser tests).
+- **Gate rows:**
+  - **Target:** `flood_pipeline/*` and `bench_parse_plain_text/*`.
+  - **No regression:** `bench_parse_*`, `bench_handle_incoming_data/*` and
+    `bench_parse_kitty_apc_chunks`.
+- **Expected:** about −3.7% instructions per line.
+
+### 163.6d — Eviction compaction: measure, then decide (no implementation yet)
+
+- **Scope:** measurement only, in a scratch copy, in a quiet slot. No source change.
+- **What:**
+  - Measure `cycles:u` with the 163.4 per-line method, three or more interleaved runs per
+    variant, for three variants:
+    - (1) the head after 163.6a–c;
+    - (2) the head with `COMPACT_LIVE_DIVISOR = 1`;
+    - (3) the head with the cache entry boxed (`Option<Box<RowCacheEntry>>`).
+
+    Instruction counts cannot show this change, because the copy is `rep movsb`.
+  - Report each variant's change per line, plus `bench_lf_eviction_*` and `flood_pipeline/*`.
+- **Memory trade-off of the divisor change, for the maintainer.**
+  - With divisor 1, the dead slots can reach 1× the live rows instead of 0.5×.
+  - At the default 10,000 rows and 284 bytes per slot, the worst case grows from about
+    1.4 MB to 2.8 MB per primary buffer, per pane.
+  - The boxed entry halves the slot to 148 bytes instead. That halves the copying and also
+    shrinks the dead-slot memory, at the cost of one more allocation per flattened visible
+    row.
+- **Then:** the orchestrator decides with the numbers. If either variant is taken, it gets
+  its own 163.6e contract under R8.
+
 ### 163.7 — Final matched comparison (quiet slot, needs go-ahead)
 
 - **Scope:** no source change.
