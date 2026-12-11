@@ -333,6 +333,27 @@ impl Row {
         true
     }
 
+    /// Take this row's backing cell vector, leaving the row with an empty,
+    /// unallocated one.
+    ///
+    /// Returns `None`, and leaves the row untouched, unless the row holds its
+    /// own cells: a `Compact` row has no `Vec<Cell>` to give (its memoized
+    /// decompaction is a cache, not the row's storage), and a row evicted to a
+    /// compressed block holds only an inert placeholder.
+    ///
+    /// The row's metadata and `dirty` flag are untouched. This exists so the
+    /// row store can recycle the allocation of a row it is about to discard;
+    /// a row whose cells were taken must itself be discarded or refilled.
+    pub(crate) fn take_live_cells(&mut self) -> Option<Vec<Cell>> {
+        if self.evicted_to_block {
+            return None;
+        }
+        match &mut self.storage {
+            RowStorage::Live(cells) => Some(std::mem::take(cells)),
+            RowStorage::Compact { .. } => None,
+        }
+    }
+
     /// Returns `true` if this row's content currently lives only inside a
     /// [`crate::compressed_block::CompressedBlock`], leaving `storage` as an inert blank placeholder.
     ///
@@ -3053,6 +3074,49 @@ mod tests {
         assert!(row.is_compact());
         assert_eq!(row.resolve_cell(0).tchar(), &TChar::Ascii(b'A'));
         assert_eq!(row.resolve_cell(1).tchar(), &TChar::Ascii(b'B'));
+    }
+
+    #[test]
+    fn take_live_cells_hands_over_the_vector_with_its_capacity() {
+        let mut row = Row::new(10);
+        row.insert_text(
+            0,
+            &[TChar::Ascii(b'A'), TChar::Ascii(b'B')],
+            &FormatTag::default(),
+        );
+        let capacity = live_capacity(&mut row);
+        assert!(capacity >= 2);
+
+        let cells = row.take_live_cells().expect("a live row owns its cells");
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells.capacity(), capacity);
+        // The row is left empty and unallocated.
+        assert_eq!(row.cells(), []);
+        assert_eq!(live_capacity(&mut row), 0);
+    }
+
+    #[test]
+    fn take_live_cells_declines_a_compact_row_and_leaves_it_compact() {
+        let mut row = Row::new(10);
+        row.insert_text(0, &[TChar::Ascii(b'A')], &FormatTag::default());
+        row.compact();
+        // Warm the memoized decompaction: it is a cache, not the row's cells.
+        assert_eq!(row.cells().len(), 1);
+
+        assert!(row.take_live_cells().is_none());
+        assert!(row.is_compact());
+        assert_eq!(row.cells().len(), 1);
+    }
+
+    #[test]
+    fn take_live_cells_declines_a_row_evicted_to_a_block() {
+        let mut row = Row::new(10);
+        row.insert_text(0, &[TChar::Ascii(b'A')], &FormatTag::default());
+        row.compact();
+        row.evict_to_block();
+
+        assert!(row.take_live_cells().is_none());
+        assert!(row.is_evicted());
     }
 
     #[test]

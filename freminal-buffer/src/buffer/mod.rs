@@ -585,8 +585,9 @@ pub struct BufferHeapBreakdown {
     /// allocation, plus, for every row, [`Row::storage_heap_bytes`] — the
     /// full `Vec<Cell>` capacity cost for a `Live` row, or the smaller
     /// run-length-encoded [`crate::compact_row::CompactRow`] cost for a
-    /// compacted scrollback row. This is the field that reflects
-    /// scrollback compaction's memory savings.
+    /// compacted scrollback row, plus the capacity of the row store's spare
+    /// cell vector (an empty allocation kept for the next new row). This is
+    /// the field that reflects scrollback compaction's memory savings.
     ///
     /// Excludes the heap bytes of `Arc<Url>` string payloads reachable from
     /// any cell's `FormatTag.url`: the `Arc` pointer itself is already inside
@@ -880,7 +881,9 @@ impl Buffer {
     pub fn heap_bytes(&self) -> BufferHeapBreakdown {
         let row_struct_size = core::mem::size_of::<Row>();
 
-        let mut rows_bytes = self.rows.capacity() * row_struct_size;
+        // The row store's spare cell vector is an allocation no row owns, so
+        // it is counted with the rows rather than dropped from the total.
+        let mut rows_bytes = self.rows.capacity() * row_struct_size + self.rows.spare_heap_bytes();
         let mut url_ptrs: HashSet<*const Url> = HashSet::new();
         let mut url_bytes = 0usize;
 
