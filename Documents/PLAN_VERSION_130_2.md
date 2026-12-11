@@ -1216,6 +1216,9 @@ re-profile (instruction counts and shares, frame-pointer build), then a decision
 
 ### 162.7 — Same-glyph memo in `segment_line` (candidate 4)
 
+**Not needed (R8; ruling, 2026-12-11).** After 162.5, the whole lookup is 4.9% of the
+benchmark and the memo would save only part of it. The number is kept.
+
 - **Scope:** `freminal/src/gui/shaping.rs` (`segment_line`).
 - **What:** remember the last `(char, GlyphStyle) → (FaceId, u16)` within a line, and skip
   `resolve_glyph` when the next cell repeats it. This is common for borders, spaces and
@@ -1283,6 +1286,9 @@ becomes a `162.CN` entry.
 
 ### 162.10 — Colour-agnostic shaping runs (conditional)
 
+**Not scheduled (ruling, 2026-12-11).** The condition is not met: the w124x31
+`ligatures_on` row is about 1.04 ms after 162.5.
+
 - **Origin:** 162.2 found harfrust shaping at ~18.5% of the benchmark. Runs split on colour,
   which the shaper never reads (ruling, 2026-12-11).
 - **Condition:** scheduled only if, after the re-profile that follows 162.5,
@@ -1306,9 +1312,11 @@ becomes a `162.CN` entry.
   allocation-free.
 - **Verification:** the run-cache tests, including the forced-collision test; the gate is
   `shaping_full_redraw` and `shaping_crossframe` at 5%.
-- **Scheduling:** awaiting the orchestrator's R8 ruling, made together with the 162.7
-  decision. Either it is implemented in this task if the fix stays a few lines and contained,
-  or it is dropped by ruling.
+- **Scheduling:** approved for this task by the 2026-12-11 ruling, if it stays contained
+  (about 40 production lines at most, no new invariant). It is implemented with
+  `hashbrown::HashTable<RunEntry>`, where each entry stores its hash. That is +12/−17
+  production lines, and `hashbrown` 0.17.2 is now a direct dependency at the version
+  already resolved. It is held for the next quiet-slot gate.
 
 ---
 
