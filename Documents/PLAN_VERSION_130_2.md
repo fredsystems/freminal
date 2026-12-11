@@ -247,6 +247,12 @@ passes over the current code (one per task); the seams below come from those pas
 - **R7 — Manual test platforms.** The maintainer tests on Hyprland (this laptop), macOS and
   Windows. GNOME and KDE checks are **deferred** until a session is available. Each task's
   checklist marks them so, and they are not release-blocking for `0.13.2-beta.N`.
+- **R8 — Wins must pay for their complexity (2026-12-11).** A performance fix is taken
+  when the win is clear and the code stays simple. Complex or hard-to-maintain code for a
+  small win is not taken, even when it passes the 5% gate. Every fix proposal states its
+  measured share and a plain complexity estimate (lines touched, new invariants, new
+  types). The orchestrator drops small, complex candidates and records why, rather than
+  scheduling them.
 
 ### Branch topology and lanes
 
