@@ -1486,16 +1486,29 @@ becomes a `164.CN` entry.
          `perf stat -x, -e instructions:u -r 5 env C2_PROBE=200,0 <binary>` and the same
          with `C2_PROBE=200,1`.
        - Per-routine instructions = (mode `1` - mode `0`) / 200, for base and head.
-    2. **Alternated timing** (in a quiet slot), from `/home/fred/GitHub/freminal-164`:
-       - with `B=/tmp/opencode/c2/base-target/release/build/freminal/3f7c184cfff037ec/out/render_loop_bench-3f7c184cfff037ec`
-         and `H=target/release/build/freminal/3f7c184cfff037ec/out/render_loop_bench-3f7c184cfff037ec`;
-       - run `for i in 1 2 3 4 5; do for x in $B $H; do CRITERION_HOME=/tmp/opencode/c2/crit-$i-$(basename $(dirname $(dirname $x))) $x --bench 'shaping_ligatures/shape_visible_partial_dirty_200x50$' --measurement-time 10 --sample-size 50; done; done`
-         (base and head alternate, ten runs in total), and compare the medians.
+    2. **Alternated timing** (in a quiet slot). The binaries are the two probe builds,
+       which are full `render_loop_bench` binaries made with the same toolchain and
+       target directory. Without `C2_PROBE` set they run Criterion as usual.
+       - Base: `/tmp/opencode/c2/probe-base` (sha256 `8b0725cb...bec930`).
+       - Head: `/tmp/opencode/c2/probe-head` (sha256 `ca43950c...e7f7c7`).
+       - Run:
+         `for i in 1 2 3 4 5; do for t in base head; do CRITERION_HOME=/tmp/opencode/c2/crit-$t-$i /tmp/opencode/c2/probe-$t --bench 'shaping_ligatures/shape_visible_partial_dirty_200x50$' --measurement-time 10 --sample-size 50; done; done`
+       - Base and head alternate, ten runs in total. Compare the medians.
   - *Verdict rule:* if instructions differ by under 1% and the alternated medians overlap,
     it is noise and the entry closes. Otherwise it is real: attribute it (`perf record` on
     the probe) and report to the orchestrator. Do not fix it without the orchestrator's
     decision.
-  - *Status (2026-12-11):* both bench binaries are built. Nothing has run: the maintainer
-    paused every benchmark-binary run, `perf stat` included.
-  - *Scheduling:* this task, before 164.6. Both halves run when bench runs resume; the
-    timing half needs a quiet slot.
+  - *Instruction counts (2026-12-11), done:*
+    - `perf stat -e instructions:u`, K = 200, two rounds (`-r 5`, then `-r 10`).
+    - The scratch sources are in `/tmp/opencode/c2/{base,head}` and the probe main in
+      `/tmp/opencode/c2/probe.rs`.
+    - Per routine, base then head: 367k then 282k in round 1, and 240k then 243k in
+      round 2.
+    - The whole setup-plus-routine total agrees within 0.01% in both rounds (13.770e9
+      against 13.768e9, then 13.762e9 against 13.761e9).
+    - Resolution is about ±15% per routine, because setup noise (±0.05% of 13.7e9) is
+      divided by 200. Within that, head executes no more instructions than base.
+    - *Verdict:* no instruction-count evidence of a regression. The alternated timing half
+      gives the final verdict.
+  - *Scheduling:* this task, before 164.6. The timing half runs in the orchestrator's next
+    quiet slot.
