@@ -1277,7 +1277,131 @@ rotation, with paired repeats.
     gate.
 - **Stop:** report.
 
-### 163.5 — Bisect (only if 163.3 found a new gap)
+#### Findings, bench part (2026-12-11)
+
+**Method.**
+
+- **Why not DWARF:** `perf --call-graph dwarf` could not unwind past the first frame of the
+  bench binary. On this machine (`perf_event_paranoid=2`), `perf record` also needs
+  `--user-callchains` before it will record any call graph.
+- **What was used instead:** the profile comes from a frame-pointer build of the
+  `profiling` bench binary, kept separate from the Criterion baseline. It was built with
+  `CARGO_TARGET_DIR=target/fp RUSTFLAGS="-C force-frame-pointers=yes" cargo bench --profile
+  profiling -p freminal-terminal-emulator --bench buffer_benches --no-run`.
+- **Recording:** `perf record -e cycles:u --user-callchains --call-graph fp -F 999` over
+  `--bench '^flood_pipeline/seq_batch64$' --profile-time 30`, read with
+  `perf script --no-inline`. That gave 31,560 samples.
+- **Filtering:** only samples under the bench's timed closure were kept (`Bencher::iter`
+  inside `bench_flood_pipeline`): 30,814 samples, 98% of the total.
+- **Machine:**
+  - on AC power, `powerprofilesctl` at power-saver, CPUs capped at 2.0 GHz;
+  - other lanes were profiling at the same time (load average 2.5 to 3.3 during the
+    recording);
+  - the shares and instruction counts below do not depend on that load; timings were
+    not taken.
+
+**Instructions per line.**
+
+- **Method:** `perf stat -e instructions:u` on the plain `profiling` binary, in Criterion
+  `--test` mode, which runs one iteration after the same setup.
+  - `seq_batch64` (64 chunks) took 3,866,275,9xx instructions in three runs, and
+    `seq_batch1` (1 chunk) took 3,722,57x,xxx. Each set of three runs agrees to within
+    5,000 instructions.
+  - The difference is 143.7 M instructions for 63 chunks (258,048 bytes, 38,195 lines).
+- **Result:**
+  - **≈ 3,760 instructions per line of output.** That is about 1,250 per parser output,
+    since a line produces three: `Data`, `CarriageReturn` and `Newline`.
+  - About 557 instructions per byte, and about 2.28 M per 4 KiB chunk.
+- **Cross-check:** the `before_163` median is 21.293 ms per batch at 2.0 GHz. The ring
+  averages 7.23 bytes per line, so a batch is about 36,260 lines, giving about
+  1,175 cycles per line. That implies an IPC of about 3.2, which is consistent.
+
+**Stage shares (of the timed loop, cycles).** Each sample is assigned to its innermost
+freminal stage. Eviction and snapshot are assigned first, whenever they appear anywhere in
+the stack.
+
+| Stage                                                          | Share |
+| -------------------------------------------------------------- | ----- |
+| Handler and buffer (insert, LF, charset, new rows)             | 49.8% |
+| Eviction (`Buffer::evict_front_rows` and everything under it)  | 22.1% |
+| Parser (`FreminalAnsiParser`, including its `Data` allocation) | 20.0% |
+| Dispatch (`TerminalState`, per-output loop, output drop)       | 6.7%  |
+| Snapshot (`build_snapshot`, once per 64 chunks)                | 0.1%  |
+| Unattributed allocator leaves                                  | 1.3%  |
+
+There is no wake in the bench. That share can only come from the window part.
+
+**Top self symbols.**
+
+| Symbol                                                      | Self  |
+| ----------------------------------------------------------- | ----- |
+| `Row::insert_clusters_with_limit`                           | 19.0% |
+| `__memmove_avx512_unaligned_erms`                           | 11.6% |
+| `Vec<Cell>::resize` (all from `insert_clusters_with_limit`) | 10.3% |
+| `FreminalAnsiParser::push_to_limit`                         | 6.0%  |
+| `Buffer::insert_clusters`                                   | 4.5%  |
+| `FreminalAnsiParser::ansi_parser_inner_empty`               | 4.0%  |
+| `TerminalHandler::handle_data`                              | 3.7%  |
+| `RowStore::evict_front`                                     | 3.4%  |
+| `_int_malloc`                                               | 3.2%  |
+| `RowStore::reset_if_drained`                                | 2.8%  |
+| `TerminalState::process_outputs_at_depth`                   | 2.7%  |
+| `drop_glue::<Row>`                                          | 2.5%  |
+| `drop_glue::<Option<RowCacheEntry>>`                        | 2.4%  |
+| `cfree`                                                     | 2.3%  |
+
+Where `memmove` comes from:
+
+- `RowStore::evict_front`: 4.2%;
+- the parser's `Data` growth: 4.2%;
+- `Vec<TerminalOutput>` growth: 1.5%;
+- `Buffer::handle_lf`: 1.4%.
+
+Inclusive shares:
+
+- `Buffer::handle_lf`: 25.9%, which contains the eviction;
+- `Buffer::insert_clusters`: 38.0%;
+- `TerminalHandler::handle_data`: 43.5%.
+
+**The two 163.6 candidates.**
+
+1. **The per-line `Data` re-allocation after `std::mem::take` (`ansi.rs`, in
+   `push_data_if_non_empty`) is material.**
+   - Growing, allocating and copying the parser's `Vec<u8>` under `push_to_limit` costs
+     8.2% of the loop. Most of that is `RawVec<u8>::grow_one` (3.9%), and `memmove` adds
+     4.2%.
+   - Dropping and freeing the `Data` and the output vector costs another ≈ 4.2%, part of
+     which belongs to the output vector.
+   - Together that is about 10–12%, well above the 5% gate.
+   - **A related third candidate:** `Vec<TerminalOutput>` re-grows on every read
+     (`grow_one` 1.8%, plus 1.5% `memmove`), about 3%.
+2. **Folding the per-output steps out of `process_outputs_at_depth` is marginal.**
+   - Its self time, including inlined callees, is 2.7%: `sync_mode_flags` 1.2%, the tmux
+     passthrough queue take and drop about 0.8%, `apply_parser_mode_change` 0.14%, and
+     the loop itself about 0.4%.
+   - Running these once per read would save at most about 2–2.5%. That is below the 5%
+     gate on its own.
+   - The per-output match in `process_output_in_batch` (1.4%) is needed in any case.
+
+**Larger costs that neither candidate addresses.**
+
+- **New rows (about 35%).** Each new line allocates a row and blank-fills it to the full
+  124-cell width, then writes about 6 characters.
+  - `insert_clusters_with_limit` self time is 19%, and `Vec<Cell>::resize` is 10.3%.
+  - Its own growth and `malloc` add about 5%.
+- **Eviction (22.1%).** This is `RowStore::evict_front` at 17.5% inclusive. Its parts:
+  - its `memmove`: 4.2%;
+  - `reset_if_drained`: 2.8%;
+  - `RowCacheEntry` drops: 2.6%;
+  - `Row` drops and frees: about 4%;
+  - `prune_marks_below`: 0.8%.
+
+These are for the 163.6 decomposition to rule on. This lane does not decide them.
+
+**Is the bench a valid fix gate?** Open until the window part (`perf record -t` on the
+`freminal-pty-consumer-N` thread, and its instructions per line) is taken in the separate
+window session. The bench covers the parse, handler, buffer, eviction and snapshot stages
+of a drain, but not the channel hop or the wake. — Bisect (only if 163.3 found a new gap)
 
 - **Scope:** scratch worktrees under `/home/fred/GitHub/freminal-bisect-163` (removed
   afterwards); no change to the integration branch.
