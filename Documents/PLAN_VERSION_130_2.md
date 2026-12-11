@@ -1385,8 +1385,9 @@ Inclusive shares:
 
 **Larger costs that neither candidate addresses.**
 
-- **New rows (about 35%).** Each new line allocates a row and blank-fills it to the full
-  124-cell width, then writes about 6 characters.
+- **New rows (about 35%).** Each new line allocates a row's cell vector and appends about
+  6 cells to it. 163.4b corrected an earlier reading of this bullet: rows are sparse, and
+  nothing fills a row to the full 124-cell width.
   - `insert_clusters_with_limit` self time is 19%, and `Vec<Cell>::resize` is 10.3%.
   - Its own growth and `malloc` add about 5%.
 - **Eviction (22.1%).** This is `RowStore::evict_front` at 17.5% inclusive. Its parts:
@@ -1401,7 +1402,205 @@ These are for the 163.6 decomposition to rule on. This lane does not decide them
 **Is the bench a valid fix gate?** Open until the window part (`perf record -t` on the
 `freminal-pty-consumer-N` thread, and its instructions per line) is taken in the separate
 window session. The bench covers the parse, handler, buffer, eviction and snapshot stages
-of a drain, but not the channel hop or the wake. — Bisect (only if 163.3 found a new gap)
+of a drain, but not the channel hop or the wake.
+
+### 163.4b — Design study: new-row allocation, blank fill and eviction
+
+Added on 2026-12-11 by the maintainer.
+
+- **Scope:** read-only on the repository. Throwaway prototypes are allowed only in a scratch
+  copy under `target/` or `/tmp/opencode`, and are never committed.
+- **What:** study at least these options, each against the current code:
+  1. recycling evicted rows;
+  2. a cheaper blank fill;
+  3. lazy or short rows;
+  4. eviction layout and batching;
+  5. anything better found.
+
+  The code to check them against: `Row`, `RowStore`, eviction, `CompactRow` compaction,
+  LZ4 blocks, row epochs, reflow, `RowNumber` stability, and every reader of row cells.
+- **For each option, give:**
+  - the expected saving;
+  - where the cost moves;
+  - complexity (files, lines, new invariants and types);
+  - risk to correctness;
+  - its interaction with the parser-buffer candidate.
+
+  Then recommend a combination. R8 applies.
+- **The maintainer's concern:** not pre-filling may only move the cost onto every later
+  insert or read.
+
+#### Findings (2026-12-11)
+
+**Method.**
+
+- **The scratch copy:** a copy of this worktree in `/tmp/opencode/scratch163`, with its own
+  target directory.
+- **The prototypes:** each was built as the `profiling` bench binary.
+- **The measurement:** user instructions per line, with the same method as 163.4. That is
+  `perf stat -e instructions:u` over one `--test` iteration of `seq_batch64` minus one of
+  `seq_batch1`, divided by the 38,195 lines between them. Each variant was run twice, and
+  both runs agree to within 10 instructions per line.
+- **The baseline:** the unmodified scratch build measures **3,717 instructions per line**.
+  163.4 got 3,762 from the worktree's build of the same source. Compare the prototypes with
+  each other, not across builds.
+- **A limit of the method:** glibc's `memmove` uses `rep movsb`, which retires as very few
+  instructions, so instruction counts hide copy cost. Changes that only remove copying need
+  cycles from a quiet slot. Cycles taken today, at load average 9 to 15, scattered by 2x and
+  are not used.
+- **Prototype tests:** with P1, P2 and P4 applied, the scratch copy passes all 6,306
+  `freminal-buffer` and `freminal-terminal-emulator` tests.
+
+Struct sizes, from a scratch test:
+
+| Type                    | Bytes |
+| ----------------------- | ----- |
+| `Cell`                  | 64    |
+| `FormatTag`             | 40    |
+| `Row`                   | 128   |
+| `Option<RowCacheEntry>` | 144   |
+| `Option<BlockRowRef>`   | 12    |
+
+So each row slot in `RowStore` is 284 bytes.
+
+**What the new-row cost actually is.** The premise that a new row is filled to 124 blank
+cells is **refuted**. Rows are already sparse: "trailing default-blank cells are not
+allocated" (`Row` docs and `trim_trailing_blanks`). Two things make up the new-row cost:
+
+1. **The blank written per character.** `Row::insert_clusters_with_limit` appends each
+   character in two steps.
+   - It calls `cells.resize(col + 1, Cell::blank_with_tag(FormatTag::default()))`, which
+     builds a 64-byte blank cell and writes it.
+   - It then immediately overwrites that cell with `Cell::new(.., tag.clone(), ..)`, which
+     drops the blank.
+
+   So every appended character costs a second construction, write and drop, and
+   `Vec<Cell>::resize` alone is 10.3% of the loop.
+2. **One allocation per line.** A new row starts with an empty `Vec`, and the first insert
+   reserves about 6 × 64 bytes. The evicted row's vector is freed in the same LF, so every
+   line costs one malloc/free pair, plus a realloc when a line straddles a 4 KiB read.
+
+**Option 1 — recycle evicted rows (prototype P2).**
+
+- **How it works:**
+  - `RowStore::evict_front` keeps the cell vector of an evicted live row (cleared, with its
+    capacity kept) in a single `spare` slot.
+  - The new-row site in `handle_lf` builds its row from that vector with `Row::from_cells`.
+  - `handle_lf` pushes before it evicts, so the spare lags one line behind. In steady state
+    every new row still reuses one.
+- **How often there is a vector to reuse:**
+  - Compaction to `CompactRow`, and then LZ4, runs only on the PTY idle tick, after
+    100 ms without output, at up to 1,024 rows a tick.
+  - During a flood the evicted row is about 10,000 lines (a few milliseconds) old, so it is
+    always `Live` and its vector is reusable.
+  - After idle periods, the evicted rows are compacted or compressed and have no vector. The
+    new row then allocates exactly as it does today, so nothing is worse.
+- **Measured:** 3,267 → 2,876 instructions per line on top of P1, which is **−10.5% of the
+  baseline**. Copying is unaffected.
+- **Where the cost moves:** clearing the evicted cells still runs their drop (each
+  `FormatTag` holds an `Option<Arc<Url>>`), exactly as freeing them does today. Nothing
+  moves to readers.
+- **Complexity:** about 40 lines across `row.rs`, `row_store.rs` and `lines.rs`. That is a
+  `take_live_cells` accessor, the `spare` field, its handling in
+  `Default`/`FromIterator`/`take_rows`/`replace_all`, and two or three creation sites.
+  - **New invariant:** `spare` is empty and its capacity is bounded. Drop it if the
+    capacity exceeds about twice the width, so one wide line cannot pin memory.
+  - Memory accounting (`heap_bytes`) must count the spare's capacity.
+- **Risk:** low.
+  - `RowNumber`, epochs and anchors are untouched, because identity is the slot and not
+    the vector.
+  - A row whose content is in a compressed block (`evicted_to_block`) has an empty
+    placeholder vector and is skipped.
+  - `Compact` rows are skipped.
+  - Reflow replaces all the rows, and the spare with them.
+
+**Option 2 — a cheaper blank fill (prototype P1).**
+
+- **How it works:** a narrow cell appended at `col == cells.len()` is pushed directly as
+  its final `Cell`, so no blank is written and then replaced. A gap before `col`, a wide
+  head, and an overwrite keep today's path.
+- **The "memset or zeroed allocation" idea does not apply:** a blank is not all zero bytes
+  (`TChar::Space`, a default `FormatTag` with colour enums, `CellRole`), and on this hot path
+  only a single blank is ever written before it is overwritten.
+- **Measured:** 3,717 → 3,267 instructions per line, **−12.1%**.
+- **Complexity:** about 12 lines in one function, and no new invariant. The pushed cell is
+  the same cell the old path ended with, for a width-1 append.
+- **Risk:** very low.
+- **Where the cost moves:** nowhere.
+
+**Option 3 — lazy or short rows.** This is already the design: sparse rows, trimmed by
+`trim_trailing_blanks`. The maintainer's concern, that the cost would move to every insert
+and reader, is already paid today and correctly so. Every reader treats a short row as
+implied blanks. There is nothing to change.
+
+**Option 4 — eviction.** The 22.1% is made up of:
+
+- dropping the evicted row's cells and freeing them (P2 removes the free);
+- `drop_placements_below` and `prune_evicted_marks`, which run on every LF (about 1–2%);
+- `RowStore` compaction, below.
+
+**Compaction.** `drain(..head)` moves all live slots once every `live / 2` evictions. That
+is about 2 × 284 bytes copied per line (the 4.2% `memmove` plus the drain loops, about 8%
+of cycles in all). The instruction counts hide it: changing the divisor to 1 measured no
+instruction change, because the work is `rep movsb`. Three ways to cut it:
+
+- **(a) `COMPACT_LIVE_DIVISOR` from 2 to 1.**
+  - One constant; it halves the moves.
+  - The dead slots can then reach 1× live instead of 0.5×, about 2.8 MB instead of 1.4 MB
+    at 10k rows.
+- **(b) Box the cache entry.** `Option<Box<RowCacheEntry>>` is 8 bytes instead of 144.
+  - That cuts the slot from 284 to 148 bytes, which halves the compaction bytes and the
+    dead-slot memory.
+  - It costs one more allocation per flatten of a visible row.
+  - It means a few dozen lines at the cache read and write sites.
+- **(c) A ring layout (`VecDeque`).** This removes compaction entirely. But `RowStore`'s
+  contract is contiguous slices (`Deref<Target = [Row]>`, `split_mut` windows), and every
+  buffer path uses them. That is a large change, and under R8 it is **not recommended**.
+
+(a) and (b) both need cycles from a quiet slot before they can be judged. By the profile
+shares, their upside is at most about 4–8% of the loop.
+
+**Batching eviction (evict in chunks of N).**
+
+- It saves only the per-call fixed costs (marks, placements, the closure set-up): about
+  1–2%.
+- It changes observable behaviour: scrollback exceeds the limit by up to N − 1 rows, and
+  the exact-capacity assertions and the maximum scroll offset depend on the exact limit.
+- **Not recommended.**
+
+**Option 5 — other findings.**
+
+- **Shrinking `Cell` (64 bytes) or `Row` (128 bytes).** Interning tags, or boxing the
+  `Compact` variant, would help every path. But it touches every cell reader, so under R8
+  it is not proposed for this task.
+- **The parser candidate (prototype P4) is additive to P1 and P2,** because it is a
+  different stage.
+  - The cheap form keeps the `Data` vector's capacity across the `mem::take`, using
+    `mem::replace` with `Vec::with_capacity(cap)`. It measured 2,876 → about 2,737, **−3.7%
+    of the baseline**.
+  - It still allocates once per line, but it no longer re-grows or copies.
+  - It must cap the carried capacity (say 256 bytes), or a single long line would make
+    every later line allocate that much.
+  - Removing the per-line allocation entirely needs `TerminalOutput::Data` to stop owning a
+    `Vec`, a larger change across the parser and handler that 163.6 would rule on.
+
+**Recommendation.** P1 and P2 are simple and independent, and together they measure −22.6%
+of instructions per line:
+
+| Change                                        | Instructions per line    | Lines touched | New invariant         |
+| --------------------------------------------- | ------------------------ | ------------- | --------------------- |
+| P1, append without a blank                    | −450 (−12.1%)            | about 12      | none                  |
+| P2, recycle the evicted vector                | −391 (−10.5%)            | about 40      | bounded empty `spare` |
+| P4, carry the parser `Data` capacity (capped) | −139 (−3.7%)             | about 5       | capacity cap          |
+| (a) compaction divisor 1                      | copies only (quiet slot) | 1             | memory bound changes  |
+| (b) boxed cache entry                         | copies only (quiet slot) | a few dozen   | none                  |
+
+- **Schedule P1 and P2** as 163.6 subtasks, each gated on the `before_163` rows.
+- **Schedule P4 (capped)** together with the parser candidate.
+- **Hold (a) and (b)** until cycles from a quiet slot show their share.
+- **Reject** the ring layout, batched eviction and the `Cell` and `Row` shrink, under R8.
+
+### 163.5 — Bisect (only if 163.3 found a new gap)
 
 - **Scope:** scratch worktrees under `/home/fred/GitHub/freminal-bisect-163` (removed
   afterwards); no change to the integration branch.
