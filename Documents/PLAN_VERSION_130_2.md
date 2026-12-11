@@ -253,6 +253,15 @@ passes over the current code (one per task); the seams below come from those pas
   measured share and a plain complexity estimate (lines touched, new invariants, new
   types). The orchestrator drops small, complex candidates and records why, rather than
   scheduling them.
+- **R9 — Disk stewardship (2026-12-11).** Rust build caches fill the laptop's disk
+  quickly; at activation the main checkout's `target/` alone was about 190 GB. So:
+  - the orchestrator checks free space at each quiet slot and before each lane starts;
+  - a task's worktree is removed (or its `target/` cleaned) as soon as the task branch has
+    merged into the integration branch and nothing still needs that build;
+  - scratch copies and benchmark exports under `/tmp/opencode` are deleted when the
+    measurement or study that needed them is recorded;
+  - `cargo clean` of the main checkout, or anything outside this effort's own worktrees and
+    scratch directories, happens only with the maintainer's agreement.
 
 ### Branch topology and lanes
 
