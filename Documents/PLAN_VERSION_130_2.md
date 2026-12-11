@@ -1149,6 +1149,26 @@ re-profile (instruction counts and shares, frame-pointer build), then a decision
   - a forced hash collision through a test-only hasher seam still separates the entries;
   - the stats counters are unchanged.
 - **Gate:** `before_162`, 5%. `shape_visible_cache_hit` must not regress.
+- **Done (2026-12-11).** The key is a borrowed `RunKey`, hashed once with a randomly seeded
+  foldhash. Each generation is `foldhash::HashMap<u64, Vec<RunEntry>>`, the owned identity is
+  copied only on insert, and promotion moves the entry. Production code is about +105/−51
+  lines, half of it doc comments, and a forced-collision test was added.
+  - **Gate:** quiet slot 3; AC, power-saver; base `8284b06e`; logs are in
+    `/tmp/opencode/quiet-slot-3/`, the `G162*` files.
+  - **`shaping_full_redraw`:** w124x31 `ligatures_on` 1.30 → 1.06 ms (−17.7/−14.3%),
+    `ligatures_off` −18.2/−15.4%, `ligatures_on_cold` −12.6/−11.9%; w200x50 −16% to −22%.
+  - **`shaping_crossframe`:** `scroll_by_one_line` −14.0/−9.7%, `persistent_fm_cache`
+    −13.3/−12.9%.
+  - **One row over 5%:** `shaping_ligatures/shape_visible_cache_hit_hash_only` went
+    9.70 → 10.17 µs (+5.2/+5.8%). It is not caused by this change:
+    - every line on that path is a line-cache hit found by `hash_line`, and the run
+      cache is never reached;
+    - a fixed-count probe of the row's routine, built from exports of base and head with
+      `perf stat -e instructions:u`, ran 100.8k instructions per iteration on base and
+      100.7k on head (within 0.1%), and the cycles were not higher on head;
+    - the likely cause is code layout in the bench binary (`ShapingCache`'s field layout
+      changed, and so did the code inlined into `shape_visible`). The maintainer accepted
+      this.
 
 ### 162.5 — Per-run allocation reuse (candidate 1, allocation half)
 

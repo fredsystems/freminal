@@ -9,8 +9,7 @@
 //! and font-face boundaries, then shapes each run to produce glyph IDs and advances.
 //! Results are cached per-line for incremental updates.
 
-use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use rustc_hash::FxHasher;
@@ -191,40 +190,63 @@ struct CachedLine {
     shaped: Arc<ShapedLine>,
 }
 
-/// Content-addressed key for [`RunCache`].
+/// Borrowed identity of a run for [`RunCache`]: what is hashed and compared,
+/// built from a [`TextRun`] without copying its text or widths.
 ///
-/// Equality is structural over all four fields — deliberately not a
-/// hash-only lookup, so a hash collision can never be mistaken for a real
-/// match. `text` is owned because a `TextRun`'s text does not outlive the
-/// `shape_visible` call that built it, while cache entries must survive
-/// across calls.
-///
-/// `char_widths` is part of the key, not just `text`: [`TextRun::text`]
+/// `char_widths` is part of the identity, not just `text`: [`TextRun::text`]
 /// carries every code point of every cell, but not where one cell ends and
 /// the next begins, and a cell's stored width need not match what its text
 /// would get on its own. A base followed by a mark in one cell
 /// (`e` + U+0301, widths `[1, 0]`) and the same two code points in two
 /// cells (widths `[1, 1]`), or a base character alone at width 1 versus
 /// width 2, produce byte-identical `text` with different cell layouts.
-/// Without `char_widths` in the key, the second run's cache lookup would hit
-/// the first run's entry and reuse its glyph placement, corrupting the
-/// second run's cell-grid layout (glyphs would occupy the wrong number of
-/// columns) even though nothing about the actual shaping call was wrong.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct RunCacheKey {
+/// Without `char_widths`, the second run's lookup would hit the first run's
+/// entry and reuse its glyph placement, corrupting the second run's
+/// cell-grid layout (glyphs would occupy the wrong number of columns) even
+/// though nothing about the actual shaping call was wrong.
+#[derive(Clone, Copy, Hash)]
+struct RunKey<'a> {
     /// The font face the run resolved to.
     face_id: FaceId,
-    /// The ligature mode this run was shaped in. Part of the key
+    /// The ligature mode this run was shaped in. Part of the identity
     /// because the same text shapes to different glyphs with `calt`/`liga`
     /// on versus off.
     ligatures: LigatureShaping,
     /// The run's UTF-8 text content.
-    text: String,
-    /// Per-character column widths, cloned from [`TextRun::char_widths`].
-    /// See this struct's doc comment for why `text` alone is not a
-    /// sufficient key.
-    char_widths: Vec<usize>,
+    text: &'a str,
+    /// Per-character column widths, from [`TextRun::char_widths`].
+    char_widths: &'a [usize],
 }
+
+/// One cached template with the owned identity it was shaped under.
+///
+/// The identity is owned because a `TextRun`'s text does not outlive the
+/// `shape_visible` call that built it, while entries must survive across
+/// calls. It exists to be compared, not hashed: a lookup finds a bucket by
+/// hash and then requires structural equality ([`Self::matches`]), so a hash
+/// collision can never be mistaken for a real match.
+#[derive(Debug)]
+struct RunEntry {
+    face_id: FaceId,
+    ligatures: LigatureShaping,
+    text: String,
+    char_widths: Vec<usize>,
+    template: GlyphTemplate,
+}
+
+impl RunEntry {
+    fn matches(&self, key: &RunKey<'_>) -> bool {
+        self.face_id == key.face_id
+            && self.ligatures == key.ligatures
+            && self.text == key.text
+            && self.char_widths == key.char_widths
+    }
+}
+
+/// One generation: entries bucketed by the 64-bit hash of their identity.
+/// Almost every bucket holds a single entry; more than one means a hash
+/// collision.
+type RunGeneration = foldhash::HashMap<u64, Vec<RunEntry>>;
 
 /// Two-generation, content-addressed cache of [`GlyphTemplate`]s, owned by
 /// [`ShapingCache`].
@@ -238,15 +260,25 @@ struct RunCacheKey {
 /// the same call shares that call's `current` generation.
 #[derive(Debug, Default)]
 struct RunCache {
+    /// Hashes run identities. Randomly seeded at construction and kept for
+    /// the cache's lifetime (so a hash computed for one generation is valid
+    /// in the other): run text is terminal output, and a fixed seed would let
+    /// a program choose runs that all collide.
+    hasher: foldhash::fast::RandomState,
     /// Templates cached during the in-progress (or most recent) miss-bearing
     /// call.
-    current: HashMap<RunCacheKey, GlyphTemplate>,
+    current: RunGeneration,
     /// Templates cached during the miss-bearing call before that. Evicted
     /// wholesale the next time [`Self::rotate`] runs.
-    previous: HashMap<RunCacheKey, GlyphTemplate>,
+    previous: RunGeneration,
 }
 
 impl RunCache {
+    /// Hash `key`; the value every other method takes as `hash`.
+    fn hash_key(&self, key: &RunKey<'_>) -> u64 {
+        self.hasher.hash_one(key)
+    }
+
     /// Age `current` into `previous`, discarding whatever was in `previous`
     /// before. Called at most once per miss-bearing `shape_visible` call.
     fn rotate(&mut self) {
@@ -257,10 +289,45 @@ impl RunCache {
     ///
     /// Needed alongside [`ShapingCache::clear`]: font rebuilds can reuse
     /// `FaceId` values for entirely different font data, and `FaceId` is
-    /// part of [`RunCacheKey`] but says nothing about *which* font backs it.
+    /// part of [`RunKey`] but says nothing about *which* font backs it.
     fn clear(&mut self) {
         self.current.clear();
         self.previous.clear();
+    }
+
+    /// Find the template for `key`, whose [`Self::hash_key`] is `hash`:
+    /// current generation first, then the previous one. A previous-generation
+    /// entry is moved (not copied) into the current generation so it
+    /// survives the *next* rotation too.
+    fn get(&mut self, hash: u64, key: &RunKey<'_>) -> Option<GlyphTemplate> {
+        if let Some(entry) = self
+            .current
+            .get(&hash)
+            .and_then(|bucket| bucket.iter().find(|entry| entry.matches(key)))
+        {
+            return Some(Arc::clone(&entry.template));
+        }
+        let bucket = self.previous.get_mut(&hash)?;
+        let index = bucket.iter().position(|entry| entry.matches(key))?;
+        let entry = bucket.swap_remove(index);
+        if bucket.is_empty() {
+            self.previous.remove(&hash);
+        }
+        let template = Arc::clone(&entry.template);
+        self.current.entry(hash).or_default().push(entry);
+        Some(template)
+    }
+
+    /// Cache `template` for `key` in the current generation. The caller has
+    /// just seen [`Self::get`] return `None` for the same `hash` and `key`.
+    fn insert(&mut self, hash: u64, key: &RunKey<'_>, template: GlyphTemplate) {
+        self.current.entry(hash).or_default().push(RunEntry {
+            face_id: key.face_id,
+            ligatures: key.ligatures,
+            text: key.text.to_owned(),
+            char_widths: key.char_widths.to_vec(),
+            template,
+        });
     }
 }
 
@@ -353,8 +420,8 @@ impl Default for ShapingCache {
 impl ShapingCache {
     /// Create a new empty shaping cache.
     ///
-    /// Not `const`: `RunCache`'s `HashMap`
-    /// fields have no `const` constructor.
+    /// Not `const`: `RunCache`'s hash maps and
+    /// random hasher have no `const` constructor.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -626,20 +693,21 @@ impl ShapingCache {
         cell_width: f32,
         ligatures: LigatureShaping,
     ) -> ShapedRun {
-        let key = RunCacheKey {
+        let key = RunKey {
             face_id: run.face_id,
             ligatures,
-            text: run.text.clone(),
-            char_widths: run.char_widths.clone(),
+            text: &run.text,
+            char_widths: &run.char_widths,
         };
+        let hash = self.run_cache.hash_key(&key);
 
-        let template = if let Some(template) = self.run_cache_lookup(&key) {
+        let template = if let Some(template) = self.run_cache_lookup(hash, &key) {
             template
         } else {
             self.stats.run_misses = self.stats.run_misses.saturating_add(1);
             let glyphs = shape_run_canonical(run, font_manager, ligatures, &mut self.glyph_scratch);
             let template: GlyphTemplate = Arc::from(glyphs);
-            self.run_cache.current.insert(key, Arc::clone(&template));
+            self.run_cache.insert(hash, &key, Arc::clone(&template));
             template
         };
 
@@ -651,30 +719,16 @@ impl ShapingCache {
         )
     }
 
-    /// Look up `key` in [`Self::run_cache`]: current generation first (so
-    /// duplicate runs within the same call — e.g. two identical rows in one
-    /// frame — hit each other), then the previous generation. A previous-
-    /// generation hit is promoted into the current generation (an `Arc`
-    /// clone, not a deep copy) so it survives the *next* rotation too, per
-    /// [`RunCache`]'s two-generation bound.
+    /// Look up `key` (hashing to `hash`) in [`Self::run_cache`] and count a
+    /// hit. See [`RunCache::get`] for the generation order and promotion.
     ///
     /// Returns `None` on a genuine miss in both generations; the caller is
     /// responsible for shaping and inserting in that case (kept out of this
     /// method so it doesn't need `font_manager` just to record a hit).
-    fn run_cache_lookup(&mut self, key: &RunCacheKey) -> Option<GlyphTemplate> {
-        if let Some(template) = self.run_cache.current.get(key) {
-            self.stats.run_hits = self.stats.run_hits.saturating_add(1);
-            return Some(Arc::clone(template));
-        }
-        if let Some(template) = self.run_cache.previous.get(key) {
-            self.stats.run_hits = self.stats.run_hits.saturating_add(1);
-            let template = Arc::clone(template);
-            self.run_cache
-                .current
-                .insert(key.clone(), Arc::clone(&template));
-            return Some(template);
-        }
-        None
+    fn run_cache_lookup(&mut self, hash: u64, key: &RunKey<'_>) -> Option<GlyphTemplate> {
+        let template = self.run_cache.get(hash, key)?;
+        self.stats.run_hits = self.stats.run_hits.saturating_add(1);
+        Some(template)
     }
 }
 
@@ -2003,7 +2057,7 @@ mod tests {
     /// `run_cache_hit_never_leaks_prior_metadata` below uses) rather than
     /// through `segment_line`, so this test pins the run-cache key contract
     /// independent of grapheme segmentation. Before `char_widths` joined
-    /// `RunCacheKey`, `run_b` would incorrectly hit `run_a`'s cached
+    /// the run-cache identity, `run_b` would incorrectly hit `run_a`'s cached
     /// template and inherit its `cell_width`, corrupting `run_b`'s
     /// cell-grid layout.
     #[test]
@@ -2057,7 +2111,7 @@ mod tests {
         assert_eq!(cache.stats().run_misses, 1);
 
         // Same (face_id, ligatures, text) as `run_a`, but every field NOT
-        // covered by `RunCacheKey` differs: style, font_weight, colors,
+        // covered by `RunKey` differs: style, font_weight, colors,
         // decorations, URL, blink, and col_start.
         let mut decorations = FontDecorationFlags::empty();
         decorations.insert(FontDecorations::Underline);
@@ -2386,6 +2440,47 @@ mod tests {
             "reset_stats must not clear cached run templates"
         );
         assert_eq!(stats.run_misses, 0);
+    }
+
+    fn collision_key<'a>(text: &'a str, widths: &'a [usize]) -> RunKey<'a> {
+        RunKey {
+            face_id: FaceId::PrimaryRegular,
+            ligatures: LigatureShaping::Disabled,
+            text,
+            char_widths: widths,
+        }
+    }
+
+    /// Two different runs stored under one explicit hash value must stay
+    /// separate: the bucket is searched by structural equality, in both
+    /// generations and across a promotion.
+    #[test]
+    fn run_cache_hash_collision_keeps_entries_separate() {
+        let mut cache = RunCache::default();
+        let (key_a, key_b) = (collision_key("a", &[1]), collision_key("b", &[1]));
+        let template_a: GlyphTemplate = Arc::from(Vec::new());
+        let template_b: GlyphTemplate = Arc::from(Vec::new());
+        cache.insert(7, &key_a, Arc::clone(&template_a));
+        cache.insert(7, &key_b, Arc::clone(&template_b));
+
+        let found_a = cache.get(7, &key_a).expect("a is cached");
+        let found_b = cache.get(7, &key_b).expect("b is cached");
+        assert!(Arc::ptr_eq(&found_a, &template_a));
+        assert!(Arc::ptr_eq(&found_b, &template_b));
+        assert!(
+            cache.get(7, &collision_key("c", &[1])).is_none(),
+            "a third identity under the same hash must miss"
+        );
+
+        // Promote one colliding entry; the other must stay reachable.
+        cache.rotate();
+        let promoted_b = cache.get(7, &key_b).expect("b is promoted");
+        assert!(Arc::ptr_eq(&promoted_b, &template_b));
+        assert_eq!(cache.current[&7].len(), 1);
+        let still_a = cache.get(7, &key_a).expect("a is still previous");
+        assert!(Arc::ptr_eq(&still_a, &template_a));
+        assert!(cache.previous.is_empty(), "promotion moves, not copies");
+        assert_eq!(cache.current[&7].len(), 2);
     }
 
     // -- Ligature-breaking conditions --
@@ -4004,7 +4099,7 @@ mod shaping_cache_hit_rate {
     /// grid fixture's uniform single-tag format puts every row in exactly
     /// one run, so at the RUN layer the 23 rows that are byte-identical to a
     /// row shaped a moment ago (just at a different line index and thus a
-    /// different `RunCacheKey`-irrelevant position) now hit the
+    /// different `RunKey`-irrelevant position) now hit the
     /// content-addressed run cache instead of paying a fresh `harfrust`
     /// call. Only the one genuinely new bottom row misses.
     #[test]
