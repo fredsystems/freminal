@@ -1912,6 +1912,35 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `166.C
   reads) and how much is egui's atlas rebuild and `set_fonts`.
 - **Deliverable:** the split, written into this section. It decides 167.2's shape.
 - **Needs the maintainer's go-ahead** if it opens a window; a headless probe does not.
+- **Done (2026-12-11), headless.** A temporary `#[ignore]` test module appended to
+  `fonts.rs` (never committed; kept as `/tmp/opencode/t167/probe_before.rs` until the gate
+  is recorded) timed each piece in a release build with a windowless `egui::Context`.
+  The machine was busy (load average about 26 on 16 threads), so the figures are medians of
+  9 runs and are good for the split, not as a baseline. Three runs: default font, then a
+  named family of `JetBrains Mono` and of `DejaVu Sans Mono`.
+
+  | Piece (ms, median of 9)                                                  | Default | Named   |
+  | ------------------------------------------------------------------------ | ------- | ------- |
+  | `Database::new` + `load_system_fonts` alone                              | 171     | 153–164 |
+  | `add_emoji_fallback` (scan + candidate reads + colour checks)            | 269     | 242–266 |
+  | `find_system_font_by_name` (second scan + read)                          | n/a     | 148–177 |
+  | `add_last_resort_system_fonts` (no listed path exists on NixOS)          | 0.0     | 0.0     |
+  | Whole `setup_font_files` + next pass, size-only change                   | 260     | 417–579 |
+  | `set_fonts` with equal defs in fresh buffers (byte compare of ~28 MB)    | 12      | 14–20   |
+  | `set_fonts` with different defs + next pass (egui atlas rebuild, lazy)   | 3.6     | 2.8–5.8 |
+
+  **Split:** the system font resolution is at least 95% of the stall: each
+  `load_system_fonts` costs about 150–170 ms and runs once (default) or twice (named
+  family) per change, and the emoji candidate reads add about 90 ms. egui's side,
+  `set_fonts` plus the atlas rebuild on the next pass, is 3–6 ms, and the
+  equal-definitions compare is 12–20 ms. `setup_font_files` never reads `FontConfig::size`
+  and egui 0.38's `FontDefinitions` carry no size (`FontData` is bytes, a face index and a
+  `FontTweak`), so a size-only change produces identical definitions.
+
+  **Shape of 167.2 (R8):** a size-only change does not touch the chrome fonts at all
+  (removes the whole stall from every size change, preview and Apply). A family change
+  reuses a once-per-process system scan and a per-family cache of resolved bytes, shared
+  as `Arc` blobs so `set_fonts` compares by pointer.
 
 ### 167.2 — Resolve the chrome font files once
 
@@ -1937,3 +1966,18 @@ system family: no visible stall at the preview or at Apply.
 ### 167.4 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.CN` entry.
+
+### Task 167 cleanup entries
+
+- **167.C1 — System font face index dropped (pre-existing).**
+  - *Surface:* 167.1, reading `fonts.rs`.
+  - *Impact:* `find_system_font_by_name` and the emoji `find_candidate` hand egui
+    `FontData::from_owned(bytes)`, which is face index 0, even when the matching face is
+    face N of a `.ttc` collection. The chrome can then render a different face from the
+    one matched, and `find_candidate` checks `is_color_font` against `face.index` while
+    egui gets face 0, so a colour face 0 can slip past the check.
+  - *Scope of fix:* `fonts.rs` only: carry `face.index` with the resolved bytes and build
+    the `FontData` with that index.
+  - *Verification:* a unit test with a two-face collection, or a fontdb database built from
+    a test file, showing the matched index reaches the `FontData`.
+  - *Scheduled:* Task 167, after 167.2's gate and before 167.4.
