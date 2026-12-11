@@ -1535,6 +1535,7 @@ dependencies = [
  "libc",
  "nix",
  "open",
+ "proptest",
  "regex",
  "rustc-hash",
  "swash",

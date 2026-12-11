@@ -1117,6 +1117,18 @@ re-profile (instruction counts and shares, frame-pointer build), then a decision
     property test (already a workspace dependency);
   - the golden shaping tests stay green.
 - **Gate:** `before_162`, 5%.
+- **Done (2026-12-11).** The tags are sorted and disjoint (`Buffer::merge_rows_range`,
+  `splice_auto_urls`, `build_reused_prefix`, `finish_merge`). The change is a private
+  `TagCursor` plus a `partition_point` seek; production code is about +65/−38 lines, and two
+  property tests were added.
+  - **Gate passed:** quiet slot 2, 2026-12-11 10:20; AC, power-saver, 2.0 GHz cap; base
+    `0ac8efe8`; two interleaved passes.
+  - **`shaping_full_redraw`:** w124x31 `ligatures_on` −44.9/−45.8%, `ligatures_off`
+    −48.0/−47.6%, `ligatures_on_cold` −42.0/−41.1%; w200x50 `ligatures_on` −72.4/−72.4%,
+    `ligatures_off` −73.5/−74.8%.
+  - **Other rows:** the `shaping_ligatures` and `shaping_crossframe` rows are flat or faster.
+    No regression was reproduced (`partial_dirty_200x50` is noisy, as known). Logs are in
+    `/tmp/opencode/quiet-slot-2/`, the `G162*` files.
 
 ### 162.4 — Run-cache lookup without clones (candidate 1, key half)
 

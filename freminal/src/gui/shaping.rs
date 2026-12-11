@@ -835,14 +835,15 @@ fn hash_line(
     // differently, so it must not hit the same cache entry.
     line_widths.hash(&mut hasher);
 
-    // Hash overlapping tags.
+    // Hash overlapping tags. Those that end at or before the line's start
+    // cannot overlap it; skip them by binary search rather than one by one.
     let line_end = global_offset + line_chars.len();
-    for tag in tags {
+    for tag in tags
+        .iter()
+        .skip(first_tag_ending_after(tags, global_offset))
+    {
         if tag.start >= line_end {
             break; // Tags are sorted by start; no more can overlap.
-        }
-        if tag.end <= global_offset {
-            continue;
         }
         // This tag overlaps our line — hash its properties.
         tag.start.hash(&mut hasher);
@@ -861,41 +862,75 @@ fn hash_line(
 //  Run segmentation
 // ---------------------------------------------------------------------------
 
-/// Find the `FormatTag` that covers position `global_pos` in the flat array.
+/// A forward cursor over a snapshot's tags, answering "which tag covers this
+/// position" for positions that never decrease.
 ///
-/// Falls back to `FormatTag::default()` if no tag covers the position.
-fn tag_at_position(tags: &[FormatTag], global_pos: usize) -> &FormatTag {
-    // Tags are sorted by start; find the last tag whose start <= global_pos.
-    // We search linearly from the end for simplicity — visible lines are short.
-    for tag in tags.iter().rev() {
-        if tag.start <= global_pos && global_pos < tag.end {
-            return tag;
+/// The snapshot's tags are sorted by `start` and do not overlap (apart from
+/// zero-width tags, which cover no position and so are never returned). That is
+/// established by `Buffer::merge_rows_range`, which appends rows in order and
+/// rebases each row's tags to ascending global offsets after
+/// `splice_auto_urls` has split them without overlap, and by
+/// `Buffer::build_reused_prefix`, which only ever truncates such a list.
+/// Because the tags are ordered and disjoint, their `end`s are non-decreasing
+/// too, so the first tag that can cover `pos` is the first whose `end` is
+/// past it; everything before that is behind the cursor for good.
+struct TagCursor<'a> {
+    tags: &'a [FormatTag],
+    /// Index of the first tag whose `end` is past the last position asked for.
+    index: usize,
+}
+
+impl<'a> TagCursor<'a> {
+    /// A cursor positioned for lookups starting at `start_pos`, found by
+    /// binary search rather than by walking the tags from the front.
+    fn seek(tags: &'a [FormatTag], start_pos: usize) -> Self {
+        Self {
+            tags,
+            index: first_tag_ending_after(tags, start_pos),
         }
     }
 
-    // No tag covers this position — this can occur when the snapshot's tag
-    // list is empty or when a character falls outside all tag ranges (e.g.
-    // after a partial snapshot or during a buffer transition).  Fall back to
-    // the first tag if one exists, otherwise use a static default tag with
-    // default colors and no decorations.
-    tags.first().unwrap_or_else(|| {
-        // This is a compile-time-known static default, safe to leak.
-        static DEFAULT_TAG: FormatTag = FormatTag {
-            start: 0,
-            end: usize::MAX,
-            colors: freminal_common::buffer_states::cursor::StateColors {
-                color: freminal_common::colors::TerminalColor::Default,
-                background_color: freminal_common::colors::TerminalColor::DefaultBackground,
-                underline_color: freminal_common::colors::TerminalColor::DefaultUnderlineColor,
-                reverse_video: freminal_common::buffer_states::cursor::ReverseVideo::Off,
-            },
-            font_weight: FontWeight::Normal,
-            font_decorations: FontDecorationFlags::empty(),
-            url: None,
-            blink: freminal_common::buffer_states::fonts::BlinkState::None,
-        };
-        &DEFAULT_TAG
-    })
+    /// The tag covering `pos`, which must not be smaller than any position
+    /// asked for before.
+    ///
+    /// Falls back to the first tag, or to a default tag when there are none,
+    /// when no tag covers `pos`. That happens when the tag list is empty or
+    /// when a character falls outside every tag range (for example after a
+    /// partial snapshot or during a buffer transition).
+    fn tag_at(&mut self, pos: usize) -> &'a FormatTag {
+        while self.tags.get(self.index).is_some_and(|tag| tag.end <= pos) {
+            self.index += 1;
+        }
+        match self.tags.get(self.index) {
+            Some(tag) if tag.start <= pos => tag,
+            _ => self.tags.first().unwrap_or(&DEFAULT_TAG),
+        }
+    }
+}
+
+/// The tag used when a position is covered by none and there are no tags at
+/// all: default colours and no decorations.
+static DEFAULT_TAG: FormatTag = FormatTag {
+    start: 0,
+    end: usize::MAX,
+    colors: freminal_common::buffer_states::cursor::StateColors {
+        color: freminal_common::colors::TerminalColor::Default,
+        background_color: freminal_common::colors::TerminalColor::DefaultBackground,
+        underline_color: freminal_common::colors::TerminalColor::DefaultUnderlineColor,
+        reverse_video: freminal_common::buffer_states::cursor::ReverseVideo::Off,
+    },
+    font_weight: FontWeight::Normal,
+    font_decorations: FontDecorationFlags::empty(),
+    url: None,
+    blink: freminal_common::buffer_states::fonts::BlinkState::None,
+};
+
+/// Index of the first tag whose `end` is greater than `pos`.
+///
+/// Valid because the tags are sorted and disjoint, so `end <= pos` holds for a
+/// prefix of the list and fails for the rest (see [`TagCursor`]).
+fn first_tag_ending_after(tags: &[FormatTag], pos: usize) -> usize {
+    tags.partition_point(|tag| tag.end <= pos)
 }
 
 /// Check if two tags have the same visual format (ignoring position).
@@ -943,7 +978,8 @@ fn segment_line(
     // the rest of the cell is shaped in that face so a mark stays with its
     // base.
     let first_char = tchar_to_char(&line_chars[0], clusters);
-    let first_tag = tag_at_position(tags, global_offset);
+    let mut tag_cursor = TagCursor::seek(tags, global_offset);
+    let first_tag = tag_cursor.tag_at(global_offset);
     let first_style = GlyphStyle::from_format(&first_tag.font_weight, first_tag.font_decorations);
     let (first_face, _) = font_manager.resolve_glyph(first_char, first_style);
     let first_width = span_at(0);
@@ -965,7 +1001,7 @@ fn segment_line(
     for (i, tch) in line_chars.iter().enumerate().skip(1) {
         let ch = tchar_to_char(tch, clusters);
         let gpos = global_offset + i;
-        let tag = tag_at_position(tags, gpos);
+        let tag = tag_cursor.tag_at(gpos);
         let style = GlyphStyle::from_format(&tag.font_weight, tag.font_decorations);
         let (face, _) = font_manager.resolve_glyph(ch, style);
         let width = span_at(i);
@@ -4810,5 +4846,131 @@ mod keyed_lookup {
             VisibleRowKeys::new(RowNumber::new(0), &two),
         );
         assert_eq!(lines.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod tag_cursor {
+    use super::{FormatTag, TagCursor, hash_line};
+    use freminal_common::buffer_states::cluster_table::ClusterTable;
+    use freminal_common::buffer_states::tchar::TChar;
+    use proptest::prelude::*;
+
+    /// The reverse scan the cursor replaced: the last tag covering `pos`, else
+    /// the first tag. `None` when there are no tags at all.
+    fn last_covering_tag(tags: &[FormatTag], pos: usize) -> Option<&FormatTag> {
+        tags.iter()
+            .rev()
+            .find(|tag| tag.start <= pos && pos < tag.end)
+            .or_else(|| tags.first())
+    }
+
+    /// Sorted, non-overlapping tags of the shape the buffer's merge produces,
+    /// plus gaps and zero-width tags, optionally ending open-ended. Adjacent
+    /// tags alternate font weight so that neighbours differ.
+    fn tag_list(spans: &[(usize, usize)], open_ended: bool) -> Vec<FormatTag> {
+        let mut tags = Vec::new();
+        let mut cursor = 0usize;
+        for (index, &(gap, len)) in spans.iter().enumerate() {
+            let start = cursor + gap;
+            let end = start + len;
+            let mut tag = FormatTag {
+                start,
+                end,
+                ..FormatTag::default()
+            };
+            if index % 2 == 1 {
+                tag.font_weight = freminal_common::buffer_states::fonts::FontWeight::Bold;
+            }
+            tags.push(tag);
+            cursor = end;
+        }
+        if open_ended && let Some(last) = tags.last_mut() {
+            last.end = usize::MAX;
+        }
+        tags
+    }
+
+    fn spans() -> impl Strategy<Value = Vec<(usize, usize)>> {
+        proptest::collection::vec((0usize..3, 0usize..5), 0..12)
+    }
+
+    proptest! {
+        #[test]
+        fn cursor_matches_reverse_scan(
+            spans in spans(),
+            open_ended in any::<bool>(),
+            first_pos in 0usize..40,
+            steps in proptest::collection::vec(0usize..4, 1..40),
+        ) {
+            let tags = tag_list(&spans, open_ended);
+            let mut pos = first_pos;
+            let mut cursor = TagCursor::seek(&tags, pos);
+            for step in steps {
+                pos += step;
+                let got = cursor.tag_at(pos);
+                if let Some(expected) = last_covering_tag(&tags, pos) {
+                    prop_assert!(
+                        std::ptr::eq(got, expected),
+                        "position {pos}: cursor chose {got:?}, scan chose {expected:?}"
+                    );
+                } else {
+                    prop_assert_eq!(got, &FormatTag::default());
+                }
+            }
+        }
+
+        #[test]
+        fn hash_line_ignores_tags_the_old_front_walk_skipped(
+            spans in spans(),
+            open_ended in any::<bool>(),
+            offset in 0usize..40,
+            line_len in 0usize..20,
+        ) {
+            let tags = tag_list(&spans, open_ended);
+            let chars = vec![TChar::Ascii(b'a'); line_len];
+            let widths = vec![1u8; line_len];
+            let table = ClusterTable::new();
+            let line_end = offset + line_len;
+            // The tags a walk from the front would have hashed.
+            let overlapping: Vec<FormatTag> = tags
+                .iter()
+                .filter(|tag| tag.start < line_end && tag.end > offset)
+                .cloned()
+                .collect();
+            prop_assert_eq!(
+                hash_line(&chars, &widths, &tags, &table, offset),
+                hash_line(&chars, &widths, &overlapping, &table, offset),
+            );
+        }
+    }
+
+    #[test]
+    fn empty_tag_list_yields_the_default_tag() {
+        let mut cursor = TagCursor::seek(&[], 7);
+        assert_eq!(cursor.tag_at(7), &FormatTag::default());
+    }
+
+    #[test]
+    fn position_past_every_tag_falls_back_to_the_first_tag() {
+        let tags = [
+            FormatTag {
+                start: 0,
+                end: 3,
+                font_weight: freminal_common::buffer_states::fonts::FontWeight::Bold,
+                ..FormatTag::default()
+            },
+            FormatTag {
+                start: 3,
+                end: 5,
+                ..FormatTag::default()
+            },
+        ];
+        let mut cursor = TagCursor::seek(&tags, 4);
+        assert_eq!(cursor.tag_at(4).end, 5);
+        assert_eq!(
+            cursor.tag_at(9).font_weight,
+            freminal_common::buffer_states::fonts::FontWeight::Bold
+        );
     }
 }
