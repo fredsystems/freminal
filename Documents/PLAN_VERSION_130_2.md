@@ -1752,6 +1752,21 @@ They are confirmed or dropped by 163.4.
     `bench_lf_eviction_long_run`, `reflow_full_depth` and the memory bench
     `buffer_memory_bench`. The memory figure may grow by at most one spare per buffer.
 - **Expected:** about −10% instructions per line on top of 163.6a.
+- **Done (`5c79b6f2`). The gate passed** in quiet slot 3.
+  - **Settings:** AC, power-saver, 2.0 GHz cap.
+  - **Base:** `604a564c`.
+  - **Runs:** two interleaved passes. The logs are in `/tmp/opencode/quiet-slot-3/`.
+  - **Target rows:**
+    - `bench_lf_eviction_at_capacity` plain: 279 → 202 µs (−27.6% / −24.8%);
+    - its compressed, prompts and image rows: −19.4% to −27.9%;
+    - `bench_lf_eviction_scaling` 1k, 10k and 50k: −18% to −30%;
+    - `bench_lf_eviction_long_run`: −4.0% / −4.5%.
+  - **Rows that rose in one pass, and did not reproduce in the other:**
+    - `flood_pipeline/seq_batch64`: +12.5% / −5.4%, with a noisy 17–21 ms spread;
+    - `flood_pipeline/seq_batch1`: +3.6% / +2.0%, within the gate;
+    - `seq_200_burst`: +1.2% / +10.9%;
+    - `parser_push_cjk`: +2.1% / +7.8%.
+  - The other parse, handle and insert rows were flat.
 
 ### 163.6c — Keep the parser `Data` buffer's capacity, capped (P4)
 
