@@ -99,7 +99,7 @@ jobs:
         with:
           toolchain: nightly
       # --- Install Nix ---
-      - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           # `xtask coverage` runs `cargo llvm-cov nextest`.
           tool: cargo-llvm-cov,cargo-nextest
@@ -203,7 +203,7 @@ jobs:
         with:
           toolchain: "1.100.1"
       # `xtask test` runs the suite under cargo-nextest.
-      - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -230,7 +230,7 @@ jobs:
         with:
           toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-deny
       - run: cargo deny --locked check
