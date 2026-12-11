@@ -1957,6 +1957,11 @@ orchestrator's go after 163.6c.
     1.42 MB), not 80 KB.
   - Shrinking the placeholder `Row` is the `Row`-shrink option that 163.4b rejected under
     R8.
+  - **Accepted (2026-12-11):** the orchestrator accepted the correction, and the
+    maintainer's "do both" stands. Memory ends about where it is today, and the copying
+    drops.
+  - **Order:** 163.6d starts only after 163.6c is committed, so the worktree holds one
+    gated diff at a time.
 - **Unchanged by boxing:** the live table. Boxing moves 136 bytes per live row with a
   `Some` entry out of the table onto the heap. Rows with `None`, the usual case in
   scrollback, save the full 136 bytes.
