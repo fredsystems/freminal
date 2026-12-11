@@ -2138,6 +2138,8 @@ not need the new tools, so work continues meanwhile.
   - A late start still scales: work through the arithmetic for a 05:00 UTC start in the
     report.
 
+- **Done (2026-12-11).** `OVERHEAD_MIN` is 35 and `overhead` 25. With the 90-minute plan, a 05:00 UTC start runs at 100% and a 06:30 start at 61%.
+
 #### 165.5e — `llvm-tools-preview` on the fuzz toolchain
 
 - **Scope:** `flake.nix`, the `fuzzToolchain` binding and its comment only. Keep the hunk
