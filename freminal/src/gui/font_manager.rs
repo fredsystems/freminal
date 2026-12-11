@@ -23,6 +23,7 @@ use freminal_common::buffer_states::fonts::{FontDecorationFlags, FontDecorations
 use freminal_common::config::Config;
 use rustc_hash::FxHashMap;
 
+use super::font_fallback_index::{FaceLocator, FallbackIndexHandle};
 use super::ligature_shaping::LigatureShaping;
 
 // ---------------------------------------------------------------------------
@@ -151,6 +152,25 @@ type GlyphCache = HashMap<(char, GlyphStyle), (FaceId, u16), GlyphHashState>;
 /// cap. Reaching it means output that is enumerating glyphs, and clearing then
 /// costs only re-resolution.
 const GLYPH_CACHE_CAP: usize = 65_536;
+
+/// Largest number of entries the system-fallback cache holds before it is
+/// cleared.
+///
+/// Terminal output can stream an unbounded number of distinct codepoints that
+/// no installed font covers, and each one adds a cached miss, so the map is
+/// bounded. Clearing it costs only a repeated lookup for the codepoints still
+/// in use; it never touches `system_faces`, so every `FaceId::System(idx)`
+/// already handed out stays valid.
+const SYSTEM_FALLBACK_CACHE_CAP: usize = 4096;
+
+/// A system fallback face together with where it was loaded from.
+#[derive(Debug)]
+struct SystemFace {
+    face: LoadedFace,
+    /// The file and collection index the face was read from. `None` for a
+    /// face registered directly from bytes (tests), which has no file.
+    locator: Option<FaceLocator>,
+}
 
 /// Errors that can occur when constructing or rebuilding a [`FontManager`].
 ///
@@ -483,7 +503,14 @@ pub struct FontManager {
     system_fallback_cache: HashMap<char, Option<usize>>,
 
     /// Heap of system fallback faces discovered so far.
-    system_faces: Vec<LoadedFace>,
+    system_faces: Vec<SystemFace>,
+
+    /// The background-built codepoint coverage index of the installed fonts.
+    /// While it is not ready, fallback discovery walks the font database file
+    /// by file; once it is, a lookup names the one file to read. Not cleared
+    /// by `rebuild`: the set of installed fonts does not depend on the
+    /// configured family, size or scale.
+    fallback_index: FallbackIndexHandle,
 
     /// Resolved glyph cache: (codepoint, style) -> (`face_id`, `glyph_id`).
     glyph_cache: GlyphCache,
@@ -656,6 +683,7 @@ impl FontManager {
             emoji_face,
             system_fallback_cache: HashMap::new(),
             system_faces: Vec::new(),
+            fallback_index: FallbackIndexHandle::empty(),
             glyph_cache: GlyphCache::default(),
             fallback_metrics_cache: RefCell::new(FxHashMap::default()),
             shaper_cache: RefCell::new(FxHashMap::default()),
@@ -1304,37 +1332,94 @@ impl FontManager {
         (FaceId::PrimaryRegular, 0)
     }
 
+    /// Use `handle` to find system fallback faces instead of walking the font
+    /// database file by file.
+    pub fn set_fallback_index(&mut self, handle: FallbackIndexHandle) {
+        self.fallback_index = handle;
+    }
+
+    /// Replace the font database the uncached walk searches.
+    ///
+    /// Exists only so benchmarks and tests can run fallback discovery against
+    /// a fixed set of fonts instead of whatever the host has installed. It is
+    /// not supported API and must not be called from production code.
+    #[doc(hidden)]
+    pub fn replace_font_database_for_bench(&mut self, db: Database) {
+        self.font_db = db;
+    }
+
+    /// The coverage-index handle this manager resolves fallback faces
+    /// through, so a test can check which index a window was given.
+    #[cfg(test)]
+    pub(crate) const fn fallback_index(&self) -> &FallbackIndexHandle {
+        &self.fallback_index
+    }
+
+    /// Record the outcome of a fallback search for `codepoint`, clearing the
+    /// cache first when it is full (see [`SYSTEM_FALLBACK_CACHE_CAP`]).
+    fn cache_system_fallback(&mut self, codepoint: char, face: Option<usize>) {
+        if self.system_fallback_cache.len() >= SYSTEM_FALLBACK_CACHE_CAP {
+            self.system_fallback_cache.clear();
+        }
+        self.system_fallback_cache.insert(codepoint, face);
+    }
+
     /// Try to find a system font containing the given codepoint.
     fn try_system_fallback(&mut self, codepoint: char) -> Option<(FaceId, u16)> {
         // Check if we've already looked up this codepoint.
         if let Some(cached_idx) = self.system_fallback_cache.get(&codepoint) {
             return cached_idx.map(|idx| {
-                let gid = self.system_faces[idx].map_char(codepoint);
+                let gid = self.system_faces[idx].face.map_char(codepoint);
                 (FaceId::System(idx), gid)
             });
         }
 
         // Check existing system faces first.
-        for (idx, face) in self.system_faces.iter().enumerate() {
-            if face.has_glyph(codepoint) {
-                let gid = face.map_char(codepoint);
-                self.system_fallback_cache.insert(codepoint, Some(idx));
-                return Some((FaceId::System(idx), gid));
-            }
+        let loaded_hit = self
+            .system_faces
+            .iter()
+            .position(|system| system.face.has_glyph(codepoint));
+        if let Some(idx) = loaded_hit {
+            let gid = self.system_faces[idx].face.map_char(codepoint);
+            self.cache_system_fallback(codepoint, Some(idx));
+            return Some((FaceId::System(idx), gid));
         }
 
-        // Search fontdb for a face covering this codepoint.
-        let result = find_system_face_for_char(&self.font_db, codepoint);
+        // Find a face covering this codepoint. With the coverage index ready
+        // the answer is one lookup and at most one file read, and the walk
+        // never runs: an uncovered codepoint costs no I/O at all.
+        let found = match self.fallback_index.get() {
+            Some(index) => index.lookup(codepoint).and_then(|locator| {
+                // A face loaded from this file that did not match above no
+                // longer maps the codepoint (the file changed since it was
+                // indexed); reading it again cannot change that.
+                let loaded = self
+                    .system_faces
+                    .iter()
+                    .any(|system| system.locator.as_ref() == Some(locator));
+                if loaded {
+                    None
+                } else {
+                    load_system_face(locator)
+                }
+            }),
+            None => find_system_face_for_char(&self.font_db, codepoint),
+        };
 
-        if let Some(loaded) = result {
-            let idx = self.system_faces.len();
-            let gid = loaded.map_char(codepoint);
-            self.system_faces.push(loaded);
-            self.system_fallback_cache.insert(codepoint, Some(idx));
-            Some((FaceId::System(idx), gid))
-        } else {
-            self.system_fallback_cache.insert(codepoint, None);
-            None
+        // A face whose file changed since indexing may no longer map the
+        // codepoint; treat that as a miss rather than naming glyph 0.
+        match found {
+            Some(system) if system.face.has_glyph(codepoint) => {
+                let idx = self.system_faces.len();
+                let gid = system.face.map_char(codepoint);
+                self.system_faces.push(system);
+                self.cache_system_fallback(codepoint, Some(idx));
+                Some((FaceId::System(idx), gid))
+            }
+            _ => {
+                self.cache_system_fallback(codepoint, None);
+                None
+            }
         }
     }
 
@@ -1357,7 +1442,10 @@ impl FontManager {
             self.glyph_cache
                 .insert((codepoint, style), (face_id, loaded.map_char(codepoint)));
         }
-        self.system_faces.push(loaded);
+        self.system_faces.push(SystemFace {
+            face: loaded,
+            locator: None,
+        });
         Some(face_id)
     }
 
@@ -1373,7 +1461,7 @@ impl FontManager {
             FaceId::BundledItalic => self.bundled_fallback.as_ref().map(|b| &b.italic),
             FaceId::BundledBoldItalic => self.bundled_fallback.as_ref().map(|b| &b.bold_italic),
             FaceId::Emoji => self.emoji_face.as_ref(),
-            FaceId::System(idx) => self.system_faces.get(idx),
+            FaceId::System(idx) => self.system_faces.get(idx).map(|system| &system.face),
         }
     }
 
@@ -1676,16 +1764,58 @@ fn load_bundled_emoji_floor() -> Option<LoadedFace> {
     bundled
 }
 
+/// Read one font file in full.
+///
+/// Every font file the fallback search opens goes through here, so tests can
+/// count the reads a lookup costs.
+fn read_face_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    #[cfg(test)]
+    tests::FACE_FILE_READS.with(|reads| reads.set(reads.get() + 1));
+    std::fs::read(path)
+}
+
+/// Read and parse the face a coverage-index lookup named.
+///
+/// Failures are logged without the path and reported as `None`; the caller
+/// treats them as "no face covers this codepoint".
+fn load_system_face(locator: &FaceLocator) -> Option<SystemFace> {
+    let index = usize::value_from(locator.index).ok()?;
+    let face = read_face_file(&locator.path)
+        .ok()
+        .and_then(|bytes| LoadedFace::from_owned(bytes, index));
+    if face.is_none() {
+        tracing::debug!(
+            face_index = locator.index,
+            "indexed fallback face could not be loaded"
+        );
+    }
+    Some(SystemFace {
+        face: face?,
+        locator: Some(locator.clone()),
+    })
+}
+
 /// Search `fontdb` for any font containing the given codepoint.
-fn find_system_face_for_char(font_db: &Database, c: char) -> Option<LoadedFace> {
+///
+/// This opens every file-backed face in turn until one covers the codepoint,
+/// so it is the slow path used only while the coverage index is not ready.
+/// It considers the same faces the coverage index does: those whose source is
+/// a file, whether or not the database also holds a mapping of it.
+fn find_system_face_for_char(font_db: &Database, c: char) -> Option<SystemFace> {
     for face in font_db.faces() {
-        if let fontdb::Source::File(path) = &face.source
-            && let Ok(bytes) = std::fs::read(path)
+        if let fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) = &face.source
+            && let Ok(bytes) = read_face_file(path)
             && let Some(loaded) =
                 LoadedFace::from_owned(bytes, usize::value_from(face.index).unwrap_or(0))
             && loaded.has_glyph(c)
         {
-            return Some(loaded);
+            return Some(SystemFace {
+                face: loaded,
+                locator: Some(FaceLocator {
+                    path: Arc::from(path.as_path()),
+                    index: face.index,
+                }),
+            });
         }
     }
 
@@ -3123,6 +3253,266 @@ mod tests {
             },
             "update_pixels_per_point()",
         );
+    }
+
+    // --- System fallback discovery: coverage index versus the file walk ---
+
+    thread_local! {
+        /// Font files opened by [`read_face_file`] on this thread.
+        pub(super) static FACE_FILE_READS: std::cell::Cell<usize> =
+            const { std::cell::Cell::new(0) };
+    }
+
+    fn face_file_reads() -> usize {
+        FACE_FILE_READS.with(std::cell::Cell::get)
+    }
+
+    static THAI: &[u8] =
+        include_bytes!("../../tests/data/fonts/NotoSansThai/NotoSansThai-Subset.ttf");
+    static HEBREW: &[u8] =
+        include_bytes!("../../tests/data/fonts/NotoSansHebrew/NotoSansHebrew-Subset.ttf");
+
+    /// A temp directory holding a Hebrew face then a Thai face (in that
+    /// database order) and a database loaded from those files.
+    struct FallbackFixture {
+        /// Keeps the directory alive for the fixture's lifetime.
+        _dir: tempfile::TempDir,
+        db: Database,
+        thai: std::path::PathBuf,
+    }
+
+    fn fallback_fixture() -> FallbackFixture {
+        let dir = tempfile::tempdir().unwrap();
+        let hebrew = dir.path().join("hebrew.ttf");
+        let thai = dir.path().join("thai.ttf");
+        std::fs::write(&hebrew, HEBREW).unwrap();
+        std::fs::write(&thai, THAI).unwrap();
+        let mut db = Database::new();
+        db.load_font_file(&hebrew).unwrap();
+        db.load_font_file(&thai).unwrap();
+        FallbackFixture {
+            _dir: dir,
+            db,
+            thai,
+        }
+    }
+
+    /// The first two codepoints in the Thai block that the Thai face maps.
+    fn thai_codepoints() -> [char; 2] {
+        let font = swash::FontRef::from_index(THAI, 0).unwrap();
+        let charmap = font.charmap();
+        let mut covered = ('\u{0E00}'..='\u{0E7F}').filter(|&c| charmap.map(c) != 0);
+        [covered.next().unwrap(), covered.next().unwrap()]
+    }
+
+    /// A manager whose primary and emoji faces cover none of `codepoints`
+    /// (so the system fallback is the only place they can resolve), reading
+    /// from the fixture's database, with `handle` installed as its index.
+    fn fallback_manager(
+        fixture: &FallbackFixture,
+        handle: FallbackIndexHandle,
+        codepoints: &[char],
+    ) -> FontManager {
+        let mut fm = default_manager();
+        fm.replace_font_database_for_bench(fixture.db.clone());
+        fm.set_fallback_index(handle);
+        for &c in codepoints {
+            assert!(!fm.primary.regular.has_glyph(c), "primary covers {c:?}");
+            assert!(
+                !fm.emoji_face.as_ref().is_some_and(|e| e.has_glyph(c)),
+                "emoji face covers {c:?}"
+            );
+        }
+        FACE_FILE_READS.with(|reads| reads.set(0));
+        fm
+    }
+
+    fn ready_handle(fixture: &FallbackFixture) -> FallbackIndexHandle {
+        FallbackIndexHandle::ready(super::super::font_fallback_index::FallbackIndex::build(
+            &fixture.db,
+        ))
+    }
+
+    #[test]
+    fn ready_index_reads_no_file_for_an_uncovered_codepoint() {
+        let fixture = fallback_fixture();
+        let mut fm = fallback_manager(&fixture, ready_handle(&fixture), &['\u{FFFFF}']);
+
+        assert_eq!(fm.try_system_fallback('\u{FFFFF}'), None);
+
+        assert_eq!(face_file_reads(), 0, "an index miss must not open a font");
+        assert_eq!(fm.system_fallback_cache.get(&'\u{FFFFF}'), Some(&None));
+        assert!(fm.system_faces.is_empty());
+    }
+
+    #[test]
+    fn ready_index_loads_exactly_the_one_covering_face() {
+        let fixture = fallback_fixture();
+        let [first, second] = thai_codepoints();
+        let mut fm = fallback_manager(&fixture, ready_handle(&fixture), &[first, second]);
+
+        let (face_id, gid) = fm.try_system_fallback(first).expect("Thai face covers it");
+        assert_eq!(face_id, FaceId::System(0));
+        assert_ne!(gid, 0);
+        assert_eq!(
+            face_file_reads(),
+            1,
+            "only the covering file is read, not the Hebrew face before it"
+        );
+        let locator = fm.system_faces[0].locator.as_ref().expect("locator kept");
+        assert_eq!(&*locator.path, fixture.thai.as_path());
+        assert_eq!(locator.index, 0);
+
+        let (second_id, _) = fm.try_system_fallback(second).expect("same face covers it");
+        assert_eq!(second_id, FaceId::System(0));
+        assert_eq!(face_file_reads(), 1, "a loaded face is reused, not re-read");
+        assert_eq!(fm.system_faces.len(), 1);
+    }
+
+    #[test]
+    fn unreadable_indexed_face_is_a_cached_miss_and_never_falls_back_to_the_walk() {
+        let fixture = fallback_fixture();
+        let [thai_cp, _] = thai_codepoints();
+        let mut fm = fallback_manager(&fixture, ready_handle(&fixture), &[thai_cp]);
+        std::fs::remove_file(&fixture.thai).unwrap();
+
+        assert_eq!(fm.try_system_fallback(thai_cp), None);
+
+        assert_eq!(
+            face_file_reads(),
+            1,
+            "only the indexed file is tried; the walk would also open the Hebrew face"
+        );
+        assert_eq!(fm.system_fallback_cache.get(&thai_cp), Some(&None));
+        assert!(fm.system_faces.is_empty());
+    }
+
+    #[test]
+    fn without_an_index_the_walk_finds_the_face_and_records_its_locator() {
+        let fixture = fallback_fixture();
+        let [thai_cp, _] = thai_codepoints();
+        let mut fm = fallback_manager(&fixture, FallbackIndexHandle::empty(), &[thai_cp]);
+
+        let (face_id, gid) = fm.try_system_fallback(thai_cp).expect("walk finds Thai");
+        assert_eq!(face_id, FaceId::System(0));
+        assert_ne!(gid, 0);
+        assert_eq!(face_file_reads(), 2, "the walk opens Hebrew, then Thai");
+        let locator = fm.system_faces[0].locator.as_ref().expect("locator kept");
+        assert_eq!(&*locator.path, fixture.thai.as_path());
+        assert_eq!(locator.index, 0);
+
+        FACE_FILE_READS.with(|reads| reads.set(0));
+        assert_eq!(fm.try_system_fallback('\u{FFFFF}'), None);
+        assert_eq!(
+            face_file_reads(),
+            2,
+            "the walk re-reads every file-backed face, loaded or not"
+        );
+    }
+
+    #[test]
+    fn indexed_face_that_is_already_loaded_is_not_read_again() {
+        let fixture = fallback_fixture();
+        let [thai_cp, _] = thai_codepoints();
+        let mut fm = fallback_manager(&fixture, ready_handle(&fixture), &[thai_cp]);
+        // A face already loaded for the Thai file whose bytes do not map the
+        // codepoint, as if the file had been replaced since it was loaded.
+        let stale = LoadedFace::from_static(CASKAYDIA_REGULAR).unwrap();
+        fm.system_faces.push(SystemFace {
+            face: stale,
+            locator: Some(FaceLocator {
+                path: Arc::from(fixture.thai.as_path()),
+                index: 0,
+            }),
+        });
+
+        assert_eq!(fm.try_system_fallback(thai_cp), None);
+        assert_eq!(face_file_reads(), 0, "the loaded face must not be re-read");
+        assert_eq!(fm.system_faces.len(), 1);
+    }
+
+    #[test]
+    fn walk_then_index_agree_on_the_face_and_a_loaded_face_is_reused() {
+        let fixture = fallback_fixture();
+        let [first, second] = thai_codepoints();
+        let mut fm = fallback_manager(&fixture, FallbackIndexHandle::empty(), &[first, second]);
+
+        fm.try_system_fallback(first).expect("the walk finds Thai");
+        let walked = fm.system_faces[0].locator.clone().expect("locator kept");
+
+        // The index finishes building mid-session.
+        let handle = ready_handle(&fixture);
+        let index = handle.get().expect("ready handle holds an index");
+        fm.set_fallback_index(handle);
+        assert_eq!(
+            index.lookup(first),
+            Some(&walked),
+            "the walk and the index must name the same face"
+        );
+
+        FACE_FILE_READS.with(|reads| reads.set(0));
+        let (face_id, _) = fm
+            .try_system_fallback(second)
+            .expect("the Thai face covers it");
+        assert_eq!(face_id, FaceId::System(0));
+        assert_eq!(face_file_reads(), 0, "the face the walk loaded is reused");
+        assert_eq!(fm.system_faces.len(), 1);
+    }
+
+    #[test]
+    fn the_walk_also_considers_faces_the_database_holds_a_mapping_of() {
+        let dir = tempfile::tempdir().unwrap();
+        let thai = dir.path().join("thai.ttf");
+        std::fs::write(&thai, THAI).unwrap();
+        let mut db = Database::new();
+        db.load_font_source(fontdb::Source::SharedFile(
+            thai.clone(),
+            Arc::new(THAI.to_vec()),
+        ));
+        let [thai_cp, _] = thai_codepoints();
+        let mut fm = default_manager();
+        fm.replace_font_database_for_bench(db);
+        fm.set_fallback_index(FallbackIndexHandle::empty());
+
+        let (face_id, gid) = fm.try_system_fallback(thai_cp).expect("walk finds Thai");
+        assert_eq!(face_id, FaceId::System(0));
+        assert_ne!(gid, 0);
+        let locator = fm.system_faces[0].locator.as_ref().expect("locator kept");
+        assert_eq!(&*locator.path, thai.as_path());
+    }
+
+    #[test]
+    fn system_fallback_cache_is_cleared_at_its_cap_and_keeps_system_faces() {
+        let fixture = fallback_fixture();
+        let [thai_cp, _] = thai_codepoints();
+        let mut fm = fallback_manager(&fixture, ready_handle(&fixture), &[thai_cp]);
+        fm.try_system_fallback(thai_cp)
+            .expect("Thai face covers it");
+        assert_eq!(fm.system_faces.len(), 1);
+
+        // Distinct codepoints from CJK Extension B, which neither face maps.
+        let uncovered = |n: u32| char::from_u32(0x2_0000 + n).unwrap();
+        for n in 0..u32::try_from(SYSTEM_FALLBACK_CACHE_CAP - 1).unwrap() {
+            assert_eq!(fm.try_system_fallback(uncovered(n)), None);
+        }
+        assert_eq!(fm.system_fallback_cache.len(), SYSTEM_FALLBACK_CACHE_CAP);
+
+        let overflow = uncovered(u32::try_from(SYSTEM_FALLBACK_CACHE_CAP).unwrap());
+        assert_eq!(fm.try_system_fallback(overflow), None);
+        assert_eq!(
+            fm.system_fallback_cache.len(),
+            1,
+            "the full cache is cleared, then holds only the new entry"
+        );
+        assert_eq!(fm.system_faces.len(), 1, "discovered faces must be kept");
+
+        // The face a cleared entry named is found again without a new read.
+        let reads = face_file_reads();
+        assert_eq!(
+            fm.try_system_fallback(thai_cp).map(|(id, _)| id),
+            Some(FaceId::System(0))
+        );
+        assert_eq!(face_file_reads(), reads);
     }
 
     // --- Test 15: swash FontRef creation ---

@@ -1166,13 +1166,7 @@ impl freminal_windowing::App for FreminalGui {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .wake_window_on_retire(Arc::clone(&repaint_handle));
 
-            let terminal_widget =
-                FreminalTerminalWidget::new(ctx, &self.config).unwrap_or_else(|e| {
-                    tracing::error!(
-                        "fatal: failed to initialise terminal widget (font manager): {e}"
-                    );
-                    std::process::exit(1);
-                });
+            let terminal_widget = self.new_terminal_widget_or_exit(ctx);
             let (cell_w, cell_h) = terminal_widget.cell_size();
             let initial_size =
                 Self::compute_initial_size(inner_size.0, inner_size.1, cell_w, cell_h);
@@ -4914,6 +4908,21 @@ impl freminal_windowing::App for FreminalGui {
 }
 
 impl FreminalGui {
+    /// Build a terminal widget for a new window, sharing the app's font
+    /// fallback index. A widget that cannot load its bundled fonts means the
+    /// build is broken, so this logs and exits instead of returning an error.
+    pub(super) fn new_terminal_widget_or_exit(
+        &self,
+        ctx: &egui::Context,
+    ) -> FreminalTerminalWidget {
+        FreminalTerminalWidget::new(ctx, &self.config, self.fallback_index.clone()).unwrap_or_else(
+            |e| {
+                tracing::error!("fatal: failed to initialise terminal widget (font manager): {e}");
+                std::process::exit(1);
+            },
+        )
+    }
+
     /// Raise the toast a copy outcome calls for, centered on the copy's pane
     /// (the toast layout falls back to the window when that pane is not on
     /// screen). Every copy outcome of a frame goes through here, so a failure
@@ -5281,10 +5290,7 @@ impl FreminalGui {
             &self.gui_theme,
         );
 
-        let terminal_widget = FreminalTerminalWidget::new(ctx, &self.config).unwrap_or_else(|e| {
-            tracing::error!("fatal: failed to initialise terminal widget (font manager): {e}");
-            std::process::exit(1);
-        });
+        let terminal_widget = self.new_terminal_widget_or_exit(ctx);
         let (cell_w, cell_h) = terminal_widget.cell_size();
         let initial_size = Self::compute_initial_size(inner_size.0, inner_size.1, cell_w, cell_h);
 

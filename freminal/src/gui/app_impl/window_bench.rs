@@ -255,7 +255,12 @@ impl WindowFixture {
     pub fn new(shape: WindowShape) -> Option<Self> {
         let config = Config::default();
         let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
-        let widget = FreminalTerminalWidget::new(&egui::Context::default(), &config).ok()?;
+        let widget = FreminalTerminalWidget::new(
+            &egui::Context::default(),
+            &config,
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .ok()?;
 
         let mut ids = PaneIdGenerator::new(0);
         let first_pane = ids.next_id();

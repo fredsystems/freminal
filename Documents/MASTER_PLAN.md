@@ -258,7 +258,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 161 | PRIMARY Selection                           | `PLAN_VERSION_130_2.md` (Task 161)            | Planned     | Task 160                      |
 | 162 | Full-Redraw Shaping Cost                    | `PLAN_VERSION_130_2.md` (Task 162)            | Planned     | Task 156                      |
 | 163 | Output-Flood CPU Against Peers              | `PLAN_VERSION_130_2.md` (Task 163)            | Planned     | Task 156                      |
-| 164 | System Fallback Coverage Index              | `PLAN_VERSION_130_2.md` (Task 164)            | Planned     | None                          |
+| 164 | System Fallback Coverage Index              | `PLAN_VERSION_130_2.md` (Task 164)            | Complete    | None                          |
 | 165 | Fuzzing Review: Time, Load, Coverage        | `PLAN_VERSION_130_2.md` (Task 165)            | Planned     | None                          |
 | 166 | Full Present After a Font Change            | `PLAN_VERSION_130_2.md` (Task 166)            | Planned     | Task 164                      |
 | 167 | Font-Change Stall: Chrome Font Reuse        | `PLAN_VERSION_130_2.md` (Task 167)            | Planned     | Task 164                      |
@@ -896,6 +896,7 @@ Update this section as tasks complete:
 | 157  | 2026-12-07 | 2026-12-07 | 157.1-157.5, C1-C3, review R1-R15; Hyprland check passed; merged to v0.13.1        |
 | 159  | 2026-12-08 | 2026-12-08 | 159.1-159.8, C1-C5 (C5 to release seq.); 136.C16, 158.C7/C9, 137.C18; in v0.13.1   |
 | 156  | 2026-12-07 | 2026-12-10 | 156.1-156.20, C1-C22 (C8 to 161, C11/C17 to 162, C16 to 163); in v0.13.1           |
+| 164  | 2026-12-10 | 2026-12-11 | 164.1-164.6, C1-C5 (C4 to 166, C5 to 167); merged into v0.13.2-protocols           |
 
 ---
 

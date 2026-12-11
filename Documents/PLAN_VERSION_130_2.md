@@ -1255,6 +1255,10 @@ becomes a `163.CN` entry.
 
 ## Task 164 — System fallback coverage index (v0.13.2)
 
+**Status: done (2026-12-11).** Subtasks 164.1–164.6 are complete. 164.C1–C3 are closed;
+164.C4 and 164.C5 are scheduled as Tasks 166 and 167. Merging into the integration branch is
+the orchestrator's step.
+
 **Goal.** Finding the system font that covers a character missing from the primary, bundled
 and emoji faces never reads every installed font file. Added on 2026-12-10 from the
 font-zoom stall found before the v0.13.1 tag.
@@ -1344,6 +1348,8 @@ font-zoom stall found before the v0.13.1 tag.
   - an uncovered codepoint (U+FFFFF) returns `None`;
   - a corrupt file is skipped;
   - empty databases.
+- **Done (2026-12-10):** `font_fallback_index.rs` with 14 tests. Faces whose charmap is
+  empty are skipped as well, because a truncated file can parse yet map nothing. See 164.C1.
 
 ### 164.2 — `FallbackIndexHandle`: background build, shared per process
 
@@ -1361,6 +1367,9 @@ font-zoom stall found before the v0.13.1 tag.
     the walk.
 - **Tests:** an empty handle stays empty, a ready handle returns the index, and a build
   through a test database publishes once.
+- **Done (2026-12-10):** the handle and its three tests. Wiring it into app start-up and the
+  widget moved to the 164.3 commit, because `FontManager::set_fallback_index` is part of
+  164.3 and a stored handle nobody reads would be dead code.
 
 ### 164.3 — Use the index in `try_system_fallback`; bound the cache
 
@@ -1385,6 +1394,14 @@ font-zoom stall found before the v0.13.1 tag.
   - without an index, the behaviour matches today's;
   - the cap clears;
   - the #608 tests stay green.
+- **Done (2026-12-10):** 6 tests, and the app wiring deferred from 164.2.
+  - The handle lives in `StartupState`, which is the `FreminalGui` constructor's
+    production-only source. `load` spawns the build; `Default` leaves it empty for tests.
+  - The handle reaches `FontManager` through a new parameter on
+    `FreminalTerminalWidget::new`.
+  - A new helper, `new_terminal_widget_or_exit`, avoids a `too_many_lines` allow.
+  - A failed read of the winning face is cached as a miss; the walk never runs once the
+    index is ready.
 
 ### 164.4 — Benchmark and before/after (quiet slot)
 
@@ -1396,7 +1413,9 @@ font-zoom stall found before the v0.13.1 tag.
     - `fallback_index/build/200_faces`;
     - `fallback_index/lookup/{hit,miss}`;
     - `fallback_lookup/uncovered/{walk,index}`, which is `try_system_fallback` for a new
-      uncovered codepoint on a fresh cache, with an empty versus a ready handle.
+      uncovered codepoint on a fresh cache, with an empty versus a ready handle. (As built,
+      both rows time `FontManager::resolve_glyph`, so they also include the
+      primary, bundled and emoji checks, which cost the same in both rows.)
   - Take the "before" figure from the `walk` row on the same fixture, in the same quiet
     session, and record the CPU settings (R6).
   - Also record, once, the real system index's build time and face count on this laptop,
@@ -1405,6 +1424,41 @@ font-zoom stall found before the v0.13.1 tag.
   - `index` must be at least 100× faster than `walk`;
   - if the real build exceeds 2 s on this laptop, stop for the maintainer (the `read-fonts`
     question).
+- **Ruling (2026-12-10):** the `walk` row reaches the fixture through
+  `#[doc(hidden)] pub FontManager::replace_font_database_for_bench`, as `window_bench`
+  and `dirty_bench` do. It is never called from production code.
+- **Code done (2026-12-10):** the five rows build, and the single-execution `-- --test` smoke
+  passes.
+  - The `fallback_lookup` rows use plane 16 PUA codepoints. CaskaydiaCove maps plane 15,
+    from U+F0001.
+  - They clear the caches through a scale-change `rebuild` before each run of at most
+    4000 resolutions.
+  - Still open: the quiet-slot before/after capture and the real system build time.
+- **Capture (2026-12-10 16:09):**
+  - *Machine (R6):* on battery, `power-saver` profile (`low-power`), governor
+    `powersave`, EPP `power`, a 2.0 GHz frequency cap. Criterion data is saved as
+    `after_164` in this worktree.
+
+    | Row                                     | Time      |
+    | --------------------------------------- | --------- |
+    | `fallback_index/build/200_faces`        | 1.4996 ms |
+    | `fallback_index/lookup/hit`             | 12.190 ns |
+    | `fallback_index/lookup/miss`            | 528.28 ns |
+    | `fallback_lookup/uncovered/walk` (old)  | 5.1624 ms |
+    | `fallback_lookup/uncovered/index` (new) | 832.21 ns |
+
+  - *Gate:* `index` is about 6,200× faster than `walk`, well past the 100× gate. **Passed.**
+  - *Shaping regression gate:* the `render_loop_bench` shaping groups were run in two
+    interleaved passes. The base was the `task-162` tree at `48dce4a8`, which is
+    integration plus a bench-only commit; the head was this branch.
+    - 11 of 12 rows passed or improved.
+    - `shaping_ligatures/shape_visible_partial_dirty_200x50` was flagged: +8.58%
+      (p = 0.08, not significant) in pass 1 and +16.69% (significant) in pass 2.
+    - The same base binary read 39.17, 37.57 and 48.35 µs across three runs, so the flag
+      may be noise. See 164.C2.
+  - *Real system index build time and face count:* deferred to 164.5. They come from the
+    `info` log of a real app start, which opens a window and needs the maintainer's
+    go-ahead. The 2 s `read-fonts` stop and 164.C1 are decided then.
 
 ### 164.5 — End-to-end check (needs go-ahead)
 
@@ -1416,11 +1470,204 @@ font-zoom stall found before the v0.13.1 tag.
     clear.
 - **Deliverable:** the first-use frame times, and the zoom frame times, against the
   540–824 ms recorded before v0.13.1.
+- **Done (2026-12-11, about 13:45 MST):**
+  - *Machine:* on AC, `power-saver`, 2.0 GHz cap.
+  - *Builds:* the frame-times builds of `7e7e61bd` (before) and `b326a969` (after).
+  - *Artifacts:* `/tmp/opencode/desktop-1/w164.5-{before,after}-*`, from the runbook
+    `RUNBOOK.md` and the analyser `analyze-164.5.py`.
+
+  | Step                           | Before slowest frame          | After slowest frame          |
+  | ------------------------------ | ----------------------------- | ---------------------------- |
+  | First use of U+13000           | 115.7 ms (shaping 108.4)      | 8.8 ms (shaping 0.6)         |
+  | Screen of Nerd icons and CJK   | 147.7 ms (shaping 142.0)      | 42.8 ms (shaping 36.7)       |
+  | Each settings Apply or preview | 223–236 ms (shaping 0.2)      | 222–238 ms (shaping 0.2)     |
+
+  - The Apply and preview frames are spent in `egui_other`, not shaping, and they are the
+    same in both builds. They are outside Task 164's code path; see 164.C5.
+  - *Real system index:* built in 438.6 ms over 4770 faces, under the 2 s stop, so the
+    `read-fonts` question does not arise.
+  - *Maintainer's observations:*
+    - In the after build, new text in the grid did not show until he moved the pointer
+      over the grid (164.C4).
+    - Both builds resize the text twice, once for the preview and once on Apply (164.C5).
 
 ### 164.6 — Review
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `164.CN` entry.
+
+- **Done (2026-12-11):** the reviewer found nothing blocking; it reported 2 should-fix and
+  6 nits.
+  - **R1, fixed:** a test checks that two windows' font managers share the one app index.
+    The test fixture now builds widgets through the production helper.
+  - **R2, fixed:** a test checks that a face loaded by the walk and the index name the
+    same locator, and that the face is reused with no file read.
+  - **R3, fixed:** the walk accepts `SharedFile` sources, as the index does; there is a
+    test for it.
+  - **R4, fixed:** the reference lookup in the index test parses each face once.
+  - **R5, fixed:** one database seam; the test-only setter is gone.
+  - **R6, fixed:** the bench builds the ready index once.
+  - **R7, fixed:** the plan's row wording now says the rows time `resolve_glyph`; the
+    markdown lint passes.
+  - **R8:** became 164.C3 and was fixed.
+  - 164.5 ran afterwards; its findings are 164.C4 and 164.C5.
+
+### Cleanup entries
+
+- **164.C1 — Index build cost on a malformed format-12 `cmap`.**
+  - *Surface:* review of 164.1. `FallbackIndex::build` uses swash's `Charmap::enumerate`,
+    which walks every codepoint of each format-12 group, `start..=end`. Codepoints above
+    U+10FFFF are dropped, but they are still iterated.
+  - *Impact:* a malformed installed font with a group spanning up to 2^32 codepoints makes
+    the background build take a very long time. It never blocks the GUI, because lookups
+    use the walk until the index is ready. Only installed system fonts are indexed, never
+    bytes from terminal output.
+  - *Fix and approach:* clamp each group to U+10FFFF before iterating. That needs either
+    our own format-12 group reader or `read-fonts`, which is the same question the 164.4
+    build-time gate raises.
+  - *Verification:* a synthetic font with an oversized group builds in bounded time.
+  - *Scheduling:* decided together with the 164.4 build-time gate (the `read-fonts`
+    question goes to the maintainer there). Until then, record the measured build time.
+  - **Closed (2026-12-11):** the real build took 438.6 ms over 4770 faces, about 92 µs per
+    face on average.
+    - The `info` log has no per-face timings, but one pathological format-12 group would add
+      seconds, and the total rules that out on this machine.
+    - The residual risk is a single malformed font installed later. It costs only
+      background-thread time; until the index is ready, lookups use the walk.
+    - That risk is accepted; reopen the entry if a slow build is ever reported.
+- **164.C2 — `partial_dirty_200x50` gate flag.**
+  - *Surface:* the 164.4 quiet slot (2026-12-10). In pass 2,
+    `shaping_ligatures/shape_visible_partial_dirty_200x50` read +16.69% (significant); in
+    pass 1 it read +8.58% (p = 0.08). The same base binary read 39.17, 37.57 and
+    48.35 µs across three runs.
+  - *Impact:* none known.
+    - The timed routine reshapes one edited ASCII row. The Task 164 code it can reach is
+      the one-line `SystemFace` indirection in `loaded_face`.
+    - `try_system_fallback` runs only in the untimed setup: there, `FontManager::new` has an
+      empty handle, so the walk runs exactly as on base.
+    - A layout shift from the new `FontManager` field is the only other candidate.
+  - *Approach:* decide whether the flag is noise or real by two checks.
+    1. **Instruction counts**, which are insensitive to contention. `perf stat` over a
+       whole Criterion process cannot isolate this row, because its per-batch setup
+       (`FontManager::new` plus a full-screen priming shape) dwarfs the timed routine.
+       Use a scratch probe outside the repository instead:
+       - Copy each tree with `git archive` into `/tmp/opencode/c2/{base,head}`: base is
+         `48dce4a8`, head is the branch tip. The base copy and its bench build
+         (`/tmp/opencode/c2/base-target`) already exist.
+       - In each copy, gate `main` of `render_loop_bench.rs` on an environment variable
+         `C2_PROBE=<K>,<0|1>`. With it set, run the row's setup K times; when the flag is
+         `1`, also run its routine once after each setup.
+       - Run each mode five times:
+         `perf stat -x, -e instructions:u -r 5 env C2_PROBE=200,0 <binary>` and the same
+         with `C2_PROBE=200,1`.
+       - Per-routine instructions = (mode `1` - mode `0`) / 200, for base and head.
+    2. **Alternated timing** (in a quiet slot). The binaries are the two probe builds,
+       which are full `render_loop_bench` binaries made with the same toolchain and
+       target directory. Without `C2_PROBE` set they run Criterion as usual.
+       - Base: `/tmp/opencode/c2/probe-base` (sha256 `8b0725cb...bec930`).
+       - Head: `/tmp/opencode/c2/probe-head` (sha256 `ca43950c...e7f7c7`).
+       - Run:
+         `for i in 1 2 3 4 5; do for t in base head; do CRITERION_HOME=/tmp/opencode/c2/crit-$t-$i /tmp/opencode/c2/probe-$t --bench 'shaping_ligatures/shape_visible_partial_dirty_200x50$' --measurement-time 10 --sample-size 50; done; done`
+       - Base and head alternate, ten runs in total. Compare the medians.
+  - *Verdict rule:* if instructions differ by under 1% and the alternated medians overlap,
+    it is noise and the entry closes. Otherwise it is real: attribute it (`perf record` on
+    the probe) and report to the orchestrator. Do not fix it without the orchestrator's
+    decision.
+  - *Instruction counts (2026-12-11), done:*
+    - `perf stat -e instructions:u`, K = 200, two rounds (`-r 5`, then `-r 10`).
+    - The scratch sources are in `/tmp/opencode/c2/{base,head}` and the probe main in
+      `/tmp/opencode/c2/probe.rs`.
+    - Per routine, base then head: 367k then 282k in round 1, and 240k then 243k in
+      round 2.
+    - The whole setup-plus-routine total agrees within 0.01% in both rounds (13.770e9
+      against 13.768e9, then 13.762e9 against 13.761e9).
+    - Resolution is about ±15% per routine, because setup noise (±0.05% of 13.7e9) is
+      divided by 200. Within that, head executes no more instructions than base.
+    - *Verdict:* no instruction-count evidence of a regression. The alternated timing half
+      gives the final verdict.
+  - *Alternated timing (quiet slot 2, 2026-12-11):*
+    - *Settings:* on AC with `power-saver`. The probe sha256 sums matched those above.
+    - *Medians over five runs:* base 48.20, 45.36, 43.00, 46.63 and 45.54 µs; head 41.91,
+      56.94, 50.23, 48.24 and 47.11 µs.
+    - Head is typically +5.9%, but the ranges overlap and head is more erratic.
+  - **Closed (2026-12-11): noise, borderline.** The instruction counts show no extra work,
+    and the timing ranges overlap. The scratch directory `/tmp/opencode/c2` was deleted.
+- **164.C3 — `freminal-bench-table` does not list `font_fallback_bench`.**
+  - *Surface:* the 164.6 review.
+  - *Impact:* an agent changing system font fallback is not pointed at
+    `freminal/benches/font_fallback_bench.rs` or its rows.
+  - *Fix:* add the file and its five rows, `fallback_index/build/200_faces`,
+    `fallback_index/lookup/{hit,miss}` and `fallback_lookup/uncovered/{walk,index}`, to
+    `.opencode/skills/freminal-bench-table/SKILL.md`, under font fallback.
+  - *Verification:* `cargo xtask lint-markdown`.
+  - *Scheduling:* this branch; the orchestrator approved editing the skill file.
+  - **Fixed (2026-12-11)** in the 164.6 review-fix commit.
+- **164.C4 — Grid text not shown until the pointer moves (164.5 observation).**
+  - *Surface:* the 164.5 after run. The maintainer could not say at which step it
+    happened. The evidence comes from the frame-times logs, read only, with the main window
+    and the settings window separated by `window_id`.
+  - *Evidence 1 — output bursts:* every burst got a frame that rebuilt the terminal
+    promptly.
+    - The U+13000 frame came 14 ms after its marker, and the icons/CJK frame 50 ms after.
+    - The main-window frames that followed until the next burst have `vertex_us = 0`: the
+      snapshot did not change, so no output arrived after the drawn frame.
+    - So there is no lost PTY wake for the output steps.
+  - *Evidence 2 — font changes:*
+    - Every font change (preview or Apply) is drawn by a 222–238 ms main-window frame with
+      `present = "partial"` that rebuilds every instance (`vertex_us` about 5 ms).
+    - A second `partial` frame follows 5 ms later.
+    - Then, 1–3 s later, comes a `present = "full"` frame with no content change
+      (`vertex_us` about 40 µs, `shaping_us` 2–3). That is the pattern of a pointer move.
+    - **The same sequence is in the before build** (frames 175–177, 207–209, 236–238,
+      261–263, 296–298).
+  - *Interpretation, not confirmed:*
+    - A frame that changes every glyph is presented as partial, and the screen is only fully
+      updated by the next full present, which a pointer move triggers.
+    - That matches "new text does not show until the pointer is over the grid".
+    - A font metrics change is a global damage trigger (`freminal-damage-model`), so a
+      partial present there is suspect.
+    - The logs record only partial or full, not the present region, so whether the region
+      left rows stale is unproven.
+  - *Task 164's paths:* none of them touches repaint or damage.
+    - `FallbackIndexHandle` publishes once, before the first frame (log 20:47:42.279; first
+      frame 42.329).
+    - `try_system_fallback` returns glyph choices only.
+    - `new_terminal_widget_or_exit` and `StartupState` affect only construction.
+  - *Verdict:* not attributable to Task 164 on this evidence. The most likely cause is a
+    pre-existing damage or present-region gap on the font-change frame, present in both
+    builds.
+  - *Next step:* reproduce headless, if the damage or present-region decision for a
+    font-size rebuild can be driven by a test, and assert that it is `Full`. Otherwise
+    take a desktop run with damage-region logging.
+  - Do not fix without the orchestrator's decision.
+  - **Scheduled (2026-12-11, maintainer decision):** Task 166, v0.13.2.
+- **164.C5 — Font size applied twice, and a ~230 ms `egui_other` stall on each change
+  (pre-existing).**
+  - *Surface:* 164.5. Both builds resize the text twice for one change: once while the
+    size is typed (the Settings preview) and again on Apply.
+  - *The stall:* each resize costs 222–238 ms in `egui_other` with shaping at 0.2 ms, the
+    same in both builds.
+  - *Confirmed by reading code:*
+    - Each font change calls `fonts::setup_font_files` (`FreminalTerminalWidget`,
+      `apply_config_changes`, or `flush_egui_fonts_if_dirty` on the next frame).
+    - With the default `FontConfig` (`enable_emoji_fallback: true`), it runs
+      `emoji_fonts::add_emoji_fallback`. That builds a new `fontdb::Database`, calls
+      `load_system_fonts()` (4770 faces here), then `std::fs::read`s candidate files.
+    - With a user font family set, `find_system_font_by_name` does a second full
+      `load_system_fonts()`.
+    - `add_last_resort_system_fonts` reads fixed fallback files.
+    - `ctx.set_fonts` then rebuilds egui's chrome font atlas.
+    - The system scan is the likely bulk of the 230 ms. The split against `set_fonts` is
+      not measured.
+  - *Fix options:*
+    - Resolve the chrome emoji and named-font data once per process, or reuse the cached
+      `FontDefinitions` data when only the size changes. A size change does not alter
+      which faces egui needs.
+    - Separately, decide whether the preview should resize the grid at all, or only Apply
+      should.
+  - *Verification:* the Apply and preview frames fall well below 50 ms in a `--frame-times`
+    run, and the existing font tests pass.
+  - **Scheduled (2026-12-11, maintainer decision):** Task 167, v0.13.2.
 
 ---
 

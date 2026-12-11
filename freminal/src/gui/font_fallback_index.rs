@@ -1,0 +1,686 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! Codepoint coverage index over the system font database.
+//!
+//! Answering "which installed face can draw this codepoint?" by opening and
+//! parsing every face for every query is far too slow on a host with hundreds
+//! of fonts. This module parses each face's character map once, up front, and
+//! keeps only the covered codepoint ranges, so a query becomes one binary
+//! search per face over a few small arrays and never touches the filesystem.
+//!
+//! The index stores *where* a face lives (path and collection index), not the
+//! face's bytes: the caller loads the matching face lazily, only for the one
+//! face that won the lookup.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Instant;
+
+use arc_swap::ArcSwapOption;
+use conv2::ValueFrom;
+use fontdb::{Database, Source};
+
+/// Largest valid Unicode scalar value, as a `u32`.
+///
+/// A malformed `cmap` can name codepoints far above this; they can never be
+/// looked up through a `char`, so they are dropped while building.
+const MAX_CODEPOINT: u32 = 0x0010_FFFF;
+
+/// Where a face can be loaded from: the file that holds it and its index
+/// inside that file (non-zero only for font collections).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FaceLocator {
+    /// Path of the font file, shared between every face of one collection.
+    pub path: Arc<Path>,
+    /// Index of the face within the file.
+    pub index: u32,
+}
+
+/// One face and the codepoints its character map covers.
+#[derive(Debug)]
+struct IndexedFace {
+    locator: FaceLocator,
+    /// Inclusive `(start, end)` codepoint ranges. Sorted by `start`,
+    /// non-overlapping and never adjacent, so the list is already coalesced
+    /// and a binary search on it is valid.
+    ranges: Box<[(u32, u32)]>,
+}
+
+impl IndexedFace {
+    /// Whether `cp` falls inside one of this face's ranges.
+    fn covers(&self, cp: u32) -> bool {
+        // First range whose end reaches `cp`; `cp` is covered only if that
+        // range also starts at or before it.
+        let idx = self.ranges.partition_point(|&(_, end)| end < cp);
+        self.ranges.get(idx).is_some_and(|&(start, _)| start <= cp)
+    }
+}
+
+/// Accumulates codepoints into coalesced inclusive ranges.
+///
+/// `swash` enumerates a character map in table order, which is ascending for
+/// the common subtable formats but is not guaranteed to be. Consecutive
+/// codepoints are folded into a run as they arrive (so memory stays
+/// proportional to the number of runs, not the number of codepoints), and any
+/// out-of-order run is merged by [`Self::finish`].
+#[derive(Debug, Default)]
+struct RangeCollector {
+    runs: Vec<(u32, u32)>,
+    current: Option<(u32, u32)>,
+}
+
+impl RangeCollector {
+    fn push(&mut self, cp: u32) {
+        if cp > MAX_CODEPOINT {
+            return;
+        }
+        match self.current {
+            Some((start, end)) if cp == end.saturating_add(1) => {
+                self.current = Some((start, cp));
+            }
+            Some((_, end)) if cp == end => {}
+            Some(run) => {
+                self.runs.push(run);
+                self.current = Some((cp, cp));
+            }
+            None => self.current = Some((cp, cp)),
+        }
+    }
+
+    /// Sort the runs and merge any that overlap or touch.
+    fn finish(mut self) -> Box<[(u32, u32)]> {
+        if let Some(run) = self.current.take() {
+            self.runs.push(run);
+        }
+        self.runs.sort_unstable();
+
+        let mut merged: Vec<(u32, u32)> = Vec::with_capacity(self.runs.len());
+        for (start, end) in self.runs {
+            match merged.last_mut() {
+                Some((_, last_end)) if start <= last_end.saturating_add(1) => {
+                    *last_end = (*last_end).max(end);
+                }
+                _ => merged.push((start, end)),
+            }
+        }
+        merged.into_boxed_slice()
+    }
+}
+
+/// Coverage index over every file-backed face of a font database.
+///
+/// Faces are kept in the database's iteration order, and a lookup returns the
+/// first face that covers the codepoint, so the answer is the same face a
+/// linear walk over the database would have chosen.
+#[derive(Debug, Default)]
+pub struct FallbackIndex {
+    faces: Vec<IndexedFace>,
+}
+
+impl FallbackIndex {
+    /// Parse the character map of every file-backed face in `db`.
+    ///
+    /// Faces with a purely in-memory source are skipped, as are faces whose
+    /// file can no longer be read or whose data does not parse, and faces whose
+    /// character map is empty (a truncated file can parse yet map nothing).
+    /// None of these can ever win a lookup, and the unreadable ones could not
+    /// be loaded later from a [`FaceLocator`] anyway.
+    #[must_use]
+    pub fn build(db: &Database) -> Self {
+        let mut faces: Vec<IndexedFace> = Vec::new();
+        // Faces of one collection are adjacent and share a path; reuse the
+        // allocation instead of making one `Arc` per face.
+        let mut last_path: Option<Arc<Path>> = None;
+
+        for info in db.faces() {
+            let path = match &info.source {
+                Source::File(path) | Source::SharedFile(path, _) => path,
+                Source::Binary(_) => continue,
+            };
+            let face_index = info.index;
+
+            let ranges = db
+                .with_face_data(info.id, |data, index| {
+                    let font = swash::FontRef::from_index(data, usize_from_u32(index))?;
+                    let mut collector = RangeCollector::default();
+                    font.charmap().enumerate(|cp, glyph| {
+                        // Glyph 0 is `.notdef`: the codepoint is not covered.
+                        if glyph != 0 {
+                            collector.push(cp);
+                        }
+                    });
+                    Some(collector.finish())
+                })
+                .flatten();
+
+            let Some(ranges) = ranges.filter(|r| !r.is_empty()) else {
+                tracing::debug!(face_index, "skipping font face that could not be indexed");
+                continue;
+            };
+
+            let shared_path = match &last_path {
+                Some(existing) if **existing == **path => Arc::clone(existing),
+                _ => Arc::from(path.as_path()),
+            };
+            last_path = Some(Arc::clone(&shared_path));
+
+            faces.push(IndexedFace {
+                locator: FaceLocator {
+                    path: shared_path,
+                    index: face_index,
+                },
+                ranges,
+            });
+        }
+
+        Self { faces }
+    }
+
+    /// The first face, in database order, whose character map covers `c`.
+    #[must_use]
+    pub fn lookup(&self, c: char) -> Option<&FaceLocator> {
+        let cp = u32::from(c);
+        self.faces
+            .iter()
+            .find(|face| face.covers(cp))
+            .map(|face| &face.locator)
+    }
+
+    /// Number of faces that were successfully indexed.
+    #[must_use]
+    pub const fn face_count(&self) -> usize {
+        self.faces.len()
+    }
+}
+
+/// Shared, lock-free access to a [`FallbackIndex`] that is built in the
+/// background.
+///
+/// Scanning every installed font's character map takes long enough that doing
+/// it on start-up would delay the first window, so it runs on its own thread
+/// and publishes the finished index with a single atomic store. Until then
+/// [`Self::get`] returns `None` and callers keep using their on-demand walk;
+/// readers never block and never see a partially built index.
+///
+/// The index lives only in memory for the life of the process and is never
+/// written to disk, so there is no cache to invalidate: a font installed
+/// while freminal is running is picked up the next time it starts. The build
+/// thread scans its own font database and shares nothing with any window's.
+#[derive(Debug, Clone)]
+pub struct FallbackIndexHandle {
+    slot: Arc<ArcSwapOption<FallbackIndex>>,
+}
+
+impl Default for FallbackIndexHandle {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl FallbackIndexHandle {
+    /// A handle that never becomes ready. For tests and benchmarks that need
+    /// the "index not built yet" behaviour without a background thread.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            slot: Arc::new(ArcSwapOption::empty()),
+        }
+    }
+
+    /// A handle that is already ready with `index`. For tests and benchmarks
+    /// that need a populated index without scanning the system fonts.
+    #[must_use]
+    pub fn ready(index: FallbackIndex) -> Self {
+        Self {
+            slot: Arc::new(ArcSwapOption::from_pointee(index)),
+        }
+    }
+
+    /// Start building an index of the system fonts on a background thread
+    /// and return the handle it will publish into.
+    ///
+    /// If the thread cannot be spawned the failure is logged and the handle
+    /// simply stays empty, which leaves callers on their on-demand walk.
+    #[must_use]
+    pub fn spawn_system_build() -> Self {
+        // The join handle is dropped on purpose: the thread is detached and
+        // reports its result only through the handle's slot.
+        let (handle, _detached) = Self::spawn_build_with(|| {
+            let mut db = Database::new();
+            db.load_system_fonts();
+            db
+        });
+        handle
+    }
+
+    /// Start a build whose font database comes from `load`, which runs on
+    /// the new thread. Returns the handle and the thread's join handle
+    /// (`None` if the thread could not be spawned) so a test can wait for
+    /// completion deterministically.
+    fn spawn_build_with(
+        load: impl FnOnce() -> Database + Send + 'static,
+    ) -> (Self, Option<JoinHandle<()>>) {
+        let handle = Self::empty();
+        let slot = Arc::clone(&handle.slot);
+
+        let spawned = std::thread::Builder::new()
+            .name("freminal-font-index".to_owned())
+            .spawn(move || {
+                let started = Instant::now();
+                let index = FallbackIndex::build(&load());
+                let faces = index.face_count();
+                slot.store(Some(Arc::new(index)));
+                tracing::info!(elapsed = ?started.elapsed(), faces, "built font fallback index");
+            });
+
+        match spawned {
+            Ok(join) => (handle, Some(join)),
+            Err(error) => {
+                tracing::warn!(%error, "could not start the font fallback index thread");
+                (handle, None)
+            }
+        }
+    }
+
+    /// The published index, or `None` while it is still being built (or if
+    /// it never will be).
+    #[must_use]
+    pub fn get(&self) -> Option<Arc<FallbackIndex>> {
+        self.slot.load_full()
+    }
+}
+
+/// Widen a `u32` face index to the `usize` swash expects.
+///
+/// Saturates rather than failing: an index too large for `usize` cannot name a
+/// real face, and `swash` rejects it the same way it rejects any other
+/// out-of-range index.
+fn usize_from_u32(index: u32) -> usize {
+    usize::value_from(index).unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    static CASKAYDIA: &[u8] = include_bytes!("../../../res/CaskaydiaCoveNerdFont-Regular.ttf");
+    static EMOJI: &[u8] = include_bytes!("../../../res/NotoColorEmoji.ttf");
+    static THAI: &[u8] =
+        include_bytes!("../../tests/data/fonts/NotoSansThai/NotoSansThai-Subset.ttf");
+    static DEVANAGARI: &[u8] =
+        include_bytes!("../../tests/data/fonts/NotoSansDevanagari/NotoSansDevanagari-Subset.ttf");
+    static HEBREW: &[u8] =
+        include_bytes!("../../tests/data/fonts/NotoSansHebrew/NotoSansHebrew-Subset.ttf");
+
+    /// Write each `(file name, bytes)` into a fresh temp directory and load
+    /// the files into a database in the given order, so every face has a
+    /// real `File`/`SharedFile` source and the mmap path of `with_face_data`
+    /// is exercised.
+    fn database_from_files(files: &[(&str, &[u8])]) -> (tempfile::TempDir, Database, Vec<PathBuf>) {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let mut db = Database::new();
+        let mut paths = Vec::new();
+        for (name, bytes) in files {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).expect("write font file");
+            db.load_font_file(&path).expect("load font file");
+            paths.push(path);
+        }
+        (dir, db, paths)
+    }
+
+    /// One face's file bytes, read once so the reference check does not touch
+    /// the filesystem per codepoint.
+    struct ReferenceFace {
+        path: PathBuf,
+        index: u32,
+        bytes: Vec<u8>,
+    }
+
+    /// Read every file-backed face of `db`, in database order.
+    fn read_reference_faces(db: &Database) -> Vec<ReferenceFace> {
+        db.faces()
+            .filter_map(|info| {
+                let (Source::File(path) | Source::SharedFile(path, _)) = &info.source else {
+                    return None;
+                };
+                // A face whose file is gone keeps its place with no bytes, so
+                // it is parsed as "covers nothing", as the index treats it.
+                let bytes = db
+                    .with_face_data(info.id, |data, _| data.to_vec())
+                    .unwrap_or_default();
+                Some(ReferenceFace {
+                    path: path.clone(),
+                    index: info.index,
+                    bytes,
+                })
+            })
+            .collect()
+    }
+
+    /// Each face's parsed character map, in database order; `None` for a face
+    /// that does not parse.
+    fn reference_charmaps(
+        faces: &[ReferenceFace],
+    ) -> Vec<(&ReferenceFace, Option<swash::Charmap<'_>>)> {
+        faces
+            .iter()
+            .map(|face| {
+                let charmap = swash::FontRef::from_index(&face.bytes, usize_from_u32(face.index))
+                    .map(|font| font.charmap());
+                (face, charmap)
+            })
+            .collect()
+    }
+
+    /// Reference answer: the same `charmap().map(c) != 0` check the on-demand
+    /// walk uses, applied to each parsed face in database order.
+    fn reference_lookup(
+        charmaps: &[(&ReferenceFace, Option<swash::Charmap<'_>>)],
+        c: char,
+    ) -> Option<(PathBuf, u32)> {
+        charmaps
+            .iter()
+            .find(|(_, charmap)| charmap.is_some_and(|m| m.map(c) != 0))
+            .map(|(face, _)| (face.path.clone(), face.index))
+    }
+
+    fn locate(index: &FallbackIndex, c: char) -> Option<(PathBuf, u32)> {
+        index
+            .lookup(c)
+            .map(|loc| (loc.path.to_path_buf(), loc.index))
+    }
+
+    #[test]
+    fn empty_database_has_no_faces_and_no_hits() {
+        let index = FallbackIndex::build(&Database::new());
+        assert_eq!(index.face_count(), 0);
+        assert_eq!(index.lookup('A'), None);
+        assert_eq!(index.lookup('\u{10FFFF}'), None);
+    }
+
+    #[test]
+    fn in_memory_faces_are_not_indexed() {
+        let mut db = Database::new();
+        db.load_font_data(THAI.to_vec());
+        assert!(!db.is_empty(), "the font must have loaded");
+        let index = FallbackIndex::build(&db);
+        assert_eq!(index.face_count(), 0);
+        assert_eq!(index.lookup('\u{0E01}'), None);
+    }
+
+    #[test]
+    fn ranges_are_sorted_disjoint_and_coalesced() {
+        let (_dir, db, _paths) = database_from_files(&[
+            ("caskaydia.ttf", CASKAYDIA),
+            ("thai.ttf", THAI),
+            ("hebrew.ttf", HEBREW),
+        ]);
+        let index = FallbackIndex::build(&db);
+        assert_eq!(index.face_count(), 3);
+        for face in &index.faces {
+            assert!(!face.ranges.is_empty());
+            for &(start, end) in &*face.ranges {
+                assert!(start <= end, "inverted range {start:#x}..={end:#x}");
+            }
+            for pair in face.ranges.windows(2) {
+                let (_, prev_end) = pair[0];
+                let (next_start, _) = pair[1];
+                assert!(
+                    next_start > prev_end.saturating_add(1),
+                    "ranges {:?} and {:?} overlap or touch",
+                    pair[0],
+                    pair[1]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lookup_agrees_with_charmap_at_range_edges_and_across_planes() {
+        let (_dir, db, _paths) = database_from_files(&[
+            ("caskaydia.ttf", CASKAYDIA),
+            ("emoji.ttf", EMOJI),
+            ("thai.ttf", THAI),
+            ("devanagari.ttf", DEVANAGARI),
+            ("hebrew.ttf", HEBREW),
+        ]);
+        let index = FallbackIndex::build(&db);
+        assert_eq!(index.face_count(), 5);
+
+        // Every edge of every range, plus the codepoint on each side of it.
+        let mut sample: Vec<u32> = Vec::new();
+        for face in &index.faces {
+            for &(start, end) in &*face.ranges {
+                sample.extend([start.saturating_sub(1), start, end, end.saturating_add(1)]);
+            }
+        }
+        // And a dense sweep of the BMP and the first supplementary planes.
+        sample.extend(0..=0x1_FFFF);
+        sample.extend([0x2_0000, 0xE_0001, 0xF_FFFF, MAX_CODEPOINT]);
+
+        let reference_faces = read_reference_faces(&db);
+        let charmaps = reference_charmaps(&reference_faces);
+        let mut hits = 0_usize;
+        for cp in sample {
+            let Some(c) = char::from_u32(cp) else {
+                continue; // surrogate
+            };
+            let expected = reference_lookup(&charmaps, c);
+            assert_eq!(
+                locate(&index, c),
+                expected,
+                "lookup disagrees with charmap for U+{cp:04X}"
+            );
+            hits += usize::from(expected.is_some());
+        }
+        assert!(hits > 1000, "sample should exercise real coverage: {hits}");
+    }
+
+    #[test]
+    fn first_covering_face_in_database_order_wins() {
+        let (_dir, db, paths) =
+            database_from_files(&[("first.ttf", CASKAYDIA), ("second.ttf", CASKAYDIA)]);
+        let index = FallbackIndex::build(&db);
+        assert_eq!(index.face_count(), 2);
+
+        let hit = index.lookup('A').expect("A is covered");
+        assert_eq!(&*hit.path, paths[0].as_path());
+        assert_eq!(hit.index, 0);
+    }
+
+    #[test]
+    fn locators_for_the_same_file_compare_equal() {
+        let (_dir, db, paths) = database_from_files(&[("caskaydia.ttf", CASKAYDIA)]);
+        let a = FallbackIndex::build(&db);
+        let b = FallbackIndex::build(&db);
+        let locator = a.lookup('A').expect("A is covered");
+        assert_eq!(Some(locator), b.lookup('A'));
+        assert_eq!(&*locator.path, paths[0].as_path());
+    }
+
+    #[test]
+    fn uncovered_codepoint_is_none() {
+        let (_dir, db, _paths) = database_from_files(&[
+            ("caskaydia.ttf", CASKAYDIA),
+            ("thai.ttf", THAI),
+            ("hebrew.ttf", HEBREW),
+        ]);
+        let index = FallbackIndex::build(&db);
+        // Supplementary private use plane: no bundled font maps it.
+        assert_eq!(index.lookup('\u{FFFFF}'), None);
+        let reference_faces = read_reference_faces(&db);
+        assert_eq!(
+            reference_lookup(&reference_charmaps(&reference_faces), '\u{FFFFF}'),
+            None
+        );
+    }
+
+    /// Index three faces, damage the file behind one of them, and check the
+    /// other two are unaffected and the damaged one is gone.
+    fn assert_damaged_face_is_skipped(damage: impl FnOnce(&Path)) {
+        let (_dir, db, paths) = database_from_files(&[
+            ("caskaydia.ttf", CASKAYDIA),
+            ("thai.ttf", THAI),
+            ("hebrew.ttf", HEBREW),
+        ]);
+        let before = FallbackIndex::build(&db);
+        assert_eq!(before.face_count(), 3);
+        let victim = paths[1].as_path();
+        let probe = before
+            .faces
+            .iter()
+            .find(|f| &*f.locator.path == victim)
+            .and_then(|f| f.ranges.first())
+            .and_then(|&(start, _)| char::from_u32(start))
+            .expect("the victim face has coverage");
+        assert_eq!(
+            before.lookup(probe).map(|l| &*l.path),
+            Some(victim),
+            "the probe must resolve to the victim before it is damaged"
+        );
+
+        damage(victim);
+
+        let after = FallbackIndex::build(&db);
+        assert_eq!(after.face_count(), 2, "the damaged face must be skipped");
+        assert_ne!(
+            after.lookup(probe).map(|l| &*l.path),
+            Some(victim),
+            "a skipped face must never be returned"
+        );
+        let reference_faces = read_reference_faces(&db);
+        let charmaps = reference_charmaps(&reference_faces);
+        for survivor in [&paths[0], &paths[2]] {
+            let first = after
+                .faces
+                .iter()
+                .find(|f| &*f.locator.path == survivor.as_path())
+                .and_then(|f| f.ranges.first())
+                .and_then(|&(start, _)| char::from_u32(start))
+                .expect("a surviving face keeps its coverage");
+            assert_eq!(locate(&after, first), reference_lookup(&charmaps, first));
+            assert!(after.lookup(first).is_some());
+        }
+    }
+
+    #[test]
+    fn face_overwritten_with_garbage_is_skipped() {
+        assert_damaged_face_is_skipped(|path| {
+            std::fs::write(path, b"this is not a font at all, only bytes").expect("overwrite");
+        });
+    }
+
+    #[test]
+    fn face_truncated_to_a_stub_is_skipped() {
+        assert_damaged_face_is_skipped(|path| {
+            std::fs::write(path, &THAI[..8]).expect("truncate");
+        });
+    }
+
+    #[test]
+    fn face_whose_file_vanished_is_skipped() {
+        assert_damaged_face_is_skipped(|path| {
+            std::fs::remove_file(path).expect("remove");
+        });
+    }
+
+    #[test]
+    fn collector_coalesces_adjacent_and_merges_out_of_order_runs() {
+        let mut collector = RangeCollector::default();
+        for cp in [10, 11, 12, 12, 30, 31, 5, 6, 13, 20, 0x11_0000, u32::MAX] {
+            collector.push(cp);
+        }
+        // 5..=6 and 10..=13 stay apart (7..=9 is a gap); out-of-range
+        // codepoints are dropped.
+        assert_eq!(
+            &*collector.finish(),
+            &[(5, 6), (10, 13), (20, 20), (30, 31)]
+        );
+    }
+
+    #[test]
+    fn collector_merges_overlapping_runs_that_arrive_unsorted() {
+        let mut collector = RangeCollector::default();
+        for cp in [50, 51, 52, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49] {
+            collector.push(cp);
+        }
+        assert_eq!(&*collector.finish(), &[(40, 52)]);
+    }
+
+    #[test]
+    fn collector_accepts_the_highest_scalar() {
+        let mut collector = RangeCollector::default();
+        collector.push(MAX_CODEPOINT - 1);
+        collector.push(MAX_CODEPOINT);
+        assert_eq!(&*collector.finish(), &[(MAX_CODEPOINT - 1, MAX_CODEPOINT)]);
+    }
+
+    #[test]
+    fn indexed_face_covers_boundaries_exactly() {
+        let face = IndexedFace {
+            locator: FaceLocator {
+                path: Arc::from(Path::new("/x.ttf")),
+                index: 0,
+            },
+            ranges: vec![(10, 20), (30, 30), (40, 50)].into_boxed_slice(),
+        };
+        for cp in [10, 15, 20, 30, 40, 50] {
+            assert!(face.covers(cp), "{cp} should be covered");
+        }
+        for cp in [0, 9, 21, 29, 31, 39, 51, MAX_CODEPOINT] {
+            assert!(!face.covers(cp), "{cp} should not be covered");
+        }
+    }
+
+    #[test]
+    fn empty_handle_stays_empty() {
+        let handle = FallbackIndexHandle::empty();
+        let clone = handle.clone();
+        assert!(handle.get().is_none());
+        assert!(clone.get().is_none());
+        assert!(FallbackIndexHandle::default().get().is_none());
+    }
+
+    #[test]
+    fn ready_handle_returns_the_index_to_every_clone() {
+        let (_dir, db, _paths) = database_from_files(&[("thai.ttf", THAI)]);
+        let handle = FallbackIndexHandle::ready(FallbackIndex::build(&db));
+        let clone = handle.clone();
+        let from_original = handle.get().expect("ready handle holds an index");
+        let from_clone = clone.get().expect("clones share the slot");
+        assert_eq!(from_original.face_count(), 1);
+        assert!(Arc::ptr_eq(&from_original, &from_clone));
+    }
+
+    #[test]
+    fn background_build_publishes_one_index_after_the_thread_finishes() {
+        let (dir, db, paths) =
+            database_from_files(&[("caskaydia.ttf", CASKAYDIA), ("thai.ttf", THAI)]);
+        // The thread owns the database; the temp dir must outlive it.
+        let (handle, join) = FallbackIndexHandle::spawn_build_with(move || db);
+        join.expect("thread spawned")
+            .join()
+            .expect("build thread did not panic");
+
+        let first = handle
+            .get()
+            .expect("index is published once the thread ends");
+        let second = handle.get().expect("index stays published");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "reads must return the one published index"
+        );
+        assert_eq!(first.face_count(), 2);
+        assert_eq!(
+            first.lookup('A').map(|l| &*l.path),
+            Some(paths[0].as_path())
+        );
+        drop(dir);
+    }
+}

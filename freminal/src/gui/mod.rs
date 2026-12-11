@@ -20,6 +20,7 @@ pub mod atlas;
 pub mod box_drawing;
 pub mod colors;
 pub mod folding;
+pub mod font_fallback_index;
 pub mod font_manager;
 pub mod fonts;
 pub mod history_file_reader;
@@ -506,10 +507,16 @@ struct FreminalGui {
     /// whether the session needs saving.  The thread also wakes the event loop
     /// via the repaint proxy so this is observed promptly even at idle.
     session_save_due: Arc<std::sync::atomic::AtomicBool>,
+
+    /// Coverage index of the installed fonts, built once on a background
+    /// thread when the app starts and handed to every terminal widget so each
+    /// window's font manager finds fallback faces without scanning files.
+    fallback_index: font_fallback_index::FallbackIndexHandle,
 }
 
-/// What [`FreminalGui`] starts from that production reads off the filesystem:
-/// the persisted app and window state and the layout library.
+/// What [`FreminalGui`] starts from that production reads off the filesystem
+/// or starts as a side effect: the persisted app and window state, the layout
+/// library, and the background build of the font fallback index.
 ///
 /// [`StartupState::load`] is the production source; tests inject
 /// [`StartupState::default`] (empty) through
@@ -523,6 +530,10 @@ struct StartupState {
     discovered_layouts: Vec<freminal_common::layout::LayoutSummary>,
     /// Layout files that failed to parse, as `(path, error)`.
     layout_errors: Vec<(std::path::PathBuf, String)>,
+    /// Coverage index of the installed fonts, shared with every window's
+    /// terminal widget. Empty by default, so construction under test starts
+    /// no thread and scans no fonts.
+    fallback_index: font_fallback_index::FallbackIndexHandle,
 }
 
 impl StartupState {
@@ -580,6 +591,7 @@ impl StartupState {
                 .unwrap_or_default(),
             discovered_layouts,
             layout_errors,
+            fallback_index: font_fallback_index::FallbackIndexHandle::spawn_system_build(),
         }
     }
 }
@@ -622,6 +634,7 @@ impl FreminalGui {
             window_state,
             discovered_layouts,
             layout_errors,
+            fallback_index,
         } = startup;
 
         // Push pending shader to the shared WindowPostRenderer.  The first
@@ -743,6 +756,7 @@ impl FreminalGui {
             fatal_error: None,
             last_session_fingerprint: None,
             session_save_due: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            fallback_index,
         };
 
         if !layout_errors.is_empty() {
@@ -1092,5 +1106,53 @@ mod toast_wake_tests {
         gui.wake_toast_displays(&sink);
 
         assert_eq!(sink.requests(), []);
+    }
+}
+
+#[cfg(test)]
+mod fallback_index_sharing_tests {
+    use super::StartupState;
+    use super::font_fallback_index::{FallbackIndex, FallbackIndexHandle};
+    use super::test_support::gui_with_startup;
+    use freminal_common::config::Config;
+    use freminal_windowing::WindowId;
+    use std::sync::Arc;
+
+    static THAI: &[u8] =
+        include_bytes!("../../tests/data/fonts/NotoSansThai/NotoSansThai-Subset.ttf");
+
+    #[test]
+    fn every_window_resolves_fallback_faces_through_the_one_app_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("thai.ttf");
+        std::fs::write(&path, THAI).unwrap();
+        let mut db = fontdb::Database::new();
+        db.load_font_file(&path).unwrap();
+        let handle = FallbackIndexHandle::ready(FallbackIndex::build(&db));
+        let shared = handle.get().expect("the handle starts ready");
+        assert_eq!(shared.face_count(), 1);
+
+        let startup = StartupState {
+            fallback_index: handle,
+            ..StartupState::default()
+        };
+        let (mut gui, _panes) = gui_with_startup(&Config::default(), &[1, 1], startup);
+
+        for n in 1..=2 {
+            let window = gui
+                .windows
+                .get_mut(&WindowId::for_test(n))
+                .expect("the window exists");
+            let seen = window
+                .terminal_widget
+                .font_manager_mut()
+                .fallback_index()
+                .get()
+                .expect("the window's font manager has the ready index");
+            assert!(
+                Arc::ptr_eq(&seen, &shared),
+                "window {n} must share the app's index, not build its own"
+            );
+        }
     }
 }
