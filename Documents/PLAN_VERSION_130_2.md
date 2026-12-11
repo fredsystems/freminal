@@ -1836,9 +1836,21 @@ becomes a `165.CN` entry.
 
 ## Task 166 — Full present after a font change (v0.13.2)
 
-**Goal.** A frame that changes the terminal's font size or font is presented in full, so the
-grid never shows stale content until the pointer moves. Added on 2026-12-11 (maintainer
-decision) from 164.C4.
+**Goal.** The grid never shows stale or blank content after a font change. Added on
+2026-12-11 (maintainer decision) from 164.C4; re-scoped the same day after the first audit
+and the maintainer's repro (below).
+
+**Repro (maintainer, 2026-12-11; also on `main`, so pre-existing).**
+
+1. Open Settings. It is a separate OS window and has focus.
+2. Change the font size and press Apply.
+3. The main window's grid is cleared, but no content is drawn.
+4. It stays blank until the pointer enters the main window. Then everything draws.
+
+**Cause: not yet known.** The first 166.1 audit (below) found that the font-change frame's
+damage already covers each whole pane, so the blank is not a damage-region gap. Some
+step between the cleared frame and the content frame withholds the content, or the wake
+for it, while the main window is unfocused.
 
 **Finding (164.C4, from the 164.5 frame logs).**
 
@@ -1853,27 +1865,115 @@ decision) from 164.C4.
 every cell's geometry. Under `freminal-damage-model` it is a **GLOBAL** trigger, so `Full`
 is correct here: this is not a case for bounding.
 
-### 166.1 — Audit and failing test
+### 166.1 — Audit (READ-ONLY; done 2026-12-11, two passes)
 
-- **Scope:** reading `freminal/src/gui/frame_damage.rs`, `chrome_damage.rs`,
-  `terminal/widget.rs` (the font-change paths near `setup_font_files`, lines ~3257 and
-  ~5635), the `*_changed` signals feeding `PaneFrameDamage`/`FrameDamage`, and
-  `freminal-windowing`'s present-region path. Write a test in the owning module.
-- **What:** find where a font change should raise full damage and why it does not. Write a
-  headless test that changes the font size on a widget with content and asserts that the
-  resulting frame's damage is `Full` and its present region covers the whole surface. The
-  test must fail on the current code.
-- **Stop:** if the audit shows a different cause (for example, the present is full but the
-  swap is skipped), report it before writing the test.
+**Pass 1: damage.** The premise that a partial present leaves rows stale is not supported.
 
-### 166.2 — Fix
+- Every font, size, zoom and DPI change clears the atlas and invalidates the content
+  (`actions.rs:169`, `invalidate_all_pane_atlases`). The next `show()` runs a full rebuild
+  (`decide_full_rebuild`, `widget.rs:2635`).
+- That rebuild reports `Region(pane_rect)` (`pane_damage_for_full_rebuild`,
+  `widget.rs:2674`).
+- `pane_rect` comes from the pane layout, not from the cell size (`widget.rs:3458`;
+  `app_impl.rs:2591-2649`). So the old and new grid extents both lie inside it, and the
+  bound is complete.
+- The "full present 1–3 s later" in the 164.5 logs is a rebuild frame, not a no-change frame
+  (`vertex_us` 36–50, against 0 for a plain pointer frame). It fits the main window getting
+  OS focus back:
+  - Hyprland focuses the window under the pointer;
+  - `focus_changed` forces `Full`;
+  - the cursor goes from hollow (`unfocused_style`) to solid.
 
-- **Scope:** the file the audit names, plus the test from 166.1.
-- **What:** the font-change signal feeds the damage derivation as a global trigger. Follow
-  `freminal-damage-model`'s precedence chain (monotonic toward `Full`), with no new
-  `bool` signal (`freminal-state-representation`).
-- **Tests:** 166.1's test passes; the existing damage tests stay green.
-- **Gate:** the `damage_decision` benchmark rows against the base, in a quiet slot.
+**Pass 2: the repro (what can withhold the content frame).** Read only; nothing was run.
+
+- **Chain.** These steps were verified by reading:
+  - Apply requests a repaint of every window, plus one more 50 ms later
+    (`settings_dispatch.rs:194-197`).
+  - In main frame A:
+    - `size_window_panes` sends `InputEvent::Resize` at once. Nothing settles or defers
+      it for the active tab; that happens only for hidden tabs (`hidden_sizing.rs:562`).
+    - The frame then loads the pre-reflow snapshot (`app_impl.rs:3249`).
+    - It does a full rebuild, uploads the whole atlas and all instance buffers
+      (`gpu.rs:1026`, `2569-2625`, `1089-1175`), and presents `Partial`.
+  - On the PTY side:
+    - the reflow publish returns `Repaint` (`pty.rs:226`);
+    - it is not gated by pane visibility (`pty.rs:318-334`);
+    - it wakes the owning window with `request_repaint_after(wid, 0)` (`pty.rs:1694`).
+  - In the windowing layer:
+    - `request_throttled_frame` schedules the frame (`event_loop.rs:1680-1711`);
+    - `take_due` spends the deadline, then calls `request_redraw`
+      (`event_loop.rs:1727-1736`);
+    - nothing depends on focus: `Focused` and `Occluded` only record state.
+- **Ruled out by reading:**
+  - a re-clear of the atlas after the rebuild (every clear site runs before `show()` and
+    pairs with `invalidate_content`);
+  - a mismatch between the atlas texture and `GlyphAtlas::size()`;
+  - a cursor-only draw from a slot that was never uploaded (frames A and B both rebuilt);
+  - egui multi-pass (nothing calls `request_discard`);
+  - the pane-visibility wake gate;
+  - deferral of the active-tab resize;
+  - `follow_up_frame.rs`, which does not take part in resize at all.
+- **Most likely cause (H1, inferred): the Wayland frame-callback gate.**
+  - Every presented frame calls `window.pre_present_notify()`
+    (`freminal-windowing/src/egui_integration.rs:812, 817`).
+  - After that, winit 0.30 (`platform_impl/linux/wayland/event_loop/mod.rs:486`,
+    `wayland/state.rs:376-395`) holds every `RedrawRequested` until the compositor sends
+    `wl_callback.done`.
+  - If Hyprland does not complete frame B's callback for the unfocused window, every later
+    wake is held: the reflow snapshot, the shell's SIGWINCH redraw and the 50 ms
+    follow-up.
+  - A pointer entering the window makes Hyprland repaint, which releases the callback. That
+    matches the log: no main-window frames after B until the pointer enters, then one
+    rebuild frame.
+  - The frame watchdog's `on_frame_withheld` (`app_impl.rs:1462`) only does non-egui work.
+    It never re-requests a frame or recovers the callback.
+- **Alternative (H2, inferred): swap damage that does not cover the grid.**
+  - `swap_buffers_with_damage` (`gl_context.rs:458-469`) is sent a rect list that can be
+    narrower than the redraw box (`frame_paint.rs`, `swap_damage_rects`).
+  - If the compositor takes A's or B's damage to cover less than the grid, it shows the
+    cleared, unrepainted pixels. A commit with empty damage may also never get a
+    frame-done (which leads to H1).
+- **Not settled by the code.** Two things remain unexplained:
+  - Frames A and B both drew glyphs, so a blank grid means the compositor did not show
+    their pixels (H2), or showed a buffer this trace does not account for.
+  - Whether Hyprland withholds frame-done (H1) is compositor behaviour.
+- **No headless reproduction.** The frame-callback gate lives in winit and the compositor,
+  and the offscreen harnesses have neither. A unit test can pin the damage of the
+  font-change frame (already `Region(pane_rect)`), but it would pass on the current code.
+
+**Desktop repro with logging (needs the maintainer's go-ahead).**
+
+- **Build:** a `frame-profiling` build of the integration head.
+- **Run:**
+  - `WAYLAND_DEBUG=1`, with stderr to a file;
+  - `RUST_LOG='warn,freminal::frame_times=debug,freminal_windowing::frame_profiling=debug'`.
+- **Steps:**
+  1. Do the repro once.
+  2. Keep the pointer outside the main window for about 5 s.
+  3. Take a screenshot of the blank main window (`grim -g`).
+  4. Move the pointer in.
+  5. Repeat once with the Settings window placed so it does not overlap the main window.
+- **What decides it:**
+  - Use the main window's `wl_surface` id.
+  - H1 holds if, after frame B's `wl_surface.frame` and `commit`, there is no
+    `wl_callback.done` until `wl_pointer.enter`. A `done` followed by no frame would refute
+    it.
+  - H2 holds if the `wl_surface.damage_buffer` rects sent with A's or B's commit do not
+    cover the grid.
+  - The `frame_times` lines line up the commits with frames A, B and C.
+
+### 166.2 — Fix (decomposed after the desktop run)
+
+- **Scope and approach:** set from the 166.1 desktop run.
+  - Under H1, the likely home is `freminal-windowing`: re-request or recover a frame
+    whose callback has been outstanding past the watchdog, or do one plain
+    `swap_buffers` after a font change.
+  - Under H2, it is the swap-damage computation.
+- **Tests:** a regression test at the level the cause allows, and the existing damage and
+  windowing tests stay green. Run `cargo xtask check-windows`, since the change touches
+  `freminal-windowing`.
+- **Gate:** the `damage_decision` benchmark rows against the base, in a quiet slot, if the
+  change touches the damage path.
 
 ### 166.3 — Manual check (maintainer)
 
