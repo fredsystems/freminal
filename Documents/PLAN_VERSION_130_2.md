@@ -1510,5 +1510,10 @@ becomes a `164.CN` entry.
       divided by 200. Within that, head executes no more instructions than base.
     - *Verdict:* no instruction-count evidence of a regression. The alternated timing half
       gives the final verdict.
-  - *Scheduling:* this task, before 164.6. The timing half runs in the orchestrator's next
-    quiet slot.
+  - *Alternated timing (quiet slot 2, 2026-12-11):*
+    - *Settings:* on AC with `power-saver`. The probe sha256 sums matched those above.
+    - *Medians over five runs:* base 48.20, 45.36, 43.00, 46.63 and 45.54 µs; head 41.91,
+      56.94, 50.23, 48.24 and 47.11 µs.
+    - Head is typically +5.9%, but the ranges overlap and head is more erratic.
+  - **Closed (2026-12-11): noise, borderline.** The instruction counts show no extra work,
+    and the timing ranges overlap. The scratch directory `/tmp/opencode/c2` was deleted.
