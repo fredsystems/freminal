@@ -2107,6 +2107,8 @@ not need the new tools, so work continues meanwhile.
 - **Verification:** `cargo xtask lint-markdown`. The workflow's awk sum over the file gives
   90 and names every target.
 
+- **Done (2026-12-11).** 90 minutes across 11 targets; the header reasons come from the December runs.
+
 #### 165.5c — `TMPDIR` on the work directory's tmpfs
 
 - **Scope:** `.github/workflows/fuzz-nightly.yml`; also `fuzz/README.md` ("Nightly run").

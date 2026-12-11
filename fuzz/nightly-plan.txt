@@ -6,25 +6,28 @@
 # 08:00 UTC): the workflow scales every entry down proportionally when a run
 # starts late.
 #
-# Weights come from the 2026-10-18 long run (20 min per target, 8 workers),
-# measured as coverage growth in the last quarter of each target's run:
-#   still climbing   -> more time;  plateaued -> a short top-up run.
-# Retune when a target plateaus or a fix unblocks one.
+# Weights come from the nightly runs of 2026-12-04 to 12-10: time goes to the
+# targets whose coverage kept growing, and the rest get a short top-up.
+# Retune when a target plateaus, a fix unblocks one, or a harness change moves
+# a target's exec/s or reach (compare `cov` / `ft` growth over the last
+# quarter of each target's run).
 
-# Still climbing fast (cov +9%, ft +29% in the last 5 min).
-terminal_state 50
-# Still climbing (+30% / +14% / +45%; frec partly throttled by oversized allocations).
-config_toml 30
-layout_toml 30
-frec_parse 30
-# Slowing but still growing (+7%).
-ansi_parser 25
-# Throttled by the open sixel crash (59 exec/s); raise once it is fixed.
-sixel_parse 10
-# New: the host-media paths of terminal_state, against a private fixture.
-terminal_state_host_media 10
-# Plateaued (<1% growth).
-osc99_parse 10
-compact_row 5
-kitty_graphics_parse 5
-base64 5
+# Sits on the trust boundary (terminal output), grew every night, gained 1,030
+# edges on the first night with the newest code, and is the slowest per input.
+terminal_state 40
+# The host-media paths of terminal_state, against a private fixture.
+terminal_state_host_media 12
+# Local-file parsers: slow, steady growth and low risk (their input is a file
+# the user loads, not terminal output), so a modest top-up each.
+frec_parse 8
+config_toml 6
+layout_toml 6
+# Flat until the newest code arrived, then growing again.
+compact_row 4
+kitty_graphics_parse 4
+# Plateaued: no new coverage over seven nightly runs. Their gains will come
+# from dictionaries and seeds, not from time.
+ansi_parser 4
+sixel_parse 2
+osc99_parse 2
+base64 2
