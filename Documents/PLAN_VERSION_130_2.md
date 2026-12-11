@@ -2126,6 +2126,8 @@ not need the new tools, so work continues meanwhile.
   - A local dry run of the step's shell fragment with `RUNNER_TEMP` set to a scratch
     directory, to show `nix develop` then reports `TMPDIR` under it.
 
+- **Done (2026-12-11).** `TMPDIR` is `${RUNNER_TEMP}/tmp` in the fuzz and push steps. A dry run showed `nix develop` nests its `nix-shell.*` directory under it.
+
 #### 165.5d — Overhead allowance 45 → 25 minutes
 
 - **Scope:** `.github/workflows/fuzz-nightly.yml`.

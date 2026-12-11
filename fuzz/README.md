@@ -369,6 +369,12 @@ and plateaued ones get a short top-up run. Retune it after long runs: compare
 dispatch with `minutes_per_target` set gives every target that many minutes
 instead.
 
+**Temporary files.** The fuzz and push steps point `TMPDIR` at `$RUNNER_TEMP/tmp`,
+which is on the runner unit's tmpfs. Otherwise libFuzzer's fork and merge
+temporary files land in the unit's `/tmp` on the root NVMe, where fork mode was
+measured writing about 4 MB/s (50-90 GB a night). The memory cost is the
+in-flight jobs' temporary files, expected to be tens of MB.
+
 **Nightly window.** The runner shares fredhub with the NixOS fleet's CI. That
 CI is light (most builds come from the binary cache), and the runner's systemd
 unit runs at the lowest CPU and I/O priority, so fleet builds win the CPU

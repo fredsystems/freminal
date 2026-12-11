@@ -234,6 +234,14 @@ jobs:
       # step (`fuzz-corpus push` minimises every corpus, then commits and
       # pushes). Findings are additionally written after each target, so even a
       # run that is cut short leaves partial results.
+      #
+      # TMPDIR. libFuzzer's fork mode writes every job's inputs and merge
+      # files under TMPDIR. Left alone, `nix develop` puts it under /tmp, which
+      # is the runner unit's private /tmp on the root NVMe, and fork mode wrote
+      # about 4 MB/s there on average (50-90 GB a night). RUNNER_TEMP is under
+      # the unit's RuntimeDirectory, which is tmpfs, so pointing TMPDIR at it
+      # keeps those files in RAM; the cost is the in-flight jobs' temporary
+      # files (expected tens of MB), counted against the unit's MemoryMax.
       - name: Fuzz all targets
         if: steps.window.outputs.skip != 'true'
         env:
@@ -261,6 +269,9 @@ jobs:
 
           rm -rf "${FREMINAL_FUZZ_ARTIFACTS_DIR}"
           mkdir -p "${FREMINAL_FUZZ_ARTIFACTS_DIR}"
+          rm -rf "${RUNNER_TEMP}/tmp"
+          mkdir -p "${RUNNER_TEMP}/tmp"
+          export TMPDIR="${RUNNER_TEMP}/tmp"
           : > "${RUNNER_TEMP}/infra-failures.txt"
           rm -f "${RUNNER_TEMP}/findings.md" "${RUNNER_TEMP}/findings-names.txt"
 
@@ -370,11 +381,19 @@ jobs:
       # hardened unit is the sandbox; bubblewrap cannot create user namespaces
       # there). The token is again given to this step only and reaches git
       # through the inline credential helper, never argv or disk.
+      #
+      # TMPDIR is on the runner's tmpfs for the same reason as in the fuzz
+      # step: the minimisation (`-merge`) writes temporary files too.
       - name: Push corpus
         if: always() && steps.pull.outcome == 'success'
         env:
           FREMINAL_FUZZ_CORPUS_TOKEN: ${{ secrets.PAT }}
-        run: nix develop .#fuzz --command cargo xtask fuzz-corpus push --sandbox none
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/tmp"
+          mkdir -p "${RUNNER_TEMP}/tmp"
+          export TMPDIR="${RUNNER_TEMP}/tmp"
+          nix develop .#fuzz --command cargo xtask fuzz-corpus push --sandbox none
 
       - name: Publish findings summary
         if: always()
