@@ -1847,10 +1847,18 @@ and the maintainer's repro (below).
 3. The main window's grid is cleared, but no content is drawn.
 4. It stays blank until the pointer enters the main window. Then everything draws.
 
-**Cause: not yet known.** The first 166.1 audit (below) found that the font-change frame's
-damage already covers each whole pane, so the blank is not a damage-region gap. Some
-step between the cleared frame and the content frame withholds the content, or the wake
-for it, while the main window is unfocused.
+**Cause (found 2026-12-11, 166.1 pass 3).** The blank is not caused by the font change, by
+focus, or by the compositor.
+
+- Apply always queues a window-shader *clear* when no shader is configured.
+- On the next frame:
+  - the pre-pane callback creates the window FBO for that pending clear;
+  - the panes therefore draw into the FBO;
+  - the post callback then destroys the FBO without compositing it.
+- The grid's pixels for that frame are lost, and nothing redraws them until a later
+  full repaint (for example, focus returning when the pointer enters).
+
+The details are in 166.1, pass 3.
 
 **Finding (164.C4, from the 164.5 frame logs).**
 
@@ -1962,18 +1970,108 @@ is correct here: this is not a case for bounding.
     cover the grid.
   - The `frame_times` lines line up the commits with frames A, B and C.
 
-### 166.2 — Fix (decomposed after the desktop run)
+**Pass 3: the desktop run (2026-12-11 22:55–22:56 UTC).**
 
-- **Scope and approach:** set from the 166.1 desktop run.
-  - Under H1, the likely home is `freminal-windowing`: re-request or recover a frame
-    whose callback has been outstanding past the watchdog, or do one plain
-    `swap_buffers` after a font change.
-  - Under H2, it is the swap-damage computation.
-- **Tests:** a regression test at the level the cause allows, and the existing damage and
-  windowing tests stay green. Run `cargo xtask check-windows`, since the change touches
-  `freminal-windowing`.
-- **Gate:** the `damage_decision` benchmark rows against the base, in a quiet slot, if the
-  change touches the damage path.
+- **The run:**
+  - integration-head `frame-profiling` build `7e7e61bd`, hermetic fixture, Hyprland;
+  - one Apply, with the windows tiled and not overlapping (`hyprctl`: main at
+    `[14,588]`, Settings at `[14,48]`, both 937x522), so occlusion plays no part;
+  - artifacts in `/tmp/opencode/desktop-1/w166-20261211-155539/`.
+  - The screenshots were deleted after they were read (R9). Only their checksums
+    and contents are recorded here.
+- **Sequence.** The main surface is `wl_surface#27`. The Settings surface is
+  `wl_surface#41`.
+  1. **22:56:04.9–05.1:** the size "14" is typed in Settings.
+  2. **22:56:06.217, main frame 101:**
+     - This is the debounced font preview: `egui_pass` 941 ms, vertex 17 ms, `partial`.
+     - Commit with `damage_buffer(0, 0, 937, 522)`, the whole surface.
+     - `wl_callback#40.done` arrives 5 ms later.
+  3. **22:56:06.226, frame 102:**
+     - `partial`, with `damage_buffer(7, 39, 923, 476)`, which is exactly the pane.
+     - `wl_callback#50.done` arrives 16 ms later.
+     - Screenshots at 15:56:06.8, 07.7 and 08.5 show the grid **drawn at the new size**.
+  4. **22:56:08.820:** the Apply click is released (`wl_pointer` button on `#41`).
+  5. **22:56:08.891, main frame 103:**
+     - `present = "full"`, `shaping_us` 5, `vertex_us` 29, `gl_submit_us` 25 233.
+     - Full-surface damage; `done` arrives 30 ms later.
+     - From the 15:56:09.3 screenshot to the end of the run (15:56:48), the grid is
+       **blank**: background only, menu bar intact.
+  6. Frame 104 (22:56:08.92) and frame 105 (22:56:40) are `present = "none"`.
+  7. The pointer and keyboard left Settings at 09.35 and never entered the main window
+     again, so nothing redrew it.
+- **Verdict:**
+  - **H1 is refuted.** Every main-surface commit had its `wl_callback.done` within 30 ms.
+  - **H2 is refuted.** Every `damage_buffer` covered the grid.
+  - The font change itself (the preview) drew correctly.
+  - **The Apply frame blanked the grid.**
+- **Mechanism (verified by reading):**
+  - `apply_config_state` sets `window_post.pending_shader = Some(None)` on every Apply
+    when `config.shader.path` is `None`, whether or not a shader was ever active
+    (`settings_dispatch.rs:431-437`). The shader-path revert does the same at `:1268`.
+  - On the next main frame:
+    1. The pre-pane callback runs because `pending_shader.is_some()`
+       (`app_impl.rs:3083-3086`). It calls `ensure_fbo`, which creates the window FBO,
+       so `is_active()`, which is `fbo.is_some()` (`gpu.rs:3010`), becomes `true`.
+    2. Each pane's callback therefore renders into that FBO
+       (`widget.rs:4698-4715`).
+    3. The post callback (`app_impl.rs:3852-3911`) takes `Some(None)` and calls
+       `clear_shader` (`gpu.rs:3232`). That destroys the FBO, so `is_active()` is false
+       and no post pass composites the FBO to the screen.
+  - The frame presents in full (`shader_recomposites`): the windowing clear and the
+    chrome, but no grid.
+  - `gl_submit` of 25 ms is the passthrough shader recompiling.
+  - The follow-up frame that `follow_up_frame.rs:97` requests for the hand-off finds no
+    content change, so its damage is `None` and it presents nothing.
+  - The blank stays until a full repaint, which is why the pointer entering (focus
+    change, `Full`) fixed it in earlier sessions.
+- **Scope of the bug.** It is not specific to font changes. Any Apply with no shader
+  configured, and a shader-path revert, blank every terminal window's grid for one
+  frame. The blank stays on screen whenever nothing redraws afterwards.
+  - An Apply while a shader *is* active loses the same frame: the panes draw into the
+    FBO, and `clear_shader` destroys it before compositing.
+  - 164.C4's "full frame 1–3 s later" was most likely this Apply frame.
+
+### 166.2 — Fix: process a pending shader clear before the panes draw
+
+- **Scope:**
+  - `freminal/src/gui/app_impl.rs`, the pre-pane window-post callback (~3077-3111) and
+    the post callback (~3852-3911);
+  - `freminal/src/gui/renderer/gpu.rs` (`WindowPostRenderer`), for one new method and
+    its tests;
+  - `freminal/src/gui/settings_dispatch.rs:431-437`.
+- **What:**
+  1. Add `WindowPostRenderer::prepare_for_pane_draws(gl, w, h)`, called from the pre-pane
+     callback in place of its inline body:
+     - a pending clear (`Some(None)`) is taken there: `clear_shader` if the renderer is
+       active, otherwise it is dropped. Nothing creates the FBO for a clear;
+     - a pending compile (`Some(Some(_))`), or an active shader, keeps today's
+       `ensure_fbo` and clear.
+     - The pre-pane callback is still registered while a clear is pending.
+     - The post callback is unchanged apart from now never seeing `Some(None)`; its
+       `None` arm stays as a safe no-op path.
+     - The panes then draw to egui's framebuffer on the clearing frame, and the frame
+       is already `Full`.
+  2. In `apply_config_state`, queue `Some(None)` only when the old config had a shader
+     path. This removes a needless 25 ms passthrough recompile on every Apply. The
+     orchestrator may drop this half under R8; part 1 fixes the bug on its own.
+- **Size (R8):** about 30–40 lines plus tests, with no new type and no new invariant
+  beyond "a clear never creates the FBO".
+- **Tests:**
+  - `WindowPostRenderer` unit tests on the recording GL facade:
+    - a pending clear with no FBO leaves `is_active()` false and creates no
+      framebuffer;
+    - a pending clear with an active FBO deactivates before the pane draws;
+    - a pending compile still activates.
+    - The first of these fails against today's pre-pane logic, re-expressed in the
+      same test, and is the regression test.
+  - An `apply_config_state` test: Apply with no shader before and after queues no
+    pending shader.
+  - If the GL pixel harness can drive the window-post path, add a capture: grid pixels
+    present on the frame that consumes a clear. Otherwise record that it cannot reach it.
+- **Verification:** the standard three commands and `cargo xtask check-windows`. No
+  benchmark gate: no damage or render-loop path changes.
+- **Manual check (166.3):** Apply in Settings with the pointer kept outside the main
+  window. The grid stays drawn. Also test with a shader configured and then removed.
 
 ### 166.3 — Manual check (maintainer)
 
