@@ -1261,6 +1261,37 @@ rotation, with paired repeats.
   - a gap that is not new: go to 163.4 without 163.5;
   - a new gap: go to 163.4 and 163.5.
 
+#### Result (desktop session 1, 2026-12-11 13:08–13:46)
+
+- **Settings:** AC, power-saver, 2.0 GHz cap, the 60 Hz `eDP-1` panel. The artifacts are
+  in `/tmp/opencode/desktop-1/` (`RUNBOOK.md`, `confirm-163.3/`).
+- **The run:** `confirm` on `throughput`, 7 paired repeats, with all four terminals.
+  - `freminal` was the integration head, `7e7e61bd`. That is before the 163.6 fixes; its
+    code matches `fe81b640`.
+  - `freminal-base` was `5a3e1a48`.
+- **Median task clock, in ms/s:**
+
+  | Terminal        | Total | User | Kernel |
+  | --------------- | ----- | ---- | ------ |
+  | `freminal`      | 1870  | 1165 | 696    |
+  | `freminal-base` | 1866  |      |        |
+  | WezTerm         | 1603  |      |        |
+  | Ghostty         | 1558  | 293  | 1197   |
+
+- **Paired deltas, in ms/s with the 95% CI:**
+
+  | Pair                         | Delta  | 95% CI         | Material |
+  | ---------------------------- | ------ | -------------- | -------- |
+  | `freminal` − `freminal-base` | +3.3   | −0.4 .. 9.2    | no       |
+  | `freminal` − WezTerm         | +268.4 | 264.8 .. 278.5 | yes      |
+  | `freminal` − Ghostty         | +314.8 | 299.4 .. 317.9 | yes      |
+
+- **Outcome: the gap is real, and it is not new since Task 125.** So 163.4 runs and 163.5
+  is not needed.
+- **Where the gap is:** freminal spends most of its time in user space (1165 ms/s), and
+  Ghostty most of its in the kernel (1197 ms/s). The gap is user-space work, which is
+  what 163.6 targets.
+
 ### 163.4 — Attribution (READ-ONLY, quiet slot)
 
 - **Scope:** no source change.
@@ -1399,10 +1430,88 @@ Inclusive shares:
 
 These are for the 163.6 decomposition to rule on. This lane does not decide them.
 
-**Is the bench a valid fix gate?** Open until the window part (`perf record -t` on the
-`freminal-pty-consumer-N` thread, and its instructions per line) is taken in the separate
-window session. The bench covers the parse, handler, buffer, eviction and snapshot stages
-of a drain, but not the channel hop or the wake.
+**Is the bench a valid fix gate?** Answered by the window part below.
+
+#### Findings, window part (desktop session 1, 2026-12-11)
+
+**Method.**
+
+- **What was profiled:** the `freminal-pty-consumer` thread of a `throughput` window.
+  - The binary was integration head `7e7e61bd`, before the 163.6 fixes.
+  - The grid was 95×53, with 10 s of warm-up and a 30 s window.
+- **The recordings:**
+  - `perf record -e cycles:u --user-callchains --call-graph fp -F 999 -t TID`, 29,501
+    samples. The release binary's frame-pointer chains are complete.
+  - `perf stat -e instructions:u,cycles:u -t TID`: 130.19 G instructions and 55.50 G
+    cycles.
+- **Where it is:** `/tmp/opencode/desktop-1/w163.4/`, as `perf.data` and `perf.script`
+  (`--no-inline`).
+- **Attribution:** the same stage rules as the bench part, plus the stages only a window
+  has.
+
+**Instructions per line.**
+
+- **The runbook's figure is 2,582,** but it divides the `rchar` bytes by 5.889 bytes per
+  line, which is `seq`'s output with a bare `\n`.
+- **The terminal receives more bytes than that:** the tty's ONLCR turns each `\n` into
+  `\r\n`, which makes 6.889 bytes per line. The bench assumes the same.
+- **Corrected:** 296.96 MB / 6.889 = 43.1 M lines, so **≈ 3,020 instructions per line**.
+  That is about 438 instructions per byte, against the bench's 557.
+- **The bench is about 20–25% higher per line.** Its lines carry slightly more digits on
+  average (5.2 against 4.9), but that explains only part of the difference. The rest is
+  not explained. The shares below agree, so the bench overstates the absolute cost but not
+  its distribution.
+
+**Stage shares, as a share of the consumer thread's user cycles.**
+
+| Stage                                | Window | Bench `seq_batch64` |
+| ------------------------------------ | ------ | ------------------- |
+| Handler and buffer                   | 29.7%  | 49.8%               |
+| Eviction                             | 26.7%  | 22.1%               |
+| Parser                               | 17.1%  | 20.0%               |
+| Dispatch                             | 11.2%  | 6.7%                |
+| Snapshot (`build_snapshot`)          | 8.8%   | 0.1%                |
+| Channel hop (`crossbeam` `try_recv`) | 1.6%   | not covered         |
+| Publish (`ArcSwap` store)            | 0.6%   | not covered         |
+| Wake                                 | 0.5%   | not covered         |
+| Allocator leaves, loop               | 3.8%   | 1.3%                |
+
+**Notes on the window profile.**
+
+- **Snapshots are far more frequent than in `seq_batch64`.** The real drains are much
+  smaller than 64 chunks. `seq_batch1` puts the snapshot at about 9% of its time
+  ((365 − 333) / 365 µs from `before_163`), which matches the window's 8.8%.
+- **That drives two further differences:**
+  - eviction frees more flatten-cache entries (`drop_glue::<Option<RowCacheEntry>>` is
+    7.0% inclusive, against 2.6%);
+  - the output vector re-grows once per read (`RawVec<TerminalOutput>::grow_one` is 6.3%,
+    against 1.8%).
+- **Top self symbols:**
+
+  | Symbol                       | Self  |
+  | ---------------------------- | ----- |
+  | `insert_clusters_with_limit` | 11.9% |
+  | `_int_free_chunk`            | 7.4%  |
+  | `memmove`                    | 6.6%  |
+  | `_int_malloc`                | 5.4%  |
+  | `push_to_limit`              | 5.0%  |
+  | `Vec<Cell>::resize`          | 4.8%  |
+  | `drop_glue::<Row>`           | 4.2%  |
+  | `cfree`                      | 3.9%  |
+
+  The same symbols lead as in the bench, with more allocator weight.
+
+**Verdict: the bench is a fair gate,** with two caveats.
+
+- It reproduces the parse, handler, buffer and eviction stages, about 85% of the window's
+  consumer cycles, with the same leading symbols. That is enough for it to gate 163.6a–c.
+- **Caveat 1:** `seq_batch1` stands in for the window's snapshot frequency, so both ids
+  belong in every gate.
+- **Caveat 2:** the channel hop, publish and wake (about 3%) and the kernel side are
+  outside the bench. Only 163.7's window run can confirm the end result.
+- **Not yet ruled on:** the window adds two allocation costs the bench under-weights —
+  the output vector re-growing once per read (6.3%), and cache-entry drops at eviction
+  (7.0%). They are listed here for the orchestrator; no subtask is proposed for them yet.
 
 ### 163.4b — Design study: new-row allocation, blank fill and eviction
 
@@ -1602,6 +1711,9 @@ of instructions per line:
 
 ### 163.5 — Bisect (only if 163.3 found a new gap)
 
+**Not needed (163.3).** The head and `5a3e1a48` differ by +3.3 ms/s (95% CI −0.4 .. 9.2), so
+the gap is not new since Task 125.
+
 - **Scope:** scratch worktrees under `/home/fred/GitHub/freminal-bisect-163` (removed
   afterwards); no change to the integration branch.
 - **What:**
@@ -1789,6 +1901,9 @@ They are confirmed or dropped by 163.4.
   - **No regression:** `bench_parse_*`, `bench_handle_incoming_data/*` and
     `bench_parse_kitty_apc_chunks`.
 - **Expected:** about −3.7% instructions per line.
+- **Not taken (R8):** carrying the capacity across reads as well. `push_to_limit` resets
+  the buffer at each read boundary, which costs one allocation per 4 KiB read, about one
+  per 500 lines.
 
 ### 163.6d — Eviction compaction: measure, then decide (no implementation yet)
 
