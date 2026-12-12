@@ -2210,16 +2210,16 @@ not need the new tools, so work continues meanwhile.
 - **Done (2026-12-11).** Every 3 chunks, the GUI's idle tick runs: compaction with a budget of 1024, then compression with 4096 when compaction returned 0. Every second snapshot is built at a scrolled or fold-extended window. One seed was added. The first 120 s run found 165.C3.
 
 - **165.C3 — after a width-shrinking reflow the cursor can sit above the visible window.**
-  - **Found by:** the 165.5h harness. A 24-byte minimised reproducer is in the gitignored `fuzz/artifacts/terminal_state/min/minimized`, hex `0a0600 1b5b3f2c72 1b2338 ff 6e6f70 0000000000000000 6e`.
+  - **Found by:** the 165.5h harness. A 24-byte minimised reproducer has the hex `0a0600 1b5b3f2c72 1b2338 ff 6e6f70 0000000000000000 6e`.
   - **Where:** `Buffer::reflow_to_width` (`freminal-buffer`). It leaves the cursor at an absolute row inside scrollback, and `cursor_screen_pos` hides this by saturating to y=0.
   - **Impact:**
     - Output after the resize is written into a history row, not onto the screen.
     - Once the idle tick has compressed that row, the write goes into the evicted placeholder. In debug builds that trips the `debug_assert` at `row.rs:242`. In release it is lost when the block is restored.
     - Reachable in the GUI when the cursor is near the top of the primary screen and a width shrink creates enough wrapped rows. That is uncommon: a shell prompt usually sits at the bottom.
-  - **Scope of fix:** production code in `freminal-buffer` (reflow cursor placement), outside lane E's files. Waiting on the orchestrator's decision.
+  - **Scope of fix:** production code in `freminal-buffer` (reflow cursor placement), outside lane E's files.
   - **Approach:** clamp or translate the cursor into the visible window after reflow, the same rule the height paths use. Add a unit test in `freminal-buffer` from the reproducer's sequence, and commit the reproducer under `fuzz/regressions/terminal_state/` with the fix.
   - **Verification:** the unit test, `fuzz-replay`, and a 120–300 s `terminal_state` run.
-  - **Scheduling:** waiting on the orchestrator. Until it is fixed, the nightly `terminal_state` will report crashes of this class once 165.5h reaches `main`.
+  - **Scheduling: Task 168** ("cursor left in scrollback after a narrowing reflow", 2026-12-11 ruling). It runs in its own lane, not lane E, and lands in the same PR as this task. The reproducer has been handed over at `/tmp/opencode/t168/repro-165C3.bin`.
 
 #### 165.5i — Throughput, and the size table (fixes 165.C2)
 
