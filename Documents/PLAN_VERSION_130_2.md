@@ -2505,12 +2505,139 @@ of Task 165 (R10): the `terminal_state` harness change of 165.5h found it within
   when the terminal is narrowed.
 - Reproducer: 24 bytes, minimised by libFuzzer; the hex is in 165.C3.
 
-**Decided at activation.** The height-change resize paths already move the cursor back into
-the visible screen after reflow; the width-change path does the same, keeping the cursor on
-its logical line (`freminal-row-addressing`: logical `RowNumber` versus screen position,
-`ReflowRemap`). No new terminal semantics are introduced.
+**Decided at activation (superseded 2026-12-11, see below).** The height-change resize
+paths already move the cursor back into the visible screen after reflow; the width-change
+path does the same, keeping the cursor on its logical line (`freminal-row-addressing`:
+logical `RowNumber` versus screen position, `ReflowRemap`). No new terminal semantics are
+introduced.
+
+**Premise refuted (2026-12-11, task lead).** No height path clamps the cursor into the visible
+screen, so there is nothing to mirror:
+
+- `Buffer::set_size` calls only `clamp_cursor_after_resize` (`resize_and_alt.rs:1047`), which
+  keeps `cursor.pos.y < rows.len()`; it never looks at `visible_window_start`.
+- The primary height-shrink branch (`resize_and_alt.rs:937-950`) leaves the cursor's row
+  index unchanged on purpose. Every row stays, the window is bottom-anchored, and the rows
+  that fall off the top become scrollback.
+- `TerminalHandler::handle_resize` (`scroll_ops.rs:266`) only calls `set_size` and records
+  the remap; it adds no clamp.
+- A throwaway probe (removed) confirmed both paths:
+  - a 6→3-row height shrink with the cursor on screen row 0 left the cursor at absolute
+    row 0 with the window starting at row 3;
+  - an 8→4-column narrowing with the cursor on row 0 and two full lines below left it at
+    row 0 with the window starting at row 2;
+  - in both cases `cursor_screen_pos` saturates to y=0 and hides the problem.
+
+**Task widened.** The defect is the same in the height path: a height shrink with the cursor
+near the top and content below it also leaves the cursor in scrollback. Task 168 covers
+both paths. The behaviour is a terminal-semantics choice and waits for the maintainer
+(below).
+
+**Semantics survey (2026-12-11, read-only).** Every case has the primary screen, the cursor
+near the top, and content below it. All projects are described, not copied (kitty is
+GPLv3; the clean-room rule applies to all of them).
+
+- **xterm** (`screen.c`, `ScreenResize`, the `GravityIsSouthWest` / `delta_rows < 0`
+  branch).
+  - (a) Height shrink: the rows below the cursor are dropped first, whatever they hold;
+    `Reallocate` truncates the bottom. Top rows are pushed into the saved lines only when
+    the cursor would otherwise fall off the screen (`amount < 0`), and then only enough to
+    put it on the bottom row. The cursor keeps its line. Content below it is lost.
+  - (b) xterm does not reflow; a width change clips or pads columns and clamps the cursor
+    column.
+- **VTE** (`src/vte.cc`, `Terminal::screen_set_size`; design notes in `doc/rewrap.txt`).
+  - The same rule serves (a) and (b): rewrap first, then, if the content no longer fits,
+    drop rows from the bottom (any content, comment "as XTerm does", bug 708213). It drops
+    the fewest of three amounts: the overflow; the rows below the cursor's paragraph; and
+    how far the cursor's paragraph would otherwise move up.
+  - The cursor keeps its (rewrapped) line and its screen row where possible. Content below
+    the cursor's paragraph is lost.
+- **Alacritty** (`alacritty_terminal/src/grid/resize.rs`).
+  - (a) `shrink_lines` scrolls the top rows into history only as far as the cursor needs
+    to stay visible (`required_scrolling`), then drops the remaining bottom rows (any
+    content) with `rotate` + `shrink_visible_lines`. The cursor keeps its line. Content
+    below it is lost.
+  - (b) `shrink_columns` keeps every row. The extra wrapped rows push older rows up into
+    history, the bottom stays anchored, and the cursor's screen row is decremented for each
+    new row at or below it, clamped at row 0 (`max(... - 1, Line(0))`). If its line goes
+    into history, the cursor stays on screen row 0, on a different line. Nothing is lost.
+- **kitty** (`kitty/screen.c`, `screen_resize` and `rewrap`; `kitty/resize.c`,
+  `resize_screen_buffers`, `exclude_empty_lines_at_bottom`, `linebuf_next_dest_line`,
+  `move_placed_cursors_up`).
+  - The same rewrap serves (a) and (b). Empty lines at the bottom of the screen are left out
+    first; only blank lines are dropped. History and the remaining lines are then written
+    top-down into the new screen. When it fills, the top line goes into history and every
+    cursor already placed moves up one row, stopping at row 0.
+  - `screen_resize` then clamps the cursor to the new size. If the cursor was below all
+    content, it goes to the first line after the content.
+  - Content below the cursor is kept. If the cursor's line is pushed into history, the
+    cursor sits on row 0 at its old column, on a different line.
+- **WezTerm** (`term/src/screen.rs`, `Screen::resize` and `rewrap_lines`;
+  `term/src/terminalstate/mod.rs`, `TerminalState::resize` and `set_cursor_pos`).
+  - The same code serves (a) and (b). First it pops whitespace-only lines from the bottom
+    of the buffer down to the cursor row; blank lines only. It then rewraps (width change,
+    primary only), keeps every remaining line with the bottom anchored, and computes the
+    cursor's visible row as its physical row minus (lines − rows). The result can be
+    negative.
+  - `set_cursor_pos` then clamps it into `0..rows`, so a cursor whose line went into
+    scrollback lands on row 0 at its old column. Nothing non-blank is lost. The ConPTY mode
+    (`resize_preserves_scrollback`) pads instead.
+- **Ghostty** (`src/terminal/PageList.zig`, `resize`, `resizeWithoutReflow`, `resizeCols`,
+  `trimTrailingBlankRows`; `src/terminal/Screen.zig`, `resize` and `cursorReload`).
+  - (a) It trims trailing rows that have no text, but never the row the cursor (a tracked
+    pin) is on or anything above it; the comment cites macOS Terminal.app. The rest of the
+    shrink turns top rows into history. Non-blank rows below the cursor are kept.
+  - (b) It reflows every row with the bottom anchored, and the preserved-cursor step grows
+    the screen so the cursor keeps the same number of rows beneath it (pushing top rows into
+    history). A row shrink runs first.
+  - Both: if the cursor's pin ends up outside the active area, `cursorReload` moves the
+    cursor to the top-left (0, 0). Nothing non-blank is lost.
+
+In short there are two families:
+
+- **A, drop below the cursor** (xterm, VTE, Alacritty height): the cursor keeps its line and
+  screen row; the content below the cursor is lost (any content, not only blank lines).
+- **B, keep the content, pin the cursor to the top row** (kitty, WezTerm, Ghostty,
+  Alacritty width): trailing blank lines are dropped first (kitty, WezTerm, Ghostty); every
+  non-blank line is kept; if the cursor's line still leaves the screen, the cursor stays on
+  screen row 0, on a different line (kitty and WezTerm keep the column; Ghostty goes to
+  column 0).
+
+Every reflowing peer except VTE is in family B for a width change.
+
+**Proposal (for the maintainer's decision).** Use one rule for both paths, run in `set_size`
+after the reflow and the height change and before `clamp_cursor_after_resize`, on the
+primary screen only:
+
+1. Reclaim the pristine blank padding rows below the cursor. This is the existing
+   `reclaim_trailing_blank_padding` (`ScrollFill` rows with no cells, never the cursor's
+   row, with its `prune_marks_from`). It is what kitty, WezTerm and Ghostty do, and it means
+   a shell prompt with blank screen below it never leaves the screen.
+2. If the cursor's row is still above `visible_window_start(0)`, move the cursor to the
+   window's top row and keep its column (clamped). This is family B as kitty and WezTerm do
+   it. The saved cursor keeps its own existing pin/settle path.
+
+- **Trade-off.** No content is lost; family A's dropping of output below the cursor is
+  avoided. The cost is that in the rare case where the cursor's own line goes into
+  scrollback, the cursor leaves its logical line and the next output overwrites the top
+  visible row. Family A keeps the cursor on its line, but loses everything below it on
+  every such resize.
+- **Visible change in the common case.** Step 1 applies to height shrinks too. A shrink with
+  blank screen below the cursor now drops those blank rows instead of pushing top rows into
+  scrollback. This matches Ghostty, kitty and WezTerm.
+- **Size.** About 20–40 production lines in `resize_and_alt.rs`: one helper called from
+  `set_size`. There is no new type or field. The parked-primary resize runs through
+  `set_size` on its temporary buffer, so `reflow_anchor` follows the same rule.
+  `reflow_to_width` has no production caller outside `set_size`. Tests: narrowing and
+  height shrink, each with blank padding below the cursor and with content below it; the
+  write-lands-on-screen check; and the reproducer. The resize benchmarks are touched (the
+  helper runs on every resize), so the quiet-slot gate applies.
 
 ### 168.1 — Failing test and fix
+
+**Blocked on the maintainer's choice of semantics (above).** If the proposal is taken, the
+scope below gains the height path, and the "same clamp" wording becomes "the rule chosen
+above".
 
 - **Scope:** `freminal-buffer/src/buffer/` (the reflow and resize modules that own
   `reflow_to_width` and the cursor clamp), their tests, and
