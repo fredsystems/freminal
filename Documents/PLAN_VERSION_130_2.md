@@ -5,8 +5,9 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 `PLAN_VERSION_130.md`. This document holds the v0.13.2 tasks only.
 
 **Status:** In progress. Tasks 160–164 were activated and decomposed on 2026-12-10, and
-Task 165 (fuzzing review) was added the same day; Tasks 103 and 141–145 remain enriched
-stubs.
+Task 165 (fuzzing review) was added the same day, and follow-ons 166–169 after it. Tasks 103
+and 141–145, plus Task 97 (moved from v0.14.0) and Task 170 (issue #617), both scheduled on
+2026-12-12, remain enriched stubs for v0.13.2's second PR (R10).
 
 New kitty protocols of small and medium size: the misc-protocol extensions, unscroll,
 DECCARA, colour control and the colour stack, kitty shell-integration compatibility, and
@@ -18,6 +19,7 @@ below, under "Activation 1".
 
 | #   | Task                                  | Milestone | Scope | Status  | Depends on               |
 | --- | ------------------------------------- | --------- | ----- | ------- | ------------------------ |
+| 97  | Dynamic Tab Width & Overflow          | v0.13.2   | S     | Planned | v0.8.0 (71.1)            |
 | 103 | Multiple Cursors                      | v0.13.2   | L     | Planned | 127, 128, 131, 132, 141  |
 | 141 | Misc Protocol Extensions              | v0.13.2   | M     | Planned | 128, 131                 |
 | 142 | Unscroll (`CSI Ps + T`)               | v0.13.2   | M     | Planned | 128                      |
@@ -34,6 +36,7 @@ below, under "Activation 1".
 | 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Planned | 164                      |
 | 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Planned | None                     |
 | 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Planned | 160, 165                 |
+| 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Planned | None                     |
 
 ---
 
@@ -211,6 +214,85 @@ forward into v0.13.0 as cleanup.
 - Extras in inactive panes: follow Task 127's hollow rule, or hide.
 - Resize: clip out-of-range extras.
 
+## Task 97 — Dynamic Tab Width & Overflow (stub, v0.13.2; moved from v0.14.0)
+
+Today's tab bar uses fixed-width tabs; OSC-driven titles truncate while user-set names
+render full-width (an inconsistency to fix), and there is no defined overflow behaviour.
+Audit current behaviour, then implement dynamic per-tab width (bounded min ~12 / max ~32
+cells), equal-share shrinking, and an overflow strategy (scroll-with-chevrons, dropdown,
+or hybrid), with consistent truncation.
+
+Scope: `freminal/src/gui/menu.rs` (tab bar rendering), `freminal/src/gui/window.rs` (tab
+rect computation).
+
+Open questions (decide at activation): min/max widths (cell vs pixel); overflow strategy;
+tab pinning; whether OSC titles and custom names follow the same truncation rules (the
+bug report notes OSC titles truncate where custom names of the same length don't — confirm
+consistency first). Triaged from `bugs.txt` Idea 4 (2026-05-17).
+
+**Moved here (maintainer decision, 2026-12-12)** from v0.14.0 because the truncation bug is a
+daily irritant. It is not part of Activation 1 (R10): it is activated with the rest of
+v0.13.2's second PR.
+
+## Task 170 — Stale input-reporting modes after a program dies (stub, v0.13.2; issue #617)
+
+**Goal.** When a program that turned on input-reporting modes dies without turning them off
+(an `ssh` drop under a TUI, a `SIGKILL`ed or crashed TUI, a vanished `docker`/`kubectl`
+session, a file `cat`ed that contains the sequences), the next reader of the PTY, usually
+the shell, stops receiving mouse, focus, resize and kitty-keyboard reports as garbage at
+its prompt. Scheduled on 2026-12-12 (maintainer decision) from issue #617, which holds the
+full investigation (code reading at `c70db3dc`).
+
+**Finding (#617, summarised).**
+
+- These modes are reset only by RIS, partly by DECSTR (which, per VT510, must leave mouse
+  tracking, focus reporting and bracketed paste alone), and, for a pane whose own child
+  exited, by the held-pane gating in `encode_modes_for_pane` / `effective_mouse_tracking`.
+- In the SSH case the dead process is remote or a grandchild, the pane's shell survives, and
+  freminal does not track the PTY's foreground process group (`process_group_leader()`
+  in the vendored `portable-pty` has no callers).
+- The modes that produce visible garbage at a shell prompt: mouse tracking and encoding,
+  focus reporting `?1004`, the kitty keyboard stacks (per screen), modifyOtherKeys, in-band
+  resize `?2048`, application escape key `?7727`. Lesser: bracketed paste, DECCKM/keypad,
+  DECBKM. Related visual-only stale state: a stuck alternate screen (and the wheel-to-arrow
+  fallback on it), hidden cursor, margins, charsets, colour overrides.
+- Late or unsolicited replies (OSC 99 activation reports, query replies racing the drop)
+  are the same class, lower priority.
+
+**Candidate fixes (from #617; not mutually exclusive).**
+
+- **A.** Prompt-hook reset in freminal's own shell integration (bash, zsh, fish), before
+  the line editor sets its own modes. Must not reset DECCKM at the prompt (zsh emits `smkx`
+  after `precmd`); a stale alternate screen needs `ESC 7` before `?1049l` and must be
+  skipped under tmux/screen. Bumps the shell-integration version marker
+  (`freminal-shell-integration`).
+- **B.** Emulator-side reset of the input-reporting set on a trusted OSC 133 `D`
+  (`freminal=1;fid=` gate), which covers integration-enabled shells running older scripts
+  and remote shells running freminal's integration.
+- **C.** Track the foreground process group on the reader thread (`tcgetpgrp` per read
+  burst) and reset when it returns to the shell's group. Unix only, approximate ordering,
+  blind to remote crashes, and overrides a mode set deliberately by an external command.
+- **D.** A bindable "Reset terminal" `KeyAction` (RIS), through the `BindingMap` ritual.
+- **E.** Save and restore around `ssh` in SSH integration: belongs to Task 86 (v0.15.0),
+  recorded here only.
+
+Any of A–C reuses one mode set shared with the held-pane path, so the two cannot drift.
+
+**Open questions (decide at activation).**
+
+- Which of A–D to take (E stays with Task 86), and their order.
+- The exact reset set: a new `ResetKind` row or a separate input-reporting reset set; the
+  kitty stack on both screens or only the active one; whether bracketed paste,
+  DECCKM/keypad and DECBKM are included.
+- Whether a stale alternate screen is left (A only, with the `ESC 7` caveat) or not touched.
+- Escape-sequence documentation (`freminal-escape-sequence-docs`) if behaviour changes, and
+  the `freminal-reply-path` / `freminal-trust-boundary` implications of resetting on an
+  in-band marker.
+
+Not part of Activation 1 (R10): it is activated with the rest of v0.13.2's second PR.
+
+---
+
 ## Activation 1 — Tasks 160–164 (2026-12-10)
 
 Tasks 160–164 were activated together on 2026-12-10. None of them depends on Tasks 103 or
@@ -269,8 +351,8 @@ passes over the current code (one per task); the seams below come from those pas
 - **R10 — PR scope (2026-12-11).** The integration branch `v0.13.2-protocols` reaches `main`
   as one PR containing Activation 1 only: Tasks 160–167, plus any follow-on work they produce
   (a bug found along the way, a cleanup entry scheduled into this batch). Tasks 103 and
-  141–145 are a separate, later PR on their own integration branch, cut from `main` after
-  this one merges.
+  141–145, and Tasks 97 and 170 (scheduled into v0.13.2 on 2026-12-12), are a separate,
+  later PR on their own integration branch, cut from `main` after this one merges.
 - **R11 — Every fuzz finding is fixed in this PR (2026-12-11).** A crash, OOM, timeout or
   leak that a fuzz target finds during this work (a harness change in Task 165, a short
   local run, or the 165.6 verification run) is fixed before the PR lands, with its
