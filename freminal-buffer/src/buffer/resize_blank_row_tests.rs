@@ -94,16 +94,16 @@ fn clear_then_a_height_shrink_keeps_the_prompt_on_the_top_screen_row() {
 }
 
 #[test]
-fn clear_then_a_narrowing_keeps_the_cursor_on_the_screen() {
+fn clear_then_a_narrowing_keeps_the_prompt_and_the_cursor_on_the_screen() {
     let mut buf = cleared_screen();
     buf.insert_text(&text("prompt"));
 
     let _ = buf.set_size(4, 6, 0);
 
-    // The prompt's own line wraps and the cursor moves down with it, so no
-    // room is needed and none is made: the first piece goes to scrollback.
-    assert_eq!(buf.rows().len(), 7, "the prompt wraps onto two rows");
-    assert_eq!(buf.visible_window_start(0), 1);
+    // The prompt's own line wraps. The rows are counted from its first row, so
+    // one blank row below goes and the prompt stays on screen row 0.
+    assert_eq!(buf.rows().len(), 6, "the prompt wraps onto two rows");
+    assert_eq!(buf.visible_window_start(0), 0);
     assert_eq!(row_text(&buf, 0), "prom");
     assert_eq!(row_text(&buf, 1), "pt");
     assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (2, 1));

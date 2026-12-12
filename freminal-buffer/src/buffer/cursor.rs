@@ -92,6 +92,10 @@ pub(in crate::buffer) enum SavedCursorPin {
     /// The saved cell, as a row of the screen's row store and a column.
     /// Row numbers survive eviction and popped rows; a reflow translates it.
     Cell { row: RowNumber, x: usize },
+    /// The cell's row was dropped as blank padding below the cursor, so it is
+    /// below every stored row. The slot keeps its screen position, clamped into
+    /// the new height.
+    Dropped,
     /// The reflow could not place the cell.
     Lost,
 }
@@ -147,7 +151,7 @@ impl Buffer {
                 .rows_after(self.rows.base())
                 .and_then(|index| index.checked_sub(self.visible_window_start(0)))
                 .filter(|&y| y < self.height),
-            SavedCursorPin::Lost => None,
+            SavedCursorPin::Dropped | SavedCursorPin::Lost => None,
         };
         let last_screen_column = self.width.saturating_sub(1);
         let last_column = screen_y.map_or(last_screen_column, |y| {
@@ -157,7 +161,11 @@ impl Buffer {
         let Some(saved) = self.saved_cursor.as_mut() else {
             return;
         };
-        if let (SavedCursorPin::Cell { x, .. }, Some(y)) = (pin, screen_y) {
+        if matches!(pin, SavedCursorPin::Dropped) {
+            // DECRC would clamp this anyway; clamping now keeps the slot a
+            // valid screen row for anything that reads it before then.
+            saved.cursor.pos.y = saved.cursor.pos.y.min(self.height.saturating_sub(1));
+        } else if let (SavedCursorPin::Cell { x, .. }, Some(y)) = (pin, screen_y) {
             saved.cursor.pos.y = y;
             // A pending wrap survives only while its cell is exactly at the
             // edge; a cell that settled left or right of it becomes the next

@@ -5138,6 +5138,42 @@ literal rule, which trims up to the full height reduction.
   - **Verification:** `cargo xtask test` 13259/13259 (vttest goldens unchanged); clippy,
     fmt, machete, check-docs, check-windows and fuzz-replay clean.
 
+### 168.7 — Prompt-line anchor and saved-cursor clamp (168.C9, 168.C10)
+
+Follow-on after Task 168 merged (`c37792e2`). Branch `task-168/prompt-line-anchor`,
+worktree `/home/fred/GitHub/freminal-168b`.
+
+**Maintainer ruling on 168.C9 (2026-12-12): option 1.** The rows needed are counted from the
+first row of the cursor's logical line, so after `clear` the prompt stays at the top, even
+when it wraps or a long command is typed after it. This implements the stated intent of the
+168.C5 rule (a). 168.C10 is done in the same change: a saved cursor on a dropped row is
+clamped into the new height.
+
+- **Tests first:**
+  - `clear`, then a narrowing that wraps the prompt line: the prompt's first row stays on
+    screen row 0.
+  - The same with a long typed command.
+  - A logical line taller than the screen.
+  - DECSC on a dropped row: the slot is in range.
+- **Gate:** the resize benchmarks, one quiet slot.
+- **Gate (passed):** quiet slot 10 (AC, power-saver profile), base `c37792e2`.
+  - No row over 5% on both passes. Single-pass rows: `shrink_height/20` +5.46/−5.92%
+    (sign flip), `scaling/50000` +8.47/+1.49%, `command_blocks` text_change/10000
+    −1.7/+5.43%.
+  - Several rows were faster (`partial_dirty` −5.4/−11.2%).
+  - The maintainer accepted 168.C10's clamp at resize time.
+- **Done (2026-12-12).**
+  - **Line-start count:** `cursor_line_start` walks up from the cursor while the row's
+    `join` is `ContinueLogicalLine`. It reads only row metadata, so no row is decompressed.
+    It is bounded by the line length and by how many rows could be dropped.
+  - **Saved cursor:** a new `SavedCursorPin::Dropped` makes `settle_saved_cursor` clamp the
+    slot's y into the new height.
+  - **Tests:** six failed before the fix. Three existing tests were revised to the new rule.
+    One of them no longer restores the original row after a later grow, because the slot is
+    clamped at resize time rather than at DECRC.
+  - **Verification:** `cargo xtask test` 13507/13507 (vttest goldens unchanged); clippy,
+    fmt, machete, check-windows and fuzz-replay clean.
+
 ### Task 168 cleanup entries
 
 - **168.C1 — a placement whose origin is a reclaimed row survives and re-attaches.**
@@ -5293,6 +5329,25 @@ literal rule, which trims up to the full height reduction.
   - **Verification:** the resize benchmarks gate it.
   - **Scheduling:** 168.7 of this task, after the maintainer rules (reported 2026-12-12).
     It may merge after this branch if the maintainer prefers.
+- **168.C11 — a height grow drops blank rows when the cursor's line already started above
+  the window.**
+  - **Surface:** `drop_blank_rows_the_cursor_needs` counts from the first row of the
+    cursor's line (168.C9), so the count includes any distance that row was already above the
+    window before the resize. With that row in scrollback and blank rows below the cursor,
+    even a height grow drops rows. The 168.7 review reproduced it: a 4→5 grow went from 12
+    rows to 11.
+  - **Impact:** this is the ruling taken literally ("keep the line on screen"). It was
+    flagged in the 168.7 hold report, and the gate was then accepted without a separate
+    ruling. Only blank rows below the cursor go, and no content is lost. Found by the 168.7
+    review (R1).
+  - **Fix:** a maintainer confirmation. Either keep it (it is now pinned by a test, with the
+    comments made truthful), or count only the rows the resize itself moved (a gated
+    change).
+  - **Verification:** the pinning test exists. If the alternative is chosen, the test flips
+    and the resize benchmarks gate it.
+  - **Scheduling:** confirmation requested in the 168.7 report (2026-12-12). If the
+    alternative is chosen it becomes 168.8 on this branch; otherwise this entry closes as
+    "kept".
 - **168.C10 — a saved cursor on a dropped row keeps a screen y at or past the new
   height.**
   - **Surface:** `drop_blank_rows_the_cursor_needs` clears the DECSC pin, so the slot keeps
