@@ -115,6 +115,13 @@ impl<S> OwnedSelections<S> {
             .map(|displaced| displaced.source)
     }
 
+    /// Gives up the selection for `kind` whatever source holds it: another
+    /// writer owns it now, so the local copy must not answer a paste any
+    /// longer. Returns the dropped source, if any.
+    pub fn release(&mut self, kind: SelectionKind) -> Option<S> {
+        self.slot_mut(kind).take().map(|held| held.source)
+    }
+
     /// Drops the selection for `kind`, and its local copy, if the source held
     /// for it satisfies `is_current`. A cancellation naming any other source
     /// (an older one that was replaced) leaves the newer copy alone. Returns
@@ -433,6 +440,20 @@ mod tests {
             store.own_text(SelectionKind::Clipboard).as_deref(),
             Some("clip")
         );
+    }
+
+    #[test]
+    fn release_drops_the_copy_of_one_kind_whatever_the_source() {
+        let mut store = OwnedSelections::default();
+        store.replace(SelectionKind::Clipboard, 1_u32, text("clip"));
+        store.replace(SelectionKind::Primary, 2_u32, text("prim"));
+        assert_eq!(store.release(SelectionKind::Clipboard), Some(1));
+        assert_eq!(store.own_text(SelectionKind::Clipboard), None);
+        assert_eq!(
+            store.own_text(SelectionKind::Primary).as_deref(),
+            Some("prim")
+        );
+        assert_eq!(store.release(SelectionKind::Clipboard), None);
     }
 
     #[test]

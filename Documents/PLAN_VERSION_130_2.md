@@ -1337,10 +1337,20 @@ confirmed the premises):
 - **Impact:** CI does not run the live test until the central scheduler dispatches it.
 - **Fix:** add a `freminal-wayland-test` entry next to the `gl-pixel` one in
   `fredsystems/nixos`, `modules/monitoring/master/github-ci-exporter.nix`.
-- **Schedule:** a maintainer or orchestrator action in `fredsystems/nixos`. It is outside
-  this repository, and so outside Task 160. It is listed in Task 160's final report.
+- **Schedule:** stays with the maintainer, who adds the entry in `fredsystems/nixos`
+  (ruling, 2026-12-11). It is outside this repository and outside Task 160. It is listed
+  in Task 160's final report.
 
 #### 160.C9 — OSC 52 write from an unfocused window is dropped on the Wayland guest
+
+**Fixed (2026-12-11).** The new `wayland/fallback.rs` handles it:
+
+- `fallback_policy`: only `NoSerial` falls back.
+- `resolve_copy`: on a successful fallback it releases the guest's copy for that kind, so
+  no stale self-paste remains.
+- `LazyFallback` opens one arboard backend on the first unfocused copy and keeps it. On
+  X11 and XWayland, the data must outlive a single write.
+- The live test still passes. The fallback path itself is covered by unit tests only.
 
 - **Where:**
   - `freminal-clipboard/src/wayland/seat.rs` (`copy_authority`);
@@ -1356,8 +1366,22 @@ confirmed the premises):
 - **Candidate fix:** when the guest answers `NoSerial`, fall back to a one-shot arboard
   write. arboard uses data-control where the compositor offers it, so it needs no focus.
   Elsewhere arboard fails cleanly and nothing changes.
-- **Schedule:** maintainer decision, asked in the 160.11 report. Until then the
-  behaviour is documented in `PROFILING.md`'s checklist.
+- **Schedule:** fixed inside Task 160 by maintainer ruling (2026-12-11): when the guest
+  reports `NoSerial`, the write falls back to arboard, logged at `debug` without payload.
+  On GNOME, which has no data-control, arboard goes through XWayland's X11 clipboard or
+  fails. The ruling accepts that.
+
+#### 160.C10 — The arboard fallback stays unavailable if it once failed to open
+
+- **Where:** `freminal-clipboard/src/wayland/fallback.rs` (`LazyFallback`) and
+  `ArboardBackend::new`.
+- **Impact:** if arboard cannot open on the first unfocused copy, for example a transient
+  XWayland failure, every later fallback reports `Unavailable` for the life of the
+  process. Nothing retries.
+- **Fix:** retry opening on a later fallback while the backend is unavailable, with
+  backoff, or reopen on each fallback until one succeeds.
+- **Schedule:** Task 160, after 160.14's review pass, which decides whether it is worth
+  doing or is accepted and documented.
 
 #### 160.C4 — Middle-click PRIMARY paste into egui text fields
 

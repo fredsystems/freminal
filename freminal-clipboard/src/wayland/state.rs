@@ -40,6 +40,7 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1;
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
 
+use super::fallback::resolve_copy;
 use super::offer::CurrentOffer;
 use super::seat::SeatTracker;
 use super::source::{self, OFFERED_MIME_TYPES, OwnedSelections, SourceObject};
@@ -197,6 +198,26 @@ impl GuestState {
 }
 
 impl GuestState {
+    /// [`GuestState::copy_text`], and when it fails only for want of a serial
+    /// or focus, the copy `fallback` makes in its place. On a successful
+    /// fallback the guest gives up its own source and local copy for `kind`;
+    /// see [`resolve_copy`].
+    ///
+    /// # Errors
+    ///
+    /// The guest's error, unless it was [`ClipboardError::NoSerial`]; for that
+    /// one, the fallback's error.
+    pub fn copy_text_or(
+        &mut self,
+        kind: SelectionKind,
+        text: &Arc<str>,
+        queue_handle: &QueueHandle<Self>,
+        fallback: impl FnOnce(&str) -> Result<(), ClipboardError>,
+    ) -> Result<(), ClipboardError> {
+        let guest = self.copy_text(kind, Arc::clone(text), queue_handle);
+        resolve_copy(&mut self.owned, kind, guest, || fallback(text))
+    }
+
     /// The text this process owns for `kind`, if any: the local copy that a
     /// paste of our own selection is answered from.
     pub fn own_text(&self, kind: SelectionKind) -> Option<Arc<str>> {

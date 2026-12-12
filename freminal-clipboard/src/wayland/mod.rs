@@ -18,6 +18,7 @@
 //! focus, so an unfocused client has no newer offer to read: a copy made in
 //! another application meanwhile becomes visible on the next focus.
 
+mod fallback;
 mod offer;
 mod seat;
 mod source;
@@ -34,6 +35,7 @@ use wayland_client::{Connection, EventQueue};
 use crate::{
     Backend, Clipboard, ClipboardError, CompletedRead, ReadOutcome, ReadToken, SelectionKind, Waker,
 };
+use fallback::LazyFallback;
 use offer::{CompletionQueue, CurrentOffer, PastePlan};
 use state::GuestState;
 
@@ -49,6 +51,9 @@ pub struct WaylandBackend {
     connection: Connection,
     /// Finished reads, shared with the read threads that complete them.
     completed: Arc<CompletionQueue>,
+    /// Writes the copies the guest cannot make without focus. Opened on the
+    /// first one, never at startup.
+    fallback: LazyFallback,
 }
 
 impl WaylandBackend {
@@ -75,6 +80,7 @@ impl WaylandBackend {
             queue,
             connection,
             completed: Arc::new(CompletionQueue::new(waker)),
+            fallback: LazyFallback::new(),
         })
     }
 
@@ -90,14 +96,29 @@ impl WaylandBackend {
     /// served to whoever pastes it, until the selection is taken away.
     ///
     /// A compositor refuses a selection without a recent serial and keyboard
-    /// focus, so without them this fails with [`ClipboardError::NoSerial`]
-    /// before anything is sent.
+    /// focus, so without them the guest cannot make the copy (an OSC 52 write
+    /// from a background job while no window is focused). That copy is made
+    /// through arboard instead, which needs no focus where the compositor
+    /// offers a data-control protocol (Hyprland, Sway, `KWin`). On GNOME, which
+    /// has none, arboard goes through `XWayland`'s X11 clipboard or fails, and
+    /// the failure is returned. The arboard clipboard is opened on the first
+    /// such copy. Once arboard has written, another writer owns the selection,
+    /// and the guest drops its own source and local copy for `kind` at once.
+    /// Any other guest error is returned without a fallback.
+    ///
+    /// # Errors
+    ///
+    /// [`ClipboardError::Unsupported`] for a selection the compositor lacks,
+    /// [`ClipboardError::Unavailable`] when the connection or the fallback
+    /// cannot be used, or [`ClipboardError::Backend`] when arboard fails.
     pub fn set_text(&mut self, kind: SelectionKind, text: String) -> Result<(), ClipboardError> {
         if !self.supports(kind) {
             return Err(ClipboardError::Unsupported);
         }
         self.state
-            .copy_text(kind, Arc::from(text), &self.queue.handle())?;
+            .copy_text_or(kind, &Arc::from(text), &self.queue.handle(), |text| {
+                self.fallback.set_text(kind, text)
+            })?;
         // A broken connection means nothing will be delivered, so the copy
         // has failed and the backend is unavailable.
         self.flush().map_err(|error| {

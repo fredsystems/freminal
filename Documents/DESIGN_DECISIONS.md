@@ -2622,6 +2622,15 @@ A copy needs keyboard focus and a recent serial; without them the guest returns 
 anything is sent. Keyboard _enter_ counts as a serial, so a copy before any key press in the window
 works. A failed copy is logged at `debug` with the error kind only, never the text.
 
+When the guest answers `NoSerial` (an OSC 52 write while no freminal window is focused), the copy is
+made through a lazily opened arboard clipboard instead; any other guest error is returned as it is.
+arboard needs no focus where the compositor offers data-control (Hyprland, Sway, KWin); on GNOME,
+which has none, it goes through XWayland's X11 clipboard or fails, and the failure is returned, which
+is accepted. After a successful fallback the guest drops its own source and local copy for that
+selection at once, so a self-paste never serves stale text. arboard's Wayland path serves from a
+thread that outlives the clipboard value, but its X11 path needs the value alive, so the instance is
+kept after first use rather than made per write.
+
 ### Asynchronous reads
 
 A paste from another Wayland client arrives through a pipe and completes later, so every read is a

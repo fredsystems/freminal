@@ -1486,9 +1486,12 @@ until a session is available and are not release-blocking). Note the
   up after 2 s and paste nothing, and freminal must keep redrawing while it waits.
 - Copy while no freminal window has keyboard focus (OSC 52 from a background job)
   is refused by the Wayland guest: a compositor accepts a selection only with
-  the serial of a recent input event on a focused surface, so nothing is written
-  and `debug` logs a payload-free failure. Arboard backends (X11, macOS, Windows)
-  copy normally. Pasting while no freminal window has focus uses the last
+  the serial of a recent input event on a focused surface. The copy is then
+  made through arboard, which needs no focus where the compositor offers
+  data-control (Hyprland, Sway, KWin), so it lands; on GNOME, which has none,
+  arboard goes through XWayland's X11 clipboard or fails, and `debug` logs a
+  payload-free failure. Arboard backends (X11, macOS, Windows) copy normally.
+  Pasting while no freminal window has focus uses the last
   selection freminal knew of, because the compositor sends an unfocused client
   no newer one; a copy made in another application meanwhile is seen on the next
   focus.
