@@ -2243,6 +2243,14 @@ not need the new tools, so work continues meanwhile.
   - report exec/s before and after for both, from short runs of equal length on this
     machine.
 
+- **Done (2026-12-11).**
+  - **Size table (fixes 165.C2):** shared in `fuzz/src/lib.rs`. Columns 1–5, 8, 10, 11, 20, 40, 80, 132, 200, 256, 300; rows 1–5, 8, 10, 24, 40, 50, 120. All 52 seed headers were re-indexed, and every seed whose name states a size keeps that size.
+  - **Snapshots:** at most 16 per input, plus the last.
+  - **Per-target `-max_len`:** `terminal_state` 32 KiB, `sixel_parse` 8 KiB, the rest 64 KiB (`xtask/src/fuzz/args.rs`). It applies to `fuzz` and `fuzz-smoke` only, not to replay or merge.
+  - **`terminal_state` speed:** one `-runs=0` pass over the same 2,888 inputs took a median of about 115 s before and 47 s after, about 2.4x faster on a loaded machine. Five inputs that hit 165.C3 were excluded.
+  - **`sixel_parse` speed:** not shown. No corpus input is over 8 KiB, and the 120 s runs were noise.
+  - **Findings:** the short runs found only 165.C3.
+
 #### 165.5j — Reply-bytes invariant in `terminal_state`
 
 - **Scope:** `fuzz/fuzz_targets/terminal_state.rs`, `fuzz/src/lib.rs` (the checker, with unit

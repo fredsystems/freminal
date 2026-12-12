@@ -4,8 +4,9 @@
 //! (which wraps a `TerminalState` constructed with a live write channel),
 //! resizes it, then feeds it the input in chunks through
 //! `handle_incoming_data`: parser, handler, buffer, image store and reply
-//! generation all run. Snapshots are built periodically and at the end, which
-//! exercises the visible-window flattening and its change-tracking cache.
+//! generation all run. At most `MAX_SNAPSHOTS` evenly spaced snapshots are
+//! built per input, plus one after the last chunk, which exercises the
+//! visible-window flattening and its change-tracking cache.
 //!
 //! Host capabilities are set before any byte is fed: OSC 99 (kitty desktop
 //! notifications) is supported with every optional feature on (activation and
@@ -16,15 +17,18 @@
 //!
 //! Input layout: byte 0 is the column count seed, byte 1 the row count seed,
 //! byte 2 seeds the chunk lengths; the remainder is the terminal byte stream.
-//! Columns are clamped to `1..=300` and rows to `1..=120`, with an 8x16 pixel
-//! cell. Inputs shorter than three bytes are ignored.
+//! The size bytes index the `COLUMN_SIZES` and `ROW_SIZES` tables of the
+//! `freminal_fuzz` crate (modulo their length), which hold the edge sizes
+//! (1 to 5, 80, 132, 256, 300 columns; 1 to 5, 24, 120 rows) that a bare byte
+//! would rarely or never reach. The cell is 8x16 pixels. Inputs shorter than
+//! three bytes are ignored.
 //!
 //! The terminal is resized once, mid-stream, so reflow, placement rescaling,
 //! eviction and the translation of saved cursors and anchors run on populated
 //! content. The resize happens just before the chunk at index
 //! `chunks.len() / 2` is fed. The new grid swaps the two header bytes (the row
-//! seed gives the columns and the column seed gives the rows, each clamped as
-//! above) and the cell becomes 10x20 pixels, so the resize always changes the
+//! seed gives the columns and the column seed gives the rows, each through
+//! its table) and the cell becomes 10x20 pixels, so the resize always changes the
 //! cell size even when the swapped grid equals the first one. It goes through
 //! `handle_resize_event`, the call the PTY thread makes for a GUI resize.
 //!
@@ -54,7 +58,7 @@ use freminal_common::host_capabilities::{
     Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport,
     Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
 };
-use freminal_fuzz::split_chunks;
+use freminal_fuzz::{grid_size, snapshot_spacing, split_chunks};
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use libfuzzer_sys::fuzz_target;
 
@@ -66,16 +70,9 @@ const CELL_HEIGHT_PX: usize = 16;
 const RESIZED_CELL_WIDTH_PX: usize = 10;
 const RESIZED_CELL_HEIGHT_PX: usize = 20;
 
-/// The grid size, in cells, a pair of header bytes selects.
-fn grid_size(cols_byte: u8, rows_byte: u8) -> (usize, usize) {
-    (
-        1 + usize::from(cols_byte) % 300,
-        1 + usize::from(rows_byte) % 120,
-    )
-}
-
-/// Build a snapshot after every this-many chunks (and always after the last).
-const SNAPSHOT_EVERY: usize = 4;
+/// Most snapshots built at even spacing per input; one more follows the last
+/// chunk.
+const MAX_SNAPSHOTS: usize = 16;
 
 /// Run the idle tick after every this-many chunks.
 const IDLE_TICK_EVERY: usize = 3;
@@ -131,6 +128,8 @@ fuzz_target!(|data: &[u8]| {
     let chunks = split_chunks(*seed, 4, stream);
     let last = chunks.len().saturating_sub(1);
     let resize_at = chunks.len() / 2;
+    let spacing = snapshot_spacing(chunks.len(), MAX_SNAPSHOTS);
+    let mut snapshots_built = 0usize;
     for (index, chunk) in chunks.into_iter().enumerate() {
         if index == resize_at {
             emulator.handle_resize_event(
@@ -153,8 +152,8 @@ fuzz_target!(|data: &[u8]| {
             }
         }
 
-        if index % SNAPSHOT_EVERY == SNAPSHOT_EVERY - 1 || index == last {
-            let (offset, extra_rows) = if (index / SNAPSHOT_EVERY) % 2 == 1 {
+        if (index + 1) % spacing == 0 || index == last {
+            let (offset, extra_rows) = if snapshots_built % 2 == 1 {
                 (
                     (usize::from(*seed) + index) % SCROLL_OFFSET_RANGE,
                     index % EXTRA_ROWS_RANGE,
@@ -164,6 +163,7 @@ fuzz_target!(|data: &[u8]| {
             };
             emulator.set_requested_scroll_window(offset, extra_rows);
             drop(emulator.build_snapshot());
+            snapshots_built += 1;
         }
     }
 });

@@ -30,7 +30,7 @@ FFI code reached).
 | Target                      | Covers                                                                                                                                                                                                                              | Invariants asserted                                                                                                                                                                                 |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ansi_parser`               | `FreminalAnsiParser::push` alone, one parser instance across several chunks (split CSI/OSC/DCS/APC and UTF-8 sequences); every output is `Display`ed.                                                                               | No invariant.                                                                                                                                                                                       |
-| `terminal_state`            | The whole emulator headlessly, OSC 99 supported, resized once, idle compaction and compression, scrolled snapshots: parser, handler, buffer, reflow, replies, `build_snapshot`.                                                     | No invariant. **Sandbox mandatory**, see [Why a sandbox](#why-a-sandbox).                                                                                                                           |
+| `terminal_state`            | The whole emulator headlessly, OSC 99 supported, resized once, idle compaction, scrolled snapshots (at most 16 per input): parser, handler, buffer, reflow, replies, `build_snapshot`.                                              | No invariant. **Sandbox mandatory**, see [Why a sandbox](#why-a-sandbox).                                                                                                                           |
 | `terminal_state_host_media` | `terminal_state` with kitty host media (`t=f`, `t=t`, `t=s`) allowed, so the file-window and shared-memory limits are reached. The input is decoded into transmission commands against a private fixture, never forwarded as bytes. | No invariant. Hermetic by construction: runs safely without a sandbox, see [Why a sandbox](#why-a-sandbox).                                                                                         |
 | `frec_parse`                | `parse_recording_from_bytes`: FREC v2 header, MessagePack metadata, event stream, seek index, footer.                                                                                                                               | No invariant.                                                                                                                                                                                       |
 | `kitty_graphics_parse`      | `parse_kitty_graphics`: APC envelope, control data, `key=value` keys, base64 payload. Parsing only, never touches the filesystem.                                                                                                   | No invariant.                                                                                                                                                                                       |
@@ -47,6 +47,28 @@ derive their chunk lengths from the first input byte(s) via
 exactly. Harness code in this crate is linted with the same clippy bar as
 production code (see `[lints.clippy]` in `Cargo.toml`): it must not panic on
 its own, only the code under test may.
+
+`terminal_state` reads its first two bytes as indices into two size tables in
+`src/lib.rs`, modulo the table length, so the edge sizes a bare byte would
+rarely or never reach are common. Columns: 1, 2, 3, 4, 5, 8, 10, 11, 20, 40,
+80, 132, 200, 256, 300. Rows: 1, 2, 3, 4, 5, 8, 10, 24, 40, 50, 120. A byte
+below the table length selects that entry (byte 0 is 1, byte 10 of the column
+table is 80, byte 7 of the row table is 24). The mid-stream resize swaps the two
+bytes, so the columns come from the row byte's column-table entry and the rows
+from the column byte's row-table entry. It builds at most 16 evenly spaced
+snapshots per input, plus one after the last chunk.
+
+Fuzz runs pass a per-target `-max_len` (the `TARGET_MAX_LEN` table in
+`xtask/src/fuzz/args.rs`; `fuzz` and `fuzz-smoke` share it):
+
+| Target           | `-max_len` | Why                                                                 |
+| ---------------- | ---------- | ------------------------------------------------------------------- |
+| `terminal_state` | 32 KiB     | The longest seed is 16 KiB; longer inputs mostly cost time.         |
+| `sixel_parse`    | 8 KiB      | Cost is in the declared raster and repeat counts, not input length. |
+| every other      | 64 KiB     | Long enough for FREC streams and the like, short enough to be fast. |
+
+Replay and corpus merge never pass `-max_len`, so a committed reproducer of any
+size replays whole.
 
 ## Directory layout and corpus policy
 

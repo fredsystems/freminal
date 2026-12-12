@@ -28,14 +28,15 @@ const RSS_LIMIT_MB: u32 = 2048;
 const MALLOC_LIMIT_MB: u32 = 2048;
 /// Per-input timeout handed to libFuzzer, in seconds.
 const INPUT_TIMEOUT_SECS: u32 = 25;
-/// `-max_len` handed to libFuzzer when fuzzing, in bytes.
+/// `-max_len` handed to libFuzzer when fuzzing a target without an entry in
+/// [`TARGET_MAX_LEN`], in bytes.
 ///
 /// Without it libFuzzer clamps the length of generated inputs to the largest
 /// corpus file, but to at least 4096 and at most 1 MiB. A corpus of small
 /// seeds therefore caps generation near 4 KiB, and the targets that need long
-/// inputs to reach their deep paths (sixel images, FREC streams, whole
-/// terminal-state sequences) would never see one. 64 KiB is large enough for
-/// those and small enough to keep executions fast.
+/// inputs to reach their deep paths (FREC streams, whole terminal-state
+/// sequences) would never see one. 64 KiB is large enough for those and small
+/// enough to keep executions fast.
 ///
 /// Deliberately **not** passed for replay (individual-file mode runs each file
 /// whole, so a limit would silently truncate a committed reproducer) and not
@@ -43,6 +44,27 @@ const INPUT_TIMEOUT_SECS: u32 = 25;
 /// libFuzzer's merge step reads up to 1 MiB, which covers anything this limit
 /// let a fuzz run produce).
 const FUZZ_MAX_LEN: u32 = 65_536;
+
+/// Targets whose generated inputs are capped below [`FUZZ_MAX_LEN`], with the
+/// cap in bytes.
+///
+/// - `terminal_state`: the longest seed is 16 KiB, and every extra input byte
+///   is another escape sequence run through the whole emulator, so a long
+///   input mostly costs time.
+/// - `sixel_parse`: the time goes into the data, not the length. A raster is
+///   declared up to 4096 x 4096 and `!9999~` repeats write tens of thousands of
+///   pixels per few bytes, so short inputs already reach the deep paths.
+const TARGET_MAX_LEN: [(&str, u32); 2] = [("terminal_state", 32_768), ("sixel_parse", 8_192)];
+
+/// The `-max_len` for fuzzing `target`: its entry in [`TARGET_MAX_LEN`], else
+/// [`FUZZ_MAX_LEN`].
+pub(super) fn max_len_for_target(target: &str) -> u32 {
+    TARGET_MAX_LEN
+        .iter()
+        .find_map(|&(name, len)| (name == target).then_some(len))
+        .unwrap_or(FUZZ_MAX_LEN)
+}
+
 /// File git needs to track an otherwise-empty directory; never a replay input.
 const GITKEEP: &str = ".gitkeep";
 
@@ -76,6 +98,8 @@ pub(super) struct FuzzArgsPlan<'a> {
     pub(super) artifacts: &'a Path,
     /// Wall-clock budget in seconds.
     pub(super) time_secs: u64,
+    /// `-max_len` for the target (see [`max_len_for_target`]).
+    pub(super) max_len: u32,
     /// What to do on a finding.
     pub(super) policy: CrashPolicy,
     /// Fork-mode workers (used only for [`CrashPolicy::KeepGoing`]).
@@ -91,7 +115,7 @@ pub(super) fn fuzz_args(plan: &FuzzArgsPlan<'_>) -> Vec<OsString> {
         plan.seeds.as_os_str().to_owned(),
         artifact_prefix_arg(plan.artifacts),
         OsString::from(format!("-max_total_time={}", plan.time_secs)),
-        OsString::from(format!("-max_len={FUZZ_MAX_LEN}")),
+        OsString::from(format!("-max_len={}", plan.max_len)),
     ];
     args.extend(limit_args());
     if let Some(dictionary) = plan.dictionary {
@@ -186,6 +210,7 @@ mod tests {
             seeds: Path::new("/s/t"),
             artifacts: Path::new("/a/t"),
             time_secs: 10,
+            max_len: FUZZ_MAX_LEN,
             policy: CrashPolicy::Stop,
             jobs: 4,
             dictionary: None,
@@ -214,6 +239,7 @@ mod tests {
             seeds: Path::new("/s/t"),
             artifacts: Path::new("/a/t"),
             time_secs: 60,
+            max_len: FUZZ_MAX_LEN,
             policy: CrashPolicy::KeepGoing,
             jobs: 3,
             dictionary: None,
@@ -311,6 +337,7 @@ mod tests {
             seeds: Path::new("/s"),
             artifacts: Path::new("/a"),
             time_secs: 1,
+            max_len: FUZZ_MAX_LEN,
             policy: CrashPolicy::Stop,
             jobs: 1,
             dictionary: None,
@@ -320,6 +347,7 @@ mod tests {
             seeds: Path::new("/s"),
             artifacts: Path::new("/a"),
             time_secs: 1,
+            max_len: FUZZ_MAX_LEN,
             policy: CrashPolicy::KeepGoing,
             jobs: 2,
             dictionary: None,
@@ -339,6 +367,7 @@ mod tests {
                 seeds: Path::new("/s/t"),
                 artifacts: Path::new("/a/t"),
                 time_secs: 10,
+                max_len: FUZZ_MAX_LEN,
                 policy,
                 jobs,
                 dictionary,
@@ -355,6 +384,42 @@ mod tests {
             assert_eq!(with, expected);
             assert_eq!(with[9], OsString::from("-error_exitcode=77"));
         }
+    }
+
+    #[test]
+    fn max_len_is_per_target_with_a_default() {
+        assert_eq!(max_len_for_target("terminal_state"), 32_768);
+        assert_eq!(max_len_for_target("sixel_parse"), 8_192);
+        for target in [
+            "ansi_parser",
+            "base64",
+            "compact_row",
+            "config_toml",
+            "frec_parse",
+            "kitty_graphics_parse",
+            "layout_toml",
+            "osc99_parse",
+            "terminal_state_host_media",
+            "not_a_target",
+        ] {
+            assert_eq!(max_len_for_target(target), FUZZ_MAX_LEN, "{target}");
+        }
+    }
+
+    #[test]
+    fn fuzz_args_carry_the_plans_max_len() {
+        let args = fuzz_args(&FuzzArgsPlan {
+            corpus: Path::new("/c"),
+            seeds: Path::new("/s"),
+            artifacts: Path::new("/a"),
+            time_secs: 1,
+            max_len: max_len_for_target("sixel_parse"),
+            policy: CrashPolicy::Stop,
+            jobs: 1,
+            dictionary: None,
+        });
+        assert!(args.contains(&OsString::from("-max_len=8192")));
+        assert!(!args.contains(&OsString::from("-max_len=65536")));
     }
 
     #[test]
