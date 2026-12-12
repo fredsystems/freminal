@@ -25,9 +25,11 @@ layout_toml 6
 # Flat until the newest code arrived, then growing again.
 compact_row 4
 kitty_graphics_parse 4
+# The GUI-originated reply serialiser: tiny, so a short run saturates it.
+gui_reply 2
 # Plateaued: no new coverage over seven nightly runs. Their gains will come
 # from dictionaries and seeds, not from time.
-ansi_parser 4
+ansi_parser 2
 sixel_parse 2
 osc99_parse 2
 base64 2

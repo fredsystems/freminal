@@ -2290,6 +2290,16 @@ not need the new tools, so work continues meanwhile.
 - **Tests:** `fuzz-replay` and `cargo xtask fuzz-list`.
 - **Verification:** the standard verification, plus `--time 120`.
 
+- **Done (2026-12-11).** New target `gui_reply`, covering all 10 `GuiReply` variants with S8C1T off and on, checked by `check_reply_bytes`. 17 seeds; 2 min in the plan, taken from `ansi_parser`. A 120 s run found nothing (about 4.8k exec/s).
+
+- **165.C4 — the writer frames `GuiReply::Clipboard::base64_payload` verbatim.**
+  - **Where:** `freminal-terminal-emulator/src/terminal_handler/pty_writer.rs:256-261`. Every other string is sanitised in the writer.
+  - **Why it is safe today:** the only producer (`read_clipboard_base64`) always base64-encodes.
+  - **Impact:** none today. It is a missing defence in depth: a future producer passing raw text could inject control bytes into the reply. The `gui_reply` target base64-encodes that field to match the producer's contract.
+  - **Fix:** validate the payload against the base64 alphabet in the writer (or carry it as a validated type), with a unit test. The target can then pass raw bytes.
+  - **Scope:** production code outside lane E.
+  - **Scheduling:** reported to the orchestrator for routing (R11), like 165.C3.
+
 #### 165.5l — Dictionaries and seeds
 
 - **Scope:**

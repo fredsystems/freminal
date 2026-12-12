@@ -47,6 +47,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "gui_reply"
+path = "fuzz_targets/gui_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "kitty_graphics_parse"
 path = "fuzz_targets/kitty_graphics_parse.rs"
 test = false
