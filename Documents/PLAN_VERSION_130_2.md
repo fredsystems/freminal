@@ -1682,6 +1682,10 @@ before 160's API settled. Read against the code at `63a544b6`:
 
 ### 161.1 — Config: `[selection]` section
 
+**Done (2026-12-12).** The enums live in `freminal-common/src/selection_policy.rs` and
+convert from `&SelectionConfig`. The checkboxes are on the UI tab; Settings Apply already
+reaches both widget apply paths, so `settings_dispatch.rs` is unchanged.
+
 - **Scope:**
   - `freminal-common/src/config.rs`: `SelectionConfig`, `Default`, `ConfigPartial`,
     `apply_partial`, and the `every_config_section_survives_partial_merge` assertion and

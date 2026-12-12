@@ -27,6 +27,7 @@ use freminal_common::{
     },
     colors::ResolvedColors,
     config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle},
+    selection_policy::{MiddleClickPaste, PrimaryOnSelect},
     send_or_log,
     themes::ThemePalette,
 };
@@ -3069,6 +3070,13 @@ pub struct FreminalTerminalWidget {
     /// (config `[keyboard] macos_option_as_alt`). Cached like
     /// `unfocused_cursor_style` and handed to the input path each frame.
     macos_option_as_alt: MacosOptionAsAlt,
+    /// Whether a finished selection is also published as the PRIMARY
+    /// selection (config `[selection] primary_on_select`). Cached like
+    /// `macos_option_as_alt`.
+    primary_on_select: PrimaryOnSelect,
+    /// Whether a middle-click pastes the PRIMARY selection (config
+    /// `[selection] middle_click_paste`). Cached like `macos_option_as_alt`.
+    middle_click_paste: MiddleClickPaste,
     /// The egui chrome fonts (menu bar, settings window): the
     /// `FontDefinitions` registered with the context and the family they were
     /// built for. Built at construction and rebuilt only when the family
@@ -3213,6 +3221,8 @@ impl FreminalTerminalWidget {
             )),
             unfocused_cursor_style: config.cursor.unfocused_style,
             macos_option_as_alt: config.keyboard.macos_option_as_alt,
+            primary_on_select: PrimaryOnSelect::from_config(&config.selection),
+            middle_click_paste: MiddleClickPaste::from_config(&config.selection),
             chrome_fonts,
             egui_fonts_dirty: false,
             key_identities: KeyIdentityTable::default(),
@@ -5637,6 +5647,8 @@ impl FreminalTerminalWidget {
             Duration::from_millis(u64::from(new_config.cursor.trail_duration_ms));
         self.unfocused_cursor_style = new_config.cursor.unfocused_style;
         self.macos_option_as_alt = new_config.keyboard.macos_option_as_alt;
+        self.primary_on_select = PrimaryOnSelect::from_config(&new_config.selection);
+        self.middle_click_paste = MiddleClickPaste::from_config(&new_config.selection);
 
         // Keep the egui chrome fonts (menu bar, settings modal) on the
         // configured family. Only a family change rebuilds them; the size does
@@ -5677,6 +5689,8 @@ impl FreminalTerminalWidget {
             Duration::from_millis(u64::from(new_config.cursor.trail_duration_ms));
         self.unfocused_cursor_style = new_config.cursor.unfocused_style;
         self.macos_option_as_alt = new_config.keyboard.macos_option_as_alt;
+        self.primary_on_select = PrimaryOnSelect::from_config(&new_config.selection);
+        self.middle_click_paste = MiddleClickPaste::from_config(&new_config.selection);
 
         // Mark egui chrome fonts as needing update — will be applied on the
         // next frame when this window's update() runs with a real ctx. Only a
@@ -10435,6 +10449,7 @@ mod pane_cursor_focus_geometry_tests {
     use crate::gui::terminal::input::PaneFocus;
     use freminal_common::config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle};
     use freminal_common::cursor::CursorVisualStyle;
+    use freminal_common::selection_policy::{MiddleClickPaste, PrimaryOnSelect};
     use freminal_common::themes::CATPPUCCIN_MOCHA;
 
     use super::FreminalTerminalWidget;
@@ -10598,6 +10613,42 @@ mod pane_cursor_focus_geometry_tests {
         both.keyboard.macos_option_as_alt = MacosOptionAsAlt::Both;
         widget.apply_config_changes(&ctx, &right, &both);
         assert_eq!(widget.macos_option_as_alt, MacosOptionAsAlt::Both);
+    }
+
+    #[test]
+    fn selection_policies_are_cached_at_construction_and_on_every_config_apply() {
+        let ctx = egui::Context::default();
+        let mut configured = Config::default();
+        configured.selection.primary_on_select = false;
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &configured,
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
+        assert_eq!(
+            widget.primary_on_select,
+            PrimaryOnSelect::Disabled,
+            "construction must cache the configured primary_on_select"
+        );
+        assert_eq!(
+            widget.middle_click_paste,
+            MiddleClickPaste::Enabled,
+            "an untouched key keeps its default"
+        );
+
+        let mut paste_off = configured.clone();
+        paste_off.selection.middle_click_paste = false;
+        widget.apply_config_changes_no_ctx(&configured, &paste_off);
+        assert_eq!(widget.primary_on_select, PrimaryOnSelect::Disabled);
+        assert_eq!(widget.middle_click_paste, MiddleClickPaste::Disabled);
+
+        let mut both_on = paste_off.clone();
+        both_on.selection.primary_on_select = true;
+        both_on.selection.middle_click_paste = true;
+        widget.apply_config_changes(&ctx, &paste_off, &both_on);
+        assert_eq!(widget.primary_on_select, PrimaryOnSelect::Enabled);
+        assert_eq!(widget.middle_click_paste, MiddleClickPaste::Enabled);
     }
 
     #[test]
