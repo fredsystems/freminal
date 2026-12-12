@@ -971,7 +971,8 @@ Added on 2026-12-09 from 156.C11 and 156.C17.
 baseline. 162.2 profiles it. Subtasks 162.3–162.7 are the candidate fixes, each with its
 design already decided. A fix is implemented only if 162.2 attributes at least 5% of the
 benchmark's time to it. One that is not needed is marked "not needed (162.2)" and keeps its
-number. The order of 162.3–162.7 is set by 162.2's ranking.
+number. The order of 162.3–162.7 is set by 162.2's ranking. Ruling (2026-12-11): 162.3, then 162.4, then 162.5, then a
+re-profile (instruction counts and shares, frame-pointer build), then a decision on 162.7.
 
 ### 162.1 — Benchmark: `shaping_full_redraw` (then a quiet-slot baseline)
 
@@ -1004,6 +1005,35 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
     same baseline;
   - record the CPU settings (R6).
 - **Verification:** the commands above, plus `cargo bench --no-run --all`.
+- **Ruling (2026-12-10):** module-level helpers are allowed: `full_redraw_`-prefixed, next to the
+  bench, editing no existing item, and with no `too_many_lines` allow.
+- **Done (code, 2026-12-10):** five IDs; the fixture per frame is 31/50 lines, 860/2230 tags,
+  and 30 frames.
+- **Baseline `before_162` (captured 2026-12-10 16:09, quiet slot):**
+  - **Machine (R6):** battery (Discharging, 54%), `powerprofilesctl` power-saver, platform
+    profile `low-power`, governor `powersave` and EPP `power` on all 16 CPUs, max frequency
+    capped at 2.0 GHz.
+  - **Where it is stored:** saved as `before_162` under the worktree's `target/criterion`.
+  - **Variance:** `shape_visible_partial_dirty_200x50` is noisy (37.6–48.4 µs across runs);
+    compare it over at least two passes.
+
+| Benchmark                                                     | Median    |
+| ------------------------------------------------------------- | --------- |
+| `shaping_full_redraw/w124x31/ligatures_on`                    | 2.2845 ms |
+| `shaping_full_redraw/w124x31/ligatures_off`                   | 2.1172 ms |
+| `shaping_full_redraw/w124x31/ligatures_on_cold`               | 2.4358 ms |
+| `shaping_full_redraw/w200x50/ligatures_on`                    | 9.2728 ms |
+| `shaping_full_redraw/w200x50/ligatures_off`                   | 9.2871 ms |
+| `shaping_ligatures/shape_visible/ligatures_off`               | 483.38 µs |
+| `shaping_ligatures/shape_visible/ligatures_on`                | 1.2986 ms |
+| `shaping_ligatures/shape_visible_cache_hit`                   | 1.4258 µs |
+| `shaping_ligatures/shape_visible_cache_hit_hash_only`         | 10.352 µs |
+| `shaping_ligatures/shape_visible_partial_dirty_200x50`        | 48.354 µs |
+| `shaping_ligatures/shape_visible_clusters`                    | 2.6933 ms |
+| `shaping_crossframe/shape_visible_persistent_fm_cache`        | 914.74 µs |
+| `shaping_crossframe/shape_visible_identical_redraw`           | 1.3985 µs |
+| `shaping_crossframe/shape_visible_identical_redraw_hash_only` | 24.601 µs |
+| `shaping_crossframe/shape_visible_scroll_by_one_line`         | 383.52 µs |
 
 ### 162.2 — Profile (READ-ONLY, quiet slot)
 
@@ -1022,6 +1052,87 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
     subtask for it.
 - **Stop:** report. No code.
 
+**Findings (2026-12-11):**
+
+- **Setup.**
+  - The machine was on AC, power-saver, with a 2.0 GHz cap.
+  - Two other lanes were profiling at the same time, so these findings use only sample
+    shares and instruction counts. No wall time is used.
+  - The bench binary was built under the `profiling` profile (release plus debug info).
+  - **DWARF unwinding did not work.** With `perf_event_paranoid = 2`, `perf record`
+    accepts a call graph only together with `--user-callchains`. Even then, about 85% of
+    the DWARF samples came back without a stack.
+  - **The attribution therefore comes from a frame-pointer build:** the same profile
+    with `RUSTFLAGS="-C force-frame-pointers=yes"`, in a separate target directory,
+    recorded with `--call-graph fp --user-callchains`, 29k samples.
+  - Shares are of the samples under criterion's `Bencher::iter`, the timed span, which
+    holds 85% of all samples.
+  - The DWARF run's self profile agrees with the frame-pointer run.
+  - The data is in `/tmp/opencode/p162/` (not durable).
+- **Instructions (`perf stat -e instructions:u`).**
+  - Method: one `--test` pass (setup, 30 priming shapes and one timed shape), minus a pass
+    whose filter matches no row.
+  - That difference is 625 M instructions for `w124x31/ligatures_on` and 2,404 M for
+    `w200x50/ligatures_on`. It covers `FontManager::new` plus 31 shapes.
+  - That gives about **19–20 M instructions per 124×31 frame**.
+  - `ligatures_on_cold` is the same as the warm row to within 0.1%. The run cache saves
+    almost nothing on this content, because every frame's digits and braille are new runs.
+- **Top self symbols** (% of the timed span):
+  - `ShapingCache::shape_visible`: 42.9%. Most of it is code inlined into it.
+  - `FontManager::resolve_glyph`: 5.4%.
+  - harfrust `apply_layout_table<Gsub>`: 5.2%.
+  - SipHash `write`: 5.2%.
+  - `_int_malloc`: 2.4%.
+  - the `RunCacheKey` `HashMap` lookup: 2.4%.
+  - harfrust `apply_forward`: 2.3%.
+- **Top inclusive symbols:**
+  - `shape_visible`: 98%.
+  - `shape_run_via_run_cache`: 36%.
+  - `shape_run_canonical`: 21%.
+  - `shape_cached` (harfrust): 18.5%.
+  - the `RunCacheKey` hash, lookup and insert: 10.2%.
+  - `push_non_ascii_cell_to_run`: 5.9%.
+  - `resolve_glyph`: 5.4%.
+- **Share per candidate:**
+
+| Subtask             | Candidate                         | Share of timed span | Verdict                         |
+| ------------------- | --------------------------------- | ------------------- | ------------------------------- |
+| 162.3 tag cursor    | `tag_at_position` reverse scan    | ~36%                | Needed, dominant                |
+|                     | `hash_line` tag walk              | ~0.6%               | Folded into 162.3 (same cursor) |
+| 162.4 run-cache key | `RunCacheKey` SipHash and lookup  | ~10.2%              | Needed                          |
+|                     | key-clone allocations             | ~2.0%               |                                 |
+| 162.5 per-run alloc | `String`/`Vec` growth and frees   | ~6–7%               | Needed (marginal)               |
+| 162.6 harfrust buf  | allocation under `shape_cached`   | ~0.5%               | Not needed (162.2)              |
+| 162.7 glyph memo    | `resolve_glyph` (whole lookup)    | ~5.4%               | Re-measure after 162.3          |
+
+- **Notes on the shares.**
+  - **162.3.** The two hottest instructions in the profile are both in `tag_at_position`'s
+    loop (`shaping.rs:870-871`, inlined through `segment_line` into `shape_visible`). They
+    make up about 85% of `shape_visible`'s self time.
+  - **The scan explains the superlinear baseline.** Its cost grows with cells × tags. From
+    124×31 to 200×50 that product grows 6.7×, against 2.6× more cells, and the median
+    grew 4.06×.
+  - **162.5.** The ~6–7% is allocation and free under `push_non_ascii_cell_to_run` (3.2%),
+    `shape_visible` (2.4%) and `shape_runs_via_run_cache` (1.2%).
+  - **162.6.** No `Buffer::new` appears under `shape_cached` at all.
+  - **162.7.** The memo could save only the share of cells that repeat the previous cell's
+    `(char, style)`, so it is below 5% today.
+- **Shares grow after 162.3.** Removing ~36% scales every remaining share by about 1.56×.
+  - `resolve_glyph` would be ~8.5%.
+  - The 162.5 allocations would be ~10%.
+  - That is why 162.7 is re-profiled after 162.3, not dropped.
+- **Recommended order:**
+  1. 162.3.
+  2. 162.4.
+  3. 162.5.
+  4. Re-profile, then decide 162.7.
+  - 162.6 is not needed.
+- **Not a candidate but large:** harfrust shaping itself, about 18.5% inclusive with `calt`
+  on (GSUB 5.2% self). It is inherent work for the runs that miss the run cache, and none
+  of 162.3–162.7 touches it. Fewer, longer runs, for example by not splitting runs when
+  only the colour changes, would cut it. That is a design question for the orchestrator,
+  not a subtask proposal. No other non-candidate symbol is above 2%.
+
 ### 162.3 — Tag cursor (candidate 2)
 
 - **Scope:** `freminal/src/gui/shaping.rs` (`segment_line`, `tag_at_position` and its
@@ -1039,6 +1150,18 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
     property test (already a workspace dependency);
   - the golden shaping tests stay green.
 - **Gate:** `before_162`, 5%.
+- **Done (2026-12-11).** The tags are sorted and disjoint (`Buffer::merge_rows_range`,
+  `splice_auto_urls`, `build_reused_prefix`, `finish_merge`). The change is a private
+  `TagCursor` plus a `partition_point` seek; production code is about +65/−38 lines, and two
+  property tests were added.
+  - **Gate passed:** quiet slot 2, 2026-12-11 10:20; AC, power-saver, 2.0 GHz cap; base
+    `0ac8efe8`; two interleaved passes.
+  - **`shaping_full_redraw`:** w124x31 `ligatures_on` −44.9/−45.8%, `ligatures_off`
+    −48.0/−47.6%, `ligatures_on_cold` −42.0/−41.1%; w200x50 `ligatures_on` −72.4/−72.4%,
+    `ligatures_off` −73.5/−74.8%.
+  - **Other rows:** the `shaping_ligatures` and `shaping_crossframe` rows are flat or faster.
+    No regression was reproduced (`partial_dirty_200x50` is noisy, as known). Logs are in
+    `/tmp/opencode/quiet-slot-2/`, the `G162*` files.
 
 ### 162.4 — Run-cache lookup without clones (candidate 1, key half)
 
@@ -1059,6 +1182,26 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
   - a forced hash collision through a test-only hasher seam still separates the entries;
   - the stats counters are unchanged.
 - **Gate:** `before_162`, 5%. `shape_visible_cache_hit` must not regress.
+- **Done (2026-12-11).** The key is a borrowed `RunKey`, hashed once with a randomly seeded
+  foldhash. Each generation is `foldhash::HashMap<u64, Vec<RunEntry>>`, the owned identity is
+  copied only on insert, and promotion moves the entry. Production code is about +105/−51
+  lines, half of it doc comments, and a forced-collision test was added.
+  - **Gate:** quiet slot 3; AC, power-saver; base `8284b06e`; logs are in
+    `/tmp/opencode/quiet-slot-3/`, the `G162*` files.
+  - **`shaping_full_redraw`:** w124x31 `ligatures_on` 1.30 → 1.06 ms (−17.7/−14.3%),
+    `ligatures_off` −18.2/−15.4%, `ligatures_on_cold` −12.6/−11.9%; w200x50 −16% to −22%.
+  - **`shaping_crossframe`:** `scroll_by_one_line` −14.0/−9.7%, `persistent_fm_cache`
+    −13.3/−12.9%.
+  - **One row over 5%:** `shaping_ligatures/shape_visible_cache_hit_hash_only` went
+    9.70 → 10.17 µs (+5.2/+5.8%). It is not caused by this change:
+    - every line on that path is a line-cache hit found by `hash_line`, and the run
+      cache is never reached;
+    - a fixed-count probe of the row's routine, built from exports of base and head with
+      `perf stat -e instructions:u`, ran 100.8k instructions per iteration on base and
+      100.7k on head (within 0.1%), and the cycles were not higher on head;
+    - the likely cause is code layout in the bench binary (`ShapingCache`'s field layout
+      changed, and so did the code inlined into `shape_visible`). The maintainer accepted
+      this.
 
 ### 162.5 — Per-run allocation reuse (candidate 1, allocation half)
 
@@ -1074,8 +1217,24 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
 - **Tests:** the existing tests stay green; one new test checks that runs built across two
   lines with reused scratch equal fresh ones.
 - **Gate:** `before_162`, 5%.
+- **Done (2026-12-11, R8 minimal form).** A run that ends mid-line takes an exact-size clone
+  of the line's buffers, which are then cleared and reused (`segment_line` and
+  `shape_placeholder_line`). That is +7/−2 production lines and one test.
+  - **Not done, by R8:** scratch fields on `ShapingCache`, and the `runs` capacity hint.
+  - **Already met:** `build_shaped_run_from_template` already allocates once, exactly
+    sized.
+  - **Gate:** quiet slot 4; AC, power-saver; base `ec961289`; logs are in
+    `/tmp/opencode/quiet-slot-4/`, the `G162*` files.
+  - **Results:** the five `shaping_full_redraw` rows are −2.8% to −4.2% and −3.1% to
+    −5.3% over the two passes, with w124x31 `ligatures_on` at 1.035–1.046 ms on head.
+    `cache_hit_hash_only` is −5.3/−4.7%, and `identical_redraw_hash_only` is −5.4/−6.4%.
+    `partial_dirty_200x50` is −2.9/+8.1%, which was not reproduced. The other rows are flat.
+  - Kept under R8: the win is small but clear, and the code is simple.
 
 ### 162.6 — Reuse the harfrust buffer (candidate 3)
+
+**Not needed (162.2).** Allocation under `shape_cached` is ~0.5% of the benchmark (ruling,
+2026-12-11). The number is kept.
 
 - **Scope:** `freminal/src/gui/font_manager.rs` (`shape_cached` only, and one new field
   beside `plan_cache`) and its tests.
@@ -1090,6 +1249,9 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
 
 ### 162.7 — Same-glyph memo in `segment_line` (candidate 4)
 
+**Not needed (R8; ruling, 2026-12-11).** After 162.5, the whole lookup is 4.9% of the
+benchmark and the memo would save only part of it. The number is kept.
+
 - **Scope:** `freminal/src/gui/shaping.rs` (`segment_line`).
 - **What:** remember the last `(char, GlyphStyle) → (FaceId, u16)` within a line, and skip
   `resolve_glyph` when the next cell repeats it. This is common for borders, spaces and
@@ -1097,6 +1259,45 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
 - **Tests:** a line of repeated glyphs resolves once (through the existing glyph-cache stats
   seam); the output is unchanged.
 - **Gate:** `before_162`, 5%.
+- **Re-profile after 162.5 (2026-12-11).**
+  - **Method:** the same as 162.2. A frame-pointer `profiling` build, recorded with
+    `--call-graph fp --user-callchains` on `shaping_full_redraw/w124x31/ligatures_on` (30k
+    samples). Shares are of criterion's `Bencher::iter` span.
+  - **Load:** the load average was about 30 because other lanes were building, so only
+    shares and instruction counts are used.
+  - **Instructions:** the same `--test` delta as 162.2 is 326 M (it was 625 M at 162.2) for
+    `FontManager::new` plus 31 shapes. That is about **9–10 M instructions per frame**,
+    against 19–20 M at 162.2.
+  - **Wall time:** the quiet-slot 4 medians for this row are 1.035–1.046 ms.
+- **Top inclusive:**
+  - `shape_runs_via_run_cache`: 58.7%.
+  - `shape_run_canonical`: 37.4%.
+  - harfrust (`shape_cached`): 31.9%, of which GSUB is 14.0%.
+  - `RunCache::rotate`: 7.4%.
+  - `resolve_glyph`: 4.9%.
+  - `push_non_ascii_cell_to_run`: 4.2%.
+  - `build_shaped_run_from_template`: 3.0%.
+- **Top self:**
+  - harfrust GSUB: 9.3%.
+  - `shape_visible`, with the segmentation inlined into it: 8.7%.
+  - `shape_run_via_run_cache`: 7.2%.
+  - `resolve_glyph`: 4.9%.
+  - `_int_malloc`: 4.3%.
+  - `free`: 3.8%.
+  - `from_utf8`: 2.7%.
+- **Decision data for 162.7.** `resolve_glyph` is 4.9% of the timed span, all of it. The memo
+  saves only the cells that repeat the previous cell's `(char, style)`, so its ceiling is
+  below 5%. **Recommendation under R8: not needed.**
+- **Decision data for 162.10.** Its condition is the w124x31 `ligatures_on` row being above
+  ~1.5 ms. It is at 1.035–1.046 ms after 162.5, so **the condition is not met** and 162.10
+  is not scheduled.
+- **New finding: freeing the previous generation (`RunCache::rotate`, 7.4%).**
+  - It is dropping the previous generation's map: the `RawTable` drop is 7.2% and the
+    `Vec<RunEntry>` drop 4.7%.
+  - At 162.2 it was 1.7%. With 162.4's layout, each entry costs one extra allocation and
+    free: the `Vec` bucket.
+  - On content that changes every frame, every entry is freed at the next rotation, so that
+    cost is paid once per run per frame. See 162.C1.
 
 ### 162.8 — End-to-end check (needs go-ahead)
 
@@ -1115,6 +1316,76 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `162.CN` entry.
+
+**Done (2026-12-11).** The reviewer pass covered `fe81b640..20f15a8c`. It found nothing
+blocking and no behavioural regression in the four production changes. Each finding and
+its disposition:
+
+- **R1 (should-fix), two unexplained rows in the 162.C1 gate.**
+  - `identical_redraw_hash_only` was +6.2/+4.8%, and `shape_visible/ligatures_on` was +9.1%
+    on one pass.
+  - **Disposition: explained, no code change.** A fixed-count `perf stat -e instructions:u`
+    probe compared base `66ff7089` with head `20f15a8c`, built from exports.
+  - The identical-redraw hash-only routine at 200×50 runs 227.35k instructions per
+    iteration on base and 227.39k on head (+0.02%). That path is all line-cache hits and
+    never reaches the run cache.
+  - A cold `shape_visible` with ligatures on at 80×50, with `FontManager::new` subtracted,
+    runs 7.80 M instructions on base and 7.71 M on head.
+  - No extra work is done, so the rows are code layout or timing noise, as with 162.4.
+- **R2 (should-fix), trust boundary.** The doc on `RunCache::hasher` now states the
+  structural bound beyond the random seed: two generations, each holding at most one call's
+  runs.
+- **R3, the `TagCursor` doc.** It now says zero-width tags are never selected as covering
+  a position (only the `first()` fallback can return one), and it cites `finish_merge`.
+- **R4, R5:** comment wording fixed.
+- **R6:** the scratch test is renamed and its doc corrected (the scratch is per call).
+- **R7:** the collision test now checks that entries promoted by move survive the next
+  rotation.
+- **R8:** the bench doc now says the epochs repeat every 30 frames and that the miss guard
+  proves every line misses.
+
+### 162.10 — Colour-agnostic shaping runs (conditional)
+
+**Not scheduled (ruling, 2026-12-11).** The condition is not met: the w124x31
+`ligatures_on` row is about 1.04 ms after 162.5.
+
+- **Origin:** 162.2 found harfrust shaping at ~18.5% of the benchmark. Runs split on colour,
+  which the shaper never reads (ruling, 2026-12-11).
+- **Condition:** scheduled only if, after the re-profile that follows 162.5,
+  `shaping_full_redraw/w124x31/ligatures_on` is still above ~1.5 ms in the power-saver
+  setting (R6).
+- **Scope:** READ-ONLY audit. Can runs split on face- and ligature-relevant properties only,
+  with colour applied per cell at vertex build? Report the seams, the risks (for example
+  ligatures that span a colour change), and the expected saving.
+- **No implementation** without the maintainer's decision.
+
+### 162.C1 — Run-cache bucket allocation (found by the re-profile after 162.5)
+
+- **Surface:** the `RunGeneration` type (`foldhash::HashMap<u64, Vec<RunEntry>>`) and
+  `RunCache::{get, insert, rotate}` in `freminal/src/gui/shaping.rs`.
+- **Impact:** every cached run costs an extra `Vec` allocation and free, because almost
+  every bucket holds one entry. Rotation drops the previous generation, and that is 7.4% of
+  `shaping_full_redraw/w124x31/ligatures_on` (1.7% before 162.4).
+- **Scope of fix:** the run cache only. One possibility is to store the first entry inline,
+  with a rare overflow on collision, or to use hashbrown's `HashTable<RunEntry>` keyed by
+  the stored hash. Either removes the per-entry bucket allocation and keeps lookups
+  allocation-free.
+- **Verification:** the run-cache tests, including the forced-collision test; the gate is
+  `shaping_full_redraw` and `shaping_crossframe` at 5%.
+- **Scheduling:** approved for this task by the 2026-12-11 ruling, if it stays contained
+  (about 40 production lines at most, no new invariant). It is implemented with
+  `hashbrown::HashTable<RunEntry>`, where each entry stores its hash. That is +12/−17
+  production lines, and `hashbrown` 0.17.2 is now a direct dependency at the version
+  already resolved.
+- **Done (2026-12-11).** The gate passed.
+  - **Setup:** quiet slot 5; battery, power-saver; base `66ff7089`; logs are in
+    `/tmp/opencode/quiet-slot-5/`, the `G162*` files.
+  - **`shaping_full_redraw`:** w124x31 `ligatures_on` 0.97 ms (−5.3/−5.2%), `ligatures_off`
+    −5.5/−4.2%, `ligatures_on_cold` −3.9/−1.1%; w200x50 `ligatures_on` 1.83 ms
+    (−6.7/−20.4%), `ligatures_off` −9.0/−7.0%.
+  - **Other rows:** no row was over 5% on both passes. `shape_visible/ligatures_on` was
+    +2.4/+9.1%, `identical_redraw_hash_only` +6.2/+4.8%, and `partial_dirty` was noisy,
+    over 5% on one pass only.
 
 ---
 
