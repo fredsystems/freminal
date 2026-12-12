@@ -1138,7 +1138,9 @@ Added on 2026-12-09 from 156.C16.
 - **What:**
   - Start from an emulator at 124×31 with the default scrollback already full.
   - Feed `seq`-style output (`N\r\n` lines with increasing numbers) in 4 KiB chunks,
-    grouped into batches of 64 chunks (`MAX_PTY_READ_BATCH`).
+    grouped into batches of 64 chunks (`MAX_PTY_READ_BATCH`). A real drain takes the first
+    read and then up to 64 more, so up to 65 chunks; the bench keeps 64 so that its IDs and
+    the baseline stay stable.
   - Each batch runs `handle_incoming_data` per chunk, then `build_snapshot()` once,
     mirroring `publish_snapshot`.
   - IDs: `flood_pipeline/seq_batch64` and `flood_pipeline/seq_batch1`.
@@ -1758,7 +1760,9 @@ They are confirmed or dropped by 163.4.
   - "Base" is the commit before the subtask. The `freminal-buffer` rows have no
     `before_163` capture, so the interleaved base is their reference.
   - **Pass:** the subtask's target rows improve, and no listed row regresses by more than
-    5%.
+    5% **in both interleaved passes**. A rise in one pass only that the other pass does not
+    reproduce is noise, and is recorded but does not fail the gate. 163.6b was judged this
+    way from the start. The rule was written down after the 163.8 review (R3).
 - **Commit:** the implementation stays uncommitted until the gate passes. Each subtask
   starts only after the previous one is committed.
 - **Rules:** freminal-source-comments, freminal-numeric-conversions and the standing
@@ -2102,6 +2106,35 @@ smaller.
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `163.CN` entry.
 
+#### Review findings (2026-12-12)
+
+The `reviewer` pass covered `fe81b640..d25c0e09`, 27 commits. Nothing was blocking: the
+review found no correctness bug in the buffer changes and none in the runner logic. The
+reviewer's own runs of clippy, the 6,331 buffer and emulator tests and the 609 runner tests
+all passed.
+
+| ID  | Severity   | Finding                                                                               | Disposition                                 |
+| --- | ---------- | ------------------------------------------------------------------------------------- | ------------------------------------------- |
+| R1  | should-fix | `summarize.py` infers the set, so a default run that lost a terminal no longer errors | Fixed: `--terminals`, passed by the runner  |
+| R2  | should-fix | `bench_flood_pipeline` is missing from the `freminal-bench-table` catalog             | Fixed                                       |
+| R3  | should-fix | The gate rule was applied as "regressed in both passes" but not written down          | Fixed: rule amended in "Common to 163.6a–c" |
+| R4  | nit        | Reusing the existing `Box` on re-flatten saves about 31 allocations per snapshot      | Scheduled: 163.C5 (gated)                   |
+| R5  | nit        | The bench comment says 64 chunks per drain; a real drain is up to 65                  | Fixed: comment and 163.2 text               |
+| R6  | nit        | The bench comment says "numbers keep changing"; the ring repeats every 1 MiB          | Fixed                                       |
+| R7  | nit        | Clauses of the spare-constructor test cannot fail                                     | Fixed: run on a store with a spare          |
+| R8  | nit        | The flatten test comment says the slot moves on every line feed                       | Fixed                                       |
+| R9  | nit        | `$(parity_now_seconds)` forks once per page-scroll batch                              | Fixed: `printf -v` seam                     |
+| R10 | nit        | `key_latency.py` column misaligns for `freminal-base`                                 | Fixed: the column widens                    |
+
+**Review fixes:**
+
+- `3b47881a`, the runner (R1, R9, R10);
+- `07af303e`, the bench and buffer comments and the strengthened test (R5–R8);
+- `5c55920d`, the bench catalog (R2);
+- this docs commit, the R3 rule and the 163.2 text (R5).
+
+The runner suite now has 615 tests, all passing.
+
 ### Cleanup entries
 
 - **163.C1 — Flaky page-scroll runner test.**
@@ -2181,6 +2214,18 @@ becomes a `163.CN` entry.
   - **Schedule:** Task 163, as part of 163.6c before its commit, on the orchestrator's go.
   - **Outcome:** `#[inline]` did not fix the non-ASCII rows in the real gate, and 163.6c was
     dropped (see 163.6c).
+- **163.C5 — Reuse the boxed cache entry on re-flatten (review R4).**
+  - **Surface:** `freminal-buffer/src/buffer/flatten.rs`, in
+    `refresh_row_cache_and_refine_wrapped_urls`. Every rebuild stores
+    `Some(Box::new(entry))`, even when the slot already holds a box.
+  - **Impact:** about 31 extra allocations per snapshot in a flood, one per rebuilt visible
+    row (163.6d-1 measured +0.055 per line).
+  - **Approach:** write the new entry into the existing box when the slot holds one,
+    otherwise box it. That is three lines with no new invariant.
+  - **Verification:** the flatten and cache tests, plus an allocation-count check.
+  - **Gate:** a quiet slot, cycles on `flood_pipeline/*` and `snapshot_*`. It is taken only
+    if the gate shows a gain (R8).
+  - **Schedule:** Task 163, after the review fixes and before 163.7, as one gated diff.
 
 ---
 
