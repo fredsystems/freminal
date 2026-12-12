@@ -32,7 +32,7 @@ below, under "Activation 1".
 | 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Planned | None                     |
 | 166 | Full Present After a Font Change      | v0.13.2   | S     | Planned | 164                      |
 | 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Planned | 164                      |
-| 168 | Cursor Left in Scrollback After Reflow | v0.13.2  | S     | Planned | None                     |
+| 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Planned | None                     |
 
 ---
 
