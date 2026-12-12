@@ -2165,7 +2165,7 @@ mod tests {
     ///
     /// Uses `pixels_per_point = 1.0` (standard non-HiDPI).
     fn default_manager() -> FontManager {
-        FontManager::new(&Config::default(), 1.0).unwrap()
+        FontManager::with_font_database(&Config::default(), 1.0, Database::new()).unwrap()
     }
 
     // --- Test 1: Bundled font loading produces non-zero metrics ---
@@ -2674,7 +2674,7 @@ mod tests {
     fn user_font_failure_falls_back_to_bundled() {
         let mut config = Config::default();
         config.font.family = Some("/nonexistent/path/to/font.ttf".to_owned());
-        let fm = FontManager::new(&config, 1.0).unwrap();
+        let fm = FontManager::with_font_database(&config, 1.0, Database::new()).unwrap();
 
         // Should have fallen back to bundled CaskaydiaCove as primary.
         assert!(
@@ -2690,7 +2690,7 @@ mod tests {
     #[test]
     fn rebuild_no_change() {
         let config = Config::default();
-        let mut fm = FontManager::new(&config, 1.0).unwrap();
+        let mut fm = FontManager::with_font_database(&config, 1.0, Database::new()).unwrap();
         let result = fm.rebuild(&config, 1.0).unwrap();
         assert_eq!(result, RebuildResult::NoChange);
     }
@@ -2700,7 +2700,7 @@ mod tests {
     #[test]
     fn rebuild_size_change() {
         let config = Config::default();
-        let mut fm = FontManager::new(&config, 1.0).unwrap();
+        let mut fm = FontManager::with_font_database(&config, 1.0, Database::new()).unwrap();
 
         // Pre-populate the glyph cache.
         let style = GlyphStyle::new(false, false);
@@ -2731,7 +2731,7 @@ mod tests {
     #[test]
     fn rebuild_family_change_with_invalid_font() {
         let config = Config::default();
-        let mut fm = FontManager::new(&config, 1.0).unwrap();
+        let mut fm = FontManager::with_font_database(&config, 1.0, Database::new()).unwrap();
 
         let mut new_config = config;
         new_config.font.family = Some("/nonexistent/font.ttf".to_owned());
@@ -2965,7 +2965,7 @@ mod tests {
     #[test]
     fn rebuild_clears_shaper_and_plan_caches() {
         let config = Config::default();
-        let mut fm = FontManager::new(&config, 1.0).unwrap();
+        let mut fm = FontManager::with_font_database(&config, 1.0, Database::new()).unwrap();
 
         let _ = fm.shape_cached(FaceId::PrimaryRegular, LigatureShaping::Disabled, "A");
         assert_eq!(fm.shaper_cache_len(), 1);
@@ -3046,7 +3046,7 @@ mod tests {
     #[test]
     fn units_per_em_cache_is_invalidated_with_the_shaper_cache() {
         let config = Config::default();
-        let mut fm = FontManager::new(&config, 1.0).unwrap();
+        let mut fm = FontManager::with_font_database(&config, 1.0, Database::new()).unwrap();
         let _ = fm.units_per_em(FaceId::PrimaryRegular);
         fm.units_per_em_cache
             .borrow_mut()
@@ -3544,11 +3544,13 @@ mod tests {
     fn cell_size_scales_with_font_size() {
         let mut config_small = Config::default();
         config_small.font.size = 8.0;
-        let fm_small = FontManager::new(&config_small, 1.0).unwrap();
+        let fm_small =
+            FontManager::with_font_database(&config_small, 1.0, Database::new()).unwrap();
 
         let mut config_large = Config::default();
         config_large.font.size = 32.0;
-        let fm_large = FontManager::new(&config_large, 1.0).unwrap();
+        let fm_large =
+            FontManager::with_font_database(&config_large, 1.0, Database::new()).unwrap();
 
         assert!(
             fm_large.cell_width > fm_small.cell_width,
