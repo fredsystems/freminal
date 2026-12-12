@@ -639,8 +639,9 @@ impl FontManager {
     ///
     /// It skips the system-font scan, which dominates construction and makes
     /// the result depend on the host. It is the right constructor for any
-    /// test whose configuration names no `font.family`; a test that needs the
-    /// installed fonts must go through [`Self::new`].
+    /// test that does not need the installed fonts (a family given as a file
+    /// path, or a missing family, works too); a test that does need them must
+    /// go through [`Self::new`].
     ///
     /// # Errors
     ///

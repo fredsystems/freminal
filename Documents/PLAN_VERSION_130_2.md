@@ -2704,12 +2704,36 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.C
     `FontManager::new` at the listed test sites, and also in `atlas.rs` and one
     `terminal/widget.rs` test. None of the sites needed host fonts.
     `new_scans_the_system_fonts_and_builds_the_bundled_default` is the one test kept on
-    the real `FontManager::new`. Some sites were left on `FontManager::new`:
-    `renderer/headless.rs`, which is `gl-recording` feature code and not `cfg(test)`, and
-    the benches. In the affected modules (533 tests; the two runs overlapped on a loaded
+    the real `FontManager::new`. Three groups still reach `FontManager::new`. The widget
+    tests do so through the production `FreminalTerminalWidget::new`, and the
+    `gl-recording` tests through `HeadlessRenderer::new`; both are now 167.C8. The benches
+    measure real behaviour and keep the scan on purpose. In the affected modules (533 tests; the two runs overlapped on a loaded
     machine, so the figures are indicative):
     - before: wall 26.7 s, sum 412 s, max 13.2 s (load 21–31);
     - after: wall 5.7 s, sum 80 s, max 2.9 s (load 16–22).
+  - Review: no blocking findings. R1–R3 led to 167.C8 and the corrected wording above. R4,
+    the doc-comment wording for `new_for_tests`, is fixed. R5, the bench comments, is
+    folded into 167.C8.
+
+- **167.C8 — Widget and headless-renderer tests still scan the host's fonts (167.C7 review).**
+  - *Surface:* 167.C7 review R1, R2 and R5.
+  - *Impact:* about 26 widget tests construct `FreminalTerminalWidget::new`, which calls the
+    production `FontManager::new`. They do so through `ShowHarness::new`
+    (`test_support.rs`), the `widget()` helper and five direct sites in
+    `terminal/widget.rs`. About 7 `gl-recording` tests reach the same constructor through
+    `HeadlessRenderer::new` (`renderer/headless.rs`), and `cargo xtask test` runs them with
+    `--all-features`. Each pays a scan of about 0.8 s and depends on the host's fonts. No
+    timeout has been seen.
+  - *Scope of fix:*
+    - a `#[cfg(test)]` widget constructor that takes a `FontManager` (or builds one with
+      `new_for_tests`), used by those helpers and sites;
+    - a test path for `HeadlessRenderer` that does the same, without widening its
+      non-test API;
+    - a comment in the startup-construction benches saying the scan is included
+      deliberately.
+  - *Verification:* the suite (`--all-features`), timings of the affected tests before and
+    after, and `cargo xtask check-windows`.
+  - *Scheduled:* the next lane-B follow-on in v0.13.2, to be placed by the orchestrator.
 
 ---
 
