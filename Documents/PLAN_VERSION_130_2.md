@@ -5174,6 +5174,25 @@ clamped into the new height.
   - **Verification:** the resize benchmarks gate it.
   - **Scheduling:** 168.7 of this task, after the maintainer rules (reported 2026-12-12).
     It may merge after this branch if the maintainer prefers.
+- **168.C11 — a height grow drops blank rows when the cursor's line already started above
+  the window.**
+  - **Surface:** `drop_blank_rows_the_cursor_needs` counts from the first row of the
+    cursor's line (168.C9), so the count includes any distance that row was already above the
+    window before the resize. With that row in scrollback and blank rows below the cursor,
+    even a height grow drops rows. The 168.7 review reproduced it: a 4→5 grow went from 12
+    rows to 11.
+  - **Impact:** this is the ruling taken literally ("keep the line on screen"). It was
+    flagged in the 168.7 hold report, and the gate was then accepted without a separate
+    ruling. Only blank rows below the cursor go, and no content is lost. Found by the 168.7
+    review (R1).
+  - **Fix:** a maintainer confirmation. Either keep it (it is now pinned by a test, with the
+    comments made truthful), or count only the rows the resize itself moved (a gated
+    change).
+  - **Verification:** the pinning test exists. If the alternative is chosen, the test flips
+    and the resize benchmarks gate it.
+  - **Scheduling:** confirmation requested in the 168.7 report (2026-12-12). If the
+    alternative is chosen it becomes 168.8 on this branch; otherwise this entry closes as
+    "kept".
 - **168.C10 — a saved cursor on a dropped row keeps a screen y at or past the new
   height.**
   - **Surface:** `drop_blank_rows_the_cursor_needs` clears the DECSC pin, so the slot keeps

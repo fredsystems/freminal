@@ -903,12 +903,15 @@ impl Buffer {
                 // live cursor, which a later shrink then showed instead of the
                 // prompt and output stranded above it.
                 //
-                // A grow never needs room, so it drops no rows either: the
-                // blank rows below the cursor, if any, stay, and the screen
-                // fills back up through the normal `handle_lf` row-push path.
-                // A later shrink that needs room drops them (see
-                // `drop_blank_rows_the_cursor_needs`), so a blank tail cannot
-                // strand the content above it.
+                // A grow needs no room unless the first row of the cursor's
+                // line is still above the taller window, so it drops no rows in
+                // the common case: the blank rows below the cursor stay, and
+                // the screen fills back up through the normal `handle_lf`
+                // row-push path. A line still not in view drops the blank
+                // rows below the cursor that bring it back (see
+                // `drop_blank_rows_the_cursor_needs`), and so does a later
+                // shrink that needs room, so a blank tail cannot strand the
+                // content above it.
             }
             // Invalidate the row-level cache for the rows now in the (taller)
             // visible window.  The visible window is bottom-anchored
@@ -963,8 +966,8 @@ impl Buffer {
                 // Primary buffer: the rows stay and the extra ones at the top
                 // become scrollback, because `visible_window_start(0)` anchors
                 // the window to the bottom of the buffer. If that leaves the
-                // cursor above the window, `set_size` drops the blank rows
-                // below it that the window needs (see
+                // first row of the cursor's line above the window, `set_size`
+                // drops the blank rows below the cursor that the window needs (see
                 // `drop_blank_rows_the_cursor_needs`), so a screen with blank
                 // space under the cursor keeps its top lines in view.
                 //

@@ -10,8 +10,10 @@
 //! wraps the prompt keeps the prompt's first row on top.
 //!
 //! A width-only grow, a height grow, or any resize that leaves that row in
-//! the window drops none. After `clear` a width-only grow keeps the prompt on
-//! the top row; a height grow reveals scrollback above it, since the window is
+//! the window drops none; a height grow whose taller window still leaves the
+//! line's first row above it drops the blank rows below the cursor that bring
+//! it into view. After `clear` a width-only grow keeps the prompt on the top
+//! row; a height grow reveals scrollback above it, since the window is
 //! anchored to the bottom. Which rows are eligible is unchanged: blank by
 //! content, never a row an image placement touches, never the cursor's row.
 
@@ -308,6 +310,74 @@ fn a_width_only_grow_that_unwraps_the_prompt_line_drops_nothing() {
     assert_eq!(buf.cursor().pos.y, HISTORY_ROWS);
 }
 
+// ── a height grow whose window still leaves the line's first row above it ──
+
+/// First row of the wrapped line in [`wrapped_line_over_blank_rows`].
+const LINE_ROW: usize = 8;
+
+/// A 12x4 screen with eight rows of history, a 48-character line wrapped over
+/// four rows (`LINE_ROW` to `LINE_ROW + 3`), two blank rows under it, and the
+/// cursor moved back onto the line's last piece. The window starts two rows
+/// below the line's first row.
+fn wrapped_line_over_blank_rows() -> Buffer {
+    let mut buf = Buffer::new(12, 4).with_scrollback_limit(100);
+    for i in 0..LINE_ROW {
+        line(&mut buf, &format!("out{i}"));
+    }
+    buf.insert_text(&text(&"x".repeat(48)));
+    buf.handle_lf();
+    buf.handle_cr();
+    buf.handle_lf();
+    buf.handle_cr();
+    // Screen row 1 of the window is the line's last piece.
+    buf.set_cursor_pos(Some(5), Some(1));
+    assert_eq!(buf.rows().len(), LINE_ROW + 6, "setup");
+    assert_eq!(buf.visible_window_start(0), LINE_ROW + 2, "setup");
+    assert_eq!(buf.cursor().pos.y, LINE_ROW + 3, "setup: the last piece");
+    buf
+}
+
+#[test]
+fn a_height_grow_drops_the_blank_rows_that_bring_the_lines_first_row_back_into_view() {
+    let mut buf = wrapped_line_over_blank_rows();
+
+    let _ = buf.set_size(12, 5, 0);
+
+    // The taller window starts one row below the line's first row; one of the
+    // two blank rows goes, not both.
+    assert_eq!(buf.rows().len(), LINE_ROW + 5, "exactly one row dropped");
+    assert_eq!(
+        buf.visible_window_start(0),
+        LINE_ROW,
+        "the line's first row is the top of the window"
+    );
+    assert_eq!(buf.cursor().pos.y, LINE_ROW + 3, "the cursor did not move");
+    assert_eq!(row_text(&buf, LINE_ROW), "xxxxxxxxxxxx");
+}
+
+#[test]
+fn the_line_start_walk_reads_compressed_rows_without_changing_the_count() {
+    let mut buf = wrapped_line_over_blank_rows();
+    let _ = buf.compact_idle_scrollback(usize::MAX);
+    let window_start = buf.visible_window_start(0);
+    assert!(buf.compress_scrollback_block(0, window_start), "setup");
+    assert!(
+        buf.rows()[LINE_ROW].is_evicted() && buf.rows()[LINE_ROW + 1].is_evicted(),
+        "setup: the line's first two rows are compressed"
+    );
+
+    // The walk crosses the compressed rows on its way to the line's first row.
+    let _ = buf.set_size(12, 5, 0);
+
+    assert_eq!(
+        buf.rows().len(),
+        LINE_ROW + 5,
+        "the same single row dropped"
+    );
+    assert_eq!(buf.visible_window_start(0), LINE_ROW);
+    assert_eq!(row_text(&buf, LINE_ROW), "xxxxxxxxxxxx", "content intact");
+}
+
 // ── order of the translation ─────────────────────────────────────────────
 
 #[test]
@@ -389,6 +459,39 @@ fn a_saved_cursor_on_a_dropped_row_has_a_slot_inside_the_new_height() {
         buf.cursor().pos.y > buf.visible_window_start(0),
         "DECRC lands below the prompt, not on it or on history"
     );
+}
+
+#[test]
+fn a_saved_cursor_on_a_row_the_parked_primary_screen_drops_has_a_slot_inside_the_height() {
+    let mut buf = cleared_screen_with_history();
+    buf.set_cursor_pos(Some(0), Some(4));
+    buf.save_cursor();
+    buf.set_cursor_pos(Some(6), Some(0));
+
+    buf.switch_to_alternate_cleared();
+    let _ = buf.set_size(12, 4, 0);
+    buf.switch_to_primary();
+
+    let slot = buf
+        .saved_cursor
+        .as_ref()
+        .expect("a saved cursor")
+        .cursor
+        .pos;
+    assert!(
+        slot.y < 4,
+        "the saved row ({}) is inside the screen",
+        slot.y
+    );
+    buf.restore_cursor();
+    buf.insert_text(&text("Z"));
+    let y = buf.cursor().pos.y;
+    assert!(
+        y > HISTORY_ROWS,
+        "below the prompt, not on it or on history"
+    );
+    assert_eq!(row_text(&buf, y), "Z");
+    assert_eq!(row_text(&buf, HISTORY_ROWS), "prompt");
 }
 
 #[test]
