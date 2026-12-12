@@ -4792,6 +4792,22 @@ not need the new tools, so work continues meanwhile.
 - **R8 (plan text):** 165.C1 was fixed by 165.5a and 165.C2 by 165.5i. 165.1 used eight runs, not seven; the 165.6 baseline is the eight runs. The seed count in 165.5i was 55, of which 52 changed and no regressions; R3 corrects the regressions.
 - **Verification:** `fuzz-replay` passes (13 targets), and so do the fuzz crate tests (28), `nextest -p xtask` (162) with clippy, and `lint-markdown`. 120 s runs of `terminal_state` and `gui_reply` found nothing. The `string_caps` run found 165.C6.
 
+- **165.C6 — a `string_caps` input times out: line feeds after a closed OSC 1337 (2026-12-12).**
+  - **Found by:** the 165.5p `string_caps` 120 s run. Input `/tmp/opencode/t165-findings/string-caps-timeout/original`, 13 bytes, hex `f4feff3f0b0b0b0b5c07030b07`. It was not minimised: nothing is removable, and each trial takes 40–60 s.
+  - **Decode:** OSC 1337, BEL terminator, 524,256 body bytes fed, from the 8-byte block `0b 0b 0b 5c 07 03 0b 07`. The BEL inside the block closes the OSC, so the rest is ground text in which half the bytes are VT (`0x0b`), a line feed.
+  - **Cost:** linear. `perf stat -e instructions:u` on the fuzz build gave:
+    - 117.97 G at 131 KB, 250.28 G at 262 KB, 514.90 G at 524 KB, 1,044.13 G at 1 MiB;
+    - successive ratios 2.12, 2.06, 2.03;
+    - about 1.93 M instructions, about 160 µs, per line feed.
+  - **Time:** 52–63 s wall at load 6–9, and about 43 s at quiet speed. It crosses the 25 s timeout on any machine, not only under load.
+  - **Controls:** the same block with `A` in place of `0x0b` costs 8.8 G, and the same line feeds inside an open string cost 2.4 G.
+  - **Where the time goes:** `perf record` attributes it to `Buffer::debug_assert_live_rows_consistent`, a debug-assertion scan of every row (about 10k) on each line feed, multiplied by the sanitizer-coverage instrumentation (60% `__sanitizer_cov_trace_const_cmp1`, 24% `__popcountdi2`, 11% the scan itself). Release builds do not run it. Debug builds of freminal (`cargo run`) pay the uninstrumented share of the scan.
+  - **Classification:** (a), a linear constant cost in debug and fuzz builds. It is not a release-build trust-boundary issue.
+  - **Proposed harness bound (lane E, not implemented):** when the block can leave the opened string (it contains ESC, CAN, SUB or C1, or BEL for an OSC kind) and contains line-advancing bytes (`0x0a`–`0x0c`, ESC), cap the fed body so those bytes number at most 20,000.
+    - The worst case is then about 39 G instructions: about 3.2 s quiet, about 10 s at 3x load.
+    - Blocks that never leave the string keep the full feed, which is what reaches the size caps.
+  - **Possible production follow-up, for the orchestrator to route:** make the debug-only consistency scan incremental or sampled, so fuzz and debug builds do not pay O(rows) per line feed. That would also speed up every `terminal_state` input that scrolls.
+
 ### 165.6 — Verification run (needs go-ahead)
 
 - **What:** one `fuzz-nightly.yml` dispatch with the new plan, using `window: none`, at a
