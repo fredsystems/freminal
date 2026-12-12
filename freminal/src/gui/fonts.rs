@@ -37,6 +37,22 @@ const PRIMARY_BOLD_ITALIC: &str = "freminal-primary-bold-italic";
 /// them by pointer instead of by content.
 type FontBytes = Arc<Vec<u8>>;
 
+/// A system font file together with the face inside it that was matched.
+///
+/// The face index travels with the bytes because a collection file (`.ttc`)
+/// holds several faces and egui must be told which one to use.
+#[derive(Clone, Debug)]
+struct ResolvedFont {
+    bytes: FontBytes,
+    index: u32,
+}
+
+impl ResolvedFont {
+    fn font_data(&self) -> FontData {
+        FontData::from_blob(self.bytes.clone(), self.index)
+    }
+}
+
 /// Configuration for the terminal font stack.
 ///
 /// Controls which font family is used as the primary face and which optional
@@ -236,18 +252,18 @@ static NAMED_FAMILIES: LazyLock<FamilyCache> = LazyLock::new(FamilyCache::defaul
 /// searched for again either.
 #[derive(Default)]
 struct FamilyCache {
-    entries: Mutex<HashMap<String, Option<FontBytes>>>,
+    entries: Mutex<HashMap<String, Option<ResolvedFont>>>,
 }
 
 impl FamilyCache {
-    /// The bytes of the system face matching `name` in `db`, reading the file
+    /// The system face matching `name` in `db`, reading the file
     /// on the first request for `name` only.
-    fn resolve(&self, db: &fontdb::Database, name: &str) -> Option<FontBytes> {
+    fn resolve(&self, db: &fontdb::Database, name: &str) -> Option<ResolvedFont> {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(known) = entries.get(name) {
             return known.clone();
         }
-        let resolved = find_system_font_by_name(db, name).map(Arc::new);
+        let resolved = find_system_font_by_name(db, name);
         entries.insert(name.to_owned(), resolved.clone());
         resolved
     }
@@ -368,9 +384,9 @@ fn try_load_user_primary_font(path_or_name: &str, defs: &mut FontDefinitions) {
     }
 
     // CASE 2: System font family name
-    if let Some(bytes) = NAMED_FAMILIES.resolve(&SYSTEM_FONT_DB, path_or_name) {
+    if let Some(font) = NAMED_FAMILIES.resolve(&SYSTEM_FONT_DB, path_or_name) {
         defs.font_data
-            .insert("user-primary".into(), FontData::from_blob(bytes, 0).into());
+            .insert("user-primary".into(), font.font_data().into());
         insert_user_primary_into_families(defs, "user-primary");
         info!(
             "Loaded user-selected primary font by name '{}'",
@@ -379,7 +395,7 @@ fn try_load_user_primary_font(path_or_name: &str, defs: &mut FontDefinitions) {
     }
 }
 
-fn find_system_font_by_name(db: &fontdb::Database, name: &str) -> Option<Vec<u8>> {
+fn find_system_font_by_name(db: &fontdb::Database, name: &str) -> Option<ResolvedFont> {
     let lower_name = name.to_lowercase();
     let stripped_name: String = lower_name.chars().filter(|c| !c.is_whitespace()).collect();
 
@@ -406,7 +422,10 @@ fn find_system_font_by_name(db: &fontdb::Database, name: &str) -> Option<Vec<u8>
         if let fontdb::Source::File(path) = &face.source
             && let Ok(bytes) = std::fs::read(path)
         {
-            return Some(bytes);
+            return Some(ResolvedFont {
+                bytes: Arc::new(bytes),
+                index: face.index,
+            });
         }
     }
 
@@ -458,7 +477,7 @@ fn add_fallback_to_terminal_families(defs: &mut FontDefinitions, name: &str) {
 // -------------------------------------------------------------------------------------------------
 
 mod emoji_fonts {
-    use super::{FontBytes, FontData, FontDefinitions, SYSTEM_FONT_DB};
+    use super::{FontDefinitions, ResolvedFont, SYSTEM_FONT_DB};
     use conv2::ValueFrom;
     use fontdb::{Database, Source};
     use std::sync::{Arc, OnceLock};
@@ -496,11 +515,10 @@ mod emoji_fonts {
     /// The face is chosen once per process; later calls reuse that choice and
     /// its bytes.
     pub fn add_emoji_fallback(defs: &mut FontDefinitions) {
-        static CHOICE: OnceLock<Option<(String, FontBytes)>> = OnceLock::new();
+        static CHOICE: OnceLock<Option<(String, ResolvedFont)>> = OnceLock::new();
 
-        if let Some((name, bytes)) = CHOICE.get_or_init(|| choose_emoji_font(&SYSTEM_FONT_DB)) {
-            defs.font_data
-                .insert(name.clone(), FontData::from_blob(bytes.clone(), 0).into());
+        if let Some((name, font)) = CHOICE.get_or_init(|| choose_emoji_font(&SYSTEM_FONT_DB)) {
+            defs.font_data.insert(name.clone(), font.font_data().into());
             super::add_fallback_to_terminal_families(defs, name);
             info!("Emoji fallback: using {}", name);
         } else {
@@ -508,10 +526,10 @@ mod emoji_fonts {
         }
     }
 
-    fn choose_emoji_font(db: &Database) -> Option<(String, FontBytes)> {
-        CANDIDATES.iter().find_map(|candidate| {
-            find_candidate(db, candidate).map(|(name, bytes)| (name, Arc::new(bytes)))
-        })
+    fn choose_emoji_font(db: &Database) -> Option<(String, ResolvedFont)> {
+        CANDIDATES
+            .iter()
+            .find_map(|candidate| find_candidate(db, candidate))
     }
 
     /// Whether the face at `index` within `bytes` carries color glyph tables
@@ -530,7 +548,7 @@ mod emoji_fonts {
         font_ref.color_palettes().next().is_some() || font_ref.color_strikes().next().is_some()
     }
 
-    fn find_candidate(db: &Database, target: &str) -> Option<(String, Vec<u8>)> {
+    fn find_candidate(db: &Database, target: &str) -> Option<(String, ResolvedFont)> {
         let target_lower = target.to_lowercase();
         for face in db.faces() {
             let matches = face
@@ -556,7 +574,11 @@ mod emoji_fonts {
                 }
 
                 let key = format!("emoji-{}", target.replace(' ', "_"));
-                return Some((key, bytes));
+                let font = ResolvedFont {
+                    bytes: Arc::new(bytes),
+                    index: face.index,
+                };
+                return Some((key, font));
             }
         }
 
@@ -565,11 +587,27 @@ mod emoji_fonts {
 
     #[cfg(test)]
     mod tests {
-        use super::is_color_font;
+        use super::{find_candidate, is_color_font};
+        use crate::gui::fonts::tests::database_with_collection;
 
         static NOTO_COLOR_EMOJI: &[u8] = include_bytes!("../../../res/NotoColorEmoji.ttf");
         static CASKAYDIA_REGULAR: &[u8] =
             include_bytes!("../../../res/CaskaydiaCoveNerdFont-Regular.ttf");
+
+        #[test]
+        fn candidate_in_a_collection_keeps_its_face_index() {
+            let (_dir, db) = database_with_collection(&[NOTO_COLOR_EMOJI, CASKAYDIA_REGULAR]);
+
+            let (_key, font) =
+                find_candidate(&db, "caskaydia").expect("the monochrome second face is chosen");
+            assert_eq!(font.index, 1, "the matched face is face 1, not face 0");
+            assert_eq!(font.font_data().index, 1, "egui must be told face 1");
+
+            assert!(
+                find_candidate(&db, "noto color emoji").is_none(),
+                "the colour face 0 is still skipped"
+            );
+        }
 
         #[test]
         fn color_emoji_font_is_detected_as_color() {
@@ -648,6 +686,55 @@ mod tests {
     use std::sync::Arc;
 
     const BUNDLED_REGULAR: &[u8] = include_bytes!("../../../res/CaskaydiaCoveNerdFont-Regular.ttf");
+    const NOTO_COLOR_EMOJI: &[u8] = include_bytes!("../../../res/NotoColorEmoji.ttf");
+
+    /// A TrueType Collection holding `fonts` as faces 0, 1, ... in order.
+    ///
+    /// Each font's table directory is copied in whole and its table offsets
+    /// (absolute within a file) are shifted to where the font now sits.
+    pub(super) fn collection_of(fonts: &[&[u8]]) -> Vec<u8> {
+        let to_u32 = |n: usize| u32::try_from(n).expect("test font offsets fit in u32");
+        let header_len = 12 + 4 * fonts.len();
+        let mut body: Vec<u8> = Vec::new();
+        let mut offsets = Vec::new();
+        for font in fonts {
+            while !body.len().is_multiple_of(4) {
+                body.push(0);
+            }
+            let base = to_u32(header_len + body.len());
+            offsets.push(base);
+            let start = body.len();
+            body.extend_from_slice(font);
+            let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+            for table in 0..tables {
+                let at = start + 12 + 16 * table + 8;
+                let shifted =
+                    u32::from_be_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]]) + base;
+                body[at..at + 4].copy_from_slice(&shifted.to_be_bytes());
+            }
+        }
+        let mut out = b"ttcf".to_vec();
+        out.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
+        out.extend_from_slice(&to_u32(fonts.len()).to_be_bytes());
+        for offset in offsets {
+            out.extend_from_slice(&offset.to_be_bytes());
+        }
+        out.extend_from_slice(&body);
+        out
+    }
+
+    /// A database loaded from a temporary collection of `fonts`, with the
+    /// directory guard that keeps the file alive.
+    pub(super) fn database_with_collection(
+        fonts: &[&[u8]],
+    ) -> (tempfile::TempDir, fontdb::Database) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("Collection.ttc");
+        std::fs::write(&path, collection_of(fonts)).expect("write temp collection");
+        let mut db = fontdb::Database::new();
+        db.load_font_file(&path).expect("load temp collection");
+        (dir, db)
+    }
 
     /// A database holding one face loaded from a temporary copy of the bundled
     /// regular font, the family name the database knows it by, and the copy's
@@ -681,14 +768,14 @@ mod tests {
         let first = cache
             .resolve(&db, &family)
             .expect("the family resolves while its file exists");
-        assert_eq!(first.as_slice(), BUNDLED_REGULAR);
+        assert_eq!(first.bytes.as_slice(), BUNDLED_REGULAR);
 
         std::fs::remove_file(&path).expect("remove temp font");
         let second = cache
             .resolve(&db, &family)
             .expect("the cached family still resolves after its file is gone");
         assert!(
-            Arc::ptr_eq(&first, &second),
+            Arc::ptr_eq(&first.bytes, &second.bytes),
             "a repeat resolution must reuse the first read's bytes"
         );
 
@@ -696,6 +783,20 @@ mod tests {
             FamilyCache::default().resolve(&db, &family).is_none(),
             "an uncached resolution has to read the file, which is gone"
         );
+    }
+
+    #[test]
+    fn a_family_in_a_collection_keeps_its_face_index() {
+        let (_dir, db) = database_with_collection(&[BUNDLED_REGULAR, NOTO_COLOR_EMOJI]);
+        let indices: Vec<u32> = db.faces().map(|face| face.index).collect();
+        assert_eq!(indices, [0, 1], "the collection must load as two faces");
+
+        let font = FamilyCache::default()
+            .resolve(&db, "Noto Color Emoji")
+            .expect("the second face's family resolves");
+
+        assert_eq!(font.index, 1, "the matched face is face 1, not face 0");
+        assert_eq!(font.font_data().index, 1, "egui must be told face 1");
     }
 
     #[test]

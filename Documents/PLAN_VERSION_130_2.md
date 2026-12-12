@@ -2030,6 +2030,8 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.C
   - *Verification:* a unit test with a two-face collection, or a fontdb database built from
     a test file, showing the matched index reaches the `FontData`.
   - *Scheduled:* Task 167, after 167.2's gate and before 167.4.
+  - **Done (2026-12-11):** `ResolvedFont` carries `face.index` through both lookups; tests
+    build a two-face collection and check face 1 reaches the `FontData`.
 
 - **167.C2 — Named-family byte cache is unbounded (introduced by 167.2).**
   - *Surface:* 167.2 review.
