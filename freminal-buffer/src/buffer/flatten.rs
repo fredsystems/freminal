@@ -60,6 +60,7 @@ use crate::row::{LineWidth, Row, RowJoin};
 use crate::url_detect;
 
 use super::images::resolved_touched_rows;
+use super::row_store::RowCacheSlot;
 use super::tags_same_format;
 use crate::buffer::Buffer;
 
@@ -1221,7 +1222,7 @@ impl Buffer {
     /// `row_offsets` entry only for `Some` cache entries, and this skips
     /// `None` entries for the same reason, so index `r` refers to the same
     /// row in both.
-    fn collect_row_line_widths(cache: &[Option<RowCacheEntry>]) -> Vec<LineWidth> {
+    fn collect_row_line_widths(cache: &[RowCacheSlot]) -> Vec<LineWidth> {
         cache
             .iter()
             .flatten()
@@ -1351,7 +1352,7 @@ impl Buffer {
     /// (converting back to an owned `Vec` for the legacy signature) lives.
     fn rows_as_tchars_and_tags_incremental(
         rows: &mut [Row],
-        cache: &mut [Option<RowCacheEntry>],
+        cache: &mut [RowCacheSlot],
         clusters: &ClusterTable,
         auto_detect: bool,
         window: MergeWindow,
@@ -1552,7 +1553,7 @@ impl Buffer {
     /// second deep copy of `chars`/`tags`.
     fn store_merge(
         merge_cache: &mut Option<MergeCache>,
-        cache: &[Option<RowCacheEntry>],
+        cache: &[RowCacheSlot],
         window: MergeWindow,
         merged: FlattenVectors,
         carried_prefix: usize,
@@ -1646,7 +1647,7 @@ impl Buffer {
     #[cfg(debug_assertions)]
     fn debug_verify_against_oracle(
         rows: &mut [Row],
-        cache: &mut [Option<RowCacheEntry>],
+        cache: &mut [RowCacheSlot],
         clusters: &ClusterTable,
         auto_detect: bool,
         actual: MergedSlices<'_>,
@@ -1677,7 +1678,7 @@ impl Buffer {
     #[inline]
     const fn debug_verify_against_oracle(
         _rows: &mut [Row],
-        _cache: &mut [Option<RowCacheEntry>],
+        _cache: &mut [RowCacheSlot],
         _clusters: &ClusterTable,
         _auto_detect: bool,
         _actual: MergedSlices<'_>,
@@ -1799,7 +1800,7 @@ impl Buffer {
     ///   `url.is_some()`)
     fn rows_as_tchars_and_tags_cached(
         rows: &mut [Row],
-        cache: &mut [Option<RowCacheEntry>],
+        cache: &mut [RowCacheSlot],
         clusters: &ClusterTable,
         auto_detect: bool,
     ) -> FlattenVectors {
@@ -1848,7 +1849,7 @@ impl Buffer {
     /// the `NewLine` separator, if any), rather than panicking — this
     /// function never assumes its precondition holds.
     fn merge_row_caches_full(
-        cache: &[Option<RowCacheEntry>],
+        cache: &[RowCacheSlot],
         refined_auto_urls: &[(usize, Vec<AutoUrlRange>)],
     ) -> FlattenVectors {
         let mut chars: Vec<TChar> = Vec::new();
@@ -1897,7 +1898,7 @@ impl Buffer {
     /// `[start_row..]`) so that `row_idx` here matches the window-relative
     /// indices `refined_auto_urls` and `row_offsets` are keyed on.
     fn merge_rows_range(
-        cache: &[Option<RowCacheEntry>],
+        cache: &[RowCacheSlot],
         refined_auto_urls: &[(usize, Vec<AutoUrlRange>)],
         start_row: usize,
         chars: &mut Vec<TChar>,
@@ -2178,7 +2179,7 @@ impl Buffer {
     /// rows, which the tail merge walks anyway once any of them is dirty.
     fn refresh_row_cache_and_refine_wrapped_urls(
         rows: &mut [Row],
-        cache: &mut [Option<RowCacheEntry>],
+        cache: &mut [RowCacheSlot],
         clusters: &ClusterTable,
         auto_detect: bool,
         previous: Option<MergedWindow<'_>>,
@@ -2213,7 +2214,7 @@ impl Buffer {
                             .as_ref()
                             .is_some_and(|e| e.bytes.is_empty() && !e.chars.is_empty()));
                 if needs_rebuild {
-                    cache[row_idx] = Some(Self::flatten_row(row, clusters, auto_detect));
+                    cache[row_idx] = Some(Box::new(Self::flatten_row(row, clusters, auto_detect)));
                     row.mark_clean();
                 }
                 needs_rebuild
@@ -2853,7 +2854,7 @@ fn build_auto_urls(bytes: &[u8], byte_to_char: &[u32]) -> Vec<AutoUrlRange> {
 /// cache), and to call groups in ascending `group_start` order so `refined`
 /// stays sorted by `row_idx`.
 fn redetect_urls_for_group(
-    cache: &[Option<RowCacheEntry>],
+    cache: &[RowCacheSlot],
     group_start: usize,
     group_end: usize,
     refined: &mut Vec<(usize, Vec<AutoUrlRange>)>,
@@ -5777,12 +5778,12 @@ mod widths_tests {
         }
     }
 
-    /// The cache holds one `Option<RowCacheEntry>` per buffer row (about ten
-    /// thousand at the default scrollback), and every line feed at capacity
-    /// moves one in and one out, so the entry's size is a hot-path cost. Four
-    /// `Vec`s, two boxed slices, one optional pointer (the image parts, behind
-    /// `graphics`) and two small fields fit in 152 bytes; adding a field that
-    /// grows it past that needs a reason.
+    /// A cache entry itself is large (several `Vec`s, two boxed slices and two
+    /// small fields), and a slot is moved and dropped on every line feed at
+    /// capacity. The cache table therefore holds the entry behind a `Box`, so a
+    /// slot is one pointer and the common empty slot (scrollback rows) costs
+    /// eight bytes, not the entry's full size. The entry still has to stay
+    /// small: a field that grows it past 152 bytes needs a reason.
     #[test]
     fn row_cache_entry_stays_within_152_bytes() {
         assert!(
@@ -5790,10 +5791,17 @@ mod widths_tests {
             "RowCacheEntry is {} bytes",
             core::mem::size_of::<RowCacheEntry>()
         );
+    }
+
+    /// The table slot must stay one word: the null-pointer niche makes
+    /// `Option<Box<_>>` the size of the pointer, so the empty slot costs
+    /// nothing beyond it.
+    #[test]
+    fn row_cache_slot_is_one_word() {
         assert_eq!(
-            core::mem::size_of::<Option<RowCacheEntry>>(),
-            core::mem::size_of::<RowCacheEntry>(),
-            "the empty slot must not cost extra"
+            core::mem::size_of::<Option<Box<RowCacheEntry>>>(),
+            core::mem::size_of::<usize>(),
+            "a cache table slot must be a single pointer"
         );
     }
 

@@ -10,7 +10,10 @@
 //!
 //! - `rows` — the [`Row`]s themselves (scrollback + visible region);
 //! - `cache` — each row's flat-representation cache entry
-//!   ([`RowCacheEntry`]); `None` means "dirty, re-flatten on next snapshot";
+//!   ([`RowCacheEntry`]), boxed so an empty slot is one pointer rather than
+//!   the entry's full size (the table is moved and drained on eviction, and
+//!   most rows in scrollback hold no entry); `None` means "dirty, re-flatten
+//!   on next snapshot";
 //! - `blocks` — each row's reference into a compressed scrollback block
 //!   ([`BlockRowRef`]); `None` means "not currently compressed".
 //!
@@ -157,6 +160,15 @@ pub(in crate::buffer) struct EvictionReport {
     pub rows: usize,
 }
 
+/// One slot of the per-row flatten-cache table: `None` when the row must be
+/// re-flattened, otherwise the entry behind a `Box`.
+///
+/// The box keeps the table at one pointer per row. The entry is large, the
+/// table is drained from the front on every eviction, and a scrollback row
+/// usually holds no entry, so an inline entry would make every empty slot pay
+/// for the full size.
+pub(in crate::buffer) type RowCacheSlot = Option<Box<RowCacheEntry>>;
+
 /// Rows, their flatten-cache entries, and their compressed-block references,
 /// kept index-parallel by construction. See the module docs.
 ///
@@ -165,7 +177,7 @@ pub(in crate::buffer) struct EvictionReport {
 #[derive(Debug, Clone)]
 pub(in crate::buffer) struct RowStore {
     rows: Vec<Row>,
-    cache: Vec<Option<RowCacheEntry>>,
+    cache: Vec<RowCacheSlot>,
     blocks: Vec<Option<BlockRowRef>>,
     /// Number of dead slots at the front of each table; the live region is
     /// `[head..]`. See the module docs.
@@ -275,12 +287,12 @@ impl RowStore {
     }
 
     /// Per-row flatten-cache entries, index-parallel to the live rows.
-    pub(in crate::buffer) const fn cache(&self) -> &[Option<RowCacheEntry>] {
+    pub(in crate::buffer) const fn cache(&self) -> &[RowCacheSlot] {
         live(self.cache.as_slice(), self.head)
     }
 
     /// Mutable per-row flatten-cache entries, index-parallel to the live rows.
-    pub(in crate::buffer) const fn cache_mut(&mut self) -> &mut [Option<RowCacheEntry>] {
+    pub(in crate::buffer) const fn cache_mut(&mut self) -> &mut [RowCacheSlot] {
         live_mut(self.cache.as_mut_slice(), self.head)
     }
 
@@ -304,11 +316,7 @@ impl RowStore {
     /// accessors cannot express.
     pub(in crate::buffer) const fn split_mut(
         &mut self,
-    ) -> (
-        &mut [Row],
-        &mut [Option<RowCacheEntry>],
-        &mut [Option<BlockRowRef>],
-    ) {
+    ) -> (&mut [Row], &mut [RowCacheSlot], &mut [Option<BlockRowRef>]) {
         (
             live_mut(self.rows.as_mut_slice(), self.head),
             live_mut(self.cache.as_mut_slice(), self.head),
@@ -618,7 +626,7 @@ mod tests {
         for (i, entry) in store.cache_mut().iter_mut().enumerate() {
             let mut e = RowCacheEntry::empty();
             e.bytes = vec![0; i + 1];
-            *entry = Some(e);
+            *entry = Some(Box::new(e));
         }
         for (i, r) in store.block_map_mut().iter_mut().enumerate() {
             *r = Some(marked_ref(u32::try_from(i).unwrap()));
