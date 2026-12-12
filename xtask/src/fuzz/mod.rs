@@ -30,7 +30,8 @@
 //! * [`artifacts`] -- finding artifacts and run summaries;
 //! * [`cmin`] -- corpus minimisation planning and the directory swap;
 //! * [`corpus_repo`] -- persisting the working corpus in a separate git
-//!   repository (`fuzz-corpus pull|push`).
+//!   repository (`fuzz-corpus pull|push`);
+//! * [`report`] -- summarising downloaded nightly logs (`fuzz-report`).
 
 mod args;
 mod artifacts;
@@ -38,6 +39,7 @@ mod cmin;
 mod corpus_repo;
 mod dictionary;
 mod exit;
+mod report;
 mod sandbox;
 
 use std::{
@@ -69,7 +71,11 @@ use self::{
     exit::{run_fuzz_binary, FindingsLocation},
     sandbox::ensure_inputs_visible,
 };
-pub use self::{corpus_repo::FuzzCorpusArgs, sandbox::Sandbox};
+pub use self::{
+    corpus_repo::FuzzCorpusArgs,
+    report::{fuzz_report, FuzzReportArgs},
+    sandbox::Sandbox,
+};
 
 /// What a fuzz run does when libFuzzer finds a crash, OOM or timeout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]

@@ -430,6 +430,16 @@ and plateaued ones get a short top-up run. Retune it after long runs: compare
 dispatch with `minutes_per_target` set gives every target that many minutes
 instead.
 
+**Reading a run.** `cargo xtask fuzz-report <log>...` summarises downloaded
+logs (`gh run view <run-id> --log > run.log`; nothing here touches the
+network). It prints one markdown table per log, one row per target:
+planned and actual minutes, the build time, `cov` and `ft` at the start and
+end of the run, the share of that growth that came in the last quarter of the
+run, exec/s (total executions over the last reported time), the corpus size
+before and after the push's minimisation, and the finding count. A line under
+the table gives the time outside fuzzing: pull, per-target builds, corpus load
+and push. A target whose log has no fork-mode stats lines gets dashes.
+
 **Temporary files.** The fuzz and push steps point `TMPDIR` at `$RUNNER_TEMP/tmp`,
 which is on the runner unit's tmpfs. Otherwise libFuzzer's fork and merge
 temporary files land in the unit's `/tmp` on the root NVMe, where fork mode was

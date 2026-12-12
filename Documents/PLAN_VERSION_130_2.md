@@ -2348,14 +2348,12 @@ not need the new tools, so work continues meanwhile.
   - **The two 64 MiB caps (DCS, OSC 1337) are fed at most 1 MiB.** A 64 MiB feed takes 33–95 s in the instrumented build, over the 25 s timeout. Their boundaries stay covered by the unit tests. The orchestrator accepted this on 2026-12-12: no fuzz-only production hook.
   - **Finding:** 165.C5.
 
-- **165.C5 — ESC-dense string bodies parse superlinearly.**
-  - **Found by:** `string_caps`. Reproducer at `/tmp/opencode/t165-findings/slow-esc-dense-string/original`, 14 bytes, hex `0506017e3b0010041b1b03ad6111`.
-  - **What it does:** a DCS block containing `ESC ESC`, repeated. The first `ESC ESC` aborts a plain DCS, and the ESC-dense remainder goes through the general parser.
-  - **Cost (instrumented build, machine load 25–34):** about 2.9 s at 1 MiB, 11 s at 1.5 MiB, 14.9 s at 2 MiB. That is several µs per byte, and growing faster than linear.
-  - **Impact:** possibly quadratic work driven by output (`freminal-trust-boundary`: a loop on stream input must make progress). Not yet measured on a release build.
-  - **Scope of fix:** the ANSI parser in `freminal-terminal-emulator`, outside lane E.
-  - **Approach:** profile the ESC path, find the superlinear step, and make it linear. Add a unit or bench check that 1 MiB of `ESC ESC` blocks parses in linear time, and commit the reproducer under `fuzz/regressions/string_caps/` with the fix.
-  - **Scheduling:** routed to **Task 171** (lane I), 2026-12-12.
+- **165.C5 — ESC-dense string bodies parse superlinearly. Refuted by Task 171 (2026-12-12).**
+  - **Task 171's measurement:** parsing is linear. In release it costs about 221 instructions per byte in the parser and about 631 through the emulator. The fuzz build went from 1.41 G instructions at 64 KiB to 20.63 G at 1 MiB, 14.6x for 16x the input.
+  - **Why the earlier figures were wrong:** the 2.9, 11 and 14.9 s figures were wall-clock times of an instrumented build on a machine at load 25–34. The 1.5 and 2 MiB points cannot come from the unmodified target, which feeds at most 1 MiB.
+  - **Reproducer:** `/tmp/opencode/t165-findings/slow-esc-dense-string/original` (hex `0506017e3b0010041b1b03ad6111`).
+  - **Nightly risk (R11):** the reproducer runs in 2.4–2.5 s on this laptop at load 15 (fuzz build, one input). That is about 4x under libFuzzer's default slow-unit report threshold (`-report_slow_units`, 10 s), and 10x under the 25 s timeout. With 8 workers on fredhub there is no realistic risk of a `slow-unit-` or `timeout-` artifact from this input class.
+  - **The `LARGE_CAP_FED` comment in `string_caps.rs`** now states the measured instruction cost.
 
 #### 165.5n — `layout_toml` round trip
 
@@ -2391,6 +2389,8 @@ not need the new tools, so work continues meanwhile.
   - the standard verification;
   - run the command on one real downloaded log (scratch under `/tmp/opencode`, deleted
     afterwards) and compare its figures with the 165.1 table.
+
+- **165.5o done (2026-12-12).** `cargo xtask fuzz-report <log>...` (alias `frp`). Checked against the 12-11 log: `terminal_state` `cov` 20,225 → 21,255, about 382 exec/s, corpus 15,049 → 12,605, push 8.8 min. The 165.1 figure of 6.8 min is builds 4.9 plus corpus load 1.9, now reported separately. The fixture is `xtask/src/fuzz/testdata/nightly-run.txt`: a `.log` name is ignored by the repo's `*.log` rule.
 
 ### 165.6 — Verification run (needs go-ahead)
 

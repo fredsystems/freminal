@@ -1,0 +1,527 @@
+// Copyright (C) 2024-2026 Fred Clausen and the ratatui project contributors
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! `cargo xtask fuzz-report`: summarise downloaded nightly fuzz logs.
+//!
+//! The nightly workflow's log (`gh run view <id> --log`) holds everything
+//! needed to tune `fuzz/nightly-plan.txt`: how long each target really ran,
+//! how its coverage grew, how long the corpus took to pull, build and push.
+//! This module reads such logs and prints a markdown table per run. It never
+//! touches the network: downloading the log is the caller's job.
+//!
+//! Every log line is `<job>\t<step>\t<timestamp> <text>`, with ANSI colour
+//! codes in the text. A target is the span from `##[group]fuzz <t> (<N> min)`
+//! to `##[endgroup]`; libFuzzer's fork mode prints a `#<execs>: cov: ...
+//! time: <T>s` line per finished job. The pull and push steps run from their
+//! `##[group]Run ...` line to the next group line.
+//!
+//! All arithmetic is integer: durations are whole seconds, shares are whole
+//! percents and exec/s is total executions over the last reported time.
+
+use std::{fmt::Write as _, fs, path::PathBuf};
+
+use clap::Args;
+use color_eyre::{eyre::Context, Result};
+
+/// Arguments of `cargo xtask fuzz-report`.
+#[derive(Clone, Debug, Args)]
+pub struct FuzzReportArgs {
+    /// Nightly logs (`gh run view <id> --log` output), oldest first.
+    #[arg(required = true, value_name = "LOG")]
+    pub logs: Vec<PathBuf>,
+}
+
+/// One `#<execs>: cov: ... time: <T>s` line of a fork-mode run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stat {
+    execs: u64,
+    cov: u64,
+    ft: u64,
+    time: u64,
+}
+
+/// One `fuzz <target> (<N> min)` group.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Target {
+    name: String,
+    planned_min: u64,
+    /// Seconds from the group start to the start of fuzzing: the build.
+    build: Option<u64>,
+    /// Seconds from the start of fuzzing to the end of the group.
+    actual: Option<u64>,
+    /// Seconds from the start of fuzzing until libFuzzer has loaded the
+    /// corpus and starts its workers.
+    load: Option<u64>,
+    stats: Vec<Stat>,
+    findings: Option<u64>,
+    fuzz_start: Option<u64>,
+    group_start: u64,
+}
+
+/// The push step's minimisation of one target's corpus.
+#[derive(Debug, PartialEq, Eq)]
+struct Minimised {
+    name: String,
+    before: u64,
+    after: Option<u64>,
+}
+
+/// Everything read from one log.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Run {
+    name: String,
+    date: String,
+    started: Option<u64>,
+    ended: Option<u64>,
+    scale: Option<u64>,
+    pull: Option<u64>,
+    push: Option<u64>,
+    targets: Vec<Target>,
+    minimised: Vec<Minimised>,
+}
+
+/// Which part of the log the parser is inside.
+#[derive(Clone, Copy)]
+enum Section {
+    Outside,
+    Pull(u64),
+    Push(u64),
+    Target,
+}
+
+/// `cargo xtask fuzz-report <log>...`
+pub fn fuzz_report(args: &FuzzReportArgs) -> Result<()> {
+    for path in &args.logs {
+        let bytes =
+            fs::read(path).wrap_err_with(|| format!("failed to read {}", path.display()))?;
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let run = parse_run(&name, &String::from_utf8_lossy(&bytes));
+        println!("{}", render_run(&run));
+    }
+    Ok(())
+}
+
+/// Remove ANSI colour sequences: `ESC [ ... <letter>`, and the same written
+/// out as the three characters `^[[` that `gh run view --log` leaves in place
+/// of the ESC byte.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let introducer = if c == '\u{1b}' {
+            Some(1)
+        } else if rest.starts_with("^[[") {
+            Some(3)
+        } else {
+            None
+        };
+        if let Some(len) = introducer {
+            let body = rest.get(len..).unwrap_or_default();
+            let end = body
+                .find(|ch: char| ch.is_ascii_alphabetic())
+                .map_or(body.len(), |at| at + 1);
+            rest = body.get(end..).unwrap_or_default();
+        } else {
+            out.push(c);
+            rest = rest.get(c.len_utf8()..).unwrap_or_default();
+        }
+    }
+    out
+}
+
+/// Seconds since the Unix epoch of `YYYY-MM-DDTHH:MM:SS...`; fractions ignored.
+fn timestamp_secs(ts: &str) -> Option<u64> {
+    let field = |from: usize, to: usize| -> Option<i64> { ts.get(from..to)?.parse().ok() };
+    let (year, month, day) = (field(0, 4)?, field(5, 7)?, field(8, 10)?);
+    let (hour, minute, second) = (field(11, 13)?, field(14, 16)?, field(17, 19)?);
+    // Days from civil (proleptic Gregorian), after H. Hinnant.
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let shifted_month = (month + 9) % 12;
+    let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    u64::try_from(days * 86_400 + hour * 3_600 + minute * 60 + second).ok()
+}
+
+/// Split a log line into its time and its ANSI-free text.
+fn parse_line(raw: &str) -> Option<(u64, String, &str)> {
+    let rest = raw.splitn(3, '\t').nth(2)?.trim_start_matches('\u{feff}');
+    let (ts, text) = rest.split_once(' ').unwrap_or((rest, ""));
+    Some((timestamp_secs(ts)?, strip_ansi(text), ts))
+}
+
+/// The number that follows `key` in `text`, if any.
+fn number_after(text: &str, key: &str) -> Option<u64> {
+    let tail = text.split_once(key)?.1.trim_start();
+    tail.split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// A fork-mode stats line: `#<execs>: cov: C ft: F corp: N exec/s: E ... time: Ts`.
+fn parse_stat(text: &str) -> Option<Stat> {
+    let execs = text.strip_prefix('#')?.split(':').next()?.parse().ok()?;
+    Some(Stat {
+        execs,
+        cov: number_after(text, " cov: ")?,
+        ft: number_after(text, " ft: ")?,
+        time: number_after(text, " time: ")?,
+    })
+}
+
+/// `fuzz <name> (<N> min)` after the group marker.
+fn parse_group_header(header: &str) -> Option<(String, u64)> {
+    let rest = header.strip_prefix("fuzz ")?;
+    let (name, tail) = rest.split_once(" (")?;
+    Some((name.to_owned(), number_after(tail, "")?))
+}
+
+/// The findings count a `` `<target>`: ... `` summary line reports.
+fn parse_findings(text: &str, target: &str) -> Option<u64> {
+    let tail = text.split_once(&format!("`{target}`: "))?.1;
+    if tail.starts_with("no new findings") {
+        Some(0)
+    } else if tail.contains("new finding(s)") {
+        number_after(tail, "")
+    } else {
+        None
+    }
+}
+
+/// Read one log.
+fn parse_run(name: &str, log: &str) -> Run {
+    let mut run = Run {
+        name: name.to_owned(),
+        ..Run::default()
+    };
+    let mut section = Section::Outside;
+    let mut last_secs = 0;
+    for raw in log.lines() {
+        let Some((secs, text, ts)) = parse_line(raw) else {
+            continue;
+        };
+        if run.started.is_none() {
+            run.started = Some(secs);
+            ts.get(..10).unwrap_or_default().clone_into(&mut run.date);
+        }
+        last_secs = secs;
+        if let Some(header) = text.strip_prefix("##[group]") {
+            match section {
+                Section::Pull(start) => run.pull = Some(secs.saturating_sub(start)),
+                Section::Push(start) => run.push = Some(secs.saturating_sub(start)),
+                Section::Outside | Section::Target => {}
+            }
+            section = if header
+                .starts_with("Run nix develop .#fuzz --command cargo xtask fuzz-corpus pull")
+            {
+                Section::Pull(secs)
+            } else if header
+                .starts_with("Run nix develop .#fuzz --command cargo xtask fuzz-corpus push")
+            {
+                Section::Push(secs)
+            } else if let Some((name, planned_min)) = parse_group_header(header) {
+                run.targets.push(Target {
+                    name,
+                    planned_min,
+                    group_start: secs,
+                    ..Target::default()
+                });
+                Section::Target
+            } else {
+                Section::Outside
+            };
+        } else if text == "##[endgroup]" {
+            if let (Section::Target, Some(target)) = (section, run.targets.last_mut()) {
+                target.actual = Some(secs.saturating_sub(target.fuzz_start.unwrap_or(secs)));
+                section = Section::Outside;
+            }
+        } else if let Some(scale) = text.trim().strip_prefix("SCALE: ") {
+            run.scale = scale.parse().ok();
+        } else if let Some(entry) = text.split_once("minimising corpus of `") {
+            let name = entry.1.split('`').next().unwrap_or_default();
+            run.minimised.push(Minimised {
+                name: name.to_owned(),
+                before: number_after(entry.1, "(").unwrap_or(0),
+                after: None,
+            });
+        } else if text.starts_with("MERGE-OUTER: ") && text.contains(" new files with ") {
+            if let Some(entry) = run.minimised.last_mut() {
+                entry.after = number_after(&text, "MERGE-OUTER: ");
+            }
+        } else if let (Section::Target, Some(target)) = (section, run.targets.last_mut()) {
+            read_target_line(target, secs, &text);
+        }
+    }
+    run.ended = Some(last_secs);
+    if let Section::Pull(start) = section {
+        run.pull = Some(last_secs.saturating_sub(start));
+    } else if let Section::Push(start) = section {
+        run.push = Some(last_secs.saturating_sub(start));
+    }
+    run
+}
+
+/// One line inside a target's group.
+fn read_target_line(target: &mut Target, secs: u64, text: &str) {
+    if text.contains(&format!("fuzzing `{}` for ", target.name)) {
+        target.fuzz_start = Some(secs);
+        target.build = Some(secs.saturating_sub(target.group_start));
+    } else if text.contains("starting to fuzz in") {
+        target.load = target.fuzz_start.map(|start| secs.saturating_sub(start));
+    } else if let Some(stat) = parse_stat(text) {
+        target.stats.push(stat);
+    } else if let Some(count) = parse_findings(text, &target.name) {
+        target.findings = Some(count);
+    }
+}
+
+/// Seconds as minutes, rounded to one decimal.
+fn minutes(secs: u64) -> String {
+    let tenths = (secs * 10 + 30) / 60;
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
+/// The share of the growth of `value` that fell in the last quarter of the run.
+fn last_quarter(stats: &[Stat], value: fn(&Stat) -> u64) -> Option<u64> {
+    let (first, last) = (stats.first()?, stats.last()?);
+    let total = value(last).saturating_sub(value(first));
+    if total == 0 {
+        return None;
+    }
+    let threshold = last.time * 3 / 4;
+    let base = stats
+        .iter()
+        .rev()
+        .find(|stat| stat.time <= threshold)
+        .unwrap_or(first);
+    Some(value(last).saturating_sub(value(base)) * 100 / total)
+}
+
+/// `a→b` of a counter, or `-` without data.
+fn span(stats: &[Stat], value: fn(&Stat) -> u64) -> String {
+    stats.first().zip(stats.last()).map_or_else(
+        || "-".to_owned(),
+        |(first, last)| format!("{}→{}", value(first), value(last)),
+    )
+}
+
+/// A whole-number cell, or `-`.
+fn cell(value: Option<u64>) -> String {
+    value.map_or_else(|| "-".to_owned(), |v| v.to_string())
+}
+
+/// Print one run as markdown.
+fn render_run(run: &Run) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "## {} ({})\n", run.name, run.date);
+    let _ = writeln!(
+        out,
+        "Scale {}%, {} targets.\n",
+        cell(run.scale),
+        run.targets.len()
+    );
+    out.push_str(
+        "| target | plan min | actual min | build min | cov | ft | last ¼ cov % | last ¼ ft % \
+         | exec/s | corpus before→after | findings |\n\
+         | --- | ---: | ---: | ---: | --- | --- | ---: | ---: | ---: | --- | ---: |\n",
+    );
+    let (mut fuzzing, mut building, mut loading) = (0, 0, 0);
+    for target in &run.targets {
+        fuzzing += target.actual.unwrap_or(0);
+        building += target.build.unwrap_or(0);
+        loading += target.load.unwrap_or(0);
+        let corpus = run
+            .minimised
+            .iter()
+            .find(|entry| entry.name == target.name)
+            .map_or_else(
+                || "-".to_owned(),
+                |entry| format!("{}→{}", entry.before, cell(entry.after)),
+            );
+        let exec_rate = target
+            .stats
+            .last()
+            .filter(|stat| stat.time > 0)
+            .map(|stat| stat.execs / stat.time);
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            target.name,
+            target.planned_min,
+            target.actual.map_or_else(|| "-".to_owned(), minutes),
+            target.build.map_or_else(|| "-".to_owned(), minutes),
+            span(&target.stats, |s| s.cov),
+            span(&target.stats, |s| s.ft),
+            cell(last_quarter(&target.stats, |s| s.cov)),
+            cell(last_quarter(&target.stats, |s| s.ft)),
+            cell(exec_rate),
+            corpus,
+            cell(target.findings),
+        );
+    }
+    let wall = run
+        .ended
+        .unwrap_or(0)
+        .saturating_sub(run.started.unwrap_or(0));
+    let _ = write!(
+        out,
+        "\nOutside fuzzing: pull {} min, builds {} min, corpus load {} min, push {} min. \
+         Fuzzing {} min of {} min wall.\n",
+        run.pull.map_or_else(|| "-".to_owned(), minutes),
+        minutes(building),
+        minutes(loading),
+        run.push.map_or_else(|| "-".to_owned(), minutes),
+        minutes(fuzzing),
+        minutes(wall),
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A trimmed nightly log: pull, three targets, push with minimisation.
+    const FIXTURE: &str = include_str!("testdata/nightly-run.txt");
+
+    fn target<'a>(run: &'a Run, name: &str) -> &'a Target {
+        run.targets.iter().find(|t| t.name == name).unwrap()
+    }
+
+    #[test]
+    fn a_normal_run_reports_every_figure() {
+        let run = parse_run("fixture.log", FIXTURE);
+        assert_eq!(run.date, "2026-12-11");
+        assert_eq!(run.scale, Some(100));
+        assert_eq!(run.targets.len(), 3);
+        // Pull step 01:00:37 -> 01:01:01; push step 04:37:55 -> 04:46:41.
+        assert_eq!(run.pull, Some(24));
+        assert_eq!(run.push, Some(526));
+        assert_eq!(minutes(526), "8.8");
+
+        let state = target(&run, "terminal_state");
+        assert_eq!(state.planned_min, 50);
+        assert_eq!(state.build, Some(26));
+        assert_eq!(state.actual, Some(3026));
+        assert_eq!(span(&state.stats, |s| s.cov), "20225→21255");
+        assert_eq!(span(&state.stats, |s| s.ft), "105537→124387");
+        // 1,155,776 executions over 3,022 s.
+        let last = state.stats.last().unwrap();
+        assert_eq!(last.execs / last.time, 382);
+        // Of the 1,030 new edges, 78 came after 75% of the time.
+        assert_eq!(last_quarter(&state.stats, |s| s.cov), Some(7));
+        assert_eq!(state.findings, Some(0));
+
+        let minimised = run
+            .minimised
+            .iter()
+            .find(|m| m.name == "terminal_state")
+            .unwrap();
+        assert_eq!((minimised.before, minimised.after), (15049, Some(12605)));
+    }
+
+    #[test]
+    fn the_rendered_table_has_one_row_per_target_and_the_overhead_line() {
+        let text = render_run(&parse_run("fixture.log", FIXTURE));
+        assert!(text.contains("| terminal_state | 50 | "), "{text}");
+        assert!(
+            text.contains("| 20225→21255 | 105537→124387 | 7 | "),
+            "{text}"
+        );
+        assert!(text.contains("| 382 | 15049→12605 | 0 |"), "{text}");
+        assert!(text.contains("push 8.8 min"), "{text}");
+        assert!(text.contains("corpus load "), "{text}");
+        // Header, separator and one row per target.
+        assert_eq!(text.lines().filter(|l| l.starts_with("| ")).count(), 2 + 3);
+    }
+
+    #[test]
+    fn a_target_without_stats_lines_prints_dashes() {
+        let log = FIXTURE
+            .lines()
+            .filter(|line| !(line.contains('#') && line.contains(": cov: ")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let run = parse_run("no-stats.log", &log);
+        let base64 = target(&run, "base64");
+        assert_eq!(base64.stats.len(), 0);
+        assert_eq!(base64.findings, Some(0));
+        let text = render_run(&run);
+        assert!(
+            text.contains("| base64 | 5 | 5.1 | 0.4 | - | - | - | - | - | 109→109 | 0 |"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_scaled_run_reports_its_scale_and_shorter_plan() {
+        let log = FIXTURE
+            .replace("SCALE: 100", "SCALE: 40")
+            .replace("fuzz base64 (5 min)", "fuzz base64 (2 min)");
+        let run = parse_run("late.log", &log);
+        assert_eq!(run.scale, Some(40));
+        assert_eq!(target(&run, "base64").planned_min, 2);
+        assert!(render_run(&run).contains("Scale 40%"));
+    }
+
+    #[test]
+    fn colour_codes_are_ignored_and_a_findings_count_is_read() {
+        assert_eq!(strip_ansi("\u{1b}[32m INFO\u{1b}[0m x"), " INFO x");
+        assert_eq!(strip_ansi("^[[32m INFO^[[0m ^[[2mx^[[0m"), " INFO x");
+        assert_eq!(strip_ansi("a^[b [c]"), "a^[b [c]");
+        // The fixture is as `gh` writes it, with the caret form; a log with
+        // real ESC bytes must read the same.
+        assert!(FIXTURE.contains("^[[32m"));
+        let escaped = FIXTURE.replace("^[[", "\u{1b}[");
+        assert_eq!(
+            parse_run("a", FIXTURE).targets,
+            parse_run("a", &escaped).targets
+        );
+        let log = FIXTURE.replace(
+            "`terminal_state`: no new findings in",
+            "`terminal_state`: 3 new finding(s) (crash: 3) in",
+        );
+        let run = parse_run("findings.log", &log);
+        assert_eq!(target(&run, "terminal_state").findings, Some(3));
+    }
+
+    #[test]
+    fn timestamps_cross_midnight_and_month_ends() {
+        let before = timestamp_secs("2026-12-31T23:59:59.9Z").unwrap();
+        assert_eq!(timestamp_secs("2027-01-01T00:00:01.0Z"), Some(before + 2));
+        let feb = timestamp_secs("2028-02-28T12:00:00Z").unwrap();
+        assert_eq!(
+            timestamp_secs("2028-03-01T12:00:00Z"),
+            Some(feb + 2 * 86_400)
+        );
+        assert_eq!(timestamp_secs("not a time"), None);
+    }
+
+    #[test]
+    fn growth_share_handles_flat_runs() {
+        let flat = [
+            Stat {
+                execs: 1,
+                cov: 5,
+                ft: 9,
+                time: 1,
+            },
+            Stat {
+                execs: 9,
+                cov: 5,
+                ft: 9,
+                time: 100,
+            },
+        ];
+        assert_eq!(last_quarter(&flat, |s| s.cov), None);
+        assert_eq!(last_quarter(&[], |s| s.cov), None);
+        assert_eq!(span(&[], |s| s.cov), "-");
+    }
+}

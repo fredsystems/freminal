@@ -69,9 +69,10 @@ use libfuzzer_sys::fuzz_target;
 const PIECE_LEN: usize = 64 * 1024;
 
 /// The most body bytes fed for an introducer whose real cap is far above the
-/// others (the two 64 MiB caps). Input with many ESC bytes costs the parser
-/// several microseconds per byte, so a longer feed would risk the per-input
-/// timeout.
+/// others (the two 64 MiB caps). Parsing is linear, but in the instrumented
+/// fuzz build a byte costs on the order of 20,000 instructions through the
+/// emulator (about 20 G for 1 MiB of ESC-dense body, a few seconds), so a
+/// 64 MiB feed would run far past the per-input timeout.
 const LARGE_CAP_FED: usize = 1024 * 1024;
 
 /// A body length at or above this value of the length field lands near the cap.
