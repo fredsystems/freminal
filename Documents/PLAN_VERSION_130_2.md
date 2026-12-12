@@ -2003,6 +2003,71 @@ orchestrator's go after 163.6c.
     - `partial_dirty`: +1.6% / +6.3%;
     - `dirty_combining`: +5.6% / +4.2%.
 
+### 163.6e — R8 assessment of the two window-profile candidates (2026-12-12)
+
+**Re-profile after 163.6d-1.**
+
+- **Build:** a frame-pointer `profiling` build of commit `b15796a1`, from a scratch copy that
+  has since been deleted.
+- **Recording:** `perf record --user-callchains --call-graph fp` on both flood ids, sampled
+  on `instructions:u` and on `cycles:u`, keeping only the timed loop.
+- **Machine:** other lanes were building, so the cycle shares are indicative only.
+
+| Share of the timed loop         | `seq_batch1` instr | `seq_batch1` cycles | `seq_batch64` instr | `seq_batch64` cycles |
+| ------------------------------- | ------------------ | ------------------- | ------------------- | -------------------- |
+| Handler and buffer              | 36.8%              | 41.2%               | 39.4%               | 41.8%                |
+| Parser                          | 33.5%              | 22.2%               | 36.4%               | 24.0%                |
+| Eviction                        | 11.7%              | 20.8%               | 11.0%               | 24.0%                |
+| Dispatch                        | 13.3%              | 9.6%                | 13.1%               | 10.0%                |
+| Snapshot                        | 4.6%               | 6.0%                | 0.1%                | 0.1%                 |
+| Cache-entry drop under eviction | 1.3%               | 3.5%                | 0.8%                | 2.0%                 |
+| `Vec<TerminalOutput>` re-growth | 0.9%               | 3.1%                | 0.6%                | 1.8%                 |
+
+The window figures (163.4, before any 163.6 fix) were 7.0% and 6.3%. The bench
+under-weights both: it builds 31 cache entries per 4 KiB chunk, and the window's drains are
+smaller.
+
+**Candidate 1: freeing flatten-cache entries at eviction.**
+
+- **The cost cannot be removed outright, only moved.**
+  - Each visible row that is flattened while it is on screen carries its entry into
+    scrollback, and the entry is freed when the row is evicted.
+  - Dropping entries earlier, as rows scroll off, frees the same memory at another time.
+- **The real fix would recycle the evicted entries.**
+  - That means a pool of entries, with their `chars`, `tags` and `bytes` capacities,
+    handed back to `flatten_row`.
+  - `flatten_row` would have to fill an existing entry, which changes its API, and the
+    pool needs a cap and accounting.
+- **Estimate:** about 60–100 lines across `flatten.rs` and `row_store.rs`, with one new
+  invariant (a bounded pool of cleared entries).
+- **Gain:** 2.0–3.5% of bench cycles. The window could gain up to its 7% share, but that was
+  measured before boxing and is unconfirmed since.
+- **R8 verdict: not now.**
+  - The complexity is moderate and the confirmed gain is small.
+  - Re-check its share in 163.7's window profile, and propose a contract only if it is still
+    at least 5% there.
+
+**Candidate 2: `Vec<TerminalOutput>` re-growth on every read.**
+
+- **The cause:** `FreminalAnsiParser::push` starts each read with `Vec::new()` (`ansi.rs`,
+  in `push_to_limit`). For a 4 KiB `seq` read it grows to about 1,700 outputs, about ten
+  doublings, each with a realloc and a `memmove`.
+- **The simple fix:**
+  - The parser gains `push_into(&mut self, incoming, out: &mut Vec<TerminalOutput>)`, and
+    `push` becomes a wrapper around it.
+  - `TerminalState::handle_incoming_data` keeps one output vector, clears it after
+    dispatch (which keeps its capacity), and shrinks it back if it exceeds a named cap,
+    so one huge burst cannot pin memory.
+  - The tmux passthrough path is unchanged.
+- **Estimate:** about 20–30 lines in `ansi.rs` and `state/internal.rs`, plus tests. The
+  only new invariant is the capacity cap.
+- **Gain:** 1.8–3.1% of bench cycles, and up to the window's 6.3%.
+- **R8 verdict: worth a gated subtask, 163.6f,** if the orchestrator agrees. It is simple,
+  local and easy to measure.
+- **Risk:** low. The outputs are already consumed and dropped within the same call.
+- **Watch for:** the code-layout sensitivity seen in 163.C4. The gate must include the
+  non-ASCII `bench_parse_plain_text` rows.
+
 ### 163.7 — Final matched comparison (quiet slot, needs go-ahead)
 
 - **Scope:** no source change.
