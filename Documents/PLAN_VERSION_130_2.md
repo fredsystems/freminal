@@ -2003,6 +2003,17 @@ orchestrator's go after 163.6c.
     - `partial_dirty`: +1.6% / +6.3%;
     - `dirty_combining`: +5.6% / +4.2%.
 
+- **163.6d-2 dropped: no measurable gain, and the memory bound goes up.**
+  - **Gate:** quiet slot 7, AC, power-saver. Base `bee4facb`; logs in
+    `/tmp/opencode/quiet-slot-7/` (`G163d2*`).
+  - **No row regressed in both passes, but nothing improved either:**
+    - `flood_pipeline/seq_batch64` −1.4% / +3.6%, and `seq_batch1` −0.7% / +4.3%;
+    - the LF-eviction rows were within ±5%, and `buffer_insert` within ±1.3%;
+    - `snapshot_10k_scrollback_dirty` was slower in both passes (+3.4% / +14.1%).
+  - **Memory:** the dead-slot bound would double, from 0.74 to 1.48 MB.
+  - Per "subject to measurement" and R8, `row_store.rs` was reverted to HEAD, and the
+    divisor stays at 2.
+
 ### 163.6e — R8 assessment of the two window-profile candidates (2026-12-12)
 
 **Re-profile after 163.6d-1.**
