@@ -1776,6 +1776,14 @@ context menu's dispatch gained one parameter under its existing `too_many_argume
 
 ### 161.4 — Shift override while mouse reporting is on
 
+**Done (2026-12-12).** The decision lives in `terminal/shift_override.rs`. `ViewState`
+carries `override_presses: OverridePresses` (left and middle tracked separately, so
+overlapping presses pair) rather than one `Option`. The window's held-button state became
+`HeldPress`, which records whether Shift was down at the press, so the out-of-frame motion
+hook is silent for a Shift-started press before the frame records it, without silencing an
+ordinary drag that Shift joined later (scope widened to `window.rs` for this). "Reporting
+on" means the four tracking levels; `MouseTrack::Query` does not count.
+
 - **Scope:** `freminal/src/gui/terminal/input.rs` (the `PointerButton` and `PointerMoved`
   arms, and the `effective_mouse_tracking` gate), `freminal/src/gui/mouse.rs`
   (`handle_pointer_button`) if it needs to change, `freminal/src/gui/view_state.rs` (a

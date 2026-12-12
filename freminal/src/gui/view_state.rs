@@ -1244,6 +1244,14 @@ pub struct ViewState {
     /// render-cache state and must not gain out-of-frame readers.
     pub immediate_mouse_report: ImmediateMouseReportState,
 
+    /// The presses the Shift override took while mouse reporting was on, until
+    /// their buttons are released.
+    ///
+    /// While any is held, the press, the drag after it and its release are the
+    /// terminal's own and nothing is reported to the application, including the
+    /// out-of-frame motion reports. See `terminal::shift_override`.
+    pub override_presses: crate::gui::terminal::shift_override::OverridePresses,
+
     /// Current text selection state (anchor, end, `is_selecting`).
     ///
     /// Populated when the user clicks and drags with the primary mouse button
@@ -1468,6 +1476,7 @@ impl Default for ViewState {
             previous_scroll_amount: 0.0,
             zoom_wheel: ZoomWheelAccumulator::default(),
             immediate_mouse_report: ImmediateMouseReportState::default(),
+            override_presses: crate::gui::terminal::shift_override::OverridePresses::default(),
             selection: SelectionState::default(),
             pending_paste: None,
             folded_blocks: HashSet::new(),
