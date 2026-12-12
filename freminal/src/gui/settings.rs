@@ -1386,8 +1386,42 @@ impl SettingsModal {
              programs do not emit OSC 8 hyperlinks.",
         );
 
+        self.show_ui_selection(ui);
         self.show_ui_background_image(ui);
         self.show_ui_shader(ui);
+    }
+
+    /// PRIMARY selection controls for the UI tab.
+    fn show_ui_selection(&mut self, ui: &mut Ui) {
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        ui.checkbox(
+            &mut self.draft.selection.primary_on_select,
+            "Copy selection to the PRIMARY selection",
+        )
+        .clickable();
+        ui.add_space(2.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "When enabled, finishing a text selection also publishes it as the \
+             X11/Wayland PRIMARY selection. Has no effect on macOS or Windows.",
+        );
+
+        ui.add_space(8.0);
+
+        ui.checkbox(
+            &mut self.draft.selection.middle_click_paste,
+            "Middle-click pastes the PRIMARY selection",
+        )
+        .clickable();
+        ui.add_space(2.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "When enabled, a middle-click pastes the X11/Wayland PRIMARY \
+             selection. Has no effect on macOS or Windows.",
+        );
     }
 
     /// Background image controls for the UI tab.
@@ -3713,6 +3747,27 @@ mod tests {
             config::MacosOptionAsAlt::Both,
             "the value written by Apply is the value read back"
         );
+    }
+
+    #[test]
+    fn selection_toggles_are_saved_by_apply_and_reload() {
+        let (mut modal, dir) = modal_with_temp_config();
+        assert!(modal.draft.selection.primary_on_select);
+        assert!(modal.draft.selection.middle_click_paste);
+        modal.draft.selection.primary_on_select = false;
+        modal.draft.selection.middle_click_paste = false;
+
+        assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
+
+        assert!(!modal.applied_config().selection.primary_on_select);
+        assert!(!modal.applied_config().selection.middle_click_paste);
+        let reloaded = config::load_config(Some(&dir.path().join("config.toml")))
+            .expect("the saved config loads");
+        assert!(
+            !reloaded.selection.primary_on_select,
+            "the value written by Apply is the value read back"
+        );
+        assert!(!reloaded.selection.middle_click_paste);
     }
 
     #[test]

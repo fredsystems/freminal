@@ -157,10 +157,59 @@
           # The build sandbox strips `.git`, so the crate's build.rs `git
           # describe` can only ever yield "unknown".  Feed it a real value via
           # the `VERGEN_GIT_DESCRIBE` env override (build.rs honours a pre-set
-          # value verbatim).  `self.shortRev` is defined for a clean flake
-          # source; `self.dirtyShortRev` covers a dirty working tree; "nix" is
-          # the last-resort fallback when neither is available.
-          gitDescribe = "v${version}-${self.shortRev or self.dirtyShortRev or "nix"}";
+          # value verbatim).  The value is the version alone, with no commit
+          # hash: a hash is different on every commit, so embedding it would
+          # change the derivation (and rebuild every downstream consumer that
+          # pins this flake) for commits that touch no build input, such as
+          # documentation and CI.  Builds through cargo or CI keep the commit,
+          # because build.rs runs `git describe` there.
+          gitDescribe = "v${version}";
+
+          # Everything the build, the test run (`doCheck`) and `postInstall`
+          # read.  Derived from the code: the workspace manifests, every
+          # workspace member crate, and each file outside a member crate that
+          # is reached through `include_bytes!` / `include_str!`, a
+          # `CARGO_MANIFEST_DIR`-relative `..` path, or a `postInstall` copy.
+          # A commit that touches nothing listed here leaves the derivation
+          # unchanged.  A new workspace member, or a new include from outside
+          # a member crate, must be added here or the build will not find it.
+          # `xtask` is a workspace member but is not a default member, so the
+          # package build never compiles it; cargo only needs its manifest and
+          # a target to load the workspace.  Bench-only fixtures outside member
+          # crates (`speed_tests/`) are left out deliberately for the same
+          # reason: the build never compiles benches.
+          packageSrc = lib.fileset.toSource {
+            root = ./.;
+            fileset = lib.fileset.unions [
+              ./Cargo.toml
+              ./Cargo.lock
+              ./freminal
+              ./freminal-buffer
+              ./freminal-clipboard
+              ./freminal-common
+              ./freminal-notify
+              ./freminal-terminal-emulator
+              ./freminal-windowing
+              ./portable-pty
+              ./xtask/Cargo.toml
+              ./xtask/src/main.rs
+              # Fonts, terminfo source and tree, and the embedded tarball.
+              ./res
+              # Window and notification icon (`include_bytes!`), the Linux
+              # hicolor tree and the macOS icns (both `postInstall`).
+              ./assets/icon.png
+              ./assets/icons/hicolor
+              ./assets/macos/freminal.icns
+              # Workload script pinned by a terminal-emulator test.
+              ./assets/profiling/parity/workloads.sh
+              # Shell scripts embedded by `include_str!`.
+              ./shell-integration
+              # Parsed by a config test.
+              ./config_example.toml
+              # Committed reproducers replayed by a recording-parser test.
+              ./fuzz/regressions/frec_parse
+            ];
+          };
         in
         {
           inherit terminfo;
@@ -168,7 +217,7 @@
           freminal = rustPlatform.buildRustPackage {
             pname = "freminal";
             inherit version;
-            src = pkgs.lib.cleanSource ./.;
+            src = packageSrc;
 
             # Embedded build version — see `gitDescribe` above.
             env.VERGEN_GIT_DESCRIBE = gitDescribe;

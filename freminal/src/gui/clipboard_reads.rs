@@ -21,6 +21,10 @@
 //!   token, so neither depends on which frame the text arrives in or on which
 //!   pane or tab is active by then.
 //!
+//! A middle click that pastes the PRIMARY selection is the second kind of
+//! paste: [`begin_middle_click_paste`] focuses the pane that was clicked and
+//! records its read, under the enforced guard, like any other paste.
+//!
 //! The record belongs to the window the read was made for, so closing the
 //! window drops what was waiting for it. The windowing layer answers every
 //! request exactly once, which is what keeps a record from waiting for ever.
@@ -187,6 +191,39 @@ impl ClipboardReads {
     fn awaiting_len(&self) -> usize {
         self.awaiting.len()
     }
+}
+
+/// Record the read `request` starts as a paste into `pane`, to run under `mode`.
+///
+/// `request` asks the windowing layer for the read and returns its token. It
+/// is the one place a paste read is tied to its pane and guard mode, shared by
+/// the bound paste (the clipboard, for the active pane) and the middle click
+/// (PRIMARY, for the pane that was clicked).
+pub(super) fn request_paste_read(
+    win: &mut PerWindowState,
+    pane: PaneId,
+    mode: PasteGuardMode,
+    request: impl FnOnce() -> ReadToken,
+) {
+    let token = request();
+    win.clipboard_reads.track_paste(token, pane, mode);
+}
+
+/// Carry out a middle click on `pane` that asked for the PRIMARY selection:
+/// focus the pane if it is not the active one, as a left click does, then
+/// start the read `request` makes and record it as a paste into that pane.
+///
+/// The paste is guarded ([`PasteGuardMode::Enforced`]): the selection came
+/// from another program, so it gets the same bracketed-paste, paste-guard,
+/// broadcast and held-pane handling as any paste. The read finishes later and
+/// the pane stays the one pasted into wherever the user has moved.
+pub(super) fn begin_middle_click_paste(
+    win: &mut PerWindowState,
+    pane: PaneId,
+    request: impl FnOnce() -> ReadToken,
+) {
+    win.focus_pane_in_active_tab(pane);
+    request_paste_read(win, pane, PasteGuardMode::Enforced, request);
 }
 
 /// Whether a finished read leaves the window with something to show.
@@ -734,5 +771,131 @@ mod tests {
             "the surviving pane gets nothing"
         );
         assert_eq!(win.clipboard_reads.awaiting_len(), 0, "no record is left");
+    }
+
+    // ── middle-click pastes ──────────────────────────────────────────────
+
+    /// A window whose one tab holds two panes side by side, the first active.
+    /// Returns the window, the two pane ids and the first pane's input
+    /// receiver (what the pane that loses focus is told).
+    fn window_with_two_panes() -> (PerWindowState, PaneId, PaneId, Receiver<InputEvent>) {
+        use crate::gui::app_impl::window_bench::detached_pane;
+        use crate::gui::panes::{PaneIdGenerator, SplitDirection};
+
+        let (mut win, ids) = window_with_tabs(1);
+        let first = ids[0];
+        let mut generator = PaneIdGenerator::new(500);
+        let second = generator.next_id();
+        win.tabs
+            .active_tab_mut()
+            .pane_tree
+            .split_with_id(first, SplitDirection::Horizontal, detached_pane(second).0)
+            .unwrap_or_else(|e| panic!("split: {e:?}"));
+        // The first pane's input channel is not the fixture's own receiver
+        // once replaced, so take a fresh one to observe focus events.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        if let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(first) {
+            pane.input_tx = tx;
+        }
+        (win, first, second, rx)
+    }
+
+    #[test]
+    fn a_middle_click_on_an_inactive_pane_focuses_it_then_pastes_into_it() {
+        let (mut win, first, second, first_rx) = window_with_two_panes();
+        assert_eq!(win.tabs.active_tab().active_pane, first);
+
+        begin_middle_click_paste(&mut win, second, || ReadToken(9));
+
+        assert_eq!(
+            win.tabs.active_tab().active_pane,
+            second,
+            "the clicked pane is focused first"
+        );
+        assert!(
+            matches!(first_rx.try_recv(), Ok(InputEvent::FocusChange(false))),
+            "the pane that lost focus is told"
+        );
+
+        let completion = complete_clipboard_read(&mut win, ReadToken(9), text("selected"));
+        assert_eq!(completion, ReadCompletion::FrameNeeded);
+        let paste = stashed_in(&mut win, second)
+            .unwrap_or_else(|| panic!("the clicked pane has the paste"));
+        assert_eq!(paste.text, "selected");
+        assert!(
+            stashed_in(&mut win, first).is_none(),
+            "the previously active pane gets nothing"
+        );
+    }
+
+    #[test]
+    fn a_middle_click_on_the_active_pane_changes_no_focus_and_still_pastes() {
+        let (mut win, first, _second, first_rx) = window_with_two_panes();
+
+        begin_middle_click_paste(&mut win, first, || ReadToken(3));
+
+        assert_eq!(win.tabs.active_tab().active_pane, first);
+        assert!(first_rx.try_recv().is_err(), "no focus event for no change");
+        complete_clipboard_read(&mut win, ReadToken(3), text("x"));
+        assert!(stashed_in(&mut win, first).is_some());
+    }
+
+    #[test]
+    fn a_middle_click_paste_is_tracked_under_the_enforced_guard() {
+        let (mut win, _first, second, _rx) = window_with_two_panes();
+
+        begin_middle_click_paste(&mut win, second, || ReadToken(4));
+        complete_clipboard_read(&mut win, ReadToken(4), text("rm -rf /\n"));
+
+        let paste = stashed_in(&mut win, second).unwrap_or_else(|| panic!("a paste"));
+        assert_eq!(
+            paste.guard_mode,
+            PasteGuardMode::Enforced,
+            "PRIMARY text comes from another program and is guarded"
+        );
+    }
+
+    #[test]
+    fn a_middle_click_asks_for_exactly_one_read() {
+        let (mut win, _first, second, _rx) = window_with_two_panes();
+        let mut asked = 0;
+
+        begin_middle_click_paste(&mut win, second, || {
+            asked += 1;
+            ReadToken(5)
+        });
+
+        assert_eq!(asked, 1);
+        assert_eq!(win.clipboard_reads.awaiting_len(), 1);
+    }
+
+    #[test]
+    fn an_empty_or_failed_primary_pastes_nothing_into_the_clicked_pane() {
+        for outcome in [
+            ReadOutcome::Empty,
+            text(""),
+            ReadOutcome::Unsupported,
+            ReadOutcome::Failed(ClipboardError::Unavailable),
+        ] {
+            let (mut win, _first, second, _rx) = window_with_two_panes();
+            begin_middle_click_paste(&mut win, second, || ReadToken(6));
+
+            let completion = complete_clipboard_read(&mut win, ReadToken(6), outcome);
+
+            assert_eq!(completion, ReadCompletion::NothingToShow);
+            assert!(stashed_in(&mut win, second).is_none());
+            assert_eq!(win.clipboard_reads.awaiting_len(), 0);
+        }
+    }
+
+    #[test]
+    fn a_bound_paste_still_reads_for_the_active_pane_under_its_own_mode() {
+        let (mut win, first, _second, _rx) = window_with_two_panes();
+
+        request_paste_read(&mut win, first, PasteGuardMode::Bypassed, || ReadToken(8));
+        complete_clipboard_read(&mut win, ReadToken(8), text("ls"));
+
+        let paste = stashed_in(&mut win, first).unwrap_or_else(|| panic!("a paste"));
+        assert_eq!(paste.guard_mode, PasteGuardMode::Bypassed);
     }
 }

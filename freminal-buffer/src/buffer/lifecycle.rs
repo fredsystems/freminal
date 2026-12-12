@@ -26,7 +26,11 @@ use crate::{
 };
 
 use super::command_block_log::CommandBlockLog;
+#[cfg(debug_assertions)]
+use crate::buffer::ParkedScreen;
 use crate::buffer::{Buffer, CommandBlocksGeneration, RowStore};
+#[cfg(debug_assertions)]
+use conv2::ValueFrom;
 
 impl Buffer {
     /// Generate default tab stops at every 8 columns for the given width.
@@ -178,6 +182,9 @@ impl Buffer {
         self.prompt_rows.clear();
         self.command_blocks.clear();
         self.pending_reflow_remap = None;
+
+        #[cfg(debug_assertions)]
+        self.debug_assert_full_scan();
     }
 
     /// Record the current cursor row as a prompt-start marker.
@@ -551,8 +558,13 @@ impl Buffer {
 
     /// Internal consistency checks for debug builds.
     ///
-    /// This is called from most mutating entry points. In release builds
-    /// it compiles down to a no-op.
+    /// This is called from most mutating entry points, including every line
+    /// feed, so outside the unit tests it costs O(1): nothing here walks the
+    /// rows. The O(rows) walks ([`Self::debug_assert_full_scan`]) run in the
+    /// unit tests after every call to this, and in other debug builds at the
+    /// operations that can change what they check; see
+    /// [`Self::debug_assert_block_tally`] for which those are. In release
+    /// builds this compiles down to a no-op.
     #[cfg(debug_assertions)]
     pub(in crate::buffer) fn debug_assert_invariants(&self) {
         // If there are no rows at all, we expect a fully reset buffer state.
@@ -649,18 +661,25 @@ impl Buffer {
             self.rows.len()
         );
 
-        self.debug_assert_block_live_rows();
+        Self::debug_assert_block_tally("active", &self.rows, &self.blocks);
+
+        // The unit tests walk every row after every call, so a buffer that
+        // reaches an assertion there is checked as thoroughly as ever.
+        #[cfg(test)]
+        self.debug_assert_full_scan();
     }
 
     /// The active screen is never also parked, and each parked store is
     /// internally consistent and the size of the screen it will become.
     ///
-    /// Checked per parked screen: the flatten cache and block map are
-    /// index-parallel to the rows, every row has the buffer's width, every row number
-    /// is in the screen's own namespace, the `reflow_anchor` names an existing
-    /// row and a column within the width, the compressed blocks' `live_rows`
-    /// agree with the block map, and the alternate store holds exactly
-    /// `height` rows.
+    /// O(1). Checked per parked screen: the flatten cache and block map are
+    /// index-parallel to the rows, the first and last row have the buffer's
+    /// width and the screen's own row-number namespace, the `reflow_anchor`
+    /// names an existing row and a column within the width, the block
+    /// bookkeeping totals agree, and the alternate store holds exactly
+    /// `height` rows. [`Self::debug_assert_parked_rows_walk`] checks every row
+    /// instead of the two ends, and the blocks' `live_rows` against the block
+    /// map.
     /// (That a parked primary is *present* while the alternate is active is
     /// checked by [`Self::debug_assert_screen_parking`] at the switch points;
     /// the throwaway buffers `set_size` builds to resize a parked screen are
@@ -678,14 +697,7 @@ impl Buffer {
             ),
         }
 
-        for (name, screen, parked) in [
-            ("primary", BufferType::Primary, self.parked_primary.as_ref()),
-            (
-                "alternate",
-                BufferType::Alternate,
-                self.parked_alternate.as_ref(),
-            ),
-        ] {
+        for (name, screen, parked) in self.parked_screens() {
             let Some(parked) = parked else { continue };
             debug_assert_eq!(
                 parked.rows.cache().len(),
@@ -699,19 +711,18 @@ impl Buffer {
             );
 
             // A parked screen is resized with the active one, so its rows are
-            // always the active width.
-            for (index, row) in parked.rows.iter().enumerate() {
-                debug_assert_eq!(
-                    row.max_width(),
-                    self.width,
-                    "parked {name} row {index} width != buffer width"
-                );
-            }
-
-            // Each screen numbers its rows in its own namespace;
-            // a parked row in the other one could alias a row
-            // of the active screen.
-            for index in 0..parked.rows.len() {
+            // always the active width, and each screen numbers its rows in
+            // its own namespace (a parked row in the other one could alias a
+            // row of the active screen). Row numbers saturate inside the
+            // namespace of the store's base, so the two ends stand for all.
+            for index in [0, parked.rows.len().saturating_sub(1)] {
+                if let Some(row) = parked.rows.get(index) {
+                    debug_assert_eq!(
+                        row.max_width(),
+                        self.width,
+                        "parked {name} row {index} width != buffer width"
+                    );
+                }
                 debug_assert_eq!(
                     parked.rows.number_of(index).is_alternate(),
                     screen == BufferType::Alternate,
@@ -736,11 +747,7 @@ impl Buffer {
                 self.width
             );
 
-            Self::debug_assert_live_rows_consistent(
-                &format!("parked {name}"),
-                &parked.rows,
-                &parked.blocks,
-            );
+            Self::debug_assert_block_tally(&format!("parked {name}"), &parked.rows, &parked.blocks);
         }
         if let Some(parked) = &self.parked_alternate {
             debug_assert_eq!(
@@ -749,6 +756,19 @@ impl Buffer {
                 "parked alternate store must have exactly `height` rows"
             );
         }
+    }
+
+    /// The two parked screens, labelled, with the screen each one holds.
+    #[cfg(debug_assertions)]
+    const fn parked_screens(&self) -> [(&'static str, BufferType, Option<&ParkedScreen>); 2] {
+        [
+            ("primary", BufferType::Primary, self.parked_primary.as_ref()),
+            (
+                "alternate",
+                BufferType::Alternate,
+                self.parked_alternate.as_ref(),
+            ),
+        ]
     }
 
     /// The alternate screen is active exactly when the primary screen is
@@ -762,18 +782,153 @@ impl Buffer {
         );
     }
 
-    /// Every compressed block's `live_rows` equals the number of block-map
-    /// entries naming it, and every block-map entry names a stored block.
-    /// O(rows).
+    /// The O(1) form of the compressed-block consistency check, run from
+    /// [`Self::debug_assert_invariants`] for the active screen and each parked
+    /// one: the block-map entries that name a block (`BlockTally::refs`)
+    /// and the stored blocks' `live_rows` (`BlockTally::live`) are equal,
+    /// no block is stored while nothing references one, and no more blocks
+    /// are stored than there are live rows (a block with no live row is freed
+    /// at once).
+    ///
+    /// ## When the invariant can change
+    ///
+    /// Every block-map entry names a stored block, and every stored block's
+    /// `live_rows` equals the number of entries naming it. Entries are only
+    /// created by `compress_scrollback_block`, and only
+    /// destroyed by:
+    ///
+    /// - `ensure_decompressed`, which removes a block and clears every entry
+    ///   naming it;
+    /// - front eviction (`evict_front_rows`, which `scroll_up`, the
+    ///   scrollback-limit enforcement, ED 3 and the alternate-screen height
+    ///   shrink all use), which drops the evicted rows' entries and calls
+    ///   `release_block_rows` for each run, which decrements the block and
+    ///   frees it at zero;
+    /// - the bulk replacements, which drop every entry together with the
+    ///   store (`RowStore::replace_all` and `take_rows` after
+    ///   `ensure_decompressed` has emptied the block table, and `full_reset`,
+    ///   which clears the block table with it);
+    /// - `RowStore::pop`, which only ever discards an entry-less row (it
+    ///   asserts so).
+    ///
+    /// Everything else leaves the entries and the block table alone:
+    /// compaction of dead slots, the cache and row-content edits through
+    /// `split_mut` and `DerefMut` (the `split_mut` callers all ignore the
+    /// block map), parking and unparking a screen (`swap_active_screen` moves
+    /// a store and its block table together, as does the throwaway buffer
+    /// `set_size` builds for a parked screen), and every cursor, erase, tab
+    /// and scroll-region operation. A parked screen's rows and blocks are not
+    /// touched at all until it is resized or made active.
+    ///
+    /// ## What each check covers
+    ///
+    /// - Line feeds at full scrollback evict one row each, so
+    ///   `release_block_rows` verifies the release on the one block it touches
+    ///   (the block is stored, holds at least that many live rows, and falls
+    ///   by exactly that many): O(evicted), and it is the check that sees a
+    ///   `live_rows` update gone wrong where it is made most often.
+    /// - This function compares the totals in O(1) on every call. It sees a
+    ///   count that drifted in total (an entry created or cleared without the
+    ///   block table following, or the reverse), and a block table left
+    ///   non-empty after its last reference went. It cannot see errors that
+    ///   cancel out (one block's count too high and another's too low), a
+    ///   reference naming the wrong block or offset, or a reference to a block
+    ///   that is not stored while some other block holds a surplus.
+    /// - [`Self::debug_assert_block_walk`] recounts the block map block by
+    ///   block, compares each count with the block's `live_rows`, and
+    ///   verifies the totals against the recount. It runs after
+    ///   `compress_scrollback_block` and after any `ensure_decompressed` that
+    ///   restored a block, after ED 3, and, as part of
+    ///   [`Self::debug_assert_full_scan`], after a resize, a screen switch and
+    ///   a full reset, so every operation in the list above is followed by
+    ///   the exact check. In the unit tests it runs after every call to
+    ///   `debug_assert_invariants` as well.
     #[cfg(debug_assertions)]
-    fn debug_assert_block_live_rows(&self) {
-        Self::debug_assert_live_rows_consistent("active", &self.rows, &self.blocks);
+    pub(in crate::buffer) fn debug_assert_block_tally(
+        name: &str,
+        rows: &RowStore,
+        blocks: &HashMap<crate::buffer::BlockId, super::compression::BlockSlot>,
+    ) {
+        let tally = rows.block_tally();
+        debug_assert_eq!(
+            tally.refs, tally.live,
+            "{name}: {} rows reference blocks but the stored blocks hold {} live rows",
+            tally.refs, tally.live
+        );
+        debug_assert_eq!(
+            blocks.is_empty(),
+            tally.live == 0,
+            "{name}: {} blocks are stored but {} rows reference blocks",
+            blocks.len(),
+            tally.live
+        );
+        debug_assert!(
+            blocks.len() <= tally.live,
+            "{name}: {} blocks are stored but only {} rows reference blocks",
+            blocks.len(),
+            tally.live
+        );
     }
 
-    /// [`Self::debug_assert_block_live_rows`] for one screen's pieces, so the
-    /// parked primary (the only parked screen that can hold compressed
-    /// blocks) is checked by the same code as the active one. `name` labels
-    /// the failure.
+    /// The O(rows) walks, for the operations that can change what they check
+    /// and for the unit tests: [`Self::debug_assert_block_walk`] and
+    /// [`Self::debug_assert_parked_rows_walk`].
+    ///
+    /// Run after a resize, a screen switch, ED 3 and a full reset, which can
+    /// change a parked screen's rows or the block bookkeeping, and from
+    /// `debug_assert_invariants` in the unit tests. It is not run per line
+    /// feed: a line feed edits neither a parked screen nor the block map
+    /// except by front eviction, which checks itself.
+    #[cfg(debug_assertions)]
+    pub(in crate::buffer) fn debug_assert_full_scan(&self) {
+        self.debug_assert_block_walk();
+        self.debug_assert_parked_rows_walk();
+    }
+
+    /// Every compressed block's `live_rows` equals the number of block-map
+    /// entries naming it, and every block-map entry names a stored block, for
+    /// the active screen and each parked one. O(rows).
+    #[cfg(debug_assertions)]
+    pub(in crate::buffer) fn debug_assert_block_walk(&self) {
+        Self::debug_assert_live_rows_consistent("active", &self.rows, &self.blocks);
+        for (name, _, parked) in self.parked_screens() {
+            if let Some(parked) = parked {
+                Self::debug_assert_live_rows_consistent(
+                    &format!("parked {name}"),
+                    &parked.rows,
+                    &parked.blocks,
+                );
+            }
+        }
+    }
+
+    /// Every row of each parked screen has the buffer's width and the
+    /// screen's own row-number namespace. O(rows).
+    #[cfg(debug_assertions)]
+    fn debug_assert_parked_rows_walk(&self) {
+        for (name, screen, parked) in self.parked_screens() {
+            let Some(parked) = parked else { continue };
+            for (index, row) in parked.rows.iter().enumerate() {
+                debug_assert_eq!(
+                    row.max_width(),
+                    self.width,
+                    "parked {name} row {index} width != buffer width"
+                );
+            }
+            for index in 0..parked.rows.len() {
+                debug_assert_eq!(
+                    parked.rows.number_of(index).is_alternate(),
+                    screen == BufferType::Alternate,
+                    "parked {name} row {index} is numbered in the wrong namespace"
+                );
+            }
+        }
+    }
+
+    /// The recount behind [`Self::debug_assert_block_walk`] for one screen's
+    /// pieces, so the parked primary (the only parked screen that can hold
+    /// compressed blocks) is checked by the same code as the active one.
+    /// `name` labels the failure.
     #[cfg(debug_assertions)]
     fn debug_assert_live_rows_consistent(
         name: &str,
@@ -781,8 +936,10 @@ impl Buffer {
         blocks: &HashMap<crate::buffer::BlockId, super::compression::BlockSlot>,
     ) {
         let mut referenced: HashMap<crate::buffer::BlockId, u32> = HashMap::new();
+        let mut total_refs = 0usize;
         for block_ref in rows.block_map().iter().flatten() {
             *referenced.entry(block_ref.block_id()).or_insert(0) += 1;
+            total_refs += 1;
         }
         debug_assert_eq!(
             referenced.len(),
@@ -791,6 +948,7 @@ impl Buffer {
             referenced.len(),
             blocks.len()
         );
+        let mut total_live = 0usize;
         for (id, slot) in blocks {
             debug_assert_eq!(
                 referenced.get(id).copied(),
@@ -799,7 +957,22 @@ impl Buffer {
                 slot.live_rows,
                 referenced.get(id)
             );
+            total_live =
+                total_live.saturating_add(usize::value_from(slot.live_rows).unwrap_or(usize::MAX));
         }
+        // The running totals the O(1) check compares are only as good as
+        // their upkeep, so they are held to the recount too.
+        let tally = rows.block_tally();
+        debug_assert_eq!(
+            tally.refs, total_refs,
+            "{name}: tallied {} block references but the block map holds {total_refs}",
+            tally.refs
+        );
+        debug_assert_eq!(
+            tally.live, total_live,
+            "{name}: tallied {} live rows but the stored blocks hold {total_live}",
+            tally.live
+        );
     }
 
     // In release builds this is a no-op, so we can call it freely.

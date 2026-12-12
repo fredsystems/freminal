@@ -1324,8 +1324,18 @@ re-prompted. The dialog shows the pane title, because `CommandBlock` carries no 
   `exiting()`; `destroy()` is idempotent). The standalone Settings window is its own winit window.
 - **Version embedding had three independent `unknown` paths:** a local build (no `rerun-if-changed` on
   git `HEAD`/refs), CI (shallow, tagless checkout; build jobs use `fetch-depth: 0` and
-  `fetch-tags: true`), and Nix (`cleanSource` strips `.git`, so the flake passes `v<version>-<rev>`
-  through an env override `build.rs` honours verbatim). Fixing one leaves the other two broken.
+  `fetch-tags: true`), and Nix (the sandbox has no `.git`, so the flake passes the describe through an
+  env override `build.rs` honours verbatim). Fixing one leaves the other two broken.
+- **The Nix package is the one exception to "the build embeds the commit".** Its describe is the version
+  alone (`v<version>`, no commit hash), and its source is a `lib.fileset.toSource` union of the workspace
+  manifests, every member crate and the few out-of-crate files the build, tests and `postInstall` read,
+  instead of `cleanSource ./.`. Together these make the derivation change only when a build input
+  changes: a commit hash in the describe, or any file of the whole tree in the source, would change the
+  derivation (and rebuild every downstream flake that pins this one) on commits that touch only
+  documentation or CI. The cost is that a new workspace member or a new include from outside a member
+  crate must be added to the fileset, and on Nix builds the About dialog's "Build" line repeats the
+  version with only a `v` prefix, and `TERM_PROGRAM_VERSION` reads `<version> (v<version>)`. Cargo
+  and CI builds are unaffected and still embed the commit.
 
 ## Notification Defaults and Detection (Task 76)
 
@@ -2739,6 +2749,62 @@ dropped). OSC 52 _query_ depends on `[security] allow_clipboard_read`:
 - **Allowed** is answered by the GUI when the asynchronous read completes. A DA1 reply to a later
   query in the same output is sent at once, so the clipboard reply can follow it. This is an accepted
   limitation (`FUTURE_PLANS.md` B.20), with a candidate fix recorded there.
+
+---
+
+## PRIMARY Selection (Task 161)
+
+freminal takes part in the X11/Wayland PRIMARY selection, as other Linux terminals do. Both
+halves are on by default and each has a `[selection]` toggle (`primary_on_select`,
+`middle_click_paste`). On macOS and Windows, and on a Wayland compositor without a
+primary-selection protocol, the clipboard reports PRIMARY as unsupported
+(`WindowHandle::clipboard_supports`) and neither half does anything, so no selection text is
+extracted for nothing.
+
+### Triggers and the no-clear rule
+
+A selection becomes PRIMARY when it _settles_: the release of a drag (which covers double- and
+triple-click word and line selections), an interrupted drag that kept a real range, and Select All
+from the menu, the binding or the context menu. A click that collapses to nothing settles nothing.
+The text comes from the PTY thread with the same `ExtractSelection` round trip an explicit Copy
+uses; the copy tracker keeps one in-flight request per destination, so a PRIMARY extraction never
+replaces an explicit Copy or the reverse. A PRIMARY copy raises no toast, and a timeout is only
+logged. Clearing a selection leaves PRIMARY as it is, and ownership is not released, as kitty and
+most peers behave: the selection the user made is still the one other programs paste.
+
+### Middle-click paste
+
+A middle press in a pane pastes PRIMARY when the terminal keeps the press: mouse reporting is off
+for that pane (a scrolled-back or held pane counts as off), or Shift took it. It reads PRIMARY with
+`request_clipboard_text(window, Primary)` and records the token with the pane and
+`PasteGuardMode::Enforced`, so it goes through the ordinary paste path: bracketed paste, the paste
+guard, broadcast and the held-pane gate. A middle click on an inactive pane focuses it first and
+pastes into it, unless that pane's application would have received the press (reporting on, no
+Shift), in which case nothing happens. The paste belongs to the pane that was clicked even if the
+user moves on before the read completes.
+
+egui-winit's clipboard is compiled out (see "Freminal-Owned Clipboard"), so it no longer turns a
+middle press into `egui::Event::MiddleClickPaste` for chrome text fields. The windowing layer does
+it instead, through its own paste reads (so the in-flight paste cap applies), and only when the
+focused egui widget is a text field and PRIMARY is supported. egui-winit used to read PRIMARY on
+every middle press and paste into whichever field was under the pointer; reading it only for a
+focused field avoids a read per middle press, at the cost that the first middle click on an
+unfocused field pastes nothing.
+
+### The Shift override
+
+While an application has mouse reporting on, Shift+left and Shift+middle are the terminal's, as in
+xterm, kitty and WezTerm: Shift+left drags select text, and Shift+middle pastes. Nothing about such
+a press is reported, neither the press, the motion, nor the release. The decision is taken once, at
+the press, and remembered per button (`ViewState::override_presses`), so the release pairs with its
+press whether or not Shift is still held, and overlapping left and middle presses each pair. The
+out-of-frame motion path decides from how the held press began (`HeldPress`, recorded by the
+window when the button went down), not from the current Shift state, so pressing Shift partway
+through an ordinary reported drag does not silence it. Shift+right keeps its own escape hatch (the
+context menu), and wheel events and unshifted buttons are reported as before. Shift+middle is the
+terminal's even with `middle_click_paste = false`: the press then does nothing rather than reaching
+the application, so the Shift rule does not depend on a paste setting. "Reporting on" means
+one of the four tracking levels; a mode query is not one.
 
 ---
 

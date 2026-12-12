@@ -278,6 +278,10 @@ impl Buffer {
         }
 
         self.debug_assert_invariants();
+        // A resize reflows or clips both screens and can evict rows, and the
+        // parked screens are resized with it.
+        #[cfg(debug_assertions)]
+        self.debug_assert_full_scan();
 
         final_offset
     }
@@ -903,12 +907,15 @@ impl Buffer {
                 // live cursor, which a later shrink then showed instead of the
                 // prompt and output stranded above it.
                 //
-                // A grow never needs room, so it drops no rows either: the
-                // blank rows below the cursor, if any, stay, and the screen
-                // fills back up through the normal `handle_lf` row-push path.
-                // A later shrink that needs room drops them (see
-                // `drop_blank_rows_the_cursor_needs`), so a blank tail cannot
-                // strand the content above it.
+                // A grow needs no room unless the first row of the cursor's
+                // line is still above the taller window, so it drops no rows in
+                // the common case: the blank rows below the cursor stay, and
+                // the screen fills back up through the normal `handle_lf`
+                // row-push path. A line still not in view drops the blank
+                // rows below the cursor that bring it back (see
+                // `drop_blank_rows_the_cursor_needs`), and so does a later
+                // shrink that needs room, so a blank tail cannot strand the
+                // content above it.
             }
             // Invalidate the row-level cache for the rows now in the (taller)
             // visible window.  The visible window is bottom-anchored
@@ -963,8 +970,8 @@ impl Buffer {
                 // Primary buffer: the rows stay and the extra ones at the top
                 // become scrollback, because `visible_window_start(0)` anchors
                 // the window to the bottom of the buffer. If that leaves the
-                // cursor above the window, `set_size` drops the blank rows
-                // below it that the window needs (see
+                // first row of the cursor's line above the window, `set_size`
+                // drops the blank rows below the cursor that the window needs (see
                 // `drop_blank_rows_the_cursor_needs`), so a screen with blank
                 // space under the cursor keeps its top lines in view.
                 //
@@ -1050,30 +1057,43 @@ impl Buffer {
     }
 
     /// Drop the blank rows below the cursor that a primary-screen resize needs
-    /// to keep the cursor on the screen, and return how many went (none on
-    /// the alternate screen).
+    /// to keep the cursor's line on the screen, and return how many went (none
+    /// on the alternate screen).
     ///
     /// Runs once the reflow and the height change are done. The window is
-    /// anchored to the bottom, so a cursor above it means too many rows below
-    /// the cursor: the rows a shrink cut, or the rows a narrowing added under
-    /// the cursor. Dropping as many blank rows as the cursor sits above the
-    /// window puts it back on the first row of the window and keeps the top
+    /// anchored to the bottom, so a first row of the cursor's logical line above
+    /// it means too many rows below the line: the rows a shrink cut, or the rows
+    /// a narrowing added when it wrapped the line or the lines under it. The
+    /// count is taken from that first row, not from the cursor's own row: after
+    /// `clear` a narrowing that wraps the prompt (or a long typed command) moves
+    /// the cursor down with its piece, yet the prompt should stay on the top
+    /// row. Dropping as many blank rows as the line's first row sits above the
+    /// window puts that row on the first row of the window and keeps the top
     /// lines in view, rather than scrolling them away to make room for blank
-    /// space. A resize that needs no room, a width-only grow or a height grow,
-    /// drops none. After `clear`, a width-only grow keeps the prompt on the top
-    /// row; a height grow keeps every row too, and reveals scrollback above the
-    /// prompt as the bottom-anchored window grows. Fewer rows than needed are dropped when the rows nearest the
+    /// space. A resize that needs no room, a width-only grow or a height grow
+    /// that leaves the line's first row in view, drops none. After `clear`, a
+    /// width-only grow keeps the prompt on the top row; a height grow keeps every
+    /// row too, and reveals scrollback above the prompt as the bottom-anchored
+    /// window grows.
+    ///
+    /// Only rows below the cursor go, so the cursor stays inside the window:
+    /// the window is the last `height` rows, and the cursor is never on the last
+    /// row removed. Fewer rows than needed are dropped when the rows nearest the
     /// bottom are not blank; the cursor is then pulled onto the screen.
     ///
     /// A saved cursor on a dropped row is then below every stored row, which
-    /// keeps its screen position, so its pin is cleared.
+    /// keeps its screen position (clamped into the new height), so its pin
+    /// becomes [`SavedCursorPin::Dropped`].
     fn drop_blank_rows_the_cursor_needs(
         &mut self,
         saved_pin: &mut Option<SavedCursorPin>,
     ) -> usize {
-        let needed = self
-            .visible_window_start(0)
-            .saturating_sub(self.cursor.pos.y);
+        let window_start = self.visible_window_start(0);
+        // Rows below the cursor are the most that can go, so the walk to the
+        // line's first row stops once it is that far above the window.
+        let rows_below_cursor = self.rows.len().saturating_sub(self.cursor.pos.y + 1);
+        let line_start = self.cursor_line_start(window_start.saturating_sub(rows_below_cursor));
+        let needed = window_start.saturating_sub(line_start);
         if needed == 0 {
             return 0;
         }
@@ -1082,9 +1102,31 @@ impl Buffer {
             && dropped > 0
             && self.row_index_of(row).is_none()
         {
-            *saved_pin = None;
+            *saved_pin = Some(SavedCursorPin::Dropped);
         }
         dropped
+    }
+
+    /// Index of the first row of the cursor's logical line: the cursor's row,
+    /// or the nearest row above it that does not continue the line before it.
+    ///
+    /// Reads only each row's `join`, which is row metadata and stays readable
+    /// on a compact row or one whose cells live in a compressed block, so the
+    /// walk decompresses nothing. It is bounded by the length of the line, and
+    /// it stops at `floor`, an index above which the exact answer no longer
+    /// matters to the caller; a line that starts higher is reported as
+    /// starting at `floor`.
+    fn cursor_line_start(&self, floor: usize) -> usize {
+        let mut start = self.cursor.pos.y;
+        while start > floor
+            && self
+                .rows
+                .get(start)
+                .is_some_and(|row| row.join == RowJoin::ContinueLogicalLine)
+        {
+            start -= 1;
+        }
+        start
     }
 
     /// Make the visible window of a resized primary screen safe to write to:
@@ -1455,6 +1497,9 @@ impl Buffer {
 
         self.debug_assert_invariants();
         self.debug_assert_screen_parking();
+        // The screens just changed places.
+        #[cfg(debug_assertions)]
+        self.debug_assert_full_scan();
     }
 
     /// Switch to the primary screen.
@@ -1496,6 +1541,9 @@ impl Buffer {
 
         self.debug_assert_invariants();
         self.debug_assert_screen_parking();
+        // The screens just changed places.
+        #[cfg(debug_assertions)]
+        self.debug_assert_full_scan();
     }
 
     /// Blank the alternate screen.

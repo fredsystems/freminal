@@ -282,22 +282,23 @@ fn a_truncation_chains_after_a_narrowing_in_one_resize() {
     assert_eq!(buf.rows().len(), 6);
 
     // Each 8-column line wraps into two rows, so eight rows and a window of
-    // three: the cursor is two rows above it, and two blank rows go.
+    // three: the first row of the cursor's line (`BBBBBBBB`) is three rows above
+    // it, and three blank rows go.
     let _ = buf.set_size(4, 3, 0);
-    assert_eq!(buf.rows().len(), 6);
+    assert_eq!(buf.rows().len(), 5);
     let remap = buf.take_reflow_remap().expect("a resize");
 
     // Old row 1 (`BBBBBBBB`) is now rows 2 and 3.
     let moved = remap.map_start(RowNumber::new(1)).expect("a kept row");
     assert_eq!(buf.row_index_of(moved), Some(2));
-    // Old rows 4 and 5, the last two blank ones, were dropped; row 3 stays.
-    for gone in [4, 5] {
+    // Old rows 3 to 5, the last three blank ones, were dropped; row 2 stays.
+    for gone in [3, 4, 5] {
         let row = RowNumber::new(gone);
         assert_eq!(remap.map_start(row), None, "old row {gone}");
         assert_eq!(remap.follow_cell(row, 0), MappedCell::Gone);
     }
-    let kept = remap.map_start(RowNumber::new(3)).expect("a kept row");
-    assert_eq!(buf.row_index_of(kept), Some(5));
+    let kept = remap.map_start(RowNumber::new(2)).expect("a kept row");
+    assert_eq!(buf.row_index_of(kept), Some(4));
     // A row one past the old end stays one past the new end.
     let past = remap.follow_cell(RowNumber::new(7), 1);
     assert_eq!(

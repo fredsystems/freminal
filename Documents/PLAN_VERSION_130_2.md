@@ -39,6 +39,7 @@ below, under "Activation 1".
 | 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Planned | None                     |
 | 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Planned | None                     |
 | 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Planned | None                     |
+| 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Planned | None                     |
 
 ---
 
@@ -395,6 +396,7 @@ passes over the current code (one per task); the seams below come from those pas
 | H    | `task-169/ci-pin-comments`     | `/home/fred/GitHub/freminal-169` | After 160 and 165 merge                      |
 | I    | `task-171/esc-dense-strings`   | `/home/fred/GitHub/freminal-171` | Now (follow-on from 165.C5)                  |
 | J    | `task-172/nix-stable-drv`      | `/home/fred/GitHub/freminal-172` | Now (maintainer request)                     |
+| K    | `task-173/cheap-debug-check`   | `/home/fred/GitHub/freminal-173` | Now (follow-on from 165.C6)                  |
 
 How the parallel lanes avoid each other:
 
@@ -1618,18 +1620,23 @@ normal paste path. A Shift override lets the user select and middle-click paste 
 application has mouse reporting on (R4). Added on 2026-12-08 from 156.C8.
 
 **Built on Task 160.** It sets PRIMARY with `WindowHandle::set_clipboard_text(Primary, …)`
-and reads it with `request_clipboard_text(Primary, token)`. egui-winit no longer produces
-`MiddleClickPaste` (160 turned its clipboard off), so freminal handles the middle button
-itself. On macOS and Windows, `supports(Primary)` is false, and the feature is inert
+and reads it with `WindowHandle::request_clipboard_text(window, Primary)`, which returns its
+own `ReadToken`; the answer arrives in `App::on_clipboard_text`. egui-winit no longer
+produces `MiddleClickPaste` (160 turned its clipboard off), so freminal handles the middle
+button itself. On macOS and Windows PRIMARY is not supported, and the feature is inert
 there.
 
 **Decisions taken at activation.**
 
 - **Triggers.** PRIMARY is set when a selection settles:
-  - a drag release (`finalize_selection_drag`, `freminal/src/gui/terminal/input.rs:1114`);
-  - a double- or triple-click word or line selection;
-  - an interrupted drag being finalised (`finalize_interrupted_drag`, `widget.rs:3720`);
-  - select-all (`actions.rs:110`, `widget.rs:1271`).
+  - a drag release (`finalize_selection_drag`, `freminal/src/gui/terminal/input.rs`);
+  - a double- or triple-click word or line selection (these settle through the same
+    release path: the press sets anchor and end, the release finalises);
+  - an interrupted drag being finalised (`finalize_interrupted_drag`, in `widget.rs`'s
+    `show`);
+  - select-all (`PerWindowState::select_all_in_active_pane` in `actions.rs`, used by the
+    menu and the binding, and the context menu's `ContextMenuAction::SelectAll` in
+    `widget.rs`).
 - **Clearing.** A cleared selection leaves PRIMARY as it is, as kitty and most peers do.
   Ownership is not released.
 - **Middle click on an inactive pane** focuses that pane and pastes into it.
@@ -1639,118 +1646,234 @@ there.
   `middle_click_paste = true`. These are TOML toggles, so `bool` is correct
   (`freminal-state-representation`). Values passed into the input code are named enums:
   `PrimaryOnSelect::{Enabled, Disabled}` and `MiddleClickPaste::{Enabled, Disabled}`.
-- **Paste origin.** `PendingPaste` gains `origin: PasteOrigin::{Shortcut, Primary}`, so a
-  stale `PasteRequest` cannot change the guard decision for a middle-click paste.
-- **Not in scope:**
-  - OSC 52's `p` selector;
-  - middle-click paste into egui chrome text fields.
+- **Guard mode of a middle-click paste.** It is `PasteGuardMode::Enforced`, recorded with
+  the read's token (see the reconciliation below; this replaces the activation-time
+  `PasteOrigin` design).
+- **Not in scope:** OSC 52's `p` selector.
+
+**Reconciliation against Task 160 as built (2026-12-12, task lead).** Task 161 was written
+before 160's API settled. Read against the code at `63a544b6`:
+
+- **The app cannot ask whether PRIMARY is supported.** `Clipboard::supports` exists only
+  inside `freminal-windowing`, and on the Wayland guest it depends on the compositor
+  (`has_primary_selection`), not only on the platform. 161.3 therefore adds
+  `WindowHandle::clipboard_supports(kind) -> bool`, answered from the clipboard host when
+  the handle is built (false before the clipboard exists). The terminal widget caches it
+  per frame as a named enum, `PrimarySupport::{Available, Unavailable}`.
+- **`PasteRequest` and `PasteGuardMode::resolve` no longer exist** (160.C1 deleted them).
+  The guard mode travels with the read's token in `ClipboardReads::track_paste(token, pane,
+  mode)`, and `complete_clipboard_read` stashes the pane's `PendingPaste` with it. A stale
+  request can no longer change another paste's guard, so `PasteOrigin` is not needed. A
+  middle-click paste is tracked with `PasteGuardMode::Enforced`, and an empty or
+  unsupported answer is already dropped there (`pasted_text`). The 160.C13 ruling (deferred
+  delivery to the asking pane) applies unchanged; the pane has just been focused.
+- **The copy tracker matches replies by count.** `CopyTracker` keeps one counter of
+  outstanding `ExtractSelection` replies and a single in-flight slot. Two destinations need
+  a FIFO of outstanding requests, each tagged with its destination, because the PTY thread
+  answers in order on one channel.
+- **Middle-click into egui text fields (160.C4) belongs in `freminal-windowing`.** The app
+  cannot add events to egui's raw input; the windowing layer already intercepts text-field
+  pastes (160.8, `PendingPastes`, `inject_paste`). So 161.5 adds the text-field half there.
+- **Shift+drag also needs the out-of-frame motion report gated.** Motion reports are sent by
+  `terminal/pty_mouse_report.rs` (`maybe_send_immediate_motion_report`), not only by
+  `write_input_to_terminal`. 161.4's scope adds it.
+- **Pane focus from a click** is returned by `write_input_to_terminal`
+  (`WriteInputResult::left_mouse_button_pressed`) through `FreminalTerminalWidget::show`'s
+  return value to the pane loop in `app_impl.rs`, which holds the `WindowHandle`. A middle
+  click travels the same way.
+- **Benchmarks:** none of `freminal-bench-table`'s groups covers `input.rs`,
+  `copy_request.rs`, `clipboard_reads.rs` or the windowing middle-press path, so no subtask
+  is gated.
 
 ### 161.1 — Config: `[selection]` section
 
+**Done (2026-12-12).** The enums live in `freminal-common/src/selection_policy.rs` and
+convert from `&SelectionConfig`. The checkboxes are on the UI tab; Settings Apply already
+reaches both widget apply paths, so `settings_dispatch.rs` is unchanged.
+
 - **Scope:**
   - `freminal-common/src/config.rs`: `SelectionConfig`, `Default`, `ConfigPartial`,
-    `apply_partial`, and the `every_config_section_survives_partial_merge` destructure;
+    `apply_partial`, and the `every_config_section_survives_partial_merge` assertion and
+    destructure;
+  - the two enums `PrimaryOnSelect` and `MiddleClickPaste`, in `freminal-common` beside the
+    config (each with `from_config`-style conversion from the TOML `bool`);
   - `config_example.toml`;
   - `nix/home-manager-module.nix`;
   - `freminal/src/gui/settings.rs`: two checkboxes, each with a hint noting that the
     feature is inert on macOS and Windows;
-  - `freminal/src/gui/settings_dispatch.rs`: hot-apply;
-  - the two enums, which live in `freminal-common` beside the config.
-- **What:** follow `freminal-config-options` item by item. Hot-apply reaches the widget
-  fields 161.4 and 161.5 read.
-- **Tests:** round trip, partial merge, defaults, and settings apply.
+  - `freminal/src/gui/settings_dispatch.rs`: hot-apply, if the existing apply path needs an
+    arm;
+  - `freminal/src/gui/terminal/widget.rs`: two new `FreminalTerminalWidget` fields,
+    `primary_on_select: PrimaryOnSelect` and `middle_click_paste: MiddleClickPaste`, set at
+    construction and in both `apply_config_changes` and `apply_config_changes_no_ctx`
+    (as `macos_option_as_alt` is). Nothing reads them yet.
+- **What:** follow `freminal-config-options` item by item.
+- **Tests:** round trip, partial merge (the guard test), defaults, and the widget fields
+  following construction and both apply paths.
 
 ### 161.2 — Copy tracker: a destination per in-flight copy
 
-- **Scope:** `freminal/src/gui/panes/copy_request.rs` and its tests;
-  `freminal/src/gui/app_impl.rs` (the completion at about lines 2809-2818).
+**Done (2026-12-12).** `poll` returns `CopyPolls { clipboard, primary }`; a reply with no
+request outstanding is discarded.
+
+- **Scope:** `freminal/src/gui/panes/copy_request.rs` and its tests; the callers of
+  `CopyTracker::begin` and of the poll (`actions.rs`, `terminal/input.rs`,
+  `terminal/widget.rs`, `panes/reflow_anchors.rs` tests); `freminal/src/gui/app_impl.rs`
+  (the completion after `poll_all_panes`, in `update`).
 - **What:**
   - `CopyDestination::{Clipboard, Primary}`.
   - `CopyTracker` keeps one in-flight slot per destination, so a PRIMARY extraction never
     replaces an explicit Copy, or the reverse.
+  - The outstanding-reply counter becomes a FIFO of the destinations of requests sent and
+    not yet answered. A reply answers the front entry, and is that destination's answer only
+    when no later request for the same destination is still outstanding (the rule the
+    counter implemented, per destination). Each slot keeps its own deadline.
   - `begin` takes the destination.
-  - `CopyPoll::Copied` carries it.
-  - Completion:
-    - `Clipboard` keeps today's behaviour (`ctx.copy_text` and the "Copied" toast);
-    - `Primary` calls `handle.set_clipboard_text(SelectionKind::Primary, text)`, with no
-      toast, and applies no `SelectionAfterCopy` clearing.
-- **Tests:** both slots in flight at once, out-of-order replies, no toast for Primary, and
-  the existing tests unchanged in substance.
+  - `poll` reports each destination's outcome on its own (one frame can complete both), and
+    `CopyPoll::Copied` and `CopyPoll::TimedOut` carry the destination. `poll_all_panes`
+    yields one `PaneCopyOutcome` per non-quiet outcome. `earliest_copy_deadline` covers both
+    slots.
+  - `remap_held_selection` applies to the slot that holds a selection (only a Clipboard copy
+    with `ClearIfUnchanged` does).
+  - Completion in `update`:
+    - `Clipboard` keeps today's behaviour (`ctx.copy_text`, the "Copied" toast, and the
+      "Copy failed" toast on timeout);
+    - `Primary` calls `handle.set_clipboard_text(SelectionKind::Primary, text)`, raises no
+      toast on success or timeout (a timeout is logged at `debug`, no payload), and applies
+      no `SelectionAfterCopy` clearing (it is begun with `SelectionAfterCopy::Keep`).
+  - No caller begins a Primary copy yet; 161.3 does.
+- **Tests:** both slots in flight at once; replies interleaved across destinations (a
+  superseded request's reply discarded per destination); a timeout in one slot leaves the
+  other; no toast for Primary; the existing tests unchanged in substance.
 
 ### 161.3 — Set PRIMARY when a selection settles
 
+**Done (2026-12-12).** `WindowHandle::clipboard_supports` reads a `SelectionSupport`
+snapshot of the host. An interrupted drag publishes only on the frame that ends it. The
+context menu's dispatch gained one parameter under its existing `too_many_arguments` allow.
+
 - **Scope:**
-  - `freminal/src/gui/terminal/input.rs` (`finalize_selection_drag` and the click
-    selection);
-  - `freminal/src/gui/terminal/widget.rs` (the interrupted drag, and select-all from the
-    context menu);
+  - `freminal-windowing/src/lib.rs` and `freminal-windowing/src/event_loop.rs`:
+    `WindowHandle::clipboard_supports(kind: SelectionKind) -> bool`, answered from the
+    clipboard host at handle construction (all four construction sites), false before the
+    clipboard exists; with a test;
+  - `freminal/src/gui/terminal/input.rs` (`finalize_selection_drag` and its two callers);
+  - `freminal/src/gui/terminal/widget.rs` (the interrupted drag, the context menu's
+    select-all, a `primary_support: PrimarySupport` field and the parameter plumbing into
+    `write_input_to_terminal`);
   - `freminal/src/gui/actions.rs` (select-all);
+  - `freminal/src/gui/app_impl.rs` (set the widget's `PrimarySupport` from
+    `handle.clipboard_supports(SelectionKind::Primary)` in `update`, before the panes);
   - a new helper module, `freminal/src/gui/terminal/primary_selection.rs`, which issues the
-    `InputEvent::ExtractSelection` for `CopyDestination::Primary`;
+    `InputEvent::ExtractSelection` for the settled selection and calls
+    `copy_request.begin(CopyDestination::Primary, SelectionAfterCopy::Keep, now)`;
   - tests.
 - **What:**
-  - At each trigger, and only when `PrimaryOnSelect::Enabled` and the clipboard
-    `supports(Primary)`, send `ExtractSelection` for the settled selection with destination
-    `Primary`.
+  - At each trigger, and only when `PrimaryOnSelect::Enabled` and
+    `PrimarySupport::Available`, send `ExtractSelection` for the settled selection with
+    destination `Primary`.
   - A selection that collapses to nothing sends nothing.
 - **Tests:**
   - every trigger sends exactly one extraction;
-  - the config off sends none;
+  - the config off sends none; PRIMARY unavailable sends none;
   - a collapsed selection sends none;
   - a drag still in progress sends none.
 
 ### 161.4 — Shift override while mouse reporting is on
 
-- **Scope:** `freminal/src/gui/terminal/input.rs` (the `PointerButton` arm and the
-  `effective_mouse_tracking` gate) and `freminal/src/gui/mouse.rs`
-  (`handle_pointer_button`), with their tests.
+**Done (2026-12-12).** The decision lives in `terminal/shift_override.rs`. `ViewState`
+carries `override_presses: OverridePresses` (left and middle tracked separately, so
+overlapping presses pair) rather than one `Option`. The window's held-button state became
+`HeldPress`, which records whether Shift was down at the press, so the out-of-frame motion
+hook is silent for a Shift-started press before the frame records it, without silencing an
+ordinary drag that Shift joined later (scope widened to `window.rs` for this). "Reporting
+on" means the four tracking levels; `MouseTrack::Query` does not count.
+
+- **Scope:** `freminal/src/gui/terminal/input.rs` (the `PointerButton` and `PointerMoved`
+  arms, and the `effective_mouse_tracking` gate), `freminal/src/gui/mouse.rs`
+  (`handle_pointer_button`) if it needs to change, `freminal/src/gui/view_state.rs` (a
+  field naming the press the override took), and
+  `freminal/src/gui/terminal/pty_mouse_report.rs` (`maybe_send_immediate_motion_report`),
+  with their tests.
 - **What:**
   - While mouse reporting is on, a Shift+left press, the drag after it, and its release do
-    terminal selection exactly as with reporting off, and nothing is reported.
-  - A Shift+middle press is handled by 161.5 and not reported.
+    terminal selection exactly as with reporting off, and nothing is reported: no button
+    report, no frame-time motion report and no immediate motion report while that selection
+    is in progress.
+  - `ViewState` records the press the override took, as
+    `override_press: Option<egui::PointerButton>`. The release of that button is handled
+    as the override's (the selection ends, or nothing for the middle button) and is not
+    reported, whether or not Shift is still held.
+  - A Shift+middle press is taken by the override (recorded the same way) and not reported;
+    161.5 makes it paste.
   - Wheel events, and buttons without Shift, are reported as today.
   - Shift+right (the context menu) is unchanged.
+  - The selection settles through the same path as without reporting, so 161.3's trigger
+    fires for it.
 - **Tests:**
-  - with reporting on, Shift+left drag selects and reports nothing;
+  - with reporting on, Shift+left drag selects and reports nothing (button and motion,
+    including the immediate-report hook);
   - without Shift, it reports as before;
   - a release without Shift after a Shift press still ends the selection, and is not
     reported;
+  - a Shift+middle press and its release are not reported;
   - the existing mouse-report vector tests stay green.
 
 ### 161.5 — Middle-click paste
 
+**Done (2026-12-12).** The gate is `terminal/middle_click.rs`
+(`MiddleClickPolicy::request_for`); `clipboard_reads::begin_middle_click_paste` focuses the
+pane and tracks the read `Enforced`. The windowing half is `paste::middle_click_read` plus a
+`Delivery` on each `PendingPastes` entry; the press position comes from the window's pointer
+history (logical points, valid while egui zoom stays unused). An inactive pane whose
+application would receive the press is neither focused nor pasted into. `test-wayland` passes.
+
 - **Scope:**
-  - `freminal/src/gui/terminal/input.rs`: a middle-press branch;
-  - `freminal/src/gui/view_state.rs`: `PendingPaste.origin` and `PasteOrigin`;
-  - `freminal/src/gui/app_impl.rs`: the `on_clipboard_text` delivery to the pane, and
-    `PasteGuardMode::resolve`'s use of the origin;
-  - `freminal/src/gui/actions.rs` (the pending-paste drain);
+  - `freminal/src/gui/terminal/input.rs`: a middle-press branch, including inactive panes
+    (which today detect only a left press), and a new `WriteInputResult` field
+    `middle_click_paste: MiddleClickPasteRequest::{NotRequested, Requested}`;
+  - `freminal/src/gui/terminal/widget.rs`: carry it out of `show` beside
+    `left_mouse_button_pressed`;
+  - `freminal/src/gui/app_impl.rs`: in the pane loop, focus the pane if inactive, then
+    request the read and track it;
+  - `freminal/src/gui/clipboard_reads.rs` (and `actions.rs` if the request helper is shared
+    with `request_paste`);
+  - `freminal-windowing/src/event_loop.rs`, `freminal-windowing/src/paste.rs` and
+    `freminal-windowing/src/egui_integration.rs`: the egui text-field half (160.C4);
   - tests.
 - **What:**
-  - A middle press inside a pane's terminal rect starts a paste when:
-    - mouse reporting is off for that pane, or Shift is held; and
+  - A middle press inside a pane's terminal rect requests a paste when:
+    - mouse reporting is off for that pane, or Shift is held (161.4); and
     - `MiddleClickPaste::Enabled`; and
-    - PRIMARY is supported.
-  - If the pane is inactive it is focused first.
-  - The paste requests `request_clipboard_text(Primary, token)` with
-    `token → pane` recorded.
-  - On completion with text, it sets that pane's pending paste with
-    `PasteOrigin::Primary` and a guard mode of `Enforced`. Bracketed paste, the paste
-    guard, broadcast and the held-pane gate then apply unchanged.
-  - Empty or unsupported completions do nothing.
-  - `PasteGuardMode::resolve` ignores outstanding `PasteRequest`s for `PasteOrigin::Primary`.
-  - **160.C4:** a middle press over a focused egui text field (Linux only) reads PRIMARY
-    through the same request and injects `egui::Event::MiddleClickPaste { pos, text }`.
-    egui-winit with `clipboard` off no longer does this.
+    - `PrimarySupport::Available`.
+  - If the pane is inactive it is focused first, as a left click does.
+  - The request is `handle.request_clipboard_text(window_id, SelectionKind::Primary)`, and
+    the token is recorded with `ClipboardReads::track_paste(token, pane, PasteGuardMode::Enforced)`.
+    Completion then stashes that pane's `PendingPaste` through the existing
+    `complete_clipboard_read`; bracketed paste, the paste guard, broadcast and the
+    held-pane gate apply unchanged.
+  - Empty or unsupported completions do nothing (already true of `complete_clipboard_read`).
+  - **160.C4 (windowing):** a middle press in a window whose focused egui widget is a text
+    field (`FocusedWidget::TextField`), when the clipboard supports PRIMARY, reads PRIMARY
+    through the windowing layer's own paste reads (`PendingPastes`, so the in-flight cap
+    applies) and, on completion with text, injects
+    `egui::Event::MiddleClickPaste { pos, text }` at the press position into that window if
+    it still exists. `TextEdit` consumes it when the pointer is over it. The press itself
+    still reaches egui as before. No read is made for any other middle press.
 - **Tests:**
   - the gating matrix (reporting × Shift × config × supported);
   - an inactive pane is focused, then pasted into;
-  - the guard applies to a PRIMARY paste;
-  - a stale `PasteRequest` does not bypass it;
-  - an empty completion does nothing.
-  - Use the `key_vector_tests` driver and the `actions.rs` pending-paste harness.
+  - the guard applies to a PRIMARY paste (it is tracked `Enforced`);
+  - an empty completion does nothing;
+  - the windowing decision function for the text-field read (focused widget × supported ×
+    button), and injection on completion into an existing window only.
+  - Use the `key_vector_tests` driver and the `clipboard_reads.rs` test harness.
 
 ### 161.6 — Documentation and manual checklist
+
+**Docs done (2026-12-12).** The entry and the checklist (with a row added for the
+160.C4 text-field paste) are written. The checklist itself is run after Activation 1
+merges (R12), not in this task.
 
 - **Scope:**
   - `Documents/DESIGN_DECISIONS.md`: a short "PRIMARY Selection (Task 161)" entry covering
@@ -1765,6 +1888,7 @@ there.
 | In tmux or vim (reporting on): middle click goes to the app | yes      | deferred | deferred |
 | In tmux or vim: Shift+drag selects, Shift+middle pastes     | yes      | deferred | deferred |
 | Middle click on an inactive pane focuses it and pastes      | yes      | deferred | deferred |
+| Settings text field (focused): middle click pastes PRIMARY  | yes      | deferred | deferred |
 | Both config toggles off: neither happens                    | yes      | deferred | deferred |
 | macOS and Windows: middle click does nothing; no error      | —        | —        | —        |
 
@@ -1774,6 +1898,39 @@ there.
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `161.CN` entry.
+
+**Review (2026-12-12, reviewer, at `c78af2eb`).** Nothing blocking; three should-fix and five
+nits. Dispositions:
+
+- **R1** (fix): an inactive pane's Shift+middle release in the same frame was not routed.
+- **R2** (fix): an inactive pane's Shift+left focus click leaked an unpaired release.
+- **R3** (fix): a suppressed frame or focus loss left an override record; both now clear it.
+- **R4** (fix): one override record silenced another button's drag reports; suppression is
+  now per held button.
+- **R5** (accepted as designed): Shift+middle is the terminal's even with
+  `middle_click_paste = false`; recorded in the design entry.
+- **R6** (fix): the "binding" Select All test now drives the binding.
+- **R7** (accepted): `clipboard_supports` returns `bool`, a predicate like
+  `Clipboard::supports`; it is named `PrimarySupport` where it enters the GUI.
+- **R8** (accepted): the handle method's four construction sites are a thin pass-through;
+  `SelectionSupport` itself is tested.
+
+### Task 161 cleanup entries
+
+#### 161.C1 — A focus click's release is reported unpaired
+
+- **Where:** `freminal/src/gui/terminal/input.rs`, the inactive-pane branch of
+  `write_input_to_terminal`. Found while fixing review finding R2.
+- **Impact:** this predates Task 161. A plain left click on an inactive pane focuses it
+  and is not reported, but its release, and any drag after it, reach the now-active pane
+  and are reported to an application with mouse reporting on: a release with no press.
+- **Fix:** the inactive branch records the left press as the terminal's
+  (`override_presses`), so the release pairs as the terminal's and the held drag's motion
+  is not reported.
+- **Verification:** a plain left press while inactive, then a drag and release while
+  active, under any-event tracking, reports nothing; the next ordinary click is reported.
+- **Schedule:** this task, with the 161.7 review fixes. **Fixed (2026-12-12)**, in the
+  review-fix commit; each review fix and this one were break-checked against a failing test.
 
 ---
 
@@ -5834,6 +5991,42 @@ literal rule, which trims up to the full height reduction.
   - **Verification:** `cargo xtask test` 13259/13259 (vttest goldens unchanged); clippy,
     fmt, machete, check-docs, check-windows and fuzz-replay clean.
 
+### 168.7 — Prompt-line anchor and saved-cursor clamp (168.C9, 168.C10)
+
+Follow-on after Task 168 merged (`c37792e2`). Branch `task-168/prompt-line-anchor`,
+worktree `/home/fred/GitHub/freminal-168b`.
+
+**Maintainer ruling on 168.C9 (2026-12-12): option 1.** The rows needed are counted from the
+first row of the cursor's logical line, so after `clear` the prompt stays at the top, even
+when it wraps or a long command is typed after it. This implements the stated intent of the
+168.C5 rule (a). 168.C10 is done in the same change: a saved cursor on a dropped row is
+clamped into the new height.
+
+- **Tests first:**
+  - `clear`, then a narrowing that wraps the prompt line: the prompt's first row stays on
+    screen row 0.
+  - The same with a long typed command.
+  - A logical line taller than the screen.
+  - DECSC on a dropped row: the slot is in range.
+- **Gate:** the resize benchmarks, one quiet slot.
+- **Gate (passed):** quiet slot 10 (AC, power-saver profile), base `c37792e2`.
+  - No row over 5% on both passes. Single-pass rows: `shrink_height/20` +5.46/−5.92%
+    (sign flip), `scaling/50000` +8.47/+1.49%, `command_blocks` text_change/10000
+    −1.7/+5.43%.
+  - Several rows were faster (`partial_dirty` −5.4/−11.2%).
+  - The maintainer accepted 168.C10's clamp at resize time.
+- **Done (2026-12-12).**
+  - **Line-start count:** `cursor_line_start` walks up from the cursor while the row's
+    `join` is `ContinueLogicalLine`. It reads only row metadata, so no row is decompressed.
+    It is bounded by the line length and by how many rows could be dropped.
+  - **Saved cursor:** a new `SavedCursorPin::Dropped` makes `settle_saved_cursor` clamp the
+    slot's y into the new height.
+  - **Tests:** six failed before the fix. Three existing tests were revised to the new rule.
+    One of them no longer restores the original row after a later grow, because the slot is
+    clamped at resize time rather than at DECRC.
+  - **Verification:** `cargo xtask test` 13507/13507 (vttest goldens unchanged); clippy,
+    fmt, machete, check-windows and fuzz-replay clean.
+
 ### Task 168 cleanup entries
 
 - **168.C1 — a placement whose origin is a reclaimed row survives and re-attaches.**
@@ -5989,6 +6182,25 @@ literal rule, which trims up to the full height reduction.
   - **Verification:** the resize benchmarks gate it.
   - **Scheduling:** 168.7 of this task, after the maintainer rules (reported 2026-12-12).
     It may merge after this branch if the maintainer prefers.
+- **168.C11 — a height grow drops blank rows when the cursor's line already started above
+  the window.**
+  - **Surface:** `drop_blank_rows_the_cursor_needs` counts from the first row of the
+    cursor's line (168.C9), so the count includes any distance that row was already above the
+    window before the resize. With that row in scrollback and blank rows below the cursor,
+    even a height grow drops rows. The 168.7 review reproduced it: a 4→5 grow went from 12
+    rows to 11.
+  - **Impact:** this is the ruling taken literally ("keep the line on screen"). It was
+    flagged in the 168.7 hold report, and the gate was then accepted without a separate
+    ruling. Only blank rows below the cursor go, and no content is lost. Found by the 168.7
+    review (R1).
+  - **Fix:** a maintainer confirmation. Either keep it (it is now pinned by a test, with the
+    comments made truthful), or count only the rows the resize itself moved (a gated
+    change).
+  - **Verification:** the pinning test exists. If the alternative is chosen, the test flips
+    and the resize benchmarks gate it.
+  - **Scheduling:** confirmation requested in the 168.7 report (2026-12-12). If the
+    alternative is chosen it becomes 168.8 on this branch; otherwise this entry closes as
+    "kept".
 - **168.C10 — a saved cursor on a dropped row keeps a screen y at or past the new
   height.**
   - **Surface:** `drop_blank_rows_the_cursor_needs` clears the DECSC pin, so the slot keeps
@@ -6027,6 +6239,19 @@ workflows, so one pass covers every file.
   changes.
 - **Verification:** `actionlint` (if in the dev shell; otherwise the pre-commit hooks), the
   pre-commit hooks, and a list in the plan of every pin with its SHA and tag.
+
+### 169.3 — README CI badge reflects the merge queue
+
+- **Why:** the badge (`ci.yml/badge.svg`, no filter) shows the latest `ci.yml` run on
+  `main`. `ci.yml` triggers only on `pull_request` and `merge_group`, and the merge queue
+  runs on `gh-readonly-queue/main/pr-…` branches, so the last run recorded on `main` is a
+  failed `push` run from 2026-04-15 (run 24477467928), from before the push trigger was
+  removed. The badge has shown "failing" ever since (checked 2026-12-12: no filter and
+  `?branch=main` give failing; `?event=merge_group` gives passing).
+- **What (maintainer decision, 2026-12-12):** point the badge at `?event=merge_group`
+  (image and link), so it reflects the gate that protects `main`. No `push` trigger is
+  added.
+- **Verification:** the badge URL returns "passing"; markdown lint.
 
 ### 169.2 — Review
 
@@ -6133,6 +6358,12 @@ commit and an action-pin bump each triggered a rebuild.
 
 ### 172.1 — Filtered source and a version-only describe
 
+**Done (2026-12-12).** `packageSrc` fileset (manifests, eight members, xtask's manifest
+and `main.rs` only, `res`, four `assets/` paths, `shell-integration`,
+`config_example.toml`, `fuzz/regressions/frec_parse`); describe `v${version}`;
+`nix build .#freminal` passes. drvPath unchanged by README-only, `Documents/`+`.github/`
+and xtask-only commits; changed by a `.rs` commit (scratch clone).
+
 - **Scope:** `flake.nix`; `freminal-terminal-emulator/build.rs` and the About text in
   `freminal/src/gui/menu.rs` only if a version-only describe needs handling there;
   `Documents/DESIGN_DECISIONS.md` (the Task 107 "Build Version Embedding" entry: record the
@@ -6162,3 +6393,121 @@ commit and an action-pin bump each triggered a rebuild.
 ### 172.2 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `172.CN` entry.
+
+**Done (2026-12-12).** Four findings, all fixed: R1 xtask narrowed to its manifest and
+`main.rs`; R2 `.cargo` dropped; R3 DESIGN_DECISIONS wording on the About and
+`TERM_PROGRAM_VERSION` strings; R4 the fileset comment notes why bench fixtures are out.
+
+---
+
+## Task 173 — Cheap debug buffer consistency check (v0.13.2)
+
+**Goal.** The debug-build buffer consistency check costs amortised O(1) per line feed
+instead of a walk over every row, so fuzz and debug builds stop paying about 1.9 M
+instructions per line feed, while the check keeps catching the invariant violations it
+exists for (it is how fuzzing exposes buffer bugs such as 165.C3). Added on 2026-12-12 as a
+follow-on of Task 165 (R10, R11): it is the root cause of the `string_caps` timeout 165.C6.
+
+**Finding (165.C6).**
+
+- A 13-byte `string_caps` input (hex `f4feff3f0b0b0b0b5c07030b07`) prints about 524 KB of
+  ordinary text, half of it line feeds. It costs a linear ~1.93 M instructions per line
+  feed and takes ~43 s on a quiet machine, over libFuzzer's 25 s limit.
+- `perf record` puts the time in `Buffer::debug_assert_live_rows_consistent`
+  (`freminal-buffer/src/buffer/lifecycle.rs`), a `cfg(debug_assertions)` check that walks
+  all ~10k rows' block references on every line feed, multiplied by coverage
+  instrumentation. Release builds never run it.
+
+**Decided at activation (orchestrator).** Fix the root cause rather than bounding the
+harness: the harness bound proposed in 165.C6 is not taken. The check's coverage must not
+drop where the invariant can actually change.
+
+### 173.1 — Make the check cheap, keep its power
+
+- **Scope:** `freminal-buffer/src/buffer/lifecycle.rs` and wherever the check is called and
+  the block reference counts change (compression, eviction, decompression, reflow); their
+  tests.
+- **What:** first establish when `live_rows` versus the row store's block references can
+  change. Then run the full check only after the operations that can change them (or keep
+  an incremental count that is checked in O(1)), and keep the full walk under `cfg(test)`
+  after each such operation so the unit tests keep full coverage. No `debug_assert` is
+  removed outright. Record the reasoning in the code.
+- **Verification:**
+  - the 165.C6 input: instruction counts before and after (expect a large drop), and it
+    runs well inside 25 s;
+  - a deliberately broken `live_rows` update (a temporary edit, reverted) is still caught
+    by the check in a unit test;
+  - `cargo xtask test`, clippy, `check-windows`, `fuzz-replay`.
+- No benchmark gate: the change is debug-only. Confirm release code is byte-for-byte
+  unaffected by checking that no non-`cfg(debug_assertions)` code changed.
+
+- **Done (2026-12-12).**
+  - **When the invariant changes:**
+    - block-map entries and `live_rows` change only at `compress_scrollback_block`,
+      `ensure_decompressed`, `evict_front_rows` (the only per-line-feed path, through
+      `release_block_rows`), `replace_all`/`take_rows` (reflow, after the table is emptied),
+      `full_reset`, and park/unpark or a parked resize (which move rows and table
+      together);
+    - `pop` only discards rows with no block reference;
+    - the parked-screen row walks guard state that changes only at `set_size` and at
+      park/unpark.
+  - **Scheme:**
+    - a debug-only `BlockTally { refs, live }` in `RowStore`, compared in O(1) by
+      `debug_assert_invariants`;
+    - `release_block_rows` asserts its block falls by exactly the rows released
+      (O(evicted));
+    - the full recount (`debug_assert_block_walk`) runs after compression,
+      decompression and ED 3;
+    - `debug_assert_full_scan` (block walk plus the parked width and namespace walks) runs
+      at the end of `set_size`, `enter_alternate`, `switch_to_primary` and `full_reset`;
+    - under `cfg(test)` the full scan runs on every invariants call;
+    - the tally cannot see offsetting errors or a wrong block id; the walk can, and a test
+      pins that.
+  - **Before and after,** 165.C6 input, scratch `string_caps` fuzz build against this
+    branch:
+    - `original`: 514.9 G → 29.8 G instructions, 43–46 s → 3.2 s;
+    - `quarter`: 118.0 G → 7.47 G instructions, 10 s → 0.9 s.
+  - **Deliberate breaks (reverted), each caught:**
+    - a skipped decrement, by the release assert in the unit tests and in the new
+      non-`cfg(test)` integration test `tests/compressed_scrollback_bookkeeping.rs`;
+    - a block not freed at zero, by the O(1) tally in the integration test;
+    - doubled `live_rows`, by the tally (and 48 unit tests).
+  - **Release unaffected:** every added line is under `cfg(debug_assertions)` or
+    `cfg(test)`. The release `--emit=asm` of `freminal-buffer` differs only in 22 panic
+    `Location` line-number constants, with zero instruction differences.
+  - **Verification:** `cargo xtask test` 13651/13651; clippy, fmt, machete, check-windows
+    and fuzz-replay clean. `check-docs` fails on a pre-existing link (173.C1).
+
+### 173.2 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `173.CN` entry.
+
+- **Done (2026-12-12).** Nothing blocking or should-fix. The reviewer confirmed:
+  - the audit of block-map and `live_rows` writes is complete;
+  - the parked-screen sampling misses nothing between full scans;
+  - release clippy is clean;
+  - a deliberate break fires in the non-`cfg(test)` integration test.
+
+  Its three nits are fixed:
+  - **R1:** the tally subtractions assert on underflow; the tests that plant references
+    re-tally.
+  - **R2:** an idle compression run recounts once at its end, through a debug-only
+    `BlockWalk` mode on `RowStore`; a direct `compress_scrollback_block` still walks.
+  - **R3:** a redundant `cfg` was dropped.
+
+  The 165.C6 input re-measured at 29.84 G instructions (3.6 s), unchanged. `cargo xtask
+  test` 13656/13656; clippy (debug and release), fmt, check-windows and fuzz-replay clean.
+
+### Task 173 cleanup entries
+
+- **173.C1 — `cargo xtask check-docs` fails on the integration branch.**
+  - **Surface:** `freminal/src/gui/terminal/widget.rs:3386`: the public doc of `show` links
+    to the private `MiddleClickPasteRequest::Requested`. It came in with `d4277561`
+    (161.5).
+  - **Impact:** `cargo xtask ci` (which runs `check-docs`) fails on `v0.13.2-protocols`.
+    It does not block the test suite.
+  - **Fix:** write the variant in backticks without the link, or make the link target
+    visible to rustdoc.
+  - **Verification:** `cargo xtask check-docs`.
+  - **Scheduling:** the orchestrator's integration-branch fix-up after Task 161 (the file
+    is lane A's, outside Task 173's scope). Reported 2026-12-12.

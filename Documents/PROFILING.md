@@ -1548,10 +1548,10 @@ compiled out). On Wayland it is a guest on winit's own connection, dispatched on
 the main thread; everywhere else, and as the Wayland fallback, it is arboard. The
 backend is chosen once per process and logged once at `info` as
 `clipboard backend chosen`, with `backend = WaylandGuest` or `backend = Arboard`;
-the log carries no clipboard content. Terminal-text PRIMARY is Task 161: until it
-lands, selecting terminal text does not change `wl-paste --primary`. Only a
-settled selection in a chrome text field sets PRIMARY, and a middle click in a
-chrome text field pastes nothing.
+the log carries no clipboard content. A settled terminal selection and a settled
+selection in a chrome text field both set PRIMARY; a middle click pastes PRIMARY
+into the terminal, and into a focused chrome text field (see `DESIGN_DECISIONS.md`,
+"PRIMARY Selection").
 
 **Attribution.** What a profile of a Wayland session must show:
 
@@ -1614,6 +1614,20 @@ until a session is available and are not release-blocking). Note the
   selection freminal knew of, because the compositor sends an unfocused client
   no newer one; a copy made in another application meanwhile is seen on the next
   focus.
+
+**PRIMARY checklist** (Hyprland; GNOME and KDE deferred as above; the last row is
+checked on the macOS and Windows machines):
+
+| Check                                                       | Hyprland | GNOME    | KDE      |
+| ----------------------------------------------------------- | -------- | -------- | -------- |
+| Select in freminal, then `wl-paste --primary` shows it      | yes      | deferred | deferred |
+| Select elsewhere, middle-click in freminal pastes it        | yes      | deferred | deferred |
+| In tmux or vim (reporting on): middle click goes to the app | yes      | deferred | deferred |
+| In tmux or vim: Shift+drag selects, Shift+middle pastes     | yes      | deferred | deferred |
+| Middle click on an inactive pane focuses it and pastes      | yes      | deferred | deferred |
+| Settings text field (focused): middle click pastes PRIMARY  | yes      | deferred | deferred |
+| Both config toggles off: neither happens                    | yes      | deferred | deferred |
+| macOS and Windows: middle click does nothing; no error      | n/a      | n/a      | n/a      |
 
 ## What this cannot measure
 

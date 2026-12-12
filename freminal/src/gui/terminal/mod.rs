@@ -18,8 +18,11 @@ pub(crate) mod input;
 mod key_event_builder;
 pub(crate) mod key_identity;
 mod key_input;
+pub(crate) mod middle_click;
+pub(crate) mod primary_selection;
 pub(crate) mod pty_mouse_report;
 pub(crate) mod search_damage;
+pub(crate) mod shift_override;
 pub(crate) mod widget;
 
 #[cfg(test)]

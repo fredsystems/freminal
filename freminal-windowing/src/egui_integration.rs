@@ -1175,6 +1175,18 @@ impl EguiState {
             .push(egui::Event::Paste(text));
     }
 
+    /// Inject a middle-click paste of the PRIMARY selection at `pos` (egui
+    /// points) directly into egui's input queue; the text field under the
+    /// pointer inserts it.
+    ///
+    /// Appends only, for the same reason as [`Self::inject_paste`].
+    pub(crate) fn inject_middle_click_paste(&mut self, pos: egui::Pos2, text: String) {
+        self.winit_state
+            .egui_input_mut()
+            .events
+            .push(egui::Event::MiddleClickPaste { pos, text });
+    }
+
     /// What kind of widget has egui keyboard focus.
     ///
     /// Reflects the last completed pass, so it can be one frame stale; a paste

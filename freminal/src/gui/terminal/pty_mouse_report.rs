@@ -37,6 +37,7 @@ use crate::gui::view_state::ViewState;
 
 use super::coords::encode_egui_mouse_pos;
 use super::input::send_mouse_report;
+use super::shift_override::HeldPress;
 
 /// Whether `inputs`' cell dimensions
 /// and pixels-per-point are safe to feed into [`encode_egui_mouse_pos`].
@@ -70,10 +71,14 @@ fn has_valid_report_geometry(inputs: &PanePointerReportInputs) -> bool {
 /// arm applied before report delivery moved out of it:
 /// scrolled-back suppression, every `InputSuppressors` field, the
 /// terminal-rect containment check, `MouseTrack::NoTracking`, and invalid published geometry.
+/// It also sends nothing while the Shift override owns the pointer
+/// gesture (`ViewState::override_presses` for the held button, or a held press that began with
+/// Shift and that the frame has not yet recorded).
 ///
-/// `held_button` is the WINDOW-owned physical button state
+/// `held_press` is the WINDOW-owned physical button state
 /// (`PerWindowState::held_pointer_button`) — see that field's doc for why
-/// button identity is not tracked per-pane. `None` means no button is
+/// button identity is not tracked per-pane. It also records whether Shift was
+/// down when the press began. `None` means no button is
 /// currently held, which `PreviousMouseState::new`'s `button` field
 /// defaults to `Primary` for (matching its own `Default` impl) since the
 /// identity is meaningless when nothing is held.
@@ -82,7 +87,7 @@ pub(in crate::gui) fn maybe_send_immediate_motion_report(
     snap: &TerminalSnapshot,
     input_tx: &Sender<InputEvent>,
     report_inputs: Option<PanePointerReportInputs>,
-    held_button: Option<egui::PointerButton>,
+    held_press: Option<HeldPress>,
     pos: egui::Pos2,
     modifiers: egui::Modifiers,
 ) {
@@ -113,6 +118,22 @@ pub(in crate::gui) fn maybe_send_immediate_motion_report(
         return;
     }
 
+    // A press the Shift override took keeps the terminal in charge of that
+    // button's whole gesture, so its motion is never reported. The press is
+    // recorded in `override_presses` by the frame that handles it, but a motion
+    // can arrive before that frame runs: a held press that began with Shift is
+    // the press the override will take, so it counts too. Only how the press
+    // began matters (Shift pressed later in an ordinary drag changes nothing),
+    // and only the held button's own press: another button's override press
+    // does not silence this drag.
+    if view_state
+        .override_presses
+        .owns_motion(held_press.map(|held| held.button))
+        || held_press.is_some_and(|held| held.is_override_press(&snap.mouse_tracking))
+    {
+        return;
+    }
+
     let position = encode_egui_mouse_pos(
         pos,
         (report_inputs.cell_size.x, report_inputs.cell_size.y),
@@ -120,8 +141,8 @@ pub(in crate::gui) fn maybe_send_immediate_motion_report(
         report_inputs.pixels_per_point,
     );
 
-    let button = held_button.unwrap_or(egui::PointerButton::Primary);
-    let button_held = held_button.is_some();
+    let button = held_press.map_or(egui::PointerButton::Primary, |held| held.button);
+    let button_held = held_press.is_some();
 
     let report = &mut view_state.immediate_mouse_report;
     // `report.position` is `None`
@@ -299,6 +320,132 @@ mod tests {
             egui::Modifiers::default(),
         );
         assert_eq!(sent_bytes(&f.input_rx), None);
+    }
+
+    // ── Shift override ─────────────────────────────────────────────
+
+    const SHIFT: egui::Modifiers = egui::Modifiers {
+        shift: true,
+        ..egui::Modifiers::NONE
+    };
+
+    /// A held press of `button` that began with `at_press` modifiers.
+    fn held(button: egui::PointerButton, at_press: egui::Modifiers) -> HeldPress {
+        HeldPress::at_press(button, at_press)
+    }
+
+    /// Feed one motion at a fixed position and say whether it sent a report.
+    fn motion_sends_bytes(
+        f: &mut Fixture,
+        held_press: Option<HeldPress>,
+        modifiers: egui::Modifiers,
+    ) -> bool {
+        maybe_send_immediate_motion_report(
+            &mut f.view_state,
+            &f.snap,
+            &f.input_tx,
+            Some(clean_report_inputs()),
+            held_press,
+            egui::pos2(10.0, 10.0),
+            modifiers,
+        );
+        sent_bytes(&f.input_rx).is_some()
+    }
+
+    #[test]
+    fn motion_is_reported_without_an_override_press() {
+        let mut f = fixture(MouseTrack::XtMseBtn, MouseEncoding::Sgr);
+        assert!(motion_sends_bytes(
+            &mut f,
+            Some(held(egui::PointerButton::Primary, egui::Modifiers::NONE)),
+            egui::Modifiers::NONE
+        ));
+    }
+
+    #[test]
+    fn shift_pressed_during_a_plain_drag_still_reports_motion() {
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Middle] {
+            let mut f = fixture(MouseTrack::XtMseBtn, MouseEncoding::Sgr);
+            // The press had no Shift; Shift is down only for this motion.
+            assert!(
+                motion_sends_bytes(&mut f, Some(held(button, egui::Modifiers::NONE)), SHIFT),
+                "{button:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn motion_under_a_recorded_override_press_sends_nothing() {
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Middle] {
+            let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+            f.view_state.override_presses.record(button);
+            // Shift released mid-drag, and the window-owned held button is
+            // still down: the record alone silences the report.
+            assert!(
+                !motion_sends_bytes(
+                    &mut f,
+                    Some(held(button, egui::Modifiers::NONE)),
+                    egui::Modifiers::NONE
+                ),
+                "{button:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn another_buttons_override_press_does_not_silence_a_plain_drag() {
+        // Shift+middle is held (recorded); a plain left drag runs meanwhile.
+        let mut f = fixture(MouseTrack::XtMseBtn, MouseEncoding::Sgr);
+        f.view_state
+            .override_presses
+            .record(egui::PointerButton::Middle);
+        assert!(motion_sends_bytes(
+            &mut f,
+            Some(held(egui::PointerButton::Primary, egui::Modifiers::NONE)),
+            egui::Modifiers::NONE
+        ));
+    }
+
+    #[test]
+    fn a_stale_record_with_no_button_held_does_not_silence_hover() {
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        f.view_state
+            .override_presses
+            .record(egui::PointerButton::Primary);
+        assert!(motion_sends_bytes(&mut f, None, egui::Modifiers::NONE));
+    }
+
+    #[test]
+    fn a_shift_started_press_is_silent_before_the_frame_records_it() {
+        // The press arrives out of frame before the frame that records
+        // `override_presses` runs; the motion in between must not be reported,
+        // whether or not Shift is still down for it.
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Middle] {
+            for now in [SHIFT, egui::Modifiers::NONE] {
+                let mut f = fixture(MouseTrack::XtMseBtn, MouseEncoding::Sgr);
+                assert!(
+                    !motion_sends_bytes(&mut f, Some(held(button, SHIFT)), now),
+                    "{button:?} with shift now {}",
+                    now.shift
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shift_hover_with_no_button_held_is_still_reported() {
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        assert!(motion_sends_bytes(&mut f, None, SHIFT));
+    }
+
+    #[test]
+    fn a_held_right_button_is_still_reported_whatever_shift_does() {
+        let mut f = fixture(MouseTrack::XtMseBtn, MouseEncoding::Sgr);
+        assert!(motion_sends_bytes(
+            &mut f,
+            Some(held(egui::PointerButton::Secondary, SHIFT)),
+            SHIFT
+        ));
     }
 
     // ── geometry validation ────────────────────────────────────────
@@ -520,7 +667,7 @@ mod tests {
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
-            Some(egui::PointerButton::Primary),
+            Some(held(egui::PointerButton::Primary, egui::Modifiers::NONE)),
             egui::pos2(24.0, 16.0), // moved one cell right
             egui::Modifiers::default(),
         );

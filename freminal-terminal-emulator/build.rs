@@ -38,9 +38,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Override layer: if the build environment already provides a non-empty
     // `VERGEN_GIT_DESCRIBE`, honour it verbatim and skip the git shell-out.
     // This is the escape hatch for build systems that strip `.git` and run
-    // git-less in a sandbox — the Nix flake passes the value in from
-    // `self.shortRev` because `git describe` inside the Nix sandbox can only
-    // ever produce "unknown".  Re-run if that variable changes.
+    // git-less in a sandbox — the Nix flake passes the version-only value
+    // (no commit hash, so the derivation does not change on every commit)
+    // because `git describe` inside the Nix sandbox can only ever produce
+    // "unknown".  Re-run if that variable changes.
     println!("cargo:rerun-if-env-changed=VERGEN_GIT_DESCRIBE");
 
     // Fallback layer: emit VERGEN_GIT_DESCRIBE via the `git` CLI.  This avoids

@@ -55,6 +55,8 @@ pub mod layout;
 pub mod logging;
 /// PTY write command types shared between the emulator and the OS PTY writer.
 pub mod pty_write;
+/// PRIMARY-selection policies (select-to-copy, middle-click paste).
+pub mod selection_policy;
 /// SGR (Select Graphic Rendition) parameter types.
 pub mod sgr;
 pub mod term_name;
