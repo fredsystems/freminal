@@ -35,6 +35,8 @@ use crate::cell::Cell;
 use crate::compact_row::CompactRow;
 use crate::compressed_block::CompressedBlock;
 
+#[cfg(debug_assertions)]
+use super::row_store::BlockWalk;
 use super::{BlockId, BlockRowRef, Buffer};
 
 /// Maximum number of contiguous eligible rows grouped into a single
@@ -88,7 +90,6 @@ pub(in crate::buffer) fn release_block_rows(
     rows: u32,
 ) {
     let Some(slot) = blocks.get_mut(&id) else {
-        #[cfg(debug_assertions)]
         debug_assert!(
             false,
             "{rows} rows released from block {id:?}, which is not stored"
@@ -166,6 +167,11 @@ impl Buffer {
             return 0;
         }
 
+        // Recount the block map once, after the last chunk, not once per
+        // chunk.
+        #[cfg(debug_assertions)]
+        self.rows.set_block_walk(BlockWalk::DeferredToCaller);
+
         let mut compressed = 0usize;
         let mut i = 0usize;
         while i < visible_start && compressed < budget {
@@ -203,6 +209,13 @@ impl Buffer {
         }
 
         self.debug_assert_invariants();
+        #[cfg(debug_assertions)]
+        {
+            self.rows.set_block_walk(BlockWalk::AfterEachCompression);
+            if compressed > 0 {
+                self.debug_assert_block_walk();
+            }
+        }
         compressed
     }
 
@@ -299,7 +312,9 @@ impl Buffer {
 
         self.debug_assert_invariants();
         #[cfg(debug_assertions)]
-        self.debug_assert_block_walk();
+        if self.rows.block_walk() == BlockWalk::AfterEachCompression {
+            self.debug_assert_block_walk();
+        }
         true
     }
 
@@ -1499,5 +1514,32 @@ mod tests {
         buf.blocks.get_mut(&id).unwrap().live_rows = 3;
 
         buf.debug_assert_block_walk();
+    }
+    #[cfg(debug_assertions)]
+    #[test]
+    fn idle_compression_defers_the_recount_and_restores_the_default() {
+        let mut buf = buffer_with_compact_scrollback(60);
+        assert_eq!(buf.rows.block_walk(), BlockWalk::AfterEachCompression);
+
+        let compressed = buf.compress_idle_scrollback(usize::MAX);
+
+        assert!(compressed > 0);
+        assert_eq!(buf.rows.block_walk(), BlockWalk::AfterEachCompression);
+        // The deferred recount ran: the totals match the block map.
+        buf.debug_assert_block_walk();
+        assert_eq!(buf.rows.block_tally().refs, compressed);
+    }
+
+    /// A direct call recounts when it finishes: a count forged beforehand is
+    /// reported by that call itself, not by a later one.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "tallied")]
+    fn a_direct_compression_recounts_the_block_map() {
+        let mut buf = buffer_with_compact_scrollback(12);
+        buf.rows.block_tally_mut().add_refs(1);
+        buf.rows.block_tally_mut().add_live(1);
+
+        let _ = buf.compress_scrollback_block(0, 4);
     }
 }

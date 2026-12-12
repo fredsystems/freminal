@@ -5631,6 +5631,22 @@ drop where the invariant can actually change.
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `173.CN` entry.
 
+- **Done (2026-12-12).** Nothing blocking or should-fix. The reviewer confirmed:
+  - the audit of block-map and `live_rows` writes is complete;
+  - the parked-screen sampling misses nothing between full scans;
+  - release clippy is clean;
+  - a deliberate break fires in the non-`cfg(test)` integration test.
+
+  Its three nits are fixed:
+  - **R1:** the tally subtractions assert on underflow; the tests that plant references
+    re-tally.
+  - **R2:** an idle compression run recounts once at its end, through a debug-only
+    `BlockWalk` mode on `RowStore`; a direct `compress_scrollback_block` still walks.
+  - **R3:** a redundant `cfg` was dropped.
+
+  The 165.C6 input re-measured at 29.84 G instructions (3.6 s), unchanged. `cargo xtask
+  test` 13656/13656; clippy (debug and release), fmt, check-windows and fuzz-replay clean.
+
 ### Task 173 cleanup entries
 
 - **173.C1 — `cargo xtask check-docs` fails on the integration branch.**
