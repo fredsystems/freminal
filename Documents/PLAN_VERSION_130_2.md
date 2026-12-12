@@ -2677,6 +2677,13 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.C
   - *Verification:* the suite, and `font_manager` timings before and after.
   - *Scheduled (orchestrator, 2026-12-11):* a lane-B follow-on in this PR (R10), on branch
     `task-167/hermetic-font-tests` cut from the integration branch after Task 167 merged.
+  - **Done (2026-12-11, `9f3445a0`):** `default_manager()` and the 8 direct constructions
+    now use `with_font_database` with an empty database. On reading, no test needed the
+    host's fonts. `unknown_codepoint_resolves_without_panic` accepts tofu or a system face,
+    so it no longer reaches the `System` arm by chance; the fixture-database tests cover
+    that arm. `font_manager::` tests, 72 in both runs:
+    - before (load 18–22): wall 4.29 s, per-test sum 63.0 s, median 1.04 s, max 1.98 s;
+    - after (load 8.6–9.8): wall 0.58 s, sum 5.87 s, median 0.072 s, max 0.575 s.
 
 ---
 
