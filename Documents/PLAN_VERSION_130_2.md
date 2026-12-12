@@ -32,6 +32,7 @@ below, under "Activation 1".
 | 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Planned | None                     |
 | 166 | Full Present After a Font Change      | v0.13.2   | S     | Planned | 164                      |
 | 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Planned | 164                      |
+| 168 | Cursor Left in Scrollback After Reflow | v0.13.2  | S     | Planned | None                     |
 
 ---
 
@@ -289,6 +290,7 @@ passes over the current code (one per task); the seams below come from those pas
 | E    | `task-165/fuzz-review`         | `/home/fred/GitHub/freminal-165` | When the maintainer schedules it             |
 | F    | `task-166/font-change-present` | `/home/fred/GitHub/freminal-166` | After 164 merges                             |
 | B    | `task-167/chrome-font-reuse`   | `/home/fred/GitHub/freminal-167` | After 164 merges (lane B again)              |
+| G    | `task-168/reflow-cursor`       | `/home/fred/GitHub/freminal-168` | Now (follow-on from 165.C3)                  |
 
 How the parallel lanes avoid each other:
 
@@ -2210,3 +2212,49 @@ system family: no visible stall at the preview or at Apply.
 ### 167.4 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.CN` entry.
+
+---
+
+## Task 168 — Cursor left in scrollback after a narrowing reflow (v0.13.2)
+
+**Goal.** After a resize reflows the primary screen, the cursor is always inside the visible
+screen, so new output never lands in a scrollback row. Added on 2026-12-11 as a follow-on
+of Task 165 (R10): the `terminal_state` harness change of 165.5h found it within 120 s
+(165.C3).
+
+**Finding (165.C3).**
+
+- After a resize narrows the terminal, `Buffer::reflow_to_width` can leave the cursor on a
+  row above the visible screen, in scrollback. Output that follows is written into that
+  history row instead of onto the screen.
+- If the idle tick has already compressed that row, a debug build trips the assertion at
+  `freminal-buffer/src/row.rs:242`. In release the write is presumably lost when the row is
+  decompressed (inferred, not run).
+- Reachable in the GUI but uncommon: the cursor must be near the top of the primary screen
+  when the terminal is narrowed.
+- Reproducer: 24 bytes, minimised by libFuzzer; the hex is in 165.C3.
+
+**Decided at activation.** The height-change resize paths already move the cursor back into
+the visible screen after reflow; the width-change path does the same, keeping the cursor on
+its logical line (`freminal-row-addressing`: logical `RowNumber` versus screen position,
+`ReflowRemap`). No new terminal semantics are introduced.
+
+### 168.1 — Failing test and fix
+
+- **Scope:** `freminal-buffer/src/buffer/` (the reflow and resize modules that own
+  `reflow_to_width` and the cursor clamp), their tests, and
+  `fuzz/regressions/terminal_state/` (the reproducer).
+- **What:** a unit test in `freminal-buffer` that narrows a buffer with the cursor near the
+  top of the primary screen and asserts that the cursor's row is inside the visible screen
+  and that the next write lands there. It must fail on the current code. Then the fix, the
+  same clamp the height-change paths use, applied after the width reflow.
+- **Tests:** the new unit test; the reproducer under `fuzz/regressions/terminal_state/`;
+  `nix develop .#fuzz --command cargo xtask fuzz-replay`; a sandboxed 120–300 s
+  `terminal_state` run; the existing reflow and resize tests (Tasks 113, 120 and 159) stay
+  green.
+- **Gate:** the resize and reflow benchmarks named in `freminal-bench-table`, in a quiet
+  slot, if the fix touches them.
+
+### 168.2 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `168.CN` entry.
