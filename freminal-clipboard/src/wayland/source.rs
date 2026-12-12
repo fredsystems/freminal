@@ -21,6 +21,7 @@ use wayland_client::protocol::wl_data_source::WlDataSource;
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
 
 use crate::SelectionKind;
+use crate::thread_slots::ThreadSlots;
 
 /// The MIME types a copy offers, in the order they are advertised. Every one
 /// is a spelling of plain text that pasting clients commonly ask for: the
@@ -38,6 +39,14 @@ pub const OFFERED_MIME_TYPES: [&str; 5] = [
 /// reader that never reads: without it the send thread would wait on a full
 /// pipe forever.
 pub const SEND_STALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The most `freminal-clip-send` threads alive at once. Every paste from
+/// another client starts one, and a thread lives until its reader has taken
+/// the text or the stall timeout has passed, so a client that issues requests
+/// faster than that, or never reads, would otherwise pile threads up without
+/// limit. Sixteen is far beyond any real paste concurrency; a request over the
+/// cap is answered with an empty paste.
+pub const MAX_SEND_THREADS: usize = 16;
 
 /// Whether `mime` is one of the types a copy offers.
 pub fn is_offered(mime: &str) -> bool {
@@ -250,15 +259,22 @@ fn wait_writable(file: &File, wait: Duration) -> Result<(), Errno> {
 /// Answers a `send` request for the selection `kind`.
 ///
 /// `text` is what the source behind the request holds, or `None` when it is
-/// no longer held. A MIME type that was not offered, or no text, closes the
-/// pipe without writing, which the reader sees as an empty paste.
+/// no longer held. A MIME type that was not offered, no text, or no free place
+/// under `slots` closes the pipe without writing, which the reader sees as an
+/// empty paste.
 ///
 /// The pipe's file descriptor is duplicated and `pipe` dropped here, on the
 /// calling thread: the toolkit's pipe wrapper is registered for an event
 /// loop's readiness handling and must not be written to or dropped from
 /// another thread. The duplicate and a share of the text go to a short-lived
 /// thread, which writes them and closes the duplicate.
-pub fn serve(kind: SelectionKind, mime: &str, text: Option<Arc<str>>, pipe: WritePipe) {
+pub fn serve(
+    kind: SelectionKind,
+    mime: &str,
+    text: Option<Arc<str>>,
+    pipe: WritePipe,
+    slots: &ThreadSlots,
+) {
     let Some(text) = text.filter(|_| is_offered(mime)) else {
         tracing::debug!(?kind, mime, "guest clipboard refused a send request");
         return;
@@ -271,9 +287,20 @@ pub fn serve(kind: SelectionKind, mime: &str, text: Option<Arc<str>>, pipe: Writ
         }
     };
     drop(pipe);
+    let Some(slot) = slots.acquire() else {
+        // `fd` is dropped on return: the pipe is closed unwritten.
+        tracing::debug!(
+            ?kind,
+            active = slots.active(),
+            "guest clipboard has too many sends in flight; answering with nothing"
+        );
+        return;
+    };
     let spawned = std::thread::Builder::new()
         .name("freminal-clip-send".to_owned())
         .spawn(move || {
+            // Held until the thread ends, however it ends.
+            let _slot = slot;
             let bytes = text.len();
             let outcome = write_with_stall_timeout(fd, text.as_bytes(), SEND_STALL_TIMEOUT);
             match outcome {
@@ -283,8 +310,8 @@ pub fn serve(kind: SelectionKind, mime: &str, text: Option<Arc<str>>, pipe: Writ
                 outcome => tracing::debug!(?kind, bytes, ?outcome, "guest clipboard send ended"),
             }
         });
-    // On failure the closure, with the duplicate, was dropped: the pipe is
-    // closed and the reader sees an empty paste.
+    // On failure the closure, with the duplicate and the slot, was dropped:
+    // the pipe is closed and the reader sees an empty paste.
     if let Err(error) = spawned {
         tracing::warn!(%error, ?kind, "guest clipboard could not start a send thread");
     }
@@ -605,6 +632,21 @@ mod tests {
         (reader, WritePipe::from(writer))
     }
 
+    fn slots() -> ThreadSlots {
+        ThreadSlots::new(MAX_SEND_THREADS)
+    }
+
+    /// Waits for `slots` to drop to `expected`: a send thread gives its place
+    /// back only after it has closed the pipe, so the reader can see end of
+    /// file first.
+    fn wait_for_active(slots: &ThreadSlots, expected: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while slots.active() != expected && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(slots.active(), expected);
+    }
+
     #[test]
     fn serve_writes_the_text_off_the_calling_thread() {
         let (reader, pipe) = write_pipe();
@@ -614,6 +656,7 @@ mod tests {
             "text/plain;charset=utf-8",
             Some(text("héllo")),
             pipe,
+            &slots(),
         );
         assert_eq!(received.join().expect("reader"), "héllo".as_bytes());
     }
@@ -621,14 +664,66 @@ mod tests {
     #[test]
     fn serve_closes_the_pipe_for_a_type_that_was_not_offered() {
         let (reader, pipe) = write_pipe();
-        serve(SelectionKind::Clipboard, "text/html", Some(text("x")), pipe);
+        serve(
+            SelectionKind::Clipboard,
+            "text/html",
+            Some(text("x")),
+            pipe,
+            &slots(),
+        );
         assert_eq!(read_all(reader).join().expect("reader"), Vec::<u8>::new());
     }
 
     #[test]
     fn serve_closes_the_pipe_when_the_source_is_no_longer_held() {
         let (reader, pipe) = write_pipe();
-        serve(SelectionKind::Primary, "STRING", None, pipe);
+        serve(SelectionKind::Primary, "STRING", None, pipe, &slots());
         assert_eq!(read_all(reader).join().expect("reader"), Vec::<u8>::new());
+    }
+
+    // -- the send-thread cap -----------------------------------------------
+
+    #[test]
+    fn serve_at_the_cap_starts_no_thread_and_closes_the_pipe() {
+        let slots = ThreadSlots::new(2);
+        let held = (
+            slots.acquire().expect("first"),
+            slots.acquire().expect("second"),
+        );
+        let (reader, pipe) = write_pipe();
+        serve(
+            SelectionKind::Clipboard,
+            "text/plain;charset=utf-8",
+            Some(text("never written")),
+            pipe,
+            &slots,
+        );
+        // The reader sees end of file with nothing in it: nothing wrote.
+        assert_eq!(read_all(reader).join().expect("reader"), Vec::<u8>::new());
+        // A thread that had been started would have taken a slot, and
+        // returned it by now.
+        assert_eq!(slots.active(), 2);
+        drop(held);
+        assert_eq!(slots.active(), 0);
+    }
+
+    #[test]
+    fn serve_returns_its_slot_when_the_send_ends() {
+        let slots = ThreadSlots::new(3);
+        for _ in 0..6 {
+            let (reader, pipe) = write_pipe();
+            let received = read_all(reader);
+            serve(
+                SelectionKind::Primary,
+                "STRING",
+                Some(text("abc")),
+                pipe,
+                &slots,
+            );
+            assert_eq!(received.join().expect("reader"), b"abc");
+            // Reusing one counter six times over a cap of three only works if
+            // finished threads give their places back.
+            wait_for_active(&slots, 0);
+        }
     }
 }

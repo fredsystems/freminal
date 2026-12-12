@@ -1,11 +1,18 @@
 //! The arboard-backed clipboard.
 //!
-//! Reads complete synchronously: the result is pushed to the completed queue
-//! and the waker is called before `request_text` returns. All operating-system
-//! access goes through the [`SystemClipboard`] seam, so the backend's logic
-//! (capability table, error mapping, queueing, waking) is tested against a
-//! fake and no test touches a real clipboard.
+//! Reads go through the completion queue, which calls the waker. On macOS and
+//! Windows they complete synchronously, before `request_text` returns. On the
+//! other Unixes arboard's read can wait on a selection owner for ever, so
+//! there it runs on a thread (see the `threaded_read` module) and completes
+//! later. All operating-system access goes through the [`SystemClipboard`]
+//! seam, so the backend's logic (capability table, error mapping, queueing,
+//! waking) is tested against a fake and no test touches a real clipboard.
 
+use std::sync::Arc;
+
+use crate::completion::CompletionQueue;
+#[cfg(all(unix, not(target_os = "macos")))]
+use crate::threaded_read::ThreadedReader;
 use crate::{
     BackendFailure, ClipboardError, CompletedRead, ReadOutcome, ReadToken, SelectionKind, Waker,
 };
@@ -115,13 +122,37 @@ const fn map_error(error: &arboard::Error) -> ClipboardError {
 }
 
 /// Maps the result of a read to the outcome handed to the caller.
-fn map_read(result: Result<String, arboard::Error>) -> ReadOutcome {
+pub fn map_read(result: Result<String, arboard::Error>) -> ReadOutcome {
     match result {
         Ok(text) => ReadOutcome::Text(text),
         Err(arboard::Error::ContentNotAvailable) => ReadOutcome::Empty,
         Err(arboard::Error::ClipboardNotSupported) => ReadOutcome::Unsupported,
         Err(error) => ReadOutcome::Failed(map_error(&error)),
     }
+}
+
+/// Whether the operating-system clipboard behind a backend could be opened.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Availability {
+    /// arboard opened; reads and writes reach the system clipboard.
+    Available,
+    /// arboard could not initialise; every operation reports
+    /// [`ClipboardError::Unavailable`].
+    Unavailable,
+}
+
+/// Opens the real arboard clipboard behind the [`SystemClipboard`] seam.
+fn open_system() -> Result<Box<dyn SystemClipboard>, arboard::Error> {
+    arboard::Clipboard::new()
+        .map(|clipboard| Box::new(ArboardSystem(clipboard)) as Box<dyn SystemClipboard>)
+}
+
+/// One read on a fresh arboard clipboard, as a [`ThreadedReader`] worker
+/// makes it.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn read_with_fresh_clipboard(kind: SelectionKind) -> Result<String, arboard::Error> {
+    ArboardSystem(arboard::Clipboard::new()?).get_text(kind)
 }
 
 /// The arboard backend: a capability table, an optional system clipboard, and
@@ -131,16 +162,18 @@ pub struct ArboardBackend {
     /// `None` when arboard could not initialise; every operation then reports
     /// [`ClipboardError::Unavailable`].
     system: Option<Box<dyn SystemClipboard>>,
-    waker: Waker,
-    completed: Vec<CompletedRead>,
+    completed: Arc<CompletionQueue>,
+    /// Runs reads on threads. `None` reads synchronously through `system`.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    threaded: Option<ThreadedReader>,
 }
 
 impl ArboardBackend {
     /// Opens the real operating-system clipboard. Never fails: an
     /// initialisation failure leaves the backend unavailable.
     pub fn new(waker: Waker) -> Self {
-        let system = match arboard::Clipboard::new() {
-            Ok(clipboard) => Some(Box::new(ArboardSystem(clipboard)) as Box<dyn SystemClipboard>),
+        let system = match open_system() {
+            Ok(system) => Some(system),
             Err(error) => {
                 tracing::warn!(
                     failure = %map_error(&error),
@@ -149,10 +182,32 @@ impl ArboardBackend {
                 None
             }
         };
-        Self::with_system(Platform::current(), system, waker)
+        Self::with_system(Platform::current(), system, waker).with_platform_reads()
     }
 
-    /// Builds a backend over an explicit platform and system clipboard.
+    /// Gives the backend the read strategy of the platform it runs on.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn with_platform_reads(self) -> Self {
+        self.with_threaded_reads(ThreadedReader::new(Arc::new(read_with_fresh_clipboard)))
+    }
+
+    /// Gives the backend the read strategy of the platform it runs on:
+    /// synchronous reads, which is what it already has.
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    const fn with_platform_reads(self) -> Self {
+        self
+    }
+
+    /// Opens the real clipboard without logging a failure, for a caller that
+    /// retries and reports the failure itself. Reads stay synchronous: a
+    /// backend opened this way is used for writes.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub fn open_quiet(waker: Waker) -> Self {
+        Self::with_system(Platform::current(), open_system().ok(), waker)
+    }
+
+    /// Builds a backend over an explicit platform and system clipboard. Reads
+    /// complete synchronously.
     pub fn with_system(
         platform: Platform,
         system: Option<Box<dyn SystemClipboard>>,
@@ -161,8 +216,26 @@ impl ArboardBackend {
         Self {
             platform,
             system,
-            waker,
-            completed: Vec::new(),
+            completed: Arc::new(CompletionQueue::new(waker)),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            threaded: None,
+        }
+    }
+
+    /// Runs this backend's reads on threads through `reader`.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub fn with_threaded_reads(mut self, reader: ThreadedReader) -> Self {
+        self.threaded = Some(reader);
+        self
+    }
+
+    /// Whether the system clipboard could be opened.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub const fn availability(&self) -> Availability {
+        if self.system.is_some() {
+            Availability::Available
+        } else {
+            Availability::Unavailable
         }
     }
 
@@ -186,6 +259,12 @@ impl ArboardBackend {
         let outcome = if !self.platform.supports(kind) {
             ReadOutcome::Unsupported
         } else if let Some(system) = self.system.as_mut() {
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if let Some(threaded) = &self.threaded {
+                // Completed later, by the reader's threads.
+                threaded.start(kind, token, &self.completed);
+                return;
+            }
             let outcome = map_read(system.get_text(kind));
             if let ReadOutcome::Failed(failure) = &outcome {
                 tracing::debug!(?kind, %failure, "clipboard read failed");
@@ -199,11 +278,10 @@ impl ArboardBackend {
             kind,
             outcome,
         });
-        (self.waker)();
     }
 
-    pub fn take_completed(&mut self) -> Vec<CompletedRead> {
-        std::mem::take(&mut self.completed)
+    pub fn take_completed(&self) -> Vec<CompletedRead> {
+        self.completed.take()
     }
 }
 
@@ -473,6 +551,87 @@ mod tests {
         let shown = format!("{:?}", ReadOutcome::Text("hunter2".to_owned()));
         assert!(!shown.contains("hunter2"));
         assert!(shown.contains('7'), "reports the byte length: {shown}");
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn availability_reports_whether_the_system_clipboard_opened() {
+        assert_eq!(
+            unavailable_backend(Platform::Linux).availability(),
+            Availability::Unavailable
+        );
+        assert_eq!(
+            harness(Platform::Linux, vec![], vec![])
+                .backend
+                .availability(),
+            Availability::Available
+        );
+    }
+
+    /// A backend whose reads run on threads and answer through `answer`.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn threaded_backend(
+        system: Option<Box<dyn SystemClipboard>>,
+        answer: fn() -> Result<String, arboard::Error>,
+    ) -> (ArboardBackend, Arc<AtomicUsize>) {
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&wakes);
+        let backend = ArboardBackend::with_system(
+            Platform::Linux,
+            system,
+            Box::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .with_threaded_reads(ThreadedReader::with_limits(
+            Arc::new(move |_kind: SelectionKind| answer()),
+            crate::threaded_read::wait_up_to(std::time::Duration::from_secs(10)),
+            crate::read_limits::READ_CAP,
+            4,
+        ));
+        (backend, wakes)
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn threaded_reads_complete_later_through_the_queue_and_never_use_the_system() {
+        // The system clipboard is only used for writes: its scripted reads
+        // are empty, and popping one would panic.
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let fake = Fake {
+            gets: vec![],
+            sets: vec![],
+            calls: Rc::clone(&calls),
+        };
+        let (mut backend, wakes) = threaded_backend(Some(Box::new(fake)), || Ok("text".to_owned()));
+        backend.request_text(SelectionKind::Clipboard, ReadToken(4));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut done = Vec::new();
+        while done.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            done = backend.take_completed();
+        }
+        assert_eq!(
+            done,
+            vec![CompletedRead {
+                token: ReadToken(4),
+                kind: SelectionKind::Clipboard,
+                outcome: ReadOutcome::Text("text".to_owned()),
+            }]
+        );
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        assert!(calls.borrow().is_empty());
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn threaded_backend_still_answers_unavailable_and_unsupported_at_once() {
+        let (mut backend, _) = threaded_backend(None, || Ok("never".to_owned()));
+        backend.request_text(SelectionKind::Clipboard, ReadToken(1));
+        assert_eq!(
+            backend.take_completed()[0].outcome,
+            ReadOutcome::Failed(ClipboardError::Unavailable)
+        );
     }
 
     #[test]

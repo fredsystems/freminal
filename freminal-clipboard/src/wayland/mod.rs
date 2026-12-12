@@ -32,11 +32,12 @@ use wayland_backend::client::{Backend as ForeignBackend, WaylandError};
 use wayland_client::globals::registry_queue_init;
 use wayland_client::{Connection, EventQueue};
 
+use crate::completion::CompletionQueue;
 use crate::{
     Backend, Clipboard, ClipboardError, CompletedRead, ReadOutcome, ReadToken, SelectionKind, Waker,
 };
 use fallback::LazyFallback;
-use offer::{CompletionQueue, CurrentOffer, PastePlan};
+use offer::{CurrentOffer, PastePlan};
 use state::GuestState;
 
 /// The guest clipboard's connection, queue and protocol state.
@@ -220,6 +221,18 @@ impl WaylandBackend {
                 Ok(())
             }
             result => result,
+        }
+    }
+}
+
+impl Drop for WaylandBackend {
+    /// Releases the guest's own protocol objects and flushes, while the queue
+    /// and the connection they were created on still exist: fields drop only
+    /// after this body, so the order the fields are declared in is kept.
+    fn drop(&mut self) {
+        self.state.shutdown();
+        if let Err(error) = self.flush() {
+            tracing::debug!(%error, "guest clipboard flush failed while shutting down");
         }
     }
 }

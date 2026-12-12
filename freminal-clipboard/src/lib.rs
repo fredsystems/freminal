@@ -9,11 +9,19 @@
 //! caller-chosen [`ReadToken`], and the answer comes back later through
 //! [`Clipboard::take_completed`]. The [`Waker`] is called whenever a completed
 //! read is waiting, from whatever thread completed it, so the caller can wake
-//! its event loop. A backend that can answer immediately (arboard) still goes
-//! through the same queue, which keeps callers backend-agnostic.
+//! its event loop. A backend that can answer immediately (arboard on macOS and
+//! Windows) still goes through the same queue, which keeps callers
+//! backend-agnostic.
 
 mod arboard_backend;
+mod completion;
 mod error;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod read_limits;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod thread_slots;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod threaded_read;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod wayland;
 

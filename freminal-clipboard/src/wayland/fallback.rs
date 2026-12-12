@@ -17,10 +17,22 @@
 //! over only while the value is alive. The arboard clipboard is therefore
 //! created on the first fallback and then kept, rather than made per write.
 //! Nothing is created at startup: most sessions never need it.
+//!
+//! If arboard cannot be opened (a transient `XWayland` failure, say) the
+//! attempt is not final: a later copy opens it again, but no more often than
+//! once per [`FALLBACK_RETRY_INTERVAL`], so a failing arboard costs one open
+//! per interval rather than one per copy.
+
+use std::time::{Duration, Instant};
 
 use super::source::OwnedSelections;
-use crate::arboard_backend::ArboardBackend;
+use crate::arboard_backend::{ArboardBackend, Availability};
 use crate::{ClipboardError, SelectionKind};
+
+/// The least time between two attempts to open an arboard clipboard that
+/// failed to open. A copy that arrives sooner is answered
+/// [`ClipboardError::Unavailable`] without trying.
+pub const FALLBACK_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 
 /// What to do with a copy the guest failed to make.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,23 +88,78 @@ pub fn resolve_copy<S>(
 }
 
 /// An arboard clipboard that is opened the first time a copy needs it.
+///
+/// A clipboard that did not open is not kept: the next copy after
+/// [`FALLBACK_RETRY_INTERVAL`] opens it again. One that did open is kept for
+/// good.
 pub struct LazyFallback {
     open: Box<dyn Fn() -> ArboardBackend>,
     backend: Option<ArboardBackend>,
+    /// The current time, injectable so the retry interval can be tested.
+    clock: Box<dyn Fn() -> Instant>,
+    /// When the latest open failed. `None` before any failure, and again once
+    /// an open has succeeded, so a later outage is reported afresh.
+    failed_at: Option<Instant>,
 }
 
 impl LazyFallback {
     /// A fallback over the real arboard clipboard. Nothing is opened yet.
     pub fn new() -> Self {
-        Self::with_opener(Box::new(|| ArboardBackend::new(Box::new(|| {}))))
+        Self::with_opener(Box::new(|| ArboardBackend::open_quiet(Box::new(|| {}))))
     }
 
     /// A fallback that builds its backend with `open`, on first use.
     pub fn with_opener(open: Box<dyn Fn() -> ArboardBackend>) -> Self {
+        Self::with_opener_and_clock(open, Box::new(Instant::now))
+    }
+
+    /// [`LazyFallback::with_opener`] with an explicit clock.
+    pub fn with_opener_and_clock(
+        open: Box<dyn Fn() -> ArboardBackend>,
+        clock: Box<dyn Fn() -> Instant>,
+    ) -> Self {
         Self {
             open,
             backend: None,
+            clock,
+            failed_at: None,
         }
+    }
+
+    /// The open backend, opening one if none is held and the retry interval
+    /// allows it. `None` when arboard is unavailable.
+    ///
+    /// The first failure after a success (or at the start) is logged at
+    /// `warn`; the failures that follow, at `debug`.
+    fn ready(&mut self) -> Option<&mut ArboardBackend> {
+        if self.backend.is_none() {
+            let now = (self.clock)();
+            if let Some(failed_at) = self.failed_at
+                && now.saturating_duration_since(failed_at) < FALLBACK_RETRY_INTERVAL
+            {
+                tracing::debug!("arboard fallback is unavailable; not retrying yet");
+                return None;
+            }
+            let opened = (self.open)();
+            match opened.availability() {
+                Availability::Available => {
+                    self.failed_at = None;
+                    self.backend = Some(opened);
+                }
+                Availability::Unavailable => {
+                    if self.failed_at.is_none() {
+                        tracing::warn!(
+                            "arboard fallback could not be opened; unfocused copies fail until it can"
+                        );
+                    } else {
+                        tracing::debug!("arboard fallback still could not be opened");
+                    }
+                    self.failed_at = Some(now);
+                    return None;
+                }
+            }
+        }
+        self.backend.as_mut()
     }
 
     /// Writes `text` to the selection `kind` through arboard.
@@ -104,11 +171,14 @@ impl LazyFallback {
     /// Whatever arboard reports: [`ClipboardError::Unsupported`] (PRIMARY
     /// without a protocol for it), [`ClipboardError::Unavailable`] (arboard
     /// could not start, as on a compositor with neither data-control nor
-    /// `XWayland`) or [`ClipboardError::Backend`].
+    /// `XWayland`, or a recent attempt to open it failed) or
+    /// [`ClipboardError::Backend`].
     pub fn set_text(&mut self, kind: SelectionKind, text: &str) -> Result<(), ClipboardError> {
-        let open = &self.open;
-        let backend = self.backend.get_or_insert_with(open);
-        let result = backend.set_text(kind, text.to_owned());
+        let result = self
+            .ready()
+            .map_or(Err(ClipboardError::Unavailable), |backend| {
+                backend.set_text(kind, text.to_owned())
+            });
         match &result {
             Ok(()) => tracing::debug!(?kind, "unfocused copy written through arboard"),
             Err(error) => {
@@ -359,5 +429,124 @@ mod tests {
             fallback.set_text(SelectionKind::Clipboard, "x"),
             Err(ClipboardError::Unavailable)
         );
+    }
+
+    // -- retrying a clipboard that would not open ---------------------------
+
+    /// What the fake opener produces.
+    #[derive(Clone, Copy)]
+    enum Opening {
+        /// arboard cannot start.
+        Fails,
+        /// arboard opens.
+        Works,
+    }
+
+    /// A fallback whose opener fails until `opening` is set to work, with a
+    /// clock the test advances by hand.
+    struct Flaky {
+        fallback: LazyFallback,
+        opened: Rc<Cell<usize>>,
+        opening: Rc<Cell<Opening>>,
+        elapsed: Rc<Cell<Duration>>,
+        writes: Rc<RefCell<Vec<(SelectionKind, String)>>>,
+    }
+
+    fn flaky() -> Flaky {
+        let opened = Rc::new(Cell::new(0));
+        let opening = Rc::new(Cell::new(Opening::Fails));
+        let elapsed = Rc::new(Cell::new(Duration::ZERO));
+        let writes = Rc::new(RefCell::new(Vec::new()));
+        let (counter, failing, sink) =
+            (Rc::clone(&opened), Rc::clone(&opening), Rc::clone(&writes));
+        let base = Instant::now();
+        let now = Rc::clone(&elapsed);
+        let fallback = LazyFallback::with_opener_and_clock(
+            Box::new(move || {
+                counter.set(counter.get() + 1);
+                let system: Option<Box<dyn SystemClipboard>> = match failing.get() {
+                    Opening::Fails => None,
+                    Opening::Works => Some(Box::new(FakeSystem {
+                        writes: Rc::clone(&sink),
+                        reply: || Ok(()),
+                    })),
+                };
+                ArboardBackend::with_system(Platform::Linux, system, Box::new(|| {}))
+            }),
+            Box::new(move || base + now.get()),
+        );
+        Flaky {
+            fallback,
+            opened,
+            opening,
+            elapsed,
+            writes,
+        }
+    }
+
+    #[test]
+    fn a_clipboard_that_failed_to_open_is_opened_again_later() {
+        let mut f = flaky();
+        assert_eq!(
+            f.fallback.set_text(SelectionKind::Clipboard, "a"),
+            Err(ClipboardError::Unavailable)
+        );
+        assert_eq!(f.opened.get(), 1);
+
+        // The cause clears, and the interval passes.
+        f.opening.set(Opening::Works);
+        f.elapsed.set(FALLBACK_RETRY_INTERVAL);
+        assert_eq!(f.fallback.set_text(SelectionKind::Clipboard, "b"), Ok(()));
+        assert_eq!(f.opened.get(), 2);
+        assert_eq!(
+            *f.writes.borrow(),
+            vec![(SelectionKind::Clipboard, "b".to_owned())]
+        );
+
+        // Once open it is kept, as before.
+        assert_eq!(f.fallback.set_text(SelectionKind::Primary, "c"), Ok(()));
+        assert_eq!(f.opened.get(), 2);
+    }
+
+    #[test]
+    fn retries_are_rate_limited_to_one_per_interval() {
+        let mut f = flaky();
+        for _ in 0..5 {
+            assert_eq!(
+                f.fallback.set_text(SelectionKind::Clipboard, "x"),
+                Err(ClipboardError::Unavailable)
+            );
+        }
+        assert_eq!(f.opened.get(), 1, "copies inside the interval do not retry");
+
+        // Just short of the interval: still no retry, though arboard would
+        // now open.
+        f.opening.set(Opening::Works);
+        f.elapsed
+            .set(FALLBACK_RETRY_INTERVAL.saturating_sub(Duration::from_millis(1)));
+        assert_eq!(
+            f.fallback.set_text(SelectionKind::Clipboard, "x"),
+            Err(ClipboardError::Unavailable)
+        );
+        assert_eq!(f.opened.get(), 1);
+        assert!(f.writes.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_failed_retry_waits_a_full_interval_again() {
+        let mut f = flaky();
+        assert!(f.fallback.set_text(SelectionKind::Clipboard, "x").is_err());
+        f.elapsed.set(FALLBACK_RETRY_INTERVAL);
+        assert!(f.fallback.set_text(SelectionKind::Clipboard, "x").is_err());
+        assert_eq!(f.opened.get(), 2);
+
+        // The second failure was at one interval, so the next try is at two.
+        f.elapsed
+            .set((FALLBACK_RETRY_INTERVAL * 2).saturating_sub(Duration::from_millis(1)));
+        assert!(f.fallback.set_text(SelectionKind::Clipboard, "x").is_err());
+        assert_eq!(f.opened.get(), 2);
+        f.elapsed.set(FALLBACK_RETRY_INTERVAL * 2);
+        assert!(f.fallback.set_text(SelectionKind::Clipboard, "x").is_err());
+        assert_eq!(f.opened.get(), 3);
     }
 }

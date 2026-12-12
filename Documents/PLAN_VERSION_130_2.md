@@ -1205,12 +1205,35 @@ confirmed the premises):
 | Settings-modal text field: copy, cut, paste                    | yes      | yes   | yes     | deferred | deferred |
 | OSC 52 write, then paste elsewhere; OSC 52 query reply         | yes      | yes   | yes     | deferred | deferred |
 | Large paste (over 1 MiB) completes; a stalled source times out | yes      | —     | —       | deferred | deferred |
+| OSC 52 write while freminal is unfocused, then paste elsewhere | yes      | yes   | yes     | deferred | deferred |
 
 ### 160.14 — Review
 
 - A `reviewer` pass over the whole task diff against this section, checking the `unsafe`
   contract, thread lifetimes, the caps, and that no clipboard text appears in logs.
 - Every finding is fixed or becomes a `160.CN` entry.
+
+**First review pass (2026-12-12, reviewer, at `65196386`).** Nothing blocking, three
+should-fix findings and ten nits. The reviewer re-ran clippy, `cargo xtask test`, machete,
+check-windows and `test-wayland`, and all passed. Dispositions:
+
+| Finding                                               | Disposition                                  |
+| ----------------------------------------------------- | -------------------------------------------- |
+| R1 arboard reads uncapped and synchronous (docs part) | Fix: DESIGN_DECISIONS caps table, guest only |
+| R1 (code part)                                        | Fix as 160.C12, Linux only                   |
+| R2 DESIGN_DECISIONS in-flight pastes row is wrong     | Fix: an over-cap request pastes nothing      |
+| R3 stale `RequestPaste` deferral comment              | Fix                                          |
+| R4 no overall read deadline                           | Fix: `READ_TOTAL_TIMEOUT`, 60 s              |
+| R5 `Debug` derives that can print clipboard bytes     | Fix: hand-written, lengths only              |
+| R6 guest keyboard and pointer not released on drop    | Fix                                          |
+| R7 a bound paste lands in the pane active on arrival  | Fix: record the pane with the token          |
+| R8 "depends only on ... `freminal-common`" wording    | Fix: "may depend"                            |
+| R9 `ESCAPE_SEQUENCE_GAPS.md` header not updated       | Fix                                          |
+| R10 OSC 52 reply truncation can split a character     | Fix: cut at a char boundary                  |
+| R11 no cap on send threads                            | Fix: `MAX_SEND_THREADS`                      |
+| R12 unfocused-copy fallback not live-tested           | Fix: a 160.13 manual row                     |
+| R13 the live test checks serials only weakly          | Accepted, already recorded under 160.10      |
+| 160.C10                                               | Fix: retry the open at most once per 30 s    |
 
 ### Task 160 cleanup entries
 
@@ -1400,6 +1423,23 @@ confirmed the premises):
   - Tests cover 14 malformed payloads in 7-bit and 8-bit framing, and valid payloads
     passing through byte-identical.
 - **Routed** from lane E (Task 165, 165.C4) by the orchestrator.
+
+#### 160.C12 (from 160.14 R1) — arboard reads block the main thread, uncapped
+
+- **Where:** `freminal-clipboard/src/arboard_backend.rs` (`request_text`).
+- **Impact:**
+  - A read through arboard runs synchronously on the main thread, with no size cap and no
+    timeout.
+  - On the Linux Wayland fallback, arboard's read has no timeout at all, so a selection
+    owner that never writes freezes the GUI.
+  - This predates Task 160: egui-winit's arboard behaved the same.
+- **Fix:**
+  - On Linux only, run each arboard read on a short-lived `freminal-clip-read` thread. It
+    completes through the completion queue.
+  - A read with no answer within 2 s completes `TimedOut`, and its late answer is dropped.
+  - The returned text is capped at 64 MiB.
+  - macOS and Windows stay synchronous, as before.
+- **Schedule:** fixed inside Task 160 after the first review pass.
 
 #### 160.C4 — Middle-click PRIMARY paste into egui text fields
 

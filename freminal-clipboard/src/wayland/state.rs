@@ -43,7 +43,8 @@ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection
 use super::fallback::resolve_copy;
 use super::offer::CurrentOffer;
 use super::seat::SeatTracker;
-use super::source::{self, OFFERED_MIME_TYPES, OwnedSelections, SourceObject};
+use super::source::{self, MAX_SEND_THREADS, OFFERED_MIME_TYPES, OwnedSelections, SourceObject};
+use crate::thread_slots::ThreadSlots;
 use crate::{ClipboardError, SelectionKind};
 
 /// The first protocol version of `wl_keyboard` and `wl_pointer` that has a
@@ -78,6 +79,36 @@ struct SeatObjects {
     primary_device: Option<PrimarySelectionDevice>,
 }
 
+impl SeatObjects {
+    /// Releases the keyboard, if one was bound, so the compositor can free it.
+    /// A keyboard older than the `release` request is only dropped.
+    fn release_keyboard(&mut self) {
+        if let Some(keyboard) = self.keyboard.take()
+            && keyboard.version() >= RELEASE_SINCE_VERSION
+        {
+            keyboard.release();
+        }
+    }
+
+    /// Releases the pointer, if one was bound; see [`Self::release_keyboard`].
+    fn release_pointer(&mut self) {
+        if let Some(pointer) = self.pointer.take()
+            && pointer.version() >= RELEASE_SINCE_VERSION
+        {
+            pointer.release();
+        }
+    }
+
+    /// Gives up every object of this seat that has a `release` request. The
+    /// data devices release themselves when dropped.
+    fn release_all(&mut self) {
+        self.release_keyboard();
+        self.release_pointer();
+        self.data_device = None;
+        self.primary_device = None;
+    }
+}
+
 /// Everything the guest queue's handlers read and write.
 pub struct GuestState {
     registry_state: RegistryState,
@@ -89,6 +120,8 @@ pub struct GuestState {
     tracker: SeatTracker<SeatKey>,
     /// The selections this clipboard currently owns, with their local copies.
     owned: OwnedSelections<SourceObject>,
+    /// The send threads alive, against [`MAX_SEND_THREADS`].
+    send_slots: ThreadSlots,
 }
 
 impl GuestState {
@@ -131,7 +164,24 @@ impl GuestState {
             seats,
             tracker,
             owned: OwnedSelections::default(),
+            send_slots: ThreadSlots::new(MAX_SEND_THREADS),
         })
+    }
+
+    /// Tears down what the guest created on the shared connection: the
+    /// keyboards and pointers are released, and the devices and the sources
+    /// it owns are destroyed. The caller flushes the connection afterwards so
+    /// the compositor sees the requests.
+    ///
+    /// This runs before the guest's queue is destroyed: a proxy is only
+    /// released properly while the connection and the queue are still there.
+    /// Calling it twice is harmless.
+    pub fn shutdown(&mut self) {
+        for objects in self.seats.values_mut() {
+            objects.release_all();
+        }
+        drop(self.owned.release(SelectionKind::Clipboard));
+        drop(self.owned.release(SelectionKind::Primary));
     }
 
     /// Whether the compositor offers the PRIMARY selection protocol.
@@ -330,19 +380,11 @@ impl SeatHandler for GuestState {
             Capability::Keyboard => {
                 objects.data_device = None;
                 objects.primary_device = None;
-                if let Some(keyboard) = objects.keyboard.take()
-                    && keyboard.version() >= RELEASE_SINCE_VERSION
-                {
-                    keyboard.release();
-                }
+                objects.release_keyboard();
                 self.tracker.keyboard_left(&key);
             }
             Capability::Pointer => {
-                if let Some(pointer) = objects.pointer.take()
-                    && pointer.version() >= RELEASE_SINCE_VERSION
-                {
-                    pointer.release();
-                }
+                objects.release_pointer();
             }
             _ => {}
         }
@@ -448,7 +490,13 @@ impl DataSourceHandler for GuestState {
         let text = self
             .owned
             .text_if_current(SelectionKind::Clipboard, |held| held.is_clipboard(source));
-        source::serve(SelectionKind::Clipboard, &mime, text, pipe);
+        source::serve(
+            SelectionKind::Clipboard,
+            &mime,
+            text,
+            pipe,
+            &self.send_slots,
+        );
     }
 
     fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
@@ -511,7 +559,7 @@ impl PrimarySelectionSourceHandler for GuestState {
         let text = self
             .owned
             .text_if_current(SelectionKind::Primary, |held| held.is_primary(source));
-        source::serve(SelectionKind::Primary, &mime, text, pipe);
+        source::serve(SelectionKind::Primary, &mime, text, pipe, &self.send_slots);
     }
 
     fn cancelled(
