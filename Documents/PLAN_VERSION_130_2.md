@@ -1882,6 +1882,22 @@ They are confirmed or dropped by 163.4.
 
 ### 163.6c — Keep the parser `Data` buffer's capacity, capped (P4)
 
+**Dropped (the re-gate failed; R8).** No code was committed.
+
+- **Gate 4** (base `24bebfe4`): ASCII `parser_push` −16.0% / −17.2%, but `parser_push_cjk`
+  +21.5% / +22.9%, `combining` +13.6% / +13.5% and `emoji_zwj_flags` +34.1% / +26.6%.
+- **163.C4** traced this to a code-layout effect: `push_data_if_non_empty` falls out of line,
+  and non-ASCII bytes then mispredict their branches. It proposed `#[inline]`.
+- **Re-gate with `#[inline]`** (quiet slot 5, on battery, base `7e002f7c`, logs in
+  `/tmp/opencode/quiet-slot-5/`):
+  - ASCII −18.3% / −17.1%;
+  - CJK +29.0% / +26.9%, combining +16.0% / +15.8%, `emoji_zwj_flags` +31.4% / +33.9%;
+  - `handle_incoming_data_emoji_zwj_flags` +6.8% / +7.2% on the full path;
+  - `flood_pipeline/seq_batch1` −4.7% / −5.1%, `seq_batch64` −2.0% / −0.3%.
+- **Why it was dropped:** a gain of about 4% on the flood rows does not justify losing
+  15–34% on non-ASCII parsing. The result also depends on code layout, which is fragile.
+  `ansi.rs` was reverted to HEAD.
+
 - **Scope:** `freminal-terminal-emulator/src/ansi.rs`, `push_data_if_non_empty` and its
   tests.
 - **What:**
@@ -2059,6 +2075,8 @@ becomes a `163.CN` entry.
     one line, no new invariant, and the ASCII gain is kept.
   - **Scope:** `freminal-terminal-emulator/src/ansi.rs`.
   - **Schedule:** Task 163, as part of 163.6c before its commit, on the orchestrator's go.
+  - **Outcome:** `#[inline]` did not fix the non-ASCII rows in the real gate, and 163.6c was
+    dropped (see 163.6c).
 
 ---
 
