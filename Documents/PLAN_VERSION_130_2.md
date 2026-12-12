@@ -4688,6 +4688,34 @@ R11): the new `string_caps` target found it within 120 s (165.C5).
 aborts) does not change; only the cost does. No terminal semantics are altered; if the fix
 seems to require changing what a byte sequence means, stop and report.
 
+**Outcome (2026-12-12): closed as refuted.** Instruction counts show parsing this input
+is linear in input size. No benchmark row, test or code change was made; 171.1 and 171.2
+are not run.
+
+Counts are `perf stat -e instructions:u`, with the reproducer's 9-byte block fed in 64 KiB
+pieces as `string_caps` feeds it:
+
+| Build and path                        | Small size         | Large size         | Ratio (size ratio) |
+| ------------------------------------- | ------------------ | ------------------ | ------------------ |
+| Release, parser only                  | 0.233 G at 1 MiB   | 3.70 G at 16 MiB   | 15.9x (16x)        |
+| Release, `handle_incoming_data`       | 0.665 G at 1 MiB   | 10.59 G at 16 MiB  | 15.9x (16x)        |
+| Debug, `handle_incoming_data`         | 0.896 G at 256 KiB | 3.577 G at 1 MiB   | 4.0x (4x)          |
+| Fuzz build, `string_caps` (unchanged) | 1.41 G at 64 KiB   | 20.63 G at 1 MiB   | 14.6x (16x)        |
+
+- The release build costs about 221 instructions per byte in the parser and about 631
+  through the emulator, at every size measured. At 4 MiB and above the emulator run is
+  evicting scrollback, and the cost is still linear.
+- The release profile is flat: `push_to_limit` 9%, `Row::insert_clusters_with_limit` 7%,
+  grapheme segmentation 6%, then UTF-8 decoding, allocation and Unicode width at 2–4% each.
+- Why 165.C5 looked superlinear: its figures are wall-clock times taken under load average
+  25–34, on an instrumented build (sanitizer and coverage, about 20,000 instructions per
+  byte here). With the machine otherwise idle, the original reproducer runs in 2.4 s. The
+  unmodified target feeds a DCS string at most 1 MiB (`LARGE_CAP_FED`), so the 1.5 MiB and
+  2 MiB points cannot have come from it.
+- The constant factor is real: the block inserts two characters of text every 9 bytes,
+  with many small allocations. It is not taken (R8): it has no clear share of any
+  workload, and the profile names no single step to fix.
+
 ### 171.1 — Profile, fix, test
 
 - **Scope:** `freminal-terminal-emulator/src/ansi.rs` and the ANSI parser modules the
