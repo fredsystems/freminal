@@ -255,7 +255,14 @@ impl WindowFixture {
     pub fn new(shape: WindowShape) -> Option<Self> {
         let config = Config::default();
         let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
-        let widget = FreminalTerminalWidget::new(&egui::Context::default(), &config).ok()?;
+        let ctx = egui::Context::default();
+        let fallback_index = crate::gui::font_fallback_index::FallbackIndexHandle::empty();
+        // Test builds skip the system-font scan, which nothing here depends
+        // on; every other build (the benches) uses the production constructor.
+        #[cfg(test)]
+        let widget = FreminalTerminalWidget::new_for_tests(&ctx, &config, fallback_index).ok()?;
+        #[cfg(not(test))]
+        let widget = FreminalTerminalWidget::new(&ctx, &config, fallback_index).ok()?;
 
         let mut ids = PaneIdGenerator::new(0);
         let first_pane = ids.next_id();

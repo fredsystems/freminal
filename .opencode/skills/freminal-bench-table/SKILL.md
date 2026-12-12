@@ -110,6 +110,16 @@ mismatches here).
 | Alternate-screen transition, end-to-end (parser -> handler -> `build_snapshot`, cache-invalidation tax on `previous_visible_snap`)                                                   | `bench_alt_screen_transition_e2e`                                                                                                                               |
 | Real-world scrollback memory (bytes/line, colored corpora)                                                                                                                           | `scrollback_memory_realworld_build_output` / `scrollback_memory_realworld_ls_color` (bare ids, no group; defining function `bench_scrollback_memory_realworld`) |
 | Sustained output at default 10,000-row capacity (`seq 1 200` burst through `handle_incoming_data`, Task 125.12)                                                                      | `bench_sustained_output_at_capacity` (ID `seq_200_burst`)                                                                                                       |
+| Flood pipeline: parse + buffer work + one `build_snapshot()` per drain, 124x31, full scrollback (gate on both IDs; see below)                                                        | `bench_flood_pipeline` (IDs `flood_pipeline/seq_batch64`, `flood_pipeline/seq_batch1`)                                                                          |
+
+`bench_flood_pipeline` measures the whole per-drain work of the PTY consumer
+at a 124x31 grid whose scrollback is already at capacity: the parse and buffer
+work for the chunks of one drain plus one `build_snapshot()` and its drop.
+`flood_pipeline/seq_batch64` is a full drain (64 chunks per snapshot);
+`flood_pipeline/seq_batch1` is one chunk per snapshot, which approximates the
+snapshot frequency of a real window. A change on the PTY / parser / buffer /
+snapshot path should run both IDs, because the snapshot build is amortised over
+64x fewer bytes in `seq_batch1`.
 
 Every `build_snapshot` fixture in `buffer_benches.rs` acknowledges its setup
 reflow (the file's `settle_setup_reflow` helper, which calls
@@ -206,6 +216,28 @@ Note: `bench_lf_heavy` / `bench_lf_heavy_bce` (4,100 LFs) no longer reach
 capacity since the default scrollback rose to 10,000 (Task 118); they measure
 buffer growth, not eviction. Use the groups above for eviction.
 
+## freminal/benches/font_fallback_bench.rs
+
+System font fallback, which finds a face for a codepoint that the primary, bundled and emoji
+faces do not cover. The fixture is built once, outside timed code: a tempdir of 200 font files
+made from the bundled fonts, loaded into a `fontdb::Database`. Run this bench for any change to
+`gui/font_fallback_index.rs` or to the system-fallback part of `gui/font_manager.rs`
+(`try_system_fallback`, `find_system_face_for_char`).
+
+- **`fallback_index/build/200_faces`:** `FallbackIndex::build` over the fixture. This is the
+  one-time cost paid by the background `freminal-font-index` thread.
+- **`fallback_index/lookup/hit`:** a lookup the first face covers (`A`), the best case.
+- **`fallback_index/lookup/miss`:** a lookup no face covers, which binary-searches every face
+  and is the worst case.
+- **`fallback_lookup/uncovered/walk`:** `FontManager::resolve_glyph` for a new uncovered
+  codepoint with an empty index handle, so it takes the per-file walk.
+- **`fallback_lookup/uncovered/index`:** the same with a ready handle. The gate is that
+  `index` is at least 100× faster than `walk`.
+
+The walk row scales with the bytes in the fixture, so compare it only with itself. The
+`fallback_lookup` rows reach the fixture through the hidden
+`FontManager::replace_font_database_for_bench` hook.
+
 ## freminal/benches/hidden_sizing_bench.rs
 
 Hidden-tab sizing keeps every hidden pane at the grid it would have if its tab
@@ -228,6 +260,22 @@ Read `steady/16x4` as a share of a 16.7 ms frame, and `drag/16x4` as the total
 work of one drag (spread over the drag and the following settle, not a
 per-frame cost). Neither is comparable across machines with a different core
 count without noting the batch size.
+
+## freminal-windowing/benches/clipboard_routing_bench.rs
+
+Every drawn frame passes egui's platform output through
+`route_clipboard_commands`, which takes the commands the clipboard owns
+(`CopyText`, `TextSelectionSettled`) out before egui-winit sees them. The group
+drives the real function through the hidden `clipboard_bench` seam, with the
+command list built in setup so only the routing is timed.
+`ClipboardHost::dispatch` is not benched: the arboard backend opens the real OS
+clipboard when constructed and the Wayland guest needs a live display. Group
+and IDs:
+
+| Group ID            | ID        | What it isolates                                                                                                |
+| ------------------- | --------- | --------------------------------------------------------------------------------------------------------------- |
+| `clipboard_routing` | `empty`   | Routing an empty command list: the steady-frame cost every drawn frame pays                                     |
+| `clipboard_routing` | `typical` | One `CopyText` among three `OpenUrl` commands: the split into a selection write and the commands left for winit |
 
 ## Gate rules in this repo
 

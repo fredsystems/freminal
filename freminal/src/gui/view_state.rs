@@ -1125,20 +1125,11 @@ pub enum PasteGuardMode {
 }
 
 impl PasteGuardMode {
-    /// The mode a drained paste runs under: the one requested through the
-    /// binding map when there is one, otherwise the one its event implies.
-    #[must_use]
-    pub const fn resolve(request: Option<Self>, origin: Self) -> Self {
-        match request {
-            Some(mode) => mode,
-            None => origin,
-        }
-    }
-
-    /// The mode a paste event implies by itself when no paste was requested
-    /// through the binding map: the windowing layer injects one for a shortcut
-    /// it takes whole (the Paste key, macOS Cmd+V) or egui-winit makes one
-    /// (Shift+Insert on Windows). Read from the modifiers held in the frame.
+    /// The mode a paste event implies by itself, for a paste that was not
+    /// requested through the binding map (which records its own mode): the
+    /// windowing layer injects one for a shortcut it takes whole (the Paste key,
+    /// macOS Cmd+V, Shift+Insert on Windows). Read from the modifiers held in
+    /// the frame.
     ///
     /// Only Cmd+Alt+V (macOS) bypasses: `mac_cmd` is never set elsewhere, so
     /// Alt held with the Paste key on another platform is still guarded.
@@ -1152,74 +1143,21 @@ impl PasteGuardMode {
     }
 }
 
-/// A paste requested through the binding map, bound to the frame that carries
-/// the paste it asked for.
-///
-/// The request is made while a frame runs, and the paste it asks the windowing
-/// layer for lands in the next frame's input, so the request lives for exactly
-/// one later frame. It cannot outlive that frame: a paste that never reaches the
-/// active pane (a text field or overlay took it, the active pane changed, the
-/// window closed) must not leave a stale request behind to change the guard of a
-/// later, unrelated paste. Frames are counted, not passes: a frame can run its
-/// update more than once, and the injected paste is in the input of the first
-/// pass only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PasteRequest {
-    /// No request is outstanding.
-    #[default]
-    Idle,
-    /// Made during the frame that is running, and not yet seen by a paste
-    /// drain. Every request is made before the drain of its frame.
-    Requested(PasteGuardMode),
-    /// Seen by the paste drain of frame number `made_in`.
-    Awaiting {
-        /// The guard mode the request asks for.
-        mode: PasteGuardMode,
-        /// The frame the request was made in.
-        made_in: u64,
-    },
-}
-
-impl PasteRequest {
-    /// Move the request along at the paste drain of frame number `frame`.
-    ///
-    /// Returns the guard mode that applies to a paste drained in this frame, if
-    /// any, and the request as the next drain finds it. A request made in this
-    /// frame waits, because its paste is not in this frame's input. In the next
-    /// frame it applies to the paste drained then and is spent whether or not
-    /// one is drained. In any later frame it has expired and applies to nothing.
-    #[must_use]
-    pub const fn advance(self, frame: u64) -> (Option<PasteGuardMode>, Self) {
-        match self {
-            Self::Idle => (None, Self::Idle),
-            Self::Requested(mode) => (
-                None,
-                Self::Awaiting {
-                    mode,
-                    made_in: frame,
-                },
-            ),
-            Self::Awaiting { mode, made_in } => match frame.saturating_sub(made_in) {
-                0 => (None, self),
-                1 => (Some(mode), Self::Idle),
-                _ => (None, Self::Idle),
-            },
-        }
-    }
-}
-
 /// A paste payload awaiting handling by the GUI layer.
 ///
 /// Stashed by `write_input_to_terminal` when an `Event::Paste` arrives (the
-/// windowing layer reads the clipboard reliably and injects the event) and
+/// windowing layer reads the clipboard and injects the event), or by the
+/// completion of a clipboard read the GUI requested for a bound paste, and
 /// drained in `update()`.
 #[derive(Debug, Clone)]
 pub struct PendingPaste {
     /// The clipboard text to paste (already read by the windowing layer).
     pub text: String,
-    /// The guard mode the event itself implies, used when no paste was
-    /// requested through the binding map for this window.
-    pub origin_guard_mode: PasteGuardMode,
+    /// Whether the smart paste guard runs on this paste. A paste requested
+    /// through the binding map carries the mode it was requested under; one the
+    /// windowing layer injected carries the mode its event implies
+    /// ([`PasteGuardMode::for_unrecorded_paste`]).
+    pub guard_mode: PasteGuardMode,
 }
 
 /// What a pane's current size has changed to, compared with the size last sent
@@ -1312,16 +1250,15 @@ pub struct ViewState {
     /// while mouse tracking is off (no mouse-aware TUI application running).
     pub selection: SelectionState,
 
-    /// Pending paste from an egui `Event::Paste`, awaiting handling by the GUI
-    /// layer.
+    /// Pending paste, awaiting handling by the GUI layer.
     ///
-    /// The windowing layer intercepts paste shortcuts, reads the clipboard via
-    /// the reliable egui-winit path, and injects `Event::Paste(text)`. The
-    /// payload is stashed here by `write_input_to_terminal` and drained in
-    /// `update()`, where (unless the guard is bypassed) the smart paste guard
-    /// runs with access to the config and the confirm dialog. Using the
-    /// injected text avoids a second, unreliable `arboard` clipboard read on
-    /// this path.
+    /// Either the windowing layer intercepted a paste shortcut, read the
+    /// clipboard, and injected `Event::Paste(text)` (stashed here by
+    /// `write_input_to_terminal`), or a read the GUI requested for a bound
+    /// paste finished (stashed here by the clipboard read's completion). It is
+    /// drained in `update()`, where (unless the guard is bypassed) the smart
+    /// paste guard runs with access to the config and the confirm dialog. The
+    /// text is already read; nothing reads the clipboard again.
     pub pending_paste: Option<PendingPaste>,
 
     /// Set of OSC 133 command blocks the user has folded in this pane.
@@ -5901,76 +5838,6 @@ mod tests {
     }
 
     // ── Paste guard mode ───────────────────────────────────────────────
-
-    /// Advance `request` through the drains of `frames`, returning what applied
-    /// at each and the request left over.
-    fn drain_frames(
-        mut request: PasteRequest,
-        frames: &[u64],
-    ) -> (Vec<Option<PasteGuardMode>>, PasteRequest) {
-        let mut applied = Vec::new();
-        for &frame in frames {
-            let (mode, next) = request.advance(frame);
-            applied.push(mode);
-            request = next;
-        }
-        (applied, request)
-    }
-
-    #[test]
-    fn a_paste_request_applies_to_the_paste_of_the_next_frame_and_then_expires() {
-        for mode in [PasteGuardMode::Enforced, PasteGuardMode::Bypassed] {
-            // Made in frame 7. Two passes of frame 7 drain, then frame 8 does.
-            let (applied, request) = drain_frames(PasteRequest::Requested(mode), &[7, 7, 8, 8, 9]);
-            assert_eq!(applied, [None, None, Some(mode), None, None]);
-            assert_eq!(request, PasteRequest::Idle);
-        }
-    }
-
-    #[test]
-    fn a_paste_request_whose_paste_never_drains_does_not_affect_a_later_paste() {
-        // An unguarded paste is requested in frame 7, but the injected paste of
-        // frame 8 never reaches the active pane: frame 8 drains none, and the
-        // request is spent there.
-        let (_, request) = drain_frames(PasteRequest::Requested(PasteGuardMode::Bypassed), &[7, 8]);
-        assert_eq!(request, PasteRequest::Idle);
-        // A paste drained in any later frame runs under the mode its own event
-        // implies.
-        let (applies, _) = request.advance(9);
-        assert_eq!(
-            PasteGuardMode::resolve(applies, PasteGuardMode::Enforced),
-            PasteGuardMode::Enforced
-        );
-    }
-
-    #[test]
-    fn a_paste_request_not_drained_in_the_next_frame_expires_in_a_later_one() {
-        // The window drew no frame 8, so frame 12 is the first to drain again.
-        let (applied, request) =
-            drain_frames(PasteRequest::Requested(PasteGuardMode::Bypassed), &[7, 12]);
-        assert_eq!(applied, [None, None]);
-        assert_eq!(request, PasteRequest::Idle);
-    }
-
-    #[test]
-    fn an_idle_paste_request_applies_to_no_paste() {
-        assert_eq!(PasteRequest::Idle.advance(3), (None, PasteRequest::Idle));
-    }
-
-    #[test]
-    fn a_requested_guard_mode_wins_over_the_one_the_event_implies() {
-        for origin in [PasteGuardMode::Enforced, PasteGuardMode::Bypassed] {
-            assert_eq!(
-                PasteGuardMode::resolve(Some(PasteGuardMode::Enforced), origin),
-                PasteGuardMode::Enforced
-            );
-            assert_eq!(
-                PasteGuardMode::resolve(Some(PasteGuardMode::Bypassed), origin),
-                PasteGuardMode::Bypassed
-            );
-            assert_eq!(PasteGuardMode::resolve(None, origin), origin);
-        }
-    }
 
     #[test]
     fn only_cmd_with_alt_bypasses_an_unrequested_paste() {

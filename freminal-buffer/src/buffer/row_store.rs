@@ -10,7 +10,10 @@
 //!
 //! - `rows` — the [`Row`]s themselves (scrollback + visible region);
 //! - `cache` — each row's flat-representation cache entry
-//!   ([`RowCacheEntry`]); `None` means "dirty, re-flatten on next snapshot";
+//!   ([`RowCacheEntry`]), boxed so an empty slot is one pointer rather than
+//!   the entry's full size (the table is moved and drained on eviction, and
+//!   most rows in scrollback hold no entry); `None` means "dirty, re-flatten
+//!   on next snapshot";
 //! - `blocks` — each row's reference into a compressed scrollback block
 //!   ([`BlockRowRef`]); `None` means "not currently compressed".
 //!
@@ -59,11 +62,24 @@
 //!
 //! [`RowStore::capacity`] and [`RowStore::cache_capacity`] report the full
 //! allocations, dead slots included, so memory accounting stays honest.
+//!
+//! # The spare cell vector
+//!
+//! Under sustained output a full scrollback evicts one row per line feed
+//! while the line feed creates one. Freeing the evicted row's cell vector and
+//! allocating a fresh one for the new row is pure allocator traffic, so the
+//! store keeps one *spare*: an empty `Vec<Cell>` that retains the capacity of
+//! the most recently evicted row. [`RowStore::take_spare`] hands it to the
+//! next row created, which then fills it without growing. The spare is a bare
+//! allocation, not a row: it is never reachable through `Deref`, `len`,
+//! iteration or the side tables, and it carries no row number, epoch, cache
+//! entry or block reference.
 
 use std::ops::{Deref, DerefMut};
 
 use freminal_common::buffer_states::row_number::RowNumber;
 
+use crate::cell::Cell;
 use crate::row::Row;
 
 use super::{BlockId, BlockRowRef, RowCacheEntry};
@@ -83,6 +99,15 @@ const MIN_COMPACT_DEAD_SLOTS: usize = 64;
 /// wastes less memory at the price of more frequent moves; a smaller one is
 /// the reverse. Valid range: `live / 4 ..= live`.
 const COMPACT_LIVE_DIVISOR: usize = 2;
+
+/// Largest cell-vector capacity, in cells, the spare will keep: 512 cells,
+/// about 32 KiB.
+///
+/// A row whose vector grew past this (a very wide terminal, or a row that
+/// once held a long soft-wrapped run) is the exception, not the steady state;
+/// holding its allocation would pin memory for as long as the store lives to
+/// save one allocation on a row that is unlikely to need it.
+pub(in crate::buffer) const MAX_SPARE_CELL_CAPACITY: usize = 512;
 
 /// The inert row left in a dead slot. Zero-width and unallocated, so keeping
 /// a dead slot costs only the `Row` struct itself.
@@ -109,6 +134,21 @@ const fn live_mut<T>(table: &mut [T], head: usize) -> &mut [T] {
     }
 }
 
+/// Keep `cells`' allocation as the spare when it is worth keeping.
+///
+/// Worth keeping means strictly larger than the current spare (so the largest
+/// recent allocation wins, and a run of evictions settles on the best one) and
+/// no larger than [`MAX_SPARE_CELL_CAPACITY`]. The cells are dropped before
+/// the allocation is kept, so the spare is always empty. Anything not kept is
+/// simply dropped, exactly as it would have been with the row.
+fn keep_as_spare(spare: &mut Vec<Cell>, mut cells: Vec<Cell>) {
+    let capacity = cells.capacity();
+    if capacity > spare.capacity() && capacity <= MAX_SPARE_CELL_CAPACITY {
+        cells.clear();
+        *spare = cells;
+    }
+}
+
 /// What a [`RowStore::evict_front`] call did.
 ///
 /// Deliberately minimal: it carries only what every current caller needs.
@@ -120,6 +160,15 @@ pub(in crate::buffer) struct EvictionReport {
     pub rows: usize,
 }
 
+/// One slot of the per-row flatten-cache table: `None` when the row must be
+/// re-flattened, otherwise the entry behind a `Box`.
+///
+/// The box keeps the table at one pointer per row. The entry is large, the
+/// table is drained from the front on every eviction, and a scrollback row
+/// usually holds no entry, so an inline entry would make every empty slot pay
+/// for the full size.
+pub(in crate::buffer) type RowCacheSlot = Option<Box<RowCacheEntry>>;
+
 /// Rows, their flatten-cache entries, and their compressed-block references,
 /// kept index-parallel by construction. See the module docs.
 ///
@@ -128,13 +177,21 @@ pub(in crate::buffer) struct EvictionReport {
 #[derive(Debug, Clone)]
 pub(in crate::buffer) struct RowStore {
     rows: Vec<Row>,
-    cache: Vec<Option<RowCacheEntry>>,
+    cache: Vec<RowCacheSlot>,
     blocks: Vec<Option<BlockRowRef>>,
     /// Number of dead slots at the front of each table; the live region is
     /// `[head..]`. See the module docs.
     head: usize,
     /// Logical number of the live row at index `0`. See the module docs.
     base: RowNumber,
+    /// The spare cell vector: always empty (`len() == 0`), keeping only its
+    /// capacity, which never exceeds [`MAX_SPARE_CELL_CAPACITY`]. See the
+    /// module docs.
+    ///
+    /// A clone starts with an empty, unallocated spare: `Vec::clone` of an
+    /// empty vector keeps no capacity, and a clone has no evicted-row history
+    /// to recycle.
+    spare: Vec<Cell>,
 }
 
 impl RowStore {
@@ -214,13 +271,28 @@ impl RowStore {
         self.cache.capacity()
     }
 
+    /// Heap bytes held by the spare cell vector: its capacity, which is
+    /// allocated even though it holds no cell. Used by memory accounting.
+    pub(in crate::buffer) const fn spare_heap_bytes(&self) -> usize {
+        self.spare.capacity() * core::mem::size_of::<Cell>()
+    }
+
+    /// Take the spare cell vector, leaving the spare empty and unallocated.
+    ///
+    /// The returned vector is empty but may have capacity; it is meant to
+    /// back a newly created row (see [`Row::from_cells`]).
+    pub(in crate::buffer) fn take_spare(&mut self) -> Vec<Cell> {
+        debug_assert!(self.spare.is_empty(), "the spare must never hold a cell");
+        std::mem::take(&mut self.spare)
+    }
+
     /// Per-row flatten-cache entries, index-parallel to the live rows.
-    pub(in crate::buffer) const fn cache(&self) -> &[Option<RowCacheEntry>] {
+    pub(in crate::buffer) const fn cache(&self) -> &[RowCacheSlot] {
         live(self.cache.as_slice(), self.head)
     }
 
     /// Mutable per-row flatten-cache entries, index-parallel to the live rows.
-    pub(in crate::buffer) const fn cache_mut(&mut self) -> &mut [Option<RowCacheEntry>] {
+    pub(in crate::buffer) const fn cache_mut(&mut self) -> &mut [RowCacheSlot] {
         live_mut(self.cache.as_mut_slice(), self.head)
     }
 
@@ -244,11 +316,7 @@ impl RowStore {
     /// accessors cannot express.
     pub(in crate::buffer) const fn split_mut(
         &mut self,
-    ) -> (
-        &mut [Row],
-        &mut [Option<RowCacheEntry>],
-        &mut [Option<BlockRowRef>],
-    ) {
+    ) -> (&mut [Row], &mut [RowCacheSlot], &mut [Option<BlockRowRef>]) {
         (
             live_mut(self.rows.as_mut_slice(), self.head),
             live_mut(self.cache.as_mut_slice(), self.head),
@@ -341,6 +409,12 @@ impl RowStore {
             .zip(self.cache[evicted.clone()].iter_mut())
             .zip(self.blocks[evicted].iter_mut())
         {
+            // A row that owns its cells offers their allocation to the spare
+            // before the row is discarded. Compact and block-evicted rows own
+            // none, so they leave the spare as it was.
+            if let Some(cells) = row.take_live_cells() {
+                keep_as_spare(&mut self.spare, cells);
+            }
             // Assigning drops the old values in place, which frees their
             // payloads right here without first moving a row and a cache
             // entry out of their slots.
@@ -460,6 +534,7 @@ impl Default for RowStore {
             blocks: Vec::new(),
             head: 0,
             base: RowNumber::ZERO,
+            spare: Vec::new(),
         }
     }
 }
@@ -514,6 +589,7 @@ impl FromIterator<Row> for RowStore {
             blocks: vec![None; len],
             head: 0,
             base: RowNumber::ZERO,
+            spare: Vec::new(),
         }
     }
 }
@@ -550,7 +626,7 @@ mod tests {
         for (i, entry) in store.cache_mut().iter_mut().enumerate() {
             let mut e = RowCacheEntry::empty();
             e.bytes = vec![0; i + 1];
-            *entry = Some(e);
+            *entry = Some(Box::new(e));
         }
         for (i, r) in store.block_map_mut().iter_mut().enumerate() {
             *r = Some(marked_ref(u32::try_from(i).unwrap()));
@@ -1374,6 +1450,248 @@ mod tests {
         assert_eq!(released, vec![BlockId::new(0), BlockId::new(1)]);
         // Survivors 2..6 keep their references.
         assert!(store.block_map().iter().all(Option::is_some));
+    }
+
+    // ----------------------------------------------------------------
+    // The spare cell vector
+    // ----------------------------------------------------------------
+
+    fn ascii_cell(ch: u8) -> Cell {
+        use freminal_common::buffer_states::{
+            cell_width::{CellWidth, WidthSource},
+            format_tag::FormatTag,
+            tchar::TChar,
+        };
+        Cell::new(
+            TChar::Ascii(ch),
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        )
+    }
+
+    /// A live row whose cell vector holds one cell and has at least
+    /// `capacity` cells of room.
+    fn row_with_capacity(capacity: usize) -> Row {
+        use crate::row::{RowJoin, RowOrigin};
+        let mut cells = Vec::with_capacity(capacity);
+        cells.push(ascii_cell(b'x'));
+        Row::from_cells(10, RowOrigin::HardBreak, RowJoin::NewLogicalLine, cells)
+    }
+
+    /// A store of `rows`, none with a cache entry or block reference.
+    fn store_of(rows: Vec<Row>) -> RowStore {
+        rows.into_iter().collect()
+    }
+
+    #[test]
+    fn evicting_a_live_row_keeps_its_vector_as_the_spare() {
+        let mut store = store_of(vec![row_with_capacity(100), marked_row(1)]);
+        let _ = evict(&mut store, 1);
+
+        let spare = store.take_spare();
+        assert!(spare.is_empty(), "the spare holds capacity, never a cell");
+        assert!(spare.capacity() >= 100, "got {}", spare.capacity());
+    }
+
+    #[test]
+    fn taking_the_spare_leaves_it_empty_and_unallocated() {
+        let mut store = store_of(vec![row_with_capacity(100), marked_row(1)]);
+        let _ = evict(&mut store, 1);
+        assert!(store.take_spare().capacity() >= 100);
+
+        assert_eq!(store.spare_heap_bytes(), 0);
+        assert_eq!(store.take_spare().capacity(), 0);
+    }
+
+    #[test]
+    fn a_row_built_from_the_spare_keeps_the_evicted_rows_capacity() {
+        use crate::row::{RowJoin, RowOrigin};
+        let mut store = store_of(vec![row_with_capacity(100), marked_row(1)]);
+        let _ = evict(&mut store, 1);
+
+        let row = Row::from_cells(
+            10,
+            RowOrigin::HardBreak,
+            RowJoin::NewLogicalLine,
+            store.take_spare(),
+        );
+        assert_eq!(row.cells(), []);
+        assert!(row.characters().capacity() >= 100);
+        assert_eq!(store.spare_heap_bytes(), 0, "the spare is consumed");
+    }
+
+    #[test]
+    fn a_row_above_the_cap_is_not_kept() {
+        let mut store = store_of(vec![
+            row_with_capacity(MAX_SPARE_CELL_CAPACITY + 1),
+            marked_row(1),
+        ]);
+        let _ = evict(&mut store, 1);
+        assert_eq!(store.spare_heap_bytes(), 0);
+        assert_eq!(store.take_spare().capacity(), 0);
+    }
+
+    #[test]
+    fn a_row_at_the_cap_is_kept() {
+        let mut store = store_of(vec![
+            row_with_capacity(MAX_SPARE_CELL_CAPACITY),
+            marked_row(1),
+        ]);
+        let _ = evict(&mut store, 1);
+        let spare = store.take_spare();
+        assert!(spare.capacity() >= MAX_SPARE_CELL_CAPACITY);
+    }
+
+    #[test]
+    fn the_spare_never_exceeds_the_cap() {
+        // `Vec::with_capacity` may round up, so assert on what was kept
+        // rather than on the request: whatever is kept is within the cap.
+        for request in [1, 64, 511, 512, 513, 4096] {
+            let mut store = store_of(vec![row_with_capacity(request), marked_row(1)]);
+            let _ = evict(&mut store, 1);
+            assert!(
+                store.take_spare().capacity() <= MAX_SPARE_CELL_CAPACITY,
+                "request {request}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_smaller_vector_does_not_replace_a_larger_spare() {
+        let mut store = store_of(vec![
+            row_with_capacity(200),
+            row_with_capacity(50),
+            marked_row(2),
+        ]);
+        let _ = evict(&mut store, 2);
+        assert!(store.take_spare().capacity() >= 200);
+    }
+
+    #[test]
+    fn a_larger_vector_replaces_a_smaller_spare() {
+        let mut store = store_of(vec![
+            row_with_capacity(50),
+            row_with_capacity(200),
+            marked_row(2),
+        ]);
+        let _ = evict(&mut store, 2);
+        assert!(store.take_spare().capacity() >= 200);
+    }
+
+    #[test]
+    fn evicted_cells_are_cleared_before_the_vector_is_kept() {
+        let mut row = row_with_capacity(100);
+        row.cells_mut_push(ascii_cell(b'y'));
+        let mut store = store_of(vec![row, marked_row(1)]);
+        let _ = evict(&mut store, 1);
+        assert_eq!(store.take_spare().len(), 0);
+    }
+
+    #[test]
+    fn a_compact_front_row_leaves_the_spare_as_it_was() {
+        let mut compact = row_with_capacity(300);
+        assert!(compact.compact());
+        // Warm the memoized decompaction: it is a cache, never the spare.
+        assert_eq!(compact.cells().len(), 1);
+        let mut store = store_of(vec![row_with_capacity(100), compact, marked_row(2)]);
+        let _ = evict(&mut store, 1);
+        let kept = store.spare_heap_bytes();
+        assert!(kept > 0);
+
+        let _ = evict(&mut store, 1);
+        assert_eq!(store.spare_heap_bytes(), kept);
+    }
+
+    #[test]
+    fn a_block_evicted_front_row_leaves_the_spare_as_it_was() {
+        let mut placeholder = row_with_capacity(300);
+        assert!(placeholder.compact());
+        placeholder.evict_to_block();
+        let mut store = store_of(vec![row_with_capacity(100), placeholder, marked_row(2)]);
+        store.block_map_mut()[1] = Some(marked_ref(7));
+        let _ = evict(&mut store, 1);
+        let kept = store.spare_heap_bytes();
+        assert!(kept > 0);
+
+        let mut released = 0;
+        let _ = store.evict_front(1, |_, n| released += n);
+        assert_eq!(released, 1, "the block reference is still released");
+        assert_eq!(store.spare_heap_bytes(), kept);
+    }
+
+    #[test]
+    fn the_spare_is_never_visible_as_a_row() {
+        let mut store = store_of(vec![row_with_capacity(100), marked_row(1), marked_row(2)]);
+        let _ = evict(&mut store, 1);
+        assert!(store.spare_heap_bytes() > 0);
+
+        assert_eq!(store.len(), 2);
+        assert_eq!(store.as_slice().len(), 2);
+        assert_eq!((&store).into_iter().count(), 2);
+        assert_eq!(store.iter().count(), 2);
+        assert_lockstep(&store);
+        let markers: Vec<usize> = store.iter().map(marker_of).collect();
+        assert_eq!(markers, vec![1, 2]);
+    }
+
+    #[test]
+    fn spare_heap_bytes_counts_the_spare_capacity() {
+        let mut store = store_of(vec![row_with_capacity(100), marked_row(1)]);
+        assert_eq!(store.spare_heap_bytes(), 0);
+        let _ = evict(&mut store, 1);
+        assert!(store.spare_heap_bytes() >= 100 * core::mem::size_of::<Cell>());
+    }
+
+    /// A store that has just evicted a live row, so its spare holds capacity.
+    fn store_with_a_spare() -> RowStore {
+        let mut store = store_of(vec![row_with_capacity(100), marked_row(1), marked_row(2)]);
+        let _ = evict(&mut store, 1);
+        assert!(
+            store.spare_heap_bytes() > 0,
+            "the precondition: a non-empty spare"
+        );
+        store
+    }
+
+    #[test]
+    fn clone_and_the_bulk_operations_leave_the_spare_empty() {
+        let store = store_with_a_spare();
+        let mut cloned = store.clone();
+        assert_eq!(cloned.spare_heap_bytes(), 0);
+        cloned.push(marked_row(9));
+        assert_eq!(cloned.len(), store.len() + 1);
+        assert!(
+            store.spare_heap_bytes() > 0,
+            "the clone leaves the original's spare alone"
+        );
+
+        // These two start from a store whose spare is occupied, so each fails
+        // if it carries the spare over.
+        let mut replaced = store_with_a_spare();
+        replaced.replace_all(vec![marked_row(3)]);
+        assert_eq!(replaced.spare_heap_bytes(), 0);
+        let mut taken = store_with_a_spare();
+        let _ = taken.take_rows();
+        assert_eq!(taken.spare_heap_bytes(), 0);
+
+        // Construction only: a store built from scratch has no spare to carry.
+        assert_eq!(RowStore::default().spare_heap_bytes(), 0);
+        assert_eq!(
+            RowStore::from_rows_at(RowNumber::ZERO, vec![marked_row(1)]).spare_heap_bytes(),
+            0
+        );
+    }
+
+    #[test]
+    fn the_spare_changes_no_row_number_or_side_table_entry() {
+        let mut store = full_store(4);
+        store.rows[0] = row_with_capacity(100);
+        let base = store.base();
+        let _ = evict(&mut store, 1);
+        assert!(store.spare_heap_bytes() > 0);
+        assert_eq!(store.base(), base.saturating_add(1));
+        assert_markers(&store, &[1, 2, 3]);
     }
 
     #[cfg(debug_assertions)]

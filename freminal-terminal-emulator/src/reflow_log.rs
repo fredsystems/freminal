@@ -3,15 +3,19 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! [`ReflowLog`] — a bounded record of recent width-changing reflows, for
+//! [`ReflowLog`] — a bounded record of recent reflows and row drops, for
 //! consumers that hold row numbers outside the emulator.
 //!
-//! A width-changing resize renumbers every buffer row. The buffer translates
-//! the row numbers it owns itself, but the GUI keeps row anchors of its own
-//! (a selection, for one) that have to follow the text through the reflow.
+//! Two resizes change what a stored row number means. A width change
+//! renumbers every buffer row. A resize of the primary screen that drops the
+//! blank rows below the cursor removes rows from the bottom, and the next rows
+//! written take their numbers. The buffer translates the row numbers it owns
+//! itself, but the GUI keeps row anchors of its own (a selection, for one)
+//! that have to follow the text through either: through a reflow to the row
+//! that holds the same text, through a drop by going away when their row did.
 //! The GUI reads only the latest published snapshot and may skip any number
-//! of them, so a single "the last reflow" would lose reflows it never saw.
-//! Instead the emulator keeps the last few reflows, each stamped with a
+//! of them, so a single "the last change" would lose changes it never saw.
+//! Instead the emulator keeps the last few, each stamped with a
 //! [`ReflowGeneration`], and a snapshot carries the log while it holds
 //! entries (see below). A consumer remembers the newest generation it has
 //! applied and asks [`crate::snapshot::TerminalSnapshot::reflow_since`] for the
@@ -56,7 +60,8 @@ impl ReflowGeneration {
     }
 }
 
-/// One reflow in a [`ReflowLog`]: its generation and its row translation.
+/// One entry of a [`ReflowLog`]: its generation and its row translation (a
+/// reflow, or blank rows dropped from the bottom).
 #[derive(Debug, Clone)]
 pub struct ReflowEntry {
     generation: ReflowGeneration,
@@ -70,7 +75,7 @@ impl ReflowEntry {
         self.generation
     }
 
-    /// How the reflow moved every row.
+    /// How the resize moved every row.
     #[must_use]
     pub fn remap(&self) -> &ReflowRemap {
         &self.remap
@@ -383,6 +388,7 @@ mod tests {
     use crate::interface::TerminalEmulator;
     use crate::io::SelectionShape;
     use crate::snapshot::TerminalSnapshot;
+    use freminal_buffer::buffer::MappedCell;
     use freminal_common::buffer_states::row_number::RowNumber;
 
     /// 32 distinct characters, so a column identifies its character.
@@ -525,6 +531,7 @@ mod tests {
         );
     }
 
+    /// A height-only resize that has no blank rows to drop leaves no entry.
     #[test]
     fn height_only_resize_records_nothing() {
         let mut emu = emulator_with_lines(40);
@@ -539,6 +546,65 @@ mod tests {
             snapshot.reflow_since(before),
             ReflowSince::Current
         ));
+    }
+
+    /// The emulator after `clear` and a prompt on the top screen row, with the
+    /// rows under it blank. Returns it with the prompt's row and the last row
+    /// of the screen, nine below it (a blank one, which a shrink drops first).
+    fn cleared_screen_with_a_prompt() -> (TerminalEmulator, RowNumber, RowNumber) {
+        let mut emu = emulator_with_lines(40);
+        emu.handle_incoming_data(b"\x1b[2J\x1b[Hprompt");
+        let prompt = (0..400)
+            .map(RowNumber::new)
+            .find(|&row| {
+                emu.extract_selection_text(row, 0, row, 5, SelectionShape::Linear) == "prompt"
+            })
+            .unwrap_or(RowNumber::ZERO);
+        assert_ne!(prompt, RowNumber::ZERO, "fixture: the prompt is on a row");
+        (emu, prompt, prompt.saturating_add(9))
+    }
+
+    #[test]
+    fn height_only_resize_that_drops_rows_records_a_truncation() {
+        let (mut emu, prompt, blank) = cleared_screen_with_a_prompt();
+        let before = emu.build_snapshot().reflow_latest;
+
+        emu.handle_resize_event(40, 6, 8, 16);
+
+        let snapshot = emu.build_snapshot();
+        assert_eq!(snapshot.reflow_latest, before.next());
+        let stage = only_stage_since(&snapshot, before);
+        assert_eq!(stage.follow_cell(prompt, 2), MappedCell::At(prompt, 2));
+        assert_eq!(
+            stage.follow_cell(blank, 2),
+            MappedCell::Gone,
+            "a dropped row's number goes to the next row written"
+        );
+    }
+
+    #[test]
+    fn a_request_whose_corner_is_on_a_dropped_row_extracts_nothing() {
+        let (mut emu, prompt, blank) = cleared_screen_with_a_prompt();
+        let before = emu.build_snapshot().reflow_latest;
+        let request = |emu: &TerminalEmulator, end: RowNumber| {
+            emu.extract_selection_text_since(before, prompt, 0, end, 5, SelectionShape::Linear)
+        };
+        assert_eq!(request(&emu, prompt), "prompt", "fixture");
+
+        emu.handle_resize_event(40, 6, 8, 16);
+        // New output fills the numbers the dropped rows had.
+        emu.handle_incoming_data(b"\r\nnew1\r\nnew2\r\nnew3\r\nnew4");
+
+        assert_eq!(
+            request(&emu, blank),
+            "",
+            "the copy must not take the text now on the dropped row's number"
+        );
+        assert_eq!(
+            request(&emu, prompt),
+            "prompt",
+            "a request on rows that were kept is unaffected"
+        );
     }
 
     #[test]

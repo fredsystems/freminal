@@ -134,19 +134,20 @@ impl FontPreview {
     /// manager, so a size preview held only in the font manager is undone
     /// on the next frame.
     ///
-    /// Returns `true` when the family or size changed. Those two fields
-    /// also drive the egui chrome fonts (`flush_egui_fonts_if_dirty`), and
-    /// the caller must mark them dirty: Apply compares the old and new
-    /// `config.font` to decide whether to refresh the chrome fonts, and
-    /// after this write it sees no change. Line height does not affect the
-    /// chrome fonts.
+    /// Returns `true` when the family or size changed, so the caller can
+    /// mark the egui chrome fonts dirty. Only a family change actually
+    /// rebuilds them (`flush_egui_fonts_if_dirty` is a no-op when the family
+    /// is already the one in place); the size and line height do not enter
+    /// the chrome font definitions. The flag is still raised for a size
+    /// change because it is cheap and keeps this the single place that
+    /// decides what a font preview invalidates.
     pub(super) fn write_into(&self, font: &mut freminal_common::config::FontConfig) -> bool {
-        let chrome_changed =
+        let family_or_size_changed =
             font.family != self.family || (font.size - self.size).abs() > f32::EPSILON;
         font.family.clone_from(&self.family);
         font.size = self.size;
         font.line_height = self.line_height;
-        chrome_changed
+        family_or_size_changed
     }
 }
 

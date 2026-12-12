@@ -1,0 +1,794 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! The clipboard's place in the event loop: which backend is built, who owns
+//! it, how it is woken and dispatched, and how it shapes the idle control flow.
+//!
+//! egui-winit's own clipboard is switched off, so freminal owns copy, paste and
+//! PRIMARY through [`freminal_clipboard::Clipboard`]. On Wayland that is a guest
+//! on winit's own connection, which only works while it is created before the
+//! first window is mapped and dropped before the display goes away. The event
+//! loop's `Handler` holds a [`ClipboardHost`] to guarantee
+//! both.
+//!
+//! The pieces that decide something are pure functions with tests
+//! ([`choose_backend`], [`idle_control_flow`], [`waker_from_sender`]); the host
+//! wires them to the live event loop, which no test can start.
+
+use std::fmt::Display;
+use std::mem::ManuallyDrop;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use freminal_clipboard::{
+    BackendKind, Clipboard, ClipboardError, CompletedRead, ReadOutcome, ReadToken, SelectionKind,
+    Waker,
+};
+use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+use tracing::{debug, info, warn};
+use winit::event_loop::{ControlFlow, EventLoopProxy};
+use winit::window::Window;
+
+use crate::UserEvent;
+
+/// How far ahead the idle wake deadline is set when the Wayland guest
+/// clipboard is in use and no repaint is pending.
+///
+/// The deadline exists only to make winit's Wayland loop run `about_to_wait`
+/// for wakes that carry no winit event. Under `ControlFlow::Wait` that loop
+/// swallows a socket wake that produces no winit event
+/// (`platform_impl/linux/wayland/event_loop/mod.rs` in winit 0.30, where it
+/// `continue`s only when its timeout is `None`), so another client's paste
+/// request, which reaches only the guest's queue, would wait for the next input
+/// event. Under any `WaitUntil` the same wake runs `about_to_wait`, where the
+/// guest is dispatched. The deadline is never meant to fire, and it is re-armed
+/// on every pass, so its length only has to be long enough that a firing costs
+/// nothing.
+const FAR_WAKE: Duration = Duration::from_hours(1);
+
+/// The control flow for an event loop that is waiting for something to do.
+///
+/// `earliest_deadline` is the nearest repaint deadline across all windows.
+/// A deadline always wins. With none, only the Wayland guest backend needs the
+/// far deadline described at [`FAR_WAKE`]; every other backend sleeps on
+/// `Wait`, which costs nothing and has no such blind spot.
+pub fn idle_control_flow(
+    backend: BackendKind,
+    earliest_deadline: Option<Instant>,
+    now: Instant,
+) -> ControlFlow {
+    match (earliest_deadline, backend) {
+        (Some(deadline), _) => ControlFlow::WaitUntil(deadline),
+        (None, BackendKind::WaylandGuest) => ControlFlow::WaitUntil(now + FAR_WAKE),
+        (None, BackendKind::Arboard) => ControlFlow::Wait,
+    }
+}
+
+/// The display protocol a window runs on, as far as the clipboard choice cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayKind {
+    Wayland,
+    /// X11, macOS, Windows and anything else.
+    Other,
+}
+
+impl DisplayKind {
+    /// The protocol behind `display`.
+    pub(crate) const fn of(display: RawDisplayHandle) -> Self {
+        match display {
+            RawDisplayHandle::Wayland(_) => Self::Wayland,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Why the arboard backend was chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArboardReason {
+    /// The window is not on Wayland, so there is no guest to try.
+    NotWayland,
+    /// The guest could not start, and arboard is the fallback.
+    GuestFailed,
+}
+
+/// The backend a window's display gets.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BackendChoice<G> {
+    /// The Wayland guest started; this is the clipboard it built.
+    Guest(G),
+    /// Use `Clipboard::arboard`.
+    Arboard(ArboardReason),
+}
+
+/// Choose the backend for a display of kind `display`.
+///
+/// `start_guest` runs only on Wayland, and only once. A failure is logged and
+/// answered with the arboard fallback, never propagated: a clipboard that
+/// cannot start must not stop the terminal from starting.
+pub fn choose_backend<G, E: Display>(
+    display: DisplayKind,
+    start_guest: impl FnOnce() -> Result<G, E>,
+) -> BackendChoice<G> {
+    match display {
+        DisplayKind::Other => BackendChoice::Arboard(ArboardReason::NotWayland),
+        DisplayKind::Wayland => match start_guest() {
+            Ok(guest) => BackendChoice::Guest(guest),
+            Err(error) => {
+                warn!(%error, "Wayland guest clipboard unavailable, using the fallback");
+                BackendChoice::Arboard(ArboardReason::GuestFailed)
+            }
+        },
+    }
+}
+
+/// A [`Waker`] that calls `send`, ignoring a failure.
+///
+/// A read thread can finish after the event loop has exited, when sending to it
+/// fails. That is expected and harmless, so it is logged at `debug`, without
+/// the error (it can carry the event) or any clipboard text.
+pub fn waker_from_sender<E>(send: impl Fn() -> Result<(), E> + Send + Sync + 'static) -> Waker {
+    Box::new(move || {
+        if send().is_err() {
+            debug!("clipboard waker: the event loop has exited");
+        }
+    })
+}
+
+/// A [`Waker`] that posts [`UserEvent::ClipboardReadReady`] to the event loop.
+fn proxy_waker(proxy: EventLoopProxy<UserEvent>) -> Waker {
+    // The proxy is `Send` but not `Sync` on every platform, and the waker must
+    // be both. A poisoned lock still holds a usable proxy.
+    let proxy = Mutex::new(proxy);
+    waker_from_sender(move || {
+        proxy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .send_event(UserEvent::ClipboardReadReady)
+    })
+}
+
+/// Starts the Wayland guest on the display behind `display`.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn start_wayland_guest(
+    display: RawDisplayHandle,
+    waker: Waker,
+) -> Result<Clipboard, ClipboardError> {
+    let RawDisplayHandle::Wayland(handle) = display else {
+        return Err(ClipboardError::Unavailable);
+    };
+    // SAFETY: `handle.display` is the live `wl_display` of a window the event
+    // loop just created, and the event loop owns that connection. The returned
+    // clipboard goes straight into a `ClipboardHost`, which never drops it
+    // implicitly (it holds it in `ManuallyDrop`) and drops it only in
+    // `ClipboardHost::release`, called from `exiting`. winit's `run_app` drops
+    // the event loop, which disconnects the display, only after `exiting` has
+    // returned, so the display outlives the clipboard on every path.
+    unsafe { Clipboard::wayland_guest(handle.display, waker) }
+}
+
+/// Platforms without Wayland have no guest to start.
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn start_wayland_guest(
+    _display: RawDisplayHandle,
+    _waker: Waker,
+) -> Result<Clipboard, ClipboardError> {
+    Err(ClipboardError::Unsupported)
+}
+
+/// What [`write_copies`] needs from a clipboard, so the routing can be tested
+/// without a real one.
+trait CopySink {
+    fn supports(&self, kind: SelectionKind) -> bool;
+    fn set_text(&mut self, kind: SelectionKind, text: String) -> Result<(), ClipboardError>;
+}
+
+impl CopySink for Clipboard {
+    fn supports(&self, kind: SelectionKind) -> bool {
+        Self::supports(self, kind)
+    }
+
+    fn set_text(&mut self, kind: SelectionKind, text: String) -> Result<(), ClipboardError> {
+        Self::set_text(self, kind, text)
+    }
+}
+
+/// Writes each of `copies` to `sink`, in order.
+///
+/// A selection the platform does not have (PRIMARY on macOS and Windows) is
+/// skipped quietly: egui emits a PRIMARY write for every settled text-field
+/// selection and its absence is not a failure. A failed write is logged at
+/// `debug` with the error kind only, never the text.
+fn write_copies(sink: &mut impl CopySink, copies: Vec<(SelectionKind, String)>) {
+    for (kind, text) in copies {
+        if !sink.supports(kind) {
+            debug!(?kind, "selection not available here, copy skipped");
+            continue;
+        }
+        if let Err(error) = sink.set_text(kind, text) {
+            debug!(?kind, %error, "clipboard copy failed");
+        }
+    }
+}
+
+/// What the read bookkeeping needs from a clipboard, so it can be tested
+/// without a real one.
+pub trait ReadBackend {
+    fn dispatch(&mut self);
+    fn request_text(&mut self, kind: SelectionKind, token: ReadToken);
+    fn take_completed(&mut self) -> Vec<CompletedRead>;
+}
+
+impl ReadBackend for Clipboard {
+    fn dispatch(&mut self) {
+        Self::dispatch(self);
+    }
+
+    fn request_text(&mut self, kind: SelectionKind, token: ReadToken) {
+        Self::request_text(self, kind, token);
+    }
+
+    fn take_completed(&mut self) -> Vec<CompletedRead> {
+        Self::take_completed(self)
+    }
+}
+
+/// Where a requester starts a clipboard read and later collects its answer.
+///
+/// Every request gets a token that no other request of the process shares, and
+/// every request is answered exactly once, even when the clipboard cannot
+/// serve it. A requester keeps its own record of the tokens it is waiting for
+/// and takes only those from [`Self::take_reads_where`]; reads nobody takes
+/// stay held.
+pub trait ReadSource {
+    /// Starts a read of `kind` and returns the token its answer will carry.
+    ///
+    /// The backend is dispatched first. A backend that can answer at once
+    /// (arboard, or a Wayland selection this process owns) has answered by the
+    /// time this returns, so the caller can collect it without waiting for a
+    /// wake.
+    fn request_text(&mut self, kind: SelectionKind) -> ReadToken;
+
+    /// Removes and returns the held reads for which `wanted` is true, in the
+    /// order they completed. Allocates nothing when no read is held.
+    fn take_reads_where(
+        &mut self,
+        wanted: impl FnMut(&CompletedRead) -> bool,
+    ) -> Vec<CompletedRead>;
+}
+
+/// Token allocation and the completed reads waiting for their requesters.
+pub struct Reads {
+    /// The next token to hand out. Only ever grows, so a token is never
+    /// reused while its requester can still be waiting.
+    next_token: u64,
+    /// Reads that completed and have not been taken.
+    completed: Vec<CompletedRead>,
+}
+
+impl Reads {
+    pub(crate) const fn new() -> Self {
+        Self {
+            next_token: 0,
+            completed: Vec::new(),
+        }
+    }
+
+    /// Starts a read on `backend`, or answers it as unavailable when there is
+    /// none (before the first window, after release), and returns its token.
+    pub(crate) fn request(
+        &mut self,
+        backend: Option<&mut impl ReadBackend>,
+        kind: SelectionKind,
+    ) -> ReadToken {
+        let token = ReadToken(self.next_token);
+        self.next_token = self.next_token.wrapping_add(1);
+        if let Some(backend) = backend {
+            backend.dispatch();
+            backend.request_text(kind, token);
+            // A backend that answered inside `request_text` has queued its
+            // answer and woken the loop, but the wake is only delivered on a
+            // later turn. Taking the answer now lets the requester serve it
+            // in this one.
+            self.completed.extend(backend.take_completed());
+        } else {
+            self.completed.push(CompletedRead {
+                token,
+                kind,
+                outcome: ReadOutcome::Failed(ClipboardError::Unavailable),
+            });
+        }
+        token
+    }
+
+    /// Dispatches `backend`, then holds every read it has completed. Returns
+    /// how many reads are held.
+    pub(crate) fn pump(&mut self, backend: Option<&mut impl ReadBackend>) -> usize {
+        if let Some(backend) = backend {
+            backend.dispatch();
+            self.completed.extend(backend.take_completed());
+        }
+        self.completed.len()
+    }
+
+    /// Forgets the held reads. The token counter keeps counting, so a token
+    /// from before is never handed out again.
+    pub(crate) fn discard_held(&mut self) {
+        self.completed.clear();
+    }
+
+    pub(crate) fn take_where(
+        &mut self,
+        mut wanted: impl FnMut(&CompletedRead) -> bool,
+    ) -> Vec<CompletedRead> {
+        self.completed.extract_if(.., |read| wanted(read)).collect()
+    }
+}
+
+/// Where the clipboard is in its life.
+enum HostState {
+    /// No window has existed yet.
+    NotStarted,
+    /// Built and in use. Held in `ManuallyDrop` so that the only way to drop
+    /// it is [`ClipboardHost::release`], which runs while the display is still
+    /// connected. A host dropped any other way (an error, a panic unwinding
+    /// out of `run_app`) leaks the clipboard instead of dropping it after the
+    /// event loop has disconnected the display.
+    Running(ManuallyDrop<Clipboard>),
+    /// Dropped at loop exit; never started again.
+    Released,
+}
+
+/// Owner of the process's clipboard, held by the event loop's handler.
+pub struct ClipboardHost {
+    state: HostState,
+    reads: Reads,
+}
+
+impl ClipboardHost {
+    pub(crate) const fn new() -> Self {
+        Self {
+            state: HostState::NotStarted,
+            reads: Reads::new(),
+        }
+    }
+
+    /// Builds the clipboard on the first call, from `window`'s display, and
+    /// does nothing on later ones.
+    ///
+    /// Call it right after the first window is created and before it is
+    /// mapped: some compositors send no selection to a data device that is
+    /// bound later. The choice is logged once, with no payload.
+    pub(crate) fn ensure_started(&mut self, window: &Window, proxy: &EventLoopProxy<UserEvent>) {
+        if !matches!(self.state, HostState::NotStarted) {
+            return;
+        }
+        let raw = window
+            .display_handle()
+            .map(|handle| handle.as_raw())
+            .map_err(|error| debug!(%error, "window has no display handle"))
+            .ok();
+        let kind = raw.map_or(DisplayKind::Other, DisplayKind::of);
+        let choice = choose_backend(kind, || {
+            raw.map_or_else(
+                || Err(ClipboardError::Unavailable),
+                |raw| start_wayland_guest(raw, proxy_waker(proxy.clone())),
+            )
+        });
+        let clipboard = match choice {
+            BackendChoice::Guest(clipboard) => clipboard,
+            BackendChoice::Arboard(_) => Clipboard::arboard(proxy_waker(proxy.clone())),
+        };
+        info!(backend = ?clipboard.backend(), "clipboard backend chosen");
+        self.state = HostState::Running(ManuallyDrop::new(clipboard));
+    }
+
+    /// The backend in use, or `None` before the first window.
+    pub(crate) fn backend(&self) -> Option<BackendKind> {
+        match &self.state {
+            HostState::Running(clipboard) => Some(clipboard.backend()),
+            HostState::NotStarted | HostState::Released => None,
+        }
+    }
+
+    /// Runs the backend's main-thread pump. Never blocks.
+    pub(crate) fn dispatch(&mut self) {
+        if let HostState::Running(clipboard) = &mut self.state {
+            clipboard.dispatch();
+        }
+    }
+
+    /// Writes the copies egui asked for this frame, in order.
+    ///
+    /// The backend is dispatched first, so a Wayland guest has seen the latest
+    /// input serial before it is asked to take the selection. Before the first
+    /// window and after release there is no clipboard and the copies are
+    /// dropped.
+    pub(crate) fn write_copies(&mut self, copies: Vec<(SelectionKind, String)>) {
+        if copies.is_empty() {
+            return;
+        }
+        if let HostState::Running(clipboard) = &mut self.state {
+            clipboard.dispatch();
+            write_copies(&mut **clipboard, copies);
+        } else {
+            debug!("no clipboard is running, copies dropped");
+        }
+    }
+
+    /// Dispatches, then moves every completed read into the held queue.
+    /// Returns how many reads are held.
+    pub(crate) fn pump(&mut self) -> usize {
+        self.reads.pump(running(&mut self.state))
+    }
+
+    /// Drops the clipboard. Called from `exiting`, before any window and
+    /// before winit drops the event loop and with it the display.
+    pub(crate) fn release(&mut self) {
+        if let HostState::Running(clipboard) =
+            std::mem::replace(&mut self.state, HostState::Released)
+        {
+            drop(ManuallyDrop::into_inner(clipboard));
+        }
+        self.reads.discard_held();
+    }
+}
+
+impl ReadSource for ClipboardHost {
+    fn request_text(&mut self, kind: SelectionKind) -> ReadToken {
+        self.reads.request(running(&mut self.state), kind)
+    }
+
+    fn take_reads_where(
+        &mut self,
+        wanted: impl FnMut(&CompletedRead) -> bool,
+    ) -> Vec<CompletedRead> {
+        self.reads.take_where(wanted)
+    }
+}
+
+/// The running clipboard, if there is one.
+fn running(state: &mut HostState) -> Option<&mut Clipboard> {
+    match state {
+        HostState::Running(clipboard) => Some(&mut **clipboard),
+        HostState::NotStarted | HostState::Released => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ptr::NonNull;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use raw_window_handle::{WaylandDisplayHandle, XlibDisplayHandle};
+
+    use super::*;
+
+    fn now_and_deadline() -> (Instant, Instant) {
+        let now = Instant::now();
+        (now, now + Duration::from_millis(250))
+    }
+
+    #[test]
+    fn a_deadline_wins_for_both_backends() {
+        let (now, deadline) = now_and_deadline();
+        for backend in [BackendKind::WaylandGuest, BackendKind::Arboard] {
+            assert_eq!(
+                idle_control_flow(backend, Some(deadline), now),
+                ControlFlow::WaitUntil(deadline),
+                "{backend:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_wayland_guest_never_idles_without_a_deadline() {
+        let now = Instant::now();
+        assert_eq!(
+            idle_control_flow(BackendKind::WaylandGuest, None, now),
+            ControlFlow::WaitUntil(now + FAR_WAKE)
+        );
+    }
+
+    #[test]
+    fn arboard_idles_on_wait() {
+        assert_eq!(
+            idle_control_flow(BackendKind::Arboard, None, Instant::now()),
+            ControlFlow::Wait
+        );
+    }
+
+    #[test]
+    fn display_kind_follows_the_raw_handle() {
+        let wayland = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(NonNull::dangling()));
+        let xlib = RawDisplayHandle::Xlib(XlibDisplayHandle::new(None, 0));
+        assert_eq!(DisplayKind::of(wayland), DisplayKind::Wayland);
+        assert_eq!(DisplayKind::of(xlib), DisplayKind::Other);
+    }
+
+    #[test]
+    fn a_working_guest_is_chosen_on_wayland() {
+        let choice = choose_backend(DisplayKind::Wayland, || Ok::<_, ClipboardError>(7_u8));
+        assert_eq!(choice, BackendChoice::Guest(7));
+    }
+
+    #[test]
+    fn a_failed_guest_falls_back_to_arboard() {
+        let choice: BackendChoice<u8> =
+            choose_backend(DisplayKind::Wayland, || Err(ClipboardError::Unavailable));
+        assert_eq!(choice, BackendChoice::Arboard(ArboardReason::GuestFailed));
+    }
+
+    #[test]
+    fn the_guest_is_not_tried_off_wayland() {
+        let tried = AtomicUsize::new(0);
+        let choice: BackendChoice<u8> = choose_backend(DisplayKind::Other, || {
+            tried.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, ClipboardError>(1)
+        });
+        assert_eq!(choice, BackendChoice::Arboard(ArboardReason::NotWayland));
+        assert_eq!(tried.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_guest_is_tried_once() {
+        let tried = AtomicUsize::new(0);
+        let _: BackendChoice<u8> = choose_backend(DisplayKind::Wayland, || {
+            tried.fetch_add(1, Ordering::SeqCst);
+            Err(ClipboardError::Unavailable)
+        });
+        assert_eq!(tried.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_waker_sends_once_per_call() {
+        let sent = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&sent);
+        let waker = waker_from_sender(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok::<(), ()>(())
+        });
+        waker();
+        waker();
+        assert_eq!(sent.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn the_waker_ignores_a_closed_event_loop() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&attempts);
+        let waker = waker_from_sender(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Err::<(), &str>("the loop has exited")
+        });
+        // Neither call may panic or propagate; the wake is simply lost.
+        waker();
+        waker();
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_host_before_its_first_window_has_no_backend_and_does_nothing() {
+        let mut host = ClipboardHost::new();
+        assert_eq!(host.backend(), None);
+        host.dispatch();
+        assert_eq!(host.pump(), 0);
+    }
+
+    #[test]
+    fn a_released_host_stays_released() {
+        let mut host = ClipboardHost::new();
+        host.release();
+        assert_eq!(host.backend(), None);
+        assert_eq!(host.pump(), 0);
+        assert!(matches!(host.state, HostState::Released));
+    }
+
+    /// A sink that records what it was given; `fail` makes every write error
+    /// and `primary` says whether PRIMARY exists.
+    struct RecordingSink {
+        primary: bool,
+        result: Result<(), ClipboardError>,
+        written: Vec<(SelectionKind, String)>,
+    }
+
+    impl RecordingSink {
+        fn new(primary: bool, result: Result<(), ClipboardError>) -> Self {
+            Self {
+                primary,
+                result,
+                written: Vec::new(),
+            }
+        }
+    }
+
+    impl CopySink for RecordingSink {
+        fn supports(&self, kind: SelectionKind) -> bool {
+            kind == SelectionKind::Clipboard || self.primary
+        }
+
+        fn set_text(&mut self, kind: SelectionKind, text: String) -> Result<(), ClipboardError> {
+            self.written.push((kind, text));
+            self.result
+        }
+    }
+
+    fn two_copies() -> Vec<(SelectionKind, String)> {
+        vec![
+            (SelectionKind::Clipboard, "c".to_owned()),
+            (SelectionKind::Primary, "p".to_owned()),
+        ]
+    }
+
+    #[test]
+    fn copies_are_written_in_order_to_their_selections() {
+        let mut sink = RecordingSink::new(true, Ok(()));
+        write_copies(&mut sink, two_copies());
+        assert_eq!(sink.written, two_copies());
+    }
+
+    #[test]
+    fn primary_is_skipped_where_it_does_not_exist() {
+        let mut sink = RecordingSink::new(false, Ok(()));
+        write_copies(&mut sink, two_copies());
+        assert_eq!(
+            sink.written,
+            [(SelectionKind::Clipboard, "c".to_owned())],
+            "the CLIPBOARD write must still happen"
+        );
+    }
+
+    #[test]
+    fn a_failed_write_does_not_stop_the_ones_after_it() {
+        let mut sink = RecordingSink::new(true, Err(ClipboardError::Unavailable));
+        write_copies(&mut sink, two_copies());
+        assert_eq!(sink.written.len(), 2);
+    }
+
+    #[test]
+    fn a_host_with_no_clipboard_drops_copies_quietly() {
+        let mut host = ClipboardHost::new();
+        host.write_copies(two_copies());
+        host.release();
+        host.write_copies(two_copies());
+        assert_eq!(host.backend(), None);
+    }
+
+    /// A backend that records its calls and completes the reads in `done`.
+    #[derive(Default)]
+    struct ScriptedBackend {
+        calls: Vec<&'static str>,
+        /// Answers each request as it is made.
+        answer: Option<ReadOutcome>,
+        done: Vec<CompletedRead>,
+    }
+
+    impl ReadBackend for ScriptedBackend {
+        fn dispatch(&mut self) {
+            self.calls.push("dispatch");
+        }
+
+        fn request_text(&mut self, kind: SelectionKind, token: ReadToken) {
+            self.calls.push("request");
+            if let Some(outcome) = self.answer.clone() {
+                self.done.push(CompletedRead {
+                    token,
+                    kind,
+                    outcome,
+                });
+            }
+        }
+
+        fn take_completed(&mut self) -> Vec<CompletedRead> {
+            self.calls.push("take");
+            std::mem::take(&mut self.done)
+        }
+    }
+
+    #[test]
+    fn tokens_are_distinct_and_only_grow() {
+        let mut reads = Reads::new();
+        let mut backend = ScriptedBackend::default();
+        let first = reads.request(Some(&mut backend), SelectionKind::Clipboard);
+        let second = reads.request(Some(&mut backend), SelectionKind::Primary);
+        let third = reads.request(None::<&mut ScriptedBackend>, SelectionKind::Clipboard);
+        assert_eq!(
+            [first, second, third],
+            [ReadToken(0), ReadToken(1), ReadToken(2)]
+        );
+    }
+
+    #[test]
+    fn a_request_dispatches_before_it_asks_and_collects_after() {
+        let mut reads = Reads::new();
+        let mut backend = ScriptedBackend::default();
+        reads.request(Some(&mut backend), SelectionKind::Clipboard);
+        assert_eq!(backend.calls, ["dispatch", "request", "take"]);
+    }
+
+    #[test]
+    fn an_answer_given_inside_the_request_is_held_at_once() {
+        let mut reads = Reads::new();
+        let mut backend = ScriptedBackend {
+            answer: Some(ReadOutcome::Text("now".to_owned())),
+            ..ScriptedBackend::default()
+        };
+        let token = reads.request(Some(&mut backend), SelectionKind::Clipboard);
+        // No `pump`: the answer must already be held.
+        let reads_out = reads.take_where(|read| read.token == token);
+        assert_eq!(reads_out.len(), 1);
+        assert_eq!(reads_out[0].outcome, ReadOutcome::Text("now".to_owned()));
+        assert_eq!(reads.take_where(|_| true), Vec::new());
+    }
+
+    #[test]
+    fn a_request_with_no_backend_is_answered_as_unavailable() {
+        let mut reads = Reads::new();
+        let token = reads.request(None::<&mut ScriptedBackend>, SelectionKind::Clipboard);
+        let reads_out = reads.take_where(|_| true);
+        assert_eq!(
+            reads_out,
+            [CompletedRead {
+                token,
+                kind: SelectionKind::Clipboard,
+                outcome: ReadOutcome::Failed(ClipboardError::Unavailable),
+            }]
+        );
+    }
+
+    #[test]
+    fn pump_holds_reads_the_backend_completed_later() {
+        let mut reads = Reads::new();
+        let mut backend = ScriptedBackend::default();
+        let token = reads.request(Some(&mut backend), SelectionKind::Clipboard);
+        assert_eq!(reads.pump(Some(&mut backend)), 0);
+        backend.done.push(CompletedRead {
+            token,
+            kind: SelectionKind::Clipboard,
+            outcome: ReadOutcome::Empty,
+        });
+        assert_eq!(reads.pump(Some(&mut backend)), 1);
+        assert_eq!(reads.take_where(|_| true).len(), 1);
+    }
+
+    #[test]
+    fn take_where_leaves_the_reads_it_was_not_asked_for() {
+        let mut reads = Reads::new();
+        let mut backend = ScriptedBackend {
+            answer: Some(ReadOutcome::Empty),
+            ..ScriptedBackend::default()
+        };
+        let first = reads.request(Some(&mut backend), SelectionKind::Clipboard);
+        let second = reads.request(Some(&mut backend), SelectionKind::Clipboard);
+        let reads_out = reads.take_where(|read| read.token == second);
+        assert_eq!(reads_out.len(), 1);
+        assert_eq!(reads_out[0].token, second);
+        let rest = reads.take_where(|_| true);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].token, first);
+    }
+
+    #[test]
+    fn a_host_with_no_clipboard_answers_a_request_as_unavailable() {
+        let mut host = ClipboardHost::new();
+        let token = host.request_text(SelectionKind::Clipboard);
+        let reads_out = host.take_reads_where(|read| read.token == token);
+        assert_eq!(reads_out.len(), 1);
+        assert_eq!(
+            reads_out[0].outcome,
+            ReadOutcome::Failed(ClipboardError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn release_drops_held_reads_but_keeps_counting_tokens() {
+        let mut host = ClipboardHost::new();
+        let before = host.request_text(SelectionKind::Clipboard);
+        host.release();
+        assert_eq!(host.take_reads_where(|_| true), Vec::new());
+        let after = host.request_text(SelectionKind::Clipboard);
+        assert_ne!(before, after);
+    }
+}

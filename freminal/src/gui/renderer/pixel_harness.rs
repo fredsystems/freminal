@@ -150,7 +150,7 @@ fn setup_capture(
 ) -> Result<(HeadlessRenderer, OffscreenGl, u32, u32), PixelHarnessError> {
     // The driver touches no GL in `new`, so it can be asked for the
     // viewport size before a context exists to size the pbuffer to match.
-    let mut driver = HeadlessRenderer::new()?;
+    let mut driver = HeadlessRenderer::for_harness()?;
     let (vp_w, vp_h) = driver.viewport_px(frame);
     let (width, height) = match (u32::try_from(vp_w), u32::try_from(vp_h)) {
         (Ok(w), Ok(h)) if w > 0 && h > 0 => (w, h),
@@ -448,7 +448,7 @@ pub fn capture_side_by_side(
     left: &SyntheticFrame,
     right: &SyntheticFrame,
 ) -> Result<PixelFrame, PixelHarnessError> {
-    let mut driver = HeadlessRenderer::new()?;
+    let mut driver = HeadlessRenderer::for_harness()?;
     let (pane_w, pane_h) = driver.viewport_px(left);
     if driver.viewport_px(right) != (pane_w, pane_h) {
         let (rw, rh) = driver.viewport_px(right);

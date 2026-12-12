@@ -529,6 +529,11 @@ class CaptureFrameTimesTests(unittest.TestCase):
             f"freminal_frame_times_instrumentation=present in {self.instrumented}", self.header()
         )
 
+    def test_a_terminal_subset_does_not_affect_the_freminal_only_pass(self) -> None:
+        result = self.capture("--frame-times", PARITY_TERMINALS="wezterm")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(len(self.calls("frametimes")), 1)
+
     def test_a_binary_without_the_instrumentation_is_refused_before_any_window(self) -> None:
         result = self.capture("--frame-times", FREMINAL_BIN=str(self.plain))
         self.assertNotEqual(result.returncode, 0)

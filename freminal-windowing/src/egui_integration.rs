@@ -11,6 +11,7 @@ use std::time::Instant;
 use conv2::ConvUtil;
 #[cfg(feature = "frame-profiling")]
 use conv2::ValueInto;
+use freminal_clipboard::SelectionKind;
 use winit::window::Window;
 
 use crate::error::Error;
@@ -30,6 +31,7 @@ use crate::gpu_profiling::{
 use crate::key_record::{KeyRecord, KeyRecordBatch, KeyRecorder};
 use crate::modifier_tracker::ModifierTracker;
 use crate::monitor_size::{MonitorRefresh, MonitorSize, RefreshCause};
+use crate::paste::FocusedWidget;
 
 /// Output from a single egui frame.
 pub struct FrameOutput {
@@ -45,6 +47,45 @@ pub struct FrameOutput {
     /// events the app already classified as needing no frame. See the
     /// override at the `RedrawRequested` arm in `event_loop.rs`.
     pub app_requested_delay: Option<std::time::Duration>,
+    /// Text egui asked to put on a system selection this frame, in the order
+    /// it asked.
+    ///
+    /// egui-winit's clipboard is switched off, so these are taken out of the
+    /// platform output before it reaches egui-winit and handed to the caller,
+    /// which owns the clipboard (see [`route_clipboard_commands`]).
+    pub copies: Vec<(SelectionKind, String)>,
+}
+
+/// Takes every command that writes a system selection out of `commands` and
+/// returns the writes, in order.
+///
+/// `CopyText` goes to the CLIPBOARD and `TextSelectionSettled` (a finished
+/// text-field selection) to PRIMARY. `CopyImage` is dropped: freminal never
+/// emits one and no backend here can serve it. Everything else (`OpenUrl`)
+/// stays in `commands`, in its original order, for egui-winit.
+///
+/// This is the one place that decides which commands the clipboard owns. It
+/// runs on the platform output before egui-winit sees it, because egui-winit's
+/// clipboard is an in-memory stub that would swallow these writes.
+pub fn route_clipboard_commands(
+    commands: &mut Vec<egui::OutputCommand>,
+) -> Vec<(SelectionKind, String)> {
+    let mut routed = Vec::new();
+    let mut kept = Vec::with_capacity(commands.len());
+    for command in commands.drain(..) {
+        match command {
+            egui::OutputCommand::CopyText(text) => routed.push((SelectionKind::Clipboard, text)),
+            egui::OutputCommand::TextSelectionSettled(text) => {
+                routed.push((SelectionKind::Primary, text));
+            }
+            egui::OutputCommand::CopyImage(_) => {
+                tracing::debug!("dropping an image copy: the clipboard carries text only");
+            }
+            other @ egui::OutputCommand::OpenUrl(_) => kept.push(other),
+        }
+    }
+    *commands = kept;
+    routed
 }
 
 /// The input taken for one frame, together with the key records that index
@@ -466,22 +507,17 @@ fn with_clipboard_shortcuts_off<S: ClipboardShortcutSwitch, T>(
     result
 }
 
-/// Append the clipboard `paste` (if any) after the events egui-winit produced
-/// for a forwarded key, then record the key with a record claiming every event
-/// from `before` to the end of `events`.
+/// Record a forwarded key with a record claiming every event egui-winit
+/// produced for it: from `before` to the end of `events`.
 ///
-/// The paste is appended, never inserted, so the indices of events already
-/// queued stay valid, and it lands inside the tail the record claims.
-fn append_paste_and_record_key(
+/// Nothing is added to `events`, so the indices of events already queued stay
+/// valid.
+fn record_forwarded_key(
     recorder: &mut KeyRecorder,
     draft: KeyRecord,
-    events: &mut Vec<egui::Event>,
+    events: &[egui::Event],
     before: usize,
-    paste: Option<String>,
 ) {
-    if let Some(text) = paste {
-        events.push(egui::Event::Paste(text));
-    }
     let tail = events.get(before..).unwrap_or_default();
     recorder.record_key(draft, tail, before);
 }
@@ -523,49 +559,15 @@ fn seed_initial_focus(raw_input: &mut egui::RawInput, focus: InitialWindowFocus)
     raw_input.focused = focus == InitialWindowFocus::Focused;
 }
 
-/// The display target `egui_winit::State::new` gets for `window`.
-///
-/// egui-winit starts one smithay-clipboard worker per window when the target is
-/// a Wayland handle. Where the compositor offers data-control, the target hides
-/// the handle so no worker starts and arboard serves the clipboard instead.
-#[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
-fn clipboard_display_target(
-    window: &Window,
-) -> crate::clipboard_backend::ClipboardDisplayTarget<'_> {
-    crate::clipboard_backend::ClipboardDisplayTarget::new(
-        crate::clipboard_backend::process_backend(window),
-        window,
-    )
-}
-
-/// Targets without smithay-clipboard hand egui-winit the window itself.
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-)))]
-const fn clipboard_display_target(window: &Window) -> &Window {
-    window
-}
-
 impl EguiState {
     /// Create egui state for a window.
     pub(crate) fn new(window: &Window, gl_state: &GlState) -> Result<Self, Error> {
         let ctx = egui::Context::default();
 
-        let clipboard_target = clipboard_display_target(window);
         let mut winit_state = egui_winit::State::new(
             ctx.clone(),
             egui::ViewportId::ROOT,
-            &clipboard_target,
+            window,
             // Scale factor is inherently a float; `approx_as` is the lossy but
             // well-defined conversion. `1.0` fallback matches the default DPI.
             Some(window.scale_factor().approx_as::<f32>().unwrap_or(1.0)),
@@ -791,8 +793,11 @@ impl EguiState {
             );
         }
 
+        // Taken before egui-winit sees the output: its clipboard is a stub.
+        let mut platform_output = paint_output.platform_output;
+        let copies = route_clipboard_commands(&mut platform_output.commands);
         self.winit_state
-            .handle_platform_output(window, paint_output.platform_output);
+            .handle_platform_output(window, platform_output);
 
         #[cfg(feature = "frame-profiling")]
         let swap_start = std::time::Instant::now();
@@ -1056,6 +1061,7 @@ impl EguiState {
             commands,
             repaint_delay,
             app_requested_delay: paint_output.terminal_requested_delay,
+            copies,
         }
     }
 
@@ -1067,29 +1073,25 @@ impl EguiState {
         window: &Window,
         event: &winit::event::WindowEvent,
     ) -> egui_winit::EventResponse {
-        self.forward_event(window, event, ClipboardShortcuts::Unchanged, None)
+        self.forward_event(window, event, ClipboardShortcuts::Unchanged)
     }
 
-    /// Forward a lone paste-shortcut key press to egui-winit as a key, and
-    /// append the clipboard text as an `Event::Paste` the key's record claims.
+    /// Forward a lone paste-shortcut key press (Ctrl + V off macOS) to
+    /// egui-winit as an ordinary key.
     ///
     /// egui-winit's own clipboard shortcuts are switched off for this one
-    /// forward only, so the press reaches egui as an ordinary `Event::Key`
-    /// (and the terminal can send it to the application) rather than being
-    /// swallowed as a paste; they are restored before returning, so text fields
-    /// keep their clipboard shortcuts. `paste` is the clipboard text the
-    /// caller read, or `None` when there is nothing to paste (an auto-repeat,
-    /// an empty clipboard); then the result is a plain key and its record.
-    ///
-    /// The `Paste` is appended after the key, never inserted, and the record
-    /// covers both events.
+    /// forward only, so the press reaches egui as an `Event::Key` (and the
+    /// terminal can send it to the application) rather than being swallowed as
+    /// a paste; they are restored before returning, so Copy and Cut keep
+    /// working for every other key. No paste is added: a focused text field
+    /// never gets here, because [`crate::paste::paste_action`] takes the press
+    /// for it and requests the clipboard itself.
     pub(crate) fn forward_paste_shortcut(
         &mut self,
         window: &Window,
         event: &winit::event::WindowEvent,
-        paste: Option<String>,
     ) -> egui_winit::EventResponse {
-        self.forward_event(window, event, ClipboardShortcuts::OffForThisEvent, paste)
+        self.forward_event(window, event, ClipboardShortcuts::OffForThisEvent)
     }
 
     /// The shared body of [`Self::on_window_event`] and
@@ -1099,7 +1101,6 @@ impl EguiState {
         window: &Window,
         event: &winit::event::WindowEvent,
         shortcuts: ClipboardShortcuts,
-        paste: Option<String>,
     ) -> egui_winit::EventResponse {
         // Mirror the modifier state before handing the event to egui-winit.
         //
@@ -1127,8 +1128,8 @@ impl EguiState {
         let before = self.winit_state.egui_input().events.len();
         // The `egui_winit::State::on_window_event` calls below need a live
         // `Window` and are not covered by unit tests; the shortcut
-        // suspension around the second one and the paste/record step after
-        // them are the extracted functions that are.
+        // suspension around the second one and the record step after them are
+        // the extracted functions that are.
         let response = match shortcuts {
             ClipboardShortcuts::Unchanged => self.winit_state.on_window_event(window, event),
             ClipboardShortcuts::OffForThisEvent => {
@@ -1137,12 +1138,11 @@ impl EguiState {
                 })
             }
         };
-        append_paste_and_record_key(
+        record_forwarded_key(
             &mut self.key_recorder,
             draft,
-            &mut self.winit_state.egui_input_mut().events,
+            &self.winit_state.egui_input().events,
             before,
-            paste,
         );
         response
     }
@@ -1175,9 +1175,17 @@ impl EguiState {
             .push(egui::Event::Paste(text));
     }
 
-    /// Read clipboard text via this window's egui-winit clipboard.
-    pub(crate) fn clipboard_text(&mut self) -> Option<String> {
-        self.winit_state.clipboard_text()
+    /// What kind of widget has egui keyboard focus.
+    ///
+    /// Reflects the last completed pass, so it can be one frame stale; a paste
+    /// shortcut pressed in the same frame as a focus change goes to whichever
+    /// widget had focus before it.
+    pub(crate) fn focused_widget(&self) -> FocusedWidget {
+        if self.ctx.text_edit_focused() {
+            FocusedWidget::TextField
+        } else {
+            FocusedWidget::Other
+        }
     }
 
     /// Read the current egui modifier state.
@@ -1435,9 +1443,11 @@ mod tests {
     use egui::epaint::Primitive;
     use egui::{Color32, Rect, pos2, vec2};
 
+    use freminal_clipboard::SelectionKind;
+
     use super::{
-        ClipboardShortcutSwitch, InitialWindowFocus, append_paste_and_record_key,
-        seed_initial_focus, with_clipboard_shortcuts_off,
+        ClipboardShortcutSwitch, InitialWindowFocus, record_forwarded_key,
+        route_clipboard_commands, seed_initial_focus, with_clipboard_shortcuts_off,
     };
     use crate::key_record::{
         ClipboardEvent, EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRecorder, KeyRepeat,
@@ -1445,6 +1455,97 @@ mod tests {
     };
     use crate::modifier_tracker::SideModifiers;
     use winit::keyboard::{Key, KeyCode, KeyLocation, PhysicalKey, SmolStr};
+
+    fn no_commands() -> Vec<egui::OutputCommand> {
+        Vec::new()
+    }
+
+    fn no_writes() -> Vec<(SelectionKind, String)> {
+        Vec::new()
+    }
+
+    fn copy(text: &str) -> egui::OutputCommand {
+        egui::OutputCommand::CopyText(text.to_owned())
+    }
+
+    fn settled(text: &str) -> egui::OutputCommand {
+        egui::OutputCommand::TextSelectionSettled(text.to_owned())
+    }
+
+    fn open(url: &str) -> egui::OutputCommand {
+        egui::OutputCommand::OpenUrl(egui::OpenUrl::same_tab(url))
+    }
+
+    fn image() -> egui::OutputCommand {
+        egui::OutputCommand::CopyImage(egui::ColorImage::filled([1, 1], Color32::BLACK))
+    }
+
+    #[test]
+    fn copy_text_goes_to_the_clipboard_and_leaves_nothing_behind() {
+        let mut commands = vec![copy("hello")];
+        let routed = route_clipboard_commands(&mut commands);
+        assert_eq!(routed, [(SelectionKind::Clipboard, "hello".to_owned())]);
+        assert_eq!(commands, no_commands());
+    }
+
+    #[test]
+    fn a_settled_selection_goes_to_primary() {
+        let mut commands = vec![settled("picked")];
+        let routed = route_clipboard_commands(&mut commands);
+        assert_eq!(routed, [(SelectionKind::Primary, "picked".to_owned())]);
+        assert_eq!(commands, no_commands());
+    }
+
+    #[test]
+    fn routed_writes_keep_the_order_egui_emitted_them_in() {
+        let mut commands = vec![settled("one"), copy("two"), copy("three"), settled("four")];
+        let routed = route_clipboard_commands(&mut commands);
+        assert_eq!(
+            routed,
+            [
+                (SelectionKind::Primary, "one".to_owned()),
+                (SelectionKind::Clipboard, "two".to_owned()),
+                (SelectionKind::Clipboard, "three".to_owned()),
+                (SelectionKind::Primary, "four".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn commands_that_are_not_clipboard_writes_survive_in_order() {
+        let mut commands = vec![
+            open("https://a.example"),
+            copy("x"),
+            open("https://b.example"),
+            settled("y"),
+            open("https://c.example"),
+        ];
+        let routed = route_clipboard_commands(&mut commands);
+        assert_eq!(routed.len(), 2);
+        assert_eq!(
+            commands,
+            [
+                open("https://a.example"),
+                open("https://b.example"),
+                open("https://c.example"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_image_copy_is_dropped_without_a_write() {
+        let mut commands = vec![image(), open("https://a.example"), image()];
+        let routed = route_clipboard_commands(&mut commands);
+        assert_eq!(routed, no_writes());
+        assert_eq!(commands, [open("https://a.example")]);
+    }
+
+    #[test]
+    fn no_commands_route_nothing() {
+        let mut commands = Vec::new();
+        assert_eq!(route_clipboard_commands(&mut commands), no_writes());
+        assert_eq!(commands, no_commands());
+    }
 
     #[test]
     fn seed_initial_focus_marks_focused_window_focused() {
@@ -1844,15 +1945,9 @@ mod tests {
     }
 
     /// Run the recorder step and return the one record it buffered.
-    fn recorded(events: &mut Vec<egui::Event>, before: usize, paste: Option<&str>) -> KeyRecord {
+    fn recorded(events: &[egui::Event], before: usize) -> KeyRecord {
         let mut recorder = KeyRecorder::default();
-        append_paste_and_record_key(
-            &mut recorder,
-            v_key_draft(),
-            events,
-            before,
-            paste.map(str::to_owned),
-        );
+        record_forwarded_key(&mut recorder, v_key_draft(), events, before);
         let mut records = Vec::new();
         recorder.take().deliver_once(|record| records.push(record));
         assert_eq!(records.len(), 1, "exactly one record per forwarded key");
@@ -1860,45 +1955,34 @@ mod tests {
     }
 
     #[test]
-    fn paste_is_appended_after_the_forwarded_key() {
+    fn the_record_claims_the_key_and_leaves_the_event_list_alone() {
         // Two unrelated events were already queued; egui-winit then appended
         // the key.
         let mut events = vec![egui::Event::PointerGone, egui::Event::PointerGone];
         let before = events.len();
         events.push(v_key_event());
 
-        let _ = recorded(&mut events, before, Some("clip"));
+        let record = recorded(&events, before);
 
-        assert_eq!(events.len(), 4);
-        assert!(matches!(events[2], egui::Event::Key { .. }));
-        assert_eq!(events[3], egui::Event::Paste("clip".to_owned()));
-    }
-
-    #[test]
-    fn record_claims_both_the_key_and_the_appended_paste() {
-        let mut events = vec![egui::Event::PointerGone, egui::Event::PointerGone];
-        let before = events.len();
-        events.push(v_key_event());
-
-        let record = recorded(&mut events, before, Some("clip"));
-
+        assert_eq!(events.len(), 3);
         assert_eq!(record.emitted.key, Some(EventIndex::new(2)));
-        assert_eq!(
-            record.emitted.clipboard,
-            Some((ClipboardEvent::Paste, EventIndex::new(3)))
-        );
+        assert_eq!(record.emitted.clipboard, None);
         assert_eq!(record.queued_at, EventIndex::new(2));
     }
 
     #[test]
-    fn no_paste_leaves_the_event_list_alone_and_records_only_the_key() {
-        let mut events = vec![v_key_event()];
+    fn the_record_claims_a_copy_egui_winit_produced_for_the_key() {
+        // A forward with the clipboard shortcuts on turns Ctrl+C into a Copy
+        // event; the record must claim it so the application can tell it
+        // came from the key.
+        let events = vec![egui::Event::Copy];
 
-        let record = recorded(&mut events, 0, None);
+        let record = recorded(&events, 0);
 
-        assert_eq!(events.len(), 1);
-        assert_eq!(record.emitted.key, Some(EventIndex::new(0)));
-        assert_eq!(record.emitted.clipboard, None);
+        assert_eq!(
+            record.emitted.clipboard,
+            Some((ClipboardEvent::Copy, EventIndex::new(0)))
+        );
     }
 
     #[test]
@@ -1908,7 +1992,7 @@ mod tests {
         let before = events.len();
         events.push(v_key_event());
 
-        let record = recorded(&mut events, before, None);
+        let record = recorded(&events, before);
 
         assert_eq!(record.emitted.key, Some(EventIndex::new(1)));
         assert_eq!(record.emitted.clipboard, None);

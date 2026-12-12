@@ -1,0 +1,592 @@
+//! Protocol state of the guest clipboard: the globals it bound, the
+//! per-seat objects it created, and the handlers that feed the focus and
+//! serial tracker.
+//!
+//! The structure follows smithay-clipboard's `state.rs` (MIT; see
+//! `ATTRIBUTIONS.md`), reduced to the parts this subsystem uses and rebuilt
+//! on its own event queue rather than a calloop loop.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use smithay_client_toolkit::data_device_manager::data_device::{DataDevice, DataDeviceHandler};
+use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
+use smithay_client_toolkit::data_device_manager::data_source::DataSourceHandler;
+use smithay_client_toolkit::data_device_manager::{DataDeviceManagerState, WritePipe};
+use smithay_client_toolkit::primary_selection::PrimarySelectionManagerState;
+use smithay_client_toolkit::primary_selection::device::{
+    PrimarySelectionDevice, PrimarySelectionDeviceHandler,
+};
+use smithay_client_toolkit::primary_selection::selection::PrimarySelectionSourceHandler;
+use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::seat::pointer::{
+    PointerData, PointerEvent, PointerEventKind, PointerHandler,
+};
+use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
+use smithay_client_toolkit::{
+    delegate_data_device, delegate_pointer, delegate_primary_selection, delegate_registry,
+    delegate_seat, registry_handlers,
+};
+use wayland_backend::client::ObjectId;
+use wayland_client::globals::GlobalList;
+use wayland_client::protocol::wl_data_device::WlDataDevice;
+use wayland_client::protocol::wl_data_device_manager::DndAction;
+use wayland_client::protocol::wl_data_source::WlDataSource;
+use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
+use wayland_client::protocol::wl_pointer::WlPointer;
+use wayland_client::protocol::wl_seat::WlSeat;
+use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1;
+use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
+
+use super::fallback::resolve_copy;
+use super::offer::CurrentOffer;
+use super::seat::SeatTracker;
+use super::source::{self, MAX_SEND_THREADS, OFFERED_MIME_TYPES, OwnedSelections, SourceObject};
+use crate::thread_slots::ThreadSlots;
+use crate::{ClipboardError, SelectionKind};
+
+/// The first protocol version of `wl_keyboard` and `wl_pointer` that has a
+/// `release` request.
+const RELEASE_SINCE_VERSION: u32 = 3;
+
+/// Identifies a seat by its protocol object id.
+///
+/// `ObjectId` itself cannot key a map (it carries an atomic liveness flag),
+/// and the numeric id is unique among the connection's live objects, which is
+/// all a seat table needs: a seat's entries are removed with the seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SeatKey(u32);
+
+impl SeatKey {
+    fn of(seat: &WlSeat) -> Self {
+        Self::from_id(&seat.id())
+    }
+
+    fn from_id(id: &ObjectId) -> Self {
+        Self(id.protocol_id())
+    }
+}
+
+/// The protocol objects this clipboard created for one seat. They are held so
+/// the compositor keeps delivering events to them; dropping one stops that.
+#[derive(Default)]
+struct SeatObjects {
+    keyboard: Option<WlKeyboard>,
+    pointer: Option<WlPointer>,
+    data_device: Option<DataDevice>,
+    primary_device: Option<PrimarySelectionDevice>,
+}
+
+impl SeatObjects {
+    /// Releases the keyboard, if one was bound, so the compositor can free it.
+    /// A keyboard older than the `release` request is only dropped.
+    fn release_keyboard(&mut self) {
+        if let Some(keyboard) = self.keyboard.take()
+            && keyboard.version() >= RELEASE_SINCE_VERSION
+        {
+            keyboard.release();
+        }
+    }
+
+    /// Releases the pointer, if one was bound; see [`Self::release_keyboard`].
+    fn release_pointer(&mut self) {
+        if let Some(pointer) = self.pointer.take()
+            && pointer.version() >= RELEASE_SINCE_VERSION
+        {
+            pointer.release();
+        }
+    }
+
+    /// Gives up every object of this seat that has a `release` request. The
+    /// data devices release themselves when dropped.
+    fn release_all(&mut self) {
+        self.release_keyboard();
+        self.release_pointer();
+        self.data_device = None;
+        self.primary_device = None;
+    }
+}
+
+/// Everything the guest queue's handlers read and write.
+pub struct GuestState {
+    registry_state: RegistryState,
+    seat_state: SeatState,
+    data_device_manager: DataDeviceManagerState,
+    /// `None` when the compositor offers no primary selection protocol.
+    primary_manager: Option<PrimarySelectionManagerState>,
+    seats: HashMap<SeatKey, SeatObjects>,
+    tracker: SeatTracker<SeatKey>,
+    /// The selections this clipboard currently owns, with their local copies.
+    owned: OwnedSelections<SourceObject>,
+    /// The send threads alive, against [`MAX_SEND_THREADS`].
+    send_slots: ThreadSlots,
+}
+
+impl GuestState {
+    /// Binds the globals the clipboard needs.
+    ///
+    /// # Errors
+    ///
+    /// [`ClipboardError::Unavailable`] when the compositor offers no
+    /// `wl_data_device_manager`: without it nothing can be copied or pasted.
+    pub fn new(
+        globals: &GlobalList,
+        queue_handle: &QueueHandle<Self>,
+    ) -> Result<Self, ClipboardError> {
+        let data_device_manager =
+            DataDeviceManagerState::bind(globals, queue_handle).map_err(|_| {
+                tracing::warn!("the compositor offers no data device manager");
+                ClipboardError::Unavailable
+            })?;
+        let primary_manager = PrimarySelectionManagerState::bind(globals, queue_handle).ok();
+        tracing::debug!(
+            primary_selection = primary_manager.is_some(),
+            "guest clipboard bound its globals"
+        );
+
+        let seat_state = SeatState::new(globals, queue_handle);
+        let mut seats = HashMap::new();
+        let mut tracker = SeatTracker::default();
+        // Seats that already exist are announced to the handlers only for
+        // their capabilities, so they are recorded here.
+        for seat in seat_state.seats() {
+            let key = SeatKey::of(&seat);
+            seats.insert(key, SeatObjects::default());
+            tracker.add_seat(key);
+        }
+        Ok(Self {
+            registry_state: RegistryState::new(globals),
+            seat_state,
+            data_device_manager,
+            primary_manager,
+            seats,
+            tracker,
+            owned: OwnedSelections::default(),
+            send_slots: ThreadSlots::new(MAX_SEND_THREADS),
+        })
+    }
+
+    /// Tears down what the guest created on the shared connection: the
+    /// keyboards and pointers are released, and the devices and the sources
+    /// it owns are destroyed. The caller flushes the connection afterwards so
+    /// the compositor sees the requests.
+    ///
+    /// This runs before the guest's queue is destroyed: a proxy is only
+    /// released properly while the connection and the queue are still there.
+    /// Calling it twice is harmless.
+    pub fn shutdown(&mut self) {
+        for objects in self.seats.values_mut() {
+            objects.release_all();
+        }
+        drop(self.owned.release(SelectionKind::Clipboard));
+        drop(self.owned.release(SelectionKind::Primary));
+    }
+
+    /// Whether the compositor offers the PRIMARY selection protocol.
+    pub const fn has_primary_selection(&self) -> bool {
+        self.primary_manager.is_some()
+    }
+
+    /// The seat and serial a copy would use now, or why there is none.
+    pub fn copy_authority(&self) -> Result<(SeatKey, u32), ClipboardError> {
+        self.tracker.copy_authority()
+    }
+
+    /// Takes ownership of the selection `kind` with `text`, announcing a new
+    /// source on the seat that last had input. The request is only queued;
+    /// the caller flushes the connection.
+    ///
+    /// # Errors
+    ///
+    /// [`ClipboardError::NoSerial`] without keyboard focus or an input serial
+    /// (the compositor would refuse the selection anyway),
+    /// [`ClipboardError::Unavailable`] when that seat has no data device for
+    /// `kind`, and [`ClipboardError::Unsupported`] for PRIMARY when the
+    /// compositor has no such protocol.
+    pub fn copy_text(
+        &mut self,
+        kind: SelectionKind,
+        text: Arc<str>,
+        queue_handle: &QueueHandle<Self>,
+    ) -> Result<(), ClipboardError> {
+        let (seat, serial) = self.copy_authority()?;
+        let objects = self.seats.get(&seat).ok_or(ClipboardError::Unavailable)?;
+        let source = match kind {
+            SelectionKind::Clipboard => {
+                let device = objects
+                    .data_device
+                    .as_ref()
+                    .ok_or(ClipboardError::Unavailable)?;
+                let source = self
+                    .data_device_manager
+                    .create_copy_paste_source(queue_handle, OFFERED_MIME_TYPES);
+                source.set_selection(device, serial);
+                SourceObject::Clipboard(source)
+            }
+            SelectionKind::Primary => {
+                let manager = self
+                    .primary_manager
+                    .as_ref()
+                    .ok_or(ClipboardError::Unsupported)?;
+                let device = objects
+                    .primary_device
+                    .as_ref()
+                    .ok_or(ClipboardError::Unavailable)?;
+                let source = manager.create_selection_source(queue_handle, OFFERED_MIME_TYPES);
+                source.set_selection(device, serial);
+                SourceObject::Primary(source)
+            }
+        };
+        // The displaced source is dropped (destroyed) here, after the new one
+        // was announced: destroying the live selection's source first would
+        // clear the selection for an instant.
+        drop(self.owned.replace(kind, source, text));
+        Ok(())
+    }
+}
+
+impl GuestState {
+    /// [`GuestState::copy_text`], and when it fails only for want of a serial
+    /// or focus, the copy `fallback` makes in its place. On a successful
+    /// fallback the guest gives up its own source and local copy for `kind`;
+    /// see [`resolve_copy`].
+    ///
+    /// # Errors
+    ///
+    /// The guest's error, unless it was [`ClipboardError::NoSerial`]; for that
+    /// one, the fallback's error.
+    pub fn copy_text_or(
+        &mut self,
+        kind: SelectionKind,
+        text: &Arc<str>,
+        queue_handle: &QueueHandle<Self>,
+        fallback: impl FnOnce(&str) -> Result<(), ClipboardError>,
+    ) -> Result<(), ClipboardError> {
+        let guest = self.copy_text(kind, Arc::clone(text), queue_handle);
+        resolve_copy(&mut self.owned, kind, guest, || fallback(text))
+    }
+
+    /// The text this process owns for `kind`, if any: the local copy that a
+    /// paste of our own selection is answered from.
+    pub fn own_text(&self, kind: SelectionKind) -> Option<Arc<str>> {
+        self.owned.own_text(kind)
+    }
+
+    /// The compositor's current offer for `kind`.
+    ///
+    /// The data devices track the offer themselves: it is the one the
+    /// compositor last announced as the selection, and stays until it is
+    /// replaced or cleared. The seat read is the one that last had input and
+    /// keyboard focus. With no such seat (the window is not focused) it is
+    /// the lowest-numbered seat that holds an offer, which is the only seat
+    /// on virtually every system. The compositor sends no selection to an
+    /// unfocused client, so that offer is the one from the last time the
+    /// keyboard was here and may be out of date.
+    pub fn current_offer(&self, kind: SelectionKind) -> Option<CurrentOffer> {
+        let offer_of = |seat: &SeatKey| -> Option<CurrentOffer> {
+            let objects = self.seats.get(seat)?;
+            match kind {
+                SelectionKind::Clipboard => objects
+                    .data_device
+                    .as_ref()?
+                    .data()
+                    .selection_offer()
+                    .map(CurrentOffer::Clipboard),
+                SelectionKind::Primary => objects
+                    .primary_device
+                    .as_ref()?
+                    .data()
+                    .selection_offer()
+                    .map(CurrentOffer::Primary),
+            }
+        };
+        if let Ok((seat, _)) = self.copy_authority() {
+            return offer_of(&seat);
+        }
+        let mut seats: Vec<SeatKey> = self.seats.keys().copied().collect();
+        seats.sort_unstable();
+        seats.iter().find_map(offer_of)
+    }
+}
+
+impl SeatHandler for GuestState {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
+        let key = SeatKey::of(&seat);
+        self.seats.entry(key).or_default();
+        self.tracker.add_seat(key);
+    }
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        queue_handle: &QueueHandle<Self>,
+        seat: WlSeat,
+        capability: Capability,
+    ) {
+        let key = SeatKey::of(&seat);
+        let Some(objects) = self.seats.get_mut(&key) else {
+            return;
+        };
+        match capability {
+            Capability::Keyboard => {
+                // The keyboard is bound raw: only its serials and focus are
+                // wanted, so no keymap handling is needed.
+                if objects.keyboard.is_none() {
+                    objects.keyboard = Some(seat.get_keyboard(queue_handle, key));
+                }
+                if objects.data_device.is_none() {
+                    objects.data_device = Some(
+                        self.data_device_manager
+                            .get_data_device(queue_handle, &seat),
+                    );
+                }
+                if objects.primary_device.is_none() {
+                    objects.primary_device = self
+                        .primary_manager
+                        .as_ref()
+                        .map(|manager| manager.get_selection_device(queue_handle, &seat));
+                }
+            }
+            Capability::Pointer if objects.pointer.is_none() => {
+                match self.seat_state.get_pointer(queue_handle, &seat) {
+                    Ok(pointer) => objects.pointer = Some(pointer),
+                    Err(error) => {
+                        tracing::debug!(%error, "guest clipboard could not bind a pointer");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        seat: WlSeat,
+        capability: Capability,
+    ) {
+        let key = SeatKey::of(&seat);
+        let Some(objects) = self.seats.get_mut(&key) else {
+            return;
+        };
+        match capability {
+            Capability::Keyboard => {
+                objects.data_device = None;
+                objects.primary_device = None;
+                objects.release_keyboard();
+                self.tracker.keyboard_left(&key);
+            }
+            Capability::Pointer => {
+                objects.release_pointer();
+            }
+            _ => {}
+        }
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
+        let key = SeatKey::of(&seat);
+        self.seats.remove(&key);
+        self.tracker.remove_seat(&key);
+    }
+}
+
+impl PointerHandler for GuestState {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        pointer: &WlPointer,
+        events: &[PointerEvent],
+    ) {
+        let Some(seat) = pointer
+            .data::<PointerData>()
+            .map(|data| SeatKey::from_id(&data.seat().id()))
+        else {
+            return;
+        };
+        for event in events {
+            if let PointerEventKind::Press { serial, .. }
+            | PointerEventKind::Release { serial, .. } = event.kind
+            {
+                self.tracker.input(&seat, serial);
+            }
+        }
+    }
+}
+
+/// The keyboard's user data is the key of the seat it belongs to.
+impl Dispatch<WlKeyboard, SeatKey> for GuestState {
+    fn event(
+        state: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        seat: &SeatKey,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Enter { serial, .. } => {
+                state.tracker.keyboard_entered(seat, serial);
+            }
+            wl_keyboard::Event::Leave { .. } => state.tracker.keyboard_left(seat),
+            wl_keyboard::Event::Key { serial, .. }
+            | wl_keyboard::Event::Modifiers { serial, .. } => state.tracker.input(seat, serial),
+            _ => {}
+        }
+    }
+}
+
+// The device, offer and drag-and-drop handlers below satisfy the delegates'
+// trait bounds: the data devices track selection offers themselves, and the
+// guest takes part in no drag and drop. A paste reads the current offer on
+// demand through `GuestState::current_offer`, so no handler tracks one.
+
+impl DataDeviceHandler for GuestState {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataDevice,
+        _: f64,
+        _: f64,
+        _: &WlSurface,
+    ) {
+    }
+
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64) {}
+
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+}
+
+impl DataSourceHandler for GuestState {
+    fn accept_mime(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        _: Option<String>,
+    ) {
+    }
+
+    fn send_request(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        source: &WlDataSource,
+        mime: String,
+        pipe: WritePipe,
+    ) {
+        let text = self
+            .owned
+            .text_if_current(SelectionKind::Clipboard, |held| held.is_clipboard(source));
+        source::serve(
+            SelectionKind::Clipboard,
+            &mime,
+            text,
+            pipe,
+            &self.send_slots,
+        );
+    }
+
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        // Another client took the selection. Only the source we hold counts:
+        // a replaced source's late cancellation must not drop the newer copy.
+        let dropped = self
+            .owned
+            .cancel(SelectionKind::Clipboard, |held| held.is_clipboard(source));
+        if dropped.is_some() {
+            tracing::debug!("guest clipboard selection was taken by another client");
+        }
+    }
+
+    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+
+    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
+}
+
+impl DataOfferHandler for GuestState {
+    fn source_actions(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
+
+    fn selected_action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
+}
+
+impl PrimarySelectionDeviceHandler for GuestState {
+    fn selection(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ZwpPrimarySelectionDeviceV1,
+    ) {
+    }
+}
+
+impl PrimarySelectionSourceHandler for GuestState {
+    fn send_request(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        source: &ZwpPrimarySelectionSourceV1,
+        mime: String,
+        pipe: WritePipe,
+    ) {
+        let text = self
+            .owned
+            .text_if_current(SelectionKind::Primary, |held| held.is_primary(source));
+        source::serve(SelectionKind::Primary, &mime, text, pipe, &self.send_slots);
+    }
+
+    fn cancelled(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        source: &ZwpPrimarySelectionSourceV1,
+    ) {
+        let dropped = self
+            .owned
+            .cancel(SelectionKind::Primary, |held| held.is_primary(source));
+        if dropped.is_some() {
+            tracing::debug!("guest primary selection was taken by another client");
+        }
+    }
+}
+
+impl ProvidesRegistryState for GuestState {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
+
+    registry_handlers![SeatState];
+}
+
+delegate_registry!(GuestState);
+delegate_seat!(GuestState);
+delegate_pointer!(GuestState);
+delegate_data_device!(GuestState);
+delegate_primary_selection!(GuestState);

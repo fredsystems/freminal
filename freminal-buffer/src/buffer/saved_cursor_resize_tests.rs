@@ -245,19 +245,19 @@ fn pending_wrap_on_the_alternate_screen_becomes_the_next_column_when_widened() {
 
 #[test]
 fn cell_below_every_stored_row_keeps_its_screen_position_through_a_reflow() {
-    let mut buf = Buffer::new(20, 5);
-    buf.set_cursor_pos(Some(0), Some(4));
+    let mut buf = Buffer::new(20, 6);
+    buf.set_cursor_pos(Some(0), Some(5));
     buf.save_cursor();
-    // The grow reclaims the blank rows under the cursor, including the saved
-    // one, so the next resize finds the saved cell below every stored row.
-    buf.set_cursor_pos(Some(0), Some(2));
-    let _ = buf.set_size(20, 8, 0);
-    assert!(buf.rows().len() < 5, "setup: the padding was reclaimed");
+    // The shrink needs a row gone and drops the last blank one, the saved
+    // cell's, so the next resize finds the saved cell below every stored row.
+    buf.set_cursor_pos(Some(0), Some(0));
+    let _ = buf.set_size(20, 5, 0);
+    assert_eq!(buf.rows().len(), 5, "setup: the last row was dropped");
 
     let _ = buf.set_size(10, 8, 0);
     buf.restore_cursor();
 
-    assert_eq!(buf.cursor_screen_pos().y, 4);
+    assert_eq!(buf.cursor_screen_pos().y, 5);
 }
 
 #[test]

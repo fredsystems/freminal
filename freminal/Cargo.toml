@@ -142,6 +142,10 @@ name = "chrome_cost_bench"
 
 [[bench]]
 harness = false
+name = "font_fallback_bench"
+
+[[bench]]
+harness = false
 name = "hidden_sizing_bench"
 
 [[bench]]
@@ -158,7 +162,6 @@ name = "render_loop_bench"
 
 [dependencies]
 anyhow.workspace = true
-arboard.workspace = true
 arc-swap.workspace = true
 clap.workspace = true
 conv2.workspace = true
@@ -173,6 +176,7 @@ freminal-terminal-emulator = { path = "../freminal-terminal-emulator" }
 freminal-windowing = { path = "../freminal-windowing" }
 glow.workspace = true
 harfrust.workspace = true
+hashbrown.workspace = true
 image.workspace = true
 open.workspace = true
 regex.workspace = true
@@ -202,6 +206,7 @@ freminal-terminal-emulator = { path = "../freminal-terminal-emulator", features 
 # `test-utils` exposes `WindowId::for_test`, so unit tests can construct a
 # `WindowId` (it wraps a winit handle and has no production constructor).
 freminal-windowing = { path = "../freminal-windowing", features = ["test-utils"] }
+proptest.workspace = true
 tempfile.workspace = true
 
 # Platform-specific: CWD readback for layout save / recording snapshots.

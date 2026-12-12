@@ -364,6 +364,26 @@ fixes are scheduled per finding into a version, or left here.
 
 ---
 
+### B.20 — OSC 52 Clipboard Reply Can Follow a Later DA1 Reply
+
+**Severity: Low** | **Reference: Task 160.C5 (accepted limitation, maintainer, 2026-12-11)**
+
+With `[security] allow_clipboard_read = true`, an OSC 52 query is answered by the GUI when the
+clipboard read completes, and a read of another Wayland client's selection completes later (it
+crosses a pipe). A DA1 sent after the query in the same read is answered on the PTY thread at
+once, so its reply can arrive **before** the clipboard reply. The ordering rule in
+`freminal-reply-path` is therefore not met for a permitted query. This was already true in kind,
+because the GUI has always answered the query; making the read asynchronous (Task 160) widened the
+gap. The default configuration is unaffected: a denied query is answered on the PTY thread, in
+stream order. Candidate fix: hold a DA1 reply while a GUI-answered query from the same read is
+still outstanding, with a timeout so a stalled selection owner cannot hold the DA1 reply back
+for ever. **Trigger:** a real application that sends an OSC 52 query followed by DA1 (as a
+terminal-capability probe does) and misbehaves because the replies arrive in the other order.
+**Scope:** Small to medium (the reply path in `freminal-terminal-emulator` and the GUI's
+`QueryClipboard` handling).
+
+---
+
 ### A.2 — Split Panes
 
 **Status: Subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.**

@@ -7,7 +7,8 @@
 
 use crate::gui::{
     folding::{RenderedRow, RowMap, compute_fold_ranges},
-    fonts::{FontConfig, setup_font_files},
+    font_fallback_index::FallbackIndexHandle,
+    fonts::ChromeFonts,
     icons::ChromeIcon,
     mouse::PreviousMouseState,
     panes::copy_request::{CopyNotice, SelectionAfterCopy},
@@ -1259,10 +1260,10 @@ fn dispatch_context_menu_action(
         }
         ContextMenuAction::Copy => {}
         ContextMenuAction::Paste => {
-            // Ask the platform to inject an Event::Paste on the next frame.
-            // egui-winit reads the system clipboard internally and delivers
-            // the content as Event::Paste, which our existing handler in
+            // Ask the windowing layer to read the system clipboard and inject
+            // the content as an Event::Paste, which our existing handler in
             // input.rs already processes (including bracketed paste mode).
+            // The read can finish a few frames later.
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         }
@@ -3068,15 +3069,15 @@ pub struct FreminalTerminalWidget {
     /// (config `[keyboard] macos_option_as_alt`). Cached like
     /// `unfocused_cursor_style` and handed to the input path each frame.
     macos_option_as_alt: MacosOptionAsAlt,
-    /// The base egui `FontDefinitions` (without any preview font registered).
-    /// Captured at construction and updated on `apply_config_changes`. Used by
-    /// the settings modal to register a temporary preview font without losing
-    /// the original font set.
-    base_font_defs: egui::FontDefinitions,
-    /// Set by `apply_config_changes_no_ctx` when the font family or size
-    /// changed but no egui context was available to register the new fonts.
-    /// Cleared on the next frame when the terminal window calls
-    /// `flush_egui_fonts_if_dirty`.
+    /// The egui chrome fonts (menu bar, settings window): the
+    /// `FontDefinitions` registered with the context and the family they were
+    /// built for. Built at construction and rebuilt only when the family
+    /// changes -- the definitions do not depend on the font size.
+    chrome_fonts: ChromeFonts,
+    /// Set by `apply_config_changes_no_ctx` when the font family changed but
+    /// no egui context was available to register the new fonts, and by
+    /// `mark_egui_fonts_dirty`. Cleared on the next frame when the terminal
+    /// window calls `flush_egui_fonts_if_dirty`.
     egui_fonts_dirty: bool,
     /// The window's key identities and per-event modifier state for the
     /// current `update` pass, parallel to the pass's `RawInput::events`.
@@ -3156,18 +3157,52 @@ impl FreminalTerminalWidget {
     pub fn new(
         ctx: &Context,
         config: &Config,
+        fallback_index: FallbackIndexHandle,
     ) -> Result<Self, crate::gui::font_manager::FontManagerError> {
-        let font_config = FontConfig {
-            size: config.font.size,
-            user_font: config.font.family.clone(),
-            ..FontConfig::default()
-        };
-        let base_font_defs = setup_font_files(ctx, &font_config);
+        let chrome_fonts = ChromeFonts::new(ctx, config.font.family.as_deref());
+        let font_manager = FontManager::new(config, ctx.pixels_per_point())?;
+        Ok(Self::with_font_manager(
+            config,
+            fallback_index,
+            chrome_fonts,
+            font_manager,
+        ))
+    }
 
-        let pixels_per_point = ctx.pixels_per_point();
+    /// [`Self::new`] over a [`FontManager`] and chrome fonts built without
+    /// any system-font access, for tests that do not need the installed fonts.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::new`].
+    #[cfg(test)]
+    pub(in crate::gui) fn new_for_tests(
+        ctx: &Context,
+        config: &Config,
+        fallback_index: FallbackIndexHandle,
+    ) -> Result<Self, crate::gui::font_manager::FontManagerError> {
+        let chrome_fonts = ChromeFonts::without_system_fonts(ctx, config.font.family.as_deref());
+        let font_manager = FontManager::new_for_tests(config, ctx.pixels_per_point())?;
+        Ok(Self::with_font_manager(
+            config,
+            fallback_index,
+            chrome_fonts,
+            font_manager,
+        ))
+    }
 
-        Ok(Self {
-            font_manager: FontManager::new(config, pixels_per_point)?,
+    /// Build the widget around already-constructed chrome fonts and
+    /// `FontManager`.
+    fn with_font_manager(
+        config: &Config,
+        fallback_index: FallbackIndexHandle,
+        chrome_fonts: ChromeFonts,
+        mut font_manager: FontManager,
+    ) -> Self {
+        font_manager.set_fallback_index(fallback_index);
+
+        Self {
+            font_manager,
             toggles: WidgetDisplayToggles {
                 ligatures: LigatureShaping::from_config(&config.font),
                 cursor_trail: config.cursor.trail,
@@ -3178,11 +3213,11 @@ impl FreminalTerminalWidget {
             )),
             unfocused_cursor_style: config.cursor.unfocused_style,
             macos_option_as_alt: config.keyboard.macos_option_as_alt,
-            base_font_defs,
+            chrome_fonts,
             egui_fonts_dirty: false,
             key_identities: KeyIdentityTable::default(),
             bound_keys: Vec::new(),
-        })
+        }
     }
 
     /// Install this pass's key identities for every pane shown during it.
@@ -3229,13 +3264,6 @@ impl FreminalTerminalWidget {
         self.font_manager.enumerate_monospace_families()
     }
 
-    /// Load the raw font file bytes for a system font family name.
-    /// Delegates to [`FontManager::load_font_bytes_for_family`].
-    #[must_use]
-    pub fn load_font_bytes(&self, family: &str) -> Option<Vec<u8>> {
-        self.font_manager.load_font_bytes_for_family(family)
-    }
-
     /// Mutable access to this window's shared `FontManager`, for main-thread
     /// shaping/measuring outside the terminal grid (e.g. the toast overlay).
     /// Shaping must never happen inside a `PaintCallback`
@@ -3245,25 +3273,14 @@ impl FreminalTerminalWidget {
     }
 
     /// If the egui chrome fonts were marked dirty by a no-ctx config change,
-    /// re-register them now with the provided context and clear the flag.
+    /// bring them in line with `config` now and clear the flag. When the
+    /// family is already the one in place (a size-only change, or a preview
+    /// that did not touch the family) nothing is rebuilt or re-registered.
     pub fn flush_egui_fonts_if_dirty(&mut self, ctx: &egui::Context, config: &Config) {
         if self.egui_fonts_dirty {
             self.egui_fonts_dirty = false;
-            let new_font_config = FontConfig {
-                size: config.font.size,
-                user_font: config.font.family.clone(),
-                ..FontConfig::default()
-            };
-            self.base_font_defs = setup_font_files(ctx, &new_font_config);
+            self.chrome_fonts.update(ctx, config.font.family.as_deref());
         }
-    }
-
-    /// Return a reference to the base egui `FontDefinitions` (without any
-    /// preview font). Used by the settings modal to register a temporary
-    /// preview font.
-    #[must_use]
-    pub const fn base_font_defs(&self) -> &egui::FontDefinitions {
-        &self.base_font_defs
     }
 
     /// Synchronise the font manager's `pixels_per_point` with the current
@@ -5621,19 +5638,11 @@ impl FreminalTerminalWidget {
         self.unfocused_cursor_style = new_config.cursor.unfocused_style;
         self.macos_option_as_alt = new_config.keyboard.macos_option_as_alt;
 
-        // Keep egui font infrastructure updated for chrome (menu bar, settings
-        // modal).  This is retained from the old pipeline; it can be cleaned
-        // up once chrome fonts are fully migrated.
-        let font_changed = old_config.font.family != new_config.font.family
-            || (old_config.font.size - new_config.font.size).abs() > f32::EPSILON;
-        if font_changed {
-            let new_font_config = FontConfig {
-                size: new_config.font.size,
-                user_font: new_config.font.family.clone(),
-                ..FontConfig::default()
-            };
-            self.base_font_defs = setup_font_files(ctx, &new_font_config);
-        }
+        // Keep the egui chrome fonts (menu bar, settings modal) on the
+        // configured family. Only a family change rebuilds them; the size does
+        // not enter the chrome definitions.
+        self.chrome_fonts
+            .update(ctx, new_config.font.family.as_deref());
         needs_pane_atlas_clear
     }
 
@@ -5670,10 +5679,10 @@ impl FreminalTerminalWidget {
         self.macos_option_as_alt = new_config.keyboard.macos_option_as_alt;
 
         // Mark egui chrome fonts as needing update — will be applied on the
-        // next frame when this window's update() runs with a real ctx.
-        let font_changed = old_config.font.family != new_config.font.family
-            || (old_config.font.size - new_config.font.size).abs() > f32::EPSILON;
-        if font_changed {
+        // next frame when this window's update() runs with a real ctx. Only a
+        // family that differs from the one the chrome fonts were built for
+        // needs it; the size does not enter the chrome definitions.
+        if self.chrome_fonts.family() != new_config.font.family.as_deref() {
             self.egui_fonts_dirty = true;
         }
         needs_pane_atlas_clear
@@ -5757,12 +5766,14 @@ impl FreminalTerminalWidget {
         true
     }
 
-    /// Schedule the egui chrome fonts to be rebuilt from the GUI's config
-    /// on this window's next frame (see [`Self::flush_egui_fonts_if_dirty`]).
+    /// Schedule the egui chrome fonts to be brought in line with the GUI's
+    /// config on this window's next frame (see
+    /// [`Self::flush_egui_fonts_if_dirty`]); that rebuilds them only if the
+    /// family differs.
     ///
     /// Used by the Settings font preview, which writes the previewed font
     /// into the GUI's config directly; without this the chrome would keep
-    /// the old font, and a later Apply would see no font change to refresh.
+    /// the old font until the next family change.
     pub const fn mark_egui_fonts_dirty(&mut self) {
         self.egui_fonts_dirty = true;
     }
@@ -5823,8 +5834,12 @@ mod visual_preview_tests {
 
     fn widget() -> FreminalTerminalWidget {
         let ctx = egui::Context::default();
-        FreminalTerminalWidget::new(&ctx, &Config::default())
-            .expect("widget construction must succeed with the bundled default font")
+        FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &Config::default(),
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font")
     }
 
     #[test]
@@ -6916,7 +6931,7 @@ mod render_state_tests {
     #[test]
     fn cell_size_from_font_manager_is_nonzero() {
         let config = freminal_common::config::Config::default();
-        let fm = FontManager::new(&config, 1.0).unwrap();
+        let fm = FontManager::new_for_tests(&config, 1.0).unwrap();
         let (w, h) = fm.cell_size();
         assert!(w > 0, "cell_width must be non-zero, got {w}");
         assert!(h > 0, "cell_height must be non-zero, got {h}");
@@ -10537,8 +10552,12 @@ mod pane_cursor_focus_geometry_tests {
     #[test]
     fn unfocused_cursor_style_is_cached_at_construction_and_on_config_apply() {
         let ctx = egui::Context::default();
-        let mut widget = FreminalTerminalWidget::new(&ctx, &Config::default())
-            .expect("widget construction must succeed with the bundled default font");
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &Config::default(),
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
         assert_eq!(
             widget.unfocused_cursor_style,
             Config::default().cursor.unfocused_style,
@@ -10558,8 +10577,12 @@ mod pane_cursor_focus_geometry_tests {
         let ctx = egui::Context::default();
         let mut configured = Config::default();
         configured.keyboard.macos_option_as_alt = MacosOptionAsAlt::Left;
-        let mut widget = FreminalTerminalWidget::new(&ctx, &configured)
-            .expect("widget construction must succeed with the bundled default font");
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &configured,
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
         assert_eq!(
             widget.macos_option_as_alt,
             MacosOptionAsAlt::Left,
@@ -10575,6 +10598,100 @@ mod pane_cursor_focus_geometry_tests {
         both.keyboard.macos_option_as_alt = MacosOptionAsAlt::Both;
         widget.apply_config_changes(&ctx, &right, &both);
         assert_eq!(widget.macos_option_as_alt, MacosOptionAsAlt::Both);
+    }
+
+    #[test]
+    fn size_only_config_change_does_not_mark_the_chrome_fonts_dirty() {
+        let ctx = egui::Context::default();
+        let old_config = Config::default();
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &old_config,
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
+
+        let mut resized = old_config.clone();
+        resized.font.size = old_config.font.size + 2.0;
+        widget.apply_config_changes_no_ctx(&old_config, &resized);
+
+        assert!(
+            !widget.egui_fonts_dirty,
+            "a size-only change must not schedule a chrome font rebuild"
+        );
+    }
+
+    #[test]
+    fn family_config_change_marks_the_chrome_fonts_dirty_and_flush_rebuilds_them() {
+        // The family is a font file path, which is read directly and never
+        // resolved against the installed system fonts.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("Chosen.ttf");
+        std::fs::write(
+            &path,
+            include_bytes!("../../../../res/CaskaydiaCoveNerdFont-Regular.ttf"),
+        )
+        .expect("write temp font");
+        let family = path.to_str().expect("utf-8 temp path");
+
+        let ctx = egui::Context::default();
+        let old_config = Config::default();
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &old_config,
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
+
+        let mut renamed = old_config.clone();
+        renamed.font.family = Some(family.to_owned());
+        widget.apply_config_changes_no_ctx(&old_config, &renamed);
+        assert!(widget.egui_fonts_dirty, "a family change must be flushed");
+
+        widget.flush_egui_fonts_if_dirty(&ctx, &renamed);
+        assert!(!widget.egui_fonts_dirty);
+        assert_eq!(widget.chrome_fonts.family(), Some(family));
+    }
+
+    #[test]
+    fn flushing_a_size_preview_keeps_the_chrome_font_definitions() {
+        let ctx = egui::Context::default();
+        let config = Config::default();
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &config,
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
+        let registered = |ctx: &egui::Context| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+            // The pass is only run to apply pending font changes; nothing paints it.
+            output.textures_delta.clear();
+            ctx.fonts(|fonts| fonts.definitions().clone())
+        };
+
+        // Put an extra face into the context, as anything else registering
+        // fonts would; a rebuild of the chrome fonts would overwrite it.
+        let mut marked = egui::FontDefinitions::default();
+        marked.font_data.insert(
+            "marker".to_owned(),
+            egui::FontData::from_static(include_bytes!(
+                "../../../../res/CaskaydiaCoveNerdFont-Regular.ttf"
+            ))
+            .into(),
+        );
+        ctx.set_fonts(marked);
+        assert!(registered(&ctx).font_data.contains_key("marker"));
+
+        let mut previewed = config.clone();
+        previewed.font.size = config.font.size + 2.0;
+        widget.mark_egui_fonts_dirty();
+        widget.flush_egui_fonts_if_dirty(&ctx, &previewed);
+
+        assert!(
+            registered(&ctx).font_data.contains_key("marker"),
+            "a size-only flush must not re-register the chrome font definitions"
+        );
     }
 }
 

@@ -5,8 +5,9 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 `PLAN_VERSION_130.md`. This document holds the v0.13.2 tasks only.
 
 **Status:** In progress. Tasks 160–164 were activated and decomposed on 2026-12-10, and
-Task 165 (fuzzing review) was added the same day; Tasks 103 and 141–145 remain enriched
-stubs.
+Task 165 (fuzzing review) was added the same day, and follow-ons 166–169 after it. Tasks 103
+and 141–145, plus Task 97 (moved from v0.14.0) and Task 170 (issue #617), both scheduled on
+2026-12-12, remain enriched stubs for v0.13.2's second PR (R10).
 
 New kitty protocols of small and medium size: the misc-protocol extensions, unscroll,
 DECCARA, colour control and the colour stack, kitty shell-integration compatibility, and
@@ -18,6 +19,7 @@ below, under "Activation 1".
 
 | #   | Task                                  | Milestone | Scope | Status  | Depends on               |
 | --- | ------------------------------------- | --------- | ----- | ------- | ------------------------ |
+| 97  | Dynamic Tab Width & Overflow          | v0.13.2   | S     | Planned | v0.8.0 (71.1)            |
 | 103 | Multiple Cursors                      | v0.13.2   | L     | Planned | 127, 128, 131, 132, 141  |
 | 141 | Misc Protocol Extensions              | v0.13.2   | M     | Planned | 128, 131                 |
 | 142 | Unscroll (`CSI Ps + T`)               | v0.13.2   | M     | Planned | 128                      |
@@ -32,6 +34,11 @@ below, under "Activation 1".
 | 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Planned | None                     |
 | 166 | Full Present After a Font Change      | v0.13.2   | S     | Planned | 164                      |
 | 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Planned | 164                      |
+| 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Planned | None                     |
+| 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Planned | 160, 165                 |
+| 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Planned | None                     |
+| 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Planned | None                     |
+| 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Planned | None                     |
 
 ---
 
@@ -209,6 +216,85 @@ forward into v0.13.0 as cleanup.
 - Extras in inactive panes: follow Task 127's hollow rule, or hide.
 - Resize: clip out-of-range extras.
 
+## Task 97 — Dynamic Tab Width & Overflow (stub, v0.13.2; moved from v0.14.0)
+
+Today's tab bar uses fixed-width tabs; OSC-driven titles truncate while user-set names
+render full-width (an inconsistency to fix), and there is no defined overflow behaviour.
+Audit current behaviour, then implement dynamic per-tab width (bounded min ~12 / max ~32
+cells), equal-share shrinking, and an overflow strategy (scroll-with-chevrons, dropdown,
+or hybrid), with consistent truncation.
+
+Scope: `freminal/src/gui/menu.rs` (tab bar rendering), `freminal/src/gui/window.rs` (tab
+rect computation).
+
+Open questions (decide at activation): min/max widths (cell vs pixel); overflow strategy;
+tab pinning; whether OSC titles and custom names follow the same truncation rules (the
+bug report notes OSC titles truncate where custom names of the same length don't — confirm
+consistency first). Triaged from `bugs.txt` Idea 4 (2026-05-17).
+
+**Moved here (maintainer decision, 2026-12-12)** from v0.14.0 because the truncation bug is a
+daily irritant. It is not part of Activation 1 (R10): it is activated with the rest of
+v0.13.2's second PR.
+
+## Task 170 — Stale input-reporting modes after a program dies (stub, v0.13.2; issue #617)
+
+**Goal.** When a program that turned on input-reporting modes dies without turning them off
+(an `ssh` drop under a TUI, a `SIGKILL`ed or crashed TUI, a vanished `docker`/`kubectl`
+session, a file `cat`ed that contains the sequences), the next reader of the PTY, usually
+the shell, stops receiving mouse, focus, resize and kitty-keyboard reports as garbage at
+its prompt. Scheduled on 2026-12-12 (maintainer decision) from issue #617, which holds the
+full investigation (code reading at `c70db3dc`).
+
+**Finding (#617, summarised).**
+
+- These modes are reset only by RIS, partly by DECSTR (which, per VT510, must leave mouse
+  tracking, focus reporting and bracketed paste alone), and, for a pane whose own child
+  exited, by the held-pane gating in `encode_modes_for_pane` / `effective_mouse_tracking`.
+- In the SSH case the dead process is remote or a grandchild, the pane's shell survives, and
+  freminal does not track the PTY's foreground process group (`process_group_leader()`
+  in the vendored `portable-pty` has no callers).
+- The modes that produce visible garbage at a shell prompt: mouse tracking and encoding,
+  focus reporting `?1004`, the kitty keyboard stacks (per screen), modifyOtherKeys, in-band
+  resize `?2048`, application escape key `?7727`. Lesser: bracketed paste, DECCKM/keypad,
+  DECBKM. Related visual-only stale state: a stuck alternate screen (and the wheel-to-arrow
+  fallback on it), hidden cursor, margins, charsets, colour overrides.
+- Late or unsolicited replies (OSC 99 activation reports, query replies racing the drop)
+  are the same class, lower priority.
+
+**Candidate fixes (from #617; not mutually exclusive).**
+
+- **A.** Prompt-hook reset in freminal's own shell integration (bash, zsh, fish), before
+  the line editor sets its own modes. Must not reset DECCKM at the prompt (zsh emits `smkx`
+  after `precmd`); a stale alternate screen needs `ESC 7` before `?1049l` and must be
+  skipped under tmux/screen. Bumps the shell-integration version marker
+  (`freminal-shell-integration`).
+- **B.** Emulator-side reset of the input-reporting set on a trusted OSC 133 `D`
+  (`freminal=1;fid=` gate), which covers integration-enabled shells running older scripts
+  and remote shells running freminal's integration.
+- **C.** Track the foreground process group on the reader thread (`tcgetpgrp` per read
+  burst) and reset when it returns to the shell's group. Unix only, approximate ordering,
+  blind to remote crashes, and overrides a mode set deliberately by an external command.
+- **D.** A bindable "Reset terminal" `KeyAction` (RIS), through the `BindingMap` ritual.
+- **E.** Save and restore around `ssh` in SSH integration: belongs to Task 86 (v0.15.0),
+  recorded here only.
+
+Any of A–C reuses one mode set shared with the held-pane path, so the two cannot drift.
+
+**Open questions (decide at activation).**
+
+- Which of A–D to take (E stays with Task 86), and their order.
+- The exact reset set: a new `ResetKind` row or a separate input-reporting reset set; the
+  kitty stack on both screens or only the active one; whether bracketed paste,
+  DECCKM/keypad and DECBKM are included.
+- Whether a stale alternate screen is left (A only, with the `ESC 7` caveat) or not touched.
+- Escape-sequence documentation (`freminal-escape-sequence-docs`) if behaviour changes, and
+  the `freminal-reply-path` / `freminal-trust-boundary` implications of resetting on an
+  in-band marker.
+
+Not part of Activation 1 (R10): it is activated with the rest of v0.13.2's second PR.
+
+---
+
 ## Activation 1 — Tasks 160–164 (2026-12-10)
 
 Tasks 160–164 were activated together on 2026-12-10. None of them depends on Tasks 103 or
@@ -264,6 +350,27 @@ passes over the current code (one per task); the seams below come from those pas
     measurement or study that needed them is recorded;
   - `cargo clean` of the main checkout, or anything outside this effort's own worktrees and
     scratch directories, happens only with the maintainer's agreement.
+- **R10 — PR scope (2026-12-11).** The integration branch `v0.13.2-protocols` reaches `main`
+  as one PR containing Activation 1 only: Tasks 160–167, plus any follow-on work they produce
+  (a bug found along the way, a cleanup entry scheduled into this batch). Tasks 103 and
+  141–145, and Tasks 97 and 170 (scheduled into v0.13.2 on 2026-12-12), are a separate,
+  later PR on their own integration branch, cut from `main` after this one merges.
+- **R11 — Every fuzz finding is fixed in this PR (2026-12-11).** A crash, OOM, timeout or
+  leak that a fuzz target finds during this work (a harness change in Task 165, a short
+  local run, or the 165.6 verification run) is fixed before the PR lands, with its
+  reproducer in `fuzz/regressions/` and a regression test in the owning crate
+  (`freminal-trust-boundary`). The bar for the PR: `cargo xtask fuzz-smoke` (every target,
+  the CI smoke length) passes three runs in a row with nothing new, so the nightly keeps
+  exploring instead of rediscovering the same crash. Longer runs in CI catch the rest.
+  A finding outside a lane's scope becomes its own follow-on task (as 165.C3 became Task
+  168), not a deferred entry.
+- **R12 — Manual testing comes last (2026-12-12).** Every manual check and desktop run
+  (162.8, 163.7, 160.12, 160.13, 166.3, 167.3 and Task 161's checklist) runs once all of
+  Activation 1 is merged into the integration branch, against the integration build. A task
+  merges when its code, gates and review are done; its manual check is no longer a merge
+  condition. Findings from that pass are fixed afterwards, on short follow-on branches, in
+  this PR. The only exception is a desktop run needed to decide what work to do (as the
+  Task 166 repro was).
 
 ### Branch topology and lanes
 
@@ -284,6 +391,10 @@ passes over the current code (one per task); the seams below come from those pas
 | E    | `task-165/fuzz-review`         | `/home/fred/GitHub/freminal-165` | When the maintainer schedules it             |
 | F    | `task-166/font-change-present` | `/home/fred/GitHub/freminal-166` | After 164 merges                             |
 | B    | `task-167/chrome-font-reuse`   | `/home/fred/GitHub/freminal-167` | After 164 merges (lane B again)              |
+| G    | `task-168/reflow-cursor`       | `/home/fred/GitHub/freminal-168` | Now (follow-on from 165.C3)                  |
+| H    | `task-169/ci-pin-comments`     | `/home/fred/GitHub/freminal-169` | After 160 and 165 merge                      |
+| I    | `task-171/esc-dense-strings`   | `/home/fred/GitHub/freminal-171` | Now (follow-on from 165.C5)                  |
+| J    | `task-172/nix-stable-drv`      | `/home/fred/GitHub/freminal-172` | Now (maintainer request)                     |
 
 How the parallel lanes avoid each other:
 
@@ -458,7 +569,319 @@ One internal behaviour (from recon, not yet tested):
 - **Stop:** report to the orchestrator. If point 2 fails, the task stops for a maintainer
   decision.
 
+#### 160.1 maintainer rulings (2026-12-10)
+
+- **Run go-ahead.** Prototype steps 1–3 were run on Hyprland, driven by the agent with
+  `wtype` and `hyprctl`. The run was bounded and every window was closed afterwards. Step 4
+  (wakes, idle) is **not** authorised yet: it waits for a quiet slot scheduled by the
+  orchestrator.
+- **160.10 uses sway 1.12 headless plus `wtype`,** in a dedicated `wayland-test` dev shell,
+  instead of weston. 160.10's text is updated to match.
+- **If the run refutes `WaitUntil` idle serve, Task 160 stops** for a maintainer decision.
+  The helper-reader fallback is not pre-approved. (The run confirmed `WaitUntil`; see
+  point 2.)
+
+#### 160.1 findings
+
+Point 7 still waits for its quiet slot; the other points have a verdict. The first part
+of these findings comes from reading the pinned sources. The second part, "Run results",
+records prototype steps 1–3 on Hyprland 0.57.2 on the laptop, run on 2026-12-10.
+
+| Point             | Verdict                                    | Still needed        |
+| ----------------- | ------------------------------------------ | ------------------- |
+| 1. Attach         | Pass (run)                                 | None                |
+| 2. Idle serve     | Pass (run) under `WaitUntil`; `Wait` fails | None                |
+| 3. Foreign paste  | Pass (run), CLIPBOARD and PRIMARY          | None                |
+| 4. Copy           | Pass (run); non-blocking fd defect found   | Fix in 160.4        |
+| 5. Self paste     | Pass (run); premise corrected              | None                |
+| 6. egui-winit off | Pass (source)                              | None                |
+| 7. Wakes          | Pending                                    | Quiet slot (step 4) |
+| 8. Headless test  | weston: CLIPBOARD only; ruled: use sway    | Verified in 160.10  |
+
+**Run results (steps 1–3, Hyprland, 2026-12-10).** Logs are in
+`/tmp/opencode/spike160-*.log` on the laptop.
+
+- **Point 1, attach: pass.**
+  - The guest bound both managers (`data_device_manager=true`,
+    `primary_selection=true`) and received the seat's `Keyboard` and `Pointer`
+    capabilities.
+  - It received keyboard enter and leave and pointer enter with serials (for example
+    enter `serial=30671`).
+  - `set_selection` with the key serial was accepted for both CLIPBOARD and PRIMARY.
+  - winit's own events (`Focused`, `KeyboardInput`, close) kept arriving throughout.
+- **Point 2, idle serve: pass under `WaitUntil(now + 1 h)`, fail under `Wait`.** In each
+  flow the window copied with `c` and `p`, focus moved to another window, the window sat
+  idle for 5 s, and then `timeout 5 wl-paste` and `timeout 5 wl-paste --primary` ran.
+  - **`Wait`:** both timed out (rc 124, 5.0 s). The log has no entries from the keyboard
+    leave (3.1 s) until focus returned (19.2 s). Then four queued `send` requests were
+    dispatched at once: the two `wl-paste` reads and two from a background reader.
+  - **`WaitUntil`:** both returned the text in 46–47 ms. Every `send` was served within
+    about 1 ms of arriving.
+  - **`--flow wait-helper`:** both returned in 44–52 ms. The helper thread woke 101
+    times in 10.6 s while idle (9.5 a second), which confirms it costs as much as the
+    worker it would replace.
+    - Its first version failed. The sys backend's `ReadEventsGuard::read` moves the
+      guest's libwayland queue into wayland-client's queue, so the helper must also wake
+      the loop when `read` returns events.
+- **Background clipboard readers on this desktop.**
+  - A data-control client reads the CLIPBOARD as `UTF8_STRING` **once a second** for as
+    long as freminal owns it, and two more read each new selection at once.
+  - Under `WaitUntil` each of those reads is a main-thread iteration and a short-lived
+    send thread. With a 32 MiB selection that is 32 MiB written each second.
+  - The once-a-second reader is not identified. 160.12 must note it, because it adds
+    wakes that are not freminal's own.
+- **Point 3, foreign paste: pass.**
+  - CLIPBOARD from `wl-copy`: 27 bytes in 0.5 ms, and 20,000,000 bytes in 81 ms. The
+    10 Hz spinner kept its rate throughout (ticks 54 → 65 across the paste).
+  - PRIMARY from another client: a `wl-copy --primary` made while the window was
+    focused produced a `selection` event, and `b` pasted it (27 bytes, 5.7 ms). The offer
+    was re-sent on the next keyboard enter, and pasted again (4.0 ms).
+  - On this compositor, `wl-copy --primary` made while freminal was not focused did not
+    take: `wl-paste --primary` also reported "Nothing is copied". This is outside
+    freminal.
+- **Point 4, copy: pass, with one defect found.**
+  - A 32 MiB copy read by `wl-paste | (sleep 10; wc -c)` took 10.1 s, and the send thread
+    finished at the same time. The spinner stayed at 10 Hz the whole time (ticks 34 → 146
+    over 11 s), so the main thread was never blocked.
+  - **Defect:** one send failed with `EAGAIN` ("Resource temporarily unavailable"). The
+    reader had made its pipe non-blocking, and the fd we receive shares that file
+    description, so a blocking `write_all` on the send thread fails partway.
+  - 160.4 must clear `O_NONBLOCK` on the received fd, or poll it for writability with
+    the 2 s stall timeout, before writing.
+- **Point 5, self paste: pass.** `c` then `v` returned the local copy in 1.7 µs, and `p`
+  then `b` did the same, with no `receive` call.
+- **Clean-up.** Every prototype window was closed through `hyprctl`. CLIPBOARD was left
+  holding "spike-160 test done", and PRIMARY was left empty. No input-sharing tool was
+  running.
+- **The driver** is `target/spike-160/drive.sh`.
+  - Hyprland 0.57 uses Lua dispatchers:
+    `hyprctl dispatch 'hl.dsp.focus({ window = "address:…" })'` and
+    `hl.dsp.window.close(…)`. The old `focuswindow` syntax is rejected.
+  - Do not pipe the driver's output: `wl-copy`'s background server keeps the pipe open.
+
+**Source-reading results (before the run).**
+
+**Point 1, attach.**
+
+- `Backend::from_foreign_display` (wayland-backend 0.3.17, `sys/client_impl/mod.rs:271`)
+  creates its own `wl_event_queue` on the foreign display. Every proxy the guest creates
+  is moved to that queue, so its events never reach winit's queue.
+- On drop, the backend destroys its proxies and its queue but does not disconnect a
+  display it does not own (`mod.rs:1129-1153`).
+- `client_system` reaches the build through winit's own dependency declaration
+  (`features = ["client_system"]`), not through `wayland-dlopen`. `wayland-dlopen`
+  adds `dlopen`.
+- The guest's blocking `roundtrip` at creation is safe on the main thread. Any of winit's
+  events it reads are queued on winit's queue, and calloop-wayland-source 0.3.0's
+  `before_sleep` finds them pending and does not sleep on them.
+- **Drop order:** `EventLoop::run_app` consumes the event loop and drops it, disconnecting
+  the display, before the `App` is dropped. The clipboard must therefore be dropped in
+  `exiting` (`LoopExiting`), as 160.6 states. Dropping it with the `App` would be a
+  use-after-free.
+
+**Point 2, idle serve** (winit 0.30.13,
+`platform_impl/linux/wayland/event_loop/mod.rs:260-329`).
+
+- Each pass of `poll_events_with_timeout` flushes, calls calloop `dispatch(timeout)` once,
+  then computes the start cause.
+- When the pass yields no winit event, the cause is `WaitCancelled`, and
+  `dispatched_events` is false. The loop then `continue`s **only when `timeout.is_none()`**
+  (`mod.rs:317-323`), without calling the application.
+- `timeout` is `None` only under `ControlFlow::Wait`, because `run_app` pumps with
+  `None`. Under `WaitUntil` it is `Some`, so the pass breaks out and runs a full iteration
+  (`NewEvents(WaitCancelled)`, then `AboutToWait`), where the guest queue is dispatched.
+- A `wl_data_source.send` that arrives alone is therefore swallowed under `Wait` (it
+  waits for the next winit event) and served under `WaitUntil(far)`.
+- The behaviour hangs on that one condition. It is a winit internal, which is why it needs
+  160.10's regression test and the `EGUI_UPGRADE_ASSUMPTIONS.md` entry.
+- **Only guest-only events depend on it:** `send`, `cancelled` and a selection change
+  pushed while freminal is focused. Keyboard enter, which carries the selection offer,
+  also reaches winit's keyboard and so always runs an iteration. `EventLoopProxy` sends
+  set `dispatched_events` (`mod.rs:126-134`), so read completions work under either flow.
+- **Cost:** under `WaitUntil`, wakes that `Wait` swallowed, such as Mesa EGL's
+  buffer-release and frame events on its own queue, now run `about_to_wait`. The number
+  of thread wakes is unchanged; the main thread does more work per wake. freminal already
+  uses `WaitUntil` whenever a repaint deadline is set (`update_control_flow`,
+  `event_loop.rs:1025`), so only the deadline-free idle case changes. 160.12 measures it.
+- **Mechanisms that do not depend on loop internals**, looked for as point 2 asked:
+  - a helper thread that takes `prepare_read` on the guest queue, polls the display fd,
+    reads, and wakes the loop through `EventLoopProxy`. It works under `Wait`, but it is
+    a second reader on the display fd, the same pattern as the smithay worker (one per
+    process instead of one per window). The prototype implements it as
+    `--flow wait-helper`, so its wakes can be measured.
+  - `pump_events` with a timeout, which spawns winit's own `pump_events mon` reader
+    thread (`mod.rs:236-251`). Same cost.
+  - `ControlFlow::Poll`, which busy-loops. Rejected.
+  - No other hook exists: the Wayland dispatcher callback is internal to winit.
+  - **`WaitUntil(far)` is the only zero-extra-wake mechanism.** The helper thread is the
+    fallback if the run refutes it, or if a winit upgrade breaks it.
+
+**Point 3, foreign paste.**
+
+- sctk 0.19.2 exposes `data_offer::receive_to_fd(offer, mime, OwnedFd)` and
+  `PrimarySelectionOffer::receive_to_fd`. With `std::io::pipe()` (stable since Rust 1.87),
+  the prototype needs no `libc` or `unsafe` for the pipe.
+- The read runs on a short-lived thread (`spike-clip-read`) and completes through
+  `EventLoopProxy`. That wakes the loop under either flow (see point 2).
+- smithay-clipboard reads PRIMARY through the same calls, so PRIMARY needs no special
+  handling.
+
+**Point 4, copy.**
+
+- winit enables sctk's `calloop` feature, and features unify, so the guest's
+  `WritePipe` wraps a calloop `Generic`.
+- The prototype therefore duplicates the fd (`as_fd().try_clone_to_owned()`), drops the
+  `WritePipe` on the main thread, and writes the duplicate on `spike-clip-send`.
+- Rust's runtime ignores `SIGPIPE` and freminal does not change that, so a reader that
+  closes early gives the send thread `EPIPE` rather than killing the process.
+
+**Point 5, self paste.** The plan's premise is corrected:
+
+- A round trip through the compositor deadlocks only if the read is **synchronous** on the
+  main thread. With 160.5's asynchronous read, it would complete one iteration later,
+  through the point 2 behaviour.
+- The local-copy short cut is still right: it saves the round trip, and it does not
+  depend on point 2.
+- **Residual race:** a `cancelled` that is still on the socket is not yet visible, so a
+  paste in that window returns our stale text. `dispatch()` before each operation narrows
+  the window but cannot close it. This is accepted, as smithay-clipboard accepts it.
+
+**Point 6, egui-winit 0.38.0 with `clipboard` off** (`src/clipboard.rs`, `src/lib.rs`).
+
+- **The stub.** With no backend, `get()` returns `Some(self.clipboard.clone())`,
+  `set_text` stores into that `String`, `get_image()` returns `None`,
+  `get_primary_text()` returns `None` and `set_primary_text` does nothing.
+- **Shortcuts that still become events** (`lib.rs:1141-1165` and `1558-1574`), only while
+  `clipboard_shortcuts` is on:
+  - Cut: the `Cut` key, command-only `X`, and `Shift+Delete` on Windows;
+  - Copy: the `Copy` key, command-only `C`, and `Ctrl+Insert` on Windows;
+  - Paste: the `Paste` key, command-only `V`, and `Shift+Insert` on Windows only (on
+    Linux, `Shift+Insert` is an ordinary key event).
+- **What `Paste` carries.** On a paste shortcut egui-winit reads the stub, turns
+  `\r\n` into `\n`, and pushes `Event::Paste` only if the text is non-empty. An empty stub
+  therefore produces **no event**, and the key is consumed: no `Event::Key` is emitted
+  for it, and the image fallback is not reached because `get()` returned `Some`.
+  - The stub becomes non-empty only if a `CopyText` reaches `handle_platform_output`.
+    160.7 removes all of them first, so egui widgets would never see a stale stub paste.
+- **The PRIMARY read on a middle press is gone** (`lib.rs:900-909`):
+  `get_primary_text()` returns `None`, so `Event::MiddleClickPaste` is never pushed.
+  - If Task 161 wants middle-click paste in egui text fields, it must inject
+    `MiddleClickPaste` itself. `TextEdit` consumes it at `text_edit/builder.rs:915`.
+- **`CopyText` still arrives.** egui 0.38.0's `Context::copy_text` sends
+  `OutputCommand::CopyText` (`context.rs:2014`). `TextEdit` uses it for Copy and Cut
+  (`builder.rs:1248`) and sends `TextSelectionSettled` (`builder.rs:1105`), and label
+  selection does the same (`label_text_selection.rs:328-334`). These are independent of
+  the feature.
+- **The arboard data-control feature goes too.** Only the `clipboard` feature enables
+  egui-winit's `arboard` dependency. `wayland`'s `arboard?/wayland-data-control` is
+  weak, so with the feature off nothing enables `wayland-data-control`.
+  - Without it, arboard on Wayland, which is our fallback, would use X11 through XWayland.
+  - **160.2 must enable `wayland-data-control` on its own arboard dependency** if the
+    Wayland fallback should use data-control.
+
+**Point 7, wakes.** Pending step 4, in a quiet slot. From source, the guest adds no thread and no
+reader, so the worker's ~2.9 wakes and the ~3.1 futex ping-pong wakes per update should
+disappear: about 6 of 17. The prototype reports voluntary context switches per thread
+and per update for `--mode none|guest|smithay`, and the run script holds the Task 156
+`sched:sched_waking` attribution.
+
+**Point 8, headless compositor** (nixpkgs weston 16.0.0, upstream sources read, not
+launched).
+
+- **`wl_data_device`: yes.** It is in libweston (`data-device.c`).
+- **`zwp_primary_selection`: no.** It is not in weston 16.0.0's generated protocol list
+  (`protocol/meson.build`), and no libweston source implements it. weston has no
+  data-control either.
+- **A seat needs `--fake-seat`.** The headless backend creates a seat ("default", with a
+  pointer and a keyboard) only with that option (`backend-headless/headless.c:606-616`,
+  `frontend/main.c:4252`). Without a seat there is no data device and no serial.
+- **weston does not check selection serials.** `data_device_set_selection` has a FIXME
+  and only rejects a serial older than the current selection's. A serial bug would pass
+  under weston, so it cannot be the serial test.
+- **The window must be mapped to get focus,** so it must present a buffer:
+  - with `--renderer=gl` on llvmpipe, the `gl-pixel` environment, EGL clients work;
+  - with pixman, it depends on whether Mesa's Wayland EGL falls back to `wl_shm`
+    (unverified).
+- **`wl-paste` on weston** has no data-control, so it must map a surface to take focus.
+  That focus change is itself a winit event, but the later `send` is not, so the test
+  still exercises idle serve. Unverified until the first weston run.
+- **Alternative for PRIMARY:** sway 1.12 headless (nixpkgs) offers primary selection and
+  data-control, and `wtype` 0.5 (virtual keyboard) can give the seat a keyboard and
+  serials. Neither has been tried yet.
+- **Ruling:** 160.10 uses sway 1.12 headless plus `wtype` (see the rulings above).
+
+**Changes this forces on later subtasks** (applied when each subtask starts; the run
+confirmed the premises):
+
+- **160.2:** add `wayland-data-control` to the arboard dependency, for the Wayland
+  fallback.
+- **160.3:**
+  - add the `dlopen` feature to `wayland-backend`, so that `freminal-clipboard` tests
+    built without winit behave as the application does;
+  - set the latest seat on keyboard `Enter` too. smithay-clipboard sets it only on
+    key, modifiers and button, so a copy made before any input in the window fails.
+  - The guest must exist before the first window is mapped: create it right after the
+    window, before the first frame. Mutter's late-bound-device rule (156.8) applies.
+- **160.3–160.5:** smithay-clipboard 0.7.3 is written against sctk 0.20.0. sctk 0.19.2's
+  `data_device_manager/` and `primary_selection/` are byte-identical to 0.20.0's, and the
+  `seat` differences do not touch the parts used, so the adaptation is mechanical.
+- **160.4:**
+  - the fd for `send` is duplicated, not moved (point 4);
+  - the send thread clears `O_NONBLOCK` on its fd, or polls it for writability with the
+    2 s stall timeout, before writing. A reader's non-blocking pipe otherwise fails the
+    write with `EAGAIN` (seen in the run);
+  - a test covers writing to a non-blocking pipe whose reader drains it slowly.
+- **160.6:**
+  - the idle control flow is `WaitUntil(now + far)`, and only for the `WaylandGuest`
+    backend; X11, macOS and Windows keep `Wait`. The function is named and tested.
+  - The workspace `Cargo.toml` comment on duplicate crates loses smithay-client-toolkit
+    0.20 and calloop 0.14 when smithay-clipboard leaves the graph.
+  - `wl-clipboard-rs` stays in the graph through arboard's `wayland-data-control`.
+- **160.10:** sway 1.12 headless plus `wtype`, by ruling, rather than weston (which offers
+  no PRIMARY and does not check serials).
+- **160.12:** note the unidentified background reader that polls the CLIPBOARD once a
+  second on the laptop. Its reads are wakes that are not freminal's own.
+
+**Prototype and run procedure.**
+
+- **Location:** `target/spike-160/` in the task worktree. It is a standalone crate with
+  the workspace's `Cargo.lock` copied in, built `--offline` in debug and release, and not
+  committed. `src/main.rs` holds the prototype and `RUN.sh` the procedure.
+- **Flags:**
+  - `--mode guest|smithay|none`;
+  - `--flow wait|waituntil|wait-helper`;
+  - `--spinner-hz N`;
+  - `--exit-after S`;
+  - `--copy-bytes N`;
+  - `--tick-log`;
+  - `--quiet`.
+- **Keys:** `c` and `p` copy, `v` and `b` (or a middle click) paste, `i` prints the stats,
+  and `q` quits.
+- **Steps 1–3 ran on 2026-12-10** through `drive.sh`, with the results above. Step 4 is
+  still outstanding.
+- **Run, in order (each step needs the go-ahead):**
+  1. `RUN.sh wait`, `RUN.sh waituntil` and `RUN.sh wait-helper`: copy, move focus away
+     with the keyboard, then run `timeout 5 wl-paste` and
+     `timeout 5 wl-paste --primary` from another terminal. Expected: a timeout under
+     `wait`, and the text at once under the other two.
+  2. `RUN.sh paste`: run `wl-copy` and `wl-copy --primary` in another terminal, then
+     paste with `v` and `b` in the prototype. Then repeat with a 20 MB paste and with a
+     self paste.
+  3. `RUN.sh slow-reader`: a 32 MiB copy read by `wl-paste | (sleep 10; wc -c)`. Expected:
+     the spinner keeps redrawing throughout.
+  4. In a quiet slot (R6), `RUN.sh wakes` and `RUN.sh idle`, with `RUN.sh perf <pid>` for
+     the attribution.
+
 ### 160.2 — Crate scaffold, public API and the arboard backend
+
+**Done (2026-12-10).**
+
+- arboard is built with `wayland-data-control`.
+- `raw-window-handle` was left out because nothing uses it yet (`cargo machete`). 160.3
+  adds it if it needs it.
+- `ClipboardError` has four variants: `Unsupported`, `Unavailable`, `NoSerial` and
+  `Backend(BackendFailure)`, and none of them carries text.
+- The tests run against a fake system clipboard, through a seam.
 
 - **Scope:**
   - new `freminal-clipboard/` (`Cargo.toml`, `src/lib.rs`, `src/arboard_backend.rs`,
@@ -524,6 +947,19 @@ One internal behaviour (from recon, not yet tested):
 
 ### 160.3 — Wayland guest: attach, seat, focus and serials
 
+**Done (2026-12-10).**
+
+- The crate has one `unsafe` block, in `wayland_guest`. The workspace has no
+  `unsafe_code` lint, so no allow attribute was needed.
+- `wayland-backend` is built with `client_system` and `dlopen`. Every crate resolves to
+  the same smithay-client-toolkit 0.19.2 as winit.
+- Keyboard enter sets the latest seat.
+- The seat map is keyed by the seat's protocol id: `ObjectId` cannot be a map key under
+  `clippy::mutable_key_type`.
+- Until 160.4 lands, `set_text` reports `NoSerial` when it has no serial, and
+  `Unsupported` otherwise.
+- `raw-window-handle` is still not needed.
+
 - **Scope:**
   - `freminal-clipboard/src/wayland/` (`mod.rs`, `state.rs`, `seat.rs`);
   - `freminal-clipboard/Cargo.toml`: `wayland-client`, `wayland-backend` (feature
@@ -551,6 +987,17 @@ One internal behaviour (from recon, not yet tested):
 
 ### 160.4 — Wayland guest: copy (clipboard and PRIMARY)
 
+**Done (2026-12-10).**
+
+- The send thread duplicates the fd, makes it non-blocking, and polls it for
+  writability. It gives up after 2 s with no progress, and the stall clock restarts
+  after every write that makes progress. It reports a `SendOutcome`.
+- A `cancelled` for a replaced source is ignored.
+- `nix` (`fs`, `poll`) was added from the workspace, at the version already locked.
+- The tests include the slow non-blocking reader (4 MiB), a reader that stalls, and
+  readers that close early.
+- `own_text` is test-only until 160.5 uses it.
+
 - **Scope:** `freminal-clipboard/src/wayland/` (`source.rs`, plus wiring in `state.rs` and
   `mod.rs`).
 - **What:**
@@ -567,6 +1014,27 @@ One internal behaviour (from recon, not yet tested):
   a selection.
 
 ### 160.5 — Wayland guest: paste (own and foreign selections)
+
+**Done (2026-12-10).**
+
+- Reads go through a shared `CompletionQueue` (a mutex plus the waker). The waker is
+  called after the lock is released.
+- `read_limited` polls the pipe and applies the cap and the stall timeout. Both are
+  parameters, so tests can use small values.
+- A new payload-free error, `ClipboardError::TimedOut`.
+- A paste uses the offer of the focused seat, which is the latest one. With no focused
+  seat, it uses the lowest-numbered seat that holds an offer.
+- An unsupported kind completes `Unsupported`.
+- **Note for 160.6:** a read thread can call the waker after the event loop has exited,
+  so the waker must tolerate that. An `EventLoopProxy` send that fails is ignored.
+- **Ruling (maintainer, 2026-12-10): a paste while unfocused uses the last offer it
+  knows of.** Under the core protocol the compositor gives an unfocused client no newer
+  selection, so nothing fresher exists. This needs no code change.
+  - 160.6–160.8 document it in the `freminal-clipboard` Wayland module's doc
+    comment, since source files are outside this docs commit.
+  - 160.11 records it in the `DESIGN_DECISIONS.md` entry.
+- **Ruling (maintainer, 2026-12-10): in 160.6 the `EventLoopProxy` waker ignores a
+  failed send,** with a payload-free `debug` log.
 
 - **Scope:** `freminal-clipboard/src/wayland/` (`offer.rs`, plus wiring in `state.rs`).
 - **What:**
@@ -587,6 +1055,40 @@ One internal behaviour (from recon, not yet tested):
 
 ### 160.6 — Windowing: create, own and dispatch; egui-winit's clipboard off
 
+**Done (2026-12-11), together with 160.7 and 160.8 in one commit.**
+
+- **160.6:**
+  - `ClipboardHost` (`freminal-windowing/src/clipboard.rs`) is created right after the
+    first window and released in `exiting`. It holds the clipboard in `ManuallyDrop`, so
+    no other path drops it after the display is gone.
+  - `freminal-windowing` has one `unsafe` block.
+  - `idle_control_flow` uses `WaitUntil(now + 1 h)` for the Wayland guest only.
+  - The waker ignores a failed send.
+  - smithay-clipboard, sctk 0.20, calloop 0.14 and the `wl-clipboard-rs` direct dependency
+    are gone.
+- **160.7:** `route_clipboard_commands` runs before `handle_platform_output`. The copies
+  are written right after `run_frame`, because a seventh parameter would trip
+  `too_many_arguments`.
+- **160.8:**
+  - The new `paste.rs` holds `PendingPastes` and the pure `paste_action`. At most
+    `MAX_PENDING_PASTES` (16) reads may be in flight (160.C3).
+  - Windows Shift+Insert still pastes into the terminal.
+  - An empty paste from a shortcut delivers nothing. An application request always gets
+    one event.
+- **New bench:** `freminal-windowing/benches/clipboard_routing_bench.rs`, group
+  `clipboard_routing`.
+- **Gate (quiet slot 2, 2026-12-11 10:20; AC, power-saver, 2.0 GHz cap):**
+  - Base `5540b06a`, two interleaved passes. No regression over 5% reproduced.
+  - `damage_decision/stage_chrome_steady_frame`: +3.80% and +2.36% (about 85 ns). This is
+    under the gate, but it is a small and consistent rise.
+  - `pointer_gate_*`: noise.
+  - `drain_window_commands_*`: flat or faster.
+  - `chrome` construct and tessellate: flat.
+  - `render_terminal_text_bursty`, direct medians: base 1.404 and 1.418 ms, head 1.406
+    and 1.412 ms.
+  - `clipboard_routing` (absolute): `empty` 23.9 ns, `typical` 214.8 ns.
+  - The logs are in `/tmp/opencode/quiet-slot-2/`.
+
 - **Scope:**
   - `freminal-windowing/Cargo.toml` (add `freminal-clipboard`; remove `wl-clipboard-rs`);
   - workspace `Cargo.toml` (remove `"clipboard"` from `egui-winit`'s feature list; remove
@@ -606,6 +1108,10 @@ One internal behaviour (from recon, not yet tested):
   - On `Err`, or on non-Wayland platforms, it uses `Clipboard::arboard`.
   - Log the chosen backend once at `info`, with no payload.
   - The waker is an `EventLoopProxy` user event.
+    A failed send (the loop has exited) is ignored, with a payload-free `debug` log
+    (ruling, 2026-12-10).
+  - Add the unfocused-paste ruling (see 160.5) to the doc comment of
+    `freminal-clipboard`'s Wayland module.
   - `dispatch()` runs in `about_to_wait`, before every clipboard operation, and on that
     user event.
   - The control flow is whatever 160.1 proved, recorded as a named function with a test.
@@ -666,6 +1172,28 @@ One internal behaviour (from recon, not yet tested):
 
 ### 160.9 — App-facing API and OSC 52 through it
 
+**Done (2026-12-11).**
+
+- **Windowing API:** `request_clipboard_text(window, kind)` allocates its own token, so
+  app tokens cannot collide with the windowing layer's paste tokens. `on_clipboard_text`
+  also takes a handle.
+- **New modules:** the windowing layer has `app_reads.rs`, which caps app reads at 16. The
+  app has `clipboard_reads.rs`, the per-window map from token to purpose.
+- **OSC 52 query:** answered asynchronously, with the existing 100 KiB cap. The query
+  holds a `Weak` of the pane's reply sender, so a closed pane gets nothing.
+- **Removed:** `arboard` from the `freminal` crate.
+- **160.C1:** fixed. `PasteRequest` is deleted, and the guard mode travels with the read's
+  token.
+- **160.C2:** fixed.
+- **Also removed:** `WindowHandle::request_paste`, `WindowOp::RequestPaste` and
+  `PasteTarget::Application`, which nothing used any more. `pasted_text` is shared from
+  the windowing layer.
+- **Gate (quiet slot 5; battery, power-saver, 2.0 GHz cap; base `0e254b4a`):**
+  - `stage_chrome_steady_frame`: +1.2% and +0.8% (86–87 ns).
+  - `drain_window_commands_steady`: +0.2% and −2.2%.
+  - `drain_window_commands_reports`: −0.2% and −1.0%.
+  - All noise. The logs are in `/tmp/opencode/quiet-slot-5/`.
+
 - **Scope:**
   - `freminal-windowing/src/lib.rs`: add `WindowHandle::set_clipboard_text`,
     `WindowHandle::request_clipboard_text`, `App::on_clipboard_text` (with a default
@@ -694,27 +1222,83 @@ One internal behaviour (from recon, not yet tested):
   - the reply carries the same bytes as before for a given text.
 - **Not in scope:** the OSC 52 `p`/`s` selectors still write the regular clipboard. The
   selector is a separate protocol decision, not taken here.
+- **Also in this subtask:**
+  - **160.C1:** the binding-map paste moves onto the token API, so its guard mode
+    survives an asynchronous read. Scope adds `freminal/src/gui/view_state.rs`
+    (`PasteRequest`) and `freminal/src/gui/actions.rs`.
+  - **160.C2:** fix the stale clipboard comments and delete the dead Ctrl+V paste path.
+    Scope adds `freminal/src/gui/terminal/{widget,input,key_input}.rs` and
+    `key_vector_tests/emission.rs`.
 
-### 160.10 — Live Wayland test under a headless compositor (if 160.1 point 8 passed)
+### 160.10 — Live Wayland test under a headless compositor (sway, by ruling)
 
+**Done (2026-12-11).** The `wayland-test` dev shell was committed separately
+(`24da6c9a`).
+
+- **The test:** `freminal-windowing/tests/wayland_clipboard.rs` (`harness = false`, because
+  winit needs the main thread).
+  - It drives `freminal_windowing::run` with a test `App`.
+  - A thread plays `wtype`, `wl-copy` and `wl-paste`, with every wait bounded.
+- **The runner:** `cargo xtask test-wayland` (`xtask/src/wayland_test.rs`).
+  - It starts sway headless (pixman renderer, no libinput devices) on a private
+    `XDG_RUNTIME_DIR`.
+  - It removes `DISPLAY`, `WAYLAND_DISPLAY`, `WAYLAND_SOCKET`,
+    `HYPRLAND_INSTANCE_SIGNATURE`, `SWAYSOCK` and `I3SOCK` for sway, the test and
+    every child.
+  - It refuses to run unless the display resolves to a socket inside the private
+    directory.
+  - It always tears sway down.
+- **The CI job:** `.github/workflows/wayland-test.yml`, advisory and dispatched like
+  `gl-pixel.yml`.
+- **Live results (laptop, 2026-12-11), 7 passing runs:**
+  - copy from freminal, then `wl-paste` against the idle loop: 10.7–22.1 ms, for both
+    CLIPBOARD and PRIMARY;
+  - `wl-copy`, then a freminal paste: 28–66 ms.
+- **The test can fail:** with `idle_control_flow` forced to `Wait` for the guest, the
+  CLIPBOARD copy case fails with "wl-paste did not finish within 2s".
+- **Limitation:** the guest also takes a serial from keyboard enter, so the test exercises
+  sway's serial check only weakly. A copy without the key press could also pass.
+
+- **Compositor (maintainer ruling, 2026-12-10):** sway 1.12 headless with `wtype`, not
+  weston. weston 16.0.0 offers no PRIMARY and does not check selection serials (160.1
+  point 8). Sway offers PRIMARY and data-control, and `wtype` gives the seat a virtual
+  keyboard, and so the keyboard focus and serials.
 - **Scope:**
-  - `flake.nix`: add `weston` to a new dev shell, `wayland-test`. **This stops for the
-    maintainer to run `nix develop`**, per `flake-dev-shell-discipline`.
+  - `flake.nix`: add `sway`, `wtype` and `wl-clipboard` to a new dev shell,
+    `wayland-test`. **This stops for the maintainer to run `nix develop`**, per
+    `flake-dev-shell-discipline`.
   - a test file `freminal-windowing/tests/wayland_clipboard.rs`, gated by an env var in
     the way the `gl-pixel` tests are gated;
-  - an `xtask` subcommand, `test-wayland`, that starts weston headless and runs the test;
+  - an `xtask` subcommand, `test-wayland`, that starts sway headless
+    (`WLR_BACKENDS=headless`, software rendering) and runs the test;
   - a CI job modelled on the `gl-pixel` Nix job.
 - **The test**, with a real winit event loop on the headless compositor:
   - copy from freminal with the loop idle under the production control flow, then
     `wl-paste` from a child process, which must return the text within 2 s (this is the
     regression test for the winit assumption);
   - `wl-copy` from a child process, then a freminal paste;
-  - the same two for PRIMARY, if weston offers it; otherwise mark them skipped, with the
-    reason.
-- **If 160.1 point 8 failed:** this subtask becomes a manual-only check in 160.13, and is
-  marked here with the reason. It keeps its number.
+  - the same two for PRIMARY;
+  - the copy is made with a serial from a `wtype` key press, so sway's serial check is
+    exercised.
+- **If sway headless cannot host the test** (for example, the window cannot be mapped or
+  focused), stop and report. If it is then dropped, this subtask becomes a manual-only
+  check in 160.13, marked here with the reason, and keeps its number.
 
 ### 160.11 — Documentation
+
+**Done (2026-12-11).**
+
+- **Updated:** `agents.md`, the `freminal-architecture` skill,
+  `.github/copilot-instructions.md` and `.github/SECURITY.md`.
+- **New entries:**
+  - `DESIGN_DECISIONS.md`: "Freminal-Owned Clipboard (Task 160)".
+  - `EGUI_UPGRADE_ASSUMPTIONS.md`: A16 (the winit idle wake), plus an updated A15
+    (`clipboard` off).
+  - `FUTURE_PLANS.md`: B.20, for 160.C5.
+- **Rewritten:** the clipboard section of `PROFILING.md`.
+- **Added:** the 160.C5 note in `config_example.toml`.
+- **Also fixed:** stale references to the hybrid clipboard in `PROFILING.md`,
+  `DESIGN_DECISIONS.md` (Paste Guard) and `EGUI_UPGRADE_ASSUMPTIONS.md`.
 
 - **Scope:**
   - `agents.md` (workspace layout and the crate paragraphs);
@@ -722,14 +1306,18 @@ One internal behaviour (from recon, not yet tested):
     crate's charter);
   - `.github/copilot-instructions.md` and `.github/SECURITY.md` (crate lists);
   - `Documents/DESIGN_DECISIONS.md` (a new entry, "Freminal-Owned Clipboard (Task 160)",
-    covering why `unsafe`, the backend choice, asynchronous reads, the caps, and the hybrid's
-    removal);
+    covering why `unsafe`, the backend choice, asynchronous reads, the caps, the hybrid's
+    removal, and why an unfocused paste uses the last offer it knew of (ruling, see
+    160.5));
   - `Documents/EGUI_UPGRADE_ASSUMPTIONS.md`:
     - a new assumption for the winit Wayland idle-wake behaviour 160.1 proved, with its
       test;
     - an update to A15 for the removed `clipboard` feature;
     - removal of any assumption about the 156.19 display-handle trick;
   - `Documents/PROFILING.md` (the manual clipboard checklist).
+  - `Documents/FUTURE_PLANS.md` and `config_example.toml`, for 160.C5: the known
+    limitation that an OSC 52 reply can follow a later DA1 reply. Write it as that
+    entry's disposition describes.
 - **Verification:** `cargo xtask lint-markdown`.
 
 ### 160.12 — Measurement: wakes per update (quiet slot, needs go-ahead)
@@ -754,12 +1342,271 @@ One internal behaviour (from recon, not yet tested):
 | Settings-modal text field: copy, cut, paste                    | yes      | yes   | yes     | deferred | deferred |
 | OSC 52 write, then paste elsewhere; OSC 52 query reply         | yes      | yes   | yes     | deferred | deferred |
 | Large paste (over 1 MiB) completes; a stalled source times out | yes      | —     | —       | deferred | deferred |
+| OSC 52 write while freminal is unfocused, then paste elsewhere | yes      | yes   | yes     | deferred | deferred |
 
 ### 160.14 — Review
 
 - A `reviewer` pass over the whole task diff against this section, checking the `unsafe`
   contract, thread lifetimes, the caps, and that no clipboard text appears in logs.
 - Every finding is fixed or becomes a `160.CN` entry.
+
+**First review pass (2026-12-12, reviewer, at `65196386`).** Nothing blocking, three
+should-fix findings and ten nits. The reviewer re-ran clippy, `cargo xtask test`, machete,
+check-windows and `test-wayland`, and all passed. Dispositions:
+
+| Finding                                               | Disposition                                  |
+| ----------------------------------------------------- | -------------------------------------------- |
+| R1 arboard reads uncapped and synchronous (docs part) | Fix: DESIGN_DECISIONS caps table, guest only |
+| R1 (code part)                                        | Fix as 160.C12, Linux only                   |
+| R2 DESIGN_DECISIONS in-flight pastes row is wrong     | Fix: an over-cap request pastes nothing      |
+| R3 stale `RequestPaste` deferral comment              | Fix                                          |
+| R4 no overall read deadline                           | Fix: `READ_TOTAL_TIMEOUT`, 60 s              |
+| R5 `Debug` derives that can print clipboard bytes     | Fix: hand-written, lengths only              |
+| R6 guest keyboard and pointer not released on drop    | Fix                                          |
+| R7 a bound paste lands in the pane active on arrival  | Fix: record the pane with the token          |
+| R8 "depends only on ... `freminal-common`" wording    | Fix: "may depend"                            |
+| R9 `ESCAPE_SEQUENCE_GAPS.md` header not updated       | Fix                                          |
+| R10 OSC 52 reply truncation can split a character     | Fix: cut at a char boundary                  |
+| R11 no cap on send threads                            | Fix: `MAX_SEND_THREADS`                      |
+| R12 unfocused-copy fallback not live-tested           | Fix: a 160.13 manual row                     |
+| R13 the live test checks serials only weakly          | Accepted, already recorded under 160.10      |
+| 160.C10                                               | Fix: retry the open at most once per 30 s    |
+
+### Task 160 cleanup entries
+
+#### 160.C1 — Binding-map paste guard mode expires before an asynchronous paste lands
+
+- **Where:**
+  - `freminal/src/gui/view_state.rs`: `PasteRequest::advance` expires a request one frame
+    after it was made.
+  - `freminal/src/gui/actions.rs`: `request_paste`.
+- **Impact:**
+  - Since 160.8, a paste from another Wayland client arrives through an asynchronous read.
+    It can land more than one frame after the request.
+  - The binding's guard mode (for example `PasteUnsafe`, the bypass) has expired by then.
+    The paste falls back to the mode the event implies, so a bypassing paste can be
+    guarded.
+  - Synchronous backends (arboard, and our own selection) are unaffected.
+- **Fix:**
+  - Move the binding-map paste onto the 160.9 token API (`request_clipboard_text` and
+    `App::on_clipboard_text`), so the guard mode travels with the read's token.
+  - Retire the frame-counted `PasteRequest` expiry for that path.
+- **Verification:** a test showing that a completion arriving several frames later still
+  applies its own guard mode, and that a request with no completion leaves nothing stale.
+- **Schedule:** 160.9. It touches the same app files.
+
+#### 160.C2 — Stale app-side clipboard comments and a dead Ctrl+V paste path
+
+- **Where:**
+  - comments in `freminal/src/gui/actions.rs`, `terminal/widget.rs` and
+    `terminal/input.rs` that still say egui-winit, or "whichever window", reads the
+    clipboard;
+  - `key_input.rs` and `key_vector_tests/emission.rs`, which still handle a paste
+    appended to a Ctrl+V key record. Production no longer produces one.
+- **Impact:** misleading comments and dead handling. There is no behaviour change.
+- **Fix:** correct the comments, and delete the dead path together with its tests.
+- **Schedule:** 160.9, which touches the app crate.
+
+#### 160.C3 — No bound on in-flight pastes
+
+- **Where:** `freminal-windowing/src/paste.rs`.
+- **Impact:** an auto-repeated Paste key can queue foreign reads without limit, and each
+  read costs a thread and a pipe.
+- **Fix:** a named cap. A request over the cap completes at once as a failed read: an
+  application request still gets its one empty paste.
+- **Schedule:** fixed in 160.8, before the shared 160.6–160.8 commit.
+
+#### 160.C5 — OSC 52 query reply can follow a later DA1 reply
+
+- **Where:** `freminal/src/gui/rendering.rs` (the `QueryClipboard` arm) and
+  `freminal/src/gui/clipboard_reads.rs`.
+- **Impact:**
+  - With `[security] allow_clipboard_read = true`, an OSC 52 query is answered by the GUI
+    once the clipboard read completes.
+  - A DA1 sent after it in the same read is answered on the PTY thread at once, so its
+    reply can arrive before the clipboard reply.
+  - This was already true in kind, because the GUI answered the query. 160.9 made the
+    read asynchronous and widened the gap.
+- **Fix (candidate):** hold a DA1 reply while a GUI-answered query from the same read is
+  still outstanding.
+- **Disposition: accepted, documented in 160.11** (maintainer ruling, 2026-12-11; no
+  fix). 160.11 adds:
+  - a `FUTURE_PLANS.md` entry recording the known limitation, with the candidate fix:
+    hold a DA1 reply while a GUI-answered query from the same read is outstanding, with
+    a timeout. Revisit if a real application breaks.
+  - a one-line note beside `allow_clipboard_read` in `config_example.toml`.
+
+#### 160.C6 — Denied OSC 52 query reply is sent from the GUI, out of stream order
+
+- **Where:** `freminal/src/gui/rendering.rs` (the `QueryClipboard` arm), and
+  `freminal-common/src/host_capabilities.rs`.
+- **Impact:**
+  - This predates Task 160.
+  - Under the default `[security] allow_clipboard_read = false`, the empty reply to an
+    OSC 52 query is sent from the GUI with `send_gui_reply`, not on the PTY thread. The
+    PTY thread cannot answer it, because the policy is not part of `HostCapabilities`.
+  - A DA1 sent after the query in the same read can therefore be answered first. That
+    breaks the ordering rule in `freminal-reply-path`, in the default configuration.
+- **Fix (contract):**
+  - Add the clipboard-read policy to `HostCapabilities`, as a named enum alongside
+    `KittyFileTransmission` (not a `bool`), and wire it from the config.
+  - The handler answers a denied query itself, on the PTY thread and in stream order, with
+    the empty payload. It frames the reply with the handler's own writer, and makes it
+    S8C1T-aware.
+  - The GUI is still told, so it can show the "read blocked" toast. It no longer sends a
+    reply for a denied query.
+  - A permitted query keeps the asynchronous GUI path (160.9; 160.C5 covers its ordering).
+  - Follow `freminal-reply-path`, `freminal-trust-boundary`, and `freminal-config-options`
+    if the wiring changes.
+- **Tests:**
+  - the exact reply bytes in 7-bit and 8-bit mode;
+  - the denied reply precedes the reply to a following DA1 in the same read, through
+    `handle_incoming_data`;
+  - the selection name is stripped of control bytes;
+  - the GUI is notified for the toast, and sends no second reply;
+  - the policy wiring, from the config to `HostCapabilities`.
+- **Schedule:** inside Task 160, after 160.9 is committed, as its own commit (ruling,
+  2026-12-11).
+- **Done (2026-12-11).**
+  - `HostCapabilities` has a new `ClipboardRead { Denied, Allowed }` field.
+  - `handle_osc_clipboard_query` answers a denied query with the same `write_gui_reply`
+    serialiser that the GUI path uses. It pushes `ClipboardReadDenied`, and for that the
+    GUI raises the toast only.
+  - The GUI's `QueryClipboard` arm keeps a fail-closed empty reply for the moment between
+    a config change and the new capabilities reaching the PTY thread.
+  - No benchmark gate: only the OSC 52 arm of `handle_osc` changed, and no
+    `freminal-bench-table` group exercises it.
+
+#### 160.C7 — `cell_size_at_equals_the_cell_size_after_switching_to_that_size` is slow
+
+- **Where:** a test in `freminal/src/gui/font_manager.rs`.
+- **Impact:**
+  - This predates Task 160 and is unrelated to it.
+  - The test takes about 30 s alone in the debug profile. It timed out at 120 s once in
+    a full `cargo xtask test` run under load (160.C6's run), and passed when re-run.
+  - A test that fails on timing alone is a flaky test (`flaky-tests-are-bugs`).
+- **Fix:** find out why it is so slow, probably repeated full font loads, and make it fast
+  without loosening the timeout.
+- **Schedule:** routed to Task 167's lane by the orchestrator (2026-12-11), as a
+  follow-on under `flaky-tests-are-bugs`.
+
+#### 160.C8 — The wayland-test workflow is not dispatched yet
+
+- **Where:** `.github/workflows/wayland-test.yml`. It is `workflow_dispatch` only, like
+  `gl-pixel.yml`.
+- **Impact:** CI does not run the live test until the central scheduler dispatches it.
+- **Fix:** add a `freminal-wayland-test` entry next to the `gl-pixel` one in
+  `fredsystems/nixos`, `modules/monitoring/master/github-ci-exporter.nix`.
+- **Schedule:** stays with the maintainer, who adds the entry in `fredsystems/nixos`
+  (ruling, 2026-12-11). It is outside this repository and outside Task 160. It is listed
+  in Task 160's final report.
+
+#### 160.C9 — OSC 52 write from an unfocused window is dropped on the Wayland guest
+
+**Fixed (2026-12-11).** The new `wayland/fallback.rs` handles it:
+
+- `fallback_policy`: only `NoSerial` falls back.
+- `resolve_copy`: on a successful fallback it releases the guest's copy for that kind, so
+  no stale self-paste remains.
+- `LazyFallback` opens one arboard backend on the first unfocused copy and keeps it. On
+  X11 and XWayland, the data must outlive a single write.
+- The live test still passes. The fallback path itself is covered by unit tests only.
+
+- **Where:**
+  - `freminal-clipboard/src/wayland/seat.rs` (`copy_authority`);
+  - `freminal-windowing/src/clipboard.rs` (`write_copies`).
+- **Impact:**
+  - The guest refuses a copy without keyboard focus (`NoSerial`), because a compositor
+    rejects a selection set without a serial and focus. An OSC 52 write from a background
+    job while no freminal window is focused is therefore dropped, with only a `debug`
+    line.
+  - That matches the smithay path that GNOME used before.
+  - But the 156.19 hybrid served unfocused copies on data-control compositors (Hyprland,
+    Sway, KWin), so on those compositors this is a regression.
+- **Candidate fix:** when the guest answers `NoSerial`, fall back to a one-shot arboard
+  write. arboard uses data-control where the compositor offers it, so it needs no focus.
+  Elsewhere arboard fails cleanly and nothing changes.
+- **Schedule:** fixed inside Task 160 by maintainer ruling (2026-12-11): when the guest
+  reports `NoSerial`, the write falls back to arboard, logged at `debug` without payload.
+  On GNOME, which has no data-control, arboard goes through XWayland's X11 clipboard or
+  fails. The ruling accepts that.
+
+#### 160.C10 — The arboard fallback stays unavailable if it once failed to open
+
+- **Where:** `freminal-clipboard/src/wayland/fallback.rs` (`LazyFallback`) and
+  `ArboardBackend::new`.
+- **Impact:** if arboard cannot open on the first unfocused copy, for example a transient
+  XWayland failure, every later fallback reports `Unavailable` for the life of the
+  process. Nothing retries.
+- **Fix:** retry opening on a later fallback while the backend is unavailable, with
+  backoff, or reopen on each fallback until one succeeds.
+- **Schedule:** Task 160, after 160.14's review pass, which decides whether it is worth
+  doing or is accepted and documented.
+
+#### 160.C11 (from 165.C4) — OSC 52 reply payload passed through unsanitised
+
+- **Where:** `freminal-terminal-emulator/src/terminal_handler/pty_writer.rs`, the
+  serialisation of `GuiReply::Clipboard`.
+- **Impact:**
+  - `base64_payload` was the only reply field written without filtering.
+  - It is safe today, because the only producer base64-encodes. But a malformed value
+    could carry ESC, BEL or a C1 code point into the application's input.
+- **Fixed (2026-12-12):**
+  - `checked_clipboard_payload` validates the payload with the shared
+    `freminal_common::base64::decode_strict`: standard alphabet, padding only at the end,
+    and a length that is a multiple of 4.
+  - A malformed payload becomes the empty reply. It is logged at `warn` with its length
+    only, because the GUI is the producer, so a bad payload is an internal bug.
+  - Tests cover 14 malformed payloads in 7-bit and 8-bit framing, and valid payloads
+    passing through byte-identical.
+- **Routed** from lane E (Task 165, 165.C4) by the orchestrator.
+
+#### 160.C12 (from 160.14 R1) — arboard reads block the main thread, uncapped
+
+- **Where:** `freminal-clipboard/src/arboard_backend.rs` (`request_text`).
+- **Impact:**
+  - A read through arboard runs synchronously on the main thread, with no size cap and no
+    timeout.
+  - On the Linux Wayland fallback, arboard's read has no timeout at all, so a selection
+    owner that never writes freezes the GUI.
+  - This predates Task 160: egui-winit's arboard behaved the same.
+- **Fix:**
+  - On Linux only, run each arboard read on a short-lived `freminal-clip-read` thread. It
+    completes through the completion queue.
+  - A read with no answer within 2 s completes `TimedOut`, and its late answer is dropped.
+  - The returned text is capped at 64 MiB.
+  - macOS and Windows stay synchronous, as before.
+- **Schedule:** fixed inside Task 160 after the first review pass.
+
+#### 160.C13 (from 160.14 R7) — A bound paste for a pane that is no longer active
+
+- **Where:** `freminal/src/gui/clipboard_reads.rs`, and the pending-paste drain, which
+  drains only the active pane.
+- **Impact:**
+  - Since the R7 fix, a binding-map paste is stashed in the pane that asked.
+  - If the user switches pane or tab before the read completes, the paste waits in that
+    pane's `pending_paste`. It runs, through the paste guard, when the user returns to
+    the pane.
+  - Before the fix it went to whichever pane was active on arrival.
+- **Options:**
+  - keep this deferred delivery;
+  - drop a paste whose pane is no longer active;
+  - deliver it to the inactive pane at once.
+- **Ruling (maintainer, 2026-12-12):** keep the deferred delivery. The paste lands in the
+  pane that asked, through the paste guard, when the user returns to it. Nothing goes
+  where the user did not aim it. Closed.
+
+#### 160.C4 — Middle-click PRIMARY paste into egui text fields
+
+- **Where:** egui-winit with `clipboard` off never emits `MiddleClickPaste` (160.1,
+  point 6).
+- **Impact:**
+  - On Linux, a middle click in a Settings text field pastes nothing. Before this task,
+    egui-winit's own PRIMARY read served it.
+  - Terminal PRIMARY was never implemented, and is Task 161.
+- **Fix:** Task 161 injects `egui::Event::MiddleClickPaste` from a PRIMARY read made
+  through the clipboard. `TextEdit` consumes it.
+- **Schedule:** Task 161, which owns PRIMARY, including middle-click paste.
 
 ---
 
@@ -892,6 +1739,9 @@ there.
     guard, broadcast and the held-pane gate then apply unchanged.
   - Empty or unsupported completions do nothing.
   - `PasteGuardMode::resolve` ignores outstanding `PasteRequest`s for `PasteOrigin::Primary`.
+  - **160.C4:** a middle press over a focused egui text field (Linux only) reads PRIMARY
+    through the same request and injects `egui::Event::MiddleClickPaste { pos, text }`.
+    egui-winit with `clipboard` off no longer does this.
 - **Tests:**
   - the gating matrix (reporting × Shift × config × supported);
   - an inactive pane is focused, then pasted into;
@@ -964,7 +1814,8 @@ Added on 2026-12-09 from 156.C11 and 156.C17.
 baseline. 162.2 profiles it. Subtasks 162.3–162.7 are the candidate fixes, each with its
 design already decided. A fix is implemented only if 162.2 attributes at least 5% of the
 benchmark's time to it. One that is not needed is marked "not needed (162.2)" and keeps its
-number. The order of 162.3–162.7 is set by 162.2's ranking.
+number. The order of 162.3–162.7 is set by 162.2's ranking. Ruling (2026-12-11): 162.3, then 162.4, then 162.5, then a
+re-profile (instruction counts and shares, frame-pointer build), then a decision on 162.7.
 
 ### 162.1 — Benchmark: `shaping_full_redraw` (then a quiet-slot baseline)
 
@@ -997,6 +1848,35 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
     same baseline;
   - record the CPU settings (R6).
 - **Verification:** the commands above, plus `cargo bench --no-run --all`.
+- **Ruling (2026-12-10):** module-level helpers are allowed: `full_redraw_`-prefixed, next to the
+  bench, editing no existing item, and with no `too_many_lines` allow.
+- **Done (code, 2026-12-10):** five IDs; the fixture per frame is 31/50 lines, 860/2230 tags,
+  and 30 frames.
+- **Baseline `before_162` (captured 2026-12-10 16:09, quiet slot):**
+  - **Machine (R6):** battery (Discharging, 54%), `powerprofilesctl` power-saver, platform
+    profile `low-power`, governor `powersave` and EPP `power` on all 16 CPUs, max frequency
+    capped at 2.0 GHz.
+  - **Where it is stored:** saved as `before_162` under the worktree's `target/criterion`.
+  - **Variance:** `shape_visible_partial_dirty_200x50` is noisy (37.6–48.4 µs across runs);
+    compare it over at least two passes.
+
+| Benchmark                                                     | Median    |
+| ------------------------------------------------------------- | --------- |
+| `shaping_full_redraw/w124x31/ligatures_on`                    | 2.2845 ms |
+| `shaping_full_redraw/w124x31/ligatures_off`                   | 2.1172 ms |
+| `shaping_full_redraw/w124x31/ligatures_on_cold`               | 2.4358 ms |
+| `shaping_full_redraw/w200x50/ligatures_on`                    | 9.2728 ms |
+| `shaping_full_redraw/w200x50/ligatures_off`                   | 9.2871 ms |
+| `shaping_ligatures/shape_visible/ligatures_off`               | 483.38 µs |
+| `shaping_ligatures/shape_visible/ligatures_on`                | 1.2986 ms |
+| `shaping_ligatures/shape_visible_cache_hit`                   | 1.4258 µs |
+| `shaping_ligatures/shape_visible_cache_hit_hash_only`         | 10.352 µs |
+| `shaping_ligatures/shape_visible_partial_dirty_200x50`        | 48.354 µs |
+| `shaping_ligatures/shape_visible_clusters`                    | 2.6933 ms |
+| `shaping_crossframe/shape_visible_persistent_fm_cache`        | 914.74 µs |
+| `shaping_crossframe/shape_visible_identical_redraw`           | 1.3985 µs |
+| `shaping_crossframe/shape_visible_identical_redraw_hash_only` | 24.601 µs |
+| `shaping_crossframe/shape_visible_scroll_by_one_line`         | 383.52 µs |
 
 ### 162.2 — Profile (READ-ONLY, quiet slot)
 
@@ -1015,6 +1895,87 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
     subtask for it.
 - **Stop:** report. No code.
 
+**Findings (2026-12-11):**
+
+- **Setup.**
+  - The machine was on AC, power-saver, with a 2.0 GHz cap.
+  - Two other lanes were profiling at the same time, so these findings use only sample
+    shares and instruction counts. No wall time is used.
+  - The bench binary was built under the `profiling` profile (release plus debug info).
+  - **DWARF unwinding did not work.** With `perf_event_paranoid = 2`, `perf record`
+    accepts a call graph only together with `--user-callchains`. Even then, about 85% of
+    the DWARF samples came back without a stack.
+  - **The attribution therefore comes from a frame-pointer build:** the same profile
+    with `RUSTFLAGS="-C force-frame-pointers=yes"`, in a separate target directory,
+    recorded with `--call-graph fp --user-callchains`, 29k samples.
+  - Shares are of the samples under criterion's `Bencher::iter`, the timed span, which
+    holds 85% of all samples.
+  - The DWARF run's self profile agrees with the frame-pointer run.
+  - The data is in `/tmp/opencode/p162/` (not durable).
+- **Instructions (`perf stat -e instructions:u`).**
+  - Method: one `--test` pass (setup, 30 priming shapes and one timed shape), minus a pass
+    whose filter matches no row.
+  - That difference is 625 M instructions for `w124x31/ligatures_on` and 2,404 M for
+    `w200x50/ligatures_on`. It covers `FontManager::new` plus 31 shapes.
+  - That gives about **19–20 M instructions per 124×31 frame**.
+  - `ligatures_on_cold` is the same as the warm row to within 0.1%. The run cache saves
+    almost nothing on this content, because every frame's digits and braille are new runs.
+- **Top self symbols** (% of the timed span):
+  - `ShapingCache::shape_visible`: 42.9%. Most of it is code inlined into it.
+  - `FontManager::resolve_glyph`: 5.4%.
+  - harfrust `apply_layout_table<Gsub>`: 5.2%.
+  - SipHash `write`: 5.2%.
+  - `_int_malloc`: 2.4%.
+  - the `RunCacheKey` `HashMap` lookup: 2.4%.
+  - harfrust `apply_forward`: 2.3%.
+- **Top inclusive symbols:**
+  - `shape_visible`: 98%.
+  - `shape_run_via_run_cache`: 36%.
+  - `shape_run_canonical`: 21%.
+  - `shape_cached` (harfrust): 18.5%.
+  - the `RunCacheKey` hash, lookup and insert: 10.2%.
+  - `push_non_ascii_cell_to_run`: 5.9%.
+  - `resolve_glyph`: 5.4%.
+- **Share per candidate:**
+
+| Subtask             | Candidate                         | Share of timed span | Verdict                         |
+| ------------------- | --------------------------------- | ------------------- | ------------------------------- |
+| 162.3 tag cursor    | `tag_at_position` reverse scan    | ~36%                | Needed, dominant                |
+|                     | `hash_line` tag walk              | ~0.6%               | Folded into 162.3 (same cursor) |
+| 162.4 run-cache key | `RunCacheKey` SipHash and lookup  | ~10.2%              | Needed                          |
+|                     | key-clone allocations             | ~2.0%               |                                 |
+| 162.5 per-run alloc | `String`/`Vec` growth and frees   | ~6–7%               | Needed (marginal)               |
+| 162.6 harfrust buf  | allocation under `shape_cached`   | ~0.5%               | Not needed (162.2)              |
+| 162.7 glyph memo    | `resolve_glyph` (whole lookup)    | ~5.4%               | Re-measure after 162.3          |
+
+- **Notes on the shares.**
+  - **162.3.** The two hottest instructions in the profile are both in `tag_at_position`'s
+    loop (`shaping.rs:870-871`, inlined through `segment_line` into `shape_visible`). They
+    make up about 85% of `shape_visible`'s self time.
+  - **The scan explains the superlinear baseline.** Its cost grows with cells × tags. From
+    124×31 to 200×50 that product grows 6.7×, against 2.6× more cells, and the median
+    grew 4.06×.
+  - **162.5.** The ~6–7% is allocation and free under `push_non_ascii_cell_to_run` (3.2%),
+    `shape_visible` (2.4%) and `shape_runs_via_run_cache` (1.2%).
+  - **162.6.** No `Buffer::new` appears under `shape_cached` at all.
+  - **162.7.** The memo could save only the share of cells that repeat the previous cell's
+    `(char, style)`, so it is below 5% today.
+- **Shares grow after 162.3.** Removing ~36% scales every remaining share by about 1.56×.
+  - `resolve_glyph` would be ~8.5%.
+  - The 162.5 allocations would be ~10%.
+  - That is why 162.7 is re-profiled after 162.3, not dropped.
+- **Recommended order:**
+  1. 162.3.
+  2. 162.4.
+  3. 162.5.
+  4. Re-profile, then decide 162.7.
+  - 162.6 is not needed.
+- **Not a candidate but large:** harfrust shaping itself, about 18.5% inclusive with `calt`
+  on (GSUB 5.2% self). It is inherent work for the runs that miss the run cache, and none
+  of 162.3–162.7 touches it. Fewer, longer runs, for example by not splitting runs when
+  only the colour changes, would cut it. That is a design question for the orchestrator,
+  not a subtask proposal. No other non-candidate symbol is above 2%.
+
 ### 162.3 — Tag cursor (candidate 2)
 
 - **Scope:** `freminal/src/gui/shaping.rs` (`segment_line`, `tag_at_position` and its
@@ -1032,6 +1993,18 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
     property test (already a workspace dependency);
   - the golden shaping tests stay green.
 - **Gate:** `before_162`, 5%.
+- **Done (2026-12-11).** The tags are sorted and disjoint (`Buffer::merge_rows_range`,
+  `splice_auto_urls`, `build_reused_prefix`, `finish_merge`). The change is a private
+  `TagCursor` plus a `partition_point` seek; production code is about +65/−38 lines, and two
+  property tests were added.
+  - **Gate passed:** quiet slot 2, 2026-12-11 10:20; AC, power-saver, 2.0 GHz cap; base
+    `0ac8efe8`; two interleaved passes.
+  - **`shaping_full_redraw`:** w124x31 `ligatures_on` −44.9/−45.8%, `ligatures_off`
+    −48.0/−47.6%, `ligatures_on_cold` −42.0/−41.1%; w200x50 `ligatures_on` −72.4/−72.4%,
+    `ligatures_off` −73.5/−74.8%.
+  - **Other rows:** the `shaping_ligatures` and `shaping_crossframe` rows are flat or faster.
+    No regression was reproduced (`partial_dirty_200x50` is noisy, as known). Logs are in
+    `/tmp/opencode/quiet-slot-2/`, the `G162*` files.
 
 ### 162.4 — Run-cache lookup without clones (candidate 1, key half)
 
@@ -1052,6 +2025,26 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
   - a forced hash collision through a test-only hasher seam still separates the entries;
   - the stats counters are unchanged.
 - **Gate:** `before_162`, 5%. `shape_visible_cache_hit` must not regress.
+- **Done (2026-12-11).** The key is a borrowed `RunKey`, hashed once with a randomly seeded
+  foldhash. Each generation is `foldhash::HashMap<u64, Vec<RunEntry>>`, the owned identity is
+  copied only on insert, and promotion moves the entry. Production code is about +105/−51
+  lines, half of it doc comments, and a forced-collision test was added.
+  - **Gate:** quiet slot 3; AC, power-saver; base `8284b06e`; logs are in
+    `/tmp/opencode/quiet-slot-3/`, the `G162*` files.
+  - **`shaping_full_redraw`:** w124x31 `ligatures_on` 1.30 → 1.06 ms (−17.7/−14.3%),
+    `ligatures_off` −18.2/−15.4%, `ligatures_on_cold` −12.6/−11.9%; w200x50 −16% to −22%.
+  - **`shaping_crossframe`:** `scroll_by_one_line` −14.0/−9.7%, `persistent_fm_cache`
+    −13.3/−12.9%.
+  - **One row over 5%:** `shaping_ligatures/shape_visible_cache_hit_hash_only` went
+    9.70 → 10.17 µs (+5.2/+5.8%). It is not caused by this change:
+    - every line on that path is a line-cache hit found by `hash_line`, and the run
+      cache is never reached;
+    - a fixed-count probe of the row's routine, built from exports of base and head with
+      `perf stat -e instructions:u`, ran 100.8k instructions per iteration on base and
+      100.7k on head (within 0.1%), and the cycles were not higher on head;
+    - the likely cause is code layout in the bench binary (`ShapingCache`'s field layout
+      changed, and so did the code inlined into `shape_visible`). The maintainer accepted
+      this.
 
 ### 162.5 — Per-run allocation reuse (candidate 1, allocation half)
 
@@ -1067,8 +2060,24 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
 - **Tests:** the existing tests stay green; one new test checks that runs built across two
   lines with reused scratch equal fresh ones.
 - **Gate:** `before_162`, 5%.
+- **Done (2026-12-11, R8 minimal form).** A run that ends mid-line takes an exact-size clone
+  of the line's buffers, which are then cleared and reused (`segment_line` and
+  `shape_placeholder_line`). That is +7/−2 production lines and one test.
+  - **Not done, by R8:** scratch fields on `ShapingCache`, and the `runs` capacity hint.
+  - **Already met:** `build_shaped_run_from_template` already allocates once, exactly
+    sized.
+  - **Gate:** quiet slot 4; AC, power-saver; base `ec961289`; logs are in
+    `/tmp/opencode/quiet-slot-4/`, the `G162*` files.
+  - **Results:** the five `shaping_full_redraw` rows are −2.8% to −4.2% and −3.1% to
+    −5.3% over the two passes, with w124x31 `ligatures_on` at 1.035–1.046 ms on head.
+    `cache_hit_hash_only` is −5.3/−4.7%, and `identical_redraw_hash_only` is −5.4/−6.4%.
+    `partial_dirty_200x50` is −2.9/+8.1%, which was not reproduced. The other rows are flat.
+  - Kept under R8: the win is small but clear, and the code is simple.
 
 ### 162.6 — Reuse the harfrust buffer (candidate 3)
+
+**Not needed (162.2).** Allocation under `shape_cached` is ~0.5% of the benchmark (ruling,
+2026-12-11). The number is kept.
 
 - **Scope:** `freminal/src/gui/font_manager.rs` (`shape_cached` only, and one new field
   beside `plan_cache`) and its tests.
@@ -1083,6 +2092,9 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
 
 ### 162.7 — Same-glyph memo in `segment_line` (candidate 4)
 
+**Not needed (R8; ruling, 2026-12-11).** After 162.5, the whole lookup is 4.9% of the
+benchmark and the memo would save only part of it. The number is kept.
+
 - **Scope:** `freminal/src/gui/shaping.rs` (`segment_line`).
 - **What:** remember the last `(char, GlyphStyle) → (FaceId, u16)` within a line, and skip
   `resolve_glyph` when the next cell repeats it. This is common for borders, spaces and
@@ -1090,6 +2102,45 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
 - **Tests:** a line of repeated glyphs resolves once (through the existing glyph-cache stats
   seam); the output is unchanged.
 - **Gate:** `before_162`, 5%.
+- **Re-profile after 162.5 (2026-12-11).**
+  - **Method:** the same as 162.2. A frame-pointer `profiling` build, recorded with
+    `--call-graph fp --user-callchains` on `shaping_full_redraw/w124x31/ligatures_on` (30k
+    samples). Shares are of criterion's `Bencher::iter` span.
+  - **Load:** the load average was about 30 because other lanes were building, so only
+    shares and instruction counts are used.
+  - **Instructions:** the same `--test` delta as 162.2 is 326 M (it was 625 M at 162.2) for
+    `FontManager::new` plus 31 shapes. That is about **9–10 M instructions per frame**,
+    against 19–20 M at 162.2.
+  - **Wall time:** the quiet-slot 4 medians for this row are 1.035–1.046 ms.
+- **Top inclusive:**
+  - `shape_runs_via_run_cache`: 58.7%.
+  - `shape_run_canonical`: 37.4%.
+  - harfrust (`shape_cached`): 31.9%, of which GSUB is 14.0%.
+  - `RunCache::rotate`: 7.4%.
+  - `resolve_glyph`: 4.9%.
+  - `push_non_ascii_cell_to_run`: 4.2%.
+  - `build_shaped_run_from_template`: 3.0%.
+- **Top self:**
+  - harfrust GSUB: 9.3%.
+  - `shape_visible`, with the segmentation inlined into it: 8.7%.
+  - `shape_run_via_run_cache`: 7.2%.
+  - `resolve_glyph`: 4.9%.
+  - `_int_malloc`: 4.3%.
+  - `free`: 3.8%.
+  - `from_utf8`: 2.7%.
+- **Decision data for 162.7.** `resolve_glyph` is 4.9% of the timed span, all of it. The memo
+  saves only the cells that repeat the previous cell's `(char, style)`, so its ceiling is
+  below 5%. **Recommendation under R8: not needed.**
+- **Decision data for 162.10.** Its condition is the w124x31 `ligatures_on` row being above
+  ~1.5 ms. It is at 1.035–1.046 ms after 162.5, so **the condition is not met** and 162.10
+  is not scheduled.
+- **New finding: freeing the previous generation (`RunCache::rotate`, 7.4%).**
+  - It is dropping the previous generation's map: the `RawTable` drop is 7.2% and the
+    `Vec<RunEntry>` drop 4.7%.
+  - At 162.2 it was 1.7%. With 162.4's layout, each entry costs one extra allocation and
+    free: the `Vec` bucket.
+  - On content that changes every frame, every entry is freed at the next rotation, so that
+    cost is paid once per run per frame. See 162.C1.
 
 ### 162.8 — End-to-end check (needs go-ahead)
 
@@ -1108,6 +2159,76 @@ number. The order of 162.3–162.7 is set by 162.2's ranking.
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `162.CN` entry.
+
+**Done (2026-12-11).** The reviewer pass covered `fe81b640..20f15a8c`. It found nothing
+blocking and no behavioural regression in the four production changes. Each finding and
+its disposition:
+
+- **R1 (should-fix), two unexplained rows in the 162.C1 gate.**
+  - `identical_redraw_hash_only` was +6.2/+4.8%, and `shape_visible/ligatures_on` was +9.1%
+    on one pass.
+  - **Disposition: explained, no code change.** A fixed-count `perf stat -e instructions:u`
+    probe compared base `66ff7089` with head `20f15a8c`, built from exports.
+  - The identical-redraw hash-only routine at 200×50 runs 227.35k instructions per
+    iteration on base and 227.39k on head (+0.02%). That path is all line-cache hits and
+    never reaches the run cache.
+  - A cold `shape_visible` with ligatures on at 80×50, with `FontManager::new` subtracted,
+    runs 7.80 M instructions on base and 7.71 M on head.
+  - No extra work is done, so the rows are code layout or timing noise, as with 162.4.
+- **R2 (should-fix), trust boundary.** The doc on `RunCache::hasher` now states the
+  structural bound beyond the random seed: two generations, each holding at most one call's
+  runs.
+- **R3, the `TagCursor` doc.** It now says zero-width tags are never selected as covering
+  a position (only the `first()` fallback can return one), and it cites `finish_merge`.
+- **R4, R5:** comment wording fixed.
+- **R6:** the scratch test is renamed and its doc corrected (the scratch is per call).
+- **R7:** the collision test now checks that entries promoted by move survive the next
+  rotation.
+- **R8:** the bench doc now says the epochs repeat every 30 frames and that the miss guard
+  proves every line misses.
+
+### 162.10 — Colour-agnostic shaping runs (conditional)
+
+**Not scheduled (ruling, 2026-12-11).** The condition is not met: the w124x31
+`ligatures_on` row is about 1.04 ms after 162.5.
+
+- **Origin:** 162.2 found harfrust shaping at ~18.5% of the benchmark. Runs split on colour,
+  which the shaper never reads (ruling, 2026-12-11).
+- **Condition:** scheduled only if, after the re-profile that follows 162.5,
+  `shaping_full_redraw/w124x31/ligatures_on` is still above ~1.5 ms in the power-saver
+  setting (R6).
+- **Scope:** READ-ONLY audit. Can runs split on face- and ligature-relevant properties only,
+  with colour applied per cell at vertex build? Report the seams, the risks (for example
+  ligatures that span a colour change), and the expected saving.
+- **No implementation** without the maintainer's decision.
+
+### 162.C1 — Run-cache bucket allocation (found by the re-profile after 162.5)
+
+- **Surface:** the `RunGeneration` type (`foldhash::HashMap<u64, Vec<RunEntry>>`) and
+  `RunCache::{get, insert, rotate}` in `freminal/src/gui/shaping.rs`.
+- **Impact:** every cached run costs an extra `Vec` allocation and free, because almost
+  every bucket holds one entry. Rotation drops the previous generation, and that is 7.4% of
+  `shaping_full_redraw/w124x31/ligatures_on` (1.7% before 162.4).
+- **Scope of fix:** the run cache only. One possibility is to store the first entry inline,
+  with a rare overflow on collision, or to use hashbrown's `HashTable<RunEntry>` keyed by
+  the stored hash. Either removes the per-entry bucket allocation and keeps lookups
+  allocation-free.
+- **Verification:** the run-cache tests, including the forced-collision test; the gate is
+  `shaping_full_redraw` and `shaping_crossframe` at 5%.
+- **Scheduling:** approved for this task by the 2026-12-11 ruling, if it stays contained
+  (about 40 production lines at most, no new invariant). It is implemented with
+  `hashbrown::HashTable<RunEntry>`, where each entry stores its hash. That is +12/−17
+  production lines, and `hashbrown` 0.17.2 is now a direct dependency at the version
+  already resolved.
+- **Done (2026-12-11).** The gate passed.
+  - **Setup:** quiet slot 5; battery, power-saver; base `66ff7089`; logs are in
+    `/tmp/opencode/quiet-slot-5/`, the `G162*` files.
+  - **`shaping_full_redraw`:** w124x31 `ligatures_on` 0.97 ms (−5.3/−5.2%), `ligatures_off`
+    −5.5/−4.2%, `ligatures_on_cold` −3.9/−1.1%; w200x50 `ligatures_on` 1.83 ms
+    (−6.7/−20.4%), `ligatures_off` −9.0/−7.0%.
+  - **Other rows:** no row was over 5% on both passes. `shape_visible/ligatures_on` was
+    +2.4/+9.1%, `identical_redraw_hash_only` +6.2/+4.8%, and `partial_dirty` was noisy,
+    over 5% on one pass only.
 
 ---
 
@@ -1153,6 +2274,9 @@ Added on 2026-12-09 from 156.C16.
 - **Tests:** the runner's existing shell tests, plus subset parsing and the rejection of an
   unknown terminal.
 - **Verification:** the runner's own test command, plus `cargo xtask lint-markdown`.
+- **Done (2026-12-10, `010b9665`):** `PARITY_TERMINALS` is validated before any window
+  opens. A subset run skips `summarize.py` and names its CSVs. The new tests are in
+  `test_terminals.py`, and the laptop settings are in `PROFILING.md`.
 
 ### 163.2 — Benchmark: the whole PTY-thread flood pipeline
 
@@ -1161,7 +2285,9 @@ Added on 2026-12-09 from 156.C16.
 - **What:**
   - Start from an emulator at 124×31 with the default scrollback already full.
   - Feed `seq`-style output (`N\r\n` lines with increasing numbers) in 4 KiB chunks,
-    grouped into batches of 64 chunks (`MAX_PTY_READ_BATCH`).
+    grouped into batches of 64 chunks (`MAX_PTY_READ_BATCH`). A real drain takes the first
+    read and then up to 64 more, so up to 65 chunks; the bench keeps 64 so that its IDs and
+    the baseline stay stable.
   - Each batch runs `handle_incoming_data` per chunk, then `build_snapshot()` once,
     mirroring `publish_snapshot`.
   - IDs: `flood_pipeline/seq_batch64` and `flood_pipeline/seq_batch1`.
@@ -1170,6 +2296,98 @@ Added on 2026-12-09 from 156.C16.
   benchmark and the parser, handler and snapshot rows named in recon, and record the CPU
   settings.
 - **Verification:** the commands above, plus `cargo bench --no-run --all`.
+- **Done (code) (2026-12-10, `67325cf2`):** `flood_pipeline/seq_batch64` and
+  `flood_pipeline/seq_batch1` use only public APIs.
+- **Baseline `before_163` (captured 2026-12-10 16:09 in the orchestrator's quiet slot,
+  saved in this worktree's `target/criterion`):**
+  - **Machine state:**
+    - on battery (AC offline, discharging, 54%);
+    - `powerprofilesctl` set to power-saver, platform profile `low-power`;
+    - all 16 CPUs on the `powersave` governor with EPP `power`;
+    - `scaling_max_freq` and `cpuinfo_max_freq` capped at 2.0 GHz.
+
+    Every later A/B against this baseline must hold these settings.
+  - **Rows (Criterion median):**
+
+    | Benchmark                                                            | Median    |
+    | -------------------------------------------------------------------- | --------- |
+    | `flood_pipeline/seq_batch64`                                         | 21.293 ms |
+    | `flood_pipeline/seq_batch1`                                          | 365.06 µs |
+    | `bench_sustained_output_at_capacity/seq_200_burst`                   | 75.239 µs |
+    | `bench_handle_incoming_data/handle_incoming_data_4096`               | 229.97 µs |
+    | `bench_parse_plain_text/parser_push/4096`                            | 50.551 µs |
+    | `bench_parse_bursty/bursty_10_small_plus_1_large`                    | 238.10 µs |
+    | `bench_parse_cup_writes/parse_and_handle_80x24`                      | 105.58 µs |
+    | `bench_build_snapshot/build_snapshot_80x24_dirty`                    | 36.011 µs |
+    | `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_dirty` | 6.8349 ms |
+
+    The remaining rows of the run are in the capture log. The log itself is a
+    temporary file, not kept in the repository.
+
+### 163.2b — Runner: a second freminal build as a fourth terminal
+
+Added on 2026-12-10 by orchestrator ruling. With a freminal-only subset run, an old build
+could only be compared with the head across two separate runs, and `summarize.py` cannot
+pair samples from different runs. A fourth terminal puts both builds in one run, in one
+rotation, with paired repeats.
+
+- **Scope:**
+  - `assets/profiling/parity/run-matrix.sh`, `workloads.sh` and `summarize.py`;
+  - their tests under `assets/profiling/parity/`;
+  - `Documents/PROFILING.md`.
+- **What:**
+  - **The new terminal.** Add `freminal-base`. It is launched exactly like `freminal`: the
+    same isolated environment, RUST_LOG, first-run state seed, window class and
+    executable-root rule. Its binary comes from `FREMINAL_BASE_BIN`.
+  - **Selecting it.** `freminal-base` is valid in `PARITY_TERMINALS`, and its canonical
+    position is after `freminal`.
+    - The default set stays `freminal wezterm ghostty`, so behaviour without the variable
+      does not change.
+    - When `freminal-base` is selected, `FREMINAL_BASE_BIN` must be set and executable.
+      If it is not, the run is rejected with status 2 before any window or prompt.
+    - The selected set rotates per repeat in the same way as today.
+  - **Its fixture.** `freminal-base` renders the same `freminal.toml` fixture as `freminal`.
+    `FREMINAL_BASE_CONFIG` optionally names a different fixture template for it, for an old
+    build that rejects newer keys. That template goes through the same token substitution,
+    and a missing file is rejected up front.
+  - **Metadata.** `environment.txt` records:
+    - the base binary's path and sha256;
+    - the effective base fixture (the default, or the override path and its sha256).
+  - **Every per-terminal path that today special-cases `freminal`** treats `freminal-base`
+    as a freminal build, unless the path is about the head build specifically (record any
+    such case in the report). This covers renderer validation, log parsing, the GPU and
+    grid checks, `capture-steady.sh`'s expectations if it is affected, and the
+    per-terminal medians table order.
+  - **`summarize.py`: paired deltas for any pair of the selected terminals.**
+    - It accepts the set of terminals actually present.
+    - It requires every present terminal to carry the same repeat IDs, and the expected
+      number of them.
+    - It reports a paired median delta with its 95% interval for:
+      - `freminal` against `freminal-base`, when both are present;
+      - each freminal build present against each peer present.
+    - Output for the existing three-terminal set is unchanged byte for byte. This includes
+      the "worst peer" row.
+    - Pairs are added as further rows or sections.
+    - Once `summarize.py` can summarise any set of two or more terminals, the subset-run
+      skip from 163.1 is replaced by a summary of that set. A single-terminal set still
+      has no summary.
+- **Tests:**
+  - parsing and validation of `freminal-base`, including a missing or non-executable
+    `FREMINAL_BASE_BIN` and a missing `FREMINAL_BASE_CONFIG`;
+  - rotation with four terminals;
+  - its launch arguments and fixture selection (with stubs, no window);
+  - the metadata lines;
+  - `summarize.py`:
+    - the three-terminal output is unchanged (a golden test);
+    - a four-terminal set gives every required pair;
+    - a two-terminal set gives one pair;
+    - mismatched repeat IDs are rejected;
+  - the runner's existing tests stay green.
+- **Verification:** the runner's test command, plus `cargo xtask lint-markdown`.
+- **Done (2026-12-10, `9c1b572f`):** the runner suite has 609 tests. The default
+  three-terminal output is pinned by golden tests. A set of two or more terminals that
+  includes a freminal build now gets a summary. The head-only passes are `profile-smoke`,
+  `frametimes` and `capture-steady.sh`.
 
 ### 163.3 — Laptop A/B against the peers (quiet slot, needs go-ahead)
 
@@ -1177,18 +2395,51 @@ Added on 2026-12-09 from 156.C16.
 - **What:**
   1. Build release binaries of `5a3e1a48` (the Task 125 merge) and the integration head.
   2. If the fixture `freminal.toml` contains keys the old build rejects, use that commit's
-     fixture for that build, and record the fact.
-  3. Run `run-matrix.sh confirm` on `throughput`, first for the head against WezTerm and
-     Ghostty, then for the old build alone through `PARITY_TERMINALS`, in the same session
-     and with the same CPU settings.
+     fixture for the old build through `FREMINAL_BASE_CONFIG`, and record the fact.
+  3. Run one `run-matrix.sh confirm` on `throughput` with all four terminals
+     (`PARITY_TERMINALS="freminal freminal-base wezterm ghostty"`). `FREMINAL_BIN` is the
+     head and `FREMINAL_BASE_BIN` is `5a3e1a48`. Hold the CPU settings fixed and record
+     them.
   4. Run the desktop guards as always, with lan-mouse and 1Password stopped.
 - **Deliverable:**
   - the confirmed gap against each peer on this machine (paired median delta and 95% CI);
-  - whether the old build is lower than the head.
+  - whether the old build is lower than the head (the paired `freminal` against
+    `freminal-base` delta and its 95% CI).
 - **Stop:** report. Three outcomes:
   - no material gap on this machine: the task goes to 163.8 and closes;
   - a gap that is not new: go to 163.4 without 163.5;
   - a new gap: go to 163.4 and 163.5.
+
+#### Result (desktop session 1, 2026-12-11 13:08–13:46)
+
+- **Settings:** AC, power-saver, 2.0 GHz cap, the 60 Hz `eDP-1` panel. The artifacts are
+  in `/tmp/opencode/desktop-1/` (`RUNBOOK.md`, `confirm-163.3/`).
+- **The run:** `confirm` on `throughput`, 7 paired repeats, with all four terminals.
+  - `freminal` was the integration head, `7e7e61bd`. That is before the 163.6 fixes; its
+    code matches `fe81b640`.
+  - `freminal-base` was `5a3e1a48`.
+- **Median task clock, in ms/s:**
+
+  | Terminal        | Total | User | Kernel |
+  | --------------- | ----- | ---- | ------ |
+  | `freminal`      | 1870  | 1165 | 696    |
+  | `freminal-base` | 1866  |      |        |
+  | WezTerm         | 1603  |      |        |
+  | Ghostty         | 1558  | 293  | 1197   |
+
+- **Paired deltas, in ms/s with the 95% CI:**
+
+  | Pair                         | Delta  | 95% CI         | Material |
+  | ---------------------------- | ------ | -------------- | -------- |
+  | `freminal` − `freminal-base` | +3.3   | −0.4 .. 9.2    | no       |
+  | `freminal` − WezTerm         | +268.4 | 264.8 .. 278.5 | yes      |
+  | `freminal` − Ghostty         | +314.8 | 299.4 .. 317.9 | yes      |
+
+- **Outcome: the gap is real, and it is not new since Task 125.** So 163.4 runs and 163.5
+  is not needed.
+- **Where the gap is:** freminal spends most of its time in user space (1165 ms/s), and
+  Ghostty most of its in the kernel (1197 ms/s). The gap is user-space work, which is
+  what 163.6 targets.
 
 ### 163.4 — Attribution (READ-ONLY, quiet slot)
 
@@ -1206,7 +2457,411 @@ Added on 2026-12-09 from 156.C16.
     gate.
 - **Stop:** report.
 
+#### Findings, bench part (2026-12-11)
+
+**Method.**
+
+- **Why not DWARF:** `perf --call-graph dwarf` could not unwind past the first frame of the
+  bench binary. On this machine (`perf_event_paranoid=2`), `perf record` also needs
+  `--user-callchains` before it will record any call graph.
+- **What was used instead:** the profile comes from a frame-pointer build of the
+  `profiling` bench binary, kept separate from the Criterion baseline. It was built with
+  `CARGO_TARGET_DIR=target/fp RUSTFLAGS="-C force-frame-pointers=yes" cargo bench --profile
+  profiling -p freminal-terminal-emulator --bench buffer_benches --no-run`.
+- **Recording:** `perf record -e cycles:u --user-callchains --call-graph fp -F 999` over
+  `--bench '^flood_pipeline/seq_batch64$' --profile-time 30`, read with
+  `perf script --no-inline`. That gave 31,560 samples.
+- **Filtering:** only samples under the bench's timed closure were kept (`Bencher::iter`
+  inside `bench_flood_pipeline`): 30,814 samples, 98% of the total.
+- **Machine:**
+  - on AC power, `powerprofilesctl` at power-saver, CPUs capped at 2.0 GHz;
+  - other lanes were profiling at the same time (load average 2.5 to 3.3 during the
+    recording);
+  - the shares and instruction counts below do not depend on that load; timings were
+    not taken.
+
+**Instructions per line.**
+
+- **Method:** `perf stat -e instructions:u` on the plain `profiling` binary, in Criterion
+  `--test` mode, which runs one iteration after the same setup.
+  - `seq_batch64` (64 chunks) took 3,866,275,9xx instructions in three runs, and
+    `seq_batch1` (1 chunk) took 3,722,57x,xxx. Each set of three runs agrees to within
+    5,000 instructions.
+  - The difference is 143.7 M instructions for 63 chunks (258,048 bytes, 38,195 lines).
+- **Result:**
+  - **≈ 3,760 instructions per line of output.** That is about 1,250 per parser output,
+    since a line produces three: `Data`, `CarriageReturn` and `Newline`.
+  - About 557 instructions per byte, and about 2.28 M per 4 KiB chunk.
+- **Cross-check:** the `before_163` median is 21.293 ms per batch at 2.0 GHz. The ring
+  averages 7.23 bytes per line, so a batch is about 36,260 lines, giving about
+  1,175 cycles per line. That implies an IPC of about 3.2, which is consistent.
+
+**Stage shares (of the timed loop, cycles).** Each sample is assigned to its innermost
+freminal stage. Eviction and snapshot are assigned first, whenever they appear anywhere in
+the stack.
+
+| Stage                                                          | Share |
+| -------------------------------------------------------------- | ----- |
+| Handler and buffer (insert, LF, charset, new rows)             | 49.8% |
+| Eviction (`Buffer::evict_front_rows` and everything under it)  | 22.1% |
+| Parser (`FreminalAnsiParser`, including its `Data` allocation) | 20.0% |
+| Dispatch (`TerminalState`, per-output loop, output drop)       | 6.7%  |
+| Snapshot (`build_snapshot`, once per 64 chunks)                | 0.1%  |
+| Unattributed allocator leaves                                  | 1.3%  |
+
+There is no wake in the bench. That share can only come from the window part.
+
+**Top self symbols.**
+
+| Symbol                                                      | Self  |
+| ----------------------------------------------------------- | ----- |
+| `Row::insert_clusters_with_limit`                           | 19.0% |
+| `__memmove_avx512_unaligned_erms`                           | 11.6% |
+| `Vec<Cell>::resize` (all from `insert_clusters_with_limit`) | 10.3% |
+| `FreminalAnsiParser::push_to_limit`                         | 6.0%  |
+| `Buffer::insert_clusters`                                   | 4.5%  |
+| `FreminalAnsiParser::ansi_parser_inner_empty`               | 4.0%  |
+| `TerminalHandler::handle_data`                              | 3.7%  |
+| `RowStore::evict_front`                                     | 3.4%  |
+| `_int_malloc`                                               | 3.2%  |
+| `RowStore::reset_if_drained`                                | 2.8%  |
+| `TerminalState::process_outputs_at_depth`                   | 2.7%  |
+| `drop_glue::<Row>`                                          | 2.5%  |
+| `drop_glue::<Option<RowCacheEntry>>`                        | 2.4%  |
+| `cfree`                                                     | 2.3%  |
+
+Where `memmove` comes from:
+
+- `RowStore::evict_front`: 4.2%;
+- the parser's `Data` growth: 4.2%;
+- `Vec<TerminalOutput>` growth: 1.5%;
+- `Buffer::handle_lf`: 1.4%.
+
+Inclusive shares:
+
+- `Buffer::handle_lf`: 25.9%, which contains the eviction;
+- `Buffer::insert_clusters`: 38.0%;
+- `TerminalHandler::handle_data`: 43.5%.
+
+**The two 163.6 candidates.**
+
+1. **The per-line `Data` re-allocation after `std::mem::take` (`ansi.rs`, in
+   `push_data_if_non_empty`) is material.**
+   - Growing, allocating and copying the parser's `Vec<u8>` under `push_to_limit` costs
+     8.2% of the loop. Most of that is `RawVec<u8>::grow_one` (3.9%), and `memmove` adds
+     4.2%.
+   - Dropping and freeing the `Data` and the output vector costs another ≈ 4.2%, part of
+     which belongs to the output vector.
+   - Together that is about 10–12%, well above the 5% gate.
+   - **A related third candidate:** `Vec<TerminalOutput>` re-grows on every read
+     (`grow_one` 1.8%, plus 1.5% `memmove`), about 3%.
+2. **Folding the per-output steps out of `process_outputs_at_depth` is marginal.**
+   - Its self time, including inlined callees, is 2.7%: `sync_mode_flags` 1.2%, the tmux
+     passthrough queue take and drop about 0.8%, `apply_parser_mode_change` 0.14%, and
+     the loop itself about 0.4%.
+   - Running these once per read would save at most about 2–2.5%. That is below the 5%
+     gate on its own.
+   - The per-output match in `process_output_in_batch` (1.4%) is needed in any case.
+
+**Larger costs that neither candidate addresses.**
+
+- **New rows (about 35%).** Each new line allocates a row's cell vector and appends about
+  6 cells to it. 163.4b corrected an earlier reading of this bullet: rows are sparse, and
+  nothing fills a row to the full 124-cell width.
+  - `insert_clusters_with_limit` self time is 19%, and `Vec<Cell>::resize` is 10.3%.
+  - Its own growth and `malloc` add about 5%.
+- **Eviction (22.1%).** This is `RowStore::evict_front` at 17.5% inclusive. Its parts:
+  - its `memmove`: 4.2%;
+  - `reset_if_drained`: 2.8%;
+  - `RowCacheEntry` drops: 2.6%;
+  - `Row` drops and frees: about 4%;
+  - `prune_marks_below`: 0.8%.
+
+These are for the 163.6 decomposition to rule on. This lane does not decide them.
+
+**Is the bench a valid fix gate?** Answered by the window part below.
+
+#### Findings, window part (desktop session 1, 2026-12-11)
+
+**Method.**
+
+- **What was profiled:** the `freminal-pty-consumer` thread of a `throughput` window.
+  - The binary was integration head `7e7e61bd`, before the 163.6 fixes.
+  - The grid was 95×53, with 10 s of warm-up and a 30 s window.
+- **The recordings:**
+  - `perf record -e cycles:u --user-callchains --call-graph fp -F 999 -t TID`, 29,501
+    samples. The release binary's frame-pointer chains are complete.
+  - `perf stat -e instructions:u,cycles:u -t TID`: 130.19 G instructions and 55.50 G
+    cycles.
+- **Where it is:** `/tmp/opencode/desktop-1/w163.4/`, as `perf.data` and `perf.script`
+  (`--no-inline`).
+- **Attribution:** the same stage rules as the bench part, plus the stages only a window
+  has.
+
+**Instructions per line.**
+
+- **The runbook's figure is 2,582,** but it divides the `rchar` bytes by 5.889 bytes per
+  line, which is `seq`'s output with a bare `\n`.
+- **The terminal receives more bytes than that:** the tty's ONLCR turns each `\n` into
+  `\r\n`, which makes 6.889 bytes per line. The bench assumes the same.
+- **Corrected:** 296.96 MB / 6.889 = 43.1 M lines, so **≈ 3,020 instructions per line**.
+  That is about 438 instructions per byte, against the bench's 557.
+- **The bench is about 20–25% higher per line.** Its lines carry slightly more digits on
+  average (5.2 against 4.9), but that explains only part of the difference. The rest is
+  not explained. The shares below agree, so the bench overstates the absolute cost but not
+  its distribution.
+
+**Stage shares, as a share of the consumer thread's user cycles.**
+
+| Stage                                | Window | Bench `seq_batch64` |
+| ------------------------------------ | ------ | ------------------- |
+| Handler and buffer                   | 29.7%  | 49.8%               |
+| Eviction                             | 26.7%  | 22.1%               |
+| Parser                               | 17.1%  | 20.0%               |
+| Dispatch                             | 11.2%  | 6.7%                |
+| Snapshot (`build_snapshot`)          | 8.8%   | 0.1%                |
+| Channel hop (`crossbeam` `try_recv`) | 1.6%   | not covered         |
+| Publish (`ArcSwap` store)            | 0.6%   | not covered         |
+| Wake                                 | 0.5%   | not covered         |
+| Allocator leaves, loop               | 3.8%   | 1.3%                |
+
+**Notes on the window profile.**
+
+- **Snapshots are far more frequent than in `seq_batch64`.** The real drains are much
+  smaller than 64 chunks. `seq_batch1` puts the snapshot at about 9% of its time
+  ((365 − 333) / 365 µs from `before_163`), which matches the window's 8.8%.
+- **That drives two further differences:**
+  - eviction frees more flatten-cache entries (`drop_glue::<Option<RowCacheEntry>>` is
+    7.0% inclusive, against 2.6%);
+  - the output vector re-grows once per read (`RawVec<TerminalOutput>::grow_one` is 6.3%,
+    against 1.8%).
+- **Top self symbols:**
+
+  | Symbol                       | Self  |
+  | ---------------------------- | ----- |
+  | `insert_clusters_with_limit` | 11.9% |
+  | `_int_free_chunk`            | 7.4%  |
+  | `memmove`                    | 6.6%  |
+  | `_int_malloc`                | 5.4%  |
+  | `push_to_limit`              | 5.0%  |
+  | `Vec<Cell>::resize`          | 4.8%  |
+  | `drop_glue::<Row>`           | 4.2%  |
+  | `cfree`                      | 3.9%  |
+
+  The same symbols lead as in the bench, with more allocator weight.
+
+**Verdict: the bench is a fair gate,** with two caveats.
+
+- It reproduces the parse, handler, buffer and eviction stages, about 85% of the window's
+  consumer cycles, with the same leading symbols. That is enough for it to gate 163.6a–c.
+- **Caveat 1:** `seq_batch1` stands in for the window's snapshot frequency, so both ids
+  belong in every gate.
+- **Caveat 2:** the channel hop, publish and wake (about 3%) and the kernel side are
+  outside the bench. Only 163.7's window run can confirm the end result.
+- **Not yet ruled on:** the window adds two allocation costs the bench under-weights —
+  the output vector re-growing once per read (6.3%), and cache-entry drops at eviction
+  (7.0%). They are listed here for the orchestrator; no subtask is proposed for them yet.
+
+### 163.4b — Design study: new-row allocation, blank fill and eviction
+
+Added on 2026-12-11 by the maintainer.
+
+- **Scope:** read-only on the repository. Throwaway prototypes are allowed only in a scratch
+  copy under `target/` or `/tmp/opencode`, and are never committed.
+- **What:** study at least these options, each against the current code:
+  1. recycling evicted rows;
+  2. a cheaper blank fill;
+  3. lazy or short rows;
+  4. eviction layout and batching;
+  5. anything better found.
+
+  The code to check them against: `Row`, `RowStore`, eviction, `CompactRow` compaction,
+  LZ4 blocks, row epochs, reflow, `RowNumber` stability, and every reader of row cells.
+- **For each option, give:**
+  - the expected saving;
+  - where the cost moves;
+  - complexity (files, lines, new invariants and types);
+  - risk to correctness;
+  - its interaction with the parser-buffer candidate.
+
+  Then recommend a combination. R8 applies.
+- **The maintainer's concern:** not pre-filling may only move the cost onto every later
+  insert or read.
+
+#### Findings (2026-12-11)
+
+**Method.**
+
+- **The scratch copy:** a copy of this worktree in `/tmp/opencode/scratch163`, with its own
+  target directory.
+- **The prototypes:** each was built as the `profiling` bench binary.
+- **The measurement:** user instructions per line, with the same method as 163.4. That is
+  `perf stat -e instructions:u` over one `--test` iteration of `seq_batch64` minus one of
+  `seq_batch1`, divided by the 38,195 lines between them. Each variant was run twice, and
+  both runs agree to within 10 instructions per line.
+- **The baseline:** the unmodified scratch build measures **3,717 instructions per line**.
+  163.4 got 3,762 from the worktree's build of the same source. Compare the prototypes with
+  each other, not across builds.
+- **A limit of the method:** glibc's `memmove` uses `rep movsb`, which retires as very few
+  instructions, so instruction counts hide copy cost. Changes that only remove copying need
+  cycles from a quiet slot. Cycles taken today, at load average 9 to 15, scattered by 2x and
+  are not used.
+- **Prototype tests:** with P1, P2 and P4 applied, the scratch copy passes all 6,306
+  `freminal-buffer` and `freminal-terminal-emulator` tests.
+
+Struct sizes, from a scratch test:
+
+| Type                    | Bytes |
+| ----------------------- | ----- |
+| `Cell`                  | 64    |
+| `FormatTag`             | 40    |
+| `Row`                   | 128   |
+| `Option<RowCacheEntry>` | 144   |
+| `Option<BlockRowRef>`   | 12    |
+
+So each row slot in `RowStore` is 284 bytes.
+
+**What the new-row cost actually is.** The premise that a new row is filled to 124 blank
+cells is **refuted**. Rows are already sparse: "trailing default-blank cells are not
+allocated" (`Row` docs and `trim_trailing_blanks`). Two things make up the new-row cost:
+
+1. **The blank written per character.** `Row::insert_clusters_with_limit` appends each
+   character in two steps.
+   - It calls `cells.resize(col + 1, Cell::blank_with_tag(FormatTag::default()))`, which
+     builds a 64-byte blank cell and writes it.
+   - It then immediately overwrites that cell with `Cell::new(.., tag.clone(), ..)`, which
+     drops the blank.
+
+   So every appended character costs a second construction, write and drop, and
+   `Vec<Cell>::resize` alone is 10.3% of the loop.
+2. **One allocation per line.** A new row starts with an empty `Vec`, and the first insert
+   reserves about 6 × 64 bytes. The evicted row's vector is freed in the same LF, so every
+   line costs one malloc/free pair, plus a realloc when a line straddles a 4 KiB read.
+
+**Option 1 — recycle evicted rows (prototype P2).**
+
+- **How it works:**
+  - `RowStore::evict_front` keeps the cell vector of an evicted live row (cleared, with its
+    capacity kept) in a single `spare` slot.
+  - The new-row site in `handle_lf` builds its row from that vector with `Row::from_cells`.
+  - `handle_lf` pushes before it evicts, so the spare lags one line behind. In steady state
+    every new row still reuses one.
+- **How often there is a vector to reuse:**
+  - Compaction to `CompactRow`, and then LZ4, runs only on the PTY idle tick, after
+    100 ms without output, at up to 1,024 rows a tick.
+  - During a flood the evicted row is about 10,000 lines (a few milliseconds) old, so it is
+    always `Live` and its vector is reusable.
+  - After idle periods, the evicted rows are compacted or compressed and have no vector. The
+    new row then allocates exactly as it does today, so nothing is worse.
+- **Measured:** 3,267 → 2,876 instructions per line on top of P1, which is **−10.5% of the
+  baseline**. Copying is unaffected.
+- **Where the cost moves:** clearing the evicted cells still runs their drop (each
+  `FormatTag` holds an `Option<Arc<Url>>`), exactly as freeing them does today. Nothing
+  moves to readers.
+- **Complexity:** about 40 lines across `row.rs`, `row_store.rs` and `lines.rs`. That is a
+  `take_live_cells` accessor, the `spare` field, its handling in
+  `Default`/`FromIterator`/`take_rows`/`replace_all`, and two or three creation sites.
+  - **New invariant:** `spare` is empty and its capacity is bounded. Drop it if the
+    capacity exceeds about twice the width, so one wide line cannot pin memory.
+  - Memory accounting (`heap_bytes`) must count the spare's capacity.
+- **Risk:** low.
+  - `RowNumber`, epochs and anchors are untouched, because identity is the slot and not
+    the vector.
+  - A row whose content is in a compressed block (`evicted_to_block`) has an empty
+    placeholder vector and is skipped.
+  - `Compact` rows are skipped.
+  - Reflow replaces all the rows, and the spare with them.
+
+**Option 2 — a cheaper blank fill (prototype P1).**
+
+- **How it works:** a narrow cell appended at `col == cells.len()` is pushed directly as
+  its final `Cell`, so no blank is written and then replaced. A gap before `col`, a wide
+  head, and an overwrite keep today's path.
+- **The "memset or zeroed allocation" idea does not apply:** a blank is not all zero bytes
+  (`TChar::Space`, a default `FormatTag` with colour enums, `CellRole`), and on this hot path
+  only a single blank is ever written before it is overwritten.
+- **Measured:** 3,717 → 3,267 instructions per line, **−12.1%**.
+- **Complexity:** about 12 lines in one function, and no new invariant. The pushed cell is
+  the same cell the old path ended with, for a width-1 append.
+- **Risk:** very low.
+- **Where the cost moves:** nowhere.
+
+**Option 3 — lazy or short rows.** This is already the design: sparse rows, trimmed by
+`trim_trailing_blanks`. The maintainer's concern, that the cost would move to every insert
+and reader, is already paid today and correctly so. Every reader treats a short row as
+implied blanks. There is nothing to change.
+
+**Option 4 — eviction.** The 22.1% is made up of:
+
+- dropping the evicted row's cells and freeing them (P2 removes the free);
+- `drop_placements_below` and `prune_evicted_marks`, which run on every LF (about 1–2%);
+- `RowStore` compaction, below.
+
+**Compaction.** `drain(..head)` moves all live slots once every `live / 2` evictions. That
+is about 2 × 284 bytes copied per line (the 4.2% `memmove` plus the drain loops, about 8%
+of cycles in all). The instruction counts hide it: changing the divisor to 1 measured no
+instruction change, because the work is `rep movsb`. Three ways to cut it:
+
+- **(a) `COMPACT_LIVE_DIVISOR` from 2 to 1.**
+  - One constant; it halves the moves.
+  - The dead slots can then reach 1× live instead of 0.5×, about 2.8 MB instead of 1.4 MB
+    at 10k rows.
+- **(b) Box the cache entry.** `Option<Box<RowCacheEntry>>` is 8 bytes instead of 144.
+  - That cuts the slot from 284 to 148 bytes, which halves the compaction bytes and the
+    dead-slot memory.
+  - It costs one more allocation per flatten of a visible row.
+  - It means a few dozen lines at the cache read and write sites.
+- **(c) A ring layout (`VecDeque`).** This removes compaction entirely. But `RowStore`'s
+  contract is contiguous slices (`Deref<Target = [Row]>`, `split_mut` windows), and every
+  buffer path uses them. That is a large change, and under R8 it is **not recommended**.
+
+(a) and (b) both need cycles from a quiet slot before they can be judged. By the profile
+shares, their upside is at most about 4–8% of the loop.
+
+**Batching eviction (evict in chunks of N).**
+
+- It saves only the per-call fixed costs (marks, placements, the closure set-up): about
+  1–2%.
+- It changes observable behaviour: scrollback exceeds the limit by up to N − 1 rows, and
+  the exact-capacity assertions and the maximum scroll offset depend on the exact limit.
+- **Not recommended.**
+
+**Option 5 — other findings.**
+
+- **Shrinking `Cell` (64 bytes) or `Row` (128 bytes).** Interning tags, or boxing the
+  `Compact` variant, would help every path. But it touches every cell reader, so under R8
+  it is not proposed for this task.
+- **The parser candidate (prototype P4) is additive to P1 and P2,** because it is a
+  different stage.
+  - The cheap form keeps the `Data` vector's capacity across the `mem::take`, using
+    `mem::replace` with `Vec::with_capacity(cap)`. It measured 2,876 → about 2,737, **−3.7%
+    of the baseline**.
+  - It still allocates once per line, but it no longer re-grows or copies.
+  - It must cap the carried capacity (say 256 bytes), or a single long line would make
+    every later line allocate that much.
+  - Removing the per-line allocation entirely needs `TerminalOutput::Data` to stop owning a
+    `Vec`, a larger change across the parser and handler that 163.6 would rule on.
+
+**Recommendation.** P1 and P2 are simple and independent, and together they measure −22.6%
+of instructions per line:
+
+| Change                                        | Instructions per line    | Lines touched | New invariant         |
+| --------------------------------------------- | ------------------------ | ------------- | --------------------- |
+| P1, append without a blank                    | −450 (−12.1%)            | about 12      | none                  |
+| P2, recycle the evicted vector                | −391 (−10.5%)            | about 40      | bounded empty `spare` |
+| P4, carry the parser `Data` capacity (capped) | −139 (−3.7%)             | about 5       | capacity cap          |
+| (a) compaction divisor 1                      | copies only (quiet slot) | 1             | memory bound changes  |
+| (b) boxed cache entry                         | copies only (quiet slot) | a few dozen   | none                  |
+
+- **Schedule P1 and P2** as 163.6 subtasks, each gated on the `before_163` rows.
+- **Schedule P4 (capped)** together with the parser candidate.
+- **Hold (a) and (b)** until cycles from a quiet slot show their share.
+- **Reject** the ring layout, batched eviction and the `Cell` and `Row` shrink, under R8.
+
 ### 163.5 — Bisect (only if 163.3 found a new gap)
+
+**Not needed (163.3).** The head and `5a3e1a48` differ by +3.3 ms/s (95% CI −0.4 .. 9.2), so
+the gap is not new since Task 125.
 
 - **Scope:** scratch worktrees under `/home/fred/GitHub/freminal-bisect-163` (removed
   afterwards); no change to the integration branch.
@@ -1237,6 +2892,353 @@ code:
 
 They are confirmed or dropped by 163.4.
 
+**Outcome (2026-12-11).**
+
+- **The parser candidate** is confirmed in its capped, cheap form as 163.6c.
+- **The per-output fold is dropped under R8:** 163.4 measured at most about 2–2.5% for it.
+- **163.4b added three more:** P1 (163.6a), P2 (163.6b) and the compaction question
+  (163.6d).
+
+**Common to 163.6a–c.**
+
+- **Verification:** the "Verification commands" above, plus `cargo bench --no-run --all`.
+- **Gate:** the orchestrator runs it in a quiet slot, as an interleaved base/head pair on
+  this laptop, with the `before_163` CPU settings (power-saver, 2.0 GHz cap) recorded.
+  - "Base" is the commit before the subtask. The `freminal-buffer` rows have no
+    `before_163` capture, so the interleaved base is their reference.
+  - **Pass:** the subtask's target rows improve, and no listed row regresses by more than
+    5% **in both interleaved passes**. A rise in one pass only that the other pass does not
+    reproduce is noise, and is recorded but does not fail the gate. 163.6b was judged this
+    way from the start. The rule was written down after the 163.8 review (R3).
+- **Commit:** the implementation stays uncommitted until the gate passes. Each subtask
+  starts only after the previous one is committed.
+- **Rules:** freminal-source-comments, freminal-numeric-conversions and the standing
+  prohibitions apply.
+
+### 163.6a — Append a character without writing a blank first (P1)
+
+- **Scope:** `freminal-buffer/src/row.rs`, `Row::insert_clusters_with_limit` and its tests
+  in the same file.
+- **What:**
+  - **The fast path.** When the cluster is one column wide and `col == cells.len()`, push the
+    final `Cell` (text, `tag.clone()`, the cluster's width, `WidthSource::Natural`) and
+    advance one column.
+  - **Today's path is unchanged for everything else:** the blank-then-overwrite `resize`
+    for a gap before `col`, for a wide head and its continuation, and for an overwrite
+    with the wide-debris cleanup.
+  - **Unchanged too:** the limit and `Leftover` checks before the push, and the up-front
+    `reserve`.
+  - The comment says why: appending needs no blank placeholder.
+- **Tests:**
+  - **Append equivalence.** A row filled by appends equals a row built with
+    `Row::from_cells` from the same final cells. Cover a tag with colours and a URL, and
+    check `dirty`.
+  - **The mixed sequence.** Within one insert: append, then a gap (padded with default
+    blanks, not the text's tag), then a wide character at the end, then an overwrite.
+  - **The right limit:** with DECLRMM's `right_limit` below the width, appends stop with
+    `Leftover` at the limit.
+  - Every test fails if the fast path writes the wrong cell, or skips the limit or the
+    padding.
+- **Gate rows:**
+  - **Target:** `flood_pipeline/seq_batch64`, `flood_pipeline/seq_batch1`, and
+    `bench_sustained_output_at_capacity/seq_200_burst`.
+  - **No regression:** `bench_handle_incoming_data/*`, `bench_parse_cup_writes`,
+    `bench_parse_bursty`, `buffer_insert_large_line`, `buffer_insert_chunks`,
+    `bench_insert_with_color_changes`, `bench_lf_heavy` and `softwrap_heavy`.
+- **Expected:** about −12% instructions per line (163.4b).
+- **Done (`104b78c5`). The gate passed** in quiet slot 2 (2026-12-11 10:20).
+  - **Settings:** AC, power-saver, 2.0 GHz cap.
+  - **Base:** `987d433a`.
+  - **Runs:** two interleaved passes. The insert rows ran with
+    `MALLOC_TRIM_THRESHOLD_=2147483648` on both sides.
+  - **Results**, change in each pass:
+
+    | Row                                 | Change                     |
+    | ----------------------------------- | -------------------------- |
+    | `handle_incoming_data_4096`         | −30.0% / −29.7%            |
+    | `handle_incoming_data_mixed`        | −13.6% / −14.8%            |
+    | `handle_incoming_data_combining`    | −5.4% / −8.0%              |
+    | `handle_sgr_indexed`                | −10.4% / −13.6%            |
+    | `seq_200_burst`                     | −14.4% / −14.3%            |
+    | `flood_pipeline/seq_batch64`        | −10.8% / −19.9%            |
+    | `flood_pipeline/seq_batch1`         | −12.2% / −19.3%            |
+    | `bench_parse_plain_text`            | flat                       |
+    | `bench_lf_eviction_at_capacity`     | −30% to −48%               |
+    | `bench_lf_eviction_scaling`         | −28% to −39%               |
+    | `bench_lf_eviction_long_run`        | −37.5% / −38.9%            |
+    | `buffer_insert_large_line`          | −41.9% / −45.6%            |
+    | `buffer_insert_chunks`              | −35% to −46%               |
+    | `buffer_insert_chunks` (CJK; emoji) | −5.6% / −7.1%; −15% / −16% |
+
+  - No row regressed. The logs are in `/tmp/opencode/quiet-slot-2/` (`G163*`).
+
+### 163.6b — Reuse the evicted row's cell vector (P2)
+
+- **Scope:**
+  - `freminal-buffer/src/row.rs`, for an accessor that takes a live row's cell vector;
+  - `freminal-buffer/src/buffer/row_store.rs`, for the spare, its handling and its tests;
+  - `freminal-buffer/src/buffer/lines.rs`, for the new-row sites in `handle_lf`;
+  - and the buffer's `heap_bytes` accounting, wherever it lives (named in the report).
+- **What:**
+  - **The spare.** `RowStore` holds one spare `Vec<Cell>`: empty, with its capacity kept.
+  - **Filling it.** `evict_front` moves an evicted row's cell vector into the spare when
+    all of these hold:
+    - the row is `Live` and not `evicted_to_block`;
+    - its capacity is larger than the spare's;
+    - its capacity is at most `MAX_SPARE_CELL_CAPACITY` = **512 cells** (32 KiB), a named
+      constant.
+
+    The vector is cleared before it is kept.
+  - **Using it.** The row-creating sites in `handle_lf` take the spare through
+    `Row::from_cells`. These are the full-screen fast path and the "outside DECSTBM, above
+    the last row" path. Every other row-creating site is unchanged.
+  - **Keeping it consistent.**
+    - `Default`, `FromIterator`, `from_rows_at`, `replace_all`, `take_rows` and `Clone`
+      leave the spare empty or carry it correctly.
+    - The spare is never visible as a row.
+    - Its capacity is counted in `heap_bytes`.
+  - **Must not change:**
+    - `RowNumber`s, row epochs, cache entries and block references;
+    - how compressed or `Compact` rows are evicted;
+    - any reader's behaviour.
+- **Tests:**
+  - At capacity, the spare is reused: the new row's capacity comes from the evicted row,
+    and the spare is empty afterwards.
+  - A `Compact`, or block-evicted, front row leaves the spare as it was.
+  - A row above the cap is not kept.
+  - The spare is never observable through `Deref`, `len` or iteration.
+  - `heap_bytes` includes the spare.
+  - The existing eviction, anchor and reflow tests stay green.
+- **Gate rows:**
+  - **Target:** `flood_pipeline/*`, `seq_200_burst` and `bench_lf_eviction_at_capacity`.
+  - **No regression:** the 163.6a list, plus `bench_lf_eviction_scaling`,
+    `bench_lf_eviction_long_run`, `reflow_full_depth` and the memory bench
+    `buffer_memory_bench`. The memory figure may grow by at most one spare per buffer.
+- **Expected:** about −10% instructions per line on top of 163.6a.
+- **Done (`5c79b6f2`). The gate passed** in quiet slot 3.
+  - **Settings:** AC, power-saver, 2.0 GHz cap.
+  - **Base:** `604a564c`.
+  - **Runs:** two interleaved passes. The logs are in `/tmp/opencode/quiet-slot-3/`.
+  - **Target rows:**
+    - `bench_lf_eviction_at_capacity` plain: 279 → 202 µs (−27.6% / −24.8%);
+    - its compressed, prompts and image rows: −19.4% to −27.9%;
+    - `bench_lf_eviction_scaling` 1k, 10k and 50k: −18% to −30%;
+    - `bench_lf_eviction_long_run`: −4.0% / −4.5%.
+  - **Rows that rose in one pass, and did not reproduce in the other:**
+    - `flood_pipeline/seq_batch64`: +12.5% / −5.4%, with a noisy 17–21 ms spread;
+    - `flood_pipeline/seq_batch1`: +3.6% / +2.0%, within the gate;
+    - `seq_200_burst`: +1.2% / +10.9%;
+    - `parser_push_cjk`: +2.1% / +7.8%.
+  - The other parse, handle and insert rows were flat.
+
+### 163.6c — Keep the parser `Data` buffer's capacity, capped (P4)
+
+**Dropped (the re-gate failed; R8).** No code was committed.
+
+- **Gate 4** (base `24bebfe4`): ASCII `parser_push` −16.0% / −17.2%, but `parser_push_cjk`
+  +21.5% / +22.9%, `combining` +13.6% / +13.5% and `emoji_zwj_flags` +34.1% / +26.6%.
+- **163.C4** traced this to a code-layout effect: `push_data_if_non_empty` falls out of line,
+  and non-ASCII bytes then mispredict their branches. It proposed `#[inline]`.
+- **Re-gate with `#[inline]`** (quiet slot 5, on battery, base `7e002f7c`, logs in
+  `/tmp/opencode/quiet-slot-5/`):
+  - ASCII −18.3% / −17.1%;
+  - CJK +29.0% / +26.9%, combining +16.0% / +15.8%, `emoji_zwj_flags` +31.4% / +33.9%;
+  - `handle_incoming_data_emoji_zwj_flags` +6.8% / +7.2% on the full path;
+  - `flood_pipeline/seq_batch1` −4.7% / −5.1%, `seq_batch64` −2.0% / −0.3%.
+- **Why it was dropped:** a gain of about 4% on the flood rows does not justify losing
+  15–34% on non-ASCII parsing. The result also depends on code layout, which is fragile.
+  `ansi.rs` was reverted to HEAD.
+
+- **Scope:** `freminal-terminal-emulator/src/ansi.rs`, `push_data_if_non_empty` and its
+  tests.
+- **What:**
+  - **The change.** Replace `std::mem::take(data)` with
+    `std::mem::replace(data, Vec::with_capacity(c))`. Here `c` is `data.capacity()` capped
+    at `MAX_CARRIED_DATA_CAPACITY` = **256 bytes**, a named constant.
+  - **The cap's reason**, stated in the comment: without it, one long `Data` run would make
+    every later line allocate that much.
+  - The emitted `TerminalOutput::Data` is byte-for-byte unchanged.
+- **Tests:**
+  - After a short `Data` is emitted, the parser's buffer keeps a capacity of at least the
+    run length, up to the cap.
+  - After a run longer than the cap, the carried capacity is exactly the cap.
+  - The output sequences are unchanged across chunk splits (the existing parser tests).
+- **Gate rows:**
+  - **Target:** `flood_pipeline/*` and `bench_parse_plain_text/*`.
+  - **No regression:** `bench_parse_*`, `bench_handle_incoming_data/*` and
+    `bench_parse_kitty_apc_chunks`.
+- **Expected:** about −3.7% instructions per line.
+- **Not taken (R8):** carrying the capacity across reads as well. `push_to_limit` resets
+  the buffer at each read boundary, which costs one allocation per 4 KiB read, about one
+  per 500 lines.
+
+### 163.6d — Eviction compaction: box the cache entry, then divisor 1 (two gated diffs)
+
+**Maintainer ruling (2026-12-11):** do both, subject to measurement. This waits for the
+orchestrator's go after 163.6c.
+
+- **Scope:**
+  - `freminal-buffer/src/buffer/row_store.rs`;
+  - `freminal-buffer/src/buffer/flatten.rs`, and every reader and writer of `RowStore`'s
+    cache table (`cache`, `cache_mut`, `split_mut` users, named in the report);
+  - `Buffer::heap_bytes` in `freminal-buffer/src/buffer/mod.rs`.
+- **Two separate diffs, in this order. Each is gated, then committed, on its own.**
+  1. **163.6d-1, box the cache entry.**
+     - The cache table holds `Option<Box<RowCacheEntry>>`: 8 bytes instead of 144.
+     - Readers and writers deref through the box, and no behaviour changes.
+     - `heap_bytes` counts each boxed entry's allocation where it counts the entry today.
+  2. **163.6d-2, `COMPACT_LIVE_DIVISOR` from 2 to 1.** Update the constant's doc comment,
+     including the memory bound.
+- **The point to check first, for 163.6d-1:** whether boxing adds a heap allocation on the
+  per-line path.
+  - It should not: a cache entry is built only when a visible row is flattened, not per
+    line feed.
+  - But the window profile shows cache entries being freed at eviction (7.0%). A box adds
+    one allocation per flattened row, which in a flood is about one per snapshot per
+    visible row.
+  - **Count the allocations per line on `flood_pipeline/seq_batch1` before and after.** If
+    boxing adds allocations that cancel 163.6b's gain, stop and report before committing.
+- **Tests:**
+  - **163.6d-1:** the existing flatten, cache-invalidation and eviction tests stay green.
+    Add a size assertion: an `Option<Box<RowCacheEntry>>` slot is one word.
+  - **163.6d-2:** a compaction-threshold test at the new divisor, at its boundary.
+  - **Both:** `heap_bytes` tests updated for the new accounting.
+- **Gate:** each diff gets its own run in a quiet slot, as an interleaved base/head pair,
+  reporting **cycles**, not only instructions.
+  - **Rows:** `flood_pipeline/seq_batch64`, `flood_pipeline/seq_batch1`, every
+    `bench_lf_eviction_*` row, and `bench_handle_incoming_data/*`.
+  - **Pass:** the eviction or flood rows improve, and nothing regresses by more than 5%.
+- **Worst-case dead-slot memory, per pane, at the default 10,000-row scrollback.** Record
+  it in the plan, and keep `heap_bytes` consistent with it.
+
+  | Layout                     | Slot bytes (`Row` + cache + block) | Dead-slot bound | Worst case |
+  | -------------------------- | ---------------------------------- | --------------- | ---------- |
+  | Today (unboxed, divisor 2) | 128 + 144 + 12 = 284               | 0.5 × live      | ≈ 1.42 MB  |
+  | Boxed, divisor 2           | 128 + 8 + 12 = 148                 | 0.5 × live      | ≈ 0.74 MB  |
+  | Boxed, divisor 1           | 148                                | 1 × live        | ≈ 1.48 MB  |
+
+  - **Correction for the maintainer:** the ruling's figure of "≈ 80 KB boxed even at
+    divisor 1" counts only the cache column (8 bytes × 10k).
+  - A dead slot also keeps a 128-byte placeholder `Row` and a 12-byte block reference.
+  - So with both changes the worst case stays about where it is today (1.48 MB against
+    1.42 MB), not 80 KB.
+  - Shrinking the placeholder `Row` is the `Row`-shrink option that 163.4b rejected under
+    R8.
+  - **Accepted (2026-12-11):** the orchestrator accepted the correction, and the
+    maintainer's "do both" stands. Memory ends about where it is today, and the copying
+    drops.
+  - **Order:** 163.6d starts only after 163.6c is committed, so the worktree holds one
+    gated diff at a time.
+- **Unchanged by boxing:** the live table. Boxing moves 136 bytes per live row with a
+  `Some` entry out of the table onto the heap. Rows with `None`, the usual case in
+  scrollback, save the full 136 bytes.
+- **Expected gain:** at most about 4–8% of the loop, from the profile shares. Instruction
+  counts cannot show it, because the copy is `rep movsb`.
+- **163.6d-1 done (`b15796a1`). The gate passed** in quiet slot 6.
+  - **Settings:** AC, power-saver, 2.0 GHz cap.
+  - **Base:** `a6a372d2`. The logs are in `/tmp/opencode/quiet-slot-6/` (`G163d1*`).
+  - **Allocations:** boxing adds about 31 per snapshot, one per rebuilt visible row. That is
+    +0.055 per line on `seq_batch1` (1.308 → 1.363), small next to the roughly one per
+    line that 163.6b removed.
+  - **Results:**
+    - `flood_pipeline/seq_batch64`: 15.86 → 13.89 ms (−12.0% / −9.8%);
+    - `flood_pipeline/seq_batch1`: −10.0% / −8.9%;
+    - `seq_200_burst`: −10.0% / −14.8%;
+    - `bench_lf_eviction_at_capacity` (plain, compressed, prompts): −6% to −10%;
+    - `bench_lf_eviction_scaling` (10k, 50k): −6% to −9%;
+    - `snapshot_10k_scrollback_dirty`: −10.7% / −14.2%;
+    - `buffer_insert`: flat.
+  - **No row regressed by more than 5% in both passes.** The rows that rose in one pass
+    only:
+    - `build_snapshot` `dirty_cjk`: +6.8% / +0.3%;
+    - `partial_dirty`: +1.6% / +6.3%;
+    - `dirty_combining`: +5.6% / +4.2%.
+
+- **163.6d-2 dropped: no measurable gain, and the memory bound goes up.**
+  - **Gate:** quiet slot 7, AC, power-saver. Base `bee4facb`; logs in
+    `/tmp/opencode/quiet-slot-7/` (`G163d2*`).
+  - **No row regressed in both passes, but nothing improved either:**
+    - `flood_pipeline/seq_batch64` −1.4% / +3.6%, and `seq_batch1` −0.7% / +4.3%;
+    - the LF-eviction rows were within ±5%, and `buffer_insert` within ±1.3%;
+    - `snapshot_10k_scrollback_dirty` was slower in both passes (+3.4% / +14.1%).
+  - **Memory:** the dead-slot bound would double, from 0.74 to 1.48 MB.
+  - Per "subject to measurement" and R8, `row_store.rs` was reverted to HEAD, and the
+    divisor stays at 2.
+
+### 163.6e — R8 assessment of the two window-profile candidates (2026-12-12)
+
+**Re-profile after 163.6d-1.**
+
+- **Build:** a frame-pointer `profiling` build of commit `b15796a1`, from a scratch copy that
+  has since been deleted.
+- **Recording:** `perf record --user-callchains --call-graph fp` on both flood ids, sampled
+  on `instructions:u` and on `cycles:u`, keeping only the timed loop.
+- **Machine:** other lanes were building, so the cycle shares are indicative only.
+
+| Share of the timed loop         | `seq_batch1` instr | `seq_batch1` cycles | `seq_batch64` instr | `seq_batch64` cycles |
+| ------------------------------- | ------------------ | ------------------- | ------------------- | -------------------- |
+| Handler and buffer              | 36.8%              | 41.2%               | 39.4%               | 41.8%                |
+| Parser                          | 33.5%              | 22.2%               | 36.4%               | 24.0%                |
+| Eviction                        | 11.7%              | 20.8%               | 11.0%               | 24.0%                |
+| Dispatch                        | 13.3%              | 9.6%                | 13.1%               | 10.0%                |
+| Snapshot                        | 4.6%               | 6.0%                | 0.1%                | 0.1%                 |
+| Cache-entry drop under eviction | 1.3%               | 3.5%                | 0.8%                | 2.0%                 |
+| `Vec<TerminalOutput>` re-growth | 0.9%               | 3.1%                | 0.6%                | 1.8%                 |
+
+The window figures (163.4, before any 163.6 fix) were 7.0% and 6.3%. The bench
+under-weights both: it builds 31 cache entries per 4 KiB chunk, and the window's drains are
+smaller.
+
+**Candidate 1: freeing flatten-cache entries at eviction.**
+
+- **The cost cannot be removed outright, only moved.**
+  - Each visible row that is flattened while it is on screen carries its entry into
+    scrollback, and the entry is freed when the row is evicted.
+  - Dropping entries earlier, as rows scroll off, frees the same memory at another time.
+- **The real fix would recycle the evicted entries.**
+  - That means a pool of entries, with their `chars`, `tags` and `bytes` capacities,
+    handed back to `flatten_row`.
+  - `flatten_row` would have to fill an existing entry, which changes its API, and the
+    pool needs a cap and accounting.
+- **Estimate:** about 60–100 lines across `flatten.rs` and `row_store.rs`, with one new
+  invariant (a bounded pool of cleared entries).
+- **Gain:** 2.0–3.5% of bench cycles. The window could gain up to its 7% share, but that was
+  measured before boxing and is unconfirmed since.
+- **R8 verdict: not now.**
+  - The complexity is moderate and the confirmed gain is small.
+  - Re-check its share in 163.7's window profile, and propose a contract only if it is still
+    at least 5% there.
+
+**Candidate 2: `Vec<TerminalOutput>` re-growth on every read.**
+
+- **The cause:** `FreminalAnsiParser::push` starts each read with `Vec::new()` (`ansi.rs`,
+  in `push_to_limit`). For a 4 KiB `seq` read it grows to about 1,700 outputs, about ten
+  doublings, each with a realloc and a `memmove`.
+- **The simple fix:**
+  - The parser gains `push_into(&mut self, incoming, out: &mut Vec<TerminalOutput>)`, and
+    `push` becomes a wrapper around it.
+  - `TerminalState::handle_incoming_data` keeps one output vector, clears it after
+    dispatch (which keeps its capacity), and shrinks it back if it exceeds a named cap,
+    so one huge burst cannot pin memory.
+  - The tmux passthrough path is unchanged.
+- **Estimate:** about 20–30 lines in `ansi.rs` and `state/internal.rs`, plus tests. The
+  only new invariant is the capacity cap.
+- **Gain:** 1.8–3.1% of bench cycles, and up to the window's 6.3%.
+- **R8 verdict: worth a gated subtask, 163.6f,** if the orchestrator agrees. It is simple,
+  local and easy to measure.
+- **Risk:** low. The outputs are already consumed and dropped within the same call.
+- **Watch for:** the code-layout sensitivity seen in 163.C4. The gate must include the
+  non-ASCII `bench_parse_plain_text` rows.
+
+**Ruling (2026-12-12): neither candidate is taken now (R8).**
+
+- Both are under 5% in the bench.
+- The output-vector change would sit in `ansi.rs`, next to the code-layout sensitivity that
+  sank 163.6c (163.C4).
+- Both are treated the same way: 163.7's window profile re-checks their shares, and a fix is
+  proposed only if one is still at least 5% there.
+- There is no 163.6f.
+
 ### 163.7 — Final matched comparison (quiet slot, needs go-ahead)
 
 - **Scope:** no source change.
@@ -1251,9 +3253,148 @@ They are confirmed or dropped by 163.4.
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `163.CN` entry.
 
+#### Review findings (2026-12-12)
+
+The `reviewer` pass covered `fe81b640..d25c0e09`, 27 commits. Nothing was blocking: the
+review found no correctness bug in the buffer changes and none in the runner logic. The
+reviewer's own runs of clippy, the 6,331 buffer and emulator tests and the 609 runner tests
+all passed.
+
+| ID  | Severity   | Finding                                                                               | Disposition                                 |
+| --- | ---------- | ------------------------------------------------------------------------------------- | ------------------------------------------- |
+| R1  | should-fix | `summarize.py` infers the set, so a default run that lost a terminal no longer errors | Fixed: `--terminals`, passed by the runner  |
+| R2  | should-fix | `bench_flood_pipeline` is missing from the `freminal-bench-table` catalog             | Fixed                                       |
+| R3  | should-fix | The gate rule was applied as "regressed in both passes" but not written down          | Fixed: rule amended in "Common to 163.6a–c" |
+| R4  | nit        | Reusing the existing `Box` on re-flatten saves about 31 allocations per snapshot      | Scheduled: 163.C5 (gated)                   |
+| R5  | nit        | The bench comment says 64 chunks per drain; a real drain is up to 65                  | Fixed: comment and 163.2 text               |
+| R6  | nit        | The bench comment says "numbers keep changing"; the ring repeats every 1 MiB          | Fixed                                       |
+| R7  | nit        | Clauses of the spare-constructor test cannot fail                                     | Fixed: run on a store with a spare          |
+| R8  | nit        | The flatten test comment says the slot moves on every line feed                       | Fixed                                       |
+| R9  | nit        | `$(parity_now_seconds)` forks once per page-scroll batch                              | Fixed: `printf -v` seam                     |
+| R10 | nit        | `key_latency.py` column misaligns for `freminal-base`                                 | Fixed: the column widens                    |
+
+**Review fixes:**
+
+- `3b47881a`, the runner (R1, R9, R10);
+- `07af303e`, the bench and buffer comments and the strengthened test (R5–R8);
+- `5c55920d`, the bench catalog (R2);
+- this docs commit, the R3 rule and the 163.2 text (R5).
+
+The runner suite now has 615 tests, all passing.
+
+### Cleanup entries (Task 163)
+
+- **163.C1 — Flaky page-scroll runner test.**
+  - **Surface:** `test_series.py`,
+    `PageScrollWorkloadTests.test_keys_go_in_batches_with_shift_held_across_each_batch`.
+  - **Impact:** it fails about once in ten runs of the runner suite under load, typing one
+    batch too few. It existed before Task 163, and it makes the runner's test command
+    unreliable.
+  - **Cause:** the test's `wtype` stub advances bash's `SECONDS` by one per batch, but
+    `SECONDS` also advances in real time. A real second boundary inside the loop ends it
+    one batch early.
+  - **Approach:** give `parity_page_scroll_loop` a clock seam that the test can replace
+    entirely, rather than adding to `SECONDS`.
+  - **Scope:** `workloads.sh` and `test_series.py`.
+  - **Verification:** the runner suite, run repeatedly in parallel under load.
+  - **Schedule:** Task 163, before 163.3.
+  - **Done (`208f6576`):** the loop's clock now goes through `parity_now_seconds`. A
+    deterministic regression test was added, and 20 suite runs under 5-way parallel load
+    all passed.
+- **163.C2 — `capture-steady.sh` and `PARITY_TERMINALS`.**
+  - **Surface:** `capture-steady.sh` runs `run-matrix.sh steady` and expects its paired
+    summary.
+  - **Impact:** with `PARITY_TERMINALS` exported, the summary is missing.
+  - **Approach:** make `capture-steady.sh` reject (or unset) a subset, and test it.
+  - **Schedule:** Task 163, before 163.3.
+  - **Done (`6478ad9e`):** the full steady capture now refuses a set `PARITY_TERMINALS`
+    with status 2, and the other modes ignore it or pass it through.
+- **163.C3 — Subset runs still check peer binaries.**
+  - **Surface:** a subset run still checksums the peer binaries in `record_metadata`, and
+    may still require them.
+  - **Impact:** a freminal-only run needs WezTerm and Ghostty installed.
+  - **Approach:** limit the peer metadata and preflight checks to the effective terminal
+    set, and test it.
+  - **Schedule:** Task 163, before 163.3.
+  - **Done (`45ef6bda`):** the preflight checks and `environment.txt` now cover only the
+    selected peers. Unselected peers are recorded as `not-selected`.
+- **163.C4 — The 163.6c gate regressed the non-ASCII parser rows.**
+  - **Surface:** `bench_parse_plain_text`, gate 4. `parser_push_cjk` +21.5% / +22.9%,
+    `combining` +13.6% / +13.5% and `emoji_zwj_flags` +34.1% / +26.6%, while ASCII
+    improved by 16–17%. The full handle path stayed within ±4.2%, and the flood rows were
+    unchanged.
+  - **Cause, found in a scratch probe:**
+    - **The probe:** a scratch example ran `FreminalAnsiParser::push` over each 4 KiB
+      corpus 20,000 times, under `perf stat`, base `24bebfe4` against head.
+    - **Instructions fell for every corpus,** by 11–15% per push. So the parser is not
+      doing more work: no extra allocations and no extra regrowth. The emitted `Data`
+      capacities are equal for CJK and slightly larger for combining and emoji.
+    - **Branch mispredictions are what rose.** Per push, CJK went from 158 to 1,373,
+      emoji from 288 to 1,955 and combining from 358 to 1,271, while ASCII fell from 335
+      to 96. `perf record -e branch-misses` puts them in `push_to_limit` and
+      `ansi_parser_inner_empty`, the per-byte loop, not in the allocator.
+    - **Why:** the larger body of `push_data_if_non_empty` (the `with_capacity` and `min`)
+      pushed it past the inliner's threshold. It became an out-of-line function, which
+      changed the hot loop's code layout, and the branches taken on non-ASCII bytes now
+      mispredict.
+    - This is a code-generation effect, not an allocation effect.
+  - **Fix measured in the probe: `#[inline]` on `push_data_if_non_empty`** (one line).
+    Cycles per push against base, with the machine loaded (load average about 26), so read
+    them as indicative:
+
+    | Corpus    | Base | Head as gated | `#[inline]` |
+    | --------- | ---- | ------------- | ----------- |
+    | ASCII     | 110k | 90k           | 90k (−18%)  |
+    | CJK       | 104k | 138k          | 94k (−10%)  |
+    | Combining | 115k | 128k          | 101k (−12%) |
+    | Emoji     | 112k | 156k          | 105k (−6%)  |
+
+    Branch misses with `#[inline]` are back near base (339, 451 and 327 per push).
+    Instructions stay 11–13% lower than base.
+  - **Another variant tested:** keeping the cold part out of line (`#[inline(never)]`)
+    left the mispredictions in place, so inlining is the fix.
+  - **Risk:** the result depends on the inliner. The gate's ASCII and non-ASCII
+    `bench_parse_plain_text` rows are the guard against it drifting back.
+  - **Recommendation (a):** add `#[inline]` to 163.6c, then re-run 163.6c's gate. R8:
+    one line, no new invariant, and the ASCII gain is kept.
+  - **Scope:** `freminal-terminal-emulator/src/ansi.rs`.
+  - **Schedule:** Task 163, as part of 163.6c before its commit, on the orchestrator's go.
+  - **Outcome:** `#[inline]` did not fix the non-ASCII rows in the real gate, and 163.6c was
+    dropped (see 163.6c).
+- **163.C5 — Reuse the boxed cache entry on re-flatten (review R4).**
+  - **Surface:** `freminal-buffer/src/buffer/flatten.rs`, in
+    `refresh_row_cache_and_refine_wrapped_urls`. Every rebuild stores
+    `Some(Box::new(entry))`, even when the slot already holds a box.
+  - **Impact:** about 31 extra allocations per snapshot in a flood, one per rebuilt visible
+    row (163.6d-1 measured +0.055 per line).
+  - **Approach:** write the new entry into the existing box when the slot holds one,
+    otherwise box it. That is three lines with no new invariant.
+  - **Verification:** the flatten and cache tests, plus an allocation-count check.
+  - **Gate:** a quiet slot, cycles on `flood_pipeline/*` and `snapshot_*`. It is taken only
+    if the gate shows a gain (R8).
+  - **Schedule:** Task 163, after the review fixes and before 163.7, as one gated diff.
+  - **Dropped (no measurable gain; R8).** It was implemented on `task-163/box-reuse` and
+    reverted, so no code landed.
+  - **Allocation probe:** `seq_batch1` mirror, one `build_snapshot` per 4 KiB chunk.
+    - Allocations were identical before and after: 204.78 per chunk, 0.372 per line.
+    - In a flood every visible row is newly written in each chunk, so its cache slot is
+      empty and there is no box to reuse. A counter saw 0 reuses and 8,959 fresh boxes.
+    - The reuse helps only when the same visible row is re-flattened in consecutive
+      snapshots (typing, in-place repaints). At 64-byte chunks it saved about 0.65
+      allocations per chunk.
+  - **Gate:** quiet slot 8, base `63a544b6`, logs in `/tmp/opencode/quiet-slot-8/`
+    (`G163C5*`).
+    - No row regressed, and no row gained in both passes.
+    - The closest was `build_snapshot_80x24_dirty`, at −5.15% / −4.15%.
+    - The flood rows were flat, and `render_terminal_text_bursty` moved +0.9% / +3.1%.
+
 ---
 
 ## Task 164 — System fallback coverage index (v0.13.2)
+
+**Status: done (2026-12-11).** Subtasks 164.1–164.6 are complete. 164.C1–C3 are closed;
+164.C4 and 164.C5 are scheduled as Tasks 166 and 167. Merging into the integration branch is
+the orchestrator's step.
 
 **Goal.** Finding the system font that covers a character missing from the primary, bundled
 and emoji faces never reads every installed font file. Added on 2026-12-10 from the
@@ -1344,6 +3485,8 @@ font-zoom stall found before the v0.13.1 tag.
   - an uncovered codepoint (U+FFFFF) returns `None`;
   - a corrupt file is skipped;
   - empty databases.
+- **Done (2026-12-10):** `font_fallback_index.rs` with 14 tests. Faces whose charmap is
+  empty are skipped as well, because a truncated file can parse yet map nothing. See 164.C1.
 
 ### 164.2 — `FallbackIndexHandle`: background build, shared per process
 
@@ -1361,6 +3504,9 @@ font-zoom stall found before the v0.13.1 tag.
     the walk.
 - **Tests:** an empty handle stays empty, a ready handle returns the index, and a build
   through a test database publishes once.
+- **Done (2026-12-10):** the handle and its three tests. Wiring it into app start-up and the
+  widget moved to the 164.3 commit, because `FontManager::set_fallback_index` is part of
+  164.3 and a stored handle nobody reads would be dead code.
 
 ### 164.3 — Use the index in `try_system_fallback`; bound the cache
 
@@ -1385,6 +3531,14 @@ font-zoom stall found before the v0.13.1 tag.
   - without an index, the behaviour matches today's;
   - the cap clears;
   - the #608 tests stay green.
+- **Done (2026-12-10):** 6 tests, and the app wiring deferred from 164.2.
+  - The handle lives in `StartupState`, which is the `FreminalGui` constructor's
+    production-only source. `load` spawns the build; `Default` leaves it empty for tests.
+  - The handle reaches `FontManager` through a new parameter on
+    `FreminalTerminalWidget::new`.
+  - A new helper, `new_terminal_widget_or_exit`, avoids a `too_many_lines` allow.
+  - A failed read of the winning face is cached as a miss; the walk never runs once the
+    index is ready.
 
 ### 164.4 — Benchmark and before/after (quiet slot)
 
@@ -1396,7 +3550,9 @@ font-zoom stall found before the v0.13.1 tag.
     - `fallback_index/build/200_faces`;
     - `fallback_index/lookup/{hit,miss}`;
     - `fallback_lookup/uncovered/{walk,index}`, which is `try_system_fallback` for a new
-      uncovered codepoint on a fresh cache, with an empty versus a ready handle.
+      uncovered codepoint on a fresh cache, with an empty versus a ready handle. (As built,
+      both rows time `FontManager::resolve_glyph`, so they also include the
+      primary, bundled and emoji checks, which cost the same in both rows.)
   - Take the "before" figure from the `walk` row on the same fixture, in the same quiet
     session, and record the CPU settings (R6).
   - Also record, once, the real system index's build time and face count on this laptop,
@@ -1405,6 +3561,41 @@ font-zoom stall found before the v0.13.1 tag.
   - `index` must be at least 100× faster than `walk`;
   - if the real build exceeds 2 s on this laptop, stop for the maintainer (the `read-fonts`
     question).
+- **Ruling (2026-12-10):** the `walk` row reaches the fixture through
+  `#[doc(hidden)] pub FontManager::replace_font_database_for_bench`, as `window_bench`
+  and `dirty_bench` do. It is never called from production code.
+- **Code done (2026-12-10):** the five rows build, and the single-execution `-- --test` smoke
+  passes.
+  - The `fallback_lookup` rows use plane 16 PUA codepoints. CaskaydiaCove maps plane 15,
+    from U+F0001.
+  - They clear the caches through a scale-change `rebuild` before each run of at most
+    4000 resolutions.
+  - Still open: the quiet-slot before/after capture and the real system build time.
+- **Capture (2026-12-10 16:09):**
+  - *Machine (R6):* on battery, `power-saver` profile (`low-power`), governor
+    `powersave`, EPP `power`, a 2.0 GHz frequency cap. Criterion data is saved as
+    `after_164` in this worktree.
+
+    | Row                                     | Time      |
+    | --------------------------------------- | --------- |
+    | `fallback_index/build/200_faces`        | 1.4996 ms |
+    | `fallback_index/lookup/hit`             | 12.190 ns |
+    | `fallback_index/lookup/miss`            | 528.28 ns |
+    | `fallback_lookup/uncovered/walk` (old)  | 5.1624 ms |
+    | `fallback_lookup/uncovered/index` (new) | 832.21 ns |
+
+  - *Gate:* `index` is about 6,200× faster than `walk`, well past the 100× gate. **Passed.**
+  - *Shaping regression gate:* the `render_loop_bench` shaping groups were run in two
+    interleaved passes. The base was the `task-162` tree at `48dce4a8`, which is
+    integration plus a bench-only commit; the head was this branch.
+    - 11 of 12 rows passed or improved.
+    - `shaping_ligatures/shape_visible_partial_dirty_200x50` was flagged: +8.58%
+      (p = 0.08, not significant) in pass 1 and +16.69% (significant) in pass 2.
+    - The same base binary read 39.17, 37.57 and 48.35 µs across three runs, so the flag
+      may be noise. See 164.C2.
+  - *Real system index build time and face count:* deferred to 164.5. They come from the
+    `info` log of a real app start, which opens a window and needs the maintainer's
+    go-ahead. The 2 s `read-fonts` stop and 164.C1 are decided then.
 
 ### 164.5 — End-to-end check (needs go-ahead)
 
@@ -1416,11 +3607,204 @@ font-zoom stall found before the v0.13.1 tag.
     clear.
 - **Deliverable:** the first-use frame times, and the zoom frame times, against the
   540–824 ms recorded before v0.13.1.
+- **Done (2026-12-11, about 13:45 MST):**
+  - *Machine:* on AC, `power-saver`, 2.0 GHz cap.
+  - *Builds:* the frame-times builds of `7e7e61bd` (before) and `b326a969` (after).
+  - *Artifacts:* `/tmp/opencode/desktop-1/w164.5-{before,after}-*`, from the runbook
+    `RUNBOOK.md` and the analyser `analyze-164.5.py`.
+
+  | Step                           | Before slowest frame          | After slowest frame          |
+  | ------------------------------ | ----------------------------- | ---------------------------- |
+  | First use of U+13000           | 115.7 ms (shaping 108.4)      | 8.8 ms (shaping 0.6)         |
+  | Screen of Nerd icons and CJK   | 147.7 ms (shaping 142.0)      | 42.8 ms (shaping 36.7)       |
+  | Each settings Apply or preview | 223–236 ms (shaping 0.2)      | 222–238 ms (shaping 0.2)     |
+
+  - The Apply and preview frames are spent in `egui_other`, not shaping, and they are the
+    same in both builds. They are outside Task 164's code path; see 164.C5.
+  - *Real system index:* built in 438.6 ms over 4770 faces, under the 2 s stop, so the
+    `read-fonts` question does not arise.
+  - *Maintainer's observations:*
+    - In the after build, new text in the grid did not show until he moved the pointer
+      over the grid (164.C4).
+    - Both builds resize the text twice, once for the preview and once on Apply (164.C5).
 
 ### 164.6 — Review
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `164.CN` entry.
+
+- **Done (2026-12-11):** the reviewer found nothing blocking; it reported 2 should-fix and
+  6 nits.
+  - **R1, fixed:** a test checks that two windows' font managers share the one app index.
+    The test fixture now builds widgets through the production helper.
+  - **R2, fixed:** a test checks that a face loaded by the walk and the index name the
+    same locator, and that the face is reused with no file read.
+  - **R3, fixed:** the walk accepts `SharedFile` sources, as the index does; there is a
+    test for it.
+  - **R4, fixed:** the reference lookup in the index test parses each face once.
+  - **R5, fixed:** one database seam; the test-only setter is gone.
+  - **R6, fixed:** the bench builds the ready index once.
+  - **R7, fixed:** the plan's row wording now says the rows time `resolve_glyph`; the
+    markdown lint passes.
+  - **R8:** became 164.C3 and was fixed.
+  - 164.5 ran afterwards; its findings are 164.C4 and 164.C5.
+
+### Cleanup entries (Task 164)
+
+- **164.C1 — Index build cost on a malformed format-12 `cmap`.**
+  - *Surface:* review of 164.1. `FallbackIndex::build` uses swash's `Charmap::enumerate`,
+    which walks every codepoint of each format-12 group, `start..=end`. Codepoints above
+    U+10FFFF are dropped, but they are still iterated.
+  - *Impact:* a malformed installed font with a group spanning up to 2^32 codepoints makes
+    the background build take a very long time. It never blocks the GUI, because lookups
+    use the walk until the index is ready. Only installed system fonts are indexed, never
+    bytes from terminal output.
+  - *Fix and approach:* clamp each group to U+10FFFF before iterating. That needs either
+    our own format-12 group reader or `read-fonts`, which is the same question the 164.4
+    build-time gate raises.
+  - *Verification:* a synthetic font with an oversized group builds in bounded time.
+  - *Scheduling:* decided together with the 164.4 build-time gate (the `read-fonts`
+    question goes to the maintainer there). Until then, record the measured build time.
+  - **Closed (2026-12-11):** the real build took 438.6 ms over 4770 faces, about 92 µs per
+    face on average.
+    - The `info` log has no per-face timings, but one pathological format-12 group would add
+      seconds, and the total rules that out on this machine.
+    - The residual risk is a single malformed font installed later. It costs only
+      background-thread time; until the index is ready, lookups use the walk.
+    - That risk is accepted; reopen the entry if a slow build is ever reported.
+- **164.C2 — `partial_dirty_200x50` gate flag.**
+  - *Surface:* the 164.4 quiet slot (2026-12-10). In pass 2,
+    `shaping_ligatures/shape_visible_partial_dirty_200x50` read +16.69% (significant); in
+    pass 1 it read +8.58% (p = 0.08). The same base binary read 39.17, 37.57 and
+    48.35 µs across three runs.
+  - *Impact:* none known.
+    - The timed routine reshapes one edited ASCII row. The Task 164 code it can reach is
+      the one-line `SystemFace` indirection in `loaded_face`.
+    - `try_system_fallback` runs only in the untimed setup: there, `FontManager::new` has an
+      empty handle, so the walk runs exactly as on base.
+    - A layout shift from the new `FontManager` field is the only other candidate.
+  - *Approach:* decide whether the flag is noise or real by two checks.
+    1. **Instruction counts**, which are insensitive to contention. `perf stat` over a
+       whole Criterion process cannot isolate this row, because its per-batch setup
+       (`FontManager::new` plus a full-screen priming shape) dwarfs the timed routine.
+       Use a scratch probe outside the repository instead:
+       - Copy each tree with `git archive` into `/tmp/opencode/c2/{base,head}`: base is
+         `48dce4a8`, head is the branch tip. The base copy and its bench build
+         (`/tmp/opencode/c2/base-target`) already exist.
+       - In each copy, gate `main` of `render_loop_bench.rs` on an environment variable
+         `C2_PROBE=<K>,<0|1>`. With it set, run the row's setup K times; when the flag is
+         `1`, also run its routine once after each setup.
+       - Run each mode five times:
+         `perf stat -x, -e instructions:u -r 5 env C2_PROBE=200,0 <binary>` and the same
+         with `C2_PROBE=200,1`.
+       - Per-routine instructions = (mode `1` - mode `0`) / 200, for base and head.
+    2. **Alternated timing** (in a quiet slot). The binaries are the two probe builds,
+       which are full `render_loop_bench` binaries made with the same toolchain and
+       target directory. Without `C2_PROBE` set they run Criterion as usual.
+       - Base: `/tmp/opencode/c2/probe-base` (sha256 `8b0725cb...bec930`).
+       - Head: `/tmp/opencode/c2/probe-head` (sha256 `ca43950c...e7f7c7`).
+       - Run:
+         `for i in 1 2 3 4 5; do for t in base head; do CRITERION_HOME=/tmp/opencode/c2/crit-$t-$i /tmp/opencode/c2/probe-$t --bench 'shaping_ligatures/shape_visible_partial_dirty_200x50$' --measurement-time 10 --sample-size 50; done; done`
+       - Base and head alternate, ten runs in total. Compare the medians.
+  - *Verdict rule:* if instructions differ by under 1% and the alternated medians overlap,
+    it is noise and the entry closes. Otherwise it is real: attribute it (`perf record` on
+    the probe) and report to the orchestrator. Do not fix it without the orchestrator's
+    decision.
+  - *Instruction counts (2026-12-11), done:*
+    - `perf stat -e instructions:u`, K = 200, two rounds (`-r 5`, then `-r 10`).
+    - The scratch sources are in `/tmp/opencode/c2/{base,head}` and the probe main in
+      `/tmp/opencode/c2/probe.rs`.
+    - Per routine, base then head: 367k then 282k in round 1, and 240k then 243k in
+      round 2.
+    - The whole setup-plus-routine total agrees within 0.01% in both rounds (13.770e9
+      against 13.768e9, then 13.762e9 against 13.761e9).
+    - Resolution is about ±15% per routine, because setup noise (±0.05% of 13.7e9) is
+      divided by 200. Within that, head executes no more instructions than base.
+    - *Verdict:* no instruction-count evidence of a regression. The alternated timing half
+      gives the final verdict.
+  - *Alternated timing (quiet slot 2, 2026-12-11):*
+    - *Settings:* on AC with `power-saver`. The probe sha256 sums matched those above.
+    - *Medians over five runs:* base 48.20, 45.36, 43.00, 46.63 and 45.54 µs; head 41.91,
+      56.94, 50.23, 48.24 and 47.11 µs.
+    - Head is typically +5.9%, but the ranges overlap and head is more erratic.
+  - **Closed (2026-12-11): noise, borderline.** The instruction counts show no extra work,
+    and the timing ranges overlap. The scratch directory `/tmp/opencode/c2` was deleted.
+- **164.C3 — `freminal-bench-table` does not list `font_fallback_bench`.**
+  - *Surface:* the 164.6 review.
+  - *Impact:* an agent changing system font fallback is not pointed at
+    `freminal/benches/font_fallback_bench.rs` or its rows.
+  - *Fix:* add the file and its five rows, `fallback_index/build/200_faces`,
+    `fallback_index/lookup/{hit,miss}` and `fallback_lookup/uncovered/{walk,index}`, to
+    `.opencode/skills/freminal-bench-table/SKILL.md`, under font fallback.
+  - *Verification:* `cargo xtask lint-markdown`.
+  - *Scheduling:* this branch; the orchestrator approved editing the skill file.
+  - **Fixed (2026-12-11)** in the 164.6 review-fix commit.
+- **164.C4 — Grid text not shown until the pointer moves (164.5 observation).**
+  - *Surface:* the 164.5 after run. The maintainer could not say at which step it
+    happened. The evidence comes from the frame-times logs, read only, with the main window
+    and the settings window separated by `window_id`.
+  - *Evidence 1 — output bursts:* every burst got a frame that rebuilt the terminal
+    promptly.
+    - The U+13000 frame came 14 ms after its marker, and the icons/CJK frame 50 ms after.
+    - The main-window frames that followed until the next burst have `vertex_us = 0`: the
+      snapshot did not change, so no output arrived after the drawn frame.
+    - So there is no lost PTY wake for the output steps.
+  - *Evidence 2 — font changes:*
+    - Every font change (preview or Apply) is drawn by a 222–238 ms main-window frame with
+      `present = "partial"` that rebuilds every instance (`vertex_us` about 5 ms).
+    - A second `partial` frame follows 5 ms later.
+    - Then, 1–3 s later, comes a `present = "full"` frame with no content change
+      (`vertex_us` about 40 µs, `shaping_us` 2–3). That is the pattern of a pointer move.
+    - **The same sequence is in the before build** (frames 175–177, 207–209, 236–238,
+      261–263, 296–298).
+  - *Interpretation, not confirmed:*
+    - A frame that changes every glyph is presented as partial, and the screen is only fully
+      updated by the next full present, which a pointer move triggers.
+    - That matches "new text does not show until the pointer is over the grid".
+    - A font metrics change is a global damage trigger (`freminal-damage-model`), so a
+      partial present there is suspect.
+    - The logs record only partial or full, not the present region, so whether the region
+      left rows stale is unproven.
+  - *Task 164's paths:* none of them touches repaint or damage.
+    - `FallbackIndexHandle` publishes once, before the first frame (log 20:47:42.279; first
+      frame 42.329).
+    - `try_system_fallback` returns glyph choices only.
+    - `new_terminal_widget_or_exit` and `StartupState` affect only construction.
+  - *Verdict:* not attributable to Task 164 on this evidence. The most likely cause is a
+    pre-existing damage or present-region gap on the font-change frame, present in both
+    builds.
+  - *Next step:* reproduce headless, if the damage or present-region decision for a
+    font-size rebuild can be driven by a test, and assert that it is `Full`. Otherwise
+    take a desktop run with damage-region logging.
+  - Do not fix without the orchestrator's decision.
+  - **Scheduled (2026-12-11, maintainer decision):** Task 166, v0.13.2.
+- **164.C5 — Font size applied twice, and a ~230 ms `egui_other` stall on each change
+  (pre-existing).**
+  - *Surface:* 164.5. Both builds resize the text twice for one change: once while the
+    size is typed (the Settings preview) and again on Apply.
+  - *The stall:* each resize costs 222–238 ms in `egui_other` with shaping at 0.2 ms, the
+    same in both builds.
+  - *Confirmed by reading code:*
+    - Each font change calls `fonts::setup_font_files` (`FreminalTerminalWidget`,
+      `apply_config_changes`, or `flush_egui_fonts_if_dirty` on the next frame).
+    - With the default `FontConfig` (`enable_emoji_fallback: true`), it runs
+      `emoji_fonts::add_emoji_fallback`. That builds a new `fontdb::Database`, calls
+      `load_system_fonts()` (4770 faces here), then `std::fs::read`s candidate files.
+    - With a user font family set, `find_system_font_by_name` does a second full
+      `load_system_fonts()`.
+    - `add_last_resort_system_fonts` reads fixed fallback files.
+    - `ctx.set_fonts` then rebuilds egui's chrome font atlas.
+    - The system scan is the likely bulk of the 230 ms. The split against `set_fonts` is
+      not measured.
+  - *Fix options:*
+    - Resolve the chrome emoji and named-font data once per process, or reuse the cached
+      `FontDefinitions` data when only the size changes. A size change does not alter
+      which faces egui needs.
+    - Separately, decide whether the preview should resize the grid at all, or only Apply
+      should.
+  - *Verification:* the Apply and preview frames fall well below 50 ms in a `--frame-times`
+    run, and the existing font tests pass.
+  - **Scheduled (2026-12-11, maintainer decision):** Task 167, v0.13.2.
 
 ---
 
@@ -2408,9 +4792,29 @@ becomes a `165.CN` entry.
 
 ## Task 166 — Full present after a font change (v0.13.2)
 
-**Goal.** A frame that changes the terminal's font size or font is presented in full, so the
-grid never shows stale content until the pointer moves. Added on 2026-12-11 (maintainer
-decision) from 164.C4.
+**Goal.** The grid never shows stale or blank content after a font change. Added on
+2026-12-11 (maintainer decision) from 164.C4; re-scoped the same day after the first audit
+and the maintainer's repro (below).
+
+**Repro (maintainer, 2026-12-11; also on `main`, so pre-existing).**
+
+1. Open Settings. It is a separate OS window and has focus.
+2. Change the font size and press Apply.
+3. The main window's grid is cleared, but no content is drawn.
+4. It stays blank until the pointer enters the main window. Then everything draws.
+
+**Cause (found 2026-12-11, 166.1 pass 3).** The blank is not caused by the font change, by
+focus, or by the compositor.
+
+- Apply always queues a window-shader *clear* when no shader is configured.
+- On the next frame:
+  - the pre-pane callback creates the window FBO for that pending clear;
+  - the panes therefore draw into the FBO;
+  - the post callback then destroys the FBO without compositing it.
+- The grid's pixels for that frame are lost, and nothing redraws them until a later
+  full repaint (for example, focus returning when the pointer enters).
+
+The details are in 166.1, pass 3.
 
 **Finding (164.C4, from the 164.5 frame logs).**
 
@@ -2425,27 +4829,275 @@ decision) from 164.C4.
 every cell's geometry. Under `freminal-damage-model` it is a **GLOBAL** trigger, so `Full`
 is correct here: this is not a case for bounding.
 
-### 166.1 — Audit and failing test
+### 166.1 — Audit (READ-ONLY; done 2026-12-11, two passes)
 
-- **Scope:** reading `freminal/src/gui/frame_damage.rs`, `chrome_damage.rs`,
-  `terminal/widget.rs` (the font-change paths near `setup_font_files`, lines ~3257 and
-  ~5635), the `*_changed` signals feeding `PaneFrameDamage`/`FrameDamage`, and
-  `freminal-windowing`'s present-region path. Write a test in the owning module.
-- **What:** find where a font change should raise full damage and why it does not. Write a
-  headless test that changes the font size on a widget with content and asserts that the
-  resulting frame's damage is `Full` and its present region covers the whole surface. The
-  test must fail on the current code.
-- **Stop:** if the audit shows a different cause (for example, the present is full but the
-  swap is skipped), report it before writing the test.
+**Pass 1: damage.** The premise that a partial present leaves rows stale is not supported.
 
-### 166.2 — Fix
+- Every font, size, zoom and DPI change clears the atlas and invalidates the content
+  (`actions.rs:169`, `invalidate_all_pane_atlases`). The next `show()` runs a full rebuild
+  (`decide_full_rebuild`, `widget.rs:2635`).
+- That rebuild reports `Region(pane_rect)` (`pane_damage_for_full_rebuild`,
+  `widget.rs:2674`).
+- `pane_rect` comes from the pane layout, not from the cell size (`widget.rs:3458`;
+  `app_impl.rs:2591-2649`). So the old and new grid extents both lie inside it, and the
+  bound is complete.
+- The "full present 1–3 s later" in the 164.5 logs is a rebuild frame, not a no-change frame
+  (`vertex_us` 36–50, against 0 for a plain pointer frame). It fits the main window getting
+  OS focus back:
+  - Hyprland focuses the window under the pointer;
+  - `focus_changed` forces `Full`;
+  - the cursor goes from hollow (`unfocused_style`) to solid.
 
-- **Scope:** the file the audit names, plus the test from 166.1.
-- **What:** the font-change signal feeds the damage derivation as a global trigger. Follow
-  `freminal-damage-model`'s precedence chain (monotonic toward `Full`), with no new
-  `bool` signal (`freminal-state-representation`).
-- **Tests:** 166.1's test passes; the existing damage tests stay green.
-- **Gate:** the `damage_decision` benchmark rows against the base, in a quiet slot.
+**Pass 2: the repro (what can withhold the content frame).** Read only; nothing was run.
+
+- **Chain.** These steps were verified by reading:
+  - Apply requests a repaint of every window, plus one more 50 ms later
+    (`settings_dispatch.rs:194-197`).
+  - In main frame A:
+    - `size_window_panes` sends `InputEvent::Resize` at once. Nothing settles or defers
+      it for the active tab; that happens only for hidden tabs (`hidden_sizing.rs:562`).
+    - The frame then loads the pre-reflow snapshot (`app_impl.rs:3249`).
+    - It does a full rebuild, uploads the whole atlas and all instance buffers
+      (`gpu.rs:1026`, `2569-2625`, `1089-1175`), and presents `Partial`.
+  - On the PTY side:
+    - the reflow publish returns `Repaint` (`pty.rs:226`);
+    - it is not gated by pane visibility (`pty.rs:318-334`);
+    - it wakes the owning window with `request_repaint_after(wid, 0)` (`pty.rs:1694`).
+  - In the windowing layer:
+    - `request_throttled_frame` schedules the frame (`event_loop.rs:1680-1711`);
+    - `take_due` spends the deadline, then calls `request_redraw`
+      (`event_loop.rs:1727-1736`);
+    - nothing depends on focus: `Focused` and `Occluded` only record state.
+- **Ruled out by reading:**
+  - a re-clear of the atlas after the rebuild (every clear site runs before `show()` and
+    pairs with `invalidate_content`);
+  - a mismatch between the atlas texture and `GlyphAtlas::size()`;
+  - a cursor-only draw from a slot that was never uploaded (frames A and B both rebuilt);
+  - egui multi-pass (nothing calls `request_discard`);
+  - the pane-visibility wake gate;
+  - deferral of the active-tab resize;
+  - `follow_up_frame.rs`, which does not take part in resize at all.
+- **Most likely cause (H1, inferred): the Wayland frame-callback gate.**
+  - Every presented frame calls `window.pre_present_notify()`
+    (`freminal-windowing/src/egui_integration.rs:812, 817`).
+  - After that, winit 0.30 (`platform_impl/linux/wayland/event_loop/mod.rs:486`,
+    `wayland/state.rs:376-395`) holds every `RedrawRequested` until the compositor sends
+    `wl_callback.done`.
+  - If Hyprland does not complete frame B's callback for the unfocused window, every later
+    wake is held: the reflow snapshot, the shell's SIGWINCH redraw and the 50 ms
+    follow-up.
+  - A pointer entering the window makes Hyprland repaint, which releases the callback. That
+    matches the log: no main-window frames after B until the pointer enters, then one
+    rebuild frame.
+  - The frame watchdog's `on_frame_withheld` (`app_impl.rs:1462`) only does non-egui work.
+    It never re-requests a frame or recovers the callback.
+- **Alternative (H2, inferred): swap damage that does not cover the grid.**
+  - `swap_buffers_with_damage` (`gl_context.rs:458-469`) is sent a rect list that can be
+    narrower than the redraw box (`frame_paint.rs`, `swap_damage_rects`).
+  - If the compositor takes A's or B's damage to cover less than the grid, it shows the
+    cleared, unrepainted pixels. A commit with empty damage may also never get a
+    frame-done (which leads to H1).
+- **Not settled by the code.** Two things remain unexplained:
+  - Frames A and B both drew glyphs, so a blank grid means the compositor did not show
+    their pixels (H2), or showed a buffer this trace does not account for.
+  - Whether Hyprland withholds frame-done (H1) is compositor behaviour.
+- **No headless reproduction.** The frame-callback gate lives in winit and the compositor,
+  and the offscreen harnesses have neither. A unit test can pin the damage of the
+  font-change frame (already `Region(pane_rect)`), but it would pass on the current code.
+
+**Desktop repro with logging (needs the maintainer's go-ahead).**
+
+- **Build:** a `frame-profiling` build of the integration head.
+- **Run:**
+  - `WAYLAND_DEBUG=1`, with stderr to a file;
+  - `RUST_LOG='warn,freminal::frame_times=debug,freminal_windowing::frame_profiling=debug'`.
+- **Steps:**
+  1. Do the repro once.
+  2. Keep the pointer outside the main window for about 5 s.
+  3. Take a screenshot of the blank main window (`grim -g`).
+  4. Move the pointer in.
+  5. Repeat once with the Settings window placed so it does not overlap the main window.
+- **What decides it:**
+  - Use the main window's `wl_surface` id.
+  - H1 holds if, after frame B's `wl_surface.frame` and `commit`, there is no
+    `wl_callback.done` until `wl_pointer.enter`. A `done` followed by no frame would refute
+    it.
+  - H2 holds if the `wl_surface.damage_buffer` rects sent with A's or B's commit do not
+    cover the grid.
+  - The `frame_times` lines line up the commits with frames A, B and C.
+
+**Pass 3: the desktop run (2026-12-11 22:55–22:56 UTC).**
+
+- **The run:**
+  - integration-head `frame-profiling` build `7e7e61bd`, hermetic fixture, Hyprland;
+  - one Apply, with the windows tiled and not overlapping (`hyprctl`: main at
+    `[14,588]`, Settings at `[14,48]`, both 937x522), so occlusion plays no part;
+  - artifacts in `/tmp/opencode/desktop-1/w166-20261211-155539/`.
+  - The screenshots were deleted after they were read (R9). Only their checksums
+    and contents are recorded here.
+- **Sequence.** The main surface is `wl_surface#27`. The Settings surface is
+  `wl_surface#41`.
+  1. **22:56:04.9–05.1:** the size "14" is typed in Settings.
+  2. **22:56:06.217, main frame 101:**
+     - This is the debounced font preview: `egui_pass` 941 ms, vertex 17 ms, `partial`.
+     - Commit with `damage_buffer(0, 0, 937, 522)`, the whole surface.
+     - `wl_callback#40.done` arrives 5 ms later.
+  3. **22:56:06.226, frame 102:**
+     - `partial`, with `damage_buffer(7, 39, 923, 476)`, which is exactly the pane.
+     - `wl_callback#50.done` arrives 16 ms later.
+     - Screenshots at 15:56:06.8, 07.7 and 08.5 show the grid **drawn at the new size**.
+  4. **22:56:08.820:** the Apply click is released (`wl_pointer` button on `#41`).
+  5. **22:56:08.891, main frame 103:**
+     - `present = "full"`, `shaping_us` 5, `vertex_us` 29, `gl_submit_us` 25 233.
+     - Full-surface damage; `done` arrives 30 ms later.
+     - From the 15:56:09.3 screenshot to the end of the run (15:56:48), the grid is
+       **blank**: background only, menu bar intact.
+  6. Frame 104 (22:56:08.92) and frame 105 (22:56:40) are `present = "none"`.
+  7. The pointer and keyboard left Settings at 09.35 and never entered the main window
+     again, so nothing redrew it.
+- **Verdict:**
+  - **H1 is refuted.** Every main-surface commit had its `wl_callback.done` within 30 ms.
+  - **H2 is refuted.** Every `damage_buffer` covered the grid.
+  - The font change itself (the preview) drew correctly.
+  - **The Apply frame blanked the grid.**
+- **Mechanism (verified by reading):**
+  - `apply_config_state` sets `window_post.pending_shader = Some(None)` on every Apply
+    when `config.shader.path` is `None`, whether or not a shader was ever active
+    (`settings_dispatch.rs:431-437`). The shader-path revert does the same at `:1268`.
+  - On the next main frame:
+    1. The pre-pane callback runs because `pending_shader.is_some()`
+       (`app_impl.rs:3083-3086`). It calls `ensure_fbo`, which creates the window FBO,
+       so `is_active()`, which is `fbo.is_some()` (`gpu.rs:3010`), becomes `true`.
+    2. Each pane's callback therefore renders into that FBO
+       (`widget.rs:4698-4715`).
+    3. The post callback (`app_impl.rs:3852-3911`) takes `Some(None)` and calls
+       `clear_shader` (`gpu.rs:3232`). That destroys the FBO, so `is_active()` is false
+       and no post pass composites the FBO to the screen.
+  - The frame presents in full (`shader_recomposites`): the windowing clear and the
+    chrome, but no grid.
+  - `gl_submit` of 25 ms is the passthrough shader recompiling.
+  - The follow-up frame that `follow_up_frame.rs:97` requests for the hand-off finds no
+    content change, so its damage is `None` and it presents nothing.
+  - The blank stays until a full repaint, which is why the pointer entering (focus
+    change, `Full`) fixed it in earlier sessions.
+- **Scope of the bug.** It is not specific to font changes. Any Apply with no shader
+  configured, and a shader-path revert, blank every terminal window's grid for one
+  frame. The blank stays on screen whenever nothing redraws afterwards.
+  - An Apply while a shader *is* active loses the same frame: the panes draw into the
+    FBO, and `clear_shader` destroys it before compositing.
+  - 164.C4's "full frame 1–3 s later" was most likely this Apply frame.
+
+### 166.2 — Fix: process a pending shader clear before the panes draw
+
+- **Scope:**
+  - `freminal/src/gui/app_impl.rs`, the pre-pane window-post callback (~3077-3111) and
+    the post callback (~3852-3911);
+  - `freminal/src/gui/renderer/gpu.rs` (`WindowPostRenderer`), for one new method and
+    its tests;
+  - `freminal/src/gui/settings_dispatch.rs:431-437`.
+- **What:**
+  1. Add `WindowPostRenderer::prepare_for_pane_draws(gl, w, h)`, called from the pre-pane
+     callback in place of its inline body:
+     - a pending clear (`Some(None)`) is taken there: `clear_shader` if the renderer is
+       active, otherwise it is dropped. Nothing creates the FBO for a clear;
+     - a pending compile (`Some(Some(_))`), or an active shader, keeps today's
+       `ensure_fbo` and clear.
+     - The pre-pane callback is still registered while a clear is pending.
+     - The post callback is unchanged apart from now never seeing `Some(None)`; its
+       `None` arm stays as a safe no-op path.
+     - The panes then draw to egui's framebuffer on the clearing frame, and the frame
+       is already `Full`.
+  2. In `apply_config_state`, queue `Some(None)` only when the old config had a shader
+     path. This removes a needless 25 ms passthrough recompile on every Apply. The
+     orchestrator may drop this half under R8; part 1 fixes the bug on its own.
+- **Size (R8):** about 30–40 lines plus tests, with no new type and no new invariant
+  beyond "a clear never creates the FBO".
+- **Tests:**
+  - `WindowPostRenderer` unit tests on the recording GL facade:
+    - a pending clear with no FBO leaves `is_active()` false and creates no
+      framebuffer;
+    - a pending clear with an active FBO deactivates before the pane draws;
+    - a pending compile still activates.
+    - The first of these fails against today's pre-pane logic, re-expressed in the
+      same test, and is the regression test.
+  - An `apply_config_state` test: Apply with no shader before and after queues no
+    pending shader.
+  - If the GL pixel harness can drive the window-post path, add a capture: grid pixels
+    present on the frame that consumes a clear. Otherwise record that it cannot reach it.
+- **Verification:** the standard three commands and `cargo xtask check-windows`. No
+  benchmark gate: no damage or render-loop path changes.
+- **Manual check (166.3):** Apply in Settings with the pointer kept outside the main
+  window. The grid stays drawn. Also test with a shader configured and then removed.
+- **Done (2026-12-11, `fd4dfe19`).** The commit adds `WindowPostRenderer::prepare_for_pane_draws`
+  and `request_shader_clear`, with eight recording-GL tests and two `apply_config_state`
+  tests.
+  - A temporary revert to the old logic fails four of them, including both pending-clear
+    tests.
+  - **No pixel-harness test.** `pixel_harness.rs` drives only `HeadlessRenderer` into the
+    offscreen default framebuffer. It has no `WindowPostRenderer`, no egui painter and no
+    pane paint callback, and the choice of render target lives inside that callback
+    (`widget.rs`). A capture would have to re-implement that choice by hand.
+  - No benchmark gate: no `freminal-bench-table` row covers these paths.
+  - **Deviations from the contract (166.4 R7):**
+    - `prepare_for_pane_draws` takes a fourth argument, `restore_fbo` (egui's
+      framebuffer), so the method owns the whole bind, clear and restore sequence.
+    - The regression evidence is a temporary revert to the old logic, rather than the
+      old logic re-expressed inside a test.
+  - **Not tested (166.4 R6):** the `app_impl.rs` wiring itself, meaning that the
+    pre-pane callback is registered for a pending clear and calls the method. It runs
+    inside an egui paint callback, which no headless harness reaches (see above). 166.3
+    covers it manually.
+
+### 166.4 — Review (2026-12-11)
+
+A `reviewer` pass over `0c30b889..HEAD` found nothing blocking. It confirmed the 166.1
+root cause against the code and that `request_shader_clear` never drops a compile the user
+still wants.
+
+| Finding | Severity | Disposition |
+| ------- | -------- | ----------- |
+| R1: the method created the FBO with nothing pending and no shader active | Should-fix | Fixed in the review-fix commit |
+| R2/R3: losing a frame on the first compile, or after a failed init | Should-fix | 166.C1 |
+| R4: a failed compile leaves a passthrough FBO and a 16 ms repaint loop | Nit | 166.C2 |
+| R5: the post-callback comment overstated "never" | Nit | Fixed in the review-fix commit |
+| R6: no test of the `app_impl.rs` wiring | Nit | Recorded under 166.2 |
+| R7: the contract named three arguments and an in-test re-expression | Nit | Recorded under 166.2 |
+
+### Task 166 cleanup entries
+
+- **166.C1 — Losing a pane frame on the first shader compile, or after a failed init.**
+  This existed before Task 166.
+  - *Surface:*
+    - On the first compile, the pre-pane callback creates the FBO before the post
+      callback's lazy `init()`. `init()` calls `release_gl_objects`, which deletes the FBO
+      the panes just drew into, so the post pass composites an empty FBO. One frame is
+      lost, including at startup when a shader is configured.
+    - With init latched as failed, a pending compile still makes the pre-pane callback
+      create an FBO that is never composited. The grid stays blank while the window
+      repaints every 16 ms.
+  - *Fix:* run the lazy init inside `prepare_for_pane_draws`, before any `ensure_fbo`.
+    Never create the FBO for a renderer whose init failed.
+  - *Verification:* recording-GL tests for both cases.
+  - *Scheduling:* this task, in the 166.4 review-fix commit.
+  - **Fixed (2026-12-11)** in the 166.4 review-fix commit. The lazy init moved into
+    `prepare_for_pane_draws` (`init_if_needed`). A latched failure drops the pending
+    compile and creates no FBO. Tests: `the_first_compile_keeps_the_fbo_the_panes_drew_into`,
+    `a_compile_with_init_latched_failed_creates_no_fbo_and_is_dropped` and
+    `an_init_failure_found_before_the_panes_draw_is_reported_once`.
+- **166.C2 — A failed compile leaves the window in passthrough "active" mode.** This
+  existed before Task 166.
+  - *Surface:* when `update_shader` fails on a window that had no user shader, the FBO
+    created for the attempt stays. The grid shows through passthrough, but the window
+    repaints every 16 ms until a later clear.
+  - *Fix:* after the post pass of a failed compile on a window with no user shader
+    before, remove the FBO. That frame's grid still shows.
+  - *Verification:* a recording-GL test, if a compile failure can be injected.
+  - *Scheduling:* this task, in the 166.4 review-fix commit.
+  - **Fixed (2026-12-11)** in the 166.4 review-fix commit. `WindowPostRenderer::post_pass`
+    records the installed program in a `PostProgram` enum. After compositing through the
+    passthrough program, it releases the FBO. Tests:
+    `a_failed_first_compile_shows_this_frame_then_releases_the_fbo` and
+    `a_failed_recompile_keeps_the_user_shader_and_its_fbo`.
 
 ### 166.3 — Manual check (maintainer)
 
@@ -2484,6 +5136,35 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `166.C
   reads) and how much is egui's atlas rebuild and `set_fonts`.
 - **Deliverable:** the split, written into this section. It decides 167.2's shape.
 - **Needs the maintainer's go-ahead** if it opens a window; a headless probe does not.
+- **Done (2026-12-11), headless.** A temporary `#[ignore]` test module appended to
+  `fonts.rs` (never committed; kept as `/tmp/opencode/t167/probe_before.rs` until the gate
+  is recorded) timed each piece in a release build with a windowless `egui::Context`.
+  The machine was busy (load average about 26 on 16 threads), so the figures are medians of
+  9 runs and are good for the split, not as a baseline. Three runs: default font, then a
+  named family of `JetBrains Mono` and of `DejaVu Sans Mono`.
+
+  | Piece (ms, median of 9)                                                  | Default | Named   |
+  | ------------------------------------------------------------------------ | ------- | ------- |
+  | `Database::new` + `load_system_fonts` alone                              | 171     | 153–164 |
+  | `add_emoji_fallback` (scan + candidate reads + colour checks)            | 269     | 242–266 |
+  | `find_system_font_by_name` (second scan + read)                          | n/a     | 148–177 |
+  | `add_last_resort_system_fonts` (no listed path exists on NixOS)          | 0.0     | 0.0     |
+  | Whole `setup_font_files` + next pass, size-only change                   | 260     | 417–579 |
+  | `set_fonts` with equal defs in fresh buffers (byte compare of ~28 MB)    | 12      | 14–20   |
+  | `set_fonts` with different defs + next pass (egui atlas rebuild, lazy)   | 3.6     | 2.8–5.8 |
+
+  **Split:** the system font resolution is at least 95% of the stall: each
+  `load_system_fonts` costs about 150–170 ms and runs once (default) or twice (named
+  family) per change, and the emoji candidate reads add about 90 ms. egui's side,
+  `set_fonts` plus the atlas rebuild on the next pass, is 3–6 ms, and the
+  equal-definitions compare is 12–20 ms. `setup_font_files` never reads `FontConfig::size`
+  and egui 0.38's `FontDefinitions` carry no size (`FontData` is bytes, a face index and a
+  `FontTweak`), so a size-only change produces identical definitions.
+
+  **Shape of 167.2 (R8):** a size-only change does not touch the chrome fonts at all
+  (removes the whole stall from every size change, preview and Apply). A family change
+  reuses a once-per-process system scan and a per-family cache of resolved bytes, shared
+  as `Arc` blobs so `set_fonts` compares by pointer.
 
 ### 167.2 — Resolve the chrome font files once
 
@@ -2500,6 +5181,56 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `166.C
   resolves the new family once; the existing font tests stay green.
 - **Gate:** a font-change frame, measured as in 167.1, before and after. Target: well
   under one 60 Hz frame on this laptop.
+- **Implemented (2026-12-11), committed after the gate passed (`e302dbe9`).** `fonts::ChromeFonts` owns a
+  window's chrome definitions keyed by family; `update` with the family already in place
+  does nothing, so a size change (preview or Apply) never calls `setup_font_files` or
+  `set_fonts`. `fonts::FontConfig` lost its unused `size` field. One `fontdb::Database` is
+  scanned per process; the emoji choice, the last-resort reads and each named family's
+  bytes are resolved once and shared as `Arc` blobs. Indicative busy-machine probe (not the
+  gate): size-only change 0.01 ms, family change with warm caches 2.4–3.5 ms, first
+  construction in a process 170–250 ms (paid at startup before and after).
+- **Gate procedure (quiet slot, headless, no window).** The probes were throwaway test
+  modules in `/tmp/opencode/t167`, deleted after the gate (R9); the block below records how
+  they were run, not something to re-run. Each was appended to `freminal/src/gui/fonts.rs` temporarily and removed afterwards. Run
+  each command once with `T167_FAMILY` unset and once with `T167_FAMILY="JetBrains Mono"`:
+
+  ```text
+  cd /home/fred/GitHub/freminal-167
+  git diff > /tmp/opencode/t167/167_2.patch
+  # before: the committed code (HEAD) with the 167.1 probe
+  git apply -R /tmp/opencode/t167/167_2.patch
+  cp freminal/src/gui/fonts.rs /tmp/opencode/t167/fonts_head.rs
+  cat /tmp/opencode/t167/probe_before.rs >> freminal/src/gui/fonts.rs
+  nix develop . --command cargo test -p freminal --release --lib probe_t167 \
+    -- --ignored --nocapture        # read the "setup_font_files+pass(same defs)" figure
+  cp /tmp/opencode/t167/fonts_head.rs freminal/src/gui/fonts.rs
+  # after: the 167.2 code with its probe
+  git apply /tmp/opencode/t167/167_2.patch
+  cp freminal/src/gui/fonts.rs /tmp/opencode/t167/fonts_167_2.rs
+  cat /tmp/opencode/t167/probe_after.rs >> freminal/src/gui/fonts.rs
+  nix develop . --command cargo test -p freminal --release --lib probe_t167 \
+    -- --ignored --nocapture        # read "size_only" and "family_change_warm"
+  cp /tmp/opencode/t167/fonts_167_2.rs freminal/src/gui/fonts.rs
+  git diff --stat                   # must equal the held 167.2 diff
+  ```
+
+  Before is the whole per-change cost (the size-only figure, which the old code paid on
+  every change). After is `size_only` for a size change and `family_change_warm` for a
+  family change. Record the governor, platform profile and AC state (R6).
+- **Gate passed (2026-12-11, quiet slot 5, battery, power-saver; headless probe, medians of
+  9, two runs each, base HEAD `4c099997`).** Target met.
+
+  | Case (ms)                       | Before        | After         |
+  | ------------------------------- | ------------- | ------------- |
+  | Size change, default font       | 143.2 / 140.9 | 0.007 / 0.007 |
+  | Size change, `JetBrains Mono`   | 234.0 / 235.9 | 0.007 / 0.007 |
+  | Family change (warm), default   | n/a           | 0.5 / 0.7     |
+  | Family change (warm), named     | n/a           | 2.2 / 2.2     |
+  | First construction, default     | 188.8 / 185.0 | 187.9 / 199.0 |
+  | First construction, named       | 284.8 / 301.1 | 184.2 / 183.3 |
+
+  Base breakdown: system scan about 102–106 ms, emoji fallback about 145–149 ms, named
+  lookup about 91–94 ms. **Done.**
 
 ### 167.3 — Manual check (maintainer)
 
@@ -2509,3 +5240,893 @@ system family: no visible stall at the preview or at Apply.
 ### 167.4 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.CN` entry.
+
+- **Done (2026-12-11).** Nothing blocking. R1 became 167.C3 and R2 became 167.C4, both fixed.
+  The other findings were fixed in the same commit:
+  - R3: the host-dependent sharing test is replaced by a hermetic one.
+  - R4: `ChromeFontsUpdate` is dropped. `ChromeFonts` now holds only the family, and the
+    tests read egui's registered definitions after a headless pass.
+  - R5: a manual `Debug` for `ResolvedFont` prints no bytes.
+  - R6: a lock comment.
+  - R7, R8: plan wording.
+  - R9: checked, no change.
+
+### Task 167 cleanup entries
+
+- **167.C1 — System font face index dropped (pre-existing).**
+  - *Surface:* 167.1, reading `fonts.rs`.
+  - *Impact:* `find_system_font_by_name` and the emoji `find_candidate` hand egui
+    `FontData::from_owned(bytes)`, which is face index 0, even when the matching face is
+    face N of a `.ttc` collection. The chrome can then render a different face from the
+    one matched, and `find_candidate` checks `is_color_font` against `face.index` while
+    egui gets face 0, so a colour face 0 can slip past the check.
+  - *Scope of fix:* `fonts.rs` only: carry `face.index` with the resolved bytes and build
+    the `FontData` with that index.
+  - *Verification:* a unit test with a two-face collection, or a fontdb database built from
+    a test file, showing the matched index reaches the `FontData`.
+  - *Scheduled:* Task 167, after 167.2's gate and before 167.4.
+  - **Done (2026-12-11):** `ResolvedFont` carries `face.index` through both lookups; tests
+    build a two-face collection and check face 1 reaches the `FontData`.
+
+- **167.C2 — Named-family byte cache is unbounded (introduced by 167.2).**
+  - *Surface:* 167.2 review.
+  - *Impact:* every family the chrome is ever built for keeps its file bytes for the life
+    of the process. The Settings font preview builds the chrome for each family the user
+    previews, so browsing families in Settings keeps each one's file (several MB each, tens
+    of MB for a CJK family). The process-wide `fontdb::Database` is also kept, a small fixed
+    cost.
+  - *Scope of fix:* `fonts.rs` only. Keep just the most recent resolution in
+    `FamilyCache` (one entry), which keeps the multi-window and repeat-flush reuse and
+    bounds the retention to one family.
+  - *Verification:* a unit test resolving two families in turn and showing only the
+    latest is retained; the 167.2 tests stay green.
+  - *Scheduled:* Task 167, with 167.C1, after 167.2's gate and before 167.4.
+  - **Done (2026-12-11):** `FamilyCache` keeps one entry (latest name and its
+    resolution, a miss included); a test shows an evicted family is re-read.
+
+- **167.C3 — Stale chrome-font comments outside 167.2's scope (167.4 review R1).**
+  - *Surface:* 167.4 review.
+  - *Impact:* `visual_preview.rs` (`FontPreview::write_into`) and `settings_dispatch.rs`
+    (`write_font_preview_into_config`) still say the size drives the chrome fonts and that
+    Apply would otherwise see no change; both are false since 167.2. Misleading only.
+  - *Scope of fix:* reword both comments; rename `write_into`'s `chrome_changed` local to
+    say what it now means (it still marks windows on a size-only preview, which is a no-op
+    flush).
+  - *Verification:* the standard suite.
+  - *Scheduled:* Task 167, fixed with the 167.4 review fixes.
+  - **Done (2026-12-11)** with the 167.4 review fixes.
+
+- **167.C4 — Dead Settings preview-font path (pre-existing; 167.4 review R2).**
+  - *Surface:* 167.4 review.
+  - *Impact:* `SettingsModal::register_preview_font`, `restore_base_fonts`,
+    `needed_preview_family`, `set_base_font_defs` and the `base_font_defs` /
+    `preview_registered` fields have no callers that matter: nothing registers a preview
+    font, so the font tab always draws its sample in `Monospace`, and `actions.rs`,
+    `menu.rs` and `app_impl.rs` copy the widget's definitions into a field nothing reads.
+    Since 167.2 the chrome `Monospace` follows the previewed family anyway, so the sample
+    already shows it. Reviving the path as it stands would be wrong: a family flush calls
+    `set_fonts` and would wipe the registered preview face.
+  - *Scope of fix:* delete the dead path, the always-false branch in the font tab, the
+    `"settings-preview"` placeholder family in `setup_font_files`, the three
+    `set_base_font_defs` call sites and the widget's then-unused `base_font_defs()`
+    accessor. Also the uncalled `FreminalTerminalWidget::load_font_bytes` and
+    `FontManager::load_font_bytes_for_family` it wrapped. No behaviour change.
+  - *Verification:* the standard suite.
+  - *Scheduled:* Task 167, fixed with the 167.4 review fixes.
+  - **Done (2026-12-11)** with the 167.4 review fixes.
+
+- **167.C5 — Slow, non-hermetic `font_manager` test (pre-existing; from lane A's 160.C7).**
+  - *Surface:* lane A saw a `font_manager` test take about 30 s alone and once time out at
+    120 s under load (it passed on re-run). Scheduled into Task 167 by the orchestrator
+    (2026-12-11), under `flaky-tests-are-bugs`.
+  - *Cause:* `cell_size_at_equals_the_cell_size_after_switching_to_that_size` (42 s
+    here, against 4–6 s for the next slowest) builds 32 `FontManager`s, and each
+    `FontManager::new` scans every installed system font (`load_system_fonts`) although the
+    default config never consults the database. The test's speed and inputs therefore
+    depend on the host's font set.
+  - *Scope of fix:* `freminal/src/gui/font_manager.rs`: a constructor that takes the font
+    database (production `new` scans and delegates), and the test (and its helper) built on
+    an empty database. The assertions are unchanged; no timeout changes.
+  - *Verification:* the test alone, and repeated runs of it under parallel load.
+  - *Scheduled:* Task 167, after 167.4.
+  - **Done (2026-12-11):** `load_system_fonts` was about 763 ms of a roughly 800 ms
+    `FontManager::new`. A private `FontManager::with_font_database` takes the database, and
+    `new` scans and delegates to it. The test and its helper use an empty database. The test
+    now takes 0.36 s alone (was 42 s). Twenty runs alongside full `freminal` suite runs
+    (load about 27) took 0.59–1.30 s.
+
+- **167.C6 — Other `font_manager` tests still scan the host's fonts (found by 167.C5).**
+  - *Surface:* 167.C5.
+  - *Impact:* 51 other tests build managers through `FontManager::new`, 43 of them via
+    `default_manager()`, each paying a system scan of about 0.8 s (1.9–2.5 s under load).
+    They are slow and depend on the host, but no timeout has been seen.
+  - *Scope of fix:* `font_manager.rs` tests. Switch `default_manager()` to
+    `with_font_database` with an empty database. Keep the real scan only in tests that
+    need host fonts, and name them as such.
+  - *Verification:* the suite, and `font_manager` timings before and after.
+  - *Scheduled (orchestrator, 2026-12-11):* a lane-B follow-on in this PR (R10), on branch
+    `task-167/hermetic-font-tests` cut from the integration branch after Task 167 merged.
+  - **Done (2026-12-11, `9f3445a0`):** `default_manager()` and the 8 direct constructions
+    now use `with_font_database` with an empty database. On reading, no test needed the
+    host's fonts. `unknown_codepoint_resolves_without_panic` accepted tofu or a system
+    face, so it no longer reaches the `System` arm by chance. After review it is renamed
+    `unknown_codepoint_resolves_to_primary_tofu` and asserts the now certain
+    `PrimaryRegular`/glyph 0 result; the fixture-database tests cover the `System` arm. `font_manager::` tests, 72 in both runs:
+    - before (load 18–22): wall 4.29 s, per-test sum 63.0 s, median 1.04 s, max 1.98 s;
+    - after (load 8.6–9.8): wall 0.58 s, sum 5.87 s, median 0.072 s, max 0.575 s.
+
+- **167.C7 — Host-scanning `FontManager::new` in other modules' tests (167.C6 review R2).**
+  - *Surface:* 167.C6 review.
+  - *Impact:* the same slow, host-dependent construction (about 0.8 s per manager) remains
+    in tests outside `font_manager.rs`. The sites are `gui/test_support.rs`,
+    `renderer/vertex.rs` (four sites), `renderer/toast_text_pass.rs`, `toast/layout.rs`,
+    `shaping.rs` and `renderer/headless.rs`. No timeout has been seen.
+  - *Scope of fix:* expose the empty-database constructor to tests crate-wide
+    (`#[cfg(test)] pub(crate)`) and use it at those sites. Keep one named test on
+    production `FontManager::new`, so that the scan path stays covered.
+  - *Verification:* the suite, and the timings of the affected tests before and after.
+  - *Scheduled:* the next lane-B follow-on in v0.13.2, to be placed by the orchestrator.
+    It was outside 167.C6's scope, which covered `font_manager.rs` only.
+  - **Rescheduled (orchestrator, 2026-12-11):** this branch, after 167.C6.
+  - **Done (2026-12-11):** `#[cfg(test)] pub(crate) FontManager::new_for_tests` builds the
+    manager over an empty database; production visibility is unchanged. It replaces
+    `FontManager::new` at the listed test sites, and also in `atlas.rs` and one
+    `terminal/widget.rs` test. None of the sites needed host fonts.
+    `new_scans_the_system_fonts_and_builds_the_bundled_default` is the one test kept on
+    the real `FontManager::new`. Three groups still reach `FontManager::new`. The widget
+    tests do so through the production `FreminalTerminalWidget::new`, and the
+    `gl-recording` tests through `HeadlessRenderer::new`; both are now 167.C8. The benches
+    measure real behaviour and keep the scan on purpose. In the affected modules (533 tests; the two runs overlapped on a loaded
+    machine, so the figures are indicative):
+    - before: wall 26.7 s, sum 412 s, max 13.2 s (load 21–31);
+    - after: wall 5.7 s, sum 80 s, max 2.9 s (load 16–22).
+  - Review: no blocking findings. R1–R3 led to 167.C8 and the corrected wording above. R4,
+    the doc-comment wording for `new_for_tests`, is fixed. R5, the bench comments, is
+    folded into 167.C8.
+
+- **167.C8 — Widget and headless-renderer tests still scan the host's fonts (167.C7 review).**
+  - *Surface:* 167.C7 review R1, R2 and R5.
+  - *Impact:* about 26 widget tests construct `FreminalTerminalWidget::new`, which calls the
+    production `FontManager::new`. They do so through `ShowHarness::new`
+    (`test_support.rs`), the `widget()` helper and five direct sites in
+    `terminal/widget.rs`. About 7 `gl-recording` tests reach the same constructor through
+    `HeadlessRenderer::new` (`renderer/headless.rs`), and `cargo xtask test` runs them with
+    `--all-features`. Each pays a scan of about 0.8 s and depends on the host's fonts. No
+    timeout has been seen.
+  - *Scope of fix:*
+    - a `#[cfg(test)]` widget constructor that takes a `FontManager` (or builds one with
+      `new_for_tests`), used by those helpers and sites;
+    - a test path for `HeadlessRenderer` that does the same, without widening its
+      non-test API;
+    - a comment in the startup-construction benches saying the scan is included
+      deliberately.
+  - *Verification:* the suite (`--all-features`), timings of the affected tests before and
+    after, and `cargo xtask check-windows`.
+  - *Scheduled:* the next lane-B follow-on in v0.13.2, to be placed by the orchestrator.
+  - **Rescheduled (orchestrator, 2026-12-11):** branch `task-167/hermetic-widget-tests`.
+  - **Done (2026-12-12):** test-only seams, with no production visibility widened:
+    - `FreminalTerminalWidget::new_for_tests` and `HeadlessRenderer::new_for_tests` take a
+      manager from `FontManager::new_for_tests`.
+    - The harness entry points build their driver through `HeadlessRenderer::for_harness`,
+      which uses the test constructor in test builds and `new` otherwise.
+    - `ChromeFonts` keeps its `FontConfig`, and `ChromeFonts::without_system_fonts` turns
+      off the emoji and last-resort scans for widget tests.
+    - The one widget test that named a family now uses a temp-file path.
+
+    - The `window_bench` `WindowFixture` uses the widget's test constructor in test builds
+      and `new` in bench builds.
+
+    Production constructors are unchanged. The benches keep the scan, with comments at
+    representative setup sites; every bench construction is in untimed setup. Affected tests (91 of a 399-test filter,
+    `--all-features`, load 12–30 throughout, so the figures are indicative):
+    - before: per-test sum 259.1 s, median 2.55 s, max 10.4 s, filter wall 28.6 s;
+    - after: sum 69.3 s, median 0.72 s, max 2.10 s, filter wall 23.7 s.
+  - Review: no blocking findings.
+    - R1: 15 `window_bench` fixture tests still scanned; now fixed. Their per-test sum fell
+      from 12.1 s to 0.68 s and the max from 2.30 s to 0.10 s (load 12–16).
+    - R2: two `ChromeFonts` tests now use `without_system_fonts`.
+    - R3: bench comments; the wording above is corrected.
+    - R4: `for_harness` keeping `new` in non-test builds is accepted.
+
+---
+
+## Task 168 — Cursor left in scrollback after a narrowing reflow (v0.13.2)
+
+**Goal.** After a resize reflows the primary screen, the cursor is always inside the visible
+screen, so new output never lands in a scrollback row. Added on 2026-12-11 as a follow-on
+of Task 165 (R10): the `terminal_state` harness change of 165.5h found it within 120 s
+(165.C3).
+
+**Finding (165.C3).**
+
+- After a resize narrows the terminal, `Buffer::reflow_to_width` can leave the cursor on a
+  row above the visible screen, in scrollback. Output that follows is written into that
+  history row instead of onto the screen.
+- If the idle tick has already compressed that row, a debug build trips the assertion at
+  `freminal-buffer/src/row.rs:242`. In release the write is presumably lost when the row is
+  decompressed (inferred, not run).
+- Reachable in the GUI but uncommon: the cursor must be near the top of the primary screen
+  when the terminal is narrowed.
+- Reproducer: 24 bytes, minimised by libFuzzer; the hex is in 165.C3.
+
+**Decided at activation (superseded 2026-12-11, see below).** The height-change resize
+paths already move the cursor back into the visible screen after reflow; the width-change
+path does the same, keeping the cursor on its logical line (`freminal-row-addressing`:
+logical `RowNumber` versus screen position, `ReflowRemap`). No new terminal semantics are
+introduced.
+
+**Premise refuted (2026-12-11, task lead).** No height path clamps the cursor into the visible
+screen, so there is nothing to mirror:
+
+- `Buffer::set_size` calls only `clamp_cursor_after_resize` (`resize_and_alt.rs:1047`), which
+  keeps `cursor.pos.y < rows.len()`; it never looks at `visible_window_start`.
+- The primary height-shrink branch (`resize_and_alt.rs:937-950`) leaves the cursor's row
+  index unchanged on purpose. Every row stays, the window is bottom-anchored, and the rows
+  that fall off the top become scrollback.
+- `TerminalHandler::handle_resize` (`scroll_ops.rs:266`) only calls `set_size` and records
+  the remap; it adds no clamp.
+- A throwaway probe (removed) confirmed both paths:
+  - a 6→3-row height shrink with the cursor on screen row 0 left the cursor at absolute
+    row 0 with the window starting at row 3;
+  - an 8→4-column narrowing with the cursor on row 0 and two full lines below left it at
+    row 0 with the window starting at row 2;
+  - in both cases `cursor_screen_pos` saturates to y=0 and hides the problem.
+
+**Task widened.** The defect is the same in the height path: a height shrink with the cursor
+near the top and content below it also leaves the cursor in scrollback. Task 168 covers
+both paths. The behaviour is a terminal-semantics choice and waits for the maintainer
+(below).
+
+**Semantics survey (2026-12-11, read-only).** Every case has the primary screen, the cursor
+near the top, and content below it. All projects are described, not copied (kitty is
+GPLv3; the clean-room rule applies to all of them).
+
+- **xterm** (`screen.c`, `ScreenResize`, the `GravityIsSouthWest` / `delta_rows < 0`
+  branch).
+  - (a) Height shrink: the rows below the cursor are dropped first, whatever they hold;
+    `Reallocate` truncates the bottom. Top rows are pushed into the saved lines only when
+    the cursor would otherwise fall off the screen (`amount < 0`), and then only enough to
+    put it on the bottom row. The cursor keeps its line. Content below it is lost.
+  - (b) xterm does not reflow; a width change clips or pads columns and clamps the cursor
+    column.
+- **VTE** (`src/vte.cc`, `Terminal::screen_set_size`; design notes in `doc/rewrap.txt`).
+  - The same rule serves (a) and (b): rewrap first, then, if the content no longer fits,
+    drop rows from the bottom (any content, comment "as XTerm does", bug 708213). It drops
+    the fewest of three amounts: the overflow; the rows below the cursor's paragraph; and
+    how far the cursor's paragraph would otherwise move up.
+  - The cursor keeps its (rewrapped) line and its screen row where possible. Content below
+    the cursor's paragraph is lost.
+- **Alacritty** (`alacritty_terminal/src/grid/resize.rs`).
+  - (a) `shrink_lines` scrolls the top rows into history only as far as the cursor needs
+    to stay visible (`required_scrolling`), then drops the remaining bottom rows (any
+    content) with `rotate` + `shrink_visible_lines`. The cursor keeps its line. Content
+    below it is lost.
+  - (b) `shrink_columns` keeps every row. The extra wrapped rows push older rows up into
+    history, the bottom stays anchored, and the cursor's screen row is decremented for each
+    new row at or below it, clamped at row 0 (`max(... - 1, Line(0))`). If its line goes
+    into history, the cursor stays on screen row 0, on a different line. Nothing is lost.
+- **kitty** (`kitty/screen.c`, `screen_resize` and `rewrap`; `kitty/resize.c`,
+  `resize_screen_buffers`, `exclude_empty_lines_at_bottom`, `linebuf_next_dest_line`,
+  `move_placed_cursors_up`).
+  - The same rewrap serves (a) and (b). Empty lines at the bottom of the screen are left out
+    first; only blank lines are dropped. History and the remaining lines are then written
+    top-down into the new screen. When it fills, the top line goes into history and every
+    cursor already placed moves up one row, stopping at row 0.
+  - `screen_resize` then clamps the cursor to the new size. If the cursor was below all
+    content, it goes to the first line after the content.
+  - Content below the cursor is kept. If the cursor's line is pushed into history, the
+    cursor sits on row 0 at its old column, on a different line.
+- **WezTerm** (`term/src/screen.rs`, `Screen::resize` and `rewrap_lines`;
+  `term/src/terminalstate/mod.rs`, `TerminalState::resize` and `set_cursor_pos`).
+  - The same code serves (a) and (b). First it pops whitespace-only lines from the bottom
+    of the buffer down to the cursor row; blank lines only. It then rewraps (width change,
+    primary only), keeps every remaining line with the bottom anchored, and computes the
+    cursor's visible row as its physical row minus (lines − rows). The result can be
+    negative.
+  - `set_cursor_pos` then clamps it into `0..rows`, so a cursor whose line went into
+    scrollback lands on row 0 at its old column. Nothing non-blank is lost. The ConPTY mode
+    (`resize_preserves_scrollback`) pads instead.
+- **Ghostty** (`src/terminal/PageList.zig`, `resize`, `resizeWithoutReflow`, `resizeCols`,
+  `trimTrailingBlankRows`; `src/terminal/Screen.zig`, `resize` and `cursorReload`).
+  - (a) It trims trailing rows that have no text, but never the row the cursor (a tracked
+    pin) is on or anything above it; the comment cites macOS Terminal.app. The rest of the
+    shrink turns top rows into history. Non-blank rows below the cursor are kept.
+  - (b) It reflows every row with the bottom anchored, and the preserved-cursor step grows
+    the screen so the cursor keeps the same number of rows beneath it (pushing top rows into
+    history). A row shrink runs first.
+  - Both: if the cursor's pin ends up outside the active area, `cursorReload` moves the
+    cursor to the top-left (0, 0). Nothing non-blank is lost.
+
+In short there are two families:
+
+- **A, drop below the cursor** (xterm, VTE, Alacritty height): the cursor keeps its line and
+  screen row; the content below the cursor is lost (any content, not only blank lines).
+- **B, keep the content, pin the cursor to the top row** (kitty, WezTerm, Ghostty,
+  Alacritty width): trailing blank lines are dropped first (kitty, WezTerm, Ghostty); every
+  non-blank line is kept; if the cursor's line still leaves the screen, the cursor stays on
+  screen row 0, on a different line (kitty and WezTerm keep the column; Ghostty goes to
+  column 0).
+
+Every reflowing peer except VTE is in family B for a width change.
+
+**Proposal (for the maintainer's decision).** Use one rule for both paths, run in `set_size`
+after the reflow and the height change and before `clamp_cursor_after_resize`, on the
+primary screen only:
+
+1. Reclaim the pristine blank padding rows below the cursor. This is the existing
+   `reclaim_trailing_blank_padding` (`ScrollFill` rows with no cells, never the cursor's
+   row, with its `prune_marks_from`). It means a shell prompt with blank screen below it
+   never leaves the screen. (Correction from the final review: only WezTerm drops every
+   blank row below the cursor on any resize. kitty keeps the screen top-anchored, and
+   Ghostty trims only as many blank rows as a row shrink needs; see 168.C5.)
+2. If the cursor's row is still above `visible_window_start(0)`, move the cursor to the
+   window's top row and keep its column (clamped). This is family B as kitty and WezTerm do
+   it. The saved cursor keeps its own existing pin/settle path.
+
+- **Trade-off.** No content is lost; family A's dropping of output below the cursor is
+  avoided. The cost is that in the rare case where the cursor's own line goes into
+  scrollback, the cursor leaves its logical line and the next output overwrites the top
+  visible row. Family A keeps the cursor on its line, but loses everything below it on
+  every such resize.
+- **Visible change in the common case.** Step 1 applies to height shrinks too. A shrink with
+  blank screen below the cursor now drops those blank rows instead of pushing top rows into
+  scrollback. This matches Ghostty, kitty and WezTerm.
+- **Size.** About 20–40 production lines in `resize_and_alt.rs`: one helper called from
+  `set_size`. There is no new type or field. The parked-primary resize runs through
+  `set_size` on its temporary buffer, so `reflow_anchor` follows the same rule.
+  `reflow_to_width` has no production caller outside `set_size`. Tests: narrowing and
+  height shrink, each with blank padding below the cursor and with content below it; the
+  write-lands-on-screen check; and the reproducer. The resize benchmarks are touched (the
+  helper runs on every resize), so the quiet-slot gate applies.
+
+**Maintainer ruling (2026-12-11): family B, the proposal above.** On the primary screen, in
+`set_size` after the reflow and the height change:
+
+1. drop the never-written blank rows below the cursor with
+   `reclaim_trailing_blank_padding`;
+2. if the cursor is still in scrollback, move it to the top screen row and keep its column
+   (as kitty and WezTerm do).
+
+This rule supersedes "the same clamp the height-change paths use" in 168.1, and 168.1's
+scope includes the height path.
+
+### 168.1 — Failing test and fix
+
+**Unblocked by the ruling above.** Tests come first, for both paths: a height shrink and a
+narrowing reflow with the cursor near the top; the common case of blank space below the
+cursor, which now drops the blanks instead of pushing top lines into scrollback; and no
+regression on the alternate screen. The reproducer may not reproduce on this branch until
+Task 165's harness lands, so the unit tests are the reliable failing tests.
+
+- **Done (2026-12-12).** Both steps of the ruling, plus 168.C1 and the 168.2 first-pass
+  fixes (R1–R3, R5, R6).
+  - **Deviation:** the reclaim runs at the start of `set_size`, after the saved cursor is
+    pinned. It drops the same rows as running it after the reflow, and keeps the popped
+    rows out of the reflow's row translation.
+  - **Tests and fuzz:** new tests in `resize_cursor_on_screen_tests.rs` and
+    `resize_reclaim_tests.rs`; reproducer
+    `fuzz/regressions/terminal_state/reflow-narrow-cursor-left-in-scrollback`. A 180 s
+    `terminal_state` run found nothing.
+  - **Gate:** quiet slot 6 (AC, power-saver profile), base `e0115156`.
+    - `buffer_resize`, 7 rows: −4.5% to +1.3%.
+    - `reflow_full_depth`, 9 rows: −2.9% to +3.3%.
+    - `clean_pending_reflow` and `hidden_sizing`: flat.
+    - Eviction guards: no change reproduced (prompts +1.1/+5.7%, scaling 10k −0.5/+6.7%,
+      single pass).
+    - Passed.
+
+- **Scope:** `freminal-buffer/src/buffer/` (the reflow and resize modules that own
+  `reflow_to_width` and the cursor clamp), their tests, and
+  `fuzz/regressions/terminal_state/` (the reproducer).
+- **What:** a unit test in `freminal-buffer` that narrows a buffer with the cursor near the
+  top of the primary screen and asserts that the cursor's row is inside the visible screen
+  and that the next write lands there. It must fail on the current code. Then the fix,
+  the rule in the maintainer ruling above (this replaces the original "same clamp the
+  height-change paths use", which did not exist).
+- **Tests:** the new unit test; the reproducer under `fuzz/regressions/terminal_state/`;
+  `nix develop .#fuzz --command cargo xtask fuzz-replay`; a sandboxed 120–300 s
+  `terminal_state` run; the existing reflow and resize tests (Tasks 113, 120 and 159) stay
+  green.
+- **Gate:** the resize and reflow benchmarks named in `freminal-bench-table`, in a quiet
+  slot, if the fix touches them.
+
+### 168.3 — Blank by content; placements are never blank (168.C2, 168.C4)
+
+**Maintainer rulings (2026-12-12).**
+
+- **168.C2, yes.** A row counts as blank by its content: every cell is a default blank,
+  however the row got that way (never written, erased by ED or EL, or written with default
+  spaces).
+- **168.C4, yes.** A row that carries an image placement is never blank.
+
+**Peer check (read-only, described, not copied).**
+
+- **kitty** (`kitty/resize.c`, `exclude_empty_lines_at_bottom`): a line is empty when no
+  cell holds a character. Attributes are ignored, so a background-coloured row with no text
+  is empty. Cell images are removed on every resize (`grman_remove_all_cell_images` in
+  `screen_resize`).
+- **WezTerm** (`wezterm-surface/src/line/line.rs`, `Line::is_whitespace`): every visible
+  cell's text is a space. Attributes are ignored.
+- **Ghostty** (`PageList.zig`, `trimTrailingBlankRows`): a row with no text is blank even if
+  styled. A row holding a tracked pin is never trimmed, and Ghostty's own pins include
+  image placements, so a row carrying a placement stays (as 168.C4 rules).
+
+All three treat "blank" as content, whatever the row's history, which confirms 168.C2's
+direction. The ruling is stricter on styling: a row of background-coloured (BCE) blanks
+is not blank in freminal, while all three peers would drop it. That is a deliberate
+narrowing (no coloured fill is lost), recorded rather than changed.
+
+- **Scope:** `freminal-buffer/src/buffer/` (the reclaim predicate in `resize_and_alt.rs`,
+  the placement query it needs, the tests).
+- **What:** widen the reclaim predicate from "pristine `ScrollFill` with no cells" to
+  "every cell is a default blank". Stop at any row a placement covers. Re-check 168.C1's
+  `drop_placements_from_origin` against the new predicate.
+- **Tests:** `clear` (ED 2), then a shrink, keeps the prompt on screen; an EL-erased row and
+  a row of default spaces are dropped; a BCE-coloured blank row is kept; a row under a
+  placement (origin or covered extent) is kept; the cursor's row is never dropped.
+- **Gate:** the resize benchmarks (the predicate runs on every resize).
+- **Gate (passed):** quiet slot 7 (AC, power-saver profile), base `9d881e6d`.
+  - 29 rows, all within ±3.7%, except `buffer_resize/shrink_height/20` at +2.6/−9.8%
+    (a single-pass improvement).
+  - `clean_pending_reflow`: +0.4/+1.0%.
+- **Done (2026-12-12).**
+  - `row_is_blank_by_content`: every stored cell is a space with a visually default
+    format; a row compressed into a block is never read.
+  - `Buffer::last_row_touched_by_a_placement`: returns at once when there is no placement.
+  - Dropping a soft-wrap continuation row needs nothing else: the wrap is recorded on the
+    continuation row.
+  - 168.C1's `drop_placements_from_origin` became unreachable (no popped row can carry a
+    placement) and was removed. Its tests now check that the placement's row survives.
+  - Eight new tests failed before the fix. The BCE-row and hyperlink-row guards pass both
+    ways.
+  - `cargo xtask test` 13230/13230 with the vttest goldens unchanged; clippy, fmt, machete,
+    check-windows and fuzz-replay clean.
+
+### 168.4 — GUI anchors through a reclaim (168.C3)
+
+**Audit (2026-12-12, read-only).**
+
+- **Anchors:** the GUI holds selection endpoints, the last click, the context-menu cell and
+  a copy's held selection. `follow_reflow` translates them only through the `ReflowLog`.
+  `SelectionState::reconcile` deliberately accepts an anchor past the end; the last click
+  and the context-menu cell are not reconciled at all. No snapshot field records a previous
+  next-row number.
+- **Option B is unsound:** "the GUI drops anchors when the next row number moves backwards"
+  misses a pop followed by new rows between two frames. It also needs new per-pane state,
+  and cannot fix an in-flight `ExtractSelection` on the PTY thread.
+- **Option A, the buffer records a truncating remap when the reclaim pops rows:** this goes
+  through the existing generation-stamped log, so hidden panes, `Gap` handling and in-flight
+  copies are all covered. `ReflowRemap::single` can express it with synthetic metadata:
+  popped rows get no new line and come out `Gone`, and rows past the old end shift down.
+  That costs O(retained rows) per popping resize; a cut-only stage would be O(1) but is a
+  new stage variant.
+  - Each popping resize also bumps the reflow generation: one `ReflowApplied` message, the
+    open search is invalidated, and the selection auto-clear is exempt for one frame.
+  - A selection with an endpoint on a popped row is cleared, and a copy of it in flight
+    returns an empty string.
+  - Docs and the `height_only_resize_records_nothing` test, which say reflows are width-only,
+    need updating.
+- **Plan:** option A, recorded only when rows are popped. Prefer the O(1) cut stage if it is
+  small and clear (R8), otherwise `single` with synthetic metadata. It runs on the resize
+  path, so the resize benchmarks gate it. Starts after 168.3 is committed.
+- **Gate (passed):** quiet slot 8 (AC, power-saver profile), base `7e5e7a5a`.
+  - `buffer_resize`, `reflow_full_depth`, LF eviction, `clean_pending_reflow` and
+    `hidden_sizing`: all within ±3.2%.
+  - `build_snapshot`: mixed signs, none over 5% on both passes.
+- **Done (2026-12-12).**
+  - **Cut stage:** an O(1) `CutStage { base, kept, dropped }` inside a `RemapStage` enum,
+    built by `ReflowRemap::cut` (about 100 lines in `reflow_remap.rs`). Kept rows map to
+    themselves, dropped rows are gone, and rows past the old end move up.
+  - **Live screen:** `reclaim_trailing_blank_padding` chains the cut ahead of any reflow
+    and only when it pops rows. The buffer's own marks still go through `prune_marks_from`,
+    which clamps a surviving block's later boundary rather than clearing it.
+  - **Parked primary:** the cut travels with the parked primary's remap.
+  - **Tests:** buffer, emulator, GUI and in-flight-copy tests failed before the fix.
+    `height_only_resize_records_nothing` is unchanged.
+  - **Verification:** `cargo xtask test` 13243/13243 (vttest goldens unchanged); clippy,
+    fmt and check-docs clean.
+
+### 168.2 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `168.CN` entry.
+
+- **First pass (2026-12-11), over the uncommitted 168.1 diff:**
+  - **R1, blocking:** a shrink after the reclaim exposed compressed rows in the window. Fixed:
+    the window is decompressed before the cursor is pulled.
+  - **R2:** DECSC was pinned after the reclaim. Fixed: it is pinned first, and a pin on a
+    dropped row keeps its screen position.
+  - **R3:** marks on rows the parked primary dropped were left behind. Fixed:
+    `prune_marks_from` now takes the store's base.
+  - **R5:** the scrolled-back view jumped by the dropped rows. Fixed: the offset follows the
+    content.
+  - **R6:** tests tightened.
+  - **R4:** became 168.C4.
+  - **R7:** no change; 168.C2 and 168.C3 are accurate.
+- **Final pass (2026-12-12), over the whole branch (`6485630c..f20a9300`):** no defect in
+  the cut stage. The nextest run of the buffer and emulator crates passed (6352/6352), and
+  clippy was clean.
+  - **R1:** became 168.C5 (maintainer decision).
+  - **R2:** became 168.C6.
+  - **R3:** became 168.C7.
+  - **R4, stale docs:** fixed.
+  - **R5, overclaiming placement doc:** fixed.
+  - **R6:** the second cut a grow-branch reclaim can record is now documented.
+  - **R7, plan text:** fixed here.
+  - **R8, wrapping:** fixed.
+
+### 168.5 — Capped drop, saved cursor, parked block ends (168.C5–C7)
+
+All three fixes touch the resize path and share one gate.
+
+**Maintainer ruling on 168.C5 (2026-12-12): option (a).** A resize drops only as many
+blank rows below the cursor as it needs to keep the cursor on screen. A width-only grow, or
+any resize that does not need room, drops none; after `clear` the prompt stays at the top.
+Which rows are eligible is unchanged: blank by content (168.C2), never a row carrying a
+placement (168.C4). The exact rule is the maintainer's wording: it differs from Ghostty's
+literal rule, which trims up to the full height reduction.
+
+- **Consequence for the order:** the rows a narrowing adds are only known after the reflow.
+  So the drop moves to after the reflow and the height change, its size being how far the
+  cursor's row sits above the window. The rows it pops are recorded by the 168.4 cut stage,
+  chained after the reflow stage.
+- **Tests first:**
+  - `clear` then widen: nothing dropped, the prompt stays on the top row.
+  - `clear` then shrink by N: exactly the rows needed are dropped.
+  - A narrowing that pushes the cursor up drops just enough.
+  - DECSC restore across a drop (168.C6).
+  - A finished command block's end row with the alternate screen up (168.C7).
+- **Gate (passed, combined with 168.6):** quiet slot 9 (AC, power-saver profile), base
+  `7973ca9b`. No row over 5% on both passes. Rows over 5% on the second pass only:
+  `command_blocks` clean/500 +0.3/+9.3% and /10000 +1.8/+8.1%,
+  `snapshot_10k_scrollback_dirty` +2.0/+5.1%, reflow compressed/widen +0.6/+5.6%. Several
+  rows were faster (`emoji_zwj_flags` −6.4/−5.8% on both passes).
+- **Done (2026-12-12).**
+  - **Order in `set_size`:** pin the saved cursor, reflow, change the height, update the
+    scalars, clamp. Then drop min(rows the cursor sits above the window, eligible trailing
+    rows) in `drop_blank_rows_the_cursor_needs`, reduce the scroll offset by that many,
+    decompress the window, and pull up any shortfall. The pending remap is the reflow stage
+    then the cut stage.
+  - **Height grow:** it never needs room, so its reclaim was removed. The Task 113, 120 and
+    159 tests pass unchanged.
+  - **168.C6:** a pin on a dropped row keeps its screen y. With the capped drop that is a
+    blank row below the prompt, never history.
+  - **168.C7:** `CutStage`'s end mapping clamps a dropped row to the last kept row (the
+    only production use of `map_end` is a block's `end_row`). On the parked path the remap
+    alone handles marks, so its `prune_marks_from` call was removed.
+  - **Tests:** `resize_drop_cap_tests.rs`, where 10 tests failed before, including the
+    parked width-change-plus-drop end clamp. The 168-era tests that assumed every blank row
+    was dropped were revised. Two pre-168 tests that exercised the removed grow reclaim now
+    reach the same state through a shrink that needs room: `row_number_tests`
+    `growing_the_height_*` → `shrinking_the_height_*`, and the `saved_cursor_resize_tests`
+    below-every-row case.
+  - **Verification:** `cargo xtask test` 13259/13259 (vttest goldens unchanged); clippy,
+    fmt, machete, check-docs, check-windows and fuzz-replay clean.
+
+### Task 168 cleanup entries
+
+- **168.C1 — a placement whose origin is a reclaimed row survives and re-attaches.**
+  - **Surface:** `reclaim_trailing_blank_padding` (`resize_and_alt.rs`) pops rows, and
+    `RowStore::pop` re-issues their numbers. A width reflow drops such placements through
+    the remap, but a height-only resize has no remap. A placement (any protocol) whose
+    origin is a popped row therefore survives, and resolves onto the next row pushed under
+    that number.
+  - **Impact:** an image reappears on a row the application never placed it on. This was
+    already possible on the height-grow path; 168.1 runs the reclaim on every primary
+    resize, so every resize can now reach it.
+  - **Fix and approach:** when `reclaim_trailing_blank_padding` pops rows, drop every
+    placement whose origin is at or past the next row number, and free the images left
+    without a placement, through a small helper in `images.rs` that reuses the existing
+    removal path.
+  - **Verification:** tests for a height shrink and a height grow (each must fail before
+    the fix), and one showing a placement on the cursor's row or above survives.
+  - **Scheduling:** 168.1, same change (scope widened to `images.rs`).
+  - **Done:** in 168.1, where `Buffer::drop_placements_from_origin` ran when rows were
+    popped, with five tests. Superseded in 168.3 (168.C4): a row carrying a placement is
+    never dropped, so the helper became unreachable and was removed, and the tests now
+    check that the placement's row survives.
+- **168.C2 — rows cleared by ED do not count as blank, so `clear` then shrink leaves the
+  prompt in scrollback.**
+  - **Surface:** `reclaim_trailing_blank_padding` drops only pristine rows (`ScrollFill`
+    origin, no cells). ED 2 (`erase_display`) and ED 0 blank rows with
+    `Row::clear_with_tag`, which keeps the row's origin (`HardBreak` for a row a line feed
+    made). After `clear` on a screen that had been full, the rows under the prompt are
+    empty but not pristine.
+  - **Impact:** a height shrink (or a narrowing that adds rows above them) keeps those
+    empty rows. The bottom-anchored window then pushes the prompt line into scrollback,
+    and rule 2 moves the cursor to the top screen row, on an empty row. Output still lands
+    on the screen, but the prompt line the user saw is now in scrollback, under the shell's
+    redrawn prompt. kitty (no characters), WezTerm (whitespace only) and Ghostty (no text;
+    styling allowed) drop such rows, so this is where freminal still differs from the
+    peers the ruling follows.
+  - **Fix:** a maintainer decision is needed on which rows count as blank: rows with no
+    text whatever their origin (Ghostty, kitty), and whether BCE-coloured blank cells
+    count (Ghostty: yes, when there is no text).
+  - **Approach once decided:** widen the reclaim predicate; the tests for the `clear`-then-
+    shrink case and for a BCE-filled row go in the same change.
+  - **Verification:** unit tests, plus the vttest goldens unchanged.
+  - **Scheduling:** 168.3 of this task, after the maintainer rules (reported 2026-12-11).
+- **168.C3 — GUI anchors on a reclaimed row alias a re-issued row number after a
+  height-only resize.**
+  - **Surface:** `follow_reflow` translates the GUI's held anchors (selection, last click,
+    context-menu cell) only through the `ReflowLog`, which only reflows feed. A height-only
+    resize that reclaims rows emits no remap. An anchor on a popped row keeps its number,
+    and the next row pushed under that number takes it over.
+  - **Impact:** cosmetic. For example, a selection ending on a blank row below the cursor
+    grows onto new output after a shrink and further output. It was already possible on the
+    height-grow path; 168.1 widens it to every primary resize.
+  - **Approach:** investigate first. Candidates: have the reclaim emit a truncating remap
+    into the existing log, or have the GUI drop anchors at or past the snapshot's next row
+    number when that number moves backwards.
+  - **Verification:** a GUI-side test that an anchor on a reclaimed row is dropped, not
+    re-attached.
+  - **Scheduling:** 168.4 of this task, after the 168.1 gate.
+  - **Done:** in 168.4 (`f20a9300`). Dropped rows are recorded as an O(1) cut stage in the
+    reflow log.
+- **168.C4 — the reclaim deletes an image placed deliberately on a blank row below the
+  cursor.**
+  - **Surface:** 168.C1's fix removes placements whose origin is a popped row. A
+    primary-screen application can place an image on a blank row and then move the cursor
+    above it (CUP). Every primary resize now reclaims that row and deletes the image; before
+    168.1 only a height grow did.
+  - **Impact:** the image disappears on resize. Found by the 168.2 review (R4).
+  - **Fix:** a maintainer decision is needed: either keep the current behaviour, or have
+    the reclaim stop at a row that anchors a placement.
+  - **Approach once decided:** the latter is a predicate change in
+    `reclaim_trailing_blank_padding`. It belongs with the 168.C2 predicate decision, as
+    both decide which rows count as droppable.
+  - **Verification:** a test that a placement below the cursor survives a resize (if that
+    option is taken).
+  - **Scheduling:** 168.3, together with 168.C2, after the maintainer rules.
+  - **Done:** in 168.3 (`7e5e7a5a`), per the ruling that a row carrying a placement is never
+    blank.
+- **168.C5 — a resize after `clear` (Ctrl-L) pulls the cleared history back into view.**
+  - **Surface:** `drop_blank_rows_below_cursor` (`resize_and_alt.rs`), now blank by content
+    (168.C2). After ED 2 with the cursor on the top row, every row under the prompt is
+    blank. Any resize, even a width-only grow, drops them all, and the bottom-anchored
+    window then shows the history above the prompt.
+  - **Impact:** the user cleared the screen and a resize brings old output back, with the
+    prompt at the bottom. The final review reproduced it: 20 lines of history, ED 2, a
+    prompt, then 10→12 columns gives a screen of `out10…out14, prompt`. kitty keeps the
+    prompt on the top row, and Ghostty trims only as many rows as a row shrink needs. Only
+    WezTerm behaves like freminal now does.
+  - **Fix:** a maintainer decision is needed on what the drop is limited to. Option (a), as
+    Ghostty does it: drop at most as many blank rows as the resize needs (the height
+    reduction, or the rows a narrowing adds), and none on a width-only grow. Option (b):
+    record that freminal follows WezTerm.
+  - **Approach once decided:** (a) moves the limit into `drop_blank_rows_below_cursor`; the
+    rows a narrowing adds are only known after the reflow, which interacts with the
+    drop-first order. Tests with history present.
+  - **Verification:** a test with history, then `clear`, then a width-only grow, a narrowing
+    and a shrink; resize benchmarks gate it.
+  - **Scheduling:** 168.5 of this task, after the maintainer rules (reported 2026-12-12).
+- **168.C6 — a saved cursor on a dropped row restores onto history.**
+  - **Surface:** `drop_blank_rows_below_cursor` clears the DECSC pin of a slot on a dropped
+    row, so the slot keeps its screen y. The window has moved up by the dropped rows,
+    though, so that y now names a history row.
+  - **Impact:** found by the final review. DECSC on a blank row below the prompt, any
+    resize that drops rows, then DECRC: the cursor lands on old output above the prompt.
+    The existing test only covers a window starting at row 0.
+  - **Approach:** keep the slot's distance below the end (past-the-end semantics, as
+    `CutStage::follow_cell` does), then clamp. It depends on 168.C5's outcome: with option
+    (a) fewer rows drop, but the case remains.
+  - **Verification:** a probe-derived test with history present; resize benchmarks gate it.
+  - **Scheduling:** 168.5, with 168.C5.
+- **168.C7 — a command block's end row is clamped on the live screen but cleared on the
+  parked one.**
+  - **Surface:** on the live screen `prune_marks_from` clamps an `end_row` on a dropped row.
+    With the alternate screen up, the parked primary's cut goes through
+    `record_reflow_remap`, where `map_end` returns `None` and `end_row` is cleared.
+  - **Impact:** a finished block shows as having no extent after a resize made while the
+    alternate screen was up: not foldable, and its gutter runs to the running extent.
+  - **Approach:** run `prune_marks_from` with the parked store's next row number before
+    applying its remap on the parked path. Cost is O(marks), and it lives in `set_size`.
+  - **Verification:** a test with the alternate screen up and a finished block ending on a
+    dropped row.
+  - **Scheduling:** 168.5, with 168.C5 (same gate).
+- **168.C8 — on the parked screen a block's command or output start on a dropped row is
+  cleared; on the live screen it is clamped.**
+  - **Surface:** `record_reflow_remap` maps `command_start_row` and `output_start_row`
+    with `map_start`, which is strict on a cut (a dropped row gives `None`). On the live
+    screen `prune_marks_from` clamps them to the last surviving row.
+  - **Impact:** small. A block whose command or output start sits on a blank row below the
+    cursor, while the alternate screen is up and a resize drops that row, loses that field.
+    This needs an application that moved the cursor up past its own block's start on the
+    primary screen. Found in the 168.5 C7 round.
+  - **Approach:** a clamping start mapping for the cut stage only, used for the two optional
+    start fields in `record_reflow_remap`, so `map_start` stays strict for prompt rows and
+    for the GUI and PTY consumers.
+  - **Verification:** a parked-screen test for each field, with and without a width change.
+  - **Scheduling:** 168.6 of this task. It runs on the resize path (O(blocks)), so it
+    shares 168.5's gate (maintainer, 2026-12-12).
+  - **Done (2026-12-12),** gated with 168.5 (quiet slot 9, passed).
+- **168.C9 — a narrowing that wraps the prompt's own line after `clear` pushes the
+  prompt's first part into scrollback.**
+  - **Surface:** `drop_blank_rows_the_cursor_needs` (`resize_and_alt.rs`) counts the rows
+    it needs from the cursor's row, not from the first row of the cursor's line. When the
+    prompt line (or a long typed command) wraps, the cursor moves down with its piece, so
+    no room is "needed" and nothing is dropped. The prompt's first piece then goes above the
+    window while blank rows stay below; `resize_blank_row_tests.rs`
+    (`clear_then_a_narrowing_keeps_the_cursor_on_the_screen`) pins this.
+  - **Impact:** this follows the plan's wording ("how far the cursor's row sits above the
+    window"), but not the ruling's intent ("after `clear` the prompt stays at the top").
+    kitty keeps the prompt on top. Found by the 168.5/168.6 review (R1).
+  - **Fix:** a maintainer decision: measure from the first row of the cursor's logical line
+    (still keeping the cursor on screen), or keep the current rule.
+  - **Approach once decided:** the needed count uses the line's first row. A test with
+    `clear`, a long prompt and a narrowing.
+  - **Verification:** the resize benchmarks gate it.
+  - **Scheduling:** 168.7 of this task, after the maintainer rules (reported 2026-12-12).
+    It may merge after this branch if the maintainer prefers.
+- **168.C10 — a saved cursor on a dropped row keeps a screen y at or past the new
+  height.**
+  - **Surface:** `drop_blank_rows_the_cursor_needs` clears the DECSC pin, so the slot keeps
+    its old screen y, which can be at or past the new height (e.g. y=5 with height 5).
+  - **Impact:** none observable. DECRC clamps through `buffer_row_for_screen_row`, and the
+    row it lands on is at or below the cursor row, never history. Found by the 168.5/168.6
+    review (R4).
+  - **Approach:** clamp the slot's y to the new height at settle time.
+  - **Verification:** extend `saved_cursor_resize_tests` to assert the slot is in range.
+  - **Scheduling:** 168.7, with 168.C9 (both on the resize path, so they share a gate).
+    `ReflowRemap::map_start_clamped`: a cut moves a dropped row to the last kept row, and a
+    reflow stays strict. It is used only for `command_start_row` and `output_start_row` in
+    `record_reflow_remap`, mirroring `prune_marks_from`, whose clamping keeps the three
+    boundaries in order. Two parked-screen tests failed before (height-only, and a width
+    change plus a drop), and there are three cut-stage unit tests.
+
+---
+
+## Task 169 — CI action pins: exact tag comments (v0.13.2)
+
+**Goal.** Every pinned `uses:` in the workflows carries a comment naming the exact tag of its
+SHA (for example `# v7.0.1`, not `# v7`), as the `ci-workflow-setup` skill requires. Added on
+2026-12-11 (maintainer decision) after lane A noticed major-only comments while adding
+`wayland-test.yml`. It runs after Tasks 160 and 165 merge, because both add or edit
+workflows, so one pass covers every file.
+
+### 169.1 — Correct the pin comments
+
+- **Scope:** `.github/workflows/*.yml` and `*.yaml`, and any composite action under
+  `.github/actions/`; `renovate.json` only if its pinning configuration must change for
+  Renovate to keep the exact-tag comments up to date (check what it does today first).
+- **What:** for each `uses: owner/repo@<sha>`, find the exact tag that points at that SHA
+  (`gh api repos/<owner>/<repo>/git/matching-refs/tags`, or the release list) and set the
+  comment to it. A SHA that no tag points at is reported, not guessed. An action pinned by
+  tag instead of SHA is pinned to the SHA of that exact tag. Nothing else in the workflows
+  changes.
+- **Verification:** `actionlint` (if in the dev shell; otherwise the pre-commit hooks), the
+  pre-commit hooks, and a list in the plan of every pin with its SHA and tag.
+
+### 169.2 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `169.CN` entry.
+
+---
+
+## Task 171 — Superlinear parsing of ESC-dense strings (v0.13.2)
+
+**Goal.** Parsing stays linear in input size for any byte stream, including control
+strings dense with `ESC`, so terminal output cannot make the PTY thread do superlinear
+work (`freminal-trust-boundary`). Added on 2026-12-12 as a follow-on of Task 165 (R10,
+R11): the new `string_caps` target found it within 120 s (165.C5).
+
+**Finding (165.C5).**
+
+- A DCS body that repeats a block containing `ESC ESC`: the first `ESC ESC` aborts the
+  plain DCS, and the rest goes through the general parser.
+- Measured on the instrumented fuzz build under load (25–34): about 2.9 s for 1 MiB, 11 s
+  for 1.5 MiB and 14.9 s for 2 MiB, so cost grows faster than input size. A release build
+  is not yet measured.
+- Reproducer: 14 bytes, hex `0506017e3b0010041b1b03ad6111` (165.C5 entry);
+  `/tmp/opencode/t165-findings/slow-esc-dense-string/original`.
+
+**Decided at activation.** The parse result (which sequences are recognised, where a DCS
+aborts) does not change; only the cost does. No terminal semantics are altered; if the fix
+seems to require changing what a byte sequence means, stop and report.
+
+**Outcome (2026-12-12): closed as refuted.** Instruction counts show parsing this input
+is linear in input size. No benchmark row, test or code change was made; 171.1 and 171.2
+are not run.
+
+Counts are `perf stat -e instructions:u`, with the reproducer's 9-byte block fed in 64 KiB
+pieces as `string_caps` feeds it:
+
+| Build and path                        | Small size         | Large size         | Ratio (size ratio) |
+| ------------------------------------- | ------------------ | ------------------ | ------------------ |
+| Release, parser only                  | 0.233 G at 1 MiB   | 3.70 G at 16 MiB   | 15.9x (16x)        |
+| Release, `handle_incoming_data`       | 0.665 G at 1 MiB   | 10.59 G at 16 MiB  | 15.9x (16x)        |
+| Debug, `handle_incoming_data`         | 0.896 G at 256 KiB | 3.577 G at 1 MiB   | 4.0x (4x)          |
+| Fuzz build, `string_caps` (unchanged) | 1.41 G at 64 KiB   | 20.63 G at 1 MiB   | 14.6x (16x)        |
+
+- The release build costs about 221 instructions per byte in the parser and about 631
+  through the emulator, at every size measured. At 4 MiB and above the emulator run is
+  evicting scrollback, and the cost is still linear.
+- The release profile is flat: `push_to_limit` 9%, `Row::insert_clusters_with_limit` 7%,
+  grapheme segmentation 6%, then UTF-8 decoding, allocation and Unicode width at 2–4% each.
+- Why 165.C5 looked superlinear: its figures are wall-clock times taken under load average
+  25–34, on an instrumented build (sanitizer and coverage, about 20,000 instructions per
+  byte here). With the machine otherwise idle, the original reproducer runs in 2.4 s. The
+  unmodified target feeds a DCS string at most 1 MiB (`LARGE_CAP_FED`), so the 1.5 MiB and
+  2 MiB points cannot have come from it.
+- The constant factor is real: the block inserts two characters of text every 9 bytes,
+  with many small allocations. It is not taken (R8): it has no clear share of any
+  workload, and the profile names no single step to fix.
+
+### 171.1 — Profile, fix, test
+
+- **Scope:** `freminal-terminal-emulator/src/ansi.rs` and the ANSI parser modules the
+  profile names, their tests, `freminal-terminal-emulator/benches/buffer_benches.rs` (one
+  new benchmark row) and `fuzz/regressions/string_caps/`.
+- **What:**
+  1. A benchmark row that parses an ESC-dense string at two sizes (for example 256 KiB
+     and 1 MiB), so the growth is visible; baseline it.
+  2. Profile the ESC path (instruction counts and call stacks), name the superlinear step.
+  3. Make it linear, keeping every parse result identical.
+  4. A test that parses the same pattern at two sizes and asserts the work (or the parser's
+     own step count) scales linearly, without a wall-clock bound.
+  5. The reproducer under `fuzz/regressions/string_caps/`; `fuzz-replay`; a sandboxed
+     120–300 s `string_caps` run.
+- **Gate:** the parser rows in `freminal-bench-table`, including the non-ASCII
+  `parse_plain_text` rows (the 163.C4 code-layout sensitivity), in a quiet slot.
+
+### 171.2 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `171.CN` entry.
+
+---
+
+## Task 172 — Nix package rebuilds on every commit (v0.13.2)
+
+**Goal.** The flake's `freminal` package derivation changes only when something the build
+uses changes: code, `Cargo.*`, build resources or the version. A commit that touches only
+the README, the plans, the workflows or the profiling assets leaves the derivation
+unchanged, so the nixos automation (which bumps the flake input only on a derivation
+change) stops rebuilding for them. Added on 2026-12-12 (maintainer request) after a README
+commit and an action-pin bump each triggered a rebuild.
+
+**Cause (2026-12-12).**
+
+1. `src = pkgs.lib.cleanSource ./.;` (`flake.nix`, the `freminal` package) puts the whole
+   repository into the source hash: `README.md`, `Documents/`, `.github/`, `assets/` and
+   so on.
+2. `env.VERGEN_GIT_DESCRIBE = "v${version}-${self.shortRev or self.dirtyShortRev or "nix"}"`
+   puts the commit hash into the build environment, so every commit changes the
+   derivation, whatever it touches.
+
+**Maintainer rulings (2026-12-12).**
+
+- Cause 1: build `src` with `lib.fileset`, from exactly what the package build needs.
+- Cause 2: option (a). Nix builds embed the version only (for example
+  `v0.13.2-beta.1`), with no commit hash. Cargo and CI builds keep the commit through
+  `build.rs`'s own `git describe`.
+
+### 172.1 — Filtered source and a version-only describe
+
+- **Scope:** `flake.nix`; `freminal-terminal-emulator/build.rs` and the About text in
+  `freminal/src/gui/menu.rs` only if a version-only describe needs handling there;
+  `Documents/DESIGN_DECISIONS.md` (the Task 107 "Build Version Embedding" entry: record the
+  Nix exception and why).
+- **What:**
+  - Replace `cleanSource ./.` with a `lib.fileset.toSource` union of what the build
+    reads: the workspace `Cargo.toml` and `Cargo.lock`, every workspace member crate
+    directory (`freminal*`, `portable-pty`, `xtask`, whichever `cargo build` needs to
+    resolve the workspace), and the resources the build or `postInstall` reads (`res/` and
+    anything `include_bytes!`/`include_str!` or `build.rs` reference). Find the set from
+    the code (grep the `include_*!` macros and `build.rs` paths); do not guess.
+  - Set `VERGEN_GIT_DESCRIBE` to `v${version}` with no commit, and make sure the About
+    dialog shows it sensibly (no dangling separator).
+  - Check every other derivation in the flake that uses `./.` as source (the `terminfo`
+    package already uses a fileset) and apply the same filter where it is a package
+    output; dev shells and checks may keep the full tree.
+- **Verification:**
+  - `nix build .#freminal` succeeds, and the app reports the version-only describe.
+  - Derivation stability, shown by `nix eval --raw .#packages.x86_64-linux.freminal.drvPath`:
+    identical before and after a commit that touches only `README.md` (and one touching
+    only `.github/` and `Documents/`), and different after a commit that touches a `.rs`
+    file. Use throwaway commits in a scratch clone, never on the task branch.
+  - `nixfmt`, `statix`, `deadnix` (pre-commit) and `cargo xtask test`.
+  - No `flake.nix` change outside the package source and its describe; lane E's and the
+    `wayland-test` hunks stay untouched.
+
+### 172.2 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `172.CN` entry.

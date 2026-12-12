@@ -1166,13 +1166,7 @@ impl freminal_windowing::App for FreminalGui {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .wake_window_on_retire(Arc::clone(&repaint_handle));
 
-            let terminal_widget =
-                FreminalTerminalWidget::new(ctx, &self.config).unwrap_or_else(|e| {
-                    tracing::error!(
-                        "fatal: failed to initialise terminal widget (font manager): {e}"
-                    );
-                    std::process::exit(1);
-                });
+            let terminal_widget = self.new_terminal_widget_or_exit(ctx);
             let (cell_w, cell_h) = terminal_widget.cell_size();
             let initial_size =
                 Self::compute_initial_size(inner_size.0, inner_size.1, cell_w, cell_h);
@@ -1480,6 +1474,22 @@ impl freminal_windowing::App for FreminalGui {
             std::time::Instant::now(),
             Self::live_system_sink,
         );
+        // The pass drained OSC 52 queries without a handle to request their
+        // reads with.
+        self.request_queued_clipboard_reads(window_id, handle);
+    }
+
+    /// The answer to a clipboard read the GUI asked for: the reply to an OSC 52
+    /// query, or a paste the user asked for. See [`super::clipboard_reads`].
+    fn on_clipboard_text(
+        &mut self,
+        window_id: WindowId,
+        token: freminal_windowing::ReadToken,
+        _kind: freminal_windowing::SelectionKind,
+        outcome: freminal_windowing::ReadOutcome,
+        handle: &freminal_windowing::WindowHandle<'_>,
+    ) {
+        self.finish_clipboard_read(window_id, token, outcome, handle);
     }
 
     /// Free this window's GL objects while its context is current.
@@ -2434,8 +2444,6 @@ impl freminal_windowing::App for FreminalGui {
                     win.os_dark_mode,
                     crate::gui::settings::SettingsTab::Keybindings,
                 );
-                self.settings_modal
-                    .set_base_font_defs(win.terminal_widget.base_font_defs().clone());
                 self.settings_owner = Some(window_id);
                 self.pending_settings_window = true;
             }
@@ -2546,7 +2554,7 @@ impl freminal_windowing::App for FreminalGui {
             // drain collected. See
             // `drain_window_manipulation_commands`'s doc for the
             // active/non-active discard-rule contract this preserves.
-            let window_manipulation_events = drain_frame_window_commands(
+            let mut window_manipulation_events = drain_frame_window_commands(
                 ui,
                 ViewportMemory {
                     last_facts: &mut win.last_viewport_facts,
@@ -2561,6 +2569,12 @@ impl freminal_windowing::App for FreminalGui {
                 window_id,
                 &self.config,
             );
+            // The OSC 52 queries the drain collected are answered by a clipboard
+            // read, which is asynchronous: request it now, the answer comes to
+            // `on_clipboard_text`.
+            win.clipboard_reads
+                .queue_osc52_queries(&mut window_manipulation_events.osc52_events);
+            super::clipboard_reads::request_queued(&mut win, window_id, handle);
             self.route_window_manipulation_events(
                 WindowFocus::from_bool(window_focused),
                 window_manipulation_events,
@@ -3069,17 +3083,19 @@ impl freminal_windowing::App for FreminalGui {
                     .map_or(0, |list| list.all_entries().len())
             });
 
-            // ── Pre-clear the window post-processing FBO ──────────
+            // ── Prepare the window post-processing FBO ────────────
             //
             // When a user GLSL shader is active (or about to become active),
             // all panes render into a shared window FBO.  We clear it once
             // per frame here, before any pane draws into it, so stale content
             // from the previous frame does not bleed through.
             //
-            // We also schedule the pre-clear when `pending_shader` is set so
+            // We also schedule this callback when `pending_shader` is set so
             // that the very first frame after a shader is enabled already has
-            // the FBO ready for pane callbacks.  The `ensure_fbo` call inside
-            // the callback creates the FBO on-demand if it doesn't exist yet.
+            // the FBO ready for pane callbacks.  A pending shader *clear* is
+            // applied here too, before the panes draw: the FBO is gone by the
+            // time they run, so they render to egui's framebuffer on that
+            // frame instead of into an FBO that nothing would composite.
             {
                 let wpr_guard = win
                     .window_post
@@ -3099,19 +3115,12 @@ impl freminal_windowing::App for FreminalGui {
                             let mut wpr = wpr_for_clear
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            wpr.ensure_fbo(gl, vp.width_px, vp.height_px);
-                            if let Some(fbo) = wpr.fbo() {
-                                unsafe {
-                                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-                                    gl.clear_color(0.0, 0.0, 0.0, 0.0);
-                                    gl.clear(glow::COLOR_BUFFER_BIT);
-                                    // Restore egui's FBO.
-                                    gl.bind_framebuffer(
-                                        glow::FRAMEBUFFER,
-                                        painter.intermediate_fbo(),
-                                    );
-                                }
-                            }
+                            wpr.prepare_for_pane_draws(
+                                gl,
+                                vp.width_px,
+                                vp.height_px,
+                                painter.intermediate_fbo(),
+                            );
                         })),
                     });
                 }
@@ -3841,6 +3850,12 @@ impl freminal_windowing::App for FreminalGui {
             // the composited terminal content from all panes.  We draw it
             // through the user shader back to egui's framebuffer.
             //
+            // A pending shader clear should never be seen here: the pre-pane
+            // callback consumes it before the panes draw, and nothing queues
+            // one between that callback and this one. If one does arrive,
+            // `post_pass` still applies it, but the panes have already drawn
+            // into the FBO it destroys, so that frame's grid would be lost.
+            //
             // This callback is registered BEFORE pane borders so the borders
             // are painted on top of the shader output.
             {
@@ -3866,55 +3881,13 @@ impl freminal_windowing::App for FreminalGui {
                             let mut wpr = wpr_for_post
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-                            // Lazy-init GPU resources.
-                            // A failed init is latched: reported once, not
-                            // retried and re-reported every frame.
-                            if wpr.should_attempt_init()
-                                && let Err(e) = wpr.init(gl)
-                            {
-                                error!("WindowPostRenderer init failed: {e}");
-                                wpr.last_error = Some(format!("Renderer init failed: {e}"));
-                            }
-                            if !wpr.initialized() {
-                                return;
-                            }
-
-                            // Process any pending shader change.
-                            if let Some(pending_shader) = wpr.pending_shader.take() {
-                                match pending_shader {
-                                    Some(src)
-                                        if let Err(e) = wpr.update_shader(
-                                            gl,
-                                            &src,
-                                            vp.width_px,
-                                            vp.height_px,
-                                        ) =>
-                                    {
-                                        error!("Shader compilation failed: {e}");
-                                        wpr.last_error =
-                                            Some(format!("Shader compile failed: {e}"));
-                                    }
-                                    Some(_) => {}
-                                    None => wpr.clear_shader(gl),
-                                }
-                            }
-
-                            // Apply the post-processing pass if the shader is active.
-                            if wpr.is_active() {
-                                wpr.ensure_fbo(gl, vp.width_px, vp.height_px);
-                                // Bind egui's framebuffer as the render target.
-                                unsafe {
-                                    gl.bind_framebuffer(
-                                        glow::FRAMEBUFFER,
-                                        painter.intermediate_fbo(),
-                                    );
-                                }
-
-                                let vp_w = vp.width_px.approx_as::<f32>().unwrap_or(0.0);
-                                let vp_h = vp.height_px.approx_as::<f32>().unwrap_or(0.0);
-                                wpr.draw_post_pass(gl, vp_w, vp_h, frame_dt);
-                            }
+                            wpr.post_pass(
+                                gl,
+                                vp.width_px,
+                                vp.height_px,
+                                frame_dt,
+                                painter.intermediate_fbo(),
+                            );
                         })),
                     });
 
@@ -4208,19 +4181,13 @@ impl freminal_windowing::App for FreminalGui {
                 self.dispatch_deferred_action(action, &mut win, window_id, handle);
             }
 
-            // Drain a pending paste injected by the windowing layer's
-            // `Event::Paste`. Use the already-read text; do not
-            // re-read the clipboard here. The window's outstanding paste
-            // request (a bound `Paste` / `PasteUnsafe`) applies to the paste
-            // that lands the frame after it was made, even an empty one, and
-            // expires with that frame, so a paste that never reaches the
-            // active pane cannot leave a stale request for a later one.
-            let paste_request;
-            (paste_request, win.paste_request) =
-                win.paste_request.advance(ctx.cumulative_frame_nr());
+            // Drain a pending paste: one the windowing layer injected as an
+            // `Event::Paste`, or one a bound `Paste` / `PasteUnsafe` asked for,
+            // whose read finished in `on_clipboard_text`. Use the already-read
+            // text; do not re-read the clipboard here. The paste carries the
+            // guard mode it is to run under.
             if let Some(pending) = win.take_pending_paste() {
-                let mode = PasteGuardMode::resolve(paste_request, pending.origin_guard_mode);
-                match mode {
+                match pending.guard_mode {
                     PasteGuardMode::Enforced => self.guarded_paste_text(&mut win, pending.text),
                     PasteGuardMode::Bypassed if !pending.text.is_empty() => {
                         Self::send_paste_to_active_pane(&mut win, pending.text);
@@ -4914,6 +4881,21 @@ impl freminal_windowing::App for FreminalGui {
 }
 
 impl FreminalGui {
+    /// Build a terminal widget for a new window, sharing the app's font
+    /// fallback index. A widget that cannot load its bundled fonts means the
+    /// build is broken, so this logs and exits instead of returning an error.
+    pub(super) fn new_terminal_widget_or_exit(
+        &self,
+        ctx: &egui::Context,
+    ) -> FreminalTerminalWidget {
+        FreminalTerminalWidget::new(ctx, &self.config, self.fallback_index.clone()).unwrap_or_else(
+            |e| {
+                tracing::error!("fatal: failed to initialise terminal widget (font manager): {e}");
+                std::process::exit(1);
+            },
+        )
+    }
+
     /// Raise the toast a copy outcome calls for, centered on the copy's pane
     /// (the toast layout falls back to the window when that pane is not on
     /// screen). Every copy outcome of a frame goes through here, so a failure
@@ -5024,7 +5006,7 @@ impl FreminalGui {
         }
 
         // Surface OSC 52 remote-clipboard events as toasts.
-        for event in &events.osc52_events {
+        for event in &events.osc52_events.toasts {
             let (title, detail) = rendering::osc52_toast_text(event);
             self.route_freminal_toast(
                 freminal_common::config::FreminalToastCategory::ClipboardRemote,
@@ -5187,7 +5169,7 @@ impl FreminalGui {
         if outcome == DeadPaneOutcome::Continue {
             if let Some(facts) = win.last_viewport_facts.as_mut() {
                 let (cell_w, cell_h) = win.terminal_widget.cell_size();
-                let (events, effects) = drain_window_commands_without_frame(
+                let (mut events, effects) = drain_window_commands_without_frame(
                     facts,
                     &mut win.tabs,
                     CellPixels {
@@ -5206,6 +5188,11 @@ impl FreminalGui {
                     facts,
                     &mut win.pending_viewport_effects,
                 );
+                // No window handle here: the queries wait in the window for the
+                // caller that has one (`on_frame_withheld`), or for the next
+                // frame.
+                win.clipboard_reads
+                    .queue_osc52_queries(&mut events.osc52_events);
                 self.route_window_manipulation_events(window_focus, events, || {
                     system_notifications(self)
                 });
@@ -5281,10 +5268,7 @@ impl FreminalGui {
             &self.gui_theme,
         );
 
-        let terminal_widget = FreminalTerminalWidget::new(ctx, &self.config).unwrap_or_else(|e| {
-            tracing::error!("fatal: failed to initialise terminal widget (font manager): {e}");
-            std::process::exit(1);
-        });
+        let terminal_widget = self.new_terminal_widget_or_exit(ctx);
         let (cell_w, cell_h) = terminal_widget.cell_size();
         let initial_size = Self::compute_initial_size(inner_size.0, inner_size.1, cell_w, cell_h);
 
@@ -5489,7 +5473,7 @@ impl FreminalGui {
             last_tab_rects: Vec::new(),
             pending_menu_actions: Vec::new(),
             paste_dialog: super::paste_guard::PasteDialog::default(),
-            paste_request: super::view_state::PasteRequest::Idle,
+            clipboard_reads: super::clipboard_reads::ClipboardReads::default(),
             broadcast_dialog: super::broadcast_guard::BroadcastConfirmDialog::default(),
             close_dialog: super::close_guard::CloseGuardDialog::default(),
             pending_force_close: false,

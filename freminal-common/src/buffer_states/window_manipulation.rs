@@ -64,9 +64,13 @@ pub enum WindowManipulationError {
 /// `handle_window_manipulation` via dedicated match arms:
 /// - `SetClipboard` copies decoded text to the system clipboard via
 ///   `ui.ctx().copy_text()`.
-/// - `QueryClipboard` responds with an empty OSC 52 payload because egui's
-///   public API does not support reading the clipboard.  This is the
-///   safe/secure default adopted by many terminals.
+/// - `QueryClipboard` is answered with the clipboard text, base64-encoded and
+///   capped, when `[security] allow_clipboard_read` permits it. The read is
+///   asynchronous, so the reply is sent when the text arrives; an empty or
+///   unreadable clipboard answers with an empty payload. With the option off
+///   (the default) the PTY thread answers it at once with an empty payload,
+///   in stream order, and forwards `ClipboardReadDenied` so the GUI can show
+///   a toast.
 ///
 /// **Intentional stubs / no-ops:**
 /// - `RaiseWindowToTopOfStackingOrder`, `LowerWindowToBottomOfStackingOrder`,
@@ -115,9 +119,14 @@ pub enum WindowManipulation {
     RestoreWindowTitleFromStack,
     /// OSC 52 clipboard set: selection name + decoded content.
     SetClipboard(String, String),
-    /// OSC 52 clipboard query: selection name.  The GUI should read the
-    /// clipboard and respond with `OSC 52 ; <sel> ; <base64> ST`.
+    /// OSC 52 clipboard query that policy permits: selection name.  The GUI
+    /// should read the clipboard and respond with
+    /// `OSC 52 ; <sel> ; <base64> ST`.
     QueryClipboard(String),
+    /// OSC 52 clipboard query that policy denied. The PTY thread has already
+    /// sent the empty reply, in stream order; the GUI is told only so it can
+    /// show the "read blocked" toast, and it sends nothing.
+    ClipboardReadDenied,
     /// Terminal bell (BEL, `\x07`).
     ///
     /// Forwarded to the GUI so it can trigger a visual bell indicator

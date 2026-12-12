@@ -99,9 +99,17 @@ path.write_text(path.read_text(encoding="utf-8").replace(token, sys.argv[3]), en
 PY
 }
 
+# Render every fixture for one window into RUN_DIR. TERMINAL only matters for
+# freminal-base, the second Freminal build: it renders the same freminal.toml as
+# freminal unless FREMINAL_BASE_CONFIG names another template (for an older build
+# that rejects newer keys), which goes through the same token substitution.
 parity_render_fixtures() {
-	local source_dir=$1 run_dir=$2 _terminal=$3 cursor=$4 marker=$5
+	local source_dir=$1 run_dir=$2 terminal=$3 cursor=$4 marker=$5
 	local blink_bool='' cursor_style=''
+	local freminal_template="${source_dir}/freminal.toml"
+	if [[ ${terminal} == freminal-base && -v FREMINAL_BASE_CONFIG ]]; then
+		freminal_template=${FREMINAL_BASE_CONFIG}
+	fi
 
 	case "${cursor}" in
 	blink)
@@ -119,7 +127,7 @@ parity_render_fixtures() {
 	esac
 
 	install -m 0600 "${source_dir}/shell.rc" "${run_dir}/shell.rc"
-	install -m 0600 "${source_dir}/freminal.toml" "${run_dir}/freminal.toml"
+	install -m 0600 "${freminal_template}" "${run_dir}/freminal.toml"
 	install -m 0600 "${source_dir}/wezterm.lua" "${run_dir}/wezterm.lua"
 	install -m 0600 "${source_dir}/ghostty.conf" "${run_dir}/ghostty.conf"
 	install -m 0600 "${source_dir}/btop.conf" "${run_dir}/btop.conf"
@@ -603,6 +611,16 @@ parity_scroll_loop() {
 	done
 }
 
+# The page-scroll loop reads its clock through this function, so a test can
+# replace the clock outright instead of nudging SECONDS, which also advances in
+# real time and would end the loop a batch early whenever a real second boundary
+# fell inside it. It stores the reading in the variable named by its argument
+# rather than printing it, so the loop does not fork a command substitution for
+# every batch.
+parity_now_seconds() {
+	printf -v "$1" '%s' "${SECONDS}"
+}
+
 # page-scroll-fast: continuous scrolling through the preloaded scrollback. Freminal
 # binds Shift+Up/Down to line scrolling, but WezTerm and Ghostty have no default
 # line-scroll key (checked with `wezterm show-keys` and `ghostty +list-keybinds
@@ -617,12 +635,15 @@ parity_scroll_loop() {
 # focus guard runs before every batch; a batch never runs past the loop's time.
 parity_page_scroll_loop() {
 	local seconds=$1 pages=${PARITY_PAGE_SCROLL_PAGES:-40} batch_size=${PARITY_PAGE_SCROLL_BATCH:-20}
-	local end=$((SECONDS + seconds)) key left batch keys_left index
+	local now end key left batch keys_left index
 	local -a wtype_args
-	while ((SECONDS < end)); do
+	parity_now_seconds now
+	end=$((now + seconds))
+	while parity_now_seconds now && ((now < end)); do
 		for key in Page_Up Page_Down; do
 			for ((left = pages; left > 0; left -= batch)); do
-				keys_left=$(((end - SECONDS) * 20))
+				parity_now_seconds now
+				keys_left=$(((end - now) * 20))
 				((keys_left > 0)) || return 0
 				batch=$((left < batch_size ? left : batch_size))
 				batch=$((batch < keys_left ? batch : keys_left))

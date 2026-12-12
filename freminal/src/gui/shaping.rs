@@ -9,8 +9,7 @@
 //! and font-face boundaries, then shapes each run to produce glyph IDs and advances.
 //! Results are cached per-line for incremental updates.
 
-use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use rustc_hash::FxHasher;
@@ -191,40 +190,67 @@ struct CachedLine {
     shaped: Arc<ShapedLine>,
 }
 
-/// Content-addressed key for [`RunCache`].
+/// Borrowed identity of a run for [`RunCache`]: what is hashed and compared,
+/// built from a [`TextRun`] without copying its text or widths.
 ///
-/// Equality is structural over all four fields — deliberately not a
-/// hash-only lookup, so a hash collision can never be mistaken for a real
-/// match. `text` is owned because a `TextRun`'s text does not outlive the
-/// `shape_visible` call that built it, while cache entries must survive
-/// across calls.
-///
-/// `char_widths` is part of the key, not just `text`: [`TextRun::text`]
+/// `char_widths` is part of the identity, not just `text`: [`TextRun::text`]
 /// carries every code point of every cell, but not where one cell ends and
 /// the next begins, and a cell's stored width need not match what its text
 /// would get on its own. A base followed by a mark in one cell
 /// (`e` + U+0301, widths `[1, 0]`) and the same two code points in two
 /// cells (widths `[1, 1]`), or a base character alone at width 1 versus
 /// width 2, produce byte-identical `text` with different cell layouts.
-/// Without `char_widths` in the key, the second run's cache lookup would hit
-/// the first run's entry and reuse its glyph placement, corrupting the
-/// second run's cell-grid layout (glyphs would occupy the wrong number of
-/// columns) even though nothing about the actual shaping call was wrong.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct RunCacheKey {
+/// Without `char_widths`, the second run's lookup would hit the first run's
+/// entry and reuse its glyph placement, corrupting the second run's
+/// cell-grid layout (glyphs would occupy the wrong number of columns) even
+/// though nothing about the actual shaping call was wrong.
+#[derive(Clone, Copy, Hash)]
+struct RunKey<'a> {
     /// The font face the run resolved to.
     face_id: FaceId,
-    /// The ligature mode this run was shaped in. Part of the key
+    /// The ligature mode this run was shaped in. Part of the identity
     /// because the same text shapes to different glyphs with `calt`/`liga`
     /// on versus off.
     ligatures: LigatureShaping,
     /// The run's UTF-8 text content.
-    text: String,
-    /// Per-character column widths, cloned from [`TextRun::char_widths`].
-    /// See this struct's doc comment for why `text` alone is not a
-    /// sufficient key.
-    char_widths: Vec<usize>,
+    text: &'a str,
+    /// Per-character column widths, from [`TextRun::char_widths`].
+    char_widths: &'a [usize],
 }
+
+/// One cached template with the owned identity it was shaped under.
+///
+/// The identity is owned because a `TextRun`'s text does not outlive the
+/// `shape_visible` call that built it, while entries must survive across
+/// calls. It exists to be compared, not hashed: a lookup finds candidates by
+/// hash and then requires structural equality ([`Self::matches`]), so a hash
+/// collision can never be mistaken for a real match.
+#[derive(Debug)]
+struct RunEntry {
+    /// [`RunCache::hash_key`] of this entry's identity. Stored so the table
+    /// can rehash on growth without recomputing it from the owned identity.
+    hash: u64,
+    face_id: FaceId,
+    ligatures: LigatureShaping,
+    text: String,
+    char_widths: Vec<usize>,
+    template: GlyphTemplate,
+}
+
+impl RunEntry {
+    fn matches(&self, key: &RunKey<'_>) -> bool {
+        self.face_id == key.face_id
+            && self.ligatures == key.ligatures
+            && self.text == key.text
+            && self.char_widths == key.char_widths
+    }
+}
+
+/// One generation: entries indexed by the 64-bit hash of their identity, each
+/// entry carrying that hash itself. Entries are stored in the table directly,
+/// so a cached run costs no allocation beyond its own identity; entries whose
+/// hashes collide sit side by side and are told apart by [`RunEntry::matches`].
+type RunGeneration = hashbrown::HashTable<RunEntry>;
 
 /// Two-generation, content-addressed cache of [`GlyphTemplate`]s, owned by
 /// [`ShapingCache`].
@@ -238,15 +264,31 @@ struct RunCacheKey {
 /// the same call shares that call's `current` generation.
 #[derive(Debug, Default)]
 struct RunCache {
+    /// Hashes run identities. Randomly seeded at construction and kept for
+    /// the cache's lifetime (so a hash computed for one generation is valid
+    /// in the other): run text is terminal output, and a fixed seed would let
+    /// a program choose runs that all collide.
+    ///
+    /// The seed is not the only defence, because foldhash does not claim full
+    /// `HashDoS` resistance. The real bound is structural: the cache holds
+    /// only two generations, each at most the runs of one `shape_visible`
+    /// call (itself bounded by the visible cells), so even a successful
+    /// collision attack costs a bounded amount per frame.
+    hasher: foldhash::fast::RandomState,
     /// Templates cached during the in-progress (or most recent) miss-bearing
     /// call.
-    current: HashMap<RunCacheKey, GlyphTemplate>,
+    current: RunGeneration,
     /// Templates cached during the miss-bearing call before that. Evicted
     /// wholesale the next time [`Self::rotate`] runs.
-    previous: HashMap<RunCacheKey, GlyphTemplate>,
+    previous: RunGeneration,
 }
 
 impl RunCache {
+    /// Hash `key`; the value every other method takes as `hash`.
+    fn hash_key(&self, key: &RunKey<'_>) -> u64 {
+        self.hasher.hash_one(key)
+    }
+
     /// Age `current` into `previous`, discarding whatever was in `previous`
     /// before. Called at most once per miss-bearing `shape_visible` call.
     fn rotate(&mut self) {
@@ -257,10 +299,39 @@ impl RunCache {
     ///
     /// Needed alongside [`ShapingCache::clear`]: font rebuilds can reuse
     /// `FaceId` values for entirely different font data, and `FaceId` is
-    /// part of [`RunCacheKey`] but says nothing about *which* font backs it.
+    /// part of [`RunKey`] but says nothing about *which* font backs it.
     fn clear(&mut self) {
         self.current.clear();
         self.previous.clear();
+    }
+
+    /// Find the template for `key`, whose [`Self::hash_key`] is `hash`:
+    /// current generation first, then the previous one. A previous-generation
+    /// entry is moved (not copied) into the current generation so it
+    /// survives the *next* rotation too.
+    fn get(&mut self, hash: u64, key: &RunKey<'_>) -> Option<GlyphTemplate> {
+        let is_match = |entry: &RunEntry| entry.hash == hash && entry.matches(key);
+        if let Some(entry) = self.current.find(hash, is_match) {
+            return Some(Arc::clone(&entry.template));
+        }
+        let (entry, _vacant) = self.previous.find_entry(hash, is_match).ok()?.remove();
+        let template = Arc::clone(&entry.template);
+        self.current.insert_unique(hash, entry, |entry| entry.hash);
+        Some(template)
+    }
+
+    /// Cache `template` for `key` in the current generation. The caller has
+    /// just seen [`Self::get`] return `None` for the same `hash` and `key`.
+    fn insert(&mut self, hash: u64, key: &RunKey<'_>, template: GlyphTemplate) {
+        let entry = RunEntry {
+            hash,
+            face_id: key.face_id,
+            ligatures: key.ligatures,
+            text: key.text.to_owned(),
+            char_widths: key.char_widths.to_vec(),
+            template,
+        };
+        self.current.insert_unique(hash, entry, |entry| entry.hash);
     }
 }
 
@@ -353,8 +424,8 @@ impl Default for ShapingCache {
 impl ShapingCache {
     /// Create a new empty shaping cache.
     ///
-    /// Not `const`: `RunCache`'s `HashMap`
-    /// fields have no `const` constructor.
+    /// Not `const`: `RunCache`'s hash tables and
+    /// random hasher have no `const` constructor.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -626,20 +697,21 @@ impl ShapingCache {
         cell_width: f32,
         ligatures: LigatureShaping,
     ) -> ShapedRun {
-        let key = RunCacheKey {
+        let key = RunKey {
             face_id: run.face_id,
             ligatures,
-            text: run.text.clone(),
-            char_widths: run.char_widths.clone(),
+            text: &run.text,
+            char_widths: &run.char_widths,
         };
+        let hash = self.run_cache.hash_key(&key);
 
-        let template = if let Some(template) = self.run_cache_lookup(&key) {
+        let template = if let Some(template) = self.run_cache_lookup(hash, &key) {
             template
         } else {
             self.stats.run_misses = self.stats.run_misses.saturating_add(1);
             let glyphs = shape_run_canonical(run, font_manager, ligatures, &mut self.glyph_scratch);
             let template: GlyphTemplate = Arc::from(glyphs);
-            self.run_cache.current.insert(key, Arc::clone(&template));
+            self.run_cache.insert(hash, &key, Arc::clone(&template));
             template
         };
 
@@ -651,30 +723,16 @@ impl ShapingCache {
         )
     }
 
-    /// Look up `key` in [`Self::run_cache`]: current generation first (so
-    /// duplicate runs within the same call — e.g. two identical rows in one
-    /// frame — hit each other), then the previous generation. A previous-
-    /// generation hit is promoted into the current generation (an `Arc`
-    /// clone, not a deep copy) so it survives the *next* rotation too, per
-    /// [`RunCache`]'s two-generation bound.
+    /// Look up `key` (hashing to `hash`) in [`Self::run_cache`] and count a
+    /// hit. See [`RunCache::get`] for the generation order and promotion.
     ///
     /// Returns `None` on a genuine miss in both generations; the caller is
     /// responsible for shaping and inserting in that case (kept out of this
     /// method so it doesn't need `font_manager` just to record a hit).
-    fn run_cache_lookup(&mut self, key: &RunCacheKey) -> Option<GlyphTemplate> {
-        if let Some(template) = self.run_cache.current.get(key) {
-            self.stats.run_hits = self.stats.run_hits.saturating_add(1);
-            return Some(Arc::clone(template));
-        }
-        if let Some(template) = self.run_cache.previous.get(key) {
-            self.stats.run_hits = self.stats.run_hits.saturating_add(1);
-            let template = Arc::clone(template);
-            self.run_cache
-                .current
-                .insert(key.clone(), Arc::clone(&template));
-            return Some(template);
-        }
-        None
+    fn run_cache_lookup(&mut self, hash: u64, key: &RunKey<'_>) -> Option<GlyphTemplate> {
+        let template = self.run_cache.get(hash, key)?;
+        self.stats.run_hits = self.stats.run_hits.saturating_add(1);
+        Some(template)
     }
 }
 
@@ -835,14 +893,15 @@ fn hash_line(
     // differently, so it must not hit the same cache entry.
     line_widths.hash(&mut hasher);
 
-    // Hash overlapping tags.
+    // Hash overlapping tags. Those that end at or before the line's start
+    // cannot overlap it; skip them by binary search rather than one by one.
     let line_end = global_offset + line_chars.len();
-    for tag in tags {
+    for tag in tags
+        .iter()
+        .skip(first_tag_ending_after(tags, global_offset))
+    {
         if tag.start >= line_end {
             break; // Tags are sorted by start; no more can overlap.
-        }
-        if tag.end <= global_offset {
-            continue;
         }
         // This tag overlaps our line — hash its properties.
         tag.start.hash(&mut hasher);
@@ -861,41 +920,78 @@ fn hash_line(
 //  Run segmentation
 // ---------------------------------------------------------------------------
 
-/// Find the `FormatTag` that covers position `global_pos` in the flat array.
+/// A forward cursor over a snapshot's tags, answering "which tag covers this
+/// position" for positions that never decrease.
 ///
-/// Falls back to `FormatTag::default()` if no tag covers the position.
-fn tag_at_position(tags: &[FormatTag], global_pos: usize) -> &FormatTag {
-    // Tags are sorted by start; find the last tag whose start <= global_pos.
-    // We search linearly from the end for simplicity — visible lines are short.
-    for tag in tags.iter().rev() {
-        if tag.start <= global_pos && global_pos < tag.end {
-            return tag;
+/// The snapshot's tags are sorted by `start` and do not overlap (apart from
+/// zero-width tags, which cover no position, so the cursor never selects one
+/// as covering a position; only the `tags.first()` fallback can still yield
+/// one, e.g. `[0, 0)` for an empty first row). That is established by
+/// `Buffer::merge_rows_range`, which appends rows in order and rebases each
+/// row's tags to ascending global offsets after `splice_auto_urls` has split
+/// them without overlap, by `Buffer::finish_merge`, which rewrites the last
+/// tag's `end`, and by `Buffer::build_reused_prefix`, which only ever
+/// truncates such a list.
+/// Because the tags are ordered and disjoint, their `end`s are non-decreasing
+/// too, so the first tag that can cover `pos` is the first whose `end` is
+/// past it; everything before that is behind the cursor for good.
+struct TagCursor<'a> {
+    tags: &'a [FormatTag],
+    /// Index of the first tag whose `end` is past the last position asked for.
+    index: usize,
+}
+
+impl<'a> TagCursor<'a> {
+    /// A cursor positioned for lookups starting at `start_pos`, found by
+    /// binary search rather than by walking the tags from the front.
+    fn seek(tags: &'a [FormatTag], start_pos: usize) -> Self {
+        Self {
+            tags,
+            index: first_tag_ending_after(tags, start_pos),
         }
     }
 
-    // No tag covers this position — this can occur when the snapshot's tag
-    // list is empty or when a character falls outside all tag ranges (e.g.
-    // after a partial snapshot or during a buffer transition).  Fall back to
-    // the first tag if one exists, otherwise use a static default tag with
-    // default colors and no decorations.
-    tags.first().unwrap_or_else(|| {
-        // This is a compile-time-known static default, safe to leak.
-        static DEFAULT_TAG: FormatTag = FormatTag {
-            start: 0,
-            end: usize::MAX,
-            colors: freminal_common::buffer_states::cursor::StateColors {
-                color: freminal_common::colors::TerminalColor::Default,
-                background_color: freminal_common::colors::TerminalColor::DefaultBackground,
-                underline_color: freminal_common::colors::TerminalColor::DefaultUnderlineColor,
-                reverse_video: freminal_common::buffer_states::cursor::ReverseVideo::Off,
-            },
-            font_weight: FontWeight::Normal,
-            font_decorations: FontDecorationFlags::empty(),
-            url: None,
-            blink: freminal_common::buffer_states::fonts::BlinkState::None,
-        };
-        &DEFAULT_TAG
-    })
+    /// The tag covering `pos`, which must not be smaller than any position
+    /// asked for before.
+    ///
+    /// Falls back to the first tag, or to a default tag when there are none,
+    /// when no tag covers `pos`. That happens when the tag list is empty or
+    /// when a character falls outside every tag range (for example after a
+    /// partial snapshot or during a buffer transition).
+    fn tag_at(&mut self, pos: usize) -> &'a FormatTag {
+        while self.tags.get(self.index).is_some_and(|tag| tag.end <= pos) {
+            self.index += 1;
+        }
+        match self.tags.get(self.index) {
+            Some(tag) if tag.start <= pos => tag,
+            _ => self.tags.first().unwrap_or(&DEFAULT_TAG),
+        }
+    }
+}
+
+/// The tag used when a position is covered by none and there are no tags at
+/// all: default colours and no decorations.
+static DEFAULT_TAG: FormatTag = FormatTag {
+    start: 0,
+    end: usize::MAX,
+    colors: freminal_common::buffer_states::cursor::StateColors {
+        color: freminal_common::colors::TerminalColor::Default,
+        background_color: freminal_common::colors::TerminalColor::DefaultBackground,
+        underline_color: freminal_common::colors::TerminalColor::DefaultUnderlineColor,
+        reverse_video: freminal_common::buffer_states::cursor::ReverseVideo::Off,
+    },
+    font_weight: FontWeight::Normal,
+    font_decorations: FontDecorationFlags::empty(),
+    url: None,
+    blink: freminal_common::buffer_states::fonts::BlinkState::None,
+};
+
+/// Index of the first tag whose `end` is greater than `pos`.
+///
+/// Valid because the tags are sorted and disjoint, so `end <= pos` holds for a
+/// prefix of the list and fails for the rest (see [`TagCursor`]).
+fn first_tag_ending_after(tags: &[FormatTag], pos: usize) -> usize {
+    tags.partition_point(|tag| tag.end <= pos)
 }
 
 /// Check if two tags have the same visual format (ignoring position).
@@ -943,7 +1039,8 @@ fn segment_line(
     // the rest of the cell is shaped in that face so a mark stays with its
     // base.
     let first_char = tchar_to_char(&line_chars[0], clusters);
-    let first_tag = tag_at_position(tags, global_offset);
+    let mut tag_cursor = TagCursor::seek(tags, global_offset);
+    let first_tag = tag_cursor.tag_at(global_offset);
     let first_style = GlyphStyle::from_format(&first_tag.font_weight, first_tag.font_decorations);
     let (first_face, _) = font_manager.resolve_glyph(first_char, first_style);
     let first_width = span_at(0);
@@ -965,7 +1062,7 @@ fn segment_line(
     for (i, tch) in line_chars.iter().enumerate().skip(1) {
         let ch = tchar_to_char(tch, clusters);
         let gpos = global_offset + i;
-        let tag = tag_at_position(tags, gpos);
+        let tag = tag_cursor.tag_at(gpos);
         let style = GlyphStyle::from_format(&tag.font_weight, tag.font_decorations);
         let (face, _) = font_manager.resolve_glyph(ch, style);
         let width = span_at(i);
@@ -984,10 +1081,16 @@ fn segment_line(
                 font_decorations: current_tag.font_decorations,
                 colors: current_tag.colors,
                 url: current_tag.url.clone(),
-                text: std::mem::take(&mut run_text),
-                char_widths: std::mem::take(&mut run_char_widths),
+                text: run_text.clone(),
+                char_widths: run_char_widths.clone(),
                 blink: current_tag.blink,
             });
+
+            // A mid-line run owns exactly-sized copies; the scratch keeps its
+            // capacity for the next run. (The final run moves the scratch
+            // instead.)
+            run_text.clear();
+            run_char_widths.clear();
 
             // Start new run.
             run_col_start += run_col_count;
@@ -1212,10 +1315,12 @@ pub fn shape_placeholder_line(
                 font_decorations: FontDecorationFlags::empty(),
                 colors,
                 url: None,
-                text: std::mem::take(&mut run_text),
-                char_widths: std::mem::take(&mut run_char_widths),
+                text: run_text.clone(),
+                char_widths: run_char_widths.clone(),
                 blink: BlinkState::None,
             });
+            run_text.clear();
+            run_char_widths.clear();
             run_col_start += run_col_count;
             run_col_count = 0;
             current_face = face;
@@ -1515,6 +1620,54 @@ mod tests {
         assert_eq!(runs[0].char_widths, vec![2]);
         assert_eq!(runs[1].col_start, 2);
         assert_eq!(runs[1].col_count, 1);
+    }
+
+    /// A long run followed by shorter ones: each run holds exactly its own
+    /// text and widths, so nothing of an earlier, longer run survives in the
+    /// scratch reused between runs. The scratch is per call, so segmenting the
+    /// same line twice is only a determinism check, not cross-line reuse.
+    #[test]
+    fn segment_line_runs_do_not_leak_scratch_between_runs() {
+        let mut fm = test_font_manager();
+        let chars: Vec<TChar> = "abcdefghijk".chars().map(TChar::from).collect();
+        let widths = natural_widths(&chars);
+        // Runs split at chars 0..6, 6..9, 9..11 (long run first, shorter after).
+        let tags = vec![
+            make_tag(0, 6),
+            make_bold_tag(6, 9),
+            make_colored_tag(9, 11, freminal_common::colors::TerminalColor::Red),
+        ];
+        let segment = |fm: &mut _| {
+            segment_line(
+                &chars,
+                &widths,
+                &tags,
+                &ClusterTableView::default(),
+                0,
+                80,
+                fm,
+            )
+        };
+
+        let first = segment(&mut fm);
+        let second = segment(&mut fm);
+
+        let texts: Vec<&str> = first.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["abcdef", "ghi", "jk"]);
+        let char_widths: Vec<&[usize]> = first.iter().map(|r| r.char_widths.as_slice()).collect();
+        assert_eq!(
+            char_widths,
+            [&[1, 1, 1, 1, 1, 1][..], &[1, 1, 1][..], &[1, 1][..]]
+        );
+        let cols: Vec<(usize, usize)> = first.iter().map(|r| (r.col_start, r.col_count)).collect();
+        assert_eq!(cols, [(0, 6), (6, 3), (9, 2)]);
+
+        assert_eq!(second.len(), first.len());
+        for (a, b) in first.iter().zip(&second) {
+            assert_eq!(a.text, b.text);
+            assert_eq!(a.char_widths, b.char_widths);
+            assert_eq!((a.col_start, a.col_count), (b.col_start, b.col_count));
+        }
     }
 
     #[test]
@@ -1967,7 +2120,7 @@ mod tests {
     /// `run_cache_hit_never_leaks_prior_metadata` below uses) rather than
     /// through `segment_line`, so this test pins the run-cache key contract
     /// independent of grapheme segmentation. Before `char_widths` joined
-    /// `RunCacheKey`, `run_b` would incorrectly hit `run_a`'s cached
+    /// the run-cache identity, `run_b` would incorrectly hit `run_a`'s cached
     /// template and inherit its `cell_width`, corrupting `run_b`'s
     /// cell-grid layout.
     #[test]
@@ -2021,7 +2174,7 @@ mod tests {
         assert_eq!(cache.stats().run_misses, 1);
 
         // Same (face_id, ligatures, text) as `run_a`, but every field NOT
-        // covered by `RunCacheKey` differs: style, font_weight, colors,
+        // covered by `RunKey` differs: style, font_weight, colors,
         // decorations, URL, blink, and col_start.
         let mut decorations = FontDecorationFlags::empty();
         decorations.insert(FontDecorations::Underline);
@@ -2350,6 +2503,52 @@ mod tests {
             "reset_stats must not clear cached run templates"
         );
         assert_eq!(stats.run_misses, 0);
+    }
+
+    fn collision_key<'a>(text: &'a str, widths: &'a [usize]) -> RunKey<'a> {
+        RunKey {
+            face_id: FaceId::PrimaryRegular,
+            ligatures: LigatureShaping::Disabled,
+            text,
+            char_widths: widths,
+        }
+    }
+
+    /// Two different runs stored under one explicit hash value must stay
+    /// separate: candidates are matched by structural equality, in both
+    /// generations and across a promotion.
+    #[test]
+    fn run_cache_hash_collision_keeps_entries_separate() {
+        let mut cache = RunCache::default();
+        let (key_a, key_b) = (collision_key("a", &[1]), collision_key("b", &[1]));
+        let template_a: GlyphTemplate = Arc::from(Vec::new());
+        let template_b: GlyphTemplate = Arc::from(Vec::new());
+        cache.insert(7, &key_a, Arc::clone(&template_a));
+        cache.insert(7, &key_b, Arc::clone(&template_b));
+
+        let found_a = cache.get(7, &key_a).expect("a is cached");
+        let found_b = cache.get(7, &key_b).expect("b is cached");
+        assert!(Arc::ptr_eq(&found_a, &template_a));
+        assert!(Arc::ptr_eq(&found_b, &template_b));
+        assert!(
+            cache.get(7, &collision_key("c", &[1])).is_none(),
+            "a third identity under the same hash must miss"
+        );
+
+        // Promote one colliding entry; the other must stay reachable.
+        cache.rotate();
+        let promoted_b = cache.get(7, &key_b).expect("b is promoted");
+        assert!(Arc::ptr_eq(&promoted_b, &template_b));
+        assert_eq!(cache.current.len(), 1);
+        let still_a = cache.get(7, &key_a).expect("a is still previous");
+        assert!(Arc::ptr_eq(&still_a, &template_a));
+        assert!(cache.previous.is_empty(), "promotion moves, not copies");
+        assert_eq!(cache.current.len(), 2);
+
+        // Entries promoted by move survive the next rotation.
+        cache.rotate();
+        assert!(cache.get(7, &key_b).is_some(), "b survives the rotation");
+        assert!(cache.get(7, &key_a).is_some(), "a survives the rotation");
     }
 
     // -- Ligature-breaking conditions --
@@ -3900,7 +4099,7 @@ mod shaping_cache_hit_rate {
 
     fn fixture() -> (FontManager, ShapingCache) {
         (
-            FontManager::new(&Config::default(), 1.0).unwrap(),
+            FontManager::new_for_tests(&Config::default(), 1.0).unwrap(),
             ShapingCache::new(),
         )
     }
@@ -3968,7 +4167,7 @@ mod shaping_cache_hit_rate {
     /// grid fixture's uniform single-tag format puts every row in exactly
     /// one run, so at the RUN layer the 23 rows that are byte-identical to a
     /// row shaped a moment ago (just at a different line index and thus a
-    /// different `RunCacheKey`-irrelevant position) now hit the
+    /// different `RunKey`-irrelevant position) now hit the
     /// content-addressed run cache instead of paying a fresh `harfrust`
     /// call. Only the one genuinely new bottom row misses.
     #[test]
@@ -4810,5 +5009,131 @@ mod keyed_lookup {
             VisibleRowKeys::new(RowNumber::new(0), &two),
         );
         assert_eq!(lines.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod tag_cursor {
+    use super::{FormatTag, TagCursor, hash_line};
+    use freminal_common::buffer_states::cluster_table::ClusterTable;
+    use freminal_common::buffer_states::tchar::TChar;
+    use proptest::prelude::*;
+
+    /// The reverse scan the cursor replaced: the last tag covering `pos`, else
+    /// the first tag. `None` when there are no tags at all.
+    fn last_covering_tag(tags: &[FormatTag], pos: usize) -> Option<&FormatTag> {
+        tags.iter()
+            .rev()
+            .find(|tag| tag.start <= pos && pos < tag.end)
+            .or_else(|| tags.first())
+    }
+
+    /// Sorted, non-overlapping tags of the shape the buffer's merge produces,
+    /// plus gaps and zero-width tags, optionally ending open-ended. Adjacent
+    /// tags alternate font weight so that neighbours differ.
+    fn tag_list(spans: &[(usize, usize)], open_ended: bool) -> Vec<FormatTag> {
+        let mut tags = Vec::new();
+        let mut cursor = 0usize;
+        for (index, &(gap, len)) in spans.iter().enumerate() {
+            let start = cursor + gap;
+            let end = start + len;
+            let mut tag = FormatTag {
+                start,
+                end,
+                ..FormatTag::default()
+            };
+            if index % 2 == 1 {
+                tag.font_weight = freminal_common::buffer_states::fonts::FontWeight::Bold;
+            }
+            tags.push(tag);
+            cursor = end;
+        }
+        if open_ended && let Some(last) = tags.last_mut() {
+            last.end = usize::MAX;
+        }
+        tags
+    }
+
+    fn spans() -> impl Strategy<Value = Vec<(usize, usize)>> {
+        proptest::collection::vec((0usize..3, 0usize..5), 0..12)
+    }
+
+    proptest! {
+        #[test]
+        fn cursor_matches_reverse_scan(
+            spans in spans(),
+            open_ended in any::<bool>(),
+            first_pos in 0usize..40,
+            steps in proptest::collection::vec(0usize..4, 1..40),
+        ) {
+            let tags = tag_list(&spans, open_ended);
+            let mut pos = first_pos;
+            let mut cursor = TagCursor::seek(&tags, pos);
+            for step in steps {
+                pos += step;
+                let got = cursor.tag_at(pos);
+                if let Some(expected) = last_covering_tag(&tags, pos) {
+                    prop_assert!(
+                        std::ptr::eq(got, expected),
+                        "position {pos}: cursor chose {got:?}, scan chose {expected:?}"
+                    );
+                } else {
+                    prop_assert_eq!(got, &FormatTag::default());
+                }
+            }
+        }
+
+        #[test]
+        fn hash_line_ignores_tags_the_old_front_walk_skipped(
+            spans in spans(),
+            open_ended in any::<bool>(),
+            offset in 0usize..40,
+            line_len in 0usize..20,
+        ) {
+            let tags = tag_list(&spans, open_ended);
+            let chars = vec![TChar::Ascii(b'a'); line_len];
+            let widths = vec![1u8; line_len];
+            let table = ClusterTable::new();
+            let line_end = offset + line_len;
+            // The tags a walk from the front would have hashed.
+            let overlapping: Vec<FormatTag> = tags
+                .iter()
+                .filter(|tag| tag.start < line_end && tag.end > offset)
+                .cloned()
+                .collect();
+            prop_assert_eq!(
+                hash_line(&chars, &widths, &tags, &table, offset),
+                hash_line(&chars, &widths, &overlapping, &table, offset),
+            );
+        }
+    }
+
+    #[test]
+    fn empty_tag_list_yields_the_default_tag() {
+        let mut cursor = TagCursor::seek(&[], 7);
+        assert_eq!(cursor.tag_at(7), &FormatTag::default());
+    }
+
+    #[test]
+    fn position_past_every_tag_falls_back_to_the_first_tag() {
+        let tags = [
+            FormatTag {
+                start: 0,
+                end: 3,
+                font_weight: freminal_common::buffer_states::fonts::FontWeight::Bold,
+                ..FormatTag::default()
+            },
+            FormatTag {
+                start: 3,
+                end: 5,
+                ..FormatTag::default()
+            },
+        ];
+        let mut cursor = TagCursor::seek(&tags, 4);
+        assert_eq!(cursor.tag_at(4).end, 5);
+        assert_eq!(
+            cursor.tag_at(9).font_weight,
+            freminal_common::buffer_states::fonts::FontWeight::Bold
+        );
     }
 }

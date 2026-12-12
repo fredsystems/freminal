@@ -26,6 +26,23 @@ use crate::buffer::{
 };
 
 impl Buffer {
+    /// A blank hard-break row for a line feed that needs one, backed by the
+    /// row store's spare cell vector.
+    ///
+    /// In steady state at a full scrollback each line feed evicts a row and
+    /// creates one; reusing the evicted row's allocation avoids an
+    /// allocate/free pair per line. The row is otherwise identical to
+    /// `Row::new_with_origin(width, HardBreak, NewLogicalLine)`: empty, dirty,
+    /// default width attribute.
+    fn new_line_feed_row(&mut self) -> Row {
+        Row::from_cells(
+            self.width,
+            RowOrigin::HardBreak,
+            RowJoin::NewLogicalLine,
+            self.rows.take_spare(),
+        )
+    }
+
     /// Handle ANSI Backspace (BS, 0x08).
     ///
     /// Semantics (ECMA-48, VT100):
@@ -208,11 +225,7 @@ impl Buffer {
                         // This mirrors `push_row`, `scroll_slice_up`/`_down`,
                         // and the scrolled-in-row case below, all of which
                         // deliberately use default here.
-                        let new_row = Row::new_with_origin(
-                            self.width,
-                            RowOrigin::HardBreak,
-                            RowJoin::NewLogicalLine,
-                        );
+                        let new_row = self.new_line_feed_row();
                         self.rows.push(new_row);
                     } else {
                         let row = &mut self.rows[self.cursor.pos.y];
@@ -281,11 +294,7 @@ impl Buffer {
                     } else {
                         // New row from a line feed uses default background, not
                         // BCE — see the full-screen fast-path comment above.
-                        let new_row = Row::new_with_origin(
-                            self.width,
-                            RowOrigin::HardBreak,
-                            RowJoin::NewLogicalLine,
-                        );
+                        let new_row = self.new_line_feed_row();
                         self.rows.push(new_row);
                         self.cursor.pos.y = self.rows.len() - 1;
                     }
@@ -599,5 +608,84 @@ impl Buffer {
         }
 
         self.debug_assert_invariants();
+    }
+}
+
+#[cfg(test)]
+mod line_feed_row_reuse_tests {
+    //! A line feed that creates a row takes its cell vector from the row
+    //! store's spare, which the previous eviction filled.
+
+    use freminal_common::buffer_states::tchar::TChar;
+
+    use crate::buffer::Buffer;
+
+    fn text(s: &str) -> Vec<TChar> {
+        s.chars().map(|c| TChar::Ascii(c as u8)).collect()
+    }
+
+    /// A 10x3 primary buffer capped at 5 rows of scrollback whose scrollback
+    /// is full, with the cursor on the last line.
+    fn full_scrollback_buffer() -> Buffer {
+        let mut buf = Buffer::new(10, 3).with_scrollback_limit(5);
+        for i in 0..20 {
+            buf.insert_text(&text(&format!("line{i}")));
+            buf.handle_lf();
+            buf.handle_cr();
+        }
+        assert_eq!(
+            buf.rows().len(),
+            buf.terminal_height() + 5,
+            "the scrollback must be at its limit for eviction to run"
+        );
+        buf
+    }
+
+    #[test]
+    fn a_new_line_feed_row_reuses_the_evicted_rows_vector() {
+        let mut buf = full_scrollback_buffer();
+
+        // Each line feed at a full scrollback evicts a row holding text, so
+        // the spare is non-empty by the time the next line feed runs. That
+        // line feed pushes its row before evicting, so the row it creates is
+        // the one backed by the previous eviction's vector.
+        buf.handle_lf();
+        let last = buf.rows().len() - 1;
+        let row = &buf.rows()[last];
+        assert!(row.cells().is_empty(), "the new row is blank");
+        assert!(
+            row.characters().capacity() >= 5,
+            "the new row must carry the evicted row's capacity, got {}",
+            row.characters().capacity()
+        );
+    }
+
+    #[test]
+    fn reusing_the_vector_does_not_leak_old_cells_into_the_new_row() {
+        let mut buf = full_scrollback_buffer();
+        for _ in 0..10 {
+            buf.handle_lf();
+            let last = buf.rows().len() - 1;
+            assert_eq!(buf.rows()[last].cells(), []);
+            assert_eq!(buf.rows().len(), buf.terminal_height() + 5);
+        }
+    }
+
+    #[test]
+    fn heap_bytes_counts_the_spare_vector() {
+        let mut buf = full_scrollback_buffer();
+        let spare_bytes = buf.rows.spare_heap_bytes();
+        assert!(spare_bytes > 0, "eviction of a text row fills the spare");
+
+        // The spare is consumed by the next line feed's new row, which then
+        // owns the same allocation: the total does not drop to exclude it.
+        let before = buf.heap_bytes().rows_bytes;
+        let held = buf.rows.take_spare();
+        let after = buf.heap_bytes().rows_bytes;
+        assert_eq!(
+            held.capacity() * core::mem::size_of::<crate::cell::Cell>(),
+            spare_bytes
+        );
+        assert_eq!(before - after, spare_bytes);
     }
 }

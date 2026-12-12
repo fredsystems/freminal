@@ -15,8 +15,8 @@
 //! 2. The windowing layer's intercepts run first. The Paste key (and macOS Cmd+V,
 //!    which the Linux model never produces) is read from the clipboard and
 //!    injected as `Event::Paste`, with no key record. A lone Ctrl+V is forwarded
-//!    as a key with the clipboard text appended after it, and its record claims
-//!    both. A physical key in the blocked set (keypad, media, print, pause,
+//!    as a key alone, with the paste shortcuts off: the terminal's own paste is
+//!    the application's key binding. A physical key in the blocked set (keypad, media, print, pause,
 //!    menu) goes to the raw-key queue; it never reaches egui-winit, and its
 //!    record is built like a forwarded key's, with no egui event emitted.
 //! 3. [`egui_events`] is egui-winit 0.38's `on_keyboard_input`: an `Event::Key`
@@ -634,11 +634,10 @@ enum PasteShortcut {
     None,
     /// The Paste key, or macOS Cmd+V: injected whole, with no key record.
     PasteOnly,
-    /// A lone Ctrl+V: a key, with the clipboard text appended after it.
-    CtrlV,
 }
 
-/// The windowing layer's `paste_shortcut`, on a press.
+/// The windowing layer's classifier for the paste shortcuts a terminal never
+/// sees as keys, on a press.
 ///
 /// An ASCII character key is V when it is `v`; any other logical key falls back
 /// to the physical V position. The clipboard is taken to hold text.
@@ -654,9 +653,8 @@ fn paste_shortcut(logical: &WinitKey, physical: PhysicalKey, mods: Modifiers) ->
         PasteShortcut::None
     } else if mods.mac_cmd {
         PasteShortcut::PasteOnly
-    } else if mods.command_only() {
-        PasteShortcut::CtrlV
     } else {
+        // A lone Ctrl+V is not taken: the terminal gets it as a key.
         PasteShortcut::None
     }
 }
@@ -876,12 +874,7 @@ pub(super) fn deliver(event: &KeyEvent) -> Delivery {
         });
     }
 
-    let mut events = egui_events(&winit, transition, repeat, mods);
-    // A lone Ctrl+V reads the clipboard on its first press only; an
-    // auto-repeat is the key alone.
-    if shortcut == PasteShortcut::CtrlV && repeat == KeyRepeat::First {
-        events.push(Event::Paste("clipboard text".to_owned()));
-    }
+    let events = egui_events(&winit, transition, repeat, mods);
     let record = record(emitted(&events));
     Delivery::Egui {
         events,
@@ -1006,25 +999,19 @@ mod tests {
     }
 
     #[test]
-    fn a_lone_ctrl_v_is_a_key_with_the_clipboard_text_appended_and_one_record() {
+    fn a_lone_ctrl_v_is_a_key_alone_with_one_record() {
         let (events, record) = egui_delivery(&KeyEvent::press(us('v', 'V'), Mods::CTRL));
         assert!(matches!(
             events.as_slice(),
-            [
-                Event::Key {
-                    key: EguiKey::V,
-                    pressed: true,
-                    ..
-                },
-                Event::Paste(_)
-            ]
+            [Event::Key {
+                key: EguiKey::V,
+                pressed: true,
+                ..
+            }]
         ));
         let emitted = record.expect("a Ctrl+V key has a record").emitted;
         assert_eq!(emitted.key, Some(EventIndex::new(0)));
-        assert_eq!(
-            emitted.clipboard,
-            Some((ClipboardEvent::Paste, EventIndex::new(1)))
-        );
+        assert_eq!(emitted.clipboard, None);
     }
 
     #[test]

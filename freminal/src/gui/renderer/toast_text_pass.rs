@@ -722,7 +722,7 @@ mod tests {
     /// Helper: create a default `FontManager` for tests, exactly as
     /// `crate::gui::shaping`'s test suite does.
     fn test_font_manager() -> FontManager {
-        FontManager::new(&Config::default(), 1.0).unwrap()
+        FontManager::new_for_tests(&Config::default(), 1.0).unwrap()
     }
 
     fn sample_run(text: &str) -> ToastTextRun {
