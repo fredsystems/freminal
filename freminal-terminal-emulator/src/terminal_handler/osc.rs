@@ -21,8 +21,10 @@ use freminal_common::buffer_states::{
     url::Url,
     window_manipulation::{NotificationKind, WindowManipulation},
 };
+use freminal_common::host_capabilities::ClipboardRead;
 
 use super::{TerminalHandler, shell_integration};
+use crate::io::GuiReply;
 
 /// A payload-free, static description of a Kitty graphics parse failure, safe
 /// for a warn-level log line. The `Display` of [`KittyParseError`] embeds
@@ -166,10 +168,7 @@ impl TerminalHandler {
                     content.clone(),
                 ));
             }
-            AnsiOscType::QueryClipboard(sel) => {
-                self.window_commands
-                    .push(WindowManipulation::QueryClipboard(sel.clone()));
-            }
+            AnsiOscType::QueryClipboard(sel) => self.handle_osc_clipboard_query(sel),
 
             // OSC 22 — kitty pointer shapes: set, push, pop and query.
             AnsiOscType::PointerShape(op) => self.handle_osc_pointer_shape(op),
@@ -211,6 +210,40 @@ impl TerminalHandler {
             AnsiOscType::Notify99Rejected(rejected) => self.handle_osc99_rejected(rejected),
 
             AnsiOscType::NoOp => {}
+        }
+    }
+
+    /// Handle an OSC 52 clipboard query (`OSC 52 ; <selection> ; ? ST`).
+    ///
+    /// A permitted query is forwarded to the GUI, which alone can read the
+    /// system clipboard, and the GUI sends the answer when the read completes.
+    ///
+    /// A denied query is answered here, with the empty payload, so the reply
+    /// is written in stream order: a query followed by a DA1 in the same read
+    /// gets its replies in that order, which a reply routed through the GUI
+    /// cannot guarantee. The reply is serialised by the same function as a
+    /// GUI-originated clipboard reply, so the framing (S8C1T) and the
+    /// sanitising of the selection name cannot differ between them. The GUI
+    /// is still told, only so it can show the "read blocked" toast.
+    fn handle_osc_clipboard_query(&mut self, selection: &str) {
+        match self.host_capabilities.clipboard_read {
+            ClipboardRead::Allowed => {
+                self.window_commands
+                    .push(WindowManipulation::QueryClipboard(selection.to_owned()));
+            }
+            ClipboardRead::Denied => {
+                // `selection` is application-supplied: escape and bound it.
+                tracing::debug!(
+                    "OSC 52 query for selection '{}' blocked by security config",
+                    escape_sequence_for_log_bounded(selection.as_bytes())
+                );
+                self.write_gui_reply(&GuiReply::Clipboard {
+                    selection: selection.to_owned(),
+                    base64_payload: String::new(),
+                });
+                self.window_commands
+                    .push(WindowManipulation::ClipboardReadDenied);
+            }
         }
     }
 

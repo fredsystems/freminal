@@ -28,6 +28,26 @@ pub struct HostCapabilities {
     /// Whether the kitty graphics protocol may read local files and shared
     /// memory on the application's behalf (`t=f`, `t=t`, `t=s`).
     pub kitty_file_transmission: KittyFileTransmission,
+    /// Whether an OSC 52 query may be answered with the system clipboard's
+    /// contents. The PTY thread answers a denied query itself, in stream
+    /// order; only a permitted one is handed to the GUI.
+    pub clipboard_read: ClipboardRead,
+}
+
+/// Whether an application may read the system clipboard through an OSC 52
+/// query.
+///
+/// The clipboard can hold a password or a token, and any program writing to
+/// the terminal can send the query, including a remote host over `ssh` or
+/// `cat` of untrusted output. The default is [`Self::Denied`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClipboardRead {
+    /// A query is answered at once with an empty payload, and the clipboard is
+    /// never read.
+    #[default]
+    Denied,
+    /// A query is answered with the clipboard's contents, read by the GUI.
+    Allowed,
 }
 
 /// Whether the kitty graphics protocol's file-backed transmission media
@@ -178,6 +198,10 @@ mod tests {
         assert_eq!(
             HostCapabilities::default().kitty_file_transmission,
             KittyFileTransmission::Refused
+        );
+        assert_eq!(
+            HostCapabilities::default().clipboard_read,
+            ClipboardRead::Denied
         );
     }
 }

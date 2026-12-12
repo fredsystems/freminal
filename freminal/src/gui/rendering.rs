@@ -218,6 +218,7 @@ const fn is_mutating_window_op(op: &WindowManipulation) -> bool {
         | WindowManipulation::RestoreWindowTitleFromStack
         | WindowManipulation::SetClipboard(_, _)
         | WindowManipulation::QueryClipboard(_)
+        | WindowManipulation::ClipboardReadDenied
         | WindowManipulation::Bell
         | WindowManipulation::Notification { .. }
         | WindowManipulation::Notification99(_)
@@ -506,8 +507,9 @@ fn viewport_title(facts: &ViewportFacts) -> String {
 ///    clipboard via [`ViewportEffect::CopyText`].  `QueryClipboard` queues a query
 ///    in [`Osc52Events::queries`] when `allow_clipboard_read` is `true`; the
 ///    caller requests the (asynchronous) clipboard read and the answer is
-///    sent when it arrives.  Otherwise it responds at once with an empty
-///    payload (the safe/secure default).
+///    sent when it arrives.  A query the PTY thread denied arrives as
+///    `ClipboardReadDenied`: the PTY thread has already answered it, so the
+///    GUI only raises the blocked toast.
 // Inherently large: handles all `WindowCommand` variants — viewport commands, Report* PTY
 // responses, title stack, clipboard. Each variant requires distinct context (facts, reply_tx,
 // title_stack). Splitting further would scatter a cohesive protocol handler.
@@ -787,11 +789,16 @@ pub(super) fn handle_window_manipulation(
                 }
             }
 
-            // OSC 52 clipboard query: read the system clipboard when the
-            // user has opted in via [security] allow_clipboard_read = true.
-            // The read is asynchronous, so the query is queued and answered
-            // when the text arrives. Otherwise respond with an empty payload
-            // at once (safe default).
+            // OSC 52 clipboard query the PTY thread found permitted: read the
+            // system clipboard. The read is asynchronous, so the query is
+            // queued and answered when the text arrives.
+            //
+            // The PTY thread forwards a query only while its capabilities
+            // allow the read, so the `else` branch is reached only when the
+            // config was changed after that and the new capabilities have not
+            // reached the PTY thread yet. It fails closed: the clipboard is not
+            // read, and the application, whose query the PTY thread did not
+            // answer, still gets its empty reply.
             WindowManipulation::QueryClipboard(sel) => {
                 if flags.allow_clipboard_read {
                     osc52_events.queries.push(Osc52Query::new(reply_tx, sel));
@@ -810,6 +817,13 @@ pub(super) fn handle_window_manipulation(
                         },
                     );
                 }
+            }
+
+            // OSC 52 clipboard query that policy denied. The PTY thread has
+            // already written the empty reply in stream order, so this only
+            // raises the "read blocked" toast and sends nothing.
+            WindowManipulation::ClipboardReadDenied => {
+                osc52_events.toasts.push(Osc52ToastEvent::ReadBlocked);
             }
 
             // Terminal bell: dispatch to the visual and/or audio paths based
@@ -1681,7 +1695,31 @@ mod window_manipulation_reply_tests {
     }
 
     #[test]
-    fn query_clipboard_denied_replies_with_empty_payload_and_toast_event() {
+    fn clipboard_read_denied_raises_the_toast_and_sends_no_reply() {
+        // The PTY thread has already written the empty reply in stream
+        // order; a second one from the GUI would be a duplicate OSC 52 answer.
+        let drained = drain_commands(vec![WindowManipulation::ClipboardReadDenied]);
+        assert!(
+            drained.replies.is_empty(),
+            "the GUI must not answer a denied query: {:?}",
+            drained.replies
+        );
+        assert!(
+            matches!(
+                drained.osc52_events.as_slice(),
+                [Osc52ToastEvent::ReadBlocked]
+            ),
+            "a denied read must still surface the blocked toast: {:?}",
+            drained.osc52_events
+        );
+        assert!(drained.osc52_queries.is_empty());
+    }
+
+    #[test]
+    fn a_forwarded_query_is_answered_empty_when_the_gui_config_no_longer_allows_it() {
+        // A query forwarded under the PTY thread's old capabilities, reaching
+        // the GUI after the config turned the read off: nothing is read, and
+        // the application still gets its one empty reply.
         let (replies, events) =
             run_commands(vec![WindowManipulation::QueryClipboard("c".to_owned())]);
         assert_eq!(
@@ -1787,6 +1825,7 @@ mod window_manipulation_reply_tests {
                 false,
             ),
             (WindowManipulation::QueryClipboard("c".to_owned()), false),
+            (WindowManipulation::ClipboardReadDenied, false),
             (WindowManipulation::Bell, false),
             (
                 WindowManipulation::Notification {

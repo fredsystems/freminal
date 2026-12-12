@@ -1266,6 +1266,28 @@ confirmed the premises):
   - the policy wiring, from the config to `HostCapabilities`.
 - **Schedule:** inside Task 160, after 160.9 is committed, as its own commit (ruling,
   2026-12-11).
+- **Done (2026-12-11).**
+  - `HostCapabilities` has a new `ClipboardRead { Denied, Allowed }` field.
+  - `handle_osc_clipboard_query` answers a denied query with the same `write_gui_reply`
+    serialiser that the GUI path uses. It pushes `ClipboardReadDenied`, and for that the
+    GUI raises the toast only.
+  - The GUI's `QueryClipboard` arm keeps a fail-closed empty reply for the moment between
+    a config change and the new capabilities reaching the PTY thread.
+  - No benchmark gate: only the OSC 52 arm of `handle_osc` changed, and no
+    `freminal-bench-table` group exercises it.
+
+#### 160.C7 — `cell_size_at_equals_the_cell_size_after_switching_to_that_size` is slow
+
+- **Where:** a test in `freminal/src/gui/font_manager.rs`.
+- **Impact:**
+  - This predates Task 160 and is unrelated to it.
+  - The test takes about 30 s alone in the debug profile. It timed out at 120 s once in
+    a full `cargo xtask test` run under load (160.C6's run), and passed when re-run.
+  - A test that fails on timing alone is a flaky test (`flaky-tests-are-bugs`).
+- **Fix:** find out why it is so slow, probably repeated full font loads, and make it fast
+  without loosening the timeout.
+- **Schedule:** Task 162, which owns the `FontManager` shaping caches and works in this
+  file, through the orchestrator.
 
 #### 160.C4 — Middle-click PRIMARY paste into egui text fields
 
