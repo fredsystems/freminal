@@ -12,7 +12,7 @@
 
 use freminal_common::config::{Config, NotificationRouting, NotificationsConfig};
 use freminal_common::host_capabilities::{
-    HostCapabilities, KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry,
+    ClipboardRead, HostCapabilities, KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry,
     Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport,
     Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
 };
@@ -42,6 +42,17 @@ pub(super) fn host_capabilities(config: &Config, daemon: LinuxDaemon) -> HostCap
     HostCapabilities {
         osc99: osc99_support(config, daemon),
         kitty_file_transmission: kitty_file_transmission(config),
+        clipboard_read: clipboard_read(config),
+    }
+}
+
+/// The clipboard-read facet of [`host_capabilities`]: [`ClipboardRead::Allowed`]
+/// only when `[security] allow_clipboard_read` is on.
+const fn clipboard_read(config: &Config) -> ClipboardRead {
+    if config.security.allow_clipboard_read {
+        ClipboardRead::Allowed
+    } else {
+        ClipboardRead::Denied
     }
 }
 
@@ -772,6 +783,63 @@ mod tests {
         assert_ne!(
             host_capabilities(&on, daemon),
             host_capabilities(&Config::default(), daemon)
+        );
+    }
+
+    #[test]
+    fn clipboard_read_is_denied_by_default() {
+        assert_eq!(
+            host_capabilities(&Config::default(), LinuxDaemon::assumed()).clipboard_read,
+            ClipboardRead::Denied
+        );
+    }
+
+    #[test]
+    fn clipboard_read_follows_the_security_toggle_both_ways() {
+        for daemon in all_daemons() {
+            let mut config = Config::default();
+            config.security.allow_clipboard_read = true;
+            assert_eq!(
+                host_capabilities(&config, daemon).clipboard_read,
+                ClipboardRead::Allowed,
+                "{daemon:?}"
+            );
+            config.security.allow_clipboard_read = false;
+            assert_eq!(
+                host_capabilities(&config, daemon).clipboard_read,
+                ClipboardRead::Denied,
+                "{daemon:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn clipboard_read_is_independent_of_the_notification_switches_and_file_transfer() {
+        for routing in ALL_ROUTINGS {
+            let mut config = config_with(routing);
+            config.security.allow_clipboard_read = true;
+            config.notifications.enabled = false;
+            let caps = host_capabilities(&config, LinuxDaemon::assumed());
+            assert_eq!(caps.osc99, Osc99Support::Unsupported);
+            assert_eq!(caps.clipboard_read, ClipboardRead::Allowed);
+            assert_eq!(caps.kitty_file_transmission, KittyFileTransmission::Refused);
+        }
+    }
+
+    #[test]
+    fn toggling_clipboard_read_is_a_host_capabilities_change() {
+        // The PTY thread decides a denied query from this value, so a config
+        // reload that flips the toggle must be re-sent to every pane.
+        let mut on = Config::default();
+        on.security.allow_clipboard_read = true;
+        let daemon = LinuxDaemon::assumed();
+        assert_eq!(
+            config_change(&Config::default(), &on, daemon).map(|caps| caps.clipboard_read),
+            Some(ClipboardRead::Allowed)
+        );
+        assert_eq!(
+            config_change(&on, &Config::default(), daemon).map(|caps| caps.clipboard_read),
+            Some(ClipboardRead::Denied)
         );
     }
 

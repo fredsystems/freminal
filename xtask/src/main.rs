@@ -15,6 +15,7 @@
 mod fuzz;
 mod terminfo;
 mod unicode_tables;
+mod wayland_test;
 
 use std::{fmt::Debug, fs, io, process::Output, vec};
 
@@ -162,6 +163,17 @@ enum Command {
     /// Run doc tests
     #[command(visible_alias = "td")]
     TestDocs,
+
+    /// Run the live Wayland clipboard test on a headless sway
+    ///
+    /// Needs `nix develop .#wayland-test` (sway, wtype, wl-clipboard). Starts
+    /// sway headless on a private runtime directory and socket, scrubs every
+    /// variable that could reach another session, runs
+    /// `freminal-windowing/tests/wayland_clipboard.rs` against it, and always
+    /// kills sway and removes the directory. Not part of `test`: that test
+    /// skips itself outside this command.
+    #[command(visible_alias = "tw")]
+    TestWayland,
 
     /// Run lib tests
     #[command(visible_alias = "tl")]
@@ -345,6 +357,7 @@ impl Command {
             Self::FixTypos => fix_typos(),
             Self::Test => test(),
             Self::TestDocs => test_docs(),
+            Self::TestWayland => wayland_test::test_wayland(),
             Self::TestLibs => test_libs(),
             Self::BenchCompile => bench_compile(),
             Self::Precommit => precommit(),

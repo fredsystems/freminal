@@ -501,6 +501,19 @@
                 pkgs.xvfb-run
               ];
 
+              # Live Wayland clipboard test: a headless sway compositor, a
+              # virtual keyboard to give the test window focus and input
+              # serials, and wl-clipboard as the other client that copies and
+              # pastes. sway is used rather than weston because it offers the
+              # PRIMARY selection and data-control, and checks selection
+              # serials, so the test covers what real compositors enforce.
+              # Linux-only, like the compositor itself.
+              waylandTestTools = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+                pkgs.sway
+                pkgs.wtype
+                pkgs.wl-clipboard
+              ];
+
               # GL/Wayland libraries for the dev shells' LD_LIBRARY_PATH.
               libPkgs = [
                 pkgs.libGL
@@ -622,6 +635,16 @@
               # shell, which would silently slow every unrelated check in `ci`
               # and cripple an interactively-run `freminal` from `default`.
               gl-pixel = mkFreminalShell glPixelTools glPixelEnv;
+
+              # Live Wayland clipboard test shell (`cargo xtask test-wayland`):
+              # the `gl-pixel` shell plus headless sway, wtype and wl-clipboard.
+              # It carries `glPixelEnv` for the same reason `gl-pixel` does: the
+              # test window draws through EGL on a compositor with no GPU, so
+              # llvmpipe must be selected. Like `gl-pixel`, it is never an
+              # interactive shell. The compositor's own variables (headless
+              # backend, software renderer) are set by the xtask for the sway
+              # process only, not here.
+              wayland-test = mkFreminalShell (glPixelTools ++ waylandTestTools) glPixelEnv;
 
               # Fuzzing shell: cargo-fuzz plus a pinned-date nightly
               # toolchain, and on Linux bubblewrap to sandbox fuzz runs.

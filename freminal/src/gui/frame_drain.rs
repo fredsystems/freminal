@@ -372,8 +372,10 @@ pub(super) struct WindowManipulationEvents {
     ///   a later display in the same list may name.
     pub(super) osc99_requests: Vec<Osc99Request>,
     /// OSC 52 clipboard events (remote write / blocked read) collected from
-    /// every pane this frame, routed to a toast after the drain loop.
-    pub(super) osc52_events: Vec<rendering::Osc52ToastEvent>,
+    /// every pane this frame, routed to a toast after the drain loop, and the
+    /// permitted clipboard queries still to be answered, which the caller
+    /// hands to the window's clipboard reads.
+    pub(super) osc52_events: rendering::Osc52Events,
 }
 
 /// The [`Osc99PaneState`] of `pane_id` within one tab, for the `o=` check.
@@ -469,7 +471,7 @@ pub(super) fn drain_window_manipulation_commands(
     let mut events = WindowManipulationEvents {
         osc_notifications: Vec::new(),
         osc99_requests: Vec::new(),
-        osc52_events: Vec::new(),
+        osc52_events: rendering::Osc52Events::default(),
     };
 
     for (idx, tab) in tabs.iter_mut().enumerate() {
@@ -1116,7 +1118,7 @@ mod tests {
         // must not spuriously populate any of the routed vectors.
         assert!(events.osc_notifications.is_empty());
         assert!(events.osc99_requests.is_empty());
-        assert!(events.osc52_events.is_empty());
+        assert!(events.osc52_events.toasts.is_empty());
     }
 
     fn title_effect(text: &str) -> ViewportEffect {

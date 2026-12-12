@@ -443,13 +443,11 @@ pub(super) struct PerWindowState {
     /// every frame while open, and resolved when the user confirms or cancels.
     pub(super) paste_dialog: super::paste_guard::PasteDialog,
 
-    /// The guard mode of a paste requested through the binding map
-    /// (`KeyAction::Paste` / `PasteUnsafe`, the Edit menu), set when the
-    /// request is made to the windowing layer. It applies to the paste of the
-    /// next frame and expires with that frame whether or not a paste arrives,
-    /// so it cannot change the guard of a later paste; a second request before
-    /// the first resolves replaces its mode.
-    pub(super) paste_request: super::view_state::PasteRequest,
+    /// The clipboard reads this window asked the windowing layer for and has
+    /// not been answered: OSC 52 queries, and pastes requested through the
+    /// binding map (`KeyAction::Paste` / `PasteUnsafe`, the Edit menu) with the
+    /// guard mode each was requested under.
+    pub(super) clipboard_reads: super::clipboard_reads::ClipboardReads,
 
     /// Broadcast-input confirmation dialog for this window.
     ///

@@ -11,7 +11,7 @@ use tracing::{debug, error, trace, warn};
 use super::panes::copy_request::SelectionAfterCopy;
 use super::panes::{Pane, PaneId, PaneInputGate, PaneLife};
 use super::tabs::{Tab, TabManager};
-use super::view_state::{PasteGuardMode, PasteRequest};
+use super::view_state::PasteGuardMode;
 use super::window::PerWindowState;
 
 /// What [`focus_pane_in_tabs`] did.
@@ -575,8 +575,8 @@ impl super::FreminalGui {
             return;
         }
         if let Some(mode) = paste_mode_requested_by(action) {
-            // The paste itself lands in a later frame, injected by the
-            // windowing layer, which schedules that frame.
+            // The paste itself lands when the clipboard read finishes, which
+            // schedules the frame that runs it.
             Self::request_paste(win, window_id, handle, mode);
             return;
         }
@@ -998,23 +998,29 @@ impl super::FreminalGui {
         win.follow_up.request();
     }
 
-    /// Ask the windowing layer for a paste into `window_id`, remembering how
-    /// strictly the guard treats it.
+    /// Ask the windowing layer to read the clipboard for a paste into
+    /// `window_id`'s active pane, remembering how strictly the guard treats it.
     ///
-    /// The windowing layer reads the clipboard (through whichever window has a
-    /// working one, which a Wayland child window does not) and injects one
-    /// `Event::Paste` into the window's next frame; `update()` then applies
-    /// [`PerWindowState::paste_request`] to the paste it drains in that frame to
-    /// decide whether the guard runs. The request expires with that frame. A
-    /// second request before the first resolves replaces its mode.
+    /// The read can finish frames later (another Wayland client has to send the
+    /// text), so the guard mode and the pane are kept with the read's token in
+    /// [`PerWindowState::clipboard_reads`] rather than against a frame. When the
+    /// read finishes, [`complete_clipboard_read`] stashes the text for that pane
+    /// with that mode and `update()` drains it. Each request is its own
+    /// record: a second request before the first finishes does not change the
+    /// first's mode, and a read that never finishes leaves nothing behind to
+    /// change the guard of a later paste.
+    ///
+    /// [`complete_clipboard_read`]: super::clipboard_reads::complete_clipboard_read
     pub(super) fn request_paste(
         win: &mut PerWindowState,
         window_id: super::WindowId,
         handle: &freminal_windowing::WindowHandle<'_>,
         mode: PasteGuardMode,
     ) {
-        win.paste_request = PasteRequest::Requested(mode);
-        handle.request_paste(window_id);
+        let token =
+            handle.request_clipboard_text(window_id, freminal_windowing::SelectionKind::Clipboard);
+        let pane = win.tabs.active_tab().active_pane;
+        win.clipboard_reads.track_paste(token, pane, mode);
     }
 
     /// Run the smart paste guard on an already-obtained `text` payload.
@@ -2136,7 +2142,7 @@ mod follow_up_tests {
         if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
             pane.view_state.pending_paste = Some(PendingPaste {
                 text: "ls".to_owned(),
-                origin_guard_mode: crate::gui::view_state::PasteGuardMode::Enforced,
+                guard_mode: crate::gui::view_state::PasteGuardMode::Enforced,
             });
         }
         let taken = win.take_pending_paste();

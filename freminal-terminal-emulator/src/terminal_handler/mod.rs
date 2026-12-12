@@ -2758,8 +2758,14 @@ mod tests {
     }
 
     #[test]
-    fn handle_osc_query_clipboard_pushes_window_command() {
+    fn handle_osc_query_clipboard_pushes_window_command_when_reads_are_allowed() {
+        use freminal_common::host_capabilities::ClipboardRead;
+
         let mut handler = TerminalHandler::new(80, 24);
+        handler.set_host_capabilities(HostCapabilities {
+            clipboard_read: ClipboardRead::Allowed,
+            ..HostCapabilities::default()
+        });
         handler.handle_osc(&AnsiOscType::QueryClipboard("c".to_string()));
         let cmds = handler.take_window_commands();
         assert_eq!(cmds.len(), 1);
@@ -2767,6 +2773,16 @@ mod tests {
             &cmds[0],
             WindowManipulation::QueryClipboard(sel) if sel == "c"
         ));
+    }
+
+    #[test]
+    fn handle_osc_query_clipboard_is_denied_by_default_and_the_gui_is_only_notified() {
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_osc(&AnsiOscType::QueryClipboard("c".to_string()));
+        assert_eq!(
+            handler.take_window_commands(),
+            vec![WindowManipulation::ClipboardReadDenied]
+        );
     }
 
     #[test]

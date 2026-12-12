@@ -1443,21 +1443,19 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         // than encoded as keys.
         let report: Vec<u8> = match event {
             Event::Paste(text) => {
-                // The windowing layer already read the clipboard (via the
-                // reliable egui-winit path) and injected this event. Stash the
-                // text for handling in `update()` with access to the config and
-                // confirm dialog. Do NOT re-read the clipboard via arboard here
-                // — that path is unreliable on Wayland and would discard this
-                // known-good text.
+                // The windowing layer already read the clipboard and injected
+                // this event. Stash the text for handling in `update()` with
+                // access to the config and confirm dialog; do not read the
+                // clipboard again here.
                 //
-                // A paste requested through the binding map carries its guard
-                // mode in the window's paste request, which `update()` takes.
-                // The mode recorded here is for a paste nothing requested: the
-                // Paste key, or macOS Cmd+V, where Alt held (Cmd+Alt+V) skips
-                // the guard.
+                // This is a paste the user made without the binding map: the
+                // Paste key, macOS Cmd+V, Shift+Insert on Windows, or the
+                // context menu. (A paste requested through the binding map is
+                // stashed with its own guard mode when its read finishes.)
+                // Alt held with Cmd (Cmd+Alt+V) skips the guard.
                 view_state.pending_paste = Some(PendingPaste {
                     text: text.clone(),
-                    origin_guard_mode: PasteGuardMode::for_unrecorded_paste(input.modifiers),
+                    guard_mode: PasteGuardMode::for_unrecorded_paste(input.modifiers),
                 });
                 continue;
             }

@@ -1260,10 +1260,10 @@ fn dispatch_context_menu_action(
         }
         ContextMenuAction::Copy => {}
         ContextMenuAction::Paste => {
-            // Ask the platform to inject an Event::Paste on the next frame.
-            // egui-winit reads the system clipboard internally and delivers
-            // the content as Event::Paste, which our existing handler in
+            // Ask the windowing layer to read the system clipboard and inject
+            // the content as an Event::Paste, which our existing handler in
             // input.rs already processes (including bracketed paste mode).
+            // The read can finish a few frames later.
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         }

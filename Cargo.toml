@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["freminal", "freminal-buffer", "freminal-common", "freminal-notify", "freminal-terminal-emulator", "freminal-windowing", "portable-pty", "xtask"]
-default-members = ["freminal", "freminal-buffer", "freminal-common", "freminal-notify", "freminal-terminal-emulator"]
+members = ["freminal", "freminal-buffer", "freminal-clipboard", "freminal-common", "freminal-notify", "freminal-terminal-emulator", "freminal-windowing", "portable-pty", "xtask"]
+default-members = ["freminal", "freminal-buffer", "freminal-clipboard", "freminal-common", "freminal-notify", "freminal-terminal-emulator"]
 # `fuzz/` is a standalone cargo-fuzz crate (nightly + sanitizers, its own
 # `[workspace]` and `Cargo.lock`); keep it out of this workspace.
 exclude = ["fuzz"]
@@ -52,10 +52,12 @@ egui = { version = "=0.38.0", default-features = false, features = ["default_fon
 egui_glow = { version = "=0.38.0", default-features = false }
 # egui-winit's default features are disabled only to stop it re-enabling
 # `winit/default` (which pulls `wayland-csd-adwaita` -> ab_glyph -> ttf-parser,
-# RUSTSEC-2026-0192); the list below is its default set minus `winit/default`. The version
-# pin is unchanged and the `EGUI_UPGRADE_ASSUMPTIONS.md` checklist still
-# governs any bump.
-egui-winit = { version = "=0.38.0", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
+# RUSTSEC-2026-0192); the list below is its default set minus `winit/default`
+# and minus `clipboard`. Without `clipboard` egui-winit's clipboard is an
+# in-memory stub, and `freminal-clipboard` owns copy, paste and PRIMARY on every
+# platform. The version pin is unchanged and the
+# `EGUI_UPGRADE_ASSUMPTIONS.md` checklist still governs any bump.
+egui-winit = { version = "=0.38.0", default-features = false, features = ["links", "wayland", "x11"] }
 filedescriptor = "0.8.3"
 flate2 = "1.1.11"
 # Direct dependency for the glyph cache's keyed hasher (`foldhash::fast::RandomState`).
@@ -110,6 +112,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 serial2 = "0.2.40"
 shared_library = "0.1.9"
 shell-words = "1.1.1"
+# Exact version winit 0.30 resolves (see the Wayland comment further down).
+smithay-client-toolkit = { version = "=0.19.2", default-features = false }
 smol = "2.0.2"
 swash = "0.2.10"
 sys-locale = "0.3.2"
@@ -134,6 +138,15 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "parking_lo
 # Unicode 18; bump it only together with the tables, once kitty's spec does.
 unicode-segmentation = "1.13.3"
 vergen = { version = "10.1.0", features = ["build", "cargo", "rustc", "si"] }
+# The three Wayland crates below, with `smithay-client-toolkit` above, are the
+# guest clipboard's connection layer. `client_system` is required for
+# `Backend::from_foreign_display`; `dlopen` makes the crate load libwayland the
+# way the application does once winit's `wayland-dlopen` is on, so it behaves
+# the same with or without winit in the build. `smithay-client-toolkit` is
+# pinned to the version winit resolves, so no second copy enters the graph.
+wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "unstable"] }
 winapi = "0.3.9"
 # default-features is off because winit's default `wayland-csd-adwaita` pulls
 # sctk-adwaita -> ab_glyph -> owned_ttf_parser -> ttf-parser (unmaintained,
@@ -146,11 +159,6 @@ winapi = "0.3.9"
 # off (see its entry above); re-enabling its defaults reintroduces ttf-parser.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-csd-adwaita-notitle", "wayland-dlopen", "x11"] }
 winreg = "0.56.0"
-# Direct dependency of `freminal-windowing` only for the Wayland data-control
-# probe (`wl_clipboard_rs::utils`); it is already in the graph through arboard's
-# `wayland-data-control`, which egui-winit 0.38 enables. Default features are
-# off, matching arboard's own dependency on it, so the feature set is unchanged.
-wl-clipboard-rs = { version = "0.9.5", default-features = false }
 # Direct dependency for the Linux/BSD notification service: one D-Bus
 # connection carries every Linux/BSD notification (OSC 99, OSC 9 / 777,
 # OSC 133 D and the Settings "Test Notification" button). It owns
@@ -197,11 +205,10 @@ cast_possible_wrap = "deny"
 # The duplicate versions are all transitive and not fixable by pinning our
 # direct dependencies (`cargo tree --workspace -d --target all -e normal,build`):
 #   - hashbrown 0.15 and foldhash 0.1 via arboard's `wayland-data-control`
-#     (wl-clipboard-rs -> petgraph), which egui-winit 0.38 enables;
+#     (wl-clipboard-rs -> petgraph), which `freminal-clipboard` enables;
 #   - the exact-pinned egui 0.38 / winit 0.30 windowing stack: objc2 0.5/0.6
 #     and its siblings (block2, objc2-app-kit, objc2-foundation, objc2-ui-kit),
-#     smithay-client-toolkit 0.19/0.20, calloop
-#     0.13/0.14 and calloop-wayland-source, rustix 0.38/1 with linux-raw-sys,
+#     rustix 0.38/1 with linux-raw-sys,
 #     windows-sys 0.52/0.59/0.61, bitflags 1 (core-graphics), redox_syscall
 #     0.4/0.5/0.9, jni-sys 0.3/0.4 (ndk), downcast-rs 1 (wayland-backend);
 #   - thiserror 1 via conv2 and calloop;

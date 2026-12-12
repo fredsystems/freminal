@@ -257,8 +257,9 @@ impl TerminalHandler {
                 selection,
                 base64_payload,
             } => self.write_osc_response(&format!(
-                "52;{};{base64_payload}",
-                sanitize_selection(selection)
+                "52;{};{}",
+                sanitize_selection(selection),
+                checked_clipboard_payload(base64_payload)
             )),
             GuiReply::Osc99Activation { id, button } => {
                 let id = osc99_reply_id(id.as_deref());
@@ -342,6 +343,32 @@ fn sanitize_selection(selection: &str) -> String {
         .chars()
         .filter(|c| "cpqs01234567".contains(*c))
         .collect()
+}
+
+/// The base64 payload of an OSC 52 reply, or the empty payload when it is not
+/// well-formed.
+///
+/// The payload is the only reply field that was not filtered, so a value that
+/// is not strict standard-alphabet base64 (`A-Za-z0-9+/`, `=` padding only at
+/// the end, length a multiple of four) could carry ESC, BEL or a C1 code point
+/// into the application's own input. Such a payload is replaced by the empty
+/// one, the same reply a denied or empty clipboard produces.
+///
+/// The payload is produced by the GUI from the user's own clipboard, so a
+/// failure here is an internal bug rather than hostile terminal output: it is
+/// logged at `warn`, carrying the length only and never the content.
+fn checked_clipboard_payload(payload: &str) -> &str {
+    // `decode_strict` is the shared strict validator; decoding transiently
+    // allocates, which is acceptable for a once-per-query reply.
+    if freminal_common::base64::decode_strict(payload.as_bytes()).is_ok() {
+        payload
+    } else {
+        tracing::warn!(
+            "OSC 52 reply payload ({} bytes) is not valid base64; replying with an empty payload",
+            payload.len()
+        );
+        ""
+    }
 }
 
 #[cfg(test)]
@@ -687,6 +714,65 @@ mod tests {
             base64_payload: "aGk=".to_string(),
         });
         assert_eq!(recv_bytes(&rx), b"\x9d52;c;aGk=\x9c".to_vec());
+    }
+
+    #[test]
+    fn clipboard_reply_valid_payloads_pass_through_byte_identical() {
+        for payload in ["", "aGk=", "YQ==", "YWJj", "a+b/Zm9v", "AAAA"] {
+            let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
+            handler.write_gui_reply(&GuiReply::Clipboard {
+                selection: "c".to_string(),
+                base64_payload: payload.to_string(),
+            });
+            assert_eq!(
+                recv_bytes(&rx),
+                format!("\x1b]52;c;{payload}\x1b\\").into_bytes(),
+                "payload {payload:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn clipboard_reply_malformed_payload_becomes_empty_in_both_framings() {
+        let malformed = [
+            "aGk=\u{1b}[6n",            // ESC
+            "aGk\u{7}",                 // BEL
+            "aGk\u{9b}",                // C1 CSI code point
+            "aGk\u{7f}",                // DEL
+            "aG k",                     // space
+            "aGk\n",                    // newline
+            "a-b_",                     // URL-safe alphabet
+            "aG=k",                     // interior padding
+            "====",                     // padding only
+            "aGk=aGk=",                 // padding then data
+            "Y===",                     // too much padding
+            "aGk",                      // length not a multiple of four
+            "aGkaG",                    // length not a multiple of four
+            "\u{e9}\u{e9}\u{e9}\u{e9}", // non-ASCII
+        ];
+        for payload in malformed {
+            let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
+            handler.write_gui_reply(&GuiReply::Clipboard {
+                selection: "c".to_string(),
+                base64_payload: payload.to_string(),
+            });
+            assert_eq!(
+                recv_bytes(&rx),
+                b"\x1b]52;c;\x1b\\".to_vec(),
+                "7-bit, payload {payload:?}"
+            );
+
+            let (handler, rx) = handler_with_rx(S8c1t::EightBit);
+            handler.write_gui_reply(&GuiReply::Clipboard {
+                selection: "c".to_string(),
+                base64_payload: payload.to_string(),
+            });
+            assert_eq!(
+                recv_bytes(&rx),
+                b"\x9d52;c;\x9c".to_vec(),
+                "8-bit, payload {payload:?}"
+            );
+        }
     }
 
     #[test]
