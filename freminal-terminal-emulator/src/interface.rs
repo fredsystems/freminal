@@ -579,15 +579,15 @@ impl TerminalEmulator {
     ///
     /// A width-changing resize renumbers every row, and a resize that drops
     /// blank rows from the bottom re-issues their numbers, so a request formed
-    /// before one names different text afterwards. A corner on a dropped row
-    /// is gone, and the result is then the empty string. When `reflow` is current this is
-    /// [`Self::extract_selection_text`]. When later reflows are still in the
-    /// log, both corners are carried through each of them in order, and the
-    /// text between the translated corners is extracted. A corner past the
+    /// before one names different text afterwards. When `reflow` is current
+    /// this is [`Self::extract_selection_text`]. When later reflows are still
+    /// in the log, both corners are carried through each of them in order, and
+    /// the text between the translated corners is extracted. A corner past the
     /// last row (Select All in a terminal younger than its window is tall)
     /// stays past the last row and extracts as it did before. If a corner's
-    /// row was evicted before a reflow, or the log no longer reaches back to `reflow` (so the
-    /// request no longer names known text), the result is the empty string.
+    /// row was evicted, or dropped as blank, before a later entry, or the log
+    /// no longer reaches back to `reflow` (so the request no longer names
+    /// known text), the result is the empty string.
     #[must_use]
     pub fn extract_selection_text_since(
         &self,

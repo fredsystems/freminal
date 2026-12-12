@@ -251,14 +251,14 @@ impl RemapStage {
     }
 }
 
-/// Where a cell reference lands after a reflow. See [`ReflowRemap::follow_cell`].
+/// Where a cell reference lands after a resize. See [`ReflowRemap::follow_cell`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MappedCell {
-    /// The cell's row and column after the reflow. The column is not clamped
+    /// The cell's row and column after the resize. The column is not clamped
     /// to the new width.
     At(RowNumber, usize),
-    /// The cell's row was evicted before the reflow, so its text no longer
-    /// exists.
+    /// The cell's row was evicted, or dropped from the bottom of the screen
+    /// as blank, before the resize, so its text no longer exists.
     Gone,
 }
 

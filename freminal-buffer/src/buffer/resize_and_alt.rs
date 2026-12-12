@@ -910,11 +910,12 @@ impl Buffer {
                 //
                 // The fix: reclaim any trailing blank screen-padding rows below
                 // the live cursor, then append nothing.  Rows below the cursor
-                // in the primary buffer are always unwritten screen padding —
-                // the cursor is the furthest-written point at the live bottom,
-                // and all real content/scrollback lies at or above it.  Such
-                // padding rows are pristine `ScrollFill` placeholders (created
-                // by `Row::new`); reclaiming them down to the cursor row pins the
+                // in the primary buffer are screen padding unless something
+                // shows on them — the cursor is the furthest-written point at
+                // the live bottom, and all real content/scrollback lies at or
+                // above it.  A padding row is blank by content (see
+                // `row_is_blank_by_content`) and carries no image placement;
+                // reclaiming such rows down to the cursor row pins the
                 // live cursor to the bottom of the (now taller) window while the
                 // window reveals real scrollback above.  When there is no
                 // scrollback the window simply shows the available content with
@@ -922,6 +923,12 @@ impl Buffer {
                 // through the normal `handle_lf` row-push path.  Because we
                 // never append below the cursor, a grow/shrink cycle can never
                 // accumulate a blank tail.
+                //
+                // `set_size` has already dropped the blank rows below the
+                // cursor, so this normally finds nothing. It finds rows only
+                // when a reflow has just made them; it then records a second
+                // cut stage after the reflow's, and the chain translates in
+                // order.
                 let dropped = self.reclaim_trailing_blank_padding();
                 scroll_offset = scroll_offset.saturating_sub(dropped);
             }
@@ -977,8 +984,8 @@ impl Buffer {
             } else {
                 // Primary buffer: the rows stay and the extra ones at the top
                 // become scrollback, because `visible_window_start(0)` anchors
-                // the window to the bottom of the buffer. The never-written
-                // rows below the cursor were already dropped by `set_size`, so
+                // the window to the bottom of the buffer. The blank rows
+                // below the cursor were already dropped by `set_size`, so
                 // a screen with blank space under the cursor keeps its top
                 // lines in view.
                 //
@@ -1068,10 +1075,10 @@ impl Buffer {
         popped
     }
 
-    /// Drop the never-written rows below the cursor ahead of a primary-screen
-    /// resize, and return how many went (none on the alternate screen).
+    /// Drop the blank rows below the cursor ahead of a primary-screen resize,
+    /// and return how many went (none on the alternate screen).
     ///
-    /// They hold no text, so there is nothing to reflow or to push into
+    /// They show nothing (see `row_is_blank_by_content`), so there is nothing to reflow or to push into
     /// scrollback for them: a shrink then keeps the top lines in view instead
     /// of scrolling them away to make room for blank space. Doing it before
     /// the reflow also keeps these rows out of the reflow's row translation,

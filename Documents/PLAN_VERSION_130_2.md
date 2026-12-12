@@ -2611,8 +2611,10 @@ primary screen only:
 
 1. Reclaim the pristine blank padding rows below the cursor. This is the existing
    `reclaim_trailing_blank_padding` (`ScrollFill` rows with no cells, never the cursor's
-   row, with its `prune_marks_from`). It is what kitty, WezTerm and Ghostty do, and it means
-   a shell prompt with blank screen below it never leaves the screen.
+   row, with its `prune_marks_from`). It means a shell prompt with blank screen below it
+   never leaves the screen. (Correction from the final review: only WezTerm drops every
+   blank row below the cursor on any resize. kitty keeps the screen top-anchored, and
+   Ghostty trims only as many blank rows as a row shrink needs; see 168.C5.)
 2. If the cursor's row is still above `visible_window_start(0)`, move the cursor to the
    window's top row and keep its column (clamped). This is family B as kitty and WezTerm do
    it. The saved cursor keeps its own existing pin/settle path.
@@ -2674,8 +2676,9 @@ Task 165's harness lands, so the unit tests are the reliable failing tests.
   `fuzz/regressions/terminal_state/` (the reproducer).
 - **What:** a unit test in `freminal-buffer` that narrows a buffer with the cursor near the
   top of the primary screen and asserts that the cursor's row is inside the visible screen
-  and that the next write lands there. It must fail on the current code. Then the fix, the
-  same clamp the height-change paths use, applied after the width reflow.
+  and that the next write lands there. It must fail on the current code. Then the fix,
+  the rule in the maintainer ruling above (this replaces the original "same clamp the
+  height-change paths use", which did not exist).
 - **Tests:** the new unit test; the reproducer under `fuzz/regressions/terminal_state/`;
   `nix develop .#fuzz --command cargo xtask fuzz-replay`; a sandboxed 120–300 s
   `terminal_state` run; the existing reflow and resize tests (Tasks 113, 120 and 159) stay
@@ -2795,6 +2798,22 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `168.C
   - **R6:** tests tightened.
   - **R4:** became 168.C4.
   - **R7:** no change; 168.C2 and 168.C3 are accurate.
+- **Final pass (2026-12-12), over the whole branch (`6485630c..f20a9300`):** no defect in
+  the cut stage. The nextest run of the buffer and emulator crates passed (6352/6352), and
+  clippy was clean.
+  - **R1:** became 168.C5 (maintainer decision).
+  - **R2:** became 168.C6.
+  - **R3:** became 168.C7.
+  - **R4, stale docs:** fixed.
+  - **R5, overclaiming placement doc:** fixed.
+  - **R6:** the second cut a grow-branch reclaim can record is now documented.
+  - **R7, plan text:** fixed here.
+  - **R8, wrapping:** fixed.
+
+### 168.5 — Capped drop, saved cursor, parked block ends (168.C5–C7)
+
+Blocked on the maintainer's 168.C5 decision. All three fixes touch the resize path and
+share one gate.
 
 ### Task 168 cleanup entries
 
@@ -2814,8 +2833,10 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `168.C
   - **Verification:** tests for a height shrink and a height grow (each must fail before
     the fix), and one showing a placement on the cursor's row or above survives.
   - **Scheduling:** 168.1, same change (scope widened to `images.rs`).
-  - **Done:** in 168.1. `Buffer::drop_placements_from_origin` runs when rows are popped,
-    with five tests.
+  - **Done:** in 168.1, where `Buffer::drop_placements_from_origin` ran when rows were
+    popped, with five tests. Superseded in 168.3 (168.C4): a row carrying a placement is
+    never dropped, so the helper became unreachable and was removed, and the tests now
+    check that the placement's row survives.
 - **168.C2 — rows cleared by ED do not count as blank, so `clear` then shrink leaves the
   prompt in scrollback.**
   - **Surface:** `reclaim_trailing_blank_padding` drops only pristine rows (`ScrollFill`
@@ -2852,6 +2873,8 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `168.C
   - **Verification:** a GUI-side test that an anchor on a reclaimed row is dropped, not
     re-attached.
   - **Scheduling:** 168.4 of this task, after the 168.1 gate.
+  - **Done:** in 168.4 (`f20a9300`). Dropped rows are recorded as an O(1) cut stage in the
+    reflow log.
 - **168.C4 — the reclaim deletes an image placed deliberately on a blank row below the
   cursor.**
   - **Surface:** 168.C1's fix removes placements whose origin is a popped row. A
@@ -2867,3 +2890,49 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `168.C
   - **Verification:** a test that a placement below the cursor survives a resize (if that
     option is taken).
   - **Scheduling:** 168.3, together with 168.C2, after the maintainer rules.
+  - **Done:** in 168.3 (`7e5e7a5a`), per the ruling that a row carrying a placement is never
+    blank.
+- **168.C5 — a resize after `clear` (Ctrl-L) pulls the cleared history back into view.**
+  - **Surface:** `drop_blank_rows_below_cursor` (`resize_and_alt.rs`), now blank by content
+    (168.C2). After ED 2 with the cursor on the top row, every row under the prompt is
+    blank. Any resize, even a width-only grow, drops them all, and the bottom-anchored
+    window then shows the history above the prompt.
+  - **Impact:** the user cleared the screen and a resize brings old output back, with the
+    prompt at the bottom. The final review reproduced it: 20 lines of history, ED 2, a
+    prompt, then 10→12 columns gives a screen of `out10…out14, prompt`. kitty keeps the
+    prompt on the top row, and Ghostty trims only as many rows as a row shrink needs. Only
+    WezTerm behaves like freminal now does.
+  - **Fix:** a maintainer decision is needed on what the drop is limited to. Option (a), as
+    Ghostty does it: drop at most as many blank rows as the resize needs (the height
+    reduction, or the rows a narrowing adds), and none on a width-only grow. Option (b):
+    record that freminal follows WezTerm.
+  - **Approach once decided:** (a) moves the limit into `drop_blank_rows_below_cursor`; the
+    rows a narrowing adds are only known after the reflow, which interacts with the
+    drop-first order. Tests with history present.
+  - **Verification:** a test with history, then `clear`, then a width-only grow, a narrowing
+    and a shrink; resize benchmarks gate it.
+  - **Scheduling:** 168.5 of this task, after the maintainer rules (reported 2026-12-12).
+- **168.C6 — a saved cursor on a dropped row restores onto history.**
+  - **Surface:** `drop_blank_rows_below_cursor` clears the DECSC pin of a slot on a dropped
+    row, so the slot keeps its screen y. The window has moved up by the dropped rows,
+    though, so that y now names a history row.
+  - **Impact:** found by the final review. DECSC on a blank row below the prompt, any
+    resize that drops rows, then DECRC: the cursor lands on old output above the prompt.
+    The existing test only covers a window starting at row 0.
+  - **Approach:** keep the slot's distance below the end (past-the-end semantics, as
+    `CutStage::follow_cell` does), then clamp. It depends on 168.C5's outcome: with option
+    (a) fewer rows drop, but the case remains.
+  - **Verification:** a probe-derived test with history present; resize benchmarks gate it.
+  - **Scheduling:** 168.5, with 168.C5.
+- **168.C7 — a command block's end row is clamped on the live screen but cleared on the
+  parked one.**
+  - **Surface:** on the live screen `prune_marks_from` clamps an `end_row` on a dropped row.
+    With the alternate screen up, the parked primary's cut goes through
+    `record_reflow_remap`, where `map_end` returns `None` and `end_row` is cleared.
+  - **Impact:** a finished block shows as having no extent after a resize made while the
+    alternate screen was up: not foldable, and its gutter runs to the running extent.
+  - **Approach:** run `prune_marks_from` with the parked store's next row number before
+    applying its remap on the parked path. Cost is O(marks), and it lives in `set_size`.
+  - **Verification:** a test with the alternate screen up and a finished block ending on a
+    dropped row.
+  - **Scheduling:** 168.5, with 168.C5 (same gate).

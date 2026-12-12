@@ -398,9 +398,11 @@ pub struct Buffer {
     /// can never alias a row of a later one).
     pub(in crate::buffer) next_alt_base: RowNumber,
 
-    /// Row translation produced by width-changing reflows since the last
+    /// Row translation produced by reflows, and by drops of blank rows from
+    /// the bottom of the primary screen, since the last
     /// [`Buffer::take_reflow_remap`], for consumers that keep row numbers
-    /// outside the buffer (the emulator's kitty placement table).
+    /// outside the buffer (the emulator's reflow log, and through it the GUI's
+    /// anchors).
     pub(in crate::buffer) pending_reflow_remap: Option<ReflowRemap>,
 
     /// Saved cursor for DECSC / DECRC (ESC 7 / ESC 8).

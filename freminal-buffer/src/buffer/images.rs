@@ -1004,10 +1004,12 @@ impl Buffer {
     ///
     /// A placement touches its origin row and every row its extent covers
     /// ([`resolved_touched_rows`]); one the clip covers entirely still touches
-    /// its origin row. Placements relative to a virtual placement have no
-    /// position of their own, and the placeholder cells that show them make
-    /// their rows non-blank anyway, so they do not count. With no placement
-    /// this costs nothing.
+    /// its origin row. Placements relative to a virtual placement are not
+    /// counted: they have no position of their own, and resolve from their
+    /// parent, which is found through placeholder cells. Such a child with a
+    /// positive vertical offset can sit on rows below its parent that hold no
+    /// cells, and those rows can be dropped. With no placement this costs
+    /// nothing.
     pub(in crate::buffer) fn last_row_touched_by_a_placement(&self) -> Option<RowNumber> {
         if self.placements.is_empty() {
             return None;
