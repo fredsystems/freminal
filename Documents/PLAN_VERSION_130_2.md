@@ -2072,6 +2072,16 @@ is correct here: this is not a case for bounding.
   benchmark gate: no damage or render-loop path changes.
 - **Manual check (166.3):** Apply in Settings with the pointer kept outside the main
   window. The grid stays drawn. Also test with a shader configured and then removed.
+- **Done (2026-12-11, `fd4dfe19`).** The commit adds `WindowPostRenderer::prepare_for_pane_draws`
+  and `request_shader_clear`, with eight recording-GL tests and two `apply_config_state`
+  tests.
+  - A temporary revert to the old logic fails four of them, including both pending-clear
+    tests.
+  - **No pixel-harness test.** `pixel_harness.rs` drives only `HeadlessRenderer` into the
+    offscreen default framebuffer. It has no `WindowPostRenderer`, no egui painter and no
+    pane paint callback, and the choice of render target lives inside that callback
+    (`widget.rs`). A capture would have to re-implement that choice by hand.
+  - No benchmark gate: no `freminal-bench-table` row covers these paths.
 
 ### 166.3 — Manual check (maintainer)
 
