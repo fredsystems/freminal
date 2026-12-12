@@ -1316,7 +1316,16 @@ becomes a `162.CN` entry.
   (about 40 production lines at most, no new invariant). It is implemented with
   `hashbrown::HashTable<RunEntry>`, where each entry stores its hash. That is +12/−17
   production lines, and `hashbrown` 0.17.2 is now a direct dependency at the version
-  already resolved. It is held for the next quiet-slot gate.
+  already resolved.
+- **Done (2026-12-11).** The gate passed.
+  - **Setup:** quiet slot 5; battery, power-saver; base `66ff7089`; logs are in
+    `/tmp/opencode/quiet-slot-5/`, the `G162*` files.
+  - **`shaping_full_redraw`:** w124x31 `ligatures_on` 0.97 ms (−5.3/−5.2%), `ligatures_off`
+    −5.5/−4.2%, `ligatures_on_cold` −3.9/−1.1%; w200x50 `ligatures_on` 1.83 ms
+    (−6.7/−20.4%), `ligatures_off` −9.0/−7.0%.
+  - **Other rows:** no row was over 5% on both passes. `shape_visible/ligatures_on` was
+    +2.4/+9.1%, `identical_redraw_hash_only` +6.2/+4.8%, and `partial_dirty` was noisy,
+    over 5% on one pass only.
 
 ---
 

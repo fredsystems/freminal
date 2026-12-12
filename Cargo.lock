@@ -1531,6 +1531,7 @@ dependencies = [
  "freminal-windowing",
  "glow",
  "harfrust",
+ "hashbrown 0.17.2",
  "image",
  "libc",
  "nix",

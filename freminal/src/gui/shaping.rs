@@ -222,11 +222,14 @@ struct RunKey<'a> {
 ///
 /// The identity is owned because a `TextRun`'s text does not outlive the
 /// `shape_visible` call that built it, while entries must survive across
-/// calls. It exists to be compared, not hashed: a lookup finds a bucket by
+/// calls. It exists to be compared, not hashed: a lookup finds candidates by
 /// hash and then requires structural equality ([`Self::matches`]), so a hash
 /// collision can never be mistaken for a real match.
 #[derive(Debug)]
 struct RunEntry {
+    /// [`RunCache::hash_key`] of this entry's identity. Stored so the table
+    /// can rehash on growth without recomputing it from the owned identity.
+    hash: u64,
     face_id: FaceId,
     ligatures: LigatureShaping,
     text: String,
@@ -243,10 +246,11 @@ impl RunEntry {
     }
 }
 
-/// One generation: entries bucketed by the 64-bit hash of their identity.
-/// Almost every bucket holds a single entry; more than one means a hash
-/// collision.
-type RunGeneration = foldhash::HashMap<u64, Vec<RunEntry>>;
+/// One generation: entries indexed by the 64-bit hash of their identity, each
+/// entry carrying that hash itself. Entries are stored in the table directly,
+/// so a cached run costs no allocation beyond its own identity; entries whose
+/// hashes collide sit side by side and are told apart by [`RunEntry::matches`].
+type RunGeneration = hashbrown::HashTable<RunEntry>;
 
 /// Two-generation, content-addressed cache of [`GlyphTemplate`]s, owned by
 /// [`ShapingCache`].
@@ -300,34 +304,28 @@ impl RunCache {
     /// entry is moved (not copied) into the current generation so it
     /// survives the *next* rotation too.
     fn get(&mut self, hash: u64, key: &RunKey<'_>) -> Option<GlyphTemplate> {
-        if let Some(entry) = self
-            .current
-            .get(&hash)
-            .and_then(|bucket| bucket.iter().find(|entry| entry.matches(key)))
-        {
+        let is_match = |entry: &RunEntry| entry.hash == hash && entry.matches(key);
+        if let Some(entry) = self.current.find(hash, is_match) {
             return Some(Arc::clone(&entry.template));
         }
-        let bucket = self.previous.get_mut(&hash)?;
-        let index = bucket.iter().position(|entry| entry.matches(key))?;
-        let entry = bucket.swap_remove(index);
-        if bucket.is_empty() {
-            self.previous.remove(&hash);
-        }
+        let (entry, _vacant) = self.previous.find_entry(hash, is_match).ok()?.remove();
         let template = Arc::clone(&entry.template);
-        self.current.entry(hash).or_default().push(entry);
+        self.current.insert_unique(hash, entry, |entry| entry.hash);
         Some(template)
     }
 
     /// Cache `template` for `key` in the current generation. The caller has
     /// just seen [`Self::get`] return `None` for the same `hash` and `key`.
     fn insert(&mut self, hash: u64, key: &RunKey<'_>, template: GlyphTemplate) {
-        self.current.entry(hash).or_default().push(RunEntry {
+        let entry = RunEntry {
+            hash,
             face_id: key.face_id,
             ligatures: key.ligatures,
             text: key.text.to_owned(),
             char_widths: key.char_widths.to_vec(),
             template,
-        });
+        };
+        self.current.insert_unique(hash, entry, |entry| entry.hash);
     }
 }
 
@@ -2506,7 +2504,7 @@ mod tests {
     }
 
     /// Two different runs stored under one explicit hash value must stay
-    /// separate: the bucket is searched by structural equality, in both
+    /// separate: candidates are matched by structural equality, in both
     /// generations and across a promotion.
     #[test]
     fn run_cache_hash_collision_keeps_entries_separate() {
@@ -2530,11 +2528,11 @@ mod tests {
         cache.rotate();
         let promoted_b = cache.get(7, &key_b).expect("b is promoted");
         assert!(Arc::ptr_eq(&promoted_b, &template_b));
-        assert_eq!(cache.current[&7].len(), 1);
+        assert_eq!(cache.current.len(), 1);
         let still_a = cache.get(7, &key_a).expect("a is still previous");
         assert!(Arc::ptr_eq(&still_a, &template_a));
         assert!(cache.previous.is_empty(), "promotion moves, not copies");
-        assert_eq!(cache.current[&7].len(), 2);
+        assert_eq!(cache.current.len(), 2);
     }
 
     // -- Ligature-breaking conditions --
