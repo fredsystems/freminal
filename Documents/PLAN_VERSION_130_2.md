@@ -2190,6 +2190,8 @@ not need the new tools, so work continues meanwhile.
   the resize point.
 - **Verification:** the standard verification, plus `--time 120`.
 
+- **Done (2026-12-11).** `handle_resize_event` runs at chunk `len/2` with the header bytes swapped and a 10x20 cell. There are three seeds. In a 120 s run, `cov` went from 17,347 to 17,792 and exec/s from 74 to 29 (reflow cost; 165.5i addresses throughput).
+
 #### 165.5h — `terminal_state`: idle-tick compaction, compression, scrolled snapshots
 
 - **Scope:** as 165.5f.

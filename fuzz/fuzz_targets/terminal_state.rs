@@ -19,6 +19,15 @@
 //! Columns are clamped to `1..=300` and rows to `1..=120`, with an 8x16 pixel
 //! cell. Inputs shorter than three bytes are ignored.
 //!
+//! The terminal is resized once, mid-stream, so reflow, placement rescaling,
+//! eviction and the translation of saved cursors and anchors run on populated
+//! content. The resize happens just before the chunk at index
+//! `chunks.len() / 2` is fed. The new grid swaps the two header bytes (the row
+//! seed gives the columns and the column seed gives the rows, each clamped as
+//! above) and the cell becomes 10x20 pixels, so the resize always changes the
+//! cell size even when the swapped grid equals the first one. It goes through
+//! `handle_resize_event`, the call the PTY thread makes for a GUI resize.
+//!
 //! After every chunk the reply channel (DA, CPR, ...) and the pending window
 //! command queue are drained, so they cannot grow without bound across a long
 //! input.
@@ -41,9 +50,21 @@ use freminal_fuzz::split_chunks;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use libfuzzer_sys::fuzz_target;
 
-/// Cell size used for every run, in pixels.
+/// Cell size before the resize, in pixels.
 const CELL_WIDTH_PX: usize = 8;
 const CELL_HEIGHT_PX: usize = 16;
+
+/// Cell size after the resize, in pixels.
+const RESIZED_CELL_WIDTH_PX: usize = 10;
+const RESIZED_CELL_HEIGHT_PX: usize = 20;
+
+/// The grid size, in cells, a pair of header bytes selects.
+fn grid_size(cols_byte: u8, rows_byte: u8) -> (usize, usize) {
+    (
+        1 + usize::from(cols_byte) % 300,
+        1 + usize::from(rows_byte) % 120,
+    )
+}
 
 /// Build a snapshot after every this-many chunks (and always after the last).
 const SNAPSHOT_EVERY: usize = 4;
@@ -69,8 +90,8 @@ fuzz_target!(|data: &[u8]| {
     let [cols_byte, rows_byte, seed, stream @ ..] = data else {
         return;
     };
-    let cols = 1 + usize::from(*cols_byte) % 300;
-    let rows = 1 + usize::from(*rows_byte) % 120;
+    let (cols, rows) = grid_size(*cols_byte, *rows_byte);
+    let (resized_cols, resized_rows) = grid_size(*rows_byte, *cols_byte);
 
     let (mut emulator, write_rx) = TerminalEmulator::new_headless(None);
     emulator
@@ -86,7 +107,16 @@ fuzz_target!(|data: &[u8]| {
 
     let chunks = split_chunks(*seed, 4, stream);
     let last = chunks.len().saturating_sub(1);
+    let resize_at = chunks.len() / 2;
     for (index, chunk) in chunks.into_iter().enumerate() {
+        if index == resize_at {
+            emulator.handle_resize_event(
+                resized_cols,
+                resized_rows,
+                RESIZED_CELL_WIDTH_PX,
+                RESIZED_CELL_HEIGHT_PX,
+            );
+        }
         emulator.handle_incoming_data(chunk);
 
         emulator.internal.window_commands.clear();
