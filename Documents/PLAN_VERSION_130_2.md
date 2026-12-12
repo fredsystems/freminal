@@ -5177,6 +5177,19 @@ workflows, so one pass covers every file.
 - **Verification:** `actionlint` (if in the dev shell; otherwise the pre-commit hooks), the
   pre-commit hooks, and a list in the plan of every pin with its SHA and tag.
 
+### 169.3 — README CI badge reflects the merge queue
+
+- **Why:** the badge (`ci.yml/badge.svg`, no filter) shows the latest `ci.yml` run on
+  `main`. `ci.yml` triggers only on `pull_request` and `merge_group`, and the merge queue
+  runs on `gh-readonly-queue/main/pr-…` branches, so the last run recorded on `main` is a
+  failed `push` run from 2026-04-15 (run 24477467928), from before the push trigger was
+  removed. The badge has shown "failing" ever since (checked 2026-12-12: no filter and
+  `?branch=main` give failing; `?event=merge_group` gives passing).
+- **What (maintainer decision, 2026-12-12):** point the badge at `?event=merge_group`
+  (image and link), so it reflects the gate that protects `main`. No `push` trigger is
+  added.
+- **Verification:** the badge URL returns "passing"; markdown lint.
+
 ### 169.2 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `169.CN` entry.
