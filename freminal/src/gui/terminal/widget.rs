@@ -3383,9 +3383,10 @@ impl FreminalTerminalWidget {
     ///
     /// Returns `(left_mouse_button_pressed, middle_click_paste, copy_notice,
     /// deferred_actions)`. `middle_click_paste` is
-    /// [`MiddleClickPasteRequest::Requested`] iff a middle press inside this
+    /// `MiddleClickPasteRequest::Requested` iff a middle press inside this
     /// pane's terminal rect asked for the PRIMARY selection to be pasted (the
-    /// caller focuses the pane if needed and starts the read). `copy_notice` is `CopyNotice::Copied` iff a link was copied to the
+    /// caller focuses the pane if needed and starts the read). `copy_notice`
+    /// is `CopyNotice::Copied` iff a link was copied to the
     /// system clipboard from the context menu this frame, and `CopyNotice::None`
     /// otherwise. Selection copies are asynchronous and are completed (and
     /// their toasts raised) by the window's per-frame poll of every pane,
