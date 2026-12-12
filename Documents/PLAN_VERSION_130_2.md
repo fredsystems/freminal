@@ -2345,7 +2345,7 @@ not need the new tools, so work continues meanwhile.
 - **Done (2026-12-12).**
   - **Target:** `string_caps` expands a short spec (10 introducers, 4 terminators, a length that spreads to or straddles each cap) in 64 KiB pieces. It asserts the APC, DCS and CSI accumulation caps, and the title and OSC 52 limits, and that the parser is back in ground after a terminator.
   - **Runs:** 20 seeds; 2 min in the plan (1 each taken from `osc99_parse` and `base64`); `-max_len` 128. A 120 s run found nothing (about 3 exec/s).
-  - **The two 64 MiB caps (DCS, OSC 1337) are fed at most 1 MiB.** A 64 MiB feed takes 33–95 s in the instrumented build, over the 25 s timeout. Their boundaries stay covered by the unit tests. The task lead took this option instead of a fuzz-only production hook, which is outside lane E.
+  - **The two 64 MiB caps (DCS, OSC 1337) are fed at most 1 MiB.** A 64 MiB feed takes 33–95 s in the instrumented build, over the 25 s timeout. Their boundaries stay covered by the unit tests. The orchestrator accepted this on 2026-12-12: no fuzz-only production hook.
   - **Finding:** 165.C5.
 
 - **165.C5 — ESC-dense string bodies parse superlinearly.**
@@ -2355,7 +2355,7 @@ not need the new tools, so work continues meanwhile.
   - **Impact:** possibly quadratic work driven by output (`freminal-trust-boundary`: a loop on stream input must make progress). Not yet measured on a release build.
   - **Scope of fix:** the ANSI parser in `freminal-terminal-emulator`, outside lane E.
   - **Approach:** profile the ESC path, find the superlinear step, and make it linear. Add a unit or bench check that 1 MiB of `ESC ESC` blocks parses in linear time, and commit the reproducer under `fuzz/regressions/string_caps/` with the fix.
-  - **Scheduling:** reported to the orchestrator for routing (R11).
+  - **Scheduling:** routed to **Task 171** (lane I), 2026-12-12.
 
 #### 165.5n — `layout_toml` round trip
 
