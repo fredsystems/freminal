@@ -2317,6 +2317,12 @@ not need the new tools, so work continues meanwhile.
 - **Verification:** the standard verification, plus 60 s each on the five newly mapped
   targets.
 
+- **Done (2026-12-12).**
+  - **Dictionaries:** five new ones (kitty graphics, OSC 99, sixel, config, layout), each mapped to its target, plus the missing `ansi.dict` tokens.
+  - **`sixel.dict`:** huge raster and repeat tokens are left out, because they halved exec/s in a 60 s A/B.
+  - **Seeds:** 9 for `kitty_graphics_parse` and 7 for `terminal_state` (PNG, zlib, `CSI = u`, `rgbi:`, OSC 9/777/1338/66/110–119, `File=`, newer modes).
+  - **Runs:** the 60 s runs of the five mapped targets found nothing. The 120 s `terminal_state` run found only 165.C3.
+
 #### 165.5m — New target `string_caps`
 
 - **Scope:** as 165.5k, for `string_caps`. Also the per-target `-max_len` table in

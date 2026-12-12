@@ -98,8 +98,13 @@ fuzz/
   to rediscover `ESC [ ? 1 0 4 9 h` byte by byte. `xtask` passes
   `-dict=<repo>/fuzz/dict/<file>` to every `fuzz` and `fuzz-smoke` run (and so
   to the nightly job) for the targets that have one. `ansi_parser` and
-  `terminal_state` share `ansi.dict`; the mapping is `dictionary_for_target` in
-  `xtask/src/fuzz/dictionary.rs`. Replay and corpus merge do not use it. The
+  `terminal_state` share `ansi.dict`. `kitty_graphics_parse` uses
+  `kitty_graphics.dict`, `osc99_parse` `osc99.dict`, `sixel_parse` `sixel.dict`,
+  `config_toml` `config_toml.dict` and `layout_toml` `layout_toml.dict`: their
+  own keys and values, taken from the kitty protocol specs,
+  `config_example.toml` and `Documents/LAYOUT_FORMAT.md`. The mapping is
+  `dictionary_file_name` in `xtask/src/fuzz/dictionary.rs`. Replay and corpus
+  merge do not use them. The
   repository is bound read-only at its real path inside the sandbox, so the
   file is visible there. A target with no mapping, or whose file is missing, runs
   without one.
