@@ -3279,7 +3279,7 @@ all passed.
 
 The runner suite now has 615 tests, all passing.
 
-### Cleanup entries
+### Task 163 cleanup entries
 
 - **163.C1 — Flaky page-scroll runner test.**
   - **Surface:** `test_series.py`,
@@ -3370,6 +3370,20 @@ The runner suite now has 615 tests, all passing.
   - **Gate:** a quiet slot, cycles on `flood_pipeline/*` and `snapshot_*`. It is taken only
     if the gate shows a gain (R8).
   - **Schedule:** Task 163, after the review fixes and before 163.7, as one gated diff.
+  - **Dropped (no measurable gain; R8).** It was implemented on `task-163/box-reuse` and
+    reverted, so no code landed.
+  - **Allocation probe:** `seq_batch1` mirror, one `build_snapshot` per 4 KiB chunk.
+    - Allocations were identical before and after: 204.78 per chunk, 0.372 per line.
+    - In a flood every visible row is newly written in each chunk, so its cache slot is
+      empty and there is no box to reuse. A counter saw 0 reuses and 8,959 fresh boxes.
+    - The reuse helps only when the same visible row is re-flattened in consecutive
+      snapshots (typing, in-place repaints). At 64-byte chunks it saved about 0.65
+      allocations per chunk.
+  - **Gate:** quiet slot 8, base `63a544b6`, logs in `/tmp/opencode/quiet-slot-8/`
+    (`G163C5*`).
+    - No row regressed, and no row gained in both passes.
+    - The closest was `build_snapshot_80x24_dirty`, at −5.15% / −4.15%.
+    - The flood rows were flat, and `render_terminal_text_bursty` moved +0.9% / +3.1%.
 
 ---
 
