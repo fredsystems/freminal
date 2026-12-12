@@ -957,8 +957,8 @@ times were 2 to 39 µs before those stamps.
 
 **Presses.** Details that decide whether a number is trustworthy:
 
-- A terminal can bind several `wl_keyboard` objects (Freminal's clipboard worker
-  has its own), so one physical press arrives once on each. The `time` argument
+- A terminal can bind several `wl_keyboard` objects (Freminal's Wayland guest
+  clipboard has its own), so one physical press arrives once on each. The `time` argument
   cannot identify it: wtype's virtual keyboard sends `time` 0 on every event and
   reuses a few key codes. Presses on *different* keyboard objects with the same
   key code, logged within 5 ms of each other (the copies arrive microseconds
@@ -1428,38 +1428,70 @@ count for a mean. Read them with these rules:
   nothing leaks, nothing drops); its durations say nothing about a real GPU.
   Findings use real-hardware runs only.
 
-## Clipboard backend on Wayland: attribution and manual checklist
+## Clipboard: attribution and manual checklist
 
-On Wayland, egui-winit starts one smithay-clipboard worker thread per window, and
-each worker wakes on every event the window's display connection receives. When
-the compositor offers a data-control global (`ext-data-control` or
-`zwlr-data-control`), freminal hides the Wayland display handle from egui-winit,
-so the worker is never started and arboard with wl-clipboard-rs serve egui-winit's
-clipboard and PRIMARY calls over connections of their own. Freminal's terminal
-selection does not use PRIMARY on either path: it never sets it, and it does not
-consume egui-winit's middle-click paste event. Only egui-winit's own PRIMARY handling
-(a settled selection in a chrome text field, and its read on a middle press) uses it.
-Terminal-text PRIMARY is a missing feature, planned as Task 161. Compositors without
-data-control (GNOME) keep the smithay path. The choice is made once per process
-and logged once at `info` as `clipboard backend chosen`, for example
-`DataControl(Offered)` or `Smithay(Absent)`; the log carries no clipboard
-content.
+freminal owns the clipboard (`freminal-clipboard`; egui-winit's own clipboard is
+compiled out). On Wayland it is a guest on winit's own connection, dispatched on
+the main thread; everywhere else, and as the Wayland fallback, it is arboard. The
+backend is chosen once per process and logged once at `info` as
+`clipboard backend chosen`, with `backend = WaylandGuest` or `backend = Arboard`;
+the log carries no clipboard content. Terminal-text PRIMARY is Task 161: until it
+lands, selecting terminal text does not change `wl-paste --primary`. Only a
+settled selection in a chrome text field sets PRIMARY, and a middle click in a
+chrome text field pastes nothing.
 
-**Attribution.** With a spinner running, `ps -T -p <pid> -o comm` lists a
-`smithay-clipboard` thread per window on the smithay path and none on the
-data-control path, and the wakeups per second fall (about 6 of 17 per update was
-the source-reading estimate; measure it).
+**Attribution.** What a profile of a Wayland session must show:
 
-**Manual checklist** (Hyprland now; GNOME and KDE where available). Note the
-`clipboard backend chosen` line first, and repeat the list on each backend.
+- **No `smithay-clipboard` thread**, at any time. The crate is not in the build.
+  `ps -T -p <pid> -o comm` must never list one, with one window or several.
+- **No clipboard thread alive at idle.** The guest adds no thread and no second
+  reader on the display fd. Clipboard threads exist only for the length of a
+  transfer: `freminal-clip-send` while another client reads a selection freminal
+  owns, `freminal-clip-read` while freminal reads another client's selection.
+  Both are short-lived, and both appear in `ps -T` only during a copy or paste
+  of a large payload. A thread that stays is a bug.
+- **The wakeups per second fall against the old per-window worker** (about 6 of 17
+  per update was the source-reading estimate; measure it under the spinner and
+  btop workloads, on a quiet machine).
+- **Under the guest the idle loop waits on `WaitUntil(now + 1 h)`, not `Wait`**,
+  so a wake that carries no winit event (another client's paste request) reaches
+  `about_to_wait`. That deadline never fires; the wake count at idle is the
+  display fd's own events plus anything other clients cause. Another client that
+  polls the selection (a clipboard manager, a data-control client) adds wakes that
+  are not freminal's own: on the laptop, one reads the CLIPBOARD once a second for
+  as long as freminal owns it, and each read is a main-thread iteration plus a
+  short-lived send thread. Identify such a reader before attributing idle wakes to
+  freminal.
 
-- Copy in one window and paste in a second window.
-- Copy in freminal, leave freminal idle, then paste in another application.
-- PRIMARY: N/A until Task 161. Terminal-text PRIMARY selection (select to set,
-  middle-click to paste) is not implemented on any backend, so selecting terminal
-  text does not change `wl-paste --primary`.
-- Copy from an unfocused window (OSC 52 from a background job).
-- GNOME should report `Smithay(Absent)` and behave exactly as before.
+**Manual checklist** (Hyprland, macOS and Windows; GNOME and KDE are deferred
+until a session is available and are not release-blocking). Note the
+`clipboard backend chosen` line first.
+
+| Check                                                          | Hyprland | macOS | Windows | GNOME    | KDE      |
+| -------------------------------------------------------------- | -------- | ----- | ------- | -------- | -------- |
+| Copy in freminal, paste in another app, freminal idle          | yes      | yes   | yes     | deferred | deferred |
+| Copy in another app, paste in freminal (terminal)              | yes      | yes   | yes     | deferred | deferred |
+| Same, in a second window                                       | yes      | yes   | yes     | deferred | deferred |
+| Settings-modal text field: copy, cut, paste                    | yes      | yes   | yes     | deferred | deferred |
+| OSC 52 write, then paste elsewhere; OSC 52 query reply         | yes      | yes   | yes     | deferred | deferred |
+| Large paste (over 1 MiB) completes; a stalled source times out | yes      | n/a   | n/a     | deferred | deferred |
+
+- The first row is the one a regression in the idle control flow breaks: with the
+  loop idle (no output, no blinking, no pointer motion), the paste in the other
+  application must complete at once. `cargo xtask test-wayland` checks the same
+  thing against a headless sway.
+- The OSC 52 query reply only exists with `[security] allow_clipboard_read =
+  true`; with the default it is denied on the PTY thread, in stream order.
+- A stalled source (a client that offers a selection and never writes) must give
+  up after 2 s and paste nothing, and freminal must keep redrawing while it waits.
+- Copy while no freminal window has keyboard focus (OSC 52 from a background job)
+  is refused by the Wayland guest: a compositor accepts a selection only with
+  the serial of a recent input event on a focused surface, so nothing is written
+  and `debug` logs a payload-free failure. Arboard backends (X11, macOS, Windows)
+  copy normally. Pasting while no freminal window has focus uses the last
+  selection freminal knew of, because the compositor sends an unfocused client
+  no newer one; a copy made in another application meanwhile is seen on the next
+  focus.
 
 ## What this cannot measure
 

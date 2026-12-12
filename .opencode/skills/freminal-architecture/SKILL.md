@@ -1,6 +1,6 @@
 ---
 name: freminal-architecture
-description: Use ONLY when working in the freminal repository (the Rust terminal emulator at ~/GitHub/freminal with crates freminal, freminal-terminal-emulator, freminal-buffer, freminal-common, freminal-notify, freminal-windowing, xtask). Triggers on architecture-affecting changes: anything touching the GUI/PTY split, the ArcSwap snapshot transport, the channel-based input system, crate dependency boundaries, or `TerminalEmulator` / `TerminalSnapshot` / `ViewState`. Codifies the post-refactor lock-free architecture invariants.
+description: Use ONLY when working in the freminal repository (the Rust terminal emulator at ~/GitHub/freminal with crates freminal, freminal-terminal-emulator, freminal-buffer, freminal-common, freminal-notify, freminal-windowing, freminal-clipboard, xtask). Triggers on architecture-affecting changes: anything touching the GUI/PTY split, the ArcSwap snapshot transport, the channel-based input system, crate dependency boundaries, or `TerminalEmulator` / `TerminalSnapshot` / `ViewState`. Codifies the post-refactor lock-free architecture invariants.
 ---
 
 # Freminal: lock-free architecture invariants
@@ -50,11 +50,15 @@ GUI Thread (eframe update() -- pure render, NO mutation)
    ```text
    freminal (binary) -> freminal-terminal-emulator -> freminal-buffer -> freminal-common
    freminal (binary) -> freminal-notify -> freminal-common
+   freminal (binary) -> freminal-windowing -> freminal-clipboard
    ```
 
    plus every crate may depend on `freminal-common`. `freminal-notify`
    is a leaf the GUI binary depends on; it depends only on
-   `freminal-common` and external crates. Upward
+   `freminal-common` and external crates. `freminal-clipboard` is a leaf
+   only `freminal-windowing` depends on; the binary reaches the
+   clipboard through `freminal-windowing`'s API and never depends on it
+   directly. Upward
    dependencies are forbidden -- `freminal-buffer` may never import
    from `freminal-terminal-emulator`, `freminal-notify` may never
    import from `freminal`, etc.
@@ -97,14 +101,31 @@ GUI Thread (eframe update() -- pure render, NO mutation)
   doubles are behind the `test-utils` feature, which only
   `freminal`'s dev-dependency enables.
 
+- **`freminal-clipboard`**: reading and writing the operating-system
+  clipboard and PRIMARY selection behind one `Clipboard` type, with two
+  backends (a Wayland guest on winit's own connection; arboard on X11,
+  macOS, Windows and as the Wayland fallback). Depends only on external
+  crates and `freminal-common`; no egui, no winit, no emulator types.
+  Reads are asynchronous (`request_text(kind, token)`, answered through
+  `take_completed` and a `Waker`). The Wayland guest is dispatched on
+  the main thread only, never blocks, and leaves socket reads to winit.
+  It carries the one approved `unsafe` contract of the clipboard: the
+  `wl_display` given to `unsafe fn Clipboard::wayland_guest` must be
+  live and must outlive the clipboard, so `freminal-windowing` drops the
+  clipboard in `exiting`, before the event loop (and the display) goes.
+  Its two `unsafe` sites (the `from_foreign_display` call and the call
+  that discharges the contract) are not a template for other `unsafe`.
+  Clipboard text never appears in logs, errors or `Debug` output.
+  See `Documents/DESIGN_DECISIONS.md`, "Freminal-Owned Clipboard".
+
 - **`freminal` (binary)**: the GUI application using eframe/egui. The
   render loop is a pure read of `TerminalSnapshot`. All input goes
   through `Sender<InputEvent>`. `ViewState` lives entirely here.
 
 - **`xtask`**: build and CI orchestration. Not production code.
   `anyhow` / `color-eyre` are acceptable here. Subcommands: `ci`,
-  `build`, `check`, `check-windows`, `lint`, `test`, `coverage`, `deny`,
-  `machete`, `fuzz`, `fuzz-smoke`, `fuzz-replay`, `fuzz-cmin`, `fuzz-list`.
+  `build`, `check`, `check-windows`, `lint`, `test`, `test-wayland`,
+  `coverage`, `deny`, `machete`, `fuzz`, `fuzz-smoke`, `fuzz-replay`, `fuzz-cmin`, `fuzz-list`.
 
 ## Conventions tied to architecture
 

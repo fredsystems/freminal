@@ -454,17 +454,112 @@ until someone notices the missing behaviour.
   `golden_extended_bundled_shaping_matches_rustybuzz` in
   `freminal/src/gui/shaping.rs`). Raise the `<0.16` constraint only when
   `epaint`'s own requirement moves.
+- **`clipboard` is the one deliberate omission among the `egui-winit`
+  features, besides `winit/default`.** It is off because freminal owns copy,
+  paste and PRIMARY itself (`freminal-clipboard`, wired in
+  `freminal-windowing`). With it off, egui-winit's `Clipboard` is an in-memory
+  `String` stub, and nothing enables its `arboard`, `smithay-clipboard` or
+  `arboard?/wayland-data-control` dependencies (freminal's own arboard
+  dependency enables `wayland-data-control` for the Wayland fallback). The
+  clipboard design relies on these stub behaviours:
+  - `get()` returns the stub's string, `get_primary_text()` returns `None`
+    and `set_primary_text` does nothing, so egui-winit never pushes
+    `Event::MiddleClickPaste`, and a paste shortcut with an empty stub
+    produces no event and consumes the key;
+  - the stub becomes non-empty only if an `OutputCommand::CopyText` reaches
+    `handle_platform_output`, which is why `route_clipboard_commands` removes
+    every `CopyText` and `TextSelectionSettled` from `PlatformOutput::commands`
+    first;
+  - `set_clipboard_shortcuts(false)` is honoured during
+    `State::on_window_event`, which is how freminal's own paste interception
+    keeps egui-winit's shortcut from also firing
+    (`with_clipboard_shortcuts_off`).
+- **On a bump, also confirm** that the `clipboard` feature of the new
+  `egui-winit` is still off in the workspace `Cargo.toml`, that
+  `cargo tree -i smithay-clipboard` is empty, that
+  `cargo tree -i wl-clipboard-rs` shows only arboard as its parent, and that
+  the stub still behaves as above (`egui-winit/src/clipboard.rs`, the
+  no-feature `get`, `set_text`, `get_primary_text` and `set_primary_text`
+  bodies; `egui-winit/src/lib.rs`, the middle-press PRIMARY read and the
+  paste-shortcut arm).
 - **Our code:** workspace `Cargo.toml` (`egui-winit` and `winit` entries and
   their comments); `renovate.json` (`harfrust` `allowedVersions`);
-  `freminal/src/gui/shaping.rs` (golden tests).
-- **Upstream (0.36.2):** `egui-winit/Cargo.toml` `[features] default`;
+  `freminal/src/gui/shaping.rs` (golden tests);
+  `freminal-windowing/src/egui_integration.rs` (`route_clipboard_commands`,
+  `with_clipboard_shortcuts_off`).
+- **Upstream (0.38.0):** `egui-winit/Cargo.toml` `[features] default`;
   `winit/Cargo.toml` `[features] default` (winit 0.30.x); `epaint/Cargo.toml`
-  `harfrust` dependency.
+  `harfrust` dependency; `egui-winit/src/clipboard.rs` (the stub, `:27`);
+  `egui-winit/src/lib.rs` (middle-press PRIMARY read `:900-909`; clipboard
+  shortcuts `:1141-1165` and `:1558-1574`).
 - **Symptom if broken:** a dropped default feature disables behaviour with no
-  compile error (for example X11 or Wayland support, clipboard or link
-  handling); re-adding `winit/default` or `wayland-csd-adwaita` silently
+  compile error (for example X11 or Wayland support or link handling); a
+  stub that no longer returns the stub's string, or a newly default
+  `clipboard` feature, puts a second clipboard (a per-window smithay worker)
+  back beside freminal's own, with its wakes and its stale pastes; re-adding `winit/default` or `wayland-csd-adwaita` silently
   restores `ttf-parser` to the graph and fails `cargo deny`; a `harfrust` bump
   past `epaint`'s line duplicates `read-fonts` or changes shaping output.
+
+### A16 — winit 0.30's Wayland loop swallows a wake that yields no winit event under `ControlFlow::Wait`, but runs `about_to_wait` under `WaitUntil`
+
+The Wayland guest clipboard shares winit's `wl_display` but has its own event
+queue. The compositor events that reach only that queue (another client's
+`wl_data_source.send`, a `cancelled`, a selection change pushed while freminal
+is focused) make the display fd readable and so wake winit's loop, but they
+produce no winit event. If the loop ran no application callback for that wake,
+an idle freminal would never serve another client's paste, and a copy made in
+freminal would hang every `wl-paste` until the next input event. The design
+relies on the loop's behaviour for that wake:
+
+- under `ControlFlow::Wait` the wake is swallowed (no callback runs);
+- under any `ControlFlow::WaitUntil` the same wake runs `about_to_wait`, where
+  `Clipboard::dispatch` serves the guest's queue.
+
+So `idle_control_flow` returns `WaitUntil(now + 1 h)` when the backend is the
+Wayland guest and no repaint deadline is pending. The deadline is re-armed on
+every pass and is never meant to fire. Every other backend (X11, macOS,
+Windows, and arboard on Wayland) keeps `Wait`. Keyboard enter, which carries
+the selection offer, also reaches winit's own keyboard, and `EventLoopProxy`
+sends set the loop's "dispatched events" flag, so read completions and focus
+changes are served under either flow; only the guest-only events above depend
+on this.
+
+- **Our code:** `freminal-windowing/src/clipboard.rs` (`idle_control_flow`,
+  `FAR_WAKE`, the named tests next to them) and the call from the event loop's
+  `update_control_flow`.
+- **Upstream (winit 0.30.13):**
+  `src/platform_impl/linux/wayland/event_loop/mod.rs`, in
+  `poll_events_with_timeout` (about `:260-329`): each pass calls calloop
+  `dispatch(timeout)` once; when the pass yields no winit event the start cause
+  is `WaitCancelled` and `dispatched_events` is false; the loop then
+  `continue`s, without calling the application, **only when `timeout` is
+  `None`** (about `:317-323`). `run_app` pumps with `None` only under `Wait`.
+  `EventLoopProxy` sends set `dispatched_events` (about `:126-134`).
+- **Regression test:** `cargo xtask test-wayland`, run as
+  `nix develop .#wayland-test --command cargo xtask test-wayland` (the
+  `wayland-test` dev shell provides headless sway, `wtype` and `wl-clipboard`),
+  which runs `freminal-windowing/tests/wayland_clipboard.rs`. The case that
+  guards this assumption is the idle copy: copy from freminal, leave the loop
+  idle under the production control flow, and require `wl-paste` to return the
+  text within 2 s, for CLIPBOARD and for PRIMARY. It was checked to fail when
+  `idle_control_flow` is forced to `Wait` for the guest (`wl-paste did not
+  finish within 2s`). The same file also runs a foreign paste. The CI job is
+  `.github/workflows/wayland-test.yml` (advisory, dispatched like
+  `gl-pixel.yml`). The unit tests in `clipboard.rs` pin the decision, not the
+  winit behaviour, so only the live test can detect a change in winit.
+- **On a winit bump:** read `poll_events_with_timeout` in the new Wayland event
+  loop and confirm the `continue`-only-when-`timeout.is_none()` condition and
+  the `dispatched_events` handling still hold, then run
+  `cargo xtask test-wayland` and require the idle-copy case to pass. If winit
+  starts running `about_to_wait` under `Wait` as well, the far deadline
+  becomes unnecessary and the control flow can be simplified; if the wake is
+  swallowed even under `WaitUntil`, the guest needs another idle-serve
+  mechanism (a helper thread that wakes the loop through `EventLoopProxy`,
+  which costs the wakes this design removes) before the bump can land.
+- **Symptom if broken:** `wl-paste` (or any other client's paste) of text copied
+  in an idle freminal hangs until freminal receives some other event, on
+  every Wayland compositor. Another client's paste works while freminal is
+  busy repainting, so manual testing while typing hides it.
 
 ## What is NOT covered here
 
@@ -631,9 +726,12 @@ behaviour:
   fallbacks; they moved to a new `monochrome_emoji_fonts` feature. freminal's
   chrome font stack starts from `FontDefinitions::default()`, so the workspace
   enables `monochrome_emoji_fonts` to keep the 0.36 chrome fallback chain.
-- `OutputCommand::TextSelectionSettled` is new. egui-winit writes it to the
+- `OutputCommand::TextSelectionSettled` is new. egui-winit wrote it to the
   X11/Wayland PRIMARY selection, so a text selection in egui chrome (for
-  example a settings text field) now lands in PRIMARY, as in other X11 apps.
+  example a settings text field) landed in PRIMARY, as in other X11 apps.
+  With egui-winit's `clipboard` feature off (see A15),
+  `freminal-windowing` takes it out of `PlatformOutput::commands` and writes
+  PRIMARY itself.
 - egui-winit's `create_window` now consumes `XDG_ACTIVATION_TOKEN` /
   `DESKTOP_STARTUP_ID`. freminal builds its own `WindowAttributes` in
   `freminal-windowing/src/event_loop.rs`, so this does not reach us.
@@ -711,7 +809,7 @@ silent behaviour (so not assumption rows):
   (#8336), and `egui_winit::State`'s replacement copy is **private with no
   accessor**. `Context::input(|i| i.modifiers)` is not a substitute: it only
   advances when a pass runs, so the pre-egui interception paths in
-  `event_loop.rs` (the Wayland paste work-around and the Task 114 blocked-key
+  `event_loop.rs` (the paste-shortcut interception and the Task 114 blocked-key
   routing) would read the _previous frame's_ modifiers and miss a `Ctrl` pressed
   in the same frame interval as the `V` that follows it. Hence
   `freminal-windowing/src/modifier_tracker.rs`, which mirrors the state from the

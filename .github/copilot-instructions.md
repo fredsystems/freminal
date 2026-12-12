@@ -1,7 +1,7 @@
 # Freminal — Copilot Instructions
 
 Freminal is a Rust terminal emulator (Edition 2024, MSRV 1.96.0) using egui/glow
-for rendering. It is a Cargo workspace with five crates.
+for rendering. It is a Cargo workspace of several crates (see the dependency order below).
 
 ## Architecture
 
@@ -12,7 +12,10 @@ Input flows through crossbeam channels (InputEvent, PtyWrite).
 Crate dependency order: freminal-common < freminal-buffer <
 freminal-terminal-emulator < freminal (GUI binary). freminal-notify (OS
 desktop-notification backends) depends only on freminal-common and is used by
-freminal. Plus xtask for CI.
+freminal. freminal-windowing (the winit/glutin/egui integration) depends on
+freminal-clipboard (platform clipboard and PRIMARY backends, no egui or winit),
+and freminal reaches the clipboard only through freminal-windowing. Plus xtask
+for CI.
 
 ## Key Rules
 

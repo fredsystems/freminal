@@ -1259,10 +1259,12 @@ have run, and a sequence-tagged seed lets that report win regardless of arrival 
   per-window dialog state, so paste is deferred to `update()`, which has all three. `PasteGuard`
   (compiled regexes) lives on the GUI, not on the serde config value. Bad regexes are reported, not
   fatal at load (`freminal-common` has no UI to toast from), and are skipped at match time.
-- **The clipboard is read once, by the windowing layer.** On Ctrl/Cmd+V the event loop reads the
-  clipboard through the cross-window egui path (Wayland's per-window clipboard breaks `arboard`) and
-  injects `Event::Paste`; menu "Paste" arrives as `ViewportCommand::RequestPaste` and becomes the same
-  injection. Re-reading the clipboard in the GUI fails on the common path.
+- **The clipboard is read once, by the windowing layer.** On Ctrl/Cmd+V the event loop asks the
+  freminal-owned clipboard for a read (asynchronous on Wayland; see "Freminal-Owned Clipboard") and
+  injects `Event::Paste` into the window that asked when it completes. A paste bound to a key or a
+  menu entry goes through `WindowHandle::request_clipboard_text`, and the guard mode it was requested
+  under travels with the read's token, so it survives a read that lands several frames later.
+  Re-reading the clipboard in the GUI is not done.
 - **Bypass.** `PasteUnsafe` defaults to `Ctrl+Shift+Alt+V`, because `Ctrl+Shift+V` is `Paste`. The
   interceptor converts any `command + v` into `Event::Paste`, so the bypass is recognised by the Alt
   modifier on that event, not by the `BindingMap`.
@@ -2549,6 +2551,164 @@ Ghostty's terminfo help page does:
 Outside freminal, `tic -x` run without root installs to `~/.terminfo`, which needs no
 privileges; inside a pane it does not, which is why the local forms above use `-o`. Setting
 `[shell] term = "xterm-256color"` is the other way out, at the cost of the extra capabilities.
+
+---
+
+## Freminal-Owned Clipboard (Task 160)
+
+freminal owns copy, paste and the PRIMARY selection on every platform. The platform backends live in
+the `freminal-clipboard` crate; the event-loop wiring (creation, dispatch, copy and paste routing,
+the app-facing API) lives in `freminal-windowing`; `freminal` reaches the clipboard only through
+`freminal-windowing`'s API. egui-winit's `clipboard` feature is turned off, so its `Clipboard` is an
+in-memory stub and nothing of egui-winit's reads or writes the system clipboard (the stub's
+behaviour is assumption A15 in `EGUI_UPGRADE_ASSUMPTIONS.md`).
+
+### Why a new crate
+
+The backends need a home that can depend on `wayland-client`, sctk and arboard without egui or winit,
+and that a test can build without a window. `freminal-clipboard` depends only on external crates
+(and, if it ever needs a shared type, `freminal-common`). The direction is `freminal` ->
+`freminal-windowing` -> `freminal-clipboard`; the binary never depends on the crate directly.
+
+### Why `unsafe`
+
+The Wayland clipboard protocol is bound to the connection that holds keyboard focus. That connection
+is winit's, and `wayland_backend::client::Backend::from_foreign_display` is the only way to attach to
+it. egui-winit's smithay-clipboard made the same call on the same pointer, so the `unsafe` moved from
+a dependency into freminal rather than being new to the process. Every alternative was checked
+against the pinned code and rejected:
+
+| Alternative                                                 | Why it was rejected                                                                     |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| One shared egui-winit clipboard injected into every `State` | No injection API (`State.clipboard` is private); needs a fork of the exact-pinned crate |
+| One "host" `State` owning the only clipboard                | Still one smithay worker polling the shared display fd, so no wakes saved               |
+| A safe `wayland_client::Connection` from winit              | winit exposes only the raw `rwh_06` display pointer                                     |
+| An own safe connection (`Connection::connect_to_env`)       | Has no focus and no input serials, so compositors reject its selections                 |
+| Data-control only (the earlier hybrid)                      | Mutter does not offer data-control (as far as is known), so GNOME is not served         |
+| A lazily started worker                                     | Mutter sends no selection to a late-bound data device                                   |
+| Upstream guest mode in smithay-clipboard                    | Needs smithay-clipboard and egui-winit to change; the `unsafe` would only move          |
+
+The contract is one rule: **winit's display must outlive the clipboard.** It appears in exactly two
+places, the `from_foreign_display` call inside `freminal-clipboard` (a `SAFETY` comment refers to the
+function's contract) and the `unsafe` call to `Clipboard::wayland_guest` in `freminal-windowing`
+(a `SAFETY` comment states why the display outlives the clipboard). Nothing else in the clipboard
+code is `unsafe`.
+
+### The drop-in-`exiting` rule
+
+`EventLoop::run_app` consumes the event loop and drops it, disconnecting the display, **before** the
+`App` and the handler are dropped. A clipboard dropped with the handler would therefore be a
+use-after-free. `ClipboardHost` holds the clipboard in `ManuallyDrop`, so no implicit drop path
+exists, and releases it only from `exiting` (`LoopExiting`), before any window and before winit drops
+the event loop. Dropping the guest destroys its own queue and proxies and does not disconnect a
+display it does not own. The guest is created right after the first window and before the first
+frame, because Mutter sends no selection to a data device bound later.
+
+### Backend choice
+
+- **Wayland guest.** On a Wayland display `Clipboard::wayland_guest` attaches to winit's
+  `wl_display` with its own event queue, binds its own seat, `wl_keyboard`, `wl_pointer`, data
+  device and primary-selection device, and tracks keyboard focus and the latest input serial per
+  seat. It is adapted from smithay-clipboard's `state.rs` (MIT; `ATTRIBUTIONS.md`) onto the same
+  sctk 0.19.2 winit uses, so no second copy of sctk is in the graph. `dispatch()` drains only the
+  events already queued for the guest and never reads the socket; socket reads stay with winit.
+- **arboard** on X11, macOS and Windows, and as the Wayland fallback. arboard is built with
+  `wayland-data-control`, so on a compositor that offers data-control the fallback uses it rather
+  than XWayland. If the guest cannot start (no data device manager, a registry or round-trip
+  failure) the host logs a payload-free warning and builds arboard; a clipboard that cannot start
+  never stops the terminal from starting. The chosen backend is logged once at `info`.
+
+A copy needs keyboard focus and a recent serial; without them the guest returns `NoSerial` before
+anything is sent. Keyboard _enter_ counts as a serial, so a copy before any key press in the window
+works. A failed copy is logged at `debug` with the error kind only, never the text.
+
+### Asynchronous reads
+
+A paste from another Wayland client arrives through a pipe and completes later, so every read is a
+request: `request_text(kind, token)` returns at once, and the answer comes back through
+`take_completed()` as a `CompletedRead { token, kind, outcome }`. arboard answers synchronously
+through the same queue, so callers are backend-agnostic. The queue is a mutex and the waker, and the
+waker is called after the lock is released.
+
+- **Tokens.** The windowing layer's own pastes and the application's requests use separate counters
+  (`PendingPastes`, and `AppTokens` with `AppReads`), so neither can take the other's answer.
+  Every request is answered exactly once; an application request for a window that has since closed
+  is still answered, and the application decides what the answer is worth. The GUI keeps a
+  per-window map from token to purpose (`clipboard_reads.rs`): an OSC 52 query, or a bound paste
+  whose guard mode must survive however long the read takes.
+- **The waker** posts a user event to the event loop. A read thread can finish after the loop has
+  exited, so a failed send is ignored, with a payload-free `debug` log.
+- **Self paste.** Reading a selection freminal owns is served from the local copy without a round
+  trip. Invalid UTF-8 from another client is decoded lossily.
+- **Mime choice.** The first offered of `text/plain;charset=utf-8`, `UTF8_STRING`, `text/plain`,
+  `TEXT`, `STRING`.
+- **Threads.** A foreign read runs on a short-lived `freminal-clip-read` thread; serving our own
+  selection runs on a short-lived `freminal-clip-send` thread, on a duplicate of the received fd.
+  The main thread never reads or writes a pipe, and no clipboard thread lives at idle.
+- **An unfocused paste uses the last offer the guest knew of (maintainer ruling).** Under the core
+  protocol the compositor sends a client a selection only while one of its surfaces has keyboard
+  focus, so an unfocused client has no newer offer to read; a copy made in another application
+  meanwhile becomes visible on the next focus. Nothing fresher exists, so no code was added for it.
+
+### The caps
+
+Clipboard text is untrusted input (`freminal-trust-boundary`); every size and time has a named cap.
+
+| Cap                                           | Value   | What happens beyond it                                                                                             |
+| --------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------ |
+| Read size (`READ_CAP`)                        | 64 MiB  | The excess is dropped, the prefix is delivered, a payload-free `warn` is logged                                    |
+| Read stall (`READ_STALL_TIMEOUT`)             | 2 s     | A read with no byte for 2 s completes `Failed(TimedOut)`; the clock restarts on every chunk                        |
+| Send stall (`SEND_STALL_TIMEOUT`)             | 2 s     | A send whose reader makes no progress for 2 s is abandoned                                                         |
+| In-flight pastes (`MAX_PENDING_PASTES`)       | 16      | A request over the cap completes at once as a failed read; an application request still gets its one (empty) paste |
+| In-flight app reads (`MAX_PENDING_APP_READS`) | 16      | A request over the cap completes at once as a failed read                                                          |
+| OSC 52 query reply                            | 100 KiB | The text is truncated to 100 KiB before it is base64-encoded and sent back                                         |
+
+The send thread duplicates the received fd, makes it non-blocking and polls it for writability,
+because a reader that made its own end non-blocking shares the file description, and a blocking write
+would fail partway with `EAGAIN`. A reader that closes early gives `EPIPE`, not a signal: Rust's
+runtime ignores `SIGPIPE` and freminal does not change that.
+
+### Idle control flow: `WaitUntil(far)` for the guest only
+
+Under `ControlFlow::Wait`, winit 0.30's Wayland loop swallows a socket wake that produces no winit
+event, and another client's paste request (`wl_data_source.send`) reaches only the guest's queue, so
+an idle freminal would not serve it until the next input event. Under any `WaitUntil` the same wake
+runs `about_to_wait`, where the guest is dispatched. `idle_control_flow` therefore returns
+`WaitUntil(now + 1 h)` when no repaint deadline is pending and the backend is the Wayland guest;
+every other backend keeps `Wait`, which has no such blind spot. The deadline is re-armed on every
+pass and never meant to fire. It costs the main thread one `about_to_wait` per wake `Wait` would
+have swallowed (for example Mesa's buffer-release events); the thread-wake count is unchanged. A
+helper thread that waits on the display fd and wakes the loop works under `Wait` too, but it is a
+second reader on the display fd, the same pattern as the worker it would replace (measured at about
+nine wakes a second idle), so it was not chosen. The behaviour depends on a winit internal and is
+assumption A16 in `EGUI_UPGRADE_ASSUMPTIONS.md`, guarded by the live test `cargo xtask test-wayland`.
+
+### What was removed
+
+The earlier hybrid (Task 156.19) and everything it needed are gone: the data-control probe and its
+`clipboard backend chosen` variants, hiding the Wayland display handle from egui-winit, the
+second-window paste workaround and `read_shared_clipboard`, the `wl-clipboard-rs` direct dependency
+(it remains in the graph only through arboard's `wayland-data-control`), and
+smithay-clipboard with its sctk 0.20 and calloop 0.14 copies. `arboard` is no longer a dependency of
+the `freminal` crate. Every window's egui-winit state now gets the real display handle, which no
+longer matters for the clipboard.
+
+### The OSC 52 query reply
+
+OSC 52 _write_ goes through egui's `copy_text`, which reaches the clipboard through the windowing
+layer's copy routing (`CopyText` as CLIPBOARD, `TextSelectionSettled` as PRIMARY; `CopyImage` is
+dropped). OSC 52 _query_ depends on `[security] allow_clipboard_read`:
+
+- **Denied (the default)** is answered on the PTY thread, in stream order. The read policy is part
+  of `HostCapabilities` as a named enum (`ClipboardRead { Denied, Allowed }`), so the handler
+  answers the empty reply itself with the same reply serialiser the GUI path uses, and tells the GUI
+  only so it can show the "read blocked" toast. Before this a denied query was answered from the
+  GUI and could follow a later DA1 reply, which broke the ordering rule in `freminal-reply-path` in
+  the default configuration. The GUI's own arm keeps a fail-closed empty reply for the moment
+  between a config change and the new capabilities reaching the PTY thread.
+- **Allowed** is answered by the GUI when the asynchronous read completes. A DA1 reply to a later
+  query in the same output is sent at once, so the clipboard reply can follow it. This is an accepted
+  limitation (`FUTURE_PLANS.md` B.20), with a candidate fix recorded there.
 
 ---
 

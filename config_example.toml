@@ -296,6 +296,7 @@ limit = 10000
 # When true, OSC 52 queries return the current clipboard contents
 # base64-encoded. This is a potential security risk if untrusted programs
 # run inside the terminal.
+# Known limitation: the reply is sent when the read completes, so it can follow a later DA1 reply.
 # allow_clipboard_read = false
 
 # Which panes may write the system clipboard via OSC 52.

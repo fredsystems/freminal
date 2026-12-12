@@ -56,6 +56,8 @@ freminal (binary -- GUI application)
   │   └── freminal-common
   ├── freminal-notify (OS desktop-notification backends)
   │   └── freminal-common
+  ├── freminal-windowing (winit + glutin + egui integration layer)
+  │   └── freminal-clipboard (platform clipboard and PRIMARY backends)
   └── freminal-common
 
 xtask (build/CI orchestration -- not production code)
@@ -185,11 +187,30 @@ The full architecture invariants and what-not-to-leak rules live in the
 - **`freminal-windowing`** -- the winit + glutin + egui integration
   layer. Owns the event loop, GL context management and egui rendering;
   the `freminal` binary implements its `App` trait to receive per-window
-  update callbacks.
+  update callbacks. It also owns the clipboard's place in the event loop
+  (creating it, dispatching it, routing copy and paste through it), and
+  the `freminal` binary reaches the clipboard only through its API.
+- **`freminal-clipboard`** -- the platform clipboard and PRIMARY-selection
+  backends behind one `Clipboard` type: a Wayland guest on winit's own
+  connection, and arboard on X11, macOS, Windows and as the Wayland
+  fallback. May depend only on `freminal-common` and external crates;
+  only `freminal-windowing` depends on it (`freminal` ->
+  `freminal-windowing` -> `freminal-clipboard`). No egui, no winit, no
+  emulator types. Reads are asynchronous (a caller-chosen token, answered
+  through a completion queue and a waker). Its one `unsafe` contract is
+  approved and documented (see "Why `unsafe`" in
+  `Documents/DESIGN_DECISIONS.md`, "Freminal-Owned Clipboard"): the
+  Wayland display handed to `unsafe fn Clipboard::wayland_guest` must be
+  live and must outlive the clipboard. It appears in exactly two places:
+  the `from_foreign_display` call inside the crate, and the `unsafe`
+  call in `freminal-windowing` that discharges it. Neither is a model
+  for other `unsafe`.
 - **`xtask`** -- build/CI orchestration. Subcommands: `ci`, `build`,
   `check`, `check-windows`, `check-gl-pixel`, `check-docs`, `lint`,
-  `lint-markdown`, `test`, `coverage`, `deny`, `machete`, `terminfo`,
-  `fuzz`, `fuzz-smoke`, `fuzz-replay`, `fuzz-cmin`, `fuzz-list`.
+  `lint-markdown`, `test`, `test-wayland` (the live Wayland clipboard
+  test under headless sway; needs `nix develop .#wayland-test`),
+  `coverage`, `deny`, `machete`, `terminfo`, `fuzz`, `fuzz-smoke`,
+  `fuzz-replay`, `fuzz-cmin`, `fuzz-list`.
 
 ### Terminal mode representation
 

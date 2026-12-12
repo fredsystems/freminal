@@ -1149,6 +1149,20 @@ confirmed the premises):
 
 ### 160.11 — Documentation
 
+**Done (2026-12-11).**
+
+- **Updated:** `agents.md`, the `freminal-architecture` skill,
+  `.github/copilot-instructions.md` and `.github/SECURITY.md`.
+- **New entries:**
+  - `DESIGN_DECISIONS.md`: "Freminal-Owned Clipboard (Task 160)".
+  - `EGUI_UPGRADE_ASSUMPTIONS.md`: A16 (the winit idle wake), plus an updated A15
+    (`clipboard` off).
+  - `FUTURE_PLANS.md`: B.20, for 160.C5.
+- **Rewritten:** the clipboard section of `PROFILING.md`.
+- **Added:** the 160.C5 note in `config_example.toml`.
+- **Also fixed:** stale references to the hybrid clipboard in `PROFILING.md`,
+  `DESIGN_DECISIONS.md` (Paste Guard) and `EGUI_UPGRADE_ASSUMPTIONS.md`.
+
 - **Scope:**
   - `agents.md` (workspace layout and the crate paragraphs);
   - `.opencode/skills/freminal-architecture/SKILL.md` (dependency direction, and the
@@ -1325,6 +1339,25 @@ confirmed the premises):
   `fredsystems/nixos`, `modules/monitoring/master/github-ci-exporter.nix`.
 - **Schedule:** a maintainer or orchestrator action in `fredsystems/nixos`. It is outside
   this repository, and so outside Task 160. It is listed in Task 160's final report.
+
+#### 160.C9 — OSC 52 write from an unfocused window is dropped on the Wayland guest
+
+- **Where:**
+  - `freminal-clipboard/src/wayland/seat.rs` (`copy_authority`);
+  - `freminal-windowing/src/clipboard.rs` (`write_copies`).
+- **Impact:**
+  - The guest refuses a copy without keyboard focus (`NoSerial`), because a compositor
+    rejects a selection set without a serial and focus. An OSC 52 write from a background
+    job while no freminal window is focused is therefore dropped, with only a `debug`
+    line.
+  - That matches the smithay path that GNOME used before.
+  - But the 156.19 hybrid served unfocused copies on data-control compositors (Hyprland,
+    Sway, KWin), so on those compositors this is a regression.
+- **Candidate fix:** when the guest answers `NoSerial`, fall back to a one-shot arboard
+  write. arboard uses data-control where the compositor offers it, so it needs no focus.
+  Elsewhere arboard fails cleanly and nothing changes.
+- **Schedule:** maintainer decision, asked in the 160.11 report. Until then the
+  behaviour is documented in `PROFILING.md`'s checklist.
 
 #### 160.C4 — Middle-click PRIMARY paste into egui text fields
 
