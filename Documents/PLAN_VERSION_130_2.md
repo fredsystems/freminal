@@ -2068,6 +2068,15 @@ smaller.
 - **Watch for:** the code-layout sensitivity seen in 163.C4. The gate must include the
   non-ASCII `bench_parse_plain_text` rows.
 
+**Ruling (2026-12-12): neither candidate is taken now (R8).**
+
+- Both are under 5% in the bench.
+- The output-vector change would sit in `ansi.rs`, next to the code-layout sensitivity that
+  sank 163.6c (163.C4).
+- Both are treated the same way: 163.7's window profile re-checks their shares, and a fix is
+  proposed only if one is still at least 5% there.
+- There is no 163.6f.
+
 ### 163.7 — Final matched comparison (quiet slot, needs go-ahead)
 
 - **Scope:** no source change.
