@@ -2992,5 +2992,11 @@ literal rule, which trims up to the full height reduction.
     start fields in `record_reflow_remap`, so `map_start` stays strict for prompt rows and
     for the GUI and PTY consumers.
   - **Verification:** a parked-screen test for each field, with and without a width change.
-  - **Scheduling:** 168.6 of this task, after the 168.5 gate. It is on the resize path
-    (O(blocks)), so it shares the next gate.
+  - **Scheduling:** 168.6 of this task. It runs on the resize path (O(blocks)), so it
+    shares 168.5's gate (maintainer, 2026-12-12).
+  - **Done (2026-12-12),** gated with 168.5 (quiet slot 9, passed).
+    `ReflowRemap::map_start_clamped`: a cut moves a dropped row to the last kept row, and a
+    reflow stays strict. It is used only for `command_start_row` and `output_start_row` in
+    `record_reflow_remap`, mirroring `prune_marks_from`, whose clamping keeps the three
+    boundaries in order. Two parked-screen tests failed before (height-only, and a width
+    change plus a drop), and there are three cut-stage unit tests.

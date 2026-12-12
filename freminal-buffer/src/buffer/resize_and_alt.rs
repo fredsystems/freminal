@@ -833,9 +833,12 @@ impl Buffer {
             // field anchors to the FIRST cell of its old row; `end_row` marks
             // the LAST row of an inclusive region, so it anchors to the LAST
             // cell of its old row (otherwise a row that re-wraps into several
-            // narrower rows would shrink the region to its first piece).
-            b.command_start_row = b.command_start_row.and_then(|r| remap.map_start(r));
-            b.output_start_row = b.output_start_row.and_then(|r| remap.map_start(r));
+            // narrower rows would shrink the region to its first piece). A
+            // boundary on a row dropped from the bottom moves to the last
+            // surviving row, as it does on the live screen, rather than being
+            // cleared.
+            b.command_start_row = b.command_start_row.and_then(|r| remap.map_start_clamped(r));
+            b.output_start_row = b.output_start_row.and_then(|r| remap.map_start_clamped(r));
             b.end_row = b.end_row.and_then(|r| remap.map_end(r));
             true
         });

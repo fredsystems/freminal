@@ -181,11 +181,11 @@ impl CutStage {
             .map(|_| row)
     }
 
-    /// Where the end of a region that ended on `row` ends now: a kept row
-    /// stays, and a dropped one ends on the last kept row, the last row of the
+    /// Where a boundary of a region that sat on `row` is now: a kept row
+    /// stays, and a dropped one moves to the last kept row, the last row of the
     /// region that still exists. `None` when nothing was kept, and for a row
     /// that is not one of the stage's.
-    fn map_end_row(&self, row: RowNumber) -> Option<RowNumber> {
+    fn map_clamped(&self, row: RowNumber) -> Option<RowNumber> {
         let index = self.old_index(row)?;
         if index < self.kept {
             Some(row)
@@ -232,10 +232,19 @@ impl RemapStage {
         }
     }
 
+    /// Like [`Self::map_start`], except that a cut moves a dropped row to the
+    /// last kept row instead of losing it. A reflow stays strict.
+    fn map_start_clamped(&self, row: RowNumber) -> Option<RowNumber> {
+        match self {
+            Self::Reflow(stage) => stage.map_start(row),
+            Self::Cut(stage) => stage.map_clamped(row),
+        }
+    }
+
     fn map_end(&self, row: RowNumber) -> Option<RowNumber> {
         match self {
             Self::Reflow(stage) => stage.map_end(row),
-            Self::Cut(stage) => stage.map_end_row(row),
+            Self::Cut(stage) => stage.map_clamped(row),
         }
     }
 
@@ -339,6 +348,18 @@ impl ReflowRemap {
     #[must_use]
     pub fn map_start(&self, row: RowNumber) -> Option<RowNumber> {
         self.fold(row, RemapStage::map_start)
+    }
+
+    /// Translate a "start" row reference like [`Self::map_start`], except that
+    /// one on a row dropped from the bottom of the screen moves to the last row
+    /// that was kept (`None` if none was) instead of being lost.
+    ///
+    /// For a later boundary of a block that survived (where its command or
+    /// output began): the block's earlier rows still exist, so it keeps what
+    /// it can. A reflow stage is as strict as in [`Self::map_start`].
+    #[must_use]
+    pub fn map_start_clamped(&self, row: RowNumber) -> Option<RowNumber> {
+        self.fold(row, RemapStage::map_start_clamped)
     }
 
     /// Translate an "end" row reference (anchored to the last cell of the old
@@ -851,6 +872,55 @@ mod tests {
             Some(RowNumber::new(203)),
             "row 102 is its own line, which lands on new row 3"
         );
+    }
+
+    #[test]
+    fn a_clamped_start_keeps_kept_rows_and_clamps_dropped_ones_to_the_last_kept() {
+        let remap = cut();
+        assert_eq!(
+            remap.map_start_clamped(RowNumber::new(102)),
+            Some(RowNumber::new(102))
+        );
+        for dropped in [105, 106, 107] {
+            assert_eq!(
+                remap.map_start_clamped(RowNumber::new(dropped)),
+                Some(RowNumber::new(104)),
+                "row {dropped}"
+            );
+            assert_eq!(
+                remap.map_start(RowNumber::new(dropped)),
+                None,
+                "the strict mapping is unchanged"
+            );
+        }
+        assert_eq!(remap.map_start_clamped(RowNumber::new(108)), None);
+        assert_eq!(remap.map_start_clamped(RowNumber::new(99)), None);
+    }
+
+    #[test]
+    fn a_clamped_start_has_no_row_to_clamp_to_when_a_cut_kept_nothing() {
+        let remap = ReflowRemap::cut(RowNumber::new(100), 0, 3);
+        assert_eq!(remap.map_start_clamped(RowNumber::new(101)), None);
+    }
+
+    #[test]
+    fn a_clamped_start_stays_strict_through_a_reflow_stage_and_follows_it() {
+        // Reflow first, then a cut over the reflow's four new rows (200..204):
+        // the last two were dropped.
+        let mut remap = stage();
+        remap.chain(ReflowRemap::cut(RowNumber::new(200), 2, 2));
+        // Old row 0 starts on new row 200, which the cut kept.
+        assert_eq!(
+            remap.map_start_clamped(RowNumber::new(100)),
+            Some(RowNumber::new(200))
+        );
+        // Old row 2 starts on new row 203, dropped by the cut: clamped to 201.
+        assert_eq!(
+            remap.map_start_clamped(RowNumber::new(102)),
+            Some(RowNumber::new(201))
+        );
+        // The reflow stage itself is strict: a row it cannot map stays unmapped.
+        assert_eq!(remap.map_start_clamped(RowNumber::new(103)), None);
     }
 
     #[test]

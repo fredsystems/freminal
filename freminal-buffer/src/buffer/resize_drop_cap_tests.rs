@@ -293,6 +293,50 @@ fn a_width_change_with_a_drop_on_the_parked_screen_clamps_a_blocks_end_too() {
     );
 }
 
+/// A 10x6 primary screen with one finished block whose command start, output
+/// start and end lie on rows 3, 4 and 5, below the cursor on row 0.
+fn block_with_boundaries_below_the_cursor() -> Buffer {
+    let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
+    buf.mark_prompt_row();
+    let _ = buf.start_command_block(None, "blk".to_owned());
+    buf.set_cursor_pos(Some(0), Some(5));
+    buf.set_cursor_pos(Some(0), Some(3));
+    buf.mark_command_start_row("blk");
+    buf.set_cursor_pos(Some(0), Some(4));
+    buf.mark_output_start_row("blk");
+    buf.set_cursor_pos(Some(0), Some(5));
+    let _ = buf.finish_command_block(Some(0), "blk");
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf
+}
+
+/// Resize the parked primary screen of `buf` to `width` x 3, which drops rows
+/// 3 to 5, and check every later boundary of the block ended up on row 2.
+fn assert_parked_block_boundaries_clamped(width: usize) {
+    let mut buf = block_with_boundaries_below_the_cursor();
+
+    buf.switch_to_alternate();
+    let _ = buf.set_size(width, 3, 0);
+    buf.switch_to_primary();
+
+    assert_eq!(buf.rows().len(), 3, "setup: three rows dropped");
+    let block = &buf.command_blocks()[0];
+    let index = |row: Option<RowNumber>| row.and_then(|row| buf.row_index_of(row));
+    assert_eq!(index(block.command_start_row), Some(2), "command start");
+    assert_eq!(index(block.output_start_row), Some(2), "output start");
+    assert_eq!(index(block.end_row), Some(2), "end");
+}
+
+#[test]
+fn a_parked_blocks_later_starts_on_dropped_rows_are_clamped_like_the_live_screen() {
+    assert_parked_block_boundaries_clamped(10);
+}
+
+#[test]
+fn a_parked_blocks_later_starts_are_clamped_through_a_width_change_too() {
+    assert_parked_block_boundaries_clamped(8);
+}
+
 // ── what stays eligible ──────────────────────────────────────────────────
 
 #[test]
