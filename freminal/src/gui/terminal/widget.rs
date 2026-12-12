@@ -11,7 +11,7 @@ use crate::gui::{
     fonts::ChromeFonts,
     icons::ChromeIcon,
     mouse::PreviousMouseState,
-    panes::copy_request::{CopyNotice, SelectionAfterCopy},
+    panes::copy_request::{CopyDestination, CopyNotice, SelectionAfterCopy},
     pointer_motion::PaneHoverTargets,
     published_frame_state::PanePointerReportInputs,
     shaping::{ShapedLine, VisibleContent, VisibleRowKeys},
@@ -1254,6 +1254,7 @@ fn dispatch_context_menu_action(
             } else {
                 // Completed by a later frame's non-blocking receive.
                 view_state.copy_request.begin(
+                    CopyDestination::Clipboard,
                     SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
                     std::time::Instant::now(),
                 );
@@ -1300,9 +1301,11 @@ fn dispatch_context_menu_action(
             } else {
                 // Completed by a later frame's non-blocking receive; the
                 // selection is not part of this copy and is left alone.
-                view_state
-                    .copy_request
-                    .begin(SelectionAfterCopy::Keep, std::time::Instant::now());
+                view_state.copy_request.begin(
+                    CopyDestination::Clipboard,
+                    SelectionAfterCopy::Keep,
+                    std::time::Instant::now(),
+                );
             }
         }
     }

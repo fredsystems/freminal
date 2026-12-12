@@ -48,7 +48,7 @@ use super::widget::hit_test_placeholder;
 use crate::gui::command_blocks::BlockRows;
 use crate::gui::folding::{compute_extra_rows, compute_fold_ranges};
 use crate::gui::panes::PaneLife;
-use crate::gui::panes::copy_request::SelectionAfterCopy;
+use crate::gui::panes::copy_request::{CopyDestination, SelectionAfterCopy};
 
 /// Build an [`InputEvent::ScrollOffset`] for a target raw scroll offset,
 /// computing the fold-aware `extra_rows` the renderer needs at that offset.
@@ -546,6 +546,7 @@ fn request_output_range_copy(
         shape: SelectionShape::Linear,
     }) {
         Ok(()) => view_state.copy_request.begin(
+            CopyDestination::Clipboard,
             SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
             Instant::now(),
         ),
@@ -596,6 +597,7 @@ pub(super) fn dispatch_binding_action(
                 error!("Failed to send ExtractSelection to PTY consumer: {e}");
             } else {
                 view_state.copy_request.begin(
+                    CopyDestination::Clipboard,
                     SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
                     Instant::now(),
                 );

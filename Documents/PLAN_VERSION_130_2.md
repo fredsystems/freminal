@@ -1708,6 +1708,9 @@ reaches both widget apply paths, so `settings_dispatch.rs` is unchanged.
 
 ### 161.2 — Copy tracker: a destination per in-flight copy
 
+**Done (2026-12-12).** `poll` returns `CopyPolls { clipboard, primary }`; a reply with no
+request outstanding is discarded.
+
 - **Scope:** `freminal/src/gui/panes/copy_request.rs` and its tests; the callers of
   `CopyTracker::begin` and of the poll (`actions.rs`, `terminal/input.rs`,
   `terminal/widget.rs`, `panes/reflow_anchors.rs` tests); `freminal/src/gui/app_impl.rs`

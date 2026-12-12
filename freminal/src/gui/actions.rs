@@ -8,7 +8,7 @@ use freminal_common::buffer_states::modes::s8c1t::S8c1t;
 use freminal_terminal_emulator::{input::Introducer, io::InputEvent};
 use tracing::{debug, error, trace, warn};
 
-use super::panes::copy_request::SelectionAfterCopy;
+use super::panes::copy_request::{CopyDestination, SelectionAfterCopy};
 use super::panes::{Pane, PaneId, PaneInputGate, PaneLife};
 use super::tabs::{Tab, TabManager};
 use super::view_state::PasteGuardMode;
@@ -506,6 +506,7 @@ impl super::FreminalGui {
                     // (background tab, hidden by a zoom), and a selection made
                     // meanwhile must not be mistaken for the one copied.
                     pane.view_state.copy_request.begin(
+                        CopyDestination::Clipboard,
                         SelectionAfterCopy::ClearIfUnchanged(pane.view_state.selection.clone()),
                         std::time::Instant::now(),
                     );
@@ -2225,7 +2226,9 @@ mod menu_copy_tests {
     use freminal_windowing::WindowId;
 
     use crate::gui::FreminalGui;
-    use crate::gui::panes::copy_request::{CopyPoll, PaneCopyOutcome, poll_all_panes};
+    use crate::gui::panes::copy_request::{
+        CopyDestination, CopyPoll, PaneCopyOutcome, poll_all_panes,
+    };
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::view_state::{LogicalCell, SelectionState};
     use crate::gui::window::PerWindowState;
@@ -2291,7 +2294,7 @@ mod menu_copy_tests {
             outcomes,
             vec![PaneCopyOutcome {
                 pane_id: *pane_id,
-                poll: CopyPoll::Copied("copied text".to_owned()),
+                poll: CopyPoll::Copied(CopyDestination::Clipboard, "copied text".to_owned()),
             }]
         );
         let pane = win.tabs.active_tab().active_pane().expect("active pane");

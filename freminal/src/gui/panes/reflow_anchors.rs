@@ -219,7 +219,7 @@ mod tests {
     };
 
     use crate::gui::panes::PaneIdGenerator;
-    use crate::gui::panes::copy_request::{CopyPoll, SelectionAfterCopy};
+    use crate::gui::panes::copy_request::{CopyDestination, CopyPoll, SelectionAfterCopy};
     use crate::gui::tabs::{Tab, TabId};
     use crate::gui::test_support::pane_with_input_rx;
     use crate::gui::view_state::RowResidency;
@@ -589,6 +589,7 @@ mod tests {
             .view
             .copy_request
             .poll(&reply_rx, Instant::now(), &mut world.view.selection)
+            .clipboard
     }
 
     #[test]
@@ -596,6 +597,7 @@ mod tests {
         let mut world = World::new(40);
         world.hold_anchors(SelectionShape::Linear);
         world.view.copy_request.begin(
+            CopyDestination::Clipboard,
             SelectionAfterCopy::ClearIfUnchanged(world.view.selection.clone()),
             Instant::now(),
         );
@@ -606,7 +608,7 @@ mod tests {
 
         assert_eq!(
             complete_copy(&mut world),
-            CopyPoll::Copied("copied".to_owned())
+            CopyPoll::Copied(CopyDestination::Clipboard, "copied".to_owned())
         );
 
         assert!(
@@ -620,6 +622,7 @@ mod tests {
         let mut world = World::new(40);
         world.hold_anchors(SelectionShape::Linear);
         world.view.copy_request.begin(
+            CopyDestination::Clipboard,
             SelectionAfterCopy::ClearIfUnchanged(world.view.selection.clone()),
             Instant::now(),
         );
@@ -635,7 +638,7 @@ mod tests {
 
         assert_eq!(
             complete_copy(&mut world),
-            CopyPoll::Copied("copied".to_owned())
+            CopyPoll::Copied(CopyDestination::Clipboard, "copied".to_owned())
         );
 
         assert_eq!(world.view.selection.anchor, reselected.anchor);

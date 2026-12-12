@@ -2825,9 +2825,18 @@ impl freminal_windowing::App for FreminalGui {
             for outcome in
                 panes::copy_request::poll_all_panes(&mut win.tabs, std::time::Instant::now())
             {
+                use panes::copy_request::{CopyDestination, CopyPoll};
+
                 let notice = panes::copy_request::CopyNotice::from(&outcome.poll);
-                if let panes::copy_request::CopyPoll::Copied(text) = outcome.poll {
-                    ctx.copy_text(text);
+                match outcome.poll {
+                    CopyPoll::Copied(CopyDestination::Clipboard, text) => ctx.copy_text(text),
+                    CopyPoll::Copied(CopyDestination::Primary, text) => {
+                        handle.set_clipboard_text(freminal_windowing::SelectionKind::Primary, text);
+                    }
+                    CopyPoll::TimedOut(CopyDestination::Primary) => {
+                        debug!("PRIMARY selection copy got no reply from the terminal");
+                    }
+                    CopyPoll::TimedOut(CopyDestination::Clipboard) | CopyPoll::Quiet => {}
                 }
                 self.raise_copy_toast(notice, window_id, outcome.pane_id);
             }
