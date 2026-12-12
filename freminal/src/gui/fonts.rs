@@ -4,6 +4,8 @@
 // https://opensource.org/licenses/MIT.
 
 use egui::{self, FontData, FontDefinitions, FontFamily};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 // -------------------------------------------------------------------------------------------------
 //  Freminal Terminal – Unified Font Loader
@@ -28,10 +30,19 @@ const PRIMARY_BOLD: &str = "freminal-primary-bold";
 const PRIMARY_ITALIC: &str = "freminal-primary-italic";
 const PRIMARY_BOLD_ITALIC: &str = "freminal-primary-bold-italic";
 
+/// Shared, immutable bytes of one font file.
+///
+/// Handed to egui as a [`FontData`] blob, so every [`FontDefinitions`] built
+/// from the same resolved file points at one allocation and egui can compare
+/// them by pointer instead of by content.
+type FontBytes = Arc<Vec<u8>>;
+
 /// Configuration for the terminal font stack.
 ///
-/// Controls which font family is used as the primary face, the render size,
-/// and which optional fallback layers are enabled.
+/// Controls which font family is used as the primary face and which optional
+/// fallback layers are enabled. It carries no font size: egui's font
+/// definitions are the same at every size, which is what lets a size change
+/// skip rebuilding them entirely.
 ///
 /// # Example
 ///
@@ -40,12 +51,11 @@ const PRIMARY_BOLD_ITALIC: &str = "freminal-primary-bold-italic";
 ///
 /// let cfg = FontConfig {
 ///     user_font: Some("JetBrains Mono".to_string()),
-///     size: 15.0,
 ///     enable_emoji_fallback: true,
 ///     enable_system_last_resort: false,
 /// };
 ///
-/// assert_eq!(cfg.size, 15.0);
+/// assert_eq!(cfg.user_font.as_deref(), Some("JetBrains Mono"));
 /// ```
 #[derive(Clone, Debug)]
 pub struct FontConfig {
@@ -55,8 +65,6 @@ pub struct FontConfig {
     /// making it the primary face. When `None`, the bundled `CaskaydiaCove Nerd Font`
     /// is used as the primary font.
     pub user_font: Option<String>,
-    /// Font size in logical points.
-    pub size: f32,
     /// Whether to search for a system emoji font and add it as a fallback.
     pub enable_emoji_fallback: bool,
     /// Whether to add a minimal last-resort system font as the final fallback.
@@ -67,7 +75,6 @@ impl Default for FontConfig {
     fn default() -> Self {
         Self {
             user_font: None,
-            size: 12.0,
             enable_emoji_fallback: true,
             enable_system_last_resort: true,
         }
@@ -133,6 +140,117 @@ pub fn setup_font_files(ctx: &egui::Context, cfg: &FontConfig) -> FontDefinition
 
     ctx.set_fonts(defs.clone());
     defs
+}
+
+// -------------------------------------------------------------------------------------------------
+//  Per-window owner of the chrome font definitions
+// -------------------------------------------------------------------------------------------------
+
+/// What [`ChromeFonts::update`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChromeFontsUpdate {
+    /// The family changed: the definitions were rebuilt and registered with
+    /// the egui context.
+    Rebuilt,
+    /// The family is the one already in place: nothing was rebuilt and the
+    /// egui context was not touched.
+    Unchanged,
+}
+
+/// A window's egui chrome fonts: the definitions registered with its egui
+/// context and the family they were built for.
+///
+/// The definitions depend on the font family alone (see [`FontConfig`]), so
+/// the owner is keyed by family: asking for the family already in place is a
+/// no-op, which keeps a font-size change from rebuilding or re-registering
+/// anything.
+#[derive(Debug)]
+pub struct ChromeFonts {
+    family: Option<String>,
+    defs: FontDefinitions,
+}
+
+impl ChromeFonts {
+    /// Build and register the chrome fonts for `family` (`None` is the
+    /// bundled default).
+    #[must_use]
+    pub fn new(ctx: &egui::Context, family: Option<&str>) -> Self {
+        Self {
+            family: family.map(str::to_owned),
+            defs: setup_font_files(ctx, &Self::font_config(family)),
+        }
+    }
+
+    /// Bring the chrome fonts in line with `family`, rebuilding and
+    /// registering them only when it differs from the current one.
+    pub fn update(&mut self, ctx: &egui::Context, family: Option<&str>) -> ChromeFontsUpdate {
+        if self.family.as_deref() == family {
+            return ChromeFontsUpdate::Unchanged;
+        }
+        self.defs = setup_font_files(ctx, &Self::font_config(family));
+        self.family = family.map(str::to_owned);
+        ChromeFontsUpdate::Rebuilt
+    }
+
+    /// The definitions as last registered, without any settings preview font.
+    #[must_use]
+    pub const fn defs(&self) -> &FontDefinitions {
+        &self.defs
+    }
+
+    /// The family the current definitions were built for.
+    #[must_use]
+    pub fn family(&self) -> Option<&str> {
+        self.family.as_deref()
+    }
+
+    fn font_config(family: Option<&str>) -> FontConfig {
+        FontConfig {
+            user_font: family.map(str::to_owned),
+            ..FontConfig::default()
+        }
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
+//  Process-wide system font resolution
+// -------------------------------------------------------------------------------------------------
+//
+//  Scanning the system font directories costs on the order of 150 ms and reading
+//  a candidate file costs more, so each is done at most once per process and the
+//  result is shared by every window and every definitions rebuild.
+
+/// The system font database, scanned on first use and shared afterwards.
+static SYSTEM_FONT_DB: LazyLock<fontdb::Database> = LazyLock::new(|| {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    db
+});
+
+/// Family-name resolutions made against [`SYSTEM_FONT_DB`].
+static NAMED_FAMILIES: LazyLock<FamilyCache> = LazyLock::new(FamilyCache::default);
+
+/// Memo of user-font family name -> resolved file bytes.
+///
+/// A name that matched no face is remembered too, so a missing family is not
+/// searched for again either.
+#[derive(Default)]
+struct FamilyCache {
+    entries: Mutex<HashMap<String, Option<FontBytes>>>,
+}
+
+impl FamilyCache {
+    /// The bytes of the system face matching `name` in `db`, reading the file
+    /// on the first request for `name` only.
+    fn resolve(&self, db: &fontdb::Database, name: &str) -> Option<FontBytes> {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = entries.get(name) {
+            return known.clone();
+        }
+        let resolved = find_system_font_by_name(db, name).map(Arc::new);
+        entries.insert(name.to_owned(), resolved.clone());
+        resolved
+    }
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -233,6 +351,8 @@ fn try_load_user_primary_font(path_or_name: &str, defs: &mut FontDefinitions) {
     let path = Path::new(path_or_name);
     if path.exists() && path.is_file() {
         match std::fs::read(path) {
+            // A single explicit file is cheap to read, so unlike a family name
+            // it is read on every rebuild rather than cached.
             Ok(bytes) => {
                 defs.font_data
                     .insert("user-primary".into(), FontData::from_owned(bytes).into());
@@ -248,9 +368,9 @@ fn try_load_user_primary_font(path_or_name: &str, defs: &mut FontDefinitions) {
     }
 
     // CASE 2: System font family name
-    if let Some(bytes) = find_system_font_by_name(path_or_name) {
+    if let Some(bytes) = NAMED_FAMILIES.resolve(&SYSTEM_FONT_DB, path_or_name) {
         defs.font_data
-            .insert("user-primary".into(), FontData::from_owned(bytes).into());
+            .insert("user-primary".into(), FontData::from_blob(bytes, 0).into());
         insert_user_primary_into_families(defs, "user-primary");
         info!(
             "Loaded user-selected primary font by name '{}'",
@@ -259,10 +379,7 @@ fn try_load_user_primary_font(path_or_name: &str, defs: &mut FontDefinitions) {
     }
 }
 
-fn find_system_font_by_name(name: &str) -> Option<Vec<u8>> {
-    let mut db = fontdb::Database::new();
-    db.load_system_fonts();
-
+fn find_system_font_by_name(db: &fontdb::Database, name: &str) -> Option<Vec<u8>> {
     let lower_name = name.to_lowercase();
     let stripped_name: String = lower_name.chars().filter(|c| !c.is_whitespace()).collect();
 
@@ -341,9 +458,10 @@ fn add_fallback_to_terminal_families(defs: &mut FontDefinitions, name: &str) {
 // -------------------------------------------------------------------------------------------------
 
 mod emoji_fonts {
-    use super::{FontData, FontDefinitions};
+    use super::{FontBytes, FontData, FontDefinitions, SYSTEM_FONT_DB};
     use conv2::ValueFrom;
     use fontdb::{Database, Source};
+    use std::sync::{Arc, OnceLock};
 
     const CANDIDATES: &[&str] = &[
         "Apple Color Emoji",
@@ -374,21 +492,26 @@ mod emoji_fonts {
     /// kept for documentation of intent and in case a monochrome variant of
     /// one is ever installed under the same family name — and the two paths
     /// (chrome vs. terminal grid) intentionally differ.
+    ///
+    /// The face is chosen once per process; later calls reuse that choice and
+    /// its bytes.
     pub fn add_emoji_fallback(defs: &mut FontDefinitions) {
-        let mut db = Database::new();
-        db.load_system_fonts();
+        static CHOICE: OnceLock<Option<(String, FontBytes)>> = OnceLock::new();
 
-        for candidate in CANDIDATES {
-            if let Some((name, bytes)) = find_candidate(&db, candidate) {
-                defs.font_data
-                    .insert(name.clone(), FontData::from_owned(bytes).into());
-                super::add_fallback_to_terminal_families(defs, &name);
-                info!("Emoji fallback: using {}", name);
-                return;
-            }
+        if let Some((name, bytes)) = CHOICE.get_or_init(|| choose_emoji_font(&SYSTEM_FONT_DB)) {
+            defs.font_data
+                .insert(name.clone(), FontData::from_blob(bytes.clone(), 0).into());
+            super::add_fallback_to_terminal_families(defs, name);
+            info!("Emoji fallback: using {}", name);
+        } else {
+            warn!("Emoji fallback: no suitable emoji font found");
         }
+    }
 
-        warn!("Emoji fallback: no suitable emoji font found");
+    fn choose_emoji_font(db: &Database) -> Option<(String, FontBytes)> {
+        CANDIDATES.iter().find_map(|candidate| {
+            find_candidate(db, candidate).map(|(name, bytes)| (name, Arc::new(bytes)))
+        })
     }
 
     /// Whether the face at `index` within `bytes` carries color glyph tables
@@ -473,9 +596,24 @@ mod emoji_fonts {
 // -------------------------------------------------------------------------------------------------
 
 mod system_fallback {
-    use super::{FontData, FontDefinitions};
+    use super::{FontBytes, FontData, FontDefinitions};
+    use std::sync::{Arc, OnceLock};
 
+    /// Add the last-resort faces that exist on this machine. The files are read
+    /// once per process; later calls reuse the same bytes.
     pub fn add_last_resort_system_fonts(defs: &mut FontDefinitions) {
+        static FONTS: OnceLock<Vec<(String, FontBytes)>> = OnceLock::new();
+
+        for (key, bytes) in FONTS.get_or_init(read_last_resort_fonts) {
+            defs.font_data
+                .insert(key.clone(), FontData::from_blob(bytes.clone(), 0).into());
+            super::add_fallback_to_terminal_families(defs, key);
+        }
+
+        tracing::info!("Added safe fallback fonts");
+    }
+
+    fn read_last_resort_fonts() -> Vec<(String, FontBytes)> {
         let safe_fonts = [
             "/System/Library/Fonts/Apple Color Emoji.ttc", // macOS
             "/usr/share/fonts/noto/NotoColorEmoji.ttf",    // Linux
@@ -483,6 +621,7 @@ mod system_fallback {
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", // generic fallback
         ];
 
+        let mut fonts = Vec::new();
         for path in safe_fonts
             .iter()
             .filter(|p| std::path::Path::new(p).exists())
@@ -490,16 +629,144 @@ mod system_fallback {
             match std::fs::read(path) {
                 Ok(bytes) => {
                     let key = format!("fallback-{}", path.replace('/', "_"));
-                    defs.font_data
-                        .insert(key.clone(), FontData::from_owned(bytes).into());
-                    super::add_fallback_to_terminal_families(defs, &key);
+                    fonts.push((key, Arc::new(bytes)));
                 }
                 Err(err) => {
                     tracing::warn!("Failed to load fallback font {}: {}", path, err);
                 }
             }
         }
+        fonts
+    }
+}
 
-        tracing::info!("Added safe fallback fonts");
+#[cfg(test)]
+mod tests {
+    use super::{
+        ChromeFonts, ChromeFontsUpdate, FamilyCache, FontConfig, FontDefinitions, setup_font_files,
+    };
+    use std::sync::Arc;
+
+    const BUNDLED_REGULAR: &[u8] = include_bytes!("../../../res/CaskaydiaCoveNerdFont-Regular.ttf");
+
+    /// A database holding one face loaded from a temporary copy of the bundled
+    /// regular font, the family name the database knows it by, and the copy's
+    /// path. The directory lives as long as the returned guard.
+    fn database_with_temp_font() -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        fontdb::Database,
+        String,
+    ) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("Bundled.ttf");
+        std::fs::write(&path, BUNDLED_REGULAR).expect("write temp font");
+
+        let mut db = fontdb::Database::new();
+        db.load_font_file(&path).expect("load temp font");
+        let family = db
+            .faces()
+            .next()
+            .and_then(|face| face.families.first())
+            .map(|(name, _)| name.clone())
+            .expect("the bundled face names a family");
+        (dir, path, db, family)
+    }
+
+    #[test]
+    fn family_is_read_from_disk_once_and_the_bytes_are_shared() {
+        let (_dir, path, db, family) = database_with_temp_font();
+        let cache = FamilyCache::default();
+
+        let first = cache
+            .resolve(&db, &family)
+            .expect("the family resolves while its file exists");
+        assert_eq!(first.as_slice(), BUNDLED_REGULAR);
+
+        std::fs::remove_file(&path).expect("remove temp font");
+        let second = cache
+            .resolve(&db, &family)
+            .expect("the cached family still resolves after its file is gone");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "a repeat resolution must reuse the first read's bytes"
+        );
+
+        assert!(
+            FamilyCache::default().resolve(&db, &family).is_none(),
+            "an uncached resolution has to read the file, which is gone"
+        );
+    }
+
+    #[test]
+    fn unknown_family_resolves_to_none_and_is_remembered() {
+        let (_dir, _path, db, family) = database_with_temp_font();
+        let cache = FamilyCache::default();
+
+        assert!(cache.resolve(&fontdb::Database::new(), &family).is_none());
+        assert!(
+            cache.resolve(&db, &family).is_none(),
+            "a miss must be cached rather than searched for again"
+        );
+    }
+
+    #[test]
+    fn updating_to_the_same_family_leaves_the_definitions_untouched() {
+        let ctx = egui::Context::default();
+        let mut fonts = ChromeFonts::new(&ctx, None);
+        let before = fonts.defs().clone();
+
+        assert_eq!(fonts.update(&ctx, None), ChromeFontsUpdate::Unchanged);
+
+        let key = "freminal-primary-regular";
+        assert!(
+            Arc::ptr_eq(&before.font_data[key], &fonts.defs().font_data[key]),
+            "an unchanged family must keep the very same definitions, not rebuild equal ones"
+        );
+    }
+
+    #[test]
+    fn updating_to_a_new_family_rebuilds_once() {
+        let ctx = egui::Context::default();
+        let mut fonts = ChromeFonts::new(&ctx, None);
+        let before = fonts.defs().clone();
+
+        let family = Some("No Such Family For Freminal Tests");
+        assert_eq!(fonts.update(&ctx, family), ChromeFontsUpdate::Rebuilt);
+        assert_eq!(fonts.family(), family);
+        let key = "freminal-primary-regular";
+        assert!(
+            !Arc::ptr_eq(&before.font_data[key], &fonts.defs().font_data[key]),
+            "a family change must produce freshly built definitions"
+        );
+
+        assert_eq!(
+            fonts.update(&ctx, family),
+            ChromeFontsUpdate::Unchanged,
+            "the new family is now in place"
+        );
+        assert_eq!(fonts.update(&ctx, None), ChromeFontsUpdate::Rebuilt);
+        assert_eq!(fonts.family(), None);
+    }
+
+    #[test]
+    fn rebuilt_definitions_share_the_resolved_system_font_bytes() {
+        let ctx = egui::Context::default();
+        let first = setup_font_files(&ctx, &FontConfig::default());
+        let second = setup_font_files(&ctx, &FontConfig::default());
+
+        // Every face that is neither egui's own default nor bundled (the
+        // emoji and last-resort system fonts) comes from the process-wide
+        // cache, so both builds hold the same bytes.
+        let egui_defaults = FontDefinitions::default();
+        for (key, data) in &first.font_data {
+            if egui_defaults.font_data.contains_key(key) || key.starts_with("freminal-") {
+                continue;
+            }
+            assert!(
+                Arc::ptr_eq(&data.font, &second.font_data[key].font),
+                "{key} must be shared between rebuilds, not re-read"
+            );
+        }
     }
 }

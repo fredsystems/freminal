@@ -1957,6 +1957,55 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `166.C
   resolves the new family once; the existing font tests stay green.
 - **Gate:** a font-change frame, measured as in 167.1, before and after. Target: well
   under one 60 Hz frame on this laptop.
+- **Implemented (2026-12-11), held uncommitted for the gate.** `fonts::ChromeFonts` owns a
+  window's chrome definitions keyed by family; `update` with the family already in place
+  does nothing, so a size change (preview or Apply) never calls `setup_font_files` or
+  `set_fonts`. `fonts::FontConfig` lost its unused `size` field. One `fontdb::Database` is
+  scanned per process; the emoji choice, the last-resort reads and each named family's
+  bytes are resolved once and shared as `Arc` blobs. Indicative busy-machine probe (not the
+  gate): size-only change 0.01 ms, family change with warm caches 2.4–3.5 ms, first
+  construction in a process 170–250 ms (paid at startup before and after).
+- **Gate procedure (quiet slot, headless, no window).** Probes are in `/tmp/opencode/t167`;
+  each is appended to `freminal/src/gui/fonts.rs` temporarily and removed afterwards. Run
+  each command once with `T167_FAMILY` unset and once with `T167_FAMILY="JetBrains Mono"`:
+
+  ```text
+  cd /home/fred/GitHub/freminal-167
+  git diff > /tmp/opencode/t167/167_2.patch
+  # before: the committed code (HEAD) with the 167.1 probe
+  git apply -R /tmp/opencode/t167/167_2.patch
+  cp freminal/src/gui/fonts.rs /tmp/opencode/t167/fonts_head.rs
+  cat /tmp/opencode/t167/probe_before.rs >> freminal/src/gui/fonts.rs
+  nix develop . --command cargo test -p freminal --release --lib probe_t167 \
+    -- --ignored --nocapture        # read the "setup_font_files+pass(same defs)" figure
+  cp /tmp/opencode/t167/fonts_head.rs freminal/src/gui/fonts.rs
+  # after: the 167.2 code with its probe
+  git apply /tmp/opencode/t167/167_2.patch
+  cp freminal/src/gui/fonts.rs /tmp/opencode/t167/fonts_167_2.rs
+  cat /tmp/opencode/t167/probe_after.rs >> freminal/src/gui/fonts.rs
+  nix develop . --command cargo test -p freminal --release --lib probe_t167 \
+    -- --ignored --nocapture        # read "size_only" and "family_change_warm"
+  cp /tmp/opencode/t167/fonts_167_2.rs freminal/src/gui/fonts.rs
+  git diff --stat                   # must equal the held 167.2 diff
+  ```
+
+  Before is the whole per-change cost (the size-only figure, which the old code paid on
+  every change). After is `size_only` for a size change and `family_change_warm` for a
+  family change. Record the governor, platform profile and AC state (R6).
+- **Gate passed (2026-12-11, quiet slot 5, battery, power-saver; headless probe, medians of
+  9, two runs each, base HEAD `4c099997`).** Target met.
+
+  | Case (ms)                       | Before        | After         |
+  | ------------------------------- | ------------- | ------------- |
+  | Size change, default font       | 143.2 / 140.9 | 0.007 / 0.007 |
+  | Size change, `JetBrains Mono`   | 234.0 / 235.9 | 0.007 / 0.007 |
+  | Family change (warm), default   | n/a           | 0.5 / 0.7     |
+  | Family change (warm), named     | n/a           | 2.2 / 2.2     |
+  | First construction, default     | 188.8 / 185.0 | 187.9 / 199.0 |
+  | First construction, named       | 284.8 / 301.1 | 184.2 / 183.3 |
+
+  Base breakdown: system scan about 102–106 ms, emoji fallback about 145–149 ms, named
+  lookup about 91–94 ms. **Done.**
 
 ### 167.3 — Manual check (maintainer)
 
@@ -1981,3 +2030,17 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.C
   - *Verification:* a unit test with a two-face collection, or a fontdb database built from
     a test file, showing the matched index reaches the `FontData`.
   - *Scheduled:* Task 167, after 167.2's gate and before 167.4.
+
+- **167.C2 — Named-family byte cache is unbounded (introduced by 167.2).**
+  - *Surface:* 167.2 review.
+  - *Impact:* every family the chrome is ever built for keeps its file bytes for the life
+    of the process. The Settings font preview builds the chrome for each family the user
+    previews, so browsing families in Settings keeps each one's file (several MB each, tens
+    of MB for a CJK family). The process-wide `fontdb::Database` is also kept, a small fixed
+    cost.
+  - *Scope of fix:* `fonts.rs` only. Keep just the most recent resolution in
+    `FamilyCache` (one entry), which keeps the multi-window and repeat-flush reuse and
+    bounds the retention to one family.
+  - *Verification:* a unit test resolving two families in turn and showing only the
+    latest is retained; the 167.2 tests stay green.
+  - *Scheduled:* Task 167, with 167.C1, after 167.2's gate and before 167.4.
