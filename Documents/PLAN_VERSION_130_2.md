@@ -4792,7 +4792,7 @@ not need the new tools, so work continues meanwhile.
 - **R8 (plan text):** 165.C1 was fixed by 165.5a and 165.C2 by 165.5i. 165.1 used eight runs, not seven; the 165.6 baseline is the eight runs. The seed count in 165.5i was 55, of which 52 changed and no regressions; R3 corrects the regressions.
 - **Verification:** `fuzz-replay` passes (13 targets), and so do the fuzz crate tests (28), `nextest -p xtask` (162) with clippy, and `lint-markdown`. 120 s runs of `terminal_state` and `gui_reply` found nothing. The `string_caps` run found 165.C6.
 
-- **165.C6 — a `string_caps` input times out: line feeds after a closed OSC 1337 (2026-12-12).**
+- **165.C6 — a `string_caps` input times out: line feeds after a closed OSC 1337 (2026-12-12). Routed to Task 173 (lane K); the root cause, the debug consistency scan, is to be fixed there. The harness bound below was not taken (ruling 2026-12-12).**
   - **Found by:** the 165.5p `string_caps` 120 s run. Input `/tmp/opencode/t165-findings/string-caps-timeout/original`, 13 bytes, hex `f4feff3f0b0b0b0b5c07030b07`. It was not minimised: nothing is removable, and each trial takes 40–60 s.
   - **Decode:** OSC 1337, BEL terminator, 524,256 body bytes fed, from the 8-byte block `0b 0b 0b 5c 07 03 0b 07`. The BEL inside the block closes the OSC, so the rest is ground text in which half the bytes are VT (`0x0b`), a line feed.
   - **Cost:** linear. `perf stat -e instructions:u` on the fuzz build gave:
@@ -4806,7 +4806,7 @@ not need the new tools, so work continues meanwhile.
   - **Proposed harness bound (lane E, not implemented):** when the block can leave the opened string (it contains ESC, CAN, SUB or C1, or BEL for an OSC kind) and contains line-advancing bytes (`0x0a`–`0x0c`, ESC), cap the fed body so those bytes number at most 20,000.
     - The worst case is then about 39 G instructions: about 3.2 s quiet, about 10 s at 3x load.
     - Blocks that never leave the string keep the full feed, which is what reaches the size caps.
-  - **Possible production follow-up, for the orchestrator to route:** make the debug-only consistency scan incremental or sampled, so fuzz and debug builds do not pay O(rows) per line feed. That would also speed up every `terminal_state` input that scrolls.
+  - **Production fix, now Task 173:** make the debug-only consistency scan incremental or sampled, so fuzz and debug builds do not pay O(rows) per line feed. That would also speed up every `terminal_state` input that scrolls.
 
 ### 165.6 — Verification run (needs go-ahead)
 
