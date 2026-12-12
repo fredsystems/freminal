@@ -33,6 +33,7 @@ FFI code reached).
 | `terminal_state`            | The whole emulator headlessly, OSC 99 supported, resized once, idle compaction, scrolled snapshots (at most 16 per input): parser, handler, buffer, reflow, replies, `build_snapshot`.                                              | Every reply holds no CR, LF, NUL or DEL, no C0 other than ESC and BEL, and no `DCS tmux;` framing. **Sandbox mandatory**, see [Why a sandbox](#why-a-sandbox).                                      |
 | `terminal_state_host_media` | `terminal_state` with kitty host media (`t=f`, `t=t`, `t=s`) allowed, so the file-window and shared-memory limits are reached. The input is decoded into transmission commands against a private fixture, never forwarded as bytes. | No invariant. Hermetic by construction: runs safely without a sandbox, see [Why a sandbox](#why-a-sandbox).                                                                                         |
 | `gui_reply`                 | `TerminalEmulator::write_gui_reply` for every `GuiReply` variant, with S8C1T off and on; arbitrary strings and numbers.                                                                                                             | Every reply holds no CR, LF, NUL or DEL, no C0 other than ESC and BEL, and no `DCS tmux;` framing.                                                                                                  |
+| `string_caps`               | The parser's APC, OSC, OSC 52 and CSI size caps, reached by expanding a short spec (introducer, terminator, length, repeated block) in 64 KiB pieces into `handle_incoming_data`.                                                   | An open APC, DCS or CSI holds at most its cap; a title is at most 4096 bytes and a clipboard write at most 1 MiB. Hermetic: file transmission refused.                                              |
 | `frec_parse`                | `parse_recording_from_bytes`: FREC v2 header, MessagePack metadata, event stream, seek index, footer.                                                                                                                               | No invariant.                                                                                                                                                                                       |
 | `kitty_graphics_parse`      | `parse_kitty_graphics`: APC envelope, control data, `key=value` keys, base64 payload. Parsing only, never touches the filesystem.                                                                                                   | No invariant.                                                                                                                                                                                       |
 | `osc99_parse`               | `parse_osc_99` (kitty notifications); input is split at the first `;` into metadata and payload.                                                                                                                                    | No invariant.                                                                                                                                                                                       |
@@ -62,11 +63,12 @@ snapshots per input, plus one after the last chunk.
 Fuzz runs pass a per-target `-max_len` (the `TARGET_MAX_LEN` table in
 `xtask/src/fuzz/args.rs`; `fuzz` and `fuzz-smoke` share it):
 
-| Target           | `-max_len` | Why                                                                 |
-| ---------------- | ---------- | ------------------------------------------------------------------- |
-| `terminal_state` | 32 KiB     | The longest seed is 16 KiB; longer inputs mostly cost time.         |
-| `sixel_parse`    | 8 KiB      | Cost is in the declared raster and repeat counts, not input length. |
-| every other      | 64 KiB     | Long enough for FREC streams and the like, short enough to be fast. |
+| Target           | `-max_len` | Why                                                                        |
+| ---------------- | ---------- | -------------------------------------------------------------------------- |
+| `terminal_state` | 32 KiB     | The longest seed is 16 KiB; longer inputs mostly cost time.                |
+| `sixel_parse`    | 8 KiB      | Cost is in the declared raster and repeat counts, not input length.        |
+| `string_caps`    | 128 bytes  | A spec is 5 header bytes plus a block of at most 64; the data is expanded. |
+| every other      | 64 KiB     | Long enough for FREC streams and the like, short enough to be fast.        |
 
 Replay and corpus merge never pass `-max_len`, so a committed reproducer of any
 size replays whole.

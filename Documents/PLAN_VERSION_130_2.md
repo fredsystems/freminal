@@ -2342,6 +2342,21 @@ not need the new tools, so work continues meanwhile.
   - report the slowest input's time (libFuzzer `-print_final_stats`);
   - stop if one input exceeds the 25 s timeout.
 
+- **Done (2026-12-12).**
+  - **Target:** `string_caps` expands a short spec (10 introducers, 4 terminators, a length that spreads to or straddles each cap) in 64 KiB pieces. It asserts the APC, DCS and CSI accumulation caps, and the title and OSC 52 limits, and that the parser is back in ground after a terminator.
+  - **Runs:** 20 seeds; 2 min in the plan (1 each taken from `osc99_parse` and `base64`); `-max_len` 128. A 120 s run found nothing (about 3 exec/s).
+  - **The two 64 MiB caps (DCS, OSC 1337) are fed at most 1 MiB.** A 64 MiB feed takes 33–95 s in the instrumented build, over the 25 s timeout. Their boundaries stay covered by the unit tests. The task lead took this option instead of a fuzz-only production hook, which is outside lane E.
+  - **Finding:** 165.C5.
+
+- **165.C5 — ESC-dense string bodies parse superlinearly.**
+  - **Found by:** `string_caps`. Reproducer at `/tmp/opencode/t165-findings/slow-esc-dense-string/original`, 14 bytes, hex `0506017e3b0010041b1b03ad6111`.
+  - **What it does:** a DCS block containing `ESC ESC`, repeated. The first `ESC ESC` aborts a plain DCS, and the ESC-dense remainder goes through the general parser.
+  - **Cost (instrumented build, machine load 25–34):** about 2.9 s at 1 MiB, 11 s at 1.5 MiB, 14.9 s at 2 MiB. That is several µs per byte, and growing faster than linear.
+  - **Impact:** possibly quadratic work driven by output (`freminal-trust-boundary`: a loop on stream input must make progress). Not yet measured on a release build.
+  - **Scope of fix:** the ANSI parser in `freminal-terminal-emulator`, outside lane E.
+  - **Approach:** profile the ESC path, find the superlinear step, and make it linear. Add a unit or bench check that 1 MiB of `ESC ESC` blocks parses in linear time, and commit the reproducer under `fuzz/regressions/string_caps/` with the fix.
+  - **Scheduling:** reported to the orchestrator for routing (R11).
+
 #### 165.5n — `layout_toml` round trip
 
 - **Scope:** `fuzz/fuzz_targets/layout_toml.rs` and `fuzz/README.md`.

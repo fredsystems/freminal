@@ -54,7 +54,13 @@ const FUZZ_MAX_LEN: u32 = 65_536;
 /// - `sixel_parse`: the time goes into the data, not the length. A raster is
 ///   declared up to 4096 x 4096 and `!9999~` repeats write tens of thousands of
 ///   pixels per few bytes, so short inputs already reach the deep paths.
-const TARGET_MAX_LEN: [(&str, u32); 2] = [("terminal_state", 32_768), ("sixel_parse", 8_192)];
+/// - `string_caps`: an input is a 5-byte header and a block of at most 64
+///   bytes, which the target expands, so anything longer is ignored bytes.
+const TARGET_MAX_LEN: [(&str, u32); 3] = [
+    ("terminal_state", 32_768),
+    ("sixel_parse", 8_192),
+    ("string_caps", 128),
+];
 
 /// The `-max_len` for fuzzing `target`: its entry in [`TARGET_MAX_LEN`], else
 /// [`FUZZ_MAX_LEN`].
@@ -390,6 +396,7 @@ mod tests {
     fn max_len_is_per_target_with_a_default() {
         assert_eq!(max_len_for_target("terminal_state"), 32_768);
         assert_eq!(max_len_for_target("sixel_parse"), 8_192);
+        assert_eq!(max_len_for_target("string_caps"), 128);
         for target in [
             "ansi_parser",
             "base64",

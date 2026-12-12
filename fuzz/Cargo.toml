@@ -26,6 +26,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "string_caps"
+path = "fuzz_targets/string_caps.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "terminal_state"
 path = "fuzz_targets/terminal_state.rs"
 test = false
