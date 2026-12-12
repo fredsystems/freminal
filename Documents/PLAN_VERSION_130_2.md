@@ -5590,6 +5590,73 @@ drop where the invariant can actually change.
 - No benchmark gate: the change is debug-only. Confirm release code is byte-for-byte
   unaffected by checking that no non-`cfg(debug_assertions)` code changed.
 
+- **Done (2026-12-12).**
+  - **When the invariant changes:**
+    - block-map entries and `live_rows` change only at `compress_scrollback_block`,
+      `ensure_decompressed`, `evict_front_rows` (the only per-line-feed path, through
+      `release_block_rows`), `replace_all`/`take_rows` (reflow, after the table is emptied),
+      `full_reset`, and park/unpark or a parked resize (which move rows and table
+      together);
+    - `pop` only discards rows with no block reference;
+    - the parked-screen row walks guard state that changes only at `set_size` and at
+      park/unpark.
+  - **Scheme:**
+    - a debug-only `BlockTally { refs, live }` in `RowStore`, compared in O(1) by
+      `debug_assert_invariants`;
+    - `release_block_rows` asserts its block falls by exactly the rows released
+      (O(evicted));
+    - the full recount (`debug_assert_block_walk`) runs after compression,
+      decompression and ED 3;
+    - `debug_assert_full_scan` (block walk plus the parked width and namespace walks) runs
+      at the end of `set_size`, `enter_alternate`, `switch_to_primary` and `full_reset`;
+    - under `cfg(test)` the full scan runs on every invariants call;
+    - the tally cannot see offsetting errors or a wrong block id; the walk can, and a test
+      pins that.
+  - **Before and after,** 165.C6 input, scratch `string_caps` fuzz build against this
+    branch:
+    - `original`: 514.9 G → 29.8 G instructions, 43–46 s → 3.2 s;
+    - `quarter`: 118.0 G → 7.47 G instructions, 10 s → 0.9 s.
+  - **Deliberate breaks (reverted), each caught:**
+    - a skipped decrement, by the release assert in the unit tests and in the new
+      non-`cfg(test)` integration test `tests/compressed_scrollback_bookkeeping.rs`;
+    - a block not freed at zero, by the O(1) tally in the integration test;
+    - doubled `live_rows`, by the tally (and 48 unit tests).
+  - **Release unaffected:** every added line is under `cfg(debug_assertions)` or
+    `cfg(test)`. The release `--emit=asm` of `freminal-buffer` differs only in 22 panic
+    `Location` line-number constants, with zero instruction differences.
+  - **Verification:** `cargo xtask test` 13651/13651; clippy, fmt, machete, check-windows
+    and fuzz-replay clean. `check-docs` fails on a pre-existing link (173.C1).
+
 ### 173.2 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `173.CN` entry.
+
+- **Done (2026-12-12).** Nothing blocking or should-fix. The reviewer confirmed:
+  - the audit of block-map and `live_rows` writes is complete;
+  - the parked-screen sampling misses nothing between full scans;
+  - release clippy is clean;
+  - a deliberate break fires in the non-`cfg(test)` integration test.
+
+  Its three nits are fixed:
+  - **R1:** the tally subtractions assert on underflow; the tests that plant references
+    re-tally.
+  - **R2:** an idle compression run recounts once at its end, through a debug-only
+    `BlockWalk` mode on `RowStore`; a direct `compress_scrollback_block` still walks.
+  - **R3:** a redundant `cfg` was dropped.
+
+  The 165.C6 input re-measured at 29.84 G instructions (3.6 s), unchanged. `cargo xtask
+  test` 13656/13656; clippy (debug and release), fmt, check-windows and fuzz-replay clean.
+
+### Task 173 cleanup entries
+
+- **173.C1 — `cargo xtask check-docs` fails on the integration branch.**
+  - **Surface:** `freminal/src/gui/terminal/widget.rs:3386`: the public doc of `show` links
+    to the private `MiddleClickPasteRequest::Requested`. It came in with `d4277561`
+    (161.5).
+  - **Impact:** `cargo xtask ci` (which runs `check-docs`) fails on `v0.13.2-protocols`.
+    It does not block the test suite.
+  - **Fix:** write the variant in backticks without the link, or make the link target
+    visible to rustdoc.
+  - **Verification:** `cargo xtask check-docs`.
+  - **Scheduling:** the orchestrator's integration-branch fix-up after Task 161 (the file
+    is lane A's, outside Task 173's scope). Reported 2026-12-12.

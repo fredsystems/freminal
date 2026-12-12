@@ -169,6 +169,75 @@ pub(in crate::buffer) struct EvictionReport {
 /// for the full size.
 pub(in crate::buffer) type RowCacheSlot = Option<Box<RowCacheEntry>>;
 
+/// Debug-only running totals of the compressed-block bookkeeping paired with
+/// one [`RowStore`]: how many block-map entries name a block, and the sum of
+/// the paired block table's `live_rows`.
+///
+/// The two are equal whenever the buffer is consistent (each slot's
+/// `live_rows` is the number of map entries naming it), so comparing them is
+/// an O(1) stand-in for the O(rows) walk that recounts the map. They are
+/// maintained where the block map and the block table change, and the walk
+/// verifies them against a recount, so a site that forgets to update one is
+/// found at the next structural change rather than silently accepted. See
+/// `Buffer::debug_assert_block_tally` for what the comparison can and cannot
+/// see.
+#[cfg(debug_assertions)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::buffer) struct BlockTally {
+    /// Block-map entries that name a block.
+    pub(in crate::buffer) refs: usize,
+    /// Sum of every stored block's `live_rows`.
+    pub(in crate::buffer) live: usize,
+}
+
+#[cfg(debug_assertions)]
+impl BlockTally {
+    /// `n` more block-map entries name a block.
+    pub(in crate::buffer) const fn add_refs(&mut self, n: usize) {
+        self.refs = self.refs.saturating_add(n);
+    }
+
+    /// `n` fewer block-map entries name a block. More than are tallied is a
+    /// bookkeeping bug (a site that dropped references without the tally being
+    /// raised for them), so it asserts rather than clamping.
+    pub(in crate::buffer) const fn sub_refs(&mut self, n: usize) {
+        debug_assert!(
+            self.refs.checked_sub(n).is_some(),
+            "more block references removed than are tallied"
+        );
+        self.refs = self.refs.saturating_sub(n);
+    }
+
+    /// The stored blocks' `live_rows` grew by `n` in total.
+    pub(in crate::buffer) const fn add_live(&mut self, n: usize) {
+        self.live = self.live.saturating_add(n);
+    }
+
+    /// The stored blocks' `live_rows` shrank by `n` in total. Asserts, like
+    /// [`Self::sub_refs`], when `n` exceeds what is tallied.
+    pub(in crate::buffer) const fn sub_live(&mut self, n: usize) {
+        debug_assert!(
+            self.live.checked_sub(n).is_some(),
+            "more live rows released than are tallied"
+        );
+        self.live = self.live.saturating_sub(n);
+    }
+}
+
+/// Debug-only: when `compress_scrollback_block` recounts the block map.
+///
+/// The recount is O(rows). A caller that compresses many blocks in a row
+/// defers it to its own end, so the recount runs once, not once per block.
+#[cfg(debug_assertions)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::buffer) enum BlockWalk {
+    /// Each compression recounts when it finishes.
+    #[default]
+    AfterEachCompression,
+    /// The caller recounts after its last compression.
+    DeferredToCaller,
+}
+
 /// Rows, their flatten-cache entries, and their compressed-block references,
 /// kept index-parallel by construction. See the module docs.
 ///
@@ -192,6 +261,14 @@ pub(in crate::buffer) struct RowStore {
     /// empty vector keeps no capacity, and a clone has no evicted-row history
     /// to recycle.
     spare: Vec<Cell>,
+    /// Running totals for the block bookkeeping paired with this store; see
+    /// [`BlockTally`]. Reset whenever the whole store is replaced.
+    #[cfg(debug_assertions)]
+    block_tally: BlockTally,
+    /// When `compress_scrollback_block` recounts the block map; see
+    /// [`BlockWalk`].
+    #[cfg(debug_assertions)]
+    block_walk: BlockWalk,
 }
 
 impl RowStore {
@@ -307,6 +384,31 @@ impl RowStore {
         live_mut(self.blocks.as_mut_slice(), self.head)
     }
 
+    /// The block bookkeeping totals; see [`BlockTally`].
+    #[cfg(debug_assertions)]
+    pub(in crate::buffer) const fn block_tally(&self) -> BlockTally {
+        self.block_tally
+    }
+
+    /// Mutable block bookkeeping totals, for the sites that edit the block map
+    /// or the paired block table.
+    #[cfg(debug_assertions)]
+    pub(in crate::buffer) const fn block_tally_mut(&mut self) -> &mut BlockTally {
+        &mut self.block_tally
+    }
+
+    /// When `compress_scrollback_block` recounts the block map.
+    #[cfg(debug_assertions)]
+    pub(in crate::buffer) const fn block_walk(&self) -> BlockWalk {
+        self.block_walk
+    }
+
+    /// Set when `compress_scrollback_block` recounts the block map.
+    #[cfg(debug_assertions)]
+    pub(in crate::buffer) const fn set_block_walk(&mut self, walk: BlockWalk) {
+        self.block_walk = walk;
+    }
+
     /// Borrow rows, cache entries and block references mutably *at once*.
     ///
     /// The three slices are disjoint (they are different allocations), cover
@@ -404,6 +506,8 @@ impl RowStore {
         // A run of consecutive evicted rows that share one block, flushed to
         // `release_block_rows` when the block changes or the range ends.
         let mut run: Option<(BlockId, u32)> = None;
+        #[cfg(debug_assertions)]
+        let mut refs_dropped = 0usize;
         for ((row, entry), block) in self.rows[evicted.clone()]
             .iter_mut()
             .zip(self.cache[evicted.clone()].iter_mut())
@@ -421,6 +525,10 @@ impl RowStore {
             *row = dead_row();
             *entry = None;
             if let Some(block_ref) = block.take() {
+                #[cfg(debug_assertions)]
+                {
+                    refs_dropped += 1;
+                }
                 let id = block_ref.block_id();
                 run = match run {
                     Some((run_id, count)) if run_id == id => {
@@ -436,6 +544,13 @@ impl RowStore {
         }
         if let Some((run_id, count)) = run {
             release_block_rows(run_id, count);
+        }
+        // Each dropped reference was released from its block one for one
+        // (the release asserts it), so the two totals fall by the same count.
+        #[cfg(debug_assertions)]
+        {
+            self.block_tally.sub_refs(refs_dropped);
+            self.block_tally.sub_live(refs_dropped);
         }
 
         self.head += n;
@@ -479,6 +594,10 @@ impl RowStore {
         self.cache.clear();
         self.blocks.clear();
         self.head = 0;
+        #[cfg(debug_assertions)]
+        {
+            self.block_tally = BlockTally::default();
+        }
     }
 
     // ----------------------------------------------------------------
@@ -535,6 +654,10 @@ impl Default for RowStore {
             head: 0,
             base: RowNumber::ZERO,
             spare: Vec::new(),
+            #[cfg(debug_assertions)]
+            block_tally: BlockTally::default(),
+            #[cfg(debug_assertions)]
+            block_walk: BlockWalk::default(),
         }
     }
 }
@@ -590,6 +713,10 @@ impl FromIterator<Row> for RowStore {
             head: 0,
             base: RowNumber::ZERO,
             spare: Vec::new(),
+            #[cfg(debug_assertions)]
+            block_tally: BlockTally::default(),
+            #[cfg(debug_assertions)]
+            block_walk: BlockWalk::default(),
         }
     }
 }
@@ -618,6 +745,14 @@ mod tests {
         r.map(BlockRowRef::block_id)
     }
 
+    /// Bring the block tally in line with the block map a test just planted by
+    /// hand, as `compress_scrollback_block` does for the references it makes.
+    #[cfg(debug_assertions)]
+    fn retally(store: &mut RowStore) {
+        let n = store.block_map().iter().flatten().count();
+        *store.block_tally_mut() = BlockTally { refs: n, live: n };
+    }
+
     /// A store of `n` rows marked `0..n`, where every cache entry is `Some`
     /// and every block reference is `Some`, so a lockstep failure in any
     /// mutator shows up as a mismatched marker rather than a silent `None`.
@@ -631,6 +766,8 @@ mod tests {
         for (i, r) in store.block_map_mut().iter_mut().enumerate() {
             *r = Some(marked_ref(u32::try_from(i).unwrap()));
         }
+        #[cfg(debug_assertions)]
+        retally(&mut store);
         store
     }
 
@@ -1408,6 +1545,8 @@ mod tests {
                 _ => None,
             };
         }
+        #[cfg(debug_assertions)]
+        retally(&mut store);
         let mut releases: Vec<(BlockId, u32)> = Vec::new();
         let report = store.evict_front(6, |id, count| releases.push((id, count)));
         assert_eq!(report.rows, 6);
@@ -1427,6 +1566,8 @@ mod tests {
                 _ => None,
             };
         }
+        #[cfg(debug_assertions)]
+        retally(&mut store);
         let mut releases: Vec<(BlockId, u32)> = Vec::new();
         let _ = store.evict_front(4, |id, count| releases.push((id, count)));
         let total: u32 = releases.iter().map(|&(_, c)| c).sum();
@@ -1610,6 +1751,8 @@ mod tests {
         placeholder.evict_to_block();
         let mut store = store_of(vec![row_with_capacity(100), placeholder, marked_row(2)]);
         store.block_map_mut()[1] = Some(marked_ref(7));
+        #[cfg(debug_assertions)]
+        retally(&mut store);
         let _ = evict(&mut store, 1);
         let kept = store.spare_heap_bytes();
         assert!(kept > 0);
@@ -1700,5 +1843,30 @@ mod tests {
     fn pop_of_a_row_with_a_block_reference_trips_the_debug_assertion() {
         let mut store = full_store(2);
         let _ = store.pop();
+    }
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "more block references removed than are tallied")]
+    fn removing_more_block_references_than_are_tallied_trips_the_debug_assertion() {
+        let mut tally = BlockTally { refs: 2, live: 2 };
+        tally.sub_refs(3);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "more live rows released than are tallied")]
+    fn releasing_more_live_rows_than_are_tallied_trips_the_debug_assertion() {
+        let mut tally = BlockTally { refs: 2, live: 2 };
+        tally.sub_live(3);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "more block references removed than are tallied")]
+    fn evicting_a_reference_the_tally_never_counted_trips_the_debug_assertion() {
+        let mut store: RowStore = (0..3).map(marked_row).collect();
+        store.block_map_mut()[0] = Some(marked_ref(1));
+
+        let _ = store.evict_front(1, |_, _| {});
     }
 }

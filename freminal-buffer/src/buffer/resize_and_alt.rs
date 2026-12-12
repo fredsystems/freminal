@@ -278,6 +278,10 @@ impl Buffer {
         }
 
         self.debug_assert_invariants();
+        // A resize reflows or clips both screens and can evict rows, and the
+        // parked screens are resized with it.
+        #[cfg(debug_assertions)]
+        self.debug_assert_full_scan();
 
         final_offset
     }
@@ -1493,6 +1497,9 @@ impl Buffer {
 
         self.debug_assert_invariants();
         self.debug_assert_screen_parking();
+        // The screens just changed places.
+        #[cfg(debug_assertions)]
+        self.debug_assert_full_scan();
     }
 
     /// Switch to the primary screen.
@@ -1534,6 +1541,9 @@ impl Buffer {
 
         self.debug_assert_invariants();
         self.debug_assert_screen_parking();
+        // The screens just changed places.
+        #[cfg(debug_assertions)]
+        self.debug_assert_full_scan();
     }
 
     /// Blank the alternate screen.

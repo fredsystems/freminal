@@ -641,6 +641,10 @@ impl Buffer {
         self.drop_real_placements();
         self.free_images_without_placements();
         self.debug_assert_invariants();
+        // Erasing scrollback evicts compressed rows in bulk, some of them from
+        // a block that survives.
+        #[cfg(debug_assertions)]
+        self.debug_assert_block_walk();
     }
 
     /// Remove every row above the visible window of the primary screen.
