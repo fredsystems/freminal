@@ -33,6 +33,7 @@ below, under "Activation 1".
 | 166 | Full Present After a Font Change      | v0.13.2   | S     | Planned | 164                      |
 | 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Planned | 164                      |
 | 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Planned | None                     |
+| 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Planned | 160, 165                 |
 
 ---
 
@@ -300,6 +301,7 @@ passes over the current code (one per task); the seams below come from those pas
 | F    | `task-166/font-change-present` | `/home/fred/GitHub/freminal-166` | After 164 merges                             |
 | B    | `task-167/chrome-font-reuse`   | `/home/fred/GitHub/freminal-167` | After 164 merges (lane B again)              |
 | G    | `task-168/reflow-cursor`       | `/home/fred/GitHub/freminal-168` | Now (follow-on from 165.C3)                  |
+| H    | `task-169/ci-pin-comments`     | `/home/fred/GitHub/freminal-169` | After 160 and 165 merge                      |
 
 How the parallel lanes avoid each other:
 
@@ -2723,3 +2725,30 @@ its logical line (`freminal-row-addressing`: logical `RowNumber` versus screen p
 ### 168.2 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `168.CN` entry.
+
+---
+
+## Task 169 — CI action pins: exact tag comments (v0.13.2)
+
+**Goal.** Every pinned `uses:` in the workflows carries a comment naming the exact tag of its
+SHA (for example `# v7.0.1`, not `# v7`), as the `ci-workflow-setup` skill requires. Added on
+2026-12-11 (maintainer decision) after lane A noticed major-only comments while adding
+`wayland-test.yml`. It runs after Tasks 160 and 165 merge, because both add or edit
+workflows, so one pass covers every file.
+
+### 169.1 — Correct the pin comments
+
+- **Scope:** `.github/workflows/*.yml` and `*.yaml`, and any composite action under
+  `.github/actions/`; `renovate.json` only if its pinning configuration must change for
+  Renovate to keep the exact-tag comments up to date (check what it does today first).
+- **What:** for each `uses: owner/repo@<sha>`, find the exact tag that points at that SHA
+  (`gh api repos/<owner>/<repo>/git/matching-refs/tags`, or the release list) and set the
+  comment to it. A SHA that no tag points at is reported, not guessed. An action pinned by
+  tag instead of SHA is pinned to the SHA of that exact tag. Nothing else in the workflows
+  changes.
+- **Verification:** `actionlint` (if in the dev shell; otherwise the pre-commit hooks), the
+  pre-commit hooks, and a list in the plan of every pin with its SHA and tag.
+
+### 169.2 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `169.CN` entry.
