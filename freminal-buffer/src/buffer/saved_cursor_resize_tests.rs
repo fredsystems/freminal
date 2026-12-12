@@ -244,20 +244,28 @@ fn pending_wrap_on_the_alternate_screen_becomes_the_next_column_when_widened() {
 }
 
 #[test]
-fn cell_below_every_stored_row_keeps_its_screen_position_through_a_reflow() {
+fn a_cell_on_a_row_the_shrink_dropped_keeps_a_slot_inside_the_new_height_through_a_reflow() {
     let mut buf = Buffer::new(20, 6);
     buf.set_cursor_pos(Some(0), Some(5));
     buf.save_cursor();
     // The shrink needs a row gone and drops the last blank one, the saved
-    // cell's, so the next resize finds the saved cell below every stored row.
+    // cell's. The slot would be row 5 of a five-row screen: it is clamped to
+    // the last row instead.
     buf.set_cursor_pos(Some(0), Some(0));
     let _ = buf.set_size(20, 5, 0);
     assert_eq!(buf.rows().len(), 5, "setup: the last row was dropped");
+    let slot = buf
+        .saved_cursor
+        .as_ref()
+        .expect("a saved cursor")
+        .cursor
+        .pos;
+    assert_eq!(slot.y, 4, "inside the five-row screen");
 
     let _ = buf.set_size(10, 8, 0);
     buf.restore_cursor();
 
-    assert_eq!(buf.cursor_screen_pos().y, 5);
+    assert_eq!(buf.cursor_screen_pos().y, 4);
 }
 
 #[test]

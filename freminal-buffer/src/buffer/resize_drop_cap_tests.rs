@@ -4,9 +4,12 @@
 // https://opensource.org/licenses/MIT.
 
 //! A primary-screen resize drops only as many blank rows below the cursor as
-//! it needs to keep the cursor on the screen.
+//! it needs to keep the first row of the cursor's logical line on the screen.
 //!
-//! A width-only grow, a height grow, or any resize that leaves the cursor in
+//! The rows are counted from that first row, so after `clear` a narrowing that
+//! wraps the prompt keeps the prompt's first row on top.
+//!
+//! A width-only grow, a height grow, or any resize that leaves that row in
 //! the window drops none. After `clear` a width-only grow keeps the prompt on
 //! the top row; a height grow reveals scrollback above it, since the window is
 //! anchored to the bottom. Which rows are eligible is unchanged: blank by
@@ -190,6 +193,121 @@ fn a_narrowing_that_adds_no_row_below_the_cursor_drops_nothing() {
     assert_prompt_on_the_top_row(&buf);
 }
 
+// ── the rows needed are counted from the first row of the cursor's line ──
+
+/// No row above the window is a piece of the cursor's line: history holds only
+/// `outN` lines, and none of them contains a `p`.
+fn assert_no_piece_of_the_prompt_in_history(buf: &Buffer) {
+    for index in 0..buf.visible_window_start(0) {
+        let row = row_text(buf, index);
+        assert!(
+            !row.contains('p') && !row.contains('s'),
+            "row {index} ({row:?}) is a piece of the prompt line in scrollback"
+        );
+    }
+}
+
+#[test]
+fn clear_then_a_narrowing_that_wraps_the_prompt_keeps_its_first_row_on_top() {
+    let mut buf = cleared_screen_with_history();
+
+    let _ = buf.set_size(4, 10, 0);
+
+    let start = buf.visible_window_start(0);
+    assert_eq!(
+        row_text(&buf, start),
+        "prom",
+        "the prompt starts the window"
+    );
+    assert_eq!(row_text(&buf, start + 1), "pt");
+    assert_eq!(
+        (buf.cursor().pos.x, buf.cursor().pos.y),
+        (2, start + 1),
+        "the cursor is on the wrapped piece, still on the screen"
+    );
+    assert_no_piece_of_the_prompt_in_history(&buf);
+}
+
+#[test]
+fn clear_then_a_narrowing_that_wraps_a_long_typed_command_keeps_the_prompt_on_top() {
+    let mut buf = cleared_screen_with_history();
+    buf.insert_text(&text(" ls"));
+
+    let _ = buf.set_size(4, 10, 0);
+
+    // "prompt ls" is three rows of four columns.
+    let start = buf.visible_window_start(0);
+    assert_eq!(row_text(&buf, start), "prom");
+    assert_eq!(row_text(&buf, start + 1), "pt l");
+    assert_eq!(row_text(&buf, start + 2), "s");
+    assert_eq!(
+        (buf.cursor().pos.x, buf.cursor().pos.y),
+        (1, start + 2),
+        "the cursor is on the last piece"
+    );
+    assert_no_piece_of_the_prompt_in_history(&buf);
+}
+
+#[test]
+fn a_line_taller_than_the_screen_drops_every_blank_row_it_can_and_keeps_the_cursor_in_view() {
+    let mut buf = cleared_screen_with_history();
+    buf.insert_text(&text("xxxxxxxxxxxxxxxx"));
+    assert_eq!(buf.rows().len(), 21, "setup: the line wraps in two rows");
+
+    // 22 characters over four columns are six rows; the screen is three high.
+    let _ = buf.set_size(4, 3, 0);
+
+    let cursor_row = buf.cursor().pos.y;
+    assert_eq!(
+        buf.rows().len(),
+        cursor_row + 1,
+        "every blank row below the line went"
+    );
+    let start = buf.visible_window_start(0);
+    assert!(
+        (start..start + 3).contains(&cursor_row),
+        "the cursor is inside the window"
+    );
+    assert_eq!(row_text(&buf, cursor_row - 1), "xxxx");
+}
+
+#[test]
+fn dropping_rows_below_the_cursor_never_moves_it_out_of_the_window() {
+    // The cursor sits on the last piece of a wrapped line with blank rows below
+    // it: dropping those rows only moves the window up, over the cursor.
+    for height in [2, 3, 4, 6, 10] {
+        let mut buf = cleared_screen_with_history();
+        buf.insert_text(&text(" ls"));
+
+        let _ = buf.set_size(4, height, 0);
+
+        let start = buf.visible_window_start(0);
+        let cursor_row = buf.cursor().pos.y;
+        assert!(
+            (start..start + height).contains(&cursor_row),
+            "height {height}: the cursor (row {cursor_row}) is outside the window at {start}"
+        );
+    }
+}
+
+#[test]
+fn a_width_only_grow_that_unwraps_the_prompt_line_drops_nothing() {
+    let mut buf = cleared_screen_with_history();
+    // "prompt" and 7 more characters: 13 wrap in two rows at 12 columns.
+    buf.insert_text(&text(" ls -la"));
+    assert_eq!(buf.rows().len(), 21, "setup: the wrap used a blank row");
+
+    let _ = buf.set_size(20, 10, 0);
+
+    assert_eq!(
+        buf.rows().len(),
+        20,
+        "the two pieces became one row, and no blank row was dropped"
+    );
+    assert_eq!(row_text(&buf, HISTORY_ROWS), "prompt ls -la");
+    assert_eq!(buf.cursor().pos.y, HISTORY_ROWS);
+}
+
 // ── order of the translation ─────────────────────────────────────────────
 
 #[test]
@@ -244,6 +362,33 @@ fn a_saved_cursor_on_a_dropped_row_restores_onto_a_blank_row_below_the_prompt() 
     for index in 0..HISTORY_ROWS {
         assert!(row_text(&buf, index).starts_with("out"), "history intact");
     }
+}
+
+#[test]
+fn a_saved_cursor_on_a_dropped_row_has_a_slot_inside_the_new_height() {
+    let mut buf = cleared_screen_with_history();
+    buf.set_cursor_pos(Some(0), Some(4));
+    buf.save_cursor();
+    buf.set_cursor_pos(Some(6), Some(0));
+
+    let _ = buf.set_size(12, 4, 0);
+
+    let slot = buf
+        .saved_cursor
+        .as_ref()
+        .expect("a saved cursor")
+        .cursor
+        .pos;
+    assert!(
+        slot.y < 4,
+        "the saved row ({}) is inside the screen",
+        slot.y
+    );
+    buf.restore_cursor();
+    assert!(
+        buf.cursor().pos.y > buf.visible_window_start(0),
+        "DECRC lands below the prompt, not on it or on history"
+    );
 }
 
 #[test]
