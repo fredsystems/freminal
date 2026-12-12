@@ -2791,7 +2791,9 @@ press whether or not Shift is still held, and overlapping left and middle presse
 out-of-frame motion path decides from how the held press began (`HeldPress`, recorded by the
 window when the button went down), not from the current Shift state, so pressing Shift partway
 through an ordinary reported drag does not silence it. Shift+right keeps its own escape hatch (the
-context menu), and wheel events and unshifted buttons are reported as before. "Reporting on" means
+context menu), and wheel events and unshifted buttons are reported as before. Shift+middle is the
+terminal's even with `middle_click_paste = false`: the press then does nothing rather than reaching
+the application, so the Shift rule does not depend on a paste setting. "Reporting on" means
 one of the four tracking levels; a mode query is not one.
 
 ---

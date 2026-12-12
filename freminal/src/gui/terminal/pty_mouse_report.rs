@@ -72,7 +72,7 @@ fn has_valid_report_geometry(inputs: &PanePointerReportInputs) -> bool {
 /// scrolled-back suppression, every `InputSuppressors` field, the
 /// terminal-rect containment check, `MouseTrack::NoTracking`, and invalid published geometry.
 /// It also sends nothing while the Shift override owns the pointer
-/// gesture (`ViewState::override_presses`, or a held press that began with
+/// gesture (`ViewState::override_presses` for the held button, or a held press that began with
 /// Shift and that the frame has not yet recorded).
 ///
 /// `held_press` is the WINDOW-owned physical button state
@@ -118,13 +118,17 @@ pub(in crate::gui) fn maybe_send_immediate_motion_report(
         return;
     }
 
-    // A press the Shift override took keeps the terminal in charge of the
-    // whole gesture, so its motion is never reported. The press is recorded in
-    // `override_presses` by the frame that handles it, but a motion can arrive
-    // before that frame runs: a held press that began with Shift is the press
-    // the override will take, so it counts too. Only how the press began
-    // matters. Shift pressed later in an ordinary drag changes nothing.
-    if view_state.override_presses.is_active()
+    // A press the Shift override took keeps the terminal in charge of that
+    // button's whole gesture, so its motion is never reported. The press is
+    // recorded in `override_presses` by the frame that handles it, but a motion
+    // can arrive before that frame runs: a held press that began with Shift is
+    // the press the override will take, so it counts too. Only how the press
+    // began matters (Shift pressed later in an ordinary drag changes nothing),
+    // and only the held button's own press: another button's override press
+    // does not silence this drag.
+    if view_state
+        .override_presses
+        .owns_motion(held_press.map(|held| held.button))
         || held_press.is_some_and(|held| held.is_override_press(&snap.mouse_tracking))
     {
         return;
@@ -385,9 +389,30 @@ mod tests {
                 ),
                 "{button:?}"
             );
-            // A hover with nothing held is silent too while the record stands.
-            assert!(!motion_sends_bytes(&mut f, None, egui::Modifiers::NONE));
         }
+    }
+
+    #[test]
+    fn another_buttons_override_press_does_not_silence_a_plain_drag() {
+        // Shift+middle is held (recorded); a plain left drag runs meanwhile.
+        let mut f = fixture(MouseTrack::XtMseBtn, MouseEncoding::Sgr);
+        f.view_state
+            .override_presses
+            .record(egui::PointerButton::Middle);
+        assert!(motion_sends_bytes(
+            &mut f,
+            Some(held(egui::PointerButton::Primary, egui::Modifiers::NONE)),
+            egui::Modifiers::NONE
+        ));
+    }
+
+    #[test]
+    fn a_stale_record_with_no_button_held_does_not_silence_hover() {
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        f.view_state
+            .override_presses
+            .record(egui::PointerButton::Primary);
+        assert!(motion_sends_bytes(&mut f, None, egui::Modifiers::NONE));
     }
 
     #[test]

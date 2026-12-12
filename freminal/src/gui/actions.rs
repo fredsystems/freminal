@@ -2240,6 +2240,20 @@ mod select_all_primary_tests {
         config: &Config,
         support: PrimarySupport,
     ) -> (PerWindowState, crossbeam_channel::Receiver<InputEvent>) {
+        let (_, win, input_rx) = gui_and_window(config, support);
+        (win, input_rx)
+    }
+
+    /// [`window`], with the app that owns the rest of the window's state, for
+    /// tests that dispatch an action through it.
+    fn gui_and_window(
+        config: &Config,
+        support: PrimarySupport,
+    ) -> (
+        FreminalGui,
+        PerWindowState,
+        crossbeam_channel::Receiver<InputEvent>,
+    ) {
         let (mut gui, mut panes) = gui_with_windows(config, &[1]);
         let mut win = gui
             .windows
@@ -2258,7 +2272,7 @@ mod select_all_primary_tests {
             .arc_swap
             .store(std::sync::Arc::new(snap));
         win.terminal_widget.set_primary_support(support);
-        (win, input_rx)
+        (gui, win, input_rx)
     }
 
     fn extractions(rx: &crossbeam_channel::Receiver<InputEvent>) -> usize {
@@ -2276,9 +2290,11 @@ mod select_all_primary_tests {
 
     #[test]
     fn the_binding_sends_one_extraction_for_the_whole_window() {
-        let (mut win, rx) = window(&Config::default(), PrimarySupport::Available);
+        let (mut gui, mut win, rx) = gui_and_window(&Config::default(), PrimarySupport::Available);
 
-        win.select_all_in_active_pane();
+        // The binding's action reaches the window through the deferred-action
+        // pipeline, as it does when a bound key is pressed.
+        gui.apply_deferred_action(KeyAction::SelectAll, &mut win, WindowId::for_test(1));
 
         assert_eq!(extractions(&rx), 1);
         assert!(primary_copy_in_flight(&win));

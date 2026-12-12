@@ -3771,6 +3771,10 @@ impl FreminalTerminalWidget {
                 self.bound_keys.clear();
             }
             cache.previous_mouse_state = None;
+            // The same holds for a press the Shift override took: its release
+            // will not reach this path either, and a record that outlived its
+            // gesture would swallow the next click of that button.
+            view_state.override_presses.clear();
             if border_drag_active {
                 // A pane-border drag geometrically overlaps the adjacent
                 // pane's `terminal_rect`; the same press+drag would
@@ -11447,6 +11451,31 @@ mod show_frame_tests {
         harness.show_frame(&snap, Vec::new());
         assert_eq!(extractions_sent(&harness), 0, "config off");
         assert!(harness.view_state.selection.has_selection());
+    }
+
+    /// A press the Shift override took has no release that can reach a
+    /// suppressed pane, so the frame that suppresses it forgets the press.
+    #[test]
+    fn a_suppressed_frame_forgets_the_presses_the_override_holds() {
+        let mut harness = ShowHarness::new();
+        let snap = harness.feed(&thirty_lines());
+        harness.show_frame(&snap, Vec::new());
+        harness
+            .view_state
+            .override_presses
+            .record(egui::PointerButton::Primary);
+        harness
+            .view_state
+            .override_presses
+            .record(egui::PointerButton::Middle);
+
+        // An unsuppressed frame leaves them alone.
+        harness.show_frame(&snap, Vec::new());
+        assert!(harness.view_state.override_presses.is_active());
+
+        harness.cache.overlay_was_open_last_frame = true;
+        harness.show_frame(&snap, Vec::new());
+        assert!(!harness.view_state.override_presses.is_active());
     }
 
     /// A drag that never moved collapses when interrupted: nothing to publish.

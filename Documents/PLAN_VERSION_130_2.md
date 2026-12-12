@@ -1894,6 +1894,39 @@ merges (R12), not in this task.
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `161.CN` entry.
 
+**Review (2026-12-12, reviewer, at `c78af2eb`).** Nothing blocking; three should-fix and five
+nits. Dispositions:
+
+- **R1** (fix): an inactive pane's Shift+middle release in the same frame was not routed.
+- **R2** (fix): an inactive pane's Shift+left focus click leaked an unpaired release.
+- **R3** (fix): a suppressed frame or focus loss left an override record; both now clear it.
+- **R4** (fix): one override record silenced another button's drag reports; suppression is
+  now per held button.
+- **R5** (accepted as designed): Shift+middle is the terminal's even with
+  `middle_click_paste = false`; recorded in the design entry.
+- **R6** (fix): the "binding" Select All test now drives the binding.
+- **R7** (accepted): `clipboard_supports` returns `bool`, a predicate like
+  `Clipboard::supports`; it is named `PrimarySupport` where it enters the GUI.
+- **R8** (accepted): the handle method's four construction sites are a thin pass-through;
+  `SelectionSupport` itself is tested.
+
+### Task 161 cleanup entries
+
+#### 161.C1 — A focus click's release is reported unpaired
+
+- **Where:** `freminal/src/gui/terminal/input.rs`, the inactive-pane branch of
+  `write_input_to_terminal`. Found while fixing review finding R2.
+- **Impact:** this predates Task 161. A plain left click on an inactive pane focuses it
+  and is not reported, but its release, and any drag after it, reach the now-active pane
+  and are reported to an application with mouse reporting on: a release with no press.
+- **Fix:** the inactive branch records the left press as the terminal's
+  (`override_presses`), so the release pairs as the terminal's and the held drag's motion
+  is not reported.
+- **Verification:** a plain left press while inactive, then a drag and release while
+  active, under any-event tracking, reports nothing; the next ordinary click is reported.
+- **Schedule:** this task, with the 161.7 review fixes. **Fixed (2026-12-12)**, in the
+  review-fix commit; each review fix and this one were break-checked against a failing test.
+
 ---
 
 ## Task 162 — Full-redraw shaping cost on slow CPUs (v0.13.2)

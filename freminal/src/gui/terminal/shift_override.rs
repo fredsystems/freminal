@@ -18,6 +18,10 @@
 //! The left and middle buttons are remembered independently, so each release
 //! pairs with its own press.
 //!
+//! The record also covers a left click that only focuses an inactive pane: that
+//! press is never reported, Shift or not, so the drag and release that follow
+//! it, once the pane is active, are the terminal's too.
+//!
 //! The out-of-frame motion path decides before the frame has recorded the
 //! press, so the window-owned held-button state also remembers whether Shift was
 //! down when the press began ([`HeldPress`]).
@@ -143,7 +147,9 @@ pub enum OverrideState {
     Down,
 }
 
-/// The presses the Shift override holds, one state per button it can take.
+/// The presses the terminal holds instead of the application (taken by the
+/// Shift override, or a click that only focused the pane), one state per button
+/// it can take.
 /// Left and middle are independent, so overlapping presses each pair with
 /// their own release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -192,6 +198,28 @@ impl OverridePresses {
     pub const fn release(&mut self, button: PointerButton) {
         if let Some(slot) = self.slot(button) {
             *slot = OverrideState::Idle;
+        }
+    }
+
+    /// Forget every press the override holds. For a gesture whose releases can
+    /// no longer arrive: the pane was suppressed for a frame, or the window
+    /// lost focus.
+    pub const fn clear(&mut self) {
+        *self = Self {
+            primary: OverrideState::Idle,
+            middle: OverrideState::Idle,
+        };
+    }
+
+    /// Whether motion made while `held` is down belongs to the override, so it
+    /// is never reported. Only the held button's own record counts: a press of
+    /// another button held at the same time does not silence this one, and
+    /// with no button down a record is stale and silences nothing.
+    #[must_use]
+    pub const fn owns_motion(self, held: Option<PointerButton>) -> bool {
+        match held {
+            Some(button) => self.contains(button),
+            None => false,
         }
     }
 }
@@ -511,6 +539,28 @@ mod tests {
             ),
             ButtonRoute::OverrideRelease
         );
+        assert!(!held.is_active());
+    }
+
+    #[test]
+    fn motion_belongs_to_the_override_only_through_the_held_buttons_own_record() {
+        let held = presses(&[PointerButton::Middle]);
+        assert!(held.owns_motion(Some(PointerButton::Middle)));
+        assert!(
+            !held.owns_motion(Some(PointerButton::Primary)),
+            "another button's drag is not the override's"
+        );
+        assert!(
+            !held.owns_motion(None),
+            "a record with no button down is stale"
+        );
+        assert!(!OverridePresses::default().owns_motion(Some(PointerButton::Primary)));
+    }
+
+    #[test]
+    fn clear_forgets_every_press() {
+        let mut held = presses(&[PointerButton::Primary, PointerButton::Middle]);
+        held.clear();
         assert!(!held.is_active());
     }
 
