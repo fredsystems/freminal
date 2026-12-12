@@ -42,14 +42,20 @@
 //!
 //! After every chunk the reply channel (DA, CPR, ...) and the pending window
 //! command queue are drained, so they cannot grow without bound across a long
-//! input.
+//! input. Each reply is checked with `freminal_fuzz::check_reply_bytes`: no CR,
+//! LF, NUL or DEL, no C0 control other than ESC and BEL, and no `DCS tmux;`
+//! framing. Application text reaches a reply only through hex-encoded names,
+//! numbers and sanitised identifiers, so a reply holding any of those bytes
+//! means the application could inject input into itself. Resize
+//! notifications and other non-reply messages are not checked.
 //!
 //! WARNING: this target can drive kitty graphics `t=f` / `t=t` / `t=s`
 //! transmission, which reads arbitrary paths and deletes kitty-marked temporary
 //! files and shared-memory segments. Run it only inside a sandbox (private
 //! `/tmp`, `/dev/shm`, no network); no input filtering is done here.
 //!
-//! Invariant asserted: none beyond "does not panic, hang or run out of memory".
+//! Invariant asserted: every reply passes `check_reply_bytes`, and the target
+//! does not panic, hang or run out of memory.
 
 #![no_main]
 
@@ -58,7 +64,8 @@ use freminal_common::host_capabilities::{
     Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport,
     Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
 };
-use freminal_fuzz::{grid_size, snapshot_spacing, split_chunks};
+use freminal_common::pty_write::PtyWrite;
+use freminal_fuzz::{check_reply_bytes, grid_size, snapshot_spacing, split_chunks};
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use libfuzzer_sys::fuzz_target;
 
@@ -142,7 +149,15 @@ fuzz_target!(|data: &[u8]| {
         emulator.handle_incoming_data(chunk);
 
         emulator.internal.window_commands.clear();
-        write_rx.try_iter().for_each(drop);
+        for write in write_rx.try_iter() {
+            if let PtyWrite::Write(reply) = write {
+                assert_eq!(
+                    check_reply_bytes(&reply),
+                    Ok(()),
+                    "reply carries a byte replies must not: {reply:?}"
+                );
+            }
+        }
 
         if index % IDLE_TICK_EVERY == IDLE_TICK_EVERY - 1 {
             // Compact first, compress second, as the PTY thread's idle tick does.

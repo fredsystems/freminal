@@ -2269,6 +2269,11 @@ not need the new tools, so work continues meanwhile.
 - **On a finding:** an assertion failure found by the short run is a finding. Report it; do
   not fix production code.
 
+- **Done (2026-12-11).**
+  - **Invariant:** `check_reply_bytes` (`fuzz/src/lib.rs`) is asserted on every reply `terminal_state` drains. It forbids C0 except ESC and BEL, DEL, and the 7-bit `ESC P tmux;` envelope. C1 is allowed, for S8C1T and UTF-8.
+  - **Spec check:** none of the replies the handler writes (CSI, DCS, OSC, APC, VT52) legitimately carries the forbidden bytes. Application text reaches them only hex-encoded, numeric or sanitised.
+  - **Run:** 120 s found only 165.C3.
+
 #### 165.5k — New target `gui_reply`
 
 - **Scope:**
