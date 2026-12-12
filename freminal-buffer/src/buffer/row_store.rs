@@ -169,6 +169,53 @@ pub(in crate::buffer) struct EvictionReport {
 /// for the full size.
 pub(in crate::buffer) type RowCacheSlot = Option<Box<RowCacheEntry>>;
 
+/// Debug-only running totals of the compressed-block bookkeeping paired with
+/// one [`RowStore`]: how many block-map entries name a block, and the sum of
+/// the paired block table's `live_rows`.
+///
+/// The two are equal whenever the buffer is consistent (each slot's
+/// `live_rows` is the number of map entries naming it), so comparing them is
+/// an O(1) stand-in for the O(rows) walk that recounts the map. They are
+/// maintained where the block map and the block table change, and the walk
+/// verifies them against a recount, so a site that forgets to update one is
+/// found at the next structural change rather than silently accepted. See
+/// `Buffer::debug_assert_block_tally` for what the comparison can and cannot
+/// see.
+#[cfg(debug_assertions)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::buffer) struct BlockTally {
+    /// Block-map entries that name a block.
+    pub(in crate::buffer) refs: usize,
+    /// Sum of every stored block's `live_rows`.
+    pub(in crate::buffer) live: usize,
+}
+
+#[cfg(debug_assertions)]
+impl BlockTally {
+    /// `n` more block-map entries name a block.
+    pub(in crate::buffer) const fn add_refs(&mut self, n: usize) {
+        self.refs = self.refs.saturating_add(n);
+    }
+
+    /// `n` fewer block-map entries name a block. Saturates: a total that was
+    /// never raised (a test editing the block map directly) must not panic
+    /// here, and the recount in the full walk reports any real mismatch.
+    pub(in crate::buffer) const fn sub_refs(&mut self, n: usize) {
+        self.refs = self.refs.saturating_sub(n);
+    }
+
+    /// The stored blocks' `live_rows` grew by `n` in total.
+    pub(in crate::buffer) const fn add_live(&mut self, n: usize) {
+        self.live = self.live.saturating_add(n);
+    }
+
+    /// The stored blocks' `live_rows` shrank by `n` in total. Saturates for
+    /// the reason [`Self::sub_refs`] does.
+    pub(in crate::buffer) const fn sub_live(&mut self, n: usize) {
+        self.live = self.live.saturating_sub(n);
+    }
+}
+
 /// Rows, their flatten-cache entries, and their compressed-block references,
 /// kept index-parallel by construction. See the module docs.
 ///
@@ -192,6 +239,10 @@ pub(in crate::buffer) struct RowStore {
     /// empty vector keeps no capacity, and a clone has no evicted-row history
     /// to recycle.
     spare: Vec<Cell>,
+    /// Running totals for the block bookkeeping paired with this store; see
+    /// [`BlockTally`]. Reset whenever the whole store is replaced.
+    #[cfg(debug_assertions)]
+    block_tally: BlockTally,
 }
 
 impl RowStore {
@@ -307,6 +358,19 @@ impl RowStore {
         live_mut(self.blocks.as_mut_slice(), self.head)
     }
 
+    /// The block bookkeeping totals; see [`BlockTally`].
+    #[cfg(debug_assertions)]
+    pub(in crate::buffer) const fn block_tally(&self) -> BlockTally {
+        self.block_tally
+    }
+
+    /// Mutable block bookkeeping totals, for the sites that edit the block map
+    /// or the paired block table.
+    #[cfg(debug_assertions)]
+    pub(in crate::buffer) const fn block_tally_mut(&mut self) -> &mut BlockTally {
+        &mut self.block_tally
+    }
+
     /// Borrow rows, cache entries and block references mutably *at once*.
     ///
     /// The three slices are disjoint (they are different allocations), cover
@@ -404,6 +468,8 @@ impl RowStore {
         // A run of consecutive evicted rows that share one block, flushed to
         // `release_block_rows` when the block changes or the range ends.
         let mut run: Option<(BlockId, u32)> = None;
+        #[cfg(debug_assertions)]
+        let mut refs_dropped = 0usize;
         for ((row, entry), block) in self.rows[evicted.clone()]
             .iter_mut()
             .zip(self.cache[evicted.clone()].iter_mut())
@@ -421,6 +487,10 @@ impl RowStore {
             *row = dead_row();
             *entry = None;
             if let Some(block_ref) = block.take() {
+                #[cfg(debug_assertions)]
+                {
+                    refs_dropped += 1;
+                }
                 let id = block_ref.block_id();
                 run = match run {
                     Some((run_id, count)) if run_id == id => {
@@ -436,6 +506,13 @@ impl RowStore {
         }
         if let Some((run_id, count)) = run {
             release_block_rows(run_id, count);
+        }
+        // Each dropped reference was released from its block one for one
+        // (the release asserts it), so the two totals fall by the same count.
+        #[cfg(debug_assertions)]
+        {
+            self.block_tally.sub_refs(refs_dropped);
+            self.block_tally.sub_live(refs_dropped);
         }
 
         self.head += n;
@@ -479,6 +556,10 @@ impl RowStore {
         self.cache.clear();
         self.blocks.clear();
         self.head = 0;
+        #[cfg(debug_assertions)]
+        {
+            self.block_tally = BlockTally::default();
+        }
     }
 
     // ----------------------------------------------------------------
@@ -535,6 +616,8 @@ impl Default for RowStore {
             head: 0,
             base: RowNumber::ZERO,
             spare: Vec::new(),
+            #[cfg(debug_assertions)]
+            block_tally: BlockTally::default(),
         }
     }
 }
@@ -590,6 +673,8 @@ impl FromIterator<Row> for RowStore {
             head: 0,
             base: RowNumber::ZERO,
             spare: Vec::new(),
+            #[cfg(debug_assertions)]
+            block_tally: BlockTally::default(),
         }
     }
 }

@@ -72,18 +72,43 @@ pub(in crate::buffer) struct BlockSlot {
 ///
 /// A free function over the map (not a `Buffer` method) so the eviction
 /// closure can borrow `Buffer::blocks` while `Buffer::rows` is mutably
-/// borrowed. An unknown `id` is ignored: the block was already removed (for
-/// example by [`Buffer::ensure_decompressed`], which also clears the
-/// references).
+/// borrowed. A release build ignores an unknown `id`, treating the block as
+/// already removed.
+///
+/// Debug builds check the release exactly, on the blocks it touches only (so
+/// the cost is O(evicted rows), not O(rows)): the block must be stored and
+/// must hold at least `rows` live rows, so the `saturating_sub` below can
+/// never hide a count that was already wrong, and the count must fall by
+/// exactly `rows`. Every reference in the block map names a stored block
+/// ([`Buffer::ensure_decompressed`] clears the references together with the
+/// block), so an unknown `id` here is a dangling reference, which is a bug.
 pub(in crate::buffer) fn release_block_rows(
     blocks: &mut HashMap<BlockId, BlockSlot>,
     id: BlockId,
     rows: u32,
 ) {
     let Some(slot) = blocks.get_mut(&id) else {
+        #[cfg(debug_assertions)]
+        debug_assert!(
+            false,
+            "{rows} rows released from block {id:?}, which is not stored"
+        );
         return;
     };
+    #[cfg(debug_assertions)]
+    let live_before = slot.live_rows;
+    #[cfg(debug_assertions)]
+    debug_assert!(
+        live_before >= rows,
+        "{rows} rows released from block {id:?}, which has {live_before} live rows"
+    );
     slot.live_rows = slot.live_rows.saturating_sub(rows);
+    #[cfg(debug_assertions)]
+    debug_assert_eq!(
+        live_before.checked_sub(slot.live_rows),
+        Some(rows),
+        "block {id:?} live_rows must fall by exactly the rows released"
+    );
     if slot.live_rows == 0 {
         blocks.remove(&id);
     }
@@ -264,7 +289,17 @@ impl Buffer {
 
         self.blocks.insert(block_id, BlockSlot { block, live_rows });
 
+        // The references and the slot were created together, `count` of each.
+        #[cfg(debug_assertions)]
+        {
+            let tally = self.rows.block_tally_mut();
+            tally.add_refs(count);
+            tally.add_live(usize::value_from(live_rows).unwrap_or(usize::MAX));
+        }
+
         self.debug_assert_invariants();
+        #[cfg(debug_assertions)]
+        self.debug_assert_block_walk();
         true
     }
 
@@ -300,7 +335,14 @@ impl Buffer {
             block_ids.insert(r.block_id());
         }
 
+        #[cfg(debug_assertions)]
+        let restored_any = !block_ids.is_empty();
+
         for block_id in block_ids {
+            #[cfg(debug_assertions)]
+            let slot_live_rows = self.blocks.get(&block_id).map_or(0, |slot| {
+                usize::value_from(slot.live_rows).unwrap_or(usize::MAX)
+            });
             let Some(BlockSlot { block, .. }) = self.blocks.remove(&block_id) else {
                 // Already restored by an earlier iteration (can't happen
                 // with a `HashSet` of distinct ids, but `self.blocks` may
@@ -308,6 +350,9 @@ impl Buffer {
                 // that identically to "nothing to do" rather than panicking).
                 continue;
             };
+
+            #[cfg(debug_assertions)]
+            let mut cleared_refs = 0usize;
 
             match block.decompress_into(&mut self.decompress_scratch) {
                 Some(rows) => {
@@ -330,6 +375,10 @@ impl Buffer {
                             self.rows[i].abandon_eviction();
                         }
                         self.rows.block_map_mut()[i] = None;
+                        #[cfg(debug_assertions)]
+                        {
+                            cleared_refs += 1;
+                        }
                     }
                 }
                 None => {
@@ -349,9 +398,27 @@ impl Buffer {
                         }
                         self.rows[i].abandon_eviction();
                         self.rows.block_map_mut()[i] = None;
+                        #[cfg(debug_assertions)]
+                        {
+                            cleared_refs += 1;
+                        }
                     }
                 }
             }
+
+            // The slot is gone and so is every reference to it.
+            #[cfg(debug_assertions)]
+            {
+                let tally = self.rows.block_tally_mut();
+                tally.sub_refs(cleared_refs);
+                tally.sub_live(slot_live_rows);
+            }
+        }
+
+        // A restore changes the block map and the block table together.
+        #[cfg(debug_assertions)]
+        if restored_any {
+            self.debug_assert_block_walk();
         }
     }
 
@@ -435,6 +502,8 @@ mod tests {
     use crate::placement_store::{PlacementSelector, VirtualPolicy};
     use crate::row::Row;
 
+    #[cfg(debug_assertions)]
+    use super::super::row_store::BlockTally;
     use super::*;
 
     fn ascii(c: char) -> TChar {
@@ -1264,5 +1333,171 @@ mod tests {
             "the first surviving row must be intact: {text}"
         );
         assert!(buf.blocks.is_empty(), "reading restored the block");
+    }
+    // ── Debug bookkeeping checks ──────────────────────────
+
+    /// Two stored blocks of four rows each (rows 0..4 and 4..8) in a buffer
+    /// whose scrollback has been compacted.
+    #[cfg(debug_assertions)]
+    fn buffer_with_two_blocks() -> (Buffer, BlockId, BlockId) {
+        let mut buf = buffer_with_compact_scrollback(14);
+        assert!(buf.compress_scrollback_block(0, 4));
+        assert!(buf.compress_scrollback_block(4, 4));
+        let (first, second) = (BlockId::new(0), BlockId::new(1));
+        (buf, first, second)
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_block_tally_follows_compression_eviction_and_restoration() {
+        let mut buf = buffer_with_compact_scrollback(12);
+        assert_eq!(buf.rows.block_tally(), BlockTally::default());
+
+        assert!(buf.compress_scrollback_block(0, 6));
+        assert_eq!(buf.rows.block_tally(), BlockTally { refs: 6, live: 6 });
+
+        assert_eq!(evict(&mut buf, 2), 2);
+        assert_eq!(buf.rows.block_tally(), BlockTally { refs: 4, live: 4 });
+
+        assert!(buf.compress_scrollback_block(4, 3));
+        assert_eq!(buf.rows.block_tally(), BlockTally { refs: 7, live: 7 });
+
+        buf.ensure_decompressed(0..buf.rows.len());
+        assert_eq!(buf.rows.block_tally(), BlockTally::default());
+        assert!(buf.blocks.is_empty());
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn evicting_every_row_of_a_block_returns_the_tally_to_zero() {
+        let mut buf = buffer_with_compact_scrollback(12);
+        assert!(buf.compress_scrollback_block(0, 6));
+
+        assert_eq!(evict(&mut buf, 6), 6);
+
+        assert_eq!(buf.rows.block_tally(), BlockTally::default());
+        assert!(buf.blocks.is_empty());
+        buf.debug_assert_invariants();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_parked_screen_keeps_its_tally_while_the_alternate_is_active() {
+        let mut buf = buffer_with_compact_scrollback(12);
+        assert!(buf.compress_scrollback_block(0, 6));
+
+        buf.enter_fresh_alternate();
+        assert_eq!(buf.rows.block_tally(), BlockTally::default());
+        let parked = buf.parked_primary.as_ref().unwrap();
+        assert_eq!(parked.rows.block_tally(), BlockTally { refs: 6, live: 6 });
+        buf.debug_assert_invariants();
+
+        buf.switch_to_primary();
+        assert_eq!(buf.rows.block_tally(), BlockTally { refs: 6, live: 6 });
+        buf.debug_assert_invariants();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "which has 2 live rows")]
+    fn releasing_more_rows_than_a_block_holds_trips_the_debug_assertion() {
+        let mut buf = buffer_with_compact_scrollback(12);
+        assert!(buf.compress_scrollback_block(0, 2));
+        let id = only_block_id(&buf);
+
+        release_block_rows(&mut buf.blocks, id, 3);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "which is not stored")]
+    fn releasing_rows_of_an_unstored_block_trips_the_debug_assertion() {
+        let mut buf = buffer_with_compact_scrollback(12);
+
+        release_block_rows(&mut buf.blocks, BlockId::new(99), 1);
+    }
+
+    /// A block table that lost its slot while rows still name it is found by
+    /// the very next eviction of one of those rows, with no walk involved.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "which is not stored")]
+    fn evicting_a_row_whose_block_is_gone_trips_the_debug_assertion() {
+        let mut buf = buffer_with_compact_scrollback(12);
+        assert!(buf.compress_scrollback_block(0, 4));
+        buf.blocks.clear();
+
+        let _ = buf.evict_front_rows(1);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "rows reference blocks but the stored blocks hold")]
+    fn a_tally_whose_totals_disagree_is_reported_by_the_cheap_check() {
+        let mut buf = buffer_with_compact_scrollback(12);
+        assert!(buf.compress_scrollback_block(0, 4));
+
+        // As if a row's reference had been cleared with no matching release.
+        buf.rows.block_tally_mut().sub_refs(1);
+
+        buf.debug_assert_invariants();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "blocks are stored but 0 rows reference blocks")]
+    fn a_block_table_that_outlives_its_last_reference_is_reported_by_the_cheap_check() {
+        let mut buf = buffer_with_compact_scrollback(12);
+        assert!(buf.compress_scrollback_block(0, 4));
+        // The references and their tally go, the block stays.
+        let count = buf.rows.block_map().iter().flatten().count();
+        buf.rows.block_map_mut().fill(None);
+        buf.rows.block_tally_mut().sub_refs(count);
+        buf.rows.block_tally_mut().sub_live(count);
+
+        Buffer::debug_assert_block_tally("active", &buf.rows, &buf.blocks);
+    }
+
+    /// What the O(1) check cannot see and the walk must: two blocks whose
+    /// counts are off by one in opposite directions leave the totals equal.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "live_rows")]
+    fn offsetting_live_row_drift_is_found_only_by_the_walk() {
+        let (mut buf, first, second) = buffer_with_two_blocks();
+        buf.blocks.get_mut(&first).unwrap().live_rows += 1;
+        buf.blocks.get_mut(&second).unwrap().live_rows -= 1;
+
+        // The totals still agree, so the O(1) check passes.
+        Buffer::debug_assert_block_tally("active", &buf.rows, &buf.blocks);
+
+        buf.debug_assert_block_walk();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "tallied")]
+    fn a_tally_that_agrees_with_itself_but_not_the_map_is_found_by_the_walk() {
+        let mut buf = buffer_with_compact_scrollback(12);
+        assert!(buf.compress_scrollback_block(0, 4));
+        buf.rows.block_tally_mut().add_refs(1);
+        buf.rows.block_tally_mut().add_live(1);
+
+        // Equal totals: the cheap check passes.
+        Buffer::debug_assert_block_tally("active", &buf.rows, &buf.blocks);
+
+        buf.debug_assert_block_walk();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "live_rows")]
+    fn compression_that_forgets_the_live_row_count_is_found_by_the_walk() {
+        let mut buf = buffer_with_compact_scrollback(12);
+        assert!(buf.compress_scrollback_block(0, 4));
+        let id = only_block_id(&buf);
+        buf.blocks.get_mut(&id).unwrap().live_rows = 3;
+
+        buf.debug_assert_block_walk();
     }
 }
