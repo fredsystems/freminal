@@ -2641,31 +2641,25 @@ mod tests {
         assert_ne!(gid, 0);
     }
 
-    // --- Test 8: Unknown codepoint falls to tofu or system fallback ---
+    // --- Test 8: Unknown codepoint resolves to tofu ---
 
     #[test]
-    fn unknown_codepoint_resolves_without_panic() {
+    fn unknown_codepoint_resolves_to_primary_tofu() {
         let mut fm = default_manager();
         let style = GlyphStyle::new(false, false);
-        // U+FFFFF is in a supplementary private use area — may or may not be
-        // covered by an installed system font. The important thing is that the
-        // fallback chain completes without panicking and returns *some* result.
+        // U+FFFFF is in a supplementary private use area, and the bundled faces
+        // do not cover it. `default_manager()` has an empty font database and
+        // an empty system index, so no system face can supply it either: the
+        // fallback chain must end at the primary regular face's `.notdef`.
+        // The `System` arm of the fallback is covered by the tests that build
+        // a fixture database.
         let (face_id, gid) = fm.resolve_glyph('\u{FFFFF}', style);
 
-        // If no system font covers it, we expect tofu (PrimaryRegular, glyph 0).
-        // If a system font does cover it, we accept that too.
-        match face_id {
-            FaceId::PrimaryRegular => {
-                assert_eq!(gid, 0, "Tofu should be glyph 0 (.notdef)");
-            }
-            FaceId::System(_) => {
-                // System font found a glyph — that's fine.
-                assert_ne!(gid, 0, "System fallback should have a real glyph");
-            }
-            _ => {
-                // Unexpected tier — still valid, just note it.
-            }
-        }
+        assert_eq!(
+            (face_id, gid),
+            (FaceId::PrimaryRegular, 0),
+            "an uncovered codepoint must resolve to the primary face's .notdef"
+        );
     }
 
     // --- Test 9: User font failure — graceful fallback to bundled ---

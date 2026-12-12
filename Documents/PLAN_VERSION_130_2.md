@@ -2679,11 +2679,25 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.C
     `task-167/hermetic-font-tests` cut from the integration branch after Task 167 merged.
   - **Done (2026-12-11, `9f3445a0`):** `default_manager()` and the 8 direct constructions
     now use `with_font_database` with an empty database. On reading, no test needed the
-    host's fonts. `unknown_codepoint_resolves_without_panic` accepts tofu or a system face,
-    so it no longer reaches the `System` arm by chance; the fixture-database tests cover
-    that arm. `font_manager::` tests, 72 in both runs:
+    host's fonts. `unknown_codepoint_resolves_without_panic` accepted tofu or a system
+    face, so it no longer reaches the `System` arm by chance. After review it is renamed
+    `unknown_codepoint_resolves_to_primary_tofu` and asserts the now certain
+    `PrimaryRegular`/glyph 0 result; the fixture-database tests cover the `System` arm. `font_manager::` tests, 72 in both runs:
     - before (load 18–22): wall 4.29 s, per-test sum 63.0 s, median 1.04 s, max 1.98 s;
     - after (load 8.6–9.8): wall 0.58 s, sum 5.87 s, median 0.072 s, max 0.575 s.
+
+- **167.C7 — Host-scanning `FontManager::new` in other modules' tests (167.C6 review R2).**
+  - *Surface:* 167.C6 review.
+  - *Impact:* the same slow, host-dependent construction (about 0.8 s per manager) remains
+    in tests outside `font_manager.rs`. The sites are `gui/test_support.rs`,
+    `renderer/vertex.rs` (four sites), `renderer/toast_text_pass.rs`, `toast/layout.rs`,
+    `shaping.rs` and `renderer/headless.rs`. No timeout has been seen.
+  - *Scope of fix:* expose the empty-database constructor to tests crate-wide
+    (`#[cfg(test)] pub(crate)`) and use it at those sites. Keep one named test on
+    production `FontManager::new`, so that the scan path stays covered.
+  - *Verification:* the suite, and the timings of the affected tests before and after.
+  - *Scheduled:* the next lane-B follow-on in v0.13.2, to be placed by the orchestrator.
+    It was outside 167.C6's scope, which covered `font_manager.rs` only.
 
 ---
 
