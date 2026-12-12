@@ -2176,6 +2176,8 @@ not need the new tools, so work continues meanwhile.
 - **Verification:** the standard verification, plus `cargo xtask fuzz terminal_state
   --time 120`.
 
+- **Done (2026-12-11).** OSC 99 is supported with every feature on, and there are five new seeds. Reach was confirmed through the drained replies and window commands. `fuzz-replay` passes, and a 120 s sandboxed run found nothing (74 exec/s).
+
 #### 165.5g — `terminal_state`: resize on populated content
 
 - **Scope:** as 165.5f.
