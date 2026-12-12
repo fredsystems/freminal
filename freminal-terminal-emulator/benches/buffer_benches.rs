@@ -1660,14 +1660,16 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
 // ---------------------------------------------------------------
 // bench_flood_pipeline
 //
-// The PTY consumer thread drains up to `MAX_PTY_READ_BATCH` (64) received
-// chunks per wake, feeds each to `TerminalEmulator::handle_incoming_data`, and
-// then publishes ONE snapshot built by `build_snapshot()`. This group mirrors
-// that per-drain work on a 124x31 emulator (the matched-protocol grid) whose
-// scrollback is already at the default 10,000-row capacity, so every line
-// feed evicts a row, and measures the whole drain: the parse and buffer work
-// plus the snapshot build and its drop (the publish replaces, and so drops,
-// the previous snapshot).
+// The PTY consumer thread takes the first received chunk of a wake and then
+// up to `MAX_PTY_READ_BATCH` (64) more, so a full drain is up to 65 chunks. It
+// feeds each to `TerminalEmulator::handle_incoming_data`, and then publishes
+// ONE snapshot built by `build_snapshot()`. This group mirrors that per-drain
+// work on a 124x31 emulator (the matched-protocol grid) whose scrollback is
+// already at the default 10,000-row capacity, so every line feed evicts a row,
+// and measures the whole drain: the parse and buffer work plus the snapshot
+// build and its drop (the publish replaces, and so drops, the previous
+// snapshot). The full-drain case here uses 64 chunks per batch, not 65: the
+// baseline ids and numbers depend on that size.
 //
 // The input is a continuous `seq` stream (`1\r\n2\r\n...`, as a PTY delivers
 // it after ONLCR) cut into exactly 4,096-byte chunks, so lines straddle chunk
@@ -1688,13 +1690,14 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
 // from this crate.
 //
 // The chunks are precomputed as a ring and cycled, so no allocation happens
-// in the timed region and the numbers keep changing between iterations. One
-// emulator per id persists across iterations: the steady state at capacity,
-// as in `bench_sustained_output_at_capacity`. The pre-fill is past the
-// 10,031-row (`height + limit`) capacity, one warm-up snapshot is built (the
-// PTY thread has always published one already) and the setup reflow is
-// acknowledged, as the GUI does on its next frame. Capacity is asserted before
-// and after measurement.
+// in the timed region. The ring is 256 fixed chunks (1 MiB) of distinct `seq`
+// lines that repeat once it is exhausted. One emulator per id persists across
+// iterations: the steady state at capacity, as in
+// `bench_sustained_output_at_capacity`. The pre-fill is past the 10,031-row
+// (`height + limit`) capacity, one warm-up snapshot is built (the PTY thread
+// has always published one already) and the setup reflow is acknowledged, as
+// the GUI does on its next frame. Capacity is asserted before and after
+// measurement.
 // ---------------------------------------------------------------
 fn bench_flood_pipeline(c: &mut Criterion) {
     const WIDTH: usize = 124;

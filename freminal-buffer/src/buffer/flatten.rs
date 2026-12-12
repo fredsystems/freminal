@@ -5779,11 +5779,12 @@ mod widths_tests {
     }
 
     /// A cache entry itself is large (several `Vec`s, two boxed slices and two
-    /// small fields), and a slot is moved and dropped on every line feed at
-    /// capacity. The cache table therefore holds the entry behind a `Box`, so a
-    /// slot is one pointer and the common empty slot (scrollback rows) costs
-    /// eight bytes, not the entry's full size. The entry still has to stay
-    /// small: a field that grows it past 152 bytes needs a reason.
+    /// small fields), and a slot is dropped on every line feed at capacity,
+    /// and moved by compaction. The cache table therefore holds the entry
+    /// behind a `Box`, so a slot is one pointer and the common empty slot
+    /// (scrollback rows) costs eight bytes, not the entry's full size. The
+    /// entry still has to stay small: a field that grows it past 152 bytes
+    /// needs a reason.
     #[test]
     fn row_cache_entry_stays_within_152_bytes() {
         assert!(

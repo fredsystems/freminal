@@ -1643,24 +1643,44 @@ mod tests {
         assert!(store.spare_heap_bytes() >= 100 * core::mem::size_of::<Cell>());
     }
 
-    #[test]
-    fn clone_and_the_bulk_constructors_leave_the_spare_empty() {
+    /// A store that has just evicted a live row, so its spare holds capacity.
+    fn store_with_a_spare() -> RowStore {
         let mut store = store_of(vec![row_with_capacity(100), marked_row(1), marked_row(2)]);
         let _ = evict(&mut store, 1);
-        assert!(store.spare_heap_bytes() > 0);
+        assert!(
+            store.spare_heap_bytes() > 0,
+            "the precondition: a non-empty spare"
+        );
+        store
+    }
 
-        assert_eq!(store.clone().spare_heap_bytes(), 0);
+    #[test]
+    fn clone_and_the_bulk_operations_leave_the_spare_empty() {
+        let store = store_with_a_spare();
+        let mut cloned = store.clone();
+        assert_eq!(cloned.spare_heap_bytes(), 0);
+        cloned.push(marked_row(9));
+        assert_eq!(cloned.len(), store.len() + 1);
+        assert!(
+            store.spare_heap_bytes() > 0,
+            "the clone leaves the original's spare alone"
+        );
+
+        // These two start from a store whose spare is occupied, so each fails
+        // if it carries the spare over.
+        let mut replaced = store_with_a_spare();
+        replaced.replace_all(vec![marked_row(3)]);
+        assert_eq!(replaced.spare_heap_bytes(), 0);
+        let mut taken = store_with_a_spare();
+        let _ = taken.take_rows();
+        assert_eq!(taken.spare_heap_bytes(), 0);
+
+        // Construction only: a store built from scratch has no spare to carry.
         assert_eq!(RowStore::default().spare_heap_bytes(), 0);
         assert_eq!(
             RowStore::from_rows_at(RowNumber::ZERO, vec![marked_row(1)]).spare_heap_bytes(),
             0
         );
-        let mut replaced = store.clone();
-        replaced.replace_all(vec![marked_row(3)]);
-        assert_eq!(replaced.spare_heap_bytes(), 0);
-        let mut taken = store;
-        let _ = taken.take_rows();
-        assert_eq!(taken.spare_heap_bytes(), 0);
     }
 
     #[test]
