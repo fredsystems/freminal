@@ -26,7 +26,7 @@ and plan document maintenance rules.
 | v0.12.0 | Scrollback Memory & Performance          | (retired — see DESIGN_DECISIONS.md)                                   | 118–125                   | Complete    |
 | v0.13.0 | Kitty: Foundations & Safety              | `PLAN_VERSION_130_0.md`, `PLAN_VERSION_130_0_b.md`                    | 126–132, 138–140, 147–151 | Complete    |
 | v0.13.1 | Kitty: Shipped-Protocol Conformance      | `PLAN_VERSION_130_1.md`                                               | 134–137, 152–159          | Complete    |
-| v0.13.2 | Kitty: Small & Medium New Protocols      | `PLAN_VERSION_130_2.md`                                               | 97, 103, 141–145, 160–170 | In progress |
+| v0.13.2 | Kitty: Small & Medium New Protocols      | `PLAN_VERSION_130_2.md`                                               | 97, 103, 141–145, 160–171 | In progress |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | `PLAN_VERSION_130_3.md`                                               | 102, 104, 133, 146        | Planned     |
 | v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105                       | Planned     |
 | v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96                 | Stub        |
@@ -265,6 +265,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 168 | Cursor Left in Scrollback After Reflow      | `PLAN_VERSION_130_2.md` (Task 168)            | Planned     | None                          |
 | 169 | CI Action Pins: Exact Tag Comments          | `PLAN_VERSION_130_2.md` (Task 169)            | Planned     | Tasks 160, 165                |
 | 170 | Stale Input-Reporting Modes (#617)          | `PLAN_VERSION_130_2.md` (Task 170)            | Planned     | None                          |
+| 171 | Superlinear ESC-Dense String Parsing        | `PLAN_VERSION_130_2.md` (Task 171)            | Planned     | None                          |
 | 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | Planned     | Tasks 129, 130, 133           |
 | 147 | v0.13.0 Correctness Cleanup                 | `PLAN_VERSION_130_0_b.md` (Task 147)          | Complete    | Tasks 130, 131                |
 | 148 | Security & Fuzz Findings Remediation        | `PLAN_VERSION_130_0_b.md` (Task 148)          | Complete    | None                          |
@@ -915,7 +916,7 @@ Update this section as tasks complete:
 - `Documents/PLAN_VERSION_130_0.md` — v0.13.0 foundation tasks (126–132; complete)
 - `Documents/PLAN_VERSION_130_0_b.md` — v0.13.0 tasks 138–140, 147–151 (complete)
 - `Documents/PLAN_VERSION_130_1.md` — v0.13.1 tasks (134–137, 152–159)
-- `Documents/PLAN_VERSION_130_2.md` — v0.13.2 tasks (97, 103, 141–145, 170 stubs; 160–169 decomposed)
+- `Documents/PLAN_VERSION_130_2.md` — v0.13.2 tasks (97, 103, 141–145, 170 stubs; 160–169, 171 decomposed)
 - `Documents/PLAN_VERSION_130_3.md` — v0.13.3 stubs (102, 104, 133, 146)
 - `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stub (105)
 - `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (stubs, Tasks 78–83, 96)

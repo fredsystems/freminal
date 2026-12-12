@@ -37,6 +37,7 @@ below, under "Activation 1".
 | 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Planned | None                     |
 | 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Planned | 160, 165                 |
 | 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Planned | None                     |
+| 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Planned | None                     |
 
 ---
 
@@ -391,6 +392,7 @@ passes over the current code (one per task); the seams below come from those pas
 | B    | `task-167/chrome-font-reuse`   | `/home/fred/GitHub/freminal-167` | After 164 merges (lane B again)              |
 | G    | `task-168/reflow-cursor`       | `/home/fred/GitHub/freminal-168` | Now (follow-on from 165.C3)                  |
 | H    | `task-169/ci-pin-comments`     | `/home/fred/GitHub/freminal-169` | After 160 and 165 merge                      |
+| I    | `task-171/esc-dense-strings`   | `/home/fred/GitHub/freminal-171` | Now (follow-on from 165.C5)                  |
 
 How the parallel lanes avoid each other:
 
@@ -2922,3 +2924,47 @@ workflows, so one pass covers every file.
 ### 169.2 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `169.CN` entry.
+
+---
+
+## Task 171 — Superlinear parsing of ESC-dense strings (v0.13.2)
+
+**Goal.** Parsing stays linear in input size for any byte stream, including control
+strings dense with `ESC`, so terminal output cannot make the PTY thread do superlinear
+work (`freminal-trust-boundary`). Added on 2026-12-12 as a follow-on of Task 165 (R10,
+R11): the new `string_caps` target found it within 120 s (165.C5).
+
+**Finding (165.C5).**
+
+- A DCS body that repeats a block containing `ESC ESC`: the first `ESC ESC` aborts the
+  plain DCS, and the rest goes through the general parser.
+- Measured on the instrumented fuzz build under load (25–34): about 2.9 s for 1 MiB, 11 s
+  for 1.5 MiB and 14.9 s for 2 MiB, so cost grows faster than input size. A release build
+  is not yet measured.
+- Reproducer: 14 bytes, hex `0506017e3b0010041b1b03ad6111` (165.C5 entry);
+  `/tmp/opencode/t165-findings/slow-esc-dense-string/original`.
+
+**Decided at activation.** The parse result (which sequences are recognised, where a DCS
+aborts) does not change; only the cost does. No terminal semantics are altered; if the fix
+seems to require changing what a byte sequence means, stop and report.
+
+### 171.1 — Profile, fix, test
+
+- **Scope:** `freminal-terminal-emulator/src/ansi.rs` and the ANSI parser modules the
+  profile names, their tests, `freminal-terminal-emulator/benches/buffer_benches.rs` (one
+  new benchmark row) and `fuzz/regressions/string_caps/`.
+- **What:**
+  1. A benchmark row that parses an ESC-dense string at two sizes (for example 256 KiB
+     and 1 MiB), so the growth is visible; baseline it.
+  2. Profile the ESC path (instruction counts and call stacks), name the superlinear step.
+  3. Make it linear, keeping every parse result identical.
+  4. A test that parses the same pattern at two sizes and asserts the work (or the parser's
+     own step count) scales linearly, without a wall-clock bound.
+  5. The reproducer under `fuzz/regressions/string_caps/`; `fuzz-replay`; a sandboxed
+     120–300 s `string_caps` run.
+- **Gate:** the parser rows in `freminal-bench-table`, including the non-ASCII
+  `parse_plain_text` rows (the 163.C4 code-layout sensitivity), in a quiet slot.
+
+### 171.2 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `171.CN` entry.
