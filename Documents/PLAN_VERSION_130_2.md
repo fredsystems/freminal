@@ -362,6 +362,13 @@ passes over the current code (one per task); the seams below come from those pas
   exploring instead of rediscovering the same crash. Longer runs in CI catch the rest.
   A finding outside a lane's scope becomes its own follow-on task (as 165.C3 became Task
   168), not a deferred entry.
+- **R12 — Manual testing comes last (2026-12-12).** Every manual check and desktop run
+  (162.8, 163.7, 160.12, 160.13, 166.3, 167.3 and Task 161's checklist) runs once all of
+  Activation 1 is merged into the integration branch, against the integration build. A task
+  merges when its code, gates and review are done; its manual check is no longer a merge
+  condition. Findings from that pass are fixed afterwards, on short follow-on branches, in
+  this PR. The only exception is a desktop run needed to decide what work to do (as the
+  Task 166 repro was).
 
 ### Branch topology and lanes
 
