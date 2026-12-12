@@ -173,12 +173,16 @@
           # A commit that touches nothing listed here leaves the derivation
           # unchanged.  A new workspace member, or a new include from outside
           # a member crate, must be added here or the build will not find it.
+          # `xtask` is a workspace member but is not a default member, so the
+          # package build never compiles it; cargo only needs its manifest and
+          # a target to load the workspace.  Bench-only fixtures outside member
+          # crates (`speed_tests/`) are left out deliberately for the same
+          # reason: the build never compiles benches.
           packageSrc = lib.fileset.toSource {
             root = ./.;
             fileset = lib.fileset.unions [
               ./Cargo.toml
               ./Cargo.lock
-              ./.cargo
               ./freminal
               ./freminal-buffer
               ./freminal-clipboard
@@ -187,7 +191,8 @@
               ./freminal-terminal-emulator
               ./freminal-windowing
               ./portable-pty
-              ./xtask
+              ./xtask/Cargo.toml
+              ./xtask/src/main.rs
               # Fonts, terminfo source and tree, and the embedded tarball.
               ./res
               # Window and notification icon (`include_bytes!`), the Linux

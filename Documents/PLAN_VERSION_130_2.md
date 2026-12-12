@@ -4783,9 +4783,11 @@ commit and an action-pin bump each triggered a rebuild.
 
 ### 172.1 — Filtered source and a version-only describe
 
-**Done (2026-12-12).** `packageSrc` fileset (manifests, `.cargo`, nine members, `res`,
-four `assets/` paths, `shell-integration`, `config_example.toml`,
-`fuzz/regressions/frec_parse`); describe `v${version}`; `nix build .#freminal` passes.
+**Done (2026-12-12).** `packageSrc` fileset (manifests, eight members, xtask's manifest
+and `main.rs` only, `res`, four `assets/` paths, `shell-integration`,
+`config_example.toml`, `fuzz/regressions/frec_parse`); describe `v${version}`;
+`nix build .#freminal` passes. drvPath unchanged by README-only, `Documents/`+`.github/`
+and xtask-only commits; changed by a `.rs` commit (scratch clone).
 
 - **Scope:** `flake.nix`; `freminal-terminal-emulator/build.rs` and the About text in
   `freminal/src/gui/menu.rs` only if a version-only describe needs handling there;
@@ -4816,3 +4818,7 @@ four `assets/` paths, `shell-integration`, `config_example.toml`,
 ### 172.2 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `172.CN` entry.
+
+**Done (2026-12-12).** Four findings, all fixed: R1 xtask narrowed to its manifest and
+`main.rs`; R2 `.cargo` dropped; R3 DESIGN_DECISIONS wording on the About and
+`TERM_PROGRAM_VERSION` strings; R4 the fileset comment notes why bench fixtures are out.

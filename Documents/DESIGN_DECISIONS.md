@@ -1333,8 +1333,9 @@ re-prompted. The dialog shows the pane title, because `CommandBlock` carries no 
   changes: a commit hash in the describe, or any file of the whole tree in the source, would change the
   derivation (and rebuild every downstream flake that pins this one) on commits that touch only
   documentation or CI. The cost is that a new workspace member or a new include from outside a member
-  crate must be added to the fileset, and the About dialog shows the same value for "Version" and
-  "Build" on Nix builds. Cargo and CI builds are unaffected and still embed the commit.
+  crate must be added to the fileset, and on Nix builds the About dialog's "Build" line repeats the
+  version with only a `v` prefix, and `TERM_PROGRAM_VERSION` reads `<version> (v<version>)`. Cargo
+  and CI builds are unaffected and still embed the commit.
 
 ## Notification Defaults and Detection (Task 76)
 
