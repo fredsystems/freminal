@@ -2082,6 +2082,66 @@ is correct here: this is not a case for bounding.
     pane paint callback, and the choice of render target lives inside that callback
     (`widget.rs`). A capture would have to re-implement that choice by hand.
   - No benchmark gate: no `freminal-bench-table` row covers these paths.
+  - **Deviations from the contract (166.4 R7):**
+    - `prepare_for_pane_draws` takes a fourth argument, `restore_fbo` (egui's
+      framebuffer), so the method owns the whole bind, clear and restore sequence.
+    - The regression evidence is a temporary revert to the old logic, rather than the
+      old logic re-expressed inside a test.
+  - **Not tested (166.4 R6):** the `app_impl.rs` wiring itself, meaning that the
+    pre-pane callback is registered for a pending clear and calls the method. It runs
+    inside an egui paint callback, which no headless harness reaches (see above). 166.3
+    covers it manually.
+
+### 166.4 — Review (2026-12-11)
+
+A `reviewer` pass over `0c30b889..HEAD` found nothing blocking. It confirmed the 166.1
+root cause against the code and that `request_shader_clear` never drops a compile the user
+still wants.
+
+| Finding | Severity | Disposition |
+| ------- | -------- | ----------- |
+| R1: the method created the FBO with nothing pending and no shader active | Should-fix | Fixed in the review-fix commit |
+| R2/R3: losing a frame on the first compile, or after a failed init | Should-fix | 166.C1 |
+| R4: a failed compile leaves a passthrough FBO and a 16 ms repaint loop | Nit | 166.C2 |
+| R5: the post-callback comment overstated "never" | Nit | Fixed in the review-fix commit |
+| R6: no test of the `app_impl.rs` wiring | Nit | Recorded under 166.2 |
+| R7: the contract named three arguments and an in-test re-expression | Nit | Recorded under 166.2 |
+
+### Task 166 cleanup entries
+
+- **166.C1 — Losing a pane frame on the first shader compile, or after a failed init.**
+  This existed before Task 166.
+  - *Surface:*
+    - On the first compile, the pre-pane callback creates the FBO before the post
+      callback's lazy `init()`. `init()` calls `release_gl_objects`, which deletes the FBO
+      the panes just drew into, so the post pass composites an empty FBO. One frame is
+      lost, including at startup when a shader is configured.
+    - With init latched as failed, a pending compile still makes the pre-pane callback
+      create an FBO that is never composited. The grid stays blank while the window
+      repaints every 16 ms.
+  - *Fix:* run the lazy init inside `prepare_for_pane_draws`, before any `ensure_fbo`.
+    Never create the FBO for a renderer whose init failed.
+  - *Verification:* recording-GL tests for both cases.
+  - *Scheduling:* this task, in the 166.4 review-fix commit.
+  - **Fixed (2026-12-11)** in the 166.4 review-fix commit. The lazy init moved into
+    `prepare_for_pane_draws` (`init_if_needed`). A latched failure drops the pending
+    compile and creates no FBO. Tests: `the_first_compile_keeps_the_fbo_the_panes_drew_into`,
+    `a_compile_with_init_latched_failed_creates_no_fbo_and_is_dropped` and
+    `an_init_failure_found_before_the_panes_draw_is_reported_once`.
+- **166.C2 — A failed compile leaves the window in passthrough "active" mode.** This
+  existed before Task 166.
+  - *Surface:* when `update_shader` fails on a window that had no user shader, the FBO
+    created for the attempt stays. The grid shows through passthrough, but the window
+    repaints every 16 ms until a later clear.
+  - *Fix:* after the post pass of a failed compile on a window with no user shader
+    before, remove the FBO. That frame's grid still shows.
+  - *Verification:* a recording-GL test, if a compile failure can be injected.
+  - *Scheduling:* this task, in the 166.4 review-fix commit.
+  - **Fixed (2026-12-11)** in the 166.4 review-fix commit. `WindowPostRenderer::post_pass`
+    records the installed program in a `PostProgram` enum. After compositing through the
+    passthrough program, it releases the FBO. Tests:
+    `a_failed_first_compile_shows_this_frame_then_releases_the_fbo` and
+    `a_failed_recompile_keeps_the_user_shader_and_its_fbo`.
 
 ### 166.3 — Manual check (maintainer)
 

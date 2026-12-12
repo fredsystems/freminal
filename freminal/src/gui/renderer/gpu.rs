@@ -2840,6 +2840,19 @@ fn compute_bg_uvs(
 //  WindowPostRenderer — window-level post-processing pass
 // ---------------------------------------------------------------------------
 
+/// Which fragment shader the window post-processing program currently runs.
+///
+/// The window FBO is only worth having while a user shader is installed: with
+/// the passthrough program it adds a full-window copy and a continuous repaint
+/// for no visible effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PostProgram {
+    /// The built-in passthrough shader.
+    Passthrough,
+    /// A user fragment shader that compiled successfully.
+    User,
+}
+
 /// Manages a single window-level post-processing FBO and shader program.
 ///
 /// All panes share one `WindowPostRenderer` (via `Arc<Mutex<…>>`).  When a
@@ -2857,6 +2870,8 @@ pub struct WindowPostRenderer {
     // ---- post-processing shader + fullscreen quad ----
     /// Passthrough-or-user post-processing program.
     program: Option<glow::Program>,
+    /// Which of the two `program` currently is.
+    program_kind: PostProgram,
     /// VAO for the fullscreen NDC quad.
     vao: Option<glow::VertexArray>,
     /// VBO for the fullscreen NDC quad.
@@ -2920,6 +2935,7 @@ impl WindowPostRenderer {
         Self {
             init_state: GlInitState::Uninitialized,
             program: None,
+            program_kind: PostProgram::Passthrough,
             vao: None,
             vbo: None,
             u_terminal: None,
@@ -3050,6 +3066,7 @@ impl WindowPostRenderer {
             "wpr_passthrough",
         )?;
         self.program = Some(program);
+        self.program_kind = PostProgram::Passthrough;
 
         self.u_terminal = unsafe { gl.get_uniform_location(program, "u_terminal") };
         self.u_resolution = unsafe { gl.get_uniform_location(program, "u_resolution") };
@@ -3202,6 +3219,20 @@ impl WindowPostRenderer {
         self.pending_shader = self.is_active().then_some(None);
     }
 
+    /// Initialise the GPU resources if that has not been tried yet.
+    ///
+    /// A failed `init` is latched: it is reported once (logged and stored in
+    /// [`Self::last_error`] for the main thread to surface) and never retried
+    /// or re-reported on later frames. Harmless to call every frame.
+    fn init_if_needed(&mut self, gl: &Gl<'_>) {
+        if self.should_attempt_init()
+            && let Err(e) = self.init(gl)
+        {
+            error!("WindowPostRenderer init failed: {e}");
+            self.last_error = Some(format!("Renderer init failed: {e}"));
+        }
+    }
+
     /// Get the window FBO ready for the panes that draw next, in the pre-pane
     /// callback of a frame.
     ///
@@ -3211,9 +3242,18 @@ impl WindowPostRenderer {
     /// into and lose the frame. A clear never creates the FBO; it destroys it
     /// if it exists, and the panes then draw to egui's framebuffer.
     ///
-    /// Otherwise (a pending compile or an active shader) the FBO is created or
-    /// resized to `(w, h)` physical pixels, cleared to transparent, and
-    /// `restore_fbo` (egui's framebuffer) is bound again for the panes.
+    /// With nothing pending and no active shader there is nothing to prepare:
+    /// the callback was registered earlier in the frame, and a deferred action
+    /// may have cancelled the change since, so creating the FBO here would
+    /// leave the window rendering through it with no shader.
+    ///
+    /// Otherwise (a pending compile or an active shader) the GPU resources are
+    /// initialised first, so that `init` cannot delete an FBO the panes have
+    /// already drawn into. If they cannot be initialised the pending compile is
+    /// dropped and no FBO is created: the post pass would not composite it. The
+    /// FBO is then created or resized to `(w, h)` physical pixels, cleared to
+    /// transparent, and `restore_fbo` (egui's framebuffer) is bound again for
+    /// the panes.
     pub fn prepare_for_pane_draws(
         &mut self,
         gl: &Gl<'_>,
@@ -3228,6 +3268,15 @@ impl WindowPostRenderer {
             }
             return;
         }
+        if self.pending_shader.is_none() && !self.is_active() {
+            return;
+        }
+
+        self.init_if_needed(gl);
+        if !self.initialized() {
+            self.pending_shader = None;
+            return;
+        }
 
         self.ensure_fbo(gl, w, h);
         if let Some(fbo) = self.fbo {
@@ -3239,6 +3288,77 @@ impl WindowPostRenderer {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, restore_fbo);
             }
         }
+    }
+
+    /// The window-level post pass, run after the panes have drawn: apply any
+    /// pending shader change, then composite the window FBO to egui's
+    /// framebuffer (`restore_fbo`) through the program.
+    ///
+    /// The lazy init here is a no-op in the normal frame, where
+    /// [`Self::prepare_for_pane_draws`] already ran it. It stays because this
+    /// callback is registered separately, and a shader change queued between
+    /// the two registrations reaches this pass without a pre-pane step.
+    ///
+    /// A compile failure with no user shader installed before leaves the FBO
+    /// created for the attempt behind; it still composites this frame, so the
+    /// grid is not lost, and is released right after so the window does not
+    /// keep rendering and repainting through a passthrough copy.
+    pub fn post_pass(
+        &mut self,
+        gl: &Gl<'_>,
+        w: i32,
+        h: i32,
+        delta_seconds: f32,
+        restore_fbo: Option<glow::Framebuffer>,
+    ) {
+        self.init_if_needed(gl);
+        if !self.initialized() {
+            return;
+        }
+
+        self.apply_pending_shader(gl, w, h);
+
+        if self.is_active() {
+            self.ensure_fbo(gl, w, h);
+            // Bind egui's framebuffer as the render target.
+            unsafe {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, restore_fbo);
+            }
+            let vp_w = w.approx_as::<f32>().unwrap_or(0.0);
+            let vp_h = h.approx_as::<f32>().unwrap_or(0.0);
+            self.draw_post_pass(gl, vp_w, vp_h, delta_seconds);
+
+            if self.program_kind == PostProgram::Passthrough {
+                self.release_window_fbo(gl);
+            }
+        }
+    }
+
+    /// Consume `pending_shader`: compile and install a user shader, or revert
+    /// to passthrough. A compile failure is stored in [`Self::last_error`].
+    fn apply_pending_shader(&mut self, gl: &Gl<'_>, w: i32, h: i32) {
+        match self.pending_shader.take() {
+            Some(Some(src)) => {
+                if let Err(e) = self.update_shader(gl, &src, w, h) {
+                    error!("Shader compilation failed: {e}");
+                    self.last_error = Some(format!("Shader compile failed: {e}"));
+                }
+            }
+            Some(None) => self.clear_shader(gl),
+            None => {}
+        }
+    }
+
+    /// Delete the window FBO and its texture, and forget its size.
+    fn release_window_fbo(&mut self, gl: &Gl<'_>) {
+        if let Some(fbo) = self.fbo.take() {
+            unsafe { gl.delete_framebuffer(fbo) };
+        }
+        if let Some(tex) = self.fbo_texture.take() {
+            unsafe { gl.delete_texture(tex) };
+        }
+        self.fbo_size = None;
+        self.time = 0.0;
     }
 
     /// Compile and install a user fragment shader.
@@ -3267,6 +3387,7 @@ impl WindowPostRenderer {
             unsafe { gl.delete_program(old) };
         }
         self.program = Some(new_prog);
+        self.program_kind = PostProgram::User;
         self.u_terminal = u_terminal;
         self.u_resolution = u_resolution;
         self.u_time = u_time;
@@ -3280,15 +3401,7 @@ impl WindowPostRenderer {
     /// After this call [`is_active`](Self::is_active) returns `false` and panes
     /// render directly to egui's framebuffer.
     pub fn clear_shader(&mut self, gl: &Gl<'_>) {
-        // Destroy FBO + texture.
-        if let Some(fbo) = self.fbo.take() {
-            unsafe { gl.delete_framebuffer(fbo) };
-        }
-        if let Some(tex) = self.fbo_texture.take() {
-            unsafe { gl.delete_texture(tex) };
-        }
-        self.fbo_size = None;
-        self.time = 0.0;
+        self.release_window_fbo(gl);
 
         // Recompile the passthrough shader.
         match compile_program(
@@ -3305,6 +3418,7 @@ impl WindowPostRenderer {
                     unsafe { gl.delete_program(old) };
                 }
                 self.program = Some(new_prog);
+                self.program_kind = PostProgram::Passthrough;
                 self.u_terminal = u_terminal;
                 self.u_resolution = u_resolution;
                 self.u_time = u_time;
@@ -3388,6 +3502,7 @@ impl WindowPostRenderer {
             }
         }
         self.fbo_size = None;
+        self.program_kind = PostProgram::Passthrough;
     }
 }
 
@@ -4931,6 +5046,154 @@ mod window_post_prepare_tests {
         assert!(wpr.is_active());
         assert_eq!(framebuffers_created(&gl), 1, "same size: the FBO is reused");
         assert_eq!(calls_of(&gl, "clear"), 1);
+    }
+
+    /// Fail the next compile-status query, as a driver rejecting the shader.
+    fn arm_compile_failure(gl: &Gl<'_>) {
+        gl.recorded()
+            .expect("a recording Gl always has state")
+            .fail_nth_call("get_shader_compile_status", 0);
+    }
+
+    /// One frame's window-post work for a pending compile: the pre-pane step,
+    /// then the post pass (the panes' own draws are not modelled).
+    fn frame(wpr: &mut WindowPostRenderer, gl: &Gl<'_>) {
+        wpr.prepare_for_pane_draws(gl, 64, 32, None);
+        wpr.post_pass(gl, 64, 32, 0.016, None);
+    }
+
+    #[test]
+    fn nothing_pending_and_no_shader_active_creates_no_fbo() {
+        let gl = Gl::recording();
+        let mut wpr = WindowPostRenderer::new();
+        wpr.init(&gl).expect("recording init succeeds");
+
+        wpr.prepare_for_pane_draws(&gl, 64, 32, None);
+
+        assert!(
+            !wpr.is_active(),
+            "a change cancelled after the callback was registered must not activate the window"
+        );
+        assert_eq!(framebuffers_created(&gl), 0);
+        assert_eq!(calls_of(&gl, "clear"), 0);
+    }
+
+    #[test]
+    fn the_first_compile_keeps_the_fbo_the_panes_drew_into() {
+        let gl = Gl::recording();
+        let mut wpr = WindowPostRenderer::new();
+        wpr.pending_shader = Some(Some(SHADER_SRC.to_owned()));
+
+        wpr.prepare_for_pane_draws(&gl, 64, 32, None);
+        let drawn_into = wpr.fbo();
+        assert!(drawn_into.is_some(), "the panes have an FBO to draw into");
+
+        wpr.post_pass(&gl, 64, 32, 0.016, None);
+
+        assert_eq!(
+            wpr.fbo(),
+            drawn_into,
+            "the post pass must composite the FBO the panes drew into"
+        );
+        assert_eq!(
+            calls_of(&gl, "delete_framebuffer"),
+            0,
+            "init deleting the FBO would lose the panes' frame"
+        );
+        assert_eq!(framebuffers_created(&gl), 1);
+        assert_eq!(wpr.pending_shader, None);
+        assert_eq!(calls_of(&gl, "draw_arrays"), 1, "composited once");
+    }
+
+    #[test]
+    fn a_compile_with_init_latched_failed_creates_no_fbo_and_is_dropped() {
+        let gl = Gl::recording();
+        gl.recorded()
+            .expect("a recording Gl always has state")
+            .fail_nth_call("create_buffer", 0);
+        let mut wpr = WindowPostRenderer::new();
+        assert!(wpr.init(&gl).is_err(), "setup: init fails and latches");
+        wpr.pending_shader = Some(Some(SHADER_SRC.to_owned()));
+
+        wpr.prepare_for_pane_draws(&gl, 64, 32, None);
+
+        assert!(
+            !wpr.is_active(),
+            "the post pass cannot composite an FBO without a renderer"
+        );
+        assert_eq!(framebuffers_created(&gl), 0);
+        assert_eq!(wpr.pending_shader, None, "dropped, so nothing keeps asking");
+    }
+
+    #[test]
+    fn an_init_failure_found_before_the_panes_draw_is_reported_once() {
+        let gl = Gl::recording();
+        gl.recorded()
+            .expect("a recording Gl always has state")
+            .fail_nth_call("create_buffer", 0);
+        let mut wpr = WindowPostRenderer::new();
+        wpr.pending_shader = Some(Some(SHADER_SRC.to_owned()));
+
+        frame(&mut wpr, &gl);
+
+        let error = wpr.last_error.take().expect("the failure is reported");
+        assert!(error.starts_with("Renderer init failed"), "{error}");
+        assert_eq!(framebuffers_created(&gl), 0);
+
+        wpr.pending_shader = Some(Some(SHADER_SRC.to_owned()));
+        frame(&mut wpr, &gl);
+
+        assert_eq!(
+            wpr.last_error, None,
+            "the latched failure is not re-reported"
+        );
+        assert!(!wpr.is_active());
+    }
+
+    #[test]
+    fn a_failed_first_compile_shows_this_frame_then_releases_the_fbo() {
+        let gl = Gl::recording();
+        let mut wpr = WindowPostRenderer::new();
+        wpr.init(&gl).expect("recording init succeeds");
+        wpr.pending_shader = Some(Some(SHADER_SRC.to_owned()));
+        wpr.prepare_for_pane_draws(&gl, 64, 32, None);
+        arm_compile_failure(&gl);
+
+        wpr.post_pass(&gl, 64, 32, 0.016, None);
+
+        let error = wpr.last_error.take().expect("the failure is reported");
+        assert!(error.starts_with("Shader compile failed"), "{error}");
+        assert_eq!(
+            calls_of(&gl, "draw_arrays"),
+            1,
+            "this frame's grid is still composited through the passthrough"
+        );
+        assert!(
+            !wpr.is_active(),
+            "no user shader: the window must not keep rendering through an FBO"
+        );
+        assert_eq!(calls_of(&gl, "delete_framebuffer"), 1);
+    }
+
+    #[test]
+    fn a_failed_recompile_keeps_the_user_shader_and_its_fbo() {
+        let gl = Gl::recording();
+        let mut wpr = WindowPostRenderer::new();
+        wpr.pending_shader = Some(Some(SHADER_SRC.to_owned()));
+        frame(&mut wpr, &gl);
+        assert!(wpr.is_active(), "setup: a user shader is installed");
+
+        wpr.pending_shader = Some(Some(SHADER_SRC.to_owned()));
+        wpr.prepare_for_pane_draws(&gl, 64, 32, None);
+        arm_compile_failure(&gl);
+        wpr.post_pass(&gl, 64, 32, 0.016, None);
+
+        assert!(wpr.last_error.is_some(), "the failure is reported");
+        assert!(
+            wpr.is_active(),
+            "the previous user shader keeps running after a bad edit"
+        );
+        assert_eq!(calls_of(&gl, "delete_framebuffer"), 0);
     }
 
     #[test]

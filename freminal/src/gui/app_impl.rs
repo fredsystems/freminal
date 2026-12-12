@@ -3830,9 +3830,11 @@ impl freminal_windowing::App for FreminalGui {
             // the composited terminal content from all panes.  We draw it
             // through the user shader back to egui's framebuffer.
             //
-            // A pending shader clear never reaches this callback: the
-            // pre-pane callback consumed it before the panes drew, so the
-            // `None` arm below is only a safety net.
+            // A pending shader clear should never be seen here: the pre-pane
+            // callback consumes it before the panes draw, and nothing queues
+            // one between that callback and this one. If one does arrive,
+            // `post_pass` still applies it, but the panes have already drawn
+            // into the FBO it destroys, so that frame's grid would be lost.
             //
             // This callback is registered BEFORE pane borders so the borders
             // are painted on top of the shader output.
@@ -3859,55 +3861,13 @@ impl freminal_windowing::App for FreminalGui {
                             let mut wpr = wpr_for_post
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-                            // Lazy-init GPU resources.
-                            // A failed init is latched: reported once, not
-                            // retried and re-reported every frame.
-                            if wpr.should_attempt_init()
-                                && let Err(e) = wpr.init(gl)
-                            {
-                                error!("WindowPostRenderer init failed: {e}");
-                                wpr.last_error = Some(format!("Renderer init failed: {e}"));
-                            }
-                            if !wpr.initialized() {
-                                return;
-                            }
-
-                            // Process any pending shader change.
-                            if let Some(pending_shader) = wpr.pending_shader.take() {
-                                match pending_shader {
-                                    Some(src)
-                                        if let Err(e) = wpr.update_shader(
-                                            gl,
-                                            &src,
-                                            vp.width_px,
-                                            vp.height_px,
-                                        ) =>
-                                    {
-                                        error!("Shader compilation failed: {e}");
-                                        wpr.last_error =
-                                            Some(format!("Shader compile failed: {e}"));
-                                    }
-                                    Some(_) => {}
-                                    None => wpr.clear_shader(gl),
-                                }
-                            }
-
-                            // Apply the post-processing pass if the shader is active.
-                            if wpr.is_active() {
-                                wpr.ensure_fbo(gl, vp.width_px, vp.height_px);
-                                // Bind egui's framebuffer as the render target.
-                                unsafe {
-                                    gl.bind_framebuffer(
-                                        glow::FRAMEBUFFER,
-                                        painter.intermediate_fbo(),
-                                    );
-                                }
-
-                                let vp_w = vp.width_px.approx_as::<f32>().unwrap_or(0.0);
-                                let vp_h = vp.height_px.approx_as::<f32>().unwrap_or(0.0);
-                                wpr.draw_post_pass(gl, vp_w, vp_h, frame_dt);
-                            }
+                            wpr.post_pass(
+                                gl,
+                                vp.width_px,
+                                vp.height_px,
+                                frame_dt,
+                                painter.intermediate_fbo(),
+                            );
                         })),
                     });
 
