@@ -638,6 +638,7 @@ class SummaryTests(TerminalsTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         (call,) = self.log("python.log")
         self.assertIn("summarize.py --expected-repeats 2", call)
+        self.assertIn('--terminals freminal wezterm ghostty', call)
         self.assertEqual((self.root / "out" / "lab-summary.txt").read_text(encoding="utf-8"), "summary text\n")
         self.assertNotIn("no paired summary", result.stdout)
 
@@ -673,6 +674,7 @@ class SummaryTests(TerminalsTestCase):
                 result = self.series("run_series lab {out} htop", PARITY_TERMINALS=value)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("summarize.py --expected-repeats 2", self.log("python.log")[-1])
+                self.assertIn(f"--terminals {value} ", self.log("python.log")[-1])
                 self.assertEqual(
                     (self.root / "out" / "lab-summary.txt").read_text(encoding="utf-8"), "summary text\n"
                 )
@@ -683,6 +685,7 @@ class SummaryTests(TerminalsTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         (call,) = self.log("python.log")
         self.assertIn("--frames", call)
+        self.assertIn("--terminals freminal ghostty ", call)
         self.assertIn(f"{self.root}/out/lab-frames.csv {self.root}/out/lab-samples.csv", call)
         self.assertEqual((self.root / "out" / "lab-summary.txt").read_text(encoding="utf-8"), "summary text\n")
         # 2 workloads x 2 terminals x (2 repeats + 1 frame pass) = 12 windows.
@@ -697,6 +700,7 @@ class SummaryTests(TerminalsTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         (call,) = self.log("python.log")
         self.assertIn("--frames", call)
+        self.assertIn(f"--terminals {KNOWN} ", call)
         # 2 workloads x 4 terminals x (2 repeats + 1 frame pass) = 24 windows.
         self.assertIn("spawn 24 sequential windows", result.stdout)
 
@@ -705,6 +709,7 @@ class SummaryTests(TerminalsTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         (call,) = self.log("python.log")
         self.assertIn("--frames", call)
+        self.assertIn("--terminals freminal wezterm ghostty ", call)
         # 2 workloads x 3 terminals x (2 repeats + 1 frame pass) = 18 windows.
         self.assertIn("spawn 18 sequential windows", result.stdout)
 

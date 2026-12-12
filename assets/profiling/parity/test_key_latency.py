@@ -424,6 +424,22 @@ class StatisticsTests(unittest.TestCase):
         first_commit = text.split("first_commit:")[1]
         self.assertEqual(next(l for l in first_commit.splitlines() if l.startswith("wezterm")).split()[1:3], ["2", "0"])
 
+    def table(self, *terminals: str) -> list[str]:
+        rows = [kl.SampleRow(name, "1", 1, 10.0, 4.0, 6.0, 1.0) for name in terminals]
+        return kl._metric_table(rows, "total_ms")
+
+    def test_the_table_for_the_default_terminals_keeps_its_ten_wide_column(self) -> None:
+        lines = self.table("freminal", "wezterm", "ghostty")
+        self.assertEqual([line[:11] for line in lines], ["terminal   ", "freminal   ", "wezterm    ", "ghostty    "])
+        self.assertEqual([line[11:16].strip() for line in lines], ["n", "1", "1", "1"])
+
+    def test_a_longer_terminal_name_widens_the_column_so_rows_stay_aligned(self) -> None:
+        lines = self.table("freminal", "freminal-base", "wezterm")
+        self.assertEqual(
+            [line[:14] for line in lines], ["terminal      ", "freminal      ", "freminal-base ", "wezterm       "]
+        )
+        self.assertEqual([line[14:19].strip() for line in lines], ["n", "1", "1", "1"])
+
 
 # Fixtures for the reads: a real UTC midnight, an arbitrary CLOCK_MONOTONIC origin, and
 # the realtime/monotonic offset between them. libwayland logs the UTC time of day.

@@ -1303,6 +1303,7 @@ run_series() {
 	run_series_capture "${label}" "${output_dir}" "$@"
 	if parity_can_summarise; then
 		python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" \
+			--terminals "${EFFECTIVE_TERMINALS[*]}" \
 			"${output_dir}/${label}-samples.csv" |
 			tee "${output_dir}/${label}-summary.txt"
 	else
@@ -1433,6 +1434,7 @@ run_measured_series() {
 	run_steady_frames "${output_dir}" "${frames_csv}" "$@"
 	if parity_can_summarise; then
 		python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" \
+			--terminals "${EFFECTIVE_TERMINALS[*]}" \
 			--frames "${frames_csv}" "${output_dir}/${label}-samples.csv" |
 			tee "${output_dir}/${label}-summary.txt"
 	else

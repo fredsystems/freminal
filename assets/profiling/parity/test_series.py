@@ -113,7 +113,7 @@ class SeriesArgumentTests(Harness):
         result = self.series(f"lab {out} throughput", PARITY_SERIES_REPEATS="4")
         self.assertEqual(result.returncode, 0, result.stderr)
         (call,) = self.log("python.log")
-        self.assertIn("summarize.py --expected-repeats 4 --frames", call)
+        self.assertIn("summarize.py --expected-repeats 4 --terminals freminal wezterm ghostty --frames", call)
         self.assertTrue(call.endswith(f"{out}/lab-frames.csv {out}/lab-samples.csv"), call)
         self.assertEqual((out / "lab-summary.txt").read_text(encoding="utf-8"), "summary text\n")
         self.assertIn(f"Parity raw results: {out}", result.stdout)
@@ -302,7 +302,7 @@ class PageScrollWorkloadTests(Harness):
         # `batch_delay` makes each stub batch take real time as well.
         return self.bash(
             "FAKE_NOW=0\n"
-            "parity_now_seconds() { printf '%s\\n' \"${FAKE_NOW}\"; }\n"
+            "parity_now_seconds() { printf -v \"$1\" '%s' \"${FAKE_NOW}\"; }\n"
             f"wtype() {{ printf '%s\\n' \"$*\" >>'{self.root}/wtype.log'; FAKE_NOW=$((FAKE_NOW + 1)); sleep {batch_delay}; }}\n"
             f"PARITY_NEW_WINDOW_ADDRESS=0xabc\nparity_page_scroll_loop {seconds}",
             source=WORKLOADS,
@@ -327,7 +327,7 @@ class PageScrollWorkloadTests(Harness):
         self.assertEqual(len(self.typed()), 2)
 
     def test_the_loop_clock_defaults_to_the_shells_seconds(self) -> None:
-        result = self.bash("SECONDS=41; parity_now_seconds", source=WORKLOADS)
+        result = self.bash("SECONDS=41; parity_now_seconds reading; printf '%s' \"${reading}\"", source=WORKLOADS)
         self.assertEqual(result.stdout.strip(), "41", result.stderr)
 
     def test_a_sweep_goes_up_by_the_page_count_then_down_by_the_same(self) -> None:

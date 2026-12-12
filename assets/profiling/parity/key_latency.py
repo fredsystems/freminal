@@ -514,8 +514,11 @@ def _metric_table(rows: list[SampleRow], field: str) -> list[str]:
             by_repeat[row.terminal] = {}
         by_terminal[row.terminal].append(value)
         by_repeat[row.terminal].setdefault(row.repeat, []).append(value)
+    # At least ten wide, which fits the default terminals; a longer name such as
+    # `freminal-base` widens the column so every row stays aligned.
+    width = max(10, *(len(name) for name in order))
     lines = [
-        f"{'terminal':<10} {'n':>5} {'missed':>6} {'median':>8} {'p90':>8} {'iqr':>8} {'min':>8} {'max':>8}  repeat medians"
+        f"{'terminal':<{width}} {'n':>5} {'missed':>6} {'median':>8} {'p90':>8} {'iqr':>8} {'min':>8} {'max':>8}  repeat medians"
     ]
     for terminal in order:
         summary = summarise(by_terminal[terminal])
@@ -523,7 +526,7 @@ def _metric_table(rows: list[SampleRow], field: str) -> list[str]:
             _cell(summarise(values).median) for _, values in sorted(by_repeat[terminal].items())
         )
         lines.append(
-            f"{terminal:<10} {summary.n:>5} {summary.missed:>6} {_cell(summary.median):>8} "
+            f"{terminal:<{width}} {summary.n:>5} {summary.missed:>6} {_cell(summary.median):>8} "
             f"{_cell(summary.p90):>8} {_cell(summary.iqr):>8} {_cell(summary.minimum):>8} "
             f"{_cell(summary.maximum):>8}  {repeat_medians}"
         )

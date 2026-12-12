@@ -614,9 +614,11 @@ parity_scroll_loop() {
 # The page-scroll loop reads its clock through this function, so a test can
 # replace the clock outright instead of nudging SECONDS, which also advances in
 # real time and would end the loop a batch early whenever a real second boundary
-# fell inside it.
+# fell inside it. It stores the reading in the variable named by its argument
+# rather than printing it, so the loop does not fork a command substitution for
+# every batch.
 parity_now_seconds() {
-	printf '%s\n' "${SECONDS}"
+	printf -v "$1" '%s' "${SECONDS}"
 }
 
 # page-scroll-fast: continuous scrolling through the preloaded scrollback. Freminal
@@ -635,12 +637,12 @@ parity_page_scroll_loop() {
 	local seconds=$1 pages=${PARITY_PAGE_SCROLL_PAGES:-40} batch_size=${PARITY_PAGE_SCROLL_BATCH:-20}
 	local now end key left batch keys_left index
 	local -a wtype_args
-	now=$(parity_now_seconds)
+	parity_now_seconds now
 	end=$((now + seconds))
-	while now=$(parity_now_seconds) && ((now < end)); do
+	while parity_now_seconds now && ((now < end)); do
 		for key in Page_Up Page_Down; do
 			for ((left = pages; left > 0; left -= batch)); do
-				now=$(parity_now_seconds)
+				parity_now_seconds now
 				keys_left=$(((end - now) * 20))
 				((keys_left > 0)) || return 0
 				batch=$((left < batch_size ? left : batch_size))

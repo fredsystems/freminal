@@ -197,7 +197,11 @@ def pair_order(present: set[str]) -> list[tuple[str, str]]:
     return pairs
 
 
-def summarize(samples: list[Sample], expected_repeats: int) -> list[dict[str, object]]:
+def summarize(
+    samples: list[Sample],
+    expected_repeats: int,
+    expected_terminals: frozenset[str] | None = None,
+) -> list[dict[str, object]]:
     grouped: dict[str, dict[str, dict[int, float]]] = defaultdict(
         lambda: defaultdict(dict)
     )
@@ -215,6 +219,15 @@ def summarize(samples: list[Sample], expected_repeats: int) -> list[dict[str, ob
     # The set summarised is the set the samples contain; every workload must
     # then carry exactly that set.
     required = {sample.terminal for sample in samples}
+    # A caller that knows which terminals the run was meant to measure says so,
+    # because a capture that lost a whole terminal would otherwise be summarised
+    # as a smaller set without complaint.
+    if expected_terminals is not None and required != expected_terminals:
+        missing = sorted(expected_terminals - required)
+        unexpected = sorted(required - expected_terminals)
+        raise ValueError(
+            f"terminals: missing terminals: {missing}; unexpected: {unexpected}"
+        )
     unknown = sorted(required - set(TERMINAL_ORDER))
     if unknown:
         raise ValueError(f"unknown terminals: {unknown}; known: {list(TERMINAL_ORDER)}")
@@ -477,6 +490,12 @@ def main() -> None:
     parser.add_argument("csv_path", type=Path)
     parser.add_argument("--expected-repeats", type=int, required=True)
     parser.add_argument(
+        "--terminals",
+        metavar="NAMES",
+        help="space-separated terminals the run measured; the samples must "
+        "contain exactly this set (default: whatever the samples contain)",
+    )
+    parser.add_argument(
         "--frames",
         type=Path,
         metavar="FRAMES_CSV",
@@ -484,7 +503,11 @@ def main() -> None:
     )
     args = parser.parse_args()
     samples = read_samples(args.csv_path)
-    for line in format_report(summarize(samples, args.expected_repeats)):
+    expected_terminals = (
+        None if args.terminals is None else frozenset(args.terminals.split())
+    )
+    results = summarize(samples, args.expected_repeats, expected_terminals)
+    for line in format_report(results):
         print(line)
     if args.frames is not None:
         for line in format_steady_table(

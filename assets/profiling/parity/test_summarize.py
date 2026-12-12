@@ -267,6 +267,37 @@ class IntervalLabelTests(unittest.TestCase):
 
 
 class ValidationTests(unittest.TestCase):
+    DEFAULT_SET = frozenset(("freminal", "wezterm", "ghostty"))
+
+    def test_a_capture_that_lost_a_whole_terminal_is_rejected_when_the_set_is_named(
+        self,
+    ) -> None:
+        samples = [
+            s
+            for s in series("w", [9.0] * 3, [8.0] * 3, [1.0] * 3)
+            if s.terminal != "ghostty"
+        ]
+        with self.assertRaisesRegex(
+            ValueError, r"missing terminals: \['ghostty'\]; unexpected: \[\]"
+        ):
+            summarize.summarize(samples, 3, self.DEFAULT_SET)
+        # Without the expected set the smaller set is accepted, as it always was.
+        self.assertTrue(summarize.summarize(samples, 3))
+
+    def test_a_terminal_outside_the_named_set_is_rejected(self) -> None:
+        samples = series("w", [9.0] * 3, [8.0] * 3, [1.0] * 3)
+        with self.assertRaisesRegex(
+            ValueError, r"missing terminals: \[\]; unexpected: \['ghostty'\]"
+        ):
+            summarize.summarize(samples, 3, frozenset(("freminal", "wezterm")))
+
+    def test_the_named_set_that_matches_the_samples_is_accepted(self) -> None:
+        samples = series("w", [9.0] * 3, [8.0] * 3, [1.0] * 3)
+        self.assertEqual(
+            summarize.summarize(samples, 3, self.DEFAULT_SET),
+            summarize.summarize(samples, 3),
+        )
+
     def test_wrong_repeat_count_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "freminal has 3 repeats, expected 7"):
             summarize.summarize(series("w", [1.0] * 3, [1.0] * 3, [1.0] * 3), 7)
@@ -703,6 +734,23 @@ class MainOutputTests(unittest.TestCase):
             with mock.patch.object(sys, "argv", arguments), redirect_stdout(out):
                 summarize.main()
         return out.getvalue()
+
+    def test_the_terminals_flag_is_checked_against_the_samples_csv(self) -> None:
+        arguments = ["summarize.py", "--expected-repeats", "1"]
+        with tempfile.TemporaryDirectory() as directory:
+            samples = write_csv(directory, "s.csv", CAPTURE_HEADER, self.ROWS[:2])
+            for terminals, outcome in (
+                ("freminal wezterm", None),
+                ("freminal wezterm ghostty", "missing terminals: \\['ghostty'\\]"),
+            ):
+                with self.subTest(terminals=terminals):
+                    argv = arguments + ["--terminals", terminals, str(samples)]
+                    with mock.patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()):
+                        if outcome is None:
+                            summarize.main()
+                        else:
+                            with self.assertRaisesRegex(ValueError, outcome):
+                                summarize.main()
 
     DELTA_LINE = (
         "w: peer=wezterm n=1 delta=10.000000 ms/s range=[10.000000,10.000000] "
