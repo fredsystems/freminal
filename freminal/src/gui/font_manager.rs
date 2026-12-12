@@ -635,6 +635,25 @@ impl FontManager {
         Self::with_font_database(config, pixels_per_point, font_db)
     }
 
+    /// [`Self::new`] over an empty font database, for tests.
+    ///
+    /// It skips the system-font scan, which dominates construction and makes
+    /// the result depend on the host. It is the right constructor for any
+    /// test that does not need the installed fonts (a family given as a file
+    /// path, or a missing family, works too); a test that does need them must
+    /// go through [`Self::new`].
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::new`].
+    #[cfg(test)]
+    pub(crate) fn new_for_tests(
+        config: &Config,
+        pixels_per_point: f32,
+    ) -> Result<Self, FontManagerError> {
+        Self::with_font_database(config, pixels_per_point, Database::new())
+    }
+
     /// [`Self::new`] over an already-built font database.
     ///
     /// Scanning the installed system fonts dominates construction, and a
@@ -2165,7 +2184,25 @@ mod tests {
     ///
     /// Uses `pixels_per_point = 1.0` (standard non-HiDPI).
     fn default_manager() -> FontManager {
-        FontManager::new(&Config::default(), 1.0).unwrap()
+        FontManager::with_font_database(&Config::default(), 1.0, Database::new()).unwrap()
+    }
+
+    /// The one test on the production constructor. Every other test builds its
+    /// manager over an empty database, so this keeps `FontManager::new` and its
+    /// scan of the installed system fonts exercised: with the default config
+    /// (no `font.family`) the scan must not change the outcome, which is the
+    /// bundled primary with real cell metrics.
+    #[test]
+    fn new_scans_the_system_fonts_and_builds_the_bundled_default() {
+        let fm = FontManager::new(&Config::default(), 1.0).unwrap();
+        assert!(fm.cell_width > 0, "cell width must be non-zero");
+        assert!(fm.cell_height > 0, "cell height must be non-zero");
+        assert!(
+            fm.bundled_fallback.is_none(),
+            "the bundled font is the primary, so there is no bundled fallback tier"
+        );
+        assert_eq!(fm.current_family, None, "no user family is active");
+        assert!(fm.emoji_face.is_some(), "the bundled emoji face must load");
     }
 
     // --- Test 1: Bundled font loading produces non-zero metrics ---
@@ -2641,31 +2678,25 @@ mod tests {
         assert_ne!(gid, 0);
     }
 
-    // --- Test 8: Unknown codepoint falls to tofu or system fallback ---
+    // --- Test 8: Unknown codepoint resolves to tofu ---
 
     #[test]
-    fn unknown_codepoint_resolves_without_panic() {
+    fn unknown_codepoint_resolves_to_primary_tofu() {
         let mut fm = default_manager();
         let style = GlyphStyle::new(false, false);
-        // U+FFFFF is in a supplementary private use area — may or may not be
-        // covered by an installed system font. The important thing is that the
-        // fallback chain completes without panicking and returns *some* result.
+        // U+FFFFF is in a supplementary private use area, and the bundled faces
+        // do not cover it. `default_manager()` has an empty font database and
+        // an empty system index, so no system face can supply it either: the
+        // fallback chain must end at the primary regular face's `.notdef`.
+        // The `System` arm of the fallback is covered by the tests that build
+        // a fixture database.
         let (face_id, gid) = fm.resolve_glyph('\u{FFFFF}', style);
 
-        // If no system font covers it, we expect tofu (PrimaryRegular, glyph 0).
-        // If a system font does cover it, we accept that too.
-        match face_id {
-            FaceId::PrimaryRegular => {
-                assert_eq!(gid, 0, "Tofu should be glyph 0 (.notdef)");
-            }
-            FaceId::System(_) => {
-                // System font found a glyph — that's fine.
-                assert_ne!(gid, 0, "System fallback should have a real glyph");
-            }
-            _ => {
-                // Unexpected tier — still valid, just note it.
-            }
-        }
+        assert_eq!(
+            (face_id, gid),
+            (FaceId::PrimaryRegular, 0),
+            "an uncovered codepoint must resolve to the primary face's .notdef"
+        );
     }
 
     // --- Test 9: User font failure — graceful fallback to bundled ---
@@ -2674,7 +2705,7 @@ mod tests {
     fn user_font_failure_falls_back_to_bundled() {
         let mut config = Config::default();
         config.font.family = Some("/nonexistent/path/to/font.ttf".to_owned());
-        let fm = FontManager::new(&config, 1.0).unwrap();
+        let fm = FontManager::with_font_database(&config, 1.0, Database::new()).unwrap();
 
         // Should have fallen back to bundled CaskaydiaCove as primary.
         assert!(
@@ -2690,7 +2721,7 @@ mod tests {
     #[test]
     fn rebuild_no_change() {
         let config = Config::default();
-        let mut fm = FontManager::new(&config, 1.0).unwrap();
+        let mut fm = FontManager::with_font_database(&config, 1.0, Database::new()).unwrap();
         let result = fm.rebuild(&config, 1.0).unwrap();
         assert_eq!(result, RebuildResult::NoChange);
     }
@@ -2700,7 +2731,7 @@ mod tests {
     #[test]
     fn rebuild_size_change() {
         let config = Config::default();
-        let mut fm = FontManager::new(&config, 1.0).unwrap();
+        let mut fm = FontManager::with_font_database(&config, 1.0, Database::new()).unwrap();
 
         // Pre-populate the glyph cache.
         let style = GlyphStyle::new(false, false);
@@ -2731,7 +2762,7 @@ mod tests {
     #[test]
     fn rebuild_family_change_with_invalid_font() {
         let config = Config::default();
-        let mut fm = FontManager::new(&config, 1.0).unwrap();
+        let mut fm = FontManager::with_font_database(&config, 1.0, Database::new()).unwrap();
 
         let mut new_config = config;
         new_config.font.family = Some("/nonexistent/font.ttf".to_owned());
@@ -2965,7 +2996,7 @@ mod tests {
     #[test]
     fn rebuild_clears_shaper_and_plan_caches() {
         let config = Config::default();
-        let mut fm = FontManager::new(&config, 1.0).unwrap();
+        let mut fm = FontManager::with_font_database(&config, 1.0, Database::new()).unwrap();
 
         let _ = fm.shape_cached(FaceId::PrimaryRegular, LigatureShaping::Disabled, "A");
         assert_eq!(fm.shaper_cache_len(), 1);
@@ -3046,7 +3077,7 @@ mod tests {
     #[test]
     fn units_per_em_cache_is_invalidated_with_the_shaper_cache() {
         let config = Config::default();
-        let mut fm = FontManager::new(&config, 1.0).unwrap();
+        let mut fm = FontManager::with_font_database(&config, 1.0, Database::new()).unwrap();
         let _ = fm.units_per_em(FaceId::PrimaryRegular);
         fm.units_per_em_cache
             .borrow_mut()
@@ -3544,11 +3575,13 @@ mod tests {
     fn cell_size_scales_with_font_size() {
         let mut config_small = Config::default();
         config_small.font.size = 8.0;
-        let fm_small = FontManager::new(&config_small, 1.0).unwrap();
+        let fm_small =
+            FontManager::with_font_database(&config_small, 1.0, Database::new()).unwrap();
 
         let mut config_large = Config::default();
         config_large.font.size = 32.0;
-        let fm_large = FontManager::new(&config_large, 1.0).unwrap();
+        let fm_large =
+            FontManager::with_font_database(&config_large, 1.0, Database::new()).unwrap();
 
         assert!(
             fm_large.cell_width > fm_small.cell_width,

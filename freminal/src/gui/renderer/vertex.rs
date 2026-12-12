@@ -2539,7 +2539,7 @@ mod tests {
         build_foreground_instances(
             &[],
             &mut GlyphAtlas::default(),
-            &FontManager::new(&Config::default(), 1.0).unwrap(),
+            &FontManager::new_for_tests(&Config::default(), 1.0).unwrap(),
             16,
             13.0,
             &FgRenderOptions::all_visible(None),
@@ -2551,7 +2551,7 @@ mod tests {
 
     #[test]
     fn fg_instances_produces_data_for_ascii_glyphs() {
-        let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
+        let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
         let mut atlas = GlyphAtlas::new(256, 1024);
         #[allow(clippy::cast_precision_loss)]
         let cell_w = fm.cell_width() as f32;
@@ -2610,7 +2610,7 @@ mod tests {
     /// its quad up by that many pixels, and changes nothing else.
     #[test]
     fn fg_instance_applies_the_glyphs_y_offset() {
-        let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
+        let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
         let mut atlas = GlyphAtlas::new(256, 1024);
         let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
         let cell_h = fm.cell_height();
@@ -2803,7 +2803,7 @@ mod tests {
         selection: Option<(usize, usize, usize, usize)>,
         screen_inversion: ScreenInversion,
     ) -> [f32; 4] {
-        let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
+        let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
         let mut atlas = GlyphAtlas::new(256, 1024);
         #[allow(clippy::cast_precision_loss)]
         let cell_w = fm.cell_width() as f32;

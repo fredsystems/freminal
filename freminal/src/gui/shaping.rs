@@ -4099,7 +4099,7 @@ mod shaping_cache_hit_rate {
 
     fn fixture() -> (FontManager, ShapingCache) {
         (
-            FontManager::new(&Config::default(), 1.0).unwrap(),
+            FontManager::new_for_tests(&Config::default(), 1.0).unwrap(),
             ShapingCache::new(),
         )
     }

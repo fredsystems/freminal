@@ -6896,7 +6896,7 @@ mod render_state_tests {
     #[test]
     fn cell_size_from_font_manager_is_nonzero() {
         let config = freminal_common::config::Config::default();
-        let fm = FontManager::new(&config, 1.0).unwrap();
+        let fm = FontManager::new_for_tests(&config, 1.0).unwrap();
         let (w, h) = fm.cell_size();
         assert!(w > 0, "cell_width must be non-zero, got {w}");
         assert!(h > 0, "cell_height must be non-zero, got {h}");

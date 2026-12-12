@@ -2761,6 +2761,63 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.C
   - *Verification:* the suite, and `font_manager` timings before and after.
   - *Scheduled (orchestrator, 2026-12-11):* a lane-B follow-on in this PR (R10), on branch
     `task-167/hermetic-font-tests` cut from the integration branch after Task 167 merged.
+  - **Done (2026-12-11, `9f3445a0`):** `default_manager()` and the 8 direct constructions
+    now use `with_font_database` with an empty database. On reading, no test needed the
+    host's fonts. `unknown_codepoint_resolves_without_panic` accepted tofu or a system
+    face, so it no longer reaches the `System` arm by chance. After review it is renamed
+    `unknown_codepoint_resolves_to_primary_tofu` and asserts the now certain
+    `PrimaryRegular`/glyph 0 result; the fixture-database tests cover the `System` arm. `font_manager::` tests, 72 in both runs:
+    - before (load 18–22): wall 4.29 s, per-test sum 63.0 s, median 1.04 s, max 1.98 s;
+    - after (load 8.6–9.8): wall 0.58 s, sum 5.87 s, median 0.072 s, max 0.575 s.
+
+- **167.C7 — Host-scanning `FontManager::new` in other modules' tests (167.C6 review R2).**
+  - *Surface:* 167.C6 review.
+  - *Impact:* the same slow, host-dependent construction (about 0.8 s per manager) remains
+    in tests outside `font_manager.rs`. The sites are `gui/test_support.rs`,
+    `renderer/vertex.rs` (four sites), `renderer/toast_text_pass.rs`, `toast/layout.rs`,
+    `shaping.rs` and `renderer/headless.rs`. No timeout has been seen.
+  - *Scope of fix:* expose the empty-database constructor to tests crate-wide
+    (`#[cfg(test)] pub(crate)`) and use it at those sites. Keep one named test on
+    production `FontManager::new`, so that the scan path stays covered.
+  - *Verification:* the suite, and the timings of the affected tests before and after.
+  - *Scheduled:* the next lane-B follow-on in v0.13.2, to be placed by the orchestrator.
+    It was outside 167.C6's scope, which covered `font_manager.rs` only.
+  - **Rescheduled (orchestrator, 2026-12-11):** this branch, after 167.C6.
+  - **Done (2026-12-11):** `#[cfg(test)] pub(crate) FontManager::new_for_tests` builds the
+    manager over an empty database; production visibility is unchanged. It replaces
+    `FontManager::new` at the listed test sites, and also in `atlas.rs` and one
+    `terminal/widget.rs` test. None of the sites needed host fonts.
+    `new_scans_the_system_fonts_and_builds_the_bundled_default` is the one test kept on
+    the real `FontManager::new`. Three groups still reach `FontManager::new`. The widget
+    tests do so through the production `FreminalTerminalWidget::new`, and the
+    `gl-recording` tests through `HeadlessRenderer::new`; both are now 167.C8. The benches
+    measure real behaviour and keep the scan on purpose. In the affected modules (533 tests; the two runs overlapped on a loaded
+    machine, so the figures are indicative):
+    - before: wall 26.7 s, sum 412 s, max 13.2 s (load 21–31);
+    - after: wall 5.7 s, sum 80 s, max 2.9 s (load 16–22).
+  - Review: no blocking findings. R1–R3 led to 167.C8 and the corrected wording above. R4,
+    the doc-comment wording for `new_for_tests`, is fixed. R5, the bench comments, is
+    folded into 167.C8.
+
+- **167.C8 — Widget and headless-renderer tests still scan the host's fonts (167.C7 review).**
+  - *Surface:* 167.C7 review R1, R2 and R5.
+  - *Impact:* about 26 widget tests construct `FreminalTerminalWidget::new`, which calls the
+    production `FontManager::new`. They do so through `ShowHarness::new`
+    (`test_support.rs`), the `widget()` helper and five direct sites in
+    `terminal/widget.rs`. About 7 `gl-recording` tests reach the same constructor through
+    `HeadlessRenderer::new` (`renderer/headless.rs`), and `cargo xtask test` runs them with
+    `--all-features`. Each pays a scan of about 0.8 s and depends on the host's fonts. No
+    timeout has been seen.
+  - *Scope of fix:*
+    - a `#[cfg(test)]` widget constructor that takes a `FontManager` (or builds one with
+      `new_for_tests`), used by those helpers and sites;
+    - a test path for `HeadlessRenderer` that does the same, without widening its
+      non-test API;
+    - a comment in the startup-construction benches saying the scan is included
+      deliberately.
+  - *Verification:* the suite (`--all-features`), timings of the affected tests before and
+    after, and `cargo xtask check-windows`.
+  - *Scheduled:* the next lane-B follow-on in v0.13.2, to be placed by the orchestrator.
 
 ---
 
