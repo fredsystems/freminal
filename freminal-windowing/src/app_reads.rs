@@ -217,6 +217,10 @@ mod tests {
             self.pastes.push(text);
         }
 
+        fn inject_middle_click_paste(&mut self, _pos: egui::Pos2, text: String) {
+            self.pastes.push(text);
+        }
+
         fn schedule_input_repaint(&mut self) {}
     }
 

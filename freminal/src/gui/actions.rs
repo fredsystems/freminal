@@ -8,9 +8,10 @@ use freminal_common::buffer_states::modes::s8c1t::S8c1t;
 use freminal_terminal_emulator::{input::Introducer, io::InputEvent};
 use tracing::{debug, error, trace, warn};
 
-use super::panes::copy_request::SelectionAfterCopy;
+use super::panes::copy_request::{CopyDestination, SelectionAfterCopy};
 use super::panes::{Pane, PaneId, PaneInputGate, PaneLife};
 use super::tabs::{Tab, TabManager};
+use super::terminal::primary_selection::publish_settled_selection;
 use super::view_state::PasteGuardMode;
 use super::window::PerWindowState;
 
@@ -101,13 +102,16 @@ impl PerWindowState {
     /// Select the visible window of the active pane.
     ///
     /// The one definition of Select All, shared by the menu entry and the
-    /// `SelectAll` key binding.
+    /// `SelectAll` key binding. The selection settles at once, so it is also
+    /// offered to the PRIMARY selection when that is enabled.
     pub(super) fn select_all_in_active_pane(&mut self) -> SelectAllOutcome {
+        let primary_selection = self.terminal_widget.primary_selection_policy();
         let Some(pane) = self.tabs.active_tab_mut().active_pane_mut() else {
             return SelectAllOutcome::NoActivePane;
         };
         let snap = pane.arc_swap.load();
         pane.view_state.selection.select_all(&snap);
+        publish_settled_selection(primary_selection, &mut pane.view_state, &pane.input_tx);
         SelectAllOutcome::Selected
     }
 
@@ -506,6 +510,7 @@ impl super::FreminalGui {
                     // (background tab, hidden by a zoom), and a selection made
                     // meanwhile must not be mistaken for the one copied.
                     pane.view_state.copy_request.begin(
+                        CopyDestination::Clipboard,
                         SelectionAfterCopy::ClearIfUnchanged(pane.view_state.selection.clone()),
                         std::time::Instant::now(),
                     );
@@ -1017,10 +1022,10 @@ impl super::FreminalGui {
         handle: &freminal_windowing::WindowHandle<'_>,
         mode: PasteGuardMode,
     ) {
-        let token =
-            handle.request_clipboard_text(window_id, freminal_windowing::SelectionKind::Clipboard);
         let pane = win.tabs.active_tab().active_pane;
-        win.clipboard_reads.track_paste(token, pane, mode);
+        super::clipboard_reads::request_paste_read(win, pane, mode, || {
+            handle.request_clipboard_text(window_id, freminal_windowing::SelectionKind::Clipboard)
+        });
     }
 
     /// Run the smart paste guard on an already-obtained `text` payload.
@@ -2214,6 +2219,129 @@ mod follow_up_tests {
     }
 }
 
+/// Select All settles a selection at once, so it is offered to the PRIMARY
+/// selection when that is enabled and supported, from both entries (the menu
+/// and the key binding).
+#[cfg(test)]
+mod select_all_primary_tests {
+    use freminal_common::config::Config;
+    use freminal_common::keybindings::KeyAction;
+    use freminal_terminal_emulator::{io::InputEvent, snapshot::TerminalSnapshot};
+    use freminal_windowing::WindowId;
+
+    use crate::gui::FreminalGui;
+    use crate::gui::terminal::primary_selection::PrimarySupport;
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::window::PerWindowState;
+
+    /// A window whose one pane shows a 80x24 screen, with the receiver of the
+    /// pane's input channel. PRIMARY support is whatever `support` says.
+    fn window(
+        config: &Config,
+        support: PrimarySupport,
+    ) -> (PerWindowState, crossbeam_channel::Receiver<InputEvent>) {
+        let (_, win, input_rx) = gui_and_window(config, support);
+        (win, input_rx)
+    }
+
+    /// [`window`], with the app that owns the rest of the window's state, for
+    /// tests that dispatch an action through it.
+    fn gui_and_window(
+        config: &Config,
+        support: PrimarySupport,
+    ) -> (
+        FreminalGui,
+        PerWindowState,
+        crossbeam_channel::Receiver<InputEvent>,
+    ) {
+        let (mut gui, mut panes) = gui_with_windows(config, &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (_, input_rx) = panes.remove(0).remove(0);
+        let mut snap = TerminalSnapshot::empty();
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.height = 24;
+        snap.total_rows = 24;
+        win.tabs
+            .active_tab()
+            .active_pane()
+            .expect("active pane")
+            .arc_swap
+            .store(std::sync::Arc::new(snap));
+        win.terminal_widget.set_primary_support(support);
+        (gui, win, input_rx)
+    }
+
+    fn extractions(rx: &crossbeam_channel::Receiver<InputEvent>) -> usize {
+        rx.try_iter()
+            .filter(|e| matches!(e, InputEvent::ExtractSelection { .. }))
+            .count()
+    }
+
+    fn primary_copy_in_flight(win: &PerWindowState) -> bool {
+        win.tabs
+            .active_tab()
+            .active_pane()
+            .is_some_and(|pane| pane.view_state.copy_request.is_in_flight())
+    }
+
+    #[test]
+    fn the_binding_sends_one_extraction_for_the_whole_window() {
+        let (mut gui, mut win, rx) = gui_and_window(&Config::default(), PrimarySupport::Available);
+
+        // The binding's action reaches the window through the deferred-action
+        // pipeline, as it does when a bound key is pressed.
+        gui.apply_deferred_action(KeyAction::SelectAll, &mut win, WindowId::for_test(1));
+
+        assert_eq!(extractions(&rx), 1);
+        assert!(primary_copy_in_flight(&win));
+    }
+
+    #[test]
+    fn the_menu_entry_sends_one_extraction_for_the_whole_window() {
+        let (mut win, rx) = window(&Config::default(), PrimarySupport::Available);
+        let mut deferred = Vec::new();
+
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::SelectAll, &mut deferred);
+
+        assert_eq!(extractions(&rx), 1);
+        assert!(primary_copy_in_flight(&win));
+        assert!(deferred.is_empty(), "Select All is applied directly");
+    }
+
+    #[test]
+    fn select_all_sends_nothing_while_primary_is_unavailable() {
+        let (mut win, rx) = window(&Config::default(), PrimarySupport::Unavailable);
+
+        win.select_all_in_active_pane();
+
+        assert_eq!(extractions(&rx), 0);
+        assert!(!primary_copy_in_flight(&win));
+        assert!(
+            win.tabs
+                .active_tab()
+                .active_pane()
+                .is_some_and(|pane| pane.view_state.selection.has_selection()),
+            "the selection itself is still made"
+        );
+    }
+
+    #[test]
+    fn select_all_sends_nothing_with_the_config_off() {
+        let mut config = Config::default();
+        config.selection.primary_on_select = false;
+        let (mut win, rx) = window(&config, PrimarySupport::Available);
+
+        win.select_all_in_active_pane();
+
+        assert_eq!(extractions(&rx), 0);
+        assert!(!primary_copy_in_flight(&win));
+    }
+}
+
 /// The Edit menu's Copy registers its copy with the selection as it was when
 /// the request was sent, however long the pane then goes undrawn.
 #[cfg(test)]
@@ -2225,7 +2353,9 @@ mod menu_copy_tests {
     use freminal_windowing::WindowId;
 
     use crate::gui::FreminalGui;
-    use crate::gui::panes::copy_request::{CopyPoll, PaneCopyOutcome, poll_all_panes};
+    use crate::gui::panes::copy_request::{
+        CopyDestination, CopyPoll, PaneCopyOutcome, poll_all_panes,
+    };
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::view_state::{LogicalCell, SelectionState};
     use crate::gui::window::PerWindowState;
@@ -2291,7 +2421,7 @@ mod menu_copy_tests {
             outcomes,
             vec![PaneCopyOutcome {
                 pane_id: *pane_id,
-                poll: CopyPoll::Copied("copied text".to_owned()),
+                poll: CopyPoll::Copied(CopyDestination::Clipboard, "copied text".to_owned()),
             }]
         );
         let pane = win.tabs.active_tab().active_pane().expect("active pane");

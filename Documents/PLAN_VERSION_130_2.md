@@ -1618,18 +1618,23 @@ normal paste path. A Shift override lets the user select and middle-click paste 
 application has mouse reporting on (R4). Added on 2026-12-08 from 156.C8.
 
 **Built on Task 160.** It sets PRIMARY with `WindowHandle::set_clipboard_text(Primary, …)`
-and reads it with `request_clipboard_text(Primary, token)`. egui-winit no longer produces
-`MiddleClickPaste` (160 turned its clipboard off), so freminal handles the middle button
-itself. On macOS and Windows, `supports(Primary)` is false, and the feature is inert
+and reads it with `WindowHandle::request_clipboard_text(window, Primary)`, which returns its
+own `ReadToken`; the answer arrives in `App::on_clipboard_text`. egui-winit no longer
+produces `MiddleClickPaste` (160 turned its clipboard off), so freminal handles the middle
+button itself. On macOS and Windows PRIMARY is not supported, and the feature is inert
 there.
 
 **Decisions taken at activation.**
 
 - **Triggers.** PRIMARY is set when a selection settles:
-  - a drag release (`finalize_selection_drag`, `freminal/src/gui/terminal/input.rs:1114`);
-  - a double- or triple-click word or line selection;
-  - an interrupted drag being finalised (`finalize_interrupted_drag`, `widget.rs:3720`);
-  - select-all (`actions.rs:110`, `widget.rs:1271`).
+  - a drag release (`finalize_selection_drag`, `freminal/src/gui/terminal/input.rs`);
+  - a double- or triple-click word or line selection (these settle through the same
+    release path: the press sets anchor and end, the release finalises);
+  - an interrupted drag being finalised (`finalize_interrupted_drag`, in `widget.rs`'s
+    `show`);
+  - select-all (`PerWindowState::select_all_in_active_pane` in `actions.rs`, used by the
+    menu and the binding, and the context menu's `ContextMenuAction::SelectAll` in
+    `widget.rs`).
 - **Clearing.** A cleared selection leaves PRIMARY as it is, as kitty and most peers do.
   Ownership is not released.
 - **Middle click on an inactive pane** focuses that pane and pastes into it.
@@ -1639,118 +1644,234 @@ there.
   `middle_click_paste = true`. These are TOML toggles, so `bool` is correct
   (`freminal-state-representation`). Values passed into the input code are named enums:
   `PrimaryOnSelect::{Enabled, Disabled}` and `MiddleClickPaste::{Enabled, Disabled}`.
-- **Paste origin.** `PendingPaste` gains `origin: PasteOrigin::{Shortcut, Primary}`, so a
-  stale `PasteRequest` cannot change the guard decision for a middle-click paste.
-- **Not in scope:**
-  - OSC 52's `p` selector;
-  - middle-click paste into egui chrome text fields.
+- **Guard mode of a middle-click paste.** It is `PasteGuardMode::Enforced`, recorded with
+  the read's token (see the reconciliation below; this replaces the activation-time
+  `PasteOrigin` design).
+- **Not in scope:** OSC 52's `p` selector.
+
+**Reconciliation against Task 160 as built (2026-12-12, task lead).** Task 161 was written
+before 160's API settled. Read against the code at `63a544b6`:
+
+- **The app cannot ask whether PRIMARY is supported.** `Clipboard::supports` exists only
+  inside `freminal-windowing`, and on the Wayland guest it depends on the compositor
+  (`has_primary_selection`), not only on the platform. 161.3 therefore adds
+  `WindowHandle::clipboard_supports(kind) -> bool`, answered from the clipboard host when
+  the handle is built (false before the clipboard exists). The terminal widget caches it
+  per frame as a named enum, `PrimarySupport::{Available, Unavailable}`.
+- **`PasteRequest` and `PasteGuardMode::resolve` no longer exist** (160.C1 deleted them).
+  The guard mode travels with the read's token in `ClipboardReads::track_paste(token, pane,
+  mode)`, and `complete_clipboard_read` stashes the pane's `PendingPaste` with it. A stale
+  request can no longer change another paste's guard, so `PasteOrigin` is not needed. A
+  middle-click paste is tracked with `PasteGuardMode::Enforced`, and an empty or
+  unsupported answer is already dropped there (`pasted_text`). The 160.C13 ruling (deferred
+  delivery to the asking pane) applies unchanged; the pane has just been focused.
+- **The copy tracker matches replies by count.** `CopyTracker` keeps one counter of
+  outstanding `ExtractSelection` replies and a single in-flight slot. Two destinations need
+  a FIFO of outstanding requests, each tagged with its destination, because the PTY thread
+  answers in order on one channel.
+- **Middle-click into egui text fields (160.C4) belongs in `freminal-windowing`.** The app
+  cannot add events to egui's raw input; the windowing layer already intercepts text-field
+  pastes (160.8, `PendingPastes`, `inject_paste`). So 161.5 adds the text-field half there.
+- **Shift+drag also needs the out-of-frame motion report gated.** Motion reports are sent by
+  `terminal/pty_mouse_report.rs` (`maybe_send_immediate_motion_report`), not only by
+  `write_input_to_terminal`. 161.4's scope adds it.
+- **Pane focus from a click** is returned by `write_input_to_terminal`
+  (`WriteInputResult::left_mouse_button_pressed`) through `FreminalTerminalWidget::show`'s
+  return value to the pane loop in `app_impl.rs`, which holds the `WindowHandle`. A middle
+  click travels the same way.
+- **Benchmarks:** none of `freminal-bench-table`'s groups covers `input.rs`,
+  `copy_request.rs`, `clipboard_reads.rs` or the windowing middle-press path, so no subtask
+  is gated.
 
 ### 161.1 — Config: `[selection]` section
 
+**Done (2026-12-12).** The enums live in `freminal-common/src/selection_policy.rs` and
+convert from `&SelectionConfig`. The checkboxes are on the UI tab; Settings Apply already
+reaches both widget apply paths, so `settings_dispatch.rs` is unchanged.
+
 - **Scope:**
   - `freminal-common/src/config.rs`: `SelectionConfig`, `Default`, `ConfigPartial`,
-    `apply_partial`, and the `every_config_section_survives_partial_merge` destructure;
+    `apply_partial`, and the `every_config_section_survives_partial_merge` assertion and
+    destructure;
+  - the two enums `PrimaryOnSelect` and `MiddleClickPaste`, in `freminal-common` beside the
+    config (each with `from_config`-style conversion from the TOML `bool`);
   - `config_example.toml`;
   - `nix/home-manager-module.nix`;
   - `freminal/src/gui/settings.rs`: two checkboxes, each with a hint noting that the
     feature is inert on macOS and Windows;
-  - `freminal/src/gui/settings_dispatch.rs`: hot-apply;
-  - the two enums, which live in `freminal-common` beside the config.
-- **What:** follow `freminal-config-options` item by item. Hot-apply reaches the widget
-  fields 161.4 and 161.5 read.
-- **Tests:** round trip, partial merge, defaults, and settings apply.
+  - `freminal/src/gui/settings_dispatch.rs`: hot-apply, if the existing apply path needs an
+    arm;
+  - `freminal/src/gui/terminal/widget.rs`: two new `FreminalTerminalWidget` fields,
+    `primary_on_select: PrimaryOnSelect` and `middle_click_paste: MiddleClickPaste`, set at
+    construction and in both `apply_config_changes` and `apply_config_changes_no_ctx`
+    (as `macos_option_as_alt` is). Nothing reads them yet.
+- **What:** follow `freminal-config-options` item by item.
+- **Tests:** round trip, partial merge (the guard test), defaults, and the widget fields
+  following construction and both apply paths.
 
 ### 161.2 — Copy tracker: a destination per in-flight copy
 
-- **Scope:** `freminal/src/gui/panes/copy_request.rs` and its tests;
-  `freminal/src/gui/app_impl.rs` (the completion at about lines 2809-2818).
+**Done (2026-12-12).** `poll` returns `CopyPolls { clipboard, primary }`; a reply with no
+request outstanding is discarded.
+
+- **Scope:** `freminal/src/gui/panes/copy_request.rs` and its tests; the callers of
+  `CopyTracker::begin` and of the poll (`actions.rs`, `terminal/input.rs`,
+  `terminal/widget.rs`, `panes/reflow_anchors.rs` tests); `freminal/src/gui/app_impl.rs`
+  (the completion after `poll_all_panes`, in `update`).
 - **What:**
   - `CopyDestination::{Clipboard, Primary}`.
   - `CopyTracker` keeps one in-flight slot per destination, so a PRIMARY extraction never
     replaces an explicit Copy, or the reverse.
+  - The outstanding-reply counter becomes a FIFO of the destinations of requests sent and
+    not yet answered. A reply answers the front entry, and is that destination's answer only
+    when no later request for the same destination is still outstanding (the rule the
+    counter implemented, per destination). Each slot keeps its own deadline.
   - `begin` takes the destination.
-  - `CopyPoll::Copied` carries it.
-  - Completion:
-    - `Clipboard` keeps today's behaviour (`ctx.copy_text` and the "Copied" toast);
-    - `Primary` calls `handle.set_clipboard_text(SelectionKind::Primary, text)`, with no
-      toast, and applies no `SelectionAfterCopy` clearing.
-- **Tests:** both slots in flight at once, out-of-order replies, no toast for Primary, and
-  the existing tests unchanged in substance.
+  - `poll` reports each destination's outcome on its own (one frame can complete both), and
+    `CopyPoll::Copied` and `CopyPoll::TimedOut` carry the destination. `poll_all_panes`
+    yields one `PaneCopyOutcome` per non-quiet outcome. `earliest_copy_deadline` covers both
+    slots.
+  - `remap_held_selection` applies to the slot that holds a selection (only a Clipboard copy
+    with `ClearIfUnchanged` does).
+  - Completion in `update`:
+    - `Clipboard` keeps today's behaviour (`ctx.copy_text`, the "Copied" toast, and the
+      "Copy failed" toast on timeout);
+    - `Primary` calls `handle.set_clipboard_text(SelectionKind::Primary, text)`, raises no
+      toast on success or timeout (a timeout is logged at `debug`, no payload), and applies
+      no `SelectionAfterCopy` clearing (it is begun with `SelectionAfterCopy::Keep`).
+  - No caller begins a Primary copy yet; 161.3 does.
+- **Tests:** both slots in flight at once; replies interleaved across destinations (a
+  superseded request's reply discarded per destination); a timeout in one slot leaves the
+  other; no toast for Primary; the existing tests unchanged in substance.
 
 ### 161.3 — Set PRIMARY when a selection settles
 
+**Done (2026-12-12).** `WindowHandle::clipboard_supports` reads a `SelectionSupport`
+snapshot of the host. An interrupted drag publishes only on the frame that ends it. The
+context menu's dispatch gained one parameter under its existing `too_many_arguments` allow.
+
 - **Scope:**
-  - `freminal/src/gui/terminal/input.rs` (`finalize_selection_drag` and the click
-    selection);
-  - `freminal/src/gui/terminal/widget.rs` (the interrupted drag, and select-all from the
-    context menu);
+  - `freminal-windowing/src/lib.rs` and `freminal-windowing/src/event_loop.rs`:
+    `WindowHandle::clipboard_supports(kind: SelectionKind) -> bool`, answered from the
+    clipboard host at handle construction (all four construction sites), false before the
+    clipboard exists; with a test;
+  - `freminal/src/gui/terminal/input.rs` (`finalize_selection_drag` and its two callers);
+  - `freminal/src/gui/terminal/widget.rs` (the interrupted drag, the context menu's
+    select-all, a `primary_support: PrimarySupport` field and the parameter plumbing into
+    `write_input_to_terminal`);
   - `freminal/src/gui/actions.rs` (select-all);
+  - `freminal/src/gui/app_impl.rs` (set the widget's `PrimarySupport` from
+    `handle.clipboard_supports(SelectionKind::Primary)` in `update`, before the panes);
   - a new helper module, `freminal/src/gui/terminal/primary_selection.rs`, which issues the
-    `InputEvent::ExtractSelection` for `CopyDestination::Primary`;
+    `InputEvent::ExtractSelection` for the settled selection and calls
+    `copy_request.begin(CopyDestination::Primary, SelectionAfterCopy::Keep, now)`;
   - tests.
 - **What:**
-  - At each trigger, and only when `PrimaryOnSelect::Enabled` and the clipboard
-    `supports(Primary)`, send `ExtractSelection` for the settled selection with destination
-    `Primary`.
+  - At each trigger, and only when `PrimaryOnSelect::Enabled` and
+    `PrimarySupport::Available`, send `ExtractSelection` for the settled selection with
+    destination `Primary`.
   - A selection that collapses to nothing sends nothing.
 - **Tests:**
   - every trigger sends exactly one extraction;
-  - the config off sends none;
+  - the config off sends none; PRIMARY unavailable sends none;
   - a collapsed selection sends none;
   - a drag still in progress sends none.
 
 ### 161.4 — Shift override while mouse reporting is on
 
-- **Scope:** `freminal/src/gui/terminal/input.rs` (the `PointerButton` arm and the
-  `effective_mouse_tracking` gate) and `freminal/src/gui/mouse.rs`
-  (`handle_pointer_button`), with their tests.
+**Done (2026-12-12).** The decision lives in `terminal/shift_override.rs`. `ViewState`
+carries `override_presses: OverridePresses` (left and middle tracked separately, so
+overlapping presses pair) rather than one `Option`. The window's held-button state became
+`HeldPress`, which records whether Shift was down at the press, so the out-of-frame motion
+hook is silent for a Shift-started press before the frame records it, without silencing an
+ordinary drag that Shift joined later (scope widened to `window.rs` for this). "Reporting
+on" means the four tracking levels; `MouseTrack::Query` does not count.
+
+- **Scope:** `freminal/src/gui/terminal/input.rs` (the `PointerButton` and `PointerMoved`
+  arms, and the `effective_mouse_tracking` gate), `freminal/src/gui/mouse.rs`
+  (`handle_pointer_button`) if it needs to change, `freminal/src/gui/view_state.rs` (a
+  field naming the press the override took), and
+  `freminal/src/gui/terminal/pty_mouse_report.rs` (`maybe_send_immediate_motion_report`),
+  with their tests.
 - **What:**
   - While mouse reporting is on, a Shift+left press, the drag after it, and its release do
-    terminal selection exactly as with reporting off, and nothing is reported.
-  - A Shift+middle press is handled by 161.5 and not reported.
+    terminal selection exactly as with reporting off, and nothing is reported: no button
+    report, no frame-time motion report and no immediate motion report while that selection
+    is in progress.
+  - `ViewState` records the press the override took, as
+    `override_press: Option<egui::PointerButton>`. The release of that button is handled
+    as the override's (the selection ends, or nothing for the middle button) and is not
+    reported, whether or not Shift is still held.
+  - A Shift+middle press is taken by the override (recorded the same way) and not reported;
+    161.5 makes it paste.
   - Wheel events, and buttons without Shift, are reported as today.
   - Shift+right (the context menu) is unchanged.
+  - The selection settles through the same path as without reporting, so 161.3's trigger
+    fires for it.
 - **Tests:**
-  - with reporting on, Shift+left drag selects and reports nothing;
+  - with reporting on, Shift+left drag selects and reports nothing (button and motion,
+    including the immediate-report hook);
   - without Shift, it reports as before;
   - a release without Shift after a Shift press still ends the selection, and is not
     reported;
+  - a Shift+middle press and its release are not reported;
   - the existing mouse-report vector tests stay green.
 
 ### 161.5 — Middle-click paste
 
+**Done (2026-12-12).** The gate is `terminal/middle_click.rs`
+(`MiddleClickPolicy::request_for`); `clipboard_reads::begin_middle_click_paste` focuses the
+pane and tracks the read `Enforced`. The windowing half is `paste::middle_click_read` plus a
+`Delivery` on each `PendingPastes` entry; the press position comes from the window's pointer
+history (logical points, valid while egui zoom stays unused). An inactive pane whose
+application would receive the press is neither focused nor pasted into. `test-wayland` passes.
+
 - **Scope:**
-  - `freminal/src/gui/terminal/input.rs`: a middle-press branch;
-  - `freminal/src/gui/view_state.rs`: `PendingPaste.origin` and `PasteOrigin`;
-  - `freminal/src/gui/app_impl.rs`: the `on_clipboard_text` delivery to the pane, and
-    `PasteGuardMode::resolve`'s use of the origin;
-  - `freminal/src/gui/actions.rs` (the pending-paste drain);
+  - `freminal/src/gui/terminal/input.rs`: a middle-press branch, including inactive panes
+    (which today detect only a left press), and a new `WriteInputResult` field
+    `middle_click_paste: MiddleClickPasteRequest::{NotRequested, Requested}`;
+  - `freminal/src/gui/terminal/widget.rs`: carry it out of `show` beside
+    `left_mouse_button_pressed`;
+  - `freminal/src/gui/app_impl.rs`: in the pane loop, focus the pane if inactive, then
+    request the read and track it;
+  - `freminal/src/gui/clipboard_reads.rs` (and `actions.rs` if the request helper is shared
+    with `request_paste`);
+  - `freminal-windowing/src/event_loop.rs`, `freminal-windowing/src/paste.rs` and
+    `freminal-windowing/src/egui_integration.rs`: the egui text-field half (160.C4);
   - tests.
 - **What:**
-  - A middle press inside a pane's terminal rect starts a paste when:
-    - mouse reporting is off for that pane, or Shift is held; and
+  - A middle press inside a pane's terminal rect requests a paste when:
+    - mouse reporting is off for that pane, or Shift is held (161.4); and
     - `MiddleClickPaste::Enabled`; and
-    - PRIMARY is supported.
-  - If the pane is inactive it is focused first.
-  - The paste requests `request_clipboard_text(Primary, token)` with
-    `token → pane` recorded.
-  - On completion with text, it sets that pane's pending paste with
-    `PasteOrigin::Primary` and a guard mode of `Enforced`. Bracketed paste, the paste
-    guard, broadcast and the held-pane gate then apply unchanged.
-  - Empty or unsupported completions do nothing.
-  - `PasteGuardMode::resolve` ignores outstanding `PasteRequest`s for `PasteOrigin::Primary`.
-  - **160.C4:** a middle press over a focused egui text field (Linux only) reads PRIMARY
-    through the same request and injects `egui::Event::MiddleClickPaste { pos, text }`.
-    egui-winit with `clipboard` off no longer does this.
+    - `PrimarySupport::Available`.
+  - If the pane is inactive it is focused first, as a left click does.
+  - The request is `handle.request_clipboard_text(window_id, SelectionKind::Primary)`, and
+    the token is recorded with `ClipboardReads::track_paste(token, pane, PasteGuardMode::Enforced)`.
+    Completion then stashes that pane's `PendingPaste` through the existing
+    `complete_clipboard_read`; bracketed paste, the paste guard, broadcast and the
+    held-pane gate apply unchanged.
+  - Empty or unsupported completions do nothing (already true of `complete_clipboard_read`).
+  - **160.C4 (windowing):** a middle press in a window whose focused egui widget is a text
+    field (`FocusedWidget::TextField`), when the clipboard supports PRIMARY, reads PRIMARY
+    through the windowing layer's own paste reads (`PendingPastes`, so the in-flight cap
+    applies) and, on completion with text, injects
+    `egui::Event::MiddleClickPaste { pos, text }` at the press position into that window if
+    it still exists. `TextEdit` consumes it when the pointer is over it. The press itself
+    still reaches egui as before. No read is made for any other middle press.
 - **Tests:**
   - the gating matrix (reporting × Shift × config × supported);
   - an inactive pane is focused, then pasted into;
-  - the guard applies to a PRIMARY paste;
-  - a stale `PasteRequest` does not bypass it;
-  - an empty completion does nothing.
-  - Use the `key_vector_tests` driver and the `actions.rs` pending-paste harness.
+  - the guard applies to a PRIMARY paste (it is tracked `Enforced`);
+  - an empty completion does nothing;
+  - the windowing decision function for the text-field read (focused widget × supported ×
+    button), and injection on completion into an existing window only.
+  - Use the `key_vector_tests` driver and the `clipboard_reads.rs` test harness.
 
 ### 161.6 — Documentation and manual checklist
+
+**Docs done (2026-12-12).** The entry and the checklist (with a row added for the
+160.C4 text-field paste) are written. The checklist itself is run after Activation 1
+merges (R12), not in this task.
 
 - **Scope:**
   - `Documents/DESIGN_DECISIONS.md`: a short "PRIMARY Selection (Task 161)" entry covering
@@ -1765,6 +1886,7 @@ there.
 | In tmux or vim (reporting on): middle click goes to the app | yes      | deferred | deferred |
 | In tmux or vim: Shift+drag selects, Shift+middle pastes     | yes      | deferred | deferred |
 | Middle click on an inactive pane focuses it and pastes      | yes      | deferred | deferred |
+| Settings text field (focused): middle click pastes PRIMARY  | yes      | deferred | deferred |
 | Both config toggles off: neither happens                    | yes      | deferred | deferred |
 | macOS and Windows: middle click does nothing; no error      | —        | —        | —        |
 
@@ -1774,6 +1896,39 @@ there.
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `161.CN` entry.
+
+**Review (2026-12-12, reviewer, at `c78af2eb`).** Nothing blocking; three should-fix and five
+nits. Dispositions:
+
+- **R1** (fix): an inactive pane's Shift+middle release in the same frame was not routed.
+- **R2** (fix): an inactive pane's Shift+left focus click leaked an unpaired release.
+- **R3** (fix): a suppressed frame or focus loss left an override record; both now clear it.
+- **R4** (fix): one override record silenced another button's drag reports; suppression is
+  now per held button.
+- **R5** (accepted as designed): Shift+middle is the terminal's even with
+  `middle_click_paste = false`; recorded in the design entry.
+- **R6** (fix): the "binding" Select All test now drives the binding.
+- **R7** (accepted): `clipboard_supports` returns `bool`, a predicate like
+  `Clipboard::supports`; it is named `PrimarySupport` where it enters the GUI.
+- **R8** (accepted): the handle method's four construction sites are a thin pass-through;
+  `SelectionSupport` itself is tested.
+
+### Task 161 cleanup entries
+
+#### 161.C1 — A focus click's release is reported unpaired
+
+- **Where:** `freminal/src/gui/terminal/input.rs`, the inactive-pane branch of
+  `write_input_to_terminal`. Found while fixing review finding R2.
+- **Impact:** this predates Task 161. A plain left click on an inactive pane focuses it
+  and is not reported, but its release, and any drag after it, reach the now-active pane
+  and are reported to an application with mouse reporting on: a release with no press.
+- **Fix:** the inactive branch records the left press as the terminal's
+  (`override_presses`), so the release pairs as the terminal's and the held drag's motion
+  is not reported.
+- **Verification:** a plain left press while inactive, then a drag and release while
+  active, under any-event tracking, reports nothing; the next ordinary click is reported.
+- **Schedule:** this task, with the 161.7 review fixes. **Fixed (2026-12-12)**, in the
+  review-fix commit; each review fix and this one were break-checked against a failing test.
 
 ---
 

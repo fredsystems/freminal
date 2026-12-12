@@ -14,6 +14,13 @@
 //! window asked, and [`PendingPastes::serve_completed`] injects the text when
 //! the read completes.
 //!
+//! A middle press in a window whose focused widget is an egui text field is the
+//! other paste: it reads the PRIMARY selection and delivers it as an
+//! `Event::MiddleClickPaste` at the press position
+//! ([`PendingPastes::request_middle_click`], decided by [`middle_click_read`]).
+//! egui-winit's clipboard is off, so it never produces that event itself. Both
+//! kinds of read share one map and one in-flight bound.
+//!
 //! The decisions are pure functions and generic seams ([`PasteWindow`],
 //! [`ReadSource`]) so they are tested without a live event loop, window or
 //! clipboard.
@@ -26,7 +33,7 @@ use tracing::debug;
 use winit::event::ElementState;
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 
-use crate::clipboard::ReadSource;
+use crate::clipboard::{ReadSource, SelectionSupport};
 
 /// The most paste reads that may be waiting at once.
 ///
@@ -192,6 +199,42 @@ pub fn paste_action(
     PasteAction::Ignore
 }
 
+/// Whether a mouse button event starts the PRIMARY read for a middle-click
+/// paste into an egui text field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MiddleClickRead {
+    /// Read PRIMARY and deliver it at the press position.
+    Start,
+    /// Not a text-field middle-click paste: egui sees the event as usual and
+    /// nothing is read.
+    Skip,
+}
+
+/// Decide whether a mouse button event is a middle-click paste into a text
+/// field.
+///
+/// Only the press of the middle button, with an egui text field holding
+/// keyboard focus and a clipboard that has a PRIMARY selection, starts a read.
+/// A middle press anywhere else (the terminal handles its own, in the
+/// application) reads nothing: a read costs a thread and a pipe on Wayland.
+/// The press itself reaches egui whatever this answers.
+#[must_use]
+pub const fn middle_click_read(
+    focus: FocusedWidget,
+    support: SelectionSupport,
+    button: winit::event::MouseButton,
+    state: ElementState,
+) -> MiddleClickRead {
+    match (focus, button, state) {
+        (FocusedWidget::TextField, winit::event::MouseButton::Middle, ElementState::Pressed)
+            if support.supports(SelectionKind::Primary) =>
+        {
+            MiddleClickRead::Start
+        }
+        _ => MiddleClickRead::Skip,
+    }
+}
+
 /// Clipboard text as pasted: Windows line endings become `\n`.
 #[must_use]
 pub fn normalize_clipboard_newlines(text: &str) -> String {
@@ -227,18 +270,39 @@ pub trait PasteWindow {
     /// Queue `text` as an `Event::Paste` in this window's egui input.
     fn inject_paste(&mut self, text: String);
 
+    /// Queue `text` as an `Event::MiddleClickPaste` at `pos` (egui points) in
+    /// this window's egui input.
+    fn inject_middle_click_paste(&mut self, pos: egui::Pos2, text: String);
+
     /// Schedule an immediate frame for the input just injected.
     fn schedule_input_repaint(&mut self);
 }
 
+/// What a finished read becomes in the window that asked for it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Delivery {
+    /// An `Event::Paste`, for whichever widget has focus.
+    Paste,
+    /// An `Event::MiddleClickPaste` at the press position, for the text field
+    /// under it.
+    MiddleClick { pos: egui::Pos2 },
+}
+
+/// A read in flight: the window that asked and what its text becomes.
+#[derive(Debug, Clone, Copy)]
+struct Waiting<K> {
+    window: K,
+    delivery: Delivery,
+}
+
 /// The reads started for a paste and not yet answered, each with the window it
-/// is for.
+/// is for and how its text is delivered.
 ///
 /// `K` is the window key (`winit::window::WindowId` in production). The map
 /// holds an entry from the request until its read completes, and the
 /// completion removes it whether or not the window still exists.
 pub struct PendingPastes<K> {
-    entries: HashMap<ReadToken, K>,
+    entries: HashMap<ReadToken, Waiting<K>>,
 }
 
 impl<K> Default for PendingPastes<K> {
@@ -262,6 +326,47 @@ impl<K: Eq + Hash + Copy> PendingPastes<K> {
         windows: &mut HashMap<K, W>,
         window: K,
     ) -> usize {
+        self.start(
+            source,
+            windows,
+            window,
+            SelectionKind::Clipboard,
+            Delivery::Paste,
+        )
+    }
+
+    /// Starts a read of the PRIMARY selection for a middle-click paste into a
+    /// text field of `window`, at `pos` (egui points), then serves every paste
+    /// whose read has completed. Returns how many pastes were delivered.
+    ///
+    /// Counts against the same [`MAX_PENDING_PASTES`] bound as every other
+    /// paste read.
+    pub fn request_middle_click<W: PasteWindow>(
+        &mut self,
+        source: &mut impl ReadSource,
+        windows: &mut HashMap<K, W>,
+        window: K,
+        pos: egui::Pos2,
+    ) -> usize {
+        self.start(
+            source,
+            windows,
+            window,
+            SelectionKind::Primary,
+            Delivery::MiddleClick { pos },
+        )
+    }
+
+    /// Starts a read of `kind` whose text is delivered to `window` as
+    /// `delivery`, then serves the reads that have completed.
+    fn start<W: PasteWindow>(
+        &mut self,
+        source: &mut impl ReadSource,
+        windows: &mut HashMap<K, W>,
+        window: K,
+        kind: SelectionKind,
+        delivery: Delivery,
+    ) -> usize {
         if self.entries.len() >= MAX_PENDING_PASTES {
             debug!(
                 pending = self.entries.len(),
@@ -269,23 +374,30 @@ impl<K: Eq + Hash + Copy> PendingPastes<K> {
             );
             return self.serve_completed(source, windows);
         }
-        let token = source.request_text(SelectionKind::Clipboard);
-        self.entries.insert(token, window);
+        let token = source.request_text(kind);
+        self.entries.insert(token, Waiting { window, delivery });
         self.serve_completed(source, windows)
     }
 
-    /// Injects `text` into `window` and schedules its repaint. Returns the
-    /// number of pastes delivered: none for empty text, and none when the
-    /// window is gone.
-    fn deliver<W: PasteWindow>(windows: &mut HashMap<K, W>, window: K, text: String) -> usize {
+    /// Injects `text` into the window `waiting` names, as its delivery says,
+    /// and schedules its repaint. Returns the number of pastes delivered: none
+    /// for empty text, and none when the window is gone.
+    fn deliver<W: PasteWindow>(
+        windows: &mut HashMap<K, W>,
+        waiting: Waiting<K>,
+        text: String,
+    ) -> usize {
         if text.is_empty() {
             return 0;
         }
-        let Some(window) = windows.get_mut(&window) else {
+        let Some(window) = windows.get_mut(&waiting.window) else {
             debug!("paste read finished after its window closed");
             return 0;
         };
-        window.inject_paste(text);
+        match waiting.delivery {
+            Delivery::Paste => window.inject_paste(text),
+            Delivery::MiddleClick { pos } => window.inject_middle_click_paste(pos, text),
+        }
         window.schedule_input_repaint();
         1
     }
@@ -309,10 +421,10 @@ impl<K: Eq + Hash + Copy> PendingPastes<K> {
             source.take_reads_where(|read| entries.contains_key(&read.token));
         let mut delivered = 0;
         for read in reads {
-            let Some(window) = self.entries.remove(&read.token) else {
+            let Some(waiting) = self.entries.remove(&read.token) else {
                 continue;
             };
-            delivered += Self::deliver(windows, window, pasted_text(read.outcome));
+            delivered += Self::deliver(windows, waiting, pasted_text(read.outcome));
         }
         delivered
     }
@@ -774,12 +886,17 @@ mod tests {
     #[derive(Default)]
     struct FakeWindow {
         pastes: Vec<String>,
+        middle_pastes: Vec<(egui::Pos2, String)>,
         repaints: usize,
     }
 
     impl PasteWindow for FakeWindow {
         fn inject_paste(&mut self, text: String) {
             self.pastes.push(text);
+        }
+
+        fn inject_middle_click_paste(&mut self, pos: egui::Pos2, text: String) {
+            self.middle_pastes.push((pos, text));
         }
 
         fn schedule_input_repaint(&mut self) {
@@ -1139,5 +1256,217 @@ mod tests {
         );
         assert_eq!(pending.len(), MAX_PENDING_PASTES);
         assert_eq!(windows[&1].pastes, ["first"]);
+    }
+
+    // ── middle-click paste into a text field ─────────────────────────────
+
+    use winit::event::MouseButton;
+
+    fn press_of(
+        focus: FocusedWidget,
+        support: SelectionSupport,
+        button: MouseButton,
+        state: ElementState,
+    ) -> MiddleClickRead {
+        middle_click_read(focus, support, button, state)
+    }
+
+    fn clipboard_and_primary() -> SelectionSupport {
+        SelectionSupport::probe(|_| true)
+    }
+
+    fn clipboard_only() -> SelectionSupport {
+        SelectionSupport::probe(|kind| kind == SelectionKind::Clipboard)
+    }
+
+    #[test]
+    fn only_a_middle_press_in_a_text_field_with_primary_reads() {
+        assert_eq!(
+            press_of(
+                FocusedWidget::TextField,
+                clipboard_and_primary(),
+                MouseButton::Middle,
+                ElementState::Pressed
+            ),
+            MiddleClickRead::Start
+        );
+    }
+
+    #[test]
+    fn exactly_one_combination_of_focus_support_button_and_state_reads() {
+        let buttons = [
+            MouseButton::Left,
+            MouseButton::Right,
+            MouseButton::Middle,
+            MouseButton::Back,
+            MouseButton::Forward,
+            MouseButton::Other(4),
+        ];
+        let states = [ElementState::Pressed, ElementState::Released];
+        let supports = [
+            ("clipboard and primary", clipboard_and_primary()),
+            ("clipboard only", clipboard_only()),
+            ("none", SelectionSupport::NONE),
+        ];
+        let mut starts = Vec::new();
+        for focus in [FocusedWidget::TextField, FocusedWidget::Other] {
+            for (name, support) in supports {
+                for button in buttons {
+                    for state in states {
+                        if press_of(focus, support, button, state) == MiddleClickRead::Start {
+                            starts.push((focus, name, button, state));
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            starts,
+            [(
+                FocusedWidget::TextField,
+                "clipboard and primary",
+                MouseButton::Middle,
+                ElementState::Pressed
+            )]
+        );
+    }
+
+    #[test]
+    fn a_middle_click_reads_primary_not_the_clipboard() {
+        let mut source = deferred_source();
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+
+        let delivered =
+            pending.request_middle_click(&mut source, &mut windows, 1, egui::pos2(10.0, 20.0));
+
+        assert_eq!(
+            delivered, 0,
+            "nothing is injected before the read completes"
+        );
+        assert_eq!(
+            source.backend().requested,
+            [(SelectionKind::Primary, ReadToken(0))]
+        );
+        assert_eq!(pending.len(), 1);
+    }
+
+    #[test]
+    fn a_middle_click_completion_is_injected_at_the_press_position() {
+        let mut source = deferred_source();
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+        pending.request_middle_click(&mut source, &mut windows, 2, egui::pos2(10.0, 20.0));
+        source.complete(ReadToken(0), text("selected\r\ntext"));
+        source.wake();
+
+        let delivered = pending.serve_completed(&mut source, &mut windows);
+
+        assert_eq!(delivered, 1);
+        assert_eq!(
+            windows[&2].middle_pastes,
+            [(egui::pos2(10.0, 20.0), "selected\ntext".to_owned())]
+        );
+        assert!(
+            windows[&2].pastes.is_empty(),
+            "a middle-click is not an ordinary paste"
+        );
+        assert_eq!(windows[&2].repaints, 1);
+        assert_eq!(windows[&1].middle_pastes, []);
+        assert_eq!(pending.len(), 0);
+    }
+
+    #[test]
+    fn an_ordinary_paste_is_not_delivered_as_a_middle_click() {
+        let mut source = deferred_source();
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+        pending.request(&mut source, &mut windows, 1);
+        pending.request_middle_click(&mut source, &mut windows, 1, egui::pos2(1.0, 2.0));
+        source.complete(ReadToken(1), text("primary"));
+        source.complete(ReadToken(0), text("clipboard"));
+        source.wake();
+
+        pending.serve_completed(&mut source, &mut windows);
+
+        assert_eq!(windows[&1].pastes, ["clipboard"]);
+        assert_eq!(
+            windows[&1].middle_pastes,
+            [(egui::pos2(1.0, 2.0), "primary".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_middle_click_into_a_window_closed_meanwhile_injects_nothing() {
+        let mut source = deferred_source();
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+        pending.request_middle_click(&mut source, &mut windows, 2, egui::pos2(3.0, 4.0));
+        windows.remove(&2);
+        source.complete(ReadToken(0), text("late"));
+        source.wake();
+
+        let delivered = pending.serve_completed(&mut source, &mut windows);
+
+        assert_eq!(delivered, 0);
+        assert!(windows.values().all(|w| w.middle_pastes.is_empty()));
+        assert!(windows.values().all(|w| w.repaints == 0));
+        assert_eq!(pending.len(), 0, "the entry must not linger");
+    }
+
+    #[test]
+    fn an_empty_primary_injects_nothing() {
+        for outcome in [
+            ReadOutcome::Empty,
+            ReadOutcome::Unsupported,
+            ReadOutcome::Failed(ClipboardError::TimedOut),
+            text(""),
+        ] {
+            let mut source = immediate_source(outcome.clone());
+            let mut windows = two_windows();
+            let mut pending = PendingPastes::default();
+
+            let delivered =
+                pending.request_middle_click(&mut source, &mut windows, 1, egui::pos2(0.0, 0.0));
+
+            assert_eq!(delivered, 0, "{outcome:?}");
+            assert_eq!(windows[&1].middle_pastes, []);
+            assert_eq!(windows[&1].repaints, 0);
+            assert_eq!(pending.len(), 0);
+        }
+    }
+
+    #[test]
+    fn a_middle_click_counts_against_the_same_in_flight_bound() {
+        let mut source = deferred_source();
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+        fill_to_the_cap(&mut pending, &mut source, &mut windows);
+
+        let delivered =
+            pending.request_middle_click(&mut source, &mut windows, 1, egui::pos2(5.0, 5.0));
+
+        assert_eq!(delivered, 0);
+        assert_eq!(
+            source.backend().requested.len(),
+            MAX_PENDING_PASTES,
+            "the clipboard is not asked past the cap"
+        );
+        assert_eq!(pending.len(), MAX_PENDING_PASTES);
+    }
+
+    #[test]
+    fn middle_click_reads_fill_the_bound_for_ordinary_pastes_too() {
+        let mut source = deferred_source();
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+        for _ in 0..MAX_PENDING_PASTES {
+            pending.request_middle_click(&mut source, &mut windows, 1, egui::pos2(0.0, 0.0));
+        }
+
+        pending.request(&mut source, &mut windows, 1);
+
+        assert_eq!(source.backend().requested.len(), MAX_PENDING_PASTES);
+        assert_eq!(pending.len(), MAX_PENDING_PASTES);
     }
 }

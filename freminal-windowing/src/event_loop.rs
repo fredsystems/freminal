@@ -27,7 +27,8 @@ use crate::gl_context::GlState;
 use crate::input_since_frame::InputSinceFrame;
 use crate::monitor_size::RefreshCause;
 use crate::paste::{
-    PasteAction, PasteTarget, PasteWindow, PendingPastes, ShortcutPlatform, paste_action,
+    MiddleClickRead, PasteAction, PasteTarget, PasteWindow, PendingPastes, ShortcutPlatform,
+    middle_click_read, paste_action,
 };
 use crate::repaint_schedule::{
     FrameFollowUp, MIN_REPAINT_INTERVAL, RepaintSchedule, clamp_repaint_delay,
@@ -260,6 +261,10 @@ fn effective_repaint_delay(
 impl PasteWindow for WindowState {
     fn inject_paste(&mut self, text: String) {
         self.egui.inject_paste(text);
+    }
+
+    fn inject_middle_click_paste(&mut self, pos: egui::Pos2, text: String) {
+        self.egui.inject_middle_click_paste(pos, text);
     }
 
     fn schedule_input_repaint(&mut self) {
@@ -776,6 +781,7 @@ impl<A: App> Handler<A> {
             pending_ops: &self.pending_ops,
             geometry: &self.geometry,
             app_tokens: &self.app_tokens,
+            selections: self.clipboard.selection_support(),
         };
         self.app.on_window_created(
             window_id,
@@ -848,6 +854,7 @@ impl<A: App> Handler<A> {
             pending_ops: &self.pending_ops,
             geometry: &self.geometry,
             app_tokens: &self.app_tokens,
+            selections: self.clipboard.selection_support(),
         };
         for answer in answers {
             self.app.on_clipboard_text(
@@ -965,6 +972,18 @@ impl<A: App> Handler<A> {
             .request(&mut self.clipboard, &mut self.windows, window)
     }
 
+    /// Starts a read of the PRIMARY selection for a middle-click paste into a
+    /// text field of `window`, at `pos` (egui points). Returns how many pastes
+    /// were delivered before returning.
+    fn request_middle_click_paste(
+        &mut self,
+        window: winit::window::WindowId,
+        pos: egui::Pos2,
+    ) -> usize {
+        self.pastes
+            .request_middle_click(&mut self.clipboard, &mut self.windows, window, pos)
+    }
+
     /// Delivers the pastes whose clipboard reads have completed.
     fn serve_completed_pastes(&mut self) -> usize {
         self.pastes
@@ -1012,6 +1031,10 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 | WindowEvent::MouseInput { .. }
                 | WindowEvent::MouseWheel { .. }
         ) {
+            // Where a middle press asked for PRIMARY to be pasted into the
+            // focused text field; the read is started once `state`'s borrow of
+            // the window map ends.
+            let mut middle_click_paste_at = None;
             if let Some(state) = self.windows.get_mut(&winit_id) {
                 let response = state.egui.on_window_event(&state.window, &event);
                 // Whether THIS pointer event should schedule
@@ -1127,6 +1150,20 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                         {
                             self.app.on_pointer_button(WindowId(winit_id), event);
                         }
+
+                        // egui-winit's clipboard is off, so it never turns a
+                        // middle press into `Event::MiddleClickPaste`. A
+                        // press into a focused text field does it here, from
+                        // PRIMARY. The press itself has already reached egui.
+                        if middle_click_read(
+                            state.egui.focused_widget(),
+                            self.clipboard.selection_support(),
+                            button,
+                            btn_state,
+                        ) == MiddleClickRead::Start
+                        {
+                            middle_click_paste_at = state.pointer_history.current();
+                        }
                     }
                     WindowEvent::CursorEntered { .. } | WindowEvent::MouseWheel { .. } => {
                         // Nothing to do beyond the `on_window_event` call
@@ -1167,6 +1204,9 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 } else {
                     state.input_since_frame.record_suppressed_pointer();
                 }
+            }
+            if let Some(pos) = middle_click_paste_at {
+                self.request_middle_click_paste(winit_id, pos);
             }
             self.update_control_flow(event_loop);
             return;
@@ -1444,6 +1484,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     pending_ops,
                     geometry,
                     app_tokens,
+                    selections: clipboard.selection_support(),
                 };
 
                 // Ensure this window's GL context is current before rendering.
@@ -1712,6 +1753,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 proxy,
                 pending_ops,
                 geometry,
+                clipboard,
                 app_tokens,
                 ..
             } = self;
@@ -1728,6 +1770,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 pending_ops,
                 geometry,
                 app_tokens,
+                selections: clipboard.selection_support(),
             };
             app.on_frame_withheld(WindowId(*winit_id), &handle);
             hook_ran = true;
