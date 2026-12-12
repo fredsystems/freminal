@@ -999,29 +999,28 @@ impl Buffer {
         self.settle_removed_images(&removed);
     }
 
-    /// Remove every absolutely anchored placement whose origin row is `next`
-    /// or later, in `next`'s namespace, together with the placements relative
-    /// to them, and settle the images they leave behind as a delete does
-    /// ([`Self::settle_removed_images`]).
+    /// The lowest row of the active screen any placement still touches, or
+    /// `None` when there is no placement.
     ///
-    /// For rows that were popped from the end of the store: their numbers are
-    /// issued again to whatever is pushed next, and a placement left on one
-    /// would show on that unrelated row. A placement that starts on a surviving
-    /// row stays whatever its height, as one reaching past the last row always
-    /// does: its extent is read from its origin, and the rows it covers show it
-    /// once they exist.
-    pub(in crate::buffer) fn drop_placements_from_origin(&mut self, next: RowNumber) {
+    /// A placement touches its origin row and every row its extent covers
+    /// ([`resolved_touched_rows`]); one the clip covers entirely still touches
+    /// its origin row. Placements relative to a virtual placement have no
+    /// position of their own, and the placeholder cells that show them make
+    /// their rows non-blank anyway, so they do not count. With no placement
+    /// this costs nothing.
+    pub(in crate::buffer) fn last_row_touched_by_a_placement(&self) -> Option<RowNumber> {
         if self.placements.is_empty() {
-            return;
+            return None;
         }
-        let removed = self.placements.remove_where(|p| {
-            matches!(
-                p.anchor,
-                PlacementAnchor::Absolute { origin_row, .. }
-                    if origin_row.is_alternate() == next.is_alternate() && origin_row >= next
-            )
-        });
-        self.settle_removed_images(&removed);
+        self.placements
+            .resolve_all(|_| None)
+            .iter()
+            .map(|placement| {
+                resolved_touched_rows(placement).map_or(placement.origin_row, |(_, last)| {
+                    last.max(placement.origin_row)
+                })
+            })
+            .max()
     }
 
     /// The images of the placements in `removed` that went only because the

@@ -45,6 +45,20 @@ struct LeftRightMargins {
     right: usize,
 }
 
+/// Whether a row shows nothing: every cell it stores is a default blank, a
+/// space with no colour, weight, decoration, hyperlink or blink. A row with no
+/// stored cells is blank. A row compressed into a block is not read.
+///
+/// A coloured blank (background colour erase) is not blank: the colour is
+/// content.
+fn row_is_blank_by_content(row: &Row) -> bool {
+    !row.is_evicted()
+        && row
+            .characters()
+            .iter()
+            .all(|cell| *cell.tchar() == b' ' && cell.tag().is_visually_default())
+}
+
 impl Buffer {
     /// Resize the terminal buffer and return the adjusted `scroll_offset`.
     ///
@@ -986,48 +1000,55 @@ impl Buffer {
         }
     }
 
-    /// Reclaim trailing blank screen-padding rows that lie strictly below the
-    /// live cursor (primary buffer only).
+    /// Reclaim the blank rows at the bottom of the buffer that lie strictly
+    /// below the live cursor (primary buffer only), and return how many.
     ///
     /// In the primary buffer the cursor is the furthest-written point at the
-    /// live bottom: every real content and scrollback row lies at or above it,
-    /// and any row below it is unwritten screen padding.  A pristine padding
-    /// row is a `RowOrigin::ScrollFill` row with no cells (exactly what
-    /// `Row::new` produces).  Such rows are removed down to — but never
-    /// including — the cursor's row, so the live cursor is pinned to the bottom
+    /// live bottom: every real content and scrollback row lies at or above it.
+    /// A row below it that holds nothing to show is screen padding, however it
+    /// came to be empty (never written, erased by ED or EL, or written with
+    /// default spaces). Such rows are removed from the bottom up to, but never
+    /// including, the cursor's row, so the live cursor is pinned to the bottom
     /// of the buffer.
     ///
-    /// Returns the number of rows removed.
+    /// The scan stops at the first row that is not blank (see
+    /// [`row_is_blank_by_content`]) and at any row an image placement touches,
+    /// so it never removes content, a coloured or hyperlinked fill, an image,
+    /// or scrollback. A removed row that continued the soft-wrapped line above
+    /// it leaves nothing behind: the wrap is recorded on the continuation row
+    /// itself, so the row above simply becomes the end of its line.
     ///
     /// `set_size` runs this on every primary-screen resize, so a shrink keeps
     /// the top lines in view and a taller window reveals real scrollback above
     /// the live bottom instead of accumulating an unreclaimable blank tail
-    /// below it.  It deliberately stops at the first non-pristine row from the
-    /// bottom, so it never touches BCE-filled rows, content, or scrollback.
+    /// below it.
     fn reclaim_trailing_blank_padding(&mut self) -> usize {
+        // Looked up once: a placement's rows are not blank, and the lookup
+        // costs nothing when there is no placement.
+        let placement_floor = self.last_row_touched_by_a_placement();
         let mut popped = 0;
         while self.rows.len() > self.cursor.pos.y + 1 {
             // Safe: loop guard guarantees rows.len() >= 2 here.
             let Some(last) = self.rows.last() else { break };
-            if last.origin == RowOrigin::ScrollFill && last.characters().is_empty() {
-                // The store pops the cache entry and block reference (always
-                // `None` here, these rows are never compressed) in lockstep
-                // with the row.
-                self.rows.pop();
-                popped += 1;
-            } else {
+            let last_number = self.rows.number_of(self.rows.len() - 1);
+            if placement_floor.is_some_and(|floor| last_number <= floor)
+                || !row_is_blank_by_content(last)
+            {
                 break;
             }
+            // The store pops the cache entry and block reference (always
+            // `None` here: rows below the cursor are in the visible window,
+            // which is never compressed) in lockstep with the row.
+            self.rows.pop();
+            popped += 1;
         }
         if popped > 0 {
             // A popped row's number is issued again to whatever is pushed
             // next (`RowStore::pop` is the one place a number is re-issued).
             // A mark taken on a popped row would then name that unrelated new
             // row, so forget every mark at or past the next number to issue.
-            let next = self.rows.next_number();
-            self.prune_marks_from(self.rows.base(), next);
-            // Likewise a placement whose origin was a popped row.
-            self.drop_placements_from_origin(next);
+            // No placement can be on a popped row, so none needs the same.
+            self.prune_marks_from(self.rows.base(), self.rows.next_number());
         }
         popped
     }

@@ -13,17 +13,9 @@
 //! screen is unchanged: it never has scrollback and its resize keeps the
 //! bottom rows.
 
-use std::sync::Arc;
+use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
 
-use freminal_common::buffer_states::{
-    kitty_graphics::ImageUsageHint, row_number::RowNumber, tchar::TChar,
-};
-
-use crate::{
-    buffer::{Buffer, images::native_size},
-    image_store::{AnimationControl, ImagePixelFormat, ImageProtocol, InlineImage, next_image_id},
-    placement_store::PlacementInstance,
-};
+use crate::buffer::Buffer;
 
 fn text(s: &str) -> Vec<TChar> {
     s.chars().map(|c| TChar::Ascii(c as u8)).collect()
@@ -146,9 +138,9 @@ fn narrowing_with_long_lines_below_puts_the_cursor_on_the_top_screen_row() {
     assert_eq!(
         all_row_text(&buf),
         [
-            "top", "BBBB", "BBBB", "CCCC", "CCCC", "DDDD", "DDDD", "EEEE", "EEEE", ""
+            "top", "BBBB", "BBBB", "CCCC", "CCCC", "DDDD", "DDDD", "EEEE", "EEEE"
         ],
-        "no content is lost (the last row is the one the final line feed made)"
+        "no content is lost; the blank row the last line feed made is dropped"
     );
 }
 
@@ -371,7 +363,7 @@ fn a_remap_sends_a_dropped_row_past_the_end_not_onto_a_new_row() {
     let _ = buf.set_size(4, 6, 0);
     let remap = buf.take_reflow_remap().expect("the width changed");
 
-    assert_eq!(buf.rows().len(), 2, "A and the row its line feed made stay");
+    assert_eq!(buf.rows().len(), 1, "only the cursor's row stays");
     assert!(remap.map_start(kept).is_some(), "a kept row is translated");
     assert_eq!(remap.map_start(dropped), None, "a dropped row has no home");
     let next = buf.next_row_number();
@@ -383,138 +375,4 @@ fn a_remap_sends_a_dropped_row_past_the_end_not_onto_a_new_row() {
         row >= next,
         "{row:?} must lie past the last row ({next:?}), not name an existing row"
     );
-}
-
-/// Store an image `rows` cells tall and place it at buffer row `row`, column 0,
-/// as kitty placement `instance`. Returns the image's id.
-fn place(buf: &mut Buffer, instance: u64, row: usize, rows: usize) -> u64 {
-    let id = next_image_id();
-    buf.insert_image(InlineImage {
-        id,
-        pixels: Arc::from(vec![0u8; 8 * 16 * rows * 4]),
-        pixel_format: ImagePixelFormat::Rgba8,
-        width_px: 8,
-        height_px: u32::try_from(16 * rows).unwrap(),
-        frames: Vec::new(),
-        root_gap_ms: 0,
-        animation: AnimationControl::default(),
-        usage_hint: ImageUsageHint::Persistent,
-    });
-    buf.place_image_at(
-        id,
-        row,
-        0,
-        native_size(1, rows),
-        ImageProtocol::Kitty,
-        None,
-        None,
-        0,
-        None,
-        instance,
-        None,
-    );
-    id
-}
-
-fn has_placement(buf: &Buffer, instance: u64) -> bool {
-    buf.placements()
-        .get(PlacementInstance::from_raw(instance))
-        .is_some()
-}
-
-/// A 10x6 primary screen with `A` on row 0, the cursor back on row 0 and the
-/// rows below it never written.
-fn one_line_over_blank_padding() -> Buffer {
-    let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
-    buf.insert_text(&text("A"));
-    buf.set_cursor_pos(Some(0), Some(5));
-    buf.set_cursor_pos(Some(0), Some(0));
-    assert_eq!(buf.rows().len(), 6, "setup: every screen row exists");
-    buf
-}
-
-#[test]
-fn a_placement_on_a_dropped_row_is_removed_by_a_narrowing_not_left_to_be_reissued() {
-    let mut buf = one_line_over_blank_padding();
-    let id = place(&mut buf, 1, 3, 1);
-    assert_eq!(buf.placements().len(), 1, "setup: the placement exists");
-
-    let _ = buf.set_size(4, 6, 0);
-    assert_eq!(buf.placements().len(), 0, "its origin row is gone");
-    assert!(!buf.image_store.contains(id), "its image is freed");
-
-    // Output that re-creates rows does not bring it back on another row.
-    buf.set_cursor_pos(Some(0), Some(5));
-    assert!(buf.resolved_placements().is_empty());
-}
-
-#[test]
-fn height_shrink_removes_a_placement_on_a_dropped_row_and_frees_its_image() {
-    let mut buf = one_line_over_blank_padding();
-    let id = place(&mut buf, 1, 3, 1);
-
-    let _ = buf.set_size(10, 3, 0);
-
-    assert_eq!(buf.rows().len(), 1, "the blank padding is dropped");
-    assert!(!has_placement(&buf, 1), "its origin row is gone");
-    assert!(!buf.image_store.contains(id), "its image is freed");
-
-    // The next rows pushed under the old numbers carry no placement.
-    buf.set_cursor_pos(Some(0), Some(2));
-    buf.handle_lf();
-    assert!(
-        buf.rows().len() > 3,
-        "the number the origin had is re-issued"
-    );
-    assert_eq!(buf.placements().len(), 0);
-    assert!(buf.resolved_placements().is_empty());
-}
-
-#[test]
-fn height_grow_removes_a_placement_on_a_dropped_row_and_frees_its_image() {
-    let mut buf = one_line_over_blank_padding();
-    let id = place(&mut buf, 1, 3, 1);
-
-    // The grow branch of the height change reclaims the padding itself.
-    let _ = buf.resize_height(8, 0);
-
-    assert_eq!(buf.rows().len(), 1, "the blank padding is dropped");
-    assert!(!has_placement(&buf, 1), "its origin row is gone");
-    assert!(!buf.image_store.contains(id), "its image is freed");
-
-    buf.set_cursor_pos(Some(0), Some(2));
-    assert!(buf.resolved_placements().is_empty());
-}
-
-#[test]
-fn height_grow_through_set_size_removes_a_placement_on_a_dropped_row() {
-    let mut buf = one_line_over_blank_padding();
-    let id = place(&mut buf, 1, 3, 1);
-
-    let _ = buf.set_size(10, 8, 0);
-
-    assert!(!has_placement(&buf, 1));
-    assert!(!buf.image_store.contains(id));
-}
-
-#[test]
-fn placements_on_or_above_the_cursor_row_survive_the_reclaim() {
-    let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
-    line(&mut buf, "A");
-    buf.set_cursor_pos(Some(0), Some(5));
-    buf.set_cursor_pos(Some(0), Some(1));
-    let above = place(&mut buf, 1, 0, 1);
-    // Starts on the cursor's row and reaches over the rows that are dropped.
-    let tall = place(&mut buf, 2, 1, 4);
-    let dropped = place(&mut buf, 3, 4, 1);
-
-    let _ = buf.set_size(10, 3, 0);
-
-    assert_eq!(buf.rows().len(), 2, "only the blank padding is dropped");
-    assert!(has_placement(&buf, 1), "above the cursor");
-    assert!(has_placement(&buf, 2), "starts on the cursor's row");
-    assert!(!has_placement(&buf, 3), "starts on a dropped row");
-    assert!(buf.image_store.contains(above));
-    assert!(buf.image_store.contains(tall));
-    assert!(!buf.image_store.contains(dropped));
 }

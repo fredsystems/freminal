@@ -152,8 +152,8 @@ fn a_height_only_resize_forgets_primary_marks_on_rows_the_parked_screen_drops() 
 // ── the scroll offset follows the content ────────────────────────────────
 
 /// A 10x4 buffer with 20 lines of history that keeps its scroll anchor, the
-/// cursor on the window's top row and `blank` never-written rows below the
-/// text.
+/// cursor on the window's top row and `blank + 1` blank rows below the text
+/// (`blank` from the line deletion, one from the final line feed).
 fn scrolled_buffer_with_blank_rows(blank: usize) -> Buffer {
     let mut buf = Buffer::new(10, 4).with_scrollback_limit(100);
     buf.preserve_scrollback_anchor = true;
@@ -171,7 +171,7 @@ fn scroll_offset_drops_by_the_number_of_rows_the_resize_dropped() {
 
     let offset = buf.set_size(10, 3, 5);
 
-    assert_eq!(offset, 3, "two rows fewer under the same content");
+    assert_eq!(offset, 2, "three rows fewer under the same content");
 }
 
 #[test]

@@ -2683,6 +2683,86 @@ Task 165's harness lands, so the unit tests are the reliable failing tests.
 - **Gate:** the resize and reflow benchmarks named in `freminal-bench-table`, in a quiet
   slot, if the fix touches them.
 
+### 168.3 — Blank by content; placements are never blank (168.C2, 168.C4)
+
+**Maintainer rulings (2026-12-12).**
+
+- **168.C2, yes.** A row counts as blank by its content: every cell is a default blank,
+  however the row got that way (never written, erased by ED or EL, or written with default
+  spaces).
+- **168.C4, yes.** A row that carries an image placement is never blank.
+
+**Peer check (read-only, described, not copied).**
+
+- **kitty** (`kitty/resize.c`, `exclude_empty_lines_at_bottom`): a line is empty when no
+  cell holds a character. Attributes are ignored, so a background-coloured row with no text
+  is empty. Cell images are removed on every resize (`grman_remove_all_cell_images` in
+  `screen_resize`).
+- **WezTerm** (`wezterm-surface/src/line/line.rs`, `Line::is_whitespace`): every visible
+  cell's text is a space. Attributes are ignored.
+- **Ghostty** (`PageList.zig`, `trimTrailingBlankRows`): a row with no text is blank even if
+  styled. A row holding a tracked pin is never trimmed, and Ghostty's own pins include
+  image placements, so a row carrying a placement stays (as 168.C4 rules).
+
+All three treat "blank" as content, whatever the row's history, which confirms 168.C2's
+direction. The ruling is stricter on styling: a row of background-coloured (BCE) blanks
+is not blank in freminal, while all three peers would drop it. That is a deliberate
+narrowing (no coloured fill is lost), recorded rather than changed.
+
+- **Scope:** `freminal-buffer/src/buffer/` (the reclaim predicate in `resize_and_alt.rs`,
+  the placement query it needs, the tests).
+- **What:** widen the reclaim predicate from "pristine `ScrollFill` with no cells" to
+  "every cell is a default blank". Stop at any row a placement covers. Re-check 168.C1's
+  `drop_placements_from_origin` against the new predicate.
+- **Tests:** `clear` (ED 2), then a shrink, keeps the prompt on screen; an EL-erased row and
+  a row of default spaces are dropped; a BCE-coloured blank row is kept; a row under a
+  placement (origin or covered extent) is kept; the cursor's row is never dropped.
+- **Gate:** the resize benchmarks (the predicate runs on every resize).
+- **Gate (passed):** quiet slot 7 (AC, power-saver profile), base `9d881e6d`.
+  - 29 rows, all within ±3.7%, except `buffer_resize/shrink_height/20` at +2.6/−9.8%
+    (a single-pass improvement).
+  - `clean_pending_reflow`: +0.4/+1.0%.
+- **Done (2026-12-12).**
+  - `row_is_blank_by_content`: every stored cell is a space with a visually default
+    format; a row compressed into a block is never read.
+  - `Buffer::last_row_touched_by_a_placement`: returns at once when there is no placement.
+  - Dropping a soft-wrap continuation row needs nothing else: the wrap is recorded on the
+    continuation row.
+  - 168.C1's `drop_placements_from_origin` became unreachable (no popped row can carry a
+    placement) and was removed. Its tests now check that the placement's row survives.
+  - Eight new tests failed before the fix. The BCE-row and hyperlink-row guards pass both
+    ways.
+  - `cargo xtask test` 13230/13230 with the vttest goldens unchanged; clippy, fmt, machete,
+    check-windows and fuzz-replay clean.
+
+### 168.4 — GUI anchors through a reclaim (168.C3)
+
+**Audit (2026-12-12, read-only).**
+
+- **Anchors:** the GUI holds selection endpoints, the last click, the context-menu cell and
+  a copy's held selection. `follow_reflow` translates them only through the `ReflowLog`.
+  `SelectionState::reconcile` deliberately accepts an anchor past the end; the last click
+  and the context-menu cell are not reconciled at all. No snapshot field records a previous
+  next-row number.
+- **Option B is unsound:** "the GUI drops anchors when the next row number moves backwards"
+  misses a pop followed by new rows between two frames. It also needs new per-pane state,
+  and cannot fix an in-flight `ExtractSelection` on the PTY thread.
+- **Option A, the buffer records a truncating remap when the reclaim pops rows:** this goes
+  through the existing generation-stamped log, so hidden panes, `Gap` handling and in-flight
+  copies are all covered. `ReflowRemap::single` can express it with synthetic metadata:
+  popped rows get no new line and come out `Gone`, and rows past the old end shift down.
+  That costs O(retained rows) per popping resize; a cut-only stage would be O(1) but is a
+  new stage variant.
+  - Each popping resize also bumps the reflow generation: one `ReflowApplied` message, the
+    open search is invalidated, and the selection auto-clear is exempt for one frame.
+  - A selection with an endpoint on a popped row is cleared, and a copy of it in flight
+    returns an empty string.
+  - Docs and the `height_only_resize_records_nothing` test, which say reflows are width-only,
+    need updating.
+- **Plan:** option A, recorded only when rows are popped. Prefer the O(1) cut stage if it is
+  small and clear (R8), otherwise `single` with synthetic metadata. It runs on the resize
+  path, so the resize benchmarks gate it. Starts after 168.3 is committed.
+
 ### 168.2 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `168.CN` entry.
