@@ -2633,11 +2633,24 @@ primary screen only:
   write-lands-on-screen check; and the reproducer. The resize benchmarks are touched (the
   helper runs on every resize), so the quiet-slot gate applies.
 
+**Maintainer ruling (2026-12-11): family B, the proposal above.** On the primary screen, in
+`set_size` after the reflow and the height change:
+
+1. drop the never-written blank rows below the cursor with
+   `reclaim_trailing_blank_padding`;
+2. if the cursor is still in scrollback, move it to the top screen row and keep its column
+   (as kitty and WezTerm do).
+
+This rule supersedes "the same clamp the height-change paths use" in 168.1, and 168.1's
+scope includes the height path.
+
 ### 168.1 — Failing test and fix
 
-**Blocked on the maintainer's choice of semantics (above).** If the proposal is taken, the
-scope below gains the height path, and the "same clamp" wording becomes "the rule chosen
-above".
+**Unblocked by the ruling above.** Tests come first, for both paths: a height shrink and a
+narrowing reflow with the cursor near the top; the common case of blank space below the
+cursor, which now drops the blanks instead of pushing top lines into scrollback; and no
+regression on the alternate screen. The reproducer may not reproduce on this branch until
+Task 165's harness lands, so the unit tests are the reliable failing tests.
 
 - **Scope:** `freminal-buffer/src/buffer/` (the reflow and resize modules that own
   `reflow_to_width` and the cursor clamp), their tests, and
