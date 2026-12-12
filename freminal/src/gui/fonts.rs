@@ -887,7 +887,7 @@ mod tests {
     #[test]
     fn updating_to_the_same_family_registers_nothing() {
         let ctx = egui::Context::default();
-        let mut fonts = ChromeFonts::new(&ctx, None);
+        let mut fonts = ChromeFonts::without_system_fonts(&ctx, None);
         register_marker(&ctx);
 
         fonts.update(&ctx, None);
@@ -906,7 +906,7 @@ mod tests {
         let family = path.to_str().expect("utf-8 temp path");
 
         let ctx = egui::Context::default();
-        let mut fonts = ChromeFonts::new(&ctx, None);
+        let mut fonts = ChromeFonts::without_system_fonts(&ctx, None);
         assert!(
             !registered_fonts(&ctx)
                 .font_data
