@@ -793,7 +793,7 @@ mod tests {
 
     /// Helper to get a `FontManager` for tests.
     fn test_font_manager() -> FontManager {
-        FontManager::new(&Config::default(), 1.0).unwrap()
+        FontManager::new_for_tests(&Config::default(), 1.0).unwrap()
     }
 
     /// Helper to create a standard glyph key.

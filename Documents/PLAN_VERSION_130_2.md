@@ -2698,6 +2698,18 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.C
   - *Verification:* the suite, and the timings of the affected tests before and after.
   - *Scheduled:* the next lane-B follow-on in v0.13.2, to be placed by the orchestrator.
     It was outside 167.C6's scope, which covered `font_manager.rs` only.
+  - **Rescheduled (orchestrator, 2026-12-11):** this branch, after 167.C6.
+  - **Done (2026-12-11):** `#[cfg(test)] pub(crate) FontManager::new_for_tests` builds the
+    manager over an empty database; production visibility is unchanged. It replaces
+    `FontManager::new` at the listed test sites, and also in `atlas.rs` and one
+    `terminal/widget.rs` test. None of the sites needed host fonts.
+    `new_scans_the_system_fonts_and_builds_the_bundled_default` is the one test kept on
+    the real `FontManager::new`. Some sites were left on `FontManager::new`:
+    `renderer/headless.rs`, which is `gl-recording` feature code and not `cfg(test)`, and
+    the benches. In the affected modules (533 tests; the two runs overlapped on a loaded
+    machine, so the figures are indicative):
+    - before: wall 26.7 s, sum 412 s, max 13.2 s (load 21–31);
+    - after: wall 5.7 s, sum 80 s, max 2.9 s (load 16–22).
 
 ---
 

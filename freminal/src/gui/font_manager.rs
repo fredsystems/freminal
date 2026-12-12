@@ -635,6 +635,24 @@ impl FontManager {
         Self::with_font_database(config, pixels_per_point, font_db)
     }
 
+    /// [`Self::new`] over an empty font database, for tests.
+    ///
+    /// It skips the system-font scan, which dominates construction and makes
+    /// the result depend on the host. It is the right constructor for any
+    /// test whose configuration names no `font.family`; a test that needs the
+    /// installed fonts must go through [`Self::new`].
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::new`].
+    #[cfg(test)]
+    pub(crate) fn new_for_tests(
+        config: &Config,
+        pixels_per_point: f32,
+    ) -> Result<Self, FontManagerError> {
+        Self::with_font_database(config, pixels_per_point, Database::new())
+    }
+
     /// [`Self::new`] over an already-built font database.
     ///
     /// Scanning the installed system fonts dominates construction, and a
@@ -2166,6 +2184,24 @@ mod tests {
     /// Uses `pixels_per_point = 1.0` (standard non-HiDPI).
     fn default_manager() -> FontManager {
         FontManager::with_font_database(&Config::default(), 1.0, Database::new()).unwrap()
+    }
+
+    /// The one test on the production constructor. Every other test builds its
+    /// manager over an empty database, so this keeps `FontManager::new` and its
+    /// scan of the installed system fonts exercised: with the default config
+    /// (no `font.family`) the scan must not change the outcome, which is the
+    /// bundled primary with real cell metrics.
+    #[test]
+    fn new_scans_the_system_fonts_and_builds_the_bundled_default() {
+        let fm = FontManager::new(&Config::default(), 1.0).unwrap();
+        assert!(fm.cell_width > 0, "cell width must be non-zero");
+        assert!(fm.cell_height > 0, "cell height must be non-zero");
+        assert!(
+            fm.bundled_fallback.is_none(),
+            "the bundled font is the primary, so there is no bundled fallback tier"
+        );
+        assert_eq!(fm.current_family, None, "no user family is active");
+        assert!(fm.emoji_face.is_some(), "the bundled emoji face must load");
     }
 
     // --- Test 1: Bundled font loading produces non-zero metrics ---

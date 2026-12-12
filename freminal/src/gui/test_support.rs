@@ -105,7 +105,7 @@ pub(super) fn natural_widths(chars: &[freminal_common::buffer_states::tchar::TCh
 
 /// A `FontManager` over the default configuration: the bundled font at scale 1.
 pub(super) fn test_font_manager() -> FontManager {
-    FontManager::new(&Config::default(), 1.0).unwrap()
+    FontManager::new_for_tests(&Config::default(), 1.0).unwrap()
 }
 
 /// A run of `text` in the primary regular face with one column width per code
