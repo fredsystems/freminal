@@ -115,6 +115,9 @@ fn configure() -> Criterion {
 
 /// A font manager over the fixture's fonts with `handle` as its index.
 fn manager(fixture: &Fixture, handle: FallbackIndexHandle) -> FontManager {
+    // The real constructor, system-font scan included, on purpose: the
+    // benches here measure fallback resolution against a font database, and a
+    // bench build must stay on the production construction path.
     let mut fm = must(
         FontManager::new(&Config::default(), 1.0),
         "construct the font manager",

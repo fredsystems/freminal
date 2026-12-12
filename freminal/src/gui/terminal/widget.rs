@@ -3160,13 +3160,48 @@ impl FreminalTerminalWidget {
         fallback_index: FallbackIndexHandle,
     ) -> Result<Self, crate::gui::font_manager::FontManagerError> {
         let chrome_fonts = ChromeFonts::new(ctx, config.font.family.as_deref());
+        let font_manager = FontManager::new(config, ctx.pixels_per_point())?;
+        Ok(Self::with_font_manager(
+            config,
+            fallback_index,
+            chrome_fonts,
+            font_manager,
+        ))
+    }
 
-        let pixels_per_point = ctx.pixels_per_point();
+    /// [`Self::new`] over a [`FontManager`] and chrome fonts built without
+    /// any system-font access, for tests that do not need the installed fonts.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::new`].
+    #[cfg(test)]
+    pub(in crate::gui) fn new_for_tests(
+        ctx: &Context,
+        config: &Config,
+        fallback_index: FallbackIndexHandle,
+    ) -> Result<Self, crate::gui::font_manager::FontManagerError> {
+        let chrome_fonts = ChromeFonts::without_system_fonts(ctx, config.font.family.as_deref());
+        let font_manager = FontManager::new_for_tests(config, ctx.pixels_per_point())?;
+        Ok(Self::with_font_manager(
+            config,
+            fallback_index,
+            chrome_fonts,
+            font_manager,
+        ))
+    }
 
-        let mut font_manager = FontManager::new(config, pixels_per_point)?;
+    /// Build the widget around already-constructed chrome fonts and
+    /// `FontManager`.
+    fn with_font_manager(
+        config: &Config,
+        fallback_index: FallbackIndexHandle,
+        chrome_fonts: ChromeFonts,
+        mut font_manager: FontManager,
+    ) -> Self {
         font_manager.set_fallback_index(fallback_index);
 
-        Ok(Self {
+        Self {
             font_manager,
             toggles: WidgetDisplayToggles {
                 ligatures: LigatureShaping::from_config(&config.font),
@@ -3182,7 +3217,7 @@ impl FreminalTerminalWidget {
             egui_fonts_dirty: false,
             key_identities: KeyIdentityTable::default(),
             bound_keys: Vec::new(),
-        })
+        }
     }
 
     /// Install this pass's key identities for every pane shown during it.
@@ -5799,7 +5834,7 @@ mod visual_preview_tests {
 
     fn widget() -> FreminalTerminalWidget {
         let ctx = egui::Context::default();
-        FreminalTerminalWidget::new(
+        FreminalTerminalWidget::new_for_tests(
             &ctx,
             &Config::default(),
             crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
@@ -10517,7 +10552,7 @@ mod pane_cursor_focus_geometry_tests {
     #[test]
     fn unfocused_cursor_style_is_cached_at_construction_and_on_config_apply() {
         let ctx = egui::Context::default();
-        let mut widget = FreminalTerminalWidget::new(
+        let mut widget = FreminalTerminalWidget::new_for_tests(
             &ctx,
             &Config::default(),
             crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
@@ -10542,7 +10577,7 @@ mod pane_cursor_focus_geometry_tests {
         let ctx = egui::Context::default();
         let mut configured = Config::default();
         configured.keyboard.macos_option_as_alt = MacosOptionAsAlt::Left;
-        let mut widget = FreminalTerminalWidget::new(
+        let mut widget = FreminalTerminalWidget::new_for_tests(
             &ctx,
             &configured,
             crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
@@ -10569,7 +10604,7 @@ mod pane_cursor_focus_geometry_tests {
     fn size_only_config_change_does_not_mark_the_chrome_fonts_dirty() {
         let ctx = egui::Context::default();
         let old_config = Config::default();
-        let mut widget = FreminalTerminalWidget::new(
+        let mut widget = FreminalTerminalWidget::new_for_tests(
             &ctx,
             &old_config,
             crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
@@ -10588,9 +10623,20 @@ mod pane_cursor_focus_geometry_tests {
 
     #[test]
     fn family_config_change_marks_the_chrome_fonts_dirty_and_flush_rebuilds_them() {
+        // The family is a font file path, which is read directly and never
+        // resolved against the installed system fonts.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("Chosen.ttf");
+        std::fs::write(
+            &path,
+            include_bytes!("../../../../res/CaskaydiaCoveNerdFont-Regular.ttf"),
+        )
+        .expect("write temp font");
+        let family = path.to_str().expect("utf-8 temp path");
+
         let ctx = egui::Context::default();
         let old_config = Config::default();
-        let mut widget = FreminalTerminalWidget::new(
+        let mut widget = FreminalTerminalWidget::new_for_tests(
             &ctx,
             &old_config,
             crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
@@ -10598,23 +10644,20 @@ mod pane_cursor_focus_geometry_tests {
         .expect("widget construction must succeed with the bundled default font");
 
         let mut renamed = old_config.clone();
-        renamed.font.family = Some("No Such Family For Freminal Tests".to_owned());
+        renamed.font.family = Some(family.to_owned());
         widget.apply_config_changes_no_ctx(&old_config, &renamed);
         assert!(widget.egui_fonts_dirty, "a family change must be flushed");
 
         widget.flush_egui_fonts_if_dirty(&ctx, &renamed);
         assert!(!widget.egui_fonts_dirty);
-        assert_eq!(
-            widget.chrome_fonts.family(),
-            Some("No Such Family For Freminal Tests")
-        );
+        assert_eq!(widget.chrome_fonts.family(), Some(family));
     }
 
     #[test]
     fn flushing_a_size_preview_keeps_the_chrome_font_definitions() {
         let ctx = egui::Context::default();
         let config = Config::default();
-        let mut widget = FreminalTerminalWidget::new(
+        let mut widget = FreminalTerminalWidget::new_for_tests(
             &ctx,
             &config,
             crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
