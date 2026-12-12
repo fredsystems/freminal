@@ -270,6 +270,14 @@ passes over the current code (one per task); the seams below come from those pas
   (a bug found along the way, a cleanup entry scheduled into this batch). Tasks 103 and
   141–145 are a separate, later PR on their own integration branch, cut from `main` after
   this one merges.
+- **R11 — Every fuzz finding is fixed in this PR (2026-12-11).** A crash, OOM, timeout or
+  leak that a fuzz target finds during this work (a harness change in Task 165, a short
+  local run, or the 165.6 verification run) is fixed before the PR lands, with its
+  reproducer in `fuzz/regressions/` and a regression test in the owning crate
+  (`freminal-trust-boundary`). The bar for the PR is that every target runs without dying on
+  a known finding, so the nightly keeps exploring instead of rediscovering the same crash.
+  A finding outside a lane's scope becomes its own follow-on task (as 165.C3 became Task
+  168), not a deferred entry.
 
 ### Branch topology and lanes
 
