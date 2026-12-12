@@ -2367,6 +2367,8 @@ not need the new tools, so work continues meanwhile.
   fix it.
 - **Verification:** the standard verification, plus `--time 120`.
 
+- **Done (2026-12-12).** A layout that parses must serialise, the output must re-parse, and serialising again must give the same document. Key order inside a table is ignored, because the `HashMap` write order is unstable. A 120 s run found nothing (585 exec/s).
+
 #### 165.5o — `cargo xtask fuzz-report`
 
 - **Scope:** a new `xtask/src/fuzz/report.rs`, its registration in `xtask/src/fuzz/mod.rs`
