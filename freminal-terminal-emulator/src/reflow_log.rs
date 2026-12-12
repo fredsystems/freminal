@@ -549,8 +549,8 @@ mod tests {
     }
 
     /// The emulator after `clear` and a prompt on the top screen row, with the
-    /// rows under it blank. Returns it with the prompt's row and the row three
-    /// below it (a blank one).
+    /// rows under it blank. Returns it with the prompt's row and the last row
+    /// of the screen, nine below it (a blank one, which a shrink drops first).
     fn cleared_screen_with_a_prompt() -> (TerminalEmulator, RowNumber, RowNumber) {
         let mut emu = emulator_with_lines(40);
         emu.handle_incoming_data(b"\x1b[2J\x1b[Hprompt");
@@ -561,7 +561,7 @@ mod tests {
             })
             .unwrap_or(RowNumber::ZERO);
         assert_ne!(prompt, RowNumber::ZERO, "fixture: the prompt is on a row");
-        (emu, prompt, prompt.saturating_add(3))
+        (emu, prompt, prompt.saturating_add(9))
     }
 
     #[test]

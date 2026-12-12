@@ -87,16 +87,9 @@ impl Buffer {
 
         // The saved cursor (DECSC) is kept in screen coordinates, which this
         // resize invalidates. Pin its cell now, carry it through the reflow,
-        // height change and eviction below, and read it back at the end. The
-        // pin is taken against the screen as the cursor last saw it, before
-        // any row is dropped, so the window it is measured from is the one the
-        // saved coordinates belong to.
+        // height change and any dropped rows below, and read it back at the
+        // end.
         let mut saved_pin = self.pin_saved_cursor();
-
-        // The view is measured up from the bottom, so rows dropped there move
-        // it by as many rows. Follow the content, not the row count.
-        let dropped_rows = self.drop_blank_rows_below_cursor(&mut saved_pin);
-        let scroll_offset = scroll_offset.saturating_sub(dropped_rows);
 
         // ---- NO BLANKET DECOMPACT NEEDED ----
         // An earlier version of this function force-decompacted every row
@@ -144,7 +137,7 @@ impl Buffer {
         let needs_height_adjust =
             height_changed || (self.kind == BufferType::Alternate && self.rows.len() != new_height);
 
-        let after_resize = if needs_height_adjust {
+        let mut after_resize = if needs_height_adjust {
             let adjusted = self.resize_height(new_height, after_reflow);
 
             // Validate scroll region against new height.
@@ -227,6 +220,10 @@ impl Buffer {
         self.clamp_cursor_after_resize();
 
         if self.kind != BufferType::Alternate {
+            // Rows dropped from the bottom move a view measured up from the
+            // bottom by as many rows. Follow the content, not the row count.
+            let dropped_rows = self.drop_blank_rows_the_cursor_needs(&mut saved_pin);
+            after_resize = after_resize.saturating_sub(dropped_rows);
             self.keep_cursor_on_writable_screen();
         }
 
@@ -257,10 +254,12 @@ impl Buffer {
             // were otherwise left pointing at pre-resize rows).
             let primary_base = parked.rows.base();
             self.parked_primary = Some(parked);
-            // The remap also carries the blank rows the parked store dropped
-            // from its end: their numbers are issued again when the screen is
-            // used, so a mark on one goes with the remap, and every other
-            // consumer is told those rows are gone.
+            // The remap carries the blank rows the parked store dropped from
+            // its end as well as any reflow, and applies to the marks held
+            // here: a mark on a dropped row goes, a block that started on one
+            // goes, and a finished block's end is clamped to the last row
+            // that survived, as on the live screen. It also tells every other
+            // consumer those rows are gone.
             if let Some(remap) = remap {
                 self.record_reflow_remap(remap);
             }
@@ -875,7 +874,7 @@ impl Buffer {
     pub(in crate::buffer) fn resize_height(
         &mut self,
         new_height: usize,
-        mut scroll_offset: usize,
+        scroll_offset: usize,
     ) -> usize {
         let old_height = self.height;
 
@@ -891,46 +890,22 @@ impl Buffer {
                 }
             } else {
                 // Primary buffer: the visible window is anchored to the BOTTOM
-                // of the buffer (`visible_window_start` = rows.len() - height),
-                // and the live cursor sits in the bottom `height` rows.  A
-                // taller window must be filled by RE-EXPOSING existing
-                // scrollback ABOVE the live bottom — NOT by appending blank rows
-                // BELOW it.
-                //
-                // The old code appended `new_height - old_height` blank rows at
-                // the bottom unconditionally.  Because the shrink branch retains
-                // rows (they become scrollback) and the window is bottom-anchored,
-                // a sequence of grow/shrink cycles — exactly what an interactive
+                // of the buffer (`visible_window_start` = rows.len() - height).
+                // A taller window is filled by RE-EXPOSING existing
+                // scrollback ABOVE the live bottom, and nothing is appended
+                // BELOW it. Appending blank rows at the bottom instead let a
+                // sequence of grow/shrink cycles — exactly what an interactive
                 // tiling-WM resize or repeated font-size changes produce —
-                // accumulated an unreclaimable tail of blank rows below the live
-                // cursor.  After a later shrink the bottom-anchored window then
-                // showed only that blank tail while the live prompt/output was
-                // stranded above it, in unreachable scrollback; no amount of
-                // scrolling recovered it and only `clear` fixed it.
+                // accumulate an unreclaimable tail of blank rows below the
+                // live cursor, which a later shrink then showed instead of the
+                // prompt and output stranded above it.
                 //
-                // The fix: reclaim any trailing blank screen-padding rows below
-                // the live cursor, then append nothing.  Rows below the cursor
-                // in the primary buffer are screen padding unless something
-                // shows on them — the cursor is the furthest-written point at
-                // the live bottom, and all real content/scrollback lies at or
-                // above it.  A padding row is blank by content (see
-                // `row_is_blank_by_content`) and carries no image placement;
-                // reclaiming such rows down to the cursor row pins the
-                // live cursor to the bottom of the (now taller) window while the
-                // window reveals real scrollback above.  When there is no
-                // scrollback the window simply shows the available content with
-                // blank screen space below — and the screen fills back up
-                // through the normal `handle_lf` row-push path.  Because we
-                // never append below the cursor, a grow/shrink cycle can never
-                // accumulate a blank tail.
-                //
-                // `set_size` has already dropped the blank rows below the
-                // cursor, so this normally finds nothing. It finds rows only
-                // when a reflow has just made them; it then records a second
-                // cut stage after the reflow's, and the chain translates in
-                // order.
-                let dropped = self.reclaim_trailing_blank_padding();
-                scroll_offset = scroll_offset.saturating_sub(dropped);
+                // A grow never needs room, so it drops no rows either: the
+                // blank rows below the cursor, if any, stay, and the screen
+                // fills back up through the normal `handle_lf` row-push path.
+                // A later shrink that needs room drops them (see
+                // `drop_blank_rows_the_cursor_needs`), so a blank tail cannot
+                // strand the content above it.
             }
             // Invalidate the row-level cache for the rows now in the (taller)
             // visible window.  The visible window is bottom-anchored
@@ -984,10 +959,11 @@ impl Buffer {
             } else {
                 // Primary buffer: the rows stay and the extra ones at the top
                 // become scrollback, because `visible_window_start(0)` anchors
-                // the window to the bottom of the buffer. The blank rows
-                // below the cursor were already dropped by `set_size`, so
-                // a screen with blank space under the cursor keeps its top
-                // lines in view.
+                // the window to the bottom of the buffer. If that leaves the
+                // cursor above the window, `set_size` drops the blank rows
+                // below it that the window needs (see
+                // `drop_blank_rows_the_cursor_needs`), so a screen with blank
+                // space under the cursor keeps its top lines in view.
                 //
                 // The cursor's absolute row index is left unchanged here:
                 // `cursor.pos.y` is an index into `self.rows`, not a
@@ -1015,16 +991,16 @@ impl Buffer {
         }
     }
 
-    /// Reclaim the blank rows at the bottom of the buffer that lie strictly
-    /// below the live cursor (primary buffer only), and return how many.
+    /// Reclaim up to `limit` blank rows at the bottom of the buffer that lie
+    /// strictly below the live cursor (primary buffer only), and return how
+    /// many.
     ///
     /// In the primary buffer the cursor is the furthest-written point at the
     /// live bottom: every real content and scrollback row lies at or above it.
     /// A row below it that holds nothing to show is screen padding, however it
     /// came to be empty (never written, erased by ED or EL, or written with
     /// default spaces). Such rows are removed from the bottom up to, but never
-    /// including, the cursor's row, so the live cursor is pinned to the bottom
-    /// of the buffer.
+    /// including, the cursor's row.
     ///
     /// The scan stops at the first row that is not blank (see
     /// [`row_is_blank_by_content`]) and at any row an image placement touches,
@@ -1032,17 +1008,12 @@ impl Buffer {
     /// or scrollback. A removed row that continued the soft-wrapped line above
     /// it leaves nothing behind: the wrap is recorded on the continuation row
     /// itself, so the row above simply becomes the end of its line.
-    ///
-    /// `set_size` runs this on every primary-screen resize, so a shrink keeps
-    /// the top lines in view and a taller window reveals real scrollback above
-    /// the live bottom instead of accumulating an unreclaimable blank tail
-    /// below it.
-    fn reclaim_trailing_blank_padding(&mut self) -> usize {
+    fn reclaim_trailing_blank_padding(&mut self, limit: usize) -> usize {
         // Looked up once: a placement's rows are not blank, and the lookup
         // costs nothing when there is no placement.
         let placement_floor = self.last_row_touched_by_a_placement();
         let mut popped = 0;
-        while self.rows.len() > self.cursor.pos.y + 1 {
+        while popped < limit && self.rows.len() > self.cursor.pos.y + 1 {
             // Safe: loop guard guarantees rows.len() >= 2 here.
             let Some(last) = self.rows.last() else { break };
             let last_number = self.rows.number_of(self.rows.len() - 1);
@@ -1064,7 +1035,7 @@ impl Buffer {
             // row, so forget every mark at or past the next number to issue.
             // No placement can be on a popped row, so none needs the same.
             // This clamps the later boundaries of a surviving block, which
-            // the remap below would clear; the remap is only for the holders
+            // a remap would clear; the remap below is only for the holders
             // outside the buffer.
             self.prune_marks_from(self.rows.next_number());
             // Anchors held elsewhere (the GUI's selection, a copy in flight)
@@ -1075,25 +1046,34 @@ impl Buffer {
         popped
     }
 
-    /// Drop the blank rows below the cursor ahead of a primary-screen resize,
-    /// and return how many went (none on the alternate screen).
+    /// Drop the blank rows below the cursor that a primary-screen resize needs
+    /// to keep the cursor on the screen, and return how many went (none on
+    /// the alternate screen).
     ///
-    /// They show nothing (see `row_is_blank_by_content`), so there is nothing to reflow or to push into
-    /// scrollback for them: a shrink then keeps the top lines in view instead
-    /// of scrolling them away to make room for blank space. Doing it before
-    /// the reflow also keeps these rows out of the reflow's row translation,
-    /// so a reference held on one of them reads as past the end of the screen
-    /// rather than as one of the rows a later write creates under the same
-    /// number.
+    /// Runs once the reflow and the height change are done. The window is
+    /// anchored to the bottom, so a cursor above it means too many rows below
+    /// the cursor: the rows a shrink cut, or the rows a narrowing added under
+    /// the cursor. Dropping as many blank rows as the cursor sits above the
+    /// window puts it back on the first row of the window and keeps the top
+    /// lines in view, rather than scrolling them away to make room for blank
+    /// space. A resize that needs no room, a width-only grow or a height grow,
+    /// drops none, so a screen cleared with its prompt on the top row keeps it
+    /// there. Fewer rows than needed are dropped when the rows nearest the
+    /// bottom are not blank; the cursor is then pulled onto the screen.
     ///
-    /// `saved_pin` was taken before this runs. A saved cursor on a dropped row
-    /// is then below every stored row, which keeps its screen position, so its
-    /// pin is cleared.
-    fn drop_blank_rows_below_cursor(&mut self, saved_pin: &mut Option<SavedCursorPin>) -> usize {
-        if self.kind == BufferType::Alternate {
+    /// A saved cursor on a dropped row is then below every stored row, which
+    /// keeps its screen position, so its pin is cleared.
+    fn drop_blank_rows_the_cursor_needs(
+        &mut self,
+        saved_pin: &mut Option<SavedCursorPin>,
+    ) -> usize {
+        let needed = self
+            .visible_window_start(0)
+            .saturating_sub(self.cursor.pos.y);
+        if needed == 0 {
             return 0;
         }
-        let dropped = self.reclaim_trailing_blank_padding();
+        let dropped = self.reclaim_trailing_blank_padding(needed);
         if let Some(SavedCursorPin::Cell { row, .. }) = *saved_pin
             && dropped > 0
             && self.row_index_of(row).is_none()

@@ -10,7 +10,8 @@
 //! row got that way (never written, erased by ED or EL, or written with default
 //! spaces). A row with a coloured background, a hyperlink or any other
 //! attribute is not blank, and neither is a row an image placement covers.
-//! The cursor's row is never dropped.
+//! The cursor's row is never dropped. A resize drops only as many of these rows
+//! as it needs, so the tests shrink the screen far enough to need all of them.
 
 use std::sync::Arc;
 
@@ -72,7 +73,11 @@ fn clear_then_a_height_shrink_keeps_the_prompt_on_the_top_screen_row() {
 
     let _ = buf.set_size(10, 4, 0);
 
-    assert_eq!(buf.rows().len(), 1, "the cleared rows are dropped");
+    assert_eq!(
+        buf.rows().len(),
+        4,
+        "two cleared rows go, as the shrink needs"
+    );
     assert_eq!(
         buf.visible_window_start(0),
         0,
@@ -89,14 +94,16 @@ fn clear_then_a_height_shrink_keeps_the_prompt_on_the_top_screen_row() {
 }
 
 #[test]
-fn clear_then_a_narrowing_keeps_the_prompt_on_the_top_screen_row() {
+fn clear_then_a_narrowing_keeps_the_cursor_on_the_screen() {
     let mut buf = cleared_screen();
     buf.insert_text(&text("prompt"));
 
     let _ = buf.set_size(4, 6, 0);
 
-    assert_eq!(buf.rows().len(), 2, "the prompt wraps onto two rows");
-    assert_eq!(buf.visible_window_start(0), 0);
+    // The prompt's own line wraps and the cursor moves down with it, so no
+    // room is needed and none is made: the first piece goes to scrollback.
+    assert_eq!(buf.rows().len(), 7, "the prompt wraps onto two rows");
+    assert_eq!(buf.visible_window_start(0), 1);
     assert_eq!(row_text(&buf, 0), "prom");
     assert_eq!(row_text(&buf, 1), "pt");
     assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (2, 1));
@@ -121,7 +128,8 @@ fn rows_erased_by_el_or_holding_default_spaces_are_dropped() {
     buf.set_cursor_pos(Some(0), Some(0));
     assert_eq!(buf.rows().len(), 6);
 
-    let _ = buf.set_size(10, 5, 0);
+    // One row high needs all five rows below the cursor gone.
+    let _ = buf.set_size(10, 1, 0);
 
     assert_eq!(buf.rows().len(), 1, "only the cursor's row is left");
     assert_eq!(row_text(&buf, 0), "top");
@@ -142,7 +150,8 @@ fn a_coloured_blank_row_is_kept_and_stops_the_reclaim() {
     buf.set_format(FormatTag::default());
     buf.set_cursor_pos(Some(0), Some(0));
 
-    let _ = buf.set_size(10, 5, 0);
+    // Two rows high needs four rows gone; only rows 4 and 5 can go.
+    let _ = buf.set_size(10, 2, 0);
 
     assert_eq!(
         buf.rows().len(),
@@ -179,7 +188,8 @@ fn the_cursors_own_row_is_never_dropped_even_when_blank() {
     let mut buf = cleared_screen();
     buf.set_cursor_pos(Some(4), Some(2));
 
-    let _ = buf.set_size(10, 5, 0);
+    // One row high needs every row below the cursor gone.
+    let _ = buf.set_size(10, 1, 0);
 
     assert_eq!(buf.rows().len(), 3, "rows 0..=2; the cursor is on row 2");
     assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (4, 2));
@@ -195,11 +205,11 @@ fn a_blank_soft_wrap_continuation_below_the_cursor_is_dropped_cleanly() {
     buf.set_cursor_pos(Some(0), Some(5));
     buf.set_cursor_pos(Some(2), Some(0));
 
-    let _ = buf.set_size(10, 5, 0);
+    let _ = buf.set_size(10, 1, 0);
     assert_eq!(buf.rows().len(), 1);
 
     // The row above is now a whole logical line: widening leaves it as it was.
-    let _ = buf.set_size(12, 5, 0);
+    let _ = buf.set_size(12, 1, 0);
     assert_eq!(buf.rows().len(), 1);
     assert_eq!(row_text(&buf, 0), "0123456789");
 }
@@ -293,10 +303,10 @@ fn a_placement_row_stays_through_a_height_grow() {
     let mut buf = one_line_over_blank_padding();
     let id = place(&mut buf, 1, 3, 1);
 
-    // The grow branch of the height change reclaims the padding itself.
+    // A grow needs no room, so it drops no row at all.
     let _ = buf.resize_height(8, 0);
 
-    assert_eq!(buf.rows().len(), 4, "the rows down to the placement stay");
+    assert_eq!(buf.rows().len(), 6, "no row is dropped");
     assert!(has_placement(&buf, 1));
     assert!(buf.image_store.contains(id));
 }
@@ -308,7 +318,7 @@ fn a_placement_row_stays_through_a_height_grow_by_set_size() {
 
     let _ = buf.set_size(10, 8, 0);
 
-    assert_eq!(buf.rows().len(), 4);
+    assert_eq!(buf.rows().len(), 6);
     assert!(has_placement(&buf, 1));
     assert!(buf.image_store.contains(id));
 }
@@ -344,7 +354,8 @@ fn a_row_that_is_a_placement_origin_below_the_cursor_is_kept() {
     let mut buf = one_line_over_blank_padding();
     let id = place(&mut buf, 1, 3, 1);
 
-    let _ = buf.set_size(10, 5, 0);
+    // One row high needs every row below the cursor gone.
+    let _ = buf.set_size(10, 1, 0);
 
     assert_eq!(buf.rows().len(), 4, "rows 4 and 5 go, the origin row stays");
     assert!(has_placement(&buf, 1));
@@ -357,7 +368,7 @@ fn a_row_only_covered_by_a_placements_extent_is_kept() {
     // Origin on row 1, three rows tall: row 3 is covered but is not the origin.
     let _ = place(&mut buf, 1, 1, 3);
 
-    let _ = buf.set_size(10, 5, 0);
+    let _ = buf.set_size(10, 1, 0);
 
     assert_eq!(buf.rows().len(), 4, "the extent reaches row 3");
     assert!(has_placement(&buf, 1));
@@ -368,7 +379,7 @@ fn a_placement_row_below_the_cursor_survives_a_narrowing() {
     let mut buf = one_line_over_blank_padding();
     let id = place(&mut buf, 1, 3, 1);
 
-    let _ = buf.set_size(4, 6, 0);
+    let _ = buf.set_size(4, 1, 0);
 
     assert_eq!(buf.rows().len(), 4);
     assert!(has_placement(&buf, 1), "the remap carries it with its row");

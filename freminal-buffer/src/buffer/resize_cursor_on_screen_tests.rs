@@ -199,17 +199,34 @@ fn two_lines_and_blank_padding() -> Buffer {
 }
 
 #[test]
-fn height_shrink_with_only_blank_space_below_drops_it_and_keeps_the_top_on_screen() {
+fn height_shrink_with_blank_space_below_drops_only_the_rows_it_needs() {
     let mut buf = two_lines_and_blank_padding();
     let base = buf.row_base();
 
     let _ = buf.set_size(10, 3, 0);
 
-    assert_eq!(buf.rows().len(), 2, "the blank padding rows are dropped");
-    assert_eq!(buf.visible_window_start(0), 0, "no top line was pushed up");
-    assert_eq!(all_row_text(&buf), ["A", "B"]);
+    // Window start 3 against a cursor on row 1: two rows too many.
+    assert_eq!(buf.rows().len(), 4, "two blank rows go, not all four");
+    assert_eq!(
+        buf.visible_window_start(0),
+        1,
+        "the cursor's line is on top"
+    );
+    assert_eq!(all_row_text(&buf), ["A", "B", "", ""]);
     assert_eq!(cursor_xy(&buf), (1, 1), "the cursor keeps its line");
     assert_eq!(buf.row_base(), base, "nothing was evicted");
+}
+
+#[test]
+fn height_shrink_with_blank_space_below_keeps_the_top_on_screen_when_the_cursor_is_on_it() {
+    let mut buf = two_lines_and_blank_padding();
+    buf.set_cursor_pos(Some(1), Some(0));
+
+    let _ = buf.set_size(10, 3, 0);
+
+    assert_eq!(buf.rows().len(), 3, "three blank rows go");
+    assert_eq!(buf.visible_window_start(0), 0, "no top line was pushed up");
+    assert_eq!(all_row_text(&buf), ["A", "B", ""]);
     assert_eq!(
         buf.scrollback_extent()
             .map(|(oldest, first)| first == oldest),
@@ -219,14 +236,13 @@ fn height_shrink_with_only_blank_space_below_drops_it_and_keeps_the_top_on_scree
 }
 
 #[test]
-fn narrowing_with_only_blank_space_below_drops_it() {
+fn narrowing_with_blank_space_below_drops_nothing() {
     let mut buf = two_lines_and_blank_padding();
 
     let _ = buf.set_size(4, 6, 0);
 
-    assert_eq!(buf.rows().len(), 2, "the blank padding rows are dropped");
+    assert_eq!(buf.rows().len(), 6, "no room is needed, so none is made");
     assert_eq!(buf.visible_window_start(0), 0);
-    assert_eq!(all_row_text(&buf), ["A", "B"]);
     assert_eq!(cursor_xy(&buf), (1, 1));
 }
 
@@ -238,7 +254,8 @@ fn blank_rows_the_cursor_sits_on_are_kept() {
     buf.set_cursor_pos(Some(0), Some(5));
     buf.set_cursor_pos(Some(3), Some(3));
 
-    let _ = buf.set_size(10, 4, 0);
+    // One row high needs every row below the cursor gone.
+    let _ = buf.set_size(10, 1, 0);
 
     assert_eq!(
         buf.rows().len(),
@@ -336,17 +353,20 @@ fn a_prompt_mark_on_a_dropped_row_is_forgotten_not_reissued_after_a_narrowing() 
     let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
     line(&mut buf, "A");
     buf.set_cursor_pos(Some(0), Some(5));
-    // A mark on a never-written row below the cursor, which the resize drops.
-    buf.set_cursor_pos(Some(0), Some(3));
+    // A mark on the last row, below the cursor, which the resize drops.
     buf.mark_prompt_row();
     buf.set_cursor_pos(Some(0), Some(0));
     assert_eq!(buf.prompt_rows().len(), 1, "setup: the mark exists");
 
-    let _ = buf.set_size(4, 6, 0);
+    // The shrink needs two rows; the last two blank rows go.
+    let _ = buf.set_size(4, 4, 0);
+    assert_eq!(buf.rows().len(), 4);
     assert!(buf.prompt_rows().is_empty(), "the mark's row is gone");
 
     // Output that re-creates rows must not bring the mark back to life.
-    buf.set_cursor_pos(Some(0), Some(5));
+    buf.set_cursor_pos(Some(0), Some(3));
+    buf.handle_lf();
+    buf.handle_lf();
     assert_eq!(buf.rows().len(), 6);
     assert_eq!(buf.prompt_rows(), []);
 }
@@ -362,10 +382,11 @@ fn a_remap_says_a_dropped_row_is_gone_and_moves_the_rows_past_the_old_end() {
     // The old end was row 6; row 7 lay one row past it.
     let past_old_end = RowNumber::new(kept.get() + 7);
 
-    let _ = buf.set_size(4, 6, 0);
+    // Two rows high needs four rows gone: the last four blank rows.
+    let _ = buf.set_size(4, 2, 0);
     let remap = buf.take_reflow_remap().expect("the width changed");
 
-    assert_eq!(buf.rows().len(), 1, "only the cursor's row stays");
+    assert_eq!(buf.rows().len(), 2, "the cursor's row and one blank row");
     assert!(remap.map_start(kept).is_some(), "a kept row is translated");
     assert_eq!(remap.map_start(dropped), None, "a dropped row has no home");
     assert_eq!(

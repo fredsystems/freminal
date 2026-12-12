@@ -135,16 +135,20 @@ fn a_height_only_resize_forgets_primary_marks_on_rows_the_parked_screen_drops() 
     let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
     line(&mut buf, "A");
     buf.set_cursor_pos(Some(0), Some(5));
-    buf.set_cursor_pos(Some(0), Some(3));
     buf.mark_prompt_row();
     buf.set_cursor_pos(Some(0), Some(0));
-    assert_eq!(buf.prompt_rows(), [RowNumber::new(3)], "setup: the mark");
+    assert_eq!(buf.prompt_rows(), [RowNumber::new(5)], "setup: the mark");
 
+    // The parked screen needs two rows gone: rows 4 and 5.
     buf.switch_to_alternate();
     let _ = buf.set_size(10, 4, 0);
     buf.switch_to_primary();
+    assert_eq!(buf.rows().len(), 4, "setup: two rows dropped");
     // Re-create the rows under the numbers the dropped ones had.
     buf.set_cursor_pos(Some(0), Some(3));
+    buf.handle_lf();
+    buf.handle_lf();
+    assert_eq!(buf.rows().len(), 6);
 
     assert_eq!(buf.prompt_rows(), [], "the mark must not name the new row");
 }
@@ -153,7 +157,8 @@ fn a_height_only_resize_forgets_primary_marks_on_rows_the_parked_screen_drops() 
 
 /// A 10x4 buffer with 20 lines of history that keeps its scroll anchor, the
 /// cursor on the window's top row and `blank + 1` blank rows below the text
-/// (`blank` from the line deletion, one from the final line feed).
+/// (`blank` from the line deletion, one from the final line feed). A shrink by
+/// one row needs one of them gone.
 fn scrolled_buffer_with_blank_rows(blank: usize) -> Buffer {
     let mut buf = Buffer::new(10, 4).with_scrollback_limit(100);
     buf.preserve_scrollback_anchor = true;
@@ -171,7 +176,7 @@ fn scroll_offset_drops_by_the_number_of_rows_the_resize_dropped() {
 
     let offset = buf.set_size(10, 3, 5);
 
-    assert_eq!(offset, 2, "three rows fewer under the same content");
+    assert_eq!(offset, 4, "one row fewer under the same content");
 }
 
 #[test]
@@ -213,7 +218,8 @@ fn one_line_over_blank_rows() -> Buffer {
 fn a_height_only_resize_that_drops_rows_records_a_truncation() {
     let mut buf = one_line_over_blank_rows();
 
-    let _ = buf.set_size(10, 5, 0);
+    // One row high needs all five rows below the cursor gone.
+    let _ = buf.set_size(10, 1, 0);
     assert_eq!(buf.rows().len(), 1, "setup: five rows dropped");
     let remap = buf.take_reflow_remap().expect("rows were dropped");
 
@@ -256,17 +262,17 @@ fn six_lines_filling_the_screen() -> Buffer {
 }
 
 #[test]
-fn the_grow_branch_that_drops_rows_records_a_truncation_too() {
+fn the_grow_branch_drops_nothing_and_records_nothing() {
     let mut buf = one_line_over_blank_rows();
 
     let _ = buf.resize_height(8, 0);
 
-    let remap = buf.take_reflow_remap().expect("rows were dropped");
-    assert_eq!(remap.follow_cell(RowNumber::new(3), 0), MappedCell::Gone);
+    assert_eq!(buf.rows().len(), 6, "a grow needs no room");
+    assert!(buf.take_reflow_remap().is_none());
 }
 
 #[test]
-fn a_truncation_chains_ahead_of_a_narrowing_in_one_resize() {
+fn a_truncation_chains_after_a_narrowing_in_one_resize() {
     let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
     buf.insert_text(&text("AAAAAAAA"));
     buf.set_cursor_pos(Some(0), Some(1));
@@ -275,16 +281,23 @@ fn a_truncation_chains_ahead_of_a_narrowing_in_one_resize() {
     buf.set_cursor_pos(Some(8), Some(1));
     assert_eq!(buf.rows().len(), 6);
 
-    // Rows 2 to 5 are dropped, then each 8-column line wraps into two rows.
-    let _ = buf.set_size(4, 6, 0);
-    assert_eq!(buf.rows().len(), 4);
+    // Each 8-column line wraps into two rows, so eight rows and a window of
+    // three: the cursor is two rows above it, and two blank rows go.
+    let _ = buf.set_size(4, 3, 0);
+    assert_eq!(buf.rows().len(), 6);
     let remap = buf.take_reflow_remap().expect("a resize");
 
     // Old row 1 (`BBBBBBBB`) is now rows 2 and 3.
     let moved = remap.map_start(RowNumber::new(1)).expect("a kept row");
     assert_eq!(buf.row_index_of(moved), Some(2));
-    assert_eq!(remap.map_start(RowNumber::new(3)), None, "a dropped row");
-    assert_eq!(remap.follow_cell(RowNumber::new(3), 0), MappedCell::Gone);
+    // Old rows 4 and 5, the last two blank ones, were dropped; row 3 stays.
+    for gone in [4, 5] {
+        let row = RowNumber::new(gone);
+        assert_eq!(remap.map_start(row), None, "old row {gone}");
+        assert_eq!(remap.follow_cell(row, 0), MappedCell::Gone);
+    }
+    let kept = remap.map_start(RowNumber::new(3)).expect("a kept row");
+    assert_eq!(buf.row_index_of(kept), Some(5));
     // A row one past the old end stays one past the new end.
     let past = remap.follow_cell(RowNumber::new(7), 1);
     assert_eq!(
@@ -298,7 +311,7 @@ fn rows_dropped_from_the_parked_primary_screen_are_recorded_too() {
     let mut buf = one_line_over_blank_rows();
     buf.switch_to_alternate();
 
-    let _ = buf.set_size(10, 5, 0);
+    let _ = buf.set_size(10, 1, 0);
     let remap = buf
         .take_reflow_remap()
         .expect("the parked screen dropped rows");

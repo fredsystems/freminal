@@ -101,6 +101,8 @@ mod resize_blank_row_tests;
 #[cfg(test)]
 mod resize_cursor_on_screen_tests;
 #[cfg(test)]
+mod resize_drop_cap_tests;
+#[cfg(test)]
 mod resize_reclaim_tests;
 #[cfg(test)]
 mod row_number_tests;

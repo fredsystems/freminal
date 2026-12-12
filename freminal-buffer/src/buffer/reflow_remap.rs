@@ -16,9 +16,10 @@
 //! A resize that only drops blank rows from the bottom of the primary screen
 //! renumbers nothing, but it does re-issue the dropped rows' numbers to the
 //! next rows written. It is recorded as a *cut* stage: rows kept map to
-//! themselves, dropped rows are gone, and a row past the old end keeps its
-//! distance from the new end. A cut is a single record, however many rows are
-//! kept.
+//! themselves, dropped rows are gone (an anchor on one is dropped, except the
+//! end of a region, which is clamped to the last kept row), and a row past the
+//! old end keeps its distance from the new end. A cut is a single record,
+//! however many rows are kept.
 //!
 //! The reflow stage is built from the bookkeeping reflow already does (which
 //! logical line each old row belonged to, its flat cell offset within that
@@ -180,6 +181,21 @@ impl CutStage {
             .map(|_| row)
     }
 
+    /// Where the end of a region that ended on `row` ends now: a kept row
+    /// stays, and a dropped one ends on the last kept row, the last row of the
+    /// region that still exists. `None` when nothing was kept, and for a row
+    /// that is not one of the stage's.
+    fn map_end_row(&self, row: RowNumber) -> Option<RowNumber> {
+        let index = self.old_index(row)?;
+        if index < self.kept {
+            Some(row)
+        } else if index < self.kept.saturating_add(self.dropped) {
+            self.base.saturating_add(self.kept.checked_sub(1)?).into()
+        } else {
+            None
+        }
+    }
+
     /// Kept rows map to themselves; dropped rows are gone; a row past the old
     /// end keeps its distance from the end, which moved up by `dropped`.
     fn follow_cell(&self, row: RowNumber, x: usize) -> MappedCell {
@@ -219,7 +235,7 @@ impl RemapStage {
     fn map_end(&self, row: RowNumber) -> Option<RowNumber> {
         match self {
             Self::Reflow(stage) => stage.map_end(row),
-            Self::Cut(stage) => stage.map_row(row),
+            Self::Cut(stage) => stage.map_end_row(row),
         }
     }
 
@@ -327,6 +343,11 @@ impl ReflowRemap {
 
     /// Translate an "end" row reference (anchored to the last cell of the old
     /// row). See [`Self::map_start`].
+    ///
+    /// The end of an inclusive region that fell on a row dropped from the
+    /// bottom of the screen ends on the last row that was kept instead (`None`
+    /// if none was), as the region reached as far as the screen did. Every
+    /// other mapping treats a dropped row as gone.
     #[must_use]
     pub fn map_end(&self, row: RowNumber) -> Option<RowNumber> {
         self.fold(row, RemapStage::map_end)
@@ -765,7 +786,6 @@ mod tests {
         for dropped in [105, 106, 107] {
             let row = RowNumber::new(dropped);
             assert_eq!(remap.map_start(row), None);
-            assert_eq!(remap.map_end(row), None);
             assert_eq!(remap.map_cell(row, 0), None);
             assert_eq!(remap.follow_cell(row, 0), MappedCell::Gone);
         }
@@ -792,6 +812,44 @@ mod tests {
         assert_eq!(
             cut().follow_cell(alternate, 1),
             MappedCell::At(alternate, 1)
+        );
+    }
+
+    #[test]
+    fn a_cut_clamps_an_end_anchor_on_a_dropped_row_to_the_last_kept_row() {
+        let remap = cut();
+        for dropped in [105, 106, 107] {
+            assert_eq!(
+                remap.map_end(RowNumber::new(dropped)),
+                Some(RowNumber::new(104)),
+                "row {dropped}"
+            );
+        }
+        // Past the old end or before the first row it is no row of the stage.
+        assert_eq!(remap.map_end(RowNumber::new(108)), None);
+        assert_eq!(remap.map_end(RowNumber::new(99)), None);
+    }
+
+    #[test]
+    fn a_cut_that_kept_nothing_has_no_row_to_clamp_an_end_anchor_to() {
+        let remap = ReflowRemap::cut(RowNumber::new(100), 0, 3);
+        assert_eq!(remap.map_end(RowNumber::new(101)), None);
+        assert_eq!(remap.map_start(RowNumber::new(101)), None);
+    }
+
+    #[test]
+    fn a_clamped_end_anchor_follows_a_later_reflow() {
+        // Rows 100..103 were kept and 103..105 dropped; a reflow follows. A
+        // block ending on a dropped row ends on the last kept row (102), which
+        // the reflow stage then moves.
+        let mut remap = ReflowRemap::cut(RowNumber::new(100), 3, 2);
+        let after_cut = remap.map_end(RowNumber::new(104));
+        assert_eq!(after_cut, Some(RowNumber::new(102)));
+        remap.chain(stage());
+        assert_eq!(
+            remap.map_end(RowNumber::new(104)),
+            Some(RowNumber::new(203)),
+            "row 102 is its own line, which lands on new row 3"
         );
     }
 

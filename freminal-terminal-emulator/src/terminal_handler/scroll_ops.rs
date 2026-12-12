@@ -261,10 +261,11 @@ impl TerminalHandler {
     /// clamp its own offset the next time it sends a snapshot request.
     ///
     /// The underlying `Buffer::set_size` call triggers `reflow_to_width` when
-    /// the column count changes, and drops the blank rows below the cursor of
-    /// the primary screen. Either leaves a row translation behind (a
-    /// height-only resize that drops no row leaves none), which goes into the
-    /// reflow log so a consumer holding row anchors can follow them.
+    /// the column count changes, and drops as many blank rows below the cursor
+    /// of the primary screen as it needs to keep the cursor on screen. Either
+    /// leaves a row translation behind (a resize that reflows nothing and
+    /// drops no row leaves none), which goes into the reflow log so a consumer
+    /// holding row anchors can follow them.
     pub fn handle_resize(
         &mut self,
         width: usize,

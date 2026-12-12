@@ -2812,8 +2812,51 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `168.C
 
 ### 168.5 — Capped drop, saved cursor, parked block ends (168.C5–C7)
 
-Blocked on the maintainer's 168.C5 decision. All three fixes touch the resize path and
-share one gate.
+All three fixes touch the resize path and share one gate.
+
+**Maintainer ruling on 168.C5 (2026-12-12): option (a).** A resize drops only as many
+blank rows below the cursor as it needs to keep the cursor on screen. A width-only grow, or
+any resize that does not need room, drops none; after `clear` the prompt stays at the top.
+Which rows are eligible is unchanged: blank by content (168.C2), never a row carrying a
+placement (168.C4). The exact rule is the maintainer's wording: it differs from Ghostty's
+literal rule, which trims up to the full height reduction.
+
+- **Consequence for the order:** the rows a narrowing adds are only known after the reflow.
+  So the drop moves to after the reflow and the height change, its size being how far the
+  cursor's row sits above the window. The rows it pops are recorded by the 168.4 cut stage,
+  chained after the reflow stage.
+- **Tests first:**
+  - `clear` then widen: nothing dropped, the prompt stays on the top row.
+  - `clear` then shrink by N: exactly the rows needed are dropped.
+  - A narrowing that pushes the cursor up drops just enough.
+  - DECSC restore across a drop (168.C6).
+  - A finished command block's end row with the alternate screen up (168.C7).
+- **Gate (passed, combined with 168.6):** quiet slot 9 (AC, power-saver profile), base
+  `7973ca9b`. No row over 5% on both passes. Rows over 5% on the second pass only:
+  `command_blocks` clean/500 +0.3/+9.3% and /10000 +1.8/+8.1%,
+  `snapshot_10k_scrollback_dirty` +2.0/+5.1%, reflow compressed/widen +0.6/+5.6%. Several
+  rows were faster (`emoji_zwj_flags` −6.4/−5.8% on both passes).
+- **Done (2026-12-12).**
+  - **Order in `set_size`:** pin the saved cursor, reflow, change the height, update the
+    scalars, clamp. Then drop min(rows the cursor sits above the window, eligible trailing
+    rows) in `drop_blank_rows_the_cursor_needs`, reduce the scroll offset by that many,
+    decompress the window, and pull up any shortfall. The pending remap is the reflow stage
+    then the cut stage.
+  - **Height grow:** it never needs room, so its reclaim was removed. The Task 113, 120 and
+    159 tests pass unchanged.
+  - **168.C6:** a pin on a dropped row keeps its screen y. With the capped drop that is a
+    blank row below the prompt, never history.
+  - **168.C7:** `CutStage`'s end mapping clamps a dropped row to the last kept row (the
+    only production use of `map_end` is a block's `end_row`). On the parked path the remap
+    alone handles marks, so its `prune_marks_from` call was removed.
+  - **Tests:** `resize_drop_cap_tests.rs`, where 10 tests failed before, including the
+    parked width-change-plus-drop end clamp. The 168-era tests that assumed every blank row
+    was dropped were revised. Two pre-168 tests that exercised the removed grow reclaim now
+    reach the same state through a shrink that needs room: `row_number_tests`
+    `growing_the_height_*` → `shrinking_the_height_*`, and the `saved_cursor_resize_tests`
+    below-every-row case.
+  - **Verification:** `cargo xtask test` 13259/13259 (vttest goldens unchanged); clippy,
+    fmt, machete, check-docs, check-windows and fuzz-replay clean.
 
 ### Task 168 cleanup entries
 
@@ -2936,3 +2979,18 @@ share one gate.
   - **Verification:** a test with the alternate screen up and a finished block ending on a
     dropped row.
   - **Scheduling:** 168.5, with 168.C5 (same gate).
+- **168.C8 — on the parked screen a block's command or output start on a dropped row is
+  cleared; on the live screen it is clamped.**
+  - **Surface:** `record_reflow_remap` maps `command_start_row` and `output_start_row`
+    with `map_start`, which is strict on a cut (a dropped row gives `None`). On the live
+    screen `prune_marks_from` clamps them to the last surviving row.
+  - **Impact:** small. A block whose command or output start sits on a blank row below the
+    cursor, while the alternate screen is up and a resize drops that row, loses that field.
+    This needs an application that moved the cursor up past its own block's start on the
+    primary screen. Found in the 168.5 C7 round.
+  - **Approach:** a clamping start mapping for the cut stage only, used for the two optional
+    start fields in `record_reflow_remap`, so `map_start` stays strict for prompt rows and
+    for the GUI and PTY consumers.
+  - **Verification:** a parked-screen test for each field, with and without a width change.
+  - **Scheduling:** 168.6 of this task, after the 168.5 gate. It is on the resize path
+    (O(blocks)), so it shares the next gate.

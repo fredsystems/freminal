@@ -441,8 +441,8 @@ mod tests {
     }
 
     /// A pane whose screen was cleared and shows a prompt on its top row, with
-    /// blank rows under it. Returns it with the prompt's row and the blank row
-    /// three below it.
+    /// blank rows under it. Returns it with the prompt's row and the last row
+    /// of the screen, nine below it (a blank one, which a shrink drops first).
     fn world_with_a_prompt_over_blank_rows() -> (World, RowNumber, RowNumber) {
         let mut world = World::new(40);
         world.emu.handle_incoming_data(b"\x1b[2J\x1b[Hprompt");
@@ -456,7 +456,7 @@ mod tests {
                     == "prompt"
             })
             .expect("the prompt is on a row");
-        (world, prompt, prompt.saturating_add(3))
+        (world, prompt, prompt.saturating_add(9))
     }
 
     #[test]
