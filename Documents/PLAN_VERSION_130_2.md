@@ -4630,20 +4630,180 @@ of Task 165 (R10): the `terminal_state` harness change of 165.5h found it within
   when the terminal is narrowed.
 - Reproducer: 24 bytes, minimised by libFuzzer; the hex is in 165.C3.
 
-**Decided at activation.** The height-change resize paths already move the cursor back into
-the visible screen after reflow; the width-change path does the same, keeping the cursor on
-its logical line (`freminal-row-addressing`: logical `RowNumber` versus screen position,
-`ReflowRemap`). No new terminal semantics are introduced.
+**Decided at activation (superseded 2026-12-11, see below).** The height-change resize
+paths already move the cursor back into the visible screen after reflow; the width-change
+path does the same, keeping the cursor on its logical line (`freminal-row-addressing`:
+logical `RowNumber` versus screen position, `ReflowRemap`). No new terminal semantics are
+introduced.
+
+**Premise refuted (2026-12-11, task lead).** No height path clamps the cursor into the visible
+screen, so there is nothing to mirror:
+
+- `Buffer::set_size` calls only `clamp_cursor_after_resize` (`resize_and_alt.rs:1047`), which
+  keeps `cursor.pos.y < rows.len()`; it never looks at `visible_window_start`.
+- The primary height-shrink branch (`resize_and_alt.rs:937-950`) leaves the cursor's row
+  index unchanged on purpose. Every row stays, the window is bottom-anchored, and the rows
+  that fall off the top become scrollback.
+- `TerminalHandler::handle_resize` (`scroll_ops.rs:266`) only calls `set_size` and records
+  the remap; it adds no clamp.
+- A throwaway probe (removed) confirmed both paths:
+  - a 6→3-row height shrink with the cursor on screen row 0 left the cursor at absolute
+    row 0 with the window starting at row 3;
+  - an 8→4-column narrowing with the cursor on row 0 and two full lines below left it at
+    row 0 with the window starting at row 2;
+  - in both cases `cursor_screen_pos` saturates to y=0 and hides the problem.
+
+**Task widened.** The defect is the same in the height path: a height shrink with the cursor
+near the top and content below it also leaves the cursor in scrollback. Task 168 covers
+both paths. The behaviour is a terminal-semantics choice and waits for the maintainer
+(below).
+
+**Semantics survey (2026-12-11, read-only).** Every case has the primary screen, the cursor
+near the top, and content below it. All projects are described, not copied (kitty is
+GPLv3; the clean-room rule applies to all of them).
+
+- **xterm** (`screen.c`, `ScreenResize`, the `GravityIsSouthWest` / `delta_rows < 0`
+  branch).
+  - (a) Height shrink: the rows below the cursor are dropped first, whatever they hold;
+    `Reallocate` truncates the bottom. Top rows are pushed into the saved lines only when
+    the cursor would otherwise fall off the screen (`amount < 0`), and then only enough to
+    put it on the bottom row. The cursor keeps its line. Content below it is lost.
+  - (b) xterm does not reflow; a width change clips or pads columns and clamps the cursor
+    column.
+- **VTE** (`src/vte.cc`, `Terminal::screen_set_size`; design notes in `doc/rewrap.txt`).
+  - The same rule serves (a) and (b): rewrap first, then, if the content no longer fits,
+    drop rows from the bottom (any content, comment "as XTerm does", bug 708213). It drops
+    the fewest of three amounts: the overflow; the rows below the cursor's paragraph; and
+    how far the cursor's paragraph would otherwise move up.
+  - The cursor keeps its (rewrapped) line and its screen row where possible. Content below
+    the cursor's paragraph is lost.
+- **Alacritty** (`alacritty_terminal/src/grid/resize.rs`).
+  - (a) `shrink_lines` scrolls the top rows into history only as far as the cursor needs
+    to stay visible (`required_scrolling`), then drops the remaining bottom rows (any
+    content) with `rotate` + `shrink_visible_lines`. The cursor keeps its line. Content
+    below it is lost.
+  - (b) `shrink_columns` keeps every row. The extra wrapped rows push older rows up into
+    history, the bottom stays anchored, and the cursor's screen row is decremented for each
+    new row at or below it, clamped at row 0 (`max(... - 1, Line(0))`). If its line goes
+    into history, the cursor stays on screen row 0, on a different line. Nothing is lost.
+- **kitty** (`kitty/screen.c`, `screen_resize` and `rewrap`; `kitty/resize.c`,
+  `resize_screen_buffers`, `exclude_empty_lines_at_bottom`, `linebuf_next_dest_line`,
+  `move_placed_cursors_up`).
+  - The same rewrap serves (a) and (b). Empty lines at the bottom of the screen are left out
+    first; only blank lines are dropped. History and the remaining lines are then written
+    top-down into the new screen. When it fills, the top line goes into history and every
+    cursor already placed moves up one row, stopping at row 0.
+  - `screen_resize` then clamps the cursor to the new size. If the cursor was below all
+    content, it goes to the first line after the content.
+  - Content below the cursor is kept. If the cursor's line is pushed into history, the
+    cursor sits on row 0 at its old column, on a different line.
+- **WezTerm** (`term/src/screen.rs`, `Screen::resize` and `rewrap_lines`;
+  `term/src/terminalstate/mod.rs`, `TerminalState::resize` and `set_cursor_pos`).
+  - The same code serves (a) and (b). First it pops whitespace-only lines from the bottom
+    of the buffer down to the cursor row; blank lines only. It then rewraps (width change,
+    primary only), keeps every remaining line with the bottom anchored, and computes the
+    cursor's visible row as its physical row minus (lines − rows). The result can be
+    negative.
+  - `set_cursor_pos` then clamps it into `0..rows`, so a cursor whose line went into
+    scrollback lands on row 0 at its old column. Nothing non-blank is lost. The ConPTY mode
+    (`resize_preserves_scrollback`) pads instead.
+- **Ghostty** (`src/terminal/PageList.zig`, `resize`, `resizeWithoutReflow`, `resizeCols`,
+  `trimTrailingBlankRows`; `src/terminal/Screen.zig`, `resize` and `cursorReload`).
+  - (a) It trims trailing rows that have no text, but never the row the cursor (a tracked
+    pin) is on or anything above it; the comment cites macOS Terminal.app. The rest of the
+    shrink turns top rows into history. Non-blank rows below the cursor are kept.
+  - (b) It reflows every row with the bottom anchored, and the preserved-cursor step grows
+    the screen so the cursor keeps the same number of rows beneath it (pushing top rows into
+    history). A row shrink runs first.
+  - Both: if the cursor's pin ends up outside the active area, `cursorReload` moves the
+    cursor to the top-left (0, 0). Nothing non-blank is lost.
+
+In short there are two families:
+
+- **A, drop below the cursor** (xterm, VTE, Alacritty height): the cursor keeps its line and
+  screen row; the content below the cursor is lost (any content, not only blank lines).
+- **B, keep the content, pin the cursor to the top row** (kitty, WezTerm, Ghostty,
+  Alacritty width): trailing blank lines are dropped first (kitty, WezTerm, Ghostty); every
+  non-blank line is kept; if the cursor's line still leaves the screen, the cursor stays on
+  screen row 0, on a different line (kitty and WezTerm keep the column; Ghostty goes to
+  column 0).
+
+Every reflowing peer except VTE is in family B for a width change.
+
+**Proposal (for the maintainer's decision).** Use one rule for both paths, run in `set_size`
+after the reflow and the height change and before `clamp_cursor_after_resize`, on the
+primary screen only:
+
+1. Reclaim the pristine blank padding rows below the cursor. This is the existing
+   `reclaim_trailing_blank_padding` (`ScrollFill` rows with no cells, never the cursor's
+   row, with its `prune_marks_from`). It means a shell prompt with blank screen below it
+   never leaves the screen. (Correction from the final review: only WezTerm drops every
+   blank row below the cursor on any resize. kitty keeps the screen top-anchored, and
+   Ghostty trims only as many blank rows as a row shrink needs; see 168.C5.)
+2. If the cursor's row is still above `visible_window_start(0)`, move the cursor to the
+   window's top row and keep its column (clamped). This is family B as kitty and WezTerm do
+   it. The saved cursor keeps its own existing pin/settle path.
+
+- **Trade-off.** No content is lost; family A's dropping of output below the cursor is
+  avoided. The cost is that in the rare case where the cursor's own line goes into
+  scrollback, the cursor leaves its logical line and the next output overwrites the top
+  visible row. Family A keeps the cursor on its line, but loses everything below it on
+  every such resize.
+- **Visible change in the common case.** Step 1 applies to height shrinks too. A shrink with
+  blank screen below the cursor now drops those blank rows instead of pushing top rows into
+  scrollback. This matches Ghostty, kitty and WezTerm.
+- **Size.** About 20–40 production lines in `resize_and_alt.rs`: one helper called from
+  `set_size`. There is no new type or field. The parked-primary resize runs through
+  `set_size` on its temporary buffer, so `reflow_anchor` follows the same rule.
+  `reflow_to_width` has no production caller outside `set_size`. Tests: narrowing and
+  height shrink, each with blank padding below the cursor and with content below it; the
+  write-lands-on-screen check; and the reproducer. The resize benchmarks are touched (the
+  helper runs on every resize), so the quiet-slot gate applies.
+
+**Maintainer ruling (2026-12-11): family B, the proposal above.** On the primary screen, in
+`set_size` after the reflow and the height change:
+
+1. drop the never-written blank rows below the cursor with
+   `reclaim_trailing_blank_padding`;
+2. if the cursor is still in scrollback, move it to the top screen row and keep its column
+   (as kitty and WezTerm do).
+
+This rule supersedes "the same clamp the height-change paths use" in 168.1, and 168.1's
+scope includes the height path.
 
 ### 168.1 — Failing test and fix
+
+**Unblocked by the ruling above.** Tests come first, for both paths: a height shrink and a
+narrowing reflow with the cursor near the top; the common case of blank space below the
+cursor, which now drops the blanks instead of pushing top lines into scrollback; and no
+regression on the alternate screen. The reproducer may not reproduce on this branch until
+Task 165's harness lands, so the unit tests are the reliable failing tests.
+
+- **Done (2026-12-12).** Both steps of the ruling, plus 168.C1 and the 168.2 first-pass
+  fixes (R1–R3, R5, R6).
+  - **Deviation:** the reclaim runs at the start of `set_size`, after the saved cursor is
+    pinned. It drops the same rows as running it after the reflow, and keeps the popped
+    rows out of the reflow's row translation.
+  - **Tests and fuzz:** new tests in `resize_cursor_on_screen_tests.rs` and
+    `resize_reclaim_tests.rs`; reproducer
+    `fuzz/regressions/terminal_state/reflow-narrow-cursor-left-in-scrollback`. A 180 s
+    `terminal_state` run found nothing.
+  - **Gate:** quiet slot 6 (AC, power-saver profile), base `e0115156`.
+    - `buffer_resize`, 7 rows: −4.5% to +1.3%.
+    - `reflow_full_depth`, 9 rows: −2.9% to +3.3%.
+    - `clean_pending_reflow` and `hidden_sizing`: flat.
+    - Eviction guards: no change reproduced (prompts +1.1/+5.7%, scaling 10k −0.5/+6.7%,
+      single pass).
+    - Passed.
 
 - **Scope:** `freminal-buffer/src/buffer/` (the reflow and resize modules that own
   `reflow_to_width` and the cursor clamp), their tests, and
   `fuzz/regressions/terminal_state/` (the reproducer).
 - **What:** a unit test in `freminal-buffer` that narrows a buffer with the cursor near the
   top of the primary screen and asserts that the cursor's row is inside the visible screen
-  and that the next write lands there. It must fail on the current code. Then the fix, the
-  same clamp the height-change paths use, applied after the width reflow.
+  and that the next write lands there. It must fail on the current code. Then the fix,
+  the rule in the maintainer ruling above (this replaces the original "same clamp the
+  height-change paths use", which did not exist).
 - **Tests:** the new unit test; the reproducer under `fuzz/regressions/terminal_state/`;
   `nix develop .#fuzz --command cargo xtask fuzz-replay`; a sandboxed 120–300 s
   `terminal_state` run; the existing reflow and resize tests (Tasks 113, 120 and 159) stay
@@ -4651,9 +4811,348 @@ its logical line (`freminal-row-addressing`: logical `RowNumber` versus screen p
 - **Gate:** the resize and reflow benchmarks named in `freminal-bench-table`, in a quiet
   slot, if the fix touches them.
 
+### 168.3 — Blank by content; placements are never blank (168.C2, 168.C4)
+
+**Maintainer rulings (2026-12-12).**
+
+- **168.C2, yes.** A row counts as blank by its content: every cell is a default blank,
+  however the row got that way (never written, erased by ED or EL, or written with default
+  spaces).
+- **168.C4, yes.** A row that carries an image placement is never blank.
+
+**Peer check (read-only, described, not copied).**
+
+- **kitty** (`kitty/resize.c`, `exclude_empty_lines_at_bottom`): a line is empty when no
+  cell holds a character. Attributes are ignored, so a background-coloured row with no text
+  is empty. Cell images are removed on every resize (`grman_remove_all_cell_images` in
+  `screen_resize`).
+- **WezTerm** (`wezterm-surface/src/line/line.rs`, `Line::is_whitespace`): every visible
+  cell's text is a space. Attributes are ignored.
+- **Ghostty** (`PageList.zig`, `trimTrailingBlankRows`): a row with no text is blank even if
+  styled. A row holding a tracked pin is never trimmed, and Ghostty's own pins include
+  image placements, so a row carrying a placement stays (as 168.C4 rules).
+
+All three treat "blank" as content, whatever the row's history, which confirms 168.C2's
+direction. The ruling is stricter on styling: a row of background-coloured (BCE) blanks
+is not blank in freminal, while all three peers would drop it. That is a deliberate
+narrowing (no coloured fill is lost), recorded rather than changed.
+
+- **Scope:** `freminal-buffer/src/buffer/` (the reclaim predicate in `resize_and_alt.rs`,
+  the placement query it needs, the tests).
+- **What:** widen the reclaim predicate from "pristine `ScrollFill` with no cells" to
+  "every cell is a default blank". Stop at any row a placement covers. Re-check 168.C1's
+  `drop_placements_from_origin` against the new predicate.
+- **Tests:** `clear` (ED 2), then a shrink, keeps the prompt on screen; an EL-erased row and
+  a row of default spaces are dropped; a BCE-coloured blank row is kept; a row under a
+  placement (origin or covered extent) is kept; the cursor's row is never dropped.
+- **Gate:** the resize benchmarks (the predicate runs on every resize).
+- **Gate (passed):** quiet slot 7 (AC, power-saver profile), base `9d881e6d`.
+  - 29 rows, all within ±3.7%, except `buffer_resize/shrink_height/20` at +2.6/−9.8%
+    (a single-pass improvement).
+  - `clean_pending_reflow`: +0.4/+1.0%.
+- **Done (2026-12-12).**
+  - `row_is_blank_by_content`: every stored cell is a space with a visually default
+    format; a row compressed into a block is never read.
+  - `Buffer::last_row_touched_by_a_placement`: returns at once when there is no placement.
+  - Dropping a soft-wrap continuation row needs nothing else: the wrap is recorded on the
+    continuation row.
+  - 168.C1's `drop_placements_from_origin` became unreachable (no popped row can carry a
+    placement) and was removed. Its tests now check that the placement's row survives.
+  - Eight new tests failed before the fix. The BCE-row and hyperlink-row guards pass both
+    ways.
+  - `cargo xtask test` 13230/13230 with the vttest goldens unchanged; clippy, fmt, machete,
+    check-windows and fuzz-replay clean.
+
+### 168.4 — GUI anchors through a reclaim (168.C3)
+
+**Audit (2026-12-12, read-only).**
+
+- **Anchors:** the GUI holds selection endpoints, the last click, the context-menu cell and
+  a copy's held selection. `follow_reflow` translates them only through the `ReflowLog`.
+  `SelectionState::reconcile` deliberately accepts an anchor past the end; the last click
+  and the context-menu cell are not reconciled at all. No snapshot field records a previous
+  next-row number.
+- **Option B is unsound:** "the GUI drops anchors when the next row number moves backwards"
+  misses a pop followed by new rows between two frames. It also needs new per-pane state,
+  and cannot fix an in-flight `ExtractSelection` on the PTY thread.
+- **Option A, the buffer records a truncating remap when the reclaim pops rows:** this goes
+  through the existing generation-stamped log, so hidden panes, `Gap` handling and in-flight
+  copies are all covered. `ReflowRemap::single` can express it with synthetic metadata:
+  popped rows get no new line and come out `Gone`, and rows past the old end shift down.
+  That costs O(retained rows) per popping resize; a cut-only stage would be O(1) but is a
+  new stage variant.
+  - Each popping resize also bumps the reflow generation: one `ReflowApplied` message, the
+    open search is invalidated, and the selection auto-clear is exempt for one frame.
+  - A selection with an endpoint on a popped row is cleared, and a copy of it in flight
+    returns an empty string.
+  - Docs and the `height_only_resize_records_nothing` test, which say reflows are width-only,
+    need updating.
+- **Plan:** option A, recorded only when rows are popped. Prefer the O(1) cut stage if it is
+  small and clear (R8), otherwise `single` with synthetic metadata. It runs on the resize
+  path, so the resize benchmarks gate it. Starts after 168.3 is committed.
+- **Gate (passed):** quiet slot 8 (AC, power-saver profile), base `7e5e7a5a`.
+  - `buffer_resize`, `reflow_full_depth`, LF eviction, `clean_pending_reflow` and
+    `hidden_sizing`: all within ±3.2%.
+  - `build_snapshot`: mixed signs, none over 5% on both passes.
+- **Done (2026-12-12).**
+  - **Cut stage:** an O(1) `CutStage { base, kept, dropped }` inside a `RemapStage` enum,
+    built by `ReflowRemap::cut` (about 100 lines in `reflow_remap.rs`). Kept rows map to
+    themselves, dropped rows are gone, and rows past the old end move up.
+  - **Live screen:** `reclaim_trailing_blank_padding` chains the cut ahead of any reflow
+    and only when it pops rows. The buffer's own marks still go through `prune_marks_from`,
+    which clamps a surviving block's later boundary rather than clearing it.
+  - **Parked primary:** the cut travels with the parked primary's remap.
+  - **Tests:** buffer, emulator, GUI and in-flight-copy tests failed before the fix.
+    `height_only_resize_records_nothing` is unchanged.
+  - **Verification:** `cargo xtask test` 13243/13243 (vttest goldens unchanged); clippy,
+    fmt and check-docs clean.
+
 ### 168.2 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `168.CN` entry.
+
+- **First pass (2026-12-11), over the uncommitted 168.1 diff:**
+  - **R1, blocking:** a shrink after the reclaim exposed compressed rows in the window. Fixed:
+    the window is decompressed before the cursor is pulled.
+  - **R2:** DECSC was pinned after the reclaim. Fixed: it is pinned first, and a pin on a
+    dropped row keeps its screen position.
+  - **R3:** marks on rows the parked primary dropped were left behind. Fixed:
+    `prune_marks_from` now takes the store's base.
+  - **R5:** the scrolled-back view jumped by the dropped rows. Fixed: the offset follows the
+    content.
+  - **R6:** tests tightened.
+  - **R4:** became 168.C4.
+  - **R7:** no change; 168.C2 and 168.C3 are accurate.
+- **Final pass (2026-12-12), over the whole branch (`6485630c..f20a9300`):** no defect in
+  the cut stage. The nextest run of the buffer and emulator crates passed (6352/6352), and
+  clippy was clean.
+  - **R1:** became 168.C5 (maintainer decision).
+  - **R2:** became 168.C6.
+  - **R3:** became 168.C7.
+  - **R4, stale docs:** fixed.
+  - **R5, overclaiming placement doc:** fixed.
+  - **R6:** the second cut a grow-branch reclaim can record is now documented.
+  - **R7, plan text:** fixed here.
+  - **R8, wrapping:** fixed.
+
+### 168.5 — Capped drop, saved cursor, parked block ends (168.C5–C7)
+
+All three fixes touch the resize path and share one gate.
+
+**Maintainer ruling on 168.C5 (2026-12-12): option (a).** A resize drops only as many
+blank rows below the cursor as it needs to keep the cursor on screen. A width-only grow, or
+any resize that does not need room, drops none; after `clear` the prompt stays at the top.
+Which rows are eligible is unchanged: blank by content (168.C2), never a row carrying a
+placement (168.C4). The exact rule is the maintainer's wording: it differs from Ghostty's
+literal rule, which trims up to the full height reduction.
+
+- **Consequence for the order:** the rows a narrowing adds are only known after the reflow.
+  So the drop moves to after the reflow and the height change, its size being how far the
+  cursor's row sits above the window. The rows it pops are recorded by the 168.4 cut stage,
+  chained after the reflow stage.
+- **Tests first:**
+  - `clear` then widen: nothing dropped, the prompt stays on the top row.
+  - `clear` then shrink by N: exactly the rows needed are dropped.
+  - A narrowing that pushes the cursor up drops just enough.
+  - DECSC restore across a drop (168.C6).
+  - A finished command block's end row with the alternate screen up (168.C7).
+- **Gate (passed, combined with 168.6):** quiet slot 9 (AC, power-saver profile), base
+  `7973ca9b`. No row over 5% on both passes. Rows over 5% on the second pass only:
+  `command_blocks` clean/500 +0.3/+9.3% and /10000 +1.8/+8.1%,
+  `snapshot_10k_scrollback_dirty` +2.0/+5.1%, reflow compressed/widen +0.6/+5.6%. Several
+  rows were faster (`emoji_zwj_flags` −6.4/−5.8% on both passes).
+- **Done (2026-12-12).**
+  - **Order in `set_size`:** pin the saved cursor, reflow, change the height, update the
+    scalars, clamp. Then drop min(rows the cursor sits above the window, eligible trailing
+    rows) in `drop_blank_rows_the_cursor_needs`, reduce the scroll offset by that many,
+    decompress the window, and pull up any shortfall. The pending remap is the reflow stage
+    then the cut stage.
+  - **Height grow:** it never needs room, so its reclaim was removed. The Task 113, 120 and
+    159 tests pass unchanged.
+  - **168.C6:** a pin on a dropped row keeps its screen y. With the capped drop that is a
+    blank row below the prompt, never history.
+  - **168.C7:** `CutStage`'s end mapping clamps a dropped row to the last kept row (the
+    only production use of `map_end` is a block's `end_row`). On the parked path the remap
+    alone handles marks, so its `prune_marks_from` call was removed.
+  - **Tests:** `resize_drop_cap_tests.rs`, where 10 tests failed before, including the
+    parked width-change-plus-drop end clamp. The 168-era tests that assumed every blank row
+    was dropped were revised. Two pre-168 tests that exercised the removed grow reclaim now
+    reach the same state through a shrink that needs room: `row_number_tests`
+    `growing_the_height_*` → `shrinking_the_height_*`, and the `saved_cursor_resize_tests`
+    below-every-row case.
+  - **Verification:** `cargo xtask test` 13259/13259 (vttest goldens unchanged); clippy,
+    fmt, machete, check-docs, check-windows and fuzz-replay clean.
+
+### Task 168 cleanup entries
+
+- **168.C1 — a placement whose origin is a reclaimed row survives and re-attaches.**
+  - **Surface:** `reclaim_trailing_blank_padding` (`resize_and_alt.rs`) pops rows, and
+    `RowStore::pop` re-issues their numbers. A width reflow drops such placements through
+    the remap, but a height-only resize has no remap. A placement (any protocol) whose
+    origin is a popped row therefore survives, and resolves onto the next row pushed under
+    that number.
+  - **Impact:** an image reappears on a row the application never placed it on. This was
+    already possible on the height-grow path; 168.1 runs the reclaim on every primary
+    resize, so every resize can now reach it.
+  - **Fix and approach:** when `reclaim_trailing_blank_padding` pops rows, drop every
+    placement whose origin is at or past the next row number, and free the images left
+    without a placement, through a small helper in `images.rs` that reuses the existing
+    removal path.
+  - **Verification:** tests for a height shrink and a height grow (each must fail before
+    the fix), and one showing a placement on the cursor's row or above survives.
+  - **Scheduling:** 168.1, same change (scope widened to `images.rs`).
+  - **Done:** in 168.1, where `Buffer::drop_placements_from_origin` ran when rows were
+    popped, with five tests. Superseded in 168.3 (168.C4): a row carrying a placement is
+    never dropped, so the helper became unreachable and was removed, and the tests now
+    check that the placement's row survives.
+- **168.C2 — rows cleared by ED do not count as blank, so `clear` then shrink leaves the
+  prompt in scrollback.**
+  - **Surface:** `reclaim_trailing_blank_padding` drops only pristine rows (`ScrollFill`
+    origin, no cells). ED 2 (`erase_display`) and ED 0 blank rows with
+    `Row::clear_with_tag`, which keeps the row's origin (`HardBreak` for a row a line feed
+    made). After `clear` on a screen that had been full, the rows under the prompt are
+    empty but not pristine.
+  - **Impact:** a height shrink (or a narrowing that adds rows above them) keeps those
+    empty rows. The bottom-anchored window then pushes the prompt line into scrollback,
+    and rule 2 moves the cursor to the top screen row, on an empty row. Output still lands
+    on the screen, but the prompt line the user saw is now in scrollback, under the shell's
+    redrawn prompt. kitty (no characters), WezTerm (whitespace only) and Ghostty (no text;
+    styling allowed) drop such rows, so this is where freminal still differs from the
+    peers the ruling follows.
+  - **Fix:** a maintainer decision is needed on which rows count as blank: rows with no
+    text whatever their origin (Ghostty, kitty), and whether BCE-coloured blank cells
+    count (Ghostty: yes, when there is no text).
+  - **Approach once decided:** widen the reclaim predicate; the tests for the `clear`-then-
+    shrink case and for a BCE-filled row go in the same change.
+  - **Verification:** unit tests, plus the vttest goldens unchanged.
+  - **Scheduling:** 168.3 of this task, after the maintainer rules (reported 2026-12-11).
+- **168.C3 — GUI anchors on a reclaimed row alias a re-issued row number after a
+  height-only resize.**
+  - **Surface:** `follow_reflow` translates the GUI's held anchors (selection, last click,
+    context-menu cell) only through the `ReflowLog`, which only reflows feed. A height-only
+    resize that reclaims rows emits no remap. An anchor on a popped row keeps its number,
+    and the next row pushed under that number takes it over.
+  - **Impact:** cosmetic. For example, a selection ending on a blank row below the cursor
+    grows onto new output after a shrink and further output. It was already possible on the
+    height-grow path; 168.1 widens it to every primary resize.
+  - **Approach:** investigate first. Candidates: have the reclaim emit a truncating remap
+    into the existing log, or have the GUI drop anchors at or past the snapshot's next row
+    number when that number moves backwards.
+  - **Verification:** a GUI-side test that an anchor on a reclaimed row is dropped, not
+    re-attached.
+  - **Scheduling:** 168.4 of this task, after the 168.1 gate.
+  - **Done:** in 168.4 (`f20a9300`). Dropped rows are recorded as an O(1) cut stage in the
+    reflow log.
+- **168.C4 — the reclaim deletes an image placed deliberately on a blank row below the
+  cursor.**
+  - **Surface:** 168.C1's fix removes placements whose origin is a popped row. A
+    primary-screen application can place an image on a blank row and then move the cursor
+    above it (CUP). Every primary resize now reclaims that row and deletes the image; before
+    168.1 only a height grow did.
+  - **Impact:** the image disappears on resize. Found by the 168.2 review (R4).
+  - **Fix:** a maintainer decision is needed: either keep the current behaviour, or have
+    the reclaim stop at a row that anchors a placement.
+  - **Approach once decided:** the latter is a predicate change in
+    `reclaim_trailing_blank_padding`. It belongs with the 168.C2 predicate decision, as
+    both decide which rows count as droppable.
+  - **Verification:** a test that a placement below the cursor survives a resize (if that
+    option is taken).
+  - **Scheduling:** 168.3, together with 168.C2, after the maintainer rules.
+  - **Done:** in 168.3 (`7e5e7a5a`), per the ruling that a row carrying a placement is never
+    blank.
+- **168.C5 — a resize after `clear` (Ctrl-L) pulls the cleared history back into view.**
+  - **Surface:** `drop_blank_rows_below_cursor` (`resize_and_alt.rs`), now blank by content
+    (168.C2). After ED 2 with the cursor on the top row, every row under the prompt is
+    blank. Any resize, even a width-only grow, drops them all, and the bottom-anchored
+    window then shows the history above the prompt.
+  - **Impact:** the user cleared the screen and a resize brings old output back, with the
+    prompt at the bottom. The final review reproduced it: 20 lines of history, ED 2, a
+    prompt, then 10→12 columns gives a screen of `out10…out14, prompt`. kitty keeps the
+    prompt on the top row, and Ghostty trims only as many rows as a row shrink needs. Only
+    WezTerm behaves like freminal now does.
+  - **Fix:** a maintainer decision is needed on what the drop is limited to. Option (a), as
+    Ghostty does it: drop at most as many blank rows as the resize needs (the height
+    reduction, or the rows a narrowing adds), and none on a width-only grow. Option (b):
+    record that freminal follows WezTerm.
+  - **Approach once decided:** (a) moves the limit into `drop_blank_rows_below_cursor`; the
+    rows a narrowing adds are only known after the reflow, which interacts with the
+    drop-first order. Tests with history present.
+  - **Verification:** a test with history, then `clear`, then a width-only grow, a narrowing
+    and a shrink; resize benchmarks gate it.
+  - **Scheduling:** 168.5 of this task, after the maintainer rules (reported 2026-12-12).
+- **168.C6 — a saved cursor on a dropped row restores onto history.**
+  - **Surface:** `drop_blank_rows_below_cursor` clears the DECSC pin of a slot on a dropped
+    row, so the slot keeps its screen y. The window has moved up by the dropped rows,
+    though, so that y now names a history row.
+  - **Impact:** found by the final review. DECSC on a blank row below the prompt, any
+    resize that drops rows, then DECRC: the cursor lands on old output above the prompt.
+    The existing test only covers a window starting at row 0.
+  - **Approach:** keep the slot's distance below the end (past-the-end semantics, as
+    `CutStage::follow_cell` does), then clamp. It depends on 168.C5's outcome: with option
+    (a) fewer rows drop, but the case remains.
+  - **Verification:** a probe-derived test with history present; resize benchmarks gate it.
+  - **Scheduling:** 168.5, with 168.C5.
+- **168.C7 — a command block's end row is clamped on the live screen but cleared on the
+  parked one.**
+  - **Surface:** on the live screen `prune_marks_from` clamps an `end_row` on a dropped row.
+    With the alternate screen up, the parked primary's cut goes through
+    `record_reflow_remap`, where `map_end` returns `None` and `end_row` is cleared.
+  - **Impact:** a finished block shows as having no extent after a resize made while the
+    alternate screen was up: not foldable, and its gutter runs to the running extent.
+  - **Approach:** run `prune_marks_from` with the parked store's next row number before
+    applying its remap on the parked path. Cost is O(marks), and it lives in `set_size`.
+  - **Verification:** a test with the alternate screen up and a finished block ending on a
+    dropped row.
+  - **Scheduling:** 168.5, with 168.C5 (same gate).
+- **168.C8 — on the parked screen a block's command or output start on a dropped row is
+  cleared; on the live screen it is clamped.**
+  - **Surface:** `record_reflow_remap` maps `command_start_row` and `output_start_row`
+    with `map_start`, which is strict on a cut (a dropped row gives `None`). On the live
+    screen `prune_marks_from` clamps them to the last surviving row.
+  - **Impact:** small. A block whose command or output start sits on a blank row below the
+    cursor, while the alternate screen is up and a resize drops that row, loses that field.
+    This needs an application that moved the cursor up past its own block's start on the
+    primary screen. Found in the 168.5 C7 round.
+  - **Approach:** a clamping start mapping for the cut stage only, used for the two optional
+    start fields in `record_reflow_remap`, so `map_start` stays strict for prompt rows and
+    for the GUI and PTY consumers.
+  - **Verification:** a parked-screen test for each field, with and without a width change.
+  - **Scheduling:** 168.6 of this task. It runs on the resize path (O(blocks)), so it
+    shares 168.5's gate (maintainer, 2026-12-12).
+  - **Done (2026-12-12),** gated with 168.5 (quiet slot 9, passed).
+- **168.C9 — a narrowing that wraps the prompt's own line after `clear` pushes the
+  prompt's first part into scrollback.**
+  - **Surface:** `drop_blank_rows_the_cursor_needs` (`resize_and_alt.rs`) counts the rows
+    it needs from the cursor's row, not from the first row of the cursor's line. When the
+    prompt line (or a long typed command) wraps, the cursor moves down with its piece, so
+    no room is "needed" and nothing is dropped. The prompt's first piece then goes above the
+    window while blank rows stay below; `resize_blank_row_tests.rs`
+    (`clear_then_a_narrowing_keeps_the_cursor_on_the_screen`) pins this.
+  - **Impact:** this follows the plan's wording ("how far the cursor's row sits above the
+    window"), but not the ruling's intent ("after `clear` the prompt stays at the top").
+    kitty keeps the prompt on top. Found by the 168.5/168.6 review (R1).
+  - **Fix:** a maintainer decision: measure from the first row of the cursor's logical line
+    (still keeping the cursor on screen), or keep the current rule.
+  - **Approach once decided:** the needed count uses the line's first row. A test with
+    `clear`, a long prompt and a narrowing.
+  - **Verification:** the resize benchmarks gate it.
+  - **Scheduling:** 168.7 of this task, after the maintainer rules (reported 2026-12-12).
+    It may merge after this branch if the maintainer prefers.
+- **168.C10 — a saved cursor on a dropped row keeps a screen y at or past the new
+  height.**
+  - **Surface:** `drop_blank_rows_the_cursor_needs` clears the DECSC pin, so the slot keeps
+    its old screen y, which can be at or past the new height (e.g. y=5 with height 5).
+  - **Impact:** none observable. DECRC clamps through `buffer_row_for_screen_row`, and the
+    row it lands on is at or below the cursor row, never history. Found by the 168.5/168.6
+    review (R4).
+  - **Approach:** clamp the slot's y to the new height at settle time.
+  - **Verification:** extend `saved_cursor_resize_tests` to assert the slot is in range.
+  - **Scheduling:** 168.7, with 168.C9 (both on the resize path, so they share a gate).
+    `ReflowRemap::map_start_clamped`: a cut moves a dropped row to the last kept row, and a
+    reflow stays strict. It is used only for `command_start_row` and `output_start_row` in
+    `record_reflow_remap`, mirroring `prune_marks_from`, whose clamping keeps the three
+    boundaries in order. Two parked-screen tests failed before (height-only, and a width
+    change plus a drop), and there are three cut-stage unit tests.
 
 ---
 

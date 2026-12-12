@@ -999,6 +999,32 @@ impl Buffer {
         self.settle_removed_images(&removed);
     }
 
+    /// The lowest row of the active screen any placement still touches, or
+    /// `None` when there is no placement.
+    ///
+    /// A placement touches its origin row and every row its extent covers
+    /// ([`resolved_touched_rows`]); one the clip covers entirely still touches
+    /// its origin row. Placements relative to a virtual placement are not
+    /// counted: they have no position of their own, and resolve from their
+    /// parent, which is found through placeholder cells. Such a child with a
+    /// positive vertical offset can sit on rows below its parent that hold no
+    /// cells, and those rows can be dropped. With no placement this costs
+    /// nothing.
+    pub(in crate::buffer) fn last_row_touched_by_a_placement(&self) -> Option<RowNumber> {
+        if self.placements.is_empty() {
+            return None;
+        }
+        self.placements
+            .resolve_all(|_| None)
+            .iter()
+            .map(|placement| {
+                resolved_touched_rows(placement).map_or(placement.origin_row, |(_, last)| {
+                    last.max(placement.origin_row)
+                })
+            })
+            .max()
+    }
+
     /// The images of the placements in `removed` that went only because the
     /// placement they are relative to did.
     fn cascaded_image_ids(removed: &[RemovedPlacement]) -> Vec<u64> {
