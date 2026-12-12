@@ -2158,6 +2158,8 @@ not need the new tools, so work continues meanwhile.
   - `nix flake check`, if it is cheap; otherwise the nix pre-commit hooks.
 - **Then:** report to the maintainer so he can confirm a fresh `nix develop`.
 
+- **Done (2026-12-11).** The fuzz shell now has `llvm-profdata` and `llvm-cov`, and `cargo fuzz coverage base64` works end to end. The README documents coverage, with a sandbox warning for `terminal_state`. Waiting on the maintainer to confirm a fresh `nix develop`.
+
 #### 165.5f — `terminal_state`: OSC 99 handler reached
 
 - **Scope:** `fuzz/fuzz_targets/terminal_state.rs`, `fuzz/seeds/terminal_state/`,

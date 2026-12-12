@@ -161,6 +161,37 @@ Relative paths resolve against the workspace root.
 covers, run that target for one to five minutes (`--time 60` to `--time 300`)
 and run `cargo xtask fuzz-replay` before pushing.
 
+### Coverage
+
+The fuzz toolchain carries `llvm-tools-preview`, so a corpus can be turned into a
+coverage report. From `fuzz/`, inside the fuzz shell:
+
+```bash
+cargo fuzz coverage base64 seeds/base64     # the corpus directory is optional
+```
+
+This runs the target once over each input (no fuzzing) and merges the result
+into `fuzz/coverage/<target>/coverage.profdata`; cargo-fuzz finds
+`llvm-profdata` itself. `llvm-cov` lives in the sysroot, at
+`$(rustc --print sysroot)/lib/rustlib/<host>/bin/`, and reads that file together
+with the instrumented binary, which cargo-fuzz builds under
+`fuzz/target/<host>/coverage/`. Find it with:
+
+```bash
+find target/*/coverage -type f -perm -u+x -name base64
+llvm-cov report <binary> -instr-profile=coverage/base64/coverage.profdata
+```
+
+`fuzz/coverage/` is git-ignored.
+
+**Do not run `cargo fuzz coverage terminal_state` unsandboxed on a
+workstation.** It runs the target binary directly, with none of the protection
+described in "Why a sandbox", and `terminal_state` can read arbitrary paths and
+delete kitty-marked temporary files. Every other target, including
+`terminal_state_host_media`, is safe to run this way. For `terminal_state`,
+either run the coverage-instrumented binary inside the `bwrap` command from
+"Triaging a finding", or use a disposable environment.
+
 ### Persistent corpus
 
 Coverage accumulates over days, so the working corpus is persisted in a

@@ -573,8 +573,14 @@
               # rust-overlay revision pre-commit-checks pins (`precommit/
               # rust-overlay` in flake.lock; manifests/nightly/<year>/<date>.nix);
               # if it does not, evaluation fails with a missing-attribute error.
+              #
+              # `llvm-tools-preview` puts llvm-profdata and llvm-cov in the
+              # sysroot, which `cargo fuzz coverage` needs to turn a corpus
+              # into a coverage report.
               fuzzNightlyDate = "2026-11-14";
-              fuzzToolchain = pkgs.rust-bin.nightly.${fuzzNightlyDate}.default;
+              fuzzToolchain = pkgs.rust-bin.nightly.${fuzzNightlyDate}.default.override {
+                extensions = [ "llvm-tools-preview" ];
+              };
 
               # Shared shell builder.  `extraTools` and `extraEnv` are the only
               # axes on which the `default` and `ci` shells differ.
