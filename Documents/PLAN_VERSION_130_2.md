@@ -1035,6 +1035,28 @@ confirmed the premises):
 
 ### 160.9 — App-facing API and OSC 52 through it
 
+**Done (2026-12-11).**
+
+- **Windowing API:** `request_clipboard_text(window, kind)` allocates its own token, so
+  app tokens cannot collide with the windowing layer's paste tokens. `on_clipboard_text`
+  also takes a handle.
+- **New modules:** the windowing layer has `app_reads.rs`, which caps app reads at 16. The
+  app has `clipboard_reads.rs`, the per-window map from token to purpose.
+- **OSC 52 query:** answered asynchronously, with the existing 100 KiB cap. The query
+  holds a `Weak` of the pane's reply sender, so a closed pane gets nothing.
+- **Removed:** `arboard` from the `freminal` crate.
+- **160.C1:** fixed. `PasteRequest` is deleted, and the guard mode travels with the read's
+  token.
+- **160.C2:** fixed.
+- **Also removed:** `WindowHandle::request_paste`, `WindowOp::RequestPaste` and
+  `PasteTarget::Application`, which nothing used any more. `pasted_text` is shared from
+  the windowing layer.
+- **Gate (quiet slot 5; battery, power-saver, 2.0 GHz cap; base `0e254b4a`):**
+  - `stage_chrome_steady_frame`: +1.2% and +0.8% (86–87 ns).
+  - `drain_window_commands_steady`: +0.2% and −2.2%.
+  - `drain_window_commands_reports`: −0.2% and −1.0%.
+  - All noise. The logs are in `/tmp/opencode/quiet-slot-5/`.
+
 - **Scope:**
   - `freminal-windowing/src/lib.rs`: add `WindowHandle::set_clipboard_text`,
     `WindowHandle::request_clipboard_text`, `App::on_clipboard_text` (with a default
@@ -1115,6 +1137,9 @@ confirmed the premises):
     - an update to A15 for the removed `clipboard` feature;
     - removal of any assumption about the 156.19 display-handle trick;
   - `Documents/PROFILING.md` (the manual clipboard checklist).
+  - `Documents/FUTURE_PLANS.md` and `config_example.toml`, for 160.C5: the known
+    limitation that an OSC 52 reply can follow a later DA1 reply. Write it as that
+    entry's disposition describes.
 - **Verification:** `cargo xtask lint-markdown`.
 
 ### 160.12 — Measurement: wakes per update (quiet slot, needs go-ahead)
@@ -1189,6 +1214,58 @@ confirmed the premises):
 - **Fix:** a named cap. A request over the cap completes at once as a failed read: an
   application request still gets its one empty paste.
 - **Schedule:** fixed in 160.8, before the shared 160.6–160.8 commit.
+
+#### 160.C5 — OSC 52 query reply can follow a later DA1 reply
+
+- **Where:** `freminal/src/gui/rendering.rs` (the `QueryClipboard` arm) and
+  `freminal/src/gui/clipboard_reads.rs`.
+- **Impact:**
+  - With `[security] allow_clipboard_read = true`, an OSC 52 query is answered by the GUI
+    once the clipboard read completes.
+  - A DA1 sent after it in the same read is answered on the PTY thread at once, so its
+    reply can arrive before the clipboard reply.
+  - This was already true in kind, because the GUI answered the query. 160.9 made the
+    read asynchronous and widened the gap.
+- **Fix (candidate):** hold a DA1 reply while a GUI-answered query from the same read is
+  still outstanding.
+- **Disposition: accepted, documented in 160.11** (maintainer ruling, 2026-12-11; no
+  fix). 160.11 adds:
+  - a `FUTURE_PLANS.md` entry recording the known limitation, with the candidate fix:
+    hold a DA1 reply while a GUI-answered query from the same read is outstanding, with
+    a timeout. Revisit if a real application breaks.
+  - a one-line note beside `allow_clipboard_read` in `config_example.toml`.
+
+#### 160.C6 — Denied OSC 52 query reply is sent from the GUI, out of stream order
+
+- **Where:** `freminal/src/gui/rendering.rs` (the `QueryClipboard` arm), and
+  `freminal-common/src/host_capabilities.rs`.
+- **Impact:**
+  - This predates Task 160.
+  - Under the default `[security] allow_clipboard_read = false`, the empty reply to an
+    OSC 52 query is sent from the GUI with `send_gui_reply`, not on the PTY thread. The
+    PTY thread cannot answer it, because the policy is not part of `HostCapabilities`.
+  - A DA1 sent after the query in the same read can therefore be answered first. That
+    breaks the ordering rule in `freminal-reply-path`, in the default configuration.
+- **Fix (contract):**
+  - Add the clipboard-read policy to `HostCapabilities`, as a named enum alongside
+    `KittyFileTransmission` (not a `bool`), and wire it from the config.
+  - The handler answers a denied query itself, on the PTY thread and in stream order, with
+    the empty payload. It frames the reply with the handler's own writer, and makes it
+    S8C1T-aware.
+  - The GUI is still told, so it can show the "read blocked" toast. It no longer sends a
+    reply for a denied query.
+  - A permitted query keeps the asynchronous GUI path (160.9; 160.C5 covers its ordering).
+  - Follow `freminal-reply-path`, `freminal-trust-boundary`, and `freminal-config-options`
+    if the wiring changes.
+- **Tests:**
+  - the exact reply bytes in 7-bit and 8-bit mode;
+  - the denied reply precedes the reply to a following DA1 in the same read, through
+    `handle_incoming_data`;
+  - the selection name is stripped of control bytes;
+  - the GUI is notified for the toast, and sends no second reply;
+  - the policy wiring, from the config to `HostCapabilities`.
+- **Schedule:** inside Task 160, after 160.9 is committed, as its own commit (ruling,
+  2026-12-11).
 
 #### 160.C4 — Middle-click PRIMARY paste into egui text fields
 

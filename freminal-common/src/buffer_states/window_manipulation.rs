@@ -64,9 +64,11 @@ pub enum WindowManipulationError {
 /// `handle_window_manipulation` via dedicated match arms:
 /// - `SetClipboard` copies decoded text to the system clipboard via
 ///   `ui.ctx().copy_text()`.
-/// - `QueryClipboard` responds with an empty OSC 52 payload because egui's
-///   public API does not support reading the clipboard.  This is the
-///   safe/secure default adopted by many terminals.
+/// - `QueryClipboard` is answered with the clipboard text, base64-encoded and
+///   capped, when `[security] allow_clipboard_read` permits it. The read is
+///   asynchronous, so the reply is sent when the text arrives; an empty or
+///   unreadable clipboard answers with an empty payload. With the option off
+///   (the default) it is answered at once with an empty payload.
 ///
 /// **Intentional stubs / no-ops:**
 /// - `RaiseWindowToTopOfStackingOrder`, `LowerWindowToBottomOfStackingOrder`,

@@ -5,10 +5,11 @@
 
 //! The keyboard half of a pane's input pass: one [`KeyEvent`] per key record.
 //!
-//! A keystroke reaches egui as up to three events (`Event::Key`,
-//! `Event::Text`, or a clipboard event for Ctrl+C and Ctrl+X; a lone Ctrl+V
-//! is an `Event::Key` followed by the `Event::Paste` the windowing layer
-//! appends for egui text fields). The window's
+//! A keystroke reaches egui as up to two events (`Event::Key` and
+//! `Event::Text`, or a clipboard event for Ctrl+C and Ctrl+X; a lone Ctrl+V is
+//! an `Event::Key` alone, as the windowing layer forwards it with its paste
+//! shortcuts off: pasting is its own request, not part of the keystroke). The
+//! window's
 //! [`KeyIdentityTable`] says which events came from one winit event. This
 //! module reads each record once, at the first event the record produced, and
 //! consumes the rest:
@@ -130,13 +131,8 @@ impl KeyInput<'_> {
         };
         let keyboard = match event {
             Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut => true,
-            // A paste appended to a key's own record is part of that
-            // keystroke (the windowing layer adds the clipboard text after a
-            // lone Ctrl+V); any other paste is the caller's.
-            Event::Paste(_) => self
-                .identities
-                .identity_at(index)
-                .is_some_and(|identity| identity.record().emitted.key.is_some()),
+            // A paste is never part of a keystroke: the windowing layer
+            // injects it as an event of its own, which the caller handles.
             _ => false,
         };
         if !keyboard {
@@ -1042,9 +1038,9 @@ mod tests {
         }
     }
 
-    /// A lone Ctrl+V as the windowing layer delivers it: the key, then the
-    /// clipboard text appended after it, both claimed by one record.
-    fn ctrl_v_with_paste() -> Harness {
+    /// A lone Ctrl+V as the windowing layer delivers it to a terminal: the key
+    /// alone, forwarded with its paste shortcuts off.
+    fn lone_ctrl_v() -> Harness {
         let r = record(
             KeyCode::KeyV,
             "v",
@@ -1052,17 +1048,10 @@ mod tests {
             ctrl_sides(),
             EmittedEvents {
                 key: Some(index(0)),
-                clipboard: Some((ClipboardEvent::Paste, index(1))),
                 ..EmittedEvents::default()
             },
         );
-        Harness::new(
-            vec![
-                key_event(egui::Key::V, true, CTRL),
-                Event::Paste("clip".into()),
-            ],
-            vec![r],
-        )
+        Harness::new(vec![key_event(egui::Key::V, true, CTRL)], vec![r])
     }
 
     fn ctrl_v() -> KeyCombo {
@@ -1076,31 +1065,24 @@ mod tests {
     }
 
     #[test]
-    fn a_ctrl_v_record_with_an_appended_paste_sends_the_key_once() {
+    fn a_lone_ctrl_v_sends_the_key_once() {
         for (flags, expected) in [
             (0, &b"\x16"[..]),
             (1, &b"\x1b[118;5u"[..]),
             (8, &b"\x1b[118;5u"[..]),
         ] {
-            let mut harness = ctrl_v_with_paste().flags(flags);
+            let mut harness = lone_ctrl_v().flags(flags);
             let (outcomes, sent) = harness.run();
-            assert_eq!(
-                outcomes,
-                vec![KeyOutcome::Sent, KeyOutcome::Dropped],
-                "flags {flags}"
-            );
+            assert_eq!(outcomes, vec![KeyOutcome::Sent], "flags {flags}");
             assert_eq!(sent, vec![expected.to_vec()], "flags {flags}");
         }
     }
 
     #[test]
-    fn a_ctrl_v_record_bound_to_paste_is_bound_and_its_paste_consumed() {
-        let mut harness = ctrl_v_with_paste().bound(bind(ctrl_v(), KeyAction::Paste));
+    fn a_ctrl_v_record_bound_to_paste_is_bound() {
+        let mut harness = lone_ctrl_v().bound(bind(ctrl_v(), KeyAction::Paste));
         let (outcomes, sent) = harness.run();
-        assert_eq!(
-            outcomes,
-            vec![KeyOutcome::Bound(KeyAction::Paste), KeyOutcome::Dropped]
-        );
+        assert_eq!(outcomes, vec![KeyOutcome::Bound(KeyAction::Paste)]);
         assert_eq!(sent, Vec::<Vec<u8>>::new());
         assert_eq!(
             harness.bound_keys,
@@ -1118,7 +1100,6 @@ mod tests {
             ctrl_sides(),
             EmittedEvents {
                 key: Some(index(0)),
-                clipboard: Some((ClipboardEvent::Paste, index(1))),
                 ..EmittedEvents::default()
             },
         );
@@ -1128,7 +1109,7 @@ mod tests {
             None,
             ctrl_sides(),
             EmittedEvents {
-                key: Some(index(2)),
+                key: Some(index(1)),
                 ..EmittedEvents::default()
             },
         );
@@ -1136,7 +1117,6 @@ mod tests {
         let mut harness = Harness::new(
             vec![
                 key_event(egui::Key::V, true, CTRL),
-                Event::Paste("clip".into()),
                 key_event(egui::Key::V, false, CTRL),
             ],
             vec![press, release],
@@ -1145,11 +1125,7 @@ mod tests {
         let (outcomes, sent) = harness.run();
         assert_eq!(
             outcomes,
-            vec![
-                KeyOutcome::Bound(KeyAction::Paste),
-                KeyOutcome::Dropped,
-                KeyOutcome::Dropped
-            ]
+            vec![KeyOutcome::Bound(KeyAction::Paste), KeyOutcome::Dropped]
         );
         assert_eq!(sent, Vec::<Vec<u8>>::new());
         assert_eq!(harness.bound_keys, Vec::<PhysicalKey>::new());
@@ -1157,7 +1133,7 @@ mod tests {
 
     #[test]
     fn a_paste_whose_record_has_no_key_is_left_to_the_caller() {
-        // egui-winit's own paste shortcut: the record claims only the paste.
+        // A record that claims only a paste, with no key behind it.
         let r = record(
             KeyCode::KeyV,
             "v",
@@ -2314,13 +2290,10 @@ mod tests {
     }
 
     #[test]
-    fn a_lone_ctrl_v_for_a_held_pane_closes_it_and_the_appended_paste_adds_nothing() {
-        let mut harness = ctrl_v_with_paste().held_after(0);
+    fn a_lone_ctrl_v_for_a_held_pane_closes_it() {
+        let mut harness = lone_ctrl_v().held_after(0);
         let (outcomes, sent) = harness.run();
-        assert_eq!(
-            outcomes,
-            vec![KeyOutcome::ClosesHeldPane, KeyOutcome::Dropped]
-        );
+        assert_eq!(outcomes, vec![KeyOutcome::ClosesHeldPane]);
         assert_eq!(sent, Vec::<Vec<u8>>::new());
         assert_eq!(harness.life, PaneLife::CloseRequested);
     }

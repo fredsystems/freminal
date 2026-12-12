@@ -1480,6 +1480,22 @@ impl freminal_windowing::App for FreminalGui {
             std::time::Instant::now(),
             Self::live_system_sink,
         );
+        // The pass drained OSC 52 queries without a handle to request their
+        // reads with.
+        self.request_queued_clipboard_reads(window_id, handle);
+    }
+
+    /// The answer to a clipboard read the GUI asked for: the reply to an OSC 52
+    /// query, or a paste the user asked for. See [`super::clipboard_reads`].
+    fn on_clipboard_text(
+        &mut self,
+        window_id: WindowId,
+        token: freminal_windowing::ReadToken,
+        _kind: freminal_windowing::SelectionKind,
+        outcome: freminal_windowing::ReadOutcome,
+        handle: &freminal_windowing::WindowHandle<'_>,
+    ) {
+        self.finish_clipboard_read(window_id, token, outcome, handle);
     }
 
     /// Free this window's GL objects while its context is current.
@@ -2546,7 +2562,7 @@ impl freminal_windowing::App for FreminalGui {
             // drain collected. See
             // `drain_window_manipulation_commands`'s doc for the
             // active/non-active discard-rule contract this preserves.
-            let window_manipulation_events = drain_frame_window_commands(
+            let mut window_manipulation_events = drain_frame_window_commands(
                 ui,
                 ViewportMemory {
                     last_facts: &mut win.last_viewport_facts,
@@ -2561,6 +2577,12 @@ impl freminal_windowing::App for FreminalGui {
                 window_id,
                 &self.config,
             );
+            // The OSC 52 queries the drain collected are answered by a clipboard
+            // read, which is asynchronous: request it now, the answer comes to
+            // `on_clipboard_text`.
+            win.clipboard_reads
+                .queue_osc52_queries(&mut window_manipulation_events.osc52_events);
+            super::clipboard_reads::request_queued(&mut win, window_id, handle);
             self.route_window_manipulation_events(
                 WindowFocus::from_bool(window_focused),
                 window_manipulation_events,
@@ -4208,19 +4230,13 @@ impl freminal_windowing::App for FreminalGui {
                 self.dispatch_deferred_action(action, &mut win, window_id, handle);
             }
 
-            // Drain a pending paste injected by the windowing layer's
-            // `Event::Paste`. Use the already-read text; do not
-            // re-read the clipboard here. The window's outstanding paste
-            // request (a bound `Paste` / `PasteUnsafe`) applies to the paste
-            // that lands the frame after it was made, even an empty one, and
-            // expires with that frame, so a paste that never reaches the
-            // active pane cannot leave a stale request for a later one.
-            let paste_request;
-            (paste_request, win.paste_request) =
-                win.paste_request.advance(ctx.cumulative_frame_nr());
+            // Drain a pending paste: one the windowing layer injected as an
+            // `Event::Paste`, or one a bound `Paste` / `PasteUnsafe` asked for,
+            // whose read finished in `on_clipboard_text`. Use the already-read
+            // text; do not re-read the clipboard here. The paste carries the
+            // guard mode it is to run under.
             if let Some(pending) = win.take_pending_paste() {
-                let mode = PasteGuardMode::resolve(paste_request, pending.origin_guard_mode);
-                match mode {
+                match pending.guard_mode {
                     PasteGuardMode::Enforced => self.guarded_paste_text(&mut win, pending.text),
                     PasteGuardMode::Bypassed if !pending.text.is_empty() => {
                         Self::send_paste_to_active_pane(&mut win, pending.text);
@@ -5024,7 +5040,7 @@ impl FreminalGui {
         }
 
         // Surface OSC 52 remote-clipboard events as toasts.
-        for event in &events.osc52_events {
+        for event in &events.osc52_events.toasts {
             let (title, detail) = rendering::osc52_toast_text(event);
             self.route_freminal_toast(
                 freminal_common::config::FreminalToastCategory::ClipboardRemote,
@@ -5187,7 +5203,7 @@ impl FreminalGui {
         if outcome == DeadPaneOutcome::Continue {
             if let Some(facts) = win.last_viewport_facts.as_mut() {
                 let (cell_w, cell_h) = win.terminal_widget.cell_size();
-                let (events, effects) = drain_window_commands_without_frame(
+                let (mut events, effects) = drain_window_commands_without_frame(
                     facts,
                     &mut win.tabs,
                     CellPixels {
@@ -5206,6 +5222,11 @@ impl FreminalGui {
                     facts,
                     &mut win.pending_viewport_effects,
                 );
+                // No window handle here: the queries wait in the window for the
+                // caller that has one (`on_frame_withheld`), or for the next
+                // frame.
+                win.clipboard_reads
+                    .queue_osc52_queries(&mut events.osc52_events);
                 self.route_window_manipulation_events(window_focus, events, || {
                     system_notifications(self)
                 });
@@ -5489,7 +5510,7 @@ impl FreminalGui {
             last_tab_rects: Vec::new(),
             pending_menu_actions: Vec::new(),
             paste_dialog: super::paste_guard::PasteDialog::default(),
-            paste_request: super::view_state::PasteRequest::Idle,
+            clipboard_reads: super::clipboard_reads::ClipboardReads::default(),
             broadcast_dialog: super::broadcast_guard::BroadcastConfirmDialog::default(),
             close_dialog: super::close_guard::CloseGuardDialog::default(),
             pending_force_close: false,

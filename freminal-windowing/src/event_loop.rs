@@ -17,6 +17,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowAttributes};
 
+use crate::app_reads::{AppReads, AppTokens};
 use crate::clipboard::{ClipboardHost, idle_control_flow};
 use crate::egui_integration::EguiState;
 use crate::error::Error;
@@ -651,6 +652,11 @@ fn apply_option_as_alt(window: &winit::window::Window, value: crate::OptionAsAlt
 #[cfg(not(target_os = "macos"))]
 const fn apply_option_as_alt(_window: &winit::window::Window, _value: crate::OptionAsAlt) {}
 
+/// The most times `process_pending_ops` hands out clipboard answers and
+/// executes what their callbacks queued before it stops and leaves the rest for
+/// the next pass.
+const MAX_ANSWER_ROUNDS: usize = 8;
+
 /// Main application handler that owns the `App` and all window state.
 struct Handler<A: App> {
     app: A,
@@ -662,6 +668,12 @@ struct Handler<A: App> {
     clipboard: ClipboardHost,
     /// The clipboard reads started for pastes and not yet answered.
     pastes: PendingPastes<winit::window::WindowId>,
+    /// The clipboard reads the application asked for and has not been
+    /// answered.
+    app_reads: AppReads<WindowId>,
+    /// Allocator of the tokens those reads carry, shared with every
+    /// `WindowHandle`.
+    app_tokens: AppTokens,
     /// Scratch buffer for pending `WindowOp`s queued by `WindowHandle`.
     pending_ops: RefCell<Vec<WindowOp>>,
     /// Last-known geometry for each window, updated on Resized / Moved.
@@ -763,6 +775,7 @@ impl<A: App> Handler<A> {
             proxy: &self.proxy,
             pending_ops: &self.pending_ops,
             geometry: &self.geometry,
+            app_tokens: &self.app_tokens,
         };
         self.app.on_window_created(
             window_id,
@@ -801,8 +814,55 @@ impl<A: App> Handler<A> {
             .min()
     }
 
-    /// Drain and execute all pending `WindowOp`s queued by `WindowHandle`.
+    /// Drain and execute all pending `WindowOp`s queued by `WindowHandle`,
+    /// then hand the application the answers to its clipboard reads that are
+    /// ready, which includes a read it just asked for when the backend
+    /// answered at once.
+    ///
+    /// An answer's callback can queue operations of its own (a repaint of the
+    /// window the text was pasted into). They are executed here too, for at
+    /// most [`MAX_ANSWER_ROUNDS`] rounds: a callback that asks for another read
+    /// on every answer must not keep the event loop here for ever. The rest
+    /// wait for the next pass, as operations queued by any other callback do.
     fn process_pending_ops(&mut self, event_loop: &ActiveEventLoop) {
+        self.apply_pending_ops(event_loop);
+        for _ in 0..MAX_ANSWER_ROUNDS {
+            if self.deliver_app_reads() == 0 || self.pending_ops.borrow().is_empty() {
+                break;
+            }
+            self.apply_pending_ops(event_loop);
+        }
+    }
+
+    /// Hands the application the answers of its clipboard reads that are
+    /// ready, each with the window it was requested for whether or not that
+    /// window still exists. Returns how many were delivered.
+    fn deliver_app_reads(&mut self) -> usize {
+        let answers = self.app_reads.take_answers(&mut self.clipboard);
+        let delivered = answers.len();
+        if delivered == 0 {
+            return 0;
+        }
+        let handle = WindowHandle {
+            proxy: &self.proxy,
+            pending_ops: &self.pending_ops,
+            geometry: &self.geometry,
+            app_tokens: &self.app_tokens,
+        };
+        for answer in answers {
+            self.app.on_clipboard_text(
+                answer.window,
+                answer.token,
+                answer.kind,
+                answer.outcome,
+                &handle,
+            );
+        }
+        delivered
+    }
+
+    /// Execute the `WindowOp`s queued so far.
+    fn apply_pending_ops(&mut self, event_loop: &ActiveEventLoop) {
         let ops: Vec<WindowOp> = self.pending_ops.borrow_mut().drain(..).collect();
         for op in ops {
             match op {
@@ -886,8 +946,11 @@ impl<A: App> Handler<A> {
                         state.window.focus_window();
                     }
                 }
-                WindowOp::RequestPaste(id) => {
-                    self.request_paste(id.0, PasteTarget::Application);
+                WindowOp::SetClipboardText(kind, text) => {
+                    self.clipboard.write_copies(vec![(kind, text)]);
+                }
+                WindowOp::RequestClipboardText(id, kind, token) => {
+                    self.app_reads.request(&mut self.clipboard, id, kind, token);
                 }
             }
         }
@@ -897,9 +960,9 @@ impl<A: App> Handler<A> {
     /// when the read completes, which can be before this returns (arboard) or
     /// on a later wake (another Wayland client has to send it). Returns how
     /// many pastes were delivered before returning.
-    fn request_paste(&mut self, window: winit::window::WindowId, target: PasteTarget) -> usize {
+    fn request_paste(&mut self, window: winit::window::WindowId) -> usize {
         self.pastes
-            .request(&mut self.clipboard, &mut self.windows, window, target)
+            .request(&mut self.clipboard, &mut self.windows, window)
     }
 
     /// Delivers the pastes whose clipboard reads have completed.
@@ -1161,10 +1224,10 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
 
             match action {
                 PasteAction::Ignore => {}
-                PasteAction::Paste(target) => {
+                PasteAction::Paste(_) => {
                     // Don't pass to egui-winit: its stub clipboard would
                     // produce an empty paste.
-                    self.request_paste(winit_id, target);
+                    self.request_paste(winit_id);
                     self.update_control_flow(event_loop);
                     return;
                 }
@@ -1367,6 +1430,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     geometry,
                     clipboard,
                     pastes,
+                    app_tokens,
                     ..
                 } = self;
                 let Some(state) = windows.get_mut(&winit_id) else {
@@ -1379,6 +1443,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     proxy,
                     pending_ops,
                     geometry,
+                    app_tokens,
                 };
 
                 // Ensure this window's GL context is current before rendering.
@@ -1457,13 +1522,12 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 // frame, so that frame must run: `follow_up` tells the
                 // schedule to request it after this frame's own scheduling. A
                 // read that completes later schedules its own frame.
-                let follow_up = if paste_requested
-                    && pastes.request(clipboard, windows, winit_id, PasteTarget::Terminal) > 0
-                {
-                    FrameFollowUp::InjectedInput
-                } else {
-                    FrameFollowUp::None
-                };
+                let follow_up =
+                    if paste_requested && pastes.request(clipboard, windows, winit_id) > 0 {
+                        FrameFollowUp::InjectedInput
+                    } else {
+                        FrameFollowUp::None
+                    };
 
                 let Some(state) = windows.get_mut(&winit_id) else {
                     self.update_control_flow(event_loop);
@@ -1598,6 +1662,8 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 let held = self.clipboard.pump();
                 let delivered = self.serve_completed_pastes();
                 debug!(held, delivered, "clipboard woke the event loop");
+                // The application's answers, and what its callbacks queue.
+                self.process_pending_ops(event_loop);
             }
         }
 
@@ -1646,6 +1712,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 proxy,
                 pending_ops,
                 geometry,
+                app_tokens,
                 ..
             } = self;
             let Some(state) = windows.get(winit_id) else {
@@ -1660,6 +1727,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 proxy,
                 pending_ops,
                 geometry,
+                app_tokens,
             };
             app.on_frame_withheld(WindowId(*winit_id), &handle);
             hook_ran = true;
@@ -1829,6 +1897,8 @@ pub fn run(config: WindowConfig, app: impl App + 'static) -> Result<(), Error> {
         proxy,
         clipboard: ClipboardHost::new(),
         pastes: PendingPastes::default(),
+        app_reads: AppReads::default(),
+        app_tokens: AppTokens::default(),
         pending_ops: RefCell::new(Vec::new()),
         geometry: RefCell::new(HashMap::new()),
     };

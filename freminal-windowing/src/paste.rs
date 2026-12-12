@@ -4,7 +4,7 @@
 // https://opensource.org/licenses/MIT.
 
 //! Pasting: which key presses are paste shortcuts, and how a paste request is
-//! carried from the key (or the application) to the window that receives the
+//! carried from the key to the window that receives the
 //! text.
 //!
 //! egui-winit's clipboard is switched off, so freminal reads the system
@@ -37,37 +37,15 @@ use crate::clipboard::ReadSource;
 /// answered as a failed read instead of being issued.
 pub const MAX_PENDING_PASTES: usize = 16;
 
-/// Who a paste is for, which decides what an empty result does.
+/// What a paste shortcut is for: the widget that had keyboard focus when it was
+/// pressed. Either way an empty clipboard pastes nothing, as egui-winit's own
+/// paste shortcut behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasteTarget {
-    /// The application asked for a paste (a menu entry or a key binding). It
-    /// matches the request it made to the event it gets, so it receives
-    /// exactly one paste event for each request, even an empty one.
-    Application,
-    /// A paste shortcut pressed while the terminal has focus. An empty
-    /// clipboard pastes nothing.
+    /// A paste shortcut pressed while the terminal has focus.
     Terminal,
-    /// A paste shortcut pressed while an egui text field has focus. An empty
-    /// clipboard pastes nothing, as egui-winit's own paste shortcut behaves.
+    /// A paste shortcut pressed while an egui text field has focus.
     TextField,
-}
-
-/// What an empty paste does for a [`PasteTarget`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EmptyPaste {
-    /// One empty paste event is still delivered.
-    Deliver,
-    /// No event is delivered.
-    Skip,
-}
-
-impl PasteTarget {
-    const fn on_empty(self) -> EmptyPaste {
-        match self {
-            Self::Application => EmptyPaste::Deliver,
-            Self::Terminal | Self::TextField => EmptyPaste::Skip,
-        }
-    }
 }
 
 /// What kind of widget has egui keyboard focus when a key is pressed.
@@ -215,16 +193,20 @@ pub fn paste_action(
 }
 
 /// Clipboard text as pasted: Windows line endings become `\n`.
+#[must_use]
 pub fn normalize_clipboard_newlines(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// The text a finished read pastes.
+/// The text a finished read pastes, for the windowing layer's own pastes and
+/// for the application's.
 ///
-/// An empty selection, a selection kind this platform lacks and a failed read
-/// all paste the empty string. The failure kind is logged at `debug`; the text
-/// never is.
-fn pasted_text(outcome: ReadOutcome) -> String {
+/// Windows line endings become `\n` (see [`normalize_clipboard_newlines`]). An
+/// empty selection, a selection kind this platform lacks and a failed read all
+/// paste the empty string. The failure kind is logged at `debug`; the text never
+/// is.
+#[must_use]
+pub fn pasted_text(outcome: ReadOutcome) -> String {
     match outcome {
         ReadOutcome::Text(text) => normalize_clipboard_newlines(&text),
         ReadOutcome::Empty => String::new(),
@@ -256,7 +238,7 @@ pub trait PasteWindow {
 /// holds an entry from the request until its read completes, and the
 /// completion removes it whether or not the window still exists.
 pub struct PendingPastes<K> {
-    entries: HashMap<ReadToken, (K, PasteTarget)>,
+    entries: HashMap<ReadToken, K>,
 }
 
 impl<K> Default for PendingPastes<K> {
@@ -273,39 +255,30 @@ impl<K: Eq + Hash + Copy> PendingPastes<K> {
     /// backend answered at once. Returns how many pastes were delivered.
     ///
     /// With [`MAX_PENDING_PASTES`] reads already waiting, the clipboard is not
-    /// asked: the request is answered at once as a failed read, so an
-    /// [`PasteTarget::Application`] request still gets its one empty paste
-    /// and the other targets get nothing.
+    /// asked and the request pastes nothing.
     pub fn request<W: PasteWindow>(
         &mut self,
         source: &mut impl ReadSource,
         windows: &mut HashMap<K, W>,
         window: K,
-        target: PasteTarget,
     ) -> usize {
         if self.entries.len() >= MAX_PENDING_PASTES {
             debug!(
                 pending = self.entries.len(),
-                "too many paste reads waiting, request answered as failed"
+                "too many paste reads waiting, request dropped"
             );
-            let delivered = Self::deliver(windows, window, target, String::new());
-            return delivered + self.serve_completed(source, windows);
+            return self.serve_completed(source, windows);
         }
         let token = source.request_text(SelectionKind::Clipboard);
-        self.entries.insert(token, (window, target));
+        self.entries.insert(token, window);
         self.serve_completed(source, windows)
     }
 
     /// Injects `text` into `window` and schedules its repaint. Returns the
-    /// number of pastes delivered: none for empty text where `target` skips
-    /// it, and none when the window is gone.
-    fn deliver<W: PasteWindow>(
-        windows: &mut HashMap<K, W>,
-        window: K,
-        target: PasteTarget,
-        text: String,
-    ) -> usize {
-        if text.is_empty() && target.on_empty() == EmptyPaste::Skip {
+    /// number of pastes delivered: none for empty text, and none when the
+    /// window is gone.
+    fn deliver<W: PasteWindow>(windows: &mut HashMap<K, W>, window: K, text: String) -> usize {
+        if text.is_empty() {
             return 0;
         }
         let Some(window) = windows.get_mut(&window) else {
@@ -321,10 +294,8 @@ impl<K: Eq + Hash + Copy> PendingPastes<K> {
     /// to the window it was requested for and no other, and schedules that
     /// window's repaint. Returns how many pastes were delivered.
     ///
-    /// A request yields one paste event, empty or not, for
-    /// [`PasteTarget::Application`], and one for the other targets unless the
-    /// text is empty. A window that was closed since the request gets
-    /// nothing.
+    /// A request yields one paste event unless the text is empty. A window
+    /// that was closed since the request gets nothing.
     pub(crate) fn serve_completed<W: PasteWindow>(
         &mut self,
         source: &mut impl ReadSource,
@@ -338,10 +309,10 @@ impl<K: Eq + Hash + Copy> PendingPastes<K> {
             source.take_reads_where(|read| entries.contains_key(&read.token));
         let mut delivered = 0;
         for read in reads {
-            let Some((window, target)) = self.entries.remove(&read.token) else {
+            let Some(window) = self.entries.remove(&read.token) else {
                 continue;
             };
-            delivered += Self::deliver(windows, window, target, pasted_text(read.outcome));
+            delivered += Self::deliver(windows, window, pasted_text(read.outcome));
         }
         delivered
     }
@@ -919,7 +890,7 @@ mod tests {
         let mut windows = two_windows();
         let mut pending = PendingPastes::default();
 
-        let delivered = pending.request(&mut source, &mut windows, 2, PasteTarget::Terminal);
+        let delivered = pending.request(&mut source, &mut windows, 2);
 
         assert_eq!(delivered, 0);
         assert!(windows.values().all(|w| w.pastes.is_empty()));
@@ -932,12 +903,12 @@ mod tests {
     }
 
     #[test]
-    fn a_completion_reaches_the_window_and_target_that_asked() {
+    fn a_completion_reaches_the_window_that_asked() {
         let mut source = deferred_source();
         let mut windows = two_windows();
         let mut pending = PendingPastes::default();
-        pending.request(&mut source, &mut windows, 1, PasteTarget::Terminal);
-        pending.request(&mut source, &mut windows, 2, PasteTarget::TextField);
+        pending.request(&mut source, &mut windows, 1);
+        pending.request(&mut source, &mut windows, 2);
         // Completed in the opposite order to the requests.
         source.complete(ReadToken(1), text("for two"));
         source.complete(ReadToken(0), text("for one"));
@@ -958,8 +929,8 @@ mod tests {
         let mut source = deferred_source();
         let mut windows = two_windows();
         let mut pending = PendingPastes::default();
-        pending.request(&mut source, &mut windows, 1, PasteTarget::Terminal);
-        pending.request(&mut source, &mut windows, 2, PasteTarget::Terminal);
+        pending.request(&mut source, &mut windows, 1);
+        pending.request(&mut source, &mut windows, 2);
         source.complete(ReadToken(1), text("two"));
         source.wake();
 
@@ -980,7 +951,7 @@ mod tests {
         source.complete(other, text("not a paste"));
         source.wake();
 
-        pending.request(&mut source, &mut windows, 1, PasteTarget::Terminal);
+        pending.request(&mut source, &mut windows, 1);
         pending.serve_completed(&mut source, &mut windows);
 
         assert_eq!(windows[&1].pastes, Vec::<String>::new());
@@ -993,7 +964,7 @@ mod tests {
         let mut source = deferred_source();
         let mut windows = two_windows();
         let mut pending = PendingPastes::default();
-        pending.request(&mut source, &mut windows, 2, PasteTarget::Terminal);
+        pending.request(&mut source, &mut windows, 2);
         windows.remove(&2);
         source.complete(ReadToken(0), text("late"));
         source.wake();
@@ -1007,45 +978,23 @@ mod tests {
     }
 
     #[test]
-    fn an_application_request_gets_one_empty_paste_for_every_unproductive_read() {
+    fn a_shortcut_with_nothing_to_paste_delivers_no_event() {
         for outcome in [
             ReadOutcome::Empty,
             ReadOutcome::Unsupported,
-            ReadOutcome::Failed(ClipboardError::Unavailable),
+            ReadOutcome::Failed(ClipboardError::TimedOut),
             text(""),
         ] {
             let mut source = immediate_source(outcome.clone());
             let mut windows = two_windows();
             let mut pending = PendingPastes::default();
 
-            pending.request(&mut source, &mut windows, 2, PasteTarget::Application);
+            let delivered = pending.request(&mut source, &mut windows, 1);
 
-            assert_eq!(windows[&2].pastes, [""], "{outcome:?}");
-            assert_eq!(windows[&2].repaints, 1, "{outcome:?}");
+            assert_eq!(delivered, 0, "{outcome:?}");
             assert_eq!(windows[&1].pastes, Vec::<String>::new());
-        }
-    }
-
-    #[test]
-    fn a_shortcut_with_nothing_to_paste_delivers_no_event() {
-        for target in [PasteTarget::Terminal, PasteTarget::TextField] {
-            for outcome in [
-                ReadOutcome::Empty,
-                ReadOutcome::Unsupported,
-                ReadOutcome::Failed(ClipboardError::TimedOut),
-                text(""),
-            ] {
-                let mut source = immediate_source(outcome.clone());
-                let mut windows = two_windows();
-                let mut pending = PendingPastes::default();
-
-                let delivered = pending.request(&mut source, &mut windows, 1, target);
-
-                assert_eq!(delivered, 0, "{target:?} {outcome:?}");
-                assert_eq!(windows[&1].pastes, Vec::<String>::new());
-                assert_eq!(windows[&1].repaints, 0);
-                assert_eq!(pending.len(), 0);
-            }
+            assert_eq!(windows[&1].repaints, 0);
+            assert_eq!(pending.len(), 0);
         }
     }
 
@@ -1055,7 +1004,7 @@ mod tests {
         let mut windows = two_windows();
         let mut pending = PendingPastes::default();
 
-        pending.request(&mut source, &mut windows, 1, PasteTarget::TextField);
+        pending.request(&mut source, &mut windows, 1);
 
         assert_eq!(windows[&1].pastes, ["a\nb"]);
     }
@@ -1068,7 +1017,7 @@ mod tests {
         let mut windows = two_windows();
         let mut pending = PendingPastes::default();
 
-        let delivered = pending.request(&mut source, &mut windows, 1, PasteTarget::Terminal);
+        let delivered = pending.request(&mut source, &mut windows, 1);
 
         assert_eq!(delivered, 1);
         assert_eq!(windows[&1].pastes, ["now"]);
@@ -1081,14 +1030,14 @@ mod tests {
         let mut windows = two_windows();
         let mut pending = PendingPastes::default();
 
-        pending.request(&mut source, &mut windows, 1, PasteTarget::Terminal);
+        pending.request(&mut source, &mut windows, 1);
 
         assert_eq!(source.backend().dispatches, 1);
         assert_eq!(source.backend().requested.len(), 1);
     }
 
     #[test]
-    fn a_request_with_no_clipboard_running_still_yields_its_one_paste() {
+    fn a_request_with_no_clipboard_running_pastes_nothing_and_is_forgotten() {
         let mut source = FakeSource {
             reads: Reads::new(),
             backend: None,
@@ -1096,10 +1045,11 @@ mod tests {
         let mut windows = two_windows();
         let mut pending = PendingPastes::default();
 
-        let delivered = pending.request(&mut source, &mut windows, 1, PasteTarget::Application);
+        let delivered = pending.request(&mut source, &mut windows, 1);
 
-        assert_eq!(delivered, 1);
-        assert_eq!(windows[&1].pastes, [""]);
+        assert_eq!(delivered, 0);
+        assert_eq!(windows[&1].pastes, Vec::<String>::new());
+        assert_eq!(pending.len(), 0);
     }
 
     #[test]
@@ -1122,7 +1072,7 @@ mod tests {
         windows: &mut HashMap<u32, FakeWindow>,
     ) {
         for _ in 0..MAX_PENDING_PASTES {
-            pending.request(source, windows, 1, PasteTarget::Terminal);
+            pending.request(source, windows, 1);
         }
         assert_eq!(pending.len(), MAX_PENDING_PASTES);
     }
@@ -1134,29 +1084,11 @@ mod tests {
         let mut pending = PendingPastes::default();
         fill_to_the_cap(&mut pending, &mut source, &mut windows);
 
-        for target in [
-            PasteTarget::Application,
-            PasteTarget::Terminal,
-            PasteTarget::TextField,
-        ] {
-            pending.request(&mut source, &mut windows, 1, target);
+        for _ in 0..3 {
+            pending.request(&mut source, &mut windows, 1);
         }
 
         assert_eq!(source.backend().requested.len(), MAX_PENDING_PASTES);
-    }
-
-    #[test]
-    fn at_the_cap_an_application_request_still_gets_one_empty_paste() {
-        let mut source = deferred_source();
-        let mut windows = two_windows();
-        let mut pending = PendingPastes::default();
-        fill_to_the_cap(&mut pending, &mut source, &mut windows);
-
-        let delivered = pending.request(&mut source, &mut windows, 2, PasteTarget::Application);
-
-        assert_eq!(delivered, 1);
-        assert_eq!(windows[&2].pastes, [""]);
-        assert_eq!(windows[&2].repaints, 1);
     }
 
     #[test]
@@ -1166,10 +1098,8 @@ mod tests {
         let mut pending = PendingPastes::default();
         fill_to_the_cap(&mut pending, &mut source, &mut windows);
 
-        for target in [PasteTarget::Terminal, PasteTarget::TextField] {
-            let delivered = pending.request(&mut source, &mut windows, 2, target);
-            assert_eq!(delivered, 0, "{target:?}");
-        }
+        let delivered = pending.request(&mut source, &mut windows, 2);
+        assert_eq!(delivered, 0);
 
         assert_eq!(windows[&2].pastes, Vec::<String>::new());
         assert_eq!(windows[&2].repaints, 0);
@@ -1182,7 +1112,7 @@ mod tests {
         let mut pending = PendingPastes::default();
 
         for _ in 0..(MAX_PENDING_PASTES * 4) {
-            pending.request(&mut source, &mut windows, 1, PasteTarget::Terminal);
+            pending.request(&mut source, &mut windows, 1);
             assert!(pending.len() <= MAX_PENDING_PASTES);
         }
 
@@ -1200,7 +1130,7 @@ mod tests {
         pending.serve_completed(&mut source, &mut windows);
         assert_eq!(pending.len(), MAX_PENDING_PASTES - 1);
 
-        pending.request(&mut source, &mut windows, 2, PasteTarget::TextField);
+        pending.request(&mut source, &mut windows, 2);
 
         assert_eq!(
             source.backend().requested.len(),

@@ -1,0 +1,616 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! Clipboard reads the GUI has asked the windowing layer for and not yet been
+//! answered, and what each answer is for.
+//!
+//! A read of the system clipboard can take a while (another Wayland client has
+//! to send the text), so it is asynchronous: the GUI asks through
+//! [`WindowHandle::request_clipboard_text`], keeps the returned token here
+//! with the reason it asked, and acts when the windowing layer calls
+//! [`App::on_clipboard_text`](freminal_windowing::App::on_clipboard_text) with
+//! that token. Two things ask:
+//!
+//! - an OSC 52 query from the program in a pane, which the answer is sent back
+//!   to as a reply on that pane's reply channel; and
+//! - a paste bound to a key or a menu entry, whose guard mode must still be the
+//!   one the user chose however long the read took. The mode is recorded with
+//!   the token, so it does not depend on which frame the text arrives in.
+//!
+//! The record belongs to the window the read was made for, so closing the
+//! window drops what was waiting for it. The windowing layer answers every
+//! request exactly once, which is what keeps a record from waiting for ever.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+
+use crossbeam_channel::Sender;
+use freminal_common::base64::encode;
+use freminal_terminal_emulator::io::{GuiReply, InputEvent};
+use freminal_windowing::{
+    ReadOutcome, ReadToken, SelectionKind, WindowHandle, WindowId, pasted_text,
+};
+use tracing::debug;
+
+use super::FreminalGui;
+use super::rendering::{Osc52Events, send_gui_reply};
+use super::view_state::{PasteGuardMode, PendingPaste};
+use super::window::PerWindowState;
+
+/// Maximum clipboard payload size (bytes) returned for an OSC 52 query.
+/// 100 KiB matches limits used by other terminal emulators (e.g. xterm).
+const MAX_CLIPBOARD_BYTES: usize = 100 * 1024;
+
+/// An OSC 52 query whose answer has not been sent yet.
+#[derive(Debug)]
+pub(super) struct Osc52Query {
+    /// The reply channel of the pane that asked. A `Weak`, so a query still
+    /// waiting does not keep a closed pane's input channel (and with it its
+    /// PTY thread) alive; once the pane is gone the answer has nowhere to go
+    /// and is dropped.
+    pub(super) reply: Weak<Sender<InputEvent>>,
+    /// The selection parameter the query carried, echoed in the reply.
+    pub(super) selector: String,
+}
+
+impl Osc52Query {
+    pub(super) fn new(reply: &Arc<Sender<InputEvent>>, selector: String) -> Self {
+        Self {
+            reply: Arc::downgrade(reply),
+            selector,
+        }
+    }
+}
+
+/// The base64 payload of the reply to an OSC 52 query, for a finished read.
+///
+/// Empty for an empty selection, a selection this platform lacks and a failed
+/// read: that is the answer for a clipboard the program may not read, and the
+/// program cannot tell the cases apart. Text beyond [`MAX_CLIPBOARD_BYTES`] is
+/// truncated to bound the memory and PTY traffic a large clipboard causes. The
+/// failure kind is logged at `debug`; the text never is.
+fn reply_payload(outcome: &ReadOutcome) -> String {
+    match outcome {
+        ReadOutcome::Text(text) if !text.is_empty() => {
+            let bytes = text.as_bytes();
+            if bytes.len() > MAX_CLIPBOARD_BYTES {
+                debug!(
+                    "OSC 52 query: clipboard truncated from {} to {MAX_CLIPBOARD_BYTES} bytes",
+                    bytes.len()
+                );
+                encode(&bytes[..MAX_CLIPBOARD_BYTES])
+            } else {
+                encode(bytes)
+            }
+        }
+        ReadOutcome::Text(_) | ReadOutcome::Empty => String::new(),
+        ReadOutcome::Unsupported => {
+            debug!("OSC 52 query: the selection is not supported here");
+            String::new()
+        }
+        ReadOutcome::Failed(error) => {
+            debug!(%error, "OSC 52 query: clipboard read failed");
+            String::new()
+        }
+    }
+}
+
+/// Send the reply to `query` for the finished read `outcome`, through the
+/// pane's reply channel. A pane that has closed since gets nothing.
+fn answer_osc52_query(query: Osc52Query, outcome: &ReadOutcome) {
+    let Some(reply_tx) = query.reply.upgrade() else {
+        debug!("OSC 52 query answered after its pane closed, reply dropped");
+        return;
+    };
+    send_gui_reply(
+        &reply_tx,
+        GuiReply::Clipboard {
+            selection: query.selector,
+            base64_payload: reply_payload(outcome),
+        },
+    );
+}
+
+/// Why a read was asked for.
+#[derive(Debug)]
+enum ReadPurpose {
+    /// The answer is the reply to an OSC 52 query.
+    Osc52Query(Osc52Query),
+    /// The answer is a paste the user asked for, to run under this guard mode.
+    Paste(PasteGuardMode),
+}
+
+/// One window's clipboard reads: the queries waiting to be asked for, and the
+/// reads asked for and not yet answered.
+#[derive(Debug, Default)]
+pub(super) struct ClipboardReads {
+    /// OSC 52 queries drained from the panes whose read has not been requested
+    /// yet. The drain has no window handle (a window that gets no frames drains
+    /// too), so the queries wait here for a caller that has one. Emptied by
+    /// [`Self::request_queued`] at the end of every pass that drained, so it
+    /// holds at most what one drain of the panes' budgeted commands produced.
+    queued: Vec<Osc52Query>,
+    /// Requested reads, by the token the windowing layer returned.
+    awaiting: HashMap<ReadToken, ReadPurpose>,
+}
+
+impl ClipboardReads {
+    /// Take the OSC 52 queries a drain collected, to be requested by
+    /// [`Self::request_queued`].
+    pub(super) fn queue_osc52_queries(&mut self, events: &mut Osc52Events) {
+        self.queued.append(&mut events.queries);
+    }
+
+    /// Request a read for every queued query. `request` asks the windowing
+    /// layer for a read of the clipboard and returns its token. Does nothing,
+    /// and allocates nothing, when no query is queued.
+    pub(super) fn request_queued(&mut self, mut request: impl FnMut() -> ReadToken) {
+        for query in self.queued.drain(..) {
+            self.awaiting
+                .insert(request(), ReadPurpose::Osc52Query(query));
+        }
+    }
+
+    /// Record that the read `token` is for a paste to run under `mode`.
+    pub(super) fn track_paste(&mut self, token: ReadToken, mode: PasteGuardMode) {
+        self.awaiting.insert(token, ReadPurpose::Paste(mode));
+    }
+
+    /// Forget `token` and return why it was asked for. `None` for a token this
+    /// window did not ask for, or has already been answered.
+    fn finish(&mut self, token: ReadToken) -> Option<ReadPurpose> {
+        self.awaiting.remove(&token)
+    }
+
+    /// The number of reads asked for and not yet answered.
+    #[cfg(test)]
+    fn awaiting_len(&self) -> usize {
+        self.awaiting.len()
+    }
+}
+
+/// Whether a finished read leaves the window with something to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadCompletion {
+    /// Nothing the window displays changed.
+    NothingToShow,
+    /// A paste was stashed for the active pane; the window needs a frame to
+    /// run it.
+    FrameNeeded,
+}
+
+/// Act on the finished read `token` of `win`: send the reply to the query it
+/// was, or stash the paste it was for the active pane's next frame.
+///
+/// A paste is not run here. It is stashed in the active pane's
+/// `pending_paste`, with the guard mode its request recorded, and the frame the
+/// caller asks for drains it through the same path as every other paste, so
+/// the guard dialog, bracketed paste and broadcast behave as they always did.
+/// An empty paste is dropped: there is nothing to guard or send.
+pub(super) fn complete_clipboard_read(
+    win: &mut PerWindowState,
+    token: ReadToken,
+    outcome: ReadOutcome,
+) -> ReadCompletion {
+    match win.clipboard_reads.finish(token) {
+        None => {
+            debug!("clipboard read finished that this window did not ask for");
+            ReadCompletion::NothingToShow
+        }
+        Some(ReadPurpose::Osc52Query(query)) => {
+            answer_osc52_query(query, &outcome);
+            ReadCompletion::NothingToShow
+        }
+        Some(ReadPurpose::Paste(guard_mode)) => {
+            let text = pasted_text(outcome);
+            if text.is_empty() {
+                return ReadCompletion::NothingToShow;
+            }
+            let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() else {
+                debug!("paste read finished with no active pane, paste dropped");
+                return ReadCompletion::NothingToShow;
+            };
+            pane.view_state.pending_paste = Some(PendingPaste { text, guard_mode });
+            ReadCompletion::FrameNeeded
+        }
+    }
+}
+
+impl FreminalGui {
+    /// Handle the answer to a clipboard read the GUI asked for, for
+    /// [`App::on_clipboard_text`](freminal_windowing::App::on_clipboard_text).
+    ///
+    /// A window that has been closed since has no record any more and the
+    /// answer is dropped: its panes are gone, and so is whatever it was for.
+    pub(super) fn finish_clipboard_read(
+        &mut self,
+        window_id: WindowId,
+        token: ReadToken,
+        outcome: ReadOutcome,
+        handle: &WindowHandle<'_>,
+    ) {
+        let Some(win) = self.windows.get_mut(&window_id) else {
+            debug!("clipboard read finished after its window closed");
+            return;
+        };
+        if complete_clipboard_read(win, token, outcome) == ReadCompletion::FrameNeeded {
+            handle.request_repaint(window_id);
+        }
+    }
+
+    /// Ask the windowing layer to read the clipboard for every OSC 52 query
+    /// window `window_id` has queued. Cheap when none is.
+    pub(super) fn request_queued_clipboard_reads(
+        &mut self,
+        window_id: WindowId,
+        handle: &WindowHandle<'_>,
+    ) {
+        if let Some(win) = self.windows.get_mut(&window_id) {
+            request_queued(win, window_id, handle);
+        }
+    }
+}
+
+/// Ask the windowing layer to read the clipboard for every OSC 52 query `win`
+/// has queued.
+///
+/// The read is of the regular clipboard whatever selector the query named: the
+/// selector decides only what is echoed back.
+pub(super) fn request_queued(
+    win: &mut PerWindowState,
+    window_id: WindowId,
+    handle: &WindowHandle<'_>,
+) {
+    win.clipboard_reads
+        .request_queued(|| handle.request_clipboard_text(window_id, SelectionKind::Clipboard));
+}
+
+#[cfg(test)]
+mod tests {
+    use crossbeam_channel::Receiver;
+    use freminal_common::config::Config;
+    use freminal_windowing::ClipboardError;
+
+    use super::*;
+    use crate::gui::test_support::gui_with_windows;
+
+    fn text(s: &str) -> ReadOutcome {
+        ReadOutcome::Text(s.to_owned())
+    }
+
+    /// A pane's reply channel, the receiving end, and a query on it.
+    fn query_on_new_channel(
+        selector: &str,
+    ) -> (Arc<Sender<InputEvent>>, Receiver<InputEvent>, Osc52Query) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let tx = Arc::new(tx);
+        let query = Osc52Query::new(&tx, selector.to_owned());
+        (tx, rx, query)
+    }
+
+    fn collected(queries: Vec<Osc52Query>) -> Osc52Events {
+        Osc52Events {
+            toasts: Vec::new(),
+            queries,
+        }
+    }
+
+    /// A token source handing out 100, 101, ...
+    fn tokens() -> impl FnMut() -> ReadToken {
+        let mut next = 100;
+        move || {
+            let token = ReadToken(next);
+            next += 1;
+            token
+        }
+    }
+
+    fn window() -> PerWindowState {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        gui.windows
+            .remove(&WindowId::for_test(1))
+            .unwrap_or_else(|| panic!("the fixture has window 1"))
+    }
+
+    fn stashed(win: &mut PerWindowState) -> Option<PendingPaste> {
+        win.tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .and_then(|pane| pane.view_state.pending_paste.take())
+    }
+
+    fn only_reply(rx: &Receiver<InputEvent>) -> GuiReply {
+        let Ok(InputEvent::Reply(reply)) = rx.try_recv() else {
+            panic!("expected one reply on the channel");
+        };
+        assert!(rx.try_recv().is_err(), "exactly one reply");
+        reply
+    }
+
+    // ── the reply payload ────────────────────────────────────────────────
+
+    #[test]
+    fn the_payload_is_the_base64_of_the_text() {
+        assert_eq!(reply_payload(&text("hello")), "aGVsbG8=");
+        let multibyte = "h\u{e9}llo \u{2014} \u{2713}";
+        assert_eq!(
+            reply_payload(&text(multibyte)),
+            encode(multibyte.as_bytes())
+        );
+    }
+
+    #[test]
+    fn the_payload_is_empty_for_every_outcome_without_text() {
+        for outcome in [
+            ReadOutcome::Empty,
+            text(""),
+            ReadOutcome::Unsupported,
+            ReadOutcome::Failed(ClipboardError::Unavailable),
+            ReadOutcome::Failed(ClipboardError::TimedOut),
+        ] {
+            assert_eq!(reply_payload(&outcome), "", "{outcome:?}");
+        }
+    }
+
+    #[test]
+    fn the_payload_is_truncated_to_the_cap_and_not_before() {
+        let at_cap = "a".repeat(MAX_CLIPBOARD_BYTES);
+        assert_eq!(reply_payload(&text(&at_cap)), encode(at_cap.as_bytes()));
+
+        let over = "b".repeat(MAX_CLIPBOARD_BYTES + 10);
+        assert_eq!(
+            reply_payload(&text(&over)),
+            encode(&over.as_bytes()[..MAX_CLIPBOARD_BYTES])
+        );
+    }
+
+    // ── the token map ────────────────────────────────────────────────────
+
+    #[test]
+    fn queued_queries_are_requested_once_each_and_the_queue_is_emptied() {
+        let mut reads = ClipboardReads::default();
+        let (_tx_a, _rx_a, a) = query_on_new_channel("c");
+        let (_tx_b, _rx_b, b) = query_on_new_channel("p");
+        let mut events = collected(vec![a, b]);
+        reads.queue_osc52_queries(&mut events);
+        assert!(events.queries.is_empty(), "the events no longer hold them");
+
+        let mut asked = 0;
+        let mut next = tokens();
+        reads.request_queued(|| {
+            asked += 1;
+            next()
+        });
+        assert_eq!(asked, 2);
+        assert_eq!(reads.awaiting_len(), 2);
+
+        reads.request_queued(|| panic!("nothing is queued any more"));
+        assert_eq!(reads.awaiting_len(), 2);
+    }
+
+    #[test]
+    fn nothing_queued_requests_nothing() {
+        let mut reads = ClipboardReads::default();
+        reads.request_queued(|| panic!("no query is queued"));
+        assert_eq!(reads.awaiting_len(), 0);
+    }
+
+    #[test]
+    fn a_completion_removes_its_record_and_a_second_one_finds_none() {
+        let mut reads = ClipboardReads::default();
+        reads.track_paste(ReadToken(7), PasteGuardMode::Enforced);
+        assert!(matches!(
+            reads.finish(ReadToken(7)),
+            Some(ReadPurpose::Paste(PasteGuardMode::Enforced))
+        ));
+        assert!(reads.finish(ReadToken(7)).is_none());
+        assert!(reads.finish(ReadToken(8)).is_none());
+    }
+
+    // ── OSC 52 answers ───────────────────────────────────────────────────
+
+    #[test]
+    fn an_osc52_answer_is_the_clipboard_reply_for_its_selector() {
+        let mut win = window();
+        let (_tx, rx, query) = query_on_new_channel("c");
+        win.clipboard_reads
+            .queue_osc52_queries(&mut collected(vec![query]));
+        let mut next = tokens();
+        win.clipboard_reads.request_queued(&mut next);
+
+        let completion = complete_clipboard_read(&mut win, ReadToken(100), text("hello"));
+        assert_eq!(completion, ReadCompletion::NothingToShow);
+        assert_eq!(
+            only_reply(&rx),
+            GuiReply::Clipboard {
+                selection: "c".to_owned(),
+                base64_payload: "aGVsbG8=".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn an_empty_clipboard_answers_with_an_empty_payload() {
+        let mut win = window();
+        let (_tx, rx, query) = query_on_new_channel("p");
+        win.clipboard_reads
+            .queue_osc52_queries(&mut collected(vec![query]));
+        win.clipboard_reads.request_queued(tokens());
+
+        complete_clipboard_read(&mut win, ReadToken(100), ReadOutcome::Empty);
+        assert_eq!(
+            only_reply(&rx),
+            GuiReply::Clipboard {
+                selection: "p".to_owned(),
+                base64_payload: String::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_failed_read_answers_with_an_empty_payload() {
+        let mut win = window();
+        let (_tx, rx, query) = query_on_new_channel("c");
+        win.clipboard_reads
+            .queue_osc52_queries(&mut collected(vec![query]));
+        win.clipboard_reads.request_queued(tokens());
+
+        complete_clipboard_read(
+            &mut win,
+            ReadToken(100),
+            ReadOutcome::Failed(ClipboardError::TimedOut),
+        );
+        assert_eq!(
+            only_reply(&rx),
+            GuiReply::Clipboard {
+                selection: "c".to_owned(),
+                base64_payload: String::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn an_answer_for_a_pane_that_closed_in_between_goes_nowhere() {
+        let mut win = window();
+        let (tx, rx, query) = query_on_new_channel("c");
+        win.clipboard_reads
+            .queue_osc52_queries(&mut collected(vec![query]));
+        win.clipboard_reads.request_queued(tokens());
+        // The pane closes: its reply channel's owner is dropped. The record
+        // holds only a `Weak`, so it did not keep the channel alive.
+        drop(tx);
+
+        let completion = complete_clipboard_read(&mut win, ReadToken(100), text("secret"));
+        assert_eq!(completion, ReadCompletion::NothingToShow);
+        assert!(rx.try_recv().is_err(), "nothing was sent");
+        assert_eq!(win.clipboard_reads.awaiting_len(), 0, "the record is gone");
+    }
+
+    #[test]
+    fn two_queries_are_answered_each_on_its_own_pane() {
+        let mut win = window();
+        let (_tx_a, rx_a, a) = query_on_new_channel("c");
+        let (_tx_b, rx_b, b) = query_on_new_channel("s");
+        win.clipboard_reads
+            .queue_osc52_queries(&mut collected(vec![a, b]));
+        win.clipboard_reads.request_queued(tokens());
+
+        complete_clipboard_read(&mut win, ReadToken(101), text("for b"));
+        complete_clipboard_read(&mut win, ReadToken(100), text("for a"));
+        assert_eq!(
+            only_reply(&rx_a),
+            GuiReply::Clipboard {
+                selection: "c".to_owned(),
+                base64_payload: encode(b"for a"),
+            }
+        );
+        assert_eq!(
+            only_reply(&rx_b),
+            GuiReply::Clipboard {
+                selection: "s".to_owned(),
+                base64_payload: encode(b"for b"),
+            }
+        );
+    }
+
+    #[test]
+    fn an_unknown_token_does_nothing() {
+        let mut win = window();
+        let completion = complete_clipboard_read(&mut win, ReadToken(5), text("stray"));
+        assert_eq!(completion, ReadCompletion::NothingToShow);
+        assert!(stashed(&mut win).is_none());
+    }
+
+    // ── bound pastes ─────────────────────────────────────────────────────
+
+    #[test]
+    fn a_completed_paste_is_stashed_under_the_guard_mode_of_its_request() {
+        for mode in [PasteGuardMode::Enforced, PasteGuardMode::Bypassed] {
+            let mut win = window();
+            win.clipboard_reads.track_paste(ReadToken(1), mode);
+            let completion = complete_clipboard_read(&mut win, ReadToken(1), text("ls -la"));
+            assert_eq!(completion, ReadCompletion::FrameNeeded);
+            let paste = stashed(&mut win).unwrap_or_else(|| panic!("a paste was stashed"));
+            assert_eq!(paste.text, "ls -la");
+            assert_eq!(paste.guard_mode, mode);
+        }
+    }
+
+    #[test]
+    fn the_pasted_text_has_windows_line_endings_normalised() {
+        let mut win = window();
+        win.clipboard_reads
+            .track_paste(ReadToken(1), PasteGuardMode::Enforced);
+        complete_clipboard_read(&mut win, ReadToken(1), text("a\r\nb\r\n"));
+        assert_eq!(
+            stashed(&mut win).map(|paste| paste.text),
+            Some("a\nb\n".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_completion_after_any_number_of_other_reads_still_applies_its_own_mode() {
+        // The read for the unguarded paste is slow (another client sends the
+        // text); the reads asked for after it finish first, and one of them is
+        // a guarded paste. Nothing about the order, or how long the slow one
+        // took, changes which mode belongs to which text.
+        let mut win = window();
+        win.clipboard_reads
+            .track_paste(ReadToken(1), PasteGuardMode::Bypassed);
+        win.clipboard_reads
+            .track_paste(ReadToken(2), PasteGuardMode::Enforced);
+
+        complete_clipboard_read(&mut win, ReadToken(2), text("guarded"));
+        let second = stashed(&mut win).unwrap_or_else(|| panic!("the second paste"));
+        assert_eq!(
+            (second.text.as_str(), second.guard_mode),
+            ("guarded", PasteGuardMode::Enforced)
+        );
+
+        complete_clipboard_read(&mut win, ReadToken(1), text("unguarded"));
+        let first = stashed(&mut win).unwrap_or_else(|| panic!("the first paste"));
+        assert_eq!(
+            (first.text.as_str(), first.guard_mode),
+            ("unguarded", PasteGuardMode::Bypassed)
+        );
+    }
+
+    #[test]
+    fn a_request_that_never_completes_leaves_nothing_for_a_later_paste_to_inherit() {
+        let mut win = window();
+        // An unguarded paste was requested and its read never answers.
+        win.clipboard_reads
+            .track_paste(ReadToken(1), PasteGuardMode::Bypassed);
+
+        // A stray answer stashes nothing.
+        let stray = complete_clipboard_read(&mut win, ReadToken(2), text("stray"));
+        assert_eq!(stray, ReadCompletion::NothingToShow);
+        assert!(stashed(&mut win).is_none());
+
+        // A later paste, with its own request, runs under its own mode.
+        win.clipboard_reads
+            .track_paste(ReadToken(3), PasteGuardMode::Enforced);
+        complete_clipboard_read(&mut win, ReadToken(3), text("later"));
+        let later = stashed(&mut win).unwrap_or_else(|| panic!("the later paste"));
+        assert_eq!(later.guard_mode, PasteGuardMode::Enforced);
+    }
+
+    #[test]
+    fn an_empty_or_failed_paste_stashes_nothing_and_asks_for_no_frame() {
+        for outcome in [
+            ReadOutcome::Empty,
+            text(""),
+            ReadOutcome::Unsupported,
+            ReadOutcome::Failed(ClipboardError::Unavailable),
+        ] {
+            let mut win = window();
+            win.clipboard_reads
+                .track_paste(ReadToken(1), PasteGuardMode::Bypassed);
+            let completion = complete_clipboard_read(&mut win, ReadToken(1), outcome);
+            assert_eq!(completion, ReadCompletion::NothingToShow);
+            assert!(stashed(&mut win).is_none());
+        }
+    }
+}

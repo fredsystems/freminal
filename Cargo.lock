@@ -1490,7 +1490,6 @@ name = "freminal"
 version = "0.13.2-beta.1"
 dependencies = [
  "anyhow",
- "arboard",
  "arc-swap",
  "clap",
  "conv2",

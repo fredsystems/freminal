@@ -48,6 +48,7 @@ pub use app_impl::window_bench;
 mod broadcast_guard;
 mod chrome_damage;
 pub mod chrome_style;
+mod clipboard_reads;
 mod close_guard;
 mod command_blocks;
 mod command_history;

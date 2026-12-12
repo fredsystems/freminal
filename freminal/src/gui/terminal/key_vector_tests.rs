@@ -173,7 +173,7 @@ mod driver_tests {
         assert_eq!(bytes, Vec::<u8>::new());
         let pending = pending.expect("a record-less paste is stashed");
         assert_eq!(pending.text, "x");
-        assert_eq!(pending.origin_guard_mode, PasteGuardMode::Enforced);
+        assert_eq!(pending.guard_mode, PasteGuardMode::Enforced);
     }
 
     #[test]
@@ -187,7 +187,7 @@ mod driver_tests {
         let (_, pending) =
             bytes_and_pending_paste(vec![egui::Event::Paste("x".to_owned())], None, cmd_alt);
         assert_eq!(
-            pending.expect("stashed").origin_guard_mode,
+            pending.expect("stashed").guard_mode,
             PasteGuardMode::Bypassed
         );
     }
@@ -201,7 +201,7 @@ mod driver_tests {
         let (_, pending) =
             bytes_and_pending_paste(vec![egui::Event::Paste("x".to_owned())], None, alt);
         assert_eq!(
-            pending.expect("stashed").origin_guard_mode,
+            pending.expect("stashed").guard_mode,
             PasteGuardMode::Enforced
         );
     }
