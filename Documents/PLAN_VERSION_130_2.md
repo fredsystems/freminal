@@ -7,7 +7,8 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 **Status:** In progress. Tasks 160–164 were activated and decomposed on 2026-12-10, and
 Task 165 (fuzzing review) was added the same day, and follow-ons 166–169 after it. Tasks 103
 and 141–145, plus Task 97 (moved from v0.14.0) and Task 170 (issue #617), both scheduled on
-2026-12-12, remain enriched stubs for v0.13.2's second PR (R10).
+2026-12-12, and Task 174 (flood comparison per line), remain enriched stubs for v0.13.2's
+second PR (R10).
 
 New kitty protocols of small and medium size: the misc-protocol extensions, unscroll,
 DECCARA, colour control and the colour stack, kitty shell-integration compatibility, and
@@ -40,6 +41,7 @@ below, under "Activation 1".
 | 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Planned | None                     |
 | 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Planned | None                     |
 | 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Planned | None                     |
+| 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Planned | 163                      |
 
 ---
 
@@ -293,6 +295,29 @@ Any of A–C reuses one mode set shared with the held-pane path, so the two cann
   in-band marker.
 
 Not part of Activation 1 (R10): it is activated with the rest of v0.13.2's second PR.
+
+---
+
+## Task 174 — Flood comparison: CPU per line (stub, v0.13.2; second PR)
+
+**Goal.** Measure freminal against WezTerm and Ghostty under an output flood in CPU per unit
+of work, not CPU per second. Added on 2026-12-12 from 163.7, which found that the
+`throughput` comparison saturates every terminal, so task-clock ms/s measures occupancy and
+cannot show an efficiency change or a real gap.
+
+**Scope (decide details at activation).**
+
+- The `throughput` workload records its own line count (for example a counter file
+  written after each `seq 1 100000`), read at the start and end of the measured interval,
+  so the runner reports lines per second and CPU per million lines for every terminal.
+- Per-thread task clock for freminal (reader, consumer, GUI) and the consumer's average
+  read size, to show which thread saturates.
+- A paced flood workload at a fixed line rate below every terminal's ceiling, where ms/s is
+  CPU per unit of work directly.
+- A re-run of the four-terminal comparison (HEAD, v0.13.1, WezTerm, Ghostty) with these
+  metrics, and a fresh look at the 163.6e candidates if the consumer is saturated.
+
+Not part of Activation 1 (R10).
 
 ---
 
@@ -1334,6 +1359,21 @@ confirmed the premises):
 - **Deliverable:** the table in this section. There must be no `smithay-clipboard` thread,
   and no clipboard thread alive at idle.
 
+**Done (2026-12-12, desktop session 2).** AC, power-saver, 2.0 GHz cap, 60 Hz Hyprland;
+BASE `c70db3dc` (v0.13.1, the hybrid clipboard) against HEAD `ad85b8ee`. Wakes per update:
+
+| Workload | BASE  | HEAD  | Main thread (BASE → HEAD) |
+| -------- | ----- | ----- | ------------------------- |
+| spinner  | 9.56  | 8.53  | 6.62 → 5.60               |
+| btop     | 31.40 | 29.67 | 20.73 → 18.77             |
+
+- The whole drop is main-thread timer wakes (spinner 1.89 → 0.95, btop 4.93 → 2.93);
+  Hyprland socket wakes and frames per update are unchanged.
+- No `smithay-clipboard` thread on either build, and no clipboard thread alive at idle.
+- The planned third comparison (the hybrid forced off) cannot be built any more: HEAD has
+  no smithay clipboard and BASE has no switch for it.
+- Artifacts: `/tmp/opencode/desktop-2/` (scratch).
+
 ### 160.13 — Manual checklist (maintainer)
 
 | Check                                                          | Hyprland | macOS | Windows | GNOME    | KDE      |
@@ -2311,6 +2351,17 @@ benchmark and the memo would save only part of it. The number is kept.
   over 4 ms.
 - **Target:** shaping under 2 ms and total under 4 ms at p99. If it is missed, the gap and
   its profile go to the maintainer. No tolerance is loosened.
+
+**Done (2026-12-12, desktop session 2).** `btop-default`, 3 × 90 s per side, 124 × 31, AC,
+power-saver, 2.0 GHz cap; BASE `c70db3dc` against HEAD `ad85b8ee`:
+
+| Build | Shaping median / p99 / max (ms) | Total median / p99 / max (ms) | Frames > 4 ms |
+| ----- | ------------------------------- | ----------------------------- | ------------- |
+| BASE  | 0.294 / 2.564 / 2.683           | 1.783 / 4.085 / 4.899         | 8             |
+| HEAD  | 0.223 / 1.628 / 1.704           | 1.706 / 3.146 / 4.085         | 1             |
+
+HEAD meets both targets (shaping p99 under 2 ms, total p99 under 4 ms); no frame on either
+side exceeded the 6.94 ms budget.
 
 ### 162.9 — Review
 
@@ -3404,6 +3455,34 @@ smaller.
   regresses against the integration-branch baseline from 163.3.
 - **Target:** at or below both peers. If the target is missed, the residual gap and its
   attribution go to the maintainer.
+
+**Done (2026-12-12, desktop session 2): the metric cannot answer the question.**
+AC, power-saver, 2.0 GHz cap, 60 Hz, 124 × 31; 7 paired repeats on `throughput`:
+
+| Terminal                   | Task clock (ms/s) | User instr. (G/s) | IPC  |
+| -------------------------- | ----------------- | ----------------- | ---- |
+| freminal HEAD (`ad85b8ee`) | 1876              | 5.03              | 2.44 |
+| freminal BASE (`c70db3dc`) | 1875              | 4.56              | 2.21 |
+| WezTerm                    | 1612              | 5.92              | 3.11 |
+| Ghostty                    | 1575              | 1.02              | 1.64 |
+
+- HEAD − BASE is −0.7 ms/s (CI [−1.1, 0.5]); HEAD − WezTerm +263.9, HEAD − Ghostty +300.6.
+- `throughput` is an unthrottled flood, so every terminal saturates and task-clock ms/s
+  measures occupancy (1.6–1.9 cores), not CPU per line. The runner records no line count,
+  so CPU per line cannot be computed for any terminal.
+- HEAD retires about 9% more user instructions per second than BASE in the same cycles,
+  consistent with the benchmark's 11–20% fewer instructions per line turning into more
+  lines per second; the opposite reading cannot be excluded without a line count. Whether a
+  real gap to the peers exists is therefore unknown.
+- Steady series, HEAD − BASE (n = 3): btop −0.25, htop −0.31, spinner −0.64, status-line
+  −0.14, watch −0.10 ms/s; idle-steady +0.014 ms/s (noise in absolute terms); htop wakeups
+  18.8/s against 15.0/s with lower CPU. No regression to act on.
+- Window profile (HEAD, consumer thread, 53 × 95): the two 163.6e candidates measure 7.0%
+  and 8.7%, inflated because the consumer was input-starved in this run (86% busy, smaller
+  drains); 163.6e's decline stands.
+- **Maintainer ruling (2026-12-12): record and defer.** A lines-consumed metric, per-thread
+  CPU and a paced workload in the parity harness, and a re-run, go to Task 174 in
+  v0.13.2's second PR.
 
 ### 163.8 — Review
 
