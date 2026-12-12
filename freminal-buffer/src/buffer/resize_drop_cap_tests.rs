@@ -7,8 +7,9 @@
 //! it needs to keep the cursor on the screen.
 //!
 //! A width-only grow, a height grow, or any resize that leaves the cursor in
-//! the window drops none, so after `clear` the prompt stays on the top row
-//! with no history under or over it. Which rows are eligible is unchanged: blank by
+//! the window drops none. After `clear` a width-only grow keeps the prompt on
+//! the top row; a height grow reveals scrollback above it, since the window is
+//! anchored to the bottom. Which rows are eligible is unchanged: blank by
 //! content, never a row an image placement touches, never the cursor's row.
 
 use freminal_common::{

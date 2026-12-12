@@ -1060,8 +1060,9 @@ impl Buffer {
     /// window puts it back on the first row of the window and keeps the top
     /// lines in view, rather than scrolling them away to make room for blank
     /// space. A resize that needs no room, a width-only grow or a height grow,
-    /// drops none, so a screen cleared with its prompt on the top row keeps it
-    /// there. Fewer rows than needed are dropped when the rows nearest the
+    /// drops none. After `clear`, a width-only grow keeps the prompt on the top
+    /// row; a height grow keeps every row too, and reveals scrollback above the
+    /// prompt as the bottom-anchored window grows. Fewer rows than needed are dropped when the rows nearest the
     /// bottom are not blank; the cursor is then pulled onto the screen.
     ///
     /// A saved cursor on a dropped row is then below every stored row, which

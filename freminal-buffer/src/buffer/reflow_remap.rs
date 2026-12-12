@@ -16,9 +16,9 @@
 //! A resize that only drops blank rows from the bottom of the primary screen
 //! renumbers nothing, but it does re-issue the dropped rows' numbers to the
 //! next rows written. It is recorded as a *cut* stage: rows kept map to
-//! themselves, dropped rows are gone (an anchor on one is dropped, except the
-//! end of a region, which is clamped to the last kept row), and a row past the
-//! old end keeps its distance from the new end. A cut is a single record,
+//! themselves, dropped rows are gone (an anchor on one is dropped, except a
+//! later boundary of a surviving region, which is clamped to the last kept
+//! row), and a row past the old end keeps its distance from the new end. A cut is a single record,
 //! however many rows are kept.
 //!
 //! The reflow stage is built from the bookkeeping reflow already does (which
@@ -30,10 +30,15 @@
 //! anchor to different ends of an old row that re-wraps into several rows:
 //!
 //! - [`ReflowRemap::map_start`]: anchors to the row's *first* cell. Used for
-//!   "start" fields (prompt / command / output start, placement origin).
+//!   "start" fields (prompt start, placement origin). Strict: a row a cut
+//!   dropped has no translation.
+//! - [`ReflowRemap::map_start_clamped`]: as `map_start`, except that a cut
+//!   clamps a dropped row to the last kept row. Used for the command and output
+//!   start of a block that survived.
 //! - [`ReflowRemap::map_end`]: anchors to the row's *last* cell. Used for the
 //!   inclusive end of a region (`end_row`), so a row that re-wraps into several
-//!   narrower rows does not shrink the region to its first piece.
+//!   narrower rows does not shrink the region to its first piece. A cut clamps
+//!   a dropped row to the last kept row.
 
 use conv2::ValueFrom;
 use freminal_common::buffer_states::row_number::RowNumber;

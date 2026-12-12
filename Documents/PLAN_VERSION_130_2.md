@@ -2995,6 +2995,34 @@ literal rule, which trims up to the full height reduction.
   - **Scheduling:** 168.6 of this task. It runs on the resize path (O(blocks)), so it
     shares 168.5's gate (maintainer, 2026-12-12).
   - **Done (2026-12-12),** gated with 168.5 (quiet slot 9, passed).
+- **168.C9 — a narrowing that wraps the prompt's own line after `clear` pushes the
+  prompt's first part into scrollback.**
+  - **Surface:** `drop_blank_rows_the_cursor_needs` (`resize_and_alt.rs`) counts the rows
+    it needs from the cursor's row, not from the first row of the cursor's line. When the
+    prompt line (or a long typed command) wraps, the cursor moves down with its piece, so
+    no room is "needed" and nothing is dropped. The prompt's first piece then goes above the
+    window while blank rows stay below; `resize_blank_row_tests.rs`
+    (`clear_then_a_narrowing_keeps_the_cursor_on_the_screen`) pins this.
+  - **Impact:** this follows the plan's wording ("how far the cursor's row sits above the
+    window"), but not the ruling's intent ("after `clear` the prompt stays at the top").
+    kitty keeps the prompt on top. Found by the 168.5/168.6 review (R1).
+  - **Fix:** a maintainer decision: measure from the first row of the cursor's logical line
+    (still keeping the cursor on screen), or keep the current rule.
+  - **Approach once decided:** the needed count uses the line's first row. A test with
+    `clear`, a long prompt and a narrowing.
+  - **Verification:** the resize benchmarks gate it.
+  - **Scheduling:** 168.7 of this task, after the maintainer rules (reported 2026-12-12).
+    It may merge after this branch if the maintainer prefers.
+- **168.C10 — a saved cursor on a dropped row keeps a screen y at or past the new
+  height.**
+  - **Surface:** `drop_blank_rows_the_cursor_needs` clears the DECSC pin, so the slot keeps
+    its old screen y, which can be at or past the new height (e.g. y=5 with height 5).
+  - **Impact:** none observable. DECRC clamps through `buffer_row_for_screen_row`, and the
+    row it lands on is at or below the cursor row, never history. Found by the 168.5/168.6
+    review (R4).
+  - **Approach:** clamp the slot's y to the new height at settle time.
+  - **Verification:** extend `saved_cursor_resize_tests` to assert the slot is in range.
+  - **Scheduling:** 168.7, with 168.C9 (both on the resize path, so they share a gate).
     `ReflowRemap::map_start_clamped`: a cut moves a dropped row to the last kept row, and a
     reflow stays strict. It is used only for `command_start_row` and `output_start_row` in
     `record_reflow_remap`, mirroring `prune_marks_from`, whose clamping keeps the three
