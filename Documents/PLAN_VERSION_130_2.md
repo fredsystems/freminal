@@ -1383,6 +1383,24 @@ confirmed the premises):
 - **Schedule:** Task 160, after 160.14's review pass, which decides whether it is worth
   doing or is accepted and documented.
 
+#### 160.C11 (from 165.C4) — OSC 52 reply payload passed through unsanitised
+
+- **Where:** `freminal-terminal-emulator/src/terminal_handler/pty_writer.rs`, the
+  serialisation of `GuiReply::Clipboard`.
+- **Impact:**
+  - `base64_payload` was the only reply field written without filtering.
+  - It is safe today, because the only producer base64-encodes. But a malformed value
+    could carry ESC, BEL or a C1 code point into the application's input.
+- **Fixed (2026-12-12):**
+  - `checked_clipboard_payload` validates the payload with the shared
+    `freminal_common::base64::decode_strict`: standard alphabet, padding only at the end,
+    and a length that is a multiple of 4.
+  - A malformed payload becomes the empty reply. It is logged at `warn` with its length
+    only, because the GUI is the producer, so a bad payload is an internal bug.
+  - Tests cover 14 malformed payloads in 7-bit and 8-bit framing, and valid payloads
+    passing through byte-identical.
+- **Routed** from lane E (Task 165, 165.C4) by the orchestrator.
+
 #### 160.C4 — Middle-click PRIMARY paste into egui text fields
 
 - **Where:** egui-winit with `clipboard` off never emits `MiddleClickPaste` (160.1,
