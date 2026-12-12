@@ -105,7 +105,8 @@ GUI Thread (eframe update() -- pure render, NO mutation)
   clipboard and PRIMARY selection behind one `Clipboard` type, with two
   backends (a Wayland guest on winit's own connection; arboard on X11,
   macOS, Windows and as the Wayland fallback). Depends only on external
-  crates and `freminal-common`; no egui, no winit, no emulator types.
+  crates (it may depend on `freminal-common`); no egui, no winit, no
+  emulator types.
   Reads are asynchronous (`request_text(kind, token)`, answered through
   `take_completed` and a `Waker`). The Wayland guest is dispatched on
   the main thread only, never blocks, and leaves socket reads to winit.

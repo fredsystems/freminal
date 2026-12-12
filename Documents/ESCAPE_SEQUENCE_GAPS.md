@@ -1,6 +1,13 @@
 # Escape Sequence Gaps
 
-Last updated: 2026-12-07 — Task 137 (kitty keyboard protocol conformance). Closed and
+Last updated: 2026-12-12 — Task 160 (freminal-owned clipboard, OSC 52 query reply). A denied
+OSC 52 query is answered on the PTY thread, in stream order, so its empty reply can no
+longer follow the reply to a later DA1; the base64 payload of every OSC 52 reply is
+validated strictly before it is written. No gap changed: the OSC 52 selection parameter,
+clear and binary-data gaps (Task 146) are as they were, and the permitted-query ordering
+limitation stays recorded in `FUTURE_PLANS.md`.
+
+Also 2026-12-07 — Task 137 (kitty keyboard protocol conformance). Closed and
 removed from "Keyboard Gaps": the GUI-layer conformance row, the application-keypad
 modifier and VT52 keypad row, the `modifyOtherKeys` Alt row, the hyper/meta row and the
 lock-keys-as-keys row (lock keys now report under flag 8, without lock bits); the

@@ -1001,13 +1001,13 @@ impl super::FreminalGui {
     }
 
     /// Ask the windowing layer to read the clipboard for a paste into
-    /// `window_id`, remembering how strictly the guard treats it.
+    /// `window_id`'s active pane, remembering how strictly the guard treats it.
     ///
     /// The read can finish frames later (another Wayland client has to send the
-    /// text), so the guard mode is kept with the read's token in
+    /// text), so the guard mode and the pane are kept with the read's token in
     /// [`PerWindowState::clipboard_reads`] rather than against a frame. When the
-    /// read finishes, [`complete_clipboard_read`] stashes the text for the active
-    /// pane with that mode and `update()` drains it. Each request is its own
+    /// read finishes, [`complete_clipboard_read`] stashes the text for that pane
+    /// with that mode and `update()` drains it. Each request is its own
     /// record: a second request before the first finishes does not change the
     /// first's mode, and a read that never finishes leaves nothing behind to
     /// change the guard of a later paste.
@@ -1021,7 +1021,8 @@ impl super::FreminalGui {
     ) {
         let token =
             handle.request_clipboard_text(window_id, freminal_windowing::SelectionKind::Clipboard);
-        win.clipboard_reads.track_paste(token, mode);
+        let pane = win.tabs.active_tab().active_pane;
+        win.clipboard_reads.track_paste(token, pane, mode);
     }
 
     /// Run the smart paste guard on an already-obtained `text` payload.

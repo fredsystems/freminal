@@ -1803,10 +1803,10 @@ const fn viewport_command_flags(cmd: &egui::ViewportCommand) -> ViewportCommandF
 /// completes (to avoid mutating the window map during iteration).
 ///
 /// `ViewportCommand::RequestPaste` sets `*paste_requested = true` instead of
-/// being handled inline: clipboard reads need cross-window fallback on Wayland
-/// (see the keyboard paste interceptor in [`Handler::window_event`]), which
-/// requires `&mut` access to the whole window map. The caller injects the
-/// paste after the command loop completes.
+/// being handled inline: starting the paste (`PendingPastes::request`) needs
+/// `&mut` access to the window map and the clipboard, and this function holds
+/// only the one window. The caller starts the paste after the command loop
+/// completes.
 fn process_viewport_command(
     window: &Window,
     cmd: egui::ViewportCommand,

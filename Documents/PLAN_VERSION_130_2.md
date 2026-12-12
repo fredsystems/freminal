@@ -1441,6 +1441,23 @@ check-windows and `test-wayland`, and all passed. Dispositions:
   - macOS and Windows stay synchronous, as before.
 - **Schedule:** fixed inside Task 160 after the first review pass.
 
+#### 160.C13 (from 160.14 R7) — A bound paste for a pane that is no longer active
+
+- **Where:** `freminal/src/gui/clipboard_reads.rs`, and the pending-paste drain, which
+  drains only the active pane.
+- **Impact:**
+  - Since the R7 fix, a binding-map paste is stashed in the pane that asked.
+  - If the user switches pane or tab before the read completes, the paste waits in that
+    pane's `pending_paste`. It runs, through the paste guard, when the user returns to
+    the pane.
+  - Before the fix it went to whichever pane was active on arrival.
+- **Options:**
+  - keep this deferred delivery;
+  - drop a paste whose pane is no longer active;
+  - deliver it to the inactive pane at once.
+- **Schedule:** maintainer decision (asked in the report after the second round of review
+  fixes). Deferred delivery stands until then.
+
 #### 160.C4 — Middle-click PRIMARY paste into egui text fields
 
 - **Where:** egui-winit with `clipboard` off never emits `MiddleClickPaste` (160.1,

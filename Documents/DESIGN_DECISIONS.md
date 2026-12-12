@@ -2653,7 +2653,10 @@ waker is called after the lock is released.
   `TEXT`, `STRING`.
 - **Threads.** A foreign read runs on a short-lived `freminal-clip-read` thread; serving our own
   selection runs on a short-lived `freminal-clip-send` thread, on a duplicate of the received fd.
-  The main thread never reads or writes a pipe, and no clipboard thread lives at idle.
+  On Linux an arboard read runs on a `freminal-clip-arboard` worker with a `freminal-clip-read`
+  supervisor that completes the request. The main thread never reads or writes a pipe, and no
+  clipboard thread lives at idle (barring an arboard worker stranded on an owner that never writes;
+  see "The caps").
 - **An unfocused paste uses the last offer the guest knew of (maintainer ruling).** Under the core
   protocol the compositor sends a client a selection only while one of its surfaces has keyboard
   focus, so an unfocused client has no newer offer to read; a copy made in another application
@@ -2661,16 +2664,34 @@ waker is called after the lock is released.
 
 ### The caps
 
-Clipboard text is untrusted input (`freminal-trust-boundary`); every size and time has a named cap.
+Clipboard text is untrusted input (`freminal-trust-boundary`); every size and time has a named cap,
+and which cap applies depends on the backend:
 
-| Cap                                           | Value   | What happens beyond it                                                                                             |
-| --------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------ |
-| Read size (`READ_CAP`)                        | 64 MiB  | The excess is dropped, the prefix is delivered, a payload-free `warn` is logged                                    |
-| Read stall (`READ_STALL_TIMEOUT`)             | 2 s     | A read with no byte for 2 s completes `Failed(TimedOut)`; the clock restarts on every chunk                        |
-| Send stall (`SEND_STALL_TIMEOUT`)             | 2 s     | A send whose reader makes no progress for 2 s is abandoned                                                         |
-| In-flight pastes (`MAX_PENDING_PASTES`)       | 16      | A request over the cap completes at once as a failed read; an application request still gets its one (empty) paste |
-| In-flight app reads (`MAX_PENDING_APP_READS`) | 16      | A request over the cap completes at once as a failed read                                                          |
-| OSC 52 query reply                            | 100 KiB | The text is truncated to 100 KiB before it is base64-encoded and sent back                                         |
+| Limit                                             | Value   | Applies to                                           | What happens beyond it                                                                                                                                                                                            |
+| ------------------------------------------------- | ------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Read size (`READ_CAP`)                            | 64 MiB  | Wayland guest reads; arboard reads on Linux          | Guest: the excess is dropped as it arrives, the prefix is delivered, a payload-free `warn` is logged. arboard: the cap is applied after the read, because arboard's own read is not memory-bounded                |
+| Read stall (`READ_STALL_TIMEOUT`)                 | 2 s     | Wayland guest reads; arboard reads on Linux          | Guest: a read with no byte for 2 s completes `Failed(TimedOut)`, and the clock restarts on every chunk. arboard: the read returns in one piece, so it has 2 s to answer at all, then completes `Failed(TimedOut)` |
+| Read total (`READ_TOTAL_TIMEOUT`)                 | 60 s    | Wayland guest reads                                  | A read that is still running after 60 s completes `Failed(TimedOut)`, however steadily bytes arrive; an owner that trickles a byte inside every stall window cannot hold a read thread and a paste slot for ever  |
+| arboard read workers (`MAX_ARBOARD_READ_WORKERS`) | 4       | arboard reads on Linux                               | A worker whose owner never writes cannot be interrupted and stays blocked, so a fifth read is refused at once with `Failed(TimedOut)`; at most four threads are ever stranded                                     |
+| Send stall (`SEND_STALL_TIMEOUT`)                 | 2 s     | Wayland guest sends                                  | A send whose reader makes no progress for 2 s is abandoned                                                                                                                                                        |
+| Send threads (`MAX_SEND_THREADS`)                 | 16      | Wayland guest sends                                  | A request over 16 live send threads is answered with an empty paste, so a client that pastes repeatedly cannot start unbounded threads                                                                            |
+| In-flight pastes (`MAX_PENDING_PASTES`)           | 16      | Windowing layer's own pastes                         | A paste request over the cap is dropped and pastes nothing; the clipboard is not asked. There is no application path any more                                                                                     |
+| In-flight app reads (`MAX_PENDING_APP_READS`)     | 16      | Application reads                                    | A request over the cap completes at once as a failed read                                                                                                                                                         |
+| OSC 52 query reply                                | 100 KiB | Allowed OSC 52 queries                               | The text is truncated to 100 KiB, at a character boundary, before it is base64-encoded and sent back; the reply payload is validated as strict base64 by the PTY-side serialiser                                  |
+| Fallback retry (`FALLBACK_RETRY_INTERVAL`)        | 30 s    | Unfocused-copy arboard fallback on the Wayland guest | If arboard failed to open, a later fallback copy tries again, but no more often than once per 30 s; a copy sooner than that is answered `Unavailable` without trying                                              |
+
+- **Wayland guest:** 64 MiB, a 2 s stall and a 60 s total on reads; a 2 s stall on sends; 16 send
+  threads.
+- **arboard on Linux (X11, and the Wayland fallback):** each read runs on a short-lived worker
+  (`freminal-clip-arboard`) with a supervisor (`freminal-clip-read`) that waits 2 s for the answer. The
+  64 MiB cap is applied to the text after arboard returns it; arboard's own read is not
+  memory-bounded, so a very large selection is still held in memory once before it is cut. A worker
+  whose owner never writes stays blocked, at most four of them.
+- **arboard on macOS and Windows:** reads are synchronous on the main thread and unchanged, with no
+  size cap and no timeout, as they were before the clipboard moved into freminal.
+- **Windowing layer:** 16 in-flight pastes and 16 in-flight application reads.
+- **OSC 52:** the 100 KiB reply cap, with the payload checked as strict base64 on the PTY thread
+  before it is written; a denied query is answered on the PTY thread (see "The OSC 52 query reply").
 
 The send thread duplicates the received fd, makes it non-blocking and polls it for writability,
 because a reader that made its own end non-blocking shares the file description, and a blocking write

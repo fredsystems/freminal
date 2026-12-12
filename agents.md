@@ -193,8 +193,8 @@ The full architecture invariants and what-not-to-leak rules live in the
 - **`freminal-clipboard`** -- the platform clipboard and PRIMARY-selection
   backends behind one `Clipboard` type: a Wayland guest on winit's own
   connection, and arboard on X11, macOS, Windows and as the Wayland
-  fallback. May depend only on `freminal-common` and external crates;
-  only `freminal-windowing` depends on it (`freminal` ->
+  fallback. Depends only on external crates (it may depend on
+  `freminal-common`); only `freminal-windowing` depends on it (`freminal` ->
   `freminal-windowing` -> `freminal-clipboard`). No egui, no winit, no
   emulator types. Reads are asynchronous (a caller-chosen token, answered
   through a completion queue and a waker). Its one `unsafe` contract is

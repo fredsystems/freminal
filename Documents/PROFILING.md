@@ -1449,7 +1449,13 @@ chrome text field pastes nothing.
   transfer: `freminal-clip-send` while another client reads a selection freminal
   owns, `freminal-clip-read` while freminal reads another client's selection.
   Both are short-lived, and both appear in `ps -T` only during a copy or paste
-  of a large payload. A thread that stays is a bug.
+  of a large payload. On the arboard backend on Linux (X11, or the Wayland
+  fallback) a read runs on a `freminal-clip-arboard` worker, with a
+  `freminal-clip-read` supervisor beside it for at most 2 s. A worker whose
+  selection owner never writes cannot be interrupted and stays until the owner
+  writes or goes away: at most four such threads may stay (a read over that
+  limit is refused at once), and they are the only clipboard threads that may
+  outlive a transfer. Any other thread that stays is a bug.
 - **The wakeups per second fall against the old per-window worker** (about 6 of 17
   per update was the source-reading estimate; measure it under the spinner and
   btop workloads, on a quiet machine).
