@@ -632,7 +632,23 @@ impl FontManager {
     pub fn new(config: &Config, pixels_per_point: f32) -> Result<Self, FontManagerError> {
         let mut font_db = Database::new();
         font_db.load_system_fonts();
+        Self::with_font_database(config, pixels_per_point, font_db)
+    }
 
+    /// [`Self::new`] over an already-built font database.
+    ///
+    /// Scanning the installed system fonts dominates construction, and a
+    /// config with no `font.family` never consults the database, so a caller
+    /// that does not need system fonts can hand in an empty one.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::new`].
+    fn with_font_database(
+        config: &Config,
+        pixels_per_point: f32,
+        font_db: Database,
+    ) -> Result<Self, FontManagerError> {
         let bundled = load_bundled_faces()?;
         let font_size_pt = config.font.size;
         let line_height = config.font.line_height;
@@ -3717,8 +3733,10 @@ mod tests {
     // --- Tests: cell_size_at ---
 
     /// The cell size a fresh manager reports after switching to `size_pt`.
+    /// Built on an empty font database: the default config never reads it,
+    /// and scanning the host's fonts would make this slow and host-dependent.
     fn cell_size_after_switching(config: &Config, ppp: f32, size_pt: f32) -> (u32, u32) {
-        let mut fm = FontManager::new(config, ppp).unwrap();
+        let mut fm = FontManager::with_font_database(config, ppp, Database::new()).unwrap();
         fm.set_font_size(size_pt).unwrap();
         fm.cell_size()
     }
@@ -3728,7 +3746,7 @@ mod tests {
         let mut config = Config::default();
         for (ppp, line_height) in [(1.0, 1.05), (1.5, 1.05), (2.0, 1.4), (1.25, 0.9)] {
             config.font.line_height = line_height;
-            let fm = FontManager::new(&config, ppp).unwrap();
+            let fm = FontManager::with_font_database(&config, ppp, Database::new()).unwrap();
             for size_pt in [6.0, 9.5, 12.0, 14.0, 18.0, 27.5, 48.0] {
                 assert_eq!(
                     fm.cell_size_at(size_pt).unwrap(),

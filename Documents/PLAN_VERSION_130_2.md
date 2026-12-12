@@ -2090,3 +2090,35 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.C
   - *Verification:* the standard suite.
   - *Scheduled:* Task 167, fixed with the 167.4 review fixes.
   - **Done (2026-12-11)** with the 167.4 review fixes.
+
+- **167.C5 — Slow, non-hermetic `font_manager` test (pre-existing; from lane A's 160.C7).**
+  - *Surface:* lane A saw a `font_manager` test take about 30 s alone and once time out at
+    120 s under load (it passed on re-run). Scheduled into Task 167 by the orchestrator
+    (2026-12-11), under `flaky-tests-are-bugs`.
+  - *Cause:* `cell_size_at_equals_the_cell_size_after_switching_to_that_size` (42 s
+    here, against 4–6 s for the next slowest) builds 32 `FontManager`s, and each
+    `FontManager::new` scans every installed system font (`load_system_fonts`) although the
+    default config never consults the database. The test's speed and inputs therefore
+    depend on the host's font set.
+  - *Scope of fix:* `freminal/src/gui/font_manager.rs`: a constructor that takes the font
+    database (production `new` scans and delegates), and the test (and its helper) built on
+    an empty database. The assertions are unchanged; no timeout changes.
+  - *Verification:* the test alone, and repeated runs of it under parallel load.
+  - *Scheduled:* Task 167, after 167.4.
+  - **Done (2026-12-11):** `load_system_fonts` was about 763 ms of a roughly 800 ms
+    `FontManager::new`. A private `FontManager::with_font_database` takes the database, and
+    `new` scans and delegates to it. The test and its helper use an empty database. The test
+    now takes 0.36 s alone (was 42 s). Twenty runs alongside full `freminal` suite runs
+    (load about 27) took 0.59–1.30 s.
+
+- **167.C6 — Other `font_manager` tests still scan the host's fonts (found by 167.C5).**
+  - *Surface:* 167.C5.
+  - *Impact:* 51 other tests build managers through `FontManager::new`, 43 of them via
+    `default_manager()`, each paying a system scan of about 0.8 s (1.9–2.5 s under load).
+    They are slow and depend on the host, but no timeout has been seen.
+  - *Scope of fix:* `font_manager.rs` tests. Switch `default_manager()` to
+    `with_font_database` with an empty database. Keep the real scan only in tests that
+    need host fonts, and name them as such.
+  - *Verification:* the suite, and `font_manager` timings before and after.
+  - *Scheduled:* Task 167, as a follow-on if the orchestrator keeps the branch open.
+    Otherwise it goes to the next lane-B slot in v0.13.2.
