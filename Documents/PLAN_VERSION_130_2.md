@@ -1095,6 +1095,33 @@ confirmed the premises):
 
 ### 160.10 — Live Wayland test under a headless compositor (sway, by ruling)
 
+**Done (2026-12-11).** The `wayland-test` dev shell was committed separately
+(`24da6c9a`).
+
+- **The test:** `freminal-windowing/tests/wayland_clipboard.rs` (`harness = false`, because
+  winit needs the main thread).
+  - It drives `freminal_windowing::run` with a test `App`.
+  - A thread plays `wtype`, `wl-copy` and `wl-paste`, with every wait bounded.
+- **The runner:** `cargo xtask test-wayland` (`xtask/src/wayland_test.rs`).
+  - It starts sway headless (pixman renderer, no libinput devices) on a private
+    `XDG_RUNTIME_DIR`.
+  - It removes `DISPLAY`, `WAYLAND_DISPLAY`, `WAYLAND_SOCKET`,
+    `HYPRLAND_INSTANCE_SIGNATURE`, `SWAYSOCK` and `I3SOCK` for sway, the test and
+    every child.
+  - It refuses to run unless the display resolves to a socket inside the private
+    directory.
+  - It always tears sway down.
+- **The CI job:** `.github/workflows/wayland-test.yml`, advisory and dispatched like
+  `gl-pixel.yml`.
+- **Live results (laptop, 2026-12-11), 7 passing runs:**
+  - copy from freminal, then `wl-paste` against the idle loop: 10.7–22.1 ms, for both
+    CLIPBOARD and PRIMARY;
+  - `wl-copy`, then a freminal paste: 28–66 ms.
+- **The test can fail:** with `idle_control_flow` forced to `Wait` for the guest, the
+  CLIPBOARD copy case fails with "wl-paste did not finish within 2s".
+- **Limitation:** the guest also takes a serial from keyboard enter, so the test exercises
+  sway's serial check only weakly. A copy without the key press could also pass.
+
 - **Compositor (maintainer ruling, 2026-12-10):** sway 1.12 headless with `wtype`, not
   weston. weston 16.0.0 offers no PRIMARY and does not check selection serials (160.1
   point 8). Sway offers PRIMARY and data-control, and `wtype` gives the seat a virtual
@@ -1286,8 +1313,18 @@ confirmed the premises):
   - A test that fails on timing alone is a flaky test (`flaky-tests-are-bugs`).
 - **Fix:** find out why it is so slow, probably repeated full font loads, and make it fast
   without loosening the timeout.
-- **Schedule:** Task 162, which owns the `FontManager` shaping caches and works in this
-  file, through the orchestrator.
+- **Schedule:** routed to Task 167's lane by the orchestrator (2026-12-11), as a
+  follow-on under `flaky-tests-are-bugs`.
+
+#### 160.C8 — The wayland-test workflow is not dispatched yet
+
+- **Where:** `.github/workflows/wayland-test.yml`. It is `workflow_dispatch` only, like
+  `gl-pixel.yml`.
+- **Impact:** CI does not run the live test until the central scheduler dispatches it.
+- **Fix:** add a `freminal-wayland-test` entry next to the `gl-pixel` one in
+  `fredsystems/nixos`, `modules/monitoring/master/github-ci-exporter.nix`.
+- **Schedule:** a maintainer or orchestrator action in `fredsystems/nixos`. It is outside
+  this repository, and so outside Task 160. It is listed in Task 160's final report.
 
 #### 160.C4 — Middle-click PRIMARY paste into egui text fields
 

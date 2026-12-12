@@ -1,0 +1,79 @@
+# Live Wayland clipboard test on a headless sway compositor.
+#
+# WHY THIS IS ITS OWN WORKFLOW, AND NOT A JOB IN ci.yml OR nightly.yml
+#
+#   * `ci.yml`'s `test` matrix runs on `dtolnay/rust-toolchain`, NOT Nix, so
+#     it cannot see sway, wtype or wl-clipboard, which come from the
+#     `wayland-test` dev shell in `flake.nix`.
+#   * The test depends on a software-rendered compositor and on Mesa's
+#     llvmpipe, so a runner or package update can change it. Like
+#     `gl-pixel.yml`, it gets its own file so its cadence and required-status
+#     can change independently of the merge gate.
+#
+# THIS JOB MUST NOT BE A REQUIRED CHECK YET.
+#
+# It stays advisory, exactly as `gl-pixel.yml` does, until it has shown stable
+# runs over an observation period. `flaky-tests-are-bugs` forbids retries or
+# looser bounds if it proves flaky: the response is to root-cause the
+# nondeterminism. The bounds in the test (paste within 2 s of an idle copy) are
+# the contract and are not widened.
+#
+# WHAT IT RUNS
+#
+# `cargo xtask test-wayland` starts sway headless on a private runtime
+# directory, scrubs every variable that could reach another session, runs
+# `freminal-windowing/tests/wayland_clipboard.rs` and always tears sway down.
+# Outside that command the test skips itself, so `cargo xtask test` stays green
+# on every platform.
+name: Wayland Clipboard Test
+
+on:
+  # Dispatched weekly by github-ci-exporter's scheduler, like `gl-pixel.yml`
+  # (a `freminal-wayland-test` entry in fredsystems/nixos
+  # modules/monitoring/master/github-ci-exporter.nix).
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wayland-test
+  cancel-in-progress: true
+
+jobs:
+  wayland-clipboard:
+    name: Live Wayland clipboard (headless sway)
+    # Linux only, by design: it needs sway, Mesa's llvmpipe and a Wayland
+    # socket, the same `stdenv.isLinux` precedent as `gl-pixel.yml`.
+    runs-on: ubuntu-latest
+    # A compositor that wedges would otherwise hold a runner for six hours.
+    # The xtask also bounds every process it starts.
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # This job only reads source; there is nothing to push. Leaving the
+          # job token in .git/config would be credential persistence for no
+          # benefit.
+          persist-credentials: false
+
+      - name: Set up Determinate Nix
+        uses: DeterminateSystems/determinate-nix-action@4b040423529d49b1a19ba918742e0aa9aa95031a # v3
+
+      - name: Use Determinate Cache
+        uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
+        with:
+          use-flakehub: false
+          use-gha-cache: false
+
+      # `.#wayland-test` rather than `.#ci` or `.#default`: it is the only
+      # shell carrying sway, wtype and wl-clipboard together with the llvmpipe
+      # environment (`glPixelEnv` in flake.nix).
+      - name: Run the live Wayland clipboard test
+        run: |
+          nix develop --impure .#wayland-test --command bash -e -c '
+            set -euxo pipefail
+            cargo xtask test-wayland
+          '

@@ -63,6 +63,14 @@ criterion.workspace = true
 harness = false
 name = "clipboard_routing_bench"
 
+# Live clipboard test on a headless sway (`cargo xtask test-wayland`). It has
+# its own `main` because winit only creates an event loop on the main thread,
+# which libtest's worker threads are not; without the gate variable it skips.
+[[test]]
+harness = false
+name = "wayland_clipboard"
+path = "tests/wayland_clipboard.rs"
+
 [[example]]
 name = "hello"
 path = "examples/hello.rs"
