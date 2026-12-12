@@ -1590,8 +1590,9 @@ check-windows and `test-wayland`, and all passed. Dispositions:
   - keep this deferred delivery;
   - drop a paste whose pane is no longer active;
   - deliver it to the inactive pane at once.
-- **Schedule:** maintainer decision (asked in the report after the second round of review
-  fixes). Deferred delivery stands until then.
+- **Ruling (maintainer, 2026-12-12):** keep the deferred delivery. The paste lands in the
+  pane that asked, through the paste guard, when the user returns to it. Nothing goes
+  where the user did not aim it. Closed.
 
 #### 160.C4 — Middle-click PRIMARY paste into egui text fields
 
@@ -3279,7 +3280,7 @@ all passed.
 
 The runner suite now has 615 tests, all passing.
 
-### Cleanup entries
+### Cleanup entries (Task 163)
 
 - **163.C1 — Flaky page-scroll runner test.**
   - **Surface:** `test_series.py`,
@@ -3632,7 +3633,7 @@ becomes a `164.CN` entry.
   - **R8:** became 164.C3 and was fixed.
   - 164.5 ran afterwards; its findings are 164.C4 and 164.C5.
 
-### Cleanup entries
+### Cleanup entries (Task 164)
 
 - **164.C1 — Index build cost on a malformed format-12 `cmap`.**
   - *Surface:* review of 164.1. `FallbackIndex::build` uses swash's `Charmap::enumerate`,
