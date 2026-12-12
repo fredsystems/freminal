@@ -4,7 +4,6 @@
 // https://opensource.org/licenses/MIT.
 
 use egui::{self, FontData, FontDefinitions, FontFamily};
-use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 // -------------------------------------------------------------------------------------------------
@@ -246,25 +245,31 @@ static SYSTEM_FONT_DB: LazyLock<fontdb::Database> = LazyLock::new(|| {
 /// Family-name resolutions made against [`SYSTEM_FONT_DB`].
 static NAMED_FAMILIES: LazyLock<FamilyCache> = LazyLock::new(FamilyCache::default);
 
-/// Memo of user-font family name -> resolved file bytes.
+/// Memo of the most recent user-font family resolution: the name and the
+/// face it matched.
 ///
-/// A name that matched no face is remembered too, so a missing family is not
-/// searched for again either.
+/// Only the latest name is kept, so browsing many families in the Settings
+/// preview does not retain every file read; repeated requests for the same
+/// name (a rebuild, or another window) reuse the one read. A name that matched
+/// no face is remembered too, so a missing family is not searched for again
+/// either.
 #[derive(Default)]
 struct FamilyCache {
-    entries: Mutex<HashMap<String, Option<ResolvedFont>>>,
+    latest: Mutex<Option<(String, Option<ResolvedFont>)>>,
 }
 
 impl FamilyCache {
-    /// The system face matching `name` in `db`, reading the file
-    /// on the first request for `name` only.
+    /// The system face matching `name` in `db`, reading the file only when
+    /// `name` is not the one resolved last.
     fn resolve(&self, db: &fontdb::Database, name: &str) -> Option<ResolvedFont> {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(known) = entries.get(name) {
-            return known.clone();
+        let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((known, resolved)) = latest.as_ref()
+            && known == name
+        {
+            return resolved.clone();
         }
         let resolved = find_system_font_by_name(db, name);
-        entries.insert(name.to_owned(), resolved.clone());
+        *latest = Some((name.to_owned(), resolved.clone()));
         resolved
     }
 }
@@ -760,6 +765,28 @@ mod tests {
         (dir, path, db, family)
     }
 
+    /// Like [`database_with_temp_font`], but for the bundled Noto Color Emoji,
+    /// so its family differs from the Caskaydia one.
+    fn database_with_second_family() -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        fontdb::Database,
+        String,
+    ) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("Other.ttf");
+        std::fs::write(&path, NOTO_COLOR_EMOJI).expect("write temp font");
+        let mut db = fontdb::Database::new();
+        db.load_font_file(&path).expect("load temp font");
+        let family = db
+            .faces()
+            .next()
+            .and_then(|face| face.families.first())
+            .map(|(name, _)| name.clone())
+            .expect("the face names a family");
+        (dir, path, db, family)
+    }
+
     #[test]
     fn family_is_read_from_disk_once_and_the_bytes_are_shared() {
         let (_dir, path, db, family) = database_with_temp_font();
@@ -782,6 +809,28 @@ mod tests {
         assert!(
             FamilyCache::default().resolve(&db, &family).is_none(),
             "an uncached resolution has to read the file, which is gone"
+        );
+    }
+
+    #[test]
+    fn only_the_most_recent_family_is_retained() {
+        let (_dir_a, path_a, db_a, family_a) = database_with_temp_font();
+        let (_dir_b, _path_b, db_b, family_b) = database_with_second_family();
+        let cache = FamilyCache::default();
+
+        let a = cache.resolve(&db_a, &family_a).expect("A resolves");
+        let b = cache.resolve(&db_b, &family_b).expect("B resolves");
+        let b_again = cache.resolve(&db_b, &family_b).expect("B repeats");
+        assert!(
+            Arc::ptr_eq(&b.bytes, &b_again.bytes),
+            "the latest family is reused, not re-read"
+        );
+        assert!(!Arc::ptr_eq(&a.bytes, &b.bytes));
+
+        std::fs::remove_file(&path_a).expect("remove A's file");
+        assert!(
+            cache.resolve(&db_a, &family_a).is_none(),
+            "A was evicted by B, so resolving it again must read its (now missing) file"
         );
     }
 

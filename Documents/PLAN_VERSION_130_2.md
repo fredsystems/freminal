@@ -2046,3 +2046,5 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.C
   - *Verification:* a unit test resolving two families in turn and showing only the
     latest is retained; the 167.2 tests stay green.
   - *Scheduled:* Task 167, with 167.C1, after 167.2's gate and before 167.4.
+  - **Done (2026-12-11):** `FamilyCache` keeps one entry (latest name and its
+    resolution, a miss included); a test shows an evicted family is re-read.
