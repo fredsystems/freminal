@@ -39,6 +39,7 @@ below, under "Activation 1".
 | 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Planned | None                     |
 | 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Planned | None                     |
 | 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Planned | None                     |
+| 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Planned | None                     |
 
 ---
 
@@ -395,6 +396,7 @@ passes over the current code (one per task); the seams below come from those pas
 | H    | `task-169/ci-pin-comments`     | `/home/fred/GitHub/freminal-169` | After 160 and 165 merge                      |
 | I    | `task-171/esc-dense-strings`   | `/home/fred/GitHub/freminal-171` | Now (follow-on from 165.C5)                  |
 | J    | `task-172/nix-stable-drv`      | `/home/fred/GitHub/freminal-172` | Now (maintainer request)                     |
+| K    | `task-173/cheap-debug-check`   | `/home/fred/GitHub/freminal-173` | Now (follow-on from 165.C6)                  |
 
 How the parallel lanes avoid each other:
 
@@ -5544,3 +5546,50 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `172.C
 **Done (2026-12-12).** Four findings, all fixed: R1 xtask narrowed to its manifest and
 `main.rs`; R2 `.cargo` dropped; R3 DESIGN_DECISIONS wording on the About and
 `TERM_PROGRAM_VERSION` strings; R4 the fileset comment notes why bench fixtures are out.
+
+---
+
+## Task 173 — Cheap debug buffer consistency check (v0.13.2)
+
+**Goal.** The debug-build buffer consistency check costs amortised O(1) per line feed
+instead of a walk over every row, so fuzz and debug builds stop paying about 1.9 M
+instructions per line feed, while the check keeps catching the invariant violations it
+exists for (it is how fuzzing exposes buffer bugs such as 165.C3). Added on 2026-12-12 as a
+follow-on of Task 165 (R10, R11): it is the root cause of the `string_caps` timeout 165.C6.
+
+**Finding (165.C6).**
+
+- A 13-byte `string_caps` input (hex `f4feff3f0b0b0b0b5c07030b07`) prints about 524 KB of
+  ordinary text, half of it line feeds. It costs a linear ~1.93 M instructions per line
+  feed and takes ~43 s on a quiet machine, over libFuzzer's 25 s limit.
+- `perf record` puts the time in `Buffer::debug_assert_live_rows_consistent`
+  (`freminal-buffer/src/buffer/lifecycle.rs`), a `cfg(debug_assertions)` check that walks
+  all ~10k rows' block references on every line feed, multiplied by coverage
+  instrumentation. Release builds never run it.
+
+**Decided at activation (orchestrator).** Fix the root cause rather than bounding the
+harness: the harness bound proposed in 165.C6 is not taken. The check's coverage must not
+drop where the invariant can actually change.
+
+### 173.1 — Make the check cheap, keep its power
+
+- **Scope:** `freminal-buffer/src/buffer/lifecycle.rs` and wherever the check is called and
+  the block reference counts change (compression, eviction, decompression, reflow); their
+  tests.
+- **What:** first establish when `live_rows` versus the row store's block references can
+  change. Then run the full check only after the operations that can change them (or keep
+  an incremental count that is checked in O(1)), and keep the full walk under `cfg(test)`
+  after each such operation so the unit tests keep full coverage. No `debug_assert` is
+  removed outright. Record the reasoning in the code.
+- **Verification:**
+  - the 165.C6 input: instruction counts before and after (expect a large drop), and it
+    runs well inside 25 s;
+  - a deliberately broken `live_rows` update (a temporary edit, reverted) is still caught
+    by the check in a unit test;
+  - `cargo xtask test`, clippy, `check-windows`, `fuzz-replay`.
+- No benchmark gate: the change is debug-only. Confirm release code is byte-for-byte
+  unaffected by checking that no non-`cfg(debug_assertions)` code changed.
+
+### 173.2 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `173.CN` entry.
