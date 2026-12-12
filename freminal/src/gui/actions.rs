@@ -1022,10 +1022,10 @@ impl super::FreminalGui {
         handle: &freminal_windowing::WindowHandle<'_>,
         mode: PasteGuardMode,
     ) {
-        let token =
-            handle.request_clipboard_text(window_id, freminal_windowing::SelectionKind::Clipboard);
         let pane = win.tabs.active_tab().active_pane;
-        win.clipboard_reads.track_paste(token, pane, mode);
+        super::clipboard_reads::request_paste_read(win, pane, mode, || {
+            handle.request_clipboard_text(window_id, freminal_windowing::SelectionKind::Clipboard)
+        });
     }
 
     /// Run the smart paste guard on an already-obtained `text` payload.

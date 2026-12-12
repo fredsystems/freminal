@@ -1816,6 +1816,13 @@ on" means the four tracking levels; `MouseTrack::Query` does not count.
 
 ### 161.5 — Middle-click paste
 
+**Done (2026-12-12).** The gate is `terminal/middle_click.rs`
+(`MiddleClickPolicy::request_for`); `clipboard_reads::begin_middle_click_paste` focuses the
+pane and tracks the read `Enforced`. The windowing half is `paste::middle_click_read` plus a
+`Delivery` on each `PendingPastes` entry; the press position comes from the window's pointer
+history (logical points, valid while egui zoom stays unused). An inactive pane whose
+application would receive the press is neither focused nor pasted into. `test-wayland` passes.
+
 - **Scope:**
   - `freminal/src/gui/terminal/input.rs`: a middle-press branch, including inactive panes
     (which today detect only a left press), and a new `WriteInputResult` field
@@ -1859,6 +1866,10 @@ on" means the four tracking levels; `MouseTrack::Query` does not count.
 
 ### 161.6 — Documentation and manual checklist
 
+**Docs done (2026-12-12).** The entry and the checklist (with a row added for the
+160.C4 text-field paste) are written. The checklist itself is run after Activation 1
+merges (R12), not in this task.
+
 - **Scope:**
   - `Documents/DESIGN_DECISIONS.md`: a short "PRIMARY Selection (Task 161)" entry covering
     the triggers, the no-clear rule and the Shift override;
@@ -1872,6 +1883,7 @@ on" means the four tracking levels; `MouseTrack::Query` does not count.
 | In tmux or vim (reporting on): middle click goes to the app | yes      | deferred | deferred |
 | In tmux or vim: Shift+drag selects, Shift+middle pastes     | yes      | deferred | deferred |
 | Middle click on an inactive pane focuses it and pastes      | yes      | deferred | deferred |
+| Settings text field (focused): middle click pastes PRIMARY  | yes      | deferred | deferred |
 | Both config toggles off: neither happens                    | yes      | deferred | deferred |
 | macOS and Windows: middle click does nothing; no error      | —        | —        | —        |
 

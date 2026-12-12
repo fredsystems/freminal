@@ -54,6 +54,7 @@ use super::terminal::cursor_appearance::{
     cursor_focus, resolve_cursor_appearance,
 };
 use super::terminal::input::{BroadcastTarget, PaneFocus, broadcast_targets};
+use super::terminal::middle_click::MiddleClickPasteRequest;
 use super::terminal::primary_selection::PrimarySupport;
 use super::terminal::{FreminalTerminalWidget, PaneRenderCache, SplitBorderHover};
 use super::view_state::{self, PasteGuardMode};
@@ -3429,7 +3430,8 @@ impl freminal_windowing::App for FreminalGui {
                 {
                     phase_panes_this_frame += pane_show_start.elapsed();
                 }
-                let (left_clicked, copy_notice, deferred_actions) = show_result.inner;
+                let (left_clicked, middle_click_paste, copy_notice, deferred_actions) =
+                    show_result.inner;
                 all_deferred_actions.extend(deferred_actions);
 
                 // Drain this pane's in-frame repaint needs
@@ -3591,6 +3593,19 @@ impl freminal_windowing::App for FreminalGui {
                     // Switches the active pane (with the focus event pair)
                     // and requests the frame that draws the new border.
                     win.focus_pane_in_active_tab(pane_id);
+                }
+
+                // A middle click the terminal kept pastes the PRIMARY selection
+                // into the pane that was clicked. An inactive pane is focused
+                // first, as a left click does; the read finishes later and
+                // stashes the paste in that pane (`finish_clipboard_read`).
+                if middle_click_paste == MiddleClickPasteRequest::Requested {
+                    super::clipboard_reads::begin_middle_click_paste(&mut win, pane_id, || {
+                        handle.request_clipboard_text(
+                            window_id,
+                            freminal_windowing::SelectionKind::Primary,
+                        )
+                    });
                 }
 
                 // Advance text blink cycle for this pane if it has blinking text.

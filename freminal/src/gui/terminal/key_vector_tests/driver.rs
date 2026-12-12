@@ -51,6 +51,7 @@ use crate::gui::terminal::input::{
     InputCarryState, PaneFocus, WriteInputParams, drain_pending_raw_keys, write_input_to_terminal,
 };
 use crate::gui::terminal::key_identity::KeyIdentityTable;
+use crate::gui::terminal::middle_click::MiddleClickPolicy;
 use crate::gui::terminal::primary_selection::PrimarySelectionPolicy;
 use crate::gui::view_state::{PendingPaste, ViewState};
 
@@ -153,6 +154,7 @@ fn frame(
         macos_option_as_alt: MacosOptionAsAlt::None,
         host_platform: HostPlatform::Other,
         primary_selection: PrimarySelectionPolicy::DISABLED,
+        middle_click: MiddleClickPolicy::DISABLED,
         carry: InputCarryState {
             last_reported_mouse_pos: None,
             scroll_amount: 0.0,

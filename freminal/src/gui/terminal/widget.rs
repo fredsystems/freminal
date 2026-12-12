@@ -73,6 +73,7 @@ use super::{
         write_input_to_terminal,
     },
     key_identity::KeyIdentityTable,
+    middle_click::{MiddleClickPasteRequest, MiddleClickPolicy},
     primary_selection::{PrimarySelectionPolicy, PrimarySupport, publish_settled_selection},
 };
 
@@ -3258,6 +3259,15 @@ impl FreminalTerminalWidget {
         }
     }
 
+    /// Whether a middle press the terminal keeps pastes the PRIMARY selection:
+    /// the cached config choice together with the cached clipboard support.
+    pub(in crate::gui) const fn middle_click_policy(&self) -> MiddleClickPolicy {
+        MiddleClickPolicy {
+            paste: self.middle_click_paste,
+            support: self.primary_support,
+        }
+    }
+
     /// Install this pass's key identities for every pane shown during it.
     ///
     /// Called once at the top of each window `update` pass, before any pane
@@ -3371,8 +3381,11 @@ impl FreminalTerminalWidget {
     ///   text, dropped files) goes through its `gate_input`, so a held pane
     ///   (child ended) is marked to close instead of being sent anything.
     ///
-    /// Returns `(left_mouse_button_pressed, copy_notice, deferred_actions)`.
-    /// `copy_notice` is `CopyNotice::Copied` iff a link was copied to the
+    /// Returns `(left_mouse_button_pressed, middle_click_paste, copy_notice,
+    /// deferred_actions)`. `middle_click_paste` is
+    /// [`MiddleClickPasteRequest::Requested`] iff a middle press inside this
+    /// pane's terminal rect asked for the PRIMARY selection to be pasted (the
+    /// caller focuses the pane if needed and starts the read). `copy_notice` is `CopyNotice::Copied` iff a link was copied to the
     /// system clipboard from the context menu this frame, and `CopyNotice::None`
     /// otherwise. Selection copies are asynchronous and are completed (and
     /// their toasts raised) by the window's per-frame poll of every pane,
@@ -3416,6 +3429,7 @@ impl FreminalTerminalWidget {
         pane_life: &mut crate::gui::panes::PaneLife,
     ) -> (
         bool,
+        MiddleClickPasteRequest,
         CopyNotice,
         Vec<freminal_common::keybindings::KeyAction>,
     ) {
@@ -3680,6 +3694,9 @@ impl FreminalTerminalWidget {
         // A gutter click never reaches `write_input_to_terminal` (it is outside
         // `terminal_rect`), so its click-to-focus intent is carried here.
         let mut left_mouse_button_pressed = left_mouse_button_pressed_gutter;
+        // A middle press the terminal kept this frame (it asks the caller to
+        // paste PRIMARY into this pane).
+        let mut middle_click_paste = MiddleClickPasteRequest::NotRequested;
         // Set to `true` iff a link is copied to the system clipboard from the
         // context menu this frame (selection copies complete elsewhere).
         let mut copied_to_clipboard = false;
@@ -3806,6 +3823,7 @@ impl FreminalTerminalWidget {
                     macos_option_as_alt: self.macos_option_as_alt,
                     host_platform: HostPlatform::CURRENT,
                     primary_selection,
+                    middle_click: self.middle_click_policy(),
                     carry: InputCarryState {
                         last_reported_mouse_pos: cache.previous_mouse_state.clone(),
                         scroll_amount: cache.previous_scroll_amount,
@@ -3814,6 +3832,7 @@ impl FreminalTerminalWidget {
                 })
             });
             left_mouse_button_pressed |= result.left_mouse_button_pressed;
+            middle_click_paste = result.middle_click_paste;
             cache.previous_mouse_state = result.carry.last_reported_mouse_pos;
             cache.previous_scroll_amount = result.carry.scroll_amount;
             self.bound_keys = result.carry.bound_keys;
@@ -5645,7 +5664,12 @@ impl FreminalTerminalWidget {
             CopyNotice::None
         };
 
-        (left_mouse_button_pressed, copy_notice, deferred_actions)
+        (
+            left_mouse_button_pressed,
+            middle_click_paste,
+            copy_notice,
+            deferred_actions,
+        )
     }
 
     /// Apply config changes that can be hot-reloaded at runtime.
@@ -11269,6 +11293,43 @@ mod show_frame_tests {
                 [InputEvent::ExtractSelection { reflow, .. }] if *reflow == applied
             ),
             "one request tagged with the applied generation: {sent:?}"
+        );
+    }
+
+    /// The middle-click policy the widget hands the input path joins the cached
+    /// config choice with the cached clipboard support, and starts unsupported.
+    #[test]
+    fn the_middle_click_policy_joins_the_config_choice_and_the_clipboard_support() {
+        let ctx = egui::Context::default();
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &Config::default(),
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
+
+        assert_eq!(
+            widget.middle_click_policy(),
+            MiddleClickPolicy {
+                paste: MiddleClickPaste::Enabled,
+                support: PrimarySupport::Unavailable,
+            },
+            "nothing is pasted before the first support answer"
+        );
+
+        widget.set_primary_support(PrimarySupport::Available);
+        assert_eq!(
+            widget.middle_click_policy().support,
+            PrimarySupport::Available
+        );
+
+        let mut off = Config::default();
+        off.selection.middle_click_paste = false;
+        widget.apply_config_changes_no_ctx(&Config::default(), &off);
+        assert_eq!(
+            widget.middle_click_policy().paste,
+            MiddleClickPaste::Disabled,
+            "the config off wins over a supported clipboard"
         );
     }
 

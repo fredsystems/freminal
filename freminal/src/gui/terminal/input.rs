@@ -44,6 +44,7 @@ use super::key_event_builder::build_key_event;
 use super::key_identity::KeyIdentityTable;
 pub use super::key_input::{BroadcastTarget, broadcast_targets};
 use super::key_input::{KeyInput, KeyOutcome, KeySender, encode_modes_for_pane};
+use super::middle_click::{MiddleClickPasteRequest, MiddleClickPolicy};
 use super::primary_selection::{PrimarySelectionPolicy, publish_settled_selection};
 use super::shift_override::{ButtonPhase, ButtonRoute, route_pointer_button};
 use super::widget::hit_test_placeholder;
@@ -1084,6 +1085,9 @@ pub(super) struct WriteInputParams<'a, 'rec> {
     /// Whether a selection that settles in this call is also published as the
     /// PRIMARY selection.
     pub(super) primary_selection: PrimarySelectionPolicy,
+    /// Whether a middle press that the terminal keeps asks for a paste of the
+    /// PRIMARY selection.
+    pub(super) middle_click: MiddleClickPolicy,
     pub(super) carry: InputCarryState,
 }
 
@@ -1105,6 +1109,9 @@ pub(super) struct WriteInputParams<'a, 'rec> {
 pub(super) struct WriteInputResult {
     pub(super) carry: InputCarryState,
     pub(super) left_mouse_button_pressed: bool,
+    /// A middle press the terminal kept asked for a PRIMARY paste into this
+    /// pane (see [`MiddleClickPolicy::request_for`]).
+    pub(super) middle_click_paste: MiddleClickPasteRequest,
     pub(super) deferred_actions: Vec<KeyAction>,
 }
 
@@ -1294,13 +1301,18 @@ fn wheel_zoom_notches(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
 /// - `carry.scroll_amount` — accumulated fractional scroll pixels not yet converted to full line units.
 /// - `carry.bound_keys` — the keys whose press was a binding and whose release has not arrived.
 /// - `left_mouse_button_pressed` — true if a primary left-click was pressed inside this pane's rect this frame (used for click-to-focus by the caller).
+/// - `middle_click_paste` — [`MiddleClickPasteRequest::Requested`] if a middle press inside this pane's rect asked for the PRIMARY selection to be pasted (the caller focuses the pane and starts the read).
 /// - `deferred_actions` — [`KeyAction`]s dispatched by the binding map this frame that the caller must still apply (e.g. actions that need state outside this function's scope).
 ///
 /// ## Active-pane gating
 ///
-/// When `pane_focus` is [`PaneFocus::Inactive`], only primary left-click presses are detected (to support
-/// click-to-focus in the caller). All keyboard, text, paste, copy, scroll, and mouse-tracking
-/// events are suppressed — they are never forwarded to the inactive pane's PTY.
+/// When `pane_focus` is [`PaneFocus::Inactive`], only primary left-click presses (to support
+/// click-to-focus in the caller) and middle presses that ask for a PRIMARY paste are detected.
+/// All keyboard, text, paste, copy, scroll, and mouse-tracking events are suppressed — they are
+/// never forwarded to the inactive pane's PTY. An inactive pane never reports, so its middle
+/// press asks for a paste by the same rule as an active pane's, from its own mouse-tracking
+/// mode and Shift: a press the application would have received (reporting on, no Shift) does
+/// not focus the pane and pastes nothing.
 ///
 /// ## Broadcast input
 ///
@@ -1337,6 +1349,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         macos_option_as_alt,
         host_platform,
         primary_selection,
+        middle_click,
         carry:
             InputCarryState {
                 last_reported_mouse_pos,
@@ -1360,6 +1373,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 bound_keys,
             },
             left_mouse_button_pressed: false,
+            middle_click_paste: MiddleClickPasteRequest::NotRequested,
             deferred_actions: Vec::new(),
         };
     }
@@ -1367,6 +1381,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
     let mut state_changed = false;
     let mut last_reported_mouse_pos = last_reported_mouse_pos;
     let mut left_mouse_button_pressed = false;
+    let mut middle_click_paste = MiddleClickPasteRequest::NotRequested;
     let mut scroll_amount = scroll_amount;
     let mut deferred_actions: Vec<KeyAction> = Vec::new();
     // Whether the pane's child can still read what is reported to it. Only a
@@ -1417,19 +1432,37 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         // filtering. Keep raw input off the default log path.
         trace!("event: {event:?}");
 
-        // Non-active panes: only detect primary left-click press so the caller
-        // can implement click-to-focus.  All other events (keyboard, scroll,
-        // paste, mouse tracking) are suppressed — they belong to the active pane.
+        // Non-active panes: only detect the primary left-click press, so the
+        // caller can implement click-to-focus, and the middle press that asks
+        // for a PRIMARY paste.  All other events (keyboard, scroll, paste,
+        // mouse tracking) are suppressed — they belong to the active pane.
         if matches!(pane_focus, PaneFocus::Inactive) {
             if let Event::PointerButton {
-                button: PointerButton::Primary,
+                button,
                 pressed: true,
                 pos,
-                ..
+                modifiers,
             } = event
                 && terminal_rect.contains(*pos)
             {
-                left_mouse_button_pressed = true;
+                if *button == PointerButton::Primary {
+                    left_mouse_button_pressed = true;
+                } else if *button == PointerButton::Middle
+                    && middle_click.request_for(*modifiers, effective_mouse_tracking)
+                        == MiddleClickPasteRequest::Requested
+                {
+                    middle_click_paste = MiddleClickPasteRequest::Requested;
+                    // The press is the terminal's by the Shift override when
+                    // reporting is on; its release, which reaches this pane
+                    // once it is active, must not be reported either.
+                    route_pointer_button(
+                        &mut view_state.override_presses,
+                        *button,
+                        ButtonPhase::Press,
+                        *modifiers,
+                        effective_mouse_tracking,
+                    );
+                }
             }
             continue;
         }
@@ -1782,6 +1815,17 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     left_mouse_button_pressed = true;
                 }
 
+                // A middle press the terminal kept (reporting off, or taken by
+                // the Shift override above) asks for the PRIMARY paste. The
+                // caller owns the window handle and starts the read.
+                if *button == PointerButton::Middle
+                    && *pressed
+                    && middle_click.request_for(*modifiers, effective_mouse_tracking)
+                        == MiddleClickPasteRequest::Requested
+                {
+                    middle_click_paste = MiddleClickPasteRequest::Requested;
+                }
+
                 // Fold placeholder click: if this primary press landed on a
                 // fold placeholder row, unfold it and consume the event so
                 // it does not start a text selection or get reported to the
@@ -2118,6 +2162,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             bound_keys: keys.into_bound_keys(),
         },
         left_mouse_button_pressed,
+        middle_click_paste,
         deferred_actions,
     }
 }
@@ -2653,6 +2698,7 @@ mod mouse_report_scope_tests {
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -3743,6 +3789,7 @@ mod primary_on_release_tests {
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
             primary_selection: policy,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -3899,6 +3946,7 @@ mod pointer_moved_frame_path_tests {
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -3970,6 +4018,7 @@ mod pointer_moved_frame_path_tests {
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -4032,6 +4081,7 @@ mod pointer_moved_frame_path_tests {
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -4073,6 +4123,7 @@ mod pointer_moved_frame_path_tests {
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: result.carry,
         });
 
@@ -4282,6 +4333,7 @@ mod alt_text_tests {
             macos_option_as_alt: rules.policy,
             host_platform: rules.host_platform,
             primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -5067,6 +5119,7 @@ mod mouse_report_raw_path_tests {
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry,
         });
         input_rx
@@ -5255,6 +5308,7 @@ mod logical_row_seam_tests {
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -5568,6 +5622,7 @@ mod super_hold_state_tests {
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -5979,6 +6034,7 @@ mod zoom_wheel_tests {
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: Some(tracked_mouse()),
                 scroll_amount: 0.0,
@@ -6470,6 +6526,7 @@ mod held_pane_input_tests {
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -7158,6 +7215,7 @@ mod shift_override_input_tests {
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
             primary_selection: PRIMARY_ON,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -7484,5 +7542,397 @@ mod shift_override_input_tests {
 
         assert_eq!(reports(&sent), 2, "{sent:?}");
         assert!(!vs.override_presses.is_active());
+    }
+}
+
+/// A middle press the terminal keeps asks for the PRIMARY selection to be
+/// pasted into its pane, active or not; one that is reported to the
+/// application, or made with the feature off or PRIMARY unsupported, does not.
+#[cfg(test)]
+mod middle_click_paste_input_tests {
+    use super::*;
+    use crate::gui::terminal::primary_selection::PrimarySupport;
+    use freminal_common::buffer_states::modes::mouse::MouseEncoding;
+    use freminal_common::selection_policy::MiddleClickPaste;
+
+    const SHIFT: Modifiers = Modifiers {
+        shift: true,
+        ..Modifiers::NONE
+    };
+
+    const ENABLED: MiddleClickPolicy = MiddleClickPolicy {
+        paste: MiddleClickPaste::Enabled,
+        support: PrimarySupport::Available,
+    };
+
+    const REPORTING: [MouseTrack; 4] = [
+        MouseTrack::XtMsex10,
+        MouseTrack::XtMseX11,
+        MouseTrack::XtMseBtn,
+        MouseTrack::XtMseAny,
+    ];
+
+    // ── through the input path ───────────────────────────────────────────
+
+    fn snapshot(tracking: MouseTrack) -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = tracking;
+        snap.mouse_encoding = MouseEncoding::Sgr;
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.total_rows = 24;
+        snap
+    }
+
+    /// Cell `(col, row)` at 8x16 px cells, aimed at its centre.
+    fn cell_centre(col: u16, row: u16) -> egui::Pos2 {
+        egui::pos2(
+            f32::from(col).mul_add(8.0, 4.0),
+            f32::from(row).mul_add(16.0, 8.0),
+        )
+    }
+
+    fn button(
+        button: PointerButton,
+        pressed: bool,
+        modifiers: Modifiers,
+        pos: egui::Pos2,
+    ) -> Event {
+        Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers,
+        }
+    }
+
+    fn middle_press(modifiers: Modifiers) -> Event {
+        button(PointerButton::Middle, true, modifiers, cell_centre(2, 4))
+    }
+
+    /// What one frame of input did.
+    struct Frame {
+        request: MiddleClickPasteRequest,
+        left_pressed: bool,
+        sent: Vec<InputEvent>,
+    }
+
+    impl Frame {
+        fn reports(&self) -> usize {
+            self.sent
+                .iter()
+                .filter(|e| matches!(e, InputEvent::Key(_)))
+                .count()
+        }
+    }
+
+    /// Run `events` through the input path for a pane in `focus` and `life`
+    /// under `tracking`, with `policy`, and return what it did.
+    fn drive(
+        view_state: &mut ViewState,
+        focus: PaneFocus,
+        life: &mut PaneLife,
+        tracking: MouseTrack,
+        policy: MiddleClickPolicy,
+        events: Vec<Event>,
+    ) -> Frame {
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let mut input_state = InputState::default();
+        input_state.raw.events.extend(events);
+        let binding_map = BindingMap::default();
+        let result = write_input_to_terminal(WriteInputParams {
+            pane_life: life,
+            input: &input_state,
+            snap: &snapshot(tracking),
+            input_tx: &input_tx,
+            view_state,
+            character_size_x: 8.0,
+            character_size_y: 16.0,
+            pixels_per_point: 1.0,
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            repeat_characters: Decarm::default(),
+            binding_map: &binding_map,
+            pane_focus: focus,
+            recording_ctx: None,
+            placeholder_rects: &[],
+            key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: policy,
+            carry: InputCarryState {
+                last_reported_mouse_pos: None,
+                scroll_amount: 0.0,
+                bound_keys: Vec::new(),
+            },
+        });
+        Frame {
+            request: result.middle_click_paste,
+            left_pressed: result.left_mouse_button_pressed,
+            sent: input_rx.try_iter().collect(),
+        }
+    }
+
+    fn active(tracking: MouseTrack, policy: MiddleClickPolicy, events: Vec<Event>) -> Frame {
+        drive(
+            &mut ViewState::new(),
+            PaneFocus::Active,
+            &mut PaneLife::Running,
+            tracking,
+            policy,
+            events,
+        )
+    }
+
+    fn inactive(tracking: MouseTrack, policy: MiddleClickPolicy, events: Vec<Event>) -> Frame {
+        drive(
+            &mut ViewState::new(),
+            PaneFocus::Inactive,
+            &mut PaneLife::Running,
+            tracking,
+            policy,
+            events,
+        )
+    }
+
+    #[test]
+    fn a_middle_press_with_reporting_off_asks_for_a_paste_and_sends_nothing() {
+        let frame = active(
+            MouseTrack::NoTracking,
+            ENABLED,
+            vec![middle_press(Modifiers::NONE)],
+        );
+
+        assert_eq!(frame.request, MiddleClickPasteRequest::Requested);
+        assert!(frame.sent.is_empty(), "{:?}", frame.sent);
+        assert!(!frame.left_pressed);
+    }
+
+    #[test]
+    fn a_middle_press_with_reporting_on_goes_to_the_application_not_to_a_paste() {
+        for tracking in REPORTING {
+            let frame = active(
+                tracking.clone(),
+                ENABLED,
+                vec![middle_press(Modifiers::NONE)],
+            );
+
+            assert_eq!(
+                frame.request,
+                MiddleClickPasteRequest::NotRequested,
+                "{tracking:?}"
+            );
+            assert_eq!(frame.reports(), 1, "{tracking:?}: the press is reported");
+        }
+    }
+
+    #[test]
+    fn shift_takes_a_middle_press_from_the_application_and_pastes() {
+        for tracking in REPORTING {
+            let mut vs = ViewState::new();
+            let frame = drive(
+                &mut vs,
+                PaneFocus::Active,
+                &mut PaneLife::Running,
+                tracking.clone(),
+                ENABLED,
+                vec![middle_press(SHIFT)],
+            );
+
+            assert_eq!(
+                frame.request,
+                MiddleClickPasteRequest::Requested,
+                "{tracking:?}"
+            );
+            assert_eq!(frame.reports(), 0, "{tracking:?}: nothing is reported");
+            assert!(vs.override_presses.contains(PointerButton::Middle));
+        }
+    }
+
+    #[test]
+    fn the_config_off_or_primary_unavailable_asks_for_nothing() {
+        for policy in [
+            MiddleClickPolicy {
+                paste: MiddleClickPaste::Disabled,
+                support: PrimarySupport::Available,
+            },
+            MiddleClickPolicy {
+                paste: MiddleClickPaste::Enabled,
+                support: PrimarySupport::Unavailable,
+            },
+        ] {
+            let frame = active(
+                MouseTrack::NoTracking,
+                policy,
+                vec![middle_press(Modifiers::NONE)],
+            );
+            assert_eq!(frame.request, MiddleClickPasteRequest::NotRequested);
+        }
+    }
+
+    #[test]
+    fn only_a_middle_press_inside_the_pane_asks_for_a_paste() {
+        let outside = egui::pos2(900.0, 100.0);
+        let events = [
+            button(PointerButton::Middle, true, Modifiers::NONE, outside),
+            button(
+                PointerButton::Middle,
+                false,
+                Modifiers::NONE,
+                cell_centre(2, 4),
+            ),
+            button(
+                PointerButton::Primary,
+                true,
+                Modifiers::NONE,
+                cell_centre(2, 4),
+            ),
+            button(
+                PointerButton::Secondary,
+                true,
+                Modifiers::NONE,
+                cell_centre(2, 4),
+            ),
+        ];
+        for event in events {
+            let frame = active(MouseTrack::NoTracking, ENABLED, vec![event.clone()]);
+            assert_eq!(
+                frame.request,
+                MiddleClickPasteRequest::NotRequested,
+                "{event:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pane_scrolled_back_into_history_pastes_even_with_reporting_on() {
+        // Reporting is suppressed while scrolled back, so the press is not the
+        // application's.
+        let mut vs = ViewState::new();
+        vs.scroll_offset = 3;
+        let frame = drive(
+            &mut vs,
+            PaneFocus::Active,
+            &mut PaneLife::Running,
+            MouseTrack::XtMseAny,
+            ENABLED,
+            vec![middle_press(Modifiers::NONE)],
+        );
+
+        assert_eq!(frame.request, MiddleClickPasteRequest::Requested);
+        assert_eq!(frame.reports(), 0);
+    }
+
+    #[test]
+    fn a_held_pane_pastes_even_with_reporting_left_on() {
+        // The program has ended: nothing listens for reports, so the press is
+        // the terminal's. The paste then meets the held-pane gate.
+        let frame = drive(
+            &mut ViewState::new(),
+            PaneFocus::Active,
+            &mut PaneLife::Held,
+            MouseTrack::XtMseAny,
+            ENABLED,
+            vec![middle_press(Modifiers::NONE)],
+        );
+
+        assert_eq!(frame.request, MiddleClickPasteRequest::Requested);
+        assert_eq!(frame.reports(), 0);
+    }
+
+    // ── an inactive pane ─────────────────────────────────────────────────
+
+    #[test]
+    fn a_middle_press_on_an_inactive_pane_with_reporting_off_asks_for_a_paste() {
+        let frame = inactive(
+            MouseTrack::NoTracking,
+            ENABLED,
+            vec![middle_press(Modifiers::NONE)],
+        );
+
+        assert_eq!(frame.request, MiddleClickPasteRequest::Requested);
+        assert!(!frame.left_pressed, "a middle press is not a left click");
+        assert!(frame.sent.is_empty(), "an inactive pane is sent nothing");
+    }
+
+    #[test]
+    fn a_shift_middle_press_on_an_inactive_pane_with_reporting_on_asks_for_a_paste() {
+        for tracking in REPORTING {
+            let mut vs = ViewState::new();
+            let frame = drive(
+                &mut vs,
+                PaneFocus::Inactive,
+                &mut PaneLife::Running,
+                tracking.clone(),
+                ENABLED,
+                vec![middle_press(SHIFT)],
+            );
+
+            assert_eq!(
+                frame.request,
+                MiddleClickPasteRequest::Requested,
+                "{tracking:?}"
+            );
+            assert!(frame.sent.is_empty(), "{tracking:?}");
+            assert!(
+                vs.override_presses.contains(PointerButton::Middle),
+                "{tracking:?}: the release that follows, once the pane is active, is not reported"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plain_middle_press_on_an_inactive_pane_with_reporting_on_does_nothing() {
+        // The press is the application's, and an inactive pane never reports:
+        // it is neither a paste nor a focus click.
+        for tracking in REPORTING {
+            let mut vs = ViewState::new();
+            let frame = drive(
+                &mut vs,
+                PaneFocus::Inactive,
+                &mut PaneLife::Running,
+                tracking.clone(),
+                ENABLED,
+                vec![middle_press(Modifiers::NONE)],
+            );
+
+            assert_eq!(
+                frame.request,
+                MiddleClickPasteRequest::NotRequested,
+                "{tracking:?}"
+            );
+            assert!(!frame.left_pressed, "{tracking:?}");
+            assert!(frame.sent.is_empty(), "{tracking:?}");
+            assert!(!vs.override_presses.is_active(), "{tracking:?}");
+        }
+    }
+
+    #[test]
+    fn an_inactive_pane_ignores_a_middle_press_with_the_feature_off() {
+        let frame = inactive(
+            MouseTrack::NoTracking,
+            MiddleClickPolicy::DISABLED,
+            vec![middle_press(Modifiers::NONE)],
+        );
+
+        assert_eq!(frame.request, MiddleClickPasteRequest::NotRequested);
+    }
+
+    #[test]
+    fn an_inactive_pane_still_reports_a_left_press_for_click_to_focus() {
+        let frame = inactive(
+            MouseTrack::NoTracking,
+            ENABLED,
+            vec![button(
+                PointerButton::Primary,
+                true,
+                Modifiers::NONE,
+                cell_centre(2, 4),
+            )],
+        );
+
+        assert!(frame.left_pressed);
+        assert_eq!(frame.request, MiddleClickPasteRequest::NotRequested);
     }
 }
