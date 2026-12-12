@@ -4783,6 +4783,10 @@ commit and an action-pin bump each triggered a rebuild.
 
 ### 172.1 — Filtered source and a version-only describe
 
+**Done (2026-12-12).** `packageSrc` fileset (manifests, `.cargo`, nine members, `res`,
+four `assets/` paths, `shell-integration`, `config_example.toml`,
+`fuzz/regressions/frec_parse`); describe `v${version}`; `nix build .#freminal` passes.
+
 - **Scope:** `flake.nix`; `freminal-terminal-emulator/build.rs` and the About text in
   `freminal/src/gui/menu.rs` only if a version-only describe needs handling there;
   `Documents/DESIGN_DECISIONS.md` (the Task 107 "Build Version Embedding" entry: record the

@@ -1324,8 +1324,17 @@ re-prompted. The dialog shows the pane title, because `CommandBlock` carries no 
   `exiting()`; `destroy()` is idempotent). The standalone Settings window is its own winit window.
 - **Version embedding had three independent `unknown` paths:** a local build (no `rerun-if-changed` on
   git `HEAD`/refs), CI (shallow, tagless checkout; build jobs use `fetch-depth: 0` and
-  `fetch-tags: true`), and Nix (`cleanSource` strips `.git`, so the flake passes `v<version>-<rev>`
-  through an env override `build.rs` honours verbatim). Fixing one leaves the other two broken.
+  `fetch-tags: true`), and Nix (the sandbox has no `.git`, so the flake passes the describe through an
+  env override `build.rs` honours verbatim). Fixing one leaves the other two broken.
+- **The Nix package is the one exception to "the build embeds the commit".** Its describe is the version
+  alone (`v<version>`, no commit hash), and its source is a `lib.fileset.toSource` union of the workspace
+  manifests, every member crate and the few out-of-crate files the build, tests and `postInstall` read,
+  instead of `cleanSource ./.`. Together these make the derivation change only when a build input
+  changes: a commit hash in the describe, or any file of the whole tree in the source, would change the
+  derivation (and rebuild every downstream flake that pins this one) on commits that touch only
+  documentation or CI. The cost is that a new workspace member or a new include from outside a member
+  crate must be added to the fileset, and the About dialog shows the same value for "Version" and
+  "Build" on Nix builds. Cargo and CI builds are unaffected and still embed the commit.
 
 ## Notification Defaults and Detection (Task 76)
 
