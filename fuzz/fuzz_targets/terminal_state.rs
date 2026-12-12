@@ -28,6 +28,14 @@
 //! cell size even when the swapped grid equals the first one. It goes through
 //! `handle_resize_event`, the call the PTY thread makes for a GUI resize.
 //!
+//! Every `IDLE_TICK_EVERY` chunks the idle tick the PTY thread runs is
+//! repeated: compact scrollback rows, and compress them into blocks once
+//! compaction has nothing left to do, with the GUI's budgets. Every second
+//! snapshot is built with a scroll window requested (an offset and a number of
+//! extra rows above it, both derived from the chunk-length seed and the chunk
+//! index), so the scrolled and fold-extended flatten paths run too; the others
+//! are built at the live bottom.
+//!
 //! After every chunk the reply channel (DA, CPR, ...) and the pending window
 //! command queue are drained, so they cannot grow without bound across a long
 //! input.
@@ -68,6 +76,21 @@ fn grid_size(cols_byte: u8, rows_byte: u8) -> (usize, usize) {
 
 /// Build a snapshot after every this-many chunks (and always after the last).
 const SNAPSHOT_EVERY: usize = 4;
+
+/// Run the idle tick after every this-many chunks.
+const IDLE_TICK_EVERY: usize = 3;
+
+/// Rows the idle tick may compact per call, as in the GUI's PTY thread.
+const IDLE_COMPACTION_BUDGET: usize = 1024;
+
+/// Rows the idle tick may compress per call, as in the GUI's PTY thread.
+const IDLE_COMPRESSION_BUDGET: usize = 4096;
+
+/// Requested scroll offsets cycle through `0..SCROLL_OFFSET_RANGE`.
+const SCROLL_OFFSET_RANGE: usize = 48;
+
+/// Requested extra fold rows cycle through `0..EXTRA_ROWS_RANGE`.
+const EXTRA_ROWS_RANGE: usize = 6;
 
 /// The host capabilities every run uses: OSC 99 with every optional feature,
 /// and kitty graphics file transmission refused.
@@ -122,7 +145,24 @@ fuzz_target!(|data: &[u8]| {
         emulator.internal.window_commands.clear();
         write_rx.try_iter().for_each(drop);
 
+        if index % IDLE_TICK_EVERY == IDLE_TICK_EVERY - 1 {
+            // Compact first, compress second, as the PTY thread's idle tick does.
+            let buffer = emulator.internal.handler.buffer_mut();
+            if buffer.compact_idle_scrollback(IDLE_COMPACTION_BUDGET) == 0 {
+                let _ = buffer.compress_idle_scrollback(IDLE_COMPRESSION_BUDGET);
+            }
+        }
+
         if index % SNAPSHOT_EVERY == SNAPSHOT_EVERY - 1 || index == last {
+            let (offset, extra_rows) = if (index / SNAPSHOT_EVERY) % 2 == 1 {
+                (
+                    (usize::from(*seed) + index) % SCROLL_OFFSET_RANGE,
+                    index % EXTRA_ROWS_RANGE,
+                )
+            } else {
+                (0, 0)
+            };
+            emulator.set_requested_scroll_window(offset, extra_rows);
             drop(emulator.build_snapshot());
         }
     }
