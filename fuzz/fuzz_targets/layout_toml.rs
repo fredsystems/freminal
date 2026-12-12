@@ -19,7 +19,10 @@
 //! `HashMap`s, so the order their keys are written in is unspecified and
 //! differs between two maps holding the same entries. Key order inside a TOML
 //! table carries no meaning, so the comparison sorts the lines of each table
-//! (`canonical`). Nothing else is normalised.
+//! (`canonical`). Nothing else is normalised. Sorting also reorders the lines
+//! inside a multi-line value (a string or an array), which can only make two
+//! different documents compare equal, never the reverse: it weakens the check
+//! for those values and cannot cause a false failure.
 //!
 //! Invariant asserted: a parsed layout serialises, the output re-parses, and
 //! the re-serialised document equals the first up to key order within a table.

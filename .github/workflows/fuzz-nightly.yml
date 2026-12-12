@@ -232,9 +232,10 @@ jobs:
       # allowance for the work around the fuzzing that also runs inside the
       # timeout: the pull (a small clone), the fuzz builds, and the push
       # step (`fuzz-corpus push` minimises every corpus, then commits and
-      # pushes). Measured, that work takes 12-16 min: the pull under 1 min,
-      # the per-target builds about 6 min, the push 6-9 min, with a warm build
-      # cache; the 25 leaves headroom over that for a cold build. Findings are additionally written after each
+      # pushes). Measured with a warm build cache, that work takes 12-16 min:
+      # the pull under 1 min, the per-target builds about 5 min plus about
+      # 2 min of corpus load, and the push 6-9 min; the 25 leaves headroom over
+      # that for a cold build. Findings are additionally written after each
       # target, so even a run that is cut short leaves partial results.
       #
       # TMPDIR. libFuzzer's fork mode writes every job's inputs and merge

@@ -38,7 +38,12 @@
 //! - a title reaches the window commands truncated to `MAX_TITLE_BYTES`;
 //! - a clipboard write reaches them no larger than `MAX_OSC52_WRITE_BYTES`
 //!   decoded;
-//! - after an ST or BEL terminator the parser is back in the ground state.
+//! - after an ST or BEL terminator the parser is back in the ground state,
+//!   provided the block holds no ESC, CAN, SUB or C1 byte (`0x80..=0x9F`).
+//!   Such a block can end the opened string early and leave another sequence
+//!   open, which a later terminator need not close (an `ESC [ 1 2` block in an
+//!   OSC leaves a CSI open, and BEL does not end a CSI), so the check would
+//!   fail on correct behaviour.
 //!
 //! An OSC body is private to its parser, so OSC 2 and OSC 1337 caps are
 //! checked only through the two invariants above (the title and clipboard
@@ -263,7 +268,10 @@ fuzz_target!(|data: &[u8]| {
     check_and_drain(&mut emulator);
     write_rx.try_iter().for_each(drop);
 
-    if terminator.closes() {
+    let block_is_inert = !block
+        .iter()
+        .any(|&byte| matches!(byte, 0x18 | 0x1a | 0x1b | 0x80..=0x9f));
+    if terminator.closes() && block_is_inert {
         assert!(
             matches!(emulator.internal.parser.inner, ParserInner::Empty),
             "parser still inside a string after its terminator"

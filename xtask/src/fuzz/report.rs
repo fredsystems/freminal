@@ -195,6 +195,18 @@ fn parse_findings(text: &str, target: &str) -> Option<u64> {
     }
 }
 
+/// The corpus step a line of a `Run` group names: the echoed script (or the
+/// single-line group header of an older log) holds the command itself.
+fn corpus_step(text: &str, start: u64) -> Option<Section> {
+    if text.contains("cargo xtask fuzz-corpus pull") {
+        Some(Section::Pull(start))
+    } else if text.contains("cargo xtask fuzz-corpus push") {
+        Some(Section::Push(start))
+    } else {
+        None
+    }
+}
+
 /// Read one log.
 fn parse_run(name: &str, log: &str) -> Run {
     let mut run = Run {
@@ -202,6 +214,9 @@ fn parse_run(name: &str, log: &str) -> Run {
         ..Run::default()
     };
     let mut section = Section::Outside;
+    // Start of the `Run` group being read, while it is open: its script says
+    // which step it is, and a step's time runs to the next group.
+    let mut run_group: Option<u64> = None;
     let mut last_secs = 0;
     for raw in log.lines() {
         let Some((secs, text, ts)) = parse_line(raw) else {
@@ -218,14 +233,9 @@ fn parse_run(name: &str, log: &str) -> Run {
                 Section::Push(start) => run.push = Some(secs.saturating_sub(start)),
                 Section::Outside | Section::Target => {}
             }
-            section = if header
-                .starts_with("Run nix develop .#fuzz --command cargo xtask fuzz-corpus pull")
-            {
-                Section::Pull(secs)
-            } else if header
-                .starts_with("Run nix develop .#fuzz --command cargo xtask fuzz-corpus push")
-            {
-                Section::Push(secs)
+            run_group = header.starts_with("Run ").then_some(secs);
+            section = if let Some(step) = corpus_step(header, secs) {
+                step
             } else if let Some((name, planned_min)) = parse_group_header(header) {
                 run.targets.push(Target {
                     name,
@@ -238,6 +248,7 @@ fn parse_run(name: &str, log: &str) -> Run {
                 Section::Outside
             };
         } else if text == "##[endgroup]" {
+            run_group = None;
             if let (Section::Target, Some(target)) = (section, run.targets.last_mut()) {
                 target.actual = Some(secs.saturating_sub(target.fuzz_start.unwrap_or(secs)));
                 section = Section::Outside;
@@ -257,6 +268,8 @@ fn parse_run(name: &str, log: &str) -> Run {
             }
         } else if let (Section::Target, Some(target)) = (section, run.targets.last_mut()) {
             read_target_line(target, secs, &text);
+        } else if let Some(step) = run_group.and_then(|start| corpus_step(&text, start)) {
+            section = step;
         }
     }
     run.ended = Some(last_secs);
@@ -458,6 +471,63 @@ mod tests {
             text.contains("| base64 | 5 | 5.1 | 0.4 | - | - | - | - | - | 109→109 | 0 |"),
             "{text}"
         );
+    }
+
+    /// A log line in the shape `gh run view --log` writes.
+    fn log_line(time: &str, text: &str) -> String {
+        format!("Fuzz all targets\tUNKNOWN STEP\t2026-12-13T{time}Z {text}\n")
+    }
+
+    #[test]
+    fn corpus_steps_are_found_by_their_script_when_the_header_is_generic() {
+        // The newer workflow opens every multi-line step as `Run set -euo
+        // pipefail`; the command is among the echoed script lines.
+        let log: String = [
+            ("01:00:00.0", "##[group]Run set -euo pipefail"),
+            ("01:00:00.0", "^[[36;1mset -euo pipefail^[[0m"),
+            (
+                "01:00:00.0",
+                "^[[36;1mnix develop .#fuzz --command cargo xtask fuzz-corpus pull^[[0m",
+            ),
+            ("01:00:00.0", "##[endgroup]"),
+            ("01:00:30.0", "^[[32m INFO^[[0m cloned the corpus repository"),
+            ("01:00:31.0", "##[group]Run set -euo pipefail"),
+            ("01:00:31.0", "^[[36;1mfor target in a b c; do^[[0m"),
+            ("01:00:31.0", "##[endgroup]"),
+            ("01:10:00.0", "##[group]Run set -euo pipefail"),
+            (
+                "01:10:00.0",
+                "^[[36;1mnix develop .#fuzz --command cargo xtask fuzz-corpus push --sandbox none^[[0m",
+            ),
+            ("01:10:00.0", "##[endgroup]"),
+            ("01:15:30.0", "MERGE-OUTER: 9 new files with 1 new features added"),
+            ("01:19:00.0", "##[group]Run actions/upload-artifact@v4"),
+        ]
+        .iter()
+        .map(|(time, text)| log_line(time, text))
+        .collect();
+        let run = parse_run("generic.log", &log);
+        assert_eq!(run.pull, Some(31), "pull runs to the next group");
+        assert_eq!(run.push, Some(9 * 60), "push runs to the next group");
+        assert_eq!(run.targets.len(), 0);
+    }
+
+    #[test]
+    fn a_fuzz_step_script_that_names_no_corpus_command_is_not_a_corpus_step() {
+        let log: String = [
+            ("01:00:00.0", "##[group]Run set -euo pipefail"),
+            (
+                "01:00:00.0",
+                "^[[36;1m# corpus: see fuzz-corpus in the README^[[0m",
+            ),
+            ("01:00:00.0", "##[endgroup]"),
+            ("01:05:00.0", "##[group]Run other"),
+        ]
+        .iter()
+        .map(|(time, text)| log_line(time, text))
+        .collect();
+        let run = parse_run("other.log", &log);
+        assert_eq!((run.pull, run.push), (None, None));
     }
 
     #[test]

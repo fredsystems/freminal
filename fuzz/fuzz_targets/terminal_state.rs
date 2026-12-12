@@ -14,6 +14,12 @@
 //! buttons, icons), so the handler's reassembly, query, close and alive paths
 //! run instead of returning at the unsupported gate. Kitty graphics file
 //! transmission stays refused, which keeps this target away from host files.
+//! OSC 52 clipboard reads stay denied (the production default): the emulator
+//! then answers a query itself, in stream order, which puts that reply, and the
+//! sanitising of the selection name in it, under the reply check below. The
+//! allowed setting only hands the query to the GUI as a window command that
+//! this target drops, so it would reach less. Switching it means setting
+//! `ClipboardRead::Allowed` in `HOST_CAPABILITIES`.
 //!
 //! Input layout: byte 0 is the column count seed, byte 1 the row count seed,
 //! byte 2 seeds the chunk lengths; the remainder is the terminal byte stream.
@@ -22,6 +28,17 @@
 //! (1 to 5, 80, 132, 256, 300 columns; 1 to 5, 24, 120 rows) that a bare byte
 //! would rarely or never reach. The cell is 8x16 pixels. Inputs shorter than
 //! three bytes are ignored.
+//!
+//! Legacy inputs: a header whose two size bytes are both `0xFF` marks a
+//! reproducer committed before the size tables, and the harness then replays it
+//! the way it was committed. Its layout is `FF FF <seed> <cols> <rows>
+//! <stream>`; the original size bytes decode with the old mapping
+//! (`1 + byte % 300` columns, `1 + byte % 120` rows), and nothing else the
+//! harness does today happens: no host capabilities, no resize, no idle tick,
+//! no scroll window, and a snapshot every fourth chunk. That is what the
+//! committed inputs in `fuzz/regressions/terminal_state/` rely on, and the
+//! only cost to fuzzing is that inputs starting `FF FF` (one in 65,536) take
+//! this path.
 //!
 //! The terminal is resized once, mid-stream, so reflow, placement rescaling,
 //! eviction and the translation of saved cursors and anchors run on populated
@@ -42,17 +59,20 @@
 //!
 //! After every chunk the reply channel (DA, CPR, ...) and the pending window
 //! command queue are drained, so they cannot grow without bound across a long
-//! input. Each reply is checked with `freminal_fuzz::check_reply_bytes`: no CR,
-//! LF, NUL or DEL, no C0 control other than ESC and BEL, and no `DCS tmux;`
-//! framing. Application text reaches a reply only through hex-encoded names,
-//! numbers and sanitised identifiers, so a reply holding any of those bytes
-//! means the application could inject input into itself. Resize
-//! notifications and other non-reply messages are not checked.
+//! input. Each reply is checked with `freminal_fuzz::check_reply_bytes`: it is
+//! one well-framed sequence (introducer, body, string terminator), ESC and BEL
+//! appear only as that framing, the body holds no C0 control or DEL and is valid
+//! UTF-8, and it is not a `DCS tmux;` envelope. Application text reaches a
+//! reply only through hex-encoded names, numbers and sanitised identifiers, so
+//! a reply failing the check means the application could inject input into
+//! itself. Resize notifications and other non-reply messages are not checked.
 //!
-//! WARNING: this target can drive kitty graphics `t=f` / `t=t` / `t=s`
-//! transmission, which reads arbitrary paths and deletes kitty-marked temporary
-//! files and shared-memory segments. Run it only inside a sandbox (private
-//! `/tmp`, `/dev/shm`, no network); no input filtering is done here.
+//! WARNING: this target runs the full emulator on arbitrary bytes, with no
+//! input filtering. File transmission is refused, so kitty graphics `t=f` /
+//! `t=t` / `t=s` open nothing, but a change to that policy would let it read
+//! arbitrary paths and delete kitty-marked temporary files and shared-memory
+//! segments. Run it inside a sandbox (private `/tmp`, `/dev/shm`, no network),
+//! as `cargo xtask fuzz` does by default.
 //!
 //! Invariant asserted: every reply passes `check_reply_bytes`, and the target
 //! does not panic, hang or run out of memory.
@@ -60,12 +80,14 @@
 #![no_main]
 
 use freminal_common::host_capabilities::{
-    HostCapabilities, KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry,
+    ClipboardRead, HostCapabilities, KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry,
     Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport,
     Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
 };
 use freminal_common::pty_write::PtyWrite;
-use freminal_fuzz::{check_reply_bytes, grid_size, snapshot_spacing, split_chunks};
+use freminal_fuzz::{
+    check_reply_bytes, grid_size, legacy_grid_size, snapshot_spacing, split_chunks,
+};
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use libfuzzer_sys::fuzz_target;
 
@@ -96,8 +118,11 @@ const SCROLL_OFFSET_RANGE: usize = 48;
 /// Requested extra fold rows cycle through `0..EXTRA_ROWS_RANGE`.
 const EXTRA_ROWS_RANGE: usize = 6;
 
+/// Both size bytes of a legacy input (see the module documentation).
+const LEGACY_MARKER: u8 = 0xFF;
+
 /// The host capabilities every run uses: OSC 99 with every optional feature,
-/// and kitty graphics file transmission refused.
+/// kitty graphics file transmission refused and OSC 52 reads denied.
 const HOST_CAPABILITIES: HostCapabilities = HostCapabilities {
     osc99: Osc99Support::Supported(Osc99Features {
         activation_report: Osc99ActivationReport::Reported,
@@ -111,9 +136,59 @@ const HOST_CAPABILITIES: HostCapabilities = HostCapabilities {
         icons: Osc99IconSupport::Supported,
     }),
     kitty_file_transmission: KittyFileTransmission::Refused,
+    clipboard_read: ClipboardRead::Denied,
 };
 
+/// Assert the reply invariant on every reply written since the last call.
+fn check_replies(writes: impl Iterator<Item = PtyWrite>) {
+    for write in writes {
+        if let PtyWrite::Write(reply) = write {
+            assert_eq!(
+                check_reply_bytes(&reply),
+                Ok(()),
+                "reply violates the reply rules: {reply:?}"
+            );
+        }
+    }
+}
+
+/// Replay a legacy input the way it was committed: the old size mapping, the
+/// default host capabilities, no resize, no idle tick, no scroll window, and a
+/// snapshot after every fourth chunk and the last.
+fn run_legacy(seed: u8, cols_byte: u8, rows_byte: u8, stream: &[u8]) {
+    let (cols, rows) = legacy_grid_size(cols_byte, rows_byte);
+    let (mut emulator, write_rx) = TerminalEmulator::new_headless(None);
+    if emulator
+        .set_win_size(cols, rows, CELL_WIDTH_PX, CELL_HEIGHT_PX)
+        .is_err()
+    {
+        return;
+    }
+    let chunks = split_chunks(seed, 4, stream);
+    let last = chunks.len().saturating_sub(1);
+    for (index, chunk) in chunks.into_iter().enumerate() {
+        emulator.handle_incoming_data(chunk);
+        emulator.internal.window_commands.clear();
+        check_replies(write_rx.try_iter());
+        if index % 4 == 3 || index == last {
+            drop(emulator.build_snapshot());
+        }
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
+    if let [
+        LEGACY_MARKER,
+        LEGACY_MARKER,
+        seed,
+        cols_byte,
+        rows_byte,
+        stream @ ..,
+    ] = data
+    {
+        run_legacy(*seed, *cols_byte, *rows_byte, stream);
+        return;
+    }
     let [cols_byte, rows_byte, seed, stream @ ..] = data else {
         return;
     };
@@ -149,15 +224,7 @@ fuzz_target!(|data: &[u8]| {
         emulator.handle_incoming_data(chunk);
 
         emulator.internal.window_commands.clear();
-        for write in write_rx.try_iter() {
-            if let PtyWrite::Write(reply) = write {
-                assert_eq!(
-                    check_reply_bytes(&reply),
-                    Ok(()),
-                    "reply carries a byte replies must not: {reply:?}"
-                );
-            }
-        }
+        check_replies(write_rx.try_iter());
 
         if index % IDLE_TICK_EVERY == IDLE_TICK_EVERY - 1 {
             // Compact first, compress second, as the PTY thread's idle tick does.

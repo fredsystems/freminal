@@ -6,7 +6,7 @@
 # 08:00 UTC): the workflow scales every entry down proportionally when a run
 # starts late.
 #
-# Weights come from the nightly runs of 2026-12-04 to 12-10: time goes to the
+# Weights come from the nightly runs of 2026-12-04 to 12-11: time goes to the
 # targets whose coverage kept growing, and the rest get a short top-up.
 # Retune when a target plateaus, a fix unblocks one, or a harness change moves
 # a target's exec/s or reach (compare `cov` / `ft` growth over the last

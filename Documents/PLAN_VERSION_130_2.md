@@ -4385,7 +4385,7 @@ benefit and a plain complexity estimate (R8), and ends with a recommendation.
 
 **Cleanup entries.**
 
-- **165.C1 — `freminal-terminal-emulator` rebuilds on every cargo invocation in CI.**
+- **165.C1 — `freminal-terminal-emulator` rebuilds on every cargo invocation in CI. Fixed by 165.5a.**
   - **Where:** `freminal-terminal-emulator/build.rs`, `emit_git_rerun_directives`. It emits
     `rerun-if-changed` for `git rev-parse --git-path` results (`HEAD`, `packed-refs`, `refs`).
     Its own comment says a missing path is "re-evaluated each build". Cargo treats a missing
@@ -4400,7 +4400,7 @@ benefit and a plain complexity estimate (R8), and ends with a recommendation.
   - **Verification:** a second `cargo fuzz build` in a fresh clone compiles nothing.
   - **Scheduling:** 165.5, if the maintainer extends lane E's scope to this file. Otherwise,
     the next task that touches the build scripts.
-- **165.C2 — `terminal_state` header width never exceeds 256.**
+- **165.C2 — `terminal_state` header width never exceeds 256. Fixed by 165.5i.**
   - **Where:** `fuzz_targets/terminal_state.rs`, `cols = 1 + b % 300` on a `u8`.
   - **Impact:** widths 257–300 are never tried.
   - **Fix:** the size table in (c) item 2.
@@ -4683,6 +4683,7 @@ not need the new tools, so work continues meanwhile.
   - **Fix:** validate the payload against the base64 alphabet in the writer (or carry it as a validated type), with a unit test. The target can then pass raw bytes.
   - **Scope:** production code outside lane E.
   - **Scheduling:** routed to lane A, Task 160, recorded there as 160.C11 (2026-12-11). When it lands, `gui_reply` can pass raw bytes for that field.
+  - **Resolved:** 160.C11 landed (`checked_clipboard_payload`), and `gui_reply` passes raw bytes (165.5p).
 
 #### 165.5l — Dictionaries and seeds
 
@@ -4776,11 +4777,26 @@ not need the new tools, so work continues meanwhile.
 
 - **165.5o done (2026-12-12).** `cargo xtask fuzz-report <log>...` (alias `frp`). Checked against the 12-11 log: `terminal_state` `cov` 20,225 → 21,255, about 382 exec/s, corpus 15,049 → 12,605, push 8.8 min. The 165.1 figure of 6.8 min is builds 4.9 plus corpus load 1.9, now reported separately. The fixture is `xtask/src/fuzz/testdata/nightly-run.txt`: a `.log` name is ignored by the repo's `*.log` rule.
 
+#### 165.5p — Final-review fixes, and the post-merge compile fix (2026-12-12)
+
+- **Done.** The final reviewer's R1–R5 and nits R6, R7 and R9–R11 are fixed. R8 is recorded below, and R12 is a deviation: 165.5i also edited `xtask/src/fuzz/mod.rs`, a one-line pass-through.
+- **Compile fix:** the merge added `HostCapabilities::clipboard_read`. `terminal_state` sets `Denied` because only the denied path writes a reply that the reply check covers; the doc says why.
+- **R1:** `string_caps` asserts the ground state only for blocks free of ESC, CAN, SUB and C1, plus a seed for the reviewer's counter-example.
+- **R2:** `fuzz-report` finds the pull and push steps by the echoed `fuzz-corpus pull|push` command inside the `Run` group (the new multi-line step header). Tests cover the new and old forms.
+- **R3:** an input whose first two bytes are `FF FF` takes a legacy path. It restores the old decode (`1 + b % 300` × `1 + b % 120`, default host capabilities, a snapshot every 4 chunks) and skips the later harness steps.
+  - The 22 older `terminal_state` regressions were re-headered `FF FF <seed> <cols> <rows>`, so each replays on its committed grid. Each has an owning-crate unit test.
+  - The Task 168 reproducer was re-headered to the current format (`06 05`, 10x8 then 8x10). It crashes on a pre-168 export (`row.rs:242`) and passes on the merged tree.
+  - Not verified: the 22 legacy inputs were not re-run against their own pre-fix code.
+- **R4:** a reply must be one well-framed sequence. ESC and BEL may appear only as framing, and the body must be valid UTF-8 with no C0 or DEL. `gui_reply` additionally rejects any Unicode `Cc`. No handler writes a reply of several sequences.
+- **R5, R10:** `gui_reply` passes the clipboard payload raw, since 160.C11 landed and 165.C4 is resolved. Its variant table is checked exhaustively at compile time.
+- **R8 (plan text):** 165.C1 was fixed by 165.5a and 165.C2 by 165.5i. 165.1 used eight runs, not seven; the 165.6 baseline is the eight runs. The seed count in 165.5i was 55, of which 52 changed and no regressions; R3 corrects the regressions.
+- **Verification:** `fuzz-replay` passes (13 targets), and so do the fuzz crate tests (28), `nextest -p xtask` (162) with clippy, and `lint-markdown`. 120 s runs of `terminal_state` and `gui_reply` found nothing. The `string_caps` run found 165.C6.
+
 ### 165.6 — Verification run (needs go-ahead)
 
 - **What:** one `fuzz-nightly.yml` dispatch with the new plan, using `window: none`, at a
   time the maintainer chooses.
-- **Deliverable:** the 165.1 metrics for that run, compared with the seven-run baseline,
+- **Deliverable:** the 165.1 metrics for that run, compared with the eight-run baseline,
   and whether the drive-temperature alert fired.
 
 ### 165.7 — Review
