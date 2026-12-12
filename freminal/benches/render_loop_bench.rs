@@ -1217,7 +1217,7 @@ fn full_redraw_row_cells(
 
 /// One frame of `width`x`height`: rows separated by `NewLine`, a width per
 /// entry as the snapshot carries it, tags contiguous and sorted by start,
-/// and epochs fresh for this frame.
+/// and epochs that differ from the previous frame's.
 fn full_redraw_build_frame(width: usize, height: usize, frame: usize) -> FullRedrawFrame {
     let mut chars = Vec::new();
     for line in 0..height {
@@ -1317,7 +1317,9 @@ fn full_redraw_run_case(
 /// colours changes every three to six cells, so every row is several runs.
 /// A cycle of 30 frames changes the digits and graph cells of every row, so
 /// each row of each frame is a line-cache miss: the work measured is the whole
-/// screen being segmented and shaped, with epochs that are fresh per frame.
+/// screen being segmented and shaped. The epochs repeat every 30-frame cycle,
+/// but each frame's epochs differ from the previous frame's, and the
+/// per-iteration miss guard below proves every line misses.
 ///
 /// Each iteration asserts that exactly one miss per row was counted, so the
 /// row measures the full re-shape it names rather than a silent cache hit.

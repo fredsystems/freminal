@@ -268,6 +268,12 @@ struct RunCache {
     /// the cache's lifetime (so a hash computed for one generation is valid
     /// in the other): run text is terminal output, and a fixed seed would let
     /// a program choose runs that all collide.
+    ///
+    /// The seed is not the only defence, because foldhash does not claim full
+    /// `HashDoS` resistance. The real bound is structural: the cache holds
+    /// only two generations, each at most the runs of one `shape_visible`
+    /// call (itself bounded by the visible cells), so even a successful
+    /// collision attack costs a bounded amount per frame.
     hasher: foldhash::fast::RandomState,
     /// Templates cached during the in-progress (or most recent) miss-bearing
     /// call.
@@ -418,7 +424,7 @@ impl Default for ShapingCache {
 impl ShapingCache {
     /// Create a new empty shaping cache.
     ///
-    /// Not `const`: `RunCache`'s hash maps and
+    /// Not `const`: `RunCache`'s hash tables and
     /// random hasher have no `const` constructor.
     #[must_use]
     pub fn new() -> Self {
@@ -918,11 +924,14 @@ fn hash_line(
 /// position" for positions that never decrease.
 ///
 /// The snapshot's tags are sorted by `start` and do not overlap (apart from
-/// zero-width tags, which cover no position and so are never returned). That is
-/// established by `Buffer::merge_rows_range`, which appends rows in order and
-/// rebases each row's tags to ascending global offsets after
-/// `splice_auto_urls` has split them without overlap, and by
-/// `Buffer::build_reused_prefix`, which only ever truncates such a list.
+/// zero-width tags, which cover no position, so the cursor never selects one
+/// as covering a position; only the `tags.first()` fallback can still yield
+/// one, e.g. `[0, 0)` for an empty first row). That is established by
+/// `Buffer::merge_rows_range`, which appends rows in order and rebases each
+/// row's tags to ascending global offsets after `splice_auto_urls` has split
+/// them without overlap, by `Buffer::finish_merge`, which rewrites the last
+/// tag's `end`, and by `Buffer::build_reused_prefix`, which only ever
+/// truncates such a list.
 /// Because the tags are ordered and disjoint, their `end`s are non-decreasing
 /// too, so the first tag that can cover `pos` is the first whose `end` is
 /// past it; everything before that is behind the cursor for good.
@@ -1077,8 +1086,9 @@ fn segment_line(
                 blink: current_tag.blink,
             });
 
-            // The run owns exactly-sized copies; the scratch keeps its
-            // capacity for the next run.
+            // A mid-line run owns exactly-sized copies; the scratch keeps its
+            // capacity for the next run. (The final run moves the scratch
+            // instead.)
             run_text.clear();
             run_char_widths.clear();
 
@@ -1613,10 +1623,11 @@ mod tests {
     }
 
     /// A long run followed by shorter ones: each run holds exactly its own
-    /// text and widths, nothing of an earlier, longer run survives in the
-    /// reused scratch, and segmenting the same line twice gives the same runs.
+    /// text and widths, so nothing of an earlier, longer run survives in the
+    /// scratch reused between runs. The scratch is per call, so segmenting the
+    /// same line twice is only a determinism check, not cross-line reuse.
     #[test]
-    fn segment_line_scratch_reuse_leaks_nothing_between_runs_or_lines() {
+    fn segment_line_runs_do_not_leak_scratch_between_runs() {
         let mut fm = test_font_manager();
         let chars: Vec<TChar> = "abcdefghijk".chars().map(TChar::from).collect();
         let widths = natural_widths(&chars);
@@ -2533,6 +2544,11 @@ mod tests {
         assert!(Arc::ptr_eq(&still_a, &template_a));
         assert!(cache.previous.is_empty(), "promotion moves, not copies");
         assert_eq!(cache.current.len(), 2);
+
+        // Entries promoted by move survive the next rotation.
+        cache.rotate();
+        assert!(cache.get(7, &key_b).is_some(), "b survives the rotation");
+        assert!(cache.get(7, &key_a).is_some(), "a survives the rotation");
     }
 
     // -- Ligature-breaking conditions --

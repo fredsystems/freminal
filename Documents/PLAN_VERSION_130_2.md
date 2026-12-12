@@ -1284,6 +1284,33 @@ benchmark and the memo would save only part of it. The number is kept.
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `162.CN` entry.
 
+**Done (2026-12-11).** The reviewer pass covered `fe81b640..20f15a8c`. It found nothing
+blocking and no behavioural regression in the four production changes. Each finding and
+its disposition:
+
+- **R1 (should-fix), two unexplained rows in the 162.C1 gate.**
+  - `identical_redraw_hash_only` was +6.2/+4.8%, and `shape_visible/ligatures_on` was +9.1%
+    on one pass.
+  - **Disposition: explained, no code change.** A fixed-count `perf stat -e instructions:u`
+    probe compared base `66ff7089` with head `20f15a8c`, built from exports.
+  - The identical-redraw hash-only routine at 200×50 runs 227.35k instructions per
+    iteration on base and 227.39k on head (+0.02%). That path is all line-cache hits and
+    never reaches the run cache.
+  - A cold `shape_visible` with ligatures on at 80×50, with `FontManager::new` subtracted,
+    runs 7.80 M instructions on base and 7.71 M on head.
+  - No extra work is done, so the rows are code layout or timing noise, as with 162.4.
+- **R2 (should-fix), trust boundary.** The doc on `RunCache::hasher` now states the
+  structural bound beyond the random seed: two generations, each holding at most one call's
+  runs.
+- **R3, the `TagCursor` doc.** It now says zero-width tags are never selected as covering
+  a position (only the `first()` fallback can return one), and it cites `finish_merge`.
+- **R4, R5:** comment wording fixed.
+- **R6:** the scratch test is renamed and its doc corrected (the scratch is per call).
+- **R7:** the collision test now checks that entries promoted by move survive the next
+  rotation.
+- **R8:** the bench doc now says the epochs repeat every 30 frames and that the miss guard
+  proves every line misses.
+
 ### 162.10 — Colour-agnostic shaping runs (conditional)
 
 **Not scheduled (ruling, 2026-12-11).** The condition is not met: the w124x31
