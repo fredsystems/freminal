@@ -352,13 +352,15 @@ fn a_prompt_mark_on_a_dropped_row_is_forgotten_not_reissued_after_a_narrowing() 
 }
 
 #[test]
-fn a_remap_sends_a_dropped_row_past_the_end_not_onto_a_new_row() {
+fn a_remap_says_a_dropped_row_is_gone_and_moves_the_rows_past_the_old_end() {
     let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
     line(&mut buf, "A");
     buf.set_cursor_pos(Some(0), Some(5));
     buf.set_cursor_pos(Some(0), Some(0));
     let kept = buf.row_base();
     let dropped = RowNumber::new(kept.get() + 4);
+    // The old end was row 6; row 7 lay one row past it.
+    let past_old_end = RowNumber::new(kept.get() + 7);
 
     let _ = buf.set_size(4, 6, 0);
     let remap = buf.take_reflow_remap().expect("the width changed");
@@ -366,13 +368,14 @@ fn a_remap_sends_a_dropped_row_past_the_end_not_onto_a_new_row() {
     assert_eq!(buf.rows().len(), 1, "only the cursor's row stays");
     assert!(remap.map_start(kept).is_some(), "a kept row is translated");
     assert_eq!(remap.map_start(dropped), None, "a dropped row has no home");
-    let next = buf.next_row_number();
-    let mapped = remap.follow_cell(dropped, 0);
-    let crate::buffer::reflow_remap::MappedCell::At(row, _) = mapped else {
-        panic!("a row past the end is followed, not lost: {mapped:?}");
-    };
-    assert!(
-        row >= next,
-        "{row:?} must lie past the last row ({next:?}), not name an existing row"
+    assert_eq!(
+        remap.follow_cell(dropped, 0),
+        crate::buffer::MappedCell::Gone,
+        "its text is gone, so no anchor may follow it"
+    );
+    assert_eq!(
+        remap.follow_cell(past_old_end, 0),
+        crate::buffer::MappedCell::At(buf.next_row_number().saturating_add(1), 0),
+        "a row past the old end stays as far past the new end"
     );
 }

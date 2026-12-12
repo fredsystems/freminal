@@ -286,7 +286,8 @@ pub struct TerminalHandler {
     /// (80-column reset) restores the actual GUI window width rather than
     /// hardcoding 80.  `None` means DECCOLM has not changed the width.
     pre_deccolm_width: Option<usize>,
-    /// The recent width-changing reflows, for consumers that hold row numbers
+    /// The recent row translations (width-changing reflows, and resizes that
+    /// drop blank rows from the bottom), for consumers that hold row numbers
     /// outside the emulator. Shared with every snapshot; mutated through
     /// `Arc::make_mut`, so a snapshot that still holds the previous log keeps
     /// it unchanged.

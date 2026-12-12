@@ -261,8 +261,10 @@ impl TerminalHandler {
     /// clamp its own offset the next time it sends a snapshot request.
     ///
     /// The underlying `Buffer::set_size` call triggers `reflow_to_width` when
-    /// the column count changes, and adjusts the row count by appending blank
-    /// rows or truncating from the live bottom when the height changes.
+    /// the column count changes, and drops the blank rows below the cursor of
+    /// the primary screen. Either leaves a row translation behind (a
+    /// height-only resize that drops no row leaves none), which goes into the
+    /// reflow log so a consumer holding row anchors can follow them.
     pub fn handle_resize(
         &mut self,
         width: usize,
@@ -285,9 +287,10 @@ impl TerminalHandler {
         // scroll_offset is owned by ViewState on the GUI side; the PTY thread
         // always passes 0 when resizing.
         let _new_offset = self.buffer.set_size(width, height, 0);
-        // A width change reflows the buffer, which leaves its row translation
-        // behind; it goes into the reflow log for consumers outside the
-        // emulator that hold row numbers.
+        // A width change reflows the buffer, and any resize may drop blank
+        // rows from its end; each leaves its row translation behind, which
+        // goes into the reflow log for consumers outside the emulator that
+        // hold row numbers.
         self.record_reflow_remap();
         // A new cell size changes how many cells a placement covers; the grid
         // and the anchors are final now, so the new extents are held to them.

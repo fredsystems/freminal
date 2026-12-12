@@ -256,16 +256,15 @@ impl Buffer {
             // just reflowed / trimmed; translate them with it (primary marks
             // were otherwise left pointing at pre-resize rows).
             let primary_base = parked.rows.base();
-            let primary_next = parked.rows.next_number();
             self.parked_primary = Some(parked);
+            // The remap also carries the blank rows the parked store dropped
+            // from its end: their numbers are issued again when the screen is
+            // used, so a mark on one goes with the remap, and every other
+            // consumer is told those rows are gone.
             if let Some(remap) = remap {
                 self.record_reflow_remap(remap);
             }
             self.prune_marks_below(primary_base);
-            // Rows the resize dropped from the end of the parked store have
-            // their numbers issued again when the screen is used, so a mark
-            // on one must go too.
-            self.prune_marks_from(primary_base, primary_next);
         }
         if let Some(parked) = parked_alternate {
             // The alternate screen never reflows and its marks are dropped
@@ -805,7 +804,7 @@ impl Buffer {
         self.record_reflow_remap(remap);
     }
 
-    /// Apply a reflow's [`ReflowRemap`] to every row number the buffer holds
+    /// Apply a [`ReflowRemap`] to every row number the buffer holds
     /// (prompt marks, command blocks, placement origins) and remember it for
     /// [`Self::take_reflow_remap`].
     ///
@@ -844,21 +843,30 @@ impl Buffer {
 
         self.remap_placements(&remap);
 
+        self.chain_pending_remap(remap);
+    }
+
+    /// Remember `remap` for [`Self::take_reflow_remap`], after any already
+    /// pending: each stage translates the output of the one before.
+    fn chain_pending_remap(&mut self, remap: ReflowRemap) {
         match self.pending_reflow_remap.as_mut() {
             Some(pending) => pending.chain(remap),
             None => self.pending_reflow_remap = Some(remap),
         }
     }
 
-    /// Take the translation produced by every reflow since the last call, or
+    /// Take the translation produced by every reflow, and every drop of blank
+    /// rows from the bottom of the primary screen, since the last call, or
     /// `None` if there was none.
     ///
     /// The buffer applies the remap to the row numbers it owns itself (prompt
-    /// marks, command blocks). A consumer that keeps row numbers
-    /// elsewhere -- the emulator's kitty placement table -- calls this after
-    /// any operation that may reflow (a resize, DECCOLM) and translates its
-    /// own numbers with [`ReflowRemap::map_start`]. A number the remap cannot
-    /// translate lies below [`Buffer::row_base`]: its row is gone.
+    /// marks, command blocks, placements). A consumer that keeps row numbers
+    /// elsewhere -- the emulator's reflow log, and through it the GUI's
+    /// anchors -- calls this after any operation that may resize (a resize,
+    /// DECCOLM) and translates its own numbers with [`ReflowRemap::map_start`]
+    /// or [`ReflowRemap::follow_cell`]. A number the remap cannot translate
+    /// names a row that is gone: evicted, or dropped from the bottom, whose
+    /// number the next row written takes.
     pub const fn take_reflow_remap(&mut self) -> Option<ReflowRemap> {
         self.pending_reflow_remap.take()
     }
@@ -1048,7 +1056,14 @@ impl Buffer {
             // A mark taken on a popped row would then name that unrelated new
             // row, so forget every mark at or past the next number to issue.
             // No placement can be on a popped row, so none needs the same.
-            self.prune_marks_from(self.rows.base(), self.rows.next_number());
+            // This clamps the later boundaries of a surviving block, which
+            // the remap below would clear; the remap is only for the holders
+            // outside the buffer.
+            self.prune_marks_from(self.rows.next_number());
+            // Anchors held elsewhere (the GUI's selection, a copy in flight)
+            // must not name a popped row either: tell them it is gone and
+            // that the rows past the old end moved up with the new end.
+            self.chain_pending_remap(ReflowRemap::cut(self.rows.base(), self.rows.len(), popped));
         }
         popped
     }

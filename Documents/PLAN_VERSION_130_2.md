@@ -2762,6 +2762,22 @@ narrowing (no coloured fill is lost), recorded rather than changed.
 - **Plan:** option A, recorded only when rows are popped. Prefer the O(1) cut stage if it is
   small and clear (R8), otherwise `single` with synthetic metadata. It runs on the resize
   path, so the resize benchmarks gate it. Starts after 168.3 is committed.
+- **Gate (passed):** quiet slot 8 (AC, power-saver profile), base `7e5e7a5a`.
+  - `buffer_resize`, `reflow_full_depth`, LF eviction, `clean_pending_reflow` and
+    `hidden_sizing`: all within ±3.2%.
+  - `build_snapshot`: mixed signs, none over 5% on both passes.
+- **Done (2026-12-12).**
+  - **Cut stage:** an O(1) `CutStage { base, kept, dropped }` inside a `RemapStage` enum,
+    built by `ReflowRemap::cut` (about 100 lines in `reflow_remap.rs`). Kept rows map to
+    themselves, dropped rows are gone, and rows past the old end move up.
+  - **Live screen:** `reclaim_trailing_blank_padding` chains the cut ahead of any reflow
+    and only when it pops rows. The buffer's own marks still go through `prune_marks_from`,
+    which clamps a surviving block's later boundary rather than clearing it.
+  - **Parked primary:** the cut travels with the parked primary's remap.
+  - **Tests:** buffer, emulator, GUI and in-flight-copy tests failed before the fix.
+    `height_only_resize_records_nothing` is unchanged.
+  - **Verification:** `cargo xtask test` 13243/13243 (vttest goldens unchanged); clippy,
+    fmt and check-docs clean.
 
 ### 168.2 — Review
 

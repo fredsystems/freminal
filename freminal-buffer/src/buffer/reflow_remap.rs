@@ -3,7 +3,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! [`ReflowRemap`] — how a width-changing reflow moved every row.
+//! [`ReflowRemap`] — how a resize moved every row.
 //!
 //! Reflow re-wraps logical lines, so the row count and the row boundaries
 //! change. Every stored [`RowNumber`] that referred to a pre-reflow row (prompt
@@ -13,9 +13,17 @@
 //! that is *not* translated falls below the new base and is detectably invalid
 //! instead of silently aliasing some other row.
 //!
-//! The remap is built from the bookkeeping reflow already does (which logical
-//! line each old row belonged to, its flat cell offset within that line, and
-//! where each logical line's new rows begin); it adds no pass over the rows.
+//! A resize that only drops blank rows from the bottom of the primary screen
+//! renumbers nothing, but it does re-issue the dropped rows' numbers to the
+//! next rows written. It is recorded as a *cut* stage: rows kept map to
+//! themselves, dropped rows are gone, and a row past the old end keeps its
+//! distance from the new end. A cut is a single record, however many rows are
+//! kept.
+//!
+//! The reflow stage is built from the bookkeeping reflow already does (which
+//! logical line each old row belonged to, its flat cell offset within that
+//! line, and where each logical line's new rows begin); it adds no pass over
+//! the rows.
 //!
 //! Two anchors are provided, because the two kinds of stored row reference
 //! anchor to different ends of an old row that re-wraps into several rows:
@@ -26,6 +34,7 @@
 //!   inclusive end of a region (`end_row`), so a row that re-wraps into several
 //!   narrower rows does not shrink the region to its first piece.
 
+use conv2::ValueFrom;
 use freminal_common::buffer_states::row_number::RowNumber;
 
 /// Where one pre-reflow row sat within its logical line.
@@ -145,10 +154,100 @@ impl ReflowStage {
         let new_idx = self.offset_to_new_row(meta.line, last_cell)?;
         Some(self.new_base.saturating_add(new_idx))
     }
+}
+
+/// Blank rows dropped from the bottom of a store: nothing was renumbered.
+#[derive(Debug, Clone, Copy)]
+struct CutStage {
+    /// Number of the first row of the store.
+    base: RowNumber,
+    /// Rows the store kept.
+    kept: usize,
+    /// Rows dropped from the bottom, whose numbers the next rows written take.
+    dropped: usize,
+}
+
+impl CutStage {
+    /// Index of the row numbered `row`, which may be past the kept rows.
+    fn old_index(&self, row: RowNumber) -> Option<usize> {
+        row.rows_after(self.base)
+    }
+
+    /// `row` if it is one of the kept rows.
+    fn map_row(&self, row: RowNumber) -> Option<RowNumber> {
+        self.old_index(row)
+            .filter(|&index| index < self.kept)
+            .map(|_| row)
+    }
+
+    /// Kept rows map to themselves; dropped rows are gone; a row past the old
+    /// end keeps its distance from the end, which moved up by `dropped`.
+    fn follow_cell(&self, row: RowNumber, x: usize) -> MappedCell {
+        let Some(index) = self.old_index(row) else {
+            return MappedCell::Gone;
+        };
+        if index < self.kept {
+            return MappedCell::At(row, x);
+        }
+        if index < self.kept.saturating_add(self.dropped) {
+            return MappedCell::Gone;
+        }
+        i64::value_from(self.dropped)
+            .ok()
+            .and_then(|dropped| row.checked_offset(-dropped))
+            .map_or(MappedCell::Gone, |moved| MappedCell::At(moved, x))
+    }
+}
+
+/// One step of a [`ReflowRemap`].
+#[derive(Debug, Clone)]
+enum RemapStage {
+    /// A width change re-wrapped the rows.
+    Reflow(ReflowStage),
+    /// Blank rows were dropped from the bottom.
+    Cut(CutStage),
+}
+
+impl RemapStage {
+    fn map_start(&self, row: RowNumber) -> Option<RowNumber> {
+        match self {
+            Self::Reflow(stage) => stage.map_start(row),
+            Self::Cut(stage) => stage.map_row(row),
+        }
+    }
+
+    fn map_end(&self, row: RowNumber) -> Option<RowNumber> {
+        match self {
+            Self::Reflow(stage) => stage.map_end(row),
+            Self::Cut(stage) => stage.map_row(row),
+        }
+    }
+
+    fn map_cell(&self, row: RowNumber, x: usize) -> Option<(RowNumber, usize)> {
+        match self {
+            Self::Reflow(stage) => stage.map_cell(row, x),
+            Self::Cut(stage) => stage.map_row(row).map(|row| (row, x)),
+        }
+    }
+
+    fn follow_cell(&self, row: RowNumber, x: usize) -> MappedCell {
+        match self {
+            Self::Reflow(stage) => stage.follow_cell(row, x),
+            Self::Cut(stage) => stage.follow_cell(row, x),
+        }
+    }
+
+    /// Number of the first row the stage covered.
+    const fn old_base(&self) -> RowNumber {
+        match self {
+            Self::Reflow(stage) => stage.old_base,
+            Self::Cut(stage) => stage.base,
+        }
+    }
 
     /// `true` if `row` is in the namespace this stage renumbers.
     const fn covers_namespace(&self, row: RowNumber) -> bool {
-        row.is_alternate() == self.old_base.is_alternate()
+        row.is_alternate() == self.old_base().is_alternate()
     }
 }
 
@@ -163,18 +262,19 @@ pub enum MappedCell {
     Gone,
 }
 
-/// The translation produced by one or more reflows, applied oldest first.
+/// The translation produced by one or more resizes, applied oldest first.
 ///
 /// [`Buffer::take_reflow_remap`](super::Buffer::take_reflow_remap) hands the
-/// accumulated remap to the one consumer that keeps row numbers outside the
-/// buffer (the emulator's kitty placement table). Several reflows between two
-/// takes simply chain: each stage translates the output of the previous one.
+/// accumulated remap to the consumers that keep row numbers outside the
+/// buffer (the emulator's reflow log, and through it the GUI's anchors).
+/// Several resizes between two takes simply chain: each stage translates the
+/// output of the previous one.
 ///
-/// Only rows in the namespace a stage renumbers are touched: a primary-screen
-/// reflow leaves alternate-screen numbers alone and vice versa.
+/// Only rows in the namespace a stage covers are touched: a primary-screen
+/// stage leaves alternate-screen numbers alone and vice versa.
 #[derive(Debug, Clone, Default)]
 pub struct ReflowRemap {
-    stages: Vec<ReflowStage>,
+    stages: Vec<RemapStage>,
 }
 
 impl ReflowRemap {
@@ -187,13 +287,25 @@ impl ReflowRemap {
         new_row_cells: Vec<usize>,
     ) -> Self {
         Self {
-            stages: vec![ReflowStage {
+            stages: vec![RemapStage::Reflow(ReflowStage {
                 old_base,
                 new_base,
                 old_rows,
                 line_new_starts,
                 new_row_cells,
-            }],
+            })],
+        }
+    }
+
+    /// A remap of blank rows dropped from the bottom of the store that starts
+    /// at `base`: `kept` rows remain and `dropped` were removed.
+    pub(in crate::buffer) fn cut(base: RowNumber, kept: usize, dropped: usize) -> Self {
+        Self {
+            stages: vec![RemapStage::Cut(CutStage {
+                base,
+                kept,
+                dropped,
+            })],
         }
     }
 
@@ -210,14 +322,14 @@ impl ReflowRemap {
     /// row in a namespace no stage renumbers is returned unchanged.
     #[must_use]
     pub fn map_start(&self, row: RowNumber) -> Option<RowNumber> {
-        self.fold(row, ReflowStage::map_start)
+        self.fold(row, RemapStage::map_start)
     }
 
     /// Translate an "end" row reference (anchored to the last cell of the old
     /// row). See [`Self::map_start`].
     #[must_use]
     pub fn map_end(&self, row: RowNumber) -> Option<RowNumber> {
-        self.fold(row, ReflowStage::map_end)
+        self.fold(row, RemapStage::map_end)
     }
 
     /// Translate a cell reference, column `x` of the old row numbered `row`,
@@ -275,13 +387,13 @@ impl ReflowRemap {
         self.stages
             .iter()
             .find(|stage| stage.covers_namespace(row))
-            .map_or(row, |stage| row.max(stage.old_base))
+            .map_or(row, |stage| row.max(stage.old_base()))
     }
 
     fn fold(
         &self,
         row: RowNumber,
-        map: impl Fn(&ReflowStage, RowNumber) -> Option<RowNumber>,
+        map: impl Fn(&RemapStage, RowNumber) -> Option<RowNumber>,
     ) -> Option<RowNumber> {
         let mut current = row;
         for stage in &self.stages {
@@ -626,5 +738,82 @@ mod tests {
         );
         assert_eq!(remap.map_start(RowNumber::new(0)), Some(RowNumber::new(10)));
         assert_eq!(remap.map_end(RowNumber::new(0)), Some(RowNumber::new(10)));
+    }
+
+    // ---- cut stage ----------------------------------------------------------
+
+    /// Rows `100..105` were kept and `105..108` dropped; the old end was 108.
+    fn cut() -> ReflowRemap {
+        ReflowRemap::cut(RowNumber::new(100), 5, 3)
+    }
+
+    #[test]
+    fn a_cut_keeps_kept_rows_and_loses_dropped_ones() {
+        let remap = cut();
+        assert_eq!(
+            remap.map_start(RowNumber::new(104)),
+            Some(RowNumber::new(104))
+        );
+        assert_eq!(
+            remap.map_end(RowNumber::new(100)),
+            Some(RowNumber::new(100))
+        );
+        assert_eq!(
+            remap.map_cell(RowNumber::new(102), 7),
+            Some((RowNumber::new(102), 7))
+        );
+        for dropped in [105, 106, 107] {
+            let row = RowNumber::new(dropped);
+            assert_eq!(remap.map_start(row), None);
+            assert_eq!(remap.map_end(row), None);
+            assert_eq!(remap.map_cell(row, 0), None);
+            assert_eq!(remap.follow_cell(row, 0), MappedCell::Gone);
+        }
+        // Before the first row it is evicted; past the old end is not a row
+        // the strict anchors know.
+        assert_eq!(remap.map_start(RowNumber::new(99)), None);
+        assert_eq!(remap.follow_cell(RowNumber::new(99), 0), MappedCell::Gone);
+        assert_eq!(remap.map_start(RowNumber::new(108)), None);
+    }
+
+    #[test]
+    fn a_cut_moves_a_row_past_the_old_end_up_with_the_end() {
+        assert_eq!(
+            cut().follow_cell(RowNumber::new(110), 4),
+            MappedCell::At(RowNumber::new(107), 4),
+            "two rows past the old end stays two rows past the new end"
+        );
+    }
+
+    #[test]
+    fn a_cut_leaves_the_other_namespace_alone() {
+        let alternate = RowNumber::ALTERNATE_BASE.saturating_add(106);
+        assert_eq!(cut().map_start(alternate), Some(alternate));
+        assert_eq!(
+            cut().follow_cell(alternate, 1),
+            MappedCell::At(alternate, 1)
+        );
+    }
+
+    #[test]
+    fn a_cut_runs_ahead_of_a_reflow_in_a_chain() {
+        // Old rows 100..103 were the reflow's input: the cut dropped the rows
+        // after them, so the reflow stage's old end is 103.
+        let mut remap = ReflowRemap::cut(RowNumber::new(100), 3, 2);
+        remap.chain(stage());
+        // Row 102 (its own line) survives the cut and lands on new row 203.
+        assert_eq!(
+            remap.map_start(RowNumber::new(102)),
+            Some(RowNumber::new(203))
+        );
+        // Row 103 was dropped by the cut.
+        assert_eq!(remap.map_start(RowNumber::new(103)), None);
+        assert_eq!(remap.follow_cell(RowNumber::new(103), 0), MappedCell::Gone);
+        // Row 106 lay one past the old end (105): after the cut it is at 104,
+        // one past the reflow's old end, which is one past its new end (204).
+        assert_eq!(
+            remap.follow_cell(RowNumber::new(106), 0),
+            MappedCell::At(RowNumber::new(205), 0)
+        );
     }
 }

@@ -577,8 +577,10 @@ impl TerminalEmulator {
     /// Extract text for a selection whose rows are numbered as of the reflow
     /// generation `reflow`.
     ///
-    /// A width-changing resize renumbers every row, so a request formed before
-    /// one names different text afterwards. When `reflow` is current this is
+    /// A width-changing resize renumbers every row, and a resize that drops
+    /// blank rows from the bottom re-issues their numbers, so a request formed
+    /// before one names different text afterwards. A corner on a dropped row
+    /// is gone, and the result is then the empty string. When `reflow` is current this is
     /// [`Self::extract_selection_text`]. When later reflows are still in the
     /// log, both corners are carried through each of them in order, and the
     /// text between the translated corners is extracted. A corner past the

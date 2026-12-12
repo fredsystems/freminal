@@ -10,7 +10,7 @@
 
 use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
 
-use crate::buffer::Buffer;
+use crate::buffer::{Buffer, MappedCell};
 
 fn text(s: &str) -> Vec<TChar> {
     s.chars().map(|c| TChar::Ascii(c as u8)).collect()
@@ -194,4 +194,124 @@ fn scroll_offset_is_unchanged_when_no_row_is_dropped() {
     let offset = buf.set_size(10, 3, 5);
 
     assert_eq!(offset, 5);
+}
+
+// ── what the row translation says about the dropped rows ─────────────────
+
+/// A 10x6 screen with `A` on row 0, the cursor back on it, and five
+/// never-written rows below. Row numbers equal row indices (a fresh buffer).
+fn one_line_over_blank_rows() -> Buffer {
+    let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
+    buf.insert_text(&text("A"));
+    buf.set_cursor_pos(Some(0), Some(5));
+    buf.set_cursor_pos(Some(0), Some(0));
+    assert_eq!(buf.rows().len(), 6);
+    buf
+}
+
+#[test]
+fn a_height_only_resize_that_drops_rows_records_a_truncation() {
+    let mut buf = one_line_over_blank_rows();
+
+    let _ = buf.set_size(10, 5, 0);
+    assert_eq!(buf.rows().len(), 1, "setup: five rows dropped");
+    let remap = buf.take_reflow_remap().expect("rows were dropped");
+
+    assert_eq!(remap.map_start(RowNumber::new(0)), Some(RowNumber::new(0)));
+    assert_eq!(remap.map_start(RowNumber::new(3)), None, "a dropped row");
+    assert_eq!(
+        remap.follow_cell(RowNumber::new(0), 2),
+        MappedCell::At(RowNumber::new(0), 2),
+        "a kept row stays"
+    );
+    assert_eq!(
+        remap.follow_cell(RowNumber::new(3), 2),
+        MappedCell::Gone,
+        "a dropped row's text is gone"
+    );
+    // The old end was row 6. Row 8 lay two rows past it, so it lies two rows
+    // past the new end (row 1).
+    assert_eq!(
+        remap.follow_cell(RowNumber::new(8), 2),
+        MappedCell::At(RowNumber::new(3), 2)
+    );
+}
+
+#[test]
+fn a_height_only_resize_that_drops_nothing_records_nothing() {
+    let mut buf = six_lines_filling_the_screen();
+
+    let _ = buf.set_size(10, 4, 0);
+
+    assert!(buf.take_reflow_remap().is_none());
+}
+
+fn six_lines_filling_the_screen() -> Buffer {
+    let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
+    for i in 0..5 {
+        line(&mut buf, &format!("L{i}"));
+    }
+    buf.insert_text(&text("L5"));
+    buf
+}
+
+#[test]
+fn the_grow_branch_that_drops_rows_records_a_truncation_too() {
+    let mut buf = one_line_over_blank_rows();
+
+    let _ = buf.resize_height(8, 0);
+
+    let remap = buf.take_reflow_remap().expect("rows were dropped");
+    assert_eq!(remap.follow_cell(RowNumber::new(3), 0), MappedCell::Gone);
+}
+
+#[test]
+fn a_truncation_chains_ahead_of_a_narrowing_in_one_resize() {
+    let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
+    buf.insert_text(&text("AAAAAAAA"));
+    buf.set_cursor_pos(Some(0), Some(1));
+    buf.insert_text(&text("BBBBBBBB"));
+    buf.set_cursor_pos(Some(0), Some(5));
+    buf.set_cursor_pos(Some(8), Some(1));
+    assert_eq!(buf.rows().len(), 6);
+
+    // Rows 2 to 5 are dropped, then each 8-column line wraps into two rows.
+    let _ = buf.set_size(4, 6, 0);
+    assert_eq!(buf.rows().len(), 4);
+    let remap = buf.take_reflow_remap().expect("a resize");
+
+    // Old row 1 (`BBBBBBBB`) is now rows 2 and 3.
+    let moved = remap.map_start(RowNumber::new(1)).expect("a kept row");
+    assert_eq!(buf.row_index_of(moved), Some(2));
+    assert_eq!(remap.map_start(RowNumber::new(3)), None, "a dropped row");
+    assert_eq!(remap.follow_cell(RowNumber::new(3), 0), MappedCell::Gone);
+    // A row one past the old end stays one past the new end.
+    let past = remap.follow_cell(RowNumber::new(7), 1);
+    assert_eq!(
+        past,
+        MappedCell::At(buf.next_row_number().saturating_add(1), 1)
+    );
+}
+
+#[test]
+fn rows_dropped_from_the_parked_primary_screen_are_recorded_too() {
+    let mut buf = one_line_over_blank_rows();
+    buf.switch_to_alternate();
+
+    let _ = buf.set_size(10, 5, 0);
+    let remap = buf
+        .take_reflow_remap()
+        .expect("the parked screen dropped rows");
+
+    assert_eq!(remap.follow_cell(RowNumber::new(3), 0), MappedCell::Gone);
+    assert_eq!(
+        remap.follow_cell(RowNumber::new(0), 0),
+        MappedCell::At(RowNumber::new(0), 0)
+    );
+    // The alternate screen's own numbers pass through unchanged.
+    let alternate = RowNumber::ALTERNATE_BASE.saturating_add(2);
+    assert_eq!(
+        remap.follow_cell(alternate, 4),
+        MappedCell::At(alternate, 4)
+    );
 }
