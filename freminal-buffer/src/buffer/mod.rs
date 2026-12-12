@@ -97,6 +97,10 @@ mod resize_and_alt;
 #[cfg(test)]
 mod resize_and_alt_tests;
 #[cfg(test)]
+mod resize_cursor_on_screen_tests;
+#[cfg(test)]
+mod resize_reclaim_tests;
+#[cfg(test)]
 mod row_number_tests;
 mod row_store;
 #[cfg(test)]

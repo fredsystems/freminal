@@ -242,24 +242,27 @@ impl Buffer {
         }
     }
 
-    /// Forget every mark at or past `next` in the active screen's namespace:
+    /// Forget every mark at or past `next` in `next`'s namespace:
     /// rows that no longer exist and whose numbers are about to be issued
     /// again.
     ///
     /// Called after trailing blank padding rows are popped
-    /// ([`RowStore::pop`] re-issues a popped row's number). A prompt mark on a
-    /// popped row is dropped, as is a command block that started there; a
-    /// later boundary of a surviving block that fell on a popped row is
-    /// clamped to the last row that still exists, the way an erased range is
-    /// (`drop_command_blocks_in_visible_window`).
-    pub(in crate::buffer) fn prune_marks_from(&mut self, next: RowNumber) {
+    /// ([`RowStore::pop`] re-issues a popped row's number). `base` is the
+    /// oldest retained row of the store the rows were popped from, which is
+    /// not the active one when a resize shrinks the parked primary screen.
+    ///
+    /// A prompt mark on a popped row is dropped, as is a command block that
+    /// started there; a later boundary of a surviving block that fell on a
+    /// popped row is clamped to the last row that still exists, the way an
+    /// erased range is (`drop_command_blocks_in_visible_window`).
+    pub(in crate::buffer) fn prune_marks_from(&mut self, base: RowNumber, next: RowNumber) {
         let gone = |row: RowNumber| row.is_alternate() == next.is_alternate() && row >= next;
 
         self.prompt_rows.retain(|&row| !gone(row));
 
         // There is always a row below `next` (padding is only popped down to
         // the cursor row), but `base` is a safe floor regardless.
-        let last_surviving = next.offset(-1).max(self.rows.base());
+        let last_surviving = next.offset(-1).max(base);
         self.command_blocks.retain_mut(|block| {
             if gone(block.prompt_start_row) {
                 return false;

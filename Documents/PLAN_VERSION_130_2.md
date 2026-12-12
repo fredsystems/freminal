@@ -2652,6 +2652,23 @@ cursor, which now drops the blanks instead of pushing top lines into scrollback;
 regression on the alternate screen. The reproducer may not reproduce on this branch until
 Task 165's harness lands, so the unit tests are the reliable failing tests.
 
+- **Done (2026-12-12).** Both steps of the ruling, plus 168.C1 and the 168.2 first-pass
+  fixes (R1–R3, R5, R6).
+  - **Deviation:** the reclaim runs at the start of `set_size`, after the saved cursor is
+    pinned. It drops the same rows as running it after the reflow, and keeps the popped
+    rows out of the reflow's row translation.
+  - **Tests and fuzz:** new tests in `resize_cursor_on_screen_tests.rs` and
+    `resize_reclaim_tests.rs`; reproducer
+    `fuzz/regressions/terminal_state/reflow-narrow-cursor-left-in-scrollback`. A 180 s
+    `terminal_state` run found nothing.
+  - **Gate:** quiet slot 6 (AC, power-saver profile), base `e0115156`.
+    - `buffer_resize`, 7 rows: −4.5% to +1.3%.
+    - `reflow_full_depth`, 9 rows: −2.9% to +3.3%.
+    - `clean_pending_reflow` and `hidden_sizing`: flat.
+    - Eviction guards: no change reproduced (prompts +1.1/+5.7%, scaling 10k −0.5/+6.7%,
+      single pass).
+    - Passed.
+
 - **Scope:** `freminal-buffer/src/buffer/` (the reflow and resize modules that own
   `reflow_to_width` and the cursor clamp), their tests, and
   `fuzz/regressions/terminal_state/` (the reproducer).
@@ -2669,3 +2686,88 @@ Task 165's harness lands, so the unit tests are the reliable failing tests.
 ### 168.2 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `168.CN` entry.
+
+- **First pass (2026-12-11), over the uncommitted 168.1 diff:**
+  - **R1, blocking:** a shrink after the reclaim exposed compressed rows in the window. Fixed:
+    the window is decompressed before the cursor is pulled.
+  - **R2:** DECSC was pinned after the reclaim. Fixed: it is pinned first, and a pin on a
+    dropped row keeps its screen position.
+  - **R3:** marks on rows the parked primary dropped were left behind. Fixed:
+    `prune_marks_from` now takes the store's base.
+  - **R5:** the scrolled-back view jumped by the dropped rows. Fixed: the offset follows the
+    content.
+  - **R6:** tests tightened.
+  - **R4:** became 168.C4.
+  - **R7:** no change; 168.C2 and 168.C3 are accurate.
+
+### Task 168 cleanup entries
+
+- **168.C1 — a placement whose origin is a reclaimed row survives and re-attaches.**
+  - **Surface:** `reclaim_trailing_blank_padding` (`resize_and_alt.rs`) pops rows, and
+    `RowStore::pop` re-issues their numbers. A width reflow drops such placements through
+    the remap, but a height-only resize has no remap. A placement (any protocol) whose
+    origin is a popped row therefore survives, and resolves onto the next row pushed under
+    that number.
+  - **Impact:** an image reappears on a row the application never placed it on. This was
+    already possible on the height-grow path; 168.1 runs the reclaim on every primary
+    resize, so every resize can now reach it.
+  - **Fix and approach:** when `reclaim_trailing_blank_padding` pops rows, drop every
+    placement whose origin is at or past the next row number, and free the images left
+    without a placement, through a small helper in `images.rs` that reuses the existing
+    removal path.
+  - **Verification:** tests for a height shrink and a height grow (each must fail before
+    the fix), and one showing a placement on the cursor's row or above survives.
+  - **Scheduling:** 168.1, same change (scope widened to `images.rs`).
+  - **Done:** in 168.1. `Buffer::drop_placements_from_origin` runs when rows are popped,
+    with five tests.
+- **168.C2 — rows cleared by ED do not count as blank, so `clear` then shrink leaves the
+  prompt in scrollback.**
+  - **Surface:** `reclaim_trailing_blank_padding` drops only pristine rows (`ScrollFill`
+    origin, no cells). ED 2 (`erase_display`) and ED 0 blank rows with
+    `Row::clear_with_tag`, which keeps the row's origin (`HardBreak` for a row a line feed
+    made). After `clear` on a screen that had been full, the rows under the prompt are
+    empty but not pristine.
+  - **Impact:** a height shrink (or a narrowing that adds rows above them) keeps those
+    empty rows. The bottom-anchored window then pushes the prompt line into scrollback,
+    and rule 2 moves the cursor to the top screen row, on an empty row. Output still lands
+    on the screen, but the prompt line the user saw is now in scrollback, under the shell's
+    redrawn prompt. kitty (no characters), WezTerm (whitespace only) and Ghostty (no text;
+    styling allowed) drop such rows, so this is where freminal still differs from the
+    peers the ruling follows.
+  - **Fix:** a maintainer decision is needed on which rows count as blank: rows with no
+    text whatever their origin (Ghostty, kitty), and whether BCE-coloured blank cells
+    count (Ghostty: yes, when there is no text).
+  - **Approach once decided:** widen the reclaim predicate; the tests for the `clear`-then-
+    shrink case and for a BCE-filled row go in the same change.
+  - **Verification:** unit tests, plus the vttest goldens unchanged.
+  - **Scheduling:** 168.3 of this task, after the maintainer rules (reported 2026-12-11).
+- **168.C3 — GUI anchors on a reclaimed row alias a re-issued row number after a
+  height-only resize.**
+  - **Surface:** `follow_reflow` translates the GUI's held anchors (selection, last click,
+    context-menu cell) only through the `ReflowLog`, which only reflows feed. A height-only
+    resize that reclaims rows emits no remap. An anchor on a popped row keeps its number,
+    and the next row pushed under that number takes it over.
+  - **Impact:** cosmetic. For example, a selection ending on a blank row below the cursor
+    grows onto new output after a shrink and further output. It was already possible on the
+    height-grow path; 168.1 widens it to every primary resize.
+  - **Approach:** investigate first. Candidates: have the reclaim emit a truncating remap
+    into the existing log, or have the GUI drop anchors at or past the snapshot's next row
+    number when that number moves backwards.
+  - **Verification:** a GUI-side test that an anchor on a reclaimed row is dropped, not
+    re-attached.
+  - **Scheduling:** 168.4 of this task, after the 168.1 gate.
+- **168.C4 — the reclaim deletes an image placed deliberately on a blank row below the
+  cursor.**
+  - **Surface:** 168.C1's fix removes placements whose origin is a popped row. A
+    primary-screen application can place an image on a blank row and then move the cursor
+    above it (CUP). Every primary resize now reclaims that row and deletes the image; before
+    168.1 only a height grow did.
+  - **Impact:** the image disappears on resize. Found by the 168.2 review (R4).
+  - **Fix:** a maintainer decision is needed: either keep the current behaviour, or have
+    the reclaim stop at a row that anchors a placement.
+  - **Approach once decided:** the latter is a predicate change in
+    `reclaim_trailing_blank_padding`. It belongs with the 168.C2 predicate decision, as
+    both decide which rows count as droppable.
+  - **Verification:** a test that a placement below the cursor survives a resize (if that
+    option is taken).
+  - **Scheduling:** 168.3, together with 168.C2, after the maintainer rules.

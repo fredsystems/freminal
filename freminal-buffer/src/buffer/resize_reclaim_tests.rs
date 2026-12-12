@@ -1,0 +1,197 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! What dropping the never-written rows below the cursor does to everything
+//! else a primary-screen resize carries: compressed scrollback the visible
+//! window moves up onto, the DECSC slot, the primary marks held while the
+//! alternate screen is up, and the scroll offset the view keeps.
+
+use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
+
+use crate::buffer::Buffer;
+
+fn text(s: &str) -> Vec<TChar> {
+    s.chars().map(|c| TChar::Ascii(c as u8)).collect()
+}
+
+/// Write `s` on the cursor row and move to the start of the next row.
+fn line(buf: &mut Buffer, s: &str) {
+    buf.insert_text(&text(s));
+    buf.handle_lf();
+    buf.handle_cr();
+}
+
+fn row_text(buf: &Buffer, index: usize) -> String {
+    let text: String = buf.rows()[index]
+        .cells()
+        .iter()
+        .map(|cell| cell.into_utf8(buf.clusters()))
+        .collect();
+    text.trim_end().to_owned()
+}
+
+// ── the window moves up onto compressed scrollback ───────────────────────
+
+/// A 10x6 buffer holding `lines` numbered lines, every scrollback row compacted
+/// and compressed into one block (what the idle tick leaves behind).
+fn buffer_with_compressed_scrollback(lines: usize) -> Buffer {
+    let mut buf = Buffer::new(10, 6).with_scrollback_limit(500);
+    for i in 0..lines {
+        line(&mut buf, &format!("line{i:04}"));
+    }
+    let _ = buf.compact_idle_scrollback(usize::MAX);
+    let scrollback = buf.visible_window_start(0);
+    assert!(buf.compress_scrollback_block(0, scrollback));
+    assert!(buf.rows[scrollback - 1].is_evicted(), "setup: compressed");
+    buf
+}
+
+/// No row of the visible window is a compressed placeholder.
+fn assert_window_is_writable(buf: &Buffer) {
+    for i in buf.visible_window_start(0)..buf.rows().len() {
+        assert!(!buf.rows[i].is_evicted(), "window row {i} is compressed");
+    }
+}
+
+#[test]
+fn height_shrink_that_drops_blank_rows_restores_the_scrollback_the_window_moves_onto() {
+    let mut buf = buffer_with_compressed_scrollback(300);
+    // Deleting lines leaves never-written rows at the bottom of the region.
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.delete_lines(3);
+
+    let _ = buf.set_size(10, 4, 0);
+
+    assert_window_is_writable(&buf);
+    buf.insert_text(&text("X"));
+    let y = buf.cursor().pos.y;
+    assert!(row_text(&buf, y).starts_with('X'), "the write landed");
+}
+
+#[test]
+fn narrowing_that_drops_blank_rows_leaves_the_window_writable() {
+    // A width change reflows, which restores every compressed row first.
+    let mut buf = buffer_with_compressed_scrollback(300);
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.delete_lines(3);
+
+    let _ = buf.set_size(6, 4, 0);
+
+    assert_window_is_writable(&buf);
+    buf.insert_text(&text("X"));
+    let y = buf.cursor().pos.y;
+    assert!(row_text(&buf, y).starts_with('X'), "the write landed");
+}
+
+// ── the DECSC slot is pinned before the rows are dropped ─────────────────
+
+#[test]
+fn saved_cursor_keeps_its_line_when_blank_rows_below_are_dropped() {
+    let mut buf = Buffer::new(10, 5).with_scrollback_limit(50);
+    for i in 0..7 {
+        line(&mut buf, &format!("L{i}"));
+    }
+    buf.insert_text(&text("L7"));
+    assert_eq!(buf.rows().len(), 8);
+    // Screen rows now show L3..L7. Save on L4, then delete L5 so a never-
+    // written row appears at the bottom of the screen.
+    buf.set_cursor_pos(Some(0), Some(1));
+    buf.save_cursor();
+    buf.set_cursor_pos(Some(0), Some(2));
+    buf.delete_lines(1);
+
+    let _ = buf.set_size(10, 4, 0);
+    buf.restore_cursor();
+    buf.insert_text(&text("Z"));
+
+    let y = buf.cursor().pos.y;
+    assert_eq!(row_text(&buf, y), "Z4", "the save was on L4");
+}
+
+#[test]
+fn saved_cursor_on_a_dropped_row_keeps_its_screen_position() {
+    let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
+    line(&mut buf, "A");
+    buf.set_cursor_pos(Some(0), Some(5));
+    // Saved on a never-written row, which the resize drops.
+    buf.set_cursor_pos(Some(3), Some(4));
+    buf.save_cursor();
+    buf.set_cursor_pos(Some(0), Some(0));
+
+    let _ = buf.set_size(10, 6, 0);
+    let _ = buf.set_size(10, 5, 0);
+    buf.restore_cursor();
+
+    let screen = buf.cursor_screen_pos();
+    assert_eq!((screen.x, screen.y), (3, 4), "screen coordinates are kept");
+}
+
+// ── marks held for the parked primary screen ─────────────────────────────
+
+#[test]
+fn a_height_only_resize_forgets_primary_marks_on_rows_the_parked_screen_drops() {
+    let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
+    line(&mut buf, "A");
+    buf.set_cursor_pos(Some(0), Some(5));
+    buf.set_cursor_pos(Some(0), Some(3));
+    buf.mark_prompt_row();
+    buf.set_cursor_pos(Some(0), Some(0));
+    assert_eq!(buf.prompt_rows(), [RowNumber::new(3)], "setup: the mark");
+
+    buf.switch_to_alternate();
+    let _ = buf.set_size(10, 4, 0);
+    buf.switch_to_primary();
+    // Re-create the rows under the numbers the dropped ones had.
+    buf.set_cursor_pos(Some(0), Some(3));
+
+    assert_eq!(buf.prompt_rows(), [], "the mark must not name the new row");
+}
+
+// ── the scroll offset follows the content ────────────────────────────────
+
+/// A 10x4 buffer with 20 lines of history that keeps its scroll anchor, the
+/// cursor on the window's top row and `blank` never-written rows below the
+/// text.
+fn scrolled_buffer_with_blank_rows(blank: usize) -> Buffer {
+    let mut buf = Buffer::new(10, 4).with_scrollback_limit(100);
+    buf.preserve_scrollback_anchor = true;
+    for i in 0..20 {
+        line(&mut buf, &format!("line{i:02}"));
+    }
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.delete_lines(blank);
+    buf
+}
+
+#[test]
+fn scroll_offset_drops_by_the_number_of_rows_the_resize_dropped() {
+    let mut buf = scrolled_buffer_with_blank_rows(2);
+
+    let offset = buf.set_size(10, 3, 5);
+
+    assert_eq!(offset, 3, "two rows fewer under the same content");
+}
+
+#[test]
+fn scroll_offset_saturates_at_the_live_bottom() {
+    let mut buf = scrolled_buffer_with_blank_rows(3);
+
+    let offset = buf.set_size(10, 3, 1);
+
+    assert_eq!(offset, 0);
+}
+
+#[test]
+fn scroll_offset_is_unchanged_when_no_row_is_dropped() {
+    let mut buf = Buffer::new(10, 4).with_scrollback_limit(100);
+    buf.preserve_scrollback_anchor = true;
+    for i in 0..20 {
+        line(&mut buf, &format!("line{i:02}"));
+    }
+
+    let offset = buf.set_size(10, 3, 5);
+
+    assert_eq!(offset, 5);
+}
