@@ -2298,7 +2298,7 @@ not need the new tools, so work continues meanwhile.
   - **Impact:** none today. It is a missing defence in depth: a future producer passing raw text could inject control bytes into the reply. The `gui_reply` target base64-encodes that field to match the producer's contract.
   - **Fix:** validate the payload against the base64 alphabet in the writer (or carry it as a validated type), with a unit test. The target can then pass raw bytes.
   - **Scope:** production code outside lane E.
-  - **Scheduling:** reported to the orchestrator for routing (R11), like 165.C3.
+  - **Scheduling:** routed to lane A, Task 160, recorded there as 160.C11 (2026-12-11). When it lands, `gui_reply` can pass raw bytes for that field.
 
 #### 165.5l — Dictionaries and seeds
 
