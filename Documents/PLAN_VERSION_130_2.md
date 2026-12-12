@@ -1983,6 +1983,25 @@ orchestrator's go after 163.6c.
   scrollback, save the full 136 bytes.
 - **Expected gain:** at most about 4–8% of the loop, from the profile shares. Instruction
   counts cannot show it, because the copy is `rep movsb`.
+- **163.6d-1 done (`b15796a1`). The gate passed** in quiet slot 6.
+  - **Settings:** AC, power-saver, 2.0 GHz cap.
+  - **Base:** `a6a372d2`. The logs are in `/tmp/opencode/quiet-slot-6/` (`G163d1*`).
+  - **Allocations:** boxing adds about 31 per snapshot, one per rebuilt visible row. That is
+    +0.055 per line on `seq_batch1` (1.308 → 1.363), small next to the roughly one per
+    line that 163.6b removed.
+  - **Results:**
+    - `flood_pipeline/seq_batch64`: 15.86 → 13.89 ms (−12.0% / −9.8%);
+    - `flood_pipeline/seq_batch1`: −10.0% / −8.9%;
+    - `seq_200_burst`: −10.0% / −14.8%;
+    - `bench_lf_eviction_at_capacity` (plain, compressed, prompts): −6% to −10%;
+    - `bench_lf_eviction_scaling` (10k, 50k): −6% to −9%;
+    - `snapshot_10k_scrollback_dirty`: −10.7% / −14.2%;
+    - `buffer_insert`: flat.
+  - **No row regressed by more than 5% in both passes.** The rows that rose in one pass
+    only:
+    - `build_snapshot` `dirty_cjk`: +6.8% / +0.3%;
+    - `partial_dirty`: +1.6% / +6.3%;
+    - `dirty_combining`: +5.6% / +4.2%.
 
 ### 163.7 — Final matched comparison (quiet slot, needs go-ahead)
 
