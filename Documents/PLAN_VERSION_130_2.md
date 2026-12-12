@@ -274,8 +274,9 @@ passes over the current code (one per task); the seams below come from those pas
   leak that a fuzz target finds during this work (a harness change in Task 165, a short
   local run, or the 165.6 verification run) is fixed before the PR lands, with its
   reproducer in `fuzz/regressions/` and a regression test in the owning crate
-  (`freminal-trust-boundary`). The bar for the PR is that every target runs without dying on
-  a known finding, so the nightly keeps exploring instead of rediscovering the same crash.
+  (`freminal-trust-boundary`). The bar for the PR: `cargo xtask fuzz-smoke` (every target,
+  the CI smoke length) passes three runs in a row with nothing new, so the nightly keeps
+  exploring instead of rediscovering the same crash. Longer runs in CI catch the rest.
   A finding outside a lane's scope becomes its own follow-on task (as 165.C3 became Task
   168), not a deferred entry.
 
