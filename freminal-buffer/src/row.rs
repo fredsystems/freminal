@@ -333,6 +333,27 @@ impl Row {
         true
     }
 
+    /// Take this row's backing cell vector, leaving the row with an empty,
+    /// unallocated one.
+    ///
+    /// Returns `None`, and leaves the row untouched, unless the row holds its
+    /// own cells: a `Compact` row has no `Vec<Cell>` to give (its memoized
+    /// decompaction is a cache, not the row's storage), and a row evicted to a
+    /// compressed block holds only an inert placeholder.
+    ///
+    /// The row's metadata and `dirty` flag are untouched. This exists so the
+    /// row store can recycle the allocation of a row it is about to discard;
+    /// a row whose cells were taken must itself be discarded or refilled.
+    pub(crate) fn take_live_cells(&mut self) -> Option<Vec<Cell>> {
+        if self.evicted_to_block {
+            return None;
+        }
+        match &mut self.storage {
+            RowStorage::Live(cells) => Some(std::mem::take(cells)),
+            RowStorage::Compact { .. } => None,
+        }
+    }
+
     /// Returns `true` if this row's content currently lives only inside a
     /// [`crate::compressed_block::CompressedBlock`], leaving `storage` as an inert blank placeholder.
     ///
@@ -890,6 +911,23 @@ impl Row {
             }
 
             // -----------------------------------------------------------
+            // Appending one column at the end of the stored cells needs no
+            // blank placeholder to overwrite, so push the final cell directly.
+            // A gap before `col`, a wide head with its continuation, and an
+            // overwrite all take the general path below.
+            // -----------------------------------------------------------
+            if w == 1 && col == self.cells_vec_mut().len() {
+                self.cells_vec_mut().push(Cell::new(
+                    cluster.text,
+                    tag.clone(),
+                    cluster.width,
+                    WidthSource::Natural,
+                ));
+                col += 1;
+                continue;
+            }
+
+            // -----------------------------------------------------------
             // Pad up to current column with blanks if there's a gap.
             // These cells were never explicitly written to, so they must
             // carry the default format rather than the incoming text's tag.
@@ -1401,7 +1439,7 @@ mod tests {
         response::InsertResponse,
     };
 
-    use super::{LineWidth, Row, RowStorage};
+    use super::{LineWidth, Row, RowJoin, RowOrigin, RowStorage};
 
     // -----------------------------------------------------------------------
     // LineWidth::is_double_width
@@ -3039,6 +3077,49 @@ mod tests {
     }
 
     #[test]
+    fn take_live_cells_hands_over_the_vector_with_its_capacity() {
+        let mut row = Row::new(10);
+        row.insert_text(
+            0,
+            &[TChar::Ascii(b'A'), TChar::Ascii(b'B')],
+            &FormatTag::default(),
+        );
+        let capacity = live_capacity(&mut row);
+        assert!(capacity >= 2);
+
+        let cells = row.take_live_cells().expect("a live row owns its cells");
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells.capacity(), capacity);
+        // The row is left empty and unallocated.
+        assert_eq!(row.cells(), []);
+        assert_eq!(live_capacity(&mut row), 0);
+    }
+
+    #[test]
+    fn take_live_cells_declines_a_compact_row_and_leaves_it_compact() {
+        let mut row = Row::new(10);
+        row.insert_text(0, &[TChar::Ascii(b'A')], &FormatTag::default());
+        row.compact();
+        // Warm the memoized decompaction: it is a cache, not the row's cells.
+        assert_eq!(row.cells().len(), 1);
+
+        assert!(row.take_live_cells().is_none());
+        assert!(row.is_compact());
+        assert_eq!(row.cells().len(), 1);
+    }
+
+    #[test]
+    fn take_live_cells_declines_a_row_evicted_to_a_block() {
+        let mut row = Row::new(10);
+        row.insert_text(0, &[TChar::Ascii(b'A')], &FormatTag::default());
+        row.compact();
+        row.evict_to_block();
+
+        assert!(row.take_live_cells().is_none());
+        assert!(row.is_evicted());
+    }
+
+    #[test]
     fn clear_on_compact_row_does_not_panic_and_leaves_it_empty() {
         let mut row = Row::new(10);
         let tag = FormatTag::default();
@@ -3234,5 +3315,184 @@ mod tests {
         row.insert_clusters_with_limit(0, &clusters, &FormatTag::default(), 80);
         assert_eq!(row.cells().len(), 20);
         assert!(live_capacity(&mut row) >= 20);
+    }
+
+    // ── insert_clusters_with_limit: appending at the end of the cells ────
+
+    /// A tag with colours, weight and a hyperlink, so a cell built with the
+    /// wrong tag cannot compare equal to one built with this one.
+    fn styled_tag() -> FormatTag {
+        let mut tag = FormatTag::default();
+        tag.colors
+            .set_color(freminal_common::colors::TerminalColor::Green);
+        tag.colors
+            .set_background_color(freminal_common::colors::TerminalColor::Red);
+        tag.font_weight = freminal_common::buffer_states::fonts::FontWeight::Bold;
+        tag.url = Some(std::sync::Arc::new(
+            freminal_common::buffer_states::url::Url {
+                id: Some("link".to_string()),
+                url: "https://example.com".to_string(),
+            },
+        ));
+        tag
+    }
+
+    fn tagged_cell(ch: u8, tag: &FormatTag) -> Cell {
+        Cell::new(
+            TChar::Ascii(ch),
+            tag.clone(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        )
+    }
+
+    fn default_blank() -> Cell {
+        Cell::blank_with_tag(FormatTag::default())
+    }
+
+    #[test]
+    fn appended_row_equals_row_built_from_the_same_cells() {
+        let tag = styled_tag();
+        let mut appended = Row::new(10);
+        appended.insert_clusters_with_limit(0, &narrow_clusters(b"ab"), &tag, 10);
+        // Clear the dirty flag so the second append has to set it itself.
+        appended.dirty = false;
+        let resp = appended.insert_clusters_with_limit(2, &narrow_clusters(b"cd"), &tag, 10);
+        assert!(matches!(resp, InsertResponse::Consumed(4)));
+
+        let built = Row::from_cells(
+            10,
+            RowOrigin::ScrollFill,
+            RowJoin::NewLogicalLine,
+            vec![
+                tagged_cell(b'a', &tag),
+                tagged_cell(b'b', &tag),
+                tagged_cell(b'c', &tag),
+                tagged_cell(b'd', &tag),
+            ],
+        );
+
+        assert_eq!(appended.cells(), built.cells());
+        assert!(appended.dirty, "an append must mark the row dirty");
+        assert!(built.dirty);
+    }
+
+    #[test]
+    fn append_then_gap_then_wide_then_overwrite_writes_the_exact_cells() {
+        let tag = styled_tag();
+        let plain = FormatTag::default();
+        let mut row = Row::new(10);
+
+        // Pure append onto an empty row.
+        let resp = row.insert_clusters_with_limit(0, &narrow_clusters(b"ab"), &tag, 10);
+        assert!(matches!(resp, InsertResponse::Consumed(2)));
+
+        // A gap before the start column: the padding carries the default
+        // format, not the text's tag; only the written cells carry the tag.
+        let resp = row.insert_clusters_with_limit(5, &narrow_clusters(b"cd"), &tag, 10);
+        assert!(matches!(resp, InsertResponse::Consumed(7)));
+        assert_eq!(
+            row.cells(),
+            [
+                tagged_cell(b'a', &tag),
+                tagged_cell(b'b', &tag),
+                default_blank(),
+                default_blank(),
+                default_blank(),
+                tagged_cell(b'c', &tag),
+                tagged_cell(b'd', &tag),
+            ]
+        );
+
+        // An append followed by a wide character that ends the row.
+        let clusters = [
+            natural_cluster(TChar::Ascii(b'e')),
+            natural_cluster(wide_tchar()),
+        ];
+        let resp = row.insert_clusters_with_limit(7, &clusters, &tag, 10);
+        assert!(matches!(resp, InsertResponse::Consumed(10)));
+        let wide_head = Cell::new(
+            wide_tchar(),
+            tag.clone(),
+            CellWidth::Double,
+            WidthSource::Natural,
+        );
+        assert_eq!(
+            row.cells(),
+            [
+                tagged_cell(b'a', &tag),
+                tagged_cell(b'b', &tag),
+                default_blank(),
+                default_blank(),
+                default_blank(),
+                tagged_cell(b'c', &tag),
+                tagged_cell(b'd', &tag),
+                tagged_cell(b'e', &tag),
+                wide_head,
+                Cell::wide_continuation(),
+            ]
+        );
+
+        // Overwrites: over a stored cell and a blank, then over the wide
+        // character's continuation, which must blank its head too.
+        let resp = row.insert_clusters_with_limit(1, &narrow_clusters(b"XY"), &plain, 10);
+        assert!(matches!(resp, InsertResponse::Consumed(3)));
+        let resp = row.insert_clusters_with_limit(9, &narrow_clusters(b"Z"), &plain, 10);
+        assert!(matches!(resp, InsertResponse::Consumed(10)));
+        assert_eq!(
+            row.cells(),
+            [
+                tagged_cell(b'a', &tag),
+                tagged_cell(b'X', &plain),
+                tagged_cell(b'Y', &plain),
+                default_blank(),
+                default_blank(),
+                tagged_cell(b'c', &tag),
+                tagged_cell(b'd', &tag),
+                tagged_cell(b'e', &tag),
+                default_blank(),
+                tagged_cell(b'Z', &plain),
+            ]
+        );
+    }
+
+    #[test]
+    fn appends_stop_with_leftover_at_a_right_limit_below_the_width() {
+        let tag = styled_tag();
+
+        // A run that starts on an empty row.
+        let mut row = Row::new(10);
+        let resp = row.insert_clusters_with_limit(0, &narrow_clusters(b"abcdefg"), &tag, 5);
+        assert!(matches!(
+            resp,
+            InsertResponse::Leftover {
+                leftover_start: 5,
+                final_col: 5
+            }
+        ));
+        assert_eq!(
+            row.cells(),
+            [
+                tagged_cell(b'a', &tag),
+                tagged_cell(b'b', &tag),
+                tagged_cell(b'c', &tag),
+                tagged_cell(b'd', &tag),
+                tagged_cell(b'e', &tag),
+            ]
+        );
+
+        // A run that starts as an append partway along the row.
+        let mut row = Row::new(10);
+        row.insert_clusters_with_limit(0, &narrow_clusters(b"abc"), &tag, 5);
+        let resp = row.insert_clusters_with_limit(3, &narrow_clusters(b"wxyz"), &tag, 5);
+        assert!(matches!(
+            resp,
+            InsertResponse::Leftover {
+                leftover_start: 2,
+                final_col: 5
+            }
+        ));
+        assert_eq!(row.cells().len(), 5);
+        assert_eq!(row.cells()[4], tagged_cell(b'x', &tag));
     }
 }

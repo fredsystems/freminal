@@ -113,7 +113,7 @@ class SeriesArgumentTests(Harness):
         result = self.series(f"lab {out} throughput", PARITY_SERIES_REPEATS="4")
         self.assertEqual(result.returncode, 0, result.stderr)
         (call,) = self.log("python.log")
-        self.assertIn("summarize.py --expected-repeats 4 --frames", call)
+        self.assertIn("summarize.py --expected-repeats 4 --terminals freminal wezterm ghostty --frames", call)
         self.assertTrue(call.endswith(f"{out}/lab-frames.csv {out}/lab-samples.csv"), call)
         self.assertEqual((out / "lab-summary.txt").read_text(encoding="utf-8"), "summary text\n")
         self.assertIn(f"Parity raw results: {out}", result.stdout)
@@ -294,12 +294,16 @@ class ThroughputWorkloadTests(Harness):
 
 @unittest.skipUnless(BASH and JQ, "needs bash and jq")
 class PageScrollWorkloadTests(Harness):
-    def loop(self, seconds: int = 12, **env: str) -> subprocess.CompletedProcess:
-        # The stub `wtype` logs its arguments and advances the shell's clock by one
-        # second per batch, so a loop of N seconds types a fixed number of batches
-        # however fast the machine is.
+    def loop(self, seconds: int = 12, batch_delay: str = "0", **env: str) -> subprocess.CompletedProcess:
+        # The loop's clock is replaced by a counter that only the stub `wtype`
+        # advances, one second per batch, so a loop of N seconds types a fixed
+        # number of batches however fast or loaded the machine is. Bash's own
+        # SECONDS is deliberately not touched: it also advances in real time.
+        # `batch_delay` makes each stub batch take real time as well.
         return self.bash(
-            f"wtype() {{ printf '%s\\n' \"$*\" >>'{self.root}/wtype.log'; SECONDS=$((SECONDS + 1)); }}\n"
+            "FAKE_NOW=0\n"
+            "parity_now_seconds() { printf -v \"$1\" '%s' \"${FAKE_NOW}\"; }\n"
+            f"wtype() {{ printf '%s\\n' \"$*\" >>'{self.root}/wtype.log'; FAKE_NOW=$((FAKE_NOW + 1)); sleep {batch_delay}; }}\n"
             f"PARITY_NEW_WINDOW_ADDRESS=0xabc\nparity_page_scroll_loop {seconds}",
             source=WORKLOADS,
             **env,
@@ -313,6 +317,18 @@ class PageScrollWorkloadTests(Harness):
         down2 = "-M shift -k Page_Down -s 50 -k Page_Down -m shift"
         down1 = "-M shift -k Page_Down -m shift"
         self.assertEqual(self.typed(), [up2, up2, up1, down2, down2, down1])
+
+    def test_real_time_passing_between_batches_does_not_end_the_loop_early(self) -> None:
+        # Each batch takes 0.6 real seconds but advances the loop's clock by one,
+        # so a loop of two seconds is two batches. A loop that followed real time
+        # (or had it added to its clock) would type about four.
+        result = self.loop(seconds=2, batch_delay="0.6", PARITY_PAGE_SCROLL_PAGES="5", PARITY_PAGE_SCROLL_BATCH="2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.typed()), 2)
+
+    def test_the_loop_clock_defaults_to_the_shells_seconds(self) -> None:
+        result = self.bash("SECONDS=41; parity_now_seconds reading; printf '%s' \"${reading}\"", source=WORKLOADS)
+        self.assertEqual(result.stdout.strip(), "41", result.stderr)
 
     def test_a_sweep_goes_up_by_the_page_count_then_down_by_the_same(self) -> None:
         self.loop(seconds=100, PARITY_PAGE_SCROLL_PAGES="40", PARITY_PAGE_SCROLL_BATCH="20")

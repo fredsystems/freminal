@@ -1533,6 +1533,9 @@ Added on 2026-12-09 from 156.C16.
 - **Tests:** the runner's existing shell tests, plus subset parsing and the rejection of an
   unknown terminal.
 - **Verification:** the runner's own test command, plus `cargo xtask lint-markdown`.
+- **Done (2026-12-10, `010b9665`):** `PARITY_TERMINALS` is validated before any window
+  opens. A subset run skips `summarize.py` and names its CSVs. The new tests are in
+  `test_terminals.py`, and the laptop settings are in `PROFILING.md`.
 
 ### 163.2 — Benchmark: the whole PTY-thread flood pipeline
 
@@ -1541,7 +1544,9 @@ Added on 2026-12-09 from 156.C16.
 - **What:**
   - Start from an emulator at 124×31 with the default scrollback already full.
   - Feed `seq`-style output (`N\r\n` lines with increasing numbers) in 4 KiB chunks,
-    grouped into batches of 64 chunks (`MAX_PTY_READ_BATCH`).
+    grouped into batches of 64 chunks (`MAX_PTY_READ_BATCH`). A real drain takes the first
+    read and then up to 64 more, so up to 65 chunks; the bench keeps 64 so that its IDs and
+    the baseline stay stable.
   - Each batch runs `handle_incoming_data` per chunk, then `build_snapshot()` once,
     mirroring `publish_snapshot`.
   - IDs: `flood_pipeline/seq_batch64` and `flood_pipeline/seq_batch1`.
@@ -1550,6 +1555,98 @@ Added on 2026-12-09 from 156.C16.
   benchmark and the parser, handler and snapshot rows named in recon, and record the CPU
   settings.
 - **Verification:** the commands above, plus `cargo bench --no-run --all`.
+- **Done (code) (2026-12-10, `67325cf2`):** `flood_pipeline/seq_batch64` and
+  `flood_pipeline/seq_batch1` use only public APIs.
+- **Baseline `before_163` (captured 2026-12-10 16:09 in the orchestrator's quiet slot,
+  saved in this worktree's `target/criterion`):**
+  - **Machine state:**
+    - on battery (AC offline, discharging, 54%);
+    - `powerprofilesctl` set to power-saver, platform profile `low-power`;
+    - all 16 CPUs on the `powersave` governor with EPP `power`;
+    - `scaling_max_freq` and `cpuinfo_max_freq` capped at 2.0 GHz.
+
+    Every later A/B against this baseline must hold these settings.
+  - **Rows (Criterion median):**
+
+    | Benchmark                                                            | Median    |
+    | -------------------------------------------------------------------- | --------- |
+    | `flood_pipeline/seq_batch64`                                         | 21.293 ms |
+    | `flood_pipeline/seq_batch1`                                          | 365.06 µs |
+    | `bench_sustained_output_at_capacity/seq_200_burst`                   | 75.239 µs |
+    | `bench_handle_incoming_data/handle_incoming_data_4096`               | 229.97 µs |
+    | `bench_parse_plain_text/parser_push/4096`                            | 50.551 µs |
+    | `bench_parse_bursty/bursty_10_small_plus_1_large`                    | 238.10 µs |
+    | `bench_parse_cup_writes/parse_and_handle_80x24`                      | 105.58 µs |
+    | `bench_build_snapshot/build_snapshot_80x24_dirty`                    | 36.011 µs |
+    | `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_dirty` | 6.8349 ms |
+
+    The remaining rows of the run are in the capture log. The log itself is a
+    temporary file, not kept in the repository.
+
+### 163.2b — Runner: a second freminal build as a fourth terminal
+
+Added on 2026-12-10 by orchestrator ruling. With a freminal-only subset run, an old build
+could only be compared with the head across two separate runs, and `summarize.py` cannot
+pair samples from different runs. A fourth terminal puts both builds in one run, in one
+rotation, with paired repeats.
+
+- **Scope:**
+  - `assets/profiling/parity/run-matrix.sh`, `workloads.sh` and `summarize.py`;
+  - their tests under `assets/profiling/parity/`;
+  - `Documents/PROFILING.md`.
+- **What:**
+  - **The new terminal.** Add `freminal-base`. It is launched exactly like `freminal`: the
+    same isolated environment, RUST_LOG, first-run state seed, window class and
+    executable-root rule. Its binary comes from `FREMINAL_BASE_BIN`.
+  - **Selecting it.** `freminal-base` is valid in `PARITY_TERMINALS`, and its canonical
+    position is after `freminal`.
+    - The default set stays `freminal wezterm ghostty`, so behaviour without the variable
+      does not change.
+    - When `freminal-base` is selected, `FREMINAL_BASE_BIN` must be set and executable.
+      If it is not, the run is rejected with status 2 before any window or prompt.
+    - The selected set rotates per repeat in the same way as today.
+  - **Its fixture.** `freminal-base` renders the same `freminal.toml` fixture as `freminal`.
+    `FREMINAL_BASE_CONFIG` optionally names a different fixture template for it, for an old
+    build that rejects newer keys. That template goes through the same token substitution,
+    and a missing file is rejected up front.
+  - **Metadata.** `environment.txt` records:
+    - the base binary's path and sha256;
+    - the effective base fixture (the default, or the override path and its sha256).
+  - **Every per-terminal path that today special-cases `freminal`** treats `freminal-base`
+    as a freminal build, unless the path is about the head build specifically (record any
+    such case in the report). This covers renderer validation, log parsing, the GPU and
+    grid checks, `capture-steady.sh`'s expectations if it is affected, and the
+    per-terminal medians table order.
+  - **`summarize.py`: paired deltas for any pair of the selected terminals.**
+    - It accepts the set of terminals actually present.
+    - It requires every present terminal to carry the same repeat IDs, and the expected
+      number of them.
+    - It reports a paired median delta with its 95% interval for:
+      - `freminal` against `freminal-base`, when both are present;
+      - each freminal build present against each peer present.
+    - Output for the existing three-terminal set is unchanged byte for byte. This includes
+      the "worst peer" row.
+    - Pairs are added as further rows or sections.
+    - Once `summarize.py` can summarise any set of two or more terminals, the subset-run
+      skip from 163.1 is replaced by a summary of that set. A single-terminal set still
+      has no summary.
+- **Tests:**
+  - parsing and validation of `freminal-base`, including a missing or non-executable
+    `FREMINAL_BASE_BIN` and a missing `FREMINAL_BASE_CONFIG`;
+  - rotation with four terminals;
+  - its launch arguments and fixture selection (with stubs, no window);
+  - the metadata lines;
+  - `summarize.py`:
+    - the three-terminal output is unchanged (a golden test);
+    - a four-terminal set gives every required pair;
+    - a two-terminal set gives one pair;
+    - mismatched repeat IDs are rejected;
+  - the runner's existing tests stay green.
+- **Verification:** the runner's test command, plus `cargo xtask lint-markdown`.
+- **Done (2026-12-10, `9c1b572f`):** the runner suite has 609 tests. The default
+  three-terminal output is pinned by golden tests. A set of two or more terminals that
+  includes a freminal build now gets a summary. The head-only passes are `profile-smoke`,
+  `frametimes` and `capture-steady.sh`.
 
 ### 163.3 — Laptop A/B against the peers (quiet slot, needs go-ahead)
 
@@ -1557,18 +1654,51 @@ Added on 2026-12-09 from 156.C16.
 - **What:**
   1. Build release binaries of `5a3e1a48` (the Task 125 merge) and the integration head.
   2. If the fixture `freminal.toml` contains keys the old build rejects, use that commit's
-     fixture for that build, and record the fact.
-  3. Run `run-matrix.sh confirm` on `throughput`, first for the head against WezTerm and
-     Ghostty, then for the old build alone through `PARITY_TERMINALS`, in the same session
-     and with the same CPU settings.
+     fixture for the old build through `FREMINAL_BASE_CONFIG`, and record the fact.
+  3. Run one `run-matrix.sh confirm` on `throughput` with all four terminals
+     (`PARITY_TERMINALS="freminal freminal-base wezterm ghostty"`). `FREMINAL_BIN` is the
+     head and `FREMINAL_BASE_BIN` is `5a3e1a48`. Hold the CPU settings fixed and record
+     them.
   4. Run the desktop guards as always, with lan-mouse and 1Password stopped.
 - **Deliverable:**
   - the confirmed gap against each peer on this machine (paired median delta and 95% CI);
-  - whether the old build is lower than the head.
+  - whether the old build is lower than the head (the paired `freminal` against
+    `freminal-base` delta and its 95% CI).
 - **Stop:** report. Three outcomes:
   - no material gap on this machine: the task goes to 163.8 and closes;
   - a gap that is not new: go to 163.4 without 163.5;
   - a new gap: go to 163.4 and 163.5.
+
+#### Result (desktop session 1, 2026-12-11 13:08–13:46)
+
+- **Settings:** AC, power-saver, 2.0 GHz cap, the 60 Hz `eDP-1` panel. The artifacts are
+  in `/tmp/opencode/desktop-1/` (`RUNBOOK.md`, `confirm-163.3/`).
+- **The run:** `confirm` on `throughput`, 7 paired repeats, with all four terminals.
+  - `freminal` was the integration head, `7e7e61bd`. That is before the 163.6 fixes; its
+    code matches `fe81b640`.
+  - `freminal-base` was `5a3e1a48`.
+- **Median task clock, in ms/s:**
+
+  | Terminal        | Total | User | Kernel |
+  | --------------- | ----- | ---- | ------ |
+  | `freminal`      | 1870  | 1165 | 696    |
+  | `freminal-base` | 1866  |      |        |
+  | WezTerm         | 1603  |      |        |
+  | Ghostty         | 1558  | 293  | 1197   |
+
+- **Paired deltas, in ms/s with the 95% CI:**
+
+  | Pair                         | Delta  | 95% CI         | Material |
+  | ---------------------------- | ------ | -------------- | -------- |
+  | `freminal` − `freminal-base` | +3.3   | −0.4 .. 9.2    | no       |
+  | `freminal` − WezTerm         | +268.4 | 264.8 .. 278.5 | yes      |
+  | `freminal` − Ghostty         | +314.8 | 299.4 .. 317.9 | yes      |
+
+- **Outcome: the gap is real, and it is not new since Task 125.** So 163.4 runs and 163.5
+  is not needed.
+- **Where the gap is:** freminal spends most of its time in user space (1165 ms/s), and
+  Ghostty most of its in the kernel (1197 ms/s). The gap is user-space work, which is
+  what 163.6 targets.
 
 ### 163.4 — Attribution (READ-ONLY, quiet slot)
 
@@ -1586,7 +1716,411 @@ Added on 2026-12-09 from 156.C16.
     gate.
 - **Stop:** report.
 
+#### Findings, bench part (2026-12-11)
+
+**Method.**
+
+- **Why not DWARF:** `perf --call-graph dwarf` could not unwind past the first frame of the
+  bench binary. On this machine (`perf_event_paranoid=2`), `perf record` also needs
+  `--user-callchains` before it will record any call graph.
+- **What was used instead:** the profile comes from a frame-pointer build of the
+  `profiling` bench binary, kept separate from the Criterion baseline. It was built with
+  `CARGO_TARGET_DIR=target/fp RUSTFLAGS="-C force-frame-pointers=yes" cargo bench --profile
+  profiling -p freminal-terminal-emulator --bench buffer_benches --no-run`.
+- **Recording:** `perf record -e cycles:u --user-callchains --call-graph fp -F 999` over
+  `--bench '^flood_pipeline/seq_batch64$' --profile-time 30`, read with
+  `perf script --no-inline`. That gave 31,560 samples.
+- **Filtering:** only samples under the bench's timed closure were kept (`Bencher::iter`
+  inside `bench_flood_pipeline`): 30,814 samples, 98% of the total.
+- **Machine:**
+  - on AC power, `powerprofilesctl` at power-saver, CPUs capped at 2.0 GHz;
+  - other lanes were profiling at the same time (load average 2.5 to 3.3 during the
+    recording);
+  - the shares and instruction counts below do not depend on that load; timings were
+    not taken.
+
+**Instructions per line.**
+
+- **Method:** `perf stat -e instructions:u` on the plain `profiling` binary, in Criterion
+  `--test` mode, which runs one iteration after the same setup.
+  - `seq_batch64` (64 chunks) took 3,866,275,9xx instructions in three runs, and
+    `seq_batch1` (1 chunk) took 3,722,57x,xxx. Each set of three runs agrees to within
+    5,000 instructions.
+  - The difference is 143.7 M instructions for 63 chunks (258,048 bytes, 38,195 lines).
+- **Result:**
+  - **≈ 3,760 instructions per line of output.** That is about 1,250 per parser output,
+    since a line produces three: `Data`, `CarriageReturn` and `Newline`.
+  - About 557 instructions per byte, and about 2.28 M per 4 KiB chunk.
+- **Cross-check:** the `before_163` median is 21.293 ms per batch at 2.0 GHz. The ring
+  averages 7.23 bytes per line, so a batch is about 36,260 lines, giving about
+  1,175 cycles per line. That implies an IPC of about 3.2, which is consistent.
+
+**Stage shares (of the timed loop, cycles).** Each sample is assigned to its innermost
+freminal stage. Eviction and snapshot are assigned first, whenever they appear anywhere in
+the stack.
+
+| Stage                                                          | Share |
+| -------------------------------------------------------------- | ----- |
+| Handler and buffer (insert, LF, charset, new rows)             | 49.8% |
+| Eviction (`Buffer::evict_front_rows` and everything under it)  | 22.1% |
+| Parser (`FreminalAnsiParser`, including its `Data` allocation) | 20.0% |
+| Dispatch (`TerminalState`, per-output loop, output drop)       | 6.7%  |
+| Snapshot (`build_snapshot`, once per 64 chunks)                | 0.1%  |
+| Unattributed allocator leaves                                  | 1.3%  |
+
+There is no wake in the bench. That share can only come from the window part.
+
+**Top self symbols.**
+
+| Symbol                                                      | Self  |
+| ----------------------------------------------------------- | ----- |
+| `Row::insert_clusters_with_limit`                           | 19.0% |
+| `__memmove_avx512_unaligned_erms`                           | 11.6% |
+| `Vec<Cell>::resize` (all from `insert_clusters_with_limit`) | 10.3% |
+| `FreminalAnsiParser::push_to_limit`                         | 6.0%  |
+| `Buffer::insert_clusters`                                   | 4.5%  |
+| `FreminalAnsiParser::ansi_parser_inner_empty`               | 4.0%  |
+| `TerminalHandler::handle_data`                              | 3.7%  |
+| `RowStore::evict_front`                                     | 3.4%  |
+| `_int_malloc`                                               | 3.2%  |
+| `RowStore::reset_if_drained`                                | 2.8%  |
+| `TerminalState::process_outputs_at_depth`                   | 2.7%  |
+| `drop_glue::<Row>`                                          | 2.5%  |
+| `drop_glue::<Option<RowCacheEntry>>`                        | 2.4%  |
+| `cfree`                                                     | 2.3%  |
+
+Where `memmove` comes from:
+
+- `RowStore::evict_front`: 4.2%;
+- the parser's `Data` growth: 4.2%;
+- `Vec<TerminalOutput>` growth: 1.5%;
+- `Buffer::handle_lf`: 1.4%.
+
+Inclusive shares:
+
+- `Buffer::handle_lf`: 25.9%, which contains the eviction;
+- `Buffer::insert_clusters`: 38.0%;
+- `TerminalHandler::handle_data`: 43.5%.
+
+**The two 163.6 candidates.**
+
+1. **The per-line `Data` re-allocation after `std::mem::take` (`ansi.rs`, in
+   `push_data_if_non_empty`) is material.**
+   - Growing, allocating and copying the parser's `Vec<u8>` under `push_to_limit` costs
+     8.2% of the loop. Most of that is `RawVec<u8>::grow_one` (3.9%), and `memmove` adds
+     4.2%.
+   - Dropping and freeing the `Data` and the output vector costs another ≈ 4.2%, part of
+     which belongs to the output vector.
+   - Together that is about 10–12%, well above the 5% gate.
+   - **A related third candidate:** `Vec<TerminalOutput>` re-grows on every read
+     (`grow_one` 1.8%, plus 1.5% `memmove`), about 3%.
+2. **Folding the per-output steps out of `process_outputs_at_depth` is marginal.**
+   - Its self time, including inlined callees, is 2.7%: `sync_mode_flags` 1.2%, the tmux
+     passthrough queue take and drop about 0.8%, `apply_parser_mode_change` 0.14%, and
+     the loop itself about 0.4%.
+   - Running these once per read would save at most about 2–2.5%. That is below the 5%
+     gate on its own.
+   - The per-output match in `process_output_in_batch` (1.4%) is needed in any case.
+
+**Larger costs that neither candidate addresses.**
+
+- **New rows (about 35%).** Each new line allocates a row's cell vector and appends about
+  6 cells to it. 163.4b corrected an earlier reading of this bullet: rows are sparse, and
+  nothing fills a row to the full 124-cell width.
+  - `insert_clusters_with_limit` self time is 19%, and `Vec<Cell>::resize` is 10.3%.
+  - Its own growth and `malloc` add about 5%.
+- **Eviction (22.1%).** This is `RowStore::evict_front` at 17.5% inclusive. Its parts:
+  - its `memmove`: 4.2%;
+  - `reset_if_drained`: 2.8%;
+  - `RowCacheEntry` drops: 2.6%;
+  - `Row` drops and frees: about 4%;
+  - `prune_marks_below`: 0.8%.
+
+These are for the 163.6 decomposition to rule on. This lane does not decide them.
+
+**Is the bench a valid fix gate?** Answered by the window part below.
+
+#### Findings, window part (desktop session 1, 2026-12-11)
+
+**Method.**
+
+- **What was profiled:** the `freminal-pty-consumer` thread of a `throughput` window.
+  - The binary was integration head `7e7e61bd`, before the 163.6 fixes.
+  - The grid was 95×53, with 10 s of warm-up and a 30 s window.
+- **The recordings:**
+  - `perf record -e cycles:u --user-callchains --call-graph fp -F 999 -t TID`, 29,501
+    samples. The release binary's frame-pointer chains are complete.
+  - `perf stat -e instructions:u,cycles:u -t TID`: 130.19 G instructions and 55.50 G
+    cycles.
+- **Where it is:** `/tmp/opencode/desktop-1/w163.4/`, as `perf.data` and `perf.script`
+  (`--no-inline`).
+- **Attribution:** the same stage rules as the bench part, plus the stages only a window
+  has.
+
+**Instructions per line.**
+
+- **The runbook's figure is 2,582,** but it divides the `rchar` bytes by 5.889 bytes per
+  line, which is `seq`'s output with a bare `\n`.
+- **The terminal receives more bytes than that:** the tty's ONLCR turns each `\n` into
+  `\r\n`, which makes 6.889 bytes per line. The bench assumes the same.
+- **Corrected:** 296.96 MB / 6.889 = 43.1 M lines, so **≈ 3,020 instructions per line**.
+  That is about 438 instructions per byte, against the bench's 557.
+- **The bench is about 20–25% higher per line.** Its lines carry slightly more digits on
+  average (5.2 against 4.9), but that explains only part of the difference. The rest is
+  not explained. The shares below agree, so the bench overstates the absolute cost but not
+  its distribution.
+
+**Stage shares, as a share of the consumer thread's user cycles.**
+
+| Stage                                | Window | Bench `seq_batch64` |
+| ------------------------------------ | ------ | ------------------- |
+| Handler and buffer                   | 29.7%  | 49.8%               |
+| Eviction                             | 26.7%  | 22.1%               |
+| Parser                               | 17.1%  | 20.0%               |
+| Dispatch                             | 11.2%  | 6.7%                |
+| Snapshot (`build_snapshot`)          | 8.8%   | 0.1%                |
+| Channel hop (`crossbeam` `try_recv`) | 1.6%   | not covered         |
+| Publish (`ArcSwap` store)            | 0.6%   | not covered         |
+| Wake                                 | 0.5%   | not covered         |
+| Allocator leaves, loop               | 3.8%   | 1.3%                |
+
+**Notes on the window profile.**
+
+- **Snapshots are far more frequent than in `seq_batch64`.** The real drains are much
+  smaller than 64 chunks. `seq_batch1` puts the snapshot at about 9% of its time
+  ((365 − 333) / 365 µs from `before_163`), which matches the window's 8.8%.
+- **That drives two further differences:**
+  - eviction frees more flatten-cache entries (`drop_glue::<Option<RowCacheEntry>>` is
+    7.0% inclusive, against 2.6%);
+  - the output vector re-grows once per read (`RawVec<TerminalOutput>::grow_one` is 6.3%,
+    against 1.8%).
+- **Top self symbols:**
+
+  | Symbol                       | Self  |
+  | ---------------------------- | ----- |
+  | `insert_clusters_with_limit` | 11.9% |
+  | `_int_free_chunk`            | 7.4%  |
+  | `memmove`                    | 6.6%  |
+  | `_int_malloc`                | 5.4%  |
+  | `push_to_limit`              | 5.0%  |
+  | `Vec<Cell>::resize`          | 4.8%  |
+  | `drop_glue::<Row>`           | 4.2%  |
+  | `cfree`                      | 3.9%  |
+
+  The same symbols lead as in the bench, with more allocator weight.
+
+**Verdict: the bench is a fair gate,** with two caveats.
+
+- It reproduces the parse, handler, buffer and eviction stages, about 85% of the window's
+  consumer cycles, with the same leading symbols. That is enough for it to gate 163.6a–c.
+- **Caveat 1:** `seq_batch1` stands in for the window's snapshot frequency, so both ids
+  belong in every gate.
+- **Caveat 2:** the channel hop, publish and wake (about 3%) and the kernel side are
+  outside the bench. Only 163.7's window run can confirm the end result.
+- **Not yet ruled on:** the window adds two allocation costs the bench under-weights —
+  the output vector re-growing once per read (6.3%), and cache-entry drops at eviction
+  (7.0%). They are listed here for the orchestrator; no subtask is proposed for them yet.
+
+### 163.4b — Design study: new-row allocation, blank fill and eviction
+
+Added on 2026-12-11 by the maintainer.
+
+- **Scope:** read-only on the repository. Throwaway prototypes are allowed only in a scratch
+  copy under `target/` or `/tmp/opencode`, and are never committed.
+- **What:** study at least these options, each against the current code:
+  1. recycling evicted rows;
+  2. a cheaper blank fill;
+  3. lazy or short rows;
+  4. eviction layout and batching;
+  5. anything better found.
+
+  The code to check them against: `Row`, `RowStore`, eviction, `CompactRow` compaction,
+  LZ4 blocks, row epochs, reflow, `RowNumber` stability, and every reader of row cells.
+- **For each option, give:**
+  - the expected saving;
+  - where the cost moves;
+  - complexity (files, lines, new invariants and types);
+  - risk to correctness;
+  - its interaction with the parser-buffer candidate.
+
+  Then recommend a combination. R8 applies.
+- **The maintainer's concern:** not pre-filling may only move the cost onto every later
+  insert or read.
+
+#### Findings (2026-12-11)
+
+**Method.**
+
+- **The scratch copy:** a copy of this worktree in `/tmp/opencode/scratch163`, with its own
+  target directory.
+- **The prototypes:** each was built as the `profiling` bench binary.
+- **The measurement:** user instructions per line, with the same method as 163.4. That is
+  `perf stat -e instructions:u` over one `--test` iteration of `seq_batch64` minus one of
+  `seq_batch1`, divided by the 38,195 lines between them. Each variant was run twice, and
+  both runs agree to within 10 instructions per line.
+- **The baseline:** the unmodified scratch build measures **3,717 instructions per line**.
+  163.4 got 3,762 from the worktree's build of the same source. Compare the prototypes with
+  each other, not across builds.
+- **A limit of the method:** glibc's `memmove` uses `rep movsb`, which retires as very few
+  instructions, so instruction counts hide copy cost. Changes that only remove copying need
+  cycles from a quiet slot. Cycles taken today, at load average 9 to 15, scattered by 2x and
+  are not used.
+- **Prototype tests:** with P1, P2 and P4 applied, the scratch copy passes all 6,306
+  `freminal-buffer` and `freminal-terminal-emulator` tests.
+
+Struct sizes, from a scratch test:
+
+| Type                    | Bytes |
+| ----------------------- | ----- |
+| `Cell`                  | 64    |
+| `FormatTag`             | 40    |
+| `Row`                   | 128   |
+| `Option<RowCacheEntry>` | 144   |
+| `Option<BlockRowRef>`   | 12    |
+
+So each row slot in `RowStore` is 284 bytes.
+
+**What the new-row cost actually is.** The premise that a new row is filled to 124 blank
+cells is **refuted**. Rows are already sparse: "trailing default-blank cells are not
+allocated" (`Row` docs and `trim_trailing_blanks`). Two things make up the new-row cost:
+
+1. **The blank written per character.** `Row::insert_clusters_with_limit` appends each
+   character in two steps.
+   - It calls `cells.resize(col + 1, Cell::blank_with_tag(FormatTag::default()))`, which
+     builds a 64-byte blank cell and writes it.
+   - It then immediately overwrites that cell with `Cell::new(.., tag.clone(), ..)`, which
+     drops the blank.
+
+   So every appended character costs a second construction, write and drop, and
+   `Vec<Cell>::resize` alone is 10.3% of the loop.
+2. **One allocation per line.** A new row starts with an empty `Vec`, and the first insert
+   reserves about 6 × 64 bytes. The evicted row's vector is freed in the same LF, so every
+   line costs one malloc/free pair, plus a realloc when a line straddles a 4 KiB read.
+
+**Option 1 — recycle evicted rows (prototype P2).**
+
+- **How it works:**
+  - `RowStore::evict_front` keeps the cell vector of an evicted live row (cleared, with its
+    capacity kept) in a single `spare` slot.
+  - The new-row site in `handle_lf` builds its row from that vector with `Row::from_cells`.
+  - `handle_lf` pushes before it evicts, so the spare lags one line behind. In steady state
+    every new row still reuses one.
+- **How often there is a vector to reuse:**
+  - Compaction to `CompactRow`, and then LZ4, runs only on the PTY idle tick, after
+    100 ms without output, at up to 1,024 rows a tick.
+  - During a flood the evicted row is about 10,000 lines (a few milliseconds) old, so it is
+    always `Live` and its vector is reusable.
+  - After idle periods, the evicted rows are compacted or compressed and have no vector. The
+    new row then allocates exactly as it does today, so nothing is worse.
+- **Measured:** 3,267 → 2,876 instructions per line on top of P1, which is **−10.5% of the
+  baseline**. Copying is unaffected.
+- **Where the cost moves:** clearing the evicted cells still runs their drop (each
+  `FormatTag` holds an `Option<Arc<Url>>`), exactly as freeing them does today. Nothing
+  moves to readers.
+- **Complexity:** about 40 lines across `row.rs`, `row_store.rs` and `lines.rs`. That is a
+  `take_live_cells` accessor, the `spare` field, its handling in
+  `Default`/`FromIterator`/`take_rows`/`replace_all`, and two or three creation sites.
+  - **New invariant:** `spare` is empty and its capacity is bounded. Drop it if the
+    capacity exceeds about twice the width, so one wide line cannot pin memory.
+  - Memory accounting (`heap_bytes`) must count the spare's capacity.
+- **Risk:** low.
+  - `RowNumber`, epochs and anchors are untouched, because identity is the slot and not
+    the vector.
+  - A row whose content is in a compressed block (`evicted_to_block`) has an empty
+    placeholder vector and is skipped.
+  - `Compact` rows are skipped.
+  - Reflow replaces all the rows, and the spare with them.
+
+**Option 2 — a cheaper blank fill (prototype P1).**
+
+- **How it works:** a narrow cell appended at `col == cells.len()` is pushed directly as
+  its final `Cell`, so no blank is written and then replaced. A gap before `col`, a wide
+  head, and an overwrite keep today's path.
+- **The "memset or zeroed allocation" idea does not apply:** a blank is not all zero bytes
+  (`TChar::Space`, a default `FormatTag` with colour enums, `CellRole`), and on this hot path
+  only a single blank is ever written before it is overwritten.
+- **Measured:** 3,717 → 3,267 instructions per line, **−12.1%**.
+- **Complexity:** about 12 lines in one function, and no new invariant. The pushed cell is
+  the same cell the old path ended with, for a width-1 append.
+- **Risk:** very low.
+- **Where the cost moves:** nowhere.
+
+**Option 3 — lazy or short rows.** This is already the design: sparse rows, trimmed by
+`trim_trailing_blanks`. The maintainer's concern, that the cost would move to every insert
+and reader, is already paid today and correctly so. Every reader treats a short row as
+implied blanks. There is nothing to change.
+
+**Option 4 — eviction.** The 22.1% is made up of:
+
+- dropping the evicted row's cells and freeing them (P2 removes the free);
+- `drop_placements_below` and `prune_evicted_marks`, which run on every LF (about 1–2%);
+- `RowStore` compaction, below.
+
+**Compaction.** `drain(..head)` moves all live slots once every `live / 2` evictions. That
+is about 2 × 284 bytes copied per line (the 4.2% `memmove` plus the drain loops, about 8%
+of cycles in all). The instruction counts hide it: changing the divisor to 1 measured no
+instruction change, because the work is `rep movsb`. Three ways to cut it:
+
+- **(a) `COMPACT_LIVE_DIVISOR` from 2 to 1.**
+  - One constant; it halves the moves.
+  - The dead slots can then reach 1× live instead of 0.5×, about 2.8 MB instead of 1.4 MB
+    at 10k rows.
+- **(b) Box the cache entry.** `Option<Box<RowCacheEntry>>` is 8 bytes instead of 144.
+  - That cuts the slot from 284 to 148 bytes, which halves the compaction bytes and the
+    dead-slot memory.
+  - It costs one more allocation per flatten of a visible row.
+  - It means a few dozen lines at the cache read and write sites.
+- **(c) A ring layout (`VecDeque`).** This removes compaction entirely. But `RowStore`'s
+  contract is contiguous slices (`Deref<Target = [Row]>`, `split_mut` windows), and every
+  buffer path uses them. That is a large change, and under R8 it is **not recommended**.
+
+(a) and (b) both need cycles from a quiet slot before they can be judged. By the profile
+shares, their upside is at most about 4–8% of the loop.
+
+**Batching eviction (evict in chunks of N).**
+
+- It saves only the per-call fixed costs (marks, placements, the closure set-up): about
+  1–2%.
+- It changes observable behaviour: scrollback exceeds the limit by up to N − 1 rows, and
+  the exact-capacity assertions and the maximum scroll offset depend on the exact limit.
+- **Not recommended.**
+
+**Option 5 — other findings.**
+
+- **Shrinking `Cell` (64 bytes) or `Row` (128 bytes).** Interning tags, or boxing the
+  `Compact` variant, would help every path. But it touches every cell reader, so under R8
+  it is not proposed for this task.
+- **The parser candidate (prototype P4) is additive to P1 and P2,** because it is a
+  different stage.
+  - The cheap form keeps the `Data` vector's capacity across the `mem::take`, using
+    `mem::replace` with `Vec::with_capacity(cap)`. It measured 2,876 → about 2,737, **−3.7%
+    of the baseline**.
+  - It still allocates once per line, but it no longer re-grows or copies.
+  - It must cap the carried capacity (say 256 bytes), or a single long line would make
+    every later line allocate that much.
+  - Removing the per-line allocation entirely needs `TerminalOutput::Data` to stop owning a
+    `Vec`, a larger change across the parser and handler that 163.6 would rule on.
+
+**Recommendation.** P1 and P2 are simple and independent, and together they measure −22.6%
+of instructions per line:
+
+| Change                                        | Instructions per line    | Lines touched | New invariant         |
+| --------------------------------------------- | ------------------------ | ------------- | --------------------- |
+| P1, append without a blank                    | −450 (−12.1%)            | about 12      | none                  |
+| P2, recycle the evicted vector                | −391 (−10.5%)            | about 40      | bounded empty `spare` |
+| P4, carry the parser `Data` capacity (capped) | −139 (−3.7%)             | about 5       | capacity cap          |
+| (a) compaction divisor 1                      | copies only (quiet slot) | 1             | memory bound changes  |
+| (b) boxed cache entry                         | copies only (quiet slot) | a few dozen   | none                  |
+
+- **Schedule P1 and P2** as 163.6 subtasks, each gated on the `before_163` rows.
+- **Schedule P4 (capped)** together with the parser candidate.
+- **Hold (a) and (b)** until cycles from a quiet slot show their share.
+- **Reject** the ring layout, batched eviction and the `Cell` and `Row` shrink, under R8.
+
 ### 163.5 — Bisect (only if 163.3 found a new gap)
+
+**Not needed (163.3).** The head and `5a3e1a48` differ by +3.3 ms/s (95% CI −0.4 .. 9.2), so
+the gap is not new since Task 125.
 
 - **Scope:** scratch worktrees under `/home/fred/GitHub/freminal-bisect-163` (removed
   afterwards); no change to the integration branch.
@@ -1617,6 +2151,353 @@ code:
 
 They are confirmed or dropped by 163.4.
 
+**Outcome (2026-12-11).**
+
+- **The parser candidate** is confirmed in its capped, cheap form as 163.6c.
+- **The per-output fold is dropped under R8:** 163.4 measured at most about 2–2.5% for it.
+- **163.4b added three more:** P1 (163.6a), P2 (163.6b) and the compaction question
+  (163.6d).
+
+**Common to 163.6a–c.**
+
+- **Verification:** the "Verification commands" above, plus `cargo bench --no-run --all`.
+- **Gate:** the orchestrator runs it in a quiet slot, as an interleaved base/head pair on
+  this laptop, with the `before_163` CPU settings (power-saver, 2.0 GHz cap) recorded.
+  - "Base" is the commit before the subtask. The `freminal-buffer` rows have no
+    `before_163` capture, so the interleaved base is their reference.
+  - **Pass:** the subtask's target rows improve, and no listed row regresses by more than
+    5% **in both interleaved passes**. A rise in one pass only that the other pass does not
+    reproduce is noise, and is recorded but does not fail the gate. 163.6b was judged this
+    way from the start. The rule was written down after the 163.8 review (R3).
+- **Commit:** the implementation stays uncommitted until the gate passes. Each subtask
+  starts only after the previous one is committed.
+- **Rules:** freminal-source-comments, freminal-numeric-conversions and the standing
+  prohibitions apply.
+
+### 163.6a — Append a character without writing a blank first (P1)
+
+- **Scope:** `freminal-buffer/src/row.rs`, `Row::insert_clusters_with_limit` and its tests
+  in the same file.
+- **What:**
+  - **The fast path.** When the cluster is one column wide and `col == cells.len()`, push the
+    final `Cell` (text, `tag.clone()`, the cluster's width, `WidthSource::Natural`) and
+    advance one column.
+  - **Today's path is unchanged for everything else:** the blank-then-overwrite `resize`
+    for a gap before `col`, for a wide head and its continuation, and for an overwrite
+    with the wide-debris cleanup.
+  - **Unchanged too:** the limit and `Leftover` checks before the push, and the up-front
+    `reserve`.
+  - The comment says why: appending needs no blank placeholder.
+- **Tests:**
+  - **Append equivalence.** A row filled by appends equals a row built with
+    `Row::from_cells` from the same final cells. Cover a tag with colours and a URL, and
+    check `dirty`.
+  - **The mixed sequence.** Within one insert: append, then a gap (padded with default
+    blanks, not the text's tag), then a wide character at the end, then an overwrite.
+  - **The right limit:** with DECLRMM's `right_limit` below the width, appends stop with
+    `Leftover` at the limit.
+  - Every test fails if the fast path writes the wrong cell, or skips the limit or the
+    padding.
+- **Gate rows:**
+  - **Target:** `flood_pipeline/seq_batch64`, `flood_pipeline/seq_batch1`, and
+    `bench_sustained_output_at_capacity/seq_200_burst`.
+  - **No regression:** `bench_handle_incoming_data/*`, `bench_parse_cup_writes`,
+    `bench_parse_bursty`, `buffer_insert_large_line`, `buffer_insert_chunks`,
+    `bench_insert_with_color_changes`, `bench_lf_heavy` and `softwrap_heavy`.
+- **Expected:** about −12% instructions per line (163.4b).
+- **Done (`104b78c5`). The gate passed** in quiet slot 2 (2026-12-11 10:20).
+  - **Settings:** AC, power-saver, 2.0 GHz cap.
+  - **Base:** `987d433a`.
+  - **Runs:** two interleaved passes. The insert rows ran with
+    `MALLOC_TRIM_THRESHOLD_=2147483648` on both sides.
+  - **Results**, change in each pass:
+
+    | Row                                 | Change                     |
+    | ----------------------------------- | -------------------------- |
+    | `handle_incoming_data_4096`         | −30.0% / −29.7%            |
+    | `handle_incoming_data_mixed`        | −13.6% / −14.8%            |
+    | `handle_incoming_data_combining`    | −5.4% / −8.0%              |
+    | `handle_sgr_indexed`                | −10.4% / −13.6%            |
+    | `seq_200_burst`                     | −14.4% / −14.3%            |
+    | `flood_pipeline/seq_batch64`        | −10.8% / −19.9%            |
+    | `flood_pipeline/seq_batch1`         | −12.2% / −19.3%            |
+    | `bench_parse_plain_text`            | flat                       |
+    | `bench_lf_eviction_at_capacity`     | −30% to −48%               |
+    | `bench_lf_eviction_scaling`         | −28% to −39%               |
+    | `bench_lf_eviction_long_run`        | −37.5% / −38.9%            |
+    | `buffer_insert_large_line`          | −41.9% / −45.6%            |
+    | `buffer_insert_chunks`              | −35% to −46%               |
+    | `buffer_insert_chunks` (CJK; emoji) | −5.6% / −7.1%; −15% / −16% |
+
+  - No row regressed. The logs are in `/tmp/opencode/quiet-slot-2/` (`G163*`).
+
+### 163.6b — Reuse the evicted row's cell vector (P2)
+
+- **Scope:**
+  - `freminal-buffer/src/row.rs`, for an accessor that takes a live row's cell vector;
+  - `freminal-buffer/src/buffer/row_store.rs`, for the spare, its handling and its tests;
+  - `freminal-buffer/src/buffer/lines.rs`, for the new-row sites in `handle_lf`;
+  - and the buffer's `heap_bytes` accounting, wherever it lives (named in the report).
+- **What:**
+  - **The spare.** `RowStore` holds one spare `Vec<Cell>`: empty, with its capacity kept.
+  - **Filling it.** `evict_front` moves an evicted row's cell vector into the spare when
+    all of these hold:
+    - the row is `Live` and not `evicted_to_block`;
+    - its capacity is larger than the spare's;
+    - its capacity is at most `MAX_SPARE_CELL_CAPACITY` = **512 cells** (32 KiB), a named
+      constant.
+
+    The vector is cleared before it is kept.
+  - **Using it.** The row-creating sites in `handle_lf` take the spare through
+    `Row::from_cells`. These are the full-screen fast path and the "outside DECSTBM, above
+    the last row" path. Every other row-creating site is unchanged.
+  - **Keeping it consistent.**
+    - `Default`, `FromIterator`, `from_rows_at`, `replace_all`, `take_rows` and `Clone`
+      leave the spare empty or carry it correctly.
+    - The spare is never visible as a row.
+    - Its capacity is counted in `heap_bytes`.
+  - **Must not change:**
+    - `RowNumber`s, row epochs, cache entries and block references;
+    - how compressed or `Compact` rows are evicted;
+    - any reader's behaviour.
+- **Tests:**
+  - At capacity, the spare is reused: the new row's capacity comes from the evicted row,
+    and the spare is empty afterwards.
+  - A `Compact`, or block-evicted, front row leaves the spare as it was.
+  - A row above the cap is not kept.
+  - The spare is never observable through `Deref`, `len` or iteration.
+  - `heap_bytes` includes the spare.
+  - The existing eviction, anchor and reflow tests stay green.
+- **Gate rows:**
+  - **Target:** `flood_pipeline/*`, `seq_200_burst` and `bench_lf_eviction_at_capacity`.
+  - **No regression:** the 163.6a list, plus `bench_lf_eviction_scaling`,
+    `bench_lf_eviction_long_run`, `reflow_full_depth` and the memory bench
+    `buffer_memory_bench`. The memory figure may grow by at most one spare per buffer.
+- **Expected:** about −10% instructions per line on top of 163.6a.
+- **Done (`5c79b6f2`). The gate passed** in quiet slot 3.
+  - **Settings:** AC, power-saver, 2.0 GHz cap.
+  - **Base:** `604a564c`.
+  - **Runs:** two interleaved passes. The logs are in `/tmp/opencode/quiet-slot-3/`.
+  - **Target rows:**
+    - `bench_lf_eviction_at_capacity` plain: 279 → 202 µs (−27.6% / −24.8%);
+    - its compressed, prompts and image rows: −19.4% to −27.9%;
+    - `bench_lf_eviction_scaling` 1k, 10k and 50k: −18% to −30%;
+    - `bench_lf_eviction_long_run`: −4.0% / −4.5%.
+  - **Rows that rose in one pass, and did not reproduce in the other:**
+    - `flood_pipeline/seq_batch64`: +12.5% / −5.4%, with a noisy 17–21 ms spread;
+    - `flood_pipeline/seq_batch1`: +3.6% / +2.0%, within the gate;
+    - `seq_200_burst`: +1.2% / +10.9%;
+    - `parser_push_cjk`: +2.1% / +7.8%.
+  - The other parse, handle and insert rows were flat.
+
+### 163.6c — Keep the parser `Data` buffer's capacity, capped (P4)
+
+**Dropped (the re-gate failed; R8).** No code was committed.
+
+- **Gate 4** (base `24bebfe4`): ASCII `parser_push` −16.0% / −17.2%, but `parser_push_cjk`
+  +21.5% / +22.9%, `combining` +13.6% / +13.5% and `emoji_zwj_flags` +34.1% / +26.6%.
+- **163.C4** traced this to a code-layout effect: `push_data_if_non_empty` falls out of line,
+  and non-ASCII bytes then mispredict their branches. It proposed `#[inline]`.
+- **Re-gate with `#[inline]`** (quiet slot 5, on battery, base `7e002f7c`, logs in
+  `/tmp/opencode/quiet-slot-5/`):
+  - ASCII −18.3% / −17.1%;
+  - CJK +29.0% / +26.9%, combining +16.0% / +15.8%, `emoji_zwj_flags` +31.4% / +33.9%;
+  - `handle_incoming_data_emoji_zwj_flags` +6.8% / +7.2% on the full path;
+  - `flood_pipeline/seq_batch1` −4.7% / −5.1%, `seq_batch64` −2.0% / −0.3%.
+- **Why it was dropped:** a gain of about 4% on the flood rows does not justify losing
+  15–34% on non-ASCII parsing. The result also depends on code layout, which is fragile.
+  `ansi.rs` was reverted to HEAD.
+
+- **Scope:** `freminal-terminal-emulator/src/ansi.rs`, `push_data_if_non_empty` and its
+  tests.
+- **What:**
+  - **The change.** Replace `std::mem::take(data)` with
+    `std::mem::replace(data, Vec::with_capacity(c))`. Here `c` is `data.capacity()` capped
+    at `MAX_CARRIED_DATA_CAPACITY` = **256 bytes**, a named constant.
+  - **The cap's reason**, stated in the comment: without it, one long `Data` run would make
+    every later line allocate that much.
+  - The emitted `TerminalOutput::Data` is byte-for-byte unchanged.
+- **Tests:**
+  - After a short `Data` is emitted, the parser's buffer keeps a capacity of at least the
+    run length, up to the cap.
+  - After a run longer than the cap, the carried capacity is exactly the cap.
+  - The output sequences are unchanged across chunk splits (the existing parser tests).
+- **Gate rows:**
+  - **Target:** `flood_pipeline/*` and `bench_parse_plain_text/*`.
+  - **No regression:** `bench_parse_*`, `bench_handle_incoming_data/*` and
+    `bench_parse_kitty_apc_chunks`.
+- **Expected:** about −3.7% instructions per line.
+- **Not taken (R8):** carrying the capacity across reads as well. `push_to_limit` resets
+  the buffer at each read boundary, which costs one allocation per 4 KiB read, about one
+  per 500 lines.
+
+### 163.6d — Eviction compaction: box the cache entry, then divisor 1 (two gated diffs)
+
+**Maintainer ruling (2026-12-11):** do both, subject to measurement. This waits for the
+orchestrator's go after 163.6c.
+
+- **Scope:**
+  - `freminal-buffer/src/buffer/row_store.rs`;
+  - `freminal-buffer/src/buffer/flatten.rs`, and every reader and writer of `RowStore`'s
+    cache table (`cache`, `cache_mut`, `split_mut` users, named in the report);
+  - `Buffer::heap_bytes` in `freminal-buffer/src/buffer/mod.rs`.
+- **Two separate diffs, in this order. Each is gated, then committed, on its own.**
+  1. **163.6d-1, box the cache entry.**
+     - The cache table holds `Option<Box<RowCacheEntry>>`: 8 bytes instead of 144.
+     - Readers and writers deref through the box, and no behaviour changes.
+     - `heap_bytes` counts each boxed entry's allocation where it counts the entry today.
+  2. **163.6d-2, `COMPACT_LIVE_DIVISOR` from 2 to 1.** Update the constant's doc comment,
+     including the memory bound.
+- **The point to check first, for 163.6d-1:** whether boxing adds a heap allocation on the
+  per-line path.
+  - It should not: a cache entry is built only when a visible row is flattened, not per
+    line feed.
+  - But the window profile shows cache entries being freed at eviction (7.0%). A box adds
+    one allocation per flattened row, which in a flood is about one per snapshot per
+    visible row.
+  - **Count the allocations per line on `flood_pipeline/seq_batch1` before and after.** If
+    boxing adds allocations that cancel 163.6b's gain, stop and report before committing.
+- **Tests:**
+  - **163.6d-1:** the existing flatten, cache-invalidation and eviction tests stay green.
+    Add a size assertion: an `Option<Box<RowCacheEntry>>` slot is one word.
+  - **163.6d-2:** a compaction-threshold test at the new divisor, at its boundary.
+  - **Both:** `heap_bytes` tests updated for the new accounting.
+- **Gate:** each diff gets its own run in a quiet slot, as an interleaved base/head pair,
+  reporting **cycles**, not only instructions.
+  - **Rows:** `flood_pipeline/seq_batch64`, `flood_pipeline/seq_batch1`, every
+    `bench_lf_eviction_*` row, and `bench_handle_incoming_data/*`.
+  - **Pass:** the eviction or flood rows improve, and nothing regresses by more than 5%.
+- **Worst-case dead-slot memory, per pane, at the default 10,000-row scrollback.** Record
+  it in the plan, and keep `heap_bytes` consistent with it.
+
+  | Layout                     | Slot bytes (`Row` + cache + block) | Dead-slot bound | Worst case |
+  | -------------------------- | ---------------------------------- | --------------- | ---------- |
+  | Today (unboxed, divisor 2) | 128 + 144 + 12 = 284               | 0.5 × live      | ≈ 1.42 MB  |
+  | Boxed, divisor 2           | 128 + 8 + 12 = 148                 | 0.5 × live      | ≈ 0.74 MB  |
+  | Boxed, divisor 1           | 148                                | 1 × live        | ≈ 1.48 MB  |
+
+  - **Correction for the maintainer:** the ruling's figure of "≈ 80 KB boxed even at
+    divisor 1" counts only the cache column (8 bytes × 10k).
+  - A dead slot also keeps a 128-byte placeholder `Row` and a 12-byte block reference.
+  - So with both changes the worst case stays about where it is today (1.48 MB against
+    1.42 MB), not 80 KB.
+  - Shrinking the placeholder `Row` is the `Row`-shrink option that 163.4b rejected under
+    R8.
+  - **Accepted (2026-12-11):** the orchestrator accepted the correction, and the
+    maintainer's "do both" stands. Memory ends about where it is today, and the copying
+    drops.
+  - **Order:** 163.6d starts only after 163.6c is committed, so the worktree holds one
+    gated diff at a time.
+- **Unchanged by boxing:** the live table. Boxing moves 136 bytes per live row with a
+  `Some` entry out of the table onto the heap. Rows with `None`, the usual case in
+  scrollback, save the full 136 bytes.
+- **Expected gain:** at most about 4–8% of the loop, from the profile shares. Instruction
+  counts cannot show it, because the copy is `rep movsb`.
+- **163.6d-1 done (`b15796a1`). The gate passed** in quiet slot 6.
+  - **Settings:** AC, power-saver, 2.0 GHz cap.
+  - **Base:** `a6a372d2`. The logs are in `/tmp/opencode/quiet-slot-6/` (`G163d1*`).
+  - **Allocations:** boxing adds about 31 per snapshot, one per rebuilt visible row. That is
+    +0.055 per line on `seq_batch1` (1.308 → 1.363), small next to the roughly one per
+    line that 163.6b removed.
+  - **Results:**
+    - `flood_pipeline/seq_batch64`: 15.86 → 13.89 ms (−12.0% / −9.8%);
+    - `flood_pipeline/seq_batch1`: −10.0% / −8.9%;
+    - `seq_200_burst`: −10.0% / −14.8%;
+    - `bench_lf_eviction_at_capacity` (plain, compressed, prompts): −6% to −10%;
+    - `bench_lf_eviction_scaling` (10k, 50k): −6% to −9%;
+    - `snapshot_10k_scrollback_dirty`: −10.7% / −14.2%;
+    - `buffer_insert`: flat.
+  - **No row regressed by more than 5% in both passes.** The rows that rose in one pass
+    only:
+    - `build_snapshot` `dirty_cjk`: +6.8% / +0.3%;
+    - `partial_dirty`: +1.6% / +6.3%;
+    - `dirty_combining`: +5.6% / +4.2%.
+
+- **163.6d-2 dropped: no measurable gain, and the memory bound goes up.**
+  - **Gate:** quiet slot 7, AC, power-saver. Base `bee4facb`; logs in
+    `/tmp/opencode/quiet-slot-7/` (`G163d2*`).
+  - **No row regressed in both passes, but nothing improved either:**
+    - `flood_pipeline/seq_batch64` −1.4% / +3.6%, and `seq_batch1` −0.7% / +4.3%;
+    - the LF-eviction rows were within ±5%, and `buffer_insert` within ±1.3%;
+    - `snapshot_10k_scrollback_dirty` was slower in both passes (+3.4% / +14.1%).
+  - **Memory:** the dead-slot bound would double, from 0.74 to 1.48 MB.
+  - Per "subject to measurement" and R8, `row_store.rs` was reverted to HEAD, and the
+    divisor stays at 2.
+
+### 163.6e — R8 assessment of the two window-profile candidates (2026-12-12)
+
+**Re-profile after 163.6d-1.**
+
+- **Build:** a frame-pointer `profiling` build of commit `b15796a1`, from a scratch copy that
+  has since been deleted.
+- **Recording:** `perf record --user-callchains --call-graph fp` on both flood ids, sampled
+  on `instructions:u` and on `cycles:u`, keeping only the timed loop.
+- **Machine:** other lanes were building, so the cycle shares are indicative only.
+
+| Share of the timed loop         | `seq_batch1` instr | `seq_batch1` cycles | `seq_batch64` instr | `seq_batch64` cycles |
+| ------------------------------- | ------------------ | ------------------- | ------------------- | -------------------- |
+| Handler and buffer              | 36.8%              | 41.2%               | 39.4%               | 41.8%                |
+| Parser                          | 33.5%              | 22.2%               | 36.4%               | 24.0%                |
+| Eviction                        | 11.7%              | 20.8%               | 11.0%               | 24.0%                |
+| Dispatch                        | 13.3%              | 9.6%                | 13.1%               | 10.0%                |
+| Snapshot                        | 4.6%               | 6.0%                | 0.1%                | 0.1%                 |
+| Cache-entry drop under eviction | 1.3%               | 3.5%                | 0.8%                | 2.0%                 |
+| `Vec<TerminalOutput>` re-growth | 0.9%               | 3.1%                | 0.6%                | 1.8%                 |
+
+The window figures (163.4, before any 163.6 fix) were 7.0% and 6.3%. The bench
+under-weights both: it builds 31 cache entries per 4 KiB chunk, and the window's drains are
+smaller.
+
+**Candidate 1: freeing flatten-cache entries at eviction.**
+
+- **The cost cannot be removed outright, only moved.**
+  - Each visible row that is flattened while it is on screen carries its entry into
+    scrollback, and the entry is freed when the row is evicted.
+  - Dropping entries earlier, as rows scroll off, frees the same memory at another time.
+- **The real fix would recycle the evicted entries.**
+  - That means a pool of entries, with their `chars`, `tags` and `bytes` capacities,
+    handed back to `flatten_row`.
+  - `flatten_row` would have to fill an existing entry, which changes its API, and the
+    pool needs a cap and accounting.
+- **Estimate:** about 60–100 lines across `flatten.rs` and `row_store.rs`, with one new
+  invariant (a bounded pool of cleared entries).
+- **Gain:** 2.0–3.5% of bench cycles. The window could gain up to its 7% share, but that was
+  measured before boxing and is unconfirmed since.
+- **R8 verdict: not now.**
+  - The complexity is moderate and the confirmed gain is small.
+  - Re-check its share in 163.7's window profile, and propose a contract only if it is still
+    at least 5% there.
+
+**Candidate 2: `Vec<TerminalOutput>` re-growth on every read.**
+
+- **The cause:** `FreminalAnsiParser::push` starts each read with `Vec::new()` (`ansi.rs`,
+  in `push_to_limit`). For a 4 KiB `seq` read it grows to about 1,700 outputs, about ten
+  doublings, each with a realloc and a `memmove`.
+- **The simple fix:**
+  - The parser gains `push_into(&mut self, incoming, out: &mut Vec<TerminalOutput>)`, and
+    `push` becomes a wrapper around it.
+  - `TerminalState::handle_incoming_data` keeps one output vector, clears it after
+    dispatch (which keeps its capacity), and shrinks it back if it exceeds a named cap,
+    so one huge burst cannot pin memory.
+  - The tmux passthrough path is unchanged.
+- **Estimate:** about 20–30 lines in `ansi.rs` and `state/internal.rs`, plus tests. The
+  only new invariant is the capacity cap.
+- **Gain:** 1.8–3.1% of bench cycles, and up to the window's 6.3%.
+- **R8 verdict: worth a gated subtask, 163.6f,** if the orchestrator agrees. It is simple,
+  local and easy to measure.
+- **Risk:** low. The outputs are already consumed and dropped within the same call.
+- **Watch for:** the code-layout sensitivity seen in 163.C4. The gate must include the
+  non-ASCII `bench_parse_plain_text` rows.
+
+**Ruling (2026-12-12): neither candidate is taken now (R8).**
+
+- Both are under 5% in the bench.
+- The output-vector change would sit in `ansi.rs`, next to the code-layout sensitivity that
+  sank 163.6c (163.C4).
+- Both are treated the same way: 163.7's window profile re-checks their shares, and a fix is
+  proposed only if one is still at least 5% there.
+- There is no 163.6f.
+
 ### 163.7 — Final matched comparison (quiet slot, needs go-ahead)
 
 - **Scope:** no source change.
@@ -1630,6 +2511,127 @@ They are confirmed or dropped by 163.4.
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `163.CN` entry.
+
+#### Review findings (2026-12-12)
+
+The `reviewer` pass covered `fe81b640..d25c0e09`, 27 commits. Nothing was blocking: the
+review found no correctness bug in the buffer changes and none in the runner logic. The
+reviewer's own runs of clippy, the 6,331 buffer and emulator tests and the 609 runner tests
+all passed.
+
+| ID  | Severity   | Finding                                                                               | Disposition                                 |
+| --- | ---------- | ------------------------------------------------------------------------------------- | ------------------------------------------- |
+| R1  | should-fix | `summarize.py` infers the set, so a default run that lost a terminal no longer errors | Fixed: `--terminals`, passed by the runner  |
+| R2  | should-fix | `bench_flood_pipeline` is missing from the `freminal-bench-table` catalog             | Fixed                                       |
+| R3  | should-fix | The gate rule was applied as "regressed in both passes" but not written down          | Fixed: rule amended in "Common to 163.6a–c" |
+| R4  | nit        | Reusing the existing `Box` on re-flatten saves about 31 allocations per snapshot      | Scheduled: 163.C5 (gated)                   |
+| R5  | nit        | The bench comment says 64 chunks per drain; a real drain is up to 65                  | Fixed: comment and 163.2 text               |
+| R6  | nit        | The bench comment says "numbers keep changing"; the ring repeats every 1 MiB          | Fixed                                       |
+| R7  | nit        | Clauses of the spare-constructor test cannot fail                                     | Fixed: run on a store with a spare          |
+| R8  | nit        | The flatten test comment says the slot moves on every line feed                       | Fixed                                       |
+| R9  | nit        | `$(parity_now_seconds)` forks once per page-scroll batch                              | Fixed: `printf -v` seam                     |
+| R10 | nit        | `key_latency.py` column misaligns for `freminal-base`                                 | Fixed: the column widens                    |
+
+**Review fixes:**
+
+- `3b47881a`, the runner (R1, R9, R10);
+- `07af303e`, the bench and buffer comments and the strengthened test (R5–R8);
+- `5c55920d`, the bench catalog (R2);
+- this docs commit, the R3 rule and the 163.2 text (R5).
+
+The runner suite now has 615 tests, all passing.
+
+### Cleanup entries
+
+- **163.C1 — Flaky page-scroll runner test.**
+  - **Surface:** `test_series.py`,
+    `PageScrollWorkloadTests.test_keys_go_in_batches_with_shift_held_across_each_batch`.
+  - **Impact:** it fails about once in ten runs of the runner suite under load, typing one
+    batch too few. It existed before Task 163, and it makes the runner's test command
+    unreliable.
+  - **Cause:** the test's `wtype` stub advances bash's `SECONDS` by one per batch, but
+    `SECONDS` also advances in real time. A real second boundary inside the loop ends it
+    one batch early.
+  - **Approach:** give `parity_page_scroll_loop` a clock seam that the test can replace
+    entirely, rather than adding to `SECONDS`.
+  - **Scope:** `workloads.sh` and `test_series.py`.
+  - **Verification:** the runner suite, run repeatedly in parallel under load.
+  - **Schedule:** Task 163, before 163.3.
+  - **Done (`208f6576`):** the loop's clock now goes through `parity_now_seconds`. A
+    deterministic regression test was added, and 20 suite runs under 5-way parallel load
+    all passed.
+- **163.C2 — `capture-steady.sh` and `PARITY_TERMINALS`.**
+  - **Surface:** `capture-steady.sh` runs `run-matrix.sh steady` and expects its paired
+    summary.
+  - **Impact:** with `PARITY_TERMINALS` exported, the summary is missing.
+  - **Approach:** make `capture-steady.sh` reject (or unset) a subset, and test it.
+  - **Schedule:** Task 163, before 163.3.
+  - **Done (`6478ad9e`):** the full steady capture now refuses a set `PARITY_TERMINALS`
+    with status 2, and the other modes ignore it or pass it through.
+- **163.C3 — Subset runs still check peer binaries.**
+  - **Surface:** a subset run still checksums the peer binaries in `record_metadata`, and
+    may still require them.
+  - **Impact:** a freminal-only run needs WezTerm and Ghostty installed.
+  - **Approach:** limit the peer metadata and preflight checks to the effective terminal
+    set, and test it.
+  - **Schedule:** Task 163, before 163.3.
+  - **Done (`45ef6bda`):** the preflight checks and `environment.txt` now cover only the
+    selected peers. Unselected peers are recorded as `not-selected`.
+- **163.C4 — The 163.6c gate regressed the non-ASCII parser rows.**
+  - **Surface:** `bench_parse_plain_text`, gate 4. `parser_push_cjk` +21.5% / +22.9%,
+    `combining` +13.6% / +13.5% and `emoji_zwj_flags` +34.1% / +26.6%, while ASCII
+    improved by 16–17%. The full handle path stayed within ±4.2%, and the flood rows were
+    unchanged.
+  - **Cause, found in a scratch probe:**
+    - **The probe:** a scratch example ran `FreminalAnsiParser::push` over each 4 KiB
+      corpus 20,000 times, under `perf stat`, base `24bebfe4` against head.
+    - **Instructions fell for every corpus,** by 11–15% per push. So the parser is not
+      doing more work: no extra allocations and no extra regrowth. The emitted `Data`
+      capacities are equal for CJK and slightly larger for combining and emoji.
+    - **Branch mispredictions are what rose.** Per push, CJK went from 158 to 1,373,
+      emoji from 288 to 1,955 and combining from 358 to 1,271, while ASCII fell from 335
+      to 96. `perf record -e branch-misses` puts them in `push_to_limit` and
+      `ansi_parser_inner_empty`, the per-byte loop, not in the allocator.
+    - **Why:** the larger body of `push_data_if_non_empty` (the `with_capacity` and `min`)
+      pushed it past the inliner's threshold. It became an out-of-line function, which
+      changed the hot loop's code layout, and the branches taken on non-ASCII bytes now
+      mispredict.
+    - This is a code-generation effect, not an allocation effect.
+  - **Fix measured in the probe: `#[inline]` on `push_data_if_non_empty`** (one line).
+    Cycles per push against base, with the machine loaded (load average about 26), so read
+    them as indicative:
+
+    | Corpus    | Base | Head as gated | `#[inline]` |
+    | --------- | ---- | ------------- | ----------- |
+    | ASCII     | 110k | 90k           | 90k (−18%)  |
+    | CJK       | 104k | 138k          | 94k (−10%)  |
+    | Combining | 115k | 128k          | 101k (−12%) |
+    | Emoji     | 112k | 156k          | 105k (−6%)  |
+
+    Branch misses with `#[inline]` are back near base (339, 451 and 327 per push).
+    Instructions stay 11–13% lower than base.
+  - **Another variant tested:** keeping the cold part out of line (`#[inline(never)]`)
+    left the mispredictions in place, so inlining is the fix.
+  - **Risk:** the result depends on the inliner. The gate's ASCII and non-ASCII
+    `bench_parse_plain_text` rows are the guard against it drifting back.
+  - **Recommendation (a):** add `#[inline]` to 163.6c, then re-run 163.6c's gate. R8:
+    one line, no new invariant, and the ASCII gain is kept.
+  - **Scope:** `freminal-terminal-emulator/src/ansi.rs`.
+  - **Schedule:** Task 163, as part of 163.6c before its commit, on the orchestrator's go.
+  - **Outcome:** `#[inline]` did not fix the non-ASCII rows in the real gate, and 163.6c was
+    dropped (see 163.6c).
+- **163.C5 — Reuse the boxed cache entry on re-flatten (review R4).**
+  - **Surface:** `freminal-buffer/src/buffer/flatten.rs`, in
+    `refresh_row_cache_and_refine_wrapped_urls`. Every rebuild stores
+    `Some(Box::new(entry))`, even when the slot already holds a box.
+  - **Impact:** about 31 extra allocations per snapshot in a flood, one per rebuilt visible
+    row (163.6d-1 measured +0.055 per line).
+  - **Approach:** write the new entry into the existing box when the slot holds one,
+    otherwise box it. That is three lines with no new invariant.
+  - **Verification:** the flatten and cache tests, plus an allocation-count check.
+  - **Gate:** a quiet slot, cycles on `flood_pipeline/*` and `snapshot_*`. It is taken only
+    if the gate shows a gain (R8).
+  - **Schedule:** Task 163, after the review fixes and before 163.7, as one gated diff.
 
 ---
 

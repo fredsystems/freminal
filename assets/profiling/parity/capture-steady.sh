@@ -49,6 +49,15 @@
 #                        `none` records the GPU metric as unavailable)
 #   PARITY_EXPECTED_RENDERER  renderer substring (default: any-hardware)
 #   PARITY_ALLOW_GPU_UNAVAILABLE  see run-matrix.sh
+#   PARITY_TERMINALS     NOT accepted by the steady capture: its report is defined
+#                        as the default three-terminal comparison (freminal,
+#                        wezterm, ghostty), so a set value (even an empty one) is
+#                        refused with exit status 2 before anything runs.
+#                        --prepare-only passes it to `run-matrix.sh preflight`,
+#                        which skips the peers it does not name and rejects a bad
+#                        value; --frame-times (Freminal only) leaves it unread;
+#                        --live-reading never calls the runner. Use
+#                        run-matrix.sh directly for a subset run.
 #   PARITY_STEADY_DURATION / PARITY_STEADY_REPEATS  shorten the run
 #   PARITY_FRAMETIMES_DURATION / _WARMUP / _REPEATS / _WORKLOADS  shape the
 #                        --frame-times run (defaults: 90 s, 5 s, 1, five workloads)
@@ -199,6 +208,23 @@ parse_args() {
 			exit 2
 		}
 	fi
+}
+
+# The steady capture's report is defined as the default three-terminal comparison,
+# so a set PARITY_TERMINALS would spend a whole matrix measuring a different set
+# than the report describes. Refuse it before any preflight, build, prompt or
+# window. The other modes never run a multi-terminal command, so the variable
+# cannot change what they measure: --prepare-only opens no window and only passes
+# it on to `run-matrix.sh preflight` (which skips the peers it does not name and
+# rejects a bad value), --frame-times runs under PARITY_SCOPE=freminal-only, which
+# leaves it unread, and --live-reading never calls the runner.
+reject_terminal_subset() {
+	[[ ${MODE} == full && ${PASS} == steady && -v PARITY_TERMINALS ]] || return 0
+	printf '%s\n' \
+		"capture-steady.sh: PARITY_TERMINALS is set (${PARITY_TERMINALS@Q}), but the steady capture" \
+		'reports the default three-terminal comparison (freminal, wezterm, ghostty).' \
+		'Unset PARITY_TERMINALS, or run run-matrix.sh steady directly for another set.' >&2
+	exit 2
 }
 
 log() {
@@ -1306,6 +1332,7 @@ ensure_frame_times_summary() {
 
 main() {
 	parse_args "$@"
+	reject_terminal_subset
 	ROOT=$(git -C "${SCRIPT_DIR}" rev-parse --show-toplevel)
 	cd "${ROOT}"
 	HOST=$(uname -n)

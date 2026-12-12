@@ -267,6 +267,37 @@ class IntervalLabelTests(unittest.TestCase):
 
 
 class ValidationTests(unittest.TestCase):
+    DEFAULT_SET = frozenset(("freminal", "wezterm", "ghostty"))
+
+    def test_a_capture_that_lost_a_whole_terminal_is_rejected_when_the_set_is_named(
+        self,
+    ) -> None:
+        samples = [
+            s
+            for s in series("w", [9.0] * 3, [8.0] * 3, [1.0] * 3)
+            if s.terminal != "ghostty"
+        ]
+        with self.assertRaisesRegex(
+            ValueError, r"missing terminals: \['ghostty'\]; unexpected: \[\]"
+        ):
+            summarize.summarize(samples, 3, self.DEFAULT_SET)
+        # Without the expected set the smaller set is accepted, as it always was.
+        self.assertTrue(summarize.summarize(samples, 3))
+
+    def test_a_terminal_outside_the_named_set_is_rejected(self) -> None:
+        samples = series("w", [9.0] * 3, [8.0] * 3, [1.0] * 3)
+        with self.assertRaisesRegex(
+            ValueError, r"missing terminals: \[\]; unexpected: \['ghostty'\]"
+        ):
+            summarize.summarize(samples, 3, frozenset(("freminal", "wezterm")))
+
+    def test_the_named_set_that_matches_the_samples_is_accepted(self) -> None:
+        samples = series("w", [9.0] * 3, [8.0] * 3, [1.0] * 3)
+        self.assertEqual(
+            summarize.summarize(samples, 3, self.DEFAULT_SET),
+            summarize.summarize(samples, 3),
+        )
+
     def test_wrong_repeat_count_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "freminal has 3 repeats, expected 7"):
             summarize.summarize(series("w", [1.0] * 3, [1.0] * 3, [1.0] * 3), 7)
@@ -309,12 +340,14 @@ class ValidationTests(unittest.TestCase):
             summarize.summarize(samples, expected_repeats=3)
 
     def test_missing_terminal_is_rejected(self) -> None:
-        samples = [
+        # The set summarised is the set the samples contain, so a terminal can
+        # only be missing from a workload while another workload carries it.
+        samples = series("a", [1.0] * 3, [1.0] * 3, [1.0] * 3) + [
             s
-            for s in series("w", [1.0] * 3, [1.0] * 3, [1.0] * 3)
+            for s in series("b", [1.0] * 3, [1.0] * 3, [1.0] * 3)
             if s.terminal != "ghostty"
         ]
-        with self.assertRaisesRegex(ValueError, "missing terminals"):
+        with self.assertRaisesRegex(ValueError, r"^b: missing terminals: \[.ghostty.\]"):
             summarize.summarize(samples, 3)
 
     def test_duplicate_sample_is_rejected(self) -> None:
@@ -702,6 +735,23 @@ class MainOutputTests(unittest.TestCase):
                 summarize.main()
         return out.getvalue()
 
+    def test_the_terminals_flag_is_checked_against_the_samples_csv(self) -> None:
+        arguments = ["summarize.py", "--expected-repeats", "1"]
+        with tempfile.TemporaryDirectory() as directory:
+            samples = write_csv(directory, "s.csv", CAPTURE_HEADER, self.ROWS[:2])
+            for terminals, outcome in (
+                ("freminal wezterm", None),
+                ("freminal wezterm ghostty", "missing terminals: \\['ghostty'\\]"),
+            ):
+                with self.subTest(terminals=terminals):
+                    argv = arguments + ["--terminals", terminals, str(samples)]
+                    with mock.patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()):
+                        if outcome is None:
+                            summarize.main()
+                        else:
+                            with self.assertRaisesRegex(ValueError, outcome):
+                                summarize.main()
+
     DELTA_LINE = (
         "w: peer=wezterm n=1 delta=10.000000 ms/s range=[10.000000,10.000000] "
         "material=True (screen only: confirm before claiming)\n"
@@ -720,6 +770,344 @@ class MainOutputTests(unittest.TestCase):
         self.assertTrue(table[4].startswith("w         ghostty"))
         # ghostty has no frame-pass row in this fixture: n/a, not zero.
         self.assertTrue(table[4].rstrip().endswith("n/a"))
+
+
+def golden_rows() -> tuple[list[str], list[str]]:
+    """A deterministic three-terminal capture and its frame pass, five repeats.
+
+    The deltas vary from repeat to repeat so the bootstrap interval is a real
+    interval, and ghostty is the slower peer in both workloads.
+    """
+    base = {"freminal": 600, "wezterm": 300, "ghostty": 450}
+    capture: list[str] = []
+    frames: list[str] = []
+    for index, workload in enumerate(("btop", "idle-steady")):
+        for terminal, cost in base.items():
+            for repeat in range(1, 6):
+                task_clock = (
+                    cost * (index + 1)
+                    + repeat * 7
+                    + (11 if terminal == "wezterm" and repeat % 2 else 0)
+                    + (repeat * repeat % 4) * 3 * (terminal == "freminal")
+                    + (repeat % 3) * (terminal == "ghostty")
+                )
+                capture.append(
+                    f"{repeat},{workload},{terminal},30.0,{task_clock},"
+                    f"{task_clock * 3 // 4},{task_clock // 4},1,2,3,{task_clock // 2},"
+                    ",31,124,available,0"
+                )
+            count = cost // 10 * (index + 1)
+            frames.append(
+                f"{workload},{terminal},30.0,{count + 10},{count},{count},{count + 10}"
+            )
+    return capture, frames
+
+
+# The output of summarize.py for golden_rows(), captured from the program as it
+# was before a second Freminal build could be summarised. The default set's report
+# must not change by a byte.
+GOLDEN_DELTAS = (
+    "btop: peer=ghostty n=5 delta=5.033333 ms/s ci95=[4.933333,5.100000] material=True\n"
+    "idle-steady: peer=ghostty n=5 delta=10.033333 ms/s ci95=[9.933333,10.100000] "
+    "material=True\n"
+)
+GOLDEN_TABLE = (
+    "steady table: medians across repeats, per wall-second\n"
+    "workload     terminal       grid   cells     cpu_ms/s    cpu/kcell    user_ms/s  system_ms/s    wakeups/s     frames/s    commits/s\n"
+    "btop         freminal     31x124    3844       20.800        5.411       15.600        5.200       10.400        2.000        2.333\n"
+    "btop         wezterm      31x124    3844       10.933        2.844        8.200        2.733        5.467        1.000        1.333\n"
+    "btop         ghostty      31x124    3844       15.700        4.084       11.767        3.900        7.833        1.500        1.833\n"
+    "idle-steady  freminal     31x124    3844       40.800       10.614       30.600       10.200       20.400        4.000        4.333\n"
+    "idle-steady  wezterm      31x124    3844       20.933        5.446       15.700        5.233       10.467        2.000        2.333\n"
+    "idle-steady  ghostty      31x124    3844       30.700        7.986       23.000        7.667       15.333        3.000        3.333\n"
+)
+
+
+def run_cli(rows: list[str], frames_rows: list[str] | None, repeats: int) -> str:
+    """The text `summarize.py` prints for a samples CSV (and a frames CSV)."""
+    with tempfile.TemporaryDirectory() as directory:
+        samples = write_csv(directory, "s.csv", CAPTURE_HEADER, rows)
+        arguments = ["summarize.py", "--expected-repeats", str(repeats), str(samples)]
+        if frames_rows is not None:
+            frames = write_csv(directory, "f.csv", FRAMES_HEADER, frames_rows)
+            arguments += ["--frames", str(frames)]
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", arguments), redirect_stdout(out):
+            summarize.main()
+    return out.getvalue()
+
+
+class DefaultSetGoldenTests(unittest.TestCase):
+    def test_the_plain_summary_is_unchanged_byte_for_byte(self) -> None:
+        capture, _ = golden_rows()
+        self.assertEqual(run_cli(capture, None, 5), GOLDEN_DELTAS)
+
+    def test_the_summary_with_the_medians_table_is_unchanged_byte_for_byte(self) -> None:
+        capture, frames = golden_rows()
+        self.assertEqual(run_cli(capture, frames, 5), GOLDEN_DELTAS + GOLDEN_TABLE)
+
+    def test_the_default_set_gets_no_pair_rows(self) -> None:
+        capture, _ = golden_rows()
+        output = run_cli(capture, None, 5)
+        self.assertNotIn(" vs ", output)
+        self.assertNotIn("paired deltas", output)
+
+
+def series_of(workload: str, values: dict[str, list[float]]) -> list[summarize.Sample]:
+    """Samples for any set of terminals; each list is one terminal's repeats."""
+    return [
+        sample(repeat, workload, terminal, value)
+        for terminal, rates in values.items()
+        for repeat, value in enumerate(rates, start=1)
+    ]
+
+
+# Three repeats. Paired deltas (first minus second):
+#   freminal - freminal-base = [2, 0, 3]   median 2
+#   freminal - wezterm       = [5, 0, 1]   median 1
+#   freminal - ghostty       = [11, 9, 8]  median 9
+#   freminal-base - wezterm  = [3, 0, -2]  median 0
+#   freminal-base - ghostty  = [9, 9, 5]   median 9
+FOUR = {
+    "freminal": [12.0, 10.0, 9.0],
+    "freminal-base": [10.0, 10.0, 6.0],
+    "wezterm": [7.0, 10.0, 8.0],
+    "ghostty": [1.0, 1.0, 1.0],
+}
+
+
+def pair_medians(results: list[dict[str, object]]) -> dict[tuple[str, str], float]:
+    return {
+        (str(r["subject"]), str(r["reference"])): float(r["median_delta_ms_per_second"])
+        for r in results
+        if "subject" in r
+    }
+
+
+class FourTerminalTests(unittest.TestCase):
+    def test_every_required_pair_is_reported_in_order(self) -> None:
+        results = summarize.summarize(series_of("w", FOUR), expected_repeats=3)
+        pairs = [(r["subject"], r["reference"]) for r in results if "subject" in r]
+        self.assertEqual(
+            pairs,
+            [
+                ("freminal", "freminal-base"),
+                ("freminal", "wezterm"),
+                ("freminal", "ghostty"),
+                ("freminal-base", "wezterm"),
+                ("freminal-base", "ghostty"),
+            ],
+        )
+
+    def test_each_pair_is_the_paired_median_difference(self) -> None:
+        results = summarize.summarize(series_of("w", FOUR), expected_repeats=3)
+        self.assertEqual(
+            pair_medians(results),
+            {
+                ("freminal", "freminal-base"): 2.0,
+                ("freminal", "wezterm"): 1.0,
+                ("freminal", "ghostty"): 9.0,
+                ("freminal-base", "wezterm"): 0.0,
+                ("freminal-base", "ghostty"): 9.0,
+            },
+        )
+
+    def test_the_worst_peer_row_for_freminal_is_kept(self) -> None:
+        results = summarize.summarize(series_of("w", FOUR), expected_repeats=3)
+        (row,) = [r for r in results if "peer" in r]
+        # wezterm's median (8) is the higher of the two peers'; freminal against
+        # it is the existing worst-peer row.
+        self.assertEqual(row["peer"], "wezterm")
+        self.assertAlmostEqual(row["median_delta_ms_per_second"], 1.0)
+
+    def test_pairs_are_reported_per_workload(self) -> None:
+        samples = series_of("a", FOUR) + series_of("b", FOUR)
+        results = summarize.summarize(samples, expected_repeats=3)
+        self.assertEqual(
+            [(r["workload"], r["subject"], r["reference"]) for r in results if "subject" in r][::5],
+            [("a", "freminal", "freminal-base"), ("b", "freminal", "freminal-base")],
+        )
+        self.assertEqual(len(results), 2 * (1 + 5))
+
+    def test_the_report_has_the_worst_peer_rows_then_a_pair_section(self) -> None:
+        lines = summarize.format_report(
+            summarize.summarize(series_of("w", FOUR), expected_repeats=3)
+        )
+        self.assertEqual(
+            lines[:2],
+            [
+                (
+                    "w: peer=wezterm n=3 delta=1.000000 ms/s "
+                    "range=[0.000000,5.000000] material=False"
+                ),
+                summarize.PAIR_SECTION_HEADER,
+            ],
+        )
+        self.assertEqual(
+            lines[2],
+            "w: freminal vs freminal-base n=3 delta=2.000000 ms/s "
+            "range=[0.000000,3.000000] material=False",
+        )
+        self.assertEqual(len(lines), 2 + 5)
+
+    def test_the_pair_gate_is_one_sided_like_the_peer_gate(self) -> None:
+        # freminal is credibly and materially slower than its base on every
+        # repeat, and credibly faster than wezterm, which is not material.
+        samples = series_of(
+            "w",
+            {
+                "freminal": [20.0, 21.0, 22.0],
+                "freminal-base": [10.0, 10.0, 10.0],
+                "wezterm": [30.0, 30.0, 30.0],
+                "ghostty": [30.0, 30.0, 30.0],
+            },
+        )
+        by_pair = {
+            (r["subject"], r["reference"]): r["material"]
+            for r in summarize.summarize(samples, 3)
+            if "subject" in r
+        }
+        self.assertTrue(by_pair[("freminal", "freminal-base")])
+        self.assertFalse(by_pair[("freminal", "wezterm")])
+        self.assertFalse(by_pair[("freminal-base", "wezterm")])
+
+    def test_a_pair_row_flags_a_material_screen_result_like_a_peer_row(self) -> None:
+        samples = series_of(
+            "w",
+            {
+                "freminal": [20.0, 21.0, 22.0],
+                "freminal-base": [10.0, 10.0, 10.0],
+            },
+        )
+        (line,) = summarize.format_report(summarize.summarize(samples, 3))[1:]
+        self.assertIn("freminal vs freminal-base", line)
+        self.assertTrue(line.endswith("material=True (screen only: confirm before claiming)"))
+
+    def test_the_medians_table_widens_its_terminal_column_for_the_base(self) -> None:
+        samples = []
+        for terminal in FOUR:
+            samples += steady_samples("w", terminal, [30.0, 31.0, 32.0])
+        lines = summarize.format_steady_table(summarize.steady_rows(samples, []))
+        self.assertEqual(lines[1].split()[:3], ["workload", "terminal", "grid"])
+        # The terminal column is as wide as the longest name, after the
+        # eight-character workload column and its two spaces of padding.
+        self.assertEqual(
+            [line[10:23] for line in lines[1:]],
+            ["terminal     ", "freminal     ", "freminal-base", "wezterm      ", "ghostty      "],
+        )
+        # The table is still rectangular: the columns line up under the header.
+        self.assertEqual({len(line) for line in lines[1:]}, {len(lines[1])})
+
+
+class TwoTerminalTests(unittest.TestCase):
+    def test_the_two_freminal_builds_give_one_pair(self) -> None:
+        samples = series_of(
+            "w", {"freminal": FOUR["freminal"], "freminal-base": FOUR["freminal-base"]}
+        )
+        results = summarize.summarize(samples, expected_repeats=3)
+        self.assertEqual(pair_medians(results), {("freminal", "freminal-base"): 2.0})
+        self.assertEqual(len(results), 1)
+
+    def test_freminal_and_one_peer_give_one_pair_and_no_peer_row(self) -> None:
+        samples = series_of(
+            "w", {"freminal": FOUR["freminal"], "ghostty": FOUR["ghostty"]}
+        )
+        results = summarize.summarize(samples, expected_repeats=3)
+        self.assertEqual(pair_medians(results), {("freminal", "ghostty"): 9.0})
+        self.assertEqual(len(results), 1)
+
+    def test_the_base_and_a_peer_give_one_pair(self) -> None:
+        samples = series_of(
+            "w", {"freminal-base": FOUR["freminal-base"], "wezterm": FOUR["wezterm"]}
+        )
+        self.assertEqual(
+            pair_medians(summarize.summarize(samples, expected_repeats=3)),
+            {("freminal-base", "wezterm"): 0.0},
+        )
+
+    def test_both_builds_and_one_peer_give_three_pairs(self) -> None:
+        samples = series_of(
+            "w",
+            {name: FOUR[name] for name in ("freminal", "freminal-base", "wezterm")},
+        )
+        results = summarize.summarize(samples, expected_repeats=3)
+        self.assertEqual(
+            sorted(pair_medians(results)),
+            [
+                ("freminal", "freminal-base"),
+                ("freminal", "wezterm"),
+                ("freminal-base", "wezterm"),
+            ],
+        )
+        # Only one peer is present, so there is no worst-peer row.
+        self.assertFalse([r for r in results if "peer" in r])
+
+    def test_the_cli_prints_one_pair_for_two_terminals(self) -> None:
+        rows = [
+            capture_row(r, "w", terminal, rate * 30)
+            for terminal in ("freminal", "freminal-base")
+            for r, rate in enumerate(FOUR[terminal], start=1)
+        ]
+        self.assertEqual(
+            run_cli(rows, None, 3),
+            f"{summarize.PAIR_SECTION_HEADER}\n"
+            "w: freminal vs freminal-base n=3 delta=2.000000 ms/s "
+            "range=[0.000000,3.000000] material=False\n",
+        )
+
+
+class SetValidationTests(unittest.TestCase):
+    def test_every_present_terminal_must_carry_the_same_repeat_ids(self) -> None:
+        samples = [
+            s
+            for s in series_of("w", FOUR)
+            if not (s.terminal == "freminal-base" and s.repeat == 3)
+        ]
+        samples.append(sample(4, "w", "freminal-base", 1.0))
+        with self.assertRaisesRegex(
+            ValueError, "repeat IDs differ: freminal=.1, 2, 3. freminal-base=.1, 2, 4."
+        ):
+            summarize.summarize(samples, expected_repeats=3)
+
+    def test_a_short_base_is_rejected(self) -> None:
+        values = {**FOUR, "freminal-base": FOUR["freminal-base"][:2]}
+        with self.assertRaisesRegex(ValueError, "freminal-base has 2 repeats, expected 3"):
+            summarize.summarize(series_of("w", values), expected_repeats=3)
+
+    def test_the_wrong_repeat_count_is_rejected_for_a_two_terminal_set(self) -> None:
+        samples = series_of(
+            "w", {"freminal": [1.0] * 3, "freminal-base": [1.0] * 3}
+        )
+        with self.assertRaisesRegex(ValueError, "freminal has 3 repeats, expected 5"):
+            summarize.summarize(samples, expected_repeats=5)
+
+    def test_the_base_missing_from_one_workload_is_rejected(self) -> None:
+        samples = series_of("a", FOUR) + [
+            s for s in series_of("b", FOUR) if s.terminal != "freminal-base"
+        ]
+        with self.assertRaisesRegex(
+            ValueError, "^b: missing terminals: .'freminal-base'."
+        ):
+            summarize.summarize(samples, expected_repeats=3)
+
+    def test_a_single_terminal_has_no_summary(self) -> None:
+        with self.assertRaisesRegex(ValueError, "at least two terminals"):
+            summarize.summarize(
+                series_of("w", {"freminal": [1.0] * 3}), expected_repeats=3
+            )
+
+    def test_two_peers_alone_have_no_pair_to_report(self) -> None:
+        samples = series_of("w", {"wezterm": [1.0] * 3, "ghostty": [2.0] * 3})
+        with self.assertRaisesRegex(ValueError, "no Freminal build"):
+            summarize.summarize(samples, expected_repeats=3)
+
+    def test_an_unknown_terminal_is_rejected(self) -> None:
+        samples = series_of("w", {"freminal": [1.0] * 3, "kitty": [1.0] * 3})
+        with self.assertRaisesRegex(ValueError, "unknown terminals: .'kitty'."):
+            summarize.summarize(samples, expected_repeats=3)
+
+    def test_no_samples_summarise_to_nothing(self) -> None:
+        self.assertEqual(summarize.summarize([], expected_repeats=3), [])
 
 
 if __name__ == "__main__":

@@ -876,6 +876,40 @@ class CaptureSteadyTests(unittest.TestCase):
                 self.assertIn("wayland-1 wayland-2", text)
                 self.assertEqual(self.steady_calls(), [])
 
+    def assert_nothing_ran(self) -> None:
+        self.assertEqual(self.runner_calls(), [], "no runner command may be invoked")
+        self.assertEqual(self.inhibit_calls(), [])
+        self.assertFalse(self.output.exists(), "no result file")
+        self.assertEqual(list(self.root.glob("freminal-*-*")), [], "no raw output directory")
+
+    def test_a_set_terminal_subset_is_refused_before_anything_runs(self) -> None:
+        for value in ("freminal wezterm", "freminal wezterm ghostty", "freminal freminal-base", "", "nonsense"):
+            for args in ((), ("--unattended",)):
+                with self.subTest(value=value, args=args):
+                    result = self.capture(*args, PARITY_TERMINALS=value)
+                    self.assertEqual(result.returncode, 2, result.stderr + result.stdout)
+                    self.assertIn("PARITY_TERMINALS is set", result.stderr)
+                    self.assertIn("default three-terminal comparison", result.stderr)
+                    self.assert_nothing_ran()
+
+    def test_the_terminal_subset_is_refused_even_without_a_usable_session(self) -> None:
+        make_socket(self.runtime / "wayland-2")  # ambiguous: the session check would fail
+        result = self.capture(unset=("WAYLAND_DISPLAY",), PARITY_TERMINALS="freminal")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("PARITY_TERMINALS is set", result.stderr)
+        self.assert_nothing_ran()
+
+    def test_an_unset_terminal_subset_behaves_as_before(self) -> None:
+        result = self.capture(unset=("PARITY_TERMINALS",))
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(len(self.steady_calls()), 1)
+        self.assertIn("fake summary", self.output.read_text(encoding="utf-8"))
+
+    def test_the_other_modes_are_not_affected_by_a_terminal_subset(self) -> None:
+        result = self.capture("--prepare-only", PARITY_TERMINALS="freminal")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(self.steady_calls(), [])
+
     # How long a test waits for an observable event before failing, in seconds.
     WAIT_LIMIT = 60
 

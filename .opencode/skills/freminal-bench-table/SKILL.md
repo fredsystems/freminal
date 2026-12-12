@@ -110,6 +110,16 @@ mismatches here).
 | Alternate-screen transition, end-to-end (parser -> handler -> `build_snapshot`, cache-invalidation tax on `previous_visible_snap`)                                                   | `bench_alt_screen_transition_e2e`                                                                                                                               |
 | Real-world scrollback memory (bytes/line, colored corpora)                                                                                                                           | `scrollback_memory_realworld_build_output` / `scrollback_memory_realworld_ls_color` (bare ids, no group; defining function `bench_scrollback_memory_realworld`) |
 | Sustained output at default 10,000-row capacity (`seq 1 200` burst through `handle_incoming_data`, Task 125.12)                                                                      | `bench_sustained_output_at_capacity` (ID `seq_200_burst`)                                                                                                       |
+| Flood pipeline: parse + buffer work + one `build_snapshot()` per drain, 124x31, full scrollback (gate on both IDs; see below)                                                        | `bench_flood_pipeline` (IDs `flood_pipeline/seq_batch64`, `flood_pipeline/seq_batch1`)                                                                          |
+
+`bench_flood_pipeline` measures the whole per-drain work of the PTY consumer
+at a 124x31 grid whose scrollback is already at capacity: the parse and buffer
+work for the chunks of one drain plus one `build_snapshot()` and its drop.
+`flood_pipeline/seq_batch64` is a full drain (64 chunks per snapshot);
+`flood_pipeline/seq_batch1` is one chunk per snapshot, which approximates the
+snapshot frequency of a real window. A change on the PTY / parser / buffer /
+snapshot path should run both IDs, because the snapshot build is amortised over
+64x fewer bytes in `seq_batch1`.
 
 Every `build_snapshot` fixture in `buffer_benches.rs` acknowledges its setup
 reflow (the file's `settle_setup_reflow` helper, which calls
