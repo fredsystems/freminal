@@ -38,6 +38,7 @@ below, under "Activation 1".
 | 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Planned | 160, 165                 |
 | 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Planned | None                     |
 | 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Planned | None                     |
+| 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Planned | None                     |
 
 ---
 
@@ -393,6 +394,7 @@ passes over the current code (one per task); the seams below come from those pas
 | G    | `task-168/reflow-cursor`       | `/home/fred/GitHub/freminal-168` | Now (follow-on from 165.C3)                  |
 | H    | `task-169/ci-pin-comments`     | `/home/fred/GitHub/freminal-169` | After 160 and 165 merge                      |
 | I    | `task-171/esc-dense-strings`   | `/home/fred/GitHub/freminal-171` | Now (follow-on from 165.C5)                  |
+| J    | `task-172/nix-stable-drv`      | `/home/fred/GitHub/freminal-172` | Now (maintainer request)                     |
 
 How the parallel lanes avoid each other:
 
@@ -4751,3 +4753,62 @@ pieces as `string_caps` feeds it:
 ### 171.2 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `171.CN` entry.
+
+---
+
+## Task 172 — Nix package rebuilds on every commit (v0.13.2)
+
+**Goal.** The flake's `freminal` package derivation changes only when something the build
+uses changes: code, `Cargo.*`, build resources or the version. A commit that touches only
+the README, the plans, the workflows or the profiling assets leaves the derivation
+unchanged, so the nixos automation (which bumps the flake input only on a derivation
+change) stops rebuilding for them. Added on 2026-12-12 (maintainer request) after a README
+commit and an action-pin bump each triggered a rebuild.
+
+**Cause (2026-12-12).**
+
+1. `src = pkgs.lib.cleanSource ./.;` (`flake.nix`, the `freminal` package) puts the whole
+   repository into the source hash: `README.md`, `Documents/`, `.github/`, `assets/` and
+   so on.
+2. `env.VERGEN_GIT_DESCRIBE = "v${version}-${self.shortRev or self.dirtyShortRev or "nix"}"`
+   puts the commit hash into the build environment, so every commit changes the
+   derivation, whatever it touches.
+
+**Maintainer rulings (2026-12-12).**
+
+- Cause 1: build `src` with `lib.fileset`, from exactly what the package build needs.
+- Cause 2: option (a). Nix builds embed the version only (for example
+  `v0.13.2-beta.1`), with no commit hash. Cargo and CI builds keep the commit through
+  `build.rs`'s own `git describe`.
+
+### 172.1 — Filtered source and a version-only describe
+
+- **Scope:** `flake.nix`; `freminal-terminal-emulator/build.rs` and the About text in
+  `freminal/src/gui/menu.rs` only if a version-only describe needs handling there;
+  `Documents/DESIGN_DECISIONS.md` (the Task 107 "Build Version Embedding" entry: record the
+  Nix exception and why).
+- **What:**
+  - Replace `cleanSource ./.` with a `lib.fileset.toSource` union of what the build
+    reads: the workspace `Cargo.toml` and `Cargo.lock`, every workspace member crate
+    directory (`freminal*`, `portable-pty`, `xtask`, whichever `cargo build` needs to
+    resolve the workspace), and the resources the build or `postInstall` reads (`res/` and
+    anything `include_bytes!`/`include_str!` or `build.rs` reference). Find the set from
+    the code (grep the `include_*!` macros and `build.rs` paths); do not guess.
+  - Set `VERGEN_GIT_DESCRIBE` to `v${version}` with no commit, and make sure the About
+    dialog shows it sensibly (no dangling separator).
+  - Check every other derivation in the flake that uses `./.` as source (the `terminfo`
+    package already uses a fileset) and apply the same filter where it is a package
+    output; dev shells and checks may keep the full tree.
+- **Verification:**
+  - `nix build .#freminal` succeeds, and the app reports the version-only describe.
+  - Derivation stability, shown by `nix eval --raw .#packages.x86_64-linux.freminal.drvPath`:
+    identical before and after a commit that touches only `README.md` (and one touching
+    only `.github/` and `Documents/`), and different after a commit that touches a `.rs`
+    file. Use throwaway commits in a scratch clone, never on the task branch.
+  - `nixfmt`, `statix`, `deadnix` (pre-commit) and `cargo xtask test`.
+  - No `flake.nix` change outside the package source and its describe; lane E's and the
+    `wayland-test` hunks stay untouched.
+
+### 172.2 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `172.CN` entry.
