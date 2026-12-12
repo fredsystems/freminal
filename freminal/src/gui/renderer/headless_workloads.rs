@@ -126,7 +126,7 @@ fn init_dominates_a_single_frame() {
     // so a harness that mixed them would report per-frame costs that were
     // mostly setup at low frame counts.
     let gl = super::gl_facade::Gl::recording();
-    let mut driver = HeadlessRenderer::new().expect("headless driver constructs");
+    let mut driver = HeadlessRenderer::new_for_tests().expect("headless driver constructs");
     driver
         .init(&gl)
         .expect("init succeeds against the recording arm");

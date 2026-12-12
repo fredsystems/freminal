@@ -343,7 +343,7 @@ impl ShowHarness {
         let mut config = Config::default();
         config.cursor.trail = false;
         let ctx = egui::Context::default();
-        let widget = FreminalTerminalWidget::new(
+        let widget = FreminalTerminalWidget::new_for_tests(
             &ctx,
             &config,
             crate::gui::font_fallback_index::FallbackIndexHandle::empty(),

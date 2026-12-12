@@ -165,9 +165,12 @@ pub fn setup_font_files(ctx: &egui::Context, cfg: &FontConfig) {
 /// the owner is keyed by family: asking for the family already in place is a
 /// no-op, which keeps a font-size change from rebuilding or re-registering
 /// anything. The definitions themselves live in the egui context.
+///
+/// The owner keeps the [`FontConfig`] it builds from, so a rebuild for a new
+/// family uses the same fallback flags as the first build.
 #[derive(Debug)]
 pub struct ChromeFonts {
-    family: Option<String>,
+    config: FontConfig,
 }
 
 impl ChromeFonts {
@@ -175,33 +178,55 @@ impl ChromeFonts {
     /// bundled default).
     #[must_use]
     pub fn new(ctx: &egui::Context, family: Option<&str>) -> Self {
-        setup_font_files(ctx, &Self::font_config(family));
-        Self {
-            family: family.map(str::to_owned),
-        }
+        Self::with_config(
+            ctx,
+            FontConfig {
+                user_font: family.map(str::to_owned),
+                ..FontConfig::default()
+            },
+        )
+    }
+
+    /// [`Self::new`] with the emoji and last-resort system fallbacks off, for
+    /// tests that do not need them.
+    ///
+    /// Those two fallbacks are what read the installed system fonts, so with
+    /// them off nothing is read from the system database -- unless `family`
+    /// (now or in a later [`Self::update`]) names an installed family rather
+    /// than a file path, which is resolved against it.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn without_system_fonts(ctx: &egui::Context, family: Option<&str>) -> Self {
+        Self::with_config(
+            ctx,
+            FontConfig {
+                user_font: family.map(str::to_owned),
+                enable_emoji_fallback: false,
+                enable_system_last_resort: false,
+            },
+        )
+    }
+
+    /// Register the definitions `config` describes and keep it for rebuilds.
+    fn with_config(ctx: &egui::Context, config: FontConfig) -> Self {
+        setup_font_files(ctx, &config);
+        Self { config }
     }
 
     /// Bring the chrome fonts in line with `family`, rebuilding and
     /// registering them only when it differs from the current one.
     pub fn update(&mut self, ctx: &egui::Context, family: Option<&str>) {
-        if self.family.as_deref() == family {
+        if self.family() == family {
             return;
         }
-        setup_font_files(ctx, &Self::font_config(family));
-        self.family = family.map(str::to_owned);
+        self.config.user_font = family.map(str::to_owned);
+        setup_font_files(ctx, &self.config);
     }
 
     /// The family the current definitions were built for.
     #[must_use]
     pub fn family(&self) -> Option<&str> {
-        self.family.as_deref()
-    }
-
-    fn font_config(family: Option<&str>) -> FontConfig {
-        FontConfig {
-            user_font: family.map(str::to_owned),
-            ..FontConfig::default()
-        }
+        self.config.user_font.as_deref()
     }
 }
 
@@ -862,7 +887,7 @@ mod tests {
     #[test]
     fn updating_to_the_same_family_registers_nothing() {
         let ctx = egui::Context::default();
-        let mut fonts = ChromeFonts::new(&ctx, None);
+        let mut fonts = ChromeFonts::without_system_fonts(&ctx, None);
         register_marker(&ctx);
 
         fonts.update(&ctx, None);
@@ -881,7 +906,7 @@ mod tests {
         let family = path.to_str().expect("utf-8 temp path");
 
         let ctx = egui::Context::default();
-        let mut fonts = ChromeFonts::new(&ctx, None);
+        let mut fonts = ChromeFonts::without_system_fonts(&ctx, None);
         assert!(
             !registered_fonts(&ctx)
                 .font_data

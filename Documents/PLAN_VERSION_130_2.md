@@ -2825,6 +2825,30 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.C
   - *Verification:* the suite (`--all-features`), timings of the affected tests before and
     after, and `cargo xtask check-windows`.
   - *Scheduled:* the next lane-B follow-on in v0.13.2, to be placed by the orchestrator.
+  - **Rescheduled (orchestrator, 2026-12-11):** branch `task-167/hermetic-widget-tests`.
+  - **Done (2026-12-12):** test-only seams, with no production visibility widened:
+    - `FreminalTerminalWidget::new_for_tests` and `HeadlessRenderer::new_for_tests` take a
+      manager from `FontManager::new_for_tests`.
+    - The harness entry points build their driver through `HeadlessRenderer::for_harness`,
+      which uses the test constructor in test builds and `new` otherwise.
+    - `ChromeFonts` keeps its `FontConfig`, and `ChromeFonts::without_system_fonts` turns
+      off the emoji and last-resort scans for widget tests.
+    - The one widget test that named a family now uses a temp-file path.
+
+    - The `window_bench` `WindowFixture` uses the widget's test constructor in test builds
+      and `new` in bench builds.
+
+    Production constructors are unchanged. The benches keep the scan, with comments at
+    representative setup sites; every bench construction is in untimed setup. Affected tests (91 of a 399-test filter,
+    `--all-features`, load 12–30 throughout, so the figures are indicative):
+    - before: per-test sum 259.1 s, median 2.55 s, max 10.4 s, filter wall 28.6 s;
+    - after: sum 69.3 s, median 0.72 s, max 2.10 s, filter wall 23.7 s.
+  - Review: no blocking findings.
+    - R1: 15 `window_bench` fixture tests still scanned; now fixed. Their per-test sum fell
+      from 12.1 s to 0.68 s and the max from 2.30 s to 0.10 s (load 12–16).
+    - R2: two `ChromeFonts` tests now use `without_system_fonts`.
+    - R3: bench comments; the wording above is corrected.
+    - R4: `for_harness` keeping `new` in non-test builds is accepted.
 
 ---
 

@@ -618,6 +618,9 @@ fn bench_shape_unchanged_redraw(
         VisibleRowKeys::new(RowNumber::ZERO, e)
     });
     group.bench_function(name, |b| {
+        // The real constructor, system-font scan included, on purpose: benches
+        // stay on the production construction path (the scan is outside the
+        // timed span).
         let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
         let mut cache = ShapingCache::new();
         let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
@@ -2250,6 +2253,8 @@ fn bench_shape_placeholder_line(c: &mut Criterion) {
     // Typical case: width 80, 7 lines hidden.
     group.bench_function("typical_w80", |b| {
         b.iter_batched_ref(
+            // The real constructor, system-font scan included, on purpose; it
+            // runs in the untimed setup.
             || FontManager::new(&Config::default(), 1.0).unwrap(),
             |fm| {
                 #[allow(clippy::cast_precision_loss)]
