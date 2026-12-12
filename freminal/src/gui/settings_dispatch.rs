@@ -1029,13 +1029,15 @@ impl FreminalGui {
         self.request_repaint_all_windows(handle);
     }
 
-    /// Make a font preview the value in `self.config.font`, and refresh
-    /// every window's egui chrome fonts when the family or size changed.
+    /// Make a font preview the value in `self.config.font`, and mark every
+    /// window's egui chrome fonts dirty when the family or size changed.
     ///
     /// The per-frame font zoom sync in `app_impl.rs` re-applies
     /// `config.font.size` to each window's font manager, so a preview held
     /// only in the font manager would be undone on the next terminal frame.
-    /// See [`FontPreview::write_into`] for why the chrome refresh is needed.
+    /// Marking dirty only schedules a check: the next frame's flush rebuilds
+    /// the chrome fonts when the family differs and does nothing otherwise
+    /// (see [`FontPreview::write_into`]).
     fn write_font_preview_into_config(&mut self, font: &FontPreview) {
         if font.write_into(&mut self.config.font) {
             for win in self.windows.values_mut() {

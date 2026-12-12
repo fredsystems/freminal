@@ -2467,6 +2467,35 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `166.C
   reads) and how much is egui's atlas rebuild and `set_fonts`.
 - **Deliverable:** the split, written into this section. It decides 167.2's shape.
 - **Needs the maintainer's go-ahead** if it opens a window; a headless probe does not.
+- **Done (2026-12-11), headless.** A temporary `#[ignore]` test module appended to
+  `fonts.rs` (never committed; kept as `/tmp/opencode/t167/probe_before.rs` until the gate
+  is recorded) timed each piece in a release build with a windowless `egui::Context`.
+  The machine was busy (load average about 26 on 16 threads), so the figures are medians of
+  9 runs and are good for the split, not as a baseline. Three runs: default font, then a
+  named family of `JetBrains Mono` and of `DejaVu Sans Mono`.
+
+  | Piece (ms, median of 9)                                                  | Default | Named   |
+  | ------------------------------------------------------------------------ | ------- | ------- |
+  | `Database::new` + `load_system_fonts` alone                              | 171     | 153–164 |
+  | `add_emoji_fallback` (scan + candidate reads + colour checks)            | 269     | 242–266 |
+  | `find_system_font_by_name` (second scan + read)                          | n/a     | 148–177 |
+  | `add_last_resort_system_fonts` (no listed path exists on NixOS)          | 0.0     | 0.0     |
+  | Whole `setup_font_files` + next pass, size-only change                   | 260     | 417–579 |
+  | `set_fonts` with equal defs in fresh buffers (byte compare of ~28 MB)    | 12      | 14–20   |
+  | `set_fonts` with different defs + next pass (egui atlas rebuild, lazy)   | 3.6     | 2.8–5.8 |
+
+  **Split:** the system font resolution is at least 95% of the stall: each
+  `load_system_fonts` costs about 150–170 ms and runs once (default) or twice (named
+  family) per change, and the emoji candidate reads add about 90 ms. egui's side,
+  `set_fonts` plus the atlas rebuild on the next pass, is 3–6 ms, and the
+  equal-definitions compare is 12–20 ms. `setup_font_files` never reads `FontConfig::size`
+  and egui 0.38's `FontDefinitions` carry no size (`FontData` is bytes, a face index and a
+  `FontTweak`), so a size-only change produces identical definitions.
+
+  **Shape of 167.2 (R8):** a size-only change does not touch the chrome fonts at all
+  (removes the whole stall from every size change, preview and Apply). A family change
+  reuses a once-per-process system scan and a per-family cache of resolved bytes, shared
+  as `Arc` blobs so `set_fonts` compares by pointer.
 
 ### 167.2 — Resolve the chrome font files once
 
@@ -2483,6 +2512,56 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `166.C
   resolves the new family once; the existing font tests stay green.
 - **Gate:** a font-change frame, measured as in 167.1, before and after. Target: well
   under one 60 Hz frame on this laptop.
+- **Implemented (2026-12-11), committed after the gate passed (`e302dbe9`).** `fonts::ChromeFonts` owns a
+  window's chrome definitions keyed by family; `update` with the family already in place
+  does nothing, so a size change (preview or Apply) never calls `setup_font_files` or
+  `set_fonts`. `fonts::FontConfig` lost its unused `size` field. One `fontdb::Database` is
+  scanned per process; the emoji choice, the last-resort reads and each named family's
+  bytes are resolved once and shared as `Arc` blobs. Indicative busy-machine probe (not the
+  gate): size-only change 0.01 ms, family change with warm caches 2.4–3.5 ms, first
+  construction in a process 170–250 ms (paid at startup before and after).
+- **Gate procedure (quiet slot, headless, no window).** The probes were throwaway test
+  modules in `/tmp/opencode/t167`, deleted after the gate (R9); the block below records how
+  they were run, not something to re-run. Each was appended to `freminal/src/gui/fonts.rs` temporarily and removed afterwards. Run
+  each command once with `T167_FAMILY` unset and once with `T167_FAMILY="JetBrains Mono"`:
+
+  ```text
+  cd /home/fred/GitHub/freminal-167
+  git diff > /tmp/opencode/t167/167_2.patch
+  # before: the committed code (HEAD) with the 167.1 probe
+  git apply -R /tmp/opencode/t167/167_2.patch
+  cp freminal/src/gui/fonts.rs /tmp/opencode/t167/fonts_head.rs
+  cat /tmp/opencode/t167/probe_before.rs >> freminal/src/gui/fonts.rs
+  nix develop . --command cargo test -p freminal --release --lib probe_t167 \
+    -- --ignored --nocapture        # read the "setup_font_files+pass(same defs)" figure
+  cp /tmp/opencode/t167/fonts_head.rs freminal/src/gui/fonts.rs
+  # after: the 167.2 code with its probe
+  git apply /tmp/opencode/t167/167_2.patch
+  cp freminal/src/gui/fonts.rs /tmp/opencode/t167/fonts_167_2.rs
+  cat /tmp/opencode/t167/probe_after.rs >> freminal/src/gui/fonts.rs
+  nix develop . --command cargo test -p freminal --release --lib probe_t167 \
+    -- --ignored --nocapture        # read "size_only" and "family_change_warm"
+  cp /tmp/opencode/t167/fonts_167_2.rs freminal/src/gui/fonts.rs
+  git diff --stat                   # must equal the held 167.2 diff
+  ```
+
+  Before is the whole per-change cost (the size-only figure, which the old code paid on
+  every change). After is `size_only` for a size change and `family_change_warm` for a
+  family change. Record the governor, platform profile and AC state (R6).
+- **Gate passed (2026-12-11, quiet slot 5, battery, power-saver; headless probe, medians of
+  9, two runs each, base HEAD `4c099997`).** Target met.
+
+  | Case (ms)                       | Before        | After         |
+  | ------------------------------- | ------------- | ------------- |
+  | Size change, default font       | 143.2 / 140.9 | 0.007 / 0.007 |
+  | Size change, `JetBrains Mono`   | 234.0 / 235.9 | 0.007 / 0.007 |
+  | Family change (warm), default   | n/a           | 0.5 / 0.7     |
+  | Family change (warm), named     | n/a           | 2.2 / 2.2     |
+  | First construction, default     | 188.8 / 185.0 | 187.9 / 199.0 |
+  | First construction, named       | 284.8 / 301.1 | 184.2 / 183.3 |
+
+  Base breakdown: system scan about 102–106 ms, emoji fallback about 145–149 ms, named
+  lookup about 91–94 ms. **Done.**
 
 ### 167.3 — Manual check (maintainer)
 
@@ -2492,6 +2571,112 @@ system family: no visible stall at the preview or at Apply.
 ### 167.4 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.CN` entry.
+
+- **Done (2026-12-11).** Nothing blocking. R1 became 167.C3 and R2 became 167.C4, both fixed.
+  The other findings were fixed in the same commit:
+  - R3: the host-dependent sharing test is replaced by a hermetic one.
+  - R4: `ChromeFontsUpdate` is dropped. `ChromeFonts` now holds only the family, and the
+    tests read egui's registered definitions after a headless pass.
+  - R5: a manual `Debug` for `ResolvedFont` prints no bytes.
+  - R6: a lock comment.
+  - R7, R8: plan wording.
+  - R9: checked, no change.
+
+### Task 167 cleanup entries
+
+- **167.C1 — System font face index dropped (pre-existing).**
+  - *Surface:* 167.1, reading `fonts.rs`.
+  - *Impact:* `find_system_font_by_name` and the emoji `find_candidate` hand egui
+    `FontData::from_owned(bytes)`, which is face index 0, even when the matching face is
+    face N of a `.ttc` collection. The chrome can then render a different face from the
+    one matched, and `find_candidate` checks `is_color_font` against `face.index` while
+    egui gets face 0, so a colour face 0 can slip past the check.
+  - *Scope of fix:* `fonts.rs` only: carry `face.index` with the resolved bytes and build
+    the `FontData` with that index.
+  - *Verification:* a unit test with a two-face collection, or a fontdb database built from
+    a test file, showing the matched index reaches the `FontData`.
+  - *Scheduled:* Task 167, after 167.2's gate and before 167.4.
+  - **Done (2026-12-11):** `ResolvedFont` carries `face.index` through both lookups; tests
+    build a two-face collection and check face 1 reaches the `FontData`.
+
+- **167.C2 — Named-family byte cache is unbounded (introduced by 167.2).**
+  - *Surface:* 167.2 review.
+  - *Impact:* every family the chrome is ever built for keeps its file bytes for the life
+    of the process. The Settings font preview builds the chrome for each family the user
+    previews, so browsing families in Settings keeps each one's file (several MB each, tens
+    of MB for a CJK family). The process-wide `fontdb::Database` is also kept, a small fixed
+    cost.
+  - *Scope of fix:* `fonts.rs` only. Keep just the most recent resolution in
+    `FamilyCache` (one entry), which keeps the multi-window and repeat-flush reuse and
+    bounds the retention to one family.
+  - *Verification:* a unit test resolving two families in turn and showing only the
+    latest is retained; the 167.2 tests stay green.
+  - *Scheduled:* Task 167, with 167.C1, after 167.2's gate and before 167.4.
+  - **Done (2026-12-11):** `FamilyCache` keeps one entry (latest name and its
+    resolution, a miss included); a test shows an evicted family is re-read.
+
+- **167.C3 — Stale chrome-font comments outside 167.2's scope (167.4 review R1).**
+  - *Surface:* 167.4 review.
+  - *Impact:* `visual_preview.rs` (`FontPreview::write_into`) and `settings_dispatch.rs`
+    (`write_font_preview_into_config`) still say the size drives the chrome fonts and that
+    Apply would otherwise see no change; both are false since 167.2. Misleading only.
+  - *Scope of fix:* reword both comments; rename `write_into`'s `chrome_changed` local to
+    say what it now means (it still marks windows on a size-only preview, which is a no-op
+    flush).
+  - *Verification:* the standard suite.
+  - *Scheduled:* Task 167, fixed with the 167.4 review fixes.
+  - **Done (2026-12-11)** with the 167.4 review fixes.
+
+- **167.C4 — Dead Settings preview-font path (pre-existing; 167.4 review R2).**
+  - *Surface:* 167.4 review.
+  - *Impact:* `SettingsModal::register_preview_font`, `restore_base_fonts`,
+    `needed_preview_family`, `set_base_font_defs` and the `base_font_defs` /
+    `preview_registered` fields have no callers that matter: nothing registers a preview
+    font, so the font tab always draws its sample in `Monospace`, and `actions.rs`,
+    `menu.rs` and `app_impl.rs` copy the widget's definitions into a field nothing reads.
+    Since 167.2 the chrome `Monospace` follows the previewed family anyway, so the sample
+    already shows it. Reviving the path as it stands would be wrong: a family flush calls
+    `set_fonts` and would wipe the registered preview face.
+  - *Scope of fix:* delete the dead path, the always-false branch in the font tab, the
+    `"settings-preview"` placeholder family in `setup_font_files`, the three
+    `set_base_font_defs` call sites and the widget's then-unused `base_font_defs()`
+    accessor. Also the uncalled `FreminalTerminalWidget::load_font_bytes` and
+    `FontManager::load_font_bytes_for_family` it wrapped. No behaviour change.
+  - *Verification:* the standard suite.
+  - *Scheduled:* Task 167, fixed with the 167.4 review fixes.
+  - **Done (2026-12-11)** with the 167.4 review fixes.
+
+- **167.C5 — Slow, non-hermetic `font_manager` test (pre-existing; from lane A's 160.C7).**
+  - *Surface:* lane A saw a `font_manager` test take about 30 s alone and once time out at
+    120 s under load (it passed on re-run). Scheduled into Task 167 by the orchestrator
+    (2026-12-11), under `flaky-tests-are-bugs`.
+  - *Cause:* `cell_size_at_equals_the_cell_size_after_switching_to_that_size` (42 s
+    here, against 4–6 s for the next slowest) builds 32 `FontManager`s, and each
+    `FontManager::new` scans every installed system font (`load_system_fonts`) although the
+    default config never consults the database. The test's speed and inputs therefore
+    depend on the host's font set.
+  - *Scope of fix:* `freminal/src/gui/font_manager.rs`: a constructor that takes the font
+    database (production `new` scans and delegates), and the test (and its helper) built on
+    an empty database. The assertions are unchanged; no timeout changes.
+  - *Verification:* the test alone, and repeated runs of it under parallel load.
+  - *Scheduled:* Task 167, after 167.4.
+  - **Done (2026-12-11):** `load_system_fonts` was about 763 ms of a roughly 800 ms
+    `FontManager::new`. A private `FontManager::with_font_database` takes the database, and
+    `new` scans and delegates to it. The test and its helper use an empty database. The test
+    now takes 0.36 s alone (was 42 s). Twenty runs alongside full `freminal` suite runs
+    (load about 27) took 0.59–1.30 s.
+
+- **167.C6 — Other `font_manager` tests still scan the host's fonts (found by 167.C5).**
+  - *Surface:* 167.C5.
+  - *Impact:* 51 other tests build managers through `FontManager::new`, 43 of them via
+    `default_manager()`, each paying a system scan of about 0.8 s (1.9–2.5 s under load).
+    They are slow and depend on the host, but no timeout has been seen.
+  - *Scope of fix:* `font_manager.rs` tests. Switch `default_manager()` to
+    `with_font_database` with an empty database. Keep the real scan only in tests that
+    need host fonts, and name them as such.
+  - *Verification:* the suite, and `font_manager` timings before and after.
+  - *Scheduled (orchestrator, 2026-12-11):* a lane-B follow-on in this PR (R10), on branch
+    `task-167/hermetic-font-tests` cut from the integration branch after Task 167 merged.
 
 ---
 

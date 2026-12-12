@@ -2428,8 +2428,6 @@ impl freminal_windowing::App for FreminalGui {
                     win.os_dark_mode,
                     crate::gui::settings::SettingsTab::Keybindings,
                 );
-                self.settings_modal
-                    .set_base_font_defs(win.terminal_widget.base_font_defs().clone());
                 self.settings_owner = Some(window_id);
                 self.pending_settings_window = true;
             }
