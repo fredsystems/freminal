@@ -3069,12 +3069,10 @@ pub struct FreminalTerminalWidget {
     /// (config `[keyboard] macos_option_as_alt`). Cached like
     /// `unfocused_cursor_style` and handed to the input path each frame.
     macos_option_as_alt: MacosOptionAsAlt,
-    /// The egui chrome fonts: the base `FontDefinitions` (without any preview
-    /// font registered) and the family they were built for. Built at
-    /// construction and rebuilt only when the family changes -- the
-    /// definitions do not depend on the font size. The settings modal uses
-    /// the definitions to register a temporary preview font without losing
-    /// the original font set.
+    /// The egui chrome fonts (menu bar, settings window): the
+    /// `FontDefinitions` registered with the context and the family they were
+    /// built for. Built at construction and rebuilt only when the family
+    /// changes -- the definitions do not depend on the font size.
     chrome_fonts: ChromeFonts,
     /// Set by `apply_config_changes_no_ctx` when the font family changed but
     /// no egui context was available to register the new fonts, and by
@@ -3231,13 +3229,6 @@ impl FreminalTerminalWidget {
         self.font_manager.enumerate_monospace_families()
     }
 
-    /// Load the raw font file bytes for a system font family name.
-    /// Delegates to [`FontManager::load_font_bytes_for_family`].
-    #[must_use]
-    pub fn load_font_bytes(&self, family: &str) -> Option<Vec<u8>> {
-        self.font_manager.load_font_bytes_for_family(family)
-    }
-
     /// Mutable access to this window's shared `FontManager`, for main-thread
     /// shaping/measuring outside the terminal grid (e.g. the toast overlay).
     /// Shaping must never happen inside a `PaintCallback`
@@ -3255,14 +3246,6 @@ impl FreminalTerminalWidget {
             self.egui_fonts_dirty = false;
             self.chrome_fonts.update(ctx, config.font.family.as_deref());
         }
-    }
-
-    /// Return a reference to the base egui `FontDefinitions` (without any
-    /// preview font). Used by the settings modal to register a temporary
-    /// preview font.
-    #[must_use]
-    pub const fn base_font_defs(&self) -> &egui::FontDefinitions {
-        self.chrome_fonts.defs()
     }
 
     /// Synchronise the font manager's `pixels_per_point` with the current
@@ -10637,20 +10620,34 @@ mod pane_cursor_focus_geometry_tests {
             crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
         )
         .expect("widget construction must succeed with the bundled default font");
-        let before = widget.base_font_defs().clone();
+        let registered = |ctx: &egui::Context| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+            // The pass is only run to apply pending font changes; nothing paints it.
+            output.textures_delta.clear();
+            ctx.fonts(|fonts| fonts.definitions().clone())
+        };
+
+        // Put an extra face into the context, as anything else registering
+        // fonts would; a rebuild of the chrome fonts would overwrite it.
+        let mut marked = egui::FontDefinitions::default();
+        marked.font_data.insert(
+            "marker".to_owned(),
+            egui::FontData::from_static(include_bytes!(
+                "../../../../res/CaskaydiaCoveNerdFont-Regular.ttf"
+            ))
+            .into(),
+        );
+        ctx.set_fonts(marked);
+        assert!(registered(&ctx).font_data.contains_key("marker"));
 
         let mut previewed = config.clone();
         previewed.font.size = config.font.size + 2.0;
         widget.mark_egui_fonts_dirty();
         widget.flush_egui_fonts_if_dirty(&ctx, &previewed);
 
-        let key = "freminal-primary-regular";
         assert!(
-            std::sync::Arc::ptr_eq(
-                &before.font_data[key],
-                &widget.base_font_defs().font_data[key]
-            ),
-            "a size-only flush must not rebuild the chrome font definitions"
+            registered(&ctx).font_data.contains_key("marker"),
+            "a size-only flush must not re-register the chrome font definitions"
         );
     }
 }

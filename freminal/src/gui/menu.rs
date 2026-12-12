@@ -286,8 +286,6 @@ impl super::FreminalGui {
                 let families = win.terminal_widget.monospace_families();
                 self.settings_modal
                     .open(&self.config, families, win.os_dark_mode);
-                self.settings_modal
-                    .set_base_font_defs(win.terminal_widget.base_font_defs().clone());
                 self.settings_owner = Some(window_id);
                 self.pending_settings_window = true;
             }

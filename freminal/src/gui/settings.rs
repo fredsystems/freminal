@@ -8,7 +8,7 @@ use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::osc99::Osc99Filter;
 use super::visual_preview::{PreviewTrigger, VisualPreview};
-use egui::{self, ComboBox, DragValue, FontData, FontDefinitions, FontFamily, Panel, Slider, Ui};
+use egui::{self, ComboBox, DragValue, FontFamily, Panel, Slider, Ui};
 use freminal_common::config::{
     self, BackgroundImageMode, Config, CursorShapeConfig, GutterPosition, TabBarPosition,
     TabTitlePolicy, ThemeMode, UnfocusedCursorStyle,
@@ -270,15 +270,6 @@ pub struct SettingsModal {
     /// Populated once when the modal is opened via [`Self::open()`].
     monospace_families: Vec<String>,
 
-    /// Base egui `FontDefinitions` (without any preview font registered).
-    /// Saved when the modal opens so we can restore the original font set
-    /// when the modal closes.
-    base_font_defs: Option<FontDefinitions>,
-
-    /// Which font family is currently registered as the preview font in egui.
-    /// `None` means no preview font has been registered (or the default is selected).
-    preview_registered: Option<String>,
-
     /// State for the press-to-record keybinding editor.
     key_recording: KeyRecordingState,
 
@@ -345,8 +336,6 @@ impl SettingsModal {
             os_dark_mode: false,
             committed_preview: VisualPreview::from_config(&Config::default(), false),
             monospace_families: Vec::new(),
-            base_font_defs: None,
-            preview_registered: None,
             key_recording: KeyRecordingState::Idle,
             discovered_layouts: Vec::new(),
             pending_delete_layout: None,
@@ -1011,18 +1000,9 @@ impl SettingsModal {
         ui.label("Preview:");
         let preview_text = "The quick brown fox 0O1lI| {}[]() => !=";
 
-        // Choose the font family for the preview text:
-        //   - Default selected → use egui's Monospace (bundled CaskaydiaCove)
-        //   - Custom font selected AND the registered preview matches → use the preview font
-        //   - Custom font selected but preview not yet loaded or stale → fall back to Monospace
-        let preview_font = if self.preview_registered.as_deref()
-            == self.draft.font.family.as_deref()
-            && self.draft.font.family.is_some()
-        {
-            FontFamily::Name("settings-preview".into())
-        } else {
-            FontFamily::Monospace
-        };
+        // The chrome `Monospace` family follows the drafted family: the font
+        // preview writes it into the config, which rebuilds the chrome fonts.
+        let preview_font = FontFamily::Monospace;
 
         let preview_fill = ui.visuals().extreme_bg_color;
         let preview_corner = ui.visuals().menu_corner_radius;
@@ -2903,72 +2883,6 @@ impl SettingsModal {
                 .insert(override_key, "none".to_owned());
             self.key_recording = KeyRecordingState::Idle;
         }
-    }
-
-    // -------------------------------------------------------------------------
-    //  Font preview helpers
-    // -------------------------------------------------------------------------
-
-    /// Return the font family name that needs to be loaded as a preview, if it
-    /// differs from what is currently registered. Returns `None` when the
-    /// default (bundled) font is selected or when the requested family is
-    /// already registered.
-    #[must_use]
-    pub fn needed_preview_family(&self) -> Option<String> {
-        let wanted = self.draft.font.family.as_deref()?;
-        if self.preview_registered.as_deref() == Some(wanted) {
-            return None;
-        }
-        Some(wanted.to_owned())
-    }
-
-    /// Register a preview font in egui's font system so `show_font_tab()` can
-    /// render sample text in the user's chosen font.
-    ///
-    /// `family` is the family name being previewed, `font_bytes` are the raw
-    /// TTF/OTF bytes (or `None` if the font could not be loaded), and
-    /// `base_defs` are the original `FontDefinitions` without any preview font.
-    pub fn register_preview_font(
-        &mut self,
-        ctx: &egui::Context,
-        family: &str,
-        font_bytes: Option<Vec<u8>>,
-        base_defs: &FontDefinitions,
-    ) {
-        let Some(bytes) = font_bytes else {
-            // Font could not be loaded — clear any previous preview.
-            self.preview_registered = None;
-            ctx.set_fonts(base_defs.clone());
-            return;
-        };
-
-        let mut defs = base_defs.clone();
-        defs.font_data.insert(
-            "settings-preview".to_owned(),
-            FontData::from_owned(bytes).into(),
-        );
-        defs.families.insert(
-            FontFamily::Name("settings-preview".into()),
-            vec!["settings-preview".to_owned()],
-        );
-        ctx.set_fonts(defs);
-
-        self.preview_registered = Some(family.to_owned());
-    }
-
-    /// Save the base font definitions when the modal opens.
-    pub fn set_base_font_defs(&mut self, defs: FontDefinitions) {
-        self.base_font_defs = Some(defs);
-    }
-
-    /// Restore the original egui font set (removing any preview font).
-    /// Called when the modal closes (Cancel, X, or Apply).
-    pub fn restore_base_fonts(&mut self, ctx: &egui::Context) {
-        if let Some(base) = &self.base_font_defs {
-            ctx.set_fonts(base.clone());
-        }
-        self.preview_registered = None;
-        self.base_font_defs = None;
     }
 
     // -------------------------------------------------------------------------

@@ -1957,7 +1957,7 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `166.C
   resolves the new family once; the existing font tests stay green.
 - **Gate:** a font-change frame, measured as in 167.1, before and after. Target: well
   under one 60 Hz frame on this laptop.
-- **Implemented (2026-12-11), held uncommitted for the gate.** `fonts::ChromeFonts` owns a
+- **Implemented (2026-12-11), committed after the gate passed (`e302dbe9`).** `fonts::ChromeFonts` owns a
   window's chrome definitions keyed by family; `update` with the family already in place
   does nothing, so a size change (preview or Apply) never calls `setup_font_files` or
   `set_fonts`. `fonts::FontConfig` lost its unused `size` field. One `fontdb::Database` is
@@ -1965,8 +1965,9 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `166.C
   bytes are resolved once and shared as `Arc` blobs. Indicative busy-machine probe (not the
   gate): size-only change 0.01 ms, family change with warm caches 2.4–3.5 ms, first
   construction in a process 170–250 ms (paid at startup before and after).
-- **Gate procedure (quiet slot, headless, no window).** Probes are in `/tmp/opencode/t167`;
-  each is appended to `freminal/src/gui/fonts.rs` temporarily and removed afterwards. Run
+- **Gate procedure (quiet slot, headless, no window).** The probes were throwaway test
+  modules in `/tmp/opencode/t167`, deleted after the gate (R9); the block below records how
+  they were run, not something to re-run. Each was appended to `freminal/src/gui/fonts.rs` temporarily and removed afterwards. Run
   each command once with `T167_FAMILY` unset and once with `T167_FAMILY="JetBrains Mono"`:
 
   ```text
@@ -2016,6 +2017,16 @@ system family: no visible stall at the preview or at Apply.
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.CN` entry.
 
+- **Done (2026-12-11).** Nothing blocking. R1 became 167.C3 and R2 became 167.C4, both fixed.
+  The other findings were fixed in the same commit:
+  - R3: the host-dependent sharing test is replaced by a hermetic one.
+  - R4: `ChromeFontsUpdate` is dropped. `ChromeFonts` now holds only the family, and the
+    tests read egui's registered definitions after a headless pass.
+  - R5: a manual `Debug` for `ResolvedFont` prints no bytes.
+  - R6: a lock comment.
+  - R7, R8: plan wording.
+  - R9: checked, no change.
+
 ### Task 167 cleanup entries
 
 - **167.C1 — System font face index dropped (pre-existing).**
@@ -2048,3 +2059,34 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `167.C
   - *Scheduled:* Task 167, with 167.C1, after 167.2's gate and before 167.4.
   - **Done (2026-12-11):** `FamilyCache` keeps one entry (latest name and its
     resolution, a miss included); a test shows an evicted family is re-read.
+
+- **167.C3 — Stale chrome-font comments outside 167.2's scope (167.4 review R1).**
+  - *Surface:* 167.4 review.
+  - *Impact:* `visual_preview.rs` (`FontPreview::write_into`) and `settings_dispatch.rs`
+    (`write_font_preview_into_config`) still say the size drives the chrome fonts and that
+    Apply would otherwise see no change; both are false since 167.2. Misleading only.
+  - *Scope of fix:* reword both comments; rename `write_into`'s `chrome_changed` local to
+    say what it now means (it still marks windows on a size-only preview, which is a no-op
+    flush).
+  - *Verification:* the standard suite.
+  - *Scheduled:* Task 167, fixed with the 167.4 review fixes.
+  - **Done (2026-12-11)** with the 167.4 review fixes.
+
+- **167.C4 — Dead Settings preview-font path (pre-existing; 167.4 review R2).**
+  - *Surface:* 167.4 review.
+  - *Impact:* `SettingsModal::register_preview_font`, `restore_base_fonts`,
+    `needed_preview_family`, `set_base_font_defs` and the `base_font_defs` /
+    `preview_registered` fields have no callers that matter: nothing registers a preview
+    font, so the font tab always draws its sample in `Monospace`, and `actions.rs`,
+    `menu.rs` and `app_impl.rs` copy the widget's definitions into a field nothing reads.
+    Since 167.2 the chrome `Monospace` follows the previewed family anyway, so the sample
+    already shows it. Reviving the path as it stands would be wrong: a family flush calls
+    `set_fonts` and would wipe the registered preview face.
+  - *Scope of fix:* delete the dead path, the always-false branch in the font tab, the
+    `"settings-preview"` placeholder family in `setup_font_files`, the three
+    `set_base_font_defs` call sites and the widget's then-unused `base_font_defs()`
+    accessor. Also the uncalled `FreminalTerminalWidget::load_font_bytes` and
+    `FontManager::load_font_bytes_for_family` it wrapped. No behaviour change.
+  - *Verification:* the standard suite.
+  - *Scheduled:* Task 167, fixed with the 167.4 review fixes.
+  - **Done (2026-12-11)** with the 167.4 review fixes.

@@ -40,10 +40,20 @@ type FontBytes = Arc<Vec<u8>>;
 ///
 /// The face index travels with the bytes because a collection file (`.ttc`)
 /// holds several faces and egui must be told which one to use.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct ResolvedFont {
     bytes: FontBytes,
     index: u32,
+}
+
+/// Prints the size and face index, never the file's bytes.
+impl std::fmt::Debug for ResolvedFont {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedFont")
+            .field("bytes", &format_args!("{} bytes", self.bytes.len()))
+            .field("index", &self.index)
+            .finish()
+    }
 }
 
 impl ResolvedFont {
@@ -104,10 +114,8 @@ impl Default for FontConfig {
 ///
 /// Loads the bundled primary fonts, applies the optional user font override,
 /// emoji fallback, and last-resort system fonts according to `cfg`. Registers
-/// the resulting `FontDefinitions` with the egui context and returns a clone
-/// so the caller can save it for the settings modal preview.
-#[must_use]
-pub fn setup_font_files(ctx: &egui::Context, cfg: &FontConfig) -> FontDefinitions {
+/// the resulting `FontDefinitions` with the egui context.
+pub fn setup_font_files(ctx: &egui::Context, cfg: &FontConfig) {
     let mut defs = FontDefinitions::default();
 
     // 1. Load bundled primary font family (CaskaydiaCove Nerd)
@@ -143,46 +151,23 @@ pub fn setup_font_files(ctx: &egui::Context, cfg: &FontConfig) -> FontDefinition
         system_fallback::add_last_resort_system_fonts(&mut defs);
     }
 
-    // 7. Register a placeholder "settings-preview" family pointing at the
-    //    bundled primary regular font.  This ensures that
-    //    `FontFamily::Name("settings-preview")` is always valid — even before
-    //    the settings modal loads a real preview font.  When the modal loads a
-    //    preview, it replaces the font data behind this key.
-    defs.families.insert(
-        FontFamily::Name("settings-preview".into()),
-        vec![PRIMARY_REGULAR.to_owned()],
-    );
-
-    ctx.set_fonts(defs.clone());
-    defs
+    ctx.set_fonts(defs);
 }
 
 // -------------------------------------------------------------------------------------------------
 //  Per-window owner of the chrome font definitions
 // -------------------------------------------------------------------------------------------------
 
-/// What [`ChromeFonts::update`] did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChromeFontsUpdate {
-    /// The family changed: the definitions were rebuilt and registered with
-    /// the egui context.
-    Rebuilt,
-    /// The family is the one already in place: nothing was rebuilt and the
-    /// egui context was not touched.
-    Unchanged,
-}
-
-/// A window's egui chrome fonts: the definitions registered with its egui
-/// context and the family they were built for.
+/// A window's egui chrome fonts: the family whose definitions are registered
+/// with its egui context.
 ///
 /// The definitions depend on the font family alone (see [`FontConfig`]), so
 /// the owner is keyed by family: asking for the family already in place is a
 /// no-op, which keeps a font-size change from rebuilding or re-registering
-/// anything.
+/// anything. The definitions themselves live in the egui context.
 #[derive(Debug)]
 pub struct ChromeFonts {
     family: Option<String>,
-    defs: FontDefinitions,
 }
 
 impl ChromeFonts {
@@ -190,27 +175,20 @@ impl ChromeFonts {
     /// bundled default).
     #[must_use]
     pub fn new(ctx: &egui::Context, family: Option<&str>) -> Self {
+        setup_font_files(ctx, &Self::font_config(family));
         Self {
             family: family.map(str::to_owned),
-            defs: setup_font_files(ctx, &Self::font_config(family)),
         }
     }
 
     /// Bring the chrome fonts in line with `family`, rebuilding and
     /// registering them only when it differs from the current one.
-    pub fn update(&mut self, ctx: &egui::Context, family: Option<&str>) -> ChromeFontsUpdate {
+    pub fn update(&mut self, ctx: &egui::Context, family: Option<&str>) {
         if self.family.as_deref() == family {
-            return ChromeFontsUpdate::Unchanged;
+            return;
         }
-        self.defs = setup_font_files(ctx, &Self::font_config(family));
+        setup_font_files(ctx, &Self::font_config(family));
         self.family = family.map(str::to_owned);
-        ChromeFontsUpdate::Rebuilt
-    }
-
-    /// The definitions as last registered, without any settings preview font.
-    #[must_use]
-    pub const fn defs(&self) -> &FontDefinitions {
-        &self.defs
     }
 
     /// The family the current definitions were built for.
@@ -262,6 +240,8 @@ impl FamilyCache {
     /// The system face matching `name` in `db`, reading the file only when
     /// `name` is not the one resolved last.
     fn resolve(&self, db: &fontdb::Database, name: &str) -> Option<ResolvedFont> {
+        // The lock is deliberately held across the file read: concurrent
+        // requests for the same name (several windows) then read it once.
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((known, resolved)) = latest.as_ref()
             && known == name
@@ -685,9 +665,7 @@ mod system_fallback {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ChromeFonts, ChromeFontsUpdate, FamilyCache, FontConfig, FontDefinitions, setup_font_files,
-    };
+    use super::{ChromeFonts, FamilyCache, ResolvedFont};
     use std::sync::Arc;
 
     const BUNDLED_REGULAR: &[u8] = include_bytes!("../../../res/CaskaydiaCoveNerdFont-Regular.ttf");
@@ -860,63 +838,107 @@ mod tests {
         );
     }
 
+    /// What egui has registered after running a headless pass, which is when
+    /// pending font changes take effect.
+    fn registered_fonts(ctx: &egui::Context) -> egui::FontDefinitions {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        // The pass is only run to apply pending font changes; nothing paints it.
+        output.textures_delta.clear();
+        ctx.fonts(|fonts| fonts.definitions().clone())
+    }
+
+    /// Register definitions carrying an extra `marker` face, standing in for
+    /// anything else that has put its own fonts into the context.
+    fn register_marker(ctx: &egui::Context) {
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data.insert(
+            "marker".to_owned(),
+            egui::FontData::from_static(BUNDLED_REGULAR).into(),
+        );
+        ctx.set_fonts(defs);
+        assert!(registered_fonts(ctx).font_data.contains_key("marker"));
+    }
+
     #[test]
-    fn updating_to_the_same_family_leaves_the_definitions_untouched() {
+    fn updating_to_the_same_family_registers_nothing() {
         let ctx = egui::Context::default();
         let mut fonts = ChromeFonts::new(&ctx, None);
-        let before = fonts.defs().clone();
+        register_marker(&ctx);
 
-        assert_eq!(fonts.update(&ctx, None), ChromeFontsUpdate::Unchanged);
+        fonts.update(&ctx, None);
 
-        let key = "freminal-primary-regular";
         assert!(
-            Arc::ptr_eq(&before.font_data[key], &fonts.defs().font_data[key]),
-            "an unchanged family must keep the very same definitions, not rebuild equal ones"
+            registered_fonts(&ctx).font_data.contains_key("marker"),
+            "an unchanged family must not re-register the chrome definitions over what egui holds"
         );
     }
 
     #[test]
-    fn updating_to_a_new_family_rebuilds_once() {
+    fn updating_to_a_new_family_registers_it_once() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("Chosen.ttf");
+        std::fs::write(&path, BUNDLED_REGULAR).expect("write temp font");
+        let family = path.to_str().expect("utf-8 temp path");
+
         let ctx = egui::Context::default();
         let mut fonts = ChromeFonts::new(&ctx, None);
-        let before = fonts.defs().clone();
-
-        let family = Some("No Such Family For Freminal Tests");
-        assert_eq!(fonts.update(&ctx, family), ChromeFontsUpdate::Rebuilt);
-        assert_eq!(fonts.family(), family);
-        let key = "freminal-primary-regular";
         assert!(
-            !Arc::ptr_eq(&before.font_data[key], &fonts.defs().font_data[key]),
-            "a family change must produce freshly built definitions"
+            !registered_fonts(&ctx)
+                .font_data
+                .contains_key("user-primary")
         );
 
-        assert_eq!(
-            fonts.update(&ctx, family),
-            ChromeFontsUpdate::Unchanged,
-            "the new family is now in place"
+        fonts.update(&ctx, Some(family));
+        assert_eq!(fonts.family(), Some(family));
+        assert!(
+            registered_fonts(&ctx)
+                .font_data
+                .contains_key("user-primary"),
+            "a family change must register the new family's definitions"
         );
-        assert_eq!(fonts.update(&ctx, None), ChromeFontsUpdate::Rebuilt);
+
+        register_marker(&ctx);
+        fonts.update(&ctx, Some(family));
+        assert!(
+            registered_fonts(&ctx).font_data.contains_key("marker"),
+            "the new family is now in place, so asking for it again registers nothing"
+        );
+
+        fonts.update(&ctx, None);
         assert_eq!(fonts.family(), None);
+        assert!(
+            !registered_fonts(&ctx)
+                .font_data
+                .contains_key("user-primary"),
+            "going back to the default family registers the default definitions"
+        );
     }
 
     #[test]
-    fn rebuilt_definitions_share_the_resolved_system_font_bytes() {
-        let ctx = egui::Context::default();
-        let first = setup_font_files(&ctx, &FontConfig::default());
-        let second = setup_font_files(&ctx, &FontConfig::default());
+    fn definitions_built_from_one_resolution_share_its_bytes() {
+        let (_dir, _path, db, family) = database_with_temp_font();
+        let cache = FamilyCache::default();
 
-        // Every face that is neither egui's own default nor bundled (the
-        // emoji and last-resort system fonts) comes from the process-wide
-        // cache, so both builds hold the same bytes.
-        let egui_defaults = FontDefinitions::default();
-        for (key, data) in &first.font_data {
-            if egui_defaults.font_data.contains_key(key) || key.starts_with("freminal-") {
-                continue;
-            }
-            assert!(
-                Arc::ptr_eq(&data.font, &second.font_data[key].font),
-                "{key} must be shared between rebuilds, not re-read"
-            );
-        }
+        let first = cache.resolve(&db, &family).expect("resolves");
+        let second = cache.resolve(&db, &family).expect("resolves again");
+
+        let (a, b) = (first.font_data(), second.font_data());
+        assert!(
+            Arc::ptr_eq(&a.font, &b.font),
+            "two definitions built from one resolution must hold the same blob"
+        );
+        assert_eq!(a.index, first.index);
+    }
+
+    #[test]
+    fn resolved_font_debug_prints_the_size_not_the_bytes() {
+        let font = ResolvedFont {
+            bytes: Arc::new(vec![7_u8; 1234]),
+            index: 2,
+        };
+        let shown = format!("{font:?}");
+        assert!(shown.contains("1234 bytes"), "{shown}");
+        assert!(shown.contains("index: 2"), "{shown}");
+        assert!(!shown.contains("7, 7"), "{shown}");
     }
 }

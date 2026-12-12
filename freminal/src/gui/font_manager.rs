@@ -1279,20 +1279,6 @@ impl FontManager {
         families
     }
 
-    /// Load the raw font file bytes for a given system font family name.
-    ///
-    /// Returns `None` if the family is not found in the `fontdb` database.
-    /// Looks for a regular-weight, normal-style face first.
-    #[must_use]
-    pub fn load_font_bytes_for_family(&self, family: &str) -> Option<Vec<u8>> {
-        find_system_font_data(
-            &self.font_db,
-            family,
-            fontdb::Weight::NORMAL,
-            fontdb::Style::Normal,
-        )
-    }
-
     // -----------------------------------------------------------------------
     //  Internal helpers
     // -----------------------------------------------------------------------
