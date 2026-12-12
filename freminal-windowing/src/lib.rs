@@ -906,6 +906,8 @@ pub struct WindowHandle<'a> {
     pending_ops: &'a std::cell::RefCell<Vec<WindowOp>>,
     geometry: &'a std::cell::RefCell<std::collections::HashMap<WindowId, WindowGeometry>>,
     app_tokens: &'a app_reads::AppTokens,
+    /// What the clipboard could use when this handle was built.
+    selections: clipboard::SelectionSupport,
 }
 
 impl WindowHandle<'_> {
@@ -1017,6 +1019,19 @@ impl WindowHandle<'_> {
         self.pending_ops
             .borrow_mut()
             .push(WindowOp::SetClipboardText(kind, text));
+    }
+
+    /// Whether the clipboard can use the selection `kind`, as of this callback.
+    ///
+    /// `false` for PRIMARY on macOS and Windows, on a Wayland compositor that
+    /// does not offer a primary selection, and for every kind before the first
+    /// window exists (the clipboard is started with it). A write to a
+    /// selection that is not supported is dropped, and a read of one is
+    /// answered as unsupported or failed, so an application that gives a
+    /// feature up where PRIMARY is missing asks here first.
+    #[must_use]
+    pub const fn clipboard_supports(&self, kind: SelectionKind) -> bool {
+        self.selections.supports(kind)
     }
 
     /// Read the system selection `kind` on behalf of `window`, and return the

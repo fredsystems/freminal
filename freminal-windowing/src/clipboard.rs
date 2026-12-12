@@ -326,6 +326,60 @@ impl Reads {
     }
 }
 
+/// Whether one selection can be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Availability {
+    /// The selection can be written and read.
+    Available,
+    /// The selection does not exist here, or there is no clipboard to ask.
+    Unavailable,
+}
+
+/// Which selections the clipboard can use, as of one moment.
+///
+/// A copyable answer the event loop reads from the [`ClipboardHost`] when it
+/// builds a [`crate::WindowHandle`], so the application can ask without
+/// reaching the host. What the platform has is not all there is to it: on a
+/// Wayland guest PRIMARY depends on the compositor offering the protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionSupport {
+    clipboard: Availability,
+    primary: Availability,
+}
+
+impl SelectionSupport {
+    /// What is supported when there is no clipboard (before the first window,
+    /// after release): nothing.
+    pub(crate) const NONE: Self = Self {
+        clipboard: Availability::Unavailable,
+        primary: Availability::Unavailable,
+    };
+
+    /// The support of a running clipboard, as `supports` answers it.
+    pub(crate) fn probe(supports: impl Fn(SelectionKind) -> bool) -> Self {
+        let availability = |kind| {
+            if supports(kind) {
+                Availability::Available
+            } else {
+                Availability::Unavailable
+            }
+        };
+        Self {
+            clipboard: availability(SelectionKind::Clipboard),
+            primary: availability(SelectionKind::Primary),
+        }
+    }
+
+    /// Whether `kind` can be used.
+    pub(crate) const fn supports(self, kind: SelectionKind) -> bool {
+        let availability = match kind {
+            SelectionKind::Clipboard => self.clipboard,
+            SelectionKind::Primary => self.primary,
+        };
+        matches!(availability, Availability::Available)
+    }
+}
+
 /// Where the clipboard is in its life.
 enum HostState {
     /// No window has existed yet.
@@ -389,6 +443,17 @@ impl ClipboardHost {
         match &self.state {
             HostState::Running(clipboard) => Some(clipboard.backend()),
             HostState::NotStarted | HostState::Released => None,
+        }
+    }
+
+    /// Which selections the running clipboard can use, or
+    /// [`SelectionSupport::NONE`] before the first window and after release.
+    pub(crate) fn selection_support(&self) -> SelectionSupport {
+        match &self.state {
+            HostState::Running(clipboard) => {
+                SelectionSupport::probe(|kind| clipboard.supports(kind))
+            }
+            HostState::NotStarted | HostState::Released => SelectionSupport::NONE,
         }
     }
 
@@ -790,5 +855,38 @@ mod tests {
         assert_eq!(host.take_reads_where(|_| true), Vec::new());
         let after = host.request_text(SelectionKind::Clipboard);
         assert_ne!(before, after);
+    }
+
+    #[test]
+    fn a_host_with_no_clipboard_supports_no_selection() {
+        let mut host = ClipboardHost::new();
+        let before_start = host.selection_support();
+        assert_eq!(before_start, SelectionSupport::NONE);
+        assert!(!before_start.supports(SelectionKind::Clipboard));
+        assert!(!before_start.supports(SelectionKind::Primary));
+
+        host.release();
+        assert_eq!(
+            host.selection_support(),
+            SelectionSupport::NONE,
+            "a released host has no clipboard to ask"
+        );
+    }
+
+    #[test]
+    fn support_follows_what_the_clipboard_says_per_selection() {
+        let with_primary = SelectionSupport::probe(|_| true);
+        assert!(with_primary.supports(SelectionKind::Clipboard));
+        assert!(with_primary.supports(SelectionKind::Primary));
+
+        // A Wayland compositor without a primary-selection protocol, or macOS
+        // and Windows: CLIPBOARD works and PRIMARY does not.
+        let without_primary = SelectionSupport::probe(|kind| kind == SelectionKind::Clipboard);
+        assert!(without_primary.supports(SelectionKind::Clipboard));
+        assert!(!without_primary.supports(SelectionKind::Primary));
+
+        let primary_only = SelectionSupport::probe(|kind| kind == SelectionKind::Primary);
+        assert!(!primary_only.supports(SelectionKind::Clipboard));
+        assert!(primary_only.supports(SelectionKind::Primary));
     }
 }

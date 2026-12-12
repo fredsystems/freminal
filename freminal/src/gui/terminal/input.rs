@@ -44,6 +44,7 @@ use super::key_event_builder::build_key_event;
 use super::key_identity::KeyIdentityTable;
 pub use super::key_input::{BroadcastTarget, broadcast_targets};
 use super::key_input::{KeyInput, KeyOutcome, KeySender, encode_modes_for_pane};
+use super::primary_selection::{PrimarySelectionPolicy, publish_settled_selection};
 use super::widget::hit_test_placeholder;
 use crate::gui::command_blocks::BlockRows;
 use crate::gui::folding::{compute_extra_rows, compute_fold_ranges};
@@ -1079,6 +1080,9 @@ pub(super) struct WriteInputParams<'a, 'rec> {
     /// The platform whose Alt / Option rules apply to typed text. Production
     /// passes [`HostPlatform::CURRENT`].
     pub(super) host_platform: HostPlatform,
+    /// Whether a selection that settles in this call is also published as the
+    /// PRIMARY selection.
+    pub(super) primary_selection: PrimarySelectionPolicy,
     pub(super) carry: InputCarryState,
 }
 
@@ -1113,10 +1117,15 @@ pub(super) struct WriteInputResult {
 /// `PointerMoved`, or by the press handler for a no-drag click) rather
 /// than deriving a coordinate from the release position, which may be
 /// outside the terminal area entirely.
+///
+/// A selection that is kept is then offered to the PRIMARY selection
+/// (see [`publish_settled_selection`]); one that collapsed is not.
 fn finalize_selection_drag(
     view_state: &mut ViewState,
     snap: &TerminalSnapshot,
     recording_ctx: Option<&RecordingContext<'_>>,
+    input_tx: &Sender<InputEvent>,
+    primary_selection: PrimarySelectionPolicy,
 ) {
     view_state.selection.is_selecting = false;
 
@@ -1170,6 +1179,7 @@ fn finalize_selection_drag(
             end = ?view_state.selection.end,
             "selection committed on release"
         );
+        publish_settled_selection(primary_selection, view_state, input_tx);
     }
 }
 
@@ -1325,6 +1335,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         key_identities,
         macos_option_as_alt,
         host_platform,
+        primary_selection,
         carry:
             InputCarryState {
                 last_reported_mouse_pos,
@@ -1683,7 +1694,13 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                         && !*pressed
                         && view_state.selection.is_selecting
                     {
-                        finalize_selection_drag(view_state, snap, recording_ctx);
+                        finalize_selection_drag(
+                            view_state,
+                            snap,
+                            recording_ctx,
+                            input_tx,
+                            primary_selection,
+                        );
                         state_changed = true;
                     }
                     continue;
@@ -1863,7 +1880,13 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                             // with the out-of-rect split-pane-boundary
                             // release path above via
                             // `finalize_selection_drag`.
-                            finalize_selection_drag(view_state, snap, recording_ctx);
+                            finalize_selection_drag(
+                                view_state,
+                                snap,
+                                recording_ctx,
+                                input_tx,
+                                primary_selection,
+                            );
                         }
                     }
                     continue;
@@ -2606,6 +2629,7 @@ mod mouse_report_scope_tests {
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -3485,6 +3509,7 @@ mod finalize_selection_drag_tests {
         // a real (non-empty) selection must set the per-frame commit flag
         // so the content-changed auto-clear cannot wipe it this frame.
         let mut vs = ViewState::new();
+        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
         vs.selection.anchor = Some(LogicalCell {
             col: 0,
             row: RowNumber::new(0),
@@ -3496,7 +3521,13 @@ mod finalize_selection_drag_tests {
         vs.selection.is_selecting = true;
         vs.selection_committed_this_frame = false;
 
-        finalize_selection_drag(&mut vs, &TerminalSnapshot::empty(), None);
+        finalize_selection_drag(
+            &mut vs,
+            &TerminalSnapshot::empty(),
+            None,
+            &input_tx,
+            PrimarySelectionPolicy::DISABLED,
+        );
 
         assert_eq!(
             vs.selection.end,
@@ -3520,6 +3551,7 @@ mod finalize_selection_drag_tests {
         // and must be fully cleared. The commit flag must NOT be set — it
         // exists to protect a kept selection, not a cleared one.
         let mut vs = ViewState::new();
+        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
         vs.selection.anchor = Some(LogicalCell {
             col: 4,
             row: RowNumber::new(1),
@@ -3531,7 +3563,13 @@ mod finalize_selection_drag_tests {
         vs.selection.is_selecting = true;
         vs.selection_committed_this_frame = false;
 
-        finalize_selection_drag(&mut vs, &TerminalSnapshot::empty(), None);
+        finalize_selection_drag(
+            &mut vs,
+            &TerminalSnapshot::empty(),
+            None,
+            &input_tx,
+            PrimarySelectionPolicy::DISABLED,
+        );
 
         assert!(vs.selection.anchor.is_none(), "point selection must clear");
         assert!(vs.selection.end.is_none(), "point selection must clear");
@@ -3548,6 +3586,7 @@ mod finalize_selection_drag_tests {
         // there is nothing to finalize — fully clear rather than leave a
         // dangling anchor.
         let mut vs = ViewState::new();
+        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
         vs.selection.anchor = Some(LogicalCell {
             col: 1,
             row: RowNumber::new(1),
@@ -3556,7 +3595,13 @@ mod finalize_selection_drag_tests {
         vs.selection.is_selecting = true;
         vs.selection_committed_this_frame = false;
 
-        finalize_selection_drag(&mut vs, &TerminalSnapshot::empty(), None);
+        finalize_selection_drag(
+            &mut vs,
+            &TerminalSnapshot::empty(),
+            None,
+            &input_tx,
+            PrimarySelectionPolicy::DISABLED,
+        );
 
         assert!(vs.selection.anchor.is_none());
         assert!(vs.selection.end.is_none());
@@ -3572,6 +3617,7 @@ mod finalize_selection_drag_tests {
         // cause) arriving between the last drag-move and the release. The
         // end value below is preserved verbatim from the tracked state.
         let mut vs = ViewState::new();
+        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
         vs.selection.anchor = Some(LogicalCell {
             col: 2,
             row: RowNumber::new(0),
@@ -3582,7 +3628,13 @@ mod finalize_selection_drag_tests {
         });
         vs.selection.is_selecting = true;
 
-        finalize_selection_drag(&mut vs, &TerminalSnapshot::empty(), None);
+        finalize_selection_drag(
+            &mut vs,
+            &TerminalSnapshot::empty(),
+            None,
+            &input_tx,
+            PrimarySelectionPolicy::DISABLED,
+        );
 
         assert_eq!(
             vs.selection.end,
@@ -3592,6 +3644,184 @@ mod finalize_selection_drag_tests {
             }),
             "end must be preserved verbatim regardless of any snapshot state"
         );
+    }
+}
+
+/// A selection that settles on a pointer release is offered to PRIMARY through
+/// the real input path, from the in-rect release and the release outside the
+/// pane's rect (a drag that ended over a sibling pane).
+#[cfg(test)]
+mod primary_on_release_tests {
+    use super::*;
+    use crate::gui::terminal::primary_selection::PrimarySupport;
+    use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
+    use freminal_common::selection_policy::PrimaryOnSelect;
+
+    const ENABLED: PrimarySelectionPolicy = PrimarySelectionPolicy {
+        on_select: PrimaryOnSelect::Enabled,
+        support: PrimarySupport::Available,
+    };
+
+    fn snapshot() -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = MouseTrack::NoTracking;
+        snap.mouse_encoding = MouseEncoding::Sgr;
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.total_rows = 24;
+        snap
+    }
+
+    /// Cell `(col, row)` at 8x16 px cells, aimed at its centre.
+    fn cell_centre(col: u16, row: u16) -> egui::Pos2 {
+        egui::pos2(
+            f32::from(col).mul_add(8.0, 4.0),
+            f32::from(row).mul_add(16.0, 8.0),
+        )
+    }
+
+    fn button(pressed: bool, pos: egui::Pos2) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    /// Run `events` through the input path as the active pane and return what
+    /// reached the PTY.
+    fn drive(
+        policy: PrimarySelectionPolicy,
+        view_state: &mut ViewState,
+        events: Vec<Event>,
+    ) -> Vec<InputEvent> {
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let mut input_state = InputState::default();
+        input_state.raw.events.extend(events);
+        let binding_map = BindingMap::default();
+        let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
+            input: &input_state,
+            snap: &snapshot(),
+            input_tx: &input_tx,
+            view_state,
+            character_size_x: 8.0,
+            character_size_y: 16.0,
+            pixels_per_point: 1.0,
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            repeat_characters: Decarm::default(),
+            binding_map: &binding_map,
+            pane_focus: PaneFocus::Active,
+            recording_ctx: None,
+            placeholder_rects: &[],
+            key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
+            primary_selection: policy,
+            carry: InputCarryState {
+                last_reported_mouse_pos: None,
+                scroll_amount: 0.0,
+                bound_keys: Vec::new(),
+            },
+        });
+        input_rx.try_iter().collect()
+    }
+
+    fn extractions(sent: &[InputEvent]) -> usize {
+        sent.iter()
+            .filter(|e| matches!(e, InputEvent::ExtractSelection { .. }))
+            .count()
+    }
+
+    fn drag_to(release: egui::Pos2) -> Vec<Event> {
+        vec![
+            button(true, cell_centre(2, 4)),
+            Event::PointerMoved(cell_centre(9, 8)),
+            button(false, release),
+        ]
+    }
+
+    #[test]
+    fn a_drag_released_inside_the_pane_publishes_once() {
+        let mut vs = ViewState::new();
+        let sent = drive(ENABLED, &mut vs, drag_to(cell_centre(9, 8)));
+
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+        assert!(vs.copy_request.is_in_flight());
+        assert!(vs.selection.has_selection(), "the selection is kept");
+    }
+
+    #[test]
+    fn a_drag_released_outside_the_pane_publishes_once() {
+        let mut vs = ViewState::new();
+        // x = 900 is outside the 800 px wide pane rect.
+        let sent = drive(ENABLED, &mut vs, drag_to(egui::pos2(900.0, 50.0)));
+
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+        assert!(vs.copy_request.is_in_flight());
+    }
+
+    #[test]
+    fn the_config_off_publishes_nothing_on_release() {
+        let policy = PrimarySelectionPolicy {
+            on_select: PrimaryOnSelect::Disabled,
+            support: PrimarySupport::Available,
+        };
+        let mut vs = ViewState::new();
+        let sent = drive(policy, &mut vs, drag_to(cell_centre(9, 8)));
+
+        assert_eq!(extractions(&sent), 0, "{sent:?}");
+        assert!(vs.selection.has_selection(), "the selection itself is kept");
+        assert!(!vs.copy_request.is_in_flight());
+    }
+
+    #[test]
+    fn primary_unavailable_publishes_nothing_on_release() {
+        let policy = PrimarySelectionPolicy {
+            on_select: PrimaryOnSelect::Enabled,
+            support: PrimarySupport::Unavailable,
+        };
+        let mut vs = ViewState::new();
+        let sent = drive(policy, &mut vs, drag_to(egui::pos2(900.0, 50.0)));
+
+        assert_eq!(extractions(&sent), 0, "{sent:?}");
+        assert!(!vs.copy_request.is_in_flight());
+    }
+
+    #[test]
+    fn a_click_without_a_drag_publishes_nothing() {
+        let mut vs = ViewState::new();
+        let sent = drive(
+            ENABLED,
+            &mut vs,
+            vec![
+                button(true, cell_centre(2, 4)),
+                button(false, cell_centre(2, 4)),
+            ],
+        );
+
+        assert_eq!(extractions(&sent), 0, "{sent:?}");
+        assert!(!vs.selection.has_selection());
+        assert!(!vs.copy_request.is_in_flight());
+    }
+
+    #[test]
+    fn a_drag_still_in_progress_publishes_nothing() {
+        let mut vs = ViewState::new();
+        let sent = drive(
+            ENABLED,
+            &mut vs,
+            vec![
+                button(true, cell_centre(2, 4)),
+                Event::PointerMoved(cell_centre(9, 8)),
+            ],
+        );
+
+        assert_eq!(extractions(&sent), 0, "{sent:?}");
+        assert!(vs.selection.is_selecting, "fixture: still dragging");
+        assert!(!vs.copy_request.is_in_flight());
     }
 }
 
@@ -3645,6 +3875,7 @@ mod pointer_moved_frame_path_tests {
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -3715,6 +3946,7 @@ mod pointer_moved_frame_path_tests {
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -3776,6 +4008,7 @@ mod pointer_moved_frame_path_tests {
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -3816,6 +4049,7 @@ mod pointer_moved_frame_path_tests {
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
             carry: result.carry,
         });
 
@@ -4024,6 +4258,7 @@ mod alt_text_tests {
             key_identities,
             macos_option_as_alt: rules.policy,
             host_platform: rules.host_platform,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -4808,6 +5043,7 @@ mod mouse_report_raw_path_tests {
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
             carry,
         });
         input_rx
@@ -4995,6 +5231,7 @@ mod logical_row_seam_tests {
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -5307,6 +5544,7 @@ mod super_hold_state_tests {
             key_identities: table,
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -5717,6 +5955,7 @@ mod zoom_wheel_tests {
             key_identities: &table,
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: Some(tracked_mouse()),
                 scroll_amount: 0.0,
@@ -6207,6 +6446,7 @@ mod held_pane_input_tests {
             key_identities: &table,
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,

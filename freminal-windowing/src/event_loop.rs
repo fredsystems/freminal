@@ -776,6 +776,7 @@ impl<A: App> Handler<A> {
             pending_ops: &self.pending_ops,
             geometry: &self.geometry,
             app_tokens: &self.app_tokens,
+            selections: self.clipboard.selection_support(),
         };
         self.app.on_window_created(
             window_id,
@@ -848,6 +849,7 @@ impl<A: App> Handler<A> {
             pending_ops: &self.pending_ops,
             geometry: &self.geometry,
             app_tokens: &self.app_tokens,
+            selections: self.clipboard.selection_support(),
         };
         for answer in answers {
             self.app.on_clipboard_text(
@@ -1444,6 +1446,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     pending_ops,
                     geometry,
                     app_tokens,
+                    selections: clipboard.selection_support(),
                 };
 
                 // Ensure this window's GL context is current before rendering.
@@ -1712,6 +1715,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 proxy,
                 pending_ops,
                 geometry,
+                clipboard,
                 app_tokens,
                 ..
             } = self;
@@ -1728,6 +1732,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 pending_ops,
                 geometry,
                 app_tokens,
+                selections: clipboard.selection_support(),
             };
             app.on_frame_withheld(WindowId(*winit_id), &handle);
             hook_ran = true;

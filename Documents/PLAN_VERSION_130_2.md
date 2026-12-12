@@ -1743,6 +1743,10 @@ request outstanding is discarded.
 
 ### 161.3 — Set PRIMARY when a selection settles
 
+**Done (2026-12-12).** `WindowHandle::clipboard_supports` reads a `SelectionSupport`
+snapshot of the host. An interrupted drag publishes only on the frame that ends it. The
+context menu's dispatch gained one parameter under its existing `too_many_arguments` allow.
+
 - **Scope:**
   - `freminal-windowing/src/lib.rs` and `freminal-windowing/src/event_loop.rs`:
     `WindowHandle::clipboard_supports(kind: SelectionKind) -> bool`, answered from the

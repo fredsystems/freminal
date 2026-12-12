@@ -54,6 +54,7 @@ use super::terminal::cursor_appearance::{
     cursor_focus, resolve_cursor_appearance,
 };
 use super::terminal::input::{BroadcastTarget, PaneFocus, broadcast_targets};
+use super::terminal::primary_selection::PrimarySupport;
 use super::terminal::{FreminalTerminalWidget, PaneRenderCache, SplitBorderHover};
 use super::view_state::{self, PasteGuardMode};
 use super::viewport_effects::{FramelessHost, settle_frameless_effects};
@@ -2495,6 +2496,15 @@ impl freminal_windowing::App for FreminalGui {
             // change would use stale pixel metrics for the resize calculation.
             let ppp = ctx.pixels_per_point();
             let ppp_changed = win.terminal_widget.sync_pixels_per_point(ppp);
+
+            // Whether PRIMARY can be set is the clipboard's to say (it depends
+            // on the compositor, not only the platform), so the widget takes
+            // the answer fresh each frame, before any pane is shown or any
+            // action that can settle a selection is applied.
+            win.terminal_widget
+                .set_primary_support(PrimarySupport::from_bool(
+                    handle.clipboard_supports(freminal_windowing::SelectionKind::Primary),
+                ));
 
             // Synchronise font zoom for the active tab.  Each tab has its own
             // zoom_delta and the font manager only knows one size at a time.
