@@ -1063,6 +1063,14 @@ installed.
   fixture (the existing `with_symbol_cmap` helper's pattern).
 - **Scheduling:** Task 178, before its merge, once the orchestrator or maintainer picks
   (a) or (b); (a) closes it with no code change.
+- **Ruling (2026-12-13):** (b), exclude them.
+- **Done (2026-12-13):** a printable-ASCII character counts as mapped only if the cmap's
+  `enumerate` lists it directly (swash's symbol alias never appears there); the index build
+  records those code points in a 128-bit set during its existing enumeration, and the check
+  skips the `map` call for any character not in it. Coverage lookups keep the alias. Two
+  tests, failing first: a copy of the Ascii90 fixture with its cmap replaced by a symbol
+  subtable over U+F020–U+F079 (built in the test, no new fixture) no longer qualifies, and
+  an index over it records no family while `lookup('A')` still finds it.
 
 ---
 

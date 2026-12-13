@@ -139,6 +139,31 @@ impl RangeCollector {
     }
 }
 
+/// The printable ASCII characters a face's character map lists directly.
+///
+/// swash's `Charmap::map` answers U+0000..=U+00FF through an alias onto the
+/// U+F000 block for a symbol cmap, and its `enumerate` never lists that alias.
+/// A symbol-encoded face draws no text with those characters, so only the ones
+/// `enumerate` lists count as mapped. Bit `n` is set when code point `n` was
+/// listed; every printable ASCII code point is below 128.
+#[derive(Debug, Default, Clone, Copy)]
+struct DirectAscii(u128);
+
+impl DirectAscii {
+    /// Note that `enumerate` listed `cp` with a real glyph. Code points
+    /// outside [`PRINTABLE_ASCII`] are ignored.
+    fn record(&mut self, cp: u32) {
+        if PRINTABLE_ASCII.contains(&cp) {
+            self.0 |= 1_u128 << cp;
+        }
+    }
+
+    /// Whether `cp` was recorded.
+    const fn contains(&self, cp: u32) -> bool {
+        cp < u128::BITS && self.0 & (1_u128 << cp) != 0
+    }
+}
+
 /// Whether `font` lays out its printable ASCII text on one uniform advance.
 ///
 /// True when the face maps at least [`MIN_UNIFORM_ASCII_CHARS`] of the
@@ -147,12 +172,17 @@ impl RangeCollector {
 /// Nerd Font variants) clear the `post` table's fixed-pitch flag even though
 /// their text cells are uniform, so the flag alone misses them.
 ///
+/// A character counts as mapped only if `direct` holds it, that is, only if
+/// the character map lists it itself, so a symbol-encoded face (whose low code
+/// points are merely aliased) never qualifies.
+///
 /// Advances are read in unscaled font units for the default instance, where
 /// they are integers, so equality is exact. The scan stops at the first
 /// differing (or non-positive) advance, and as soon as so many characters are
 /// unmapped that [`MIN_UNIFORM_ASCII_CHARS`] can no longer be reached, which
-/// keeps the cost low for proportional faces and for faces with little ASCII.
-fn has_uniform_ascii_advances(font: swash::FontRef<'_>) -> bool {
+/// keeps the cost low for proportional faces and for faces with little ASCII,
+/// which never reach the character map at all.
+fn has_uniform_ascii_advances(font: swash::FontRef<'_>, direct: &DirectAscii) -> bool {
     let charmap = font.charmap();
     let metrics = font.glyph_metrics(&[]);
     let mut reference: Option<f32> = None;
@@ -162,15 +192,15 @@ fn has_uniform_ascii_advances(font: swash::FontRef<'_>) -> bool {
     let max_unmapped = total.saturating_sub(MIN_UNIFORM_ASCII_CHARS);
 
     for cp in PRINTABLE_ASCII {
-        let glyph = charmap.map(cp);
-        // Glyph 0 is `.notdef`: the character is not mapped.
-        if glyph == 0 {
+        if !direct.contains(cp) {
             unmapped += 1;
             if unmapped > max_unmapped {
                 return false;
             }
             continue;
         }
+        // Listed directly, so the lookup returns that entry's glyph.
+        let glyph = charmap.map(cp);
         let advance = metrics.advance_width(glyph);
         // Written so that NaN fails too.
         if advance.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
@@ -236,12 +266,14 @@ impl FallbackIndex {
                     // apart so they do not break up the ascending run being
                     // built from the enumeration.
                     let mut aliases = RangeCollector::default();
+                    let mut direct = DirectAscii::default();
                     charmap.enumerate(|cp, glyph| {
                         // Glyph 0 is `.notdef`: the codepoint is not covered.
                         if glyph == 0 {
                             return;
                         }
                         collector.push(cp);
+                        direct.record(cp);
                         // For a symbol (platform 3, encoding 0) cmap, swash's
                         // `Charmap::map` falls back from U+0000..=U+00FF to
                         // U+F000..=U+F0FF when the direct lookup misses, but
@@ -256,7 +288,10 @@ impl FallbackIndex {
                         }
                     });
                     collector.extend(aliases);
-                    Some((collector.finish(), has_uniform_ascii_advances(font)))
+                    Some((
+                        collector.finish(),
+                        has_uniform_ascii_advances(font, &direct),
+                    ))
                 })
                 .flatten();
 
@@ -819,8 +854,6 @@ mod tests {
     /// a symbol font whose characters sit in the U+F000 block. The new table is
     /// appended to the file and the table directory pointed at it.
     fn with_symbol_cmap(font: &[u8]) -> Vec<u8> {
-        let u16_at = |data: &[u8], at: usize| u16::from_be_bytes([data[at], data[at + 1]]);
-
         let mut subtable: Vec<u8> = Vec::new();
         let push = |out: &mut Vec<u8>, value: u16| out.extend_from_slice(&value.to_be_bytes());
         // Format, length, language, segCountX2 (two segments), searchRange,
@@ -853,13 +886,21 @@ mod tests {
         table.extend_from_slice(&12_u32.to_be_bytes());
         table.extend_from_slice(&subtable);
 
+        with_cmap_table(font, &table)
+    }
+
+    /// `font` with its `cmap` table replaced by `table`, which is appended to
+    /// the file with the table directory pointed at it.
+    fn with_cmap_table(font: &[u8], table: &[u8]) -> Vec<u8> {
+        let u16_at = |data: &[u8], at: usize| u16::from_be_bytes([data[at], data[at + 1]]);
+
         let mut out = font.to_vec();
         while !out.len().is_multiple_of(4) {
             out.push(0);
         }
         let offset = u32::try_from(out.len()).expect("font fits in u32");
         let length = u32::try_from(table.len()).expect("table fits in u32");
-        out.extend_from_slice(&table);
+        out.extend_from_slice(table);
 
         let tables = usize::from(u16_at(font, 4));
         let record = (0..tables)
@@ -869,6 +910,74 @@ mod tests {
         out[record + 8..record + 12].copy_from_slice(&offset.to_be_bytes());
         out[record + 12..record + 16].copy_from_slice(&length.to_be_bytes());
         out
+    }
+
+    /// `font` with its `cmap` replaced by one symbol (platform 3, encoding 0)
+    /// format 4 subtable that maps U+F020..=U+F079 to the glyphs `font` maps
+    /// U+0020..=U+0079 to. swash aliases the low codepoints onto that block
+    /// for a symbol cmap, so `map('A')` still answers while the cmap lists
+    /// no printable ASCII.
+    fn with_aliased_ascii_symbol_cmap(font: &[u8]) -> Vec<u8> {
+        let original = swash::FontRef::from_index(font, 0).expect("font parses");
+        let charmap = original.charmap();
+        let push = |out: &mut Vec<u8>, value: u16| out.extend_from_slice(&value.to_be_bytes());
+
+        // One single-character segment per codepoint, then the terminator.
+        let mut ends: Vec<u16> = Vec::new();
+        let mut deltas: Vec<u16> = Vec::new();
+        for cp in 0x20_u16..=0x79 {
+            let glyph = charmap.map(u32::from(cp));
+            assert_ne!(glyph, 0, "fixture: U+{cp:04X} is mapped");
+            let code = 0xF000 + cp;
+            ends.push(code);
+            deltas.push(glyph.wrapping_sub(code));
+        }
+        let mut starts = ends.clone();
+        starts.push(0xFFFF);
+        ends.push(0xFFFF);
+        deltas.push(1);
+
+        let segments = ends.len();
+        let segments_u16 = u16::try_from(segments).expect("segment count fits in u16");
+        let entry_selector = segments_u16.ilog2();
+        let search_range = 2 * (1_u16 << entry_selector);
+        let length = u16::try_from(16 + 8 * segments).expect("subtable length fits in u16");
+
+        let mut subtable: Vec<u8> = Vec::new();
+        for value in [
+            4,
+            length,
+            0,
+            2 * segments_u16,
+            search_range,
+            u16::try_from(entry_selector).expect("selector fits in u16"),
+            2 * segments_u16 - search_range,
+        ] {
+            push(&mut subtable, value);
+        }
+        for end in &ends {
+            push(&mut subtable, *end);
+        }
+        push(&mut subtable, 0); // reservedPad
+        for start in &starts {
+            push(&mut subtable, *start);
+        }
+        for delta in &deltas {
+            push(&mut subtable, *delta);
+        }
+        for _ in &ends {
+            push(&mut subtable, 0); // idRangeOffset
+        }
+        assert_eq!(subtable.len(), usize::from(length));
+
+        let mut table: Vec<u8> = Vec::new();
+        // cmap version 0, one encoding record: platform 3, encoding 0, at 12.
+        for value in [0, 1, 3, 0] {
+            push(&mut table, value);
+        }
+        table.extend_from_slice(&12_u32.to_be_bytes());
+        table.extend_from_slice(&subtable);
+        with_cmap_table(font, &table)
     }
 
     #[test]
@@ -900,7 +1009,14 @@ mod tests {
     }
 
     fn uniform(bytes: &[u8]) -> bool {
-        has_uniform_ascii_advances(swash::FontRef::from_index(bytes, 0).expect("font parses"))
+        let font = swash::FontRef::from_index(bytes, 0).expect("font parses");
+        let mut direct = DirectAscii::default();
+        font.charmap().enumerate(|cp, glyph| {
+            if glyph != 0 {
+                direct.record(cp);
+            }
+        });
+        has_uniform_ascii_advances(font, &direct)
     }
 
     #[test]
@@ -1018,5 +1134,47 @@ mod tests {
         let index = FallbackIndex::build(&db);
         assert_eq!(index.face_count(), 0);
         assert!(!index.has_uniform_ascii(&family));
+    }
+
+    #[test]
+    fn a_symbol_cmap_font_does_not_have_uniform_ascii_advances() {
+        let symbol_font = with_aliased_ascii_symbol_cmap(ASCII_90);
+        let original = swash::FontRef::from_index(ASCII_90, 0).expect("font parses");
+        let patched = swash::FontRef::from_index(&symbol_font, 0).expect("patched font parses");
+
+        // swash still answers for the low codepoints through its alias, with
+        // the glyph the original font maps them to, so the check has to be the
+        // thing that refuses the font.
+        let glyph = original.charmap().map('A');
+        assert_ne!(glyph, 0);
+        assert_eq!(patched.charmap().map('A'), glyph);
+        let mut listed_ascii = Vec::new();
+        patched.charmap().enumerate(|cp, _| {
+            if PRINTABLE_ASCII.contains(&cp) {
+                listed_ascii.push(cp);
+            }
+        });
+        assert!(listed_ascii.is_empty(), "listed: {listed_ascii:?}");
+
+        assert!(uniform(ASCII_90), "the unpatched font must qualify");
+        assert!(!uniform(&symbol_font));
+    }
+
+    #[test]
+    fn a_symbol_cmap_family_is_not_recorded_but_is_still_found() {
+        let symbol_font = with_aliased_ascii_symbol_cmap(ASCII_90);
+        let (_dir, db, _paths) = database_from_files(&[("symbol.ttf", &symbol_font)]);
+        let families = family_names(&db, "symbol.ttf");
+        assert_ne!(families.len(), 0, "fixture: the face has a family name");
+
+        let index = FallbackIndex::build(&db);
+        assert_eq!(index.face_count(), 1);
+        for name in &families {
+            assert!(
+                !index.has_uniform_ascii(name),
+                "{name} must not be recorded"
+            );
+        }
+        assert!(index.lookup('A').is_some(), "the alias still covers 'A'");
     }
 }
