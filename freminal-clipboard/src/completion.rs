@@ -49,6 +49,58 @@ impl CompletionQueue {
     }
 }
 
+/// A test waker that can be waited on.
+///
+/// [`CompletionQueue::push`] makes a read visible before it calls the waker,
+/// so a test that has taken a completion may still see no wake. The probe
+/// counts each wake and signals it, and [`WakeProbe::wait_for_wake`] blocks
+/// until the signal arrives.
+#[cfg(all(test, unix, not(target_os = "macos")))]
+pub mod probe {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{self, Receiver};
+    use std::time::Duration;
+
+    use crate::Waker;
+
+    /// The test side of a waker made by [`WakeProbe::new`].
+    pub struct WakeProbe {
+        wakes: Arc<AtomicUsize>,
+        signals: Receiver<()>,
+    }
+
+    impl WakeProbe {
+        /// A probe and the waker it listens to.
+        pub fn new() -> (Self, Waker) {
+            let wakes = Arc::new(AtomicUsize::new(0));
+            let (signal, signals) = mpsc::channel::<()>();
+            let counter = Arc::clone(&wakes);
+            let wake: Waker = Box::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                // The probe may already be gone at the end of a test.
+                let _ = signal.send(());
+            });
+            (Self { wakes, signals }, wake)
+        }
+
+        /// Blocks until a wake that has not been waited on yet has happened.
+        /// The bound only turns a lost wake into a failure; a wake arrives
+        /// at once.
+        pub fn wait_for_wake(&self) {
+            assert!(
+                self.signals.recv_timeout(Duration::from_secs(10)).is_ok(),
+                "timed out waiting for a wake"
+            );
+        }
+
+        /// The wakes counted so far.
+        pub fn count(&self) -> usize {
+            self.wakes.load(Ordering::SeqCst)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

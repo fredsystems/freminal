@@ -139,6 +139,20 @@ const fn shift_only(mods: egui::Modifiers) -> bool {
     mods.shift && !mods.ctrl && !mods.alt && !mods.mac_cmd
 }
 
+/// Whether the modifiers held with Insert make it a paste on `platform`.
+///
+/// Windows follows egui-winit, which pastes on Shift + Insert with any other
+/// modifiers except Ctrl (Ctrl + Insert is Copy there, and is checked first).
+/// Matching it matters: a Shift + Insert press that is not classified here
+/// reaches egui-winit, whose clipboard is switched off, and is swallowed. Other
+/// platforms take Shift alone.
+const fn insert_pastes(platform: ShortcutPlatform, mods: egui::Modifiers) -> bool {
+    match platform {
+        ShortcutPlatform::Windows => mods.shift && !mods.ctrl,
+        ShortcutPlatform::Mac | ShortcutPlatform::Other => shift_only(mods),
+    }
+}
+
 /// Classify a key event as a paste shortcut. Only presses qualify.
 ///
 /// - The keyboard's Paste key pastes whatever modifiers are held.
@@ -151,7 +165,9 @@ const fn shift_only(mods: egui::Modifiers) -> bool {
 ///   what it means.
 /// - Shift + Insert pastes into a focused text field everywhere, and into the
 ///   terminal on Windows, where egui-winit used to take it for the terminal.
-///   Elsewhere it reaches the application as a key.
+///   Elsewhere it reaches the application as a key. On Windows any extra
+///   modifier but Ctrl still pastes (see [`insert_pastes`]); elsewhere Shift
+///   must be alone.
 ///
 /// Copy and Cut shortcuts are never classified here, so egui-winit keeps
 /// producing `Event::Copy` and `Event::Cut` for them.
@@ -185,7 +201,7 @@ pub fn paste_action(
             }
         };
     }
-    if is_insert_key(logical, physical) && shift_only(mods) {
+    if is_insert_key(logical, physical) && insert_pastes(platform, mods) {
         return match (focus, platform) {
             (FocusedWidget::TextField, _) => PasteAction::Paste(PasteTarget::TextField),
             (FocusedWidget::Other, ShortcutPlatform::Windows) => {
@@ -743,6 +759,82 @@ mod tests {
     }
 
     #[test]
+    fn shift_insert_with_alt_pastes_on_windows_as_egui_winit_does() {
+        // egui-winit takes Shift + Insert on Windows whatever else is held but
+        // Ctrl. Unclassified here it would be swallowed by its disabled
+        // clipboard: no paste and no key.
+        let insert = Key::Named(NamedKey::Insert);
+        let shift_alt = egui::Modifiers {
+            shift: true,
+            alt: true,
+            ..egui::Modifiers::NONE
+        };
+        assert_eq!(
+            press(
+                ShortcutPlatform::Windows,
+                FocusedWidget::Other,
+                &insert,
+                KeyCode::Insert,
+                shift_alt
+            ),
+            PasteAction::Paste(PasteTarget::Terminal)
+        );
+        assert_eq!(
+            press(
+                ShortcutPlatform::Windows,
+                FocusedWidget::TextField,
+                &insert,
+                KeyCode::Insert,
+                shift_alt
+            ),
+            PasteAction::Paste(PasteTarget::TextField)
+        );
+    }
+
+    #[test]
+    fn shift_insert_with_alt_is_not_a_paste_off_windows() {
+        let insert = Key::Named(NamedKey::Insert);
+        let shift_alt = egui::Modifiers {
+            shift: true,
+            alt: true,
+            ..egui::Modifiers::NONE
+        };
+        for platform in [ShortcutPlatform::Mac, ShortcutPlatform::Other] {
+            for focus in [FocusedWidget::Other, FocusedWidget::TextField] {
+                assert_eq!(
+                    press(platform, focus, &insert, KeyCode::Insert, shift_alt),
+                    PasteAction::Ignore,
+                    "{platform:?} {focus:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_shift_insert_is_not_a_paste_on_windows() {
+        // Ctrl + Insert is Copy in egui-winit and is checked before paste, so
+        // adding Shift does not turn it into a paste.
+        let insert = Key::Named(NamedKey::Insert);
+        let ctrl_shift = egui::Modifiers {
+            shift: true,
+            ..ctrl()
+        };
+        for focus in [FocusedWidget::Other, FocusedWidget::TextField] {
+            assert_eq!(
+                press(
+                    ShortcutPlatform::Windows,
+                    focus,
+                    &insert,
+                    KeyCode::Insert,
+                    ctrl_shift
+                ),
+                PasteAction::Ignore,
+                "{focus:?}"
+            );
+        }
+    }
+
+    #[test]
     fn copy_and_cut_shortcuts_are_left_to_egui_winit() {
         // Each of these is a clipboard shortcut egui-winit turns into
         // `Event::Copy` / `Event::Cut` while its shortcuts are on. They must
@@ -964,10 +1056,19 @@ mod tests {
             self.reads.pump(self.backend.as_mut())
         }
 
+        /// Completes the read `token` names, for the selection it asked for,
+        /// as a real backend does. A token nobody asked for (a stray
+        /// completion) reports the clipboard.
         fn complete(&mut self, token: ReadToken, outcome: ReadOutcome) {
-            self.backend().done.push(CompletedRead {
+            let backend = self.backend();
+            let kind = backend
+                .requested
+                .iter()
+                .find_map(|(kind, requested)| (*requested == token).then_some(*kind))
+                .unwrap_or(SelectionKind::Clipboard);
+            backend.done.push(CompletedRead {
                 token,
-                kind: SelectionKind::Clipboard,
+                kind,
                 outcome,
             });
         }

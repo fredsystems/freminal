@@ -392,7 +392,12 @@ impl SeatHandler for GuestState {
 
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
         let key = SeatKey::of(&seat);
-        self.seats.remove(&key);
+        // The devices and the keyboard and pointer objects hold protocol
+        // resources: release them rather than leaving them to live until
+        // disconnect.
+        if let Some(mut objects) = self.seats.remove(&key) {
+            objects.release_all();
+        }
         self.tracker.remove_seat(&key);
     }
 }

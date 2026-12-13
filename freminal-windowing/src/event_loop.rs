@@ -662,6 +662,38 @@ const fn apply_option_as_alt(_window: &winit::window::Window, _value: crate::Opt
 /// the next pass.
 const MAX_ANSWER_ROUNDS: usize = 8;
 
+/// What one round of answering clipboard reads came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnswerRound {
+    /// There were no answers to hand out, or the callbacks queued no
+    /// operations: nothing is left over.
+    Settled,
+    /// Answers were handed out and the operations their callbacks queued were
+    /// executed, which can have produced answers of its own.
+    Applied,
+}
+
+/// How [`run_answer_rounds`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnswerRoundsEnd {
+    /// A round settled: nothing is left over.
+    Settled,
+    /// Every round applied more work. What the last round's operations
+    /// produced (a refusal, or a read the clipboard answered at once) has not
+    /// been delivered, and no event is on its way to do so.
+    OutOfRounds,
+}
+
+/// Runs `round` until it settles, for at most [`MAX_ANSWER_ROUNDS`] rounds.
+fn run_answer_rounds(mut round: impl FnMut() -> AnswerRound) -> AnswerRoundsEnd {
+    for _ in 0..MAX_ANSWER_ROUNDS {
+        if round() == AnswerRound::Settled {
+            return AnswerRoundsEnd::Settled;
+        }
+    }
+    AnswerRoundsEnd::OutOfRounds
+}
+
 /// Main application handler that owns the `App` and all window state.
 struct Handler<A: App> {
     app: A,
@@ -828,15 +860,26 @@ impl<A: App> Handler<A> {
     /// An answer's callback can queue operations of its own (a repaint of the
     /// window the text was pasted into). They are executed here too, for at
     /// most [`MAX_ANSWER_ROUNDS`] rounds: a callback that asks for another read
-    /// on every answer must not keep the event loop here for ever. The rest
-    /// wait for the next pass, as operations queued by any other callback do.
+    /// on every answer must not keep the event loop here for ever. When the
+    /// rounds run out the rest waits for the next pass, which is requested
+    /// with a wake: an answer the last round queued (a refusal, or a read
+    /// the clipboard answered at once) has no event of its own coming.
     fn process_pending_ops(&mut self, event_loop: &ActiveEventLoop) {
         self.apply_pending_ops(event_loop);
-        for _ in 0..MAX_ANSWER_ROUNDS {
+        let end = run_answer_rounds(|| {
             if self.deliver_app_reads() == 0 || self.pending_ops.borrow().is_empty() {
-                break;
+                return AnswerRound::Settled;
             }
             self.apply_pending_ops(event_loop);
+            AnswerRound::Applied
+        });
+        if end == AnswerRoundsEnd::OutOfRounds
+            && self
+                .proxy
+                .send_event(UserEvent::ClipboardReadReady)
+                .is_err()
+        {
+            debug!("the event loop has exited, the remaining clipboard answers are dropped");
         }
     }
 
@@ -1956,12 +1999,13 @@ pub fn run(config: WindowConfig, app: impl App + 'static) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        App, PointerMotionHistory, RequestCloseOutcome, SUPPRESSED_POINTER_FALLBACK_DELAY,
-        ViewportCommandFlags, WindowId, WindowPresence, earlier_of, effective_repaint_delay,
-        focus_state_from, is_blocked_key, logical_coord_to_i32, logical_dim_to_u32,
-        minimized_state_from, physical_to_logical_pos, pointer_button_event_for,
-        request_close_outcome, should_schedule_cursor_moved, take_expired_windows,
-        update_chrome_drag_latch, viewport_command_flags, winit_user_attention,
+        AnswerRound, AnswerRoundsEnd, App, MAX_ANSWER_ROUNDS, PointerMotionHistory,
+        RequestCloseOutcome, SUPPRESSED_POINTER_FALLBACK_DELAY, ViewportCommandFlags, WindowId,
+        WindowPresence, earlier_of, effective_repaint_delay, focus_state_from, is_blocked_key,
+        logical_coord_to_i32, logical_dim_to_u32, minimized_state_from, physical_to_logical_pos,
+        pointer_button_event_for, request_close_outcome, run_answer_rounds,
+        should_schedule_cursor_moved, take_expired_windows, update_chrome_drag_latch,
+        viewport_command_flags, winit_user_attention,
     };
     use crate::frame_watchdog::{FRAME_WITHHELD_AFTER, FrameWatchdog};
     use crate::input_since_frame::InputSinceFrame;
@@ -1973,6 +2017,48 @@ mod tests {
     use crate::{UserAttention, WindowFocusState, WindowMinimizedState};
     use std::collections::HashMap;
     use winit::keyboard::KeyCode;
+
+    #[test]
+    fn answer_rounds_that_settle_leave_nothing_over() {
+        let mut rounds = 0;
+        let end = run_answer_rounds(|| {
+            rounds += 1;
+            if rounds < 3 {
+                AnswerRound::Applied
+            } else {
+                AnswerRound::Settled
+            }
+        });
+        assert_eq!(end, AnswerRoundsEnd::Settled);
+        assert_eq!(rounds, 3);
+    }
+
+    #[test]
+    fn answer_rounds_that_never_settle_stop_at_the_bound_and_say_so() {
+        // The caller wakes the loop on this result: without it the answer
+        // queued by the last round would wait for an unrelated event.
+        let mut rounds = 0;
+        let end = run_answer_rounds(|| {
+            rounds += 1;
+            AnswerRound::Applied
+        });
+        assert_eq!(end, AnswerRoundsEnd::OutOfRounds);
+        assert_eq!(rounds, MAX_ANSWER_ROUNDS);
+    }
+
+    #[test]
+    fn answer_rounds_that_settle_on_the_last_round_leave_nothing_over() {
+        let mut rounds = 0;
+        let end = run_answer_rounds(|| {
+            rounds += 1;
+            if rounds == MAX_ANSWER_ROUNDS {
+                AnswerRound::Settled
+            } else {
+                AnswerRound::Applied
+            }
+        });
+        assert_eq!(end, AnswerRoundsEnd::Settled);
+    }
 
     #[test]
     fn earlier_of_picks_the_earlier_and_ignores_none() {

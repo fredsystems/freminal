@@ -85,6 +85,10 @@ pub struct AppReads<K> {
     waiting: HashMap<ReadToken, Waiting<K>>,
     /// Requests that were refused at once and are waiting to be handed out.
     refused: Vec<AppReadAnswer<K>>,
+    /// Reads the clipboard completed that were collected early, to count only
+    /// reads still outstanding against the bound, and are waiting to be handed
+    /// out.
+    ready: Vec<AppReadAnswer<K>>,
 }
 
 impl<K> Default for AppReads<K> {
@@ -92,6 +96,7 @@ impl<K> Default for AppReads<K> {
         Self {
             waiting: HashMap::new(),
             refused: Vec::new(),
+            ready: Vec::new(),
         }
     }
 }
@@ -99,8 +104,11 @@ impl<K> Default for AppReads<K> {
 impl<K: Copy> AppReads<K> {
     /// Starts a read of `kind` for `window`, to be answered under `token`.
     ///
-    /// With [`MAX_PENDING_APP_READS`] reads already waiting the clipboard is
-    /// not asked and the request is answered as a failed read.
+    /// With [`MAX_PENDING_APP_READS`] reads still outstanding the clipboard is
+    /// not asked and the request is answered as a failed read. A read the
+    /// clipboard has already completed is not outstanding, even though
+    /// [`Self::take_answers`] has not handed it out yet, so a batch of requests
+    /// that the clipboard answers at once is never refused for its size.
     pub fn request(
         &mut self,
         source: &mut impl ReadSource,
@@ -108,6 +116,9 @@ impl<K: Copy> AppReads<K> {
         kind: SelectionKind,
         token: ReadToken,
     ) {
+        if self.waiting.len() >= MAX_PENDING_APP_READS {
+            self.collect_completed(source);
+        }
         if self.waiting.len() >= MAX_PENDING_APP_READS {
             debug!(
                 waiting = self.waiting.len(),
@@ -124,6 +135,28 @@ impl<K: Copy> AppReads<K> {
         let read = source.request_text(kind);
         self.waiting.insert(read, Waiting { window, token });
     }
+
+    /// Moves the answer of every waiting read the clipboard has completed into
+    /// `ready`, in the order they completed.
+    fn collect_completed(&mut self, source: &mut impl ReadSource) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let waiting = &self.waiting;
+        let reads: Vec<CompletedRead> =
+            source.take_reads_where(|read| waiting.contains_key(&read.token));
+        for read in reads {
+            let Some(Waiting { window, token }) = self.waiting.remove(&read.token) else {
+                continue;
+            };
+            self.ready.push(AppReadAnswer {
+                window,
+                token,
+                kind: read.kind,
+                outcome: read.outcome,
+            });
+        }
+    }
 }
 
 impl<K: Copy + Eq + Hash> AppReads<K> {
@@ -134,27 +167,12 @@ impl<K: Copy + Eq + Hash> AppReads<K> {
     /// Takes nothing from `source` that this map did not record, and
     /// allocates nothing when nothing is waiting.
     pub fn take_answers(&mut self, source: &mut impl ReadSource) -> Vec<AppReadAnswer<K>> {
-        if self.waiting.is_empty() && self.refused.is_empty() {
+        if self.waiting.is_empty() && self.refused.is_empty() && self.ready.is_empty() {
             return Vec::new();
         }
         let mut answers = std::mem::take(&mut self.refused);
-        if self.waiting.is_empty() {
-            return answers;
-        }
-        let waiting = &self.waiting;
-        let reads: Vec<CompletedRead> =
-            source.take_reads_where(|read| waiting.contains_key(&read.token));
-        for read in reads {
-            let Some(Waiting { window, token }) = self.waiting.remove(&read.token) else {
-                continue;
-            };
-            answers.push(AppReadAnswer {
-                window,
-                token,
-                kind: read.kind,
-                outcome: read.outcome,
-            });
-        }
+        self.collect_completed(source);
+        answers.append(&mut self.ready);
         answers
     }
 
@@ -177,13 +195,24 @@ mod tests {
         next: u64,
         requested: Vec<(SelectionKind, ReadToken)>,
         held: Vec<CompletedRead>,
+        /// When set, every request is completed with this outcome before
+        /// `request_text` returns (arboard's shape).
+        answer_at_once: Option<ReadOutcome>,
     }
 
     impl FakeSource {
+        /// Completes the read `token` names, for the selection it asked for,
+        /// as a real backend does. A token nobody asked for (a stray
+        /// completion) reports the clipboard.
         fn complete(&mut self, token: ReadToken, outcome: ReadOutcome) {
+            let kind = self
+                .requested
+                .iter()
+                .find_map(|(kind, requested)| (*requested == token).then_some(*kind))
+                .unwrap_or(SelectionKind::Clipboard);
             self.held.push(CompletedRead {
                 token,
-                kind: SelectionKind::Clipboard,
+                kind,
                 outcome,
             });
         }
@@ -196,6 +225,13 @@ mod tests {
             let token = ReadToken(1000 + self.next);
             self.next += 1;
             self.requested.push((kind, token));
+            if let Some(outcome) = self.answer_at_once.clone() {
+                self.held.push(CompletedRead {
+                    token,
+                    kind,
+                    outcome,
+                });
+            }
             token
         }
 
@@ -357,6 +393,68 @@ mod tests {
         assert_eq!(answers[0].token, ReadToken(500));
         assert!(matches!(answers[0].outcome, ReadOutcome::Failed(_)));
         assert_eq!(reads.len(), MAX_PENDING_APP_READS, "the others still wait");
+    }
+
+    #[test]
+    fn requests_the_clipboard_answers_at_once_are_never_refused_for_their_number() {
+        // A read that has completed is no longer outstanding, even while its
+        // answer is still waiting to be taken: a batch bigger than the bound
+        // is answered in full.
+        let mut source = FakeSource {
+            answer_at_once: Some(text("now")),
+            ..FakeSource::default()
+        };
+        let mut reads = AppReads::<u32>::default();
+        let count = MAX_PENDING_APP_READS * 2 + 1;
+        for token in (0_u64..).take(count) {
+            reads.request(&mut source, 1, SelectionKind::Clipboard, ReadToken(token));
+        }
+        assert_eq!(source.requested.len(), count, "every request was started");
+        let answers = reads.take_answers(&mut source);
+        assert_eq!(answers.len(), count);
+        assert!(
+            answers.iter().all(|answer| answer.outcome == text("now")),
+            "none was refused"
+        );
+        let tokens: Vec<_> = answers.iter().map(|answer| answer.token.0).collect();
+        assert_eq!(tokens, (0_u64..).take(count).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn only_reads_still_outstanding_count_against_the_bound() {
+        let mut source = FakeSource::default();
+        let mut reads = AppReads::<u32>::default();
+        for token in (0_u64..).take(MAX_PENDING_APP_READS) {
+            reads.request(&mut source, 1, SelectionKind::Clipboard, ReadToken(token));
+        }
+        // One read completes but has not been taken: its place is free.
+        source.complete(ReadToken(1000), text("done"));
+        reads.request(&mut source, 1, SelectionKind::Clipboard, ReadToken(100));
+        assert_eq!(
+            source.requested.len(),
+            MAX_PENDING_APP_READS + 1,
+            "the freed place was used"
+        );
+        // Sixteen are outstanding again: the next request is refused.
+        reads.request(&mut source, 1, SelectionKind::Clipboard, ReadToken(101));
+        assert_eq!(source.requested.len(), MAX_PENDING_APP_READS + 1);
+
+        let answers = reads.take_answers(&mut source);
+        let outcomes: Vec<_> = answers
+            .iter()
+            .map(|answer| {
+                (
+                    answer.token,
+                    matches!(answer.outcome, ReadOutcome::Failed(_)),
+                )
+            })
+            .collect();
+        assert_eq!(
+            outcomes,
+            [(ReadToken(101), true), (ReadToken(0), false)],
+            "the refusal first, then the early completion"
+        );
+        assert_eq!(reads.len(), MAX_PENDING_APP_READS);
     }
 
     #[test]

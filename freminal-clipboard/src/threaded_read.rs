@@ -200,13 +200,13 @@ fn cap_text(mut text: String, cap: usize, kind: SelectionKind) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::Sender;
     use std::sync::{Condvar, Mutex};
     use std::thread;
     use std::time::Instant;
 
     use super::*;
+    use crate::completion::probe::WakeProbe;
 
     /// Reads that block until the test lets them go, then answer `"ok"`.
     struct Gate {
@@ -247,13 +247,9 @@ mod tests {
         }
     }
 
-    fn counting_queue() -> (Arc<CompletionQueue>, Arc<AtomicUsize>) {
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&wakes);
-        let queue = Arc::new(CompletionQueue::new(Box::new(move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-        })));
-        (queue, wakes)
+    fn counting_queue() -> (Arc<CompletionQueue>, WakeProbe) {
+        let (probe, waker) = WakeProbe::new();
+        (Arc::new(CompletionQueue::new(waker)), probe)
     }
 
     fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
@@ -291,7 +287,7 @@ mod tests {
 
     #[test]
     fn an_answer_completes_with_its_token_and_kind_and_wakes_once() {
-        let (queue, wakes) = counting_queue();
+        let (queue, probe) = counting_queue();
         let reader = instant_reader(|| Ok("hello".to_owned()), READ_CAP);
         reader.start(SelectionKind::Primary, ReadToken(7), &queue);
         assert_eq!(
@@ -302,7 +298,8 @@ mod tests {
                 outcome: ReadOutcome::Text("hello".to_owned()),
             }]
         );
-        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        probe.wait_for_wake();
+        assert_eq!(probe.count(), 1);
     }
 
     #[test]

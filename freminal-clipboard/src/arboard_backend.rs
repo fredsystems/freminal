@@ -293,6 +293,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    use crate::completion::probe::WakeProbe;
 
     /// One call the fake system clipboard saw.
     #[derive(Debug, PartialEq, Eq)]
@@ -573,23 +575,16 @@ mod tests {
     fn threaded_backend(
         system: Option<Box<dyn SystemClipboard>>,
         answer: fn() -> Result<String, arboard::Error>,
-    ) -> (ArboardBackend, Arc<AtomicUsize>) {
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&wakes);
-        let backend = ArboardBackend::with_system(
-            Platform::Linux,
-            system,
-            Box::new(move || {
-                counter.fetch_add(1, Ordering::SeqCst);
-            }),
-        )
-        .with_threaded_reads(ThreadedReader::with_limits(
-            Arc::new(move |_kind: SelectionKind| answer()),
-            crate::threaded_read::wait_up_to(std::time::Duration::from_secs(10)),
-            crate::read_limits::READ_CAP,
-            4,
-        ));
-        (backend, wakes)
+    ) -> (ArboardBackend, WakeProbe) {
+        let (probe, waker) = WakeProbe::new();
+        let backend = ArboardBackend::with_system(Platform::Linux, system, waker)
+            .with_threaded_reads(ThreadedReader::with_limits(
+                Arc::new(move |_kind: SelectionKind| answer()),
+                crate::threaded_read::wait_up_to(std::time::Duration::from_secs(10)),
+                crate::read_limits::READ_CAP,
+                4,
+            ));
+        (backend, probe)
     }
 
     #[test]
@@ -603,7 +598,7 @@ mod tests {
             sets: vec![],
             calls: Rc::clone(&calls),
         };
-        let (mut backend, wakes) = threaded_backend(Some(Box::new(fake)), || Ok("text".to_owned()));
+        let (mut backend, probe) = threaded_backend(Some(Box::new(fake)), || Ok("text".to_owned()));
         backend.request_text(SelectionKind::Clipboard, ReadToken(4));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut done = Vec::new();
@@ -619,7 +614,8 @@ mod tests {
                 outcome: ReadOutcome::Text("text".to_owned()),
             }]
         );
-        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        probe.wait_for_wake();
+        assert_eq!(probe.count(), 1);
         assert!(calls.borrow().is_empty());
     }
 

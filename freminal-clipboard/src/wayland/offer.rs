@@ -419,6 +419,7 @@ mod tests {
     use std::thread;
 
     use super::*;
+    use crate::completion::probe::WakeProbe;
 
     fn mimes(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
@@ -714,30 +715,67 @@ mod tests {
         assert_eq!(result.bytes, Vec::<u8>::new());
     }
 
+    /// A pipe reader that moves the test's clock on by `step` after every
+    /// read that returns data, so time passes only as the reader makes
+    /// progress.
+    struct Advancing {
+        inner: PipeReader,
+        offset: Arc<Mutex<Duration>>,
+        step: Duration,
+    }
+
+    impl Read for Advancing {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let count = self.inner.read(buffer)?;
+            if count > 0 {
+                *self.offset.lock().expect("clock") += self.step;
+            }
+            Ok(count)
+        }
+    }
+
+    impl AsFd for Advancing {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.inner.as_fd()
+        }
+    }
+
     #[test]
     fn a_steady_trickle_still_ends_at_the_total_deadline() {
-        // The stall clock is far longer than the test, so only the total
-        // deadline can end this read, and nothing here can fail on a slow
-        // host: the outcome is the same however the writer is scheduled.
+        // The clock is the test's and moves on only after a read that returned
+        // data. The stall clock is far longer than the whole test, so only the
+        // total deadline can end this read, and the host's speed cannot change
+        // the outcome: the deadline is reached after a fixed number of reads
+        // that each took data.
         let total = Duration::from_millis(150);
-        let (mut reader, mut writer) = pipe();
+        let base = Instant::now();
+        let offset = Arc::new(Mutex::new(Duration::ZERO));
+        let clock_offset = Arc::clone(&offset);
+        let clock = move || base + *clock_offset.lock().expect("clock");
+
+        let (inner, mut writer) = pipe();
         // Written before the read starts, so the read has data from the start.
         writer.write_all(b"x").expect("first byte");
         let handle = thread::spawn(move || {
             // Keeps the trickle going until the reader is dropped.
             while writer.write_all(b"x").is_ok() {
-                thread::sleep(Duration::from_millis(10));
+                thread::sleep(Duration::from_millis(1));
             }
         });
-        let started = Instant::now();
-        let result = read_limited(&mut reader, 1024, LONG, total);
-        let elapsed = started.elapsed();
+        let mut reader = Advancing {
+            inner,
+            offset: Arc::clone(&offset),
+            step: Duration::from_millis(60),
+        };
+        let result = read_limited_clocked(&mut reader, 1024, LONG, total, &clock);
         drop(reader);
         handle.join().expect("writer");
         assert_eq!(result.end, ReadEnd::TimedOut);
         assert!(!result.bytes.is_empty(), "the trickle was being received");
-        assert!(elapsed >= total, "ended early: {elapsed:?}");
-        assert!(elapsed < LONG, "the stall clock ended it: {elapsed:?}");
+        assert!(
+            *offset.lock().expect("clock") >= total,
+            "ended before the total deadline"
+        );
         assert_eq!(
             result.into_outcome(TextEncoding::Utf8),
             ReadOutcome::Failed(ClipboardError::TimedOut)
@@ -871,18 +909,14 @@ mod tests {
 
     // -- the read thread ---------------------------------------------------
 
-    fn counting_queue() -> (Arc<CompletionQueue>, Arc<AtomicUsize>) {
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&wakes);
-        let queue = Arc::new(CompletionQueue::new(Box::new(move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-        })));
-        (queue, wakes)
+    fn counting_queue() -> (Arc<CompletionQueue>, WakeProbe) {
+        let (probe, waker) = WakeProbe::new();
+        (Arc::new(CompletionQueue::new(waker)), probe)
     }
 
     #[test]
     fn a_read_thread_delivers_through_the_queue() {
-        let (queue, wakes) = counting_queue();
+        let (queue, probe) = counting_queue();
         let (reader, mut writer) = pipe();
         writer.write_all(b"pasted").expect("write");
         drop(writer);
@@ -909,6 +943,7 @@ mod tests {
                 outcome: ReadOutcome::Text("pasted".to_owned()),
             }]
         );
-        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        probe.wait_for_wake();
+        assert_eq!(probe.count(), 1);
     }
 }
