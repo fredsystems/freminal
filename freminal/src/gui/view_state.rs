@@ -13,7 +13,7 @@
 //! invariants this struct exists to satisfy.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -29,6 +29,7 @@ use freminal_terminal_emulator::{
     io::{SearchCorpus, SelectionShape},
     snapshot::{BufferExtent, ImageKey, TerminalSnapshot},
 };
+use tracing::debug;
 
 use super::mouse::ImmediateMouseReportState;
 use super::panes::copy_request::CopyTracker;
@@ -1145,7 +1146,7 @@ impl PasteGuardMode {
 
 /// A paste payload awaiting handling by the GUI layer.
 ///
-/// Stashed by `write_input_to_terminal` when an `Event::Paste` arrives (the
+/// Queued by `write_input_to_terminal` when an `Event::Paste` arrives (the
 /// windowing layer reads the clipboard and injects the event), or by the
 /// completion of a clipboard read the GUI requested for a bound paste, and
 /// drained in `update()`.
@@ -1158,6 +1159,73 @@ pub struct PendingPaste {
     /// windowing layer injected carries the mode its event implies
     /// ([`PasteGuardMode::for_unrecorded_paste`]).
     pub guard_mode: PasteGuardMode,
+}
+
+/// What [`PendingPastes::push`] did with a paste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteQueued {
+    /// The paste is at the back of the queue.
+    Queued,
+    /// The queue already held [`MAX_QUEUED_PASTES`], so this paste was dropped
+    /// and the queue is as it was.
+    DroppedQueueFull,
+}
+
+/// The most pastes one pane holds before the next is dropped.
+///
+/// A paste is only ever queued by a user action (the Paste key, a bound paste,
+/// a middle click), and the windowing layer already caps how many clipboard
+/// reads are in flight, so a queue only grows when several finish in the same
+/// delivery batch: a held-down Paste key autorepeating, or a double middle
+/// click. Eight covers those bursts. The bound exists because each entry can
+/// hold a whole clipboard, so an unbounded queue is unbounded memory.
+pub const MAX_QUEUED_PASTES: usize = 8;
+
+/// The pastes a pane has received and the GUI has not yet handled, oldest
+/// first.
+///
+/// A queue rather than a single slot: two pastes for one pane can arrive in
+/// the same batch before a frame drains either, and neither may replace the
+/// other. Each entry keeps its own [`PasteGuardMode`].
+#[derive(Debug, Clone, Default)]
+pub struct PendingPastes {
+    queue: VecDeque<PendingPaste>,
+}
+
+impl PendingPastes {
+    /// Append `paste`, unless the queue already holds [`MAX_QUEUED_PASTES`].
+    ///
+    /// At the bound the *new* paste is dropped, so the pastes the user made
+    /// first keep their place and order. The drop is logged with the text's
+    /// length only, never the text.
+    pub fn push(&mut self, paste: PendingPaste) -> PasteQueued {
+        if self.queue.len() >= MAX_QUEUED_PASTES {
+            debug!(
+                "paste queue is full ({MAX_QUEUED_PASTES}), dropped a paste of {} bytes",
+                paste.text.len()
+            );
+            return PasteQueued::DroppedQueueFull;
+        }
+        self.queue.push_back(paste);
+        PasteQueued::Queued
+    }
+
+    /// Remove and return the oldest paste.
+    pub fn pop_front(&mut self) -> Option<PendingPaste> {
+        self.queue.pop_front()
+    }
+
+    /// Whether no paste is waiting.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    /// How many pastes are waiting.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.queue.len()
+    }
 }
 
 /// What a pane's current size has changed to, compared with the size last sent
@@ -1258,16 +1326,18 @@ pub struct ViewState {
     /// while mouse tracking is off (no mouse-aware TUI application running).
     pub selection: SelectionState,
 
-    /// Pending paste, awaiting handling by the GUI layer.
+    /// Pastes awaiting handling by the GUI layer, oldest first.
     ///
     /// Either the windowing layer intercepted a paste shortcut, read the
-    /// clipboard, and injected `Event::Paste(text)` (stashed here by
+    /// clipboard, and injected `Event::Paste(text)` (queued here by
     /// `write_input_to_terminal`), or a read the GUI requested for a bound
-    /// paste finished (stashed here by the clipboard read's completion). It is
-    /// drained in `update()`, where (unless the guard is bypassed) the smart
+    /// paste finished (queued here by the clipboard read's completion). Both
+    /// append: several can arrive before a frame runs, and none replaces
+    /// another. They are drained in `update()`, in order and only while this
+    /// pane is the active one, where (unless the guard is bypassed) the smart
     /// paste guard runs with access to the config and the confirm dialog. The
     /// text is already read; nothing reads the clipboard again.
-    pub pending_paste: Option<PendingPaste>,
+    pub pending_pastes: PendingPastes,
 
     /// Set of OSC 133 command blocks the user has folded in this pane.
     ///
@@ -1478,7 +1548,7 @@ impl Default for ViewState {
             immediate_mouse_report: ImmediateMouseReportState::default(),
             override_presses: crate::gui::terminal::shift_override::OverridePresses::default(),
             selection: SelectionState::default(),
-            pending_paste: None,
+            pending_pastes: PendingPastes::default(),
             folded_blocks: HashSet::new(),
             text_blink_cycle: 0,
             text_blink_last_tick: Instant::now(),
@@ -2164,6 +2234,67 @@ mod tests {
     use freminal_common::buffer_states::cluster_table::ClusterTable;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::row_number::RowNumber;
+
+    fn paste(text: &str, guard_mode: PasteGuardMode) -> PendingPaste {
+        PendingPaste {
+            text: text.to_owned(),
+            guard_mode,
+        }
+    }
+
+    #[test]
+    fn pushed_pastes_come_out_oldest_first_each_with_its_own_mode() {
+        let mut queue = PendingPastes::default();
+        assert!(queue.is_empty());
+        assert_eq!(
+            queue.push(paste("a", PasteGuardMode::Bypassed)),
+            PasteQueued::Queued
+        );
+        assert_eq!(
+            queue.push(paste("b", PasteGuardMode::Enforced)),
+            PasteQueued::Queued
+        );
+        assert_eq!(queue.len(), 2);
+
+        let first = queue.pop_front().expect("first");
+        assert_eq!(
+            (first.text.as_str(), first.guard_mode),
+            ("a", PasteGuardMode::Bypassed)
+        );
+        let second = queue.pop_front().expect("second");
+        assert_eq!(
+            (second.text.as_str(), second.guard_mode),
+            ("b", PasteGuardMode::Enforced)
+        );
+        assert!(queue.pop_front().is_none());
+    }
+
+    #[test]
+    fn a_paste_past_the_bound_is_dropped_and_the_first_ones_are_kept() {
+        let mut queue = PendingPastes::default();
+        for n in 0..MAX_QUEUED_PASTES {
+            assert_eq!(
+                queue.push(paste(&n.to_string(), PasteGuardMode::Enforced)),
+                PasteQueued::Queued
+            );
+        }
+
+        assert_eq!(
+            queue.push(paste("one too many", PasteGuardMode::Enforced)),
+            PasteQueued::DroppedQueueFull
+        );
+        assert_eq!(queue.len(), MAX_QUEUED_PASTES);
+        for n in 0..MAX_QUEUED_PASTES {
+            assert_eq!(queue.pop_front().expect("kept").text, n.to_string());
+        }
+        assert!(queue.is_empty());
+
+        // Draining makes room again.
+        assert_eq!(
+            queue.push(paste("later", PasteGuardMode::Enforced)),
+            PasteQueued::Queued
+        );
+    }
 
     // ── Resize debounce ────────────────────────────────────────────────
 

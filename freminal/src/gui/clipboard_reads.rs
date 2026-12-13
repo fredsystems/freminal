@@ -236,16 +236,18 @@ pub(super) enum ReadCompletion {
 }
 
 /// Act on the finished read `token` of `win`: send the reply to the query it
-/// was, or stash the paste it was for the pane that asked.
+/// was, or queue the paste it was for the pane that asked.
 ///
-/// A paste is not run here. It is stashed in that pane's `pending_paste`, with
-/// the guard mode its request recorded, and the frame the caller asks for
-/// drains it through the same path as every other paste, so the guard dialog,
-/// bracketed paste and broadcast behave as they always did. The pane is the one
-/// that was active when the paste was requested, wherever the user has moved
-/// since: a paste never lands in a pane the user did not paste into. A pane
-/// that has closed since gets nothing, and the text is dropped. An empty paste
-/// is dropped: there is nothing to guard or send.
+/// A paste is not run here. It is appended to that pane's `pending_pastes`
+/// queue, with the guard mode its request recorded, and the frame the caller
+/// asks for drains it through the same path as every other paste, so the guard
+/// dialog, bracketed paste and broadcast behave as they always did. Two reads
+/// that finish in one delivery batch queue two pastes, in the order they
+/// finished; neither replaces the other. A queue already at its bound drops the
+/// new paste. The pane is the one that was active when the paste was requested,
+/// wherever the user has moved since: a paste never lands in a pane the user
+/// did not paste into. A pane that has closed since gets nothing, and the text
+/// is dropped. An empty paste is dropped: there is nothing to guard or send.
 pub(super) fn complete_clipboard_read(
     win: &mut PerWindowState,
     token: ReadToken,
@@ -273,7 +275,9 @@ pub(super) fn complete_clipboard_read(
                 debug!("paste read finished after its pane closed, paste dropped");
                 return ReadCompletion::NothingToShow;
             };
-            pane.view_state.pending_paste = Some(PendingPaste { text, guard_mode });
+            pane.view_state
+                .pending_pastes
+                .push(PendingPaste { text, guard_mode });
             ReadCompletion::FrameNeeded
         }
     }
@@ -406,14 +410,14 @@ mod tests {
         win.tabs
             .iter_mut()
             .find_map(|tab| tab.pane_tree.find_mut(pane))
-            .and_then(|pane| pane.view_state.pending_paste.take())
+            .and_then(|pane| pane.view_state.pending_pastes.pop_front())
     }
 
     fn stashed(win: &mut PerWindowState) -> Option<PendingPaste> {
         win.tabs
             .active_tab_mut()
             .active_pane_mut()
-            .and_then(|pane| pane.view_state.pending_paste.take())
+            .and_then(|pane| pane.view_state.pending_pastes.pop_front())
     }
 
     fn only_reply(rx: &Receiver<InputEvent>) -> GuiReply {
@@ -653,6 +657,54 @@ mod tests {
             assert_eq!(paste.text, "ls -la");
             assert_eq!(paste.guard_mode, mode);
         }
+    }
+
+    #[test]
+    fn two_pastes_completing_before_a_frame_are_both_queued_in_order_with_their_own_modes() {
+        // Two reads for one pane finish in the same delivery batch (a Paste
+        // key autorepeating, a double middle click), before any frame drains
+        // either. The second must not replace the first.
+        let mut win = window();
+        track_paste(&mut win, ReadToken(1), PasteGuardMode::Bypassed);
+        track_paste(&mut win, ReadToken(2), PasteGuardMode::Enforced);
+
+        for (token, body) in [(1, "first"), (2, "second")] {
+            let completion = complete_clipboard_read(&mut win, ReadToken(token), text(body));
+            assert_eq!(completion, ReadCompletion::FrameNeeded);
+        }
+
+        let first = stashed(&mut win).unwrap_or_else(|| panic!("the first paste is queued"));
+        assert_eq!(
+            (first.text.as_str(), first.guard_mode),
+            ("first", PasteGuardMode::Bypassed)
+        );
+        let second = stashed(&mut win).unwrap_or_else(|| panic!("the second paste is queued"));
+        assert_eq!(
+            (second.text.as_str(), second.guard_mode),
+            ("second", PasteGuardMode::Enforced)
+        );
+        assert!(stashed(&mut win).is_none());
+    }
+
+    #[test]
+    fn a_paste_completing_for_a_full_queue_is_dropped_and_the_queue_keeps_its_order() {
+        use crate::gui::view_state::MAX_QUEUED_PASTES;
+
+        let mut win = window();
+        for (id, n) in (1_u64..).zip(0..=MAX_QUEUED_PASTES) {
+            let token = ReadToken(id);
+            track_paste(&mut win, token, PasteGuardMode::Enforced);
+            complete_clipboard_read(&mut win, token, text(&format!("paste {n}")));
+        }
+
+        for n in 0..MAX_QUEUED_PASTES {
+            let paste = stashed(&mut win).unwrap_or_else(|| panic!("paste {n} is queued"));
+            assert_eq!(paste.text, format!("paste {n}"));
+        }
+        assert!(
+            stashed(&mut win).is_none(),
+            "the one past the bound is gone"
+        );
     }
 
     #[test]

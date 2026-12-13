@@ -1324,7 +1324,7 @@ fn wheel_zoom_notches(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
 /// Mouse reports, scroll-derived input, resize, focus and selection events are
 /// not mirrored: a mouse report reaches only the pane the pointer is over,
 /// because its coordinates and mode mean nothing to another pane. A paste is
-/// broadcast too, but not here: it is stashed in the pane's `pending_paste` by
+/// broadcast too, but not here: it is queued in the pane's `pending_pastes` by
 /// this function and fanned out to the broadcast targets by `update()`, which
 /// runs the paste guard first. The slice is empty when broadcast is off or this
 /// is not the active pane.
@@ -1502,16 +1502,18 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         let report: Vec<u8> = match event {
             Event::Paste(text) => {
                 // The windowing layer already read the clipboard and injected
-                // this event. Stash the text for handling in `update()` with
+                // this event. Queue the text for handling in `update()` with
                 // access to the config and confirm dialog; do not read the
-                // clipboard again here.
+                // clipboard again here. Appended, not stored over: a batch can
+                // carry several pastes (an autorepeating Paste key) and each
+                // is the user's.
                 //
                 // This is a paste the user made without the binding map: the
                 // Paste key, macOS Cmd+V, Shift+Insert on Windows, or the
                 // context menu. (A paste requested through the binding map is
-                // stashed with its own guard mode when its read finishes.)
+                // queued with its own guard mode when its read finishes.)
                 // Alt held with Cmd (Cmd+Alt+V) skips the guard.
-                view_state.pending_paste = Some(PendingPaste {
+                view_state.pending_pastes.push(PendingPaste {
                     text: text.clone(),
                     guard_mode: PasteGuardMode::for_unrecorded_paste(input.modifiers),
                 });

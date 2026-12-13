@@ -225,16 +225,29 @@ impl PerWindowState {
         self.follow_up.request();
     }
 
-    /// Take the paste the windowing layer injected for the active pane, if
-    /// any. A taken paste opens the confirm dialog or reaches the PTY after
-    /// the dialog was drawn, so it requests a follow-up frame; no paste
-    /// requests nothing.
+    /// Take the oldest queued paste of the active pane, if any.
+    ///
+    /// Only the active pane's queue is read: a pane that is not active keeps
+    /// its pastes until the user returns to it. Nothing is taken while the
+    /// paste confirm dialog is open: the paste being confirmed owns the dialog,
+    /// and a queued one waits behind it (in order, whatever its guard mode)
+    /// instead of being dropped. A caller drains by calling this until it
+    /// returns `None`; handling a flagged paste opens the dialog, which ends the
+    /// drain until the user resolves it, and the frame that resolves it runs the
+    /// drain again after the dialog was shown.
+    ///
+    /// A taken paste opens the confirm dialog or reaches the PTY after the
+    /// dialog was drawn, so it requests a follow-up frame; no paste requests
+    /// nothing, so a dialog left open does not repaint on its own.
     pub(super) fn take_pending_paste(&mut self) -> Option<super::view_state::PendingPaste> {
+        if self.paste_dialog.is_open() {
+            return None;
+        }
         let pending = self
             .tabs
             .active_tab_mut()
             .active_pane_mut()
-            .and_then(|pane| pane.view_state.pending_paste.take());
+            .and_then(|pane| pane.view_state.pending_pastes.pop_front());
         if pending.is_some() {
             self.follow_up.request();
         }
@@ -2137,6 +2150,34 @@ mod follow_up_tests {
         }
     }
 
+    /// Queue a paste of `text` (guarded) on the active pane of `win`.
+    fn queue_on_active_pane(win: &mut PerWindowState, text: &str) {
+        if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
+            pane.view_state.pending_pastes.push(PendingPaste {
+                text: text.to_owned(),
+                guard_mode: crate::gui::view_state::PasteGuardMode::Enforced,
+            });
+        }
+    }
+
+    fn queued_on_active_pane(win: &mut PerWindowState) -> usize {
+        win.tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .map_or(0, |pane| pane.view_state.pending_pastes.len())
+    }
+
+    /// Open the paste confirm dialog on `win` for the active pane.
+    fn open_paste_dialog(gui: &FreminalGui, win: &mut PerWindowState) {
+        let analysis = gui.paste_guard.analyze("a\nb", &gui.config.paste_guard);
+        let tab = win.tabs.active_tab();
+        let target = crate::gui::paste_guard::PasteTarget {
+            tab_id: tab.id,
+            pane_id: tab.active_pane,
+        };
+        win.paste_dialog.open("a\nb".to_owned(), analysis, target);
+    }
+
     #[test]
     fn a_pending_paste_is_taken_with_a_frame_and_an_empty_queue_requests_none() {
         let (_gui, mut win) = app_with_window(1);
@@ -2144,17 +2185,83 @@ mod follow_up_tests {
         assert!(win.take_pending_paste().is_none());
         assert_eq!(win.follow_up, FollowUpFrame::NotNeeded);
 
-        if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
-            pane.view_state.pending_paste = Some(PendingPaste {
-                text: "ls".to_owned(),
-                guard_mode: crate::gui::view_state::PasteGuardMode::Enforced,
-            });
-        }
+        queue_on_active_pane(&mut win, "ls");
         let taken = win.take_pending_paste();
 
         assert_eq!(taken.map(|paste| paste.text), Some("ls".to_owned()));
         assert_eq!(win.follow_up, FollowUpFrame::Needed);
         assert!(win.take_pending_paste().is_none(), "taken exactly once");
+    }
+
+    #[test]
+    fn queued_pastes_are_taken_oldest_first() {
+        let (_gui, mut win) = app_with_window(1);
+        for body in ["one", "two", "three"] {
+            queue_on_active_pane(&mut win, body);
+        }
+
+        let mut taken = Vec::new();
+        while let Some(paste) = win.take_pending_paste() {
+            taken.push(paste.text);
+        }
+
+        assert_eq!(taken, ["one", "two", "three"]);
+    }
+
+    #[test]
+    fn nothing_is_taken_while_the_paste_dialog_is_open_and_the_queue_is_kept() {
+        let (gui, mut win) = app_with_window(1);
+        queue_on_active_pane(&mut win, "waits");
+        queue_on_active_pane(&mut win, "also waits");
+        open_paste_dialog(&gui, &mut win);
+
+        assert!(win.take_pending_paste().is_none());
+        assert_eq!(queued_on_active_pane(&mut win), 2, "none was dropped");
+        assert_eq!(
+            win.follow_up,
+            FollowUpFrame::NotNeeded,
+            "an open dialog must not turn into a repaint every frame"
+        );
+    }
+
+    #[test]
+    fn the_queue_is_drained_again_once_the_paste_dialog_is_resolved() {
+        let (gui, mut win) = app_with_window(1);
+        queue_on_active_pane(&mut win, "first after");
+        queue_on_active_pane(&mut win, "second after");
+        open_paste_dialog(&gui, &mut win);
+        assert!(win.take_pending_paste().is_none());
+
+        // The dialog is resolved (confirmed or cancelled) by its `show`, which
+        // leaves it closed.
+        win.paste_dialog = crate::gui::paste_guard::PasteDialog::default();
+
+        assert_eq!(
+            win.take_pending_paste().map(|paste| paste.text),
+            Some("first after".to_owned())
+        );
+        assert_eq!(win.follow_up, FollowUpFrame::Needed);
+        assert_eq!(queued_on_active_pane(&mut win), 1);
+    }
+
+    #[test]
+    fn a_pane_that_is_not_active_keeps_its_queued_pastes() {
+        let (_gui, mut win) = app_with_window(2);
+        win.tabs.switch_to(0).expect("tab 0 exists");
+        queue_on_active_pane(&mut win, "for tab zero");
+
+        // The user moves to the other tab: the paste is not theirs to take
+        // there, and it is not dropped either.
+        win.tabs.switch_to(1).expect("tab 1 exists");
+        assert!(win.take_pending_paste().is_none());
+        assert_eq!(win.follow_up, FollowUpFrame::NotNeeded);
+
+        win.tabs.switch_to(0).expect("tab 0 exists");
+        assert_eq!(
+            win.take_pending_paste().map(|paste| paste.text),
+            Some("for tab zero".to_owned()),
+            "back on the pane, its paste is still queued"
+        );
     }
 
     #[test]
