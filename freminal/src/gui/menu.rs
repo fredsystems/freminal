@@ -8,9 +8,8 @@ use freminal_common::config::TabTitlePolicy;
 use freminal_common::keybindings::KeyAction;
 use tracing::debug;
 
-use super::TabBarAction;
 use super::chrome_damage::{
-    PasswordIndicator, RecordingDot, TabActivity, TabBarSample, TabBellDot,
+    PasswordIndicator, RecordingDot, TabActivity, TabBarPopup, TabBarSample, TabBellDot,
 };
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
@@ -18,6 +17,7 @@ use super::tab_strip_layout::{TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStripLayout, layo
 use super::tabs::Tab;
 use super::terminal::cursor_appearance::EchoState;
 use super::window::PerWindowState;
+use super::{TabBarAction, TabBarOutput};
 
 /// How the tab strip is drawn this frame: which tabs are shown and how wide
 /// each one is.
@@ -633,8 +633,9 @@ impl super::FreminalGui {
     /// Escape cancels, and loss of focus also cancels (matches most
     /// file-manager rename UX).
     ///
-    /// Returns a `TabBarAction` describing what the user did (if anything).
-    pub(super) fn show_tab_bar(&self, win: &mut PerWindowState, ui: &mut egui::Ui) -> TabBarAction {
+    /// Returns what the user did (if anything), and whether a popup the bar
+    /// opened (a tab's right-click menu) is expanded this frame.
+    pub(super) fn show_tab_bar(&self, win: &mut PerWindowState, ui: &mut egui::Ui) -> TabBarOutput {
         // Escape cancels an in-progress drag without dispatching a reorder.
         // Checked before rendering so the dim/preview disappears on the same
         // frame the user presses Escape.
@@ -679,6 +680,7 @@ impl super::FreminalGui {
             let active = win.tabs.active_index();
             let renaming = win.renaming_tab;
             let mut action = TabBarAction::None;
+            let mut popup = TabBarPopup::Closed;
             let mut current_rects: Vec<(usize, egui::Rect)> = Vec::with_capacity(visible.len());
             let mut drag_ended_this_frame = false;
 
@@ -704,7 +706,7 @@ impl super::FreminalGui {
                 let is_renaming = renaming == Some(tab.id);
                 let is_being_dragged = win.dragging_tab == Some(orig_idx);
 
-                let (tab_action, tab_rect) = Self::show_single_tab(
+                let (tab_action, tab_popup, tab_rect) = Self::show_single_tab(
                     ui,
                     tab,
                     orig_idx,
@@ -721,6 +723,7 @@ impl super::FreminalGui {
                     plan.tab_width,
                 );
                 current_rects.push((orig_idx, tab_rect));
+                popup = popup.either(tab_popup);
                 if !matches!(tab_action, TabBarAction::None) {
                     action = tab_action;
                 }
@@ -765,7 +768,7 @@ impl super::FreminalGui {
                 win.last_tab_rects = current_rects;
             }
 
-            action
+            TabBarOutput { action, popup }
         })
         .inner
     }
@@ -1007,8 +1010,9 @@ impl super::FreminalGui {
     /// `*drag_ended_this_frame` is set and `*dragging_tab` cleared, and the
     /// caller (`show_tab_bar`) resolves the drop.
     ///
-    /// Returns the action the user took (if any) and the button's response,
-    /// for the caller's tooltip and hover state.
+    /// Returns the action the user took (if any), whether the tab's
+    /// right-click menu is open, and the button's response, for the caller's
+    /// tooltip and hover state.
     fn show_tab_label(
         ui: &mut egui::Ui,
         tab: &Tab,
@@ -1017,7 +1021,7 @@ impl super::FreminalGui {
         label: egui::RichText,
         dragging_tab: &mut Option<usize>,
         drag_ended_this_frame: &mut bool,
-    ) -> (TabBarAction, egui::Response) {
+    ) -> (TabBarAction, TabBarPopup, egui::Response) {
         let mut action = TabBarAction::None;
 
         // Frameless button: the tab frame owns the visual, so the button must
@@ -1053,7 +1057,10 @@ impl super::FreminalGui {
 
         // Right-click context menu. "Clear Custom Name" is only offered when
         // the tab has a user-assigned custom name.
-        response.context_menu(|ui| {
+        //
+        // `context_menu` returns `Some` on every frame the menu is drawn, the
+        // frame it closes included, like a menu-bar dropdown's `inner`.
+        let menu = response.context_menu(|ui| {
             if ui.button("Rename Tab\u{2026}").clicked() {
                 action = TabBarAction::BeginRename(index);
                 ui.close();
@@ -1063,8 +1070,13 @@ impl super::FreminalGui {
                 ui.close();
             }
         });
+        let popup = if menu.is_some() {
+            TabBarPopup::Open
+        } else {
+            TabBarPopup::Closed
+        };
 
-        (action, response)
+        (action, popup, response)
     }
 
     /// Render a single tab element with label, optional close button,
@@ -1097,8 +1109,9 @@ impl super::FreminalGui {
     /// While `is_being_dragged` is true, the tab is rendered with a
     /// distinct fill so the user can see which tab they picked up.
     ///
-    /// Returns the tab action (if any) plus the screen rect of the tab
-    /// so the caller can hit-test drop targets.
+    /// Returns the tab action (if any), whether the tab's right-click menu
+    /// is open, and the screen rect of the tab so the caller can hit-test
+    /// drop targets.
     // Allows:
     // - too_many_arguments / fn_params_excessive_bools: this is a single-use
     //   helper for `show_tab_bar`. Each bool (is_active, is_echo_off,
@@ -1121,8 +1134,9 @@ impl super::FreminalGui {
         title_policy: TabTitlePolicy,
         title_separator: &str,
         tab_width: f32,
-    ) -> (TabBarAction, egui::Rect) {
+    ) -> (TabBarAction, TabBarPopup, egui::Rect) {
         let mut action = TabBarAction::None;
+        let mut popup = TabBarPopup::Closed;
         // Resolve the tab label under the configured title policy, combining
         // the user-assigned custom name with the shell-asserted OSC title.
         // An empty result falls back to a "Shell" placeholder.
@@ -1209,7 +1223,7 @@ impl super::FreminalGui {
                     // proportional UI font, which carries no Nerd Font icon
                     // glyphs.
                     let rich_label = egui::RichText::new(label).size(13.0).color(label_color);
-                    let (label_action, response) = Self::show_tab_label(
+                    let (label_action, label_popup, response) = Self::show_tab_label(
                         ui,
                         tab,
                         index,
@@ -1221,6 +1235,7 @@ impl super::FreminalGui {
                     if !matches!(label_action, TabBarAction::None) {
                         action = label_action;
                     }
+                    popup = popup.either(label_popup);
                     if response.hovered() {
                         tab_hovered = true;
                     }
@@ -1244,7 +1259,7 @@ impl super::FreminalGui {
         prepared.paint(ui);
         let frame_response = prepared.allocate_space(ui);
 
-        (action, frame_response.rect)
+        (action, popup, frame_response.rect)
     }
 
     /// Show the floating "Save Layout" name-entry prompt.
@@ -1330,6 +1345,7 @@ mod tests {
     use super::ZOOM_MENU_ENTRIES;
     use crate::gui::FreminalGui;
     use crate::gui::TabBarAction;
+    use crate::gui::chrome_damage::TabBarPopup;
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::tab_strip_layout::{TAB_MAX_WIDTH, TAB_MIN_WIDTH};
     use crate::gui::test_support::gui_with_windows;
@@ -1415,6 +1431,8 @@ mod tests {
     /// What one drawn frame of the tab bar showed.
     struct BarFrame {
         action: TabBarAction,
+        /// Whether a popup the bar opened was expanded.
+        popup: TabBarPopup,
         /// Right edge of everything the bar drew: the "+" button's edge.
         drawn_right: f32,
         /// Right edge of the room the bar was given.
@@ -1458,9 +1476,10 @@ mod tests {
         };
         let mut frame = None;
         let output = ctx.run_ui(raw_input, |ui| {
-            let action = gui.show_tab_bar(win, ui);
+            let output = gui.show_tab_bar(win, ui);
             frame = Some(BarFrame {
-                action,
+                action: output.action,
+                popup: output.popup,
                 drawn_right: ui.min_rect().right(),
                 panel_right: ui.max_rect().right(),
                 texts: Vec::new(),
@@ -1498,6 +1517,15 @@ mod tests {
         egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn secondary_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
             pressed,
             modifiers: egui::Modifiers::NONE,
         }
@@ -1716,6 +1744,47 @@ mod tests {
         let plus = egui::pos2(frame.drawn_right - 4.0, tab_rect(&win, last).center().y);
         let action = click_at(&ctx, &gui, &mut win, 800.0, plus);
         assert!(matches!(action, TabBarAction::NewTab));
+    }
+
+    #[test]
+    fn a_tab_context_menu_is_reported_as_an_open_bar_popup_while_it_is_open() {
+        let (gui, mut win) = bar_window(&["one", "two"]);
+        let ctx = egui::Context::default();
+        let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(idle.popup, TabBarPopup::Closed, "no menu before a click");
+
+        // Secondary-click the second tab's label.
+        let label = tab_rect(&win, 1).center() - egui::vec2(20.0, 0.0);
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![egui::Event::PointerMoved(label)],
+        );
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![secondary_button(label, true)],
+        );
+        let opened = bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![secondary_button(label, false)],
+        );
+        assert_eq!(opened.popup, TabBarPopup::Open, "the menu is open");
+        let still = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(still.popup, TabBarPopup::Open, "and stays open");
+
+        // Escape closes it: the frame that draws it closing may still report
+        // it, and the next one must not.
+        bar_frame(&ctx, &gui, &mut win, 1400.0, vec![key(egui::Key::Escape)]);
+        let closed = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(closed.popup, TabBarPopup::Closed, "the menu closed");
     }
 
     #[test]

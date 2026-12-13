@@ -95,8 +95,8 @@ use tracing::error;
 
 /// Action requested by the tab bar UI.
 ///
-/// Returned by `show_tab_bar()` and consumed by the main `ui()` method
-/// after the panel finishes rendering.
+/// Returned by `show_tab_bar()` (inside a [`TabBarOutput`]) and consumed by
+/// the main `ui()` method after the panel finishes rendering.
 #[derive(Clone)]
 enum TabBarAction {
     /// No tab bar interaction this frame.
@@ -118,6 +118,18 @@ enum TabBarAction {
     ClearCustomName(usize),
     /// User finished dragging tab `from` over tab `to` — move it.
     Reorder { from: usize, to: usize },
+}
+
+/// What the tab bar did this frame: the action the user took, and whether a
+/// popup the bar opened is expanded.
+///
+/// Returned by `show_tab_bar()`. The popup state is for the chrome damage and
+/// overlay logic, which treats it like a menu-bar dropdown.
+struct TabBarOutput {
+    /// What the user did, if anything.
+    action: TabBarAction,
+    /// Whether a popup opened from the tab bar is expanded.
+    popup: chrome_damage::TabBarPopup,
 }
 
 /// Tracks an in-progress mouse drag on a pane split border.

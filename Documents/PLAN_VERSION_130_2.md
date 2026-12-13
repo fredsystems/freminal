@@ -635,6 +635,41 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `97.CN
   - _Verification:_ a `preview_tab_order` unit test in which the pointer is on the right half
     of the dragged tab and the order does not change, plus the existing drag tests.
   - _Scheduled:_ this task, after 97.3 and before 97.5.
+- **97.C2 — popups opened from the tab bar are not tracked as chrome popups.**
+  - _Found:_ during 97.3 recon, while checking the "a new path must request a frame and be
+    seen by `ChromeDamage`" requirement. The behaviour is older than this task: the tab
+    label's right-click `context_menu` already has it.
+  - _Impact:_
+    - Menu-bar dropdowns report `any_menu_open`. That feeds `MenuDropdown` /
+      `PopupPresence`, which makes the closing frame present in full. It also feeds
+      `ui_overlay_open`, which forces a `Full` present and suppresses terminal input under
+      the popup.
+    - `show_tab_bar` reports nothing. A popup from the tab bar (the context menu today, the
+      overflow menu in 97.3) can therefore present only partially while hovered. It can stay
+      on screen after it closes, and the terminal under it stays interactive.
+  - _Fix:_ `show_tab_bar` reports whether one of its popups is open, alongside its
+    `TabBarAction`. A new `OpenPopup` variant for the tab bar's popup is fed into
+    `PopupPresence`, and the same signal is ORed into `ui_overlay_open`, following the
+    `MenuDropdown` pattern. Scope: `menu.rs` (the tab-bar functions), `chrome_damage.rs`,
+    `app_impl.rs` (the tab-bar call site, the popup and overlay inputs) and `mod.rs`.
+  - _Verification:_
+    - `show_tab_bar` reports the context menu as open while it is open.
+    - The popup-presence change is seen on the frames that open and close it.
+    - The existing chrome-damage tests still pass.
+  - _Scheduled:_ this task, before 97.3, which builds on it.
+  - _Done (2026-12-13):_
+    - `show_tab_bar` returns `TabBarOutput { action, popup }`, with
+      `TabBarPopup::{Open, Closed}` and an `either` fold.
+    - `OpenPopup::TabBarMenu` feeds `PopupPresence` (`refill` / `still_open` / `sample`), and
+      the same value is ORed into `ui_overlay_open`.
+    - `window_bench.rs` gained the new field in its `ChromeSignalInputs` literal. It had to:
+      the literal would not compile without it.
+    - Tests:
+      - a real `show_tab_bar` secondary-click test;
+      - three `chrome_damage` tests;
+      - the close-frame-presents test in `app_impl`;
+      - the extended shortcut and agreement tests.
+    - Suite: 13789 passed.
 
 ---
 

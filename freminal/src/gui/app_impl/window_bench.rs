@@ -495,6 +495,7 @@ const fn quiet_inputs() -> ChromeSignalInputs {
         chrome_warming_up: false,
         foreground_overlay_open: false,
         menu_dropdown: chrome_damage::MenuDropdown::Closed,
+        tab_bar_popup: chrome_damage::TabBarPopup::Closed,
         pane_popups: Vec::new(),
         recording_dot: chrome_damage::RecordingDot::Hidden,
     }

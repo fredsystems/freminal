@@ -649,6 +649,15 @@ impl ChromeLayoutSample {
 pub enum OpenPopup {
     /// A menu-bar dropdown is expanded.
     MenuDropdown,
+    /// A popup opened from the tab bar is expanded: the right-click menu of a
+    /// tab, or any other menu the bar opens.
+    ///
+    /// A chrome overlay like [`Self::MenuDropdown`]: it hangs below the bar
+    /// over the terminal band with no recorded extent, so it reuses the
+    /// existing paths. While it is open `any_overlay_open` forces a `Full`
+    /// present, and a change in this set (opening, closing) registers as
+    /// `popup_presence_changed`, which presents the frame that erases it.
+    TabBarMenu,
     /// The inline tab rename editor replaces a tab label.
     TabRenameEditor,
     /// The right-click context menu of this pane.
@@ -667,6 +676,29 @@ pub enum MenuDropdown {
     Closed,
 }
 
+/// Whether a popup opened from the tab bar was expanded when the tab bar was
+/// drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TabBarPopup {
+    /// A popup the tab bar opened is expanded.
+    Open,
+    /// No popup from the tab bar is expanded, or the tab bar is hidden.
+    #[default]
+    Closed,
+}
+
+impl TabBarPopup {
+    /// `Open` when either is open: the bar has one state however many popups
+    /// it can open.
+    #[must_use]
+    pub const fn either(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Closed, Self::Closed) => Self::Closed,
+            _ => Self::Open,
+        }
+    }
+}
+
 /// The popups drawn over the window this frame.
 ///
 /// Sampled once the frame's widgets have run, so it reflects what the frame
@@ -681,8 +713,8 @@ pub enum MenuDropdown {
 /// which is the reason `foreground_overlay_open` is global too.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PopupPresence {
-    /// Every open popup, in a fixed order: the dropdown, the rename editor,
-    /// then the per-pane popups in pane layout order.
+    /// Every open popup, in a fixed order: the dropdown, the tab bar's popup,
+    /// the rename editor, then the per-pane popups in pane layout order.
     open: Vec<OpenPopup>,
 }
 
@@ -694,12 +726,13 @@ impl PopupPresence {
     #[must_use]
     pub fn sample(
         menu_dropdown: MenuDropdown,
+        tab_bar_popup: TabBarPopup,
         tab_rename_editor: Option<TabId>,
         pane_popups: &[OpenPopup],
     ) -> Self {
         // A default set does not allocate: the common frame has no popup open.
         let mut sample = Self::default();
-        sample.refill(menu_dropdown, tab_rename_editor, pane_popups);
+        sample.refill(menu_dropdown, tab_bar_popup, tab_rename_editor, pane_popups);
         sample
     }
 
@@ -708,12 +741,16 @@ impl PopupPresence {
     pub fn refill(
         &mut self,
         menu_dropdown: MenuDropdown,
+        tab_bar_popup: TabBarPopup,
         tab_rename_editor: Option<TabId>,
         pane_popups: &[OpenPopup],
     ) {
         self.open.clear();
         if menu_dropdown == MenuDropdown::Open {
             self.open.push(OpenPopup::MenuDropdown);
+        }
+        if tab_bar_popup == TabBarPopup::Open {
+            self.open.push(OpenPopup::TabBarMenu);
         }
         if tab_rename_editor.is_some() {
             self.open.push(OpenPopup::TabRenameEditor);
@@ -728,13 +765,16 @@ impl PopupPresence {
     pub fn still_open(
         &self,
         menu_dropdown: MenuDropdown,
+        tab_bar_popup: TabBarPopup,
         tab_rename_editor: Option<TabId>,
         pane_popups: &[OpenPopup],
     ) -> bool {
         let dropdown = (menu_dropdown == MenuDropdown::Open).then_some(OpenPopup::MenuDropdown);
+        let tab_bar_menu = (tab_bar_popup == TabBarPopup::Open).then_some(OpenPopup::TabBarMenu);
         let rename_editor = tab_rename_editor.map(|_| OpenPopup::TabRenameEditor);
         self.open.iter().copied().eq(dropdown
             .into_iter()
+            .chain(tab_bar_menu)
             .chain(rename_editor)
             .chain(pane_popups.iter().copied()))
     }
@@ -952,9 +992,9 @@ mod tests {
     use super::{
         BellFlash, ChromeLayoutSample, ChromeSignals, ChromeTabSnapshot, DismissiblePresence,
         MenuDropdown, OpenPopup, PaneForegroundOverlayInputs, PasswordIndicator, PopupPresence,
-        RecordingDot, TabBadges, TabBarSample, TabBellDot, WARMUP_FRAMES, decide_chrome_damage,
-        diff_tab_snapshots, dismissible_presence_transitioned, is_chrome_warming_up,
-        pane_forces_foreground_overlay_open, point_in_chrome_rects,
+        RecordingDot, TabBadges, TabBarPopup, TabBarSample, TabBellDot, WARMUP_FRAMES,
+        decide_chrome_damage, diff_tab_snapshots, dismissible_presence_transitioned,
+        is_chrome_warming_up, pane_forces_foreground_overlay_open, point_in_chrome_rects,
     };
     use crate::gui::panes::{PaneId, PaneIdGenerator};
     use crate::gui::search::SearchOverlaySafety;
@@ -1679,13 +1719,14 @@ mod tests {
 
         let mut popups = PopupPresence::sample(
             MenuDropdown::Open,
+            TabBarPopup::Open,
             Some(TabId::first()),
             &[OpenPopup::ContextMenu(PaneId::first())],
         );
-        popups.refill(MenuDropdown::Closed, None, &[]);
+        popups.refill(MenuDropdown::Closed, TabBarPopup::Closed, None, &[]);
         assert_eq!(
             popups,
-            PopupPresence::sample(MenuDropdown::Closed, None, &[])
+            PopupPresence::sample(MenuDropdown::Closed, TabBarPopup::Closed, None, &[])
         );
     }
 
@@ -1864,7 +1905,11 @@ mod tests {
     // ── popups, bell flash, recording dot, pane rects ─────────
 
     fn popups(menu: MenuDropdown, rename: Option<TabId>, panes: &[OpenPopup]) -> PopupPresence {
-        PopupPresence::sample(menu, rename, panes)
+        PopupPresence::sample(menu, TabBarPopup::Closed, rename, panes)
+    }
+
+    fn tab_bar_popups(tab_bar: TabBarPopup) -> PopupPresence {
+        PopupPresence::sample(MenuDropdown::Closed, tab_bar, None, &[])
     }
 
     fn snapshot_with_popups(popups: PopupPresence) -> ChromeTabSnapshot {
@@ -1895,6 +1940,7 @@ mod tests {
         let pane = PaneId::first();
         let cases = [
             ("dropdown", popups(MenuDropdown::Open, None, &[])),
+            ("tab bar popup", tab_bar_popups(TabBarPopup::Open)),
             (
                 "rename editor",
                 popups(MenuDropdown::Closed, Some(TabId::first()), &[]),
@@ -1919,6 +1965,33 @@ mod tests {
             );
             assert!(diff.popup_presence_changed, "closing the {name}");
         }
+    }
+
+    #[test]
+    fn a_tab_bar_popup_opening_is_reported() {
+        let diff = diff_tab_snapshots(
+            &snapshot_with_popups(tab_bar_popups(TabBarPopup::Closed)),
+            &snapshot_with_popups(tab_bar_popups(TabBarPopup::Open)),
+        );
+        assert!(diff.popup_presence_changed);
+    }
+
+    #[test]
+    fn a_tab_bar_popup_and_a_menu_dropdown_are_different_popups() {
+        let dropdown = popups(MenuDropdown::Open, None, &[]);
+        let tab_bar = tab_bar_popups(TabBarPopup::Open);
+        assert_ne!(dropdown, tab_bar);
+        assert!(!dropdown.still_open(MenuDropdown::Closed, TabBarPopup::Open, None, &[]));
+        assert!(tab_bar.still_open(MenuDropdown::Closed, TabBarPopup::Open, None, &[]));
+    }
+
+    #[test]
+    fn a_tab_bar_popup_is_open_when_any_of_its_sources_is() {
+        use TabBarPopup::{Closed, Open};
+        assert_eq!(Closed.either(Closed), Closed);
+        assert_eq!(Open.either(Closed), Open);
+        assert_eq!(Closed.either(Open), Open);
+        assert_eq!(Open.either(Open), Open);
     }
 
     #[test]

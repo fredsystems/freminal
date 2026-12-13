@@ -621,6 +621,9 @@ struct ChromeSignalInputs {
     /// Whether the menu bar drew an expanded dropdown this frame; part of the
     /// popup set behind `ChromeSignals::popup_presence_changed`.
     menu_dropdown: chrome_damage::MenuDropdown,
+    /// Whether a popup opened from the tab bar was expanded when the bar was
+    /// drawn; part of the same popup set.
+    tab_bar_popup: chrome_damage::TabBarPopup,
     /// The per-pane popups open this frame (see
     /// `FrameDamageObservations::pane_popups`); part of the popup set behind
     /// `ChromeSignals::popup_presence_changed`.
@@ -680,9 +683,12 @@ fn stage_chrome_snapshot(
         .extend(pane_layout.iter().map(|(id, _)| *id));
     snapshot.zoomed_pane = zoomed_pane;
     snapshot.broadcast_input = win.tabs.active_tab().broadcast_input;
-    snapshot
-        .popups
-        .refill(inputs.menu_dropdown, win.renaming_tab, &inputs.pane_popups);
+    snapshot.popups.refill(
+        inputs.menu_dropdown,
+        inputs.tab_bar_popup,
+        win.renaming_tab,
+        &inputs.pane_popups,
+    );
     snapshot.bell_flash = bell_flash_of(per_pane_damage);
     snapshot.recording_dot = inputs.recording_dot;
     let chrome_tab_diff =
@@ -773,7 +779,12 @@ fn chrome_snapshot_unchanged(
         && *previous_zoomed_pane == zoomed_pane
         && layout.still_lays_out(win.published.chrome_head_rects(), central_rect, pane_layout)
         && *broadcast_input == win.tabs.active_tab().broadcast_input
-        && popups.still_open(inputs.menu_dropdown, win.renaming_tab, &inputs.pane_popups)
+        && popups.still_open(
+            inputs.menu_dropdown,
+            inputs.tab_bar_popup,
+            win.renaming_tab,
+            &inputs.pane_popups,
+        )
         && *bell_flash == bell_flash_of(per_pane_damage)
         && *recording_dot == inputs.recording_dot
 }
@@ -2412,6 +2423,9 @@ impl freminal_windowing::App for FreminalGui {
         // Tab bar: shown when multiple tabs are open, or when the
         // config option `tabs.show_single_tab` is enabled.
         let show_tab_bar = win.tabs.tab_count() > 1 || self.config.tabs.show_single_tab;
+        // What the tab bar drew, like `drawn_menu_dropdown`: a hidden bar has
+        // no popup open.
+        let mut drawn_tab_bar_popup = chrome_damage::TabBarPopup::Closed;
 
         if show_tab_bar {
             let panel = match self.config.tabs.position {
@@ -2421,8 +2435,9 @@ impl freminal_windowing::App for FreminalGui {
             let tab_response =
                 panel.show(&mut chrome_root_ui, |ui| self.show_tab_bar(&mut win, ui));
             head_rects.push(tab_response.response.rect);
-            let tab_action = tab_response.inner;
-            self.dispatch_tab_bar_action(tab_action, &mut win);
+            let tab_bar = tab_response.inner;
+            drawn_tab_bar_popup = tab_bar.popup;
+            self.dispatch_tab_bar_action(tab_bar.action, &mut win);
         }
 
         win.published.publish_chrome_head_rects(head_rects);
@@ -2869,6 +2884,7 @@ impl freminal_windowing::App for FreminalGui {
             // focus and stop consuming pointer events, or keystrokes would
             // be forwarded to the PTY instead of the edit buffer.
             let ui_overlay_open = any_menu_open
+                || drawn_tab_bar_popup == chrome_damage::TabBarPopup::Open
                 || self.pending_save_layout.is_some()
                 || self.about_window_open
                 || self.welcome.is_open()
@@ -3861,6 +3877,7 @@ impl freminal_windowing::App for FreminalGui {
                     chrome_warming_up,
                     foreground_overlay_open,
                     menu_dropdown: drawn_menu_dropdown,
+                    tab_bar_popup: drawn_tab_bar_popup,
                     pane_popups,
                     recording_dot: drawn_recording_dot,
                 },
@@ -6901,6 +6918,7 @@ mod tab_label_damage_tests {
             chrome_warming_up: false,
             foreground_overlay_open: false,
             menu_dropdown: chrome_damage::MenuDropdown::Closed,
+            tab_bar_popup: chrome_damage::TabBarPopup::Closed,
             pane_popups: Vec::new(),
             recording_dot: chrome_damage::RecordingDot::Hidden,
         }
@@ -7240,7 +7258,7 @@ mod popup_and_geometry_damage_tests {
     use super::{ChromeSignalInputs, FrameDamageInputs, stage_chrome_signals, stage_frame_damage};
     use crate::gui::FreminalGui;
     use crate::gui::chrome_damage::{
-        self, ChromeLayoutSample, MenuDropdown, RecordingDot, TabBarSample,
+        self, ChromeLayoutSample, MenuDropdown, RecordingDot, TabBarPopup, TabBarSample,
     };
     use crate::gui::frame_damage::compose_with_chrome_damage;
     use crate::gui::panes::PaneId;
@@ -7254,6 +7272,7 @@ mod popup_and_geometry_damage_tests {
     struct Frame {
         overlay_open: bool,
         menu_dropdown: MenuDropdown,
+        tab_bar_popup: TabBarPopup,
         recording_dot: RecordingDot,
         layout: Vec<(PaneId, egui::Rect)>,
     }
@@ -7323,6 +7342,7 @@ mod popup_and_geometry_damage_tests {
                 chrome_warming_up: false,
                 foreground_overlay_open: observed.foreground_overlay_open,
                 menu_dropdown: frame.menu_dropdown,
+                tab_bar_popup: frame.tab_bar_popup,
                 pane_popups: observed.pane_popups,
                 recording_dot: frame.recording_dot,
             },
@@ -7338,6 +7358,7 @@ mod popup_and_geometry_damage_tests {
         Frame {
             overlay_open: false,
             menu_dropdown: MenuDropdown::Closed,
+            tab_bar_popup: TabBarPopup::Closed,
             recording_dot: RecordingDot::Hidden,
             layout: vec![(pane, rect((0.0, 0.0), (800.0, 600.0)))],
         }
@@ -7437,6 +7458,29 @@ mod popup_and_geometry_damage_tests {
         assert_nothing_presented(
             &composed(&gui, &mut win, &closed),
             "the idle frame after the dropdown closed",
+        );
+    }
+
+    /// A popup opened from the tab bar reaches the decision as the level
+    /// `ui_overlay_open`, which is false by the time the frame that closes it
+    /// is staged; the closing frame is found through the popup set.
+    #[test]
+    fn the_frame_that_closes_a_tab_bar_popup_presents() {
+        let (gui, mut win) = settled();
+
+        let mut open = quiet_frame(&win);
+        open.overlay_open = true;
+        open.tab_bar_popup = TabBarPopup::Open;
+        assert_presents(&composed(&gui, &mut win, &open), "tab bar popup open");
+
+        let closed = quiet_frame(&win);
+        assert_presents(
+            &composed(&gui, &mut win, &closed),
+            "the frame that closes a tab bar popup",
+        );
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &closed),
+            "the idle frame after the tab bar popup closed",
         );
     }
 
@@ -7555,7 +7599,7 @@ mod chrome_snapshot_shortcut_tests {
     use crate::gui::FreminalGui;
     use crate::gui::chrome_damage::{
         self, ChromeLayoutSample, ChromeSignals, ChromeSnapshotStart, MenuDropdown,
-        PasswordIndicator, RecordingDot, TabBarSample,
+        PasswordIndicator, RecordingDot, TabBarPopup, TabBarSample,
     };
     use crate::gui::panes::{PaneId, PaneIdGenerator};
     use crate::gui::test_support::gui_with_windows;
@@ -7588,6 +7632,7 @@ mod chrome_snapshot_shortcut_tests {
         central: egui::Rect,
         zoomed: Option<PaneId>,
         menu_dropdown: MenuDropdown,
+        tab_bar_popup: TabBarPopup,
         recording_dot: RecordingDot,
         policy: TabTitlePolicy,
         separator: String,
@@ -7613,6 +7658,7 @@ mod chrome_snapshot_shortcut_tests {
                 central: rect((0.0, 28.0), (800.0, 600.0)),
                 zoomed: None,
                 menu_dropdown: MenuDropdown::Closed,
+                tab_bar_popup: TabBarPopup::Closed,
                 recording_dot: RecordingDot::Hidden,
                 policy: TabTitlePolicy::Prefix,
                 separator: ": ".to_owned(),
@@ -7657,6 +7703,7 @@ mod chrome_snapshot_shortcut_tests {
                 chrome_warming_up: false,
                 foreground_overlay_open: observed.foreground_overlay_open,
                 menu_dropdown: self.menu_dropdown,
+                tab_bar_popup: self.tab_bar_popup,
                 pane_popups: observed.pane_popups,
                 recording_dot: self.recording_dot,
             };
@@ -8046,6 +8093,12 @@ mod chrome_snapshot_shortcut_tests {
         );
         assert_change_is_reported(
             Scenario::settled(1),
+            |s| s.tab_bar_popup = TabBarPopup::Open,
+            |signals| signals.popup_presence_changed,
+            "tab bar popup",
+        );
+        assert_change_is_reported(
+            Scenario::settled(1),
             |s| s.win.renaming_tab = Some(s.win.tabs.active_tab().id),
             |signals| signals.popup_presence_changed,
             "rename editor",
@@ -8138,23 +8191,36 @@ mod chrome_snapshot_shortcut_tests {
 
         let tab = crate::gui::tabs::TabId::first();
         let pane_popups = [chrome_damage::OpenPopup::ContextMenu(first)];
-        for menu in [MenuDropdown::Open, MenuDropdown::Closed] {
-            for rename in [Some(tab), None] {
-                for popups in [&pane_popups[..], &[]] {
-                    let sampled = chrome_damage::PopupPresence::sample(menu, rename, popups);
-                    assert!(sampled.still_open(menu, rename, popups));
-                    for other_menu in [MenuDropdown::Open, MenuDropdown::Closed] {
-                        for other_rename in [Some(tab), None] {
-                            for other_popups in [&pane_popups[..], &[]] {
-                                assert_eq!(
-                                    sampled.still_open(other_menu, other_rename, other_popups),
-                                    sampled
-                                        == chrome_damage::PopupPresence::sample(
-                                            other_menu,
-                                            other_rename,
-                                            other_popups
-                                        )
-                                );
+        let menus = [MenuDropdown::Open, MenuDropdown::Closed];
+        let tab_bar_popups = [TabBarPopup::Open, TabBarPopup::Closed];
+        for menu in menus {
+            for tab_bar in tab_bar_popups {
+                for rename in [Some(tab), None] {
+                    for popups in [&pane_popups[..], &[]] {
+                        let sampled =
+                            chrome_damage::PopupPresence::sample(menu, tab_bar, rename, popups);
+                        assert!(sampled.still_open(menu, tab_bar, rename, popups));
+                        for other_menu in menus {
+                            for other_tab_bar in tab_bar_popups {
+                                for other_rename in [Some(tab), None] {
+                                    for other_popups in [&pane_popups[..], &[]] {
+                                        assert_eq!(
+                                            sampled.still_open(
+                                                other_menu,
+                                                other_tab_bar,
+                                                other_rename,
+                                                other_popups
+                                            ),
+                                            sampled
+                                                == chrome_damage::PopupPresence::sample(
+                                                    other_menu,
+                                                    other_tab_bar,
+                                                    other_rename,
+                                                    other_popups
+                                                )
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
