@@ -10,8 +10,9 @@
 //! framing, the body holds no C0 control or DEL and is valid UTF-8, it is not a
 //! `DCS tmux;` envelope, a CSI reply is parameter bytes, then intermediate
 //! bytes, then exactly one final byte that ends it, and the body holds no
-//! Unicode control character, so no C1 code point survives the sanitisers. A reply that fails the check would
-//! let an application inject input into itself.
+//! Unicode control character, so no C1 code point survives the sanitisers. A
+//! reply that fails the check would let an application inject input into
+//! itself.
 //!
 //! Input layout: byte 0 picks the variant (modulo the variant count), bytes
 //! 1 to 8 are two little-endian `u32` numbers (the `x`/`y` or `height`/`width`
