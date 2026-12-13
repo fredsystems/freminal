@@ -1038,6 +1038,91 @@ row has line data; a capture without it prints the table and the report exactly
 as before. A CSV written before the columns existed still reads, with no
 per-line figures.
 
+### Per-thread CPU and the reader's read size
+
+Under a flood the question after "how much CPU per line" is which thread spends
+it. The runner records every thread's CPU time over the same measured interval as
+the line counter, and, for a Freminal build, the number of `read` syscalls its PTY
+reader thread makes.
+
+**Per-thread CPU.** Immediately before the perf collectors start, and immediately
+after they all return, `capture_collectors` reads
+`/proc/<pid>/task/<tid>/schedstat` and `comm` for every thread of the terminal's
+process (`parity_thread_snapshot`). The first `schedstat` field is the
+nanoseconds the thread has spent on a CPU. Both files are world-readable, so this
+needs no privilege and no `sudo`, and it runs for every selected terminal,
+`freminal-base` included. A thread that exits between the listing and the reads
+is skipped. `append_sample_csv` writes one row per thread present in **both**
+snapshots to `LABEL-threads.csv` (beside `LABEL-samples.csv`; both files are
+created with their headers together):
+
+```text
+workload,terminal,repeat,tid,comm,cpu_ms
+```
+
+`cpu_ms` is the difference in milliseconds with six decimals, and the rows are
+ordered by TID, numerically. The `comm` is always quoted, with an embedded quote
+doubled, because a name may contain commas or spaces. A thread that exited during
+the interval is already counted in `exited_tids` and has no row; a thread created
+during it invalidates the sample.
+
+**Reader read count.** For a Freminal build, `capture_collectors` finds the PTY
+reader thread in the before snapshot as the one thread whose `comm` starts with
+`freminal-pty-re` (the thread is `freminal-pty-read-<pane>`, and a `comm` is cut
+to 15 characters). Exactly one such thread is required; none, or several, fails
+the sample before any collector starts. It then runs
+`sudo perf stat -x, -t <tid> -e syscalls:sys_enter_read` beside the other
+collectors for the same `--timeout`, with its stderr in `reader-reads.csv`, and
+`collector_preflight` probes that tracepoint when a Freminal build is selected.
+WezTerm and Ghostty have no reader collector. The reader's count is therefore
+read syscalls, not a consumer batch size: the consumer's batching is not
+measured, and freminal's source is not touched.
+
+**New sample columns.** The sample CSV gains `bytes` and `reader_reads` after
+`lines_wall_seconds`. `reader_reads` is the read-syscall count over the nominal
+interval (blank for a peer). `bytes` is what the terminal read from the PTY over
+the line interval: the counter's byte delta times
+`parity_workload_counter_bytes`, which for `throughput` is 588,895 bytes of `seq
+1 100000` output plus 100,000, for 688,895 bytes per counter byte. The extra byte
+per line is an assumption about the PTY: its output processing (`ONLCR`) turns
+each `\n` into `\r\n`, so the terminal reads one more byte per line than the
+program wrote. A workload with no counter has a blank `bytes`.
+
+**Reading it.** `summarize.py --threads LABEL-threads.csv` (the runner passes it
+whenever that file exists) prints, after everything else, a per-thread section:
+the header `per-thread cpu: medians across repeats, threads grouped by name, per
+wall-second` and a fixed-width table with a row per workload, terminal and
+thread name (`comm`), busiest first within a terminal:
+
+```text
+workload    terminal  comm             threads     cpu_ms/s    ms/Mlines
+throughput  freminal  freminal-pty-co        1      250.000       2500.0
+throughput  freminal  freminal               1       20.000        200.0
+```
+
+- `threads` is the median number of threads with that name per repeat;
+- `cpu_ms/s` is the median across repeats of the sum of `cpu_ms` over those
+  threads, divided by the sample's nominal `wall_seconds` (a name absent from a
+  repeat counts as zero for it);
+- `ms/Mlines` is the same sum over the sample's line count times a million, for the
+  samples that have one, and `n/a` otherwise.
+
+A name whose median is under 0.001 ms/s is left out. A threads row with no
+matching sample (workload, terminal, repeat) is an error, since the two CSVs
+come from one capture. Samples with a `reader_reads` also get a reader table,
+printed after the per-thread one, and printed even without `--threads`:
+
+```text
+reader reads: medians across repeats, read syscalls of the Freminal reader thread
+workload    terminal      reads/s   bytes/read
+throughput  freminal       1000.0        300.0
+```
+
+`reads/s` is `reader_reads / wall_seconds` (the perf counter runs over the nominal
+interval), and `bytes/read` is `bytes / reader_reads`, medians across repeats; it
+is `n/a` without `bytes` or with no reads. A capture with neither a threads CSV
+nor reader data prints exactly what it did before.
+
 ### Keystroke latency
 
 `run-matrix.sh latency` measures how long each terminal takes, on the client
@@ -1485,9 +1570,10 @@ what its label says:
   terminal GUI thread created during the interval, invalidates the sample.
 
 The sample CSV therefore ends with `gpu_status` and `exited_tids` columns after
-`grid_cols`, then the `lines` and `lines_wall_seconds` columns (see "Per-line
-figures for `throughput`"); `summarize.py` reads only the columns it needs and
-ignores the rest. `environment.txt` records the resolved path and SHA-256 of the Freminal,
+`grid_cols`, then the `lines`, `lines_wall_seconds`, `bytes` and `reader_reads`
+columns (see "Per-line figures for `throughput`" and "Per-thread CPU and the
+reader's read size"); `summarize.py` reads only the columns it needs and ignores
+the rest. `environment.txt` records the resolved path and SHA-256 of the Freminal,
 WezTerm, Ghostty, `btop`, `htop` and `watch` binaries, the nixpkgs revision, the
 GPU PCI address, the grid mode and target, the Freminal `RUST_LOG` filter, and
 the expected renderer string. WezTerm and Ghostty stderr go to `wezterm.stderr.log` and

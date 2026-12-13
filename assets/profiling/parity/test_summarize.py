@@ -1436,6 +1436,296 @@ class SteadyLineColumnTests(unittest.TestCase):
         self.assertNotIn("lines/s", header)
 
 
+
+READER_HEADER = LINE_HEADER + ",bytes,reader_reads"
+THREADS_HEADER = "workload,terminal,repeat,tid,comm,cpu_ms"
+
+
+def thread(
+    repeat: int, comm: str, cpu_ms: float, tid: int = 1, terminal: str = "freminal"
+) -> summarize.ThreadCpu:
+    return summarize.ThreadCpu(
+        workload="throughput",
+        terminal=terminal,
+        repeat=repeat,
+        tid=tid,
+        comm=comm,
+        cpu_ms=cpu_ms,
+    )
+
+
+def thread_samples() -> list[summarize.Sample]:
+    """Three repeats over a nominal 20 s; freminal counted 2,000,000 lines each."""
+    return [
+        *lined_series("throughput", "freminal", [8000, 9000, 7000], [2_000_000] * 3),
+        *[sample(r, "throughput", "wezterm", 100.0) for r in (1, 2, 3)],
+    ]
+
+
+# freminal-pty-co: one thread, 4000 / 6000 / 5000 ms -> 200 / 300 / 250 ms/s.
+# worker: two threads in repeats 1 and 2 (summing to 400 ms), none in repeat 3.
+# quiet: 0.01 ms a repeat, 0.0005 ms/s, under the table's floor.
+# wezterm-gui: one thread, 2000 ms every repeat, and no line counts.
+def thread_rows() -> list[summarize.ThreadCpu]:
+    rows = [
+        thread(1, "freminal-pty-co", 4000.0, tid=11),
+        thread(2, "freminal-pty-co", 6000.0, tid=11),
+        thread(3, "freminal-pty-co", 5000.0, tid=11),
+        thread(1, "worker", 100.0, tid=20),
+        thread(1, "worker", 300.0, tid=21),
+        thread(2, "worker", 200.0, tid=20),
+        thread(2, "worker", 200.0, tid=21),
+    ]
+    rows += [thread(r, "quiet", 0.01, tid=30) for r in (1, 2, 3)]
+    rows += [thread(r, "wezterm-gui", 2000.0, tid=40, terminal="wezterm") for r in (1, 2, 3)]
+    return rows
+
+
+class PerThreadTests(unittest.TestCase):
+    def test_threads_read_from_a_csv_with_a_quoted_comm(self) -> None:
+        rows = ['throughput,freminal,1,11,"a,b ""c""",12.500000']
+        with tempfile.TemporaryDirectory() as directory:
+            (read,) = summarize.read_threads(write_csv(directory, "t.csv", THREADS_HEADER, rows))
+        self.assertEqual(
+            read,
+            summarize.ThreadCpu("throughput", "freminal", 1, 11, 'a,b "c"', 12.5),
+        )
+
+    def test_a_name_is_summed_over_its_threads_and_medianed_across_repeats(self) -> None:
+        rows = summarize.per_thread_rows(thread_rows(), thread_samples())
+        by_comm = {(r["terminal"], r["comm"]): r for r in rows}
+        pty = by_comm[("freminal", "freminal-pty-co")]
+        self.assertEqual(
+            (pty["threads"], pty["cpu_ms_per_second"], pty["cpu_ms_per_million_lines"]),
+            (1, 250.0, 2500.0),
+        )
+        worker = by_comm[("freminal", "worker")]
+        # Sums 400, 400 and (absent) 0 ms over 20 s; two threads, two threads, none.
+        self.assertEqual(
+            (worker["threads"], worker["cpu_ms_per_second"], worker["cpu_ms_per_million_lines"]),
+            (2, 20.0, 200.0),
+        )
+
+    def test_a_name_below_the_floor_is_omitted(self) -> None:
+        comms = [r["comm"] for r in summarize.per_thread_rows(thread_rows(), thread_samples())]
+        self.assertNotIn("quiet", comms)
+
+    def test_a_name_exactly_at_the_floor_is_kept(self) -> None:
+        samples = [sample(r, "throughput", "freminal", 1.0) for r in (1, 2, 3)]
+        threads = [thread(r, "edge", 0.001 * WALL_SECONDS) for r in (1, 2, 3)]
+        (row,) = summarize.per_thread_rows(threads, samples)
+        self.assertEqual(row["comm"], "edge")
+
+    def test_per_line_cost_is_none_when_no_sample_counted_lines(self) -> None:
+        rows = summarize.per_thread_rows(thread_rows(), thread_samples())
+        (wezterm,) = [r for r in rows if r["terminal"] == "wezterm"]
+        self.assertEqual(wezterm["cpu_ms_per_second"], 100.0)
+        self.assertIsNone(wezterm["cpu_ms_per_million_lines"])
+
+    def test_rows_are_busiest_first_within_a_terminal_in_terminal_order(self) -> None:
+        rows = summarize.per_thread_rows(thread_rows(), thread_samples())
+        self.assertEqual(
+            [(r["terminal"], r["comm"]) for r in rows],
+            [
+                ("freminal", "freminal-pty-co"),
+                ("freminal", "worker"),
+                ("wezterm", "wezterm-gui"),
+            ],
+        )
+
+    def test_equal_cpu_is_ordered_by_name(self) -> None:
+        samples = [sample(r, "throughput", "freminal", 1.0) for r in (1, 2, 3)]
+        threads = [thread(r, name, 200.0) for name in ("b", "a") for r in (1, 2, 3)]
+        self.assertEqual(
+            [r["comm"] for r in summarize.per_thread_rows(threads, samples)], ["a", "b"]
+        )
+
+    def test_a_threads_row_without_a_sample_is_an_error(self) -> None:
+        threads = [*thread_rows(), thread(4, "orphan", 5.0)]
+        with self.assertRaisesRegex(ValueError, "threads row has no sample: throughput/freminal/4"):
+            summarize.per_thread_rows(threads, thread_samples())
+
+    def test_the_table_is_fixed_width_with_na_for_missing_per_line_cost(self) -> None:
+        lines = summarize.format_thread_table(
+            summarize.per_thread_rows(thread_rows(), thread_samples())
+        )
+        self.assertEqual(
+            lines,
+            [
+                "per-thread cpu: medians across repeats, threads grouped by name, per wall-second",
+                "workload    terminal  comm             threads     cpu_ms/s    ms/Mlines",
+                "throughput  freminal  freminal-pty-co        1      250.000       2500.0",
+                "throughput  freminal  worker                 2       20.000        200.0",
+                "throughput  wezterm   wezterm-gui            1      100.000          n/a",
+            ],
+        )
+
+    def test_no_rows_print_nothing(self) -> None:
+        self.assertEqual(summarize.format_thread_table([]), [])
+
+
+def with_reader(
+    repeat: int, terminal: str, reads: float | None, byte_count: float | None
+) -> summarize.Sample:
+    return summarize.Sample(
+        repeat=repeat,
+        workload="throughput",
+        terminal=terminal,
+        wall_seconds=WALL_SECONDS,
+        task_clock_ms=1000.0,
+        bytes=byte_count,
+        reader_reads=reads,
+    )
+
+
+class ReaderReadTests(unittest.TestCase):
+    def test_the_new_columns_read_and_blank_cells_are_none(self) -> None:
+        rows = [
+            capture_row(1, "throughput", "freminal", 600) + ",2300000,9.5,158445985,7000",
+            capture_row(1, "throughput", "wezterm", 300) + ",,,,",
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            samples = summarize.read_samples(write_csv(directory, "s.csv", READER_HEADER, rows))
+        by_terminal = {s.terminal: s for s in samples}
+        self.assertEqual((by_terminal["freminal"].bytes, by_terminal["freminal"].reader_reads), (158445985.0, 7000.0))
+        self.assertEqual((by_terminal["wezterm"].bytes, by_terminal["wezterm"].reader_reads), (None, None))
+
+    def test_a_csv_from_before_the_columns_read_with_none(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            (row,) = summarize.read_samples(
+                write_csv(directory, "s.csv", LINE_HEADER, [capture_row(1, "w", "freminal", 600) + ",,"])
+            )
+        self.assertEqual((row.bytes, row.reader_reads), (None, None))
+
+    def test_reads_per_second_and_bytes_per_read_are_medians_across_repeats(self) -> None:
+        # Reads 10000 / 20000 / 15000 over 20 s: 500 / 1000 / 750 reads/s.
+        # Bytes 2,000,000 / 2,000,000 / 3,000,000: 200 / 100 / 200 bytes per read.
+        samples = [
+            with_reader(1, "freminal", 10_000, 2_000_000),
+            with_reader(2, "freminal", 20_000, 2_000_000),
+            with_reader(3, "freminal", 15_000, 3_000_000),
+            with_reader(1, "wezterm", None, 2_000_000),
+        ]
+        (row,) = summarize.reader_rows(samples)
+        self.assertEqual(
+            (row["terminal"], row["reads_per_second"], row["bytes_per_read"]),
+            ("freminal", 750.0, 200.0),
+        )
+
+    def test_no_bytes_or_no_reads_give_no_bytes_per_read(self) -> None:
+        for byte_count, reads in ((None, 1000.0), (5_000_000.0, 0.0)):
+            with self.subTest(bytes=byte_count, reads=reads):
+                (row,) = summarize.reader_rows([with_reader(1, "freminal", reads, byte_count)])
+                self.assertIsNone(row["bytes_per_read"])
+
+    def test_zero_reads_still_give_a_zero_rate(self) -> None:
+        (row,) = summarize.reader_rows([with_reader(1, "freminal", 0.0, None)])
+        self.assertEqual(row["reads_per_second"], 0.0)
+
+    def test_the_table_is_fixed_width(self) -> None:
+        samples = [
+            with_reader(1, "freminal", 15_000, 3_000_000),
+            with_reader(1, "freminal-base", 15_000, None),
+        ]
+        self.assertEqual(
+            summarize.format_reader_table(summarize.reader_rows(samples)),
+            [
+                "reader reads: medians across repeats, read syscalls of the Freminal reader thread",
+                "workload    terminal           reads/s   bytes/read",
+                "throughput  freminal             750.0        200.0",
+                "throughput  freminal-base        750.0          n/a",
+            ],
+        )
+
+    def test_a_capture_with_no_reader_data_has_no_reader_table(self) -> None:
+        self.assertEqual(summarize.reader_rows(lined_default_set()), [])
+        self.assertEqual(summarize.format_reader_table([]), [])
+
+
+class ThreadOutputTests(unittest.TestCase):
+    """The CLI with and without the per-thread and reader sections."""
+
+    def throughput_rows(self, reader: bool) -> list[str]:
+        rows = []
+        for terminal, clocks in (
+            ("freminal", [8000, 9000, 7000]),
+            ("wezterm", [6000, 6000, 6000]),
+        ):
+            for repeat, clock in enumerate(clocks, start=1):
+                tail = f",2000000,10.000000,{3 * 2_000_000},{10000 + repeat * 5000}" if reader and terminal == "freminal" else ",2000000,10.000000,,"
+                rows.append(capture_row(repeat, "throughput", terminal, clock, wall=20.0) + tail)
+        return rows
+
+    def threads_rows(self) -> list[str]:
+        return [
+            f'throughput,{terminal},{repeat},11,"{comm}",{cpu}'
+            for terminal, comm, cpu in (("freminal", "freminal-pty-co", "4000.000000"), ("wezterm", "wez gui", "2000.000000"))
+            for repeat in (1, 2, 3)
+        ]
+
+    def test_blank_new_columns_leave_the_golden_report_and_table_unchanged(self) -> None:
+        capture, frames = golden_rows()
+        rows = [row + ",,,," for row in capture]
+        output = run_cli_with_header(READER_HEADER, rows, frames, 5)
+        self.assertEqual(output, GOLDEN_DELTAS + GOLDEN_TABLE)
+
+    def summary(self, reader: bool, threads: bool) -> str:
+        with tempfile.TemporaryDirectory() as directory:
+            samples = write_csv(directory, "s.csv", READER_HEADER, self.throughput_rows(reader))
+            arguments = ["summarize.py", "--expected-repeats", "3", str(samples)]
+            if threads:
+                path = write_csv(directory, "t.csv", THREADS_HEADER, self.threads_rows())
+                arguments += ["--threads", str(path)]
+            out = io.StringIO()
+            with mock.patch.object(sys, "argv", arguments), redirect_stdout(out):
+                summarize.main()
+        return out.getvalue()
+
+    def test_without_threads_or_reader_data_the_output_is_the_plain_report(self) -> None:
+        output = self.summary(reader=False, threads=False)
+        self.assertNotIn("per-thread", output)
+        self.assertNotIn("reader reads", output)
+        self.assertEqual(
+            output,
+            run_cli_with_header(
+                READER_HEADER, self.throughput_rows(False), None, 3
+            ),
+        )
+
+    def test_the_per_thread_table_comes_last_after_the_per_line_section(self) -> None:
+        text = self.summary(reader=False, threads=True)
+        output = text.splitlines()
+        self.assertLess(
+            text.index(summarize.PER_LINE_SECTION_HEADER),
+            text.index(summarize.THREAD_SECTION_HEADER),
+        )
+        self.assertEqual(output[-4], summarize.THREAD_SECTION_HEADER)
+        self.assertEqual(
+            output[-3:],
+            [
+                "workload    terminal  comm             threads     cpu_ms/s    ms/Mlines",
+                "throughput  freminal  freminal-pty-co        1      200.000       2000.0",
+                "throughput  wezterm   wez gui                1      100.000       1000.0",
+            ],
+        )
+
+    def test_the_reader_table_is_printed_without_threads_when_there_is_reader_data(self) -> None:
+        output = self.summary(reader=True, threads=False).splitlines()
+        self.assertEqual(
+            output[-3:],
+            [
+                summarize.READER_SECTION_HEADER,
+                "workload    terminal      reads/s   bytes/read",
+                "throughput  freminal       1000.0        300.0",
+            ],
+        )
+
+    def test_threads_then_reader_are_the_last_two_sections(self) -> None:
+        output = self.summary(reader=True, threads=True)
+        self.assertLess(output.index(summarize.THREAD_SECTION_HEADER), output.index(summarize.READER_SECTION_HEADER))
+        self.assertTrue(output.endswith("300.0\n"))
+
+
 def run_cli_with_header(
     header: str, rows: list[str], frames_rows: list[str] | None, repeats: int
 ) -> str:

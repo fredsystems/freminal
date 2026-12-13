@@ -728,6 +728,19 @@ parity_workload_counter_unit() {
 	esac
 }
 
+# Bytes the terminal reads from the PTY for one counter byte. The workload's own
+# output is parity_seq_bytes of the chunk, but the PTY's output processing
+# (ONLCR) turns every newline into CR LF, so the terminal reads one extra byte per
+# line: the output plus one byte per line. Prints nothing for a workload with no
+# counter.
+parity_workload_counter_bytes() {
+	case "$1" in
+	throughput)
+		printf '%s\n' "$(($(parity_seq_bytes "${PARITY_THROUGHPUT_CHUNK_LINES}") + PARITY_THROUGHPUT_CHUNK_LINES))"
+		;;
+	esac
+}
+
 # The counter's size in bytes under the isolated HOME directory HOME_DIR; 0 when
 # the workload has not written to it yet.
 parity_line_counter_bytes() {

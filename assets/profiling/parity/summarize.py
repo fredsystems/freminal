@@ -21,6 +21,10 @@ CPU milliseconds per million lines. They are paired like the ms/s figures but
 reported in a section of their own, after the existing report, with the same
 interval and no materiality floor. A capture without those columns, or a
 workload without a counter, produces exactly the output it always did.
+
+``--threads`` adds a per-thread table (CPU per thread name) from the capture's
+threads CSV. Samples that carry the Freminal reader thread's read-syscall count
+also get a small table of reads per second and bytes per read.
 """
 
 from __future__ import annotations
@@ -75,6 +79,11 @@ class Sample:
     # ms/s figure divides by.
     lines: float | None = None
     lines_wall_seconds: float | None = None
+    # Bytes the terminal read from the PTY over the line interval, and the
+    # number of read syscalls the Freminal reader thread made over the nominal
+    # interval. Both are blank when the workload or terminal has no such figure.
+    bytes: float | None = None
+    reader_reads: float | None = None
 
     @property
     def task_clock_ms_per_second(self) -> float:
@@ -148,8 +157,38 @@ def read_samples(path: Path) -> list[Sample]:
                 grid_cols=optional_int(row, "grid_cols"),
                 lines=optional_float(row, "lines"),
                 lines_wall_seconds=optional_float(row, "lines_wall_seconds"),
+                bytes=optional_float(row, "bytes"),
+                reader_reads=optional_float(row, "reader_reads"),
             )
             for row in rows
+        ]
+
+
+@dataclass(frozen=True)
+class ThreadCpu:
+    """One thread's CPU time over one sample's measured interval."""
+
+    workload: str
+    terminal: str
+    repeat: int
+    tid: int
+    comm: str
+    cpu_ms: float
+
+
+def read_threads(path: Path) -> list[ThreadCpu]:
+    """Read the per-thread CSV written beside the samples CSV by run-matrix.sh."""
+    with path.open(newline="", encoding="utf-8") as handle:
+        return [
+            ThreadCpu(
+                workload=row["workload"],
+                terminal=row["terminal"],
+                repeat=int(row["repeat"]),
+                tid=int(row["tid"]),
+                comm=row["comm"],
+                cpu_ms=float(row["cpu_ms"]),
+            )
+            for row in csv.DictReader(handle)
         ]
 
 
@@ -578,6 +617,160 @@ def steady_rows(
     return rows
 
 
+# Threads whose median CPU is below this (ms/s) are left out of the per-thread
+# table; it is the table's own resolution, not a materiality threshold.
+THREAD_FLOOR_MS_PER_SECOND = 0.001
+THREAD_SECTION_HEADER = (
+    "per-thread cpu: medians across repeats, threads grouped by name, per wall-second"
+)
+READER_SECTION_HEADER = (
+    "reader reads: medians across repeats, read syscalls of the Freminal reader thread"
+)
+
+
+def per_thread_rows(
+    threads: list[ThreadCpu], samples: list[Sample]
+) -> list[dict[str, object]]:
+    """Per workload, terminal and thread name: medians across the repeats.
+
+    A thread name is summed over the threads that carry it in a repeat, and a name
+    absent from a repeat counts as zero for it. ``ms/Mlines`` is that sum over the
+    sample's line count, for the samples that have one. A row of ``threads`` that
+    no sample accounts for is an error: the two CSVs come from one capture.
+    """
+    by_sample = {(s.workload, s.terminal, s.repeat): s for s in samples}
+    cpu: dict[tuple[str, str], dict[str, dict[int, list[float]]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(list))
+    )
+    for thread in threads:
+        if (thread.workload, thread.terminal, thread.repeat) not in by_sample:
+            raise ValueError(
+                f"threads row has no sample: "
+                f"{thread.workload}/{thread.terminal}/{thread.repeat}"
+            )
+        cpu[(thread.workload, thread.terminal)][thread.comm][thread.repeat].append(
+            thread.cpu_ms
+        )
+
+    rows: list[dict[str, object]] = []
+    for workload in sorted({workload for workload, _ in cpu}):
+        for terminal in TERMINAL_ORDER:
+            comms = cpu.get((workload, terminal))
+            if comms is None:
+                continue
+            group = [
+                s for s in samples if s.workload == workload and s.terminal == terminal
+            ]
+            terminal_rows: list[tuple[float, str, dict[str, object]]] = []
+            for comm, per_repeat in comms.items():
+                totals = [sum(per_repeat.get(s.repeat, [])) for s in group]
+                counts = [len(per_repeat.get(s.repeat, [])) for s in group]
+                rate = statistics.median(
+                    total / s.wall_seconds for total, s in zip(totals, group)
+                )
+                if rate < THREAD_FLOOR_MS_PER_SECOND:
+                    continue
+                row: dict[str, object] = {
+                    "workload": workload,
+                    "terminal": terminal,
+                    "comm": comm,
+                    "threads": statistics.median(counts),
+                    "cpu_ms_per_second": rate,
+                    "cpu_ms_per_million_lines": median_or_none(
+                        [
+                            total / s.lines * 1_000_000.0
+                            for total, s in zip(totals, group)
+                            if s.lines
+                        ]
+                    ),
+                }
+                terminal_rows.append((-rate, comm, row))
+            # Busiest first, then by name.
+            terminal_rows.sort(key=lambda entry: entry[:2])
+            rows.extend(entry[2] for entry in terminal_rows)
+    return rows
+
+
+def format_thread_table(rows: list[dict[str, object]]) -> list[str]:
+    """The per-thread section: its header and a fixed-width table, or nothing."""
+    if not rows:
+        return []
+    workload_width = max([len("workload"), *(len(str(r["workload"])) for r in rows)])
+    terminal_width = max([len("terminal"), *(len(str(r["terminal"])) for r in rows)])
+    comm_width = max([len("comm"), *(len(str(r["comm"])) for r in rows)])
+    lines = [
+        THREAD_SECTION_HEADER,
+        f"{'workload':<{workload_width}}  {'terminal':<{terminal_width}}"
+        f"  {'comm':<{comm_width}}  {'threads':>7}  {'cpu_ms/s':>11}  {'ms/Mlines':>11}",
+    ]
+    for row in rows:
+        per_line = row["cpu_ms_per_million_lines"]
+        per_line_text = NOT_AVAILABLE if per_line is None else f"{per_line:.1f}"
+        lines.append(
+            f"{row['workload']!s:<{workload_width}}  {row['terminal']!s:<{terminal_width}}"
+            f"  {row['comm']!s:<{comm_width}}  {row['threads']:>7g}"
+            f"  {row['cpu_ms_per_second']:>11.3f}  {per_line_text:>11}"
+        )
+    return lines
+
+
+def reader_rows(samples: list[Sample]) -> list[dict[str, object]]:
+    """Per workload and terminal that has a reader read count: medians.
+
+    ``reads/s`` divides by the nominal interval the perf counter ran over.
+    ``bytes/read`` is the bytes the terminal read over the line interval divided
+    by the reads counted; it is None without bytes, and for a sample with no reads.
+    """
+    by_key: dict[tuple[str, str], list[Sample]] = defaultdict(list)
+    for sample in samples:
+        if sample.reader_reads is not None:
+            by_key[(sample.workload, sample.terminal)].append(sample)
+    rows: list[dict[str, object]] = []
+    for workload in sorted({workload for workload, _ in by_key}):
+        for terminal in TERMINAL_ORDER:
+            group = by_key.get((workload, terminal))
+            if not group:
+                continue
+            rows.append(
+                {
+                    "workload": workload,
+                    "terminal": terminal,
+                    "reads_per_second": statistics.median(
+                        (s.reader_reads or 0.0) / s.wall_seconds for s in group
+                    ),
+                    "bytes_per_read": median_or_none(
+                        [
+                            s.bytes / s.reader_reads
+                            for s in group
+                            if s.bytes is not None and s.reader_reads
+                        ]
+                    ),
+                }
+            )
+    return rows
+
+
+def format_reader_table(rows: list[dict[str, object]]) -> list[str]:
+    """The reader section: its header and a fixed-width table, or nothing."""
+    if not rows:
+        return []
+    workload_width = max([len("workload"), *(len(str(r["workload"])) for r in rows)])
+    terminal_width = max([len("terminal"), *(len(str(r["terminal"])) for r in rows)])
+    lines = [
+        READER_SECTION_HEADER,
+        f"{'workload':<{workload_width}}  {'terminal':<{terminal_width}}"
+        f"  {'reads/s':>11}  {'bytes/read':>11}",
+    ]
+    for row in rows:
+        per_read = row["bytes_per_read"]
+        per_read_text = NOT_AVAILABLE if per_read is None else f"{per_read:.1f}"
+        lines.append(
+            f"{row['workload']!s:<{workload_width}}  {row['terminal']!s:<{terminal_width}}"
+            f"  {row['reads_per_second']:>11.1f}  {per_read_text:>11}"
+        )
+    return lines
+
+
 # Widths of the grid ("ROWSxCOLS", "mixed", "n/a") and cell-count columns.
 GRID_WIDTH = 9
 CELLS_WIDTH = 6
@@ -658,6 +851,12 @@ def main() -> None:
         metavar="FRAMES_CSV",
         help="steady frame-pass CSV; adds the per-terminal medians table",
     )
+    parser.add_argument(
+        "--threads",
+        type=Path,
+        metavar="THREADS_CSV",
+        help="per-thread CPU CSV from the same capture; adds the per-thread table",
+    )
     args = parser.parse_args()
     samples = read_samples(args.csv_path)
     expected_terminals = (
@@ -673,6 +872,13 @@ def main() -> None:
             steady_rows(samples, read_frames(args.frames))
         ):
             print(line)
+    if args.threads is not None:
+        for line in format_thread_table(
+            per_thread_rows(read_threads(args.threads), samples)
+        ):
+            print(line)
+    for line in format_reader_table(reader_rows(samples)):
+        print(line)
 
 
 if __name__ == "__main__":

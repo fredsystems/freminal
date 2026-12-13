@@ -257,6 +257,16 @@ class LineCounterHelperTests(unittest.TestCase):
             with self.subTest(workload=workload):
                 self.assertEqual(self.out(f"parity_workload_counter_unit {workload}"), "")
 
+    def test_a_throughput_counter_byte_is_the_seq_output_plus_one_cr_per_line(self) -> None:
+        # 588895 bytes of seq output, and the PTY turns each of the 100000
+        # newlines into CR LF.
+        self.assertEqual(self.out("parity_workload_counter_bytes throughput"), "688895\n")
+
+    def test_workloads_without_a_counter_have_no_bytes_per_counter_byte(self) -> None:
+        for workload in ("idle-blink", "spinner", "sustained-output"):
+            with self.subTest(workload=workload):
+                self.assertEqual(self.out(f"parity_workload_counter_bytes {workload}"), "")
+
     def test_the_counter_file_name_is_a_constant_under_home(self) -> None:
         self.assertEqual(self.out('printf %s "${PARITY_LINE_COUNTER_NAME}"'), "lines")
 

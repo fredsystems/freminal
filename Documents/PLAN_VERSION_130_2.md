@@ -788,6 +788,14 @@ sizes today; the reader reads at most 4096 bytes and the consumer drains up to 6
   the report.
 - **Tests:** schedstat parsing and the threads CSV (stubbed `/proc`); reader-thread lookup;
   the read-size derivation.
+- **Done (2026-12-13):** `parity_thread_snapshot` reads every thread's `schedstat` and
+  `comm` next to the line counter; `LABEL-threads.csv` gets a row per thread present at
+  both ends. Freminal builds need exactly one `freminal-pty-re*` thread, which gets a
+  `sudo perf stat -t` read-syscall collector (probed in `collector_preflight`). The
+  sample CSV adds `bytes` (688,895 per throughput chunk, assuming ONLCR) and
+  `reader_reads`. `summarize.py --threads` prints a per-thread table (ms/s against
+  `wall_seconds`, ms per million lines), and a reader table (reads/s, bytes/read)
+  appears whenever reader data exists. Parity suite 672 -> 723 tests.
 
 #### 174.3 — Paced flood workloads
 
