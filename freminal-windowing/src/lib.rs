@@ -70,8 +70,11 @@ mod repaint_schedule;
 ///
 /// `route_clipboard_commands` stays crate-private; this re-exposes only that
 /// function so `benches/clipboard_routing_bench.rs` can time it without
-/// widening the crate's real API. Not part of the supported interface.
+/// widening the crate's real API. Not part of the supported interface, and
+/// compiled only under the `test-utils` feature, which production builds never
+/// enable.
 #[doc(hidden)]
+#[cfg(feature = "test-utils")]
 pub mod clipboard_bench {
     use freminal_clipboard::SelectionKind;
 

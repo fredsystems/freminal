@@ -1631,6 +1631,7 @@ dependencies = [
  "egui-winit",
  "egui_glow",
  "freminal-clipboard",
+ "freminal-windowing",
  "glow",
  "glutin",
  "glutin-winit",
