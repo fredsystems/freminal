@@ -454,9 +454,14 @@ peer survey for Task 170). The seams below come from those passes.
 - **Task branches** are cut from the integration branch, each in its own worktree
   (`agents.md`, "Worktrees"), and merge back with `--no-ff` after review. The integration
   branch reaches `main` by one PR.
-- Activation 1's rulings R6 (measure on the laptop), R8 (wins must pay for their
-  complexity), R9 (disk stewardship), R11 (fuzz findings are fixed in the PR) and R12
-  (manual testing comes last) carry over unchanged.
+- Activation 1's rulings R8 (wins must pay for their complexity), R9 (disk stewardship),
+  R11 (fuzz findings are fixed in the PR) and R12 (manual testing comes last) carry over
+  unchanged.
+- **R6 is replaced for Activation 2 (maintainer, 2026-12-13): measurements are taken on the
+  desktop.** All baselines come from `maranello`, a Ryzen 9 9950X (32 threads). Each gate
+  takes its base and head on this machine in the same session; figures from the laptop
+  (Activation 1) must not be compared with them. Every capture records the power profile,
+  governor and any frequency cap.
 
 | Lane | Branch                         | Worktree                         | Runs                    |
 | ---- | ------------------------------ | -------------------------------- | ----------------------- |
