@@ -1088,6 +1088,19 @@ a job timeout raised above 30 minutes for the cold instrumented build.
   switch passes three times in a row within the existing test timeouts (no timeout is
   widened; `flaky-tests-are-bugs`) and the report covers the Wayland guest files.
 
+**Done (2026-12-13).** `--coverage` maps to `CoverageMode::On`. Experiment findings:
+
+- `cargo llvm-cov test` rejects `--no-run`, so the coverage build step runs the binary
+  without the gate (it skips and exits 0). The build step now strips the gate and every
+  foreign session variable in both modes, so it can never reach a session.
+- `--no-report` implies `--no-clean` (and rejects it), so no rebuild happens. Profiles
+  accumulate across runs, so `cargo llvm-cov clean --profraw-only` runs after the build.
+- The bounded report (`REPORT_TIMEOUT`, 5 min) runs after sway is stopped.
+
+No timeout was changed. Three consecutive `--coverage` runs passed (6–7 s warm; pastes
+10–31 ms). Lines hit / found: `wayland/state.rs` 321/428, `wayland/mod.rs` 90/127,
+`windowing/src/clipboard.rs` 178/213, `app_reads.rs` 50/63. 13805 tests pass.
+
 #### 179.2 — Workflow and Codecov flag
 
 - **Scope:** `.github/workflows/wayland-test.yml`, `codecov.yml`.

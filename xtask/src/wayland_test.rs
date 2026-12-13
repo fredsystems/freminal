@@ -25,6 +25,24 @@
 //!
 //! The command must run inside the `wayland-test` dev shell, which puts sway,
 //! `wtype` and `wl-clipboard` on `PATH`.
+//!
+//! # Coverage
+//!
+//! With `--coverage` ([`CoverageMode::On`]) the same flow is instrumented by
+//! `cargo llvm-cov`, which the dev shell also provides, and ends with an lcov
+//! report of the live run in `target/lcov-wayland.info`:
+//!
+//! 1. the build step is `cargo llvm-cov test --no-report` on the test binary;
+//! 2. `cargo llvm-cov clean --profraw-only` discards every profile written so
+//!    far (the build's own, and any left by an earlier invocation), so the
+//!    report describes this live run and nothing else;
+//! 3. sway starts, the test runs under `cargo llvm-cov test --no-report`, and
+//!    sway is stopped;
+//! 4. only after a passing run, `cargo llvm-cov report --lcov` writes the report.
+//!
+//! See [`test_command`] and [`CLEAN_PROFILES_ARGS`] for why the flags are what
+//! they are. Without the switch nothing above happens and the commands are the
+//! plain `cargo test` ones.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -66,6 +84,51 @@ const BUILD_TIMEOUT: Duration = Duration::from_mins(45);
 
 /// How long the test binary may run. Its own waits add up to well under this.
 const TEST_TIMEOUT: Duration = Duration::from_mins(5);
+
+/// How long `cargo llvm-cov clean --profraw-only` may take. It deletes a few
+/// dozen small files and compiles nothing; a minute is far beyond its cost and
+/// only stops a hung cargo.
+const CLEAN_TIMEOUT: Duration = Duration::from_mins(1);
+
+/// How long `cargo llvm-cov report` may take. It merges the profiles of one
+/// short test run and exports lcov for the handful of binaries the test build
+/// produced, which takes a few seconds; five minutes is the same bound the live
+/// test itself gets ([`TEST_TIMEOUT`]) and leaves ample room on a slow or
+/// loaded runner while still stopping a hung `llvm-profdata`.
+const REPORT_TIMEOUT: Duration = Duration::from_mins(5);
+
+/// Where the lcov report of the live run is written, relative to the
+/// workspace root (like `target/lcov.info` for `cargo xtask coverage`).
+const LCOV_PATH: &str = "target/lcov-wayland.info";
+
+/// The arguments of `cargo` that discard the profiles written so far.
+///
+/// `cargo llvm-cov test --no-report` implies `--no-clean` and never removes
+/// anything, so profiles pile up across invocations (and the build step leaves
+/// its own, from build scripts and the skipped test run). Left in place they
+/// would be merged into the report. `--profraw-only` removes just the profiles
+/// and leaves the instrumented build alone, so the run step that follows does
+/// not recompile.
+const CLEAN_PROFILES_ARGS: [&str; 3] = ["llvm-cov", "clean", "--profraw-only"];
+
+/// Whether the live test is measured with `cargo llvm-cov`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CoverageMode {
+    /// Plain `cargo test`.
+    #[default]
+    Off,
+    /// Instrumented build and run, and an lcov report afterwards.
+    On,
+}
+
+/// The two invocations of the test binary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TestStep {
+    /// Compile it, before sway exists.
+    Build,
+    /// Run it, against the private sway.
+    Run,
+}
 
 /// The compositor configuration: nothing but defaults.
 ///
@@ -332,21 +395,90 @@ fn wait_with_timeout(
     }
 }
 
-/// A `cargo test` command for the live test, with no session variables beyond
-/// the private ones. It leads its own process group, so a timeout can kill the
-/// test binary along with cargo.
-fn test_command(cargo_args: &[&str]) -> Command {
+/// The `cargo` command for one step of the live test. It leads its own
+/// process group, so a timeout can kill the test binary along with cargo.
+///
+/// The run step gets its session variables from the caller, which removes the
+/// [`FOREIGN_SESSION_VARS`] and sets the private ones. The build step has no
+/// private session, so it has the gate ([`GATE`]) and every foreign session
+/// variable removed here: with coverage it executes the test binary (see
+/// below), and an inherited gate (exported while debugging, say) would
+/// otherwise make that run drive the live test against the caller's own
+/// session.
+///
+/// Without coverage this is `cargo test`, and the build step adds `--no-run`.
+///
+/// With coverage both steps are `cargo llvm-cov test --no-report` on the same
+/// package and test target, and the build step does **not** add `--no-run`:
+/// `cargo llvm-cov test` rejects it, and its no-subcommand form conflicts with
+/// `--no-report`. Instead the build step runs the binary without the gate
+/// variable, which makes it print why it skipped and exit successfully, so it
+/// only compiles. `--no-report` already implies `--no-clean` (and rejects it
+/// when given), so the run step reuses the build step's instrumented artifacts
+/// without recompiling; the stale profiles that leaves behind are removed by
+/// [`clean_profiles_command`]. The report needs no package or target
+/// selection, see [`report_command`].
+///
+/// The test's second client is this same binary and inherits
+/// `LLVM_PROFILE_FILE`; the `%p` in cargo-llvm-cov's pattern gives each
+/// process its own profile file.
+fn test_command(coverage: CoverageMode, step: TestStep) -> Command {
     let mut command = Command::new("cargo");
-    command.args([
-        "test",
-        "-p",
-        "freminal-windowing",
-        "--test",
-        "wayland_clipboard",
-    ]);
-    command.args(cargo_args);
+    match coverage {
+        CoverageMode::Off => command.arg("test"),
+        CoverageMode::On => command.args(["llvm-cov", "test", "--no-report"]),
+    };
+    command.args(["-p", "freminal-windowing", "--test", "wayland_clipboard"]);
+    if step == TestStep::Build {
+        if coverage == CoverageMode::Off {
+            command.arg("--no-run");
+        }
+        command.env_remove(GATE);
+        for var in FOREIGN_SESSION_VARS {
+            command.env_remove(var);
+        }
+    }
     own_process_group(&mut command);
     command
+}
+
+/// The command that discards every profile written so far, see
+/// [`CLEAN_PROFILES_ARGS`].
+fn clean_profiles_command() -> Command {
+    let mut command = Command::new("cargo");
+    command.args(CLEAN_PROFILES_ARGS);
+    own_process_group(&mut command);
+    command
+}
+
+/// The command that writes the lcov report of the live run to [`LCOV_PATH`].
+///
+/// `cargo llvm-cov report` finds the instrumented binaries and the profiles in
+/// the coverage target directory by itself, so it takes none of the package or
+/// test selection the test steps take.
+fn report_command() -> Command {
+    let mut command = Command::new("cargo");
+    command.args(["llvm-cov", "report", "--lcov", "--output-path", LCOV_PATH]);
+    own_process_group(&mut command);
+    command
+}
+
+/// Runs `command` to completion, bounded by `timeout`, and fails unless it
+/// succeeds.
+fn run_bounded(
+    mut command: Command,
+    what: &str,
+    timeout: Duration,
+    interrupted: &AtomicBool,
+) -> Result<()> {
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("starting {what}"))?;
+    let status = wait_with_timeout(&mut child, what, timeout, interrupted)?;
+    if !status.success() {
+        bail!("{what} failed ({status})");
+    }
+    Ok(())
 }
 
 /// Starts sway on `runtime_dir` and waits, bounded, for its socket. Returns the
@@ -403,21 +535,36 @@ fn start_sway(dir: &Path, runtime_dir: &Path, interrupted: &AtomicBool) -> Resul
 /// Run the live Wayland clipboard test on a headless sway.
 ///
 /// See the module documentation for what is isolated and why.
-pub fn test_wayland() -> Result<()> {
+///
+/// With [`CoverageMode::On`] the build and the run are instrumented and a
+/// passing run is followed by an lcov report at [`LCOV_PATH`].
+pub fn test_wayland(coverage: CoverageMode) -> Result<()> {
     require_tools()?;
     // Before any child starts: from here on a Ctrl-C or SIGTERM is a flag the
     // waits poll, not the end of this process with children left behind.
     let interrupted = install_interrupt_flag()?;
 
-    // Build first, with the environment untouched, so that sway does not sit
-    // idle through a cold compile and the build never sees the private session.
-    let mut build = test_command(&["--no-run"]);
+    // Build first, so that sway does not sit idle through a cold compile and
+    // the build never sees the private session. The build command removes the
+    // gate and the foreign session variables, so even where it runs the binary
+    // (coverage) it can only skip.
+    let mut build = test_command(coverage, TestStep::Build);
     let mut child = build
         .spawn()
         .context("building the wayland_clipboard test")?;
     let status = wait_with_timeout(&mut child, "building the test", BUILD_TIMEOUT, &interrupted)?;
     if !status.success() {
         bail!("building the wayland_clipboard test failed ({status})");
+    }
+    if coverage == CoverageMode::On {
+        // Every time, so that no profile from an earlier invocation (or from
+        // the build step) reaches this run's report.
+        run_bounded(
+            clean_profiles_command(),
+            "discarding old coverage profiles",
+            CLEAN_TIMEOUT,
+            &interrupted,
+        )?;
     }
 
     let temp = tempfile::Builder::new()
@@ -439,7 +586,7 @@ pub fn test_wayland() -> Result<()> {
         std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
     )?;
 
-    let mut test = test_command(&[]);
+    let mut test = test_command(coverage, TestStep::Run);
     for var in FOREIGN_SESSION_VARS {
         test.env_remove(var);
     }
@@ -457,7 +604,20 @@ pub fn test_wayland() -> Result<()> {
     );
 
     match outcome {
-        Ok(status) if status.success() => Ok(()),
+        Ok(status) if status.success() => {
+            // The compositor is not needed to build the report: stop it first
+            // rather than hold it while llvm-cov works.
+            drop(sway);
+            match coverage {
+                CoverageMode::Off => Ok(()),
+                CoverageMode::On => run_bounded(
+                    report_command(),
+                    "writing the coverage report",
+                    REPORT_TIMEOUT,
+                    &interrupted,
+                ),
+            }
+        }
         Ok(status) => {
             eprintln!("--- sway log (tail) ---\n{}", sway.log_tail(60));
             Err(eyre!("the wayland_clipboard test failed ({status})"))
@@ -472,19 +632,137 @@ pub fn test_wayland() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_private_socket, find_on_path, find_wayland_socket, missing_tools, sway_environment,
-        FOREIGN_SESSION_VARS, SWAY_CONFIG,
+        check_private_socket, clean_profiles_command, find_on_path, find_wayland_socket,
+        missing_tools, report_command, sway_environment, test_command, CoverageMode, TestStep,
+        FOREIGN_SESSION_VARS, GATE, LCOV_PATH, SWAY_CONFIG,
     };
     #[cfg(unix)]
     use super::{install_interrupt_flag, own_process_group, wait_with_timeout};
     use std::ffi::OsString;
     use std::fs;
     use std::path::Path;
+    use std::process::Command;
     #[cfg(unix)]
     use std::sync::atomic::{AtomicBool, Ordering};
 
     fn path_of(dirs: &[&Path]) -> OsString {
         std::env::join_paths(dirs).unwrap_or_default()
+    }
+
+    /// The program and arguments of `command`, as strings.
+    fn argv(command: &Command) -> Vec<String> {
+        std::iter::once(command.get_program())
+            .chain(command.get_args())
+            .map(|part| part.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn without_coverage_the_steps_are_plain_cargo_test() {
+        assert_eq!(
+            argv(&test_command(CoverageMode::Off, TestStep::Build)),
+            [
+                "cargo",
+                "test",
+                "-p",
+                "freminal-windowing",
+                "--test",
+                "wayland_clipboard",
+                "--no-run"
+            ]
+        );
+        assert_eq!(
+            argv(&test_command(CoverageMode::Off, TestStep::Run)),
+            [
+                "cargo",
+                "test",
+                "-p",
+                "freminal-windowing",
+                "--test",
+                "wayland_clipboard"
+            ]
+        );
+    }
+
+    #[test]
+    fn with_coverage_both_steps_go_through_llvm_cov_without_report_or_clean_flags() {
+        // `--no-run` is rejected by `cargo llvm-cov test`, and `--no-clean` by
+        // `--no-report`, which implies it: neither may appear.
+        let expected = [
+            "cargo",
+            "llvm-cov",
+            "test",
+            "--no-report",
+            "-p",
+            "freminal-windowing",
+            "--test",
+            "wayland_clipboard",
+        ];
+        assert_eq!(
+            argv(&test_command(CoverageMode::On, TestStep::Build)),
+            expected
+        );
+        assert_eq!(
+            argv(&test_command(CoverageMode::On, TestStep::Run)),
+            expected
+        );
+    }
+
+    #[test]
+    fn the_build_step_cannot_reach_a_session_in_either_mode() {
+        for coverage in [CoverageMode::Off, CoverageMode::On] {
+            let build = test_command(coverage, TestStep::Build);
+            let removed: Vec<String> = build
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(key, _)| key.to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                removed.iter().any(|key| key == GATE),
+                "{coverage:?}: the gate must be removed from the build step"
+            );
+            for var in FOREIGN_SESSION_VARS {
+                assert!(
+                    removed.iter().any(|key| key == var),
+                    "{coverage:?}: {var} must be removed from the build step"
+                );
+            }
+            // Nothing is set for it: only removals.
+            assert!(build.get_envs().all(|(_, value)| value.is_none()));
+        }
+    }
+
+    #[test]
+    fn the_run_step_command_leaves_the_environment_to_its_caller() {
+        // The caller sets the private session variables itself, after this.
+        for coverage in [CoverageMode::Off, CoverageMode::On] {
+            assert_eq!(test_command(coverage, TestStep::Run).get_envs().count(), 0);
+        }
+    }
+
+    #[test]
+    fn the_default_mode_is_off() {
+        assert_eq!(CoverageMode::default(), CoverageMode::Off);
+    }
+
+    #[test]
+    fn profiles_are_cleaned_and_the_report_is_written_to_the_wayland_lcov_file() {
+        assert_eq!(
+            argv(&clean_profiles_command()),
+            ["cargo", "llvm-cov", "clean", "--profraw-only"]
+        );
+        assert_eq!(
+            argv(&report_command()),
+            [
+                "cargo",
+                "llvm-cov",
+                "report",
+                "--lcov",
+                "--output-path",
+                "target/lcov-wayland.info"
+            ]
+        );
+        assert_eq!(LCOV_PATH, "target/lcov-wayland.info");
     }
 
     #[test]
