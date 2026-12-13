@@ -9,6 +9,9 @@ DECAWM, `?45`, `?1045`, DECLRMM and DECOM and `ESC <` restores them, as xterm do
 Also 2026-12-13 — Task 175.C3 (origin mode against the left/right margins). With DECOM and DECLRMM on, cursor addressing and the
 cursor position report are relative to the left/right margins, as xterm does. No gap changed: there was no gap row for it.
 
+Also 2026-12-13 — Task 175.C4 (DECXCPR reply form). `CSI ? 6 n` now replies `CSI ? row ; col ; 1 R`, as xterm does. No gap changed: there was
+no gap row for it.
+
 Also 2026-12-12 — Task 168.9 (extended reverse-wraparound `?1045`). Behaviour change only:
 the mode wraps within the screen and scroll region as xterm does and no longer enters scrollback.
 No gap changed.

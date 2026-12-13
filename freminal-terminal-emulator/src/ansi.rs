@@ -1333,6 +1333,7 @@ impl FreminalAnsiParser {
 mod tests {
     use super::*;
     use freminal_common::buffer_states::osc::AnsiOscType;
+    use freminal_common::buffer_states::terminal_output::CursorReportForm;
 
     // -------------------------------------------------------------------------
     // Existing tests
@@ -2523,7 +2524,7 @@ mod tests {
             result,
             vec![
                 TerminalOutput::EightBitControl,
-                TerminalOutput::CursorReport
+                TerminalOutput::CursorReport(CursorReportForm::Cpr)
             ]
         );
         assert_eq!(p.s8c1t_mode, S8c1t::EightBit);
@@ -2591,7 +2592,7 @@ mod tests {
                 TerminalOutput::EightBitControl,
                 TerminalOutput::ResetDevice,
                 TerminalOutput::EightBitControl,
-                TerminalOutput::CursorReport,
+                TerminalOutput::CursorReport(CursorReportForm::Cpr),
             ]
         );
     }

@@ -38,6 +38,9 @@ fn cursor(state: &TerminalState) -> (usize, usize) {
 }
 
 /// Send `CSI 6 n` or `CSI ? 6 n` and return the `(row, column)` of the reply.
+///
+/// The private form is answered as DECXCPR, `CSI ? row ; col ; 1 R`, so the
+/// introducer and page are checked and stripped before the position is read.
 // Test helper; not a #[test] fn, so clippy.toml's allow-*-in-tests does not cover it.
 #[allow(clippy::expect_used)]
 fn report(state: &mut TerminalState, rx: &Receiver<PtyWrite>, request: &[u8]) -> (usize, usize) {
@@ -48,10 +51,18 @@ fn report(state: &mut TerminalState, rx: &Receiver<PtyWrite>, request: &[u8]) ->
         reply.extend_from_slice(&bytes);
     }
     let reply = String::from_utf8(reply).expect("cursor position replies are ASCII");
+    let private = request.contains(&b'?');
     let body = reply
         .strip_prefix("\x1b[")
         .and_then(|rest| rest.strip_suffix('R'))
         .unwrap_or_else(|| panic!("unexpected reply {reply:?}"));
+    let body = if private {
+        body.strip_prefix('?')
+            .and_then(|rest| rest.strip_suffix(";1"))
+            .unwrap_or_else(|| panic!("unexpected DECXCPR reply {reply:?}"))
+    } else {
+        body
+    };
     let (row, col) = body
         .split_once(';')
         .unwrap_or_else(|| panic!("unexpected reply {reply:?}"));

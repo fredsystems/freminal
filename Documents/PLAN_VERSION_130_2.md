@@ -1002,6 +1002,34 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
   - **Verification:** parser and handler tests for both forms, with and without DECOM; the
     reply-path tests; the escape-sequence docs.
   - **Scheduling:** this task, after 175.C3, as its own commit.
+  - **Done (2026-12-13).** `TerminalOutput::CursorReport` carries a `CursorReportForm`
+    (`Cpr` / `Decxcpr`, next to `TabClearMode` in `terminal_output.rs`); `dsr.rs` sets it from
+    the `?`, and `handle_cursor_report` answers DECXCPR with `?{row};{col};1R` through
+    `write_csi_response` (S8C1T framing applies). Values are the CPR values, origin-relative as
+    in 175.C3. Tests: a new `tests/decxcpr_reply.rs` (both forms, DECOM with margins, S8C1T,
+    ordering before a following DA1) and parser/handler tests; 6 failed before the fix.
+    `vttest_reports::cpr_dec_private_variant` pinned the old reply and now expects
+    `ESC[?3;7;1R` (a test assertion, not a golden file; the goldens are unchanged). Found:
+    175.C5. `cargo xtask test` 13858/13858; clippy, fmt, machete, fuzz-replay and
+    `lint-markdown` clean. A reply, not a benchmarked path.
+- **175.C5 — the other private DSR replies.**
+  - **Surface:** found in 175.C4 (`dsr.rs`, `reports.rs` `handle_device_status_report`).
+    `CSI ? 5 n` replies `CSI 0 n`; xterm puts the `?` introducer on every private DSR reply
+    (`CSI ? 0 n`). Every other private Ps (15 printer, 25 UDK, 26 keyboard, 53/55/56 locator,
+    62, 63, 75, 85 and so on) gets `TerminalOutput::Invalid` and no reply, where xterm answers
+    them at its VT level. `CSI ? 996 n` is already correct.
+    `vttest_reports::dsr_status_dec_private_variant` pins the current `?5n` reply.
+  - **Impact:** an application that waits for a DECDSR answer (printer, UDK or keyboard status)
+    gets none; one that parses the `?0n` form misreads the `?5n` reply.
+  - **Fix and approach:** carry the request form on `DeviceStatusReport` as 175.C4 did for the
+    cursor report and add `?` to the private reply; for the unanswered queries a ruling is
+    needed on which ones freminal answers (xterm's VT-level answers, per `charproc.c`) before
+    adding them through the reply path.
+  - **Verification:** parser and reply tests per Ps; `vttest_reports` updated with the reason;
+    the escape-sequence docs.
+  - **Scheduling:** proposed for this task as one more cleanup commit (the `?5n` form is the
+    same change as 175.C4), with the set of DECDSR queries to answer left to the
+    orchestrator's ruling; reported 2026-12-13.
 
 ---
 

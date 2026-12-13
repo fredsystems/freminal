@@ -152,7 +152,8 @@ fn cpr_with_origin_mode_and_scroll_region() {
 
 #[test]
 fn cpr_dec_private_variant() {
-    // CSI ? 6 n should also produce a cursor position report.
+    // CSI ? 6 n is DECXCPR: the same position, with the private introducer and
+    // the page parameter.
     let mut h = VtTestHelper::new_default();
     let _ = h.drain_pty_writes();
 
@@ -161,8 +162,8 @@ fn cpr_dec_private_variant() {
 
     let response = h.drain_pty_writes_concatenated();
     assert_eq!(
-        response, b"\x1b[3;7R",
-        "DEC private CPR must also report cursor position"
+        response, b"\x1b[?3;7;1R",
+        "DECXCPR must report the cursor position in the private page form"
     );
 }
 

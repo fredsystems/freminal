@@ -6,17 +6,18 @@
 use crate::ansi::{ParserOutcome, parse_param_as};
 use crate::ansi_components::tracer::escape_sequence_for_log;
 use crate::error::ParserFailures;
-use freminal_common::buffer_states::terminal_output::TerminalOutput;
+use freminal_common::buffer_states::terminal_output::{CursorReportForm, TerminalOutput};
 
 /// DSR — Device Status Report (`CSI Ps n` / `CSI ? Ps n`)
 ///
 /// Request status information from the terminal:
 /// - Ps = 5 → Device status: respond with `CSI 0 n` (OK)
-/// - Ps = 6 → Cursor position report: respond with `CSI row ; col R`
+/// - Ps = 6 → Cursor position report (CPR): respond with `CSI row ; col R`
 ///
 /// DEC private variants (`CSI ? Ps n`):
 /// - Ps = 5 → DEC device status: respond with `CSI 0 n` (OK)
-/// - Ps = 6 → DEC cursor position report (DECXCPR): respond with `CSI row ; col R`
+/// - Ps = 6 → DEC cursor position report (DECXCPR): respond with
+///   `CSI ? row ; col ; 1 R`
 /// - Ps = 996 → Color theme query: respond with `CSI ? 997 ; Ps n`
 ///   where Ps = 1 (light) or 2 (dark)
 pub fn ansi_parser_inner_csi_finished_dsr(
@@ -44,7 +45,12 @@ pub fn ansi_parser_inner_csi_finished_dsr(
             output.push(TerminalOutput::DeviceStatusReport);
         }
         6 => {
-            output.push(TerminalOutput::CursorReport);
+            let form = if is_private {
+                CursorReportForm::Decxcpr
+            } else {
+                CursorReportForm::Cpr
+            };
+            output.push(TerminalOutput::CursorReport(form));
         }
         996 if is_private => {
             output.push(TerminalOutput::ColorThemeReport);
@@ -88,7 +94,21 @@ mod tests {
         let mut output = Vec::new();
         let result = ansi_parser_inner_csi_finished_dsr(b"6", &mut output);
         assert_eq!(result, ParserOutcome::Finished);
-        assert_eq!(output, vec![TerminalOutput::CursorReport]);
+        assert_eq!(
+            output,
+            vec![TerminalOutput::CursorReport(CursorReportForm::Cpr)]
+        );
+    }
+
+    #[test]
+    fn dsr_private_6_decxcpr_cursor_report() {
+        let mut output = Vec::new();
+        let result = ansi_parser_inner_csi_finished_dsr(b"?6", &mut output);
+        assert_eq!(result, ParserOutcome::Finished);
+        assert_eq!(
+            output,
+            vec![TerminalOutput::CursorReport(CursorReportForm::Decxcpr)]
+        );
     }
 
     #[test]

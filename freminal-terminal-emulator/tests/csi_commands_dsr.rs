@@ -1,7 +1,7 @@
 // Copyright (C) 2024-2026 Fred Clausen
 // MIT license, see LICENSE file.
 
-use freminal_common::buffer_states::terminal_output::TerminalOutput;
+use freminal_common::buffer_states::terminal_output::{CursorReportForm, TerminalOutput};
 use freminal_terminal_emulator::ansi::FreminalAnsiParser;
 
 fn push_seq(seq: &str) -> Vec<TerminalOutput> {
@@ -28,8 +28,8 @@ fn dsr_ps6_produces_cursor_report() {
     assert!(
         outputs
             .iter()
-            .any(|o| matches!(o, TerminalOutput::CursorReport)),
-        "ESC[6n must produce CursorReport, got: {outputs:?}"
+            .any(|o| matches!(o, TerminalOutput::CursorReport(CursorReportForm::Cpr))),
+        "ESC[6n must produce CursorReport(Cpr), got: {outputs:?}"
     );
 }
 
@@ -52,8 +52,8 @@ fn dec_private_dsr_ps6_produces_cursor_report() {
     assert!(
         outputs
             .iter()
-            .any(|o| matches!(o, TerminalOutput::CursorReport)),
-        "ESC[?6n must produce CursorReport, got: {outputs:?}"
+            .any(|o| matches!(o, TerminalOutput::CursorReport(CursorReportForm::Decxcpr))),
+        "ESC[?6n must produce CursorReport(Decxcpr), got: {outputs:?}"
     );
 }
 

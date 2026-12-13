@@ -16,6 +16,7 @@ use freminal_common::{
         modes::{
             decanm::Decanm, declrmm::Declrmm, decom::Decom, dectcem::Dectcem, xtcblink::XtCBlink,
         },
+        terminal_output::CursorReportForm,
     },
     cursor::CursorVisualStyle,
 };
@@ -155,15 +156,19 @@ impl TerminalHandler {
         self.buffer.set_format(format);
     }
 
-    /// Handle CPR — Cursor Position Report.
-    /// Responds with `CSI <row> ; <col> R` (1-indexed).
+    /// Handle CPR and DECXCPR — Cursor Position Report.
+    /// Responds with `CSI <row> ; <col> R` (1-indexed) for CPR, and with
+    /// `CSI ? <row> ; <col> ; 1 R` for DECXCPR: the private introducer, then the
+    /// page number, which is always 1 because freminal has one page. xterm sends
+    /// the page parameter at VT420 level and above (`charproc.c`, the `6` case
+    /// of the DSR handling); freminal answers as a VT525.
     ///
     /// Per DEC VT510: when DECOM is enabled, the reported row is relative to the
     /// scroll region top margin, and, with DECLRMM (`?69`) also on, the reported
     /// column is relative to the left margin (xterm `charproc.c`, the `6` case of
     /// the DSR handling).  When DECOM is disabled, both are relative to the
     /// screen origin.
-    pub fn handle_cursor_report(&mut self) {
+    pub fn handle_cursor_report(&mut self, form: CursorReportForm) {
         let screen_pos = self.buffer.cursor_screen_pos();
         let origin = self.buffer.is_decom_enabled() == Decom::OriginMode;
         let x = if origin && self.buffer.is_declrmm_enabled() == Declrmm::Enabled {
@@ -178,7 +183,10 @@ impl TerminalHandler {
         } else {
             screen_pos.y + 1
         };
-        let body = format!("{y};{x}R");
+        let body = match form {
+            CursorReportForm::Cpr => format!("{y};{x}R"),
+            CursorReportForm::Decxcpr => format!("?{y};{x};1R"),
+        };
         self.write_csi_response(&body);
     }
 

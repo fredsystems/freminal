@@ -51,6 +51,20 @@ impl TryFrom<usize> for TabClearMode {
     }
 }
 
+/// Which cursor-position request a `CSI Ps n` with `Ps = 6` was.
+///
+/// The two forms ask for the same row and column but expect differently framed
+/// replies: an application that sent the private form parses the `?` introducer
+/// and the page parameter to tell the answer apart from a key report such as
+/// F3 with modifiers (`CSI 1 ; 2 R`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorReportForm {
+    /// CPR (`CSI 6 n`): reply `CSI row ; col R`.
+    Cpr,
+    /// DECXCPR (`CSI ? 6 n`): reply `CSI ? row ; col ; page R`.
+    Decxcpr,
+}
+
 /// High-level actions produced by the ANSI/OSC parser.
 ///
 /// This enum represents normalized terminal effects (cursor movement,
@@ -104,7 +118,8 @@ pub enum TerminalOutput {
     // ich (8.3.64 of ecma-48)
     InsertSpaces(usize),
     OscResponse(AnsiOscType),
-    CursorReport,
+    /// DSR `Ps = 6`: report the cursor position, framed for the request form.
+    CursorReport(CursorReportForm),
     /// DSR ?996 — Color theme query.
     /// Respond with `CSI ? 997 ; Ps n` where Ps = 1 (light) or 2 (dark).
     ColorThemeReport,
@@ -286,7 +301,7 @@ impl std::fmt::Display for TerminalOutput {
             Self::InvokeGr(slot) => write!(f, "InvokeGr({slot:?})"),
             Self::SingleShift(slot) => write!(f, "SingleShift({slot:?})"),
             Self::Invalid => write!(f, "Invalid"),
-            Self::CursorReport => write!(f, "CursorReport"),
+            Self::CursorReport(_) => write!(f, "CursorReport"),
             Self::ColorThemeReport => write!(f, "ColorThemeReport"),
             Self::DeviceStatusReport => write!(f, "DeviceStatusReport"),
             Self::Skipped => write!(f, "Skipped"),
@@ -412,7 +427,14 @@ mod tests {
             TerminalOutput::CursorToLowerLeftCorner.to_string(),
             "CursorToLowerLeftCorner"
         );
-        assert_eq!(TerminalOutput::CursorReport.to_string(), "CursorReport");
+        assert_eq!(
+            TerminalOutput::CursorReport(CursorReportForm::Cpr).to_string(),
+            "CursorReport"
+        );
+        assert_eq!(
+            TerminalOutput::CursorReport(CursorReportForm::Decxcpr).to_string(),
+            "CursorReport"
+        );
     }
 
     #[test]

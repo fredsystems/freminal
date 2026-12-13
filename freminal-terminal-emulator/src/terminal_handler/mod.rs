@@ -2034,8 +2034,8 @@ impl TerminalHandler {
             TerminalOutput::OscResponse(osc) => {
                 self.handle_osc(osc);
             }
-            TerminalOutput::CursorReport => {
-                self.handle_cursor_report();
+            TerminalOutput::CursorReport(form) => {
+                self.handle_cursor_report(*form);
             }
             TerminalOutput::ColorThemeReport => {
                 self.handle_color_theme_report();
@@ -2199,7 +2199,7 @@ mod tests {
             fonts::{BlinkState, FontWeight},
             modes::kitty_keyboard::KittyKeyboardFlags,
             osc::{AnsiOscType, UrlResponse},
-            terminal_output::TerminalOutput,
+            terminal_output::{CursorReportForm, TerminalOutput},
             url::Url,
         },
         colors::TerminalColor,
@@ -3939,7 +3939,7 @@ mod tests {
     fn cursor_report_normal_mode() {
         let (mut handler, rx) = handler_with_pty();
         handler.handle_cursor_pos(Some(10), Some(5)); // 1-based → 9, 4
-        handler.handle_cursor_report();
+        handler.handle_cursor_report(CursorReportForm::Cpr);
         let resp = recv_pty_string(&rx);
         assert!(
             resp.contains("5;10R"),
@@ -3953,7 +3953,7 @@ mod tests {
         handler.handle_set_scroll_region(5, 20);
         handler.process_outputs(&[TerminalOutput::Mode(Mode::Decom(Decom::OriginMode))]);
         handler.handle_cursor_pos(Some(1), Some(5)); // 0-based: x=0, y=4
-        handler.handle_cursor_report();
+        handler.handle_cursor_report(CursorReportForm::Cpr);
         let resp = recv_pty_string(&rx);
         // In DECOM mode, row is relative to scroll region top (0-based row 4, region top 4)
         // So relative row = 4 - 4 = 0, reported as 1
@@ -3961,6 +3961,24 @@ mod tests {
             resp.contains('R'),
             "CPR in DECOM mode should contain 'R' terminator"
         );
+    }
+
+    #[test]
+    fn decxcpr_reports_in_the_private_page_form() {
+        let (mut handler, rx) = handler_with_pty();
+        handler.handle_cursor_pos(Some(10), Some(5));
+        handler.handle_cursor_report(CursorReportForm::Decxcpr);
+        assert_eq!(recv_pty_string(&rx), "\x1b[?5;10;1R");
+    }
+
+    #[test]
+    fn cpr_and_decxcpr_report_the_same_position() {
+        let (mut handler, rx) = handler_with_pty();
+        handler.handle_cursor_pos(Some(7), Some(3));
+        handler.process_outputs(&[TerminalOutput::CursorReport(CursorReportForm::Cpr)]);
+        handler.process_outputs(&[TerminalOutput::CursorReport(CursorReportForm::Decxcpr)]);
+        assert_eq!(recv_pty_string(&rx), "\x1b[3;7R");
+        assert_eq!(recv_pty_string(&rx), "\x1b[?3;7;1R");
     }
 
     #[test]

@@ -7,7 +7,9 @@ use freminal_common::buffer_states::mode::Mode;
 use freminal_common::buffer_states::modes::application_escape_key::ApplicationEscapeKey;
 use freminal_common::buffer_states::modes::in_band_resize_mode::InBandResizeMode;
 use freminal_common::buffer_states::modes::xtextscrn::XtExtscrn;
-use freminal_common::buffer_states::terminal_output::{TabClearMode, TerminalOutput};
+use freminal_common::buffer_states::terminal_output::{
+    CursorReportForm, TabClearMode, TerminalOutput,
+};
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::ansi_components::csi_commands::ed::EraseDisplayMode;
 use freminal_terminal_emulator::ansi_components::csi_commands::el::EraseLineMode;
@@ -1282,7 +1284,7 @@ fn cursor_report_sends_correct_position() {
         y: Some(3), // 1-indexed → row 2
     }]);
 
-    handler.process_outputs(&[TerminalOutput::CursorReport]);
+    handler.process_outputs(&[TerminalOutput::CursorReport(CursorReportForm::Cpr)]);
 
     let msg = rx
         .try_recv()
@@ -1489,7 +1491,7 @@ fn no_write_tx_does_not_panic() {
     let mut handler = TerminalHandler::new(80, 24);
 
     // No set_write_tx call — both of these must silently no-op.
-    handler.process_outputs(&[TerminalOutput::CursorReport]);
+    handler.process_outputs(&[TerminalOutput::CursorReport(CursorReportForm::Cpr)]);
     handler.process_outputs(&[TerminalOutput::RequestDeviceAttributes]);
 
     // If we reach here, no panic occurred.
@@ -2645,7 +2647,7 @@ fn test_dsr_ps6_cursor_position_report() {
         y: Some(5),  // 1-indexed → row 4
     }]);
 
-    handler.process_outputs(&[TerminalOutput::CursorReport]);
+    handler.process_outputs(&[TerminalOutput::CursorReport(CursorReportForm::Cpr)]);
 
     let msg = rx
         .try_recv()
@@ -2671,7 +2673,7 @@ fn test_dsr_ps6_cursor_at_origin() {
     let mut handler = TerminalHandler::new(80, 24);
     handler.set_write_tx(tx);
 
-    handler.process_outputs(&[TerminalOutput::CursorReport]);
+    handler.process_outputs(&[TerminalOutput::CursorReport(CursorReportForm::Cpr)]);
 
     let msg = rx
         .try_recv()
@@ -4726,7 +4728,7 @@ fn cursor_report_with_scrollback_reports_screen_row() {
         y: Some(10), // 1-indexed → screen row 9
     }]);
 
-    handler.process_outputs(&[TerminalOutput::CursorReport]);
+    handler.process_outputs(&[TerminalOutput::CursorReport(CursorReportForm::Cpr)]);
 
     // Drain to the last message (SetCursorPos doesn't write, but Data does write newlines)
     let mut last_msg = None;
@@ -4771,7 +4773,7 @@ fn cursor_report_with_decom_reports_region_relative_row() {
         y: Some(3), // region-relative row 3
     }]);
 
-    handler.process_outputs(&[TerminalOutput::CursorReport]);
+    handler.process_outputs(&[TerminalOutput::CursorReport(CursorReportForm::Cpr)]);
 
     let mut last_msg = None;
     while let Ok(msg) = rx.try_recv() {
