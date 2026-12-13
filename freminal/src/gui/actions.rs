@@ -9,6 +9,7 @@ use freminal_terminal_emulator::{input::Introducer, io::InputEvent};
 use tracing::{debug, error, trace, warn};
 
 use super::panes::copy_request::{CopyDestination, SelectionAfterCopy};
+use super::panes::reflow_anchors::follow_reflow;
 use super::panes::{Pane, PaneId, PaneInputGate, PaneLife};
 use super::tabs::{Tab, TabManager};
 use super::terminal::primary_selection::publish_settled_selection;
@@ -104,12 +105,18 @@ impl PerWindowState {
     /// The one definition of Select All, shared by the menu entry and the
     /// `SelectAll` key binding. The selection settles at once, so it is also
     /// offered to the PRIMARY selection when that is enabled.
+    ///
+    /// The pane's row anchors first follow every reflow the newest snapshot
+    /// carries. The selection is made in that snapshot's row numbers, so a
+    /// reflow the view had not applied yet would otherwise be translated onto
+    /// the new selection by the next frame.
     pub(super) fn select_all_in_active_pane(&mut self) -> SelectAllOutcome {
         let primary_selection = self.terminal_widget.primary_selection_policy();
         let Some(pane) = self.tabs.active_tab_mut().active_pane_mut() else {
             return SelectAllOutcome::NoActivePane;
         };
         let snap = pane.arc_swap.load();
+        follow_reflow(&mut pane.view_state, &snap, &pane.input_tx);
         pane.view_state.selection.select_all(&snap);
         publish_settled_selection(primary_selection, &mut pane.view_state, &pane.input_tx);
         SelectAllOutcome::Selected
@@ -2446,6 +2453,82 @@ mod select_all_primary_tests {
 
         assert_eq!(extractions(&rx), 0);
         assert!(!primary_copy_in_flight(&win));
+    }
+}
+
+/// Select All is made against the newest snapshot, so the row numbers it
+/// stores must already be that snapshot's: the view follows the snapshot's
+/// reflows before it selects, not after, or the next frame's follow translates
+/// the fresh selection a second time.
+#[cfg(test)]
+mod select_all_reflow_tests {
+    use std::sync::Arc;
+
+    use freminal_common::config::Config;
+    use freminal_terminal_emulator::interface::TerminalEmulator;
+    use freminal_windowing::WindowId;
+
+    use crate::gui::panes::reflow_anchors::follow_reflow;
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::view_state::SelectionState;
+
+    #[test]
+    fn select_all_follows_a_reflow_the_view_has_not_applied_before_selecting() {
+        let (mut gui, mut panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (_, _input_rx) = panes.remove(0).remove(0);
+
+        // 100 lines that wrap differently at 20 columns than at 40, so a
+        // narrowing reflow renumbers every row of the retained text.
+        let (mut emu, _pty_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(40, 10, 8, 16);
+        for n in 0..100 {
+            emu.handle_incoming_data(
+                format!("L{n:03}abcdefghijklmnopqrstuvwxyz012345\r\n").as_bytes(),
+            );
+        }
+        let before = emu.build_snapshot();
+        emu.handle_resize_event(20, 10, 8, 16);
+        let after = emu.build_snapshot();
+        assert_ne!(
+            before.reflow_latest, after.reflow_latest,
+            "fixture: the resize reflowed"
+        );
+
+        // The view has followed everything up to `before`, and the pane now
+        // publishes `after`, whose reflow it has not followed yet.
+        let pane = win
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("active pane");
+        pane.view_state.applied_reflow = before.reflow_latest;
+        pane.arc_swap.store(Arc::new(after.clone()));
+
+        win.select_all_in_active_pane();
+
+        // The next frame follows the same snapshot. Nothing was reflowed
+        // since Select All, so the selection must not move.
+        let pane = win
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("active pane");
+        follow_reflow(&mut pane.view_state, &after, &pane.input_tx);
+
+        let mut expected = SelectionState::default();
+        expected.select_all(&after);
+        assert_eq!(
+            (
+                pane.view_state.selection.anchor,
+                pane.view_state.selection.end
+            ),
+            (expected.anchor, expected.end),
+            "the selection still covers the snapshot's visible window"
+        );
     }
 }
 
