@@ -57,6 +57,15 @@ pub enum ReplyViolation {
         /// The character.
         ch: char,
     },
+    /// A CSI reply is not parameter bytes (`0x30..=0x3F`), then intermediate
+    /// bytes (`0x20..=0x2F`), then exactly one final byte (`0x40..=0x7E`) that
+    /// ends the reply.
+    MalformedCsi {
+        /// Index in the reply of the first byte that breaks that shape: a
+        /// byte that cannot appear there, the first byte after the final
+        /// byte, or the reply's length when the final byte is missing.
+        offset: usize,
+    },
 }
 
 /// What a reply's introducer opens.
@@ -70,7 +79,8 @@ enum Introducer {
 
 /// The body of a well-framed reply, and the index in `reply` where it starts.
 ///
-/// A reply is one sequence: `ESC [ ... final` (CSI, no terminator),
+/// A reply is one sequence: `ESC [ ... final` (CSI, no terminator; its shape
+/// is checked by [`check_reply_bytes`], not here),
 /// `ESC ] ... ST`, `ESC P ... ST`, `ESC _ ... ST`, the same with the 8-bit
 /// introducers `0x9B`, `0x9D`, `0x90`, `0x9F` and terminator `0x9C`, the VT52
 /// `ESC / Z`, or nothing (an empty ENQ answer). An OSC may end in BEL instead
@@ -115,7 +125,12 @@ fn reply_body(reply: &[u8]) -> Result<(usize, &[u8]), ReplyViolation> {
 /// DEL, and is valid UTF-8, so every byte in `0x80..=0x9F` inside it is a
 /// continuation byte and never a C1 control. A `DCS tmux;` envelope is
 /// rejected. 8-bit C1 bytes are accepted as the introducer and the terminator
-/// only.
+/// only. A CSI body (7- or 8-bit introducer) must also have the ECMA-48
+/// shape: zero or more parameter bytes `0x30..=0x3F`, zero or more
+/// intermediate bytes `0x20..=0x2F`, then exactly one final byte
+/// `0x40..=0x7E`, which is the last byte of the reply; a bare introducer,
+/// an unfinished parameter run, a parameter byte after an intermediate and
+/// text after the final byte are [`ReplyViolation::MalformedCsi`].
 ///
 /// # Errors
 /// Returns the first violation found.
@@ -136,7 +151,34 @@ pub fn check_reply_bytes(reply: &[u8]) -> Result<(), ReplyViolation> {
         }
     }
     std::str::from_utf8(body).map_err(|_| ReplyViolation::NotUtf8)?;
+    if reply.starts_with(b"\x1b[") || reply.starts_with(&[0x9b]) {
+        check_csi_shape(start, body)?;
+    }
     Ok(())
+}
+
+/// Check that a CSI body is parameter bytes, then intermediates, then one
+/// final byte that ends it. `start` is the index of the body in the reply.
+fn check_csi_shape(start: usize, body: &[u8]) -> Result<(), ReplyViolation> {
+    let malformed = |index: usize| ReplyViolation::MalformedCsi {
+        offset: start + index,
+    };
+    let mut in_intermediates = false;
+    for (index, &byte) in body.iter().enumerate() {
+        match byte {
+            0x30..=0x3f if !in_intermediates => {}
+            0x20..=0x2f => in_intermediates = true,
+            0x40..=0x7e => {
+                return if index + 1 == body.len() {
+                    Ok(())
+                } else {
+                    Err(malformed(index + 1))
+                };
+            }
+            _ => return Err(malformed(index)),
+        }
+    }
+    Err(malformed(body.len()))
 }
 
 /// [`check_reply_bytes`], and the body holds no Unicode control character.
@@ -374,6 +416,113 @@ mod tests {
         assert_eq!(
             check_reply_text(b"\x1b[\x01"),
             check_reply_bytes(b"\x1b[\x01")
+        );
+    }
+
+    #[test]
+    fn real_csi_replies_of_both_framings_are_accepted() {
+        let accepted: [&[u8]; 9] = [
+            b"\x1b[?1;2c",
+            b"\x1b[?1;2$y",
+            b"\x1b[8;24;80t",
+            b"\x1b[?31u",
+            b"\x1b[>65;0;0c",
+            b"\x1b[24;80R",
+            // A final byte straight after the introducer, and an intermediate
+            // with no parameters.
+            b"\x1b[c",
+            b"\x1b[$y",
+            // The 8-bit introducer.
+            b"\x9b?1;2$y",
+        ];
+        for reply in accepted {
+            assert_eq!(check_reply_bytes(reply), Ok(()), "{reply:?}");
+            assert_eq!(check_reply_text(reply), Ok(()), "{reply:?}");
+        }
+        assert_eq!(check_reply_bytes(b"\x9b0n"), Ok(()));
+    }
+
+    #[test]
+    fn a_csi_with_no_final_byte_is_rejected_at_the_end_of_the_reply() {
+        for (reply, offset) in [
+            (&b"\x1b["[..], 2),
+            (b"\x1b[1;2", 5),
+            (b"\x1b[?1;2$", 7),
+            (b"\x9b", 1),
+            (b"\x9b1;2", 4),
+        ] {
+            assert_eq!(
+                check_reply_bytes(reply),
+                Err(ReplyViolation::MalformedCsi { offset }),
+                "{reply:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_after_the_final_byte_of_a_csi_is_rejected_at_its_first_byte() {
+        for (reply, offset) in [
+            (&b"\x1b[1c trailing"[..], 4),
+            (b"\x1b[0nn", 4),
+            (b"\x9b0n ", 3),
+            // Two finals: the first ends the sequence.
+            (b"\x1b[0nc", 4),
+        ] {
+            assert_eq!(
+                check_reply_bytes(reply),
+                Err(ReplyViolation::MalformedCsi { offset }),
+                "{reply:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_parameter_byte_after_an_intermediate_in_a_csi_is_rejected() {
+        for (reply, offset) in [
+            // `$` is an intermediate; `1` after it is a parameter byte again.
+            (&b"\x1b[$1y"[..], 3),
+            (b"\x1b[?1$2y", 5),
+            (b"\x9b$1y", 2),
+            // A minus sign is an intermediate, not part of a number.
+            (b"\x1b[3;-5;10t", 5),
+        ] {
+            assert_eq!(
+                check_reply_bytes(reply),
+                Err(ReplyViolation::MalformedCsi { offset }),
+                "{reply:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_ascii_byte_in_a_csi_is_rejected() {
+        // Valid UTF-8, so only the CSI shape rule catches it.
+        assert_eq!(
+            check_reply_bytes("\u{1b}[\u{e9}c".as_bytes()),
+            Err(ReplyViolation::MalformedCsi { offset: 2 })
+        );
+    }
+
+    #[test]
+    fn the_csi_shape_rule_does_not_apply_to_string_replies() {
+        for reply in [
+            &b"\x1b]11;rgb:00/00/00\x1b\\"[..],
+            b"\x1bP>|XTerm 1\x1b\\",
+            b"\x1b_Gi=1;OK\x1b\\",
+            b"\x9d11;x\x9c",
+        ] {
+            assert_eq!(check_reply_bytes(reply), Ok(()), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn a_control_byte_in_a_csi_is_still_a_forbidden_byte_first() {
+        assert_eq!(
+            check_reply_bytes(b"\x1b[0\rn"),
+            Err(ReplyViolation::ForbiddenByte {
+                offset: 3,
+                byte: b'\r'
+            })
         );
     }
 
