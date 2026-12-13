@@ -5181,6 +5181,7 @@ dependencies = [
  "color-eyre",
  "duct",
  "semver",
+ "signal-hook",
  "tar",
  "tempfile",
  "tracing",

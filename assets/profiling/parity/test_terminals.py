@@ -62,7 +62,9 @@ class TerminalsTestCase(unittest.TestCase):
 
     def run_script(self, body: str, **env: str):
         environment = self.session.env()
-        environment.pop("PARITY_TERMINALS", None)
+        # A caller's shell must not decide which terminals or base build a test sees.
+        for name in ("PARITY_TERMINALS", "FREMINAL_BASE_BIN", "FREMINAL_BASE_CONFIG"):
+            environment.pop(name, None)
         environment.update(env)
         script = f"source '{RUN_MATRIX}'\n{textwrap.dedent(body)}"
         return run_bash(script, environment, cwd=self.work)
@@ -488,6 +490,34 @@ class PeerRequirementTests(TerminalsTestCase):
         self.assertIn(f"missing pinned Ghostty: {self.tools}/ghostty", result.stderr)
         self.assertNotIn("WezTerm", result.stderr)
 
+    def test_a_subset_without_freminal_preflights_with_no_freminal_binary(self) -> None:
+        self.install("ghostty")
+        result = self.preflight(
+            PARITY_TERMINALS="freminal-base ghostty",
+            FREMINAL_BIN=str(self.tools / "no-such-freminal"),
+            FREMINAL_BASE_BIN=str(self.tools / "freminal-base"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("FREMINAL_BIN", result.stderr)
+        self.assertIn("Preflight passed", result.stdout)
+
+    def test_a_subset_with_freminal_still_requires_the_freminal_binary(self) -> None:
+        result = self.preflight(PARITY_TERMINALS="freminal", FREMINAL_BIN=str(self.tools / "no-such-freminal"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Set FREMINAL_BIN or build target/release/freminal", result.stderr)
+
+    def test_the_default_set_still_requires_the_freminal_binary(self) -> None:
+        self.install("wezterm")
+        self.install("ghostty")
+        result = self.preflight(FREMINAL_BIN=str(self.tools / "no-such-freminal"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Set FREMINAL_BIN or build target/release/freminal", result.stderr)
+
+    def test_the_freminal_only_scope_still_requires_the_freminal_binary(self) -> None:
+        result = self.preflight(PARITY_SCOPE="freminal-only", FREMINAL_BIN=str(self.tools / "no-such-freminal"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Set FREMINAL_BIN or build target/release/freminal", result.stderr)
+
     def test_the_default_set_still_requires_both_peers(self) -> None:
         result = self.preflight()
         self.assertEqual(result.returncode, 1)
@@ -838,6 +868,40 @@ class MainTests(TerminalsTestCase):
             with self.subTest(command=command):
                 result = self.main(command, PARITY_TERMINALS="kitty")
                 self.assertNotIn("unknown terminal in PARITY_TERMINALS", result.stderr)
+
+    def single_terminal(self, command: str, **env: str):
+        marker = self.root / "session-touched"
+        script = f"""
+            parity_resolve_session_env() {{ printf resolve >>'{marker}'; return 0; }}
+            parity_session_guard() {{ printf guard >>'{marker}'; return 0; }}
+            smoke() {{ printf 'smoke %s\\n' "$*" >>'{marker}'; }}
+            run_collector_smoke_one() {{ printf 'one %s\\n' "$*" >>'{marker}'; }}
+            main {command}
+            """
+        return self.run_script(script, **env)
+
+    def test_a_single_terminal_command_for_the_base_checks_its_binary_before_any_session_work(self) -> None:
+        for command in ("smoke freminal-base blink", "collector-smoke-one freminal-base"):
+            with self.subTest(command=command):
+                result = self.single_terminal(command)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("FREMINAL_BASE_BIN is not set", result.stderr)
+                self.assertFalse((self.root / "session-touched").exists())
+
+    def test_a_single_terminal_command_for_the_base_with_a_binary_goes_on_to_the_session(self) -> None:
+        for command in ("smoke freminal-base blink", "collector-smoke-one freminal-base"):
+            with self.subTest(command=command):
+                (self.root / "session-touched").unlink(missing_ok=True)
+                result = self.single_terminal(command, FREMINAL_BASE_BIN=str(self.base_bin()))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((self.root / "session-touched").read_text(encoding="utf-8").startswith("resolve"))
+
+    def test_a_single_terminal_command_for_another_terminal_needs_no_base(self) -> None:
+        for command in ("smoke freminal blink", "smoke wezterm blink", "collector-smoke-one ghostty"):
+            with self.subTest(command=command):
+                result = self.single_terminal(command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("FREMINAL_BASE_BIN", result.stderr)
 
     def test_the_usage_documents_the_variable(self) -> None:
         result = self.run_script("usage")

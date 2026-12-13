@@ -30,6 +30,8 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -243,16 +245,85 @@ impl Sway {
     }
 }
 
-/// Waits for `child` for at most `timeout`; kills it and fails on expiry.
-fn wait_with_timeout(child: &mut Child, what: &str, timeout: Duration) -> Result<ExitStatus> {
+/// Makes `command` the leader of a new process group, so that everything it
+/// starts (cargo, then the test binary) can be killed together.
+#[cfg(unix)]
+fn own_process_group(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+#[cfg(not(unix))]
+const fn own_process_group(_command: &mut Command) {}
+
+/// Kills `child` and, where it leads its own process group (see
+/// [`own_process_group`]), every process in that group, then reaps `child`.
+///
+/// Killing only `child` would leave the grandchildren (the test binary cargo
+/// started, or a rustc) running after the timeout, still holding the private
+/// session. The group is killed through the shell's `kill` builtin, which is
+/// on every Unix host and needs no `unsafe` signal call; the pid is passed as a
+/// positional parameter, never spliced into the script.
+fn kill_process_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("sh")
+            .args(["-c", "kill -KILL -- \"-$1\"", "sh"])
+            .arg(child.id().to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    // Also the direct child, for a host without process groups or a group that
+    // could not be signalled.
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// A flag that SIGINT or SIGTERM sets for the rest of the process.
+///
+/// `cargo` and the test run in their own process group (see
+/// [`own_process_group`]), so a Ctrl-C at the terminal no longer reaches them;
+/// this process receives it instead, and every wait polls the flag and tears
+/// the group down. Registered before the first child starts. The handlers
+/// only set the flag (`signal_hook::flag`), so no `unsafe` is needed, and they
+/// are not removed: the process exits when the command ends.
+#[cfg(unix)]
+fn install_interrupt_flag() -> Result<Arc<AtomicBool>> {
+    use signal_hook::consts::{SIGINT, SIGTERM};
+    let flag = Arc::new(AtomicBool::new(false));
+    for signal in [SIGINT, SIGTERM] {
+        signal_hook::flag::register(signal, Arc::clone(&flag))
+            .with_context(|| format!("handling signal {signal}"))?;
+    }
+    Ok(flag)
+}
+
+#[cfg(not(unix))]
+fn install_interrupt_flag() -> Result<Arc<AtomicBool>> {
+    bail!("`cargo xtask test-wayland` needs a Unix host: sway does not run elsewhere")
+}
+
+/// Waits for `child` for at most `timeout`; on expiry, or as soon as
+/// `interrupted` is set, kills it and its whole process group (see
+/// [`kill_process_tree`]) and fails.
+fn wait_with_timeout(
+    child: &mut Child,
+    what: &str,
+    timeout: Duration,
+    interrupted: &AtomicBool,
+) -> Result<ExitStatus> {
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
+        if interrupted.load(Ordering::Relaxed) {
+            kill_process_tree(child);
+            bail!("{what} was interrupted; killed it");
+        }
         if started.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_process_tree(child);
             bail!("{what} did not finish within {timeout:?}; killed it");
         }
         thread::sleep(Duration::from_millis(100));
@@ -260,7 +331,8 @@ fn wait_with_timeout(child: &mut Child, what: &str, timeout: Duration) -> Result
 }
 
 /// A `cargo test` command for the live test, with no session variables beyond
-/// the private ones.
+/// the private ones. It leads its own process group, so a timeout can kill the
+/// test binary along with cargo.
 fn test_command(cargo_args: &[&str]) -> Command {
     let mut command = Command::new("cargo");
     command.args([
@@ -271,12 +343,13 @@ fn test_command(cargo_args: &[&str]) -> Command {
         "wayland_clipboard",
     ]);
     command.args(cargo_args);
+    own_process_group(&mut command);
     command
 }
 
 /// Starts sway on `runtime_dir` and waits, bounded, for its socket. Returns the
 /// running compositor and the socket's name.
-fn start_sway(dir: &Path, runtime_dir: &Path) -> Result<(Sway, String)> {
+fn start_sway(dir: &Path, runtime_dir: &Path, interrupted: &AtomicBool) -> Result<(Sway, String)> {
     let config = dir.join("sway.conf");
     fs::write(&config, SWAY_CONFIG).with_context(|| format!("writing {}", config.display()))?;
     let log = dir.join("sway.log");
@@ -307,6 +380,9 @@ fn start_sway(dir: &Path, runtime_dir: &Path) -> Result<(Sway, String)> {
                 sway.log_tail(40)
             );
         }
+        if interrupted.load(Ordering::Relaxed) {
+            bail!("interrupted while waiting for sway's Wayland socket");
+        }
         if let Some(display) = find_wayland_socket(runtime_dir) {
             return Ok((sway, display));
         }
@@ -327,6 +403,9 @@ fn start_sway(dir: &Path, runtime_dir: &Path) -> Result<(Sway, String)> {
 /// See the module documentation for what is isolated and why.
 pub fn test_wayland() -> Result<()> {
     require_tools()?;
+    // Before any child starts: from here on a Ctrl-C or SIGTERM is a flag the
+    // waits poll, not the end of this process with children left behind.
+    let interrupted = install_interrupt_flag()?;
 
     // Build first, with the environment untouched, so that sway does not sit
     // idle through a cold compile and the build never sees the private session.
@@ -334,7 +413,7 @@ pub fn test_wayland() -> Result<()> {
     let mut child = build
         .spawn()
         .context("building the wayland_clipboard test")?;
-    let status = wait_with_timeout(&mut child, "building the test", BUILD_TIMEOUT)?;
+    let status = wait_with_timeout(&mut child, "building the test", BUILD_TIMEOUT, &interrupted)?;
     if !status.success() {
         bail!("building the wayland_clipboard test failed ({status})");
     }
@@ -349,7 +428,7 @@ pub fn test_wayland() -> Result<()> {
 
     // `sway` is declared after `temp`, so it is killed before the directory
     // is removed.
-    let (sway, socket_name) = start_sway(temp.path(), &runtime_dir)?;
+    let (sway, socket_name) = start_sway(temp.path(), &runtime_dir, &interrupted)?;
     tracing::info!("sway is serving {socket_name} in {}", runtime_dir.display());
 
     check_private_socket(
@@ -368,7 +447,12 @@ pub fn test_wayland() -> Result<()> {
         .env(GATE, &runtime_dir)
         .stdin(Stdio::null());
     let mut child = test.spawn().context("running the wayland_clipboard test")?;
-    let outcome = wait_with_timeout(&mut child, "the wayland_clipboard test", TEST_TIMEOUT);
+    let outcome = wait_with_timeout(
+        &mut child,
+        "the wayland_clipboard test",
+        TEST_TIMEOUT,
+        &interrupted,
+    );
 
     match outcome {
         Ok(status) if status.success() => Ok(()),
@@ -389,9 +473,13 @@ mod tests {
         check_private_socket, find_on_path, find_wayland_socket, missing_tools, sway_environment,
         FOREIGN_SESSION_VARS, SWAY_CONFIG,
     };
+    #[cfg(unix)]
+    use super::{install_interrupt_flag, own_process_group, wait_with_timeout};
     use std::ffi::OsString;
     use std::fs;
     use std::path::Path;
+    #[cfg(unix)]
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn path_of(dirs: &[&Path]) -> OsString {
         std::env::join_paths(dirs).unwrap_or_default()
@@ -548,5 +636,134 @@ mod tests {
         .unwrap();
 
         assert!(check_private_socket(private.path(), "wayland-1", None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_kills_the_grandchildren_as_well_as_the_child() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        // The shell starts a long `sleep` that inherits the stdout pipe. The
+        // pipe stays open for as long as any process in the tree is alive.
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 60 & wait"])
+            .stdout(Stdio::piped());
+        own_process_group(&mut command);
+        let mut child = command.spawn().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let (closed, pipe_closed) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut sink = Vec::new();
+            let _ = stdout.read_to_end(&mut sink);
+            let _ = closed.send(());
+        });
+
+        let error = wait_with_timeout(
+            &mut child,
+            "the sleeper",
+            Duration::from_millis(300),
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("did not finish"), "{error}");
+        assert!(
+            pipe_closed.recv_timeout(Duration::from_secs(20)).is_ok(),
+            "a process in the group outlived the timeout"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_finishes_in_time_is_left_alone() {
+        use std::process::Command;
+        use std::time::Duration;
+
+        let mut command = Command::new("sh");
+        command.args(["-c", "exit 3"]);
+        own_process_group(&mut command);
+        let mut child = command.spawn().unwrap();
+
+        let status = wait_with_timeout(
+            &mut child,
+            "the shell",
+            Duration::from_secs(30),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+
+        assert_eq!(status.code(), Some(3));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_interrupt_kills_the_whole_group_without_waiting_for_the_timeout() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 60 & wait"])
+            .stdout(Stdio::piped());
+        own_process_group(&mut command);
+        let mut child = command.spawn().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let (closed, pipe_closed) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut sink = Vec::new();
+            let _ = stdout.read_to_end(&mut sink);
+            let _ = closed.send(());
+        });
+        let interrupted = AtomicBool::new(false);
+
+        let error = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                interrupted.store(true, Ordering::Relaxed);
+            });
+            // A timeout far beyond the test's own limit: only the flag ends it.
+            wait_with_timeout(
+                &mut child,
+                "the sleeper",
+                Duration::from_secs(600),
+                &interrupted,
+            )
+            .unwrap_err()
+        });
+
+        assert!(error.to_string().contains("interrupted"), "{error}");
+        assert!(
+            pipe_closed.recv_timeout(Duration::from_secs(20)).is_ok(),
+            "a process in the group outlived the interrupt"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sigint_and_sigterm_set_the_interrupt_flag() {
+        use signal_hook::consts::{SIGINT, SIGTERM};
+        use std::time::{Duration, Instant};
+
+        for signal in [SIGINT, SIGTERM] {
+            let flag = install_interrupt_flag().unwrap();
+            assert!(!flag.load(Ordering::Relaxed));
+
+            signal_hook::low_level::raise(signal).unwrap();
+
+            let started = Instant::now();
+            while !flag.load(Ordering::Relaxed) {
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "signal {signal} did not set the flag"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
     }
 }

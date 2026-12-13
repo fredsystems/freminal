@@ -213,8 +213,6 @@ def summarize(
         grouped[sample.workload][sample.terminal][sample.repeat] = (
             sample.task_clock_ms_per_second
         )
-    if not grouped:
-        return []
 
     # The set summarised is the set the samples contain; every workload must
     # then carry exactly that set.
@@ -228,6 +226,8 @@ def summarize(
         raise ValueError(
             f"terminals: missing terminals: {missing}; unexpected: {unexpected}"
         )
+    if not grouped:
+        return []
     unknown = sorted(required - set(TERMINAL_ORDER))
     if unknown:
         raise ValueError(f"unknown terminals: {unknown}; known: {list(TERMINAL_ORDER)}")

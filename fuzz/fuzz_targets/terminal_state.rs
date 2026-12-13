@@ -62,10 +62,13 @@
 //! input. Each reply is checked with `freminal_fuzz::check_reply_bytes`: it is
 //! one well-framed sequence (introducer, body, string terminator), ESC and BEL
 //! appear only as that framing, the body holds no C0 control or DEL and is valid
-//! UTF-8, and it is not a `DCS tmux;` envelope. Application text reaches a
-//! reply only through hex-encoded names, numbers and sanitised identifiers, so
-//! a reply failing the check means the application could inject input into
-//! itself. Resize notifications and other non-reply messages are not checked.
+//! UTF-8, it is not a `DCS tmux;` envelope, and a CSI reply is parameter bytes,
+//! then intermediate bytes, then exactly one final byte that ends it (so a
+//! bare `ESC [`, an unfinished parameter run or trailing text is a failure).
+//! Application text reaches a reply only through hex-encoded names, numbers and
+//! sanitised identifiers, so a reply failing the check means the application
+//! could inject input into itself. Resize notifications and other non-reply
+//! messages are not checked.
 //!
 //! WARNING: this target runs the full emulator on arbitrary bytes, with no
 //! input filtering. File transmission is refused, so kitty graphics `t=f` /
