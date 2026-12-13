@@ -81,6 +81,7 @@ mod run;
 mod session;
 mod settings_dispatch;
 mod tab_spawning;
+mod tab_strip_layout;
 #[cfg(test)]
 mod test_support;
 mod toast;

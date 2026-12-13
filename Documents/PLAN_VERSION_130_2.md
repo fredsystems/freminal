@@ -560,6 +560,14 @@ scope is reported, not fixed, and becomes a `NNN.CM` entry. Source comments foll
 - **Tests:** equal share between the bounds; clamped at max with few tabs; overflow starts
   exactly when `n × min > available`; the active tab is always visible, at either end and in
   the middle; zero and one tab; a width smaller than one minimum tab.
+- **Done (2026-12-13).** `tab_strip_layout.rs` with `layout_tab_strip` and `TabStripLayout`.
+  The constants are whole-tab widths: `TAB_MIN_WIDTH` 125 pt and `TAB_MAX_WIDTH` 245 pt.
+  They were measured from egui's Ubuntu-Light at 13 pt (5.97 pt average advance), with
+  53.6 pt reserved for the frame, the spacing and the close button. That leaves room for
+  about 12 and 32 characters. A guard test re-measures the font under both chrome profiles.
+  An overflowing strip shows `max(1, floor(available / min))` tabs. The run starts at the
+  first tab, or ends at the active tab when the active tab lies past that run.
+  18 tests; suite 13770 passed.
 
 #### 97.2 — Render with bounded widths, truncation and tooltip
 
