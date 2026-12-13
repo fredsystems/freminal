@@ -1217,12 +1217,14 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                         }
 
                         // egui-winit's clipboard is off, so it never turns a
-                        // middle press into `Event::MiddleClickPaste`. A
-                        // press over a text field does it here, from PRIMARY,
+                        // middle press into `Event::MiddleClickPaste`. With a
+                        // text field focused (so a middle press elsewhere
+                        // costs no read), a press does it here, from PRIMARY,
                         // bound to the field under the pointer: that is the
                         // one egui's text edit inserts into. The press itself
                         // has already reached egui.
                         if let MiddleClickRead::Start { field } = middle_click_read(
+                            state.egui.focused_widget(),
                             state.egui.text_edit_under_pointer(),
                             self.clipboard.selection_support(),
                             button,

@@ -22,13 +22,14 @@
 //! delivered to whatever the window routes `Event::Paste` to when the read
 //! completes.
 //!
-//! A middle press over an egui text field is the other paste: it reads the
-//! PRIMARY selection and delivers it as an `Event::MiddleClickPaste` at the
-//! press position ([`PendingPastes::request_middle_click`], decided by
-//! [`middle_click_read`]). It is bound to the text field under the pointer at
-//! the press, which is the field egui's own handling of that event inserts
-//! into. egui-winit's clipboard is off, so it never produces that event
-//! itself. Every kind of read shares one map and one in-flight bound.
+//! A middle press while an egui text field has focus is the other paste: it
+//! reads the PRIMARY selection and delivers it as an `Event::MiddleClickPaste`
+//! at the press position ([`PendingPastes::request_middle_click`], decided by
+//! [`middle_click_read`]). Requiring a focused text field means a middle press
+//! anywhere else costs no read. The paste is bound to the text field under the
+//! pointer at the press, which is the field egui's own handling of that event
+//! inserts into. egui-winit's clipboard is off, so it never produces that
+//! event itself. Every kind of read shares one map and one in-flight bound.
 //!
 //! The decisions are pure functions and generic seams ([`PasteWindow`],
 //! [`ReadSource`]) so they are tested without a live event loop, window or
@@ -242,27 +243,34 @@ pub enum MiddleClickRead {
 /// Decide whether a mouse button event is a middle-click paste into a text
 /// field.
 ///
-/// Only the press of the middle button, with an egui text field under the
-/// pointer (`under_pointer`, from egui's last pass) and a clipboard that has a
-/// PRIMARY selection, starts a read. It is the field under the pointer that
-/// matters, not the focused one: egui's text edit inserts a middle-click paste
-/// when it contains the pointer, whatever has focus. A middle press anywhere
-/// else (the terminal handles its own, in the application) reads nothing: a
-/// read costs a thread and a pipe on Wayland. The press itself reaches egui
-/// whatever this answers.
+/// Only the press of the middle button, with an egui text field holding
+/// keyboard focus (`focus`), an egui text field under the pointer
+/// (`under_pointer`, from egui's last pass) and a clipboard that has a PRIMARY
+/// selection, starts a read. The focus requirement keeps the cost down: a
+/// middle press anywhere else (the terminal handles its own, in the
+/// application) reads nothing, and a read costs a thread and a pipe on
+/// Wayland. The cost is that the first middle click on an unfocused field
+/// pastes nothing.
+///
+/// The paste is bound to the field under the pointer, not the focused one:
+/// egui's text edit inserts a middle-click paste when it contains the pointer,
+/// whichever field has focus. The press itself reaches egui whatever this
+/// answers.
 #[must_use]
 pub const fn middle_click_read(
+    focus: FocusedWidget,
     under_pointer: Option<egui::Id>,
     support: SelectionSupport,
     button: winit::event::MouseButton,
     state: ElementState,
 ) -> MiddleClickRead {
-    match (under_pointer, button, state) {
-        (Some(field), winit::event::MouseButton::Middle, ElementState::Pressed)
-            if support.supports(SelectionKind::Primary) =>
-        {
-            MiddleClickRead::Start { field }
-        }
+    match (focus, under_pointer, button, state) {
+        (
+            FocusedWidget::TextField,
+            Some(field),
+            winit::event::MouseButton::Middle,
+            ElementState::Pressed,
+        ) if support.supports(SelectionKind::Primary) => MiddleClickRead::Start { field },
         _ => MiddleClickRead::Skip,
     }
 }
@@ -1489,12 +1497,13 @@ mod tests {
     use winit::event::MouseButton;
 
     fn press_of(
+        focus: FocusedWidget,
         under_pointer: Option<egui::Id>,
         support: SelectionSupport,
         button: MouseButton,
         state: ElementState,
     ) -> MiddleClickRead {
-        middle_click_read(under_pointer, support, button, state)
+        middle_click_read(focus, under_pointer, support, button, state)
     }
 
     fn clipboard_and_primary() -> SelectionSupport {
@@ -1506,9 +1515,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_middle_press_over_a_text_field_with_primary_reads() {
+    fn only_a_middle_press_with_a_focused_field_under_the_pointer_and_primary_reads() {
         assert_eq!(
             press_of(
+                FocusedWidget::TextField,
                 Some(field_a()),
                 clipboard_and_primary(),
                 MouseButton::Middle,
@@ -1519,7 +1529,7 @@ mod tests {
     }
 
     #[test]
-    fn exactly_one_combination_of_pointer_support_button_and_state_reads() {
+    fn exactly_one_combination_of_focus_pointer_support_button_and_state_reads() {
         let buttons = [
             MouseButton::Left,
             MouseButton::Right,
@@ -1535,14 +1545,16 @@ mod tests {
             ("none", SelectionSupport::NONE),
         ];
         let mut starts = Vec::new();
-        for under_pointer in [Some(field_a()), None] {
-            for (name, support) in supports {
-                for button in buttons {
-                    for state in states {
-                        if let MiddleClickRead::Start { field } =
-                            press_of(under_pointer, support, button, state)
-                        {
-                            starts.push((field, name, button, state));
+        for focus in [FocusedWidget::TextField, FocusedWidget::Other] {
+            for under_pointer in [Some(field_a()), None] {
+                for (name, support) in supports {
+                    for button in buttons {
+                        for state in states {
+                            if let MiddleClickRead::Start { field } =
+                                press_of(focus, under_pointer, support, button, state)
+                            {
+                                starts.push((focus, field, name, button, state));
+                            }
                         }
                     }
                 }
@@ -1551,6 +1563,7 @@ mod tests {
         assert_eq!(
             starts,
             [(
+                FocusedWidget::TextField,
                 field_a(),
                 "clipboard and primary",
                 MouseButton::Middle,
@@ -1560,17 +1573,46 @@ mod tests {
     }
 
     #[test]
-    fn a_middle_press_over_no_text_field_reads_nothing_whatever_has_focus() {
-        // The decision looks only at what is under the pointer: a focused
-        // text field elsewhere does not make a press over the terminal a read.
+    fn a_middle_press_over_a_text_field_with_the_terminal_focused_reads_nothing() {
         assert_eq!(
             press_of(
+                FocusedWidget::Other,
+                Some(field_a()),
+                clipboard_and_primary(),
+                MouseButton::Middle,
+                ElementState::Pressed
+            ),
+            MiddleClickRead::Skip
+        );
+    }
+
+    #[test]
+    fn a_middle_press_with_a_focused_field_but_none_under_the_pointer_reads_nothing() {
+        assert_eq!(
+            press_of(
+                FocusedWidget::TextField,
                 None,
                 clipboard_and_primary(),
                 MouseButton::Middle,
                 ElementState::Pressed
             ),
             MiddleClickRead::Skip
+        );
+    }
+
+    #[test]
+    fn a_middle_press_over_another_field_is_bound_to_that_field() {
+        // Field A is focused (the focus argument carries no identity), field B
+        // is under the pointer: the read starts, bound to B.
+        assert_eq!(
+            press_of(
+                FocusedWidget::TextField,
+                Some(field_b()),
+                clipboard_and_primary(),
+                MouseButton::Middle,
+                ElementState::Pressed
+            ),
+            MiddleClickRead::Start { field: field_b() }
         );
     }
 
