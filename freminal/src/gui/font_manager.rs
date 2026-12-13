@@ -1305,8 +1305,9 @@ impl FontManager {
     /// the `fontdb` flag is used, so the list can grow once it is.
     ///
     /// The list is computed fresh from the `fontdb` database each time it is
-    /// called. For the settings modal this is only invoked once when the modal
-    /// opens, so the cost is negligible.
+    /// called. The settings modal reads the list once when it opens, so the
+    /// cost is negligible and the list can grow the next time Settings opens
+    /// after the index is ready.
     #[must_use]
     pub fn enumerate_monospace_families(&self) -> Vec<String> {
         let index = self.fallback_index.get();
@@ -2188,6 +2189,7 @@ struct CellMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::font_fallback_index::FallbackIndex;
 
     /// Reference line-height factor for the layout tests: mirrors the runtime
     /// default `FontConfig::default().line_height` (1.05). The real value is
@@ -3376,9 +3378,7 @@ mod tests {
     }
 
     fn ready_handle(fixture: &FallbackFixture) -> FallbackIndexHandle {
-        FallbackIndexHandle::ready(super::super::font_fallback_index::FallbackIndex::build(
-            &fixture.db,
-        ))
+        FallbackIndexHandle::ready(FallbackIndex::build(&fixture.db))
     }
 
     #[test]
@@ -3775,9 +3775,7 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             files_db.load_font_file(&path).unwrap();
         }
-        FallbackIndexHandle::ready(super::super::font_fallback_index::FallbackIndex::build(
-            &files_db,
-        ))
+        FallbackIndexHandle::ready(FallbackIndex::build(&files_db))
     }
 
     #[test]

@@ -1039,6 +1039,31 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `178.C
 Manual check (R12): Settings lists `Caskaydia Cove Nerd Font` on a machine with it
 installed.
 
+- **Done (2026-12-13):** one reviewer pass, no blocking findings. Fixed: R1 (stop as soon
+  as more than five printable ASCII characters are unmapped; same result, cheaper for the
+  many faces with little ASCII), R3 (the index test checks every family name of the face),
+  R4 (`ATTRIBUTIONS.md` says "no layout features": the subsets keep empty GSUB/GPOS/GDEF),
+  R5 (module doc), R6 (doc comments of the picker callers in `terminal/widget.rs` and
+  `settings.rs`, outside the subtask scopes, doc-only), R7 (test import), R8 (the list grows
+  the next time Settings opens). R2 became 178.C1. The manual check is the maintainer's.
+
+#### 178.C1 — Symbol-encoded fonts can count as uniform ASCII
+
+- **Where:** `has_uniform_ascii_advances` in `freminal/src/gui/font_fallback_index.rs`
+  (found by the 178.3 review).
+- **Impact:** for a symbol (platform 3, encoding 0) cmap, swash's `Charmap::map` falls back
+  from U+0020–U+007E to U+F020–U+F07E, so a symbol or dingbat font whose glyphs share one
+  advance would count as mapping printable ASCII and be offered in the picker, though it
+  draws no text. Rare (symbol fonts are almost always proportional), and harmless beyond a
+  useless picker entry.
+- **Decision needed:** whether R178.1's "maps" includes swash's symbol aliasing.
+  (a) Keep it: the index's coverage lookup already treats those faces as covering ASCII,
+  and the rule stays exactly `map`-based. (b) Exclude it: pass `false` for a face whose
+  build recorded any symbol aliases; test with a hand-patched symbol cmap of the Ascii90
+  fixture (the existing `with_symbol_cmap` helper's pattern).
+- **Scheduling:** Task 178, before its merge, once the orchestrator or maintainer picks
+  (a) or (b); (a) closes it with no code change.
+
 ---
 
 ### Task 179 — decomposition

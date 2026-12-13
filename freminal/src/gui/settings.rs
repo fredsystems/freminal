@@ -467,8 +467,8 @@ impl SettingsModal {
 
     /// Open the modal, cloning the live config into the draft for editing.
     ///
-    /// `monospace_families` is the sorted, deduplicated list of monospaced font
-    /// family names available on the system (from `FontManager::enumerate_monospace_families`).
+    /// `monospace_families` is the sorted, deduplicated list of the family names
+    /// the font picker offers, as decided by `FontManager::enumerate_monospace_families`.
     ///
     /// `os_dark_mode` reflects the current OS light/dark preference and is used to
     /// resolve `ThemeMode::Auto` to the correct active slug for the committed

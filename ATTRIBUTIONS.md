@@ -141,7 +141,7 @@ upstream `OFL.txt` byte-exact; none declares a Reserved Font Name.
 - **Release archive** (`NotoSans-v2.015.zip`, retrieved 2026-12-13) sha256:
   `0c34df072a3fa7efbb7cbf34950e1f971a4447cffe365d3a359e2d4089b958f5`
 - **Subset:** `freminal/tests/data/fonts/NotoSans/NotoSans-Subset.ttf`
-  (U+0020–U+007E, no layout tables)
+  (U+0020–U+007E, no layout features)
 - **Regeneration:** with `$REPO` the freminal checkout and `$SRC` the unpacked
   release archive (`pyftsubset` is fontTools 4.63.0 from the dev shell):
 
@@ -162,7 +162,7 @@ upstream `OFL.txt` byte-exact; none declares a Reserved Font Name.
   "CaskaydiaCove" name and do not use the reserved name "Cascadia Code".
 - **Subsets:** in `freminal/tests/data/fonts/CaskaydiaCoveAscii/`,
   `CaskaydiaCove-Ascii89.ttf` (U+0020–U+0078) and `CaskaydiaCove-Ascii90.ttf`
-  (U+0020–U+0079), no layout tables.
+  (U+0020–U+0079), no layout features.
 - **Regeneration:** for `89` with `U+0020-0078` and `90` with `U+0020-0079`:
 
   ```sh

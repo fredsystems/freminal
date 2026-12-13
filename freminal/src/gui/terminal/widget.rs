@@ -3305,8 +3305,8 @@ impl FreminalTerminalWidget {
         }
     }
 
-    /// Return a sorted, deduplicated list of all monospaced font family names
-    /// installed on the system.  Delegates to [`FontManager::enumerate_monospace_families`].
+    /// Return a sorted, deduplicated list of the family names the font picker
+    /// offers, as decided by [`FontManager::enumerate_monospace_families`].
     #[must_use]
     pub fn monospace_families(&self) -> Vec<String> {
         self.font_manager.enumerate_monospace_families()

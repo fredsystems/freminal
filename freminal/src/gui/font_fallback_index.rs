@@ -11,6 +11,10 @@
 //! keeps only the covered codepoint ranges, so a query becomes one binary
 //! search per face over a few small arrays and never touches the filesystem.
 //!
+//! The build also records the families whose printable ASCII characters share
+//! one advance, which the font picker uses to list fonts the fontdb monospace
+//! flag misses.
+//!
 //! The index stores *where* a face lives (path and collection index), not the
 //! face's bytes: the caller loads the matching face lazily, only for the one
 //! face that won the lookup.
@@ -145,18 +149,26 @@ impl RangeCollector {
 ///
 /// Advances are read in unscaled font units for the default instance, where
 /// they are integers, so equality is exact. The scan stops at the first
-/// differing advance, which keeps the cost low for the common proportional
-/// face.
+/// differing (or non-positive) advance, and as soon as so many characters are
+/// unmapped that [`MIN_UNIFORM_ASCII_CHARS`] can no longer be reached, which
+/// keeps the cost low for proportional faces and for faces with little ASCII.
 fn has_uniform_ascii_advances(font: swash::FontRef<'_>) -> bool {
     let charmap = font.charmap();
     let metrics = font.glyph_metrics(&[]);
     let mut reference: Option<f32> = None;
     let mut mapped = 0_usize;
+    let mut unmapped = 0_usize;
+    let total = usize_from_u32(PRINTABLE_ASCII.end() - PRINTABLE_ASCII.start() + 1);
+    let max_unmapped = total.saturating_sub(MIN_UNIFORM_ASCII_CHARS);
 
     for cp in PRINTABLE_ASCII {
         let glyph = charmap.map(cp);
         // Glyph 0 is `.notdef`: the character is not mapped.
         if glyph == 0 {
+            unmapped += 1;
+            if unmapped > max_unmapped {
+                return false;
+            }
             continue;
         }
         let advance = metrics.advance_width(glyph);
@@ -951,29 +963,44 @@ mod tests {
         assert!(!uniform(&patched));
     }
 
-    fn first_family(db: &Database, source_name: &str) -> String {
+    /// Every family name of the face loaded from the file `source_name`.
+    fn family_names(db: &Database, source_name: &str) -> Vec<String> {
         db.faces()
             .find(|face| {
                 matches!(&face.source, Source::File(path) | Source::SharedFile(path, _)
                     if path.file_name().is_some_and(|n| n == source_name))
             })
-            .and_then(|face| face.families.first())
-            .map(|(name, _language)| name.clone())
-            .expect("the face has a family name")
+            .map(|face| {
+                face.families
+                    .iter()
+                    .map(|(name, _language)| name.clone())
+                    .collect()
+            })
+            .expect("the face is in the database")
     }
 
     #[test]
     fn the_index_exposes_families_with_uniform_ascii_advances() {
         let (_dir, db, _paths) =
             database_from_files(&[("caskaydia.ttf", CASKAYDIA), ("noto.ttf", NOTO_SANS)]);
-        let uniform_family = first_family(&db, "caskaydia.ttf");
-        let proportional_family = first_family(&db, "noto.ttf");
-        assert_ne!(uniform_family, proportional_family);
+        let uniform_families = family_names(&db, "caskaydia.ttf");
+        let proportional_families = family_names(&db, "noto.ttf");
+        assert!(
+            uniform_families.len() > 1,
+            "the face must have several names to prove every name is recorded: {uniform_families:?}"
+        );
 
         let index = FallbackIndex::build(&db);
         assert_eq!(index.face_count(), 2);
-        assert!(index.has_uniform_ascii(&uniform_family));
-        assert!(!index.has_uniform_ascii(&proportional_family));
+        for name in &uniform_families {
+            assert!(index.has_uniform_ascii(name), "{name} should be recorded");
+        }
+        for name in &proportional_families {
+            assert!(
+                !uniform_families.contains(name) && !index.has_uniform_ascii(name),
+                "{name} should not be recorded"
+            );
+        }
         assert!(!index.has_uniform_ascii("No Such Family"));
     }
 
