@@ -947,6 +947,34 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
     entry, autowrap in VT52, the margins, the restore on exit); `vttest_vt52` goldens
     unchanged (a change is a stop).
   - **Scheduling:** this task, after 175.3, as its own commit.
+  - **Done (2026-12-13).** A new `terminal_handler/vt52_saved_modes.rs` holds the saved
+    state (DECAWM, `?45`, `?1045`, DECLRMM with the margin values, DECOM). Entering VT52 from
+    ANSI saves and clears them; `ESC <` restores them; neither moves the cursor. DECLRMM is
+    turned off through `set_declrmm` (margins go to full width) and the margins come back
+    through a new non-homing `Buffer::restore_left_right_margins`; DECOM uses a new
+    `Buffer::set_decom_without_homing`. RIS drops the save; DECSTR keeps it (a CSI never
+    reaches the handler in VT52 mode). 13 end-to-end tests in `tests/vt52_mode_save.rs` (9
+    failed before), 5 handler and 5 buffer tests; the 175.2 VT52 `?45` test now pins no wrap.
+    `vttest_vt52` and the goldens unchanged; `cargo xtask test` 13831/13831, clippy, fmt,
+    machete, fuzz-replay and `lint-markdown` clean. Not on a benchmarked path. The `?2` row
+    in `ESCAPE_SEQUENCE_COVERAGE.md` has no room in its column; the detail is in the `?45`,
+    `?1045` and VT52 summary rows. Found: 175.C3.
+- **175.C3 — under DECOM, cursor addressing ignores the DECSLRM left margin.**
+  - **Surface:** noticed in 175.C2. `Buffer::set_cursor_pos` (`cursor.rs`) makes the row
+    relative to the scroll region under DECOM but leaves the column absolute, and `set_decom`
+    homes to column 0. xterm's `CursorSet` (`cursor.c`) adds the left margin to the column
+    and clamps to the right margin when origin mode is on (DEC STD 070 defines origin mode
+    against both margins). Pre-existing.
+  - **Impact:** with DECLRMM margins and DECOM, CUP, HVP, CHA, HPA and the DECOM home land
+    outside the margins. Applications that use DECSLRM with origin mode (rare; vttest's
+    DECLRMM screens) are affected.
+  - **Fix and approach:** investigate first with a test (DECSLRM 3..6, DECOM on, CUP 1;1
+    lands on column 2; CUP 1;9 clamps to the right margin); if it reproduces, make the column
+    margin-relative in `set_cursor_pos` under DECOM with DECLRMM on, and check the DECOM home
+    and the cursor-position report (CPR under DECOM reports margin-relative columns in xterm).
+  - **Verification:** those tests; the vttest goldens unchanged (a change is a stop);
+    `bench_cursor_ops` and `bench_parse_cup_writes` gate it (CUP is a hot path).
+  - **Scheduling:** this task, after 175.C2, as its own commit, with its own benchmark gate.
 
 ---
 

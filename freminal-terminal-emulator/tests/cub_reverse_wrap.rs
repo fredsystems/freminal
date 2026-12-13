@@ -243,11 +243,11 @@ fn vt52_cursor_left_from_a_pending_wrap_moves_from_the_last_column() {
     assert_eq!(cursor(&state), (COLS - 2, 0));
 }
 
-/// `?45` set before VT52 entry still applies. xterm clears the reverse-wrap
-/// modes when it enters VT52 and freminal does not yet, so this pins the
-/// current behaviour: the handler's modes decide.
+/// `?45` set before VT52 entry does not apply inside VT52: xterm saves and
+/// clears its mode flags (reverse wrap among them) when DECANM is reset, so
+/// `ESC D` stops at column 0. Leaving VT52 brings the mode back.
 #[test]
-fn vt52_cursor_left_wraps_under_a_reverse_wrap_mode_set_before_entry() {
+fn vt52_cursor_left_ignores_a_reverse_wrap_mode_set_before_entry() {
     let mut state = make_state();
     state.handle_incoming_data(b"\x1b[?45h");
     state.handle_incoming_data(SOFT_WRAPPED);
@@ -255,6 +255,8 @@ fn vt52_cursor_left_wraps_under_a_reverse_wrap_mode_set_before_entry() {
     state.handle_incoming_data(ENTER_VT52);
 
     state.handle_incoming_data(b"\x1bD");
+    assert_eq!(cursor(&state), (0, 1));
 
-    assert_eq!(cursor(&state), (9, 0));
+    state.handle_incoming_data(b"\x1b<\x1b[D");
+    assert_eq!(cursor(&state), (9, 0), "?45 applies again after ESC <");
 }

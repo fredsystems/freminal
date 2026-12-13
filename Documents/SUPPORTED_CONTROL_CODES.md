@@ -2,6 +2,8 @@
 
 Last updated: 2026-12-13 — Task 175: BS, CUB, `?45` and `?1045` rows updated (shared routine, both modes need DECAWM, CUB wraps).
 
+Also 2026-12-13 — Task 175.C2: `?2` row updated (entering VT52 saves and clears DECAWM, `?45`, `?1045`, DECLRMM and DECOM; `ESC <` restores them).
+
 Also 2026-12-12 — Task 168.9: `?1045` row updated (independent of `?45`, never into scrollback).
 
 Also 2026-11-20 — Task 147: statuses re-checked against
@@ -150,7 +152,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | Mode  | Name                                     | Status      | Notes                                                                                                                                                                                     |
 | ----- | ---------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | ?1    | DECCKM — Cursor Keys Mode                | done        | `TerminalModes.cursor_key`; GUI translates arrow keys when set                                                                                                                            |
-| ?2    | DECANM — VT52 Mode                       | done        | Full VT52 parser with 15 commands; `ESC <` returns to ANSI mode (Task 20.8)                                                                                                               |
+| ?2    | DECANM — VT52 Mode                       | done        | Full VT52 parser, 15 commands; `ESC <` returns to ANSI (Task 20.8); VT52 saves, clears and restores ?7, ?45, ?1045, ?69, ?6                                                               |
 | ?3    | DECCOLM — 80/132 Column Mode             | done        | Column switching active when AllowColumnModeSwitch (?40) is enabled                                                                                                                       |
 | ?4    | DECSCLM — Scrolling Mode                 | partial     | Recognised but never settable (no smooth scrolling); DECRQM answers permanently reset                                                                                                     |
 | ?5    | DECSCNM — Reverse Video                  | done        | Per-pane, per-cell foreground/background swap at render time; a toggle repaints immediately                                                                                               |

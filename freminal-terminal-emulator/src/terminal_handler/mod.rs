@@ -106,6 +106,8 @@ mod scroll_ops;
 pub use scroll_ops::PtyResizeSend;
 mod sgr;
 mod shell_integration;
+mod vt52_saved_modes;
+use vt52_saved_modes::Vt52SavedModes;
 mod window_ops;
 
 /// In-progress state for an iTerm2 multipart file transfer.
@@ -204,6 +206,10 @@ pub struct TerminalHandler {
     /// The ANSI-mode charset state, saved on entering VT52 mode and restored
     /// on leaving it (xterm does the same).  `None` outside VT52 mode.
     vt52_saved_charset: Option<CharsetState>,
+    /// The ANSI-mode autowrap, reverse wrap, left/right margin and origin
+    /// modes, saved and cleared on entering VT52 mode and restored on leaving
+    /// it (xterm does the same).  `None` outside VT52 mode.
+    vt52_saved_modes: Option<Vt52SavedModes>,
     /// The handler-owned half of the most recent DECSC (the charset and the
     /// SGR rendition), one slot per screen (indexed by `buffer.kind()`),
     /// mirroring the buffer's own per-screen DECSC slot, which holds the
@@ -459,6 +465,7 @@ impl TerminalHandler {
             configured_cursor_visual_style: CursorVisualStyle::default(),
             charset: CharsetState::default(),
             vt52_saved_charset: None,
+            vt52_saved_modes: None,
             saved_decsc: ScreenScoped::default(),
             write_tx: None,
             dropped_replies: AtomicU64::new(0),
@@ -1867,14 +1874,16 @@ impl TerminalHandler {
                     if self.vt52_mode != Decanm::Vt52 {
                         self.vt52_saved_charset = Some(self.charset);
                         self.charset = CharsetState::default();
+                        self.save_and_clear_modes_for_vt52();
                     }
                     self.vt52_mode = Decanm::Vt52;
                 }
                 Mode::Decanm(Decanm::Ansi) => {
-                    if self.vt52_mode == Decanm::Vt52
-                        && let Some(saved) = self.vt52_saved_charset.take()
-                    {
-                        self.charset = saved;
+                    if self.vt52_mode == Decanm::Vt52 {
+                        if let Some(saved) = self.vt52_saved_charset.take() {
+                            self.charset = saved;
+                        }
+                        self.restore_modes_after_vt52();
                     }
                     self.vt52_mode = Decanm::Ansi;
                 }
@@ -4688,6 +4697,102 @@ mod tests {
         ]);
         assert_eq!(handler.vt52_saved_charset, None);
         assert_eq!(handler.charset, CharsetState::default());
+    }
+
+    /// A handler with every mode VT52 mode clears set, margins at 0-based
+    /// columns 2..=5, a scroll region on rows 1..=2 and the cursor off home.
+    fn handler_with_every_vt52_cleared_mode_set() -> TerminalHandler {
+        let mut handler = TerminalHandler::new(10, 4);
+        handler.process_outputs(&[
+            TerminalOutput::Mode(Mode::ReverseWrapAround(ReverseWrapAround::WrapAround)),
+            TerminalOutput::Mode(Mode::XtRevWrap2(XtRevWrap2::Enabled)),
+            TerminalOutput::Mode(Mode::Declrmm(Declrmm::Enabled)),
+        ]);
+        handler.handle_set_left_right_margins(3, 6);
+        handler.handle_set_scroll_region(2, 3);
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Decom(Decom::OriginMode))]);
+        handler.handle_cursor_pos(Some(4), Some(2));
+        handler
+    }
+
+    #[test]
+    fn entering_vt52_saves_and_clears_the_modes_without_moving_the_cursor() {
+        let mut handler = handler_with_every_vt52_cleared_mode_set();
+        let cursor = handler.buffer().cursor_screen_pos();
+
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Vt52))]);
+
+        assert!(handler.vt52_saved_modes.is_some());
+        assert_eq!(handler.buffer().is_wrap_enabled(), Decawm::NoAutoWrap);
+        assert_eq!(handler.reverse_wrap, ReverseWrapAround::DontWrap);
+        assert_eq!(handler.xt_rev_wrap2, XtRevWrap2::Disabled);
+        assert_eq!(handler.buffer().is_declrmm_enabled(), Declrmm::Disabled);
+        assert_eq!(handler.buffer().left_right_margins(), (0, 9));
+        assert_eq!(handler.buffer().is_decom_enabled(), Decom::NormalCursor);
+        assert_eq!(handler.buffer().cursor_screen_pos(), cursor);
+    }
+
+    #[test]
+    fn leaving_vt52_restores_the_modes_and_margins_without_moving_the_cursor() {
+        let mut handler = handler_with_every_vt52_cleared_mode_set();
+        let cursor = handler.buffer().cursor_screen_pos();
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Vt52))]);
+
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Ansi))]);
+
+        assert!(handler.vt52_saved_modes.is_none());
+        assert_eq!(handler.buffer().is_wrap_enabled(), Decawm::AutoWrap);
+        assert_eq!(handler.reverse_wrap, ReverseWrapAround::WrapAround);
+        assert_eq!(handler.xt_rev_wrap2, XtRevWrap2::Enabled);
+        assert_eq!(handler.buffer().is_declrmm_enabled(), Declrmm::Enabled);
+        assert_eq!(handler.buffer().left_right_margins(), (2, 5));
+        assert_eq!(handler.buffer().scroll_region(), (1, 2));
+        assert_eq!(handler.buffer().is_decom_enabled(), Decom::OriginMode);
+        assert_eq!(handler.buffer().cursor_screen_pos(), cursor);
+    }
+
+    #[test]
+    fn entering_vt52_twice_keeps_the_first_saved_modes() {
+        let mut handler = handler_with_every_vt52_cleared_mode_set();
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Vt52))]);
+        let first = handler.vt52_saved_modes;
+
+        // A second entry must not replace the saved ANSI modes with the
+        // cleared ones.
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Vt52))]);
+        assert_eq!(handler.vt52_saved_modes, first);
+
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Ansi))]);
+        assert_eq!(handler.reverse_wrap, ReverseWrapAround::WrapAround);
+        assert_eq!(handler.buffer().is_declrmm_enabled(), Declrmm::Enabled);
+    }
+
+    #[test]
+    fn leaving_ansi_mode_that_was_never_left_changes_no_modes() {
+        let mut handler = handler_with_every_vt52_cleared_mode_set();
+
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Ansi))]);
+
+        assert!(handler.vt52_saved_modes.is_none());
+        assert_eq!(handler.reverse_wrap, ReverseWrapAround::WrapAround);
+        assert_eq!(handler.buffer().left_right_margins(), (2, 5));
+    }
+
+    #[test]
+    fn ris_in_vt52_discards_the_saved_modes_and_resets_to_defaults() {
+        let mut handler = handler_with_every_vt52_cleared_mode_set();
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Vt52))]);
+
+        handler.process_outputs(&[TerminalOutput::ResetDevice]);
+
+        assert!(handler.vt52_saved_modes.is_none());
+        assert_eq!(handler.vt52_mode(), Decanm::Ansi);
+        assert_eq!(handler.buffer().is_wrap_enabled(), Decawm::AutoWrap);
+        assert_eq!(handler.reverse_wrap, ReverseWrapAround::DontWrap);
+        assert_eq!(handler.xt_rev_wrap2, XtRevWrap2::Disabled);
+        assert_eq!(handler.buffer().is_declrmm_enabled(), Declrmm::Disabled);
+        assert_eq!(handler.buffer().left_right_margins(), (0, 9));
+        assert_eq!(handler.buffer().is_decom_enabled(), Decom::NormalCursor);
     }
 
     #[test]

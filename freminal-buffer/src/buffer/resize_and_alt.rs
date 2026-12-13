@@ -1370,6 +1370,16 @@ impl Buffer {
         self.set_cursor_pos(Some(0), Some(0));
     }
 
+    /// Set DECOM (Origin Mode) **without** homing the cursor.
+    ///
+    /// For callers that take a mode away and later put it back as a pair
+    /// (VT52 entry and exit), where moving the cursor would be wrong. Every
+    /// other caller wants [`Self::set_decom`], whose homing is the DEC
+    /// behaviour of the real `?6` sequence.
+    pub const fn set_decom_without_homing(&mut self, mode: Decom) {
+        self.decom_enabled = mode;
+    }
+
     /// Return whether DECOM (Origin Mode) is currently enabled.
     #[must_use]
     pub const fn is_decom_enabled(&self) -> Decom {
