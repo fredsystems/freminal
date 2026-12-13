@@ -263,12 +263,14 @@ const fn own_process_group(_command: &mut Command) {}
 /// started, or a rustc) running after the timeout, still holding the private
 /// session. The group is killed through the shell's `kill` builtin, which is
 /// on every Unix host and needs no `unsafe` signal call; the pid is passed as a
-/// positional parameter, never spliced into the script.
+/// positional parameter, never spliced into the script. The script uses the
+/// POSIX `kill -s KILL -- -pgid` form: dash (`/bin/sh` on Debian and Ubuntu)
+/// rejects `kill -KILL -- -pgid`, so that form signals nothing there.
 fn kill_process_tree(child: &mut Child) {
     #[cfg(unix)]
     {
         let _ = Command::new("sh")
-            .args(["-c", "kill -KILL -- \"-$1\"", "sh"])
+            .args(["-c", "kill -s KILL -- \"-$1\"", "sh"])
             .arg(child.id().to_string())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
