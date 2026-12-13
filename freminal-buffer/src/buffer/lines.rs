@@ -379,8 +379,12 @@ impl Buffer {
                         self.scroll_region_down_primary();
                     }
                 } else {
-                    // outside region → never scroll
-                    if self.cursor.pos.y > 0 {
+                    // Outside the region RI never scrolls. It moves up one row
+                    // and stops at the top of the screen, which is the top of
+                    // the visible window: `cursor.pos.y` indexes every stored
+                    // row, so testing it against 0 would step the cursor into
+                    // scrollback.
+                    if sy > 0 {
                         self.cursor.pos.y -= 1;
                     }
                 }
