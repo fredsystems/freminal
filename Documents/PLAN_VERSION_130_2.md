@@ -7,8 +7,8 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 **Status:** In progress. Tasks 160–164 were activated and decomposed on 2026-12-10, and
 Task 165 (fuzzing review) was added the same day, and follow-ons 166–169 after it. Tasks 103
 and 141–145, plus Task 97 (moved from v0.14.0) and Task 170 (issue #617), both scheduled on
-2026-12-12, and Task 174 (flood comparison per line), remain enriched stubs for v0.13.2's
-second PR (R10).
+2026-12-12, Task 174 (flood comparison per line) and Task 175 (reverse-wraparound parity), remain
+enriched stubs for v0.13.2's second PR (R10).
 
 New kitty protocols of small and medium size: the misc-protocol extensions, unscroll,
 DECCARA, colour control and the colour stack, kitty shell-integration compatibility, and
@@ -42,6 +42,7 @@ below, under "Activation 1".
 | 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Planned | None                     |
 | 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Planned | None                     |
 | 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Planned | 163                      |
+| 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Planned | 168                      |
 
 ---
 
@@ -318,6 +319,24 @@ cannot show an efficiency change or a real gap.
   metrics, and a fresh look at the 163.6e candidates if the consumer is saturated.
 
 Not part of Activation 1 (R10).
+
+---
+
+## Task 175 — Reverse-wraparound parity with xterm (stub, v0.13.2; second PR)
+
+**Goal.** Reverse-wraparound (modes 45 and 1045) and cursor-back behave as xterm's
+`CursorBack` does. Added on 2026-12-12 (maintainer decision: defer) from 168.9's review;
+both gaps predate this work and have no crash or data-loss path (168.9 already keeps the
+cursor out of scrollback).
+
+- **168.C14:** CUB (`CSI Ps D`) never reverse-wraps; xterm runs it through the same
+  `CursorBack` as backspace, so it wraps when mode 45 or 1045 is set.
+- **168.C15:** mode 45 alone differs from xterm in four ways: xterm needs DECAWM, wraps
+  only into a soft-wrapped row above, only clears a pending wrap, and honours DECLRMM
+  margins. The same gap lets 45 + 1045 with DECAWM off wrap where xterm would not.
+
+Follow xterm's source (describe, don't copy), failing tests first, the escape-sequence
+docs, and vttest goldens. Not part of Activation 1 (R10).
 
 ---
 
