@@ -847,6 +847,23 @@ neither it clamps at the left margin.
   Update the tests that pinned the old mode-45 behaviour (`reverse_wrap_tests.rs:378`,
   `decrpm_integration.rs:167`) with the reason.
 
+**Done (2026-12-13).** `Buffer::cursor_back` (`lines.rs`) replaces `reverse_wrap_up` and
+`backspace_extended_reverse_wrap`; BS calls it with 1. The column is closed-form and the 1045
+cycle through the scroll region is reduced modulo its height, so the row walk is bounded by the
+screen height (a count of `usize::MAX` is instant). `save_cursor` and `cursor_back` share a new
+`is_pending_wrap_at` predicate (`cursor.rs`). Soft wrap is the continuation row's
+`RowJoin::ContinueLogicalLine`.
+
+- **Deviation:** on a failed mode-45 wrap below a DECSTBM region, xterm skips restoring the
+  row and leaves the cursor one row up; freminal keeps it on the last row reached, as the
+  recon above states the rule.
+- **Tests:** 38 new tests in `reverse_wrap_tests.rs`, 15 of which failed on the old behaviour;
+  the old mode-45 test and the two `decrpm_integration.rs` tests now write a soft-wrapped row
+  (xterm's mode 45 wraps only into one).
+- **Found:** 175.C1.
+- **Verification:** `cargo xtask test` 13787/13787 (vttest goldens unchanged); clippy, fmt,
+  machete and fuzz-replay clean. BS is not on a benchmarked path.
+
 #### 175.2 — CUB (and VT52 `ESC D`) through `cursor_back`
 
 - **Scope:** the CUB parser output (`csi_commands/cub.rs`) and VT52 `ESC D` (`ansi.rs`),
@@ -868,6 +885,26 @@ neither it clamps at the left margin.
 #### 175.4 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.CN` entry.
+
+#### Task 175 cleanup entries
+
+- **175.C1 — an autowrap at the bottom of a DECSTBM region does not mark the row as
+  soft-wrapped.**
+  - **Surface:** found in 175.1. When autowrap rotates a partial scroll region
+    (`advance_row_for_wrap`, `at_region_bottom`; `scroll_region_up_for_wrap` and
+    `scroll_slice_up`/`scroll_slice_up_confined` in `scroll.rs`), the exposed bottom row keeps
+    `RowJoin::NewLogicalLine`. Pre-existing.
+  - **Impact:** mode 45 alone does not reverse-wrap into a row that autowrap continued at a
+    region bottom (xterm marks that line wrapped). Other join consumers (reflow, URL and
+    selection grouping) may also treat the line as two; not yet checked.
+  - **Fix and approach:** mark the exposed row as a continuation (`ContinueLogicalLine`,
+    origin `SoftWrap`) on that path, after checking what reflow does with a soft-wrapped row
+    inside a region.
+  - **Verification:** a DECSTBM region, text that autowraps at its bottom row, then mode-45 BS
+    from the continuation row's left margin wraps to the row above's last column; reflow tests
+    for a region-bottom wrap; vttest goldens unchanged; the text-insert benchmarks.
+  - **Scheduling:** Task 177 (reflow and image review follow-ups, same lane, runs after this
+    task merges), because the fix changes the join that reflow consumes.
 
 ---
 

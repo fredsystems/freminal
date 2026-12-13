@@ -121,6 +121,23 @@ impl Buffer {
         .0
     }
 
+    /// Whether a cursor at column `x` is in the pending-wrap position on a row
+    /// whose wrap column is `edge` (see [`Self::wrap_column_for_row`]).
+    ///
+    /// With DECLRMM on, a cursor right of the margin is not pending wrap; it is
+    /// simply outside the margins, so only `x == edge` counts. Otherwise any
+    /// `x` at or past the edge does.
+    pub(in crate::buffer) fn is_pending_wrap_at(&self, x: usize, edge: usize) -> bool {
+        if edge == 0 {
+            return false;
+        }
+        if self.declrmm_enabled == Declrmm::Enabled {
+            x == edge
+        } else {
+            x >= edge
+        }
+    }
+
     /// Pin the saved cursor's cell ahead of a resize, or `None` when there is
     /// nothing to follow: no saved cursor, or one saved below every stored
     /// row (blank screen space no text occupies), which keeps its screen
@@ -439,14 +456,7 @@ impl Buffer {
         let mut cursor = self.cursor.clone();
         cursor.pos = self.cursor_screen_pos();
         let edge = self.wrap_column_for_row(self.cursor.pos.y);
-        let pending = if self.declrmm_enabled == Declrmm::Enabled {
-            // A cursor positioned right of the margin is not pending wrap; it
-            // is simply outside the margins.
-            cursor.pos.x == edge
-        } else {
-            cursor.pos.x >= edge
-        };
-        let wrap = if edge > 0 && pending {
+        let wrap = if self.is_pending_wrap_at(cursor.pos.x, edge) {
             cursor.pos.x = edge - 1;
             SavedWrapState::Pending
         } else {
