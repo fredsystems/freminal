@@ -142,30 +142,45 @@ impl Buffer {
     /// cell held in pending wrap that is no longer in the last column loses
     /// the pending state and its column advances by one, so the next print
     /// lands where it would have wrapped to (Ghostty `Screen.resize`).
+    ///
+    /// A cell whose row was dropped as blank padding keeps its screen position,
+    /// clamped into the new height, and the same wrap rule applies against the
+    /// last column of the row it is clamped onto: a pending wrap survives only
+    /// if the cell is still at that edge, so a simultaneous width increase
+    /// cannot leave a pending wrap away from it.
     pub(in crate::buffer) fn settle_saved_cursor(&mut self, pin: Option<SavedCursorPin>) {
         let Some(pin) = pin else {
             return;
         };
-        let screen_y = match pin {
-            SavedCursorPin::Cell { row, .. } => row
+        // Where the slot lands on the screen: its row and its column before
+        // the wrap rule below. `None` sends it to the top-left.
+        let placed = match pin {
+            SavedCursorPin::Cell { row, x } => row
                 .rows_after(self.rows.base())
                 .and_then(|index| index.checked_sub(self.visible_window_start(0)))
-                .filter(|&y| y < self.height),
-            SavedCursorPin::Dropped | SavedCursorPin::Lost => None,
+                .filter(|&y| y < self.height)
+                .map(|y| (y, x)),
+            // The row is below every stored row, so the slot keeps its screen
+            // position, clamped into the new height. DECRC would clamp it
+            // anyway; clamping now keeps the slot a valid screen row for
+            // anything that reads it before then.
+            SavedCursorPin::Dropped => self.saved_cursor.as_ref().map(|saved| {
+                (
+                    saved.cursor.pos.y.min(self.height.saturating_sub(1)),
+                    saved.cursor.pos.x,
+                )
+            }),
+            SavedCursorPin::Lost => None,
         };
         let last_screen_column = self.width.saturating_sub(1);
-        let last_column = screen_y.map_or(last_screen_column, |y| {
+        let last_column = placed.map_or(last_screen_column, |(y, _)| {
             self.wrap_column_for_row(self.visible_window_start(0) + y)
                 .saturating_sub(1)
         });
         let Some(saved) = self.saved_cursor.as_mut() else {
             return;
         };
-        if matches!(pin, SavedCursorPin::Dropped) {
-            // DECRC would clamp this anyway; clamping now keeps the slot a
-            // valid screen row for anything that reads it before then.
-            saved.cursor.pos.y = saved.cursor.pos.y.min(self.height.saturating_sub(1));
-        } else if let (SavedCursorPin::Cell { x, .. }, Some(y)) = (pin, screen_y) {
+        if let Some((y, x)) = placed {
             saved.cursor.pos.y = y;
             // A pending wrap survives only while its cell is exactly at the
             // edge; a cell that settled left or right of it becomes the next
