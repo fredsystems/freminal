@@ -2843,6 +2843,23 @@ The `+` button and the overflow button sit outside the strip, so they can always
 Drag-reorder works only within the shown run. A tab that is not shown is first chosen from the
 dropdown, which makes it shown, and is then dragged.
 
+### Dragging a tab
+
+The drag behaves like a browser's:
+
+- The picked-up tab floats with the pointer, held inside the strip, and the slot it left
+  stays empty.
+- When the floating tab's centre crosses the midpoint between two slots, the neighbour
+  slides into the gap. The floating tab's position decides this, not the raw pointer, so a
+  tab never moves while the pointer is still over it.
+- A release anywhere drops the tab into the gap with one reorder. Escape cancels.
+- The run and the slot geometry are frozen at pickup. A strip that changes under the drag
+  (a tab added or closed, a resize) cancels it.
+
+While a tab is being dragged, the drag counts as an overlay (`ui_overlay_open`). Every frame
+then presents in full and the terminal under the pointer takes no input. The terminal pane
+leaves the cursor to the overlay, so the grabbing hand holds over the terminal too.
+
 ### Truncation and the tooltip
 
 OSC titles and custom names are cut the same way: at the end, with an ellipsis, within the room

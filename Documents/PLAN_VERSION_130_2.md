@@ -662,6 +662,25 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `97.CN
 - **Tests:** pure functions for the gap position and the slot offsets, given the pointer x and
   the slot rects; `ctx.run_ui` tests for start, cross, release and cancel. The existing
   reorder tests stay green.
+- **Done (2026-12-13).**
+  - The pure model lives in `tab_drag.rs`: `Slots`, `floating_left`, `gap_slot` and
+    `slot_of`. `TabDrag` freezes the run and the slot geometry at pickup.
+  - The floating tab's centre decides the gap, which moves at the midpoint between two slot
+    centres. 97.C1's pointer-versus-centre rule is superseded, and `preview_tab_order` and
+    `last_tab_rects` are gone.
+  - Neighbours slide into place with `animate_value_with_time` (0.1 s), snapped at pickup.
+  - A release anywhere drops the tab into the gap: one `Reorder` with whole-list indices.
+    Escape cancels. A stale drag cancels when the button is no longer held or the strip
+    changed.
+  - Damage: `TabBarDragState::Dragging` is ORed into `ui_overlay_open`. That forces `Full`
+    and suppresses terminal input during the drag. It also takes part in `PopupPresence`
+    (`OpenPopup::TabBarDrag`), so the frame after the drag is presented.
+  - Cursor: `Grabbing` through `HoverAffordance::draggable()`. The terminal pane's cursor
+    write now abstains while `ui_overlay_open`, in `terminal/widget.rs`, a one-condition
+    scope extension that was accepted. The pane suppresses its input then, so its own icon
+    would be untruthful.
+  - Tests: 15 pure, 14 `ctx.run_ui`, and damage tests. The five `preview_order_*` tests were
+    removed together with the function. Suite: 13854 passed; `check-windows` clean.
 
 #### 97.7 — Dropdown entries truncate too early (maintainer feedback, 2026-12-13)
 

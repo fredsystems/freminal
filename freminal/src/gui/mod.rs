@@ -80,6 +80,7 @@ mod rendering;
 mod run;
 mod session;
 mod settings_dispatch;
+mod tab_drag;
 mod tab_spawning;
 mod tab_strip_layout;
 #[cfg(test)]
@@ -121,12 +122,13 @@ enum TabBarAction {
 }
 
 /// What the tab bar did this frame: the action the user took, whether a
-/// popup the bar opened is expanded, and whether one of its tooltips may be
-/// showing.
+/// popup the bar opened is expanded, whether one of its tooltips may be
+/// showing, and whether a tab is being dragged.
 ///
-/// Returned by `show_tab_bar()`. The popup and tooltip states are for the
-/// chrome damage and overlay logic: the popup is treated like a menu-bar dropdown, and the
-/// tooltip like the pane URL tooltip.
+/// Returned by `show_tab_bar()`. The popup, tooltip and drag states are for the
+/// chrome damage and overlay logic: the popup is treated like a menu-bar
+/// dropdown, the tooltip like the pane URL tooltip, and the drag like a modal
+/// overlay.
 struct TabBarOutput {
     /// What the user did, if anything.
     action: TabBarAction,
@@ -134,6 +136,8 @@ struct TabBarOutput {
     popup: chrome_damage::TabBarPopup,
     /// Whether the pointer is over a tab-bar widget that carries a tooltip.
     tooltip: chrome_damage::TabBarTooltip,
+    /// Whether a tab is being dragged along the bar.
+    drag: chrome_damage::TabBarDragState,
 }
 
 /// Tracks an in-progress mouse drag on a pane split border.

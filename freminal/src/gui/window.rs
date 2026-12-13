@@ -413,28 +413,15 @@ pub(super) struct PerWindowState {
     /// commit.  Cleared when rename ends.
     pub(super) rename_buffer: String,
 
-    /// Index of the tab currently being dragged, if any.
+    /// The tab currently being dragged along the tab bar, if any.
     ///
-    /// Set when a mouse drag starts on a tab label, cleared when the drag
-    /// ends (at which point a `TabBarAction::Reorder` is emitted if the
-    /// pointer was released over a different tab).
-    pub(super) dragging_tab: Option<usize>,
-
-    /// The rect of each tab drawn in the tab strip, paired with that tab's
-    /// index in the whole tab list, in strip order. Used to compute the drop
-    /// slot during a drag. Tabs left out of the strip have no entry, so a
-    /// slot in the strip maps to the right tab through the index.
-    ///
-    /// Captured at the end of each frame's `show_tab_bar`, but **frozen**
-    /// for the duration of a drag: once `dragging_tab` is set, rects are
-    /// NOT refreshed until the drag ends. Freezing is essential because
-    /// the rendered (preview) rects shift as the ghost moves between
-    /// slots — if we used those shifted rects to decide the next frame's
-    /// slot, differently-sized tabs would oscillate between orderings
-    /// (pointer crosses center → swap → new rect moves under pointer →
-    /// swap back). Freezing rects to the natural pre-drag layout gives
-    /// stable decision boundaries for the entire drag.
-    pub(super) last_tab_rects: Vec<(usize, egui::Rect)>,
+    /// Set when a mouse drag starts on a tab label, with the strip's run and
+    /// slot geometry frozen at that moment so the slots do not move under the
+    /// pointer. Cleared when the drag ends: a release drops the tab into the
+    /// gap (one `TabBarAction::Reorder` when the gap is not where the tab
+    /// started), and Escape or a strip that no longer matches the frozen one
+    /// cancels it.
+    pub(super) dragging_tab: Option<super::tab_drag::TabDrag>,
 
     /// Index of the first tab the tab strip showed on the last frame that was
     /// not mid-drag.
@@ -442,7 +429,8 @@ pub(super) struct PerWindowState {
     /// When the tabs overflow, the strip shows a run of them. The layout takes
     /// this as the run's previous start and keeps it while the run still
     /// holds the active tab, so choosing another shown tab does not move the
-    /// strip under the pointer. Frozen during a drag, like `last_tab_rects`.
+    /// strip under the pointer. Frozen during a drag, like the run the drag
+    /// began with.
     pub(super) tab_strip_start: usize,
 
     /// `KeyAction`s triggered from menu items (Edit, Help, etc.) that must

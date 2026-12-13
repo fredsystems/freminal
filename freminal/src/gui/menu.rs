@@ -10,12 +10,15 @@ use std::borrow::Cow;
 
 use tracing::debug;
 
+use conv2::ConvUtil;
+
 use super::chrome_damage::{
-    PasswordIndicator, RecordingDot, TabActivity, TabBarPopup, TabBarSample, TabBarTooltip,
-    TabBellDot,
+    PasswordIndicator, RecordingDot, TabActivity, TabBarDragState, TabBarPopup, TabBarSample,
+    TabBarTooltip, TabBellDot,
 };
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
+use super::tab_drag::{Slots, TAB_SLIDE_SECONDS, TabDrag, floating_left, gap_slot, slot_of};
 use super::tab_strip_layout::{
     OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStripLayout, layout_tab_strip,
 };
@@ -36,13 +39,13 @@ struct TabStripPlan {
     tab_width: f32,
 }
 
-/// Whether the drag of a tab ended this frame.
+/// Whether a tab was picked up this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TabDragEnd {
-    /// The pointer was released over the tab: the caller resolves the drop.
-    Ended,
-    /// No drag ended on the tab this frame.
-    Continuing,
+enum TabPickup {
+    /// A drag of the tab started this frame.
+    PickedUp,
+    /// No drag started on the tab this frame.
+    Idle,
 }
 
 /// What the user did to one tab this frame.
@@ -53,8 +56,8 @@ struct TabInteraction {
     popup: TabBarPopup,
     /// Whether the pointer is over the tab's label, which carries a tooltip.
     tooltip: TabBarTooltip,
-    /// Whether a drag of the tab ended.
-    drag: TabDragEnd,
+    /// Whether a drag of the tab started.
+    pickup: TabPickup,
 }
 
 impl TabInteraction {
@@ -64,7 +67,47 @@ impl TabInteraction {
             action: TabBarAction::None,
             popup: TabBarPopup::Closed,
             tooltip: TabBarTooltip::Idle,
-            drag: TabDragEnd::Continuing,
+            pickup: TabPickup::Idle,
+        }
+    }
+}
+
+/// What drawing the tabs of the strip came to this frame.
+struct StripOutcome {
+    /// The action one of the tabs asks for, if any.
+    action: TabBarAction,
+    /// Whether a tab's right-click menu is open.
+    popup: TabBarPopup,
+    /// Whether the pointer is over a tab's label.
+    tooltip: TabBarTooltip,
+    /// The tab picked up this frame, with the rect it was drawn in.
+    pickup: Option<(usize, egui::Rect)>,
+    /// While a tab is dragged, the slot of the run the gap is in this frame:
+    /// where the tab would be dropped.
+    gap: Option<usize>,
+}
+
+impl StripOutcome {
+    /// Nothing happened.
+    const fn idle() -> Self {
+        Self {
+            action: TabBarAction::None,
+            popup: TabBarPopup::Closed,
+            tooltip: TabBarTooltip::Idle,
+            pickup: None,
+            gap: None,
+        }
+    }
+
+    /// Fold in what the user did to one tab; the tab's rect is `rect`.
+    fn absorb(&mut self, index: usize, rect: egui::Rect, interaction: TabInteraction) {
+        self.popup = self.popup.either(interaction.popup);
+        self.tooltip = self.tooltip.either(interaction.tooltip);
+        if !matches!(interaction.action, TabBarAction::None) {
+            self.action = interaction.action;
+        }
+        if interaction.pickup == TabPickup::PickedUp {
+            self.pickup = Some((index, rect));
         }
     }
 }
@@ -82,14 +125,14 @@ struct TabFacts {
     echo: EchoState,
 }
 
-/// The tab bar's editing and dragging state, which a tab reads and writes.
+/// The tab bar's editing and dragging state, which a tab reads.
 struct TabEditState<'a> {
     /// The tab being renamed, if any.
     renaming: Option<TabId>,
     /// The text of the rename editor.
     rename_buffer: &'a mut String,
-    /// The tab being dragged, if any.
-    dragging_tab: &'a mut Option<usize>,
+    /// The tab drawn as the one being dragged, if any: the floating tab.
+    dragged: Option<usize>,
 }
 
 /// What a tab's title and width are drawn from; the same for every tab of the
@@ -102,6 +145,11 @@ struct TabLabelStyle<'a> {
     /// The outer width of the tab, in points.
     width: f32,
 }
+
+/// How far the strip's tab width may differ from the width a drag was frozen
+/// at before the drag is cancelled, in points. The width is recomputed every
+/// frame from the same inputs, so only a change of the strip exceeds it.
+const SAME_WIDTH_TOLERANCE: f32 = 0.5;
 
 /// The zoom entries of the "Window" menu, in menu order. Each one is the
 /// zoom `KeyAction` the zoom keys dispatch, so the menu adds no zoom code
@@ -706,10 +754,21 @@ impl super::FreminalGui {
     /// Escape cancels, and loss of focus also cancels (matches most
     /// file-manager rename UX).
     ///
+    /// Dragging a tab works like a browser's. The picked-up tab floats and
+    /// follows the pointer horizontally, held inside the strip, and its slot
+    /// is an empty gap. A neighbour slides into the gap when the floating
+    /// tab's centre crosses the midpoint between the two slots, so the gap is
+    /// always under the floating tab (see [`super::tab_drag`]). Releasing the
+    /// primary button drops the tab into the gap, wherever the pointer is,
+    /// with one [`TabBarAction::Reorder`] unless the gap is where the tab
+    /// started; Escape cancels the drag and the tab returns to its slot.
+    /// Nothing is reordered while the drag goes on.
+    ///
     /// Returns what the user did (if anything), whether a popup the bar
     /// opened (a tab's right-click menu or the overflow menu) is expanded this
-    /// frame, and whether the pointer is over a widget that carries a tooltip
-    /// (a tab's label or the overflow button).
+    /// frame, whether the pointer is over a widget that carries a tooltip (a
+    /// tab's label or the overflow button), and whether a tab is being
+    /// dragged.
     pub(super) fn show_tab_bar(&self, win: &mut PerWindowState, ui: &mut egui::Ui) -> TabBarOutput {
         // Which tabs are drawn, and how wide. When tabs overflow, the room of
         // the overflow button is taken out of the strip.
@@ -721,96 +780,33 @@ impl super::FreminalGui {
             win.tab_strip_start,
         );
         let visible = plan.layout.visible();
-        Self::cancel_stale_drag(ui, win, &visible);
+        Self::cancel_stale_drag(ui, win, &visible, plan.tab_width);
 
-        // Compute the render order for this frame. When a tab is being
-        // dragged, the source tab "floats" to the slot nearest the current
-        // pointer position so the user sees a live preview of the reorder.
-        // When no drag is active, render in natural order.
-        //
-        // The preview uses last frame's tab rects (stable between frames
-        // unless the window resizes) because rects for the current frame
-        // aren't known until AFTER rendering. One frame of lag at the start
-        // of a drag is imperceptible.
-        let pointer_x = ui.input(|i| i.pointer.latest_pos()).map(|pos| pos.x);
-        let preview_order = Self::preview_tab_order(
-            count,
-            &visible,
-            win.dragging_tab,
-            &win.last_tab_rects,
-            pointer_x,
-        );
-
-        // Render position of the dragged tab (index into `preview_order`),
-        // used on `drag_stopped` to decide whether the reorder was a no-op.
-        // Captured before rendering because `show_single_tab` clears
-        // `dragging_tab` on `drag_stopped`.
-        let drag_source: Option<usize> = win.dragging_tab;
-        let source_render_pos =
-            drag_source.and_then(|from| preview_order.iter().position(|&i| i == from));
+        // Whether the frame starts mid-drag, after the drag was cancelled if
+        // it could not go on. The run the drag began with is frozen, so a
+        // frame mid-drag leaves the sticky run start alone.
+        let mid_drag = win.dragging_tab.is_some();
+        let mut dragging = win.dragging_tab.take();
+        let released = ui.input(|i| i.pointer.primary_released());
 
         let output = ui
             .horizontal(|ui| {
                 let row_id = ui.scope_id();
-                let active = win.tabs.active_index();
-                let renaming = win.renaming_tab;
-                let mut action = TabBarAction::None;
-                let mut popup = TabBarPopup::Closed;
-                let mut tooltip = TabBarTooltip::Idle;
-                let mut current_rects: Vec<(usize, egui::Rect)> = Vec::with_capacity(visible.len());
-                let mut drag_end = TabDragEnd::Continuing;
-                let style = TabLabelStyle {
-                    policy: self.config.tab_title.policy,
-                    separator: &self.config.tab_title.separator,
-                    width: plan.tab_width,
+                let strip = match dragging.as_mut() {
+                    Some(drag) => self.show_dragged_strip(ui, win, row_id, &plan, drag),
+                    None => self.show_natural_strip(ui, win, row_id, &plan, &visible),
                 };
-
-                // Render the visible tabs in the preview order. The source tab
-                // (while being dragged) renders at its preview slot, dimmed; all
-                // other tabs appear at their shifted positions so the user sees
-                // where the drop will land. Tabs outside the visible run keep
-                // their places and are not drawn.
-                let shown = preview_order.get(visible.clone()).unwrap_or_default();
-                for (run_pos, &orig_idx) in shown.iter().enumerate() {
-                    if run_pos > 0 {
-                        Self::tab_separator(ui);
-                    }
-
-                    let Some(tab) = win.tabs.iter().nth(orig_idx) else {
-                        continue;
-                    };
-
-                    let facts = self.tab_facts(tab, orig_idx, active, count);
-                    let mut edit = TabEditState {
-                        renaming,
-                        rename_buffer: &mut win.rename_buffer,
-                        dragging_tab: &mut win.dragging_tab,
-                    };
-
-                    // Each tab draws under an id of its own, so that its
-                    // widgets (and a menu open on it) keep their identity
-                    // whatever is drawn before it: the probes that size the
-                    // buttons, the tabs the strip leaves out, an overflow
-                    // button that appears.
-                    let tab_scope = egui::UiBuilder::new().scope_id(row_id.with(("tab", tab.id)));
-                    let (interaction, tab_rect) = ui
-                        .scope_builder(tab_scope, |ui| {
-                            Self::show_single_tab(ui, tab, facts, &mut edit, &style)
-                        })
-                        .inner;
-                    current_rects.push((orig_idx, tab_rect));
-                    popup = popup.either(interaction.popup);
-                    tooltip = tooltip.either(interaction.tooltip);
-                    if interaction.drag == TabDragEnd::Ended {
-                        drag_end = TabDragEnd::Ended;
-                    }
-                    if !matches!(interaction.action, TabBarAction::None) {
-                        action = interaction.action;
-                    }
-                }
+                let StripOutcome {
+                    mut action,
+                    mut popup,
+                    mut tooltip,
+                    pickup,
+                    gap,
+                } = strip;
 
                 // The overflow button (when tabs overflow) and the "+" button,
-                // under an id of their own for the same reason.
+                // under an id of their own for the same reason each tab has
+                // one.
                 let end_scope = egui::UiBuilder::new().scope_id(row_id.with("tab_strip_end"));
                 let end = ui
                     .scope_builder(end_scope, |ui| {
@@ -823,54 +819,280 @@ impl super::FreminalGui {
                     action = end.action;
                 }
 
-                // On drag release: dispatch Reorder if the preview position
-                // differs from the source tab's original position. The source
-                // `from` was captured at top-of-frame (before `show_single_tab`
-                // cleared `dragging_tab`); `to` is the preview position we
-                // rendered the source at this frame. Both are indices into the
-                // whole tab list, not into the visible run.
-                if drag_end == TabDragEnd::Ended
-                    && let Some(from) = drag_source
-                    && let Some(to) = source_render_pos
-                    && from != to
-                {
-                    action = TabBarAction::Reorder { from, to };
-                }
-
-                // Stash rects for next frame's preview computation — but ONLY
-                // when this frame rendered in natural order (no drag was active
-                // at the start of the frame). During a drag, `last_tab_rects`
-                // must stay frozen at the natural pre-drag layout so
-                // slot-decision boundaries don't move under the pointer.
-                // Refreshing mid-drag causes oscillation with differently-sized
-                // tabs: the ghost shifts a rect under the pointer, which flips
-                // the decision, which shifts the rect back.
-                //
-                // We key off `drag_source` (captured at top-of-frame) rather
-                // than `win.dragging_tab` (which may have been set mid-render
-                // by `show_single_tab` on the drag-start frame). This ensures
-                // the drag-start frame's natural-order rects are captured for
-                // the drag to use.
-                if drag_source.is_none() {
-                    win.last_tab_rects = current_rects;
+                // Resolve the drag. A release drops the tab into the gap, in
+                // one reorder with indices into the whole tab list, and does
+                // so whether or not the pointer is over the strip.
+                match dragging.take() {
+                    Some(drag) if released => {
+                        // The frame that drops the tab still drew the drag
+                        // (the drop is only known at its end), so the frame
+                        // that draws the tabs in their places must follow,
+                        // whether or not the drop reorders anything.
+                        ui.ctx().request_repaint();
+                        if let Some(gap) = gap
+                            && gap != drag.start_slot()
+                        {
+                            action = TabBarAction::Reorder {
+                                from: drag.from,
+                                to: drag.run.start + gap,
+                            };
+                        }
+                    }
+                    Some(drag) => win.dragging_tab = Some(drag),
+                    None => {
+                        if let Some((from, rect)) = pickup {
+                            win.dragging_tab = Some(Self::begin_drag(
+                                ui, &win.tabs, row_id, &plan, &visible, from, rect,
+                            ));
+                        }
+                    }
                 }
 
                 TabBarOutput {
                     action,
                     popup,
                     tooltip,
+                    drag: if win.dragging_tab.is_some() {
+                        TabBarDragState::Dragging
+                    } else {
+                        TabBarDragState::Idle
+                    },
                 }
             })
             .inner;
 
         // Remember where the run of shown tabs began, so that the next frame
-        // keeps it there while it still holds the active tab. Frozen during a
-        // drag, like the rects the drag decides slots from: the run the drag
-        // began with is the run the drop is resolved against.
-        if drag_source.is_none() {
+        // keeps it there while it still holds the active tab.
+        if !mid_drag {
             win.tab_strip_start = visible.start;
         }
         output
+    }
+
+    /// The text and sizing every tab of the frame is drawn with.
+    fn tab_label_style(&self, plan: &TabStripPlan) -> TabLabelStyle<'_> {
+        TabLabelStyle {
+            policy: self.config.tab_title.policy,
+            separator: &self.config.tab_title.separator,
+            width: plan.tab_width,
+        }
+    }
+
+    /// Draw the shown tabs side by side in the horizontal layout of `ui`, a
+    /// divider between each two.
+    fn show_natural_strip(
+        &self,
+        ui: &mut egui::Ui,
+        win: &mut PerWindowState,
+        row_id: egui::Id,
+        plan: &TabStripPlan,
+        visible: &std::ops::Range<usize>,
+    ) -> StripOutcome {
+        let count = win.tabs.tab_count();
+        let active = win.tabs.active_index();
+        let renaming = win.renaming_tab;
+        let style = self.tab_label_style(plan);
+        let mut outcome = StripOutcome::idle();
+
+        for (run_pos, index) in visible.clone().enumerate() {
+            if run_pos > 0 {
+                Self::tab_separator(ui);
+            }
+            let Some(tab) = win.tabs.iter().nth(index) else {
+                continue;
+            };
+            let facts = self.tab_facts(tab, index, active, count);
+            let mut edit = TabEditState {
+                renaming,
+                rename_buffer: &mut win.rename_buffer,
+                dragged: None,
+            };
+            let (interaction, rect) =
+                Self::show_strip_tab(ui, row_id, tab, facts, &mut edit, &style, None);
+            outcome.absorb(index, rect, interaction);
+        }
+        outcome
+    }
+
+    /// Draw the shown tabs while one of them is dragged, at absolute slots.
+    ///
+    /// The strip's whole rect is allocated once, so that what follows it lays
+    /// out exactly as it does when no tab is dragged. Each tab but the dragged
+    /// one sits in its slot, sliding to it over [`TAB_SLIDE_SECONDS`]; the
+    /// slot the dragged tab left is empty or holds the neighbour that moved
+    /// into it. The dragged tab is drawn last, so it is above the others, at
+    /// the pointer, held inside the strip.
+    ///
+    /// Every tab keeps the scope id it has outside a drag, so the label egui
+    /// is dragging keeps its widget id and the drag goes on.
+    fn show_dragged_strip(
+        &self,
+        ui: &mut egui::Ui,
+        win: &mut PerWindowState,
+        row_id: egui::Id,
+        plan: &TabStripPlan,
+        drag: &mut TabDrag,
+    ) -> StripOutcome {
+        let count = win.tabs.tab_count();
+        let active = win.tabs.active_index();
+        let renaming = win.renaming_tab;
+        let style = self.tab_label_style(plan);
+        let run_len = drag.run.len();
+
+        let (_, strip) =
+            ui.allocate_space(egui::vec2(drag.slots.strip_width(run_len), drag.height));
+        let slots = Slots {
+            left: strip.left(),
+            ..drag.slots
+        };
+        if let Some(pos) = ui.input(|i| i.pointer.latest_pos()) {
+            drag.pointer_x = pos.x;
+        }
+        let floating = floating_left(
+            drag.pointer_x,
+            drag.grab_offset,
+            slots.left,
+            strip.right(),
+            slots.width,
+        );
+        let gap = gap_slot(floating + slots.width / 2.0, slots, run_len);
+        let from_pos = drag.start_slot();
+        let size = egui::vec2(slots.width, drag.height);
+
+        Self::draw_strip_dividers(ui, strip, slots, run_len);
+
+        // Where each tab goes, the dragged one last so that it is drawn above
+        // the others.
+        let mut placements: Vec<(usize, f32)> = Vec::with_capacity(run_len);
+        for (run_pos, index) in drag.run.clone().enumerate() {
+            if index == drag.from {
+                continue;
+            }
+            let Some(tab) = win.tabs.iter().nth(index) else {
+                continue;
+            };
+            let target = slots.slot_left(slot_of(run_pos, from_pos, gap));
+            let slide = row_id.with(("tab_slide", tab.id));
+            let left = ui
+                .ctx()
+                .animate_value_with_time(slide, target, TAB_SLIDE_SECONDS);
+            placements.push((index, left));
+        }
+        placements.push((drag.from, floating));
+
+        let mut outcome = StripOutcome::idle();
+        outcome.gap = Some(gap);
+        for (index, left) in placements {
+            let Some(tab) = win.tabs.iter().nth(index) else {
+                continue;
+            };
+            let facts = self.tab_facts(tab, index, active, count);
+            let mut edit = TabEditState {
+                renaming,
+                rename_buffer: &mut win.rename_buffer,
+                dragged: (index == drag.from).then_some(index),
+            };
+            let place = egui::Rect::from_min_size(egui::pos2(left, strip.top()), size);
+            let (interaction, rect) =
+                Self::show_strip_tab(ui, row_id, tab, facts, &mut edit, &style, Some(place));
+            outcome.absorb(index, rect, interaction);
+        }
+        outcome
+    }
+
+    /// Draw one tab under an id of its own, so that its widgets (and a menu
+    /// open on it) keep their identity whatever is drawn before it: the probes
+    /// that size the buttons, the tabs the strip leaves out, an overflow
+    /// button that appears, or the tab moving between the horizontal layout
+    /// and a slot of a drag. With `place`, the tab is laid out in that rect.
+    fn show_strip_tab(
+        ui: &mut egui::Ui,
+        row_id: egui::Id,
+        tab: &Tab,
+        facts: TabFacts,
+        edit: &mut TabEditState<'_>,
+        style: &TabLabelStyle<'_>,
+        place: Option<egui::Rect>,
+    ) -> (TabInteraction, egui::Rect) {
+        let scope = egui::UiBuilder::new().scope_id(row_id.with(("tab", tab.id)));
+        match place {
+            // A tab at a place of its own takes no room in the layout: the
+            // strip was allocated whole.
+            Some(rect) => {
+                let mut tab_ui = ui.new_child(scope.max_rect(rect));
+                Self::show_single_tab(&mut tab_ui, tab, facts, edit, style)
+            }
+            None => {
+                ui.scope_builder(scope, |ui| {
+                    Self::show_single_tab(ui, tab, facts, edit, style)
+                })
+                .inner
+            }
+        }
+    }
+
+    /// Draw the dividers between the slots of a dragged strip, where the
+    /// horizontal layout draws them: in the middle of the gap between two
+    /// tabs.
+    fn draw_strip_dividers(ui: &egui::Ui, strip: egui::Rect, slots: Slots, run_len: usize) {
+        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+        let half_height = ui.spacing().interact_size.y / 2.0;
+        let half_gap = (slots.pitch - slots.width) / 2.0;
+        for slot in 1..run_len {
+            let x = slots.slot_left(slot) - half_gap;
+            ui.painter().vline(
+                x,
+                (strip.center().y - half_height)..=(strip.center().y + half_height),
+                stroke,
+            );
+        }
+    }
+
+    /// Start a drag of tab `from`, drawn in `rect` in the horizontal layout.
+    ///
+    /// The slots are frozen as they are now. The slide positions are reset to
+    /// them, so that no slide left over from an earlier drag, or from a strip
+    /// of another width, plays when this drag starts: a tab is where it is.
+    fn begin_drag(
+        ui: &egui::Ui,
+        tabs: &TabManager,
+        row_id: egui::Id,
+        plan: &TabStripPlan,
+        visible: &std::ops::Range<usize>,
+        from: usize,
+        rect: egui::Rect,
+    ) -> TabDrag {
+        let pitch = plan.tab_width + Self::tab_strip_gap(ui);
+        let run_pos = from.saturating_sub(visible.start);
+        let slots = Slots {
+            left: (-pitch).mul_add(run_pos.approx_as::<f32>().unwrap_or(f32::MAX), rect.left()),
+            width: plan.tab_width,
+            pitch,
+        };
+        for (slot, tab) in tabs
+            .iter()
+            .skip(visible.start)
+            .take(visible.len())
+            .enumerate()
+        {
+            ui.ctx().animate_value_with_time(
+                row_id.with(("tab_slide", tab.id)),
+                slots.slot_left(slot),
+                0.0,
+            );
+        }
+        // The press, not the pointer now: the pointer has already travelled
+        // the distance egui waits for before it calls a press a drag.
+        let pointer = ui.input(|i| (i.pointer.press_origin(), i.pointer.latest_pos()));
+        let press_x = pointer.0.map_or_else(|| rect.center().x, |pos| pos.x);
+        TabDrag {
+            from,
+            grab_offset: press_x - rect.left(),
+            run: visible.clone(),
+            slots,
+            height: rect.height(),
+            pointer_x: pointer.1.map_or(press_x, |pos| pos.x),
+        }
     }
 
     /// The state tab `index` of `count` is drawn in, `active` being the
@@ -890,25 +1112,31 @@ impl super::FreminalGui {
         }
     }
 
-    /// End a drag that cannot continue: Escape was pressed, the dragged tab is
-    /// not among the shown tabs (the strip changed under the drag), or the
-    /// primary button is no longer held. A drag whose release was missed (the
-    /// button was let go outside the window) would otherwise leave a tab
-    /// floating after the pointer.
+    /// End a drag that cannot continue: Escape was pressed, the strip no longer
+    /// shows the run the drag began with at the width it began with (a tab
+    /// was added or closed, the window was resized), or the primary button is
+    /// no longer held. A drag whose release was missed (the button was let go
+    /// outside the window) would otherwise leave a tab floating after the
+    /// pointer.
     ///
     /// The frame in which the button is released still counts as held: that
-    /// frame resolves the drop.
+    /// frame resolves the drop. A cancelled drag reorders nothing: the next
+    /// frame draws the tabs in their own slots.
     fn cancel_stale_drag(
         ui: &egui::Ui,
         win: &mut PerWindowState,
         visible: &std::ops::Range<usize>,
+        tab_width: f32,
     ) {
-        let Some(dragged) = win.dragging_tab else {
+        let Some(drag) = &win.dragging_tab else {
             return;
         };
         let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let held = ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released());
-        if escaped || !held || !visible.contains(&dragged) {
+        let same_strip = drag.run == *visible
+            && (drag.slots.width - tab_width).abs() <= SAME_WIDTH_TOLERANCE
+            && visible.contains(&drag.from);
+        if escaped || !held || !same_strip {
             win.dragging_tab = None;
         }
     }
@@ -997,6 +1225,7 @@ impl super::FreminalGui {
             action: TabBarAction::None,
             popup: TabBarPopup::Closed,
             tooltip: TabBarTooltip::Idle,
+            drag: TabBarDragState::Idle,
         };
 
         Self::tab_separator(ui);
@@ -1048,6 +1277,7 @@ impl super::FreminalGui {
             action,
             popup,
             tooltip,
+            drag: TabBarDragState::Idle,
         }
     }
 
@@ -1254,62 +1484,6 @@ impl super::FreminalGui {
         TabStripPlan { layout, tab_width }
     }
 
-    /// The order the tabs are drawn in while one is being dragged.
-    ///
-    /// Without a drag (or without a pointer, or with rects that say nothing
-    /// about the visible run) it is the natural order. Otherwise the dragged
-    /// tab moves to the slot of the visible run its pointer is over, decided
-    /// by the other tabs alone: its slot is the number of other shown tabs
-    /// whose centre lies left of the pointer. The tab therefore stays where
-    /// it is while the pointer is over it, and moves one slot only once the
-    /// pointer crosses a neighbour's centre. Tabs outside the visible run,
-    /// and the dragged tab when it is one of them, keep their places. `rects`
-    /// pairs each tab's index with the rect it was drawn in, in strip order.
-    ///
-    /// Positions in the result are indices into the whole tab list, which is
-    /// what `TabBarAction::Reorder` carries.
-    fn preview_tab_order(
-        count: usize,
-        visible: &std::ops::Range<usize>,
-        dragged: Option<usize>,
-        rects: &[(usize, egui::Rect)],
-        pointer_x: Option<f32>,
-    ) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..count).collect();
-        let (Some(from), Some(pointer_x)) = (dragged, pointer_x) else {
-            return order;
-        };
-        // The dragged tab's own rect is left out: it is where the tab was
-        // picked up, and counting it would move the tab while the pointer is
-        // still over it.
-        let other_rects: Vec<&egui::Rect> = rects
-            .iter()
-            .filter(|(index, _)| visible.contains(index) && *index != from)
-            .map(|(_, rect)| rect)
-            .collect();
-        if !visible.contains(&from) || other_rects.is_empty() {
-            return order;
-        }
-
-        // The target slot is how many of the other tabs the pointer is past.
-        let target_slot = other_rects
-            .iter()
-            .filter(|rect| rect.center().x < pointer_x)
-            .count();
-
-        // The visible run's indices, with `from` extracted and reinserted at
-        // the slot (clamped to a valid insertion index after removal).
-        let mut run: Vec<usize> = visible.clone().filter(|&i| i != from).collect();
-        let insert_at = target_slot.min(run.len());
-        run.insert(insert_at, from);
-        if let Some(slots) = order.get_mut(visible.clone())
-            && slots.len() == run.len()
-        {
-            slots.copy_from_slice(&run);
-        }
-        order
-    }
-
     /// Build the [`egui::Frame`] for a single tab.
     ///
     /// The frame owns the tab's entire visual (fill, border, corner radius) and
@@ -1437,9 +1611,11 @@ impl super::FreminalGui {
     /// button senses clicks and drags, so the whole label area is the tab's
     /// grab handle and shows the chrome's pointing hand.
     ///
-    /// `*dragging_tab` is set when a drag starts; when it stops
-    /// the interaction reports [`TabDragEnd::Ended`] and `*dragging_tab` is
-    /// cleared, and the caller (`show_tab_bar`) resolves the drop.
+    /// A drag that starts on the label is reported as
+    /// [`TabPickup::PickedUp`]; the caller (`show_tab_bar`) owns the drag from
+    /// there, and resolves the drop. While the label is being dragged the
+    /// cursor is the closed hand, wherever the pointer is. Hovering it, with
+    /// nothing dragged, keeps the pointing hand every button has.
     ///
     /// Returns what the user did, and the button's response, for the caller's
     /// tooltip and hover state.
@@ -1449,7 +1625,6 @@ impl super::FreminalGui {
         index: usize,
         activity: TabActivity,
         label: egui::RichText,
-        dragging_tab: &mut Option<usize>,
     ) -> (TabInteraction, egui::Response) {
         let mut interaction = TabInteraction::idle();
 
@@ -1473,16 +1648,16 @@ impl super::FreminalGui {
             interaction.action = TabBarAction::SwitchTo(index);
         }
         if response.drag_started() {
-            *dragging_tab = Some(index);
+            interaction.pickup = TabPickup::PickedUp;
         }
-        if response.drag_stopped() {
-            // Signal the caller that a drag ended this frame. The actual drop
-            // resolution (source vs. preview position) is handled in
-            // `show_tab_bar` using the preview-order state captured at top of
-            // frame.
-            interaction.drag = TabDragEnd::Ended;
-            *dragging_tab = None;
-        }
+        // The closed hand for as long as the drag lasts. `draggable` writes it
+        // only while the label is dragged, and the drag goes on outside the
+        // label, so the pointer need not stay over it.
+        let response = if response.dragged() {
+            response.draggable()
+        } else {
+            response
+        };
 
         // Right-click context menu. "Clear Custom Name" is only offered when
         // the tab has a user-assigned custom name.
@@ -1562,15 +1737,12 @@ impl super::FreminalGui {
     ///
     /// A double-click on the label returns `BeginRename(index)`.
     ///
-    /// A mouse drag on the label sets `*edit.dragging_tab = Some(index)`; on
-    /// release the interaction reports [`TabDragEnd::Ended`] so the caller can
-    /// dispatch the reorder action. The caller (`show_tab_bar`) owns the
-    /// preview-order logic and decides the final destination slot.
-    /// While the tab is the one being dragged, it is rendered with a
+    /// A mouse drag on the label is reported as [`TabPickup::PickedUp`]; the
+    /// caller (`show_tab_bar`) owns the drag and decides the drop. While the
+    /// tab is the one being dragged (`edit.dragged`), it is rendered with a
     /// distinct fill so the user can see which tab they picked up.
     ///
-    /// Returns what the user did plus the screen rect of the tab so the
-    /// caller can hit-test drop targets.
+    /// Returns what the user did plus the screen rect of the tab.
     fn show_single_tab(
         ui: &mut egui::Ui,
         tab: &Tab,
@@ -1586,7 +1758,7 @@ impl super::FreminalGui {
         } = facts;
         let is_active = activity == TabActivity::Active;
         let is_renaming = edit.renaming == Some(tab.id);
-        let is_being_dragged = *edit.dragging_tab == Some(index);
+        let is_being_dragged = edit.dragged == Some(index);
         let mut interaction = TabInteraction::idle();
         // Resolve the tab label under the configured title policy, combining
         // the user-assigned custom name with the shell-asserted OSC title.
@@ -1672,19 +1844,13 @@ impl super::FreminalGui {
                         // proportional UI font, which carries no Nerd Font icon
                         // glyphs.
                         let rich_label = egui::RichText::new(label).size(13.0).color(label_color);
-                        let (label_interaction, response) = Self::show_tab_label(
-                            ui,
-                            tab,
-                            index,
-                            activity,
-                            rich_label,
-                            edit.dragging_tab,
-                        );
+                        let (label_interaction, response) =
+                            Self::show_tab_label(ui, tab, index, activity, rich_label);
                         if !matches!(label_interaction.action, TabBarAction::None) {
                             interaction.action = label_interaction.action;
                         }
                         interaction.popup = interaction.popup.either(label_interaction.popup);
-                        interaction.drag = label_interaction.drag;
+                        interaction.pickup = label_interaction.pickup;
                         if response.hovered() {
                             tab_hovered = true;
                             // The label carries a tooltip, shown once the
@@ -1798,9 +1964,10 @@ mod tests {
     use super::ZOOM_MENU_ENTRIES;
     use crate::gui::FreminalGui;
     use crate::gui::TabBarAction;
-    use crate::gui::chrome_damage::{TabBarPopup, TabBarTooltip};
+    use crate::gui::chrome_damage::{TabBarDragState, TabBarPopup, TabBarTooltip};
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::icons::ChromeIcon;
+    use crate::gui::tab_drag::{Slots, TabDrag};
     use crate::gui::tab_strip_layout::{OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH};
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
@@ -1890,6 +2057,16 @@ mod tests {
         popup: TabBarPopup,
         /// Whether the pointer was over a widget with a tooltip.
         tooltip: TabBarTooltip,
+        /// Whether a tab was being dragged.
+        drag: TabBarDragState,
+        /// The mouse cursor the frame asked for.
+        cursor: egui::CursorIcon,
+        /// Whether the frame asked egui for another frame at once, as an
+        /// animation in progress does.
+        repaint_at_once: bool,
+        /// The rect of every tab's frame, in paint order. In the natural
+        /// layout that is strip order; in a drag the dragged tab is last.
+        tab_frames: Vec<egui::Rect>,
         /// Right edge of everything the bar drew: the "+" button's edge.
         drawn_right: f32,
         /// Right edge of the room the bar was given.
@@ -1962,6 +2139,44 @@ mod tests {
         }
     }
 
+    /// Collect the rect of every rectangle in `shape` that has a stroke.
+    fn collect_stroked_rects(shape: &egui::epaint::Shape, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::epaint::Shape::Rect(rect) if rect.stroke.width > 0.0 => out.push(rect.rect),
+            egui::epaint::Shape::Vec(shapes) => {
+                for inner in shapes {
+                    collect_stroked_rects(inner, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Which of the stroked `rects` are tab frames: the ones as wide as a tab
+    /// can be, leaving out one that lies well inside another (the rename
+    /// editor's well inside its tab). A tab drawn exactly over another is
+    /// still a tab.
+    fn tab_frames_of(rects: &[egui::Rect]) -> Vec<egui::Rect> {
+        let mut frames: Vec<egui::Rect> = Vec::new();
+        for rect in rects {
+            let tab_wide =
+                rect.width() >= TAB_MIN_WIDTH - EPS && rect.width() <= TAB_MAX_WIDTH + EPS;
+            let inside_a_frame = frames
+                .iter()
+                .any(|frame| frame.shrink(2.0).contains_rect(*rect));
+            if tab_wide && !inside_a_frame {
+                frames.push(*rect);
+            }
+        }
+        frames
+    }
+
+    thread_local! {
+        /// The tab frames of the last frame drawn on this thread.
+        static LAST_TAB_FRAMES: std::cell::RefCell<Vec<egui::Rect>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
     /// Count the filled rectangles in `shape` painted with `fill`.
     fn count_fills(shape: &egui::epaint::Shape, fill: egui::Color32) -> usize {
         match shape {
@@ -2004,6 +2219,10 @@ mod tests {
                 action: output.action,
                 popup: output.popup,
                 tooltip: output.tooltip,
+                drag: output.drag,
+                cursor: egui::CursorIcon::Default,
+                repaint_at_once: false,
+                tab_frames: Vec::new(),
                 drawn_right: ui.min_rect().right(),
                 panel_right: ui.max_rect().right(),
                 texts: Vec::new(),
@@ -2019,7 +2238,9 @@ mod tests {
         let mut shown_text_rects = Vec::new();
         let mut rects = Vec::new();
         let mut selected_fills = 0;
+        let mut stroked = Vec::new();
         for clipped in &output.shapes {
+            collect_stroked_rects(&clipped.shape, &mut stroked);
             collect_texts(&clipped.shape, &mut texts);
             collect_text_rects(
                 &clipped.shape,
@@ -2030,8 +2251,17 @@ mod tests {
             collect_rects(&clipped.shape, &mut rects);
             selected_fills += count_fills(&clipped.shape, selection);
         }
+        let cursor = output.platform_output.cursor_icon;
+        let repaint_at_once = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|viewport| viewport.repaint_delay.is_zero());
         output.drop_without_applying_deltas();
         let mut frame = frame.expect("the frame ran");
+        frame.cursor = cursor;
+        frame.repaint_at_once = repaint_at_once;
+        frame.tab_frames = tab_frames_of(&stroked);
+        LAST_TAB_FRAMES.with(|last| last.replace(frame.tab_frames.clone()));
         frame.texts = texts;
         frame.text_rects = text_rects;
         frame.shown_text_rects = shown_text_rects;
@@ -2047,15 +2277,20 @@ mod tests {
         ctx
     }
 
+    /// The rect tab `index` was drawn in on the last frame, which must not
+    /// have been drawn mid-drag (the tabs are then in strip order).
     fn tab_rect(win: &PerWindowState, index: usize) -> egui::Rect {
-        win.last_tab_rects
-            .iter()
-            .find_map(|(i, rect)| (*i == index).then_some(*rect))
+        index
+            .checked_sub(win.tab_strip_start)
+            .and_then(|pos| LAST_TAB_FRAMES.with(|last| last.borrow().get(pos).copied()))
             .unwrap_or_else(|| panic!("tab {index} was not drawn"))
     }
 
+    /// The indices of the tabs the last frame drew, which must not have been
+    /// drawn mid-drag.
     fn drawn_indices(win: &PerWindowState) -> Vec<usize> {
-        win.last_tab_rects.iter().map(|(i, _)| *i).collect()
+        let drawn = LAST_TAB_FRAMES.with(|last| last.borrow().len());
+        (win.tab_strip_start..win.tab_strip_start + drawn).collect()
     }
 
     fn pointer_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
@@ -2802,6 +3037,22 @@ mod tests {
         }
     }
 
+    /// A drag of tab `from`, frozen to the run `run` of tabs `width` wide.
+    fn drag_of(from: usize, run: std::ops::Range<usize>, width: f32) -> TabDrag {
+        TabDrag {
+            from,
+            grab_offset: 10.0,
+            run,
+            slots: Slots {
+                left: 0.0,
+                width,
+                pitch: width + 24.0,
+            },
+            height: 28.0,
+            pointer_x: 5.0,
+        }
+    }
+
     #[test]
     fn a_drag_of_a_tab_the_strip_does_not_show_is_cancelled() {
         let (gui, mut win) = numbered_window(10);
@@ -2814,7 +3065,8 @@ mod tests {
 
         // The button is held, so only the missing tab can cancel the drag.
         let pos = egui::pos2(5.0, 5.0);
-        win.dragging_tab = Some(9);
+        let width = tab_rect(&win, 0).width();
+        win.dragging_tab = Some(drag_of(9, 0..3, width));
         bar_frame(
             &ctx,
             &gui,
@@ -2831,9 +3083,10 @@ mod tests {
         win.tabs.switch_to(0).expect("switch");
         let ctx = first_frame(&gui, &mut win, NARROW);
         let pos = egui::pos2(5.0, 5.0);
+        let width = tab_rect(&win, 0).width();
 
         // A shown tab, the button held: the drag goes on.
-        win.dragging_tab = Some(1);
+        win.dragging_tab = Some(drag_of(1, 0..3, width));
         bar_frame(
             &ctx,
             &gui,
@@ -2841,7 +3094,7 @@ mod tests {
             NARROW,
             vec![pointer_button(pos, true)],
         );
-        assert_eq!(win.dragging_tab, Some(1), "held: still dragging");
+        assert!(win.dragging_tab.is_some(), "held: still dragging");
 
         // The release was missed (let go outside the window): nothing is held.
         bar_frame(
@@ -2851,9 +3104,40 @@ mod tests {
             NARROW,
             vec![pointer_button(pos, false)],
         );
-        win.dragging_tab = Some(1);
+        win.dragging_tab = Some(drag_of(1, 0..3, width));
         bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
         assert_eq!(win.dragging_tab, None, "not held: cancelled");
+    }
+
+    #[test]
+    fn a_drag_is_cancelled_when_the_strip_is_no_longer_the_one_it_began_with() {
+        let (gui, mut win) = numbered_window(4);
+        let ctx = first_frame(&gui, &mut win, 1400.0);
+        // Over no tab, so the press starts no drag of its own.
+        let pos = egui::pos2(5.0, 400.0);
+        let width = tab_rect(&win, 0).width();
+
+        // The run it began with, at the width it began with: it goes on. The
+        // button is pressed once, and stays held.
+        win.dragging_tab = Some(drag_of(1, 0..4, width));
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![pointer_button(pos, true)],
+        );
+        assert!(win.dragging_tab.is_some(), "the same strip");
+
+        // The strip lost a tab: not the run the drag began with.
+        win.dragging_tab = Some(drag_of(1, 0..5, width));
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(win.dragging_tab, None, "another run");
+
+        // The window narrowed, so the tabs are narrower than they were.
+        win.dragging_tab = Some(drag_of(1, 0..4, width));
+        bar_frame(&ctx, &gui, &mut win, 700.0, Vec::new());
+        assert_eq!(win.dragging_tab, None, "another width");
     }
 
     #[test]
@@ -3214,94 +3498,461 @@ mod tests {
         );
     }
 
-    fn rect_at(x: f32) -> egui::Rect {
-        egui::Rect::from_min_size(egui::pos2(x, 0.0), egui::vec2(100.0, 20.0))
+    // ── browser-style tab drag ────────────────────────────────────────────
+
+    /// A window of `count` numbered tabs at `width`, drawn once, with the rect
+    /// of every tab as it sits in the natural layout.
+    fn drag_setup(
+        count: usize,
+        width: f32,
+    ) -> (FreminalGui, PerWindowState, egui::Context, Vec<egui::Rect>) {
+        let (gui, mut win) = numbered_window(count);
+        let ctx = first_frame(&gui, &mut win, width);
+        let natural = LAST_TAB_FRAMES.with(|last| last.borrow().clone());
+        (gui, win, ctx, natural)
     }
 
-    /// Rects of tabs 3, 4 and 5, 100 wide, 10 apart.
-    fn run_rects() -> Vec<(usize, egui::Rect)> {
-        vec![(3, rect_at(0.0)), (4, rect_at(110.0)), (5, rect_at(220.0))]
+    /// Press on tab `from`, 20 pt left of its centre, and move a little: the
+    /// frame that picks the tab up. Returns the press position and that frame.
+    /// None of these frames asks for an action.
+    fn pick_up(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        width: f32,
+        from: usize,
+    ) -> (egui::Pos2, BarFrame) {
+        let press = tab_rect(win, from).center() - egui::vec2(20.0, 0.0);
+        let moved = press + egui::vec2(12.0, 0.0);
+        let mut last = None;
+        for events in [
+            vec![egui::Event::PointerMoved(press)],
+            vec![pointer_button(press, true)],
+            vec![egui::Event::PointerMoved(moved)],
+        ] {
+            let frame = bar_frame(ctx, gui, win, width, events);
+            assert!(matches!(frame.action, TabBarAction::None), "picking up");
+            last = Some(frame);
+        }
+        (press, last.expect("three frames ran"))
+    }
+
+    /// Move the pointer to `pos` with the button held.
+    fn drag_to(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        width: f32,
+        pos: egui::Pos2,
+    ) -> BarFrame {
+        bar_frame(ctx, gui, win, width, vec![egui::Event::PointerMoved(pos)])
+    }
+
+    /// Let the slides of a drag finish, the pointer where it is.
+    fn settle_drag(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        width: f32,
+    ) -> BarFrame {
+        let mut frame = bar_frame(ctx, gui, win, width, Vec::new());
+        for _ in 0..15 {
+            frame = bar_frame(ctx, gui, win, width, Vec::new());
+        }
+        frame
+    }
+
+    /// The left edge of every tab frame of `frame`, in paint order.
+    fn lefts_of(frame: &BarFrame) -> Vec<f32> {
+        frame.tab_frames.iter().map(egui::Rect::left).collect()
+    }
+
+    /// Whether `got` and `want` are the same x, within the test tolerance.
+    fn same_x(got: f32, want: f32) -> bool {
+        (got - want).abs() < EPS
     }
 
     #[test]
-    fn preview_order_is_natural_without_a_drag_or_a_pointer() {
-        let natural: Vec<usize> = (0..8).collect();
-        let run = 3..6;
-        let order = |dragged, pointer| {
-            FreminalGui::preview_tab_order(8, &run, dragged, &run_rects(), pointer)
-        };
-        assert_eq!(order(None, Some(10.0)), natural);
-        assert_eq!(order(Some(4), None), natural);
+    fn a_picked_up_tab_floats_with_the_pointer_and_leaves_an_empty_slot() {
+        let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
+        let (press, pickup) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        assert_eq!(pickup.drag, TabBarDragState::Dragging, "from the pickup");
+        let drag = win.dragging_tab.clone().expect("the drag started");
+        assert_eq!(drag.from, 1);
+        assert!(same_x(drag.grab_offset, press.x - natural[1].left()));
+
+        let to = press + egui::vec2(30.0, 0.0);
+        let frame = drag_to(&ctx, &gui, &mut win, 1400.0, to);
+        assert_eq!(frame.drag, TabBarDragState::Dragging);
+        assert!(
+            matches!(frame.action, TabBarAction::None),
+            "nothing is reordered while the drag goes on"
+        );
+
+        // Tabs 0, 2 and 3 sit in their own slots; the dragged tab 1 is drawn
+        // last, above them, where the pointer carries it.
+        let lefts = lefts_of(&frame);
+        assert_eq!(lefts.len(), 4);
+        assert!(same_x(lefts[0], natural[0].left()));
+        assert!(same_x(lefts[1], natural[2].left()));
+        assert!(same_x(lefts[2], natural[3].left()));
+        assert!(same_x(lefts[3], to.x - drag.grab_offset), "{lefts:?}");
+        // Slot 1 is empty: no other tab is in it.
+        assert!(!lefts[..3].iter().any(|x| same_x(*x, natural[1].left())));
+        // The floating tab is as wide as the others.
+        assert!(same_x(frame.tab_frames[3].width(), natural[1].width()));
     }
 
     #[test]
-    fn preview_order_moves_the_dragged_tab_within_the_run_only() {
-        let run = 3..6;
-        let order = |dragged, x| {
-            FreminalGui::preview_tab_order(8, &run, Some(dragged), &run_rects(), Some(x))
-        };
-        // Left of the first centre: the first slot of the run.
-        assert_eq!(order(5, 10.0), vec![0, 1, 2, 5, 3, 4, 6, 7]);
-        // Between the first and second centres: the second slot.
-        assert_eq!(order(5, 80.0), vec![0, 1, 2, 3, 5, 4, 6, 7]);
-        // Past every centre: the end of the run, not the end of the list.
-        assert_eq!(order(3, 900.0), vec![0, 1, 2, 4, 5, 3, 6, 7]);
+    fn crossing_a_midpoint_slides_the_neighbour_into_the_gap() {
+        let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
+        let pitch = natural[1].left() - natural[0].left();
+        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+
+        // Just short of the midpoint towards tab 2: nothing has moved.
+        let short = press + egui::vec2(pitch / 2.0 - 5.0, 0.0);
+        drag_to(&ctx, &gui, &mut win, 1400.0, short);
+        let frame = settle_drag(&ctx, &gui, &mut win, 1400.0);
+        assert!(
+            same_x(lefts_of(&frame)[1], natural[2].left()),
+            "tab 2 stays"
+        );
+
+        // Across it: tab 2 starts for the gap, tab 1's slot, over a short
+        // slide, and asks for the next frame while it is on its way.
+        let past = press + egui::vec2(pitch / 2.0 + 5.0, 0.0);
+        let crossing = drag_to(&ctx, &gui, &mut win, 1400.0, past);
+        assert!(crossing.repaint_at_once, "a slide in progress needs frames");
+        let sliding = lefts_of(&bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new()))[1];
+        assert!(
+            sliding < natural[2].left() - EPS && sliding > natural[1].left() + EPS,
+            "tab 2 is between its slot and the gap, at {sliding}"
+        );
+
+        // It arrives, and only it moved.
+        let lefts = lefts_of(&settle_drag(&ctx, &gui, &mut win, 1400.0));
+        assert!(same_x(lefts[0], natural[0].left()), "tab 0 stays");
+        assert!(same_x(lefts[1], natural[1].left()), "tab 2 is in the gap");
+        assert!(same_x(lefts[2], natural[3].left()), "tab 3 stays");
+        // The gap is now slot 2, and the floating tab is over it.
+        assert!(same_x(
+            lefts[3],
+            past.x - win.dragging_tab.as_ref().expect("drag").grab_offset
+        ));
+        assert!(!lefts[..3].iter().any(|x| same_x(*x, natural[2].left())));
     }
 
     #[test]
-    fn preview_order_keeps_the_dragged_tab_in_place_while_the_pointer_is_over_it() {
-        let run = 3..6;
-        let natural: Vec<usize> = (0..8).collect();
-        let order = |dragged, x| {
-            FreminalGui::preview_tab_order(8, &run, Some(dragged), &run_rects(), Some(x))
-        };
-        // Rects span 0..100, 110..210 and 220..320, with centres 50, 160 and
-        // 270. Every pointer position over a tab, in either half of it, leaves
-        // the order alone for that tab.
-        for (dragged, left_half, right_half) in
-            [(3, 10.0, 90.0), (4, 120.0, 200.0), (5, 230.0, 310.0)]
-        {
-            assert_eq!(order(dragged, left_half), natural, "left half of {dragged}");
-            assert_eq!(
-                order(dragged, right_half),
-                natural,
-                "right half of {dragged}"
+    fn crossing_back_slides_the_neighbour_out_of_the_gap() {
+        let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
+        let pitch = natural[1].left() - natural[0].left();
+        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        drag_to(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            press + egui::vec2(pitch / 2.0 + 5.0, 0.0),
+        );
+        settle_drag(&ctx, &gui, &mut win, 1400.0);
+
+        drag_to(&ctx, &gui, &mut win, 1400.0, press + egui::vec2(10.0, 0.0));
+        let lefts = lefts_of(&settle_drag(&ctx, &gui, &mut win, 1400.0));
+        assert!(same_x(lefts[1], natural[2].left()), "tab 2 went back");
+    }
+
+    #[test]
+    fn releasing_drops_the_tab_into_the_gap_with_one_reorder() {
+        let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
+        let pitch = natural[1].left() - natural[0].left();
+        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let past = press + egui::vec2(pitch / 2.0 + 5.0, 0.0);
+
+        let mut actions = Vec::new();
+        actions.push(drag_to(&ctx, &gui, &mut win, 1400.0, past).action);
+        actions.push(settle_drag(&ctx, &gui, &mut win, 1400.0).action);
+        let release = bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![pointer_button(past, false)],
+        );
+        assert_eq!(release.drag, TabBarDragState::Idle, "the drag is over");
+        assert!(win.dragging_tab.is_none());
+        actions.push(release.action);
+
+        let reorders: Vec<(usize, usize)> = actions
+            .iter()
+            .filter_map(|action| match action {
+                TabBarAction::Reorder { from, to } => Some((*from, *to)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reorders, [(1, 2)], "one reorder, at the release");
+        assert!(
+            actions[..2]
+                .iter()
+                .all(|action| matches!(action, TabBarAction::None)),
+            "none while dragging"
+        );
+
+        // Applied, the tabs sit in their own slots at once, in the new order.
+        gui.dispatch_tab_bar_action(actions.pop().expect("the release"), &mut win);
+        let after = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(after.drag, TabBarDragState::Idle);
+        let lefts = lefts_of(&after);
+        for (got, want) in lefts.iter().zip(&natural) {
+            assert!(same_x(*got, want.left()), "{lefts:?}");
+        }
+        let title_left = |text: &str| text_rect(&after, text).expect("the title").left();
+        assert!(
+            title_left("tab-02") < title_left("tab-01"),
+            "tab 1 moved right"
+        );
+    }
+
+    #[test]
+    fn releasing_where_the_tab_started_reorders_nothing_and_clicks_nothing() {
+        let (gui, mut win, ctx, _) = drag_setup(4, 1400.0);
+        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let near = press + egui::vec2(25.0, 0.0);
+        drag_to(&ctx, &gui, &mut win, 1400.0, near);
+        let release = bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![pointer_button(near, false)],
+        );
+        // Tab 1 is a background tab, so a click would switch to it.
+        assert!(matches!(release.action, TabBarAction::None));
+        assert!(win.dragging_tab.is_none());
+    }
+
+    #[test]
+    fn a_drop_in_an_offset_run_reorders_by_whole_list_index() {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs.switch_to(5).expect("switch");
+        let ctx = first_frame(&gui, &mut win, NARROW);
+        assert_eq!(drawn_indices(&win), vec![3, 4, 5], "setup: an offset run");
+        let pitch = tab_rect(&win, 4).left() - tab_rect(&win, 3).left();
+
+        for (shift, want) in [(pitch / 2.0 + 5.0, (4, 5)), (-pitch / 2.0 - 5.0, (4, 3))] {
+            let (press, _) = pick_up(&ctx, &gui, &mut win, NARROW, 4);
+            let to = press + egui::vec2(shift, 0.0);
+            drag_to(&ctx, &gui, &mut win, NARROW, to);
+            let release = bar_frame(
+                &ctx,
+                &gui,
+                &mut win,
+                NARROW,
+                vec![pointer_button(to, false)],
             );
+            assert!(
+                matches!(release.action, TabBarAction::Reorder { from, to } if (from, to) == want),
+                "shift {shift}: want {want:?}"
+            );
+            bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
         }
     }
 
     #[test]
-    fn preview_order_moves_one_slot_only_after_crossing_a_neighbours_centre() {
-        let run = 3..6;
-        let order = |dragged, x| {
-            FreminalGui::preview_tab_order(8, &run, Some(dragged), &run_rects(), Some(x))
-        };
-        // Tab 4 dragged right: tab 5's centre is at 270.
-        assert_eq!(order(4, 269.0), vec![0, 1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(order(4, 271.0), vec![0, 1, 2, 3, 5, 4, 6, 7]);
-        // Tab 4 dragged left: tab 3's centre is at 50.
-        assert_eq!(order(4, 51.0), vec![0, 1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(order(4, 49.0), vec![0, 1, 2, 4, 3, 5, 6, 7]);
-        // Past both neighbours' centres it moves two slots.
-        assert_eq!(order(3, 271.0), vec![0, 1, 2, 4, 5, 3, 6, 7]);
-        assert_eq!(order(5, 49.0), vec![0, 1, 2, 5, 3, 4, 6, 7]);
+    fn a_release_with_the_pointer_off_the_strip_drops_at_the_gap() {
+        let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
+        let pitch = natural[1].left() - natural[0].left();
+        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let below = egui::pos2(press.x + pitch / 2.0 + 5.0, press.y + 300.0);
+        drag_to(&ctx, &gui, &mut win, 1400.0, below);
+        settle_drag(&ctx, &gui, &mut win, 1400.0);
+        let release = bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![pointer_button(below, false)],
+        );
+        assert!(
+            matches!(release.action, TabBarAction::Reorder { from: 1, to: 2 }),
+            "dropped at the gap, not cancelled"
+        );
     }
 
     #[test]
-    fn preview_order_ignores_a_dragged_tab_outside_the_run_and_stale_rects() {
-        let run = 3..6;
-        let natural: Vec<usize> = (0..8).collect();
-        assert_eq!(
-            FreminalGui::preview_tab_order(8, &run, Some(1), &run_rects(), Some(10.0)),
-            natural,
-            "a hidden tab cannot be dragged"
+    fn escape_cancels_the_drag_and_the_tab_returns_to_its_slot() {
+        let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
+        let pitch = natural[1].left() - natural[0].left();
+        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let past = press + egui::vec2(pitch / 2.0 + 5.0, 0.0);
+        drag_to(&ctx, &gui, &mut win, 1400.0, past);
+        settle_drag(&ctx, &gui, &mut win, 1400.0);
+
+        // The frame of the Escape already draws every tab in its own slot: no
+        // slide plays back.
+        let escape = bar_frame(&ctx, &gui, &mut win, 1400.0, vec![key(egui::Key::Escape)]);
+        assert!(matches!(escape.action, TabBarAction::None));
+        assert_eq!(escape.drag, TabBarDragState::Idle);
+        assert!(win.dragging_tab.is_none());
+        let lefts = lefts_of(&escape);
+        for (got, want) in lefts.iter().zip(&natural) {
+            assert!(same_x(*got, want.left()), "{lefts:?}");
+        }
+
+        // The release that follows reorders nothing.
+        let release = bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![pointer_button(past, false)],
         );
-        // Rects of tabs that left the run say nothing about it.
-        let stale = vec![(0, rect_at(0.0)), (1, rect_at(110.0))];
-        assert_eq!(
-            FreminalGui::preview_tab_order(8, &run, Some(4), &stale, Some(10.0)),
-            natural
+        assert!(matches!(release.action, TabBarAction::None));
+    }
+
+    #[test]
+    fn the_floating_tab_is_held_inside_the_strip() {
+        let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
+        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+
+        let far_right = drag_to(&ctx, &gui, &mut win, 1400.0, egui::pos2(5000.0, press.y));
+        let floating = far_right.tab_frames[3];
+        assert!(same_x(floating.right(), natural[3].right()), "right end");
+
+        let far_left = drag_to(&ctx, &gui, &mut win, 1400.0, egui::pos2(-500.0, press.y));
+        assert!(
+            same_x(far_left.tab_frames[3].left(), natural[0].left()),
+            "left end"
         );
+
+        // Dropped at either end it goes to the end slot.
+        let release = bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![pointer_button(egui::pos2(-500.0, press.y), false)],
+        );
+        assert!(matches!(
+            release.action,
+            TabBarAction::Reorder { from: 1, to: 0 }
+        ));
+    }
+
+    #[test]
+    fn the_floating_tab_stays_put_when_the_pointer_leaves_the_window() {
+        let (gui, mut win, ctx, _) = drag_setup(4, 1400.0);
+        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let to = press + egui::vec2(60.0, 0.0);
+        let before = drag_to(&ctx, &gui, &mut win, 1400.0, to);
+        let gone = bar_frame(&ctx, &gui, &mut win, 1400.0, vec![egui::Event::PointerGone]);
+        assert_eq!(gone.drag, TabBarDragState::Dragging);
+        assert!(same_x(lefts_of(&gone)[3], lefts_of(&before)[3]));
+    }
+
+    #[test]
+    fn a_new_drag_starts_with_every_tab_in_its_slot() {
+        let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
+        let pitch = natural[1].left() - natural[0].left();
+
+        // A first drag slides tab 2 into slot 1, and is cancelled.
+        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        drag_to(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            press + egui::vec2(pitch / 2.0 + 5.0, 0.0),
+        );
+        settle_drag(&ctx, &gui, &mut win, 1400.0);
+        bar_frame(&ctx, &gui, &mut win, 1400.0, vec![key(egui::Key::Escape)]);
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![pointer_button(press, false)],
+        );
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+
+        // A second one finds tab 2 where it is, with no slide to play.
+        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let first = drag_to(&ctx, &gui, &mut win, 1400.0, press + egui::vec2(20.0, 0.0));
+        let lefts = lefts_of(&first);
+        assert!(same_x(lefts[0], natural[0].left()));
+        assert!(
+            same_x(lefts[1], natural[2].left()),
+            "tab 2 did not slide: {lefts:?}"
+        );
+        assert!(same_x(lefts[2], natural[3].left()));
+    }
+
+    #[test]
+    fn the_end_buttons_do_not_move_while_a_tab_is_dragged() {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs.switch_to(5).expect("switch");
+        let ctx = first_frame(&gui, &mut win, NARROW);
+        let idle = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        let plus = text_rect(&idle, "+").expect("the plus button");
+        let overflow = overflow_button(&idle).expect("the overflow button");
+
+        let (press, _) = pick_up(&ctx, &gui, &mut win, NARROW, 4);
+        let dragged = drag_to(&ctx, &gui, &mut win, NARROW, press + egui::vec2(60.0, 0.0));
+        assert_eq!(dragged.drag, TabBarDragState::Dragging);
+        let moved_by = |now: egui::Rect, was: egui::Rect| {
+            (now.min - was.min)
+                .abs()
+                .max_elem()
+                .max((now.max - was.max).abs().max_elem())
+        };
+        let plus_now = text_rect(&dragged, "+").expect("the plus button");
+        // Within a hair: egui snaps the horizontal layout to whole pixels.
+        assert!(moved_by(plus_now, plus) < 0.5, "the plus button moved");
+        let overflow_now = overflow_button(&dragged).expect("the overflow button");
+        assert!(
+            moved_by(overflow_now, overflow) < 0.5,
+            "the overflow button moved"
+        );
+        assert!(dragged.drawn_right <= dragged.panel_right + 0.5);
+    }
+
+    #[test]
+    fn the_cursor_is_the_closed_hand_for_as_long_as_a_tab_is_dragged() {
+        let (gui, mut win, ctx, _) = drag_setup(4, 1400.0);
+        ctx.global_style_mut(|style| {
+            style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+        });
+
+        // Hovering a tab keeps the pointing hand every button has.
+        let over = tab_rect(&win, 1).center() - egui::vec2(20.0, 0.0);
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![egui::Event::PointerMoved(over)],
+        );
+        let hover = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(hover.cursor, egui::CursorIcon::PointingHand);
+
+        // Dragging it, over the bar and well off it.
+        let (press, pickup) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        assert_eq!(pickup.cursor, egui::CursorIcon::Grabbing, "from the pickup");
+        let on_bar = drag_to(&ctx, &gui, &mut win, 1400.0, press + egui::vec2(40.0, 0.0));
+        assert_eq!(on_bar.cursor, egui::CursorIcon::Grabbing);
+        let below = egui::pos2(press.x + 40.0, press.y + 300.0);
+        let off_bar = drag_to(&ctx, &gui, &mut win, 1400.0, below);
+        assert_eq!(off_bar.cursor, egui::CursorIcon::Grabbing, "off the bar");
+
+        // And not after the drop.
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![pointer_button(below, false)],
+        );
+        let after = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_ne!(after.cursor, egui::CursorIcon::Grabbing);
     }
 
     #[test]
