@@ -29,8 +29,9 @@ use crate::{BackendFailure, ClipboardError, CompletedRead, ReadOutcome, ReadToke
 /// because there is no text in it that can be decoded.
 ///
 /// The X11 atoms `TEXT` and `STRING` are accepted last: bridges to X11
-/// clients still offer only those, and their data is decoded as UTF-8 like
-/// every other type.
+/// clients still offer only those. `STRING` is decoded as ISO Latin-1, which
+/// is what ICCCM section 2.6.2 defines it to be; every other type, `TEXT`
+/// included, is decoded as UTF-8 (see [`TextEncoding`]).
 pub const PREFERRED_MIME_TYPES: [&str; 5] = [
     "text/plain;charset=utf-8",
     "UTF8_STRING",
@@ -38,6 +39,43 @@ pub const PREFERRED_MIME_TYPES: [&str; 5] = [
     "TEXT",
     "STRING",
 ];
+
+/// How the bytes read for one MIME type are turned into text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextEncoding {
+    /// UTF-8, with invalid sequences replaced by U+FFFD. This matches what
+    /// other Wayland clipboard libraries do.
+    ///
+    /// It is also the decode for `TEXT`. ICCCM section 2.6.2 makes `TEXT` the
+    /// owner's choice of encoding, identified by the type of the reply
+    /// property; over a Wayland pipe that type is lost. Wayland owners, and
+    /// `XWayland` bridges (which map `UTF8_STRING` to the UTF-8 MIME type), that
+    /// offer `TEXT` write UTF-8 in practice, so UTF-8 with replacement is the
+    /// decode.
+    Utf8,
+    /// ISO-8859-1, the encoding ICCCM section 2.6.2 defines for `STRING`:
+    /// every byte is the character with the same code point.
+    Latin1,
+}
+
+impl TextEncoding {
+    /// The encoding the data of `mime` is in.
+    pub fn for_mime(mime: &str) -> Self {
+        match mime {
+            "STRING" => Self::Latin1,
+            _ => Self::Utf8,
+        }
+    }
+
+    /// Decodes `bytes`. Latin-1 cannot fail, and UTF-8 never does: it
+    /// replaces what it cannot read.
+    fn decode(self, bytes: &[u8]) -> String {
+        match self {
+            Self::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+            Self::Latin1 => bytes.iter().copied().map(char::from).collect(),
+        }
+    }
+}
 
 /// How much of the pipe one `read` call takes.
 const READ_CHUNK: usize = 64 * 1024;
@@ -185,18 +223,15 @@ impl fmt::Debug for ReadResult {
 impl ReadResult {
     /// The outcome to report for this read.
     ///
-    /// Text is decoded as UTF-8, replacing invalid sequences, which matches
-    /// what other Wayland clipboard libraries do. A capped read delivers its
-    /// prefix (the cut may fall inside a character, which then decodes to a
-    /// replacement character). A read that ends with no bytes is
-    /// [`ReadOutcome::Empty`]. A timed-out or failed read discards what it
-    /// had: a paste of half a selection is worse than none.
-    pub fn into_outcome(self) -> ReadOutcome {
+    /// Text is decoded as `encoding` says. A capped read delivers its prefix
+    /// (a UTF-8 cut may fall inside a character, which then decodes to a
+    /// replacement character; Latin-1 has no such cut). A read that ends with
+    /// no bytes is [`ReadOutcome::Empty`]. A timed-out or failed read discards
+    /// what it had: a paste of half a selection is worse than none.
+    pub fn into_outcome(self, encoding: TextEncoding) -> ReadOutcome {
         match self.end {
             ReadEnd::Complete | ReadEnd::Capped if self.bytes.is_empty() => ReadOutcome::Empty,
-            ReadEnd::Complete | ReadEnd::Capped => {
-                ReadOutcome::Text(String::from_utf8_lossy(&self.bytes).into_owned())
-            }
+            ReadEnd::Complete | ReadEnd::Capped => ReadOutcome::Text(encoding.decode(&self.bytes)),
             ReadEnd::TimedOut => ReadOutcome::Failed(ClipboardError::TimedOut),
             ReadEnd::Failed(_) => {
                 ReadOutcome::Failed(ClipboardError::Backend(BackendFailure::Other))
@@ -312,8 +347,9 @@ fn wait_readable(fd: BorrowedFd<'_>, wait: Duration) -> Result<bool, Errno> {
     }
 }
 
-/// Reads `reader` on a short-lived thread named `freminal-clip-read` and
-/// pushes the result into `queue`, which also calls the waker.
+/// Reads `reader` on a short-lived thread named `freminal-clip-read`, decodes
+/// it as `encoding`, and pushes the result into `queue`, which also calls the
+/// waker.
 ///
 /// # Errors
 ///
@@ -324,6 +360,7 @@ pub fn spawn_read(
     reader: PipeReader,
     kind: SelectionKind,
     token: ReadToken,
+    encoding: TextEncoding,
     queue: Arc<CompletionQueue>,
 ) -> Result<(), ClipboardError> {
     std::thread::Builder::new()
@@ -343,7 +380,7 @@ pub fn spawn_read(
             queue.push(CompletedRead {
                 token,
                 kind,
-                outcome: result.into_outcome(),
+                outcome: result.into_outcome(encoding),
             });
         })
         .map(drop)
@@ -429,6 +466,12 @@ mod tests {
             choose_mime(&mimes(&["image/png", "STRING"])),
             Some("STRING")
         );
+    }
+
+    #[test]
+    fn an_offer_of_only_one_x11_atom_chooses_it() {
+        assert_eq!(choose_mime(&mimes(&["STRING"])), Some("STRING"));
+        assert_eq!(choose_mime(&mimes(&["TEXT"])), Some("TEXT"));
     }
 
     #[test]
@@ -522,7 +565,7 @@ mod tests {
         let result = read_limited(&mut reader, 1024, LONG, LONG);
         assert_eq!(result.end, ReadEnd::Complete);
         assert_eq!(result.bytes, Vec::<u8>::new());
-        assert_eq!(result.into_outcome(), ReadOutcome::Empty);
+        assert_eq!(result.into_outcome(TextEncoding::Utf8), ReadOutcome::Empty);
     }
 
     #[test]
@@ -535,7 +578,7 @@ mod tests {
         assert_eq!(result.end, ReadEnd::Capped);
         assert_eq!(result.bytes, b"0123456789");
         assert_eq!(
-            result.into_outcome(),
+            result.into_outcome(TextEncoding::Utf8),
             ReadOutcome::Text("0123456789".to_owned())
         );
     }
@@ -573,7 +616,7 @@ mod tests {
         assert_eq!(result.bytes, Vec::<u8>::new());
         assert!(started.elapsed() >= Duration::from_millis(100));
         assert_eq!(
-            result.into_outcome(),
+            result.into_outcome(TextEncoding::Utf8),
             ReadOutcome::Failed(ClipboardError::TimedOut)
         );
     }
@@ -587,7 +630,7 @@ mod tests {
         assert_eq!(result.end, ReadEnd::TimedOut);
         assert_eq!(result.bytes, b"abc");
         assert_eq!(
-            result.into_outcome(),
+            result.into_outcome(TextEncoding::Utf8),
             ReadOutcome::Failed(ClipboardError::TimedOut)
         );
     }
@@ -696,7 +739,7 @@ mod tests {
         assert!(elapsed >= total, "ended early: {elapsed:?}");
         assert!(elapsed < LONG, "the stall clock ended it: {elapsed:?}");
         assert_eq!(
-            result.into_outcome(),
+            result.into_outcome(TextEncoding::Utf8),
             ReadOutcome::Failed(ClipboardError::TimedOut)
         );
     }
@@ -745,9 +788,61 @@ mod tests {
             end: ReadEnd::Complete,
         };
         assert_eq!(
-            result.into_outcome(),
+            result.into_outcome(TextEncoding::Utf8),
             ReadOutcome::Text("a\u{FFFD}b\u{FFFD}".to_owned())
         );
+    }
+
+    #[test]
+    fn only_string_is_decoded_as_latin1() {
+        for mime in PREFERRED_MIME_TYPES {
+            let expected = if mime == "STRING" {
+                TextEncoding::Latin1
+            } else {
+                TextEncoding::Utf8
+            };
+            assert_eq!(TextEncoding::for_mime(mime), expected, "{mime}");
+        }
+    }
+
+    #[test]
+    fn latin1_maps_each_byte_to_the_same_code_point() {
+        assert_eq!(
+            TextEncoding::Latin1.decode(&[0x66, 0xE9, 0xB0]),
+            "f\u{e9}\u{b0}"
+        );
+        let all: Vec<u8> = (0..=u8::MAX).collect();
+        let decoded = TextEncoding::Latin1.decode(&all);
+        assert_eq!(decoded.chars().count(), 256);
+        for (code, character) in (0_u32..).zip(decoded.chars()) {
+            assert_eq!(u32::from(character), code);
+        }
+    }
+
+    #[test]
+    fn utf8_decoding_keeps_valid_text_and_replaces_the_rest() {
+        assert_eq!(TextEncoding::Utf8.decode(&[0xEE, 0x82, 0xB0]), "\u{e0b0}");
+        assert_eq!(TextEncoding::Utf8.decode(&[b'a', 0xFF]), "a\u{FFFD}");
+    }
+
+    #[test]
+    fn a_latin1_read_yields_its_text_whether_complete_or_capped() {
+        for end in [ReadEnd::Complete, ReadEnd::Capped] {
+            let result = ReadResult {
+                bytes: vec![0x66, 0xE9, 0xB0],
+                end,
+            };
+            assert_eq!(
+                result.into_outcome(TextEncoding::Latin1),
+                ReadOutcome::Text("f\u{e9}\u{b0}".to_owned()),
+                "{end:?}"
+            );
+        }
+        let empty = ReadResult {
+            bytes: Vec::new(),
+            end: ReadEnd::Complete,
+        };
+        assert_eq!(empty.into_outcome(TextEncoding::Latin1), ReadOutcome::Empty);
     }
 
     #[test]
@@ -757,7 +852,7 @@ mod tests {
             end: ReadEnd::Complete,
         };
         assert_eq!(
-            result.into_outcome(),
+            result.into_outcome(TextEncoding::Utf8),
             ReadOutcome::Text("a\r\nb\rc".to_owned())
         );
     }
@@ -769,7 +864,7 @@ mod tests {
             end: ReadEnd::Failed(io::ErrorKind::BrokenPipe),
         };
         assert_eq!(
-            result.into_outcome(),
+            result.into_outcome(TextEncoding::Utf8),
             ReadOutcome::Failed(ClipboardError::Backend(BackendFailure::Other))
         );
     }
@@ -795,6 +890,7 @@ mod tests {
             reader,
             SelectionKind::Primary,
             ReadToken(11),
+            TextEncoding::Utf8,
             Arc::clone(&queue),
         )
         .expect("spawn");

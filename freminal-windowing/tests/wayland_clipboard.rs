@@ -532,6 +532,33 @@ mod live {
         }
     }
 
+    /// The MIME types `wl-paste` lists for `kind`, one per line.
+    fn wl_paste_types(session: &Session, kind: SelectionKind) -> Result<Vec<String>, String> {
+        let mut command = session.client("wl-paste");
+        command.arg("--list-types");
+        if kind == SelectionKind::Primary {
+            command.arg("--primary");
+        }
+        let finished = run_client(
+            command,
+            "wl-paste --list-types",
+            STEP_TIMEOUT,
+            Capture::Output,
+        )?;
+        if finished.status.success() {
+            Ok(String::from_utf8_lossy(&finished.stdout)
+                .lines()
+                .map(str::to_owned)
+                .collect())
+        } else {
+            Err(format!(
+                "wl-paste --list-types failed ({}): {}",
+                finished.status,
+                finished.stderr.trim()
+            ))
+        }
+    }
+
     /// Copies `text` onto `kind` with `wl-copy`, as another client would.
     fn wl_copy(session: &Session, kind: SelectionKind, text: &str) -> Result<(), String> {
         let mut command = session.client("wl-copy");
@@ -598,6 +625,28 @@ mod live {
         if got != text {
             return Err(format!(
                 "{} copy from freminal: wl-paste returned {got:?}, expected {text:?}",
+                label(kind)
+            ));
+        }
+        // The text is served as UTF-8, so no type that names another encoding
+        // may be offered: STRING is Latin-1 and TEXT is the owner's choice.
+        let offered_types = wl_paste_types(session, kind)?;
+        if offered_types
+            .iter()
+            .any(|offered| offered == "STRING" || offered == "TEXT")
+        {
+            return Err(format!(
+                "{} copy from freminal offers an X11 text atom whose encoding is not UTF-8: \
+                 {offered_types:?}",
+                label(kind)
+            ));
+        }
+        if !offered_types
+            .iter()
+            .any(|offered| offered == "text/plain;charset=utf-8")
+        {
+            return Err(format!(
+                "{} copy from freminal does not offer text/plain;charset=utf-8: {offered_types:?}",
                 label(kind)
             ));
         }

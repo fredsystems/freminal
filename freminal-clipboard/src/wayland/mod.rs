@@ -37,7 +37,7 @@ use crate::{
     Backend, Clipboard, ClipboardError, CompletedRead, ReadOutcome, ReadToken, SelectionKind, Waker,
 };
 use fallback::LazyFallback;
-use offer::{CurrentOffer, PastePlan};
+use offer::{CurrentOffer, PastePlan, TextEncoding};
 use state::GuestState;
 
 /// The guest clipboard's connection, queue and protocol state.
@@ -182,7 +182,13 @@ impl WaylandBackend {
             return;
         }
         tracing::debug!(?kind, mime, "guest clipboard asked for the selection");
-        if let Err(error) = offer::spawn_read(reader, kind, token, Arc::clone(&self.completed)) {
+        if let Err(error) = offer::spawn_read(
+            reader,
+            kind,
+            token,
+            TextEncoding::for_mime(mime),
+            Arc::clone(&self.completed),
+        ) {
             self.complete(kind, token, ReadOutcome::Failed(error));
         }
     }
