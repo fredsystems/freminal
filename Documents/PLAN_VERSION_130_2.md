@@ -6,10 +6,10 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 
 **Status:** In progress. Activation 1 (this document's first PR) is Tasks 160–169 and 171–173:
 160–164 were activated and decomposed on 2026-12-10, 165 was added the same day, and
-follow-ons 166–169 and 171–173 came out of the work; all are merged into the integration
-branch `v0.13.2-protocols`, with the R12 manual pass pending. Tasks 103 and 141–145, plus
+follow-ons 166–169 and 171–173 came out of the work. Activation 1 merged into `main` on
+2026-12-13 via PR #622 (`49698003`), after the R12 manual pass and the PR review. Tasks 103 and 141–145, plus
 Task 97 (moved from v0.14.0), Task 170 (issue #617), Task 174 (flood comparison per line),
-Task 175 (reverse-wraparound parity) and Tasks 176–178 (PR #622 review follow-ups), remain enriched stubs for v0.13.2's second PR
+Task 175 (reverse-wraparound parity) and Tasks 176–179 (PR #622 review follow-ups), remain enriched stubs for v0.13.2's second PR
 (R10).
 
 New kitty protocols of small and medium size: the misc-protocol extensions, unscroll,
@@ -48,6 +48,7 @@ below, under "Activation 1".
 | 176 | Clipboard Review Follow-Ups           | v0.13.2   | M     | Planned  | 160, 161                 |
 | 177 | Reflow and Image Review Follow-Ups    | v0.13.2   | S     | Planned  | 168                      |
 | 178 | Settings Picker: Non-Mono Nerd Fonts  | v0.13.2   | S     | Planned  | 161                      |
+| 179 | Coverage From the Live Wayland Test   | v0.13.2   | S     | Planned  | 160                      |
 
 ---
 
@@ -397,6 +398,23 @@ Failing tests first. Not part of Activation 1 (R10).
 
 ---
 
+## Task 179 — Coverage from the live Wayland test (stub, v0.13.2; second PR)
+
+**Goal.** Code that only the live headless-sway test can reach counts toward coverage.
+Added on 2026-12-13 (maintainer ruling) from PR #622, whose advisory `codecov/patch` check
+reported 80.2% because the Wayland guest (`freminal-clipboard/src/wayland/state.rs` and
+`mod.rs`, `freminal-windowing/src/clipboard.rs` and `app_reads.rs`; about 720 lines) showed
+as 0%: `cargo xtask test-wayland` uploads no coverage.
+
+- Run the `wayland-test` job's live test under `cargo llvm-cov` (it already runs in the
+  flake's `wayland-test` dev shell) and upload the report to Codecov with its own flag.
+- Codecov merges flags per commit, so the unit-test and live-test reports combine.
+- Check that the instrumented binary still passes the live test's timeouts.
+
+Not part of Activation 1 (R10).
+
+---
+
 ## Activation 1 — Tasks 160–164 (2026-12-10)
 
 Tasks 160–164 were activated together on 2026-12-10. None of them depends on Tasks 103 or
@@ -457,7 +475,7 @@ passes over the current code (one per task); the seams below come from those pas
   (a bug found along the way, a cleanup entry scheduled into this batch); in the event those
   follow-ons were Tasks 168, 169 and 171–173. Tasks 103 and 141–145, Tasks 97 and 170
   (scheduled into v0.13.2 on 2026-12-12), and Tasks 174 and 175 (deferred from 163.7 and
-  168.9), and Tasks 176–178 (from the PR #622 review) are a separate, later PR on their own integration branch, cut from `main` after
+  168.9), and Tasks 176–179 (from the PR #622 review) are a separate, later PR on their own integration branch, cut from `main` after
   this one merges.
 - **R11 — Every fuzz finding is fixed in this PR (2026-12-11).** A crash, OOM, timeout or
   leak that a fuzz target finds during this work (a harness change in Task 165, a short
