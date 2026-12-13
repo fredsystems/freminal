@@ -651,7 +651,10 @@ preflight() {
 		printf 'LIBGL_ALWAYS_SOFTWARE=1; leave the gl-pixel shell before measuring\n' >&2
 		return 1
 	fi
-	if [[ ! -x "${FREMINAL_BIN:-${PWD}/target/release/freminal}" ]]; then
+	# The first Freminal build is needed only when the run launches it; a set that
+	# names only freminal-base and peers runs FREMINAL_BASE_BIN instead.
+	if { parity_terminal_selected freminal || parity_freminal_only; } &&
+		[[ ! -x "${FREMINAL_BIN:-${PWD}/target/release/freminal}" ]]; then
 		printf 'Set FREMINAL_BIN or build target/release/freminal before a GUI run.\n' >&2
 		printf 'profile-smoke additionally requires a build with --features frame-profiling,gpu-profiling.\n' >&2
 		return 1
@@ -1808,6 +1811,15 @@ main() {
 	case "${command}" in
 	screen | steady | series | latency | pointer-screen | collector-smoke | confirm)
 		parity_resolve_terminals || return
+		;;
+	esac
+	# The single-terminal commands take the terminal positionally, so a base
+	# without a usable binary is rejected here, before any session work.
+	case "${command}" in
+	smoke | collector-smoke-one)
+		if [[ ${1:-} == freminal-base ]]; then
+			parity_check_base_inputs || return
+		fi
 		;;
 	esac
 	# The preflights check the peers the run will measure, so they need the set.
