@@ -1110,6 +1110,14 @@ No timeout was changed. Three consecutive `--coverage` runs passed (6–7 s warm
 - **Verification:** `actionlint` and the pre-commit hooks. A dispatch needs the
   maintainer's go-ahead.
 
+**Done (2026-12-13).** The workflow runs `cargo xtask test-wayland --coverage` and uploads
+`target/lcov-wayland.info`. The upload uses the pin from `ci.yml` (`v7.1.1`) with
+`flags: wayland`, `disable_search: true` and `fail_ci_if_error: false`. The job timeout is
+now 75 minutes: the xtask's 45-minute build bound plus Nix setup and the run.
+`codecov.yml` gains `flag_management` with `wayland` set to carryforward. Codecov's
+validate endpoint accepts it. `actionlint` and the pre-commit hooks pass. Nothing was
+dispatched; the first flagged upload needs a dispatch with the maintainer's go-ahead.
+
 #### 179.3 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `179.CN` entry.
