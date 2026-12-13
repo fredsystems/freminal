@@ -384,9 +384,9 @@ class CaptureHarness(Harness):
         (self.root / "hook.sh").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def capture(
-        self, workload: str, terminal: str = "wezterm", preseed: bool = True
+        self, workload: str, terminal: str = "wezterm", preseed: bool = True, extra: str = ""
     ) -> subprocess.CompletedProcess:
-        stubs = CAPTURE_STUBS.format(root=self.root)
+        stubs = CAPTURE_STUBS.format(root=self.root) + extra
         seed = "printf '..' >\"${run_dir}/home/lines\"\n" if preseed else ""
         return self.bash(
             f"""{stubs}
@@ -666,6 +666,141 @@ class ThreadCaptureTests(CaptureHarness):
         self.assertEqual(result.returncode, 7)
         self.assertIn("found 2", result.stderr)
         self.assertEqual(self.sudo_calls(), [])
+
+
+PACED_WORKLOADS = ("throughput-paced-light", "throughput-paced-heavy")
+
+
+@unittest.skipUnless(BASH and JQ, "needs bash and jq")
+class PacedRateCheckTests(CaptureHarness):
+    """capture_collectors invalidates a paced sample that missed its rate."""
+
+    def captured(self, workload: str, figures: str) -> subprocess.CompletedProcess:
+        # The line figures are replaced by exact ones, so the achieved rate is
+        # exact: 1,000,000 lines over 10 s is 100,000 lines/s, the light target.
+        for leftover in ("proc", "run"):
+            shutil.rmtree(self.root / leftover, ignore_errors=True)
+        self.make_threads({FAKE_PID: ("wezterm", 1_000_000_000)})
+        return self.capture(
+            workload, extra=f"parity_line_figures() {{ printf '%s\\n' '{figures}'; }}\n"
+        )
+
+    def test_the_target_rate_is_accepted(self) -> None:
+        result = self.captured("throughput-paced-light", "1000000 10.000000")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "run" / "collector-stage").read_text(), "complete\n")
+
+    def test_the_edges_of_the_tolerance_are_accepted(self) -> None:
+        for figures in ("1050000 10.000000", "950000 10.000000"):
+            with self.subTest(figures=figures):
+                result = self.captured("throughput-paced-light", figures)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_rate_too_high_or_too_low_invalidates_the_sample(self) -> None:
+        for figures, achieved in (("1200000 10.000000", "120000.0"), ("800000 10.000000", "80000.0")):
+            with self.subTest(figures=figures):
+                result = self.captured("throughput-paced-light", figures)
+                self.assertEqual(result.returncode, 7)
+                self.assertIn(
+                    "throughput-paced-light missed its rate: target 100000 lines/s, "
+                    f"achieved {achieved} lines/s (tolerance 5%); sample is invalid",
+                    result.stderr,
+                )
+                self.assertEqual(
+                    (self.root / "run" / "collector-stage").read_text(), "paced-rate-missed\n"
+                )
+
+    def test_the_heavy_target_is_its_own(self) -> None:
+        self.assertEqual(self.captured("throughput-paced-heavy", "2500000 10.000000").returncode, 0)
+        result = self.captured("throughput-paced-heavy", "1000000 10.000000")
+        self.assertEqual(result.returncode, 7)
+        self.assertIn("target 250000 lines/s", result.stderr)
+
+    def test_an_unpaced_workload_is_never_rate_checked(self) -> None:
+        result = self.captured("throughput", "10 10.000000")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+@unittest.skipUnless(BASH and JQ, "needs bash and jq")
+class PacedWorkloadWiringTests(Harness):
+    def test_both_are_listed_for_series(self) -> None:
+        listing = self.bash('printf "%s\\n" "${PARITY_SERIES_WORKLOADS[@]}"').stdout.split()
+        for workload in PACED_WORKLOADS:
+            self.assertIn(workload, listing)
+
+    def test_series_accepts_them_and_passes_them_on(self) -> None:
+        out = self.root / "out"
+        out.mkdir()
+        result = self.bash(
+            PASS_STUBS.format(root=self.root)
+            + f"\nrun_custom_series lab {out} throughput throughput-paced-light throughput-paced-heavy"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.log("capture.log"),
+            [f"lab {out} throughput throughput-paced-light throughput-paced-heavy"],
+        )
+
+    def test_they_are_scripted_workloads_written_into_the_isolated_home(self) -> None:
+        for workload in PACED_WORKLOADS:
+            with self.subTest(workload=workload):
+                result = self.bash(
+                    f"parity_workload_is_scripted {workload} && "
+                    f"parity_write_workload_script {workload} '{self.root}/run-{workload}' && "
+                    f"cat '{self.root}/run-{workload}/home/w.bash'",
+                    source=WORKLOADS,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("pace_block=", result.stdout)
+
+    def test_starting_one_types_only_the_short_sourcing_line(self) -> None:
+        for workload in PACED_WORKLOADS:
+            with self.subTest(workload=workload):
+                (self.root / "wtype.log").unlink(missing_ok=True)
+                result = self.bash(
+                    f"parity_start_workload {workload} 30 '{self.root}/run'", source=WORKLOADS
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.typed(), [". ~/w.bash -k Return"])
+                self.assertTrue((self.root / "run" / "home" / "w.bash").exists())
+
+    def test_preparation_starts_them_before_warm_up_like_throughput(self) -> None:
+        for workload in ("throughput", *PACED_WORKLOADS):
+            with self.subTest(workload=workload):
+                (self.root / "started.log").unlink(missing_ok=True)
+                result = self.bash(
+                    f"""
+                    parity_focus_guard() {{ :; }}
+                    parity_verify_shell_home() {{ :; }}
+                    parity_start_workload() {{ printf '%s\\n' "$1" >>'{self.root}/started.log'; }}
+                    prepare_workload_before_warmup {workload} '{self.root}/run'
+                    """
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.log("started.log"), [workload])
+
+    def test_they_need_a_live_child_like_the_other_loops(self) -> None:
+        for workload in PACED_WORKLOADS:
+            with self.subTest(workload=workload):
+                result = self.bash(
+                    "parity_shell_has_child() { return 1; }; "
+                    f"assert_workload_live {workload} 1 'before the interval' /nonexistent",
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"workload {workload} is not running", result.stderr)
+
+    def test_they_run_with_a_steady_cursor(self) -> None:
+        result = self.bash(
+            "cursor_for_workload throughput-paced-light; cursor_for_workload throughput-paced-heavy"
+        )
+        self.assertEqual(result.stdout.split(), ["steady", "steady"])
+
+    def test_the_frame_times_list_is_unchanged(self) -> None:
+        result = self.bash('printf "%s\\n" "${FRAMETIMES_WORKLOADS[@]}"')
+        self.assertEqual(
+            result.stdout.split(),
+            ["page-scroll-fast", "throughput", "sustained-output-varying", "btop-default", "typing"],
+        )
 
 
 @unittest.skipUnless(BASH and JQ, "needs bash and jq")

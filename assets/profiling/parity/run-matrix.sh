@@ -530,7 +530,7 @@ capture_collectors() {
 	local root=$1 duration=$2 run_dir=$3 workload=$4 terminal=$5
 	local pids filter gpu_before='' gpu_after='' gpu_status cpu_before cpu_after perf_pid wake_pid context_pid reader_pid='' reader_tid=''
 	local user_before system_before user_after system_after
-	local counter_unit counter_bytes lines_figures lines_bytes_before='' lines_time_before='' lines_bytes_after='' lines_time_after=''
+	local counter_unit counter_bytes lines_figures paced_target paced_achieved paced_lines paced_seconds lines_bytes_before='' lines_time_before='' lines_bytes_after='' lines_time_after=''
 	counter_unit=$(parity_workload_counter_unit "${workload}")
 	counter_bytes=$(parity_workload_counter_bytes "${workload}")
 	printf 'process-tree\n' >"${run_dir}/collector-stage"
@@ -646,6 +646,21 @@ capture_collectors() {
 			"${lines_bytes_after}" "${lines_time_before}" "${lines_time_after}") || return 1
 		printf '%s %s\n' "${lines_figures}" \
 			"$(((lines_bytes_after - lines_bytes_before) * counter_bytes))" >"${run_dir}/lines"
+		# A paced workload promises a rate; a sample that missed it measured a
+		# terminal that could not keep the pace (or a pace that slipped), not the
+		# paced load, so it is invalid like any other sample that failed a check.
+		paced_target=$(parity_paced_target_rate "${workload}")
+		if [[ -n ${paced_target} ]]; then
+			read -r paced_lines paced_seconds <<<"${lines_figures}"
+			if ! paced_achieved=$(parity_paced_rate_check "${paced_target}" \
+				"${paced_lines}" "${paced_seconds}"); then
+				printf '%s missed its rate: target %s lines/s, achieved %s lines/s (tolerance %s%%); sample is invalid\n' \
+					"${workload}" "${paced_target}" "${paced_achieved}" \
+					"${PARITY_PACED_RATE_TOLERANCE_PERCENT}" >&2
+				printf 'paced-rate-missed\n' >"${run_dir}/collector-stage"
+				return 1
+			fi
+		fi
 	else
 		# A workload with no counter has blank line figures, never zero.
 		: >"${run_dir}/lines"
@@ -1178,6 +1193,7 @@ assert_workload_live() {
 	local detail=''
 	case "${workload}" in
 	sparse-row | btop | btop-default | htop | watch | spinner | status-line | throughput | \
+		throughput-paced-light | throughput-paced-heavy | \
 		sustained-output | sustained-output-varying | sustained-output-marked | streaming-output)
 		parity_shell_has_child "${shell_pid}" || {
 			# A scripted workload writes a marker as its first action, which
@@ -1254,7 +1270,7 @@ cursor_for_workload() {
 	# frame at the blink rate in every terminal, which would confound frames per
 	# application update. btop and htop hide the cursor anyway.
 	idle-steady | chrome-steady | btop-default | htop | watch | spinner | status-line | key-latency | \
-		throughput | page-scroll-fast)
+		throughput | throughput-paced-light | throughput-paced-heavy | page-scroll-fast)
 		printf 'steady\n'
 		;;
 	*) printf 'blink\n' ;;
@@ -1276,6 +1292,7 @@ prepare_workload_before_warmup() {
 		parity_setup_chrome_topology
 		;;
 	btop | btop-default | htop | watch | spinner | status-line | throughput | sparse-row | \
+		throughput-paced-light | throughput-paced-heavy | \
 		sustained-output | sustained-output-varying | sustained-output-marked | streaming-output)
 		parity_start_workload "${workload}" "${SAMPLE_DURATION}" "${run_dir}" >/dev/null
 		;;

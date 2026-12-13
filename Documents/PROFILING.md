@@ -1038,6 +1038,49 @@ row has line data; a capture without it prints the table and the report exactly
 as before. A CSV written before the columns existed still reads, with no
 per-line figures.
 
+### Paced flood workloads
+
+`throughput` saturates every terminal, so its ms/s is occupancy. The paced
+workloads write a **fixed amount of work per second** below every terminal's
+ceiling, so task-clock ms/s is CPU per unit of work directly, and a terminal
+that cannot keep up is caught instead of reported:
+
+- `throughput-paced-light` and `throughput-paced-heavy`. Both are scripted
+  workloads like `throughput`: written to `~/w.bash`, started by typing
+  `. ~/w.bash`, steady cursor, series workloads.
+
+Each tick prints one block, `seq 1 N` for N lines, `PARITY_PACED_TICK_HZ` (100)
+times a second, so the rate is N times 100 lines per second. The block is built
+once at startup; a tick is two builtins, a `printf` of the block and a `printf`
+that appends one byte to `${HOME}/lines` (the same line counter as `throughput`,
+one byte per block), and nothing forks per tick. The wait between ticks is `read -t` on a descriptor
+nothing writes to, not `sleep`. Deadlines are absolute: each is the start plus a
+whole number of 10 ms periods, so a slow tick does not push the later ones back,
+and a loop that is behind does not sleep at all. A terminal that cannot keep the
+pace therefore shows up as a low achieved rate, not as a stretched one.
+
+The target rates are `PARITY_PACED_LIGHT_LINES_PER_SECOND` and
+`PARITY_PACED_HEAVY_LINES_PER_SECOND` in `workloads.sh`. **They are
+placeholders** (100,000 and 250,000 lines/s) until they are replaced by rates
+measured against the slowest terminal's unpaced `throughput` ceiling: about 25%
+of it for light and about 60% for heavy. A rate must be a whole multiple of the
+tick rate, and the tick rate must divide 1,000,000; `parity_paced_block_lines`
+fails loudly otherwise.
+
+**The rate check.** After `capture_collectors` computes the line figures for a
+paced workload it compares the achieved rate (`lines / lines_wall_seconds`) with
+the target. A sample outside `PARITY_PACED_RATE_TOLERANCE_PERCENT` (5) either
+side is invalid: the runner prints the target and the achieved rate, records the
+collector stage `paced-rate-missed` and fails the sample, as it does for a
+thread created during the interval. The counter's quantisation (one block, 10 ms
+of output) is far inside that tolerance over a 30-second interval. The
+per-line summary section and the steady table's `lines/s` and `ms/Mlines`
+columns apply to these workloads unchanged. For example:
+
+```sh
+run-matrix.sh series paced /tmp/freminal-paced throughput-paced-light throughput-paced-heavy
+```
+
 ### Per-thread CPU and the reader's read size
 
 Under a flood the question after "how much CPU per line" is which thread spends

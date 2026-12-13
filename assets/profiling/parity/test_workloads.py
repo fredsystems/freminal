@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -326,6 +327,223 @@ class LineCounterHelperTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stdout, b"")
                 self.assertNotEqual(result.stderr, b"")
+
+
+PACED = {
+    "throughput-paced-light": ("PARITY_PACED_LIGHT_LINES_PER_SECOND", 100_000),
+    "throughput-paced-heavy": ("PARITY_PACED_HEAVY_LINES_PER_SECOND", 250_000),
+}
+TICK_HZ = 100
+TOLERANCE_PERCENT = 5
+
+
+def seq_output(count: int) -> bytes:
+    return subprocess.run(["seq", "1", str(count)], capture_output=True, check=True).stdout
+
+
+@unittest.skipIf(BASH is None, "needs bash")
+class PacedHelperTests(unittest.TestCase):
+    def out(self, script: str) -> str:
+        result = bash(script)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        return result.stdout.decode()
+
+    def test_the_placeholder_rates_and_tick_are_the_documented_constants(self) -> None:
+        self.assertEqual(self.out('printf "%s" "${PARITY_PACED_TICK_HZ}"'), str(TICK_HZ))
+        self.assertEqual(
+            self.out('printf "%s" "${PARITY_PACED_RATE_TOLERANCE_PERCENT}"'), str(TOLERANCE_PERCENT)
+        )
+        for workload, (_, rate) in PACED.items():
+            with self.subTest(workload=workload):
+                self.assertEqual(self.out(f"parity_paced_target_rate {workload}"), f"{rate}\n")
+
+    def test_other_workloads_have_no_target_rate(self) -> None:
+        for workload in ("throughput", "idle-blink", "spinner"):
+            with self.subTest(workload=workload):
+                self.assertEqual(self.out(f"parity_paced_target_rate {workload}"), "")
+
+    def test_a_block_is_the_rate_over_the_tick_rate(self) -> None:
+        for workload, (_, rate) in PACED.items():
+            with self.subTest(workload=workload):
+                self.assertEqual(
+                    self.out(f"parity_paced_block_lines {workload}"), f"{rate // TICK_HZ}\n"
+                )
+
+    def test_the_counter_unit_of_a_paced_workload_is_its_block(self) -> None:
+        for workload, (_, rate) in PACED.items():
+            with self.subTest(workload=workload):
+                self.assertEqual(
+                    self.out(f"parity_workload_counter_unit {workload}"), f"{rate // TICK_HZ}\n"
+                )
+
+    @unittest.skipIf(shutil.which("seq") is None, "needs seq")
+    def test_a_counter_byte_is_the_block_output_plus_one_cr_per_line(self) -> None:
+        for workload, (_, rate) in PACED.items():
+            block = rate // TICK_HZ
+            with self.subTest(workload=workload):
+                self.assertEqual(
+                    self.out(f"parity_workload_counter_bytes {workload}"),
+                    f"{len(seq_output(block)) + block}\n",
+                )
+
+    def test_a_workload_that_is_not_paced_has_no_block(self) -> None:
+        result = bash("parity_paced_block_lines throughput")
+        self.assertEqual((result.returncode, result.stdout), (2, b""))
+
+    def test_a_rate_that_does_not_divide_into_whole_blocks_fails_loudly(self) -> None:
+        for rate in (250_050, 99, 0):
+            with self.subTest(rate=rate):
+                result = bash(
+                    f"parity_paced_target_rate() {{ printf '%s\\n' {rate}; }}\n"
+                    "parity_paced_block_lines throughput-paced-light"
+                )
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+                self.assertIn("not a whole number of lines", result.stderr.decode())
+
+    def test_a_tick_rate_that_is_not_a_whole_microsecond_period_fails_loudly(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            patched = Path(directory) / "workloads.sh"
+            patched.write_text(
+                WORKLOADS.read_text(encoding="utf-8").replace(
+                    "PARITY_PACED_TICK_HZ=100", "PARITY_PACED_TICK_HZ=30"
+                ),
+                encoding="utf-8",
+            )
+            assert BASH is not None
+            result = subprocess.run(
+                [BASH, "-c", f'source "{patched}"\nparity_paced_block_lines throughput-paced-light'],
+                capture_output=True,
+                check=False,
+            )
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertIn("must divide 1000000", result.stderr.decode())
+
+    def test_a_tick_rate_other_than_the_default_gives_the_matching_block(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            patched = Path(directory) / "workloads.sh"
+            patched.write_text(
+                WORKLOADS.read_text(encoding="utf-8").replace(
+                    "PARITY_PACED_TICK_HZ=100", "PARITY_PACED_TICK_HZ=50"
+                ),
+                encoding="utf-8",
+            )
+            assert BASH is not None
+            result = subprocess.run(
+                [BASH, "-c", f'source "{patched}"\nparity_paced_block_lines throughput-paced-light'],
+                capture_output=True,
+                check=False,
+            )
+        self.assertEqual(result.stdout, b"2000\n")
+
+    def test_the_rate_check_accepts_the_target_and_the_edges_of_the_tolerance(self) -> None:
+        for lines in (1_000_000, 1_050_000, 950_000):
+            with self.subTest(lines=lines):
+                result = bash(f"parity_paced_rate_check 100000 {lines} 10")
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout.decode(), f"{lines / 10:.1f}\n")
+
+    def test_the_rate_check_rejects_just_outside_the_tolerance_on_both_sides(self) -> None:
+        for lines in (1_050_001, 949_999, 2_000_000, 0):
+            with self.subTest(lines=lines):
+                result = bash(f"parity_paced_rate_check 100000 {lines} 10")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout.decode(), f"{lines / 10:.1f}\n")
+
+    def test_paced_workloads_are_series_workloads_and_scripted(self) -> None:
+        for workload in PACED:
+            with self.subTest(workload=workload):
+                self.assertEqual(bash(f"parity_workload_known {workload}").returncode, 0)
+                self.assertEqual(bash(f"parity_workload_is_scripted {workload}").returncode, 0)
+
+
+@unittest.skipIf(BASH is None or TIMEOUT is None, "needs bash and timeout")
+class PacedScriptTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.run_dir = Path(self._directory.name)
+        self.home = self.run_dir / "home"
+
+    def script(self, workload: str) -> str:
+        result = bash(f'parity_write_workload_script {workload} "{self.run_dir}"')
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        return (self.home / "w.bash").read_text(encoding="utf-8")
+
+    def test_the_script_has_the_started_marker_then_a_once_built_block(self) -> None:
+        lines = self.script("throughput-paced-light").splitlines()
+        self.assertEqual(lines[0], ': >"${HOME}/workload-started"')
+        self.assertEqual(lines[1], "pace_block=$(seq 1 1000; printf x)")
+        self.assertEqual(lines[2], "pace_block=${pace_block%x}")
+        self.assertEqual(lines[3], "exec {pace_fd}<> <(:)")
+        self.assertEqual(lines[4], "pace_next=$((${EPOCHREALTIME/[.,]/} + 10000))")
+
+    def test_the_heavy_script_has_the_heavy_block(self) -> None:
+        self.assertIn("seq 1 2500; printf x", self.script("throughput-paced-heavy"))
+
+    def test_nothing_in_the_loop_forks(self) -> None:
+        for workload in PACED:
+            with self.subTest(workload=workload):
+                text = self.script(workload)
+                loop = text[text.index("while :; do") :]
+                self.assertNotRegex(loop, r"\$\((?!\()")  # no command substitution
+                self.assertNotRegex(loop, r"(?<!\|)\|(?!\|)")  # no pipe (`||` is not one)
+                for forbidden in ("`", "<(", "seq", "sleep", "date", "awk"):
+                    self.assertNotIn(forbidden, loop)
+
+    def test_deadlines_are_absolute_and_a_late_tick_does_not_sleep(self) -> None:
+        text = self.script("throughput-paced-light")
+        # The next deadline advances by the period from the previous deadline, not
+        # from the clock, and the wait is taken only when the deadline is ahead.
+        self.assertIn("	pace_next=$((pace_next + 10000))", text)
+        self.assertIn("	pace_wait=$((pace_next - ${EPOCHREALTIME/[.,]/}))", text)
+        self.assertIn("	if ((pace_wait > 0)); then", text)
+        self.assertIn('read -r -t "${pace_wait}" -u "${pace_fd}" || :', text)
+
+    @unittest.skipIf(shutil.which("seq") is None, "needs seq")
+    def test_the_script_emits_at_the_target_tick_rate_in_whole_blocks(self) -> None:
+        for workload, (_, rate) in PACED.items():
+            with self.subTest(workload=workload):
+                self.assertEqual(self.emits_at_the_target_rate(workload, rate // TICK_HZ), None)
+                shutil.rmtree(self.home)
+
+    def emits_at_the_target_rate(self, workload: str, block_lines: int) -> None:
+        self.script(workload)
+        assert BASH is not None
+        output = self.run_dir / "stdout"
+        with output.open("wb") as stdout:
+            process = subprocess.Popen(
+                [BASH, "-c", ". ~/w.bash"],
+                stdout=stdout,
+                stderr=subprocess.DEVNULL,
+                env={"HOME": str(self.home), "PATH": _path()},
+            )
+            try:
+                time.sleep(0.4)
+                counter = self.home / "lines"
+                first = counter.stat().st_size
+                started = time.monotonic()
+                time.sleep(1.6)
+                second = counter.stat().st_size
+                elapsed = time.monotonic() - started
+            finally:
+                process.kill()
+                process.wait()
+        achieved = (second - first) / elapsed
+        self.assertAlmostEqual(
+            achieved,
+            TICK_HZ,
+            delta=TICK_HZ * TOLERANCE_PERCENT / 100,
+            msg=f"{workload}: {second - first} ticks in {elapsed:.3f} s",
+        )
+        block = seq_output(block_lines)
+        data = output.read_bytes()
+        whole, partial = divmod(len(data), len(block))
+        self.assertGreaterEqual(whole, second)
+        self.assertEqual(data[: whole * len(block)], block * whole)
+        # A kill can land mid-block: what follows the whole blocks is a prefix.
+        self.assertEqual(data[whole * len(block) :], block[:partial])
+        counter_bytes = (self.home / "lines").read_bytes()
+        self.assertEqual(counter_bytes, b"." * len(counter_bytes))
 
 
 def _path() -> str:

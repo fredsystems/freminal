@@ -806,6 +806,11 @@ sizes today; the reader reads at most 4096 bytes and the consumer drains up to 6
   constants are placeholders until 174.4 sets them.
 - **Tests:** the script emits at the target rate within tolerance over a short real run;
   the workloads are wired into every list the runner checks.
+- **Done (2026-12-13):** both workloads write a `seq 1 BLOCK` block at 100 Hz on absolute
+  `EPOCHREALTIME` deadlines (the wait is `read -t` on an idle descriptor, no fork per
+  tick) and append to `~/lines`. Placeholder rates 100,000 and 250,000 lines/s. A paced
+  sample outside ±5% of its target is invalid (`paced-rate-missed`). Parity suite
+  723 -> 753 tests.
 
 #### 174.4 — Comparison run (needs go-ahead, R12)
 
