@@ -5394,6 +5394,25 @@ becomes a `165.CN` entry.
 **Done (2026-12-12).** The final review is recorded under 165.5 (165.5p: R1–R5 and the nits
 fixed); 165.C1–C8 are each fixed, routed (Tasks 160, 168, 173) or refuted (Task 171).
 
+#### 165 PR #622 review fixes and 165.C9
+
+Fixed on `task-165/pr-review-fuzz` (merge `b060c198`):
+
+- **Review #44:** the fuzz reply check rejects a CSI that is not parameters, then
+  intermediates, then one final byte; every emulator CSI reply writer already met it.
+  `de9d29cd`, `21087a39`. Then a 300 s `terminal_state` run, a 300 s `gui_reply` run and
+  three consecutive `fuzz-smoke --time 30` runs, all clean (R11).
+- **Review #45:** a `test-wayland` timeout kills the whole cargo/test process group.
+  `95f325d4`.
+- **Review #1, #21, #22, #23, #46 (parity scripts):** an empty `key_latency` table, an empty
+  capture with named terminals, base-binary checks before session work, `preflight` needing
+  freminal only when selected, and tests isolated from the caller's `FREMINAL_BASE_*`.
+  `012106a9`, `9154db3b`, `ad4785b7`.
+- **165.C9 (a regression from the #45 fix):** with cargo in its own process group, Ctrl-C
+  stopped xtask but left cargo and the test binary running. xtask now catches SIGINT and
+  SIGTERM (`signal-hook`, Unix only, no `unsafe`) and kills the group; tested, and checked
+  by hand with `pgrep`. `bc48b44d`.
+
 ---
 
 ## Task 166 — Full present after a font change (v0.13.2)
