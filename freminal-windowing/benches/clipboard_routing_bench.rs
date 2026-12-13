@@ -12,7 +12,8 @@
 //! - `empty`: no commands at all, the steady-frame case.
 //! - `typical`: one `CopyText` among several non-clipboard commands.
 //!
-//! The command list is built in the batch setup, so only the routing is timed.
+//! The command list is built in the batch setup and dropped by the harness
+//! after the timed section (`iter_batched_ref`), so only the routing is timed.
 //!
 //! `ClipboardHost::dispatch` is deliberately not measured: the arboard backend
 //! opens the real OS clipboard when it is constructed and the Wayland guest
@@ -40,15 +41,15 @@ fn bench_clipboard_routing(c: &mut Criterion) {
     let mut group = c.benchmark_group("clipboard_routing");
 
     group.bench_function("empty", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             Vec::new,
-            |mut commands| black_box(route_clipboard_commands(&mut commands)),
+            |commands| black_box(route_clipboard_commands(commands)),
             BatchSize::SmallInput,
         );
     });
 
     group.bench_function("typical", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || {
                 vec![
                     open_url("https://example.com/a"),
@@ -57,7 +58,7 @@ fn bench_clipboard_routing(c: &mut Criterion) {
                     open_url("https://example.com/c"),
                 ]
             },
-            |mut commands| black_box(route_clipboard_commands(&mut commands)),
+            |commands| black_box(route_clipboard_commands(commands)),
             BatchSize::SmallInput,
         );
     });
