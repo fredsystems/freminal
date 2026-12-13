@@ -1719,6 +1719,54 @@ check-windows and `test-wayland`, and all passed. Dispositions:
   focused round trips. No production change.
 - **Fixed (2026-12-13)** in `ad8cceae`; `test-wayland` passed three runs in a row.
 
+#### 160.C15–160.C23 (PR #622 review) — Clipboard and windowing findings
+
+Fixed on `task-160/pr-review-clipboard` (merge `422572e9`), each with tests unless noted:
+
+- **160.C15 (review #6):** wake-count assertions could fail at random, because the queue
+  publishes a read before it calls the waker. A test-only waker now signals a channel, and
+  the tests wait for it before asserting. No timeout was lengthened. `aea38642`.
+- **160.C16 (#9):** the trickle test runs on an injected clock that advances only after a
+  read returns data. `aea38642`.
+- **160.C17, 160.C18 (#10, #11):** the pipe comments in `source.rs` are corrected; the
+  slow-reader test gates its reader until the pipe is full instead of relying on a sleep.
+  `57547028`.
+- **160.C19 (#13):** `remove_seat` releases the seat's objects. Not unit-tested: it needs
+  live Wayland objects. `35b66ea7`.
+- **160.C20 (#14):** completed reads no longer count toward the 16-read limit. `083eafe1`.
+- **160.C21 (#15):** when the answer rounds run out, the loop posts a `ClipboardReadReady`
+  wake so the remainder is not stranded. `1d5ce9db`.
+- **160.C22 (#17):** on Windows, Shift+Insert pastes whenever Ctrl is not held, as
+  egui-winit 0.38 does. `89e79342`.
+- **160.C23 (#20):** both test fakes report the kind that was requested. `083eafe1`,
+  `89e79342`.
+
+#### 160.C24 (PR #622 review #8) — The local copy is kept per selection kind, not per seat
+
+- **Impact:** on a multi-seat session, a read on one seat could be answered from the copy
+  made on another. Single-seat systems (virtually all) are unaffected.
+- **Fix:** key the owned copies by seat and kind, and resolve the reading seat first.
+- **Scheduling:** deferred to v0.13.2's second PR; it changes how owned copies are keyed.
+
+#### 160.C25 (PR #622 review #18, #19) — A text-field paste lands where focus is on arrival
+
+- **Impact:** since reads became asynchronous, moving focus from one Settings text field to
+  another while a foreign read is pending (at most the 2 s stall timeout) pastes into the
+  second field. The middle-click form follows the pointer instead.
+- **Fix:** record egui's focused (or targeted) widget id with the request and drop the
+  paste if it has changed, as the terminal path does for panes (160.C13).
+- **Scheduling:** deferred to v0.13.2's second PR; it needs the widget id carried through
+  the windowing paste delivery.
+
+#### 160.C26 (PR #622 review #12) — Own-copy answers after a silently rejected selection
+
+- **Impact:** if a compositor silently rejects freminal's `set_selection` (for example
+  because a data-control client set a newer selection) without destroying freminal's
+  source, the guest would keep answering pastes from its local copy. wlroots destroys a
+  rejected source, which sends `cancelled` and clears the copy; other compositors are
+  unverified.
+- **Scheduling:** deferred; verify on GNOME and KDE when sessions are available.
+
 ---
 
 ## Task 161 — PRIMARY selection (v0.13.2)
