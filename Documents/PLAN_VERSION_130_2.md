@@ -1109,6 +1109,9 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
   - **Verification:** the pinned tests updated with the reason, or the deviation documented.
   - **Scheduling:** reported 2026-12-13 for a ruling; either outcome is one small commit in
     this task.
+  - **Ruling and done (2026-12-13):** keep `n − 1`, a deliberate deviation from xterm (likely
+    an xterm off-by-one). Recorded in the CUB row of `ESCAPE_SEQUENCE_COVERAGE.md` and its
+    header; the tests that pin `n − 1` stay. Docs only.
 
 ---
 
