@@ -4,3 +4,15 @@ ignore:
   - "freminal/freminal-terminal-emulator/src/io/pty.rs"
   - "freminal/freminal-terminal-emulator/src/io/mod.rs"
   - "xtask"
+
+# The live Wayland clipboard test runs from its own, manually dispatched
+# workflow, not on every commit. Without carryforward, the code only that test
+# reaches would drop out of every report from a commit that did not run it, so
+# the last `wayland` upload is reused until a newer one replaces it. It is
+# reused as uploaded: line hits are not moved to follow later edits, so a change
+# to the code that test reaches needs a fresh run of that workflow before its
+# patch coverage is meaningful.
+flag_management:
+  individual_flags:
+    - name: wayland
+      carryforward: true

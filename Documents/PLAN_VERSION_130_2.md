@@ -1127,6 +1127,20 @@ a job timeout raised above 30 minutes for the cold instrumented build.
   switch passes three times in a row within the existing test timeouts (no timeout is
   widened; `flaky-tests-are-bugs`) and the report covers the Wayland guest files.
 
+**Done (2026-12-13).** `--coverage` maps to `CoverageMode::On`. Experiment findings:
+
+- `cargo llvm-cov test` rejects `--no-run`, so the coverage build step runs the binary
+  without the gate (it skips and exits 0). The build step now strips the gate and every
+  foreign session variable in both modes, so it can never reach a session.
+- `--no-report` implies `--no-clean` (and rejects it), so no rebuild happens. Profiles
+  accumulate across runs, so `cargo llvm-cov clean --profraw-only` runs after the build.
+- The bounded report (`REPORT_TIMEOUT`, 5 min) runs after sway is stopped.
+
+No timeout was changed. Three consecutive `--coverage` runs passed (6–7 s warm; pastes
+10–31 ms). Lines hit / found: `wayland/state.rs` 321/428, `wayland/mod.rs` 90/127,
+`freminal-windowing/src/clipboard.rs` 178/213, `freminal-windowing/src/app_reads.rs` 50/63.
+13805 tests pass.
+
 #### 179.2 — Workflow and Codecov flag
 
 - **Scope:** `.github/workflows/wayland-test.yml`, `codecov.yml`.
@@ -1136,9 +1150,36 @@ a job timeout raised above 30 minutes for the cold instrumented build.
 - **Verification:** `actionlint` and the pre-commit hooks. A dispatch needs the
   maintainer's go-ahead.
 
+**Done (2026-12-13).** The workflow runs `cargo xtask test-wayland --coverage` and uploads
+`target/lcov-wayland.info`. The upload uses the pin from `ci.yml` (`v7.1.1`) with
+`flags: wayland`, `disable_search: true` and `fail_ci_if_error: false`. The job timeout is
+now 75 minutes: the xtask's 45-minute build bound plus Nix setup and the run.
+`codecov.yml` gains `flag_management` with `wayland` set to carryforward. Codecov's
+validate endpoint accepts it. `actionlint` and the pre-commit hooks pass. Nothing was
+dispatched; the first flagged upload needs a dispatch with the maintainer's go-ahead.
+Carried-forward hits are reused as uploaded, not moved to follow edits. A PR that changes the
+Wayland guest files should therefore have the workflow dispatched on its head before
+`codecov/patch` is read. The workflow and `codecov.yml` comments say so.
+
 #### 179.3 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `179.CN` entry.
+
+**Done (2026-12-13).** No blocking findings. All six were fixed, so no `179.CN` entries:
+
+- **R1:** carryforward reuses hits as uploaded. The workflow, `codecov.yml` and the 179.2
+  note now say to dispatch on the head of a PR that changes the guest files.
+- **R2:** a previous `target/lcov-wayland.info` is deleted before a `--coverage` build.
+- **R3:** the report path is anchored at the workspace root. The lead's own check then found
+  that `--coverage` run from `xtask/` wrote an empty report: `cargo llvm-cov report` picks
+  its package from the working directory. Every spawned cargo command now starts in the
+  workspace root, and an empty report or one with no `SF:` record fails the run.
+- **R4:** the unused `Default` on `CoverageMode` is gone; a clap-parse test replaces it.
+- **R5:** the step order is a pure `phases()` function, and a test pins it.
+- **R6:** the note paths are fixed.
+
+13812 tests pass. `--coverage` passes from the root and from `xtask/`, each with 27 `SF:`
+records.
 
 ---
 
