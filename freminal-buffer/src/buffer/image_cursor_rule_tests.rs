@@ -21,7 +21,7 @@ use freminal_common::buffer_states::{
 
 use crate::buffer::images::native_size;
 use crate::{
-    buffer::{Buffer, ImagePlacementMode, PlaceImageRequest, PlacementCursor},
+    buffer::{Buffer, CursorPos, ImagePlacementMode, PlaceImageRequest, PlacementCursor},
     image_store::{AnimationControl, ImagePixelFormat, ImageProtocol, InlineImage, next_image_id},
     placement_store::{PlacementAnchor, PlacementInstance, RowClip},
 };
@@ -514,6 +514,153 @@ fn restore_after_placing_still_makes_room_and_returns_the_cursor() {
     assert!(buf.rows.len() > 5, "the screen scrolled into scrollback");
     assert_eq!(buf.cursor_row_number(), row, "on the same text row");
     assert_eq!(buf.cursor().pos.x, 2);
+}
+
+// ── a restored cursor is never left in scrollback ───────────────────────────
+
+/// A 20x4 primary screen with the given scrollback limit that has `lines`
+/// numbered lines written, every scrollback row compacted and compressed into
+/// one block (what the idle tick leaves behind), and the cursor on the blank
+/// row below the last line.
+fn screen_over_compressed_scrollback(limit: usize, lines: usize) -> Buffer {
+    let mut buf = Buffer::new(20, 4).with_scrollback_limit(limit);
+    for i in 0..lines {
+        let text: Vec<TChar> = format!("line{i:04}").bytes().map(TChar::Ascii).collect();
+        buf.insert_text(&text);
+        buf.handle_lf();
+        buf.handle_cr();
+    }
+    let _ = buf.compact_idle_scrollback(usize::MAX);
+    let scrollback = buf.visible_window_start(0);
+    assert!(buf.compress_scrollback_block(0, scrollback), "setup");
+    assert!(
+        buf.rows[0].is_evicted(),
+        "setup: the oldest row is compressed"
+    );
+    buf
+}
+
+/// The cursor is on a row of the live window, that row can be written, and a
+/// write there lands on it.
+#[track_caller]
+fn assert_cursor_on_screen_and_writable(buf: &mut Buffer) {
+    let window_start = buf.visible_window_start(0);
+    let CursorPos { x, y } = buf.cursor().pos;
+    assert!(y >= window_start, "cursor row {y} is in scrollback");
+    assert!(y < buf.rows.len(), "cursor row {y} is past the buffer");
+    assert!(!buf.rows[y].is_evicted(), "cursor row {y} is compressed");
+    buf.insert_text(&[TChar::Ascii(b'Z')]);
+    assert_eq!(
+        buf.rows[y].cells().get(x).map(|cell| *cell.tchar()),
+        Some(TChar::Ascii(b'Z')),
+        "the write landed on the cursor's row"
+    );
+}
+
+#[test]
+fn restore_after_placing_a_tall_image_keeps_the_cursor_on_screen_over_compressed_scrollback() {
+    let mut buf = screen_over_compressed_scrollback(500, 60);
+
+    // The cursor is on the bottom row, so ten image rows scroll the screen and
+    // push the origin row above the live window.
+    place(
+        &mut buf,
+        ImageProtocol::ITerm2,
+        1,
+        (2, 10),
+        PlacementCursor::RestoreAfterPlacing,
+    );
+
+    assert_eq!(
+        buf.cursor().pos.y,
+        buf.visible_window_start(0),
+        "the origin scrolled off the top, so the cursor stays on the top screen row"
+    );
+    assert_cursor_on_screen_and_writable(&mut buf);
+    assert_consistent(&buf);
+}
+
+#[test]
+fn restore_after_placing_at_full_scrollback_keeps_the_cursor_on_screen_over_compressed_scrollback()
+{
+    // 4 visible + 8 scrollback rows: the placement evicts the origin row
+    // itself, so a restore by an index read before the placement (or one that
+    // fell back to index 0) would name a compressed row.
+    let mut buf = screen_over_compressed_scrollback(8, 60);
+    let base_before = buf.row_base();
+
+    place(
+        &mut buf,
+        ImageProtocol::ITerm2,
+        1,
+        (2, 10),
+        PlacementCursor::RestoreAfterPlacing,
+    );
+
+    assert!(buf.row_base() > base_before, "setup: the placement evicts");
+    assert_eq!(buf.cursor().pos.y, buf.visible_window_start(0));
+    assert_cursor_on_screen_and_writable(&mut buf);
+    assert_consistent(&buf);
+}
+
+#[test]
+fn restore_after_placing_that_scrolls_by_less_than_the_screen_follows_the_text_row() {
+    let mut buf = screen_over_compressed_scrollback(500, 60);
+    buf.set_cursor_pos(Some(3), Some(2));
+    let row = buf.cursor_row_number();
+
+    // Screen rows 2..=4 plus the row below the image need two more rows than
+    // the screen has, so it scrolls by two and the origin ends on screen row 0.
+    place(
+        &mut buf,
+        ImageProtocol::ITerm2,
+        1,
+        (2, 3),
+        PlacementCursor::RestoreAfterPlacing,
+    );
+
+    assert!(
+        buf.visible_window_start(0) > 0,
+        "setup: scrollback is above"
+    );
+    assert_eq!(buf.cursor_row_number(), row, "the cursor kept its text row");
+    assert_eq!(buf.cursor().pos.x, 3);
+    assert_cursor_on_screen_and_writable(&mut buf);
+}
+
+#[test]
+fn unmoved_a_tall_image_at_the_bottom_neither_scrolls_nor_moves_the_cursor() {
+    // `C=1`: the kitty rule never scrolls, so there is no position to restore.
+    let mut buf = screen_over_compressed_scrollback(500, 60);
+    let len_before = buf.rows.len();
+    let base_before = buf.row_base();
+    let cursor_before = buf.cursor().pos;
+    let row_before = buf.cursor_row_number();
+
+    place_unmoved(&mut buf, 1, 2, 10);
+
+    assert_eq!(buf.rows.len(), len_before, "no row was appended");
+    assert_eq!(buf.row_base(), base_before, "nothing was evicted");
+    assert_eq!(buf.cursor().pos, cursor_before);
+    assert_eq!(buf.cursor_row_number(), row_before);
+    assert_cursor_on_screen_and_writable(&mut buf);
+    assert_consistent(&buf);
+}
+
+#[test]
+fn unmoved_a_tall_image_at_full_scrollback_neither_scrolls_nor_evicts() {
+    let mut buf = screen_over_compressed_scrollback(8, 60);
+    let len_before = buf.rows.len();
+    let base_before = buf.row_base();
+    let cursor_before = buf.cursor().pos;
+
+    place_unmoved(&mut buf, 1, 2, 10);
+
+    assert_eq!(buf.rows.len(), len_before);
+    assert_eq!(buf.row_base(), base_before, "nothing was evicted");
+    assert_eq!(buf.cursor().pos, cursor_before);
+    assert_cursor_on_screen_and_writable(&mut buf);
+    assert_consistent(&buf);
 }
 
 #[test]
