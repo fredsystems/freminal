@@ -10,7 +10,8 @@ follow-ons 166–169 and 171–173 came out of the work. Activation 1 merged int
 2026-12-13 via PR #622 (`49698003`), after the R12 manual pass and the PR review.
 Activation 2 (Tasks 97, 170 and 174–179) was activated on 2026-12-13 and runs on the
 integration branch `v0.13.2-followups`; see "Activation 2". Tasks 103 and 141–145 remain
-enriched stubs.
+enriched stubs, and so does Task 180 (tab groups, added 2026-12-13), which is not part of
+Activation 2.
 
 New kitty protocols of small and medium size: the misc-protocol extensions, unscroll,
 DECCARA, colour control and the colour stack, kitty shell-integration compatibility, and
@@ -49,6 +50,7 @@ below, under "Activation 1".
 | 177 | Reflow and Image Review Follow-Ups    | v0.13.2   | S     | Planned  | 168                      |
 | 178 | Settings Picker: Non-Mono Nerd Fonts  | v0.13.2   | S     | Planned  | 161                      |
 | 179 | Coverage From the Live Wayland Test   | v0.13.2   | S     | Planned  | 160                      |
+| 180 | Tab Groups and Tab Bar Revamp         | v0.13.2   | L     | Stub     | 97                       |
 
 ---
 
@@ -436,6 +438,61 @@ as 0%: `cargo xtask test-wayland` uploads no coverage.
 - Check that the instrumented binary still passes the live test's timeouts.
 
 Not part of Activation 1 (R10).
+
+---
+
+## Task 180 — Tab groups and tab bar visual revamp (stub, v0.13.2; not in Activation 2)
+
+**Goal.** Chromium-style tab groups, and a complete visual revamp of the tab bar. Added on
+2026-12-13 (maintainer request) while testing Task 97. It builds on Task 97's bounded
+widths, overflow dropdown and browser-style drag (97.6), so it starts after Task 97 is
+merged. It is assigned to v0.13.2 but is **not** part of Activation 2's integration
+branch: it is activated in its own session, against the code as it then exists.
+
+**Scope (maintainer request).**
+
+- **Tab groups, as in Chromium and Brave.** Create a group from a tab; add tabs to and
+  remove tabs from a group (context menu and drag); a named, coloured group chip in the
+  strip ahead of its tabs; collapse and expand a group (as Chromium does; confirm at
+  activation); groups move as a unit when dragged.
+- **Group colours, probably anchored to the terminal theme.** The likely source is the
+  theme's palette (`ThemePalette` in `freminal-common/src/themes.rs`), so groups follow a
+  theme change; the exact mapping is decided at activation.
+- **Tab groups in saved layouts.** Groups, their names, colours, membership and collapsed
+  state are saved and restored (`Documents/LAYOUT_FORMAT.md`, "Tab Properties"; today a tab
+  has `title`, `custom_name`, `active` and `panes`). Layouts written before groups existed
+  must still load unchanged.
+- **Visual revamp of the tab bar.** At least for a "modern" look, Chromium or Brave's
+  floating pill tabs, and a slightly shorter tab bar: today there is a lot of empty space
+  above and below the tab text. The chrome styling rules in `DESIGN_DECISIONS.md` ("UI
+  Chrome Styling and Bundled Assets") apply.
+
+**Seams known now.**
+
+- The tab bar is `show_tab_bar` / `show_single_tab` in `freminal/src/gui/menu.rs`, with
+  Task 97's pure layout in `freminal/src/gui/tab_strip_layout.rs`; tab state is `Tab` in
+  `freminal/src/gui/tabs.rs`.
+- `ChromeDamage`'s `TabBarSample` samples tab ids, titles and badges; groups, colours and
+  collapsed state must be sampled too, or changes will not repaint
+  (`freminal-damage-model`).
+- Saved layouts round-trip through the layout module and its fuzz target (`layout_toml`,
+  with the deterministic key order from 165.6); the new fields need both.
+- A theme or style option that changes appearance needs a `VisualPreview` field
+  (`freminal-pending-visual-preview`) and the config wiring checklist
+  (`freminal-config-options`).
+
+**Open questions (decide at activation).**
+
+- Is "modern" a selectable style next to the current look (a config option), or does it
+  replace the current look?
+- How group colours map to the theme: fixed palette slots (for example the ANSI colours),
+  derived tints of the background, or a per-theme list; and whether users can pick a
+  custom colour.
+- Collapse behaviour, and how a collapsed group interacts with Task 97's overflow dropdown.
+- Whether groups are per window only, and what happens when a grouped tab moves to another
+  window (if tab moving between windows exists by then).
+- Keyboard bindings for group actions (`BindingMap` ritual).
+- The new tab bar height and pill geometry, in chrome points (R97.1).
 
 ---
 
