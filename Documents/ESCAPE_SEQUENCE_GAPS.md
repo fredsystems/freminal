@@ -4,6 +4,10 @@ Last updated: 2026-12-12 — Task 168.9 (extended reverse-wraparound `?1045`). B
 the mode wraps within the screen and scroll region as xterm does and no longer enters scrollback.
 No gap changed.
 
+Also 2026-12-12 — Task 168.8 (reverse index above the scroll region). With the cursor on
+the top screen row, above a DECSTBM region, RI no longer steps into scrollback; it stops at
+the top line, as VT510 and xterm describe. No status changed.
+
 Also 2026-12-12 — Task 160 (freminal-owned clipboard, OSC 52 query reply). A denied
 OSC 52 query is answered on the PTY thread, in stream order, so its empty reply can no
 longer follow the reply to a later DA1; the base64 payload of every OSC 52 reply is

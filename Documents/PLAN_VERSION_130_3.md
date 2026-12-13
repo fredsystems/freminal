@@ -190,7 +190,10 @@ sizing.
 - The protocol and state machine (on Task 129).
 - The multi-MIME backend.
 - Consent via Task 133.
-- OSC 52 hardening: selection honoured, empty-data clear, binary-safe, framed replies.
+- OSC 52 hardening: selection honoured, empty-data clear, binary-safe, framed replies. The
+  `p` selector now has a target: read and write PRIMARY through the freminal-owned
+  clipboard's `SelectionKind::Primary` (Tasks 160 and 161); today every OSC 52 query and
+  write uses CLIPBOARD.
 
 **Gate.** The paste-events mode `?5522` (unsolicited MIME list on paste, taking precedence
 over 2004) is **TENTATIVE**: its ancillary spec is third-party and was revised 2026-05 to

@@ -4,11 +4,13 @@ Part of v0.13.x "Kitty: Full Protocol Compliance". The compliance audit, common-
 analysis, reference specs and cross-milestone design decisions live in the overview,
 `PLAN_VERSION_130.md`. This document holds the v0.13.2 tasks only.
 
-**Status:** In progress. Tasks 160–164 were activated and decomposed on 2026-12-10, and
-Task 165 (fuzzing review) was added the same day, and follow-ons 166–169 after it. Tasks 103
-and 141–145, plus Task 97 (moved from v0.14.0) and Task 170 (issue #617), both scheduled on
-2026-12-12, Task 174 (flood comparison per line) and Task 175 (reverse-wraparound parity), remain
-enriched stubs for v0.13.2's second PR (R10).
+**Status:** In progress. Activation 1 (this document's first PR) is Tasks 160–169 and 171–173:
+160–164 were activated and decomposed on 2026-12-10, 165 was added the same day, and
+follow-ons 166–169 and 171–173 came out of the work; all are merged into the integration
+branch `v0.13.2-protocols`, with the R12 manual pass pending. Tasks 103 and 141–145, plus
+Task 97 (moved from v0.14.0), Task 170 (issue #617), Task 174 (flood comparison per line)
+and Task 175 (reverse-wraparound parity), remain enriched stubs for v0.13.2's second PR
+(R10).
 
 New kitty protocols of small and medium size: the misc-protocol extensions, unscroll,
 DECCARA, colour control and the colour stack, kitty shell-integration compatibility, and
@@ -18,31 +20,31 @@ below, under "Activation 1".
 
 ## Tasks
 
-| #   | Task                                  | Milestone | Scope | Status  | Depends on               |
-| --- | ------------------------------------- | --------- | ----- | ------- | ------------------------ |
-| 97  | Dynamic Tab Width & Overflow          | v0.13.2   | S     | Planned | v0.8.0 (71.1)            |
-| 103 | Multiple Cursors                      | v0.13.2   | L     | Planned | 127, 128, 131, 132, 141  |
-| 141 | Misc Protocol Extensions              | v0.13.2   | M     | Planned | 128, 131                 |
-| 142 | Unscroll (`CSI Ps + T`)               | v0.13.2   | M     | Planned | 128                      |
-| 143 | DECCARA / DECSACE                     | v0.13.2   | M     | Planned | 128, 140                 |
-| 144 | Color Control (OSC 21) & Colour Stack | v0.13.2   | L     | Planned | 128, 129, 130, 132       |
-| 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned | 129; maintainer decision |
-| 160 | Freminal-Owned Clipboard              | v0.13.2   | L     | Planned | 156 (hybrid clipboard)   |
-| 161 | PRIMARY Selection                     | v0.13.2   | M     | Planned | 160                      |
-| 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Planned | 156                      |
-| 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Planned | 156                      |
-| 164 | System Fallback Coverage Index        | v0.13.2   | M     | Planned | None                     |
-| 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Planned | None                     |
-| 166 | Full Present After a Font Change      | v0.13.2   | S     | Planned | 164                      |
-| 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Planned | 164                      |
-| 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Planned | None                     |
-| 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Planned | 160, 165                 |
-| 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Planned | None                     |
-| 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Planned | None                     |
-| 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Planned | None                     |
-| 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Planned | None                     |
-| 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Planned | 163                      |
-| 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Planned | 168                      |
+| #   | Task                                  | Milestone | Scope | Status   | Depends on               |
+| --- | ------------------------------------- | --------- | ----- | -------- | ------------------------ |
+| 97  | Dynamic Tab Width & Overflow          | v0.13.2   | S     | Planned  | v0.8.0 (71.1)            |
+| 103 | Multiple Cursors                      | v0.13.2   | L     | Planned  | 127, 128, 131, 132, 141  |
+| 141 | Misc Protocol Extensions              | v0.13.2   | M     | Planned  | 128, 131                 |
+| 142 | Unscroll (`CSI Ps + T`)               | v0.13.2   | M     | Planned  | 128                      |
+| 143 | DECCARA / DECSACE                     | v0.13.2   | M     | Planned  | 128, 140                 |
+| 144 | Color Control (OSC 21) & Colour Stack | v0.13.2   | L     | Planned  | 128, 129, 130, 132       |
+| 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned  | 129; maintainer decision |
+| 160 | Freminal-Owned Clipboard              | v0.13.2   | L     | Complete | 156 (hybrid clipboard)   |
+| 161 | PRIMARY Selection                     | v0.13.2   | M     | Complete | 160                      |
+| 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Complete | 156                      |
+| 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Complete | 156                      |
+| 164 | System Fallback Coverage Index        | v0.13.2   | M     | Complete | None                     |
+| 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Complete | None                     |
+| 166 | Full Present After a Font Change      | v0.13.2   | S     | Complete | 164                      |
+| 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Complete | 164                      |
+| 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Complete | None                     |
+| 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Complete | 160, 165                 |
+| 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Planned  | None                     |
+| 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Complete | None                     |
+| 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Complete | None                     |
+| 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Complete | None                     |
+| 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Planned  | 163                      |
+| 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Planned  | 168                      |
 
 ---
 
@@ -397,9 +399,11 @@ passes over the current code (one per task); the seams below come from those pas
     scratch directories, happens only with the maintainer's agreement.
 - **R10 — PR scope (2026-12-11).** The integration branch `v0.13.2-protocols` reaches `main`
   as one PR containing Activation 1 only: Tasks 160–167, plus any follow-on work they produce
-  (a bug found along the way, a cleanup entry scheduled into this batch). Tasks 103 and
-  141–145, and Tasks 97 and 170 (scheduled into v0.13.2 on 2026-12-12), are a separate,
-  later PR on their own integration branch, cut from `main` after this one merges.
+  (a bug found along the way, a cleanup entry scheduled into this batch); in the event those
+  follow-ons were Tasks 168, 169 and 171–173. Tasks 103 and 141–145, Tasks 97 and 170
+  (scheduled into v0.13.2 on 2026-12-12), and Tasks 174 and 175 (deferred from 163.7 and
+  168.9) are a separate, later PR on their own integration branch, cut from `main` after
+  this one merges.
 - **R11 — Every fuzz finding is fixed in this PR (2026-12-11).** A crash, OOM, timeout or
   leak that a fuzz target finds during this work (a harness change in Task 165, a short
   local run, or the 165.6 verification run) is fixed before the PR lands, with its
@@ -416,6 +420,25 @@ passes over the current code (one per task); the seams below come from those pas
   condition. Findings from that pass are fixed afterwards, on short follow-on branches, in
   this PR. The only exception is a desktop run needed to decide what work to do (as the
   Task 166 repro was).
+
+### Durable decisions to carry over at retirement
+
+When this plan is retired (`freminal-retire-plan`), these Activation 1 decisions move to
+`DESIGN_DECISIONS.md` (160 and 161 already have entries):
+
+- 162: the forward tag cursor, the borrowed run-cache key and the inline-entry run cache; the
+  R8 rulings on 162.6, 162.7 and 162.10.
+- 163: the append-without-blank fast path, the single spare cell vector (capped at 512 cells),
+  the boxed cache slot; why 163.6c, 163.6d-2 and 163.C5 were dropped; why the flood
+  comparison measures occupancy (Task 174).
+- 164: the per-session background coverage index, the walk fallback while it builds, the
+  bounded system-fallback cache.
+- 166, 167: the pending-shader-clear handling; chrome fonts resolved once per process and
+  skipped on size-only changes.
+- 168: the resize rule (content-blank rows below the cursor, image rows never dropped, only
+  as many as keep the cursor's line on screen), the reflow-log cut, reverse index above the
+  region, mode 1045 per xterm.
+- 172, 173: the Nix fileset and version-only describe; the O(1) debug consistency check.
 
 ### Branch topology and lanes
 
@@ -4227,7 +4250,7 @@ logs, fredhub's runner unit (`hosts/linux/fredhub/configuration.nix`) and the up
 
 - CPU: `node_hwmon_temp_celsius` (`Tctl`), and busy share
   `1 - avg(rate(node_cpu_seconds_total{mode="idle"}))`.
-- Case: the mainboard-ambient sensor (`cros_ec` `temp3`).
+- Case: the mainboard-ambient sensor (the ChromeOS embedded-controller hwmon, `temp3`).
 - Drive: `smartctl_device_temperature{temperature_type="current"}` (what the alert reads) and
   the NVMe hwmon sensors.
 - Disk: `rate(node_disk_written_bytes_total{device="nvme0n1"})`.
@@ -5122,6 +5145,9 @@ not need the new tools, so work continues meanwhile.
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a `165.CN` entry.
 
+**Done (2026-12-12).** The final review is recorded under 165.5 (165.5p: R1–R5 and the nits
+fixed); 165.C1–C8 are each fixed, routed (Tasks 160, 168, 173) or refuted (Task 171).
+
 ---
 
 ## Task 166 — Full present after a font change (v0.13.2)
@@ -5382,6 +5408,12 @@ is correct here: this is not a case for bounding.
     inside an egui paint callback, which no headless harness reaches (see above). 166.3
     covers it manually.
 
+### 166.3 — Manual check (maintainer; R12 final pass)
+
+On Hyprland, with the pointer outside the main window: press Apply in Settings (with and
+without a font-size change), and set then remove a window shader. The grid stays drawn
+after every Apply, without moving the pointer.
+
 ### 166.4 — Review (2026-12-11)
 
 A `reviewer` pass over `0c30b889..HEAD` found nothing blocking. It confirmed the 166.1
@@ -5432,15 +5464,6 @@ still wants.
     passthrough program, it releases the FBO. Tests:
     `a_failed_first_compile_shows_this_frame_then_releases_the_fbo` and
     `a_failed_recompile_keeps_the_user_shader_and_its_fbo`.
-
-### 166.3 — Manual check (maintainer)
-
-On Hyprland: change the font size through Settings (preview and Apply) several times. The
-grid redraws at the new size at once, without moving the pointer.
-
-### 166.4 — Review
-
-A `reviewer` pass over the task diff. Every finding is fixed or becomes a `166.CN` entry.
 
 ---
 
@@ -6711,6 +6734,9 @@ pieces as `string_caps` feeds it:
 ### 171.2 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `171.CN` entry.
+
+**Not needed (2026-12-12).** Task 171 was closed as refuted with no code change; there was no
+diff to review.
 
 ---
 

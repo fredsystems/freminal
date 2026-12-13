@@ -50,8 +50,9 @@ stub, and the full text stays in git history. v0.3.0–v0.12.0 have been retired
 **Tiered planning.** Per the `freminal-version-activation` skill, plan documents are written
 in two tiers. An activated version carries a **full per-subtask breakdown**, written against the
 current code (v0.13.1 is the latest, partly: its Phase 2 tasks are decomposed when Phase 2
-starts). v0.13.2 is partly activated: Tasks 160–169 were decomposed on 2026-12-10 and 2026-12-11, and Tasks
-97, 103, 141–145 and 170 remain stubs. Every version not yet activated (v0.14.0 onward) is an
+starts). v0.13.2 is partly activated: Tasks 160–169 and 171–173 were decomposed between 2026-12-10 and
+2026-12-12, and Tasks
+97, 103, 141–145, 170, 174 and 175 remain stubs. Every version not yet activated (v0.14.0 onward) is an
 **enriched stub**: goal, task summary, and every durable design decision captured, but **no subtask
 decomposition** — that happens in a dedicated session when the version is activated, against
 the code as it then exists. Capturing a durable decision in a far-term stub is expected;
@@ -254,20 +255,20 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 143 | DECCARA / DECSACE                           | `PLAN_VERSION_130_2.md` (Task 143)            | Planned     | Tasks 128, 140                |
 | 144 | Color Control (OSC 21) & Colour Stack       | `PLAN_VERSION_130_2.md` (Task 144)            | Planned     | Tasks 128–130, 132            |
 | 145 | Kitty Shell-Integration Compatibility       | `PLAN_VERSION_130_2.md` (Task 145)            | Planned     | Task 129; decision            |
-| 160 | Freminal-Owned Clipboard                    | `PLAN_VERSION_130_2.md` (Task 160)            | Planned     | Task 156 (hybrid clipboard)   |
-| 161 | PRIMARY Selection                           | `PLAN_VERSION_130_2.md` (Task 161)            | Planned     | Task 160                      |
-| 162 | Full-Redraw Shaping Cost                    | `PLAN_VERSION_130_2.md` (Task 162)            | Planned     | Task 156                      |
-| 163 | Output-Flood CPU Against Peers              | `PLAN_VERSION_130_2.md` (Task 163)            | Planned     | Task 156                      |
+| 160 | Freminal-Owned Clipboard                    | `PLAN_VERSION_130_2.md` (Task 160)            | Complete    | Task 156 (hybrid clipboard)   |
+| 161 | PRIMARY Selection                           | `PLAN_VERSION_130_2.md` (Task 161)            | Complete    | Task 160                      |
+| 162 | Full-Redraw Shaping Cost                    | `PLAN_VERSION_130_2.md` (Task 162)            | Complete    | Task 156                      |
+| 163 | Output-Flood CPU Against Peers              | `PLAN_VERSION_130_2.md` (Task 163)            | Complete    | Task 156                      |
 | 164 | System Fallback Coverage Index              | `PLAN_VERSION_130_2.md` (Task 164)            | Complete    | None                          |
-| 165 | Fuzzing Review: Time, Load, Coverage        | `PLAN_VERSION_130_2.md` (Task 165)            | Planned     | None                          |
-| 166 | Full Present After a Font Change            | `PLAN_VERSION_130_2.md` (Task 166)            | Planned     | Task 164                      |
-| 167 | Font-Change Stall: Chrome Font Reuse        | `PLAN_VERSION_130_2.md` (Task 167)            | Planned     | Task 164                      |
-| 168 | Cursor Left in Scrollback After Reflow      | `PLAN_VERSION_130_2.md` (Task 168)            | Planned     | None                          |
-| 169 | CI Action Pins: Exact Tag Comments          | `PLAN_VERSION_130_2.md` (Task 169)            | Planned     | Tasks 160, 165                |
+| 165 | Fuzzing Review: Time, Load, Coverage        | `PLAN_VERSION_130_2.md` (Task 165)            | Complete    | None                          |
+| 166 | Full Present After a Font Change            | `PLAN_VERSION_130_2.md` (Task 166)            | Complete    | Task 164                      |
+| 167 | Font-Change Stall: Chrome Font Reuse        | `PLAN_VERSION_130_2.md` (Task 167)            | Complete    | Task 164                      |
+| 168 | Cursor Left in Scrollback After Reflow      | `PLAN_VERSION_130_2.md` (Task 168)            | Complete    | None                          |
+| 169 | CI Action Pins: Exact Tag Comments          | `PLAN_VERSION_130_2.md` (Task 169)            | Complete    | Tasks 160, 165                |
 | 170 | Stale Input-Reporting Modes (#617)          | `PLAN_VERSION_130_2.md` (Task 170)            | Planned     | None                          |
-| 171 | Superlinear ESC-Dense String Parsing        | `PLAN_VERSION_130_2.md` (Task 171)            | Planned     | None                          |
-| 172 | Nix Package Rebuilds on Every Commit        | `PLAN_VERSION_130_2.md` (Task 172)            | Planned     | None                          |
-| 173 | Cheap Debug Buffer Consistency Check        | `PLAN_VERSION_130_2.md` (Task 173)            | Planned     | None                          |
+| 171 | Superlinear ESC-Dense String Parsing        | `PLAN_VERSION_130_2.md` (Task 171)            | Complete    | None                          |
+| 172 | Nix Package Rebuilds on Every Commit        | `PLAN_VERSION_130_2.md` (Task 172)            | Complete    | None                          |
+| 173 | Cheap Debug Buffer Consistency Check        | `PLAN_VERSION_130_2.md` (Task 173)            | Complete    | None                          |
 | 174 | Flood Comparison: CPU per Line              | `PLAN_VERSION_130_2.md` (Task 174)            | Planned     | Task 163                      |
 | 175 | Reverse-Wraparound Parity with xterm        | `PLAN_VERSION_130_2.md` (Task 175)            | Planned     | Task 168                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | Planned     | Tasks 129, 130, 133           |
@@ -795,116 +796,128 @@ egui's `fonts_mut`), cell size is integer pixels, and the terminal area is drawn
 
 Update this section as tasks complete:
 
-| Task | Started    | Completed  | Notes                                                                              |
-| ---- | ---------- | ---------- | ---------------------------------------------------------------------------------- |
-| 1    | 2026-03-10 | 2026-03-10 | 5 commits on task-01/glyph-atlas                                                   |
-| 2    | 2026-03-09 | 2026-03-09 | 8 commits on task-02/cli-config                                                    |
-| 3    | 2026-03-10 | 2026-03-10 | Menu bar + tabbed settings modal                                                   |
-| 4    | 2026-03-15 | 2026-03-15 | All 8 subtasks on tasks/5-11-12-13-4                                               |
-| 5    | 2026-03-12 | 2026-03-12 | All 8 subtasks complete on tasks/5-11-12-13-4                                      |
-| 6    | 2026-03-16 | 2026-03-16 | All 13 subtasks complete; 71.6%→75.8% (+4.2pp)                                     |
-| 7    | 2026-03-09 | 2026-03-09 | All 30 subtasks complete                                                           |
-| 8    | 2026-03-09 | 2026-03-09 | All 7 subtasks complete                                                            |
-| 9    | 2026-03-11 | 2026-03-11 | 12 subtasks on task-09/tmux-compat-logging                                         |
-| 10   | 2026-03-11 | 2026-03-11 | All subtasks complete                                                              |
-| 11   | 2026-03-12 | 2026-03-12 | All 9 subtasks complete on tasks/5-11-12-13-4                                      |
-| 12   | 2026-03-12 | 2026-03-12 | All 4 subtasks complete on tasks/5-11-12-13-4                                      |
-| 13   | 2026-03-14 | 2026-03-14 | All 9 subtasks complete on tasks/5-11-12-13-4                                      |
-| 14   | 2026-03-15 | 2026-03-15 | Mode noise, URL hover, scrollback selection                                        |
-| 15   | 2026-03-16 | 2026-03-16 | All 6 subtasks complete on tasks/15-16-17                                          |
-| 16   | 2026-03-16 | 2026-03-16 | All 4 subtasks complete on tasks/15-16-17                                          |
-| 17   | 2026-03-16 | 2026-03-16 | All 3 subtasks complete on tasks/15-16-17                                          |
-| 18   |            |            |                                                                                    |
-| 19   |            |            |                                                                                    |
-| 20   | 2026-03-17 | 2026-03-17 | All 12 subtasks on task-20/dec-mode-coverage                                       |
-| 21   | 2026-03-31 | 2026-03-31 | All 6 subtasks on task-21/tab-stops                                                |
-| 22   | 2026-04-04 | 2026-04-04 | Phase B complete — 248 tests, 7 bugs fixed, compliance report written              |
-| 23   | 2026-04-01 | 2026-04-01 | All 7 subtasks complete on task-23/blinking-text                                   |
-| 24   | 2026-04-05 | 2026-04-05 | All 7 subtasks complete on task-24/benchmark-improvements                          |
-| 25   | 2026-04-01 | 2026-04-01 | All 10 subtasks complete on task-25/code-quality                                   |
-| 26   | 2026-04-01 | 2026-04-01 | All 6 subtasks on task-26/bool-to-enum                                             |
-| 27   | 2026-04-02 | 2026-04-02 | All 9 subtasks complete on task-27/fixme-audit                                     |
-| 28   | 2026-04-03 | 2026-04-03 | All 10 subtasks complete on task-28/comment-audit                                  |
-| 29   | 2026-04-06 | 2026-04-06 | All 12 subtasks complete on task-29/god-file-refactor                              |
-| 30   | 2026-04-03 | 2026-04-03 | All 8 subtasks complete on task-30/clippy-allow-audit                              |
-| 31   | 2026-04-02 | 2026-04-02 | 13 dead items deleted, 15 demoted to pub(crate)                                    |
-| 32   | 2026-04-06 | 2026-04-06 | All 9 subtasks complete on task-32/playback-feature-flag                           |
-| 33   | 2026-04-01 | 2026-04-01 | All subtasks completed.                                                            |
-| 34   | 2026-04-02 | 2026-04-02 | All 12 subtasks complete on task-34/background-opacity                             |
-| 35   | 2026-04-05 | 2026-04-05 | All 10 subtasks on task-35/kitty-keyboard-protocol                                 |
-| 53   | 2026-04-15 | 2026-04-15 | All 7 subtasks complete on task-53/multiple-windows                                |
-| 54   | 2026-04-11 | 2026-04-11 | All 6 subtasks complete on task-54-55/background-images-and-shaders                |
-| 55   | 2026-04-11 | 2026-04-11 | All 8 subtasks complete on task-54-55/background-images-and-shaders                |
-| 58   | 2026-04-09 | 2026-04-10 | All 14 subtasks complete on task-58/built-in-muxing                                |
-| 62   | 2026-04-16 | 2026-04-16 | All subtasks complete on task-62/freminal-windowing                                |
-| 63   | 2026-04-16 | 2026-04-16 | All subtasks complete on task-63/single-window-migration                           |
-| 64   | 2026-04-16 | 2026-04-16 | All subtasks complete on task-64/multi-window-parity                               |
-| 65   | 2026-04-16 | 2026-04-16 | Already implemented during Tasks 62-63; verified complete                          |
-| 66   | 2026-04-16 | 2026-04-16 | Removed eframe workspace dep, cleaned stale references                             |
-| 68   | 2026-04-19 | 2026-04-19 | macOS idle CPU fix + Windows split-pane resize fix                                 |
-| 69   | 2026-04-17 | 2026-04-17 | Glyphs, settings gaps, search positioning, settings window                         |
-| 59   | 2026-04-19 | 2026-04-20 | All 12 subtasks complete on task-59/frec-v2-recording                              |
-| 61   | 2026-04-20 | 2026-04-20 | All 12 subtasks complete on task-61/saved-layouts                                  |
-| 70   | 2026-04-21 | 2026-04-22 | All subtasks A–O complete; merged to main via PR #324 (`c537ae1`)                  |
-| 71   | 2026-04-22 | 2026-05-17 | 21 subtasks + 6 post-MT bug fixes; merged via PR #325 (`2947ba1c`)                 |
-| 72   | 2026-05-17 | 2026-06-04 | 16 subtasks (72.1-72.16); merged via PR #333 (`cd6c72b7`)                          |
-| 73   | 2026-06-08 | 2026-06-08 | 73.1-73.7 gutters, fold, duration; merged via PR #334 (`21259ced`)                 |
-| 94   | 2026-06-04 | 2026-06-04 | All 7 subtasks complete; merged via PR #343                                        |
-| 95   | 2026-06-04 | 2026-06-04 | All 5 subtasks complete; merged via PR #343                                        |
-| 76   | 2026-06-09 | 2026-06-09 | All subtasks (76.1-76.8); merged via PR #346 (`56b1dd09`)                          |
-| 77   | 2026-06-09 | 2026-06-10 | All subtasks (77.1-77.6) + benchmark; merged via PR #347 (`8502575a`)              |
-| 74   | 2026-06-11 | 2026-06-11 | All subtasks (74.1-74.5); merged via PR #349 (`2820db37`, with 75 and 98)          |
-| 75   | 2026-06-11 | 2026-06-11 | env round-trip tests + docs on task-74-75-98/v090-finish (combined PR)             |
-| 98   | 2026-06-11 | 2026-06-11 | All subtasks (98.1-98.9) on task-74-75-98/v090-finish (combined PR); PR pending    |
-| 107  | 2026-06-11 | 2026-06-11 | 107.1-107.3 (cargo/CI/Nix version embed) on task-107/build-version-embedding       |
-| 108  | 2026-06-11 | 2026-06-11 | 108.1-108.3 (audit, ATTRIBUTIONS.md, About link) on task-108/about-modal-at        |
-| 110  | 2026-06-14 | 2026-06-14 | 110.1-110.2 on task-110/focus-follows-mouse; PR pending                            |
-| 106  | 2026-06-15 | 2026-06-15 | 106.1-106.7 release-gate bugs; merged via PRs #356, #359                           |
-| 109  | 2026-06-14 | 2026-06-14 | 109.1 audit + 109.2 surround highlight (two-pane half-fill fallback); PR pending   |
-| 111  | 2026-06-17 | 2026-06-17 | All 7 subtasks (111.1-111.7); merged via PR #361 (`d3ee8a05`)                      |
-| 112  | 2026-06-17 | 2026-06-19 | 112.1-112.13 except 112.3b, 112.15 (FUTURE_PLANS B.13); PR #363 (`76877a5d`)       |
-| 113  | 2026-06-17 | 2026-06-18 | 113.1-113.3 grow reclaim, reflow remap; merged via PR #362 (`d16aed42`)            |
-| 101  | 2026-07-05 | 2026-07-05 | 101.1 audit + 101.2-101.4 on task-101/keyboard-compliance; egui-blocked -> 114     |
-| 114  | 2026-07-05 | 2026-07-06 | keypad/media/print/pause/menu via raw-winit; lock-state reverted (see KITTY ref)   |
-| 117  | 2026-07-08 | 2026-07-08 | 117.1-117.5 (half-wrap + SU/SD/IND/RI DECSLRM confine, primary+alt) on v0.11.1     |
-| 116  | 2026-07-08 | 2026-07-08 | 116.1-116.4 selection release/stuck (tracked-end, commit-flag, interrupted drag)   |
-| 115  | 2026-07-08 | 2026-07-08 | 115.1-115.4 DECSCNM per-pane per-cell XOR swap; chrome decoupled; on v0.11.1       |
-| 118  | 2026-07-14 | 2026-07-14 | 118.1-118.9 compact repr + idle compaction; default 4k->10k; 118.10 -> Task 120    |
-| 119  | 2026-07-20 | 2026-07-20 | 119.1-119.6 LZ4 block compression + idle-driven; ~13-22x vs cell; merged PR #419   |
-| 121  | 2026-07-27 | 2026-08-20 | Closed as umbrella; survivors migrated to Tasks 123/124 (see DESIGN_DECISIONS)     |
-| 122  | 2026-07-30 | 2026-08-03 | All subtasks done (19, incl. 3 added); merged via PR #472; 121.17 seam (122.15)    |
-| 123  | 2026-08-21 | 2026-08-23 | All subtasks incl. 123.6b; both phases built; merged via PR #497 (`5522b95c`)      |
-| 124  | 2026-08-23 | 2026-08-26 | All subtasks complete; merged to main via PR #503 (`5ec7e42d`)                     |
-| 125  | 2026-08-26 | 2026-10-05 | All subtasks + C1-C16; eviction remediated; merged via PR #526 (`5a3e1a48`)        |
-| 120  | 2026-10-08 | 2026-10-08 | 120.1-120.4 complete; merged via PR #532 (`a17d8df0`)                              |
-| 126  | 2026-10-08 | 2026-10-09 | 126.1-126.4 complete; merged via PR #534 (`c424d59e`); 126.C1 open                 |
-| 127  | 2026-10-09 | 2026-10-09 | 127.1-127.8, review fixes, 127.C1-C3; merged via PR #535 (`72a5f7e1`)              |
-| 128  | 2026-10-09 | 2026-10-09 | 128.1-128.6, review fixes, 128.C1-C4, parser perf; merged via PR #535 (`72a5f7e1`) |
-| 129  | 2026-10-09 | 2026-10-10 | 129.1-129.15, two review passes, 129.C1-C6; merged via PR #536 (`2862acb9`)        |
-| 130  | 2026-10-10 | 2026-10-11 | 130.1-130.9, C1-C3, C5-C6, two review passes; merged via PR #537 (`61b86bf5`)      |
-| 131  | 2026-10-10 | 2026-10-11 | 131.1-131.10, C1-C5, two review passes; merged via PR #537 (`61b86bf5`)            |
-| 132  | 2026-10-11 | 2026-10-11 | 132.1-132.14, C1-C8, adversarial review; merged via PR #539 (`9a04f73e`)           |
-| 138  | 2026-10-12 | 2026-10-13 | 138.1-138.18, C1-C27, reviews, manual test; merged via PR #555 (`dd82b54b`)        |
-| 148  | 2026-10-19 | 2026-10-19 | 148.1-148.27, C1-C12 except C6; merged via PR #572 (`1d9b7166`)                    |
-| 149  | 2026-10-22 | 2026-10-22 | 149.1-149.4, C1-C17, two review passes; merged via PR #575 (`fd3c7ede`)            |
-| 150  | 2026-10-22 | 2026-10-22 | 150.1-150.10, C1-C26, two review passes; merged via PR #576 (`c359cf3d`)           |
-| 139  | 2026-11-19 | 2026-11-19 | 139.1-139.5, C1-C3, two review passes; merged via PR #586 (`9fb9d63a`)             |
-| 140  | 2026-11-19 | 2026-11-19 | 140.1-140.5, C1-C6, two review passes; merged via PR #587 (`13f73832`)             |
-| 151  | 2026-11-19 | 2026-11-20 | 151.1-151.12, C1-C8, two review passes; merged via PR #588 (`2ee931b8`)            |
-| 147  | 2026-11-19 | 2026-11-20 | All subtasks + C1-C5, three review rounds; merged via PR #589 (`7cbaa865`)         |
-| 134  | 2026-11-21 | 2026-12-06 | All subtasks + C1-C37; merged into v0.13.1-conformance (not yet on main)           |
-| 135  | 2026-11-21 | 2026-12-08 | Part A 2026-11-23; part B (deletes) in Task 136; merged into v0.13.1               |
-| 137  | 2026-11-23 | 2026-12-07 | 137.1-137.26, C1-C18 (C7/C16 to 88, C17 152.C2, C18 159); merged to v0.13.1        |
-| 155  | 2026-12-06 | 2026-12-06 | 155.1-155.2m, C1-C15, 16 review findings; merged into v0.13.1-conformance          |
-| 153  | 2026-12-06 | 2026-12-06 | 153.1-153.5, C1; merged into v0.13.1-conformance (C2 to Task 137 Phase 2)          |
-| 152  | 2026-12-06 | 2026-12-06 | 152.1-152.4, C1-C2; merged into v0.13.1-conformance; macOS run deferred (152.C2)   |
-| 136  | 2026-12-06 | 2026-12-08 | 136.1-136.21, C1-C42 (C16 to 159, C37 to 156); C27 run passed; in v0.13.1          |
-| 154  | 2026-12-06 | 2026-12-06 | 154.1-154.3 (+1b), C1; merged into v0.13.1-conformance (C2 to Task 158)            |
-| 158  | 2026-12-06 | 2026-12-07 | 158.1-158.9b, C1-C9 (C3/C8 to 156, C7/C9 to 159); merged into v0.13.1-conformance  |
-| 157  | 2026-12-07 | 2026-12-07 | 157.1-157.5, C1-C3, review R1-R15; Hyprland check passed; merged to v0.13.1        |
-| 159  | 2026-12-08 | 2026-12-08 | 159.1-159.8, C1-C5 (C5 to release seq.); 136.C16, 158.C7/C9, 137.C18; in v0.13.1   |
-| 156  | 2026-12-07 | 2026-12-10 | 156.1-156.20, C1-C22 (C8 to 161, C11/C17 to 162, C16 to 163); in v0.13.1           |
-| 164  | 2026-12-10 | 2026-12-11 | 164.1-164.6, C1-C5 (C4 to 166, C5 to 167); merged into v0.13.2-protocols           |
+| Task | Started    | Completed  | Notes                                                                                              |
+| ---- | ---------- | ---------- | -------------------------------------------------------------------------------------------------- |
+| 1    | 2026-03-10 | 2026-03-10 | 5 commits on task-01/glyph-atlas                                                                   |
+| 2    | 2026-03-09 | 2026-03-09 | 8 commits on task-02/cli-config                                                                    |
+| 3    | 2026-03-10 | 2026-03-10 | Menu bar + tabbed settings modal                                                                   |
+| 4    | 2026-03-15 | 2026-03-15 | All 8 subtasks on tasks/5-11-12-13-4                                                               |
+| 5    | 2026-03-12 | 2026-03-12 | All 8 subtasks complete on tasks/5-11-12-13-4                                                      |
+| 6    | 2026-03-16 | 2026-03-16 | All 13 subtasks complete; 71.6%→75.8% (+4.2pp)                                                     |
+| 7    | 2026-03-09 | 2026-03-09 | All 30 subtasks complete                                                                           |
+| 8    | 2026-03-09 | 2026-03-09 | All 7 subtasks complete                                                                            |
+| 9    | 2026-03-11 | 2026-03-11 | 12 subtasks on task-09/tmux-compat-logging                                                         |
+| 10   | 2026-03-11 | 2026-03-11 | All subtasks complete                                                                              |
+| 11   | 2026-03-12 | 2026-03-12 | All 9 subtasks complete on tasks/5-11-12-13-4                                                      |
+| 12   | 2026-03-12 | 2026-03-12 | All 4 subtasks complete on tasks/5-11-12-13-4                                                      |
+| 13   | 2026-03-14 | 2026-03-14 | All 9 subtasks complete on tasks/5-11-12-13-4                                                      |
+| 14   | 2026-03-15 | 2026-03-15 | Mode noise, URL hover, scrollback selection                                                        |
+| 15   | 2026-03-16 | 2026-03-16 | All 6 subtasks complete on tasks/15-16-17                                                          |
+| 16   | 2026-03-16 | 2026-03-16 | All 4 subtasks complete on tasks/15-16-17                                                          |
+| 17   | 2026-03-16 | 2026-03-16 | All 3 subtasks complete on tasks/15-16-17                                                          |
+| 18   |            |            |                                                                                                    |
+| 19   |            |            |                                                                                                    |
+| 20   | 2026-03-17 | 2026-03-17 | All 12 subtasks on task-20/dec-mode-coverage                                                       |
+| 21   | 2026-03-31 | 2026-03-31 | All 6 subtasks on task-21/tab-stops                                                                |
+| 22   | 2026-04-04 | 2026-04-04 | Phase B complete — 248 tests, 7 bugs fixed, compliance report written                              |
+| 23   | 2026-04-01 | 2026-04-01 | All 7 subtasks complete on task-23/blinking-text                                                   |
+| 24   | 2026-04-05 | 2026-04-05 | All 7 subtasks complete on task-24/benchmark-improvements                                          |
+| 25   | 2026-04-01 | 2026-04-01 | All 10 subtasks complete on task-25/code-quality                                                   |
+| 26   | 2026-04-01 | 2026-04-01 | All 6 subtasks on task-26/bool-to-enum                                                             |
+| 27   | 2026-04-02 | 2026-04-02 | All 9 subtasks complete on task-27/fixme-audit                                                     |
+| 28   | 2026-04-03 | 2026-04-03 | All 10 subtasks complete on task-28/comment-audit                                                  |
+| 29   | 2026-04-06 | 2026-04-06 | All 12 subtasks complete on task-29/god-file-refactor                                              |
+| 30   | 2026-04-03 | 2026-04-03 | All 8 subtasks complete on task-30/clippy-allow-audit                                              |
+| 31   | 2026-04-02 | 2026-04-02 | 13 dead items deleted, 15 demoted to pub(crate)                                                    |
+| 32   | 2026-04-06 | 2026-04-06 | All 9 subtasks complete on task-32/playback-feature-flag                                           |
+| 33   | 2026-04-01 | 2026-04-01 | All subtasks completed.                                                                            |
+| 34   | 2026-04-02 | 2026-04-02 | All 12 subtasks complete on task-34/background-opacity                                             |
+| 35   | 2026-04-05 | 2026-04-05 | All 10 subtasks on task-35/kitty-keyboard-protocol                                                 |
+| 53   | 2026-04-15 | 2026-04-15 | All 7 subtasks complete on task-53/multiple-windows                                                |
+| 54   | 2026-04-11 | 2026-04-11 | All 6 subtasks complete on task-54-55/background-images-and-shaders                                |
+| 55   | 2026-04-11 | 2026-04-11 | All 8 subtasks complete on task-54-55/background-images-and-shaders                                |
+| 58   | 2026-04-09 | 2026-04-10 | All 14 subtasks complete on task-58/built-in-muxing                                                |
+| 62   | 2026-04-16 | 2026-04-16 | All subtasks complete on task-62/freminal-windowing                                                |
+| 63   | 2026-04-16 | 2026-04-16 | All subtasks complete on task-63/single-window-migration                                           |
+| 64   | 2026-04-16 | 2026-04-16 | All subtasks complete on task-64/multi-window-parity                                               |
+| 65   | 2026-04-16 | 2026-04-16 | Already implemented during Tasks 62-63; verified complete                                          |
+| 66   | 2026-04-16 | 2026-04-16 | Removed eframe workspace dep, cleaned stale references                                             |
+| 68   | 2026-04-19 | 2026-04-19 | macOS idle CPU fix + Windows split-pane resize fix                                                 |
+| 69   | 2026-04-17 | 2026-04-17 | Glyphs, settings gaps, search positioning, settings window                                         |
+| 59   | 2026-04-19 | 2026-04-20 | All 12 subtasks complete on task-59/frec-v2-recording                                              |
+| 61   | 2026-04-20 | 2026-04-20 | All 12 subtasks complete on task-61/saved-layouts                                                  |
+| 70   | 2026-04-21 | 2026-04-22 | All subtasks A–O complete; merged to main via PR #324 (`c537ae1`)                                  |
+| 71   | 2026-04-22 | 2026-05-17 | 21 subtasks + 6 post-MT bug fixes; merged via PR #325 (`2947ba1c`)                                 |
+| 72   | 2026-05-17 | 2026-06-04 | 16 subtasks (72.1-72.16); merged via PR #333 (`cd6c72b7`)                                          |
+| 73   | 2026-06-08 | 2026-06-08 | 73.1-73.7 gutters, fold, duration; merged via PR #334 (`21259ced`)                                 |
+| 94   | 2026-06-04 | 2026-06-04 | All 7 subtasks complete; merged via PR #343                                                        |
+| 95   | 2026-06-04 | 2026-06-04 | All 5 subtasks complete; merged via PR #343                                                        |
+| 76   | 2026-06-09 | 2026-06-09 | All subtasks (76.1-76.8); merged via PR #346 (`56b1dd09`)                                          |
+| 77   | 2026-06-09 | 2026-06-10 | All subtasks (77.1-77.6) + benchmark; merged via PR #347 (`8502575a`)                              |
+| 74   | 2026-06-11 | 2026-06-11 | All subtasks (74.1-74.5); merged via PR #349 (`2820db37`, with 75 and 98)                          |
+| 75   | 2026-06-11 | 2026-06-11 | env round-trip tests + docs on task-74-75-98/v090-finish (combined PR)                             |
+| 98   | 2026-06-11 | 2026-06-11 | All subtasks (98.1-98.9) on task-74-75-98/v090-finish (combined PR); PR pending                    |
+| 107  | 2026-06-11 | 2026-06-11 | 107.1-107.3 (cargo/CI/Nix version embed) on task-107/build-version-embedding                       |
+| 108  | 2026-06-11 | 2026-06-11 | 108.1-108.3 (audit, ATTRIBUTIONS.md, About link) on task-108/about-modal-at                        |
+| 110  | 2026-06-14 | 2026-06-14 | 110.1-110.2 on task-110/focus-follows-mouse; PR pending                                            |
+| 106  | 2026-06-15 | 2026-06-15 | 106.1-106.7 release-gate bugs; merged via PRs #356, #359                                           |
+| 109  | 2026-06-14 | 2026-06-14 | 109.1 audit + 109.2 surround highlight (two-pane half-fill fallback); PR pending                   |
+| 111  | 2026-06-17 | 2026-06-17 | All 7 subtasks (111.1-111.7); merged via PR #361 (`d3ee8a05`)                                      |
+| 112  | 2026-06-17 | 2026-06-19 | 112.1-112.13 except 112.3b, 112.15 (FUTURE_PLANS B.13); PR #363 (`76877a5d`)                       |
+| 113  | 2026-06-17 | 2026-06-18 | 113.1-113.3 grow reclaim, reflow remap; merged via PR #362 (`d16aed42`)                            |
+| 101  | 2026-07-05 | 2026-07-05 | 101.1 audit + 101.2-101.4 on task-101/keyboard-compliance; egui-blocked -> 114                     |
+| 114  | 2026-07-05 | 2026-07-06 | keypad/media/print/pause/menu via raw-winit; lock-state reverted (see KITTY ref)                   |
+| 117  | 2026-07-08 | 2026-07-08 | 117.1-117.5 (half-wrap + SU/SD/IND/RI DECSLRM confine, primary+alt) on v0.11.1                     |
+| 116  | 2026-07-08 | 2026-07-08 | 116.1-116.4 selection release/stuck (tracked-end, commit-flag, interrupted drag)                   |
+| 115  | 2026-07-08 | 2026-07-08 | 115.1-115.4 DECSCNM per-pane per-cell XOR swap; chrome decoupled; on v0.11.1                       |
+| 118  | 2026-07-14 | 2026-07-14 | 118.1-118.9 compact repr + idle compaction; default 4k->10k; 118.10 -> Task 120                    |
+| 119  | 2026-07-20 | 2026-07-20 | 119.1-119.6 LZ4 block compression + idle-driven; ~13-22x vs cell; merged PR #419                   |
+| 121  | 2026-07-27 | 2026-08-20 | Closed as umbrella; survivors migrated to Tasks 123/124 (see DESIGN_DECISIONS)                     |
+| 122  | 2026-07-30 | 2026-08-03 | All subtasks done (19, incl. 3 added); merged via PR #472; 121.17 seam (122.15)                    |
+| 123  | 2026-08-21 | 2026-08-23 | All subtasks incl. 123.6b; both phases built; merged via PR #497 (`5522b95c`)                      |
+| 124  | 2026-08-23 | 2026-08-26 | All subtasks complete; merged to main via PR #503 (`5ec7e42d`)                                     |
+| 125  | 2026-08-26 | 2026-10-05 | All subtasks + C1-C16; eviction remediated; merged via PR #526 (`5a3e1a48`)                        |
+| 120  | 2026-10-08 | 2026-10-08 | 120.1-120.4 complete; merged via PR #532 (`a17d8df0`)                                              |
+| 126  | 2026-10-08 | 2026-10-09 | 126.1-126.4 complete; merged via PR #534 (`c424d59e`); 126.C1 open                                 |
+| 127  | 2026-10-09 | 2026-10-09 | 127.1-127.8, review fixes, 127.C1-C3; merged via PR #535 (`72a5f7e1`)                              |
+| 128  | 2026-10-09 | 2026-10-09 | 128.1-128.6, review fixes, 128.C1-C4, parser perf; merged via PR #535 (`72a5f7e1`)                 |
+| 129  | 2026-10-09 | 2026-10-10 | 129.1-129.15, two review passes, 129.C1-C6; merged via PR #536 (`2862acb9`)                        |
+| 130  | 2026-10-10 | 2026-10-11 | 130.1-130.9, C1-C3, C5-C6, two review passes; merged via PR #537 (`61b86bf5`)                      |
+| 131  | 2026-10-10 | 2026-10-11 | 131.1-131.10, C1-C5, two review passes; merged via PR #537 (`61b86bf5`)                            |
+| 132  | 2026-10-11 | 2026-10-11 | 132.1-132.14, C1-C8, adversarial review; merged via PR #539 (`9a04f73e`)                           |
+| 138  | 2026-10-12 | 2026-10-13 | 138.1-138.18, C1-C27, reviews, manual test; merged via PR #555 (`dd82b54b`)                        |
+| 148  | 2026-10-19 | 2026-10-19 | 148.1-148.27, C1-C12 except C6; merged via PR #572 (`1d9b7166`)                                    |
+| 149  | 2026-10-22 | 2026-10-22 | 149.1-149.4, C1-C17, two review passes; merged via PR #575 (`fd3c7ede`)                            |
+| 150  | 2026-10-22 | 2026-10-22 | 150.1-150.10, C1-C26, two review passes; merged via PR #576 (`c359cf3d`)                           |
+| 139  | 2026-11-19 | 2026-11-19 | 139.1-139.5, C1-C3, two review passes; merged via PR #586 (`9fb9d63a`)                             |
+| 140  | 2026-11-19 | 2026-11-19 | 140.1-140.5, C1-C6, two review passes; merged via PR #587 (`13f73832`)                             |
+| 151  | 2026-11-19 | 2026-11-20 | 151.1-151.12, C1-C8, two review passes; merged via PR #588 (`2ee931b8`)                            |
+| 147  | 2026-11-19 | 2026-11-20 | All subtasks + C1-C5, three review rounds; merged via PR #589 (`7cbaa865`)                         |
+| 134  | 2026-11-21 | 2026-12-06 | All subtasks + C1-C37; merged into v0.13.1-conformance (not yet on main)                           |
+| 135  | 2026-11-21 | 2026-12-08 | Part A 2026-11-23; part B (deletes) in Task 136; merged into v0.13.1                               |
+| 137  | 2026-11-23 | 2026-12-07 | 137.1-137.26, C1-C18 (C7/C16 to 88, C17 152.C2, C18 159); merged to v0.13.1                        |
+| 155  | 2026-12-06 | 2026-12-06 | 155.1-155.2m, C1-C15, 16 review findings; merged into v0.13.1-conformance                          |
+| 153  | 2026-12-06 | 2026-12-06 | 153.1-153.5, C1; merged into v0.13.1-conformance (C2 to Task 137 Phase 2)                          |
+| 152  | 2026-12-06 | 2026-12-06 | 152.1-152.4, C1-C2; merged into v0.13.1-conformance; macOS run deferred (152.C2)                   |
+| 136  | 2026-12-06 | 2026-12-08 | 136.1-136.21, C1-C42 (C16 to 159, C37 to 156); C27 run passed; in v0.13.1                          |
+| 154  | 2026-12-06 | 2026-12-06 | 154.1-154.3 (+1b), C1; merged into v0.13.1-conformance (C2 to Task 158)                            |
+| 158  | 2026-12-06 | 2026-12-07 | 158.1-158.9b, C1-C9 (C3/C8 to 156, C7/C9 to 159); merged into v0.13.1-conformance                  |
+| 157  | 2026-12-07 | 2026-12-07 | 157.1-157.5, C1-C3, review R1-R15; Hyprland check passed; merged to v0.13.1                        |
+| 159  | 2026-12-08 | 2026-12-08 | 159.1-159.8, C1-C5 (C5 to release seq.); 136.C16, 158.C7/C9, 137.C18; in v0.13.1                   |
+| 156  | 2026-12-07 | 2026-12-10 | 156.1-156.20, C1-C22 (C8 to 161, C11/C17 to 162, C16 to 163); in v0.13.1                           |
+| 164  | 2026-12-10 | 2026-12-11 | 164.1-164.6, C1-C5 (C4 to 166, C5 to 167); merged into v0.13.2-protocols                           |
+| 160  | 2026-12-10 | 2026-12-12 | 160.1-160.14, C1-C13; freminal-owned clipboard; in v0.13.2-protocols                               |
+| 161  | 2026-12-12 | 2026-12-12 | 161.1-161.7, C1; PRIMARY selection, Shift override; in v0.13.2-protocols                           |
+| 162  | 2026-12-10 | 2026-12-11 | 162.1-162.5, C1, 162.9 (162.6/162.7 not needed); full redraw 2.28 -> 0.97 ms; in v0.13.2-protocols |
+| 163  | 2026-12-10 | 2026-12-12 | 163.1-163.6b, 6d-1; 6c, 6d-2, C5 dropped (R8); 163.7 deferred to Task 174; in v0.13.2-protocols    |
+| 165  | 2026-12-10 | 2026-12-13 | 165.1-165.5p, C1-C8 (C3 -> 168, C6 -> 173, C7 -> 168.8); 165.6 pending; in v0.13.2-protocols       |
+| 166  | 2026-12-11 | 2026-12-11 | 166.1-166.4, C1-C2; blank grid after Settings Apply; in v0.13.2-protocols                          |
+| 167  | 2026-12-11 | 2026-12-12 | 167.1-167.4, C1-C8; chrome-font reuse, hermetic font tests; in v0.13.2-protocols                   |
+| 168  | 2026-12-11 | 2026-12-12 | 168.1-168.9, C1-C13 (C14/C15 -> Task 175); cursor kept on screen; in v0.13.2-protocols             |
+| 169  | 2026-12-12 | 2026-12-12 | 169.1-169.3, C1; exact-tag pins, merge-queue badge; in v0.13.2-protocols                           |
+| 171  | 2026-12-12 | 2026-12-12 | Refuted: ESC-dense parsing is linear (165.C5); in v0.13.2-protocols                                |
+| 172  | 2026-12-12 | 2026-12-12 | 172.1-172.2; Nix fileset + version-only describe; in v0.13.2-protocols                             |
+| 173  | 2026-12-12 | 2026-12-12 | 173.1-173.2, C1; O(1) debug consistency check; in v0.13.2-protocols                                |
 
 ---
 

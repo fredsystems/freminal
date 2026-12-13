@@ -8,6 +8,10 @@ top row of the scroll region to the bottom row of the region, and never into scr
 alone never entered scrollback and is unchanged; the one changed `?45` case is `?45` with `?1045` and
 DECAWM off, which used to step into scrollback and now stays put. A `?1045` row is added to the DEC private mode table.
 
+Also 2026-12-12 — Task 168.8 (reverse index above the scroll region). With the cursor on
+the top screen row, above a DECSTBM region, RI no longer steps into scrollback; it stops at
+the top line, as VT510 and xterm describe. No status changed.
+
 Also 2026-12-11 — Task 160.C6 (OSC 52 query policy). The OSC 52 row notes
 that a denied query (`[security] allow_clipboard_read` off, the default) is answered
 by the PTY-thread handler itself, in stream order and S8C1T-aware, instead of by the
