@@ -343,6 +343,14 @@ impl super::FreminalGui {
             win.pending_menu_actions.push(KeyAction::OpenSearch);
             ui.close();
         }
+        ui.separator();
+        if ui
+            .add(self.menu_button_for("Reset Terminal", KeyAction::ResetTerminal))
+            .clicked()
+        {
+            win.pending_menu_actions.push(KeyAction::ResetTerminal);
+            ui.close();
+        }
     }
 
     /// Render the "Help" dropdown menu contents.

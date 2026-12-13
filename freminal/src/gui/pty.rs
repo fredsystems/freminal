@@ -208,8 +208,8 @@ enum InputOutcome {
 ///
 /// `true` (repaint needed):
 /// - `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
-///   `AutoDetectUrls`, `ThemeModeUpdate`, `ClearScrollback`: all mutate
-///   snapshot-visible state.
+///   `AutoDetectUrls`, `ThemeModeUpdate`, `ClearScrollback`, `ResetTerminal`:
+///   all mutate snapshot-visible state.
 /// - `RequestSearchBuffer` / `ExtractSelection`: read-only, BUT the GUI POLLS
 ///   `search_buffer_rx` / `clipboard_rx` on a LATER frame (never a blocking
 ///   recv), so each needs a guaranteed wake or the result can stall while the
@@ -231,8 +231,32 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         | InputEvent::ExtractSelection { .. }
         | InputEvent::AutoDetectUrls(_)
         | InputEvent::ClearScrollback
+        | InputEvent::ResetTerminal
         | InputEvent::CursorConfigChange(_) => true,
     }
+}
+
+/// Reset `emulator` to its power-on state, as the user's "Reset Terminal"
+/// action asks.
+///
+/// The reset is fed through the same parser path as output from the child, as
+/// an `ESC c` (RIS). That keeps one reset path: both halves of the state (the
+/// handler's reset table and the mode flags the emulator state owns) are
+/// cleared by the code an in-band RIS already runs, and in the same stream
+/// order, so nothing the child wrote earlier survives it and nothing is
+/// special-cased for the action. RIS is not a query, so nothing is written
+/// back to the child.
+///
+/// A held pane (`ChildLife::Ended`) is not reset. RIS would erase the notice
+/// that says how the child ended, leaving a blank pane whose next key closes
+/// it, and there is nothing stale to clear: a dead child's modes are already
+/// treated as off when the GUI encodes input and reports the mouse.
+fn reset_terminal(emulator: &mut TerminalEmulator, child_life: ChildLife) {
+    if child_life == ChildLife::Ended {
+        tracing::debug!("Reset Terminal ignored: the pane's child has ended");
+        return;
+    }
+    emulator.handle_incoming_data(b"\x1bc");
 }
 
 /// Whether the PTY consumer thread asks the GUI to wake after publishing a
@@ -529,7 +553,11 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
         | InputEvent::ThemeModeUpdate(..)
         | InputEvent::AutoDetectUrls(_)
         | InputEvent::CursorConfigChange(_) => ScrollbackTouch::Untouched,
-        InputEvent::Resize(..) | InputEvent::ClearScrollback => ScrollbackTouch::Reshaped,
+        // A reset clears the screen and can discard scrollback, like an
+        // erase, so the tick must look again.
+        InputEvent::Resize(..) | InputEvent::ClearScrollback | InputEvent::ResetTerminal => {
+            ScrollbackTouch::Reshaped
+        }
         InputEvent::ScrollOffset { .. }
         | InputEvent::RequestSearchBuffer
         | InputEvent::ExtractSelection { .. } => ScrollbackTouch::Read,
@@ -1867,6 +1895,7 @@ fn spawn_pty_consumer_thread(
                             emulator.internal.handler.buffer_mut().erase_scrollback();
                             emulator.set_requested_scroll_offset(0);
                         }
+                        InputEvent::ResetTerminal => reset_terminal(emulator, child_life),
                     }
 
                     outcome
@@ -2560,9 +2589,152 @@ mod tests {
         )));
         assert!(input_event_needs_repaint(&InputEvent::AutoDetectUrls(true)));
         assert!(input_event_needs_repaint(&InputEvent::ClearScrollback));
+        // A reset rewrites the screen and the modes the snapshot carries.
+        assert!(input_event_needs_repaint(&InputEvent::ResetTerminal));
         assert!(input_event_needs_repaint(&InputEvent::CursorConfigChange(
             CursorVisualStyle::VerticalLineCursorBlink,
         )));
+    }
+
+    /// The DECRPM status digit (`1` set, `2` reset) the emulator reports for
+    /// the DEC private `mode`, with whatever was already queued discarded.
+    fn private_mode_status(
+        emu: &mut TerminalEmulator,
+        write_rx: &crossbeam_channel::Receiver<PtyWrite>,
+        mode: u16,
+    ) -> u8 {
+        let _ = write_rx.try_iter().count();
+        emu.handle_incoming_data(format!("\x1b[?{mode}$p").as_bytes());
+        let reply: Vec<u8> = write_rx
+            .try_iter()
+            .filter_map(|msg| match msg {
+                PtyWrite::Write(bytes) => Some(bytes),
+                PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => None,
+            })
+            .flatten()
+            .collect();
+        let text = String::from_utf8_lossy(&reply).into_owned();
+        text.strip_suffix("$y")
+            .and_then(|head| head.rsplit(';').next())
+            .and_then(|digits| digits.parse::<u8>().ok())
+            .unwrap_or_else(|| panic!("no DECRPM reply for ?{mode}: {text:?}"))
+    }
+
+    /// The reset action is an in-band RIS: every input-reporting mode a dead
+    /// program can leave on is back at its default, in both the state the
+    /// emulator owns and the state the handler owns, and nothing is written
+    /// to the child.
+    #[test]
+    fn reset_terminal_returns_every_input_reporting_mode_to_its_default() {
+        use freminal_common::buffer_states::modes::{
+            application_escape_key::ApplicationEscapeKey, decckm::Decckm, mouse::MouseEncoding,
+            mouse::MouseTrack, rl_bracket::RlBracket, xtmsewin::XtMseWin,
+        };
+
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(20, 4, 8, 16);
+        // Mouse tracking + SGR encoding, focus reporting, bracketed paste,
+        // DECCKM, a kitty keyboard flag push on each screen, modifyOtherKeys,
+        // in-band resize and application escape key.
+        emu.handle_incoming_data(
+            b"\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[?2004h\x1b[?1h\x1b[>1u\x1b[>4;2m\x1b[?2048h\x1b[?7727h",
+        );
+        emu.handle_incoming_data(b"\x1b[?1049h\x1b[>1u\x1b[?1049l");
+
+        // Setup really turned them on (the test would prove nothing if not).
+        assert_ne!(emu.internal.modes.mouse_tracking, MouseTrack::default());
+        assert_ne!(emu.internal.modes.mouse_encoding, MouseEncoding::default());
+        assert_ne!(emu.internal.modes.focus_reporting, XtMseWin::default());
+        assert_ne!(emu.internal.modes.bracketed_paste, RlBracket::default());
+        assert_ne!(emu.internal.modes.cursor_key, Decckm::default());
+        assert_eq!(emu.internal.handler.kitty_keyboard_flags(), 1);
+        assert_eq!(emu.internal.handler.modify_other_keys_level(), 2);
+        assert_ne!(
+            emu.internal.handler.application_escape_key(),
+            ApplicationEscapeKey::default()
+        );
+        assert_eq!(private_mode_status(&mut emu, &write_rx, 2048), 1);
+
+        // Nothing queued by setup may be mistaken for a reply to the reset.
+        let _ = write_rx.try_iter().count();
+
+        reset_terminal(&mut emu, ChildLife::Running);
+
+        assert!(
+            write_rx.try_recv().is_err(),
+            "a reset must write nothing to the child"
+        );
+
+        // State the emulator owns.
+        assert_eq!(emu.internal.modes.mouse_tracking, MouseTrack::default());
+        assert_eq!(emu.internal.modes.mouse_encoding, MouseEncoding::default());
+        assert_eq!(emu.internal.modes.focus_reporting, XtMseWin::default());
+        assert_eq!(emu.internal.modes.bracketed_paste, RlBracket::default());
+        assert_eq!(emu.internal.modes.cursor_key, Decckm::default());
+        // State the handler owns.
+        assert_eq!(emu.internal.handler.modify_other_keys_level(), 0);
+        assert_eq!(
+            emu.internal.handler.application_escape_key(),
+            ApplicationEscapeKey::default()
+        );
+        assert_eq!(emu.internal.handler.kitty_keyboard_flags(), 0);
+        assert_eq!(private_mode_status(&mut emu, &write_rx, 2048), 2);
+        assert_eq!(private_mode_status(&mut emu, &write_rx, 7727), 2);
+        // The alternate screen's kitty stack was cleared too.
+        emu.handle_incoming_data(b"\x1b[?1049h");
+        assert_eq!(emu.internal.handler.kitty_keyboard_flags(), 0);
+        emu.handle_incoming_data(b"\x1b[?1049l");
+
+        // The next publish carries the reset state to the GUI.
+        let snap = emu.build_snapshot();
+        assert_eq!(snap.mouse_tracking, MouseTrack::default());
+        assert_eq!(snap.mouse_encoding, MouseEncoding::default());
+        assert_eq!(snap.bracketed_paste, RlBracket::default());
+        assert_eq!(snap.cursor_key_app_mode, Decckm::default());
+        assert_eq!(snap.modify_other_keys, 0);
+        assert_eq!(snap.kitty_keyboard_flags, 0);
+    }
+
+    /// A held pane keeps what it shows: the exit notice and the state behind
+    /// it survive the request, and nothing is written to the child.
+    #[test]
+    fn reset_terminal_leaves_a_held_pane_alone() {
+        use freminal_common::buffer_states::modes::mouse::MouseTrack;
+
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(20, 4, 8, 16);
+        emu.handle_incoming_data(b"[process exited]\x1b[?1000h\x1b[?1004h");
+        let _ = write_rx.try_iter().count();
+
+        reset_terminal(&mut emu, ChildLife::Ended);
+
+        assert!(write_rx.try_recv().is_err(), "nothing is written");
+        assert_eq!(visible_text(&emu.build_snapshot()), "[processexited]");
+        assert_ne!(emu.internal.modes.mouse_tracking, MouseTrack::default());
+        assert_eq!(private_mode_status(&mut emu, &write_rx, 1004), 1);
+
+        // The same request on a live pane does reset both.
+        reset_terminal(&mut emu, ChildLife::Running);
+        assert_eq!(visible_text(&emu.build_snapshot()), "");
+        assert_eq!(emu.internal.modes.mouse_tracking, MouseTrack::default());
+        assert_eq!(private_mode_status(&mut emu, &write_rx, 1004), 2);
+    }
+
+    /// A mode the child turns on after the reset is not undone by it: the
+    /// reset acts at its place in the stream, not afterwards.
+    #[test]
+    fn reset_terminal_leaves_later_output_unaffected() {
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(20, 4, 8, 16);
+        emu.handle_incoming_data(b"\x1b[?1000h");
+        reset_terminal(&mut emu, ChildLife::Running);
+        emu.handle_incoming_data(b"\x1b[?1004h");
+
+        assert_eq!(
+            emu.internal.modes.mouse_tracking,
+            freminal_common::buffer_states::modes::mouse::MouseTrack::default()
+        );
+        assert_eq!(private_mode_status(&mut emu, &write_rx, 1004), 1);
     }
 
     /// The reply channel has no capacity limit, so replies sent while the GUI
@@ -4145,6 +4317,20 @@ mod tests {
                 "{event:?} must not arm the tick"
             );
         }
+    }
+
+    #[test]
+    fn a_reset_request_arms_the_tick() {
+        let (emu, mut arming, _write_rx) = settled_emulator();
+
+        assert_eq!(
+            arming.after_event(
+                input_event_scrollback_touch(&InputEvent::ResetTerminal),
+                &emu
+            ),
+            CompactionBacklog::Pending,
+            "a reset can discard scrollback, so the tick has to look again"
+        );
     }
 
     #[test]

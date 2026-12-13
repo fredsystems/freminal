@@ -723,6 +723,13 @@ therefore goes beyond the peers, which is why it is a toggle.
   `Ctrl+Shift+Delete` collides with no existing default; stop and report if it does.
 - **Tests:** the binding parses and dispatches; the consumer resets every mode RIS resets
   (both halves); the menu entry sends the same event; the count test updated.
+- **Done (2026-12-13).** `KeyAction::ResetTerminal` (`reset_terminal`, `Ctrl+Shift+Delete`,
+  no collision), `InputEvent::ResetTerminal`, one sender `request_terminal_reset` shared by
+  the key and the Edit-menu entry, and the consumer feeding `ESC c` through
+  `handle_incoming_data`. Review addition: a held pane (child ended) ignores the request,
+  because RIS would erase its exit notice and its modes are already gated off. The request
+  arms the idle tick (RIS can discard scrollback). Found in review: 170.C1, 170.C2.
+  13768 tests pass.
 
 #### 170.5 — Documentation
 
@@ -736,6 +743,21 @@ therefore goes beyond the peers, which is why it is a toggle.
 #### 170.6 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `170.CN` entry.
+
+#### Task 170 cleanup entries
+
+- **170.C1 — GUI-originated emulator changes are not in FREC recordings.** Surface: 170.4
+  review. `InputEvent::ResetTerminal` (new) and `InputEvent::ClearScrollback` (existing)
+  change emulator state on the PTY thread without any FREC event, so a recording that spans
+  either no longer explains the screen that follows. Scope of fix: a FREC event for each (or
+  one "user action" event), `Documents/FREC_FORMAT.md`, `sequence_decoder.py`. Approach: emit
+  at the consumer arms in `freminal/src/gui/pty.rs`, as `PaneResize` is emitted. Verification:
+  a recording test that the event appears, and the decoder prints it. Scheduling: a later
+  version (v0.14.0 activation), because it is a recording-format change that needs its own
+  decision and is pre-existing for `ClearScrollback`, not part of the stale-modes fix.
+- **170.C2 — the config fuzz dictionary lacks `reset_terminal`.** Surface: 170.4.
+  `fuzz/dict/config_toml.dict` lists keybinding action names; the new one is missing. Scope:
+  that file only. Verification: `fuzz-replay`. Scheduling: this task, after 170.4.
 
 ---
 
