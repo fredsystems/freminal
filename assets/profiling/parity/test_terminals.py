@@ -680,6 +680,7 @@ class SummaryTests(TerminalsTestCase):
         self.assertIn("has no paired summary", result.stdout)
         self.assertIn("PARITY_TERMINALS=freminal", result.stdout)
         self.assertIn(f"{self.root}/out/lab-samples.csv", result.stdout)
+        self.assertIn(f"{self.root}/out/lab-threads.csv", result.stdout)
         self.assertIn(f"Parity raw results: {self.root}/out", result.stdout)
 
     def test_a_measured_series_with_one_terminal_names_both_csvs_and_skips_the_summary(self) -> None:
@@ -688,7 +689,10 @@ class SummaryTests(TerminalsTestCase):
         self.assertEqual(self.log("python.log"), [])
         self.assertFalse((self.root / "out" / "lab-summary.txt").exists())
         self.assertIn("no paired summary", result.stdout)
-        self.assertIn(f"{self.root}/out/lab-samples.csv {self.root}/out/lab-frames.csv", result.stdout)
+        self.assertIn(
+            f"{self.root}/out/lab-samples.csv {self.root}/out/lab-frames.csv {self.root}/out/lab-threads.csv",
+            result.stdout,
+        )
         # 2 workloads x 1 terminal x (2 repeats + 1 frame pass) = 6 windows.
         self.assertIn("spawn 6 sequential windows", result.stdout)
 

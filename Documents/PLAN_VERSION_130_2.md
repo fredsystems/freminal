@@ -774,6 +774,13 @@ sizes today; the reader reads at most 4096 bytes and the consumer drains up to 6
   ms/s but reports the CI without the ms/s floor, and adds both to the steady table.
 - **Tests:** counter growth under the real script; columns written and blank when absent;
   old CSVs without the columns still read; the per-line paired delta and its formatting.
+- **Done (2026-12-13):** `throughput` appends one byte to `~/lines` per chunk;
+  `parity_workload_counter_unit` holds the lines per byte and `parity_seq_bytes` the
+  bytes of `seq 1 N`. The sample CSV ends `lines,lines_wall_seconds`. `summarize.py`
+  prints a "per-line paired deltas" section (CPU ms per million lines and lines/s, per
+  `pair_order` pair, no floor) after the ms/s report, and the steady table gains
+  `lines/s` and `ms/Mlines` only when line data exists; output without line data is
+  unchanged. Parity suite 626 -> 672 tests.
 
 #### 174.2 — Per-thread CPU and reader read size
 
@@ -786,6 +793,14 @@ sizes today; the reader reads at most 4096 bytes and the consumer drains up to 6
   the report.
 - **Tests:** schedstat parsing and the threads CSV (stubbed `/proc`); reader-thread lookup;
   the read-size derivation.
+- **Done (2026-12-13):** `parity_thread_snapshot` reads every thread's `schedstat` and
+  `comm` next to the line counter; `LABEL-threads.csv` gets a row per thread present at
+  both ends. Freminal builds need exactly one `freminal-pty-re*` thread, which gets a
+  `sudo perf stat -t` read-syscall collector (probed in `collector_preflight`). The
+  sample CSV adds `bytes` (688,895 per throughput chunk, assuming ONLCR) and
+  `reader_reads`. `summarize.py --threads` prints a per-thread table (ms/s against
+  `wall_seconds`, ms per million lines), and a reader table (reads/s, bytes/read)
+  appears whenever reader data exists. Parity suite 672 -> 723 tests.
 
 #### 174.3 — Paced flood workloads
 
@@ -796,6 +811,11 @@ sizes today; the reader reads at most 4096 bytes and the consumer drains up to 6
   constants are placeholders until 174.4 sets them.
 - **Tests:** the script emits at the target rate within tolerance over a short real run;
   the workloads are wired into every list the runner checks.
+- **Done (2026-12-13):** both workloads write a `seq 1 BLOCK` block at 100 Hz on absolute
+  `EPOCHREALTIME` deadlines (the wait is `read -t` on an idle descriptor, no fork per
+  tick) and append to `~/lines`. Placeholder rates 100,000 and 250,000 lines/s. A paced
+  sample outside ±5% of its target is invalid (`paced-rate-missed`). Parity suite
+  723 -> 753 tests.
 
 #### 174.4 — Comparison run (needs go-ahead, R12)
 
@@ -808,6 +828,25 @@ sizes today; the reader reads at most 4096 bytes and the consumer drains up to 6
 #### 174.5 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `174.CN` entry.
+
+**Done (2026-12-13):** one blocking, three should-fix and seven nits, all fixed in the
+review-fix commit; no cleanup entries.
+
+- R1 (blocking), R4: the paced loops have no child process, so `assert_workload_live`
+  rejected every paced sample; their liveness is now counter growth, tested with the
+  real script.
+- R2: CPU per million lines and bytes per read are ratios of rates (task clock and reads
+  over perf's window, lines and bytes over the measured one).
+- R3: per-thread ms/s keeps `wall_seconds`; the doc states the snapshots include
+  collector start-up, and ms/Mlines divides by lines over the same bracket.
+- R5: paced tolerance 5% -> 2%, timing tests over 3 s. R6: thread snapshot, counter
+  and clock read in the same order at both ends. R7: a zero-line sample prints a
+  "skipped" line instead of vanishing. R8: `LC_NUMERIC=C` in the paced script. R9: the
+  append test polls. R10: the subset notice names the threads CSV. R11: the threads
+  join no longer uses `NR == FNR`.
+
+Parity suite 753 -> 767 tests. 174.4 (the desktop comparison run) is not done: it needs
+the maintainer's go-ahead.
 
 ---
 

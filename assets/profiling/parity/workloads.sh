@@ -66,7 +66,8 @@ parity_workload_preflight() {
 # command, so neither is listed.
 readonly -a PARITY_SERIES_WORKLOADS=(
 	idle-blink idle-steady typing sparse-row btop btop-default htop watch scrollback
-	spinner status-line throughput page-scroll-fast sustained-output
+	spinner status-line throughput throughput-paced-light throughput-paced-heavy
+	page-scroll-fast sustained-output
 	sustained-output-varying sustained-output-marked streaming-output
 	chrome-blink chrome-steady
 )
@@ -713,12 +714,205 @@ parity_spinner_script() {
 		'done'
 }
 
+# Line counter. A workload that does a countable amount of work appends one byte
+# to this file, relative to the run's isolated HOME, per fixed chunk of lines;
+# the runner reads the file's size at the two ends of the measured interval.
+# parity_workload_counter_unit is the one place that says how many lines a byte
+# stands for; it prints nothing for a workload with no counter.
+readonly PARITY_LINE_COUNTER_NAME=lines
+# Lines in one `seq 1 N` chunk of the throughput workload.
+readonly PARITY_THROUGHPUT_CHUNK_LINES=100000
+
+parity_workload_counter_unit() {
+	case "$1" in
+	throughput) printf '%s\n' "${PARITY_THROUGHPUT_CHUNK_LINES}" ;;
+	throughput-paced-light | throughput-paced-heavy) parity_paced_block_lines "$1" ;;
+	esac
+}
+
+# Bytes the terminal reads from the PTY for one counter byte. The workload's own
+# output is parity_seq_bytes of the chunk, but the PTY's output processing
+# (ONLCR) turns every newline into CR LF, so the terminal reads one extra byte per
+# line: the output plus one byte per line. Prints nothing for a workload with no
+# counter.
+parity_workload_counter_bytes() {
+	case "$1" in
+	throughput)
+		printf '%s\n' "$(($(parity_seq_bytes "${PARITY_THROUGHPUT_CHUNK_LINES}") + PARITY_THROUGHPUT_CHUNK_LINES))"
+		;;
+	throughput-paced-light | throughput-paced-heavy)
+		local block
+		block=$(parity_paced_block_lines "$1") || return 1
+		printf '%s\n' "$(($(parity_seq_bytes "${block}") + block))"
+		;;
+	esac
+}
+
+# Paced flood workloads. Each tick writes one fixed block of incrementing lines,
+# PARITY_PACED_TICK_HZ ticks a second, so the rate is the target lines per second
+# below. The two rates are placeholders: they are to be replaced by rates
+# measured against the slowest terminal's unpaced `throughput` ceiling, about 25%
+# of it for light and about 60% for heavy.
+readonly PARITY_PACED_TICK_HZ=100
+readonly PARITY_PACED_LIGHT_LINES_PER_SECOND=100000
+readonly PARITY_PACED_HEAVY_LINES_PER_SECOND=250000
+# A paced sample whose achieved line rate is further than this from the target is
+# invalid: the terminal could not keep the pace, or the pace slipped.
+readonly PARITY_PACED_RATE_TOLERANCE_PERCENT=2
+
+# A paced workload's target rate in lines per second; nothing for any other.
+parity_paced_target_rate() {
+	case "$1" in
+	throughput-paced-light) printf '%s\n' "${PARITY_PACED_LIGHT_LINES_PER_SECOND}" ;;
+	throughput-paced-heavy) printf '%s\n' "${PARITY_PACED_HEAVY_LINES_PER_SECOND}" ;;
+	esac
+}
+
+# Lines in one tick's block: the target rate over the tick rate. Both must divide
+# exactly, so the achieved rate really is the target, and the block must have at
+# least one line.
+parity_paced_block_lines() {
+	local rate
+	rate=$(parity_paced_target_rate "$1")
+	if [[ -z ${rate} ]]; then
+		printf 'not a paced workload: %s\n' "$1" >&2
+		return 2
+	fi
+	if ((PARITY_PACED_TICK_HZ < 1 || 1000000 % PARITY_PACED_TICK_HZ != 0)); then
+		printf 'PARITY_PACED_TICK_HZ=%s must divide 1000000 so the tick period is whole microseconds\n' \
+			"${PARITY_PACED_TICK_HZ}" >&2
+		return 1
+	fi
+	if ((rate < PARITY_PACED_TICK_HZ || rate % PARITY_PACED_TICK_HZ != 0)); then
+		printf '%s rate %s lines/s is not a whole number of lines per %s Hz tick\n' \
+			"$1" "${rate}" "${PARITY_PACED_TICK_HZ}" >&2
+		return 1
+	fi
+	printf '%s\n' "$((rate / PARITY_PACED_TICK_HZ))"
+}
+
+# `ACHIEVED` lines per second (one decimal) for LINES over SECONDS, printed
+# always; succeeds only when it is within the tolerance of TARGET. Floating
+# point is awk's, not bash's.
+parity_paced_rate_check() {
+	local target=$1 lines=$2 seconds=$3
+	awk -v target="${target}" -v lines="${lines}" -v seconds="${seconds}" \
+		-v tolerance="${PARITY_PACED_RATE_TOLERANCE_PERCENT}" '
+		BEGIN {
+			achieved = lines / seconds
+			printf "%.1f\n", achieved
+			difference = achieved - target
+			if (difference < 0) difference = -difference
+			exit (difference * 100 <= target * tolerance) ? 0 : 1
+		}'
+}
+
+# The counter's size in bytes under the isolated HOME directory HOME_DIR; 0 when
+# the workload has not written to it yet.
+parity_line_counter_bytes() {
+	local file="$1/${PARITY_LINE_COUNTER_NAME}"
+	if [[ -e ${file} ]]; then
+		stat -c %s -- "${file}"
+	else
+		printf '0\n'
+	fi
+}
+
+# `LINES SECONDS` for one measured interval: UNIT lines per counter byte over
+# the bytes between BYTES_BEFORE and BYTES_AFTER, and the EPOCHREALTIME
+# difference with six decimals. EPOCHREALTIME is `SECONDS<sep>MICROSECONDS`,
+# and the separator follows the locale, so both . and , are accepted.
+parity_line_figures() {
+	local unit=$1 bytes_before=$2 bytes_after=$3 time_before=$4 time_after=$5
+	local micros_before micros_after elapsed
+	if ((bytes_after < bytes_before)); then
+		printf 'line counter shrank (%s -> %s bytes)\n' "${bytes_before}" "${bytes_after}" >&2
+		return 1
+	fi
+	micros_before=${time_before/[.,]/}
+	micros_after=${time_after/[.,]/}
+	elapsed=$((micros_after - micros_before))
+	if ((elapsed <= 0)); then
+		printf 'the clock did not advance over the interval (%s -> %s)\n' "${time_before}" "${time_after}" >&2
+		return 1
+	fi
+	printf '%d %d.%06d\n' "$(((bytes_after - bytes_before) * unit))" \
+		"$((elapsed / 1000000))" "$((elapsed % 1000000))"
+}
+
+# The number of bytes `seq 1 N` writes: every number's digits plus one newline
+# each. Pure arithmetic, so it needs no process.
+parity_seq_bytes() {
+	local n=$1 total=0 low=1 high=9 digits=1
+	if [[ ! ${n} =~ ^[0-9]+$ ]]; then
+		printf 'parity_seq_bytes needs a non-negative integer, not %q\n' "${n}" >&2
+		return 2
+	fi
+	while ((low <= n)); do
+		if ((high > n)); then
+			high=${n}
+		fi
+		total=$((total + (high - low + 1) * (digits + 1)))
+		low=$((low * 10))
+		high=$((low * 10 - 1))
+		digits=$((digits + 1))
+	done
+	printf '%s\n' "${total}"
+}
+
 # throughput: an unthrottled stream of numbers, as fast as the terminal accepts
 # them. Output backpressure is the pace, so this measures how the terminal copes
 # with a continuous flood rather than a fixed update rate.
+#
+# After each `seq` the loop appends one byte to the line counter, so the file's
+# size counts completed chunks. `printf` is a builtin and the append is a plain
+# redirection: the loop forks nothing extra and `seq` still writes straight to
+# the terminal, so the write pattern is that of the unthrottled loop.
 parity_throughput_script() {
 	parity_workload_script_header
-	printf '%s\n' 'while :; do seq 1 100000; done'
+	printf '%s\n' \
+		"while :; do seq 1 ${PARITY_THROUGHPUT_CHUNK_LINES}; printf . >>\"\${HOME}/${PARITY_LINE_COUNTER_NAME}\"; done"
+}
+
+# throughput-paced-light and throughput-paced-heavy: the block of
+# parity_paced_block_lines incrementing lines, written PARITY_PACED_TICK_HZ times
+# a second on absolute deadlines. The block is built once; each tick is two
+# builtins (`printf` of the block, `printf` of the counter byte), and the wait is
+# `read -t` on a descriptor nothing ever writes to, so nothing forks per tick. A
+# deadline is the start plus a whole number of periods, not the end of the last
+# sleep, so a slow tick does not push every later one back, and a loop that is
+# behind does not sleep at all: a terminal that cannot keep the pace shows up as
+# a low achieved rate rather than as a stretched one.
+parity_paced_script() {
+	local workload=$1 block period template
+	block=$(parity_paced_block_lines "${workload}") || return 1
+	period=$((1000000 / PARITY_PACED_TICK_HZ))
+	# A quoted here-document keeps every `$` literal; only the three @TOKENS@
+	# are filled in. LC_NUMERIC=C comes before the loop so a locale with a comma
+	# decimal separator cannot make `read -t` reject the `SECONDS.MICROS` timeout
+	# the loop builds.
+	IFS= read -r -d '' template <<'TEMPLATE' || :
+pace_block=$(seq 1 @BLOCK@; printf x)
+pace_block=${pace_block%x}
+exec {pace_fd}<> <(:)
+LC_NUMERIC=C
+pace_next=$((${EPOCHREALTIME/[.,]/} + @PERIOD@))
+while :; do
+	printf '%s' "${pace_block}"
+	printf . >>"${HOME}/@COUNTER@"
+	pace_wait=$((pace_next - ${EPOCHREALTIME/[.,]/}))
+	if ((pace_wait > 0)); then
+		printf -v pace_wait '%d.%06d' $((pace_wait / 1000000)) $((pace_wait % 1000000))
+		read -r -t "${pace_wait}" -u "${pace_fd}" || :
+	fi
+	pace_next=$((pace_next + @PERIOD@))
+done
+TEMPLATE
+	template=${template//@BLOCK@/${block}}
+	template=${template//@PERIOD@/${period}}
+	template=${template//@COUNTER@/${PARITY_LINE_COUNTER_NAME}}
+	parity_workload_script_header
+	printf '%s\n' "${template}"
 }
 
 # Fixed part of the status-line text. It is padded with dots to 99 characters;
@@ -750,7 +944,7 @@ parity_status_line_script() {
 # typed line.
 parity_workload_is_scripted() {
 	case "$1" in
-	spinner | status-line | throughput) return 0 ;;
+	spinner | status-line | throughput | throughput-paced-light | throughput-paced-heavy) return 0 ;;
 	*) return 1 ;;
 	esac
 }
@@ -763,6 +957,9 @@ parity_write_workload_script() {
 	spinner) parity_spinner_script >"${run_dir}/home/${PARITY_WORKLOAD_SCRIPT_NAME}" ;;
 	status-line) parity_status_line_script >"${run_dir}/home/${PARITY_WORKLOAD_SCRIPT_NAME}" ;;
 	throughput) parity_throughput_script >"${run_dir}/home/${PARITY_WORKLOAD_SCRIPT_NAME}" ;;
+	throughput-paced-light | throughput-paced-heavy)
+		parity_paced_script "${workload}" >"${run_dir}/home/${PARITY_WORKLOAD_SCRIPT_NAME}"
+		;;
 	*)
 		printf 'not a scripted workload: %s\n' "${workload}" >&2
 		return 2
@@ -826,7 +1023,7 @@ parity_start_workload() {
 		printf -v watch_command '%q -n 0.5 date +%%T.%%N' "${watch_bin}"
 		wtype "${watch_command}" -k Return
 		;;
-	spinner | status-line | throughput)
+	spinner | status-line | throughput | throughput-paced-light | throughput-paced-heavy)
 		parity_write_workload_script "${workload}" "${run_dir}"
 		wtype "$(parity_workload_script_command)" -k Return
 		;;
