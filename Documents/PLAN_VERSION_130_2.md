@@ -922,10 +922,11 @@ with no `cancelled`, so the guest would keep answering from a copy it no longer 
   checked at delivery; `PasteWindow` gains `focused_text_edit` and `text_edit_under_pointer`
   (the latter from egui's interaction snapshot, `None` when zero or several fields contain
   the pointer). A new `request_text_field` carries the text-field guard; `request` stays the
-  unbound terminal path (also `RequestPaste`). Deviation: per R176.3 the middle-click read
-  now starts when a text field is under the pointer, not when one has focus, which matches
-  egui-winit's own behaviour. 12 new tests; suite 13779 passed. The routing bench covers copies
-  only and is untouched.
+  unbound terminal path (also `RequestPaste`). The middle-click read still needs a focused
+  text field (the PRIMARY-selection decision in `DESIGN_DECISIONS.md`) and now also a field
+  under the pointer, to which it is bound; a first version dropped the focus gate and was
+  corrected in a follow-up commit. 12 new tests; suite 13779 passed. The routing bench covers
+  copies only and is untouched.
 
 #### 176.3 — Rejected selection confirmation (160.C26)
 
@@ -2483,6 +2484,7 @@ Fixed on `task-160/pr-review-clipboard` (merge `422572e9`), each with tests unle
   made on another. Single-seat systems (virtually all) are unaffected.
 - **Fix:** key the owned copies by seat and kind, and resolve the reading seat first.
 - **Scheduling:** Task 176 (v0.13.2, second PR).
+- **Fixed (2026-12-13)** in 176.1 (`22af3272`).
 
 #### 160.C25 (PR #622 review #18, #19) — A text-field paste lands where focus is on arrival
 
@@ -2492,6 +2494,7 @@ Fixed on `task-160/pr-review-clipboard` (merge `422572e9`), each with tests unle
 - **Fix:** record egui's focused (or targeted) widget id with the request and drop the
   paste if it has changed, as the terminal path does for panes (160.C13).
 - **Scheduling:** Task 176 (v0.13.2, second PR).
+- **Fixed (2026-12-13)** in 176.2 (`4941619d`, plus the focus-gate follow-up).
 
 #### 160.C26 (PR #622 review #12) — Own-copy answers after a silently rejected selection
 
@@ -2501,6 +2504,8 @@ Fixed on `task-160/pr-review-clipboard` (merge `422572e9`), each with tests unle
   rejected source, which sends `cancelled` and clears the copy; other compositors are
   unverified.
 - **Scheduling:** Task 176 (v0.13.2, second PR).
+- **Fixed (2026-12-13)** in 176.3 (`b017c320`): a sync-confirmed copy (R176.1). The GNOME and KDE
+  manual check stays deferred (R7 of Activation 1).
 
 ---
 
