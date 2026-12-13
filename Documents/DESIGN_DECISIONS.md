@@ -2808,6 +2808,62 @@ terminal's even with `middle_click_paste = false`: the press then does nothing r
 the application, so the Shift rule does not depend on a paste setting. "Reporting on" means
 one of the four tracking levels; a mode query is not one.
 
+## Tab Width and Overflow (Task 97)
+
+Before this change a tab was as wide as its label. A long title pushed later tabs, their close
+buttons and the `+` button past the edge of the bar, where they were clipped and could not be
+reached. Nothing set an overflow behaviour. Now every tab in the strip has one bounded width, and
+tabs that do not fit are reached through a dropdown.
+
+### Widths are chrome points, fixed constants
+
+`TAB_MIN_WIDTH` (125) and `TAB_MAX_WIDTH` (245) in `freminal/src/gui/tab_strip_layout.rs` are egui
+points for the whole tab: the frame, the status icons, the label and the close button. They scale
+with the display, as all chrome does. Terminal zoom does not change them, because the tab bar is
+chrome and its label is the 13 pt proportional chrome font, not the terminal font. The values were
+measured from that font so that, with no status icons, the label holds about 12 and about 32
+average characters. A unit test measures the font again under both chrome profiles, so a change
+to the font or to the spacing that invalidates them fails.
+
+The bounds and the overflow behaviour are constants, not config options. Each option would have
+to be wired, documented and tested, and no one has asked to tune them.
+
+### Layout
+
+`layout_tab_strip` is the whole policy, and it is a pure function. The strip is what is left of
+the bar after the `+` button and, when tabs overflow, the overflow button. Each shown tab gets an
+equal share of the strip, held between the bounds.
+
+When `count × min` does not fit, the strip shows as many tabs as fit at the minimum width: one
+contiguous run that always contains the active tab. So switching to a tab from the keyboard or the
+dropdown always brings it into view. The run starts at the first tab, unless the active tab lies
+beyond it; then the run ends at the active tab.
+
+The `+` button and the overflow button sit outside the strip, so they can always be reached.
+Drag-reorder works only within the shown run. A tab that is not shown is first chosen from the
+dropdown, which makes it shown, and is then dragged.
+
+### Truncation and the tooltip
+
+OSC titles and custom names are cut the same way: at the end, with an ellipsis, within the room
+the tab leaves for its label. Hovering a tab always shows the full name, whether or not it was
+cut. The rename editor takes the tab's content width, so a tab never changes width while it is
+being renamed.
+
+### The overflow dropdown
+
+Scroll chevrons were rejected in favour of a dropdown, because a dropdown reaches any tab in one
+click. The dropdown is a chevron menu button placed before `+`, drawn only when tabs overflow. It
+lists every tab, not only the hidden ones, so its order matches the tab order. Each entry carries
+the truncated name, the selected state for the active tab, and the bell icon for a background tab
+with an unacknowledged bell.
+
+Popups opened from the tab bar are chrome overlays. This covers the overflow menu and a tab's
+right-click menu. `show_tab_bar` reports them as `TabBarPopup`, and that value feeds both
+`PopupPresence` (`OpenPopup::TabBarMenu`) and `ui_overlay_open`, the same paths a menu-bar dropdown
+takes. While one is open the frame presents in full and the terminal under it takes no input. The
+frame that closes it is presented as well.
+
 ---
 
 ## Workspace Lint Configuration (issue 552)
