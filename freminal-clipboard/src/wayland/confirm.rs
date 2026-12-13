@@ -5,17 +5,25 @@
 //! requesting client nothing, not even `cancelled`. The guest would then keep
 //! a local copy, and answer pastes from it, for a selection it does not own.
 //!
-//! Requests on a connection are handled in order, and when the compositor
-//! accepts a selection it announces it to the requesting client's data devices
-//! before it reaches a `wl_display.sync` sent after the request. So a sync
-//! that completes with no `selection` event for that seat and kind means the
-//! request was rejected. This module holds the bookkeeping for that and
+//! Requests on a connection are handled in order, and compositors announce an
+//! accepted selection to the setter's data devices before they answer a
+//! `wl_display.sync` sent after the request (wlroots does, verified live on
+//! sway). That ordering is how compositors behave, not something the protocol
+//! writes down. Relying on it, a sync that completes with no `selection`
+//! event for that seat and kind means the request was rejected.
+//!
+//! A `selection` event the compositor sent before it handled the request, but
+//! that the guest had not yet dispatched, would look like the answer. A second
+//! sync sent just before the request is a barrier against that: an event
+//! sent before the compositor handled the request arrives before the
+//! barrier's completion, and only an event after it can be the answer. This
+//! module holds the bookkeeping for the barrier and the confirming sync and
 //! nothing else: it is keyed by an opaque seat id and fed plain values, so it
 //! holds no Wayland object and is tested without a display.
 //!
 //! One case is not decidable. The compositor sends no selection to a client
-//! whose keyboard has left, so a keyboard leave inside the window makes the
-//! missing event mean nothing, and the copy is kept.
+//! whose keyboard has left, so a keyboard leave before the confirming sync
+//! makes the missing event mean nothing, and the copy is kept.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -27,34 +35,38 @@ use crate::SelectionKind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Generation(u64);
 
-/// What is known about a copy still waiting for its sync.
+/// What is known about a copy still waiting for its confirming sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PendingState {
-    /// Neither a `selection` event nor a keyboard leave has been seen.
-    Awaiting,
-    /// A `selection` event for the seat and kind arrived: accepted.
+    /// The barrier sync has not completed: a `selection` event now predates
+    /// the request and says nothing about it.
+    BeforeBarrier,
+    /// The barrier completed and nothing has been seen since: a `selection`
+    /// event now answers the request.
+    Listening,
+    /// A `selection` event for the seat and kind arrived while listening.
     Accepted,
     /// The seat's keyboard left, so a missing event proves nothing.
     Inconclusive,
 }
 
-/// One copy awaiting its sync.
+/// One copy awaiting its confirming sync.
 #[derive(Debug, Clone, Copy)]
 struct Pending {
     generation: Generation,
     state: PendingState,
 }
 
-/// What a completed sync says about the copy it was issued for.
+/// What a completed confirming sync says about the copy it was issued for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     /// The compositor announced the selection: the copy is ours.
     Accepted,
-    /// The sync completed with no selection event: the compositor dropped the
-    /// request and the copy must be released.
+    /// The sync completed with no selection event after the request: the
+    /// compositor dropped it and the copy must be released.
     Rejected,
-    /// The keyboard left in the meantime; nothing can be concluded and the
-    /// copy is kept.
+    /// The keyboard left in the meantime, or the barrier never completed
+    /// first; nothing can be concluded and the copy is kept.
     Inconclusive,
     /// A newer copy replaced this one, the seat is gone, or the sync was
     /// already answered. Nothing changes.
@@ -86,9 +98,10 @@ impl<Seat: Copy + Eq + Hash> PendingConfirmations<Seat> {
         }
     }
 
-    /// A copy of `kind` was requested on `seat`. Starts its confirmation,
-    /// replacing any older one for the same seat and kind: the older copy is
-    /// gone, so its sync is [`Verdict::Stale`] when it completes.
+    /// A copy of `kind` is about to be requested on `seat`. Starts its
+    /// confirmation, replacing any older one for the same seat and kind: the
+    /// older copy is gone, so its syncs are [`Verdict::Stale`] when they
+    /// complete. The barrier sync is sent after this and before the request.
     pub fn copied(&mut self, seat: Seat, kind: SelectionKind) -> Generation {
         let generation = Generation(self.next);
         self.next = self.next.wrapping_add(1);
@@ -96,16 +109,32 @@ impl<Seat: Copy + Eq + Hash> PendingConfirmations<Seat> {
             seat,
             Pending {
                 generation,
-                state: PendingState::Awaiting,
+                state: PendingState::BeforeBarrier,
             },
         );
         generation
     }
 
-    /// The compositor announced a selection of `kind` on `seat`. A copy
-    /// waiting for that seat and kind is accepted.
+    /// The barrier sync of `generation` completed: every event the compositor
+    /// sent before it handled the request has been seen, so a `selection`
+    /// event from now on can be its answer. A barrier of any other generation
+    /// is ignored; it belongs to a copy that was replaced.
+    pub fn barrier_done(&mut self, seat: Seat, kind: SelectionKind, generation: Generation) {
+        if let Some(pending) = self.slot_mut(kind).get_mut(&seat)
+            && pending.generation == generation
+            && pending.state == PendingState::BeforeBarrier
+        {
+            pending.state = PendingState::Listening;
+        }
+    }
+
+    /// The compositor announced a selection of `kind` on `seat`. A copy of
+    /// that seat and kind that is listening is accepted; before its barrier
+    /// the event predates the request and is ignored.
     pub fn selection_seen(&mut self, seat: Seat, kind: SelectionKind) {
-        if let Some(pending) = self.slot_mut(kind).get_mut(&seat) {
+        if let Some(pending) = self.slot_mut(kind).get_mut(&seat)
+            && pending.state == PendingState::Listening
+        {
             pending.state = PendingState::Accepted;
         }
     }
@@ -115,16 +144,21 @@ impl<Seat: Copy + Eq + Hash> PendingConfirmations<Seat> {
     pub fn keyboard_left(&mut self, seat: Seat) {
         for slot in [&mut self.clipboard, &mut self.primary] {
             if let Some(pending) = slot.get_mut(&seat)
-                && pending.state == PendingState::Awaiting
+                && matches!(
+                    pending.state,
+                    PendingState::BeforeBarrier | PendingState::Listening
+                )
             {
                 pending.state = PendingState::Inconclusive;
             }
         }
     }
 
-    /// The sync issued for `generation` completed. Removes the confirmation
-    /// and says what it concluded; a generation that is not the one pending
-    /// (or none pending) is [`Verdict::Stale`] and changes nothing.
+    /// The confirming sync issued for `generation` completed. Removes the
+    /// confirmation and says what it concluded; a generation that is not the
+    /// one pending (or none pending) is [`Verdict::Stale`] and changes
+    /// nothing. A sync completing before its own barrier cannot happen when
+    /// requests are answered in order; if it does, nothing is concluded.
     pub fn sync_done(
         &mut self,
         seat: Seat,
@@ -138,8 +172,8 @@ impl<Seat: Copy + Eq + Hash> PendingConfirmations<Seat> {
         }
         match slot.remove(&seat).map(|pending| pending.state) {
             Some(PendingState::Accepted) => Verdict::Accepted,
-            Some(PendingState::Awaiting) => Verdict::Rejected,
-            Some(PendingState::Inconclusive) => Verdict::Inconclusive,
+            Some(PendingState::Listening) => Verdict::Rejected,
+            Some(PendingState::BeforeBarrier | PendingState::Inconclusive) => Verdict::Inconclusive,
             None => Verdict::Stale,
         }
     }
@@ -162,25 +196,78 @@ mod tests {
     /// Seat ids are opaque to the machine; plain integers stand in for them.
     type Confirmations = PendingConfirmations<u8>;
 
+    /// A copy whose barrier has completed, so it is listening.
+    fn listening(pending: &mut Confirmations, seat: u8, kind: SelectionKind) -> Generation {
+        let generation = pending.copied(seat, kind);
+        pending.barrier_done(seat, kind, generation);
+        generation
+    }
+
     #[test]
-    fn a_selection_event_before_the_sync_accepts_the_copy() {
+    fn a_selection_event_between_barrier_and_sync_accepts_the_copy() {
         let mut pending = Confirmations::default();
-        let generation = pending.copied(1, CLIP);
+        let generation = listening(&mut pending, 1, CLIP);
         pending.selection_seen(1, CLIP);
         assert_eq!(pending.sync_done(1, CLIP, generation), Verdict::Accepted);
     }
 
     #[test]
-    fn no_selection_event_before_the_sync_rejects_the_copy() {
+    fn no_selection_event_after_the_barrier_rejects_the_copy() {
         let mut pending = Confirmations::default();
-        let generation = pending.copied(1, CLIP);
+        let generation = listening(&mut pending, 1, CLIP);
         assert_eq!(pending.sync_done(1, CLIP, generation), Verdict::Rejected);
     }
 
     #[test]
-    fn a_keyboard_leave_in_the_window_is_inconclusive() {
+    fn a_selection_event_before_the_barrier_does_not_accept() {
         let mut pending = Confirmations::default();
         let generation = pending.copied(1, CLIP);
+        // An older selection, sent before the compositor handled the request.
+        pending.selection_seen(1, CLIP);
+        pending.barrier_done(1, CLIP, generation);
+        assert_eq!(pending.sync_done(1, CLIP, generation), Verdict::Rejected);
+    }
+
+    #[test]
+    fn a_sync_before_its_barrier_is_inconclusive() {
+        let mut pending = Confirmations::default();
+        let generation = pending.copied(1, CLIP);
+        assert_eq!(
+            pending.sync_done(1, CLIP, generation),
+            Verdict::Inconclusive
+        );
+    }
+
+    #[test]
+    fn a_stale_barrier_does_not_open_listening_for_a_newer_copy() {
+        let mut pending = Confirmations::default();
+        let older = pending.copied(1, CLIP);
+        let newer = pending.copied(1, CLIP);
+        pending.barrier_done(1, CLIP, older);
+        // The newer copy is still before its own barrier, so this event is
+        // not its answer.
+        pending.selection_seen(1, CLIP);
+        pending.barrier_done(1, CLIP, newer);
+        assert_eq!(pending.sync_done(1, CLIP, newer), Verdict::Rejected);
+    }
+
+    #[test]
+    fn a_keyboard_leave_before_the_barrier_is_inconclusive() {
+        let mut pending = Confirmations::default();
+        let generation = pending.copied(1, CLIP);
+        pending.keyboard_left(1);
+        pending.barrier_done(1, CLIP, generation);
+        pending.selection_seen(1, CLIP);
+        assert_eq!(
+            pending.sync_done(1, CLIP, generation),
+            Verdict::Inconclusive
+        );
+    }
+
+    #[test]
+    fn a_keyboard_leave_while_listening_is_inconclusive() {
+        let mut pending = Confirmations::default();
+        let generation = listening(&mut pending, 1, CLIP);
         pending.keyboard_left(1);
         assert_eq!(
             pending.sync_done(1, CLIP, generation),
@@ -189,24 +276,19 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_event_wins_over_a_keyboard_leave_in_either_order() {
+    fn a_keyboard_leave_after_acceptance_keeps_the_acceptance() {
         let mut pending = Confirmations::default();
-        let before = pending.copied(1, CLIP);
+        let generation = listening(&mut pending, 1, CLIP);
         pending.selection_seen(1, CLIP);
         pending.keyboard_left(1);
-        assert_eq!(pending.sync_done(1, CLIP, before), Verdict::Accepted);
-
-        let after = pending.copied(1, CLIP);
-        pending.keyboard_left(1);
-        pending.selection_seen(1, CLIP);
-        assert_eq!(pending.sync_done(1, CLIP, after), Verdict::Accepted);
+        assert_eq!(pending.sync_done(1, CLIP, generation), Verdict::Accepted);
     }
 
     #[test]
     fn a_stale_sync_after_a_newer_copy_changes_nothing() {
         let mut pending = Confirmations::default();
-        let older = pending.copied(1, CLIP);
-        let newer = pending.copied(1, CLIP);
+        let older = listening(&mut pending, 1, CLIP);
+        let newer = listening(&mut pending, 1, CLIP);
         assert_ne!(older, newer);
         // The older sync completes first and is ignored, even though no
         // selection event was seen: it must not reject the newer copy.
@@ -219,16 +301,16 @@ mod tests {
     #[test]
     fn a_newer_copy_starts_undecided_whatever_the_older_one_saw() {
         let mut pending = Confirmations::default();
-        pending.copied(1, CLIP);
+        listening(&mut pending, 1, CLIP);
         pending.selection_seen(1, CLIP);
-        let newer = pending.copied(1, CLIP);
+        let newer = listening(&mut pending, 1, CLIP);
         assert_eq!(pending.sync_done(1, CLIP, newer), Verdict::Rejected);
     }
 
     #[test]
     fn a_sync_is_answered_once() {
         let mut pending = Confirmations::default();
-        let generation = pending.copied(1, CLIP);
+        let generation = listening(&mut pending, 1, CLIP);
         assert_eq!(pending.sync_done(1, CLIP, generation), Verdict::Rejected);
         assert_eq!(pending.sync_done(1, CLIP, generation), Verdict::Stale);
     }
@@ -236,18 +318,18 @@ mod tests {
     #[test]
     fn a_sync_with_nothing_pending_is_stale() {
         let mut pending = Confirmations::default();
-        let generation = pending.copied(1, CLIP);
+        let generation = listening(&mut pending, 1, CLIP);
         pending.forget_seat(1);
         assert_eq!(pending.sync_done(1, CLIP, generation), Verdict::Stale);
-        let other = pending.copied(2, CLIP);
+        let other = listening(&mut pending, 2, CLIP);
         assert_eq!(pending.sync_done(3, CLIP, other), Verdict::Stale);
     }
 
     #[test]
     fn kinds_are_confirmed_independently() {
         let mut pending = Confirmations::default();
-        let clipboard = pending.copied(1, CLIP);
-        let primary = pending.copied(1, PRIM);
+        let clipboard = listening(&mut pending, 1, CLIP);
+        let primary = listening(&mut pending, 1, PRIM);
         pending.selection_seen(1, PRIM);
         assert_eq!(pending.sync_done(1, CLIP, clipboard), Verdict::Rejected);
         assert_eq!(pending.sync_done(1, PRIM, primary), Verdict::Accepted);
@@ -256,7 +338,7 @@ mod tests {
     #[test]
     fn a_selection_event_for_the_other_kind_does_not_accept() {
         let mut pending = Confirmations::default();
-        let generation = pending.copied(1, CLIP);
+        let generation = listening(&mut pending, 1, CLIP);
         pending.selection_seen(1, PRIM);
         assert_eq!(pending.sync_done(1, CLIP, generation), Verdict::Rejected);
     }
@@ -264,8 +346,8 @@ mod tests {
     #[test]
     fn seats_are_confirmed_independently() {
         let mut pending = Confirmations::default();
-        let one = pending.copied(1, CLIP);
-        let two = pending.copied(2, CLIP);
+        let one = listening(&mut pending, 1, CLIP);
+        let two = listening(&mut pending, 2, CLIP);
         pending.selection_seen(2, CLIP);
         pending.keyboard_left(1);
         assert_eq!(pending.sync_done(1, CLIP, one), Verdict::Inconclusive);
@@ -275,8 +357,8 @@ mod tests {
     #[test]
     fn a_keyboard_leave_covers_both_kinds_of_that_seat() {
         let mut pending = Confirmations::default();
-        let clipboard = pending.copied(1, CLIP);
-        let primary = pending.copied(1, PRIM);
+        let clipboard = listening(&mut pending, 1, CLIP);
+        let primary = listening(&mut pending, 1, PRIM);
         pending.keyboard_left(1);
         assert_eq!(pending.sync_done(1, CLIP, clipboard), Verdict::Inconclusive);
         assert_eq!(pending.sync_done(1, PRIM, primary), Verdict::Inconclusive);
@@ -285,9 +367,9 @@ mod tests {
     #[test]
     fn forgetting_a_seat_drops_both_kinds_and_leaves_other_seats() {
         let mut pending = Confirmations::default();
-        let clipboard = pending.copied(1, CLIP);
-        let primary = pending.copied(1, PRIM);
-        let other = pending.copied(2, CLIP);
+        let clipboard = listening(&mut pending, 1, CLIP);
+        let primary = listening(&mut pending, 1, PRIM);
+        let other = listening(&mut pending, 2, CLIP);
         pending.forget_seat(1);
         assert_eq!(pending.sync_done(1, CLIP, clipboard), Verdict::Stale);
         assert_eq!(pending.sync_done(1, PRIM, primary), Verdict::Stale);

@@ -74,15 +74,44 @@ impl SeatKey {
     }
 }
 
-/// The user data of the `wl_display.sync` issued after a copy: which copy it
-/// confirms. The sync completes after every event the compositor sent in
-/// answer to the copy, which is what makes a missing `selection` event
-/// meaningful.
+/// Which of a copy's two `wl_display.sync` requests a callback answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopySyncPhase {
+    /// Sent just before the copy's request. It completes after every event
+    /// the compositor sent before it handled that request, so a `selection`
+    /// event seen after it can be the request's answer.
+    Barrier,
+    /// Sent just after the copy's request. It completes after the
+    /// compositor's answer to the request, if it sends one: compositors
+    /// announce an accepted selection to the setter before answering a later
+    /// sync (wlroots does; the protocol does not write that down).
+    Confirm,
+}
+
+/// The user data of a `wl_display.sync` issued around a copy: which copy it
+/// belongs to, and which of the two syncs it is.
 #[derive(Debug, Clone, Copy)]
 struct CopySync {
     seat: SeatKey,
     kind: SelectionKind,
     generation: Generation,
+    phase: CopySyncPhase,
+}
+
+impl CopySync {
+    const fn new(
+        seat: SeatKey,
+        kind: SelectionKind,
+        generation: Generation,
+        phase: CopySyncPhase,
+    ) -> Self {
+        Self {
+            seat,
+            kind,
+            generation,
+            phase,
+        }
+    }
 }
 
 /// The protocol objects this clipboard created for one seat. They are held so
@@ -223,10 +252,14 @@ impl GuestState {
     /// the caller flushes the connection. The copy belongs to that seat: the
     /// sources other seats hold are left alone.
     ///
-    /// A `wl_display.sync` follows the request on the guest's queue, without
-    /// waiting for it. A compositor can drop the request without a word; the
-    /// sync's completion tells such a copy from an accepted one, and releases
-    /// it (see [`PendingConfirmations`]).
+    /// A `wl_display.sync` goes before the request and another after it, on
+    /// the guest's queue, without waiting for either. A compositor can drop
+    /// the request without a word; the completion of the second sync tells
+    /// such a copy from an accepted one, assuming the compositor announces an
+    /// accepted selection to the setter before it answers a later sync (a
+    /// behaviour, not a protocol guarantee), and releases it. The first sync
+    /// keeps a selection announced before the request from being mistaken for
+    /// its answer (see [`PendingConfirmations`]).
     ///
     /// # Errors
     ///
@@ -243,7 +276,7 @@ impl GuestState {
     ) -> Result<(), ClipboardError> {
         let (seat, serial) = self.copy_authority()?;
         let objects = self.seats.get(&seat).ok_or(ClipboardError::Unavailable)?;
-        let source = match kind {
+        let (source, generation) = match kind {
             SelectionKind::Clipboard => {
                 let device = objects
                     .data_device
@@ -252,8 +285,14 @@ impl GuestState {
                 let source = self
                     .data_device_manager
                     .create_copy_paste_source(queue_handle, OFFERED_MIME_TYPES);
+                let generation = start_confirmation(
+                    &self.display,
+                    &mut self.confirmations,
+                    queue_handle,
+                    (seat, kind),
+                );
                 source.set_selection(device, serial);
-                SourceObject::Clipboard(source)
+                (SourceObject::Clipboard(source), generation)
             }
             SelectionKind::Primary => {
                 let manager = self
@@ -265,8 +304,14 @@ impl GuestState {
                     .as_ref()
                     .ok_or(ClipboardError::Unavailable)?;
                 let source = manager.create_selection_source(queue_handle, OFFERED_MIME_TYPES);
+                let generation = start_confirmation(
+                    &self.display,
+                    &mut self.confirmations,
+                    queue_handle,
+                    (seat, kind),
+                );
                 source.set_selection(device, serial);
-                SourceObject::Primary(source)
+                (SourceObject::Primary(source), generation)
             }
         };
         // The displaced source is dropped (destroyed) here, after the new one
@@ -274,17 +319,29 @@ impl GuestState {
         // clear the selection for an instant. Only this seat's source of this
         // kind is displaced; other seats keep theirs.
         drop(self.owned.replace(seat, kind, source, text));
-        let generation = self.confirmations.copied(seat, kind);
         self.display.sync(
             queue_handle,
-            CopySync {
-                seat,
-                kind,
-                generation,
-            },
+            CopySync::new(seat, kind, generation, CopySyncPhase::Confirm),
         );
         Ok(())
     }
+}
+
+/// Starts the confirmation of a copy of `kind` on `seat` and sends its barrier
+/// sync. The caller sends the copy's `set_selection` request right after, so
+/// the barrier is ahead of it on the connection.
+fn start_confirmation(
+    display: &WlDisplay,
+    confirmations: &mut PendingConfirmations<SeatKey>,
+    queue_handle: &QueueHandle<GuestState>,
+    (seat, kind): (SeatKey, SelectionKind),
+) -> Generation {
+    let generation = confirmations.copied(seat, kind);
+    display.sync(
+        queue_handle,
+        CopySync::new(seat, kind, generation, CopySyncPhase::Barrier),
+    );
+    generation
 }
 
 impl GuestState {
@@ -619,7 +676,12 @@ impl PrimarySelectionDeviceHandler for GuestState {
         _: &QueueHandle<Self>,
         device: &ZwpPrimarySelectionDeviceV1,
     ) {
-        if let Some(data) = device.data::<PrimarySelectionDeviceData>() {
+        // The toolkit also calls this when the selection was cleared (no
+        // offer); only an announced selection is an answer to a copy, as for
+        // the clipboard handler.
+        if let Some(data) = device.data::<PrimarySelectionDeviceData>()
+            && data.selection_offer().is_some()
+        {
             self.confirmations
                 .selection_seen(SeatKey::of(data.seat()), SelectionKind::Primary);
         }
@@ -656,9 +718,11 @@ impl PrimarySelectionSourceHandler for GuestState {
     }
 }
 
-/// A copy's confirming sync completed. A copy the compositor dropped without
-/// a word has had no `selection` event by now, and is released: it must not
-/// keep answering pastes for a selection it does not own.
+/// A sync issued around a copy completed. The barrier opens the window in
+/// which a `selection` event counts as the compositor's answer. The confirming
+/// sync closes it: a copy the compositor dropped without a word has had no
+/// `selection` event by then, and is released, because it must not keep
+/// answering pastes for a selection it does not own.
 impl Dispatch<WlCallback, CopySync> for GuestState {
     fn event(
         state: &mut Self,
@@ -671,18 +735,25 @@ impl Dispatch<WlCallback, CopySync> for GuestState {
         let wl_callback::Event::Done { .. } = event else {
             return;
         };
-        match state
-            .confirmations
-            .sync_done(sync.seat, sync.kind, sync.generation)
-        {
-            Verdict::Rejected => {
-                drop(state.owned.release(sync.seat, sync.kind));
-                tracing::debug!(
-                    kind = ?sync.kind,
-                    "guest clipboard copy was not accepted by the compositor"
-                );
+        match sync.phase {
+            CopySyncPhase::Barrier => {
+                state
+                    .confirmations
+                    .barrier_done(sync.seat, sync.kind, sync.generation);
             }
-            Verdict::Accepted | Verdict::Inconclusive | Verdict::Stale => {}
+            CopySyncPhase::Confirm => {
+                let verdict = state
+                    .confirmations
+                    .sync_done(sync.seat, sync.kind, sync.generation);
+                if verdict == Verdict::Rejected
+                    && state.owned.release(sync.seat, sync.kind).is_some()
+                {
+                    tracing::info!(
+                        kind = ?sync.kind,
+                        "the compositor did not accept the copy; the local copy was released"
+                    );
+                }
+            }
         }
     }
 }

@@ -119,6 +119,11 @@ impl WaylandBackend {
         if !self.supports(kind) {
             return Err(ClipboardError::Unsupported);
         }
+        // Events already queued (a focus change, an input serial) are applied
+        // first, so the copy is made with the current focus and serial.
+        if let Err(error) = self.queue.dispatch_pending(&mut self.state) {
+            tracing::warn!(%error, "guest clipboard dispatch failed before a copy");
+        }
         self.state
             .copy_text_or(kind, &Arc::from(text), &self.queue.handle(), |text| {
                 self.fallback.set_text(kind, text)

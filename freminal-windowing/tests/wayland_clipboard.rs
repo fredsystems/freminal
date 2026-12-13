@@ -648,13 +648,13 @@ mod live {
                 label(kind)
             ));
         }
-        // The compositor accepted the copy, so the guest's confirmation of it
-        // must have kept it. The compositor handled the copy and the
-        // confirming sync before it handled the paste above, and freminal
-        // processes its queue in order, so the confirmation was decided
-        // before the paste was served: a copy it had released would have been
-        // refused an answer, and is no longer held for a paste in freminal
-        // itself either.
+        // The other client's read above is the first check that the guest's
+        // confirmation kept the copy: a wrongful release destroys the source,
+        // and that read would have found nothing. This paste in freminal
+        // additionally checks that the local copy survived. The compositor
+        // handled the copy and the confirming sync before the other client's
+        // paste, and freminal processes its queue in order, so the
+        // confirmation was decided before either was served.
         match paste_outcome(shared, kind)? {
             ReadOutcome::Text(own) if own == text => {}
             other => {
