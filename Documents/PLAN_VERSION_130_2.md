@@ -8,8 +8,8 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 160–164 were activated and decomposed on 2026-12-10, 165 was added the same day, and
 follow-ons 166–169 and 171–173 came out of the work; all are merged into the integration
 branch `v0.13.2-protocols`, with the R12 manual pass pending. Tasks 103 and 141–145, plus
-Task 97 (moved from v0.14.0), Task 170 (issue #617), Task 174 (flood comparison per line)
-and Task 175 (reverse-wraparound parity), remain enriched stubs for v0.13.2's second PR
+Task 97 (moved from v0.14.0), Task 170 (issue #617), Task 174 (flood comparison per line),
+Task 175 (reverse-wraparound parity) and Tasks 176–177 (PR #622 review follow-ups), remain enriched stubs for v0.13.2's second PR
 (R10).
 
 New kitty protocols of small and medium size: the misc-protocol extensions, unscroll,
@@ -45,6 +45,8 @@ below, under "Activation 1".
 | 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Complete | None                     |
 | 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Planned  | 163                      |
 | 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Planned  | 168                      |
+| 176 | Clipboard Review Follow-Ups           | v0.13.2   | M     | Planned  | 160, 161                 |
+| 177 | Reflow and Image Review Follow-Ups    | v0.13.2   | S     | Planned  | 168                      |
 
 ---
 
@@ -345,6 +347,39 @@ docs, and vttest goldens. Not part of Activation 1 (R10).
 
 ---
 
+## Task 176 — Clipboard review follow-ups (stub, v0.13.2; second PR)
+
+**Goal.** Close the clipboard findings from the PR #622 review that were too large for a
+review fix. Added on 2026-12-13 (maintainer ruling: schedule as tasks).
+
+- **160.C24:** key the guest's owned copies by seat and selection kind, so a multi-seat
+  read is never answered from another seat's copy.
+- **160.C25:** a text-field paste (bound or middle-click) records egui's target widget and
+  is dropped if focus or the target has changed by the time the asynchronous read
+  completes, as pane pastes are bound to their pane (160.C13).
+- **160.C26:** verify on GNOME and KDE that a silently rejected `set_selection` clears the
+  guest's local copy (wlroots destroys the source, which sends `cancelled`); fix if not.
+
+Failing tests first; `test-wayland` for anything the headless compositor can show. Not part
+of Activation 1 (R10).
+
+---
+
+## Task 177 — Reflow and image review follow-ups (stub, v0.13.2; second PR)
+
+**Goal.** Close the buffer and view findings from the PR #622 review that predate Task 168
+or extend past it. Added on 2026-12-13 (maintainer ruling: schedule as tasks).
+
+- **168.C16:** the resize blank-row drop must see virtual-placement children (resolved
+  through placeholder cells), so a row holding only such a child is never dropped as blank.
+- **168.C17:** a view scrolled into history keeps its place across a reflow that drops
+  rows: translate the GUI-owned scroll offset through the reflow, with the Task 159 anchor
+  work as the model (`freminal-row-addressing`).
+
+Failing tests first. Not part of Activation 1 (R10).
+
+---
+
 ## Activation 1 — Tasks 160–164 (2026-12-10)
 
 Tasks 160–164 were activated together on 2026-12-10. None of them depends on Tasks 103 or
@@ -405,7 +440,7 @@ passes over the current code (one per task); the seams below come from those pas
   (a bug found along the way, a cleanup entry scheduled into this batch); in the event those
   follow-ons were Tasks 168, 169 and 171–173. Tasks 103 and 141–145, Tasks 97 and 170
   (scheduled into v0.13.2 on 2026-12-12), and Tasks 174 and 175 (deferred from 163.7 and
-  168.9) are a separate, later PR on their own integration branch, cut from `main` after
+  168.9), and Tasks 176–177 (from the PR #622 review) are a separate, later PR on their own integration branch, cut from `main` after
   this one merges.
 - **R11 — Every fuzz finding is fixed in this PR (2026-12-11).** A crash, OOM, timeout or
   leak that a fuzz target finds during this work (a harness change in Task 165, a short
@@ -1746,7 +1781,7 @@ Fixed on `task-160/pr-review-clipboard` (merge `422572e9`), each with tests unle
 - **Impact:** on a multi-seat session, a read on one seat could be answered from the copy
   made on another. Single-seat systems (virtually all) are unaffected.
 - **Fix:** key the owned copies by seat and kind, and resolve the reading seat first.
-- **Scheduling:** deferred to v0.13.2's second PR; it changes how owned copies are keyed.
+- **Scheduling:** Task 176 (v0.13.2, second PR).
 
 #### 160.C25 (PR #622 review #18, #19) — A text-field paste lands where focus is on arrival
 
@@ -1755,8 +1790,7 @@ Fixed on `task-160/pr-review-clipboard` (merge `422572e9`), each with tests unle
   second field. The middle-click form follows the pointer instead.
 - **Fix:** record egui's focused (or targeted) widget id with the request and drop the
   paste if it has changed, as the terminal path does for panes (160.C13).
-- **Scheduling:** deferred to v0.13.2's second PR; it needs the widget id carried through
-  the windowing paste delivery.
+- **Scheduling:** Task 176 (v0.13.2, second PR).
 
 #### 160.C26 (PR #622 review #12) — Own-copy answers after a silently rejected selection
 
@@ -1765,7 +1799,7 @@ Fixed on `task-160/pr-review-clipboard` (merge `422572e9`), each with tests unle
   source, the guest would keep answering pastes from its local copy. wlroots destroys a
   rejected source, which sends `cancelled` and clears the copy; other compositors are
   unverified.
-- **Scheduling:** deferred; verify on GNOME and KDE when sessions are available.
+- **Scheduling:** Task 176 (v0.13.2, second PR).
 
 ---
 
@@ -6765,14 +6799,13 @@ backspace at the top-left wraps to the bottom row of the scroll region, at the r
     drop. Children of virtual placements resolve through placeholder cells and are not
     seen, a limitation stated in the function's doc comment.
   - _Impact:_ a row holding only a virtual-placement child could be dropped as blank.
-  - _Scheduling:_ deferred; not part of Activation 1. To be decided with the next kitty
-    graphics work.
+  - _Scheduling:_ Task 177 (v0.13.2, second PR).
 - **168.C17 — A scrolled-back view drifts when a reflow drops rows (PR #622 review).**
   - _Where:_ the GUI-owned scroll offset; `reflow_anchors.rs` translates selection and
     other anchors through a reflow but never the offset.
   - _Impact:_ a view scrolled into history moves by the number of dropped rows. This
     predates Task 168, which only made the drop possible on more resizes.
-  - _Scheduling:_ deferred, with the Task 159 anchor work as the model.
+  - _Scheduling:_ Task 177 (v0.13.2, second PR).
 
 ---
 
