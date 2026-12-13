@@ -15,11 +15,6 @@
 //! strip may use and the tab count, and says how wide each tab is and which of
 //! them are shown. Drawing the tabs is left to the caller.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the tab bar in the next change")
-)]
-
 use std::ops::Range;
 
 use conv2::ConvUtil;
@@ -78,16 +73,37 @@ impl TabStripLayout {
     }
 
     /// Whether the tab at `index` is shown in the strip.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by the overflow menu, which is not drawn yet"
+        )
+    )]
     pub(super) fn is_visible(&self, index: usize) -> bool {
         self.visible.contains(&index)
     }
 
     /// Whether any tab is left out of the strip.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by the overflow menu, which is not drawn yet"
+        )
+    )]
     pub(super) const fn has_overflow(&self) -> bool {
         self.visible.end - self.visible.start < self.tab_count
     }
 
     /// Indices of the tabs left out of the strip, in tab order.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by the overflow menu, which is not drawn yet"
+        )
+    )]
     pub(super) fn overflowed(&self) -> impl Iterator<Item = usize> + use<> {
         let visible = self.visible.clone();
         (0..self.tab_count).filter(move |index| !visible.contains(index))

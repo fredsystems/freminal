@@ -420,8 +420,10 @@ pub(super) struct PerWindowState {
     /// pointer was released over a different tab).
     pub(super) dragging_tab: Option<usize>,
 
-    /// Tab rects indexed by original tab position, used to compute the
-    /// drop slot during a drag.
+    /// The rect of each tab drawn in the tab strip, paired with that tab's
+    /// index in the whole tab list, in strip order. Used to compute the drop
+    /// slot during a drag. Tabs left out of the strip have no entry, so a
+    /// slot in the strip maps to the right tab through the index.
     ///
     /// Captured at the end of each frame's `show_tab_bar`, but **frozen**
     /// for the duration of a drag: once `dragging_tab` is set, rects are
@@ -432,7 +434,7 @@ pub(super) struct PerWindowState {
     /// (pointer crosses center → swap → new rect moves under pointer →
     /// swap back). Freezing rects to the natural pre-drag layout gives
     /// stable decision boundaries for the entire drag.
-    pub(super) last_tab_rects: Vec<egui::Rect>,
+    pub(super) last_tab_rects: Vec<(usize, egui::Rect)>,
 
     /// `KeyAction`s triggered from menu items (Edit, Help, etc.) that must
     /// run against the active pane's `ViewState` + PTY `input_tx`.

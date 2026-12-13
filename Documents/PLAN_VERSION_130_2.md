@@ -582,6 +582,17 @@ scope is reported, not fixed, and becomes a `NNN.CM` entry. Source comments foll
   pattern): a very long OSC title and a very long custom name both produce a tab of the
   same bounded width; the `+` button rect stays inside the panel with many tabs; the close
   button is clickable on a truncated tab.
+- **Done (2026-12-13).** The strip is drawn from `tab_strip_plan`, which measures the `+`
+  button and the gaps from the live `ui`. The `+` width comes from a hidden sizing pass, and
+  each gap is three item spacings because the separator is now drawn one item-spacing wide.
+  The layout bounds include the gap. Every tab's outer width equals the layout width in every
+  state. The close button is pinned at the right of the tab. The label is a frameless,
+  truncating `Button` that fills the room left, and its tooltip always shows the full name.
+  The rename editor takes the tab's content width. `last_tab_rects` now pairs each rect with
+  its whole-list index. The pure `preview_tab_order` reorders only the visible run.
+  Overflowed tabs are not drawn until 97.3. Every input the layout reads is already sampled
+  by `TabBarSample` and chrome `size_changed`. 13 new `ctx.run_ui` tests; suite 13784
+  passed. One pre-existing drag quirk was found: 97.C1.
 
 #### 97.3 — Overflow dropdown
 
@@ -610,6 +621,20 @@ scope is reported, not fixed, and becomes a `NNN.CM` entry. Source comments foll
 #### 97.5 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `97.CN` entry.
+
+#### Task 97 cleanup entries
+
+- **97.C1 — a drag moves the tab before the pointer leaves it.**
+  - _Found:_ during 97.2. The behaviour is older than this task.
+  - _Impact:_ the drop-slot rule in `preview_tab_order`, inherited from the old
+    `show_tab_bar`, counts the dragged tab's own rect. Dragging a tab right past its own
+    centre already previews it one slot to the right, while the pointer is still over the
+    tab itself.
+  - _Fix:_ leave the dragged tab's rect out of the slot hit-test, so that crossing a
+    neighbour's centre decides the slot.
+  - _Verification:_ a `preview_tab_order` unit test in which the pointer is on the right half
+    of the dragged tab and the order does not change, plus the existing drag tests.
+  - _Scheduled:_ this task, after 97.3 and before 97.5.
 
 ---
 
