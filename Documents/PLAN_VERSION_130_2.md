@@ -2166,6 +2166,48 @@ nits. Dispositions:
   read is not possible with `wl-copy`, which adds every text type to its offer; the unit
   tests cover the Latin-1 decode.
 
+#### 161.C3–161.C12 (PR #622 review) — GUI findings
+
+Fixed on `task-161/pr-review-gui` (merge `74c68eb5`). Each fix has a test, and the tests for
+161.C4 and 161.C6 were shown to fail on the old code:
+
+- **161.C3 (review #4, Copilot):** a pane held one pending paste, so two reads completing for
+  it before its next frame lost the first. Each pane now has a FIFO of at most 8 pastes, each
+  with its own guard mode; a paste arriving at a full queue is dropped and only its length
+  is logged. The queue drains in order for the active pane only (160.C13 holds), and waits
+  while the paste-confirm dialog is open. `99fcd541`.
+- **161.C4 (#2):** PRIMARY and CLIPBOARD copies were ordered only within a pane, so a late
+  copy from one pane could overwrite a newer one from another. Every copy request takes a
+  number from one process-wide counter, and a completion older than the last one delivered
+  to its destination is dropped, with no write and no toast. `69065251`.
+- **161.C5 (#42):** the source comments now say the Settings font sample is drawn in egui's
+  default monospace face, not the drafted family (maintainer ruling; the fix is
+  `FUTURE_PLANS.md` B.21). `046ed4a9`.
+- **161.C6 (#34):** Select All follows pending reflows first; without that the selection was
+  translated twice. `d7936006`.
+- **161.C7 (#35):** an OSC 52 read checks `allow_clipboard_read` again when it completes; if
+  the setting was turned off meanwhile, the reply is the empty denial. `0fac0c6a`.
+- **161.C8 (#38):** the monospace-family test builds its own font database and asserts the
+  exact list; removing the sort, the dedup or the monospace filter each fails it. `ad79bec5`.
+- **161.C9 (#39, #40):** a font file that fails to read is no longer cached as "no such
+  family", and the chrome fonts are retried for an unchanged family after such a failure.
+  `09af525e`.
+- **161.C10 (#36):** the fallback index includes the U+00xx codepoints that a symbol font's
+  cmap aliases onto U+F0xx. `dbcc2b61`.
+- **161.C11 (#27):** a saved cursor on a dropped row settles a pending wrap by the same rule
+  as one on a kept row. `2ffa990b`.
+- **161.C12 (#31, #32):** the clipboard-routing and index-build benchmarks keep drops out of
+  the timed section. `build/200_faces` needs a fresh baseline before it is compared with
+  older numbers. `f181f999`.
+
+#### 161.C13 (from the GUI review lane) — The Settings family picker may omit non-Mono Nerd Fonts
+
+- **Where:** `enumerate_monospace_families` (the Settings font-family list).
+- **Impact:** fontdb marks none of the bundled CaskaydiaCove Nerd Font faces as monospaced
+  (the non-Mono Nerd Font variants have wider icon glyphs), so the picker probably leaves
+  out families like `Caskaydia Cove Nerd Font` that users do set by name. This predates
+  Activation 1, and is not yet confirmed in a running window.
+
 ---
 
 ## Task 162 — Full-redraw shaping cost on slow CPUs (v0.13.2)
