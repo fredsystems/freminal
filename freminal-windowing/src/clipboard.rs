@@ -328,7 +328,7 @@ impl Reads {
 
 /// Whether one selection can be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Availability {
+pub enum SelectionAvailability {
     /// The selection can be written and read.
     Available,
     /// The selection does not exist here, or there is no clipboard to ask.
@@ -343,25 +343,25 @@ pub enum Availability {
 /// Wayland guest PRIMARY depends on the compositor offering the protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelectionSupport {
-    clipboard: Availability,
-    primary: Availability,
+    clipboard: SelectionAvailability,
+    primary: SelectionAvailability,
 }
 
 impl SelectionSupport {
     /// What is supported when there is no clipboard (before the first window,
     /// after release): nothing.
     pub(crate) const NONE: Self = Self {
-        clipboard: Availability::Unavailable,
-        primary: Availability::Unavailable,
+        clipboard: SelectionAvailability::Unavailable,
+        primary: SelectionAvailability::Unavailable,
     };
 
     /// The support of a running clipboard, as `supports` answers it.
     pub(crate) fn probe(supports: impl Fn(SelectionKind) -> bool) -> Self {
         let availability = |kind| {
             if supports(kind) {
-                Availability::Available
+                SelectionAvailability::Available
             } else {
-                Availability::Unavailable
+                SelectionAvailability::Unavailable
             }
         };
         Self {
@@ -371,12 +371,16 @@ impl SelectionSupport {
     }
 
     /// Whether `kind` can be used.
-    pub(crate) const fn supports(self, kind: SelectionKind) -> bool {
-        let availability = match kind {
+    pub(crate) const fn availability(self, kind: SelectionKind) -> SelectionAvailability {
+        match kind {
             SelectionKind::Clipboard => self.clipboard,
             SelectionKind::Primary => self.primary,
-        };
-        matches!(availability, Availability::Available)
+        }
+    }
+
+    /// Whether `kind` can be used, as a predicate for the crate's own routing.
+    pub(crate) const fn supports(self, kind: SelectionKind) -> bool {
+        matches!(self.availability(kind), SelectionAvailability::Available)
     }
 }
 
@@ -888,5 +892,22 @@ mod tests {
         let primary_only = SelectionSupport::probe(|kind| kind == SelectionKind::Primary);
         assert!(!primary_only.supports(SelectionKind::Clipboard));
         assert!(primary_only.supports(SelectionKind::Primary));
+    }
+
+    #[test]
+    fn availability_names_the_answer_per_selection() {
+        let without_primary = SelectionSupport::probe(|kind| kind == SelectionKind::Clipboard);
+        assert_eq!(
+            without_primary.availability(SelectionKind::Clipboard),
+            SelectionAvailability::Available
+        );
+        assert_eq!(
+            without_primary.availability(SelectionKind::Primary),
+            SelectionAvailability::Unavailable
+        );
+        assert_eq!(
+            SelectionSupport::NONE.availability(SelectionKind::Clipboard),
+            SelectionAvailability::Unavailable
+        );
     }
 }

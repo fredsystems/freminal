@@ -22,6 +22,7 @@ use std::time::Instant;
 use crossbeam_channel::Sender;
 use freminal_common::selection_policy::PrimaryOnSelect;
 use freminal_terminal_emulator::io::InputEvent;
+use freminal_windowing::SelectionAvailability;
 use tracing::error;
 
 use crate::gui::{
@@ -44,15 +45,14 @@ pub enum PrimarySupport {
     Unavailable,
 }
 
-impl PrimarySupport {
-    /// The support the windowing layer reports for PRIMARY: its `bool` answer,
-    /// named at the boundary where it enters the GUI.
-    #[must_use]
-    pub const fn from_bool(supported: bool) -> Self {
-        if supported {
-            Self::Available
-        } else {
-            Self::Unavailable
+/// The support the windowing layer reports for PRIMARY. This type stays apart
+/// from [`SelectionAvailability`] because it is the widget's cache, whose
+/// default means "not asked yet"; the windowing answer has no such state.
+impl From<SelectionAvailability> for PrimarySupport {
+    fn from(availability: SelectionAvailability) -> Self {
+        match availability {
+            SelectionAvailability::Available => Self::Available,
+            SelectionAvailability::Unavailable => Self::Unavailable,
         }
     }
 }
@@ -165,9 +165,12 @@ mod tests {
 
     #[test]
     fn support_names_the_windowing_layers_answer() {
-        assert_eq!(PrimarySupport::from_bool(true), PrimarySupport::Available);
         assert_eq!(
-            PrimarySupport::from_bool(false),
+            PrimarySupport::from(SelectionAvailability::Available),
+            PrimarySupport::Available
+        );
+        assert_eq!(
+            PrimarySupport::from(SelectionAvailability::Unavailable),
             PrimarySupport::Unavailable
         );
     }
