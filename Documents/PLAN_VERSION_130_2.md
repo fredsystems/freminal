@@ -1836,7 +1836,8 @@ context menu's dispatch gained one parameter under its existing `too_many_argume
 
 - **Scope:**
   - `freminal-windowing/src/lib.rs` and `freminal-windowing/src/event_loop.rs`:
-    `WindowHandle::clipboard_supports(kind: SelectionKind) -> bool`, answered from the
+    `WindowHandle::clipboard_supports(kind: SelectionKind) -> SelectionAvailability` (a `bool`
+    until the final review), answered from the
     clipboard host at handle construction (all four construction sites), false before the
     clipboard exists; with a test;
   - `freminal/src/gui/terminal/input.rs` (`finalize_selection_drag` and its two callers);
@@ -1992,8 +1993,9 @@ nits. Dispositions:
 - **R5** (accepted as designed): Shift+middle is the terminal's even with
   `middle_click_paste = false`; recorded in the design entry.
 - **R6** (fix): the "binding" Select All test now drives the binding.
-- **R7** (accepted): `clipboard_supports` returns `bool`, a predicate like
-  `Clipboard::supports`; it is named `PrimarySupport` where it enters the GUI.
+- **R7** (accepted at the time; superseded): `clipboard_supports` returned `bool`. The final
+  whole-branch review (R9) replaced it with `SelectionAvailability { Available, Unavailable }`
+  (`82c6ea35`); the GUI maps it into `PrimarySupport`.
 - **R8** (accepted): the handle method's four construction sites are a thin pass-through;
   `SelectionSupport` itself is tested.
 
