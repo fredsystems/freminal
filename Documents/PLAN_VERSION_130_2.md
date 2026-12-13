@@ -1086,6 +1086,15 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
   - **Verification:** tests for the row and the column, with and without DECLRMM; the vttest
     goldens unchanged. DECRC is not on a benchmarked path.
   - **Scheduling:** reported 2026-12-13; proposed for this task as one cleanup commit.
+  - **Done (2026-12-13).** With the restored DECOM on, `Buffer::restore_cursor` caps the row
+    at the scroll region's bottom and, with DECLRMM on, the column at the right margin. These
+    are upper bounds only: xterm makes the saved position origin-relative and `CursorSet` adds
+    the margins back before flooring at 0, so a position above or left of the margins comes
+    back unchanged. A saved pending wrap restores when the column is the one before the row's
+    wrap column or the last screen column. 10 buffer tests (`screen_switch_tests.rs`) and
+    end-to-end tests in `tests/decom_left_right_margins.rs`; 7 failed on the old body.
+    `cargo xtask test` 13882/13882, goldens unchanged; clippy, fmt, machete, fuzz-replay and
+    `lint-markdown` clean. DECRC is not on a benchmarked path.
 - **175.C8 — a count from a pending wrap with a reverse-wrap mode moves one column less in
   xterm.**
   - **Surface:** found by the 175.4 review (R2). In xterm's `CursorBack` a pending wrap with

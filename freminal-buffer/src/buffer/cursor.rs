@@ -509,10 +509,26 @@ impl Buffer {
     /// is clamped to the current screen dimensions, so the cursor is never
     /// out of bounds nor placed in off-screen scrollback.
     ///
+    /// With the restored DECOM on, the position is placed as xterm's
+    /// `CursorRestoreFlags` places it, through `CursorSet` with the origin
+    /// flag: the row is clamped to the bottom margin of the scroll region and,
+    /// while DECLRMM is on, the column to the right margin. Both clamps are
+    /// upper bounds only. xterm turns the saved position into an
+    /// origin-relative one by subtracting the top and left margins, and
+    /// `CursorSet` adds them back before it floors the result at zero, so a
+    /// saved position above or left of the margins comes back where it was,
+    /// not moved onto the margin. With DECOM off the position is clamped to
+    /// the screen only.
+    ///
     /// A save made in the pending-wrap position restores pending wrap, so the
-    /// next printed character wraps (xterm, Ghostty, `WezTerm`). That holds
-    /// while the saved column is the right edge; a resize that leaves it
-    /// elsewhere has already turned the pending wrap into the next column.
+    /// next printed character wraps (xterm, Ghostty, `WezTerm`). xterm sets
+    /// the wrap flag after `CursorSet`, so the flag survives a clamp; here a
+    /// pending wrap exists only at a row's wrap column, so it is restored
+    /// whenever the final column is the last one before the row's wrap column
+    /// (see [`Self::pending_wrap_column`]) or the last screen column, and the
+    /// cursor is otherwise settled on its column. A resize that leaves the
+    /// saved column away from the right edge has already turned the pending
+    /// wrap into the next column.
     ///
     /// The slot is per screen: each screen has its own DECSC slot, parked and
     /// restored with the screen (xterm `sc[]`, Ghostty `saved_cursor` per
@@ -525,20 +541,27 @@ impl Buffer {
             decom: Decom::NormalCursor,
             wrap: SavedWrapState::Settled,
         });
-        let buffer_y = self.buffer_row_for_screen_row(saved.cursor.pos.y);
+        let mut screen_y = saved.cursor.pos.y;
+        let mut column = saved.cursor.pos.x;
+        if saved.decom == Decom::OriginMode {
+            screen_y = screen_y.min(self.scroll_region_bottom);
+            if self.declrmm_enabled == Declrmm::Enabled {
+                column = column.min(self.scroll_region_right);
+            }
+        }
+        let buffer_y = self.buffer_row_for_screen_row(screen_y);
 
         self.cursor = saved.cursor;
         self.decom_enabled = saved.decom;
-        // Clamp to current dimensions after restore; pending wrap survives
-        // only while the saved column is still the right edge.
+        // Clamp to current dimensions after restore. A pending wrap survives
+        // only on a column a pending cursor is held on: the one before the
+        // wrap column, or the last screen column (right of the margins).
         if self.width > 0 {
-            let edge = self.wrap_column_for_row(buffer_y);
-            let at_edge = self.cursor.pos.x + 1 == edge;
-            self.cursor.pos.x = if saved.wrap == SavedWrapState::Pending && at_edge {
-                edge
-            } else {
-                self.cursor.pos.x.min(self.width - 1)
-            };
+            let column = column.min(self.width - 1);
+            let next = column + 1;
+            let wrap_pending = saved.wrap == SavedWrapState::Pending
+                && (next == self.wrap_column_for_row(buffer_y) || next == self.width);
+            self.cursor.pos.x = if wrap_pending { next } else { column };
         }
         self.cursor.pos.y = buffer_y;
         self.debug_assert_invariants();

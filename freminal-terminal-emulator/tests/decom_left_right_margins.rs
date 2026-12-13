@@ -205,3 +205,102 @@ fn declrmm_off_with_decom_on_addresses_absolute_columns() {
     assert_eq!(cursor(&state), (1, 0));
     assert_eq!(report(&mut state, &rx, b"\x1b[6n"), (1, 2));
 }
+
+// ── DECRC under origin mode ──────────────────────────────────────────────
+//
+// DECSC saves the origin-mode flag with the position, and DECRC restores both
+// through `CursorSet` (`CursorRestoreFlags` in xterm's `cursor.c`): with origin
+// mode restored, the row is clamped to the bottom margin and, with DECLRMM
+// on, the column to the right margin. Neither is raised to the top or left
+// margin, because xterm adds the margin back before it floors at zero.
+
+const DECSC: &[u8] = b"\x1b7";
+const DECRC: &[u8] = b"\x1b8";
+
+#[test]
+fn decrc_under_decom_clamps_a_row_below_the_shrunken_region() {
+    let (mut state, _rx) = make_state();
+    state.handle_incoming_data(b"\x1b[2;5r\x1b[?6h\x1b[4;1H");
+    assert_eq!(cursor(&state), (0, 4));
+    state.handle_incoming_data(DECSC);
+
+    state.handle_incoming_data(b"\x1b[2;3r");
+    state.handle_incoming_data(DECRC);
+
+    assert_eq!(cursor(&state), (0, 2));
+}
+
+#[test]
+fn decrc_without_decom_keeps_a_row_below_the_region() {
+    let (mut state, _rx) = make_state();
+    state.handle_incoming_data(b"\x1b[5;1H");
+    state.handle_incoming_data(DECSC);
+
+    state.handle_incoming_data(b"\x1b[2;3r");
+    state.handle_incoming_data(DECRC);
+
+    assert_eq!(cursor(&state), (0, 4));
+}
+
+#[test]
+fn decrc_under_decom_clamps_a_column_right_of_the_shrunken_margin() {
+    let (mut state, _rx) = make_state();
+    state.handle_incoming_data(b"\x1b[?69h\x1b[3;8s\x1b[?6h\x1b[1;6H");
+    assert_eq!(cursor(&state), (7, 0));
+    state.handle_incoming_data(DECSC);
+
+    state.handle_incoming_data(b"\x1b[3;6s");
+    state.handle_incoming_data(DECRC);
+
+    assert_eq!(cursor(&state), (5, 0));
+}
+
+#[test]
+fn decrc_under_decom_keeps_a_column_left_of_the_margin() {
+    let (mut state, _rx) = make_state();
+    state.handle_incoming_data(b"\x1b[?69h\x1b[3;8s\x1b[?6h\x1b[1;1H");
+    assert_eq!(cursor(&state), (2, 0));
+    state.handle_incoming_data(DECSC);
+
+    state.handle_incoming_data(b"\x1b[5;8s");
+    state.handle_incoming_data(DECRC);
+
+    assert_eq!(cursor(&state), (2, 0));
+}
+
+#[test]
+fn decrc_under_decom_inside_the_margins_restores_exactly() {
+    let (mut state, _rx) = make_state();
+    state.handle_incoming_data(b"\x1b[2;5r\x1b[?69h\x1b[3;8s\x1b[?6h\x1b[2;3H");
+    assert_eq!(cursor(&state), (4, 2));
+    state.handle_incoming_data(DECSC);
+
+    state.handle_incoming_data(b"\x1b[1;1H");
+    state.handle_incoming_data(DECRC);
+
+    assert_eq!(cursor(&state), (4, 2));
+}
+
+#[test]
+fn decrc_restores_a_pending_wrap_saved_right_of_the_margins_after_a_vt52_round_trip() {
+    let (mut state, _rx) = make_state();
+    // Margins on columns 3..6, then VT52 mode, which has no margins: write to
+    // the last column, and come back with the margins restored.
+    state.handle_incoming_data(b"\x1b[?69h\x1b[3;6s");
+    state.handle_incoming_data(b"\x1b[?2l\x1bHabcdefghij\x1b<");
+    assert_eq!(state.handler.buffer().left_right_margins(), (2, 5));
+    state.handle_incoming_data(DECSC);
+
+    state.handle_incoming_data(b"\x1b[1;1H");
+    state.handle_incoming_data(DECRC);
+    assert_eq!(
+        state.handler.buffer().cursor().pos.x,
+        COLS,
+        "the wrap is still pending"
+    );
+
+    // With a reverse-wrap mode a backspace from a pending wrap only clears it;
+    // from a settled last column it would move to column 8.
+    state.handle_incoming_data(b"\x1b[?45h\x08");
+    assert_eq!(cursor(&state), (9, 0));
+}
