@@ -758,6 +758,8 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `170.C
 - **170.C2 — the config fuzz dictionary lacks `reset_terminal`.** Surface: 170.4.
   `fuzz/dict/config_toml.dict` lists keybinding action names; the new one is missing. Scope:
   that file only. Verification: `fuzz-replay`. Scheduling: this task, after 170.4.
+  **Done (2026-12-13):** `reset_terminal` and the 170.2 key `reset_input_modes_on_command_end`
+  (also missing) added.
 
 ---
 
