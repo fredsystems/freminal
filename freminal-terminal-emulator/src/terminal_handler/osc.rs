@@ -26,6 +26,20 @@ use freminal_common::host_capabilities::ClipboardRead;
 use super::{TerminalHandler, shell_integration};
 use crate::io::GuiReply;
 
+/// Whether an OSC 133 `D` closed an open command block.
+///
+/// A `D` closes a block only when a block with its `fid` is open, so a `D`
+/// for an unknown `fid` and the first prompt's `D` (no block yet) are
+/// [`Self::NotClosed`].  `TerminalState` reads it to decide on the
+/// input-reporting reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandBlockClosure {
+    /// The `D` finished an open command block.
+    Closed,
+    /// The `D` matched no open block.
+    NotClosed,
+}
+
 /// A payload-free, static description of a Kitty graphics parse failure, safe
 /// for a warn-level log line. The `Display` of [`KittyParseError`] embeds
 /// strings and bytes copied from the sequence, so it must not be logged at
@@ -247,6 +261,20 @@ impl TerminalHandler {
         }
     }
 
+    /// Whether the `D` the handler applied last closed an open block, and
+    /// forget the answer.
+    ///
+    /// Every `D` writes the answer, and `TerminalState` reads it right after
+    /// the handler applied that `D`, so the value is the answer for that `D`.
+    /// Reading it resets it to [`CommandBlockClosure::NotClosed`], so an answer
+    /// can never be read a second time.
+    pub(crate) const fn take_command_block_closure(&mut self) -> CommandBlockClosure {
+        std::mem::replace(
+            &mut self.last_command_block_closure,
+            CommandBlockClosure::NotClosed,
+        )
+    }
+
     /// Handle an OSC 133 (FTCS) shell integration marker.
     ///
     /// The `A`/`B`/`C`/`D` markers reach this function only when they carry
@@ -283,9 +311,14 @@ impl TerminalHandler {
             FtcsMarker::CommandFinished { exit_code, fid } => {
                 self.last_exit_code = *exit_code;
                 self.ftcs_state = FtcsState::None;
-                if let Some(block) = self.buffer.finish_command_block(*exit_code, fid) {
-                    self.pending_command_events.push(block);
-                }
+                self.last_command_block_closure =
+                    match self.buffer.finish_command_block(*exit_code, fid) {
+                        Some(block) => {
+                            self.pending_command_events.push(block);
+                            CommandBlockClosure::Closed
+                        }
+                        None => CommandBlockClosure::NotClosed,
+                    };
             }
             FtcsMarker::PromptProperty(_kind) => {
                 // Prompt property is informational metadata — it annotates
@@ -298,9 +331,10 @@ impl TerminalHandler {
 
 #[cfg(test)]
 mod tests {
-    use super::TerminalHandler;
+    use super::{CommandBlockClosure, TerminalHandler};
     use crate::log_capture::{Captured, capture, warnings};
     use crate::state::internal::TerminalState;
+    use freminal_common::buffer_states::ftcs::FtcsMarker;
     use freminal_common::buffer_states::osc::{AnsiOscType, OscNotifySource};
     use freminal_common::buffer_states::osc_notify_99::{
         Osc99Action, Osc99ActionEdit, Osc99ChunkState, Osc99Command, Osc99PayloadEncoding,
@@ -320,6 +354,62 @@ mod tests {
         Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
     };
     use freminal_common::pty_write::PtyWrite;
+
+    // ── Command block closure signal ──────────────────────────────────────────
+
+    fn ftcs(marker: FtcsMarker) -> AnsiOscType {
+        AnsiOscType::Ftcs(marker)
+    }
+
+    fn finished(fid: &str) -> AnsiOscType {
+        ftcs(FtcsMarker::CommandFinished {
+            exit_code: Some(0),
+            fid: fid.to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_d_for_an_open_block_reports_closed_once() {
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_osc(&ftcs(FtcsMarker::PromptStart {
+            fid: "a".to_owned(),
+        }));
+
+        handler.handle_osc(&finished("a"));
+
+        assert_eq!(
+            handler.take_command_block_closure(),
+            CommandBlockClosure::Closed
+        );
+        assert_eq!(
+            handler.take_command_block_closure(),
+            CommandBlockClosure::NotClosed,
+            "reading the answer forgets it"
+        );
+    }
+
+    #[test]
+    fn a_d_matching_no_open_block_reports_not_closed_and_replaces_an_older_answer() {
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_osc(&ftcs(FtcsMarker::PromptStart {
+            fid: "a".to_owned(),
+        }));
+        handler.handle_osc(&finished("a"));
+        // The first answer is never read; the next `D` must overwrite it.
+
+        handler.handle_osc(&finished("a"));
+        assert_eq!(
+            handler.take_command_block_closure(),
+            CommandBlockClosure::NotClosed,
+            "a D for a block that is already closed does not close one"
+        );
+
+        handler.handle_osc(&finished("never-opened"));
+        assert_eq!(
+            handler.take_command_block_closure(),
+            CommandBlockClosure::NotClosed
+        );
+    }
 
     // ── Existing OSC 9/777 tests ──────────────────────────────────────────────
 

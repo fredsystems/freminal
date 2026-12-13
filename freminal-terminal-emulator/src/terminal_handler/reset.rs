@@ -105,13 +105,14 @@ impl TerminalHandler {
             charset,
             vt52_saved_charset,
             saved_decsc,
-            write_tx: _,               // transport: survives both
-            dropped_replies: _,        // diagnostic counter: survives both
-            reply_budget: _,           // transport: survives both
-            control_tx: _,             // transport: survives both
-            pending_resize: _,         // transport: survives both
-            window_commands: _,        // already-emitted events in transit: survives both
-            pending_command_events: _, // already-emitted events in transit: survives both
+            write_tx: _,                   // transport: survives both
+            dropped_replies: _,            // diagnostic counter: survives both
+            reply_budget: _,               // transport: survives both
+            control_tx: _,                 // transport: survives both
+            pending_resize: _,             // transport: survives both
+            window_commands: _,            // already-emitted events in transit: survives both
+            pending_command_events: _,     // already-emitted events in transit: survives both
+            last_command_block_closure: _, // one-shot signal for the D just applied, read in the same output: survives both
             last_graphic_char,
             ascii_cell_scratch: _, // reusable buffer, holds no state between chunks: survives both
             current_working_directory: _, // describes the process, not the screen: survives both

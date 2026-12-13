@@ -679,6 +679,14 @@ therefore goes beyond the peers, which is why it is a toggle.
 - **Tests:** each half resets exactly its fields and nothing else (bracketed paste, DECCKM,
   keypad, DECBKM and alternate scroll survive); both kitty stacks are cleared; the held-pane
   encoder now zeroes modifyOtherKeys and `?7727`; the existing held-pane tests stay green.
+- **Done (2026-12-13), committed together with 170.3** (deviation, accepted: alone, the
+  emulator halves would have no caller and fail `-D warnings`). The set lives in
+  `terminal_handler/input_reporting_reset.rs`: the public `InputReportingReset` description
+  (mouse consts, `neutralise_encode_modes`) that the held-pane gate in
+  `encode_modes_for_pane` and `effective_mouse_tracking` now reads, the `TerminalModes` half
+  and the handler half. `TerminalState::reset_input_reporting` is the only caller of both.
+  The held-pane mouse branch has no direct unit test (a local in a very long function); it
+  reads the same tested constant.
 
 #### 170.2 — Config option and capability
 
@@ -710,6 +718,16 @@ therefore goes beyond the peers, which is why it is a toggle.
   D, a D with an unknown fid and the first-prompt D (no open block) reset nothing; with the
   capability `Disabled` nothing resets; the same through tmux passthrough; no bytes are
   written to the PTY.
+- **Done (2026-12-13), with 170.1.** `handle_osc_ftcs` records a `CommandBlockClosure` on
+  every D; the new `Ftcs(CommandFinished)` arm of `sync_mode_flags` takes it and resets the
+  set when it is `Closed` and the capability is `Enabled`, at every tmux depth, writing
+  nothing. 12 end-to-end tests in `tests/command_end_mode_reset.rs` (7 failed before the
+  hook). 13788 tests pass; fuzz-replay ok. Benchmark gate passed (9950X, two interleaved
+  passes, base `146ad14a`, no row over 5% in both): `seq_200_burst` +3.2%/+3.8%,
+  `flood_pipeline/seq_batch64` +1.0%/+0.9%, `seq_batch1` +1.6%/−0.0%,
+  `bench_handle_incoming_data` −3.2%..+0.5%, `bench_parse_bursty` −0.9%/−0.6%,
+  `bench_parse_cup_writes` −1.9%/−0.5%, `render_terminal_text` −5.0%..+3.7% (single pass),
+  `render_terminal_text_bursty` −0.5%/+0.8% (direct runs).
 
 #### 170.4 — "Reset terminal" action
 

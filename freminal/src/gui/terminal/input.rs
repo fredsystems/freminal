@@ -31,6 +31,7 @@ use freminal_terminal_emulator::{
     io::{InputEvent, SelectionShape},
     recording::{EventPayload, RecordingContext},
     snapshot::TerminalSnapshot,
+    terminal_handler::InputReportingReset,
 };
 use freminal_windowing::{KeyOrigin, KeyTransition, SideModifiers};
 use std::time::Instant;
@@ -1432,15 +1433,22 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
     // Standard terminal emulator behavior (xterm, kitty, WezTerm, etc.).
     //
     // A held pane's program has ended, so whatever tracking mode it left on
-    // has no listener: the pane is treated as having none, which leaves clicks,
-    // drags and selection to the terminal and reports nothing.
-    let effective_mouse_tracking = if view_state.scroll_offset > 0 || !child_reads_reports {
+    // has no listener: the pane is treated as having the value the input
+    // reporting reset gives, which leaves clicks, drags and selection to the
+    // terminal and reports nothing.
+    let effective_mouse_tracking = if !child_reads_reports {
+        &InputReportingReset::MOUSE_TRACKING
+    } else if view_state.scroll_offset > 0 {
         &MouseTrack::NoTracking
     } else {
         &snap.mouse_tracking
     };
 
-    let mouse_encoding = &snap.mouse_encoding;
+    let mouse_encoding = if child_reads_reports {
+        &snap.mouse_encoding
+    } else {
+        &InputReportingReset::MOUSE_ENCODING
+    };
 
     for (event_index, event) in input.raw.events.iter().enumerate() {
         // `trace`, not `info`: `Event::Text` / `Event::Paste` carry typed

@@ -7,6 +7,7 @@ use crate::error::InternalStateError;
 use freminal_common::{
     buffer_states::{
         cursor::CursorPos,
+        ftcs::FtcsMarker,
         mode::SetMode,
         mode::{Mode, TerminalModes},
         modes::{
@@ -28,11 +29,13 @@ use freminal_common::{
             theme::Theming,
             xtmsewin::XtMseWin,
         },
+        osc::AnsiOscType,
         terminal_output::TerminalOutput,
         window_manipulation::WindowManipulation,
     },
     config::ThemeMode,
     cursor::CursorVisualStyle,
+    host_capabilities::CommandEndModeReset,
     terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH},
 };
 
@@ -50,7 +53,9 @@ use crate::{
 
 use conv2::ValueFrom;
 
-use crate::terminal_handler::TerminalHandler as NewHandler;
+use crate::terminal_handler::{
+    CommandBlockClosure, InputReportingReset, TerminalHandler as NewHandler,
+};
 
 /// Deepest tmux DCS passthrough nesting `TerminalState` will process.
 ///
@@ -356,8 +361,55 @@ impl TerminalState {
                 self.modes.meta_sends_escape = MetaSendsEscape::default();
                 self.modes.alt_sends_escape = AltSendsEscape::default();
             }
+            // OSC 133 D that closed an open command block: the shell is at
+            // its prompt again, so whatever program ran under it is over.
+            // `TerminalState` runs this, not the handler, because the reset
+            // spans both owners and must run in event order; it sits here
+            // beside the other cross-owner mode work, and the `Ftcs` match
+            // keeps the cost off every other output.  The handler has already
+            // applied this `D`, so its answer is current, and it is read only
+            // here, so it cannot leak to a later one.  The reset also runs for
+            // a `D` reparsed from a tmux passthrough payload, at that depth.
+            //
+            // Trust: the `fid` filters foreign emitters but does not
+            // authenticate, so any program can forge a `D` for an open block.
+            // The effect is bounded: the reset only moves modes toward their
+            // defaults, which a program can already do with `?1000l` and the
+            // like, and it writes nothing back to the application.
+            TerminalOutput::OscResponse(AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
+                ..
+            })) => self.reset_input_reporting_on_command_end(),
             _ => {}
         }
+    }
+
+    /// The hook for a command-end marker: run the input-reporting reset when
+    /// the `D` the handler just applied closed an open block and the host
+    /// capability asks for it.
+    ///
+    /// The closure answer is taken first whatever the capability is, so it is
+    /// consumed by the `D` it belongs to.
+    fn reset_input_reporting_on_command_end(&mut self) {
+        let closure = self.handler.take_command_block_closure();
+        if closure == CommandBlockClosure::Closed
+            && self.handler.host_capabilities().command_end_mode_reset
+                == CommandEndModeReset::Enabled
+        {
+            self.reset_input_reporting();
+        }
+    }
+
+    /// The input-reporting reset: both halves, together.  This is the only
+    /// way to run either.
+    ///
+    /// The handler half turns off modifyOtherKeys, `?7727`, `?2048` and both
+    /// screens' kitty keyboard stacks; the half on `self.modes` returns mouse
+    /// tracking, mouse encoding and focus reporting (`?1004`) to their
+    /// defaults.  See [`InputReportingReset`] for the set and why it is that
+    /// set.  Nothing is written to the application.
+    fn reset_input_reporting(&mut self) {
+        self.handler.reset_input_reporting();
+        InputReportingReset::reset_modes(&mut self.modes);
     }
 
     fn sync_mode(&mut self, mode: &Mode) {
