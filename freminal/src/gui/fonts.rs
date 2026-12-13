@@ -122,6 +122,16 @@ impl Default for FontConfig {
 /// attempt could do better.
 #[must_use]
 pub fn setup_font_files(ctx: &egui::Context, cfg: &FontConfig) -> Option<UserFontOutcome> {
+    build_font_files(ctx, cfg, &FamilyResolver::system())
+}
+
+/// [`setup_font_files`] with the family-name lookup of the user font made by
+/// `families` rather than always against the system database.
+fn build_font_files(
+    ctx: &egui::Context,
+    cfg: &FontConfig,
+    families: &FamilyResolver<'_>,
+) -> Option<UserFontOutcome> {
     let mut defs = FontDefinitions::default();
 
     // 1. Load bundled primary font family (CaskaydiaCove Nerd)
@@ -134,7 +144,7 @@ pub fn setup_font_files(ctx: &egui::Context, cfg: &FontConfig) -> Option<UserFon
     let user_font = cfg
         .user_font
         .as_deref()
-        .map(|path_or_name| try_load_user_primary_font(path_or_name, &mut defs));
+        .map(|path_or_name| try_load_user_primary_font(path_or_name, &mut defs, families));
 
     // 4. Emoji fallback for egui *chrome*: the menu bar and the other chrome
     //    of a terminal window (the separate Settings window has its own egui
@@ -200,6 +210,11 @@ pub enum UserFontOutcome {
 pub struct ChromeFonts {
     config: FontConfig,
     user_font: Option<UserFontOutcome>,
+    /// Font database and resolution memo used instead of the process-wide
+    /// system ones, so a test does not depend on the fonts the host has
+    /// installed.
+    #[cfg(test)]
+    test_families: Option<Box<TestFamilies>>,
 }
 
 impl ChromeFonts {
@@ -220,26 +235,59 @@ impl ChromeFonts {
     /// tests that do not need them.
     ///
     /// Those two fallbacks are what read the installed system fonts, so with
-    /// them off nothing is read from the system database -- unless `family`
-    /// (now or in a later [`Self::update`]) names an installed family rather
-    /// than a file path, which is resolved against it.
+    /// them off nothing is read from the system database. A `family` that is
+    /// not a file path (now or in a later [`Self::update`]) is looked up in an
+    /// empty font database that belongs to this value, so it matches no
+    /// installed font whatever the host has.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn without_system_fonts(ctx: &egui::Context, family: Option<&str>) -> Self {
-        Self::with_config(
-            ctx,
-            FontConfig {
-                user_font: family.map(str::to_owned),
-                enable_emoji_fallback: false,
-                enable_system_last_resort: false,
-            },
-        )
+        let test_families = Some(Box::default());
+        let config = FontConfig {
+            user_font: family.map(str::to_owned),
+            enable_emoji_fallback: false,
+            enable_system_last_resort: false,
+        };
+        let user_font = build_font_files(ctx, &config, &Self::resolver(test_families.as_deref()));
+        Self {
+            config,
+            user_font,
+            test_families,
+        }
     }
 
     /// Register the definitions `config` describes and keep it for rebuilds.
     fn with_config(ctx: &egui::Context, config: FontConfig) -> Self {
         let user_font = setup_font_files(ctx, &config);
-        Self { config, user_font }
+        Self {
+            config,
+            user_font,
+            #[cfg(test)]
+            test_families: None,
+        }
+    }
+
+    /// Rebuild the definitions from the current config, resolving family names
+    /// the way this value was built to.
+    fn rebuild(&self, ctx: &egui::Context) -> Option<UserFontOutcome> {
+        #[cfg(test)]
+        {
+            build_font_files(
+                ctx,
+                &self.config,
+                &Self::resolver(self.test_families.as_deref()),
+            )
+        }
+        #[cfg(not(test))]
+        {
+            setup_font_files(ctx, &self.config)
+        }
+    }
+
+    /// The resolver over `test` when there is one, else the system's.
+    #[cfg(test)]
+    fn resolver(test: Option<&TestFamilies>) -> FamilyResolver<'_> {
+        test.map_or_else(FamilyResolver::system, TestFamilies::resolver)
     }
 
     /// Whether [`Self::update`] with `family` would rebuild the definitions:
@@ -259,7 +307,7 @@ impl ChromeFonts {
             return;
         }
         self.config.user_font = family.map(str::to_owned);
-        self.user_font = setup_font_files(ctx, &self.config);
+        self.user_font = self.rebuild(ctx);
     }
 
     /// The family the current definitions were built for.
@@ -287,6 +335,46 @@ static SYSTEM_FONT_DB: LazyLock<fontdb::Database> = LazyLock::new(|| {
 /// Family-name resolutions made against [`SYSTEM_FONT_DB`].
 static NAMED_FAMILIES: LazyLock<FamilyCache> = LazyLock::new(FamilyCache::default);
 
+/// Where a user-font family name is looked up: a font database and the memo of
+/// its latest resolution.
+struct FamilyResolver<'a> {
+    db: &'a fontdb::Database,
+    cache: &'a FamilyCache,
+}
+
+impl FamilyResolver<'_> {
+    /// The process-wide system database and its memo.
+    fn system() -> Self {
+        Self {
+            db: &SYSTEM_FONT_DB,
+            cache: &NAMED_FAMILIES,
+        }
+    }
+
+    fn resolve(&self, name: &str) -> FamilyLookup {
+        self.cache.resolve(self.db, name)
+    }
+}
+
+/// An empty font database and its own memo, for tests that must not see the
+/// host's installed fonts.
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct TestFamilies {
+    db: fontdb::Database,
+    cache: FamilyCache,
+}
+
+#[cfg(test)]
+impl TestFamilies {
+    fn resolver(&self) -> FamilyResolver<'_> {
+        FamilyResolver {
+            db: &self.db,
+            cache: &self.cache,
+        }
+    }
+}
+
 /// Memo of the most recent user-font family resolution: the name and the
 /// face it matched.
 ///
@@ -296,7 +384,7 @@ static NAMED_FAMILIES: LazyLock<FamilyCache> = LazyLock::new(FamilyCache::defaul
 /// no face is remembered too, so a missing family is not searched for again
 /// either. A name whose file could not be read is not: the failure is about the
 /// file, not the name, so the next request reads it again.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct FamilyCache {
     latest: Mutex<Option<(String, Option<ResolvedFont>)>>,
 }
@@ -428,7 +516,11 @@ const fn load_bundled_nerd_symbols(_defs: &mut FontDefinitions) {
 // 3. User-selected primary font
 // -------------------------------------------------------------------------------------------------
 
-fn try_load_user_primary_font(path_or_name: &str, defs: &mut FontDefinitions) -> UserFontOutcome {
+fn try_load_user_primary_font(
+    path_or_name: &str,
+    defs: &mut FontDefinitions,
+    families: &FamilyResolver<'_>,
+) -> UserFontOutcome {
     // CASE 1: File path
     let path = Path::new(path_or_name);
     let mut path_read_failed = false;
@@ -454,7 +546,7 @@ fn try_load_user_primary_font(path_or_name: &str, defs: &mut FontDefinitions) ->
     }
 
     // CASE 2: System font family name
-    match NAMED_FAMILIES.resolve(&SYSTEM_FONT_DB, path_or_name) {
+    match families.resolve(path_or_name) {
         FamilyLookup::Found(font) => {
             defs.font_data
                 .insert("user-primary".into(), font.font_data().into());
