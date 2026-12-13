@@ -243,7 +243,43 @@ impl Sway {
     }
 }
 
-/// Waits for `child` for at most `timeout`; kills it and fails on expiry.
+/// Makes `command` the leader of a new process group, so that everything it
+/// starts (cargo, then the test binary) can be killed together.
+#[cfg(unix)]
+fn own_process_group(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+#[cfg(not(unix))]
+const fn own_process_group(_command: &mut Command) {}
+
+/// Kills `child` and, where it leads its own process group (see
+/// [`own_process_group`]), every process in that group, then reaps `child`.
+///
+/// Killing only `child` would leave the grandchildren (the test binary cargo
+/// started, or a rustc) running after the timeout, still holding the private
+/// session. The group is killed through the shell's `kill` builtin, which is
+/// on every Unix host and needs no `unsafe` signal call; the pid is passed as a
+/// positional parameter, never spliced into the script.
+fn kill_process_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("sh")
+            .args(["-c", "kill -KILL -- \"-$1\"", "sh"])
+            .arg(child.id().to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    // Also the direct child, for a host without process groups or a group that
+    // could not be signalled.
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Waits for `child` for at most `timeout`; on expiry kills it and its whole
+/// process group (see [`kill_process_tree`]) and fails.
 fn wait_with_timeout(child: &mut Child, what: &str, timeout: Duration) -> Result<ExitStatus> {
     let started = Instant::now();
     loop {
@@ -251,8 +287,7 @@ fn wait_with_timeout(child: &mut Child, what: &str, timeout: Duration) -> Result
             return Ok(status);
         }
         if started.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_process_tree(child);
             bail!("{what} did not finish within {timeout:?}; killed it");
         }
         thread::sleep(Duration::from_millis(100));
@@ -260,7 +295,8 @@ fn wait_with_timeout(child: &mut Child, what: &str, timeout: Duration) -> Result
 }
 
 /// A `cargo test` command for the live test, with no session variables beyond
-/// the private ones.
+/// the private ones. It leads its own process group, so a timeout can kill the
+/// test binary along with cargo.
 fn test_command(cargo_args: &[&str]) -> Command {
     let mut command = Command::new("cargo");
     command.args([
@@ -271,6 +307,7 @@ fn test_command(cargo_args: &[&str]) -> Command {
         "wayland_clipboard",
     ]);
     command.args(cargo_args);
+    own_process_group(&mut command);
     command
 }
 
@@ -389,6 +426,8 @@ mod tests {
         check_private_socket, find_on_path, find_wayland_socket, missing_tools, sway_environment,
         FOREIGN_SESSION_VARS, SWAY_CONFIG,
     };
+    #[cfg(unix)]
+    use super::{own_process_group, wait_with_timeout};
     use std::ffi::OsString;
     use std::fs;
     use std::path::Path;
@@ -548,5 +587,55 @@ mod tests {
         .unwrap();
 
         assert!(check_private_socket(private.path(), "wayland-1", None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_kills_the_grandchildren_as_well_as_the_child() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        // The shell starts a long `sleep` that inherits the stdout pipe. The
+        // pipe stays open for as long as any process in the tree is alive.
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 60 & wait"])
+            .stdout(Stdio::piped());
+        own_process_group(&mut command);
+        let mut child = command.spawn().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let (closed, pipe_closed) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut sink = Vec::new();
+            let _ = stdout.read_to_end(&mut sink);
+            let _ = closed.send(());
+        });
+
+        let error =
+            wait_with_timeout(&mut child, "the sleeper", Duration::from_millis(300)).unwrap_err();
+
+        assert!(error.to_string().contains("did not finish"), "{error}");
+        assert!(
+            pipe_closed.recv_timeout(Duration::from_secs(20)).is_ok(),
+            "a process in the group outlived the timeout"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_finishes_in_time_is_left_alone() {
+        use std::process::Command;
+        use std::time::Duration;
+
+        let mut command = Command::new("sh");
+        command.args(["-c", "exit 3"]);
+        own_process_group(&mut command);
+        let mut child = command.spawn().unwrap();
+
+        let status = wait_with_timeout(&mut child, "the shell", Duration::from_secs(30)).unwrap();
+
+        assert_eq!(status.code(), Some(3));
     }
 }
