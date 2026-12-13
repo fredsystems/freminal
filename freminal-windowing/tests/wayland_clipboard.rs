@@ -648,6 +648,23 @@ mod live {
                 label(kind)
             ));
         }
+        // The compositor accepted the copy, so the guest's confirmation of it
+        // must have kept it. The compositor handled the copy and the
+        // confirming sync before it handled the paste above, and freminal
+        // processes its queue in order, so the confirmation was decided
+        // before the paste was served: a copy it had released would have been
+        // refused an answer, and is no longer held for a paste in freminal
+        // itself either.
+        match paste_outcome(shared, kind)? {
+            ReadOutcome::Text(own) if own == text => {}
+            other => {
+                return Err(format!(
+                    "{} copy from freminal was released after the compositor accepted it: a \
+                     paste in freminal returned {other:?}, expected {text:?}",
+                    label(kind)
+                ));
+            }
+        }
         // The text is served as UTF-8, so no type that names another encoding
         // may be offered: STRING is Latin-1 and TEXT is the owner's choice.
         let offered_types = wl_paste_types(session, kind)?;
@@ -678,6 +695,18 @@ mod live {
         Ok(())
     }
 
+    /// Reads the selection `kind` in freminal, as a paste does, and returns
+    /// what the read completed with.
+    fn paste_outcome(shared: &Shared, kind: SelectionKind) -> Result<ReadOutcome, String> {
+        shared.perform("the paste request to be issued", Action::Paste(kind))?;
+        shared.wait_for(
+            "freminal's paste to complete",
+            STEP_TIMEOUT,
+            Poke::Passive,
+            |inner| inner.completed.take(),
+        )
+    }
+
     /// Copy from another client, then paste in freminal.
     fn paste_in_freminal(
         shared: &Shared,
@@ -699,13 +728,7 @@ mod live {
         }
 
         let started = Instant::now();
-        shared.perform("the paste request to be issued", Action::Paste(kind))?;
-        let outcome = shared.wait_for(
-            "freminal's paste to complete",
-            STEP_TIMEOUT,
-            Poke::Passive,
-            |inner| inner.completed.take(),
-        )?;
+        let outcome = paste_outcome(shared, kind)?;
         match outcome {
             ReadOutcome::Text(got) if got == text => {
                 eprintln!(

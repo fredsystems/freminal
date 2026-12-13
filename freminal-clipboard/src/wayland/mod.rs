@@ -18,6 +18,7 @@
 //! focus, so an unfocused client has no newer offer to read: a copy made in
 //! another application meanwhile becomes visible on the next focus.
 
+mod confirm;
 mod fallback;
 mod offer;
 mod seat;
@@ -67,7 +68,7 @@ impl WaylandBackend {
                 tracing::warn!(%error, "guest clipboard could not read the registry");
                 ClipboardError::Unavailable
             })?;
-        let mut state = GuestState::new(&globals, &queue.handle())?;
+        let mut state = GuestState::new(&globals, &queue.handle(), connection.display())?;
         // Seat capabilities arrive in answer to the binds above, and the
         // devices are created when they do. One blocking round trip on the
         // guest's own queue makes them known before the first copy. Anything

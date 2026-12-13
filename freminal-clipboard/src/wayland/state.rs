@@ -9,13 +9,15 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use smithay_client_toolkit::data_device_manager::data_device::{DataDevice, DataDeviceHandler};
+use smithay_client_toolkit::data_device_manager::data_device::{
+    DataDevice, DataDeviceData, DataDeviceHandler,
+};
 use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
 use smithay_client_toolkit::data_device_manager::data_source::DataSourceHandler;
 use smithay_client_toolkit::data_device_manager::{DataDeviceManagerState, WritePipe};
 use smithay_client_toolkit::primary_selection::PrimarySelectionManagerState;
 use smithay_client_toolkit::primary_selection::device::{
-    PrimarySelectionDevice, PrimarySelectionDeviceHandler,
+    PrimarySelectionDevice, PrimarySelectionDeviceData, PrimarySelectionDeviceHandler,
 };
 use smithay_client_toolkit::primary_selection::selection::PrimarySelectionSourceHandler;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
@@ -29,9 +31,11 @@ use smithay_client_toolkit::{
 };
 use wayland_backend::client::ObjectId;
 use wayland_client::globals::GlobalList;
+use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_data_device::WlDataDevice;
 use wayland_client::protocol::wl_data_device_manager::DndAction;
 use wayland_client::protocol::wl_data_source::WlDataSource;
+use wayland_client::protocol::wl_display::WlDisplay;
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_pointer::WlPointer;
 use wayland_client::protocol::wl_seat::WlSeat;
@@ -40,6 +44,7 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1;
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
 
+use super::confirm::{Generation, PendingConfirmations, Verdict};
 use super::fallback::resolve_copy;
 use super::offer::CurrentOffer;
 use super::seat::{SeatTracker, reading_seat};
@@ -67,6 +72,17 @@ impl SeatKey {
     fn from_id(id: &ObjectId) -> Self {
         Self(id.protocol_id())
     }
+}
+
+/// The user data of the `wl_display.sync` issued after a copy: which copy it
+/// confirms. The sync completes after every event the compositor sent in
+/// answer to the copy, which is what makes a missing `selection` event
+/// meaningful.
+#[derive(Debug, Clone, Copy)]
+struct CopySync {
+    seat: SeatKey,
+    kind: SelectionKind,
+    generation: Generation,
 }
 
 /// The protocol objects this clipboard created for one seat. They are held so
@@ -123,6 +139,10 @@ pub struct GuestState {
     owned: OwnedSelections<SeatKey, SourceObject>,
     /// The send threads alive, against [`MAX_SEND_THREADS`].
     send_slots: ThreadSlots,
+    /// The copies sent to the compositor and not yet known to be accepted.
+    confirmations: PendingConfirmations<SeatKey>,
+    /// The connection's display, which a copy's confirming sync is sent on.
+    display: WlDisplay,
 }
 
 impl GuestState {
@@ -135,6 +155,7 @@ impl GuestState {
     pub fn new(
         globals: &GlobalList,
         queue_handle: &QueueHandle<Self>,
+        display: WlDisplay,
     ) -> Result<Self, ClipboardError> {
         let data_device_manager =
             DataDeviceManagerState::bind(globals, queue_handle).map_err(|_| {
@@ -166,6 +187,8 @@ impl GuestState {
             tracker,
             owned: OwnedSelections::default(),
             send_slots: ThreadSlots::new(MAX_SEND_THREADS),
+            confirmations: PendingConfirmations::default(),
+            display,
         })
     }
 
@@ -199,6 +222,11 @@ impl GuestState {
     /// source on the seat that last had input. The request is only queued;
     /// the caller flushes the connection. The copy belongs to that seat: the
     /// sources other seats hold are left alone.
+    ///
+    /// A `wl_display.sync` follows the request on the guest's queue, without
+    /// waiting for it. A compositor can drop the request without a word; the
+    /// sync's completion tells such a copy from an accepted one, and releases
+    /// it (see [`PendingConfirmations`]).
     ///
     /// # Errors
     ///
@@ -246,6 +274,15 @@ impl GuestState {
         // clear the selection for an instant. Only this seat's source of this
         // kind is displaced; other seats keep theirs.
         drop(self.owned.replace(seat, kind, source, text));
+        let generation = self.confirmations.copied(seat, kind);
+        self.display.sync(
+            queue_handle,
+            CopySync {
+                seat,
+                kind,
+                generation,
+            },
+        );
         Ok(())
     }
 }
@@ -399,6 +436,7 @@ impl SeatHandler for GuestState {
                 objects.primary_device = None;
                 objects.release_keyboard();
                 self.tracker.keyboard_left(&key);
+                self.confirmations.forget_seat(key);
                 // Without its keyboard the seat has no data device to own a
                 // selection on, so its copies go with it.
                 drop(self.owned.release_seat(key));
@@ -419,6 +457,7 @@ impl SeatHandler for GuestState {
             objects.release_all();
         }
         self.tracker.remove_seat(&key);
+        self.confirmations.forget_seat(key);
         drop(self.owned.release_seat(key));
     }
 }
@@ -461,7 +500,12 @@ impl Dispatch<WlKeyboard, SeatKey> for GuestState {
             wl_keyboard::Event::Enter { serial, .. } => {
                 state.tracker.keyboard_entered(seat, serial);
             }
-            wl_keyboard::Event::Leave { .. } => state.tracker.keyboard_left(seat),
+            wl_keyboard::Event::Leave { .. } => {
+                state.tracker.keyboard_left(seat);
+                // A compositor sends no selection to a client without
+                // keyboard focus, so a copy in flight can no longer be judged.
+                state.confirmations.keyboard_left(*seat);
+            }
             wl_keyboard::Event::Key { serial, .. }
             | wl_keyboard::Event::Modifiers { serial, .. } => state.tracker.input(seat, serial),
             _ => {}
@@ -490,7 +534,12 @@ impl DataDeviceHandler for GuestState {
 
     fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64) {}
 
-    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
+        if let Some(data) = device.data::<DataDeviceData>() {
+            self.confirmations
+                .selection_seen(SeatKey::of(data.seat()), SelectionKind::Clipboard);
+        }
+    }
 
     fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
 }
@@ -568,8 +617,12 @@ impl PrimarySelectionDeviceHandler for GuestState {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &ZwpPrimarySelectionDeviceV1,
+        device: &ZwpPrimarySelectionDeviceV1,
     ) {
+        if let Some(data) = device.data::<PrimarySelectionDeviceData>() {
+            self.confirmations
+                .selection_seen(SeatKey::of(data.seat()), SelectionKind::Primary);
+        }
     }
 }
 
@@ -599,6 +652,37 @@ impl PrimarySelectionSourceHandler for GuestState {
             .cancel(SelectionKind::Primary, |held| held.is_primary(source));
         if dropped.is_some() {
             tracing::debug!("guest primary selection was taken by another client");
+        }
+    }
+}
+
+/// A copy's confirming sync completed. A copy the compositor dropped without
+/// a word has had no `selection` event by now, and is released: it must not
+/// keep answering pastes for a selection it does not own.
+impl Dispatch<WlCallback, CopySync> for GuestState {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        sync: &CopySync,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let wl_callback::Event::Done { .. } = event else {
+            return;
+        };
+        match state
+            .confirmations
+            .sync_done(sync.seat, sync.kind, sync.generation)
+        {
+            Verdict::Rejected => {
+                drop(state.owned.release(sync.seat, sync.kind));
+                tracing::debug!(
+                    kind = ?sync.kind,
+                    "guest clipboard copy was not accepted by the compositor"
+                );
+            }
+            Verdict::Accepted | Verdict::Inconclusive | Verdict::Stale => {}
         }
     }
 }

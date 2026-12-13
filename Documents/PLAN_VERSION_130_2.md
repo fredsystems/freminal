@@ -937,6 +937,14 @@ with no `cancelled`, so the guest would keep answering from a copy it no longer 
 - **Tests:** accepted (selection event before `done`), rejected (no event; copy released),
   `Leave` inconclusive, a stale callback after a newer copy; `cargo xtask test-wayland`
   passes three runs in a row.
+- **Done (2026-12-13):** both devices expose their seat (sctk 0.19.2 `DataDeviceData::seat`,
+  `PrimarySelectionDeviceData::seat`). New pure `confirm.rs` (`PendingConfirmations`,
+  `Verdict { Accepted, Rejected, Inconclusive, Stale }`); `copy_text` follows each
+  `set_selection` with a non-blocking `wl_display.sync` on the guest queue, and a `Rejected`
+  verdict releases that seat's copy of that kind. The live test now also pastes in freminal
+  after each focused copy, so a misfire fails it; with `selection_seen` disabled it failed on
+  sway, so the confirmation runs live. 14 new unit tests; suite 13793 passed; `test-wayland`
+  passed three runs in a row, plus one by the lead.
 
 #### 176.4 — Documentation and review
 

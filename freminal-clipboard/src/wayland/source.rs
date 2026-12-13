@@ -149,6 +149,13 @@ impl<Seat: Copy + Ord, S> OwnedSelections<Seat, S> {
             .collect()
     }
 
+    /// Gives up the selection for `kind` on `seat` only, as when the
+    /// compositor never accepted the copy. The other kind and the other seats
+    /// are untouched. Returns the dropped source, if any.
+    pub fn release(&mut self, seat: Seat, kind: SelectionKind) -> Option<S> {
+        self.slot_mut(kind).remove(&seat).map(|held| held.source)
+    }
+
     /// Gives up both kinds of selection `seat` holds, as when the seat or its
     /// keyboard goes away. Returns the dropped sources.
     pub fn release_seat(&mut self, seat: Seat) -> Vec<S> {
@@ -590,6 +597,21 @@ mod tests {
         // A seat that holds nothing, or was already released, gives up nothing.
         assert_eq!(store.release_seat(1), Vec::<u32>::new());
         assert_eq!(store.release_seat(9), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn release_drops_one_kind_on_one_seat_only() {
+        let mut store = Store::default();
+        store.replace(1, CLIP, 1, text("clip one"));
+        store.replace(1, PRIM, 2, text("prim one"));
+        store.replace(2, CLIP, 3, text("clip two"));
+        assert_eq!(store.release(1, CLIP), Some(1));
+        assert_eq!(store.own_text(1, CLIP), None);
+        assert_eq!(store.own_text(1, PRIM).as_deref(), Some("prim one"));
+        assert_eq!(store.own_text(2, CLIP).as_deref(), Some("clip two"));
+        // Nothing held, or already released, gives up nothing.
+        assert_eq!(store.release(1, CLIP), None);
+        assert_eq!(store.release(9, PRIM), None);
     }
 
     #[test]
