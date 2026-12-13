@@ -70,6 +70,12 @@ pub enum TerminalOutput {
         x: Option<i32>,
         y: Option<i32>,
     },
+    /// CUB (`CSI Ps D`): move the cursor `n` columns backward, `n >= 1`.
+    ///
+    /// The move follows the reverse-wrap rules of `Buffer::cursor_back`: it
+    /// wraps to the row above under `?45` and `?1045`, and a cursor in the
+    /// pending-wrap state moves from the last column.
+    CursorBackward(usize),
     ClearDisplayfromCursortoEndofDisplay,
     ClearDisplayfromStartofDisplaytoCursor,
     ClearScrollbackandDisplay,
@@ -247,6 +253,7 @@ impl std::fmt::Display for TerminalOutput {
             Self::SetCursorPosRel { x, y } => {
                 write!(f, "SetCursorPosRel: x: {x:?}, y: {y:?}")
             }
+            Self::CursorBackward(n) => write!(f, "CursorBackward: {n}"),
             Self::ClearDisplayfromCursortoEndofDisplay => write!(f, "ClearForwards"),
             Self::ClearScrollbackandDisplay => write!(f, "ClearAll"),
             Self::ClearDisplayfromStartofDisplaytoCursor => write!(f, "ClearBackwards"),

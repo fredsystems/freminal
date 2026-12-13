@@ -877,6 +877,26 @@ screen height (a count of `usize::MAX` is instant). `save_cursor` and `cursor_ba
   changes is a stop, not an update.
 - **Gate:** `bench_move_cursor_relative` and the parser rows touched, 5%, quiet slot.
 
+**Done (2026-12-13).** CUB emits a new `TerminalOutput::CursorBackward(usize)` (the accepted
+parameters are unchanged; a negative count, unreachable in practice, now counts as 1), and the
+handler's `handle_cursor_backward` runs it through `Buffer::cursor_back` with its `?45` and
+`?1045` state. VT52 `ESC D` emits `CursorBackward(1)` (xterm maps it to `CASE_CUB`, which is
+`CursorBack(1)`), with the handler's modes, as ruled (option C); xterm also clears those modes
+on VT52 entry, which is 175.C2.
+
+- **Tests:** 16 end-to-end tests in `tests/cub_reverse_wrap.rs` (4 for VT52), 9 of which failed
+  on the old code; parser and dispatch tests updated for the new variant. vttest goldens
+  (`vttest_vt52` included) unchanged.
+- **Benchmark:** a new group `bench_parse_cursor_back` (`buffer_benches.rs`), added to the
+  `freminal-bench-table` skill.
+- **Gate (passed, maranello 9950X, two interleaved passes, base `3c53a47c` plus the new bench):**
+  `bench_parse_cursor_back/default_modes_80x24` −11.3% / −12.5%;
+  `reverse_wrap_45_soft_wrapped_80x24` −1.4% / +0.0% (cost only: the base never wrapped);
+  `bench_move_cursor_relative/alternating_dx_dy_80x24` −1.2% / −0.3%; `bench_parse_cup_writes`
+  −0.7% / −1.6%.
+- **Verification:** `cargo xtask test` 13808/13808; clippy, fmt, machete, fuzz-replay and
+  `cargo bench --no-run` clean.
+
 #### 175.3 — Documentation
 
 - **Scope:** `ESCAPE_SEQUENCE_COVERAGE.md`, `ESCAPE_SEQUENCE_GAPS.md` header,
@@ -905,6 +925,21 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
     for a region-bottom wrap; vttest goldens unchanged; the text-insert benchmarks.
   - **Scheduling:** Task 177 (reflow and image review follow-ups, same lane, runs after this
     task merges), because the fix changes the join that reflow consumes.
+- **175.C2 — freminal keeps the ANSI-mode wrap and margin modes in VT52 mode; xterm clears
+  them.**
+  - **Surface:** found tracing xterm's VT52 handling for 175.2. On DECANM reset xterm saves
+    `xw->flags` and sets it to 0 (`charproc.c`, `srm_DECANM`), restoring it when VT52 mode is
+    left. That clears DECAWM, `?45`, `?1045`, DECLRMM and DECOM. freminal's DECANM handler
+    keeps them all. Pre-existing.
+  - **Impact:** in VT52 mode BS and `ESC D` can reverse-wrap, text can autowrap, and the
+    DECSLRM margins and origin mode still apply, where xterm would do none of these.
+  - **Fix and approach (maintainer ruling, 2026-12-13):** on entering VT52 save and clear
+    DECAWM, `?45`, `?1045`, DECLRMM and DECOM, and restore them on leaving, as xterm does. This
+    fixes BS and `ESC D` together.
+  - **Verification:** failing tests first (BS and `ESC D` with `?45` or `?1045` set before
+    entry, autowrap in VT52, the margins, the restore on exit); `vttest_vt52` goldens
+    unchanged (a change is a stop).
+  - **Scheduling:** this task, after 175.3, as its own commit.
 
 ---
 

@@ -101,9 +101,15 @@ impl TerminalHandler {
     }
 
     /// Handle CUB (Cursor Backward) — move cursor backward `n` columns.
+    ///
+    /// The move is `Buffer::cursor_back` with the handler's `?45` and
+    /// `?1045` state, the same routine backspace uses: it wraps to the row
+    /// above when a reverse-wrap mode allows, and a cursor in the pending-wrap
+    /// state moves from the last column. Without a reverse-wrap mode it stops
+    /// at the left margin.
     pub fn handle_cursor_backward(&mut self, n: usize) {
-        let dx = i32::value_from(n).unwrap_or(i32::MAX);
-        self.buffer.move_cursor_relative(-dx, 0);
+        self.buffer
+            .cursor_back(n, self.reverse_wrap, self.xt_rev_wrap2);
     }
 
     /// Handle DECSC — save the current cursor position, DECOM, SGR state, and character set.

@@ -271,6 +271,36 @@ fn extended_reverse_wrap_backspace_at_the_top_left_stays_on_screen() {
     );
 }
 
+/// `TerminalOutput::CursorBackward` goes through `Buffer::cursor_back` with the
+/// handler's `?45` state, and displays as a named variant.
+#[test]
+fn cursor_backward_output_follows_the_reverse_wrap_mode() {
+    use freminal_common::buffer_states::{
+        mode::{Mode, SetMode},
+        modes::reverse_wrap_around::ReverseWrapAround,
+    };
+
+    let mut handler = TerminalHandler::new(10, 4);
+    handler.handle_data(&text_to_bytes("abcdefghijklmno"));
+    handler.handle_cursor_pos(Some(1), Some(2));
+
+    handler.process_outputs(&[TerminalOutput::CursorBackward(1)]);
+    assert_eq!(handler.buffer().cursor_screen_pos().x, 0);
+    assert_eq!(handler.buffer().cursor_screen_pos().y, 1);
+
+    handler.process_outputs(&[TerminalOutput::Mode(Mode::ReverseWrapAround(
+        ReverseWrapAround::new(&SetMode::DecSet),
+    ))]);
+    handler.process_outputs(&[TerminalOutput::CursorBackward(1)]);
+    assert_eq!(handler.buffer().cursor_screen_pos().x, 9);
+    assert_eq!(handler.buffer().cursor_screen_pos().y, 0);
+
+    assert_eq!(
+        TerminalOutput::CursorBackward(4).to_string(),
+        "CursorBackward: 4"
+    );
+}
+
 /// Without `?1045` the same backspace does nothing, as before.
 #[test]
 fn backspace_at_the_top_left_without_extended_reverse_wrap_stays_put() {

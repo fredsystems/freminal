@@ -1461,6 +1461,7 @@ impl TerminalHandler {
                 let dy = y.unwrap_or(0);
                 self.handle_cursor_relative(dx, dy);
             }
+            TerminalOutput::CursorBackward(n) => self.handle_cursor_backward(*n),
             TerminalOutput::ClearDisplayfromCursortoEndofDisplay => {
                 self.handle_erase_in_display(EraseDisplayMode::CursorToEnd);
             }

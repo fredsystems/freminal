@@ -1215,12 +1215,11 @@ impl FreminalAnsiParser {
                 });
                 self.inner = ParserInner::Empty;
             }
-            // ESC D — Cursor left (backward)
+            // ESC D — Cursor left (backward). xterm maps it to the same
+            // `CursorBack(1)` as CUB and BS, so it follows the handler's
+            // reverse-wrap modes.
             b'D' => {
-                output.push(TerminalOutput::SetCursorPosRel {
-                    x: Some(-1),
-                    y: None,
-                });
+                output.push(TerminalOutput::CursorBackward(1));
                 self.inner = ParserInner::Empty;
             }
             // ESC F — Enter graphics mode (DEC special graphics in G0)
@@ -1868,13 +1867,7 @@ mod tests {
     fn vt52_cursor_left() {
         let mut p = vt52_parser();
         let result = p.push(b"\x1bD");
-        assert_eq!(
-            result,
-            vec![TerminalOutput::SetCursorPosRel {
-                x: Some(-1),
-                y: None
-            }]
-        );
+        assert_eq!(result, vec![TerminalOutput::CursorBackward(1)]);
     }
 
     #[test]

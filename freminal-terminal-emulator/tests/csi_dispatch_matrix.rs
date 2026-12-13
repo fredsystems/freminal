@@ -106,7 +106,13 @@ fn cursor_and_edit_routes() -> Vec<Route> {
         route(None, b"", b'A', b"3", vec![rel(None, Some(-3))]),
         route(None, b"", b'B', b"3", vec![rel(None, Some(3))]),
         route(None, b"", b'C', b"3", vec![rel(Some(3), None)]),
-        route(None, b"", b'D', b"3", vec![rel(Some(-3), None)]),
+        route(
+            None,
+            b"",
+            b'D',
+            b"3",
+            vec![TerminalOutput::CursorBackward(3)],
+        ),
         route(
             None,
             b"",
