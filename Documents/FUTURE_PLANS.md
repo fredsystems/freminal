@@ -382,6 +382,23 @@ terminal-capability probe does) and misbehaves because the replies arrive in the
 **Scope:** Small to medium (the reply path in `freminal-terminal-emulator` and the GUI's
 `QueryClipboard` handling).
 
+The same limitation covers an OSC 52 query and an OSC 52 write in one read: the read is started
+from `pending_ops` and the copy is routed from egui's output, so their relative order is not
+guaranteed (raised in the PR #622 review).
+
+---
+
+### B.21 — Settings Font Preview Ignores the Drafted Family
+
+**Severity: Low** | **Reference: Task 167.C4 correction (PR #622 review, 2026-12-13)**
+
+The Settings window runs in its own egui context, which never receives the chrome fonts, so the
+font tab's sample is drawn in the window's default monospace face, not in the family being
+drafted. Candidate fix: hand the Settings context the same chrome fonts (and the drafted family)
+the main window uses, rebuilding them when the draft changes. **Trigger:** maintainer request.
+**Scope:** Small to medium (egui font definitions for a second context; tests through a headless
+pass).
+
 ---
 
 ### A.2 — Split Panes
