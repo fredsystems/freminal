@@ -608,6 +608,20 @@ scope is reported, not fixed, and becomes a `NNN.CM` entry. Source comments foll
   which are already sampled).
 - **Tests:** the button appears exactly when tabs overflow; selecting an entry switches tab;
   the switched-to tab becomes visible; no overflow button with few tabs.
+- **Done (2026-12-13).** Built on 97.C2.
+  - The strip is planned with no reserve first. When tabs overflow it is planned again,
+    reserving the overflow button (measured in a sizing pass) and one gap. Draw order: tabs,
+    overflow button, `+`.
+  - The overflow button is a `menu_button` with a new `ChromeIcon::ChevronDown` (`U+F078`)
+    and the hover text "All tabs".
+  - The menu lists every tab in tab order. Names are truncated at `TAB_MAX_WIDTH`. The active
+    entry is drawn selected (`Button::selectable`), and a belled background tab shows the
+    bell icon.
+  - Choosing a background tab returns `SwitchTo`, which requests a follow-up frame.
+  - An open menu ORs into `TabBarPopup`.
+  - In review, `TabStripLayout::is_visible` and `overflowed` were removed: they were left
+    test-only once the menu lists every tab.
+  - Tests: 9 new `ctx.run_ui` tests. Suite: 13798 passed. Commit `1c6a10d6`.
 
 #### 97.4 — Documentation and manual checklist
 
