@@ -1,6 +1,9 @@
 # Escape Sequence Gaps
 
-Last updated: 2026-12-12 — Task 168.9 (extended reverse-wraparound `?1045`). Behaviour change only:
+Last updated: 2026-12-13 — Task 175 (reverse-wraparound parity with xterm). BS, CUB and VT52 `ESC D` share one
+routine and `?45` / `?1045` follow xterm's `CursorBack`. No gap changed: there was no gap row for the old differences.
+
+Also 2026-12-12 — Task 168.9 (extended reverse-wraparound `?1045`). Behaviour change only:
 the mode wraps within the screen and scroll region as xterm does and no longer enters scrollback.
 No gap changed.
 

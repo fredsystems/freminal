@@ -902,6 +902,13 @@ on VT52 entry, which is 175.C2.
 - **Scope:** `ESCAPE_SEQUENCE_COVERAGE.md`, `ESCAPE_SEQUENCE_GAPS.md` header,
   `SUPPORTED_CONTROL_CODES.md` (the CUB, BS, `?45` and `?1045` rows), `lint-markdown`.
 
+**Done (2026-12-13).** The BS, CUB, `?45` and `?1045` rows in `ESCAPE_SEQUENCE_COVERAGE.md` and
+`SUPPORTED_CONTROL_CODES.md` describe the shared routine; the coverage rows record both
+deviations from xterm (the failed `?45` wrap below a region, and VT52 entry not yet clearing the
+modes, 175.C2) and 175.C1. The C0 table's last column was widened to fit the BS row. No gap row
+existed for these differences, so `ESCAPE_SEQUENCE_GAPS.md` changes only in its header.
+`lint-markdown` clean.
+
 #### 175.4 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.CN` entry.

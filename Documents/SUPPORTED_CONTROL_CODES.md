@@ -1,6 +1,8 @@
 # Supported Control Codes
 
-Last updated: 2026-12-12 — Task 168.9: `?1045` row updated (independent of `?45`, never into scrollback).
+Last updated: 2026-12-13 — Task 175: BS, CUB, `?45` and `?1045` rows updated (shared routine, both modes need DECAWM, CUB wraps).
+
+Also 2026-12-12 — Task 168.9: `?1045` row updated (independent of `?45`, never into scrollback).
 
 Also 2026-11-20 — Task 147: statuses re-checked against
 `ESCAPE_SEQUENCE_COVERAGE.md` (character sets and SO/SI, SS2/SS3, the modes
@@ -30,7 +32,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | ---------- | --------------- | ------ | -------------------------------------------------------------------------- |
 | NUL (0x00) | Null            | done   | Silently ignored                                                           |
 | BEL (0x07) | Bell            | done   | Emits `TerminalOutput::Bell`; visual tab-bar flash + optional audible beep |
-| BS (0x08)  | Backspace       | done   | Moves cursor left one cell                                                 |
+| BS (0x08)  | Backspace       | done   | Moves cursor left one cell; wraps to the row above with ?45 or ?1045       |
 | HT (0x09)  | Horizontal Tab  | done   | Advances to next 8-column tab stop; full tab stop infrastructure           |
 | LF (0x0A)  | Line Feed       | done   | Moves cursor down one line                                                 |
 | VT (0x0B)  | Vertical Tab    | done   | Treated as LF per VT spec                                                  |
@@ -106,7 +108,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | CSI Ps A      | CUU      | Cursor Up [Ps] (default = 1)                                                                                                 | done    |
 | CSI Ps B      | CUD      | Cursor Down [Ps] (default = 1)                                                                                               | done    |
 | CSI Ps C      | CUF      | Cursor Forward [Ps] (default = 1)                                                                                            | done    |
-| CSI Ps D      | CUB      | Cursor Backward [Ps] (default = 1)                                                                                           | done    |
+| CSI Ps D      | CUB      | Cursor Backward [Ps] (default = 1); same routine as BS, wraps with ?45 / ?1045                                               | done    |
 | CSI Ps E      | CNL      | Cursor Next Line [Ps] (default = 1)                                                                                          | done    |
 | CSI Ps F      | CPL      | Cursor Previous Line [Ps] (default = 1)                                                                                      | done    |
 | CSI Ps G      | CHA      | Cursor Horizontal Absolute [column] (default = 1)                                                                            | done    |
@@ -159,7 +161,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | ?25   | DECTCEM — Show/Hide Cursor               | done        | Implemented                                                                                                                                                                               |
 | ?40   | AllowColumnModeSwitch                    | done        | Gates DECCOLM behavior                                                                                                                                                                    |
 | ?42   | DECNRCM — National Replacement           | partial     | Stored and reported by DECRQM; the UK set maps `#` to `£` regardless of this mode                                                                                                         |
-| ?45   | ReverseWrapAround                        | done        | `TerminalModes.reverse_wrap_around`                                                                                                                                                       |
+| ?45   | ReverseWrapAround                        | done        | Reverse-wrap at the left margin for BS, CUB and VT52 ESC D; needs DECAWM; only into a soft-wrapped row above; never into scrollback                                                       |
 | ?47   | Alt Screen Buffer (legacy)               | done        | Switches screens and nothing else: no cursor save, no clear                                                                                                                               |
 | ?66   | DECNKM — Numeric Keypad Mode             | done        | DECSET alias for DECKPAM/DECKPNM; maps to `modes.keypad_mode` (Task 20.2)                                                                                                                 |
 | ?67   | DECBKM — Backarrow Key Mode              | done        | Set: BS sends 0x08; Reset: BS sends 0x7F (Task 20.3)                                                                                                                                      |
@@ -177,7 +179,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | ?1035 | NumLock Overrides the Application Keypad | not planned | Recognised and not implemented: `debug!` log, DECRQM `Ps = 0`; winit exposes no NumLock state                                                                                             |
 | ?1036 | Meta Sends Escape (Alt Sends ESC)        | done        | Default set: legacy Alt+text sends `ESC` then the text (Task 147.24). On macOS only for the Option side set by `macos_option_as_alt` (default none, where Option composes text; Task 152) |
 | ?1039 | Alt Sends Escape                         | partial     | Stored and reported by DECRQM, with no further effect                                                                                                                                     |
-| ?1045 | XTREVWRAP2 — Extended Rev-Wrap           | done        | Reverse-wrap at the left margin, independent of ?45; wraps within the scroll region, never into scrollback. Needs DECAWM, except that ?45 also set ignores it (xterm needs it for both)   |
+| ?1045 | XTREVWRAP2 — Extended Rev-Wrap           | done        | Reverse-wrap at the left margin, independent of ?45; any row above, region top to bottom; needs DECAWM; never into scrollback                                                             |
 | ?1046 | AllowAltScreen                           | done        | Gates ?47/?1047/?1049 alternate screen switching (Task 20.6)                                                                                                                              |
 | ?1047 | Alt Screen Buffer (legacy)               | done        | Enter is the same as ?47; leaving clears the alternate screen, then switches                                                                                                              |
 | ?1048 | Save/Restore Cursor (legacy)             | done        | Save/restore through the DECSC slot of the active screen                                                                                                                                  |
