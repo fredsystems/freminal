@@ -564,15 +564,16 @@ pub struct TerminalSnapshot {
     /// [`ReflowLog::latest`].
     pub reflow_latest: ReflowGeneration,
 
-    /// The recent width-changing reflows, oldest first, each stamped with a
-    /// [`ReflowGeneration`].
+    /// The recent reflows and drops of blank rows, oldest first, each stamped
+    /// with a [`ReflowGeneration`].
     ///
-    /// A reflow renumbers buffer rows. A consumer that holds row anchors of
-    /// its own (the GUI's selection, for one) translates them through the
-    /// entries newer than the generation it last applied
-    /// ([`Self::reflow_since`]); it may have skipped any number of snapshots
-    /// in between, which is why the log carries several reflows and not just
-    /// the latest.
+    /// A width-changing reflow renumbers buffer rows, and a resize that drops
+    /// the blank rows below the cursor makes their numbers belong to the next
+    /// rows written. A consumer that holds row anchors of its own (the GUI's
+    /// selection, for one) translates them through the entries newer than the
+    /// generation it last applied ([`Self::reflow_since`]); it may have skipped
+    /// any number of snapshots in between, which is why the log carries
+    /// several entries and not just the latest.
     ///
     /// `Some` only while the log holds entries. `None` means there is
     /// nothing to translate through: either nothing has reflowed, or every

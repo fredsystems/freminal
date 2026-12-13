@@ -3,15 +3,18 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! Keeping a pane's row anchors on their text through a reflow.
+//! Keeping a pane's row anchors on their text through a reflow or a row drop.
 //!
 //! An *anchor* is a row number the GUI holds outside the emulator: the
 //! selection's two endpoints, the last click, the context-menu cell, and the
 //! selection an in-flight copy will clear. A width-changing resize renumbers
 //! every buffer row, so an anchor left alone names different text afterwards.
-//! The emulator publishes each reflow in the snapshot's [`ReflowLog`]
+//! A resize that drops the blank rows below the cursor does not renumber, but
+//! the dropped rows' numbers go to the next rows written, so an anchor left
+//! alone would name new text there; such an anchor is dropped instead.
+//! The emulator publishes each of these in the snapshot's [`ReflowLog`]
 //! ([`freminal_terminal_emulator::ReflowLog`]), carried only while it holds
-//! entries; [`follow_reflow`] translates the anchors through every reflow the
+//! entries; [`follow_reflow`] translates the anchors through every entry the
 //! pane has not yet applied and records, in `ViewState::applied_reflow`, how
 //! far it got. It then acknowledges that generation to the PTY thread so the
 //! log can be pruned.
@@ -24,7 +27,7 @@
 //! only caught up when it was next shown could find the reflows it missed
 //! already dropped.
 //!
-//! The common case is no reflow at all. Then
+//! The common case is no reflow and no row drop at all. Then
 //! [`TerminalSnapshot::reflow_since`] reports `Current` after a single
 //! generation comparison, and nothing is allocated, translated or sent.
 //!
@@ -219,7 +222,7 @@ mod tests {
     };
 
     use crate::gui::panes::PaneIdGenerator;
-    use crate::gui::panes::copy_request::{CopyPoll, SelectionAfterCopy};
+    use crate::gui::panes::copy_request::{CopyDestination, CopyPoll, SelectionAfterCopy};
     use crate::gui::tabs::{Tab, TabId};
     use crate::gui::test_support::pane_with_input_rx;
     use crate::gui::view_state::RowResidency;
@@ -437,6 +440,85 @@ mod tests {
         world.assert_anchors_on_their_text(&wide, SelectionShape::Block);
     }
 
+    /// A pane whose screen was cleared and shows a prompt on its top row, with
+    /// blank rows under it. Returns it with the prompt's row and the last row
+    /// of the screen, nine below it (a blank one, which a shrink drops first).
+    fn world_with_a_prompt_over_blank_rows() -> (World, RowNumber, RowNumber) {
+        let mut world = World::new(40);
+        world.emu.handle_incoming_data(b"\x1b[2J\x1b[Hprompt");
+        let snap = world.snapshot();
+        let prompt = (0..snap.total_rows)
+            .map(|index| snap.row_number_at(index))
+            .find(|&row| {
+                world
+                    .emu
+                    .extract_selection_text(row, 0, row, 5, SelectionShape::Linear)
+                    == "prompt"
+            })
+            .expect("the prompt is on a row");
+        (world, prompt, prompt.saturating_add(9))
+    }
+
+    #[test]
+    fn a_selection_ending_on_a_dropped_row_is_cleared_by_a_height_only_resize() {
+        let (mut world, prompt, blank) = world_with_a_prompt_over_blank_rows();
+        world.view.selection = SelectionState {
+            anchor: Some(LogicalCell {
+                row: prompt,
+                col: 0,
+            }),
+            end: Some(LogicalCell { row: blank, col: 4 }),
+            is_selecting: false,
+            shape: SelectionShape::Linear,
+        };
+        world.view.last_click_pos = Some(LogicalCell { row: blank, col: 1 });
+        world.view.context_menu_cell = Some(LogicalCell {
+            row: prompt,
+            col: 2,
+        });
+
+        world.emu.handle_resize_event(40, 6, 8, 16);
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        assert_eq!(world.view.selection.anchor, None, "the selection is gone");
+        assert_eq!(world.view.selection.end, None);
+        assert_eq!(world.view.last_click_pos, None, "so is a click on that row");
+        assert_eq!(
+            world.view.context_menu_cell,
+            Some(LogicalCell {
+                row: prompt,
+                col: 2
+            }),
+            "an anchor on a kept row stays"
+        );
+    }
+
+    #[test]
+    fn a_selection_on_kept_rows_survives_a_height_only_resize_unchanged() {
+        let (mut world, prompt, _blank) = world_with_a_prompt_over_blank_rows();
+        let held = SelectionState {
+            anchor: Some(LogicalCell {
+                row: prompt,
+                col: 0,
+            }),
+            end: Some(LogicalCell {
+                row: prompt,
+                col: 5,
+            }),
+            is_selecting: false,
+            shape: SelectionShape::Linear,
+        };
+        world.view.selection = held.clone();
+
+        world.emu.handle_resize_event(40, 6, 8, 16);
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        assert_eq!(world.view.selection.anchor, held.anchor);
+        assert_eq!(world.view.selection.end, held.end);
+    }
+
     #[test]
     fn nothing_new_changes_and_sends_nothing() {
         let mut world = World::new(40);
@@ -589,6 +671,7 @@ mod tests {
             .view
             .copy_request
             .poll(&reply_rx, Instant::now(), &mut world.view.selection)
+            .clipboard
     }
 
     #[test]
@@ -596,6 +679,7 @@ mod tests {
         let mut world = World::new(40);
         world.hold_anchors(SelectionShape::Linear);
         world.view.copy_request.begin(
+            CopyDestination::Clipboard,
             SelectionAfterCopy::ClearIfUnchanged(world.view.selection.clone()),
             Instant::now(),
         );
@@ -606,7 +690,7 @@ mod tests {
 
         assert_eq!(
             complete_copy(&mut world),
-            CopyPoll::Copied("copied".to_owned())
+            CopyPoll::Copied(CopyDestination::Clipboard, "copied".to_owned())
         );
 
         assert!(
@@ -620,6 +704,7 @@ mod tests {
         let mut world = World::new(40);
         world.hold_anchors(SelectionShape::Linear);
         world.view.copy_request.begin(
+            CopyDestination::Clipboard,
             SelectionAfterCopy::ClearIfUnchanged(world.view.selection.clone()),
             Instant::now(),
         );
@@ -635,7 +720,7 @@ mod tests {
 
         assert_eq!(
             complete_copy(&mut world),
-            CopyPoll::Copied("copied".to_owned())
+            CopyPoll::Copied(CopyDestination::Clipboard, "copied".to_owned())
         );
 
         assert_eq!(world.view.selection.anchor, reselected.anchor);

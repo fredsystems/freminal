@@ -1,0 +1,147 @@
+//! Fuzz the serialiser for replies only the GUI thread can produce.
+//!
+//! Builds a `GuiReply` from the input (any variant, with arbitrary numbers and
+//! strings) and writes it through `TerminalEmulator::write_gui_reply`, once
+//! with S8C1T off (7-bit introducers) and once with it on (8-bit C1
+//! introducers). The S8C1T mode is set through the handler's public
+//! `set_s8c1t_mode`. Every reply written is checked with
+//! `freminal_fuzz::check_reply_text`: it is one well-framed sequence
+//! (introducer, body, string terminator), ESC and BEL appear only as that
+//! framing, the body holds no C0 control or DEL and is valid UTF-8, it is not a
+//! `DCS tmux;` envelope, a CSI reply is parameter bytes, then intermediate
+//! bytes, then exactly one final byte that ends it, and the body holds no
+//! Unicode control character, so no C1 code point survives the sanitisers. A
+//! reply that fails the check would let an application inject input into
+//! itself.
+//!
+//! Input layout: byte 0 picks the variant (modulo the variant count), bytes
+//! 1 to 8 are two little-endian `u32` numbers (the `x`/`y` or `height`/`width`
+//! fields; their parity also picks `WindowStateReport` and
+//! `Osc99CloseTracking`), and the remainder is split at every `0xFF` byte
+//! (never valid UTF-8, so it cannot occur inside a string) into the variant's
+//! strings, converted lossily so any control character (C0, DEL, C1) can
+//! appear. An `Option<String>` is `None` when its piece is missing and `Some`
+//! otherwise; the live ids of `Osc99Alive` are all pieces after the first.
+//! Inputs shorter than nine bytes are ignored.
+//!
+//! `Clipboard::base64_payload` is taken raw like every other string: the writer
+//! validates it as strict base64 and answers with an empty payload when it is
+//! not (`checked_clipboard_payload`), so it is under the same invariant.
+//!
+//! Invariant asserted: every reply passes `check_reply_text`, and the target
+//! does not panic, hang or run out of memory. The target touches no files.
+
+#![no_main]
+
+use freminal_common::buffer_states::modes::s8c1t::S8c1t;
+use freminal_common::pty_write::PtyWrite;
+use freminal_fuzz::check_reply_text;
+use freminal_terminal_emulator::interface::TerminalEmulator;
+use freminal_terminal_emulator::io::{GuiReply, Osc99CloseTracking, WindowStateReport};
+use libfuzzer_sys::fuzz_target;
+
+/// How many `GuiReply` variants the first input byte chooses between: the
+/// number of arms of [`variant_index`].
+const VARIANT_COUNT: u8 = 10;
+
+/// The index `build_reply` gives each variant. The match has no wildcard, so a
+/// new `GuiReply` variant stops this target compiling until it is given an
+/// index here and an arm in `build_reply`, and `VARIANT_COUNT` is raised.
+const fn variant_index(reply: &GuiReply) -> u8 {
+    match reply {
+        GuiReply::WindowState(_) => 0,
+        GuiReply::WindowPosition { .. } => 1,
+        GuiReply::WindowSizePixels { .. } => 2,
+        GuiReply::ScreenSizePixels { .. } => 3,
+        GuiReply::IconLabel(_) => 4,
+        GuiReply::WindowTitle(_) => 5,
+        GuiReply::Clipboard { .. } => 6,
+        GuiReply::Osc99Activation { .. } => 7,
+        GuiReply::Osc99Closed { .. } => 8,
+        GuiReply::Osc99Alive { .. } => 9,
+    }
+}
+
+/// The byte that separates string pieces; never valid in UTF-8.
+const PIECE_SEPARATOR: u8 = 0xFF;
+
+/// A little-endian `u32` as a `usize`.
+fn number(bytes: [u8; 4]) -> usize {
+    usize::try_from(u32::from_le_bytes(bytes)).unwrap_or(usize::MAX)
+}
+
+/// Build the reply the input describes.
+fn build_reply(variant: u8, x: usize, y: usize, pieces: &[&[u8]]) -> GuiReply {
+    let text = |index: usize| -> String {
+        String::from_utf8_lossy(pieces.get(index).copied().unwrap_or_default()).into_owned()
+    };
+    let optional = |index: usize| pieces.get(index).map(|_| text(index));
+    match variant % VARIANT_COUNT {
+        0 => GuiReply::WindowState(if x % 2 == 0 {
+            WindowStateReport::Normal
+        } else {
+            WindowStateReport::Iconified
+        }),
+        1 => GuiReply::WindowPosition { x, y },
+        2 => GuiReply::WindowSizePixels {
+            height: x,
+            width: y,
+        },
+        3 => GuiReply::ScreenSizePixels {
+            height: x,
+            width: y,
+        },
+        4 => GuiReply::IconLabel(text(0)),
+        5 => GuiReply::WindowTitle(text(0)),
+        6 => GuiReply::Clipboard {
+            selection: text(0),
+            base64_payload: text(1),
+        },
+        7 => GuiReply::Osc99Activation {
+            id: optional(0),
+            button: optional(1),
+        },
+        8 => GuiReply::Osc99Closed {
+            id: optional(0),
+            tracking: if x % 2 == 0 {
+                Osc99CloseTracking::Tracked
+            } else {
+                Osc99CloseTracking::Untracked
+            },
+        },
+        _ => GuiReply::Osc99Alive {
+            request_id: optional(0),
+            live_ids: (1..pieces.len()).map(text).collect(),
+        },
+    }
+}
+
+fuzz_target!(|data: &[u8]| {
+    let [variant, x0, x1, x2, x3, y0, y1, y2, y3, strings @ ..] = data else {
+        return;
+    };
+    let x = number([*x0, *x1, *x2, *x3]);
+    let y = number([*y0, *y1, *y2, *y3]);
+    let pieces: Vec<&[u8]> = strings.split(|&b| b == PIECE_SEPARATOR).collect();
+    let reply = build_reply(*variant, x, y, &pieces);
+    assert_eq!(
+        variant_index(&reply),
+        *variant % VARIANT_COUNT,
+        "build_reply built a different variant than the input selected"
+    );
+
+    let (mut emulator, write_rx) = TerminalEmulator::new_headless(None);
+    for mode in [S8c1t::SevenBit, S8c1t::EightBit] {
+        emulator.internal.handler.set_s8c1t_mode(mode);
+        emulator.write_gui_reply(&reply);
+        for write in write_rx.try_iter() {
+            if let PtyWrite::Write(bytes) = write {
+                assert_eq!(
+                    check_reply_text(&bytes),
+                    Ok(()),
+                    "{mode:?} reply to {reply:?} violates the reply rules: {bytes:?}"
+                );
+            }
+        }
+    }
+});

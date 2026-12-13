@@ -13,7 +13,7 @@
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     modes::{
-        declrmm::Declrmm, lnm::Lnm, reverse_wrap_around::ReverseWrapAround,
+        decawm::Decawm, declrmm::Declrmm, lnm::Lnm, reverse_wrap_around::ReverseWrapAround,
         xt_rev_wrap2::XtRevWrap2,
     },
 };
@@ -26,6 +26,23 @@ use crate::buffer::{
 };
 
 impl Buffer {
+    /// A blank hard-break row for a line feed that needs one, backed by the
+    /// row store's spare cell vector.
+    ///
+    /// In steady state at a full scrollback each line feed evicts a row and
+    /// creates one; reusing the evicted row's allocation avoids an
+    /// allocate/free pair per line. The row is otherwise identical to
+    /// `Row::new_with_origin(width, HardBreak, NewLogicalLine)`: empty, dirty,
+    /// default width attribute.
+    fn new_line_feed_row(&mut self) -> Row {
+        Row::from_cells(
+            self.width,
+            RowOrigin::HardBreak,
+            RowJoin::NewLogicalLine,
+            self.rows.take_spare(),
+        )
+    }
+
     /// Handle ANSI Backspace (BS, 0x08).
     ///
     /// Semantics (ECMA-48, VT100):
@@ -36,19 +53,31 @@ impl Buffer {
     ///   places it at `self.width - 2`.  This matches real VT100 hardware, where
     ///   the pending-wrap flag is separate from the reported column position and BS
     ///   clears the flag and moves left from the reported column.
-    /// - If the cell to the left is a continuation cell of a wide glyph,
-    ///   skip left until the glyph head.
-    /// - If cursor is at column 0 and `reverse_wrap` is false, do nothing.
+    /// - It moves exactly one column, even onto the continuation cell of a wide
+    ///   glyph. An application that backs over a wide glyph sends two
+    ///   backspaces; the next write cleans up the overwritten glyph.
+    /// - If cursor is at column 0 and `reverse_wrap` (`?45`) is false, do nothing.
     /// - If cursor is at column 0 and `reverse_wrap` is true, wrap to the
-    ///   last column of the previous line (within the visible screen, or
-    ///   into scrollback if `xt_rev_wrap2` is also true).
+    ///   last column of the previous line, within the visible screen. At the
+    ///   top of the screen the cursor stays put.
+    /// - With `xt_rev_wrap2` (`?1045`) set and DECAWM on, the extended rules of
+    ///   `backspace_extended_reverse_wrap` apply instead, whatever
+    ///   `?45` says.
+    /// - With DECAWM off, `?1045` alone does nothing at column 0. With `?45`
+    ///   also set, the `?45` rules above apply, and they ignore DECAWM. xterm
+    ///   requires DECAWM for both modes, so that combination differs from it.
     /// - Never deletes characters.
     pub fn handle_backspace(&mut self, reverse_wrap: ReverseWrapAround, xt_rev_wrap2: XtRevWrap2) {
+        if xt_rev_wrap2 == XtRevWrap2::Enabled && self.wrap_enabled == Decawm::AutoWrap {
+            self.backspace_extended_reverse_wrap();
+            return;
+        }
+
         if self.cursor.pos.x == 0 {
             if reverse_wrap == ReverseWrapAround::DontWrap {
                 return;
             }
-            self.reverse_wrap_up(xt_rev_wrap2);
+            self.reverse_wrap_up();
             return;
         }
 
@@ -95,23 +124,69 @@ impl Buffer {
 
     /// Move the cursor up one row and to the last column (reverse wrap).
     ///
-    /// If the cursor is already at the top of the visible screen and
-    /// `into_scrollback` is true, the cursor enters the scrollback region.
-    /// If at the top and `into_scrollback` is false, the cursor stays put.
-    fn reverse_wrap_up(&mut self, into_scrollback: XtRevWrap2) {
-        let visible_start = self.visible_window_start(0);
-
-        if self.cursor.pos.y > visible_start {
-            // Not at the top of the visible screen — wrap to previous row.
-            self.cursor.pos.y -= 1;
-            self.cursor.pos.x = self.width.saturating_sub(1);
-        } else if into_scrollback == XtRevWrap2::Enabled && self.cursor.pos.y > 0 {
-            // At top of visible screen, but scrollback exists and
-            // extended reverse-wrap is enabled.
+    /// At the top of the visible screen the cursor stays put: it never enters
+    /// scrollback.
+    fn reverse_wrap_up(&mut self) {
+        if self.cursor.pos.y > self.visible_window_start(0) {
             self.cursor.pos.y -= 1;
             self.cursor.pos.x = self.width.saturating_sub(1);
         }
-        // Otherwise: at absolute top or scrollback not allowed — no-op.
+    }
+
+    /// One backspace under extended reverse-wraparound (`?1045`, XTREVWRAP2)
+    /// with DECAWM on. xterm's `CursorBack` is the reference.
+    ///
+    /// The mode does not need `?45`. The cursor stays on the screen:
+    /// - In the pending-wrap state the backspace only clears the pending wrap:
+    ///   the cursor stays on the last column (the right margin under DECLRMM).
+    /// - Right of the left margin the cursor moves one column left. A cursor
+    ///   already left of the margin is held back by column 0, not by the margin.
+    /// - At the left margin (or column 0) the cursor goes to the right margin
+    ///   of the row above. That is the right margin with DECLRMM on, otherwise
+    ///   the last column.
+    /// - From the top row of the scroll region it goes to the bottom row of the
+    ///   region instead, so a stream of backspaces cycles through the region.
+    ///   Below the region it goes up one row, into the region if that is where
+    ///   the row is. Above the region on the top screen row there is no row to
+    ///   go to, and the cursor stays put (xterm leaves this case undefined).
+    fn backspace_extended_reverse_wrap(&mut self) {
+        let x = self.cursor.pos.x;
+        let wrap_col = self.wrap_column_for_row(self.cursor.pos.y);
+        if x == wrap_col {
+            self.cursor.pos.x = wrap_col.saturating_sub(1);
+            return;
+        }
+
+        let (margin_left, margin_right) = if self.declrmm_enabled == Declrmm::Enabled {
+            (self.scroll_region_left, self.scroll_region_right)
+        } else {
+            (0, self.width.saturating_sub(1))
+        };
+        let left = if x < margin_left { 0 } else { margin_left };
+        if x > left {
+            self.cursor.pos.x = x - 1;
+            return;
+        }
+
+        let screen_y = self.cursor_screen_y();
+        let target = if screen_y == self.scroll_region_top {
+            self.scroll_region_bottom
+        } else if screen_y > 0 {
+            screen_y - 1
+        } else {
+            return;
+        };
+
+        // A young primary buffer holds fewer rows than the screen is tall. The
+        // window starts at row 0 until it is full, so the target row index is
+        // fixed before the missing rows are made.
+        let target_idx = self.visible_window_start(0) + target;
+        while self.rows.len() <= target_idx {
+            self.push_row(RowOrigin::ScrollFill, RowJoin::NewLogicalLine);
+        }
+        self.cursor.pos.x = margin_right;
+        self.cursor.pos.y = target_idx;
+        self.debug_assert_invariants();
     }
 
     /// Fill the entire visible screen with 'E' characters (DECALN — ESC # 8).
@@ -208,11 +283,7 @@ impl Buffer {
                         // This mirrors `push_row`, `scroll_slice_up`/`_down`,
                         // and the scrolled-in-row case below, all of which
                         // deliberately use default here.
-                        let new_row = Row::new_with_origin(
-                            self.width,
-                            RowOrigin::HardBreak,
-                            RowJoin::NewLogicalLine,
-                        );
+                        let new_row = self.new_line_feed_row();
                         self.rows.push(new_row);
                     } else {
                         let row = &mut self.rows[self.cursor.pos.y];
@@ -281,11 +352,7 @@ impl Buffer {
                     } else {
                         // New row from a line feed uses default background, not
                         // BCE — see the full-screen fast-path comment above.
-                        let new_row = Row::new_with_origin(
-                            self.width,
-                            RowOrigin::HardBreak,
-                            RowJoin::NewLogicalLine,
-                        );
+                        let new_row = self.new_line_feed_row();
                         self.rows.push(new_row);
                         self.cursor.pos.y = self.rows.len() - 1;
                     }
@@ -370,8 +437,12 @@ impl Buffer {
                         self.scroll_region_down_primary();
                     }
                 } else {
-                    // outside region → never scroll
-                    if self.cursor.pos.y > 0 {
+                    // Outside the region RI never scrolls. It moves up one row
+                    // and stops at the top of the screen, which is the top of
+                    // the visible window: `cursor.pos.y` indexes every stored
+                    // row, so testing it against 0 would step the cursor into
+                    // scrollback.
+                    if sy > 0 {
                         self.cursor.pos.y -= 1;
                     }
                 }
@@ -599,5 +670,84 @@ impl Buffer {
         }
 
         self.debug_assert_invariants();
+    }
+}
+
+#[cfg(test)]
+mod line_feed_row_reuse_tests {
+    //! A line feed that creates a row takes its cell vector from the row
+    //! store's spare, which the previous eviction filled.
+
+    use freminal_common::buffer_states::tchar::TChar;
+
+    use crate::buffer::Buffer;
+
+    fn text(s: &str) -> Vec<TChar> {
+        s.chars().map(|c| TChar::Ascii(c as u8)).collect()
+    }
+
+    /// A 10x3 primary buffer capped at 5 rows of scrollback whose scrollback
+    /// is full, with the cursor on the last line.
+    fn full_scrollback_buffer() -> Buffer {
+        let mut buf = Buffer::new(10, 3).with_scrollback_limit(5);
+        for i in 0..20 {
+            buf.insert_text(&text(&format!("line{i}")));
+            buf.handle_lf();
+            buf.handle_cr();
+        }
+        assert_eq!(
+            buf.rows().len(),
+            buf.terminal_height() + 5,
+            "the scrollback must be at its limit for eviction to run"
+        );
+        buf
+    }
+
+    #[test]
+    fn a_new_line_feed_row_reuses_the_evicted_rows_vector() {
+        let mut buf = full_scrollback_buffer();
+
+        // Each line feed at a full scrollback evicts a row holding text, so
+        // the spare is non-empty by the time the next line feed runs. That
+        // line feed pushes its row before evicting, so the row it creates is
+        // the one backed by the previous eviction's vector.
+        buf.handle_lf();
+        let last = buf.rows().len() - 1;
+        let row = &buf.rows()[last];
+        assert!(row.cells().is_empty(), "the new row is blank");
+        assert!(
+            row.characters().capacity() >= 5,
+            "the new row must carry the evicted row's capacity, got {}",
+            row.characters().capacity()
+        );
+    }
+
+    #[test]
+    fn reusing_the_vector_does_not_leak_old_cells_into_the_new_row() {
+        let mut buf = full_scrollback_buffer();
+        for _ in 0..10 {
+            buf.handle_lf();
+            let last = buf.rows().len() - 1;
+            assert_eq!(buf.rows()[last].cells(), []);
+            assert_eq!(buf.rows().len(), buf.terminal_height() + 5);
+        }
+    }
+
+    #[test]
+    fn heap_bytes_counts_the_spare_vector() {
+        let mut buf = full_scrollback_buffer();
+        let spare_bytes = buf.rows.spare_heap_bytes();
+        assert!(spare_bytes > 0, "eviction of a text row fills the spare");
+
+        // The spare is consumed by the next line feed's new row, which then
+        // owns the same allocation: the total does not drop to exclude it.
+        let before = buf.heap_bytes().rows_bytes;
+        let held = buf.rows.take_spare();
+        let after = buf.heap_bytes().rows_bytes;
+        assert_eq!(
+            held.capacity() * core::mem::size_of::<crate::cell::Cell>(),
+            spare_bytes
+        );
+        assert_eq!(before - after, spare_bytes);
     }
 }

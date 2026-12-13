@@ -19,15 +19,8 @@
 
 pub mod error;
 
-// Only where egui-winit has a smithay-clipboard to turn off.
-#[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
-mod clipboard_backend;
+mod app_reads;
+mod clipboard;
 mod egui_integration;
 mod event_loop;
 mod frame_paint;
@@ -70,14 +63,41 @@ mod input_since_frame;
 mod key_record;
 mod modifier_tracker;
 mod monitor_size;
+mod paste;
 mod repaint_schedule;
 
+/// Benchmark seam for the per-frame clipboard command routing.
+///
+/// `route_clipboard_commands` stays crate-private; this re-exposes only that
+/// function so `benches/clipboard_routing_bench.rs` can time it without
+/// widening the crate's real API. Not part of the supported interface, and
+/// compiled only under the `test-utils` feature, which production builds never
+/// enable.
+#[doc(hidden)]
+#[cfg(feature = "test-utils")]
+pub mod clipboard_bench {
+    use freminal_clipboard::SelectionKind;
+
+    /// Takes the clipboard-owned commands out of `commands` and returns the
+    /// selection writes, exactly as the frame path does before egui-winit sees
+    /// the platform output.
+    #[must_use]
+    pub fn route_clipboard_commands(
+        commands: &mut Vec<egui::OutputCommand>,
+    ) -> Vec<(SelectionKind, String)> {
+        crate::egui_integration::route_clipboard_commands(commands)
+    }
+}
+
+pub use clipboard::SelectionAvailability;
 pub use error::Error;
 pub use event_loop::run;
+pub use freminal_clipboard::{ClipboardError, ReadOutcome, ReadToken, SelectionKind};
 pub use key_record::{
     ClipboardEvent, EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition,
 };
 pub use modifier_tracker::{ModifierSide, SideModifiers};
+pub use paste::{normalize_clipboard_newlines, pasted_text};
 
 use std::time::Duration;
 
@@ -377,6 +397,25 @@ pub trait App {
     /// returns. The interval is an implementation detail of the windowing
     /// layer and is not exported. The default does nothing.
     fn on_frame_withheld(&mut self, _window_id: WindowId, _handle: &WindowHandle<'_>) {}
+
+    /// Called with the answer to a read started by
+    /// [`WindowHandle::request_clipboard_text`], on the main thread.
+    ///
+    /// `token` is the one the request returned and `window_id` the window it
+    /// was made for. Each request is answered exactly once, even when the
+    /// clipboard could not serve it ([`ReadOutcome::Failed`]) and even when
+    /// `window_id` has been closed since. `kind` is the selection that was
+    /// read. Operations queued on `handle` are processed right after the
+    /// callback returns. The default ignores the answer.
+    fn on_clipboard_text(
+        &mut self,
+        _window_id: WindowId,
+        _token: ReadToken,
+        _kind: SelectionKind,
+        _outcome: ReadOutcome,
+        _handle: &WindowHandle<'_>,
+    ) {
+    }
 
     /// Called once per window, with that window's GL context **current**,
     /// immediately before its egui painter is destroyed and its GL context is
@@ -870,6 +909,9 @@ pub struct WindowHandle<'a> {
     proxy: &'a winit::event_loop::EventLoopProxy<UserEvent>,
     pending_ops: &'a std::cell::RefCell<Vec<WindowOp>>,
     geometry: &'a std::cell::RefCell<std::collections::HashMap<WindowId, WindowGeometry>>,
+    app_tokens: &'a app_reads::AppTokens,
+    /// What the clipboard could use when this handle was built.
+    selections: clipboard::SelectionSupport,
 }
 
 impl WindowHandle<'_> {
@@ -969,19 +1011,56 @@ impl WindowHandle<'_> {
             .push(WindowOp::FocusWindow(id));
     }
 
-    /// Request a paste into a window: the windowing layer reads the clipboard
-    /// and queues one `egui::Event::Paste` for that window's next frame.
+    /// Put `text` on the system selection `kind`.
     ///
-    /// The read goes through whichever window has a working clipboard (a
-    /// Wayland child window's own clipboard cannot be read), and Windows line
-    /// endings are normalised to `\n`. Each request yields exactly one
-    /// `Event::Paste`, with empty text when the clipboard holds none, and that
-    /// event has no key record. What the paste means (a guarded or an unguarded
-    /// paste) is the application's to remember; this only moves the text.
-    pub fn request_paste(&self, id: WindowId) {
+    /// Applied by the event loop after the current callback returns, through
+    /// the same clipboard that egui's own copies use, so it is dispatched
+    /// first and a Wayland copy carries the latest input serial. A selection
+    /// the platform does not have (PRIMARY on macOS and Windows) and a copy
+    /// the clipboard refuses are dropped with a `debug` log that carries no
+    /// text.
+    pub fn set_clipboard_text(&self, kind: SelectionKind, text: String) {
         self.pending_ops
             .borrow_mut()
-            .push(WindowOp::RequestPaste(id));
+            .push(WindowOp::SetClipboardText(kind, text));
+    }
+
+    /// Whether the clipboard can use the selection `kind`, as of this callback.
+    ///
+    /// [`SelectionAvailability::Unavailable`] for PRIMARY on macOS and
+    /// Windows, on a Wayland compositor that does not offer a primary
+    /// selection, and for every kind before the first window exists (the
+    /// clipboard is started with it). A write to a selection that is not
+    /// supported is dropped, and a read of one is answered as unsupported or
+    /// failed, so an application that gives a feature up where PRIMARY is
+    /// missing asks here first.
+    #[must_use]
+    pub const fn clipboard_supports(&self, kind: SelectionKind) -> SelectionAvailability {
+        self.selections.availability(kind)
+    }
+
+    /// Read the system selection `kind` on behalf of `window`, and return the
+    /// token the answer will carry.
+    ///
+    /// The answer arrives through [`App::on_clipboard_text`] with this token,
+    /// exactly once for each request: on the same turn of the event loop when
+    /// the backend can answer at once, otherwise when the data has arrived
+    /// (another Wayland client has to send it). A read that cannot be served
+    /// is answered as [`ReadOutcome::Failed`] or [`ReadOutcome::Unsupported`],
+    /// never left unanswered. If `window` is closed in the meantime the answer
+    /// is still delivered, with `window`, and the application decides what it
+    /// is worth.
+    ///
+    /// The token is allocated here, not by the caller, so it cannot collide
+    /// with the tokens of the windowing layer's own paste reads or with another
+    /// request's. Keep the token with whatever the answer is for.
+    #[must_use]
+    pub fn request_clipboard_text(&self, window: WindowId, kind: SelectionKind) -> ReadToken {
+        let token = self.app_tokens.allocate();
+        self.pending_ops
+            .borrow_mut()
+            .push(WindowOp::RequestClipboardText(window, kind, token));
+        token
     }
 
     /// Get a clone of the event loop proxy for cross-thread repaint requests.
@@ -1046,6 +1125,9 @@ impl RepaintProxy {
 pub(crate) enum UserEvent {
     RequestRepaint(WindowId),
     RequestRepaintAfter(WindowId, Duration),
+    /// A clipboard read finished on another thread, or the clipboard's own
+    /// connection has events to dispatch. Sent by the clipboard's waker.
+    ClipboardReadReady,
 }
 
 /// Internal window operations queued by [`WindowHandle`].
@@ -1063,7 +1145,8 @@ pub(crate) enum WindowOp {
     SetVisible(WindowId, bool),
     SetMinimized(WindowId, bool),
     FocusWindow(WindowId),
-    RequestPaste(WindowId),
+    SetClipboardText(SelectionKind, String),
+    RequestClipboardText(WindowId, SelectionKind, ReadToken),
 }
 
 #[cfg(test)]

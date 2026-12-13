@@ -44,6 +44,7 @@ pub struct Config {
     pub chrome: ChromeConfig,
     pub progress: ProgressConfig,
     pub keyboard: KeyboardConfig,
+    pub selection: SelectionConfig,
     #[serde(default, skip_serializing_if = "KeybindingsConfig::is_empty")]
     pub keybindings: KeybindingsConfig,
 
@@ -92,6 +93,7 @@ impl Default for Config {
             chrome: ChromeConfig::default(),
             progress: ProgressConfig::default(),
             keyboard: KeyboardConfig::default(),
+            selection: SelectionConfig::default(),
             keybindings: KeybindingsConfig::default(),
             managed_by: None,
             startup: StartupConfig::default(),
@@ -1743,6 +1745,41 @@ impl Default for KeyboardConfig {
 }
 
 // ------------------------------------------------------------------------------------------------
+//  Selection
+// ------------------------------------------------------------------------------------------------
+
+/// Configuration for the X11/Wayland PRIMARY selection.
+///
+/// Both keys are plain TOML toggles; the rest of the program reads them
+/// through [`crate::selection_policy::PrimaryOnSelect`] and
+/// [`crate::selection_policy::MiddleClickPaste`].  PRIMARY does not exist on
+/// macOS or Windows, where both keys are accepted and ignored.
+///
+/// ```toml
+/// [selection]
+/// primary_on_select = true
+/// middle_click_paste = true
+/// ```
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SelectionConfig {
+    /// Also publish a finished selection as the PRIMARY selection.
+    /// Default: `true`.
+    pub primary_on_select: bool,
+    /// Paste the PRIMARY selection on a middle-click.  Default: `true`.
+    pub middle_click_paste: bool,
+}
+
+impl Default for SelectionConfig {
+    fn default() -> Self {
+        Self {
+            primary_on_select: true,
+            middle_click_paste: true,
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
 //  Keybindings
 // ------------------------------------------------------------------------------------------------
 
@@ -1809,6 +1846,7 @@ struct ConfigPartial {
     pub chrome: Option<ChromeConfig>,
     pub progress: Option<ProgressConfig>,
     pub keyboard: Option<KeyboardConfig>,
+    pub selection: Option<SelectionConfig>,
     pub keybindings: Option<KeybindingsConfig>,
     pub managed_by: Option<String>,
     pub startup: Option<StartupConfig>,
@@ -1900,6 +1938,9 @@ impl Config {
         }
         if let Some(keyboard) = partial.keyboard {
             self.keyboard = keyboard;
+        }
+        if let Some(selection) = partial.selection {
+            self.selection = selection;
         }
         if let Some(keybindings) = partial.keybindings {
             // Merge override maps: later layers add to / overwrite earlier ones.
@@ -3830,6 +3871,8 @@ mode = "none"
         original.chrome.profile = crate::gui_theme::StyleProfile::Retro;
         original.progress.enabled = !Config::default().progress.enabled;
         original.keyboard.macos_option_as_alt = MacosOptionAsAlt::Both;
+        original.selection.primary_on_select = !Config::default().selection.primary_on_select;
+        original.selection.middle_click_paste = !Config::default().selection.middle_click_paste;
         original
             .keybindings
             .overrides
@@ -3952,6 +3995,14 @@ mode = "none"
             "keyboard section dropped"
         );
         assert_eq!(
+            loaded.selection.primary_on_select, original.selection.primary_on_select,
+            "selection section dropped"
+        );
+        assert_eq!(
+            loaded.selection.middle_click_paste, original.selection.middle_click_paste,
+            "selection.middle_click_paste dropped"
+        );
+        assert_eq!(
             loaded.keybindings.overrides.get("copy").map(String::as_str),
             Some("Ctrl+Shift+C"),
             "keybindings section dropped"
@@ -3995,6 +4046,7 @@ mode = "none"
             chrome: _,
             progress: _,
             keyboard: _,
+            selection: _,
             keybindings: _,
             managed_by: _,
             startup: _,
@@ -4318,6 +4370,61 @@ mode = "both"
             matches!(result, Err(ConfigError::ParseStr { .. })),
             "an unknown macos_option_as_alt value must be rejected, got {result:?}"
         );
+    }
+
+    // ── Selection config tests ───────────────────────────────────────
+
+    #[test]
+    fn selection_config_defaults_to_both_enabled() {
+        let selection = SelectionConfig::default();
+        assert!(selection.primary_on_select);
+        assert!(selection.middle_click_paste);
+        assert!(Config::default().selection.primary_on_select);
+        assert!(Config::default().selection.middle_click_paste);
+    }
+
+    #[test]
+    fn selection_section_absent_gives_defaults() {
+        let cfg = Config::from_toml_str("").expect("empty config should load");
+        assert!(cfg.selection.primary_on_select);
+        assert!(cfg.selection.middle_click_paste);
+    }
+
+    #[test]
+    fn selection_keys_parse_through_the_load_path() {
+        let cfg = Config::from_toml_str("[selection]\nprimary_on_select = false\n")
+            .expect("config should load");
+        assert!(!cfg.selection.primary_on_select);
+        assert!(
+            cfg.selection.middle_click_paste,
+            "an omitted key keeps its default"
+        );
+
+        let cfg = Config::from_toml_str("[selection]\nmiddle_click_paste = false\n")
+            .expect("config should load");
+        assert!(cfg.selection.primary_on_select);
+        assert!(!cfg.selection.middle_click_paste);
+    }
+
+    #[test]
+    fn selection_config_roundtrip() {
+        let mut cfg = Config::default();
+        cfg.selection.primary_on_select = false;
+        cfg.selection.middle_click_paste = false;
+
+        let toml_str = toml::to_string_pretty(&cfg).expect("Config should serialize");
+        assert!(
+            toml_str.contains("primary_on_select = false"),
+            "expected primary_on_select = false in:\n{toml_str}"
+        );
+        assert!(
+            toml_str.contains("middle_click_paste = false"),
+            "expected middle_click_paste = false in:\n{toml_str}"
+        );
+        let deserialized: Config =
+            toml::from_str(&toml_str).expect("serialized TOML should round-trip");
+        assert!(!deserialized.selection.primary_on_select);
+        assert!(!deserialized.selection.middle_click_paste);
     }
 
     // ── Security config tests ────────────────────────────────────────

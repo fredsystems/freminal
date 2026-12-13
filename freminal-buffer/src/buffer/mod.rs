@@ -97,6 +97,16 @@ mod resize_and_alt;
 #[cfg(test)]
 mod resize_and_alt_tests;
 #[cfg(test)]
+mod resize_blank_row_tests;
+#[cfg(test)]
+mod resize_cursor_on_screen_tests;
+#[cfg(test)]
+mod resize_drop_cap_tests;
+#[cfg(test)]
+mod resize_reclaim_tests;
+#[cfg(test)]
+mod reverse_wrap_tests;
+#[cfg(test)]
 mod row_number_tests;
 mod row_store;
 #[cfg(test)]
@@ -392,9 +402,11 @@ pub struct Buffer {
     /// can never alias a row of a later one).
     pub(in crate::buffer) next_alt_base: RowNumber,
 
-    /// Row translation produced by width-changing reflows since the last
+    /// Row translation produced by reflows, and by drops of blank rows from
+    /// the bottom of the primary screen, since the last
     /// [`Buffer::take_reflow_remap`], for consumers that keep row numbers
-    /// outside the buffer (the emulator's kitty placement table).
+    /// outside the buffer (the emulator's reflow log, and through it the GUI's
+    /// anchors).
     pub(in crate::buffer) pending_reflow_remap: Option<ReflowRemap>,
 
     /// Saved cursor for DECSC / DECRC (ESC 7 / ESC 8).
@@ -585,8 +597,9 @@ pub struct BufferHeapBreakdown {
     /// allocation, plus, for every row, [`Row::storage_heap_bytes`] — the
     /// full `Vec<Cell>` capacity cost for a `Live` row, or the smaller
     /// run-length-encoded [`crate::compact_row::CompactRow`] cost for a
-    /// compacted scrollback row. This is the field that reflects
-    /// scrollback compaction's memory savings.
+    /// compacted scrollback row, plus the capacity of the row store's spare
+    /// cell vector (an empty allocation kept for the next new row). This is
+    /// the field that reflects scrollback compaction's memory savings.
     ///
     /// Excludes the heap bytes of `Arc<Url>` string payloads reachable from
     /// any cell's `FormatTag.url`: the `Arc` pointer itself is already inside
@@ -598,9 +611,11 @@ pub struct BufferHeapBreakdown {
     /// Heap bytes held by the per-row flatten cache (`Buffer::rows`' cache table).
     ///
     /// Computed as the outer cache-table `capacity() *
-    /// size_of::<Option<RowCacheEntry>>()` allocation, plus, for each
-    /// populated (`Some`) entry, the capacities of its `chars`, `tags`,
-    /// `bytes`, `byte_to_char`, and `auto_urls` backing allocations.
+    /// size_of::<Option<Box<RowCacheEntry>>>()` allocation (one pointer per
+    /// slot), plus, for each populated (`Some`) entry, the `Box`'s own
+    /// `size_of::<RowCacheEntry>()` allocation and the capacities of its
+    /// `chars`, `tags`, `bytes`, `byte_to_char`, and `auto_urls` backing
+    /// allocations.
     pub row_cache_bytes: usize,
 
     /// Heap bytes held by distinct `Arc<Url>` payloads reachable from any
@@ -880,7 +895,9 @@ impl Buffer {
     pub fn heap_bytes(&self) -> BufferHeapBreakdown {
         let row_struct_size = core::mem::size_of::<Row>();
 
-        let mut rows_bytes = self.rows.capacity() * row_struct_size;
+        // The row store's spare cell vector is an allocation no row owns, so
+        // it is counted with the rows rather than dropped from the total.
+        let mut rows_bytes = self.rows.capacity() * row_struct_size + self.rows.spare_heap_bytes();
         let mut url_ptrs: HashSet<*const Url> = HashSet::new();
         let mut url_bytes = 0usize;
 
@@ -906,10 +923,13 @@ impl Buffer {
             }
         }
 
-        let option_row_cache_entry_size = core::mem::size_of::<Option<RowCacheEntry>>();
-        let mut row_cache_bytes = self.rows.cache_capacity() * option_row_cache_entry_size;
+        let row_cache_slot_size = core::mem::size_of::<Option<Box<RowCacheEntry>>>();
+        let mut row_cache_bytes = self.rows.cache_capacity() * row_cache_slot_size;
 
         for entry in self.rows.cache().iter().flatten() {
+            // The entry itself lives in its own heap allocation behind the
+            // slot's `Box`; the vectors it owns are counted below.
+            row_cache_bytes += core::mem::size_of::<RowCacheEntry>();
             row_cache_bytes += entry.chars.capacity() * core::mem::size_of::<TChar>();
             row_cache_bytes += entry.wide_heads.len() * core::mem::size_of::<usize>();
             row_cache_bytes += entry.tags.capacity() * core::mem::size_of::<FormatTag>();
@@ -2773,7 +2793,7 @@ mod backspace_tests {
     }
 
     #[test]
-    fn reverse_wrap_into_scrollback_with_xt_rev_wrap2() {
+    fn reverse_wrap_at_top_of_screen_with_scrollback_stays_on_screen_with_xt_rev_wrap2() {
         // Create a buffer with scrollback: fill enough rows to push some
         // above the visible window.
         let mut buf = Buffer::new(10, 3);
@@ -2801,14 +2821,15 @@ mod backspace_tests {
         assert_eq!(buf.cursor.pos.y, vis_start);
         assert_eq!(buf.cursor.pos.x, 0);
 
-        // With xt_rev_wrap2=true: wraps into scrollback
+        // With xt_rev_wrap2=true: wraps to the bottom-right of the screen,
+        // never into scrollback
         buf.handle_backspace(ReverseWrapAround::WrapAround, XtRevWrap2::Enabled);
-        assert_eq!(buf.cursor.pos.y, vis_start - 1);
+        assert_eq!(buf.cursor.pos.y, vis_start + 2);
         assert_eq!(buf.cursor.pos.x, 9); // last column
     }
 
     #[test]
-    fn xt_rev_wrap2_without_reverse_wrap_does_nothing() {
+    fn xt_rev_wrap2_wraps_without_reverse_wrap() {
         let mut buf = Buffer::new(10, 5);
 
         buf.insert_text(&"abcdefghij".chars().map(TChar::from).collect::<Vec<_>>());
@@ -2817,10 +2838,10 @@ mod backspace_tests {
         buf.cursor.pos.x = 0;
         assert_eq!(buf.cursor.pos.y, 1);
 
-        // reverse_wrap=false, xt_rev_wrap2=true → no wrap (reverse_wrap gate is checked first)
+        // reverse_wrap=false, xt_rev_wrap2=true → wraps: ?1045 does not need ?45
         buf.handle_backspace(ReverseWrapAround::DontWrap, XtRevWrap2::Enabled);
-        assert_eq!(buf.cursor.pos.y, 1);
-        assert_eq!(buf.cursor.pos.x, 0);
+        assert_eq!(buf.cursor.pos.y, 0);
+        assert_eq!(buf.cursor.pos.x, 9);
     }
 
     #[test]
@@ -10307,6 +10328,54 @@ mod scrollback_compaction_tests {
         assert_eq!(
             breakdown.url_bytes, expected,
             "a URL shared across cells must be counted once ({expected} bytes), not per-cell"
+        );
+    }
+
+    /// With every cache slot empty, `row_cache_bytes` is the table allocation
+    /// alone: one pointer per slot. Each populated slot then adds the boxed
+    /// entry's own allocation plus the buffers the entry owns, so a warmed
+    /// cache reports more than `n_entries * size_of::<RowCacheEntry>()`
+    /// above the cold figure.
+    #[test]
+    fn heap_bytes_counts_each_boxed_cache_entry() {
+        let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
+        push_numbered_lines(&mut buf, 20);
+
+        buf.rows.cache_mut().fill(None);
+        let cold = buf.heap_bytes().row_cache_bytes;
+        assert_eq!(
+            cold,
+            buf.rows.cache_capacity() * core::mem::size_of::<usize>(),
+            "an all-empty cache is one pointer per slot"
+        );
+
+        let _ = buf.visible_as_tchars_and_tags(0);
+        let _ = buf.scrollback_as_tchars_and_tags(0);
+        let populated: Vec<&RowCacheEntry> =
+            buf.rows.cache().iter().flatten().map(|e| &**e).collect();
+        assert!(
+            !populated.is_empty(),
+            "precondition: the flatten built entries"
+        );
+
+        let owned: usize = populated
+            .iter()
+            .map(|entry| {
+                entry.chars.capacity() * core::mem::size_of::<TChar>()
+                    + entry.wide_heads.len() * core::mem::size_of::<usize>()
+                    + entry.tags.capacity() * core::mem::size_of::<FormatTag>()
+                    + entry.bytes.capacity()
+                    + entry.byte_to_char.capacity() * core::mem::size_of::<u32>()
+                    + entry.auto_urls.len() * core::mem::size_of::<AutoUrlRange>()
+            })
+            .sum();
+        let boxes = populated.len() * core::mem::size_of::<RowCacheEntry>();
+        assert!(boxes > 0);
+
+        assert_eq!(
+            buf.heap_bytes().row_cache_bytes,
+            cold + boxes + owned,
+            "each populated slot adds its boxed entry plus the buffers it owns"
         );
     }
 }

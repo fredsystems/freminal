@@ -14,6 +14,7 @@ conv2.workspace = true
 egui.workspace = true
 egui-winit.workspace = true
 egui_glow.workspace = true
+freminal-clipboard = { path = "../freminal-clipboard" }
 glow.workspace = true
 glutin.workspace = true
 glutin-winit.workspace = true
@@ -21,11 +22,6 @@ raw-window-handle.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 winit.workspace = true
-
-# The data-control probe for the clipboard backend choice. The same target set
-# as egui-winit's smithay-clipboard, the thing the probe decides whether to use.
-[target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
-wl-clipboard-rs.workspace = true
 
 [features]
 default = []
@@ -59,6 +55,24 @@ gpu-profiling = []
 # `WindowId::for_test`). Never enabled in production builds; enabled by the
 # `freminal` crate's dev-dependencies.
 test-utils = []
+
+[dev-dependencies]
+criterion.workspace = true
+# The clipboard routing bench reaches `clipboard_bench`, which only exists with
+# `test-utils`; this puts the feature on for the crate's own benches and tests.
+freminal-windowing = { path = ".", features = ["test-utils"] }
+
+[[bench]]
+harness = false
+name = "clipboard_routing_bench"
+
+# Live clipboard test on a headless sway (`cargo xtask test-wayland`). It has
+# its own `main` because winit only creates an event loop on the main thread,
+# which libtest's worker threads are not; without the gate variable it skips.
+[[test]]
+harness = false
+name = "wayland_clipboard"
+path = "tests/wayland_clipboard.rs"
 
 [[example]]
 name = "hello"

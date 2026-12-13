@@ -1,6 +1,8 @@
 # Supported Control Codes
 
-Last updated: 2026-11-20 — Task 147: statuses re-checked against
+Last updated: 2026-12-12 — Task 168.9: `?1045` row updated (independent of `?45`, never into scrollback).
+
+Also 2026-11-20 — Task 147: statuses re-checked against
 `ESCAPE_SEQUENCE_COVERAGE.md` (character sets and SO/SI, SS2/SS3, the modes
 KAM / SRM / `?1001` / `?1034` / `?1035` and the HP escapes), and the emoji status
 cells replaced by the plain-text words COVERAGE uses.
@@ -175,7 +177,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | ?1035 | NumLock Overrides the Application Keypad | not planned | Recognised and not implemented: `debug!` log, DECRQM `Ps = 0`; winit exposes no NumLock state                                                                                             |
 | ?1036 | Meta Sends Escape (Alt Sends ESC)        | done        | Default set: legacy Alt+text sends `ESC` then the text (Task 147.24). On macOS only for the Option side set by `macos_option_as_alt` (default none, where Option composes text; Task 152) |
 | ?1039 | Alt Sends Escape                         | partial     | Stored and reported by DECRQM, with no further effect                                                                                                                                     |
-| ?1045 | XTREVWRAP2 — Extended Rev-Wrap           | done        | Extends ?45 reverse-wrap into scrollback region (Task 20.9)                                                                                                                               |
+| ?1045 | XTREVWRAP2 — Extended Rev-Wrap           | done        | Reverse-wrap at the left margin, independent of ?45; wraps within the scroll region, never into scrollback. Needs DECAWM, except that ?45 also set ignores it (xterm needs it for both)   |
 | ?1046 | AllowAltScreen                           | done        | Gates ?47/?1047/?1049 alternate screen switching (Task 20.6)                                                                                                                              |
 | ?1047 | Alt Screen Buffer (legacy)               | done        | Enter is the same as ?47; leaving clears the alternate screen, then switches                                                                                                              |
 | ?1048 | Save/Restore Cursor (legacy)             | done        | Save/restore through the DECSC slot of the active screen                                                                                                                                  |

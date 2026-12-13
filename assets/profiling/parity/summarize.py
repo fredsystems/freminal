@@ -5,6 +5,15 @@ The default output is the paired task-clock delta per workload. With
 ``--frames`` it is followed by a per-workload, per-terminal table of medians for
 the steady-workload pass: CPU, user/system split, wakeups, and the frame and
 commit rates counted from a Wayland protocol log.
+
+The terminals summarised are the ones the samples contain: any set of two or
+more of ``freminal``, ``freminal-base`` (a second Freminal build), ``wezterm``
+and ``ghostty`` that includes a Freminal build. The default three-terminal set
+(``freminal``, ``wezterm``, ``ghostty``) reports one worst-peer row per
+workload, exactly as it always has. Any other set also reports, after those
+rows, a paired delta for every pair of a Freminal build against another selected
+terminal: ``freminal`` against ``freminal-base`` first, then each Freminal build
+against each peer.
 """
 
 from __future__ import annotations
@@ -24,7 +33,14 @@ MATERIAL_FLOOR_MS_PER_SECOND = 0.5
 # the spread of the resampled values, not a meaningful 95% confidence interval.
 # Screening (3 repeats) therefore reports a "range"; confirmation (7) a "ci95".
 MIN_PAIRS_FOR_CI95 = 5
-TERMINAL_ORDER = ("freminal", "wezterm", "ghostty")
+# Canonical order of the terminals a run can measure; ``freminal-base`` is the
+# second Freminal build and sits right after the first.
+TERMINAL_ORDER = ("freminal", "freminal-base", "wezterm", "ghostty")
+FREMINAL_BUILDS = ("freminal", "freminal-base")
+PEERS = ("wezterm", "ghostty")
+# The set a run measures unless told otherwise. It alone gets the worst-peer rows
+# and nothing else, so its output is the same as before a second build existed.
+DEFAULT_TERMINALS = frozenset(("freminal", "wezterm", "ghostty"))
 NOT_AVAILABLE = "n/a"
 
 
@@ -139,7 +155,53 @@ def bootstrap_median_interval(values: list[float]) -> tuple[float, float]:
     return percentile(medians, 0.025), percentile(medians, 0.975)
 
 
-def summarize(samples: list[Sample], expected_repeats: int) -> list[dict[str, object]]:
+def paired_delta(
+    subject: dict[int, float], reference: dict[int, float]
+) -> dict[str, object]:
+    """Paired statistics of ``subject - reference`` over the shared repeat IDs.
+
+    The remediation gate is intentionally one-sided: ``material`` is true only
+    when the subject is credibly and materially slower than the reference. The
+    subject being materially faster does not require a fix.
+    """
+    deltas = [subject[repeat] - reference[repeat] for repeat in sorted(subject)]
+    median_delta = statistics.median(deltas)
+    low, high = bootstrap_median_interval(deltas)
+    return {
+        "n_pairs": len(deltas),
+        "median_delta_ms_per_second": median_delta,
+        # The field names stay `ci95_*` for stability; `interval_kind`
+        # says whether the bounds are a real interval or just a range.
+        "interval_kind": "ci95" if len(deltas) >= MIN_PAIRS_FOR_CI95 else "range",
+        "ci95_low": low,
+        "ci95_high": high,
+        "material": low > 0.0 and median_delta >= MATERIAL_FLOOR_MS_PER_SECOND,
+    }
+
+
+def pair_order(present: set[str]) -> list[tuple[str, str]]:
+    """The (subject, reference) pairs to report for a set of terminals.
+
+    The two Freminal builds first, then each build against each peer present.
+    """
+    pairs: list[tuple[str, str]] = []
+    if all(build in present for build in FREMINAL_BUILDS):
+        pairs.append(FREMINAL_BUILDS)
+    pairs.extend(
+        (build, peer)
+        for build in FREMINAL_BUILDS
+        if build in present
+        for peer in PEERS
+        if peer in present
+    )
+    return pairs
+
+
+def summarize(
+    samples: list[Sample],
+    expected_repeats: int,
+    expected_terminals: frozenset[str] | None = None,
+) -> list[dict[str, object]]:
     grouped: dict[str, dict[str, dict[int, float]]] = defaultdict(
         lambda: defaultdict(dict)
     )
@@ -152,9 +214,38 @@ def summarize(samples: list[Sample], expected_repeats: int) -> list[dict[str, ob
             sample.task_clock_ms_per_second
         )
 
-    results: list[dict[str, object]] = []
+    # The set summarised is the set the samples contain; every workload must
+    # then carry exactly that set.
+    required = {sample.terminal for sample in samples}
+    # A caller that knows which terminals the run was meant to measure says so,
+    # because a capture that lost a whole terminal would otherwise be summarised
+    # as a smaller set without complaint.
+    if expected_terminals is not None and required != expected_terminals:
+        missing = sorted(expected_terminals - required)
+        unexpected = sorted(required - expected_terminals)
+        raise ValueError(
+            f"terminals: missing terminals: {missing}; unexpected: {unexpected}"
+        )
+    if not grouped:
+        return []
+    unknown = sorted(required - set(TERMINAL_ORDER))
+    if unknown:
+        raise ValueError(f"unknown terminals: {unknown}; known: {list(TERMINAL_ORDER)}")
+    if len(required) < 2:
+        raise ValueError(
+            f"need at least two terminals to pair, got: {sorted(required)}"
+        )
+    if not required.intersection(FREMINAL_BUILDS):
+        raise ValueError(
+            f"no Freminal build among the terminals {sorted(required)}: "
+            "there is no pair to report"
+        )
+    first = next(name for name in TERMINAL_ORDER if name in required)
+    pairs = pair_order(required)
+
+    peer_rows: list[dict[str, object]] = []
+    pair_rows: list[dict[str, object]] = []
     for workload, terminals in sorted(grouped.items()):
-        required = {"freminal", "wezterm", "ghostty"}
         if set(terminals) != required:
             missing = sorted(required - set(terminals))
             unexpected = sorted(set(terminals) - required)
@@ -172,56 +263,69 @@ def summarize(samples: list[Sample], expected_repeats: int) -> list[dict[str, ob
                     f"{workload}: {name} has {len(ids)} repeats, "
                     f"expected {expected_repeats}"
                 )
-        reference = repeat_ids["freminal"]
+        reference = repeat_ids[first]
         for name, ids in repeat_ids.items():
             if ids != reference:
                 raise ValueError(
-                    f"{workload}: repeat IDs differ: freminal={sorted(reference)} "
+                    f"{workload}: repeat IDs differ: {first}={sorted(reference)} "
                     f"{name}={sorted(ids)}"
                 )
-        peer = max(
-            ("wezterm", "ghostty"),
-            key=lambda name: statistics.median(terminals[name].values()),
-        )
-        repeats = sorted(reference)
-        deltas = [
-            terminals["freminal"][repeat] - terminals[peer][repeat]
-            for repeat in repeats
-        ]
-        median_delta = statistics.median(deltas)
-        low, high = bootstrap_median_interval(deltas)
-        results.append(
-            {
-                "workload": workload,
-                "peer": peer,
-                "n_pairs": len(deltas),
-                "median_delta_ms_per_second": median_delta,
-                # The field names stay `ci95_*` for stability; `interval_kind`
-                # says whether the bounds are a real interval or just a range.
-                "interval_kind": "ci95"
-                if len(deltas) >= MIN_PAIRS_FOR_CI95
-                else "range",
-                "ci95_low": low,
-                "ci95_high": high,
-                # This remediation gate is intentionally one-sided: Freminal
-                # being materially faster does not require a fix.
-                "material": low > 0.0 and median_delta >= MATERIAL_FLOOR_MS_PER_SECOND,
-            }
-        )
-    return results
+        # The worst-peer row: Freminal against whichever peer is slower.
+        if "freminal" in required and all(peer in required for peer in PEERS):
+            peer = max(
+                PEERS, key=lambda name: statistics.median(terminals[name].values())
+            )
+            peer_rows.append(
+                {
+                    "workload": workload,
+                    "peer": peer,
+                    **paired_delta(terminals["freminal"], terminals[peer]),
+                }
+            )
+        if required != DEFAULT_TERMINALS:
+            pair_rows.extend(
+                {
+                    "workload": workload,
+                    "subject": subject,
+                    "reference": reference_name,
+                    **paired_delta(terminals[subject], terminals[reference_name]),
+                }
+                for subject, reference_name in pairs
+            )
+    return peer_rows + pair_rows
 
 
 def format_result(result: dict[str, object]) -> str:
-    return (
-        "{workload}: peer={peer} n={n_pairs} delta={median_delta_ms_per_second:.6f} "
-        "ms/s {interval_kind}=[{ci95_low:.6f},{ci95_high:.6f}] "
-        "material={material}".format(**result)
-        + (
-            " (screen only: confirm before claiming)"
-            if result["interval_kind"] == "range" and result["material"]
-            else ""
+    """One report line: a worst-peer row, or a pair row when ``subject`` is set."""
+    if "subject" in result:
+        head = (
+            "{workload}: {subject} vs {reference} n={n_pairs} "
+            "delta={median_delta_ms_per_second:.6f} ms/s "
         )
+    else:
+        head = (
+            "{workload}: peer={peer} n={n_pairs} "
+            "delta={median_delta_ms_per_second:.6f} ms/s "
+        )
+    return (
+        head + "{interval_kind}=[{ci95_low:.6f},{ci95_high:.6f}] material={material}"
+    ).format(**result) + (
+        " (screen only: confirm before claiming)"
+        if result["interval_kind"] == "range" and result["material"]
+        else ""
     )
+
+
+PAIR_SECTION_HEADER = "paired deltas: first terminal minus second, paired by repeat"
+
+
+def format_report(results: list[dict[str, object]]) -> list[str]:
+    """The report lines: worst-peer rows, then the pair section if there is one."""
+    peer_lines = [format_result(r) for r in results if "subject" not in r]
+    pair_lines = [format_result(r) for r in results if "subject" in r]
+    if pair_lines:
+        return [*peer_lines, PAIR_SECTION_HEADER, *pair_lines]
+    return peer_lines
 
 
 def median_or_none(values: list[float]) -> float | None:
@@ -352,8 +456,12 @@ STEADY_COLUMNS = (
 def format_steady_table(rows: list[dict[str, object]]) -> list[str]:
     """Fixed-width table lines; a missing metric prints as ``n/a``."""
     workload_width = max([len("workload"), *(len(str(r["workload"])) for r in rows)])
+    # `freminal-base` is wider than the heading; the column grows only for a set
+    # that contains it, so the default set's table is unchanged.
+    terminal_width = max([len("terminal"), *(len(str(r["terminal"])) for r in rows)])
     header = (
-        f"{'workload':<{workload_width}}  {'terminal':<8}  {'grid':>{GRID_WIDTH}}"
+        f"{'workload':<{workload_width}}  {'terminal':<{terminal_width}}"
+        f"  {'grid':>{GRID_WIDTH}}"
         f"  {'cells':>{CELLS_WIDTH}}"
         + "".join(f"  {title:>11}" for _, title in STEADY_COLUMNS)
     )
@@ -370,7 +478,7 @@ def format_steady_table(rows: list[dict[str, object]]) -> list[str]:
         cell_count = row["cells"]
         cell_text = NOT_AVAILABLE if cell_count is None else f"{cell_count:.0f}"
         lines.append(
-            f"{row['workload']!s:<{workload_width}}  {row['terminal']!s:<8}"
+            f"{row['workload']!s:<{workload_width}}  {row['terminal']!s:<{terminal_width}}"
             f"  {row['grid']!s:>{GRID_WIDTH}}  {cell_text:>{CELLS_WIDTH}}"
             + "".join(cells)
         )
@@ -382,6 +490,12 @@ def main() -> None:
     parser.add_argument("csv_path", type=Path)
     parser.add_argument("--expected-repeats", type=int, required=True)
     parser.add_argument(
+        "--terminals",
+        metavar="NAMES",
+        help="space-separated terminals the run measured; the samples must "
+        "contain exactly this set (default: whatever the samples contain)",
+    )
+    parser.add_argument(
         "--frames",
         type=Path,
         metavar="FRAMES_CSV",
@@ -389,8 +503,12 @@ def main() -> None:
     )
     args = parser.parse_args()
     samples = read_samples(args.csv_path)
-    for result in summarize(samples, args.expected_repeats):
-        print(format_result(result))
+    expected_terminals = (
+        None if args.terminals is None else frozenset(args.terminals.split())
+    )
+    results = summarize(samples, args.expected_repeats, expected_terminals)
+    for line in format_report(results):
+        print(line)
     if args.frames is not None:
         for line in format_steady_table(
             steady_rows(samples, read_frames(args.frames))

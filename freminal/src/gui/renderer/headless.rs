@@ -625,7 +625,46 @@ impl HeadlessRenderer {
     /// Returns [`HeadlessDriverError::FontManager`] if font loading fails.
     pub fn new() -> Result<Self, HeadlessDriverError> {
         let font_manager = FontManager::new(&freminal_common::config::Config::default(), 1.0)?;
-        Ok(Self {
+        Ok(Self::with_font_manager(font_manager))
+    }
+
+    /// [`Self::new`] over a [`FontManager`] built without the system-font
+    /// scan, for tests that do not need the installed fonts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HeadlessDriverError::FontManager`] if font loading fails.
+    #[cfg(test)]
+    pub(in crate::gui) fn new_for_tests() -> Result<Self, HeadlessDriverError> {
+        let font_manager =
+            FontManager::new_for_tests(&freminal_common::config::Config::default(), 1.0)?;
+        Ok(Self::with_font_manager(font_manager))
+    }
+
+    /// The driver the recording and pixel-capture entry points in this
+    /// module and its siblings build.
+    ///
+    /// Test builds skip the system-font scan: the default config names no
+    /// family, so the recorded calls and captured pixels do not depend on it.
+    /// Every other build uses [`Self::new`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HeadlessDriverError::FontManager`] if font loading fails.
+    pub(super) fn for_harness() -> Result<Self, HeadlessDriverError> {
+        #[cfg(test)]
+        {
+            Self::new_for_tests()
+        }
+        #[cfg(not(test))]
+        {
+            Self::new()
+        }
+    }
+
+    /// Build the driver around an already-constructed `FontManager`.
+    fn with_font_manager(font_manager: FontManager) -> Self {
+        Self {
             renderer: TerminalRenderer::new(),
             atlas: GlyphAtlas::default(),
             font_manager,
@@ -635,7 +674,7 @@ impl HeadlessRenderer {
             last_bg_floats: 0,
             last_fg_floats: 0,
             last_images: ImageScene::default(),
-        })
+        }
     }
 
     /// Create GPU resources for the terminal renderer and both toast passes.
@@ -896,7 +935,7 @@ fn drain(gl: &Gl<'_>) -> Vec<GlCall> {
 /// Propagates font-manager and GL-init failures.
 pub fn record_frame(frame: &SyntheticFrame) -> Result<Vec<GlCall>, HeadlessDriverError> {
     let gl = Gl::recording();
-    let mut driver = HeadlessRenderer::new()?;
+    let mut driver = HeadlessRenderer::for_harness()?;
     driver.init(&gl)?;
     driver.draw_frame(&gl, frame);
     Ok(drain(&gl))
@@ -921,7 +960,7 @@ pub fn record_steady_state(
     frames: usize,
 ) -> Result<Vec<GlCall>, HeadlessDriverError> {
     let gl = Gl::recording();
-    let mut driver = HeadlessRenderer::new()?;
+    let mut driver = HeadlessRenderer::for_harness()?;
     driver.init(&gl)?;
     drop(drain(&gl));
     for _ in 0..frames {
@@ -946,7 +985,7 @@ pub fn record_cursor_only(
     frames: usize,
 ) -> Result<Vec<GlCall>, HeadlessDriverError> {
     let gl = Gl::recording();
-    let mut driver = HeadlessRenderer::new()?;
+    let mut driver = HeadlessRenderer::for_harness()?;
     driver.init(&gl)?;
     driver.draw_frame(&gl, frame);
     drop(drain(&gl));

@@ -8,7 +8,7 @@ use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::osc99::Osc99Filter;
 use super::visual_preview::{PreviewTrigger, VisualPreview};
-use egui::{self, ComboBox, DragValue, FontData, FontDefinitions, FontFamily, Panel, Slider, Ui};
+use egui::{self, ComboBox, DragValue, FontFamily, Panel, Slider, Ui};
 use freminal_common::config::{
     self, BackgroundImageMode, Config, CursorShapeConfig, GutterPosition, TabBarPosition,
     TabTitlePolicy, ThemeMode, UnfocusedCursorStyle,
@@ -270,15 +270,6 @@ pub struct SettingsModal {
     /// Populated once when the modal is opened via [`Self::open()`].
     monospace_families: Vec<String>,
 
-    /// Base egui `FontDefinitions` (without any preview font registered).
-    /// Saved when the modal opens so we can restore the original font set
-    /// when the modal closes.
-    base_font_defs: Option<FontDefinitions>,
-
-    /// Which font family is currently registered as the preview font in egui.
-    /// `None` means no preview font has been registered (or the default is selected).
-    preview_registered: Option<String>,
-
     /// State for the press-to-record keybinding editor.
     key_recording: KeyRecordingState,
 
@@ -345,8 +336,6 @@ impl SettingsModal {
             os_dark_mode: false,
             committed_preview: VisualPreview::from_config(&Config::default(), false),
             monospace_families: Vec::new(),
-            base_font_defs: None,
-            preview_registered: None,
             key_recording: KeyRecordingState::Idle,
             discovered_layouts: Vec::new(),
             pending_delete_layout: None,
@@ -1011,18 +1000,12 @@ impl SettingsModal {
         ui.label("Preview:");
         let preview_text = "The quick brown fox 0O1lI| {}[]() => !=";
 
-        // Choose the font family for the preview text:
-        //   - Default selected → use egui's Monospace (bundled CaskaydiaCove)
-        //   - Custom font selected AND the registered preview matches → use the preview font
-        //   - Custom font selected but preview not yet loaded or stale → fall back to Monospace
-        let preview_font = if self.preview_registered.as_deref()
-            == self.draft.font.family.as_deref()
-            && self.draft.font.family.is_some()
-        {
-            FontFamily::Name("settings-preview".into())
-        } else {
-            FontFamily::Monospace
-        };
+        // This sample does not show the drafted family. The Settings window
+        // has its own egui context, and the chrome fonts are only ever
+        // registered in terminal windows' contexts, so `Monospace` here is
+        // egui's own default monospace face whatever family is drafted. The
+        // drafted family is previewed in the terminal windows instead.
+        let preview_font = FontFamily::Monospace;
 
         let preview_fill = ui.visuals().extreme_bg_color;
         let preview_corner = ui.visuals().menu_corner_radius;
@@ -1406,8 +1389,42 @@ impl SettingsModal {
              programs do not emit OSC 8 hyperlinks.",
         );
 
+        self.show_ui_selection(ui);
         self.show_ui_background_image(ui);
         self.show_ui_shader(ui);
+    }
+
+    /// PRIMARY selection controls for the UI tab.
+    fn show_ui_selection(&mut self, ui: &mut Ui) {
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        ui.checkbox(
+            &mut self.draft.selection.primary_on_select,
+            "Copy selection to the PRIMARY selection",
+        )
+        .clickable();
+        ui.add_space(2.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "When enabled, finishing a text selection also publishes it as the \
+             X11/Wayland PRIMARY selection. Has no effect on macOS or Windows.",
+        );
+
+        ui.add_space(8.0);
+
+        ui.checkbox(
+            &mut self.draft.selection.middle_click_paste,
+            "Middle-click pastes the PRIMARY selection",
+        )
+        .clickable();
+        ui.add_space(2.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "When enabled, a middle-click pastes the X11/Wayland PRIMARY \
+             selection. Has no effect on macOS or Windows.",
+        );
     }
 
     /// Background image controls for the UI tab.
@@ -2906,72 +2923,6 @@ impl SettingsModal {
     }
 
     // -------------------------------------------------------------------------
-    //  Font preview helpers
-    // -------------------------------------------------------------------------
-
-    /// Return the font family name that needs to be loaded as a preview, if it
-    /// differs from what is currently registered. Returns `None` when the
-    /// default (bundled) font is selected or when the requested family is
-    /// already registered.
-    #[must_use]
-    pub fn needed_preview_family(&self) -> Option<String> {
-        let wanted = self.draft.font.family.as_deref()?;
-        if self.preview_registered.as_deref() == Some(wanted) {
-            return None;
-        }
-        Some(wanted.to_owned())
-    }
-
-    /// Register a preview font in egui's font system so `show_font_tab()` can
-    /// render sample text in the user's chosen font.
-    ///
-    /// `family` is the family name being previewed, `font_bytes` are the raw
-    /// TTF/OTF bytes (or `None` if the font could not be loaded), and
-    /// `base_defs` are the original `FontDefinitions` without any preview font.
-    pub fn register_preview_font(
-        &mut self,
-        ctx: &egui::Context,
-        family: &str,
-        font_bytes: Option<Vec<u8>>,
-        base_defs: &FontDefinitions,
-    ) {
-        let Some(bytes) = font_bytes else {
-            // Font could not be loaded — clear any previous preview.
-            self.preview_registered = None;
-            ctx.set_fonts(base_defs.clone());
-            return;
-        };
-
-        let mut defs = base_defs.clone();
-        defs.font_data.insert(
-            "settings-preview".to_owned(),
-            FontData::from_owned(bytes).into(),
-        );
-        defs.families.insert(
-            FontFamily::Name("settings-preview".into()),
-            vec!["settings-preview".to_owned()],
-        );
-        ctx.set_fonts(defs);
-
-        self.preview_registered = Some(family.to_owned());
-    }
-
-    /// Save the base font definitions when the modal opens.
-    pub fn set_base_font_defs(&mut self, defs: FontDefinitions) {
-        self.base_font_defs = Some(defs);
-    }
-
-    /// Restore the original egui font set (removing any preview font).
-    /// Called when the modal closes (Cancel, X, or Apply).
-    pub fn restore_base_fonts(&mut self, ctx: &egui::Context) {
-        if let Some(base) = &self.base_font_defs {
-            ctx.set_fonts(base.clone());
-        }
-        self.preview_registered = None;
-        self.base_font_defs = None;
-    }
-
-    // -------------------------------------------------------------------------
     //  Apply logic
     // -------------------------------------------------------------------------
 
@@ -3799,6 +3750,27 @@ mod tests {
             config::MacosOptionAsAlt::Both,
             "the value written by Apply is the value read back"
         );
+    }
+
+    #[test]
+    fn selection_toggles_are_saved_by_apply_and_reload() {
+        let (mut modal, dir) = modal_with_temp_config();
+        assert!(modal.draft.selection.primary_on_select);
+        assert!(modal.draft.selection.middle_click_paste);
+        modal.draft.selection.primary_on_select = false;
+        modal.draft.selection.middle_click_paste = false;
+
+        assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
+
+        assert!(!modal.applied_config().selection.primary_on_select);
+        assert!(!modal.applied_config().selection.middle_click_paste);
+        let reloaded = config::load_config(Some(&dir.path().join("config.toml")))
+            .expect("the saved config loads");
+        assert!(
+            !reloaded.selection.primary_on_select,
+            "the value written by Apply is the value read back"
+        );
+        assert!(!reloaded.selection.middle_click_paste);
     }
 
     #[test]

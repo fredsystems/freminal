@@ -15,6 +15,7 @@
 mod fuzz;
 mod terminfo;
 mod unicode_tables;
+mod wayland_test;
 
 use std::{fmt::Debug, fs, io, process::Output, vec};
 
@@ -163,6 +164,17 @@ enum Command {
     #[command(visible_alias = "td")]
     TestDocs,
 
+    /// Run the live Wayland clipboard test on a headless sway
+    ///
+    /// Needs `nix develop .#wayland-test` (sway, wtype, wl-clipboard). Starts
+    /// sway headless on a private runtime directory and socket, scrubs every
+    /// variable that could reach another session, runs
+    /// `freminal-windowing/tests/wayland_clipboard.rs` against it, and always
+    /// kills sway and removes the directory. Not part of `test`: that test
+    /// skips itself outside this command.
+    #[command(visible_alias = "tw")]
+    TestWayland,
+
     /// Run lib tests
     #[command(visible_alias = "tl")]
     TestLibs,
@@ -307,6 +319,17 @@ enum Command {
     /// Without it, your normal git credentials are used.
     #[command(visible_alias = "fcr")]
     FuzzCorpus(fuzz::FuzzCorpusArgs),
+
+    /// Summarise downloaded nightly fuzz logs as markdown
+    ///
+    /// Takes one or more `gh run view <id> --log` outputs and prints, per run
+    /// and per target, the planned and actual minutes, coverage and feature
+    /// growth (and its last-quarter share), exec/s, the corpus size before and
+    /// after the push's minimisation and the finding counts, plus the time
+    /// spent outside fuzzing: pull, builds and push. Downloading the logs is
+    /// left to you; nothing here touches the network.
+    #[command(visible_alias = "frp")]
+    FuzzReport(fuzz::FuzzReportArgs),
 }
 
 /// Linux package formats that [`package_local`] can produce.
@@ -345,6 +368,7 @@ impl Command {
             Self::FixTypos => fix_typos(),
             Self::Test => test(),
             Self::TestDocs => test_docs(),
+            Self::TestWayland => wayland_test::test_wayland(),
             Self::TestLibs => test_libs(),
             Self::BenchCompile => bench_compile(),
             Self::Precommit => precommit(),
@@ -358,6 +382,7 @@ impl Command {
             Self::FuzzReplay(args) => fuzz::fuzz_replay(&args),
             Self::FuzzCmin(args) => fuzz::fuzz_cmin(&args),
             Self::FuzzCorpus(args) => fuzz::fuzz_corpus(&args),
+            Self::FuzzReport(args) => fuzz::fuzz_report(&args),
         }
     }
 }

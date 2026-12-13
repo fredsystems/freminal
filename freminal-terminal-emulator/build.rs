@@ -38,9 +38,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Override layer: if the build environment already provides a non-empty
     // `VERGEN_GIT_DESCRIBE`, honour it verbatim and skip the git shell-out.
     // This is the escape hatch for build systems that strip `.git` and run
-    // git-less in a sandbox — the Nix flake passes the value in from
-    // `self.shortRev` because `git describe` inside the Nix sandbox can only
-    // ever produce "unknown".  Re-run if that variable changes.
+    // git-less in a sandbox — the Nix flake passes the version-only value
+    // (no commit hash, so the derivation does not change on every commit)
+    // because `git describe` inside the Nix sandbox can only ever produce
+    // "unknown".  Re-run if that variable changes.
     println!("cargo:rerun-if-env-changed=VERGEN_GIT_DESCRIBE");
 
     // Fallback layer: emit VERGEN_GIT_DESCRIBE via the `git` CLI.  This avoids
@@ -77,16 +78,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// linked worktree (where `HEAD` lives in the worktree but `packed-refs` lives
 /// in the common git dir) or a submodule.
 ///
+/// A directive is emitted only for paths that exist.  Cargo treats a
+/// `rerun-if-changed` path that is missing as permanently stale, so naming an
+/// absent `packed-refs` (a fresh shallow clone has none) would re-run this
+/// script, and rebuild the whole crate, on every single invocation.  Skipping
+/// it loses nothing: `git pack-refs` creates `packed-refs` by pruning loose
+/// files under `refs/`, and the `refs` directive (which Cargo scans
+/// recursively) notices that.
+///
 /// Best-effort: if `git` is unavailable or any path cannot be resolved (e.g. a
 /// tarball build with no `.git`), the directive for that path is skipped.  A
 /// missing trigger only costs a stale `VERGEN_GIT_DESCRIBE`, never a failed
 /// build.
 fn emit_git_rerun_directives() {
     for relative in ["HEAD", "packed-refs", "refs"] {
-        if let Some(path) = git_path(relative) {
-            // `rerun-if-changed` on a non-existent path is harmless and is
-            // re-evaluated each build, so unpacked-refs dirs that appear later
-            // still trigger a rebuild.
+        if let Some(path) = git_path(relative)
+            && std::path::Path::new(&path).exists()
+        {
             println!("cargo:rerun-if-changed={path}");
         }
     }

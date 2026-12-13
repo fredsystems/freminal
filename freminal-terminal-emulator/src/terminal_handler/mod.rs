@@ -286,7 +286,8 @@ pub struct TerminalHandler {
     /// (80-column reset) restores the actual GUI window width rather than
     /// hardcoding 80.  `None` means DECCOLM has not changed the width.
     pre_deccolm_width: Option<usize>,
-    /// The recent width-changing reflows, for consumers that hold row numbers
+    /// The recent row translations (width-changing reflows, and resizes that
+    /// drop blank rows from the bottom), for consumers that hold row numbers
     /// outside the emulator. Shared with every snapshot; mutated through
     /// `Arc::make_mut`, so a snapshot that still holds the previous log keeps
     /// it unchanged.
@@ -1374,22 +1375,24 @@ impl TerminalHandler {
         }
     }
 
-    /// Move the translation a reflow left in the buffer into the reflow log.
+    /// Move the translation a resize left in the buffer into the reflow log.
     ///
-    /// The buffer applies a reflow's remap to every row number it holds
-    /// itself (marks, command blocks, placements); it keeps the remap only for
-    /// a consumer that holds row numbers elsewhere, the GUI. The handler takes
-    /// it after every operation that may reflow (a resize, DECCOLM): left
-    /// alone, the remaps of successive reflows would accumulate in the buffer.
-    /// Does nothing when the operation did not reflow.
+    /// A reflow, or a drop of blank rows from the bottom of the primary
+    /// screen, leaves a row translation behind. The buffer applies it to the
+    /// row numbers it holds itself (marks, command blocks, placements) where
+    /// that applies, and keeps the remap only for a consumer that holds row
+    /// numbers elsewhere, the GUI. The handler takes it after every operation
+    /// that may do either (a resize, DECCOLM): left alone, the remaps of
+    /// successive resizes would accumulate in the buffer. Does nothing when
+    /// the operation neither reflowed nor dropped rows.
     fn record_reflow_remap(&mut self) {
         if let Some(remap) = self.buffer.take_reflow_remap() {
             Arc::make_mut(&mut self.reflow_log).push(remap);
         }
     }
 
-    /// The recent reflows, shared with every snapshot built from this
-    /// handler. See [`ReflowLog`].
+    /// The recent reflows and drops of blank rows, shared with every snapshot
+    /// built from this handler. See [`ReflowLog`].
     #[must_use]
     pub const fn reflow_log(&self) -> &Arc<ReflowLog> {
         &self.reflow_log
@@ -2758,8 +2761,14 @@ mod tests {
     }
 
     #[test]
-    fn handle_osc_query_clipboard_pushes_window_command() {
+    fn handle_osc_query_clipboard_pushes_window_command_when_reads_are_allowed() {
+        use freminal_common::host_capabilities::ClipboardRead;
+
         let mut handler = TerminalHandler::new(80, 24);
+        handler.set_host_capabilities(HostCapabilities {
+            clipboard_read: ClipboardRead::Allowed,
+            ..HostCapabilities::default()
+        });
         handler.handle_osc(&AnsiOscType::QueryClipboard("c".to_string()));
         let cmds = handler.take_window_commands();
         assert_eq!(cmds.len(), 1);
@@ -2767,6 +2776,16 @@ mod tests {
             &cmds[0],
             WindowManipulation::QueryClipboard(sel) if sel == "c"
         ));
+    }
+
+    #[test]
+    fn handle_osc_query_clipboard_is_denied_by_default_and_the_gui_is_only_notified() {
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_osc(&AnsiOscType::QueryClipboard("c".to_string()));
+        assert_eq!(
+            handler.take_window_commands(),
+            vec![WindowManipulation::ClipboardReadDenied]
+        );
     }
 
     #[test]

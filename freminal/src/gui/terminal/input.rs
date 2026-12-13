@@ -44,11 +44,14 @@ use super::key_event_builder::build_key_event;
 use super::key_identity::KeyIdentityTable;
 pub use super::key_input::{BroadcastTarget, broadcast_targets};
 use super::key_input::{KeyInput, KeyOutcome, KeySender, encode_modes_for_pane};
+use super::middle_click::{MiddleClickPasteRequest, MiddleClickPolicy};
+use super::primary_selection::{PrimarySelectionPolicy, publish_settled_selection};
+use super::shift_override::{ButtonPhase, ButtonRoute, route_pointer_button};
 use super::widget::hit_test_placeholder;
 use crate::gui::command_blocks::BlockRows;
 use crate::gui::folding::{compute_extra_rows, compute_fold_ranges};
 use crate::gui::panes::PaneLife;
-use crate::gui::panes::copy_request::SelectionAfterCopy;
+use crate::gui::panes::copy_request::{CopyDestination, SelectionAfterCopy};
 
 /// Build an [`InputEvent::ScrollOffset`] for a target raw scroll offset,
 /// computing the fold-aware `extra_rows` the renderer needs at that offset.
@@ -546,6 +549,7 @@ fn request_output_range_copy(
         shape: SelectionShape::Linear,
     }) {
         Ok(()) => view_state.copy_request.begin(
+            CopyDestination::Clipboard,
             SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
             Instant::now(),
         ),
@@ -596,6 +600,7 @@ pub(super) fn dispatch_binding_action(
                 error!("Failed to send ExtractSelection to PTY consumer: {e}");
             } else {
                 view_state.copy_request.begin(
+                    CopyDestination::Clipboard,
                     SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
                     Instant::now(),
                 );
@@ -1077,6 +1082,12 @@ pub(super) struct WriteInputParams<'a, 'rec> {
     /// The platform whose Alt / Option rules apply to typed text. Production
     /// passes [`HostPlatform::CURRENT`].
     pub(super) host_platform: HostPlatform,
+    /// Whether a selection that settles in this call is also published as the
+    /// PRIMARY selection.
+    pub(super) primary_selection: PrimarySelectionPolicy,
+    /// Whether a middle press that the terminal keeps asks for a paste of the
+    /// PRIMARY selection.
+    pub(super) middle_click: MiddleClickPolicy,
     pub(super) carry: InputCarryState,
 }
 
@@ -1098,6 +1109,9 @@ pub(super) struct WriteInputParams<'a, 'rec> {
 pub(super) struct WriteInputResult {
     pub(super) carry: InputCarryState,
     pub(super) left_mouse_button_pressed: bool,
+    /// A middle press the terminal kept asked for a PRIMARY paste into this
+    /// pane (see [`MiddleClickPolicy::request_for`]).
+    pub(super) middle_click_paste: MiddleClickPasteRequest,
     pub(super) deferred_actions: Vec<KeyAction>,
 }
 
@@ -1111,10 +1125,15 @@ pub(super) struct WriteInputResult {
 /// `PointerMoved`, or by the press handler for a no-drag click) rather
 /// than deriving a coordinate from the release position, which may be
 /// outside the terminal area entirely.
+///
+/// A selection that is kept is then offered to the PRIMARY selection
+/// (see [`publish_settled_selection`]); one that collapsed is not.
 fn finalize_selection_drag(
     view_state: &mut ViewState,
     snap: &TerminalSnapshot,
     recording_ctx: Option<&RecordingContext<'_>>,
+    input_tx: &Sender<InputEvent>,
+    primary_selection: PrimarySelectionPolicy,
 ) {
     view_state.selection.is_selecting = false;
 
@@ -1168,6 +1187,7 @@ fn finalize_selection_drag(
             end = ?view_state.selection.end,
             "selection committed on release"
         );
+        publish_settled_selection(primary_selection, view_state, input_tx);
     }
 }
 
@@ -1259,8 +1279,8 @@ fn wheel_zoom_notches(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
 /// | egui event           | Routing                                               |
 /// |----------------------|-------------------------------------------------------|
 /// | `Key`, `Text`, `Copy`, `Cut` | One key event per key record, bound or encoded by the keyboard path (see `key_input`). |
-/// | `PointerButton`      | Translated to X10/X11/SGR mouse report bytes when mouse tracking is active. |
-/// | `PointerMoved`       | Mouse-move report when button-motion or any-event tracking is active; updates text selection when tracking is off. |
+/// | `PointerButton`      | Translated to X10/X11/SGR mouse report bytes when mouse tracking is active, except a Shift+left or Shift+middle press (and its release), which the terminal keeps (see `shift_override`). |
+/// | `PointerMoved`       | Mouse-move report when button-motion or any-event tracking is active; updates text selection when tracking is off or while a Shift-override press is down. |
 /// | `MouseWheel` (Ctrl alone) | Zoom: wheel up defers `ZoomIn`, down `ZoomOut`, one per notch. Consumed: never reported to the application, never scrolls. |
 /// | `Scroll`             | Alternate screen: unconditionally converted to arrow-key bytes (matching kitty/Alacritty/WezTerm). Primary screen: updates `ViewState::scroll_offset` and sends `InputEvent::ScrollOffset`. |
 /// | `WindowFocused`      | Sends `InputEvent::FocusChange`; clears mouse position on unfocus. |
@@ -1281,13 +1301,18 @@ fn wheel_zoom_notches(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
 /// - `carry.scroll_amount` — accumulated fractional scroll pixels not yet converted to full line units.
 /// - `carry.bound_keys` — the keys whose press was a binding and whose release has not arrived.
 /// - `left_mouse_button_pressed` — true if a primary left-click was pressed inside this pane's rect this frame (used for click-to-focus by the caller).
+/// - `middle_click_paste` — [`MiddleClickPasteRequest::Requested`] if a middle press inside this pane's rect asked for the PRIMARY selection to be pasted (the caller focuses the pane and starts the read).
 /// - `deferred_actions` — [`KeyAction`]s dispatched by the binding map this frame that the caller must still apply (e.g. actions that need state outside this function's scope).
 ///
 /// ## Active-pane gating
 ///
-/// When `pane_focus` is [`PaneFocus::Inactive`], only primary left-click presses are detected (to support
-/// click-to-focus in the caller). All keyboard, text, paste, copy, scroll, and mouse-tracking
-/// events are suppressed — they are never forwarded to the inactive pane's PTY.
+/// When `pane_focus` is [`PaneFocus::Inactive`], only primary left-click presses (to support
+/// click-to-focus in the caller) and middle presses that ask for a PRIMARY paste are detected.
+/// All keyboard, text, paste, copy, scroll, and mouse-tracking events are suppressed — they are
+/// never forwarded to the inactive pane's PTY. An inactive pane never reports, so its middle
+/// press asks for a paste by the same rule as an active pane's, from its own mouse-tracking
+/// mode and Shift: a press the application would have received (reporting on, no Shift) does
+/// not focus the pane and pastes nothing.
 ///
 /// ## Broadcast input
 ///
@@ -1299,7 +1324,7 @@ fn wheel_zoom_notches(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
 /// Mouse reports, scroll-derived input, resize, focus and selection events are
 /// not mirrored: a mouse report reaches only the pane the pointer is over,
 /// because its coordinates and mode mean nothing to another pane. A paste is
-/// broadcast too, but not here: it is stashed in the pane's `pending_paste` by
+/// broadcast too, but not here: it is queued in the pane's `pending_pastes` by
 /// this function and fanned out to the broadcast targets by `update()`, which
 /// runs the paste guard first. The slice is empty when broadcast is off or this
 /// is not the active pane.
@@ -1323,6 +1348,8 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         key_identities,
         macos_option_as_alt,
         host_platform,
+        primary_selection,
+        middle_click,
         carry:
             InputCarryState {
                 last_reported_mouse_pos,
@@ -1346,6 +1373,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 bound_keys,
             },
             left_mouse_button_pressed: false,
+            middle_click_paste: MiddleClickPasteRequest::NotRequested,
             deferred_actions: Vec::new(),
         };
     }
@@ -1353,6 +1381,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
     let mut state_changed = false;
     let mut last_reported_mouse_pos = last_reported_mouse_pos;
     let mut left_mouse_button_pressed = false;
+    let mut middle_click_paste = MiddleClickPasteRequest::NotRequested;
     let mut scroll_amount = scroll_amount;
     let mut deferred_actions: Vec<KeyAction> = Vec::new();
     // Whether the pane's child can still read what is reported to it. Only a
@@ -1403,19 +1432,48 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         // filtering. Keep raw input off the default log path.
         trace!("event: {event:?}");
 
-        // Non-active panes: only detect primary left-click press so the caller
-        // can implement click-to-focus.  All other events (keyboard, scroll,
-        // paste, mouse tracking) are suppressed — they belong to the active pane.
+        // Non-active panes: only detect the primary left-click press, so the
+        // caller can implement click-to-focus, and the middle press that asks
+        // for a PRIMARY paste.  All other events (keyboard, scroll, paste,
+        // mouse tracking) are suppressed — they belong to the active pane.
         if matches!(pane_focus, PaneFocus::Inactive) {
             if let Event::PointerButton {
-                button: PointerButton::Primary,
-                pressed: true,
+                button,
+                pressed,
                 pos,
-                ..
+                modifiers,
             } = event
-                && terminal_rect.contains(*pos)
             {
-                left_mouse_button_pressed = true;
+                if !*pressed {
+                    // The release of a press the terminal holds (taken by the
+                    // override, or a focus click), in this frame or an earlier
+                    // one, ends it. An inactive pane reports nothing, so only
+                    // the record needs to go.
+                    view_state.override_presses.release(*button);
+                } else if terminal_rect.contains(*pos) {
+                    if *button == PointerButton::Primary {
+                        left_mouse_button_pressed = true;
+                        // The click focuses this pane and is never reported,
+                        // so neither are the drag and the release that follow
+                        // it once the pane is active. Record the press for the
+                        // terminal, Shift or not, so the release pairs with it.
+                        view_state.override_presses.record(*button);
+                    } else if *button == PointerButton::Middle
+                        && middle_click.request_for(*modifiers, effective_mouse_tracking)
+                            == MiddleClickPasteRequest::Requested
+                    {
+                        middle_click_paste = MiddleClickPasteRequest::Requested;
+                        // Same for the middle press: when reporting is on only
+                        // the Shift override reaches here.
+                        route_pointer_button(
+                            &mut view_state.override_presses,
+                            *button,
+                            ButtonPhase::Press,
+                            *modifiers,
+                            effective_mouse_tracking,
+                        );
+                    }
+                }
             }
             continue;
         }
@@ -1443,21 +1501,21 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         // than encoded as keys.
         let report: Vec<u8> = match event {
             Event::Paste(text) => {
-                // The windowing layer already read the clipboard (via the
-                // reliable egui-winit path) and injected this event. Stash the
-                // text for handling in `update()` with access to the config and
-                // confirm dialog. Do NOT re-read the clipboard via arboard here
-                // — that path is unreliable on Wayland and would discard this
-                // known-good text.
+                // The windowing layer already read the clipboard and injected
+                // this event. Queue the text for handling in `update()` with
+                // access to the config and confirm dialog; do not read the
+                // clipboard again here. Appended, not stored over: a batch can
+                // carry several pastes (an autorepeating Paste key) and each
+                // is the user's.
                 //
-                // A paste requested through the binding map carries its guard
-                // mode in the window's paste request, which `update()` takes.
-                // The mode recorded here is for a paste nothing requested: the
-                // Paste key, or macOS Cmd+V, where Alt held (Cmd+Alt+V) skips
-                // the guard.
-                view_state.pending_paste = Some(PendingPaste {
+                // This is a paste the user made without the binding map: the
+                // Paste key, macOS Cmd+V, Shift+Insert on Windows, or the
+                // context menu. (A paste requested through the binding map is
+                // queued with its own guard mode when its read finishes.)
+                // Alt held with Cmd (Cmd+Alt+V) skips the guard.
+                view_state.pending_pastes.push(PendingPaste {
                     text: text.clone(),
-                    origin_guard_mode: PasteGuardMode::for_unrecorded_paste(input.modifiers),
+                    guard_mode: PasteGuardMode::for_unrecorded_paste(input.modifiers),
                 });
                 continue;
             }
@@ -1482,6 +1540,10 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     view_state.mouse_position = None;
                     last_reported_mouse_pos = None;
                     keys.forget_bound_keys();
+                    // A release that lands while unfocused may not be
+                    // delivered, so the presses the override holds are
+                    // forgotten with the rest of the gesture.
+                    view_state.override_presses.clear();
                 }
                 // The held-key tracking (physical Super) is cleared on
                 // focus-loss by the window's key-identity table, which sees
@@ -1559,11 +1621,25 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 } else {
                     PointerButtonHold::NotHeld
                 };
-                let report_wanted = motion_track_wants_report(
-                    effective_mouse_tracking,
-                    button_hold,
-                    position_change,
-                );
+                // A press the Shift override took keeps the terminal in charge
+                // of that button's whole gesture: its motion extends the
+                // selection and is never a report. Only the held button's own
+                // press counts, so another button's override press does not
+                // silence this drag. A selection drag in progress is the left
+                // button's even if the carried button state was lost.
+                let moving_button = if current.button_pressed {
+                    Some(current.button)
+                } else if view_state.selection.is_selecting {
+                    Some(PointerButton::Primary)
+                } else {
+                    None
+                };
+                let report_wanted = !view_state.override_presses.owns_motion(moving_button)
+                    && motion_track_wants_report(
+                        effective_mouse_tracking,
+                        button_hold,
+                        position_change,
+                    );
 
                 last_reported_mouse_pos = Some(current);
 
@@ -1679,11 +1755,23 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 // case — presses, secondary button, and releases while not
                 // selecting — is still ignored exactly as before.
                 if !terminal_rect.contains(*pos) {
+                    // The release of a press the override took ends the
+                    // override wherever it lands, so the record cannot outlive
+                    // the gesture.
+                    if !*pressed {
+                        view_state.override_presses.release(*button);
+                    }
                     if *button == PointerButton::Primary
                         && !*pressed
                         && view_state.selection.is_selecting
                     {
-                        finalize_selection_drag(view_state, snap, recording_ctx);
+                        finalize_selection_drag(
+                            view_state,
+                            snap,
+                            recording_ctx,
+                            input_tx,
+                            primary_selection,
+                        );
                         state_changed = true;
                     }
                     continue;
@@ -1711,7 +1799,19 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     && modifiers.shift
                     && *effective_mouse_tracking != MouseTrack::NoTracking;
 
-                let response = if shift_right_click {
+                // Shift+left and Shift+middle take the press for the terminal
+                // while reporting is on, and the release of such a press stays
+                // the terminal's. Neither is reported. Shift+right is the
+                // escape hatch above and stays on its own path.
+                let route = route_pointer_button(
+                    &mut view_state.override_presses,
+                    *button,
+                    ButtonPhase::from_pressed(*pressed),
+                    *modifiers,
+                    effective_mouse_tracking,
+                );
+
+                let response = if shift_right_click || route != ButtonRoute::Normal {
                     None
                 } else {
                     handle_pointer_button(
@@ -1740,6 +1840,17 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
 
                 if *button == PointerButton::Primary && *pressed {
                     left_mouse_button_pressed = true;
+                }
+
+                // A middle press the terminal kept (reporting off, or taken by
+                // the Shift override above) asks for the PRIMARY paste. The
+                // caller owns the window handle and starts the read.
+                if *button == PointerButton::Middle
+                    && *pressed
+                    && middle_click.request_for(*modifiers, effective_mouse_tracking)
+                        == MiddleClickPasteRequest::Requested
+                {
+                    middle_click_paste = MiddleClickPasteRequest::Requested;
                 }
 
                 // Fold placeholder click: if this primary press landed on a
@@ -1863,7 +1974,13 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                             // with the out-of-rect split-pane-boundary
                             // release path above via
                             // `finalize_selection_drag`.
-                            finalize_selection_drag(view_state, snap, recording_ctx);
+                            finalize_selection_drag(
+                                view_state,
+                                snap,
+                                recording_ctx,
+                                input_tx,
+                                primary_selection,
+                            );
                         }
                     }
                     continue;
@@ -2072,6 +2189,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             bound_keys: keys.into_bound_keys(),
         },
         left_mouse_button_pressed,
+        middle_click_paste,
         deferred_actions,
     }
 }
@@ -2606,6 +2724,8 @@ mod mouse_report_scope_tests {
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -3485,6 +3605,7 @@ mod finalize_selection_drag_tests {
         // a real (non-empty) selection must set the per-frame commit flag
         // so the content-changed auto-clear cannot wipe it this frame.
         let mut vs = ViewState::new();
+        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
         vs.selection.anchor = Some(LogicalCell {
             col: 0,
             row: RowNumber::new(0),
@@ -3496,7 +3617,13 @@ mod finalize_selection_drag_tests {
         vs.selection.is_selecting = true;
         vs.selection_committed_this_frame = false;
 
-        finalize_selection_drag(&mut vs, &TerminalSnapshot::empty(), None);
+        finalize_selection_drag(
+            &mut vs,
+            &TerminalSnapshot::empty(),
+            None,
+            &input_tx,
+            PrimarySelectionPolicy::DISABLED,
+        );
 
         assert_eq!(
             vs.selection.end,
@@ -3520,6 +3647,7 @@ mod finalize_selection_drag_tests {
         // and must be fully cleared. The commit flag must NOT be set — it
         // exists to protect a kept selection, not a cleared one.
         let mut vs = ViewState::new();
+        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
         vs.selection.anchor = Some(LogicalCell {
             col: 4,
             row: RowNumber::new(1),
@@ -3531,7 +3659,13 @@ mod finalize_selection_drag_tests {
         vs.selection.is_selecting = true;
         vs.selection_committed_this_frame = false;
 
-        finalize_selection_drag(&mut vs, &TerminalSnapshot::empty(), None);
+        finalize_selection_drag(
+            &mut vs,
+            &TerminalSnapshot::empty(),
+            None,
+            &input_tx,
+            PrimarySelectionPolicy::DISABLED,
+        );
 
         assert!(vs.selection.anchor.is_none(), "point selection must clear");
         assert!(vs.selection.end.is_none(), "point selection must clear");
@@ -3548,6 +3682,7 @@ mod finalize_selection_drag_tests {
         // there is nothing to finalize — fully clear rather than leave a
         // dangling anchor.
         let mut vs = ViewState::new();
+        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
         vs.selection.anchor = Some(LogicalCell {
             col: 1,
             row: RowNumber::new(1),
@@ -3556,7 +3691,13 @@ mod finalize_selection_drag_tests {
         vs.selection.is_selecting = true;
         vs.selection_committed_this_frame = false;
 
-        finalize_selection_drag(&mut vs, &TerminalSnapshot::empty(), None);
+        finalize_selection_drag(
+            &mut vs,
+            &TerminalSnapshot::empty(),
+            None,
+            &input_tx,
+            PrimarySelectionPolicy::DISABLED,
+        );
 
         assert!(vs.selection.anchor.is_none());
         assert!(vs.selection.end.is_none());
@@ -3572,6 +3713,7 @@ mod finalize_selection_drag_tests {
         // cause) arriving between the last drag-move and the release. The
         // end value below is preserved verbatim from the tracked state.
         let mut vs = ViewState::new();
+        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
         vs.selection.anchor = Some(LogicalCell {
             col: 2,
             row: RowNumber::new(0),
@@ -3582,7 +3724,13 @@ mod finalize_selection_drag_tests {
         });
         vs.selection.is_selecting = true;
 
-        finalize_selection_drag(&mut vs, &TerminalSnapshot::empty(), None);
+        finalize_selection_drag(
+            &mut vs,
+            &TerminalSnapshot::empty(),
+            None,
+            &input_tx,
+            PrimarySelectionPolicy::DISABLED,
+        );
 
         assert_eq!(
             vs.selection.end,
@@ -3592,6 +3740,185 @@ mod finalize_selection_drag_tests {
             }),
             "end must be preserved verbatim regardless of any snapshot state"
         );
+    }
+}
+
+/// A selection that settles on a pointer release is offered to PRIMARY through
+/// the real input path, from the in-rect release and the release outside the
+/// pane's rect (a drag that ended over a sibling pane).
+#[cfg(test)]
+mod primary_on_release_tests {
+    use super::*;
+    use crate::gui::terminal::primary_selection::PrimarySupport;
+    use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
+    use freminal_common::selection_policy::PrimaryOnSelect;
+
+    const ENABLED: PrimarySelectionPolicy = PrimarySelectionPolicy {
+        on_select: PrimaryOnSelect::Enabled,
+        support: PrimarySupport::Available,
+    };
+
+    fn snapshot() -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = MouseTrack::NoTracking;
+        snap.mouse_encoding = MouseEncoding::Sgr;
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.total_rows = 24;
+        snap
+    }
+
+    /// Cell `(col, row)` at 8x16 px cells, aimed at its centre.
+    fn cell_centre(col: u16, row: u16) -> egui::Pos2 {
+        egui::pos2(
+            f32::from(col).mul_add(8.0, 4.0),
+            f32::from(row).mul_add(16.0, 8.0),
+        )
+    }
+
+    fn button(pressed: bool, pos: egui::Pos2) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    /// Run `events` through the input path as the active pane and return what
+    /// reached the PTY.
+    fn drive(
+        policy: PrimarySelectionPolicy,
+        view_state: &mut ViewState,
+        events: Vec<Event>,
+    ) -> Vec<InputEvent> {
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let mut input_state = InputState::default();
+        input_state.raw.events.extend(events);
+        let binding_map = BindingMap::default();
+        let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
+            input: &input_state,
+            snap: &snapshot(),
+            input_tx: &input_tx,
+            view_state,
+            character_size_x: 8.0,
+            character_size_y: 16.0,
+            pixels_per_point: 1.0,
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            repeat_characters: Decarm::default(),
+            binding_map: &binding_map,
+            pane_focus: PaneFocus::Active,
+            recording_ctx: None,
+            placeholder_rects: &[],
+            key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
+            primary_selection: policy,
+            middle_click: MiddleClickPolicy::DISABLED,
+            carry: InputCarryState {
+                last_reported_mouse_pos: None,
+                scroll_amount: 0.0,
+                bound_keys: Vec::new(),
+            },
+        });
+        input_rx.try_iter().collect()
+    }
+
+    fn extractions(sent: &[InputEvent]) -> usize {
+        sent.iter()
+            .filter(|e| matches!(e, InputEvent::ExtractSelection { .. }))
+            .count()
+    }
+
+    fn drag_to(release: egui::Pos2) -> Vec<Event> {
+        vec![
+            button(true, cell_centre(2, 4)),
+            Event::PointerMoved(cell_centre(9, 8)),
+            button(false, release),
+        ]
+    }
+
+    #[test]
+    fn a_drag_released_inside_the_pane_publishes_once() {
+        let mut vs = ViewState::new();
+        let sent = drive(ENABLED, &mut vs, drag_to(cell_centre(9, 8)));
+
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+        assert!(vs.copy_request.is_in_flight());
+        assert!(vs.selection.has_selection(), "the selection is kept");
+    }
+
+    #[test]
+    fn a_drag_released_outside_the_pane_publishes_once() {
+        let mut vs = ViewState::new();
+        // x = 900 is outside the 800 px wide pane rect.
+        let sent = drive(ENABLED, &mut vs, drag_to(egui::pos2(900.0, 50.0)));
+
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+        assert!(vs.copy_request.is_in_flight());
+    }
+
+    #[test]
+    fn the_config_off_publishes_nothing_on_release() {
+        let policy = PrimarySelectionPolicy {
+            on_select: PrimaryOnSelect::Disabled,
+            support: PrimarySupport::Available,
+        };
+        let mut vs = ViewState::new();
+        let sent = drive(policy, &mut vs, drag_to(cell_centre(9, 8)));
+
+        assert_eq!(extractions(&sent), 0, "{sent:?}");
+        assert!(vs.selection.has_selection(), "the selection itself is kept");
+        assert!(!vs.copy_request.is_in_flight());
+    }
+
+    #[test]
+    fn primary_unavailable_publishes_nothing_on_release() {
+        let policy = PrimarySelectionPolicy {
+            on_select: PrimaryOnSelect::Enabled,
+            support: PrimarySupport::Unavailable,
+        };
+        let mut vs = ViewState::new();
+        let sent = drive(policy, &mut vs, drag_to(egui::pos2(900.0, 50.0)));
+
+        assert_eq!(extractions(&sent), 0, "{sent:?}");
+        assert!(!vs.copy_request.is_in_flight());
+    }
+
+    #[test]
+    fn a_click_without_a_drag_publishes_nothing() {
+        let mut vs = ViewState::new();
+        let sent = drive(
+            ENABLED,
+            &mut vs,
+            vec![
+                button(true, cell_centre(2, 4)),
+                button(false, cell_centre(2, 4)),
+            ],
+        );
+
+        assert_eq!(extractions(&sent), 0, "{sent:?}");
+        assert!(!vs.selection.has_selection());
+        assert!(!vs.copy_request.is_in_flight());
+    }
+
+    #[test]
+    fn a_drag_still_in_progress_publishes_nothing() {
+        let mut vs = ViewState::new();
+        let sent = drive(
+            ENABLED,
+            &mut vs,
+            vec![
+                button(true, cell_centre(2, 4)),
+                Event::PointerMoved(cell_centre(9, 8)),
+            ],
+        );
+
+        assert_eq!(extractions(&sent), 0, "{sent:?}");
+        assert!(vs.selection.is_selecting, "fixture: still dragging");
+        assert!(!vs.copy_request.is_in_flight());
     }
 }
 
@@ -3645,6 +3972,8 @@ mod pointer_moved_frame_path_tests {
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -3715,6 +4044,8 @@ mod pointer_moved_frame_path_tests {
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -3776,6 +4107,8 @@ mod pointer_moved_frame_path_tests {
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -3816,6 +4149,8 @@ mod pointer_moved_frame_path_tests {
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: result.carry,
         });
 
@@ -4024,6 +4359,8 @@ mod alt_text_tests {
             key_identities,
             macos_option_as_alt: rules.policy,
             host_platform: rules.host_platform,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -4808,6 +5145,8 @@ mod mouse_report_raw_path_tests {
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry,
         });
         input_rx
@@ -4995,6 +5334,8 @@ mod logical_row_seam_tests {
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -5307,6 +5648,8 @@ mod super_hold_state_tests {
             key_identities: table,
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -5717,6 +6060,8 @@ mod zoom_wheel_tests {
             key_identities: &table,
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: Some(tracked_mouse()),
                 scroll_amount: 0.0,
@@ -6207,6 +6552,8 @@ mod held_pane_input_tests {
             key_identities: &table,
             macos_option_as_alt: MacosOptionAsAlt::None,
             host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -6813,5 +7160,1063 @@ mod copy_reflow_tag_tests {
         request_output_range_copy(&mut vs, &tx, &TerminalSnapshot::empty(), 0, 1);
 
         assert_eq!(tag_of(&rx), applied);
+    }
+}
+
+/// While an application has mouse reporting on, Shift+left and Shift+middle are
+/// the terminal's: the press, the drag after it and its release select text (or
+/// do nothing, for the middle button) and are never reported.
+#[cfg(test)]
+mod shift_override_input_tests {
+    use super::*;
+    use crate::gui::terminal::primary_selection::PrimarySupport;
+    use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
+    use freminal_common::selection_policy::{MiddleClickPaste, PrimaryOnSelect};
+
+    const MIDDLE_ON: MiddleClickPolicy = MiddleClickPolicy {
+        paste: MiddleClickPaste::Enabled,
+        support: PrimarySupport::Available,
+    };
+
+    const SHIFT: Modifiers = Modifiers {
+        shift: true,
+        ..Modifiers::NONE
+    };
+
+    const PRIMARY_ON: PrimarySelectionPolicy = PrimarySelectionPolicy {
+        on_select: PrimaryOnSelect::Enabled,
+        support: PrimarySupport::Available,
+    };
+
+    fn snapshot(tracking: MouseTrack) -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = tracking;
+        snap.mouse_encoding = MouseEncoding::Sgr;
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.total_rows = 24;
+        snap
+    }
+
+    /// Cell `(col, row)` at 8x16 px cells, aimed at its centre.
+    fn cell_centre(col: u16, row: u16) -> egui::Pos2 {
+        egui::pos2(
+            f32::from(col).mul_add(8.0, 4.0),
+            f32::from(row).mul_add(16.0, 8.0),
+        )
+    }
+
+    fn button(
+        button: PointerButton,
+        pressed: bool,
+        modifiers: Modifiers,
+        pos: egui::Pos2,
+    ) -> Event {
+        Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers,
+        }
+    }
+
+    /// Run `events` through the input path as the active pane, under SGR
+    /// any-event reporting, and return what reached the PTY.
+    fn drive(view_state: &mut ViewState, events: Vec<Event>) -> Vec<InputEvent> {
+        drive_as(view_state, events, PaneFocus::Active).0
+    }
+
+    /// [`drive`] for a pane with `pane_focus`, also returning what the frame
+    /// asked of its caller: whether it saw a left press (click to focus) and
+    /// whether it asked for a middle-click paste.
+    fn drive_as(
+        view_state: &mut ViewState,
+        events: Vec<Event>,
+        pane_focus: PaneFocus,
+    ) -> (Vec<InputEvent>, bool, MiddleClickPasteRequest) {
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let mut input_state = InputState::default();
+        input_state.raw.events.extend(events);
+        let binding_map = BindingMap::default();
+        let result = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
+            input: &input_state,
+            snap: &snapshot(MouseTrack::XtMseAny),
+            input_tx: &input_tx,
+            view_state,
+            character_size_x: 8.0,
+            character_size_y: 16.0,
+            pixels_per_point: 1.0,
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            repeat_characters: Decarm::default(),
+            binding_map: &binding_map,
+            pane_focus,
+            recording_ctx: None,
+            placeholder_rects: &[],
+            key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
+            primary_selection: PRIMARY_ON,
+            middle_click: MIDDLE_ON,
+            carry: InputCarryState {
+                last_reported_mouse_pos: None,
+                scroll_amount: 0.0,
+                bound_keys: Vec::new(),
+            },
+        });
+        (
+            input_rx.try_iter().collect(),
+            result.left_mouse_button_pressed,
+            result.middle_click_paste,
+        )
+    }
+
+    fn reports(sent: &[InputEvent]) -> usize {
+        sent.iter()
+            .filter(|e| matches!(e, InputEvent::Key(_)))
+            .count()
+    }
+
+    fn extractions(sent: &[InputEvent]) -> usize {
+        sent.iter()
+            .filter(|e| matches!(e, InputEvent::ExtractSelection { .. }))
+            .count()
+    }
+
+    #[test]
+    fn shift_left_drag_selects_and_reports_nothing() {
+        let mut vs = ViewState::new();
+        let sent = drive(
+            &mut vs,
+            vec![
+                button(PointerButton::Primary, true, SHIFT, cell_centre(2, 4)),
+                Event::PointerMoved(cell_centre(9, 8)),
+            ],
+        );
+
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert!(vs.selection.is_selecting);
+        assert_eq!(
+            vs.selection.anchor,
+            Some(LogicalCell {
+                col: 2,
+                row: RowNumber::new(4)
+            })
+        );
+        assert_eq!(
+            vs.selection.end,
+            Some(LogicalCell {
+                col: 9,
+                row: RowNumber::new(8)
+            }),
+            "the drag extends the selection"
+        );
+        assert!(vs.override_presses.contains(PointerButton::Primary));
+    }
+
+    #[test]
+    fn shift_left_press_drag_and_release_settles_the_selection_unreported() {
+        let mut vs = ViewState::new();
+        let sent = drive(
+            &mut vs,
+            vec![
+                button(PointerButton::Primary, true, SHIFT, cell_centre(2, 4)),
+                Event::PointerMoved(cell_centre(9, 8)),
+                button(PointerButton::Primary, false, SHIFT, cell_centre(9, 8)),
+            ],
+        );
+
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert!(!vs.selection.is_selecting);
+        assert!(vs.selection.has_selection());
+        assert!(!vs.override_presses.is_active());
+        assert_eq!(
+            extractions(&sent),
+            1,
+            "the selection settles through the same path, so PRIMARY is offered"
+        );
+    }
+
+    #[test]
+    fn without_shift_the_press_is_reported_as_before() {
+        let mut vs = ViewState::new();
+        let sent = drive(
+            &mut vs,
+            vec![
+                button(
+                    PointerButton::Primary,
+                    true,
+                    Modifiers::NONE,
+                    cell_centre(2, 4),
+                ),
+                button(
+                    PointerButton::Primary,
+                    false,
+                    Modifiers::NONE,
+                    cell_centre(2, 4),
+                ),
+            ],
+        );
+
+        assert_eq!(reports(&sent), 2, "press and release are both reported");
+        assert!(!vs.selection.is_selecting);
+        assert!(!vs.selection.has_selection());
+        assert!(!vs.override_presses.is_active());
+    }
+
+    #[test]
+    fn a_release_without_shift_after_a_shift_press_ends_the_selection_unreported() {
+        let mut vs = ViewState::new();
+        let sent = drive(
+            &mut vs,
+            vec![
+                button(PointerButton::Primary, true, SHIFT, cell_centre(2, 4)),
+                Event::PointerMoved(cell_centre(9, 8)),
+                button(
+                    PointerButton::Primary,
+                    false,
+                    Modifiers::NONE,
+                    cell_centre(9, 8),
+                ),
+            ],
+        );
+
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert!(!vs.selection.is_selecting, "the release ended the drag");
+        assert!(vs.selection.has_selection());
+        assert!(!vs.override_presses.is_active());
+    }
+
+    #[test]
+    fn a_release_outside_the_pane_ends_the_override() {
+        let mut vs = ViewState::new();
+        let sent = drive(
+            &mut vs,
+            vec![
+                button(PointerButton::Primary, true, SHIFT, cell_centre(2, 4)),
+                Event::PointerMoved(cell_centre(9, 8)),
+                button(
+                    PointerButton::Primary,
+                    false,
+                    Modifiers::NONE,
+                    egui::pos2(900.0, 100.0),
+                ),
+            ],
+        );
+
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert!(!vs.selection.is_selecting);
+        assert!(vs.selection.has_selection());
+        assert!(!vs.override_presses.is_active());
+    }
+
+    #[test]
+    fn an_outside_release_with_no_selection_in_progress_still_clears_the_record() {
+        // The press cleared an existing selection, so nothing is selecting when
+        // the release lands outside the pane.
+        let mut vs = ViewState::new();
+        vs.selection.anchor = Some(LogicalCell {
+            col: 0,
+            row: RowNumber::new(0),
+        });
+        vs.selection.end = Some(LogicalCell {
+            col: 3,
+            row: RowNumber::new(0),
+        });
+        let sent = drive(
+            &mut vs,
+            vec![
+                button(PointerButton::Primary, true, SHIFT, cell_centre(2, 4)),
+                button(
+                    PointerButton::Primary,
+                    false,
+                    Modifiers::NONE,
+                    egui::pos2(900.0, 100.0),
+                ),
+            ],
+        );
+
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert!(!vs.override_presses.is_active());
+    }
+
+    #[test]
+    fn a_shift_press_with_a_selection_clears_it_and_its_release_is_not_reported() {
+        let mut vs = ViewState::new();
+        vs.selection.anchor = Some(LogicalCell {
+            col: 0,
+            row: RowNumber::new(0),
+        });
+        vs.selection.end = Some(LogicalCell {
+            col: 3,
+            row: RowNumber::new(0),
+        });
+        let sent = drive(
+            &mut vs,
+            vec![
+                button(PointerButton::Primary, true, SHIFT, cell_centre(2, 4)),
+                button(
+                    PointerButton::Primary,
+                    false,
+                    Modifiers::NONE,
+                    cell_centre(2, 4),
+                ),
+            ],
+        );
+
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert!(!vs.selection.has_selection(), "the first click clears");
+        assert!(!vs.override_presses.is_active());
+    }
+
+    #[test]
+    fn shift_middle_press_and_release_are_not_reported() {
+        let mut vs = ViewState::new();
+        let sent = drive(
+            &mut vs,
+            vec![button(
+                PointerButton::Middle,
+                true,
+                SHIFT,
+                cell_centre(2, 4),
+            )],
+        );
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert!(vs.override_presses.contains(PointerButton::Middle));
+        assert!(!vs.selection.is_selecting, "a middle press never selects");
+
+        let sent = drive(
+            &mut vs,
+            vec![button(
+                PointerButton::Middle,
+                false,
+                Modifiers::NONE,
+                cell_centre(2, 4),
+            )],
+        );
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert!(!vs.override_presses.is_active());
+    }
+
+    #[test]
+    fn a_middle_press_without_shift_is_reported() {
+        let mut vs = ViewState::new();
+        let sent = drive(
+            &mut vs,
+            vec![button(
+                PointerButton::Middle,
+                true,
+                Modifiers::NONE,
+                cell_centre(2, 4),
+            )],
+        );
+        assert_eq!(reports(&sent), 1, "{sent:?}");
+        assert!(!vs.override_presses.is_active());
+    }
+
+    #[test]
+    fn shift_right_press_is_the_unchanged_context_menu_escape() {
+        let mut vs = ViewState::new();
+        let sent = drive(
+            &mut vs,
+            vec![button(
+                PointerButton::Secondary,
+                true,
+                SHIFT,
+                cell_centre(10, 7),
+            )],
+        );
+
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert!(vs.context_menu_cell.is_some());
+        assert!(
+            !vs.override_presses.is_active(),
+            "the right button is not recorded as an override press"
+        );
+    }
+
+    #[test]
+    fn overlapping_shift_presses_each_pair_with_their_own_release() {
+        let mut vs = ViewState::new();
+        let sent = drive(
+            &mut vs,
+            vec![
+                button(PointerButton::Primary, true, SHIFT, cell_centre(2, 4)),
+                button(PointerButton::Middle, true, SHIFT, cell_centre(2, 4)),
+                button(
+                    PointerButton::Middle,
+                    false,
+                    Modifiers::NONE,
+                    cell_centre(2, 4),
+                ),
+                button(
+                    PointerButton::Primary,
+                    false,
+                    Modifiers::NONE,
+                    cell_centre(2, 4),
+                ),
+            ],
+        );
+
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert!(!vs.override_presses.is_active());
+    }
+
+    #[test]
+    fn a_stale_record_does_not_swallow_the_next_plain_click() {
+        // A Shift+left press whose release never arrived leaves a record. The
+        // next plain left press drops it, so that click is reported whole.
+        let mut vs = ViewState::new();
+        vs.override_presses.record(PointerButton::Primary);
+        let sent = drive(
+            &mut vs,
+            vec![
+                button(
+                    PointerButton::Primary,
+                    true,
+                    Modifiers::NONE,
+                    cell_centre(2, 4),
+                ),
+                button(
+                    PointerButton::Primary,
+                    false,
+                    Modifiers::NONE,
+                    cell_centre(2, 4),
+                ),
+            ],
+        );
+
+        assert_eq!(reports(&sent), 2, "{sent:?}");
+        assert!(!vs.override_presses.is_active());
+    }
+
+    #[test]
+    fn an_inactive_shift_middle_press_and_release_in_one_frame_leave_nothing_recorded() {
+        let mut vs = ViewState::new();
+        let (sent, _, paste) = drive_as(
+            &mut vs,
+            vec![
+                button(PointerButton::Middle, true, SHIFT, cell_centre(2, 4)),
+                button(
+                    PointerButton::Middle,
+                    false,
+                    Modifiers::NONE,
+                    cell_centre(2, 4),
+                ),
+            ],
+            PaneFocus::Inactive,
+        );
+
+        assert_eq!(paste, MiddleClickPasteRequest::Requested);
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert!(!vs.override_presses.is_active());
+    }
+
+    #[test]
+    fn an_inactive_release_in_a_later_frame_ends_the_recorded_press() {
+        let mut vs = ViewState::new();
+        let _ = drive_as(
+            &mut vs,
+            vec![button(
+                PointerButton::Middle,
+                true,
+                SHIFT,
+                cell_centre(2, 4),
+            )],
+            PaneFocus::Inactive,
+        );
+        assert!(vs.override_presses.contains(PointerButton::Middle));
+
+        // The release lands outside the pane's rect, still inactive.
+        let _ = drive_as(
+            &mut vs,
+            vec![button(
+                PointerButton::Middle,
+                false,
+                Modifiers::NONE,
+                egui::pos2(900.0, 100.0),
+            )],
+            PaneFocus::Inactive,
+        );
+        assert!(!vs.override_presses.is_active());
+    }
+
+    #[test]
+    fn a_shift_left_focus_click_on_an_inactive_pane_does_not_report_its_release() {
+        let mut vs = ViewState::new();
+        let (sent, left_pressed, _) = drive_as(
+            &mut vs,
+            vec![button(
+                PointerButton::Primary,
+                true,
+                SHIFT,
+                cell_centre(2, 4),
+            )],
+            PaneFocus::Inactive,
+        );
+        assert!(left_pressed, "the click still focuses the pane");
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert!(vs.override_presses.contains(PointerButton::Primary));
+
+        // The pane is active by the time the release arrives.
+        let (sent, _, _) = drive_as(
+            &mut vs,
+            vec![button(
+                PointerButton::Primary,
+                false,
+                Modifiers::NONE,
+                cell_centre(2, 4),
+            )],
+            PaneFocus::Active,
+        );
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert!(!vs.override_presses.is_active());
+    }
+
+    #[test]
+    fn a_plain_left_focus_click_is_never_reported_nor_its_drag_and_release() {
+        let mut vs = ViewState::new();
+        let (sent, left_pressed, _) = drive_as(
+            &mut vs,
+            vec![button(
+                PointerButton::Primary,
+                true,
+                Modifiers::NONE,
+                cell_centre(2, 4),
+            )],
+            PaneFocus::Inactive,
+        );
+        assert!(left_pressed);
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert!(
+            vs.override_presses.contains(PointerButton::Primary),
+            "the focus click is held for the terminal, so the drag stays unreported"
+        );
+        assert!(
+            !vs.selection.is_selecting,
+            "a focus click does not start a selection"
+        );
+
+        // The pane is active for the drag and the release.
+        let (sent, _, _) = drive_as(
+            &mut vs,
+            vec![
+                Event::PointerMoved(cell_centre(9, 8)),
+                button(
+                    PointerButton::Primary,
+                    false,
+                    Modifiers::NONE,
+                    cell_centre(9, 8),
+                ),
+            ],
+            PaneFocus::Active,
+        );
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert!(!vs.override_presses.is_active());
+
+        // The next ordinary click is reported whole.
+        let (sent, _, _) = drive_as(
+            &mut vs,
+            vec![
+                button(
+                    PointerButton::Primary,
+                    true,
+                    Modifiers::NONE,
+                    cell_centre(2, 4),
+                ),
+                button(
+                    PointerButton::Primary,
+                    false,
+                    Modifiers::NONE,
+                    cell_centre(2, 4),
+                ),
+            ],
+            PaneFocus::Active,
+        );
+        assert_eq!(reports(&sent), 2, "{sent:?}");
+    }
+
+    #[test]
+    fn window_focus_loss_forgets_the_presses_the_override_holds() {
+        let mut vs = ViewState::new();
+        vs.override_presses.record(PointerButton::Primary);
+        vs.override_presses.record(PointerButton::Middle);
+
+        let _ = drive(&mut vs, vec![Event::WindowFocused(false)]);
+
+        assert!(!vs.override_presses.is_active());
+    }
+
+    #[test]
+    fn gaining_focus_keeps_the_presses_the_override_holds() {
+        let mut vs = ViewState::new();
+        vs.override_presses.record(PointerButton::Primary);
+
+        let _ = drive(&mut vs, vec![Event::WindowFocused(true)]);
+
+        assert!(vs.override_presses.contains(PointerButton::Primary));
+    }
+
+    #[test]
+    fn another_buttons_override_press_does_not_stop_a_selection_drag_being_reported_on() {
+        // Shift+middle is down; a selection drag that is not the override's is
+        // in progress (reporting came on mid-drag). Its motion is the
+        // application's to be told about, not the override's to extend.
+        let mut vs = ViewState::new();
+        let cell = LogicalCell {
+            col: 2,
+            row: RowNumber::new(4),
+        };
+        vs.selection.anchor = Some(cell);
+        vs.selection.end = Some(cell);
+        vs.selection.is_selecting = true;
+        vs.override_presses.record(PointerButton::Middle);
+
+        let _ = drive(&mut vs, vec![Event::PointerMoved(cell_centre(9, 8))]);
+
+        assert_eq!(
+            vs.selection.end,
+            Some(cell),
+            "the motion is left to the reporting path"
+        );
+    }
+
+    #[test]
+    fn a_shift_left_drag_still_extends_while_a_middle_override_press_is_down() {
+        let mut vs = ViewState::new();
+        let sent = drive(
+            &mut vs,
+            vec![
+                button(PointerButton::Middle, true, SHIFT, cell_centre(1, 1)),
+                button(PointerButton::Primary, true, SHIFT, cell_centre(2, 4)),
+                Event::PointerMoved(cell_centre(9, 8)),
+            ],
+        );
+
+        assert_eq!(reports(&sent), 0, "{sent:?}");
+        assert_eq!(
+            vs.selection.end,
+            Some(LogicalCell {
+                col: 9,
+                row: RowNumber::new(8)
+            })
+        );
+    }
+
+    #[test]
+    fn a_plain_left_drag_is_reported_while_a_middle_override_press_is_down() {
+        let mut vs = ViewState::new();
+        let sent = drive(
+            &mut vs,
+            vec![
+                button(PointerButton::Middle, true, SHIFT, cell_centre(1, 1)),
+                button(
+                    PointerButton::Primary,
+                    true,
+                    Modifiers::NONE,
+                    cell_centre(2, 4),
+                ),
+                Event::PointerMoved(cell_centre(9, 8)),
+            ],
+        );
+
+        assert_eq!(reports(&sent), 1, "only the plain left press: {sent:?}");
+        assert!(
+            !vs.selection.is_selecting,
+            "the left press is the application's"
+        );
+    }
+}
+
+/// A middle press the terminal keeps asks for the PRIMARY selection to be
+/// pasted into its pane, active or not; one that is reported to the
+/// application, or made with the feature off or PRIMARY unsupported, does not.
+#[cfg(test)]
+mod middle_click_paste_input_tests {
+    use super::*;
+    use crate::gui::terminal::primary_selection::PrimarySupport;
+    use freminal_common::buffer_states::modes::mouse::MouseEncoding;
+    use freminal_common::selection_policy::MiddleClickPaste;
+
+    const SHIFT: Modifiers = Modifiers {
+        shift: true,
+        ..Modifiers::NONE
+    };
+
+    const ENABLED: MiddleClickPolicy = MiddleClickPolicy {
+        paste: MiddleClickPaste::Enabled,
+        support: PrimarySupport::Available,
+    };
+
+    const REPORTING: [MouseTrack; 4] = [
+        MouseTrack::XtMsex10,
+        MouseTrack::XtMseX11,
+        MouseTrack::XtMseBtn,
+        MouseTrack::XtMseAny,
+    ];
+
+    // ── through the input path ───────────────────────────────────────────
+
+    fn snapshot(tracking: MouseTrack) -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = tracking;
+        snap.mouse_encoding = MouseEncoding::Sgr;
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.total_rows = 24;
+        snap
+    }
+
+    /// Cell `(col, row)` at 8x16 px cells, aimed at its centre.
+    fn cell_centre(col: u16, row: u16) -> egui::Pos2 {
+        egui::pos2(
+            f32::from(col).mul_add(8.0, 4.0),
+            f32::from(row).mul_add(16.0, 8.0),
+        )
+    }
+
+    fn button(
+        button: PointerButton,
+        pressed: bool,
+        modifiers: Modifiers,
+        pos: egui::Pos2,
+    ) -> Event {
+        Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers,
+        }
+    }
+
+    fn middle_press(modifiers: Modifiers) -> Event {
+        button(PointerButton::Middle, true, modifiers, cell_centre(2, 4))
+    }
+
+    /// What one frame of input did.
+    struct Frame {
+        request: MiddleClickPasteRequest,
+        left_pressed: bool,
+        sent: Vec<InputEvent>,
+    }
+
+    impl Frame {
+        fn reports(&self) -> usize {
+            self.sent
+                .iter()
+                .filter(|e| matches!(e, InputEvent::Key(_)))
+                .count()
+        }
+    }
+
+    /// Run `events` through the input path for a pane in `focus` and `life`
+    /// under `tracking`, with `policy`, and return what it did.
+    fn drive(
+        view_state: &mut ViewState,
+        focus: PaneFocus,
+        life: &mut PaneLife,
+        tracking: MouseTrack,
+        policy: MiddleClickPolicy,
+        events: Vec<Event>,
+    ) -> Frame {
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let mut input_state = InputState::default();
+        input_state.raw.events.extend(events);
+        let binding_map = BindingMap::default();
+        let result = write_input_to_terminal(WriteInputParams {
+            pane_life: life,
+            input: &input_state,
+            snap: &snapshot(tracking),
+            input_tx: &input_tx,
+            view_state,
+            character_size_x: 8.0,
+            character_size_y: 16.0,
+            pixels_per_point: 1.0,
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            repeat_characters: Decarm::default(),
+            binding_map: &binding_map,
+            pane_focus: focus,
+            recording_ctx: None,
+            placeholder_rects: &[],
+            key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: policy,
+            carry: InputCarryState {
+                last_reported_mouse_pos: None,
+                scroll_amount: 0.0,
+                bound_keys: Vec::new(),
+            },
+        });
+        Frame {
+            request: result.middle_click_paste,
+            left_pressed: result.left_mouse_button_pressed,
+            sent: input_rx.try_iter().collect(),
+        }
+    }
+
+    fn active(tracking: MouseTrack, policy: MiddleClickPolicy, events: Vec<Event>) -> Frame {
+        drive(
+            &mut ViewState::new(),
+            PaneFocus::Active,
+            &mut PaneLife::Running,
+            tracking,
+            policy,
+            events,
+        )
+    }
+
+    fn inactive(tracking: MouseTrack, policy: MiddleClickPolicy, events: Vec<Event>) -> Frame {
+        drive(
+            &mut ViewState::new(),
+            PaneFocus::Inactive,
+            &mut PaneLife::Running,
+            tracking,
+            policy,
+            events,
+        )
+    }
+
+    #[test]
+    fn a_middle_press_with_reporting_off_asks_for_a_paste_and_sends_nothing() {
+        let frame = active(
+            MouseTrack::NoTracking,
+            ENABLED,
+            vec![middle_press(Modifiers::NONE)],
+        );
+
+        assert_eq!(frame.request, MiddleClickPasteRequest::Requested);
+        assert!(frame.sent.is_empty(), "{:?}", frame.sent);
+        assert!(!frame.left_pressed);
+    }
+
+    #[test]
+    fn a_middle_press_with_reporting_on_goes_to_the_application_not_to_a_paste() {
+        for tracking in REPORTING {
+            let frame = active(
+                tracking.clone(),
+                ENABLED,
+                vec![middle_press(Modifiers::NONE)],
+            );
+
+            assert_eq!(
+                frame.request,
+                MiddleClickPasteRequest::NotRequested,
+                "{tracking:?}"
+            );
+            assert_eq!(frame.reports(), 1, "{tracking:?}: the press is reported");
+        }
+    }
+
+    #[test]
+    fn shift_takes_a_middle_press_from_the_application_and_pastes() {
+        for tracking in REPORTING {
+            let mut vs = ViewState::new();
+            let frame = drive(
+                &mut vs,
+                PaneFocus::Active,
+                &mut PaneLife::Running,
+                tracking.clone(),
+                ENABLED,
+                vec![middle_press(SHIFT)],
+            );
+
+            assert_eq!(
+                frame.request,
+                MiddleClickPasteRequest::Requested,
+                "{tracking:?}"
+            );
+            assert_eq!(frame.reports(), 0, "{tracking:?}: nothing is reported");
+            assert!(vs.override_presses.contains(PointerButton::Middle));
+        }
+    }
+
+    #[test]
+    fn the_config_off_or_primary_unavailable_asks_for_nothing() {
+        for policy in [
+            MiddleClickPolicy {
+                paste: MiddleClickPaste::Disabled,
+                support: PrimarySupport::Available,
+            },
+            MiddleClickPolicy {
+                paste: MiddleClickPaste::Enabled,
+                support: PrimarySupport::Unavailable,
+            },
+        ] {
+            let frame = active(
+                MouseTrack::NoTracking,
+                policy,
+                vec![middle_press(Modifiers::NONE)],
+            );
+            assert_eq!(frame.request, MiddleClickPasteRequest::NotRequested);
+        }
+    }
+
+    #[test]
+    fn only_a_middle_press_inside_the_pane_asks_for_a_paste() {
+        let outside = egui::pos2(900.0, 100.0);
+        let events = [
+            button(PointerButton::Middle, true, Modifiers::NONE, outside),
+            button(
+                PointerButton::Middle,
+                false,
+                Modifiers::NONE,
+                cell_centre(2, 4),
+            ),
+            button(
+                PointerButton::Primary,
+                true,
+                Modifiers::NONE,
+                cell_centre(2, 4),
+            ),
+            button(
+                PointerButton::Secondary,
+                true,
+                Modifiers::NONE,
+                cell_centre(2, 4),
+            ),
+        ];
+        for event in events {
+            let frame = active(MouseTrack::NoTracking, ENABLED, vec![event.clone()]);
+            assert_eq!(
+                frame.request,
+                MiddleClickPasteRequest::NotRequested,
+                "{event:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pane_scrolled_back_into_history_pastes_even_with_reporting_on() {
+        // Reporting is suppressed while scrolled back, so the press is not the
+        // application's.
+        let mut vs = ViewState::new();
+        vs.scroll_offset = 3;
+        let frame = drive(
+            &mut vs,
+            PaneFocus::Active,
+            &mut PaneLife::Running,
+            MouseTrack::XtMseAny,
+            ENABLED,
+            vec![middle_press(Modifiers::NONE)],
+        );
+
+        assert_eq!(frame.request, MiddleClickPasteRequest::Requested);
+        assert_eq!(frame.reports(), 0);
+    }
+
+    #[test]
+    fn a_held_pane_pastes_even_with_reporting_left_on() {
+        // The program has ended: nothing listens for reports, so the press is
+        // the terminal's. The paste then meets the held-pane gate.
+        let frame = drive(
+            &mut ViewState::new(),
+            PaneFocus::Active,
+            &mut PaneLife::Held,
+            MouseTrack::XtMseAny,
+            ENABLED,
+            vec![middle_press(Modifiers::NONE)],
+        );
+
+        assert_eq!(frame.request, MiddleClickPasteRequest::Requested);
+        assert_eq!(frame.reports(), 0);
+    }
+
+    // ── an inactive pane ─────────────────────────────────────────────────
+
+    #[test]
+    fn a_middle_press_on_an_inactive_pane_with_reporting_off_asks_for_a_paste() {
+        let frame = inactive(
+            MouseTrack::NoTracking,
+            ENABLED,
+            vec![middle_press(Modifiers::NONE)],
+        );
+
+        assert_eq!(frame.request, MiddleClickPasteRequest::Requested);
+        assert!(!frame.left_pressed, "a middle press is not a left click");
+        assert!(frame.sent.is_empty(), "an inactive pane is sent nothing");
+    }
+
+    #[test]
+    fn a_shift_middle_press_on_an_inactive_pane_with_reporting_on_asks_for_a_paste() {
+        for tracking in REPORTING {
+            let mut vs = ViewState::new();
+            let frame = drive(
+                &mut vs,
+                PaneFocus::Inactive,
+                &mut PaneLife::Running,
+                tracking.clone(),
+                ENABLED,
+                vec![middle_press(SHIFT)],
+            );
+
+            assert_eq!(
+                frame.request,
+                MiddleClickPasteRequest::Requested,
+                "{tracking:?}"
+            );
+            assert!(frame.sent.is_empty(), "{tracking:?}");
+            assert!(
+                vs.override_presses.contains(PointerButton::Middle),
+                "{tracking:?}: the release that follows, once the pane is active, is not reported"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plain_middle_press_on_an_inactive_pane_with_reporting_on_does_nothing() {
+        // The press is the application's, and an inactive pane never reports:
+        // it is neither a paste nor a focus click.
+        for tracking in REPORTING {
+            let mut vs = ViewState::new();
+            let frame = drive(
+                &mut vs,
+                PaneFocus::Inactive,
+                &mut PaneLife::Running,
+                tracking.clone(),
+                ENABLED,
+                vec![middle_press(Modifiers::NONE)],
+            );
+
+            assert_eq!(
+                frame.request,
+                MiddleClickPasteRequest::NotRequested,
+                "{tracking:?}"
+            );
+            assert!(!frame.left_pressed, "{tracking:?}");
+            assert!(frame.sent.is_empty(), "{tracking:?}");
+            assert!(!vs.override_presses.is_active(), "{tracking:?}");
+        }
+    }
+
+    #[test]
+    fn an_inactive_pane_ignores_a_middle_press_with_the_feature_off() {
+        let frame = inactive(
+            MouseTrack::NoTracking,
+            MiddleClickPolicy::DISABLED,
+            vec![middle_press(Modifiers::NONE)],
+        );
+
+        assert_eq!(frame.request, MiddleClickPasteRequest::NotRequested);
+    }
+
+    #[test]
+    fn an_inactive_pane_still_reports_a_left_press_for_click_to_focus() {
+        let frame = inactive(
+            MouseTrack::NoTracking,
+            ENABLED,
+            vec![button(
+                PointerButton::Primary,
+                true,
+                Modifiers::NONE,
+                cell_centre(2, 4),
+            )],
+        );
+
+        assert!(frame.left_pressed);
+        assert_eq!(frame.request, MiddleClickPasteRequest::NotRequested);
     }
 }

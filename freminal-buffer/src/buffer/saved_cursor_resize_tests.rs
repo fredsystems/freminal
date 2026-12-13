@@ -13,7 +13,10 @@
 
 use freminal_common::buffer_states::{modes::declrmm::Declrmm, tchar::TChar};
 
-use crate::{buffer::Buffer, row::LineWidth};
+use crate::{
+    buffer::{Buffer, cursor::SavedWrapState},
+    row::LineWidth,
+};
 
 fn text(s: &str) -> Vec<TChar> {
     s.chars().map(|c| TChar::Ascii(c as u8)).collect()
@@ -244,20 +247,79 @@ fn pending_wrap_on_the_alternate_screen_becomes_the_next_column_when_widened() {
 }
 
 #[test]
-fn cell_below_every_stored_row_keeps_its_screen_position_through_a_reflow() {
-    let mut buf = Buffer::new(20, 5);
-    buf.set_cursor_pos(Some(0), Some(4));
+fn a_cell_on_a_row_the_shrink_dropped_keeps_a_slot_inside_the_new_height_through_a_reflow() {
+    let mut buf = Buffer::new(20, 6);
+    buf.set_cursor_pos(Some(0), Some(5));
     buf.save_cursor();
-    // The grow reclaims the blank rows under the cursor, including the saved
-    // one, so the next resize finds the saved cell below every stored row.
-    buf.set_cursor_pos(Some(0), Some(2));
-    let _ = buf.set_size(20, 8, 0);
-    assert!(buf.rows().len() < 5, "setup: the padding was reclaimed");
+    // The shrink needs a row gone and drops the last blank one, the saved
+    // cell's. The slot would be row 5 of a five-row screen: it is clamped to
+    // the last row instead.
+    buf.set_cursor_pos(Some(0), Some(0));
+    let _ = buf.set_size(20, 5, 0);
+    assert_eq!(buf.rows().len(), 5, "setup: the last row was dropped");
+    let slot = buf
+        .saved_cursor
+        .as_ref()
+        .expect("a saved cursor")
+        .cursor
+        .pos;
+    assert_eq!(slot.y, 4, "inside the five-row screen");
 
     let _ = buf.set_size(10, 8, 0);
     buf.restore_cursor();
 
     assert_eq!(buf.cursor_screen_pos().y, 4);
+}
+
+#[test]
+fn pending_wrap_on_a_dropped_row_across_a_widening_resize_becomes_the_next_column() {
+    let mut buf = Buffer::new(10, 6);
+    // Ten default spaces leave the row blank by content, so a shrink can drop
+    // it, and leave the cursor in pending wrap at the last column.
+    buf.set_cursor_pos(Some(0), Some(5));
+    buf.insert_text(&text("          "));
+    assert_eq!(buf.cursor().pos.x, 10, "setup: pending wrap");
+    buf.save_cursor();
+    buf.set_cursor_pos(Some(0), Some(0));
+
+    // The height shrink drops the saved cell's blank row while the width grows.
+    let _ = buf.set_size(20, 5, 0);
+    assert_eq!(
+        buf.rows().len(),
+        5,
+        "setup: the saved cell's row was dropped"
+    );
+
+    let slot = buf.saved_cursor.as_ref().expect("a saved cursor");
+    assert_eq!(slot.cursor.pos.y, 4, "clamped into the new height");
+    assert_eq!(
+        (slot.cursor.pos.x, slot.wrap),
+        (10, SavedWrapState::Settled),
+        "no longer at the edge, so it is the next column rather than a wrap"
+    );
+    buf.restore_cursor();
+    assert_eq!(buf.cursor().pos.x, 10);
+}
+
+#[test]
+fn pending_wrap_on_a_dropped_row_survives_when_the_width_is_unchanged() {
+    let mut buf = Buffer::new(10, 6);
+    buf.set_cursor_pos(Some(0), Some(5));
+    buf.insert_text(&text("          "));
+    buf.save_cursor();
+    buf.set_cursor_pos(Some(0), Some(0));
+
+    let _ = buf.set_size(10, 5, 0);
+    assert_eq!(
+        buf.rows().len(),
+        5,
+        "setup: the saved cell's row was dropped"
+    );
+
+    let slot = buf.saved_cursor.as_ref().expect("a saved cursor");
+    assert_eq!(slot.wrap, SavedWrapState::Pending, "still at the edge");
+    buf.restore_cursor();
+    assert_eq!(buf.cursor().pos.x, 10, "still pending wrap");
 }
 
 #[test]

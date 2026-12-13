@@ -8,10 +8,12 @@ use freminal_common::buffer_states::modes::s8c1t::S8c1t;
 use freminal_terminal_emulator::{input::Introducer, io::InputEvent};
 use tracing::{debug, error, trace, warn};
 
-use super::panes::copy_request::SelectionAfterCopy;
+use super::panes::copy_request::{CopyDestination, SelectionAfterCopy};
+use super::panes::reflow_anchors::follow_reflow;
 use super::panes::{Pane, PaneId, PaneInputGate, PaneLife};
 use super::tabs::{Tab, TabManager};
-use super::view_state::{PasteGuardMode, PasteRequest};
+use super::terminal::primary_selection::publish_settled_selection;
+use super::view_state::PasteGuardMode;
 use super::window::PerWindowState;
 
 /// What [`focus_pane_in_tabs`] did.
@@ -101,13 +103,22 @@ impl PerWindowState {
     /// Select the visible window of the active pane.
     ///
     /// The one definition of Select All, shared by the menu entry and the
-    /// `SelectAll` key binding.
+    /// `SelectAll` key binding. The selection settles at once, so it is also
+    /// offered to the PRIMARY selection when that is enabled.
+    ///
+    /// The pane's row anchors first follow every reflow the newest snapshot
+    /// carries. The selection is made in that snapshot's row numbers, so a
+    /// reflow the view had not applied yet would otherwise be translated onto
+    /// the new selection by the next frame.
     pub(super) fn select_all_in_active_pane(&mut self) -> SelectAllOutcome {
+        let primary_selection = self.terminal_widget.primary_selection_policy();
         let Some(pane) = self.tabs.active_tab_mut().active_pane_mut() else {
             return SelectAllOutcome::NoActivePane;
         };
         let snap = pane.arc_swap.load();
+        follow_reflow(&mut pane.view_state, &snap, &pane.input_tx);
         pane.view_state.selection.select_all(&snap);
+        publish_settled_selection(primary_selection, &mut pane.view_state, &pane.input_tx);
         SelectAllOutcome::Selected
     }
 
@@ -221,16 +232,29 @@ impl PerWindowState {
         self.follow_up.request();
     }
 
-    /// Take the paste the windowing layer injected for the active pane, if
-    /// any. A taken paste opens the confirm dialog or reaches the PTY after
-    /// the dialog was drawn, so it requests a follow-up frame; no paste
-    /// requests nothing.
+    /// Take the oldest queued paste of the active pane, if any.
+    ///
+    /// Only the active pane's queue is read: a pane that is not active keeps
+    /// its pastes until the user returns to it. Nothing is taken while the
+    /// paste confirm dialog is open: the paste being confirmed owns the dialog,
+    /// and a queued one waits behind it (in order, whatever its guard mode)
+    /// instead of being dropped. A caller drains by calling this until it
+    /// returns `None`; handling a flagged paste opens the dialog, which ends the
+    /// drain until the user resolves it, and the frame that resolves it runs the
+    /// drain again after the dialog was shown.
+    ///
+    /// A taken paste opens the confirm dialog or reaches the PTY after the
+    /// dialog was drawn, so it requests a follow-up frame; no paste requests
+    /// nothing, so a dialog left open does not repaint on its own.
     pub(super) fn take_pending_paste(&mut self) -> Option<super::view_state::PendingPaste> {
+        if self.paste_dialog.is_open() {
+            return None;
+        }
         let pending = self
             .tabs
             .active_tab_mut()
             .active_pane_mut()
-            .and_then(|pane| pane.view_state.pending_paste.take());
+            .and_then(|pane| pane.view_state.pending_pastes.pop_front());
         if pending.is_some() {
             self.follow_up.request();
         }
@@ -506,6 +530,7 @@ impl super::FreminalGui {
                     // (background tab, hidden by a zoom), and a selection made
                     // meanwhile must not be mistaken for the one copied.
                     pane.view_state.copy_request.begin(
+                        CopyDestination::Clipboard,
                         SelectionAfterCopy::ClearIfUnchanged(pane.view_state.selection.clone()),
                         std::time::Instant::now(),
                     );
@@ -575,8 +600,8 @@ impl super::FreminalGui {
             return;
         }
         if let Some(mode) = paste_mode_requested_by(action) {
-            // The paste itself lands in a later frame, injected by the
-            // windowing layer, which schedules that frame.
+            // The paste itself lands when the clipboard read finishes, which
+            // schedules the frame that runs it.
             Self::request_paste(win, window_id, handle, mode);
             return;
         }
@@ -616,8 +641,6 @@ impl super::FreminalGui {
                     let families = win.terminal_widget.monospace_families();
                     self.settings_modal
                         .open(&self.config, families, win.os_dark_mode);
-                    self.settings_modal
-                        .set_base_font_defs(win.terminal_widget.base_font_defs().clone());
                     self.settings_owner = Some(window_id);
                     self.pending_settings_window = true;
                 }
@@ -1000,23 +1023,29 @@ impl super::FreminalGui {
         win.follow_up.request();
     }
 
-    /// Ask the windowing layer for a paste into `window_id`, remembering how
-    /// strictly the guard treats it.
+    /// Ask the windowing layer to read the clipboard for a paste into
+    /// `window_id`'s active pane, remembering how strictly the guard treats it.
     ///
-    /// The windowing layer reads the clipboard (through whichever window has a
-    /// working one, which a Wayland child window does not) and injects one
-    /// `Event::Paste` into the window's next frame; `update()` then applies
-    /// [`PerWindowState::paste_request`] to the paste it drains in that frame to
-    /// decide whether the guard runs. The request expires with that frame. A
-    /// second request before the first resolves replaces its mode.
+    /// The read can finish frames later (another Wayland client has to send the
+    /// text), so the guard mode and the pane are kept with the read's token in
+    /// [`PerWindowState::clipboard_reads`] rather than against a frame. When the
+    /// read finishes, [`complete_clipboard_read`] stashes the text for that pane
+    /// with that mode and `update()` drains it. Each request is its own
+    /// record: a second request before the first finishes does not change the
+    /// first's mode, and a read that never finishes leaves nothing behind to
+    /// change the guard of a later paste.
+    ///
+    /// [`complete_clipboard_read`]: super::clipboard_reads::complete_clipboard_read
     pub(super) fn request_paste(
         win: &mut PerWindowState,
         window_id: super::WindowId,
         handle: &freminal_windowing::WindowHandle<'_>,
         mode: PasteGuardMode,
     ) {
-        win.paste_request = PasteRequest::Requested(mode);
-        handle.request_paste(window_id);
+        let pane = win.tabs.active_tab().active_pane;
+        super::clipboard_reads::request_paste_read(win, pane, mode, || {
+            handle.request_clipboard_text(window_id, freminal_windowing::SelectionKind::Clipboard)
+        });
     }
 
     /// Run the smart paste guard on an already-obtained `text` payload.
@@ -2128,6 +2157,34 @@ mod follow_up_tests {
         }
     }
 
+    /// Queue a paste of `text` (guarded) on the active pane of `win`.
+    fn queue_on_active_pane(win: &mut PerWindowState, text: &str) {
+        if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
+            pane.view_state.pending_pastes.push(PendingPaste {
+                text: text.to_owned(),
+                guard_mode: crate::gui::view_state::PasteGuardMode::Enforced,
+            });
+        }
+    }
+
+    fn queued_on_active_pane(win: &mut PerWindowState) -> usize {
+        win.tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .map_or(0, |pane| pane.view_state.pending_pastes.len())
+    }
+
+    /// Open the paste confirm dialog on `win` for the active pane.
+    fn open_paste_dialog(gui: &FreminalGui, win: &mut PerWindowState) {
+        let analysis = gui.paste_guard.analyze("a\nb", &gui.config.paste_guard);
+        let tab = win.tabs.active_tab();
+        let target = crate::gui::paste_guard::PasteTarget {
+            tab_id: tab.id,
+            pane_id: tab.active_pane,
+        };
+        win.paste_dialog.open("a\nb".to_owned(), analysis, target);
+    }
+
     #[test]
     fn a_pending_paste_is_taken_with_a_frame_and_an_empty_queue_requests_none() {
         let (_gui, mut win) = app_with_window(1);
@@ -2135,17 +2192,83 @@ mod follow_up_tests {
         assert!(win.take_pending_paste().is_none());
         assert_eq!(win.follow_up, FollowUpFrame::NotNeeded);
 
-        if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
-            pane.view_state.pending_paste = Some(PendingPaste {
-                text: "ls".to_owned(),
-                origin_guard_mode: crate::gui::view_state::PasteGuardMode::Enforced,
-            });
-        }
+        queue_on_active_pane(&mut win, "ls");
         let taken = win.take_pending_paste();
 
         assert_eq!(taken.map(|paste| paste.text), Some("ls".to_owned()));
         assert_eq!(win.follow_up, FollowUpFrame::Needed);
         assert!(win.take_pending_paste().is_none(), "taken exactly once");
+    }
+
+    #[test]
+    fn queued_pastes_are_taken_oldest_first() {
+        let (_gui, mut win) = app_with_window(1);
+        for body in ["one", "two", "three"] {
+            queue_on_active_pane(&mut win, body);
+        }
+
+        let mut taken = Vec::new();
+        while let Some(paste) = win.take_pending_paste() {
+            taken.push(paste.text);
+        }
+
+        assert_eq!(taken, ["one", "two", "three"]);
+    }
+
+    #[test]
+    fn nothing_is_taken_while_the_paste_dialog_is_open_and_the_queue_is_kept() {
+        let (gui, mut win) = app_with_window(1);
+        queue_on_active_pane(&mut win, "waits");
+        queue_on_active_pane(&mut win, "also waits");
+        open_paste_dialog(&gui, &mut win);
+
+        assert!(win.take_pending_paste().is_none());
+        assert_eq!(queued_on_active_pane(&mut win), 2, "none was dropped");
+        assert_eq!(
+            win.follow_up,
+            FollowUpFrame::NotNeeded,
+            "an open dialog must not turn into a repaint every frame"
+        );
+    }
+
+    #[test]
+    fn the_queue_is_drained_again_once_the_paste_dialog_is_resolved() {
+        let (gui, mut win) = app_with_window(1);
+        queue_on_active_pane(&mut win, "first after");
+        queue_on_active_pane(&mut win, "second after");
+        open_paste_dialog(&gui, &mut win);
+        assert!(win.take_pending_paste().is_none());
+
+        // The dialog is resolved (confirmed or cancelled) by its `show`, which
+        // leaves it closed.
+        win.paste_dialog = crate::gui::paste_guard::PasteDialog::default();
+
+        assert_eq!(
+            win.take_pending_paste().map(|paste| paste.text),
+            Some("first after".to_owned())
+        );
+        assert_eq!(win.follow_up, FollowUpFrame::Needed);
+        assert_eq!(queued_on_active_pane(&mut win), 1);
+    }
+
+    #[test]
+    fn a_pane_that_is_not_active_keeps_its_queued_pastes() {
+        let (_gui, mut win) = app_with_window(2);
+        win.tabs.switch_to(0).expect("tab 0 exists");
+        queue_on_active_pane(&mut win, "for tab zero");
+
+        // The user moves to the other tab: the paste is not theirs to take
+        // there, and it is not dropped either.
+        win.tabs.switch_to(1).expect("tab 1 exists");
+        assert!(win.take_pending_paste().is_none());
+        assert_eq!(win.follow_up, FollowUpFrame::NotNeeded);
+
+        win.tabs.switch_to(0).expect("tab 0 exists");
+        assert_eq!(
+            win.take_pending_paste().map(|paste| paste.text),
+            Some("for tab zero".to_owned()),
+            "back on the pane, its paste is still queued"
+        );
     }
 
     #[test]
@@ -2210,6 +2333,205 @@ mod follow_up_tests {
     }
 }
 
+/// Select All settles a selection at once, so it is offered to the PRIMARY
+/// selection when that is enabled and supported, from both entries (the menu
+/// and the key binding).
+#[cfg(test)]
+mod select_all_primary_tests {
+    use freminal_common::config::Config;
+    use freminal_common::keybindings::KeyAction;
+    use freminal_terminal_emulator::{io::InputEvent, snapshot::TerminalSnapshot};
+    use freminal_windowing::WindowId;
+
+    use crate::gui::FreminalGui;
+    use crate::gui::terminal::primary_selection::PrimarySupport;
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::window::PerWindowState;
+
+    /// A window whose one pane shows a 80x24 screen, with the receiver of the
+    /// pane's input channel. PRIMARY support is whatever `support` says.
+    fn window(
+        config: &Config,
+        support: PrimarySupport,
+    ) -> (PerWindowState, crossbeam_channel::Receiver<InputEvent>) {
+        let (_, win, input_rx) = gui_and_window(config, support);
+        (win, input_rx)
+    }
+
+    /// [`window`], with the app that owns the rest of the window's state, for
+    /// tests that dispatch an action through it.
+    fn gui_and_window(
+        config: &Config,
+        support: PrimarySupport,
+    ) -> (
+        FreminalGui,
+        PerWindowState,
+        crossbeam_channel::Receiver<InputEvent>,
+    ) {
+        let (mut gui, mut panes) = gui_with_windows(config, &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (_, input_rx) = panes.remove(0).remove(0);
+        let mut snap = TerminalSnapshot::empty();
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.height = 24;
+        snap.total_rows = 24;
+        win.tabs
+            .active_tab()
+            .active_pane()
+            .expect("active pane")
+            .arc_swap
+            .store(std::sync::Arc::new(snap));
+        win.terminal_widget.set_primary_support(support);
+        (gui, win, input_rx)
+    }
+
+    fn extractions(rx: &crossbeam_channel::Receiver<InputEvent>) -> usize {
+        rx.try_iter()
+            .filter(|e| matches!(e, InputEvent::ExtractSelection { .. }))
+            .count()
+    }
+
+    fn primary_copy_in_flight(win: &PerWindowState) -> bool {
+        win.tabs
+            .active_tab()
+            .active_pane()
+            .is_some_and(|pane| pane.view_state.copy_request.is_in_flight())
+    }
+
+    #[test]
+    fn the_binding_sends_one_extraction_for_the_whole_window() {
+        let (mut gui, mut win, rx) = gui_and_window(&Config::default(), PrimarySupport::Available);
+
+        // The binding's action reaches the window through the deferred-action
+        // pipeline, as it does when a bound key is pressed.
+        gui.apply_deferred_action(KeyAction::SelectAll, &mut win, WindowId::for_test(1));
+
+        assert_eq!(extractions(&rx), 1);
+        assert!(primary_copy_in_flight(&win));
+    }
+
+    #[test]
+    fn the_menu_entry_sends_one_extraction_for_the_whole_window() {
+        let (mut win, rx) = window(&Config::default(), PrimarySupport::Available);
+        let mut deferred = Vec::new();
+
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::SelectAll, &mut deferred);
+
+        assert_eq!(extractions(&rx), 1);
+        assert!(primary_copy_in_flight(&win));
+        assert!(deferred.is_empty(), "Select All is applied directly");
+    }
+
+    #[test]
+    fn select_all_sends_nothing_while_primary_is_unavailable() {
+        let (mut win, rx) = window(&Config::default(), PrimarySupport::Unavailable);
+
+        win.select_all_in_active_pane();
+
+        assert_eq!(extractions(&rx), 0);
+        assert!(!primary_copy_in_flight(&win));
+        assert!(
+            win.tabs
+                .active_tab()
+                .active_pane()
+                .is_some_and(|pane| pane.view_state.selection.has_selection()),
+            "the selection itself is still made"
+        );
+    }
+
+    #[test]
+    fn select_all_sends_nothing_with_the_config_off() {
+        let mut config = Config::default();
+        config.selection.primary_on_select = false;
+        let (mut win, rx) = window(&config, PrimarySupport::Available);
+
+        win.select_all_in_active_pane();
+
+        assert_eq!(extractions(&rx), 0);
+        assert!(!primary_copy_in_flight(&win));
+    }
+}
+
+/// Select All is made against the newest snapshot, so the row numbers it
+/// stores must already be that snapshot's: the view follows the snapshot's
+/// reflows before it selects, not after, or the next frame's follow translates
+/// the fresh selection a second time.
+#[cfg(test)]
+mod select_all_reflow_tests {
+    use std::sync::Arc;
+
+    use freminal_common::config::Config;
+    use freminal_terminal_emulator::interface::TerminalEmulator;
+    use freminal_windowing::WindowId;
+
+    use crate::gui::panes::reflow_anchors::follow_reflow;
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::view_state::SelectionState;
+
+    #[test]
+    fn select_all_follows_a_reflow_the_view_has_not_applied_before_selecting() {
+        let (mut gui, mut panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (_, _input_rx) = panes.remove(0).remove(0);
+
+        // 100 lines that wrap differently at 20 columns than at 40, so a
+        // narrowing reflow renumbers every row of the retained text.
+        let (mut emu, _pty_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(40, 10, 8, 16);
+        for n in 0..100 {
+            emu.handle_incoming_data(
+                format!("L{n:03}abcdefghijklmnopqrstuvwxyz012345\r\n").as_bytes(),
+            );
+        }
+        let before = emu.build_snapshot();
+        emu.handle_resize_event(20, 10, 8, 16);
+        let after = emu.build_snapshot();
+        assert_ne!(
+            before.reflow_latest, after.reflow_latest,
+            "fixture: the resize reflowed"
+        );
+
+        // The view has followed everything up to `before`, and the pane now
+        // publishes `after`, whose reflow it has not followed yet.
+        let pane = win
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("active pane");
+        pane.view_state.applied_reflow = before.reflow_latest;
+        pane.arc_swap.store(Arc::new(after.clone()));
+
+        win.select_all_in_active_pane();
+
+        // The next frame follows the same snapshot. Nothing was reflowed
+        // since Select All, so the selection must not move.
+        let pane = win
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("active pane");
+        follow_reflow(&mut pane.view_state, &after, &pane.input_tx);
+
+        let mut expected = SelectionState::default();
+        expected.select_all(&after);
+        assert_eq!(
+            (
+                pane.view_state.selection.anchor,
+                pane.view_state.selection.end
+            ),
+            (expected.anchor, expected.end),
+            "the selection still covers the snapshot's visible window"
+        );
+    }
+}
+
 /// The Edit menu's Copy registers its copy with the selection as it was when
 /// the request was sent, however long the pane then goes undrawn.
 #[cfg(test)]
@@ -2221,7 +2543,9 @@ mod menu_copy_tests {
     use freminal_windowing::WindowId;
 
     use crate::gui::FreminalGui;
-    use crate::gui::panes::copy_request::{CopyPoll, PaneCopyOutcome, poll_all_panes};
+    use crate::gui::panes::copy_request::{
+        CopyDestination, CopyPoll, PaneCopyOutcome, poll_all_panes,
+    };
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::view_state::{LogicalCell, SelectionState};
     use crate::gui::window::PerWindowState;
@@ -2281,13 +2605,24 @@ mod menu_copy_tests {
         pane.view_state.selection = selection(7, 9);
         reply_tx.send("copied text".to_owned()).unwrap();
 
+        let generation = win
+            .tabs
+            .active_tab()
+            .active_pane()
+            .expect("active pane")
+            .view_state
+            .copy_request
+            .in_flight_generation(CopyDestination::Clipboard)
+            .expect("the copy is in flight");
+
         let outcomes = poll_all_panes(&mut win.tabs, std::time::Instant::now());
 
         assert_eq!(
             outcomes,
             vec![PaneCopyOutcome {
                 pane_id: *pane_id,
-                poll: CopyPoll::Copied("copied text".to_owned()),
+                poll: CopyPoll::Copied(CopyDestination::Clipboard, "copied text".to_owned()),
+                generation,
             }]
         );
         let pane = win.tabs.active_tab().active_pane().expect("active pane");

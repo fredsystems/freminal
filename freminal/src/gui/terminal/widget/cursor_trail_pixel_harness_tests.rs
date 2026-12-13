@@ -257,7 +257,7 @@ fn run_glide(model: CursorDamageModel, what: &str) -> TestResult<Option<GlideRun
         return Ok(None);
     }
 
-    let driver = HeadlessRenderer::new()?;
+    let driver = HeadlessRenderer::new_for_tests()?;
     let (cell_w, cell_h) = driver.cell_size_px();
     let (vp_w, vp_h) = driver.viewport_px(&initial);
     let geometry = RowDamageGeometry {

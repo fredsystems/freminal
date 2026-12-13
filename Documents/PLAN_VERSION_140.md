@@ -9,7 +9,8 @@
 
 Turn freminal into a power user's daily driver: named profiles, theme preview + custom
 color picker, per-profile/in-session ligature toggles, regex scrollback search,
-quick-select/hints mode, a command palette, per-pane title bars, and dynamic tab width.
+quick-select/hints mode, a command palette and per-pane title bars. (Dynamic tab width,
+Task 97, moved to v0.13.2 on 2026-12-12.)
 Keyboard-first throughout.
 
 Depends on v0.8.0 (correctness) and v0.9.0 (modern workflow primitives). No dependency on
@@ -29,7 +30,6 @@ the event hook API (Task 84) — that lands last (v0.20.0).
 | 83  | Command Palette                     | Medium | Stub      | v0.8.0          |
 | 83a | Expanded Auto-Detection (TENTATIVE) | Medium | Tentative | Task 71.7b      |
 | 96  | Per-Pane Title Bar                  | Small  | Stub      | Task 58         |
-| 97  | Dynamic Tab Width & Overflow        | Small  | Stub      | v0.8.0 (71.1)   |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively.
 
@@ -195,21 +195,10 @@ tooltip listing the overridden variables.
 
 ---
 
-## Task 97 — Dynamic Tab Width & Overflow
+## Task 97 — moved to v0.13.2
 
-Today's tab bar uses fixed-width tabs; OSC-driven titles truncate while user-set names
-render full-width (an inconsistency to fix), and there is no defined overflow behaviour.
-Audit current behaviour, then implement dynamic per-tab width (bounded min ~12 / max ~32
-cells), equal-share shrinking, and an overflow strategy (scroll-with-chevrons, dropdown,
-or hybrid), with consistent truncation.
-
-Scope: `freminal/src/gui/menu.rs` (tab bar rendering), `freminal/src/gui/window.rs` (tab
-rect computation).
-
-Open questions (decide at activation): min/max widths (cell vs pixel); overflow strategy;
-tab pinning; whether OSC titles and custom names follow the same truncation rules (the
-bug report notes OSC titles truncate where custom names of the same length don't — confirm
-consistency first). Triaged from `bugs.txt` Idea 4 (2026-05-17).
+Moved to `PLAN_VERSION_130_2.md` on 2026-12-12 (maintainer decision). The stub and its open
+questions moved with it.
 
 ---
 

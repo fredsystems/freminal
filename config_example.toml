@@ -296,6 +296,7 @@ limit = 10000
 # When true, OSC 52 queries return the current clipboard contents
 # base64-encoded. This is a potential security risk if untrusted programs
 # run inside the terminal.
+# Known limitation: the reply is sent when the read completes, so it can follow a later DA1 reply.
 # allow_clipboard_read = false
 
 # Which panes may write the system clipboard via OSC 52.
@@ -665,6 +666,23 @@ limit = 10000
 #   "both"  - both Option keys act as Alt
 # Default: "none".
 # macos_option_as_alt = "none"
+
+## ##############################################################################
+# SELECTION (X11 / Wayland PRIMARY)
+## ##############################################################################
+[selection]
+# The PRIMARY selection is the X11 / Wayland "select to copy, middle-click to
+# paste" clipboard. It exists on X11 and Wayland only: on macOS and Windows both
+# settings below are accepted and have no effect.
+#
+# When true, finishing a text selection also publishes it as the PRIMARY
+# selection, so another program can middle-click paste it.
+# Default: true.
+# primary_on_select = true
+
+# When true, a middle-click pastes the PRIMARY selection into the terminal.
+# Default: true.
+# middle_click_paste = true
 
 ## ##############################################################################
 # KEY BINDINGS

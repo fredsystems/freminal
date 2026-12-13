@@ -17,6 +17,7 @@ use super::{
     tabs::TabManager,
     terminal::FreminalTerminalWidget,
     terminal::key_identity::KeyIdentityTable,
+    terminal::shift_override::HeldPress,
     viewport_effects::{PendingViewportEffects, ViewportFacts},
     window_lifecycle::WindowLifecycleRequests,
 };
@@ -213,11 +214,11 @@ pub(super) const fn egui_button_from_windowing(
 /// observed event; this converts it via
 /// [`egui_button_from_windowing`] before deciding.
 pub(super) fn next_held_pointer_button(
-    current: Option<egui::PointerButton>,
+    current: Option<HeldPress>,
     button: freminal_windowing::PointerButton,
     action: PointerButtonAction,
     modifiers: egui::Modifiers,
-) -> Option<egui::PointerButton> {
+) -> Option<HeldPress> {
     let button = egui_button_from_windowing(button);
     match action {
         PointerButtonAction::Pressed => {
@@ -226,11 +227,11 @@ pub(super) fn next_held_pointer_button(
             if is_shift_secondary_escape_hatch {
                 current
             } else {
-                Some(button)
+                Some(HeldPress::at_press(button, modifiers))
             }
         }
         PointerButtonAction::Released => {
-            if matches!(current, Some(held) if held == button) {
+            if matches!(current, Some(held) if held.button == button) {
                 None
             } else {
                 current
@@ -310,7 +311,12 @@ pub(super) struct PerWindowState {
     /// (`ViewState::immediate_mouse_report`) still owns the LAST-REPORTED
     /// POSITION, since each pane's PTY stream needs its own independent
     /// report history — only the physical held-button identity moved here.
-    pub(super) held_pointer_button: Option<egui::PointerButton>,
+    ///
+    /// It also records whether Shift was down when the press began
+    /// ([`HeldPress`]). The out-of-frame motion path uses that, not the Shift
+    /// state of the moment, to tell a press the Shift override will take from
+    /// an ordinary drag that Shift joined later.
+    pub(super) held_pointer_button: Option<HeldPress>,
 
     /// Published frame state: cached rects, staged chrome signals, and the
     /// resize-overlay HUD — everything written once per completing
@@ -443,13 +449,11 @@ pub(super) struct PerWindowState {
     /// every frame while open, and resolved when the user confirms or cancels.
     pub(super) paste_dialog: super::paste_guard::PasteDialog,
 
-    /// The guard mode of a paste requested through the binding map
-    /// (`KeyAction::Paste` / `PasteUnsafe`, the Edit menu), set when the
-    /// request is made to the windowing layer. It applies to the paste of the
-    /// next frame and expires with that frame whether or not a paste arrives,
-    /// so it cannot change the guard of a later paste; a second request before
-    /// the first resolves replaces its mode.
-    pub(super) paste_request: super::view_state::PasteRequest,
+    /// The clipboard reads this window asked the windowing layer for and has
+    /// not been answered: OSC 52 queries, and pastes requested through the
+    /// binding map (`KeyAction::Paste` / `PasteUnsafe`, the Edit menu) with the
+    /// guard mode each was requested under.
+    pub(super) clipboard_reads: super::clipboard_reads::ClipboardReads,
 
     /// Broadcast-input confirmation dialog for this window.
     ///
@@ -1759,8 +1763,13 @@ mod held_pointer_button_tests {
     //! the press/release bookkeeping itself is still correct now that it
     //! has exactly one (window-scoped) home instead of N per-pane ones.
 
-    use super::{egui_button_from_windowing, next_held_pointer_button};
+    use super::{HeldPress, egui_button_from_windowing, next_held_pointer_button};
     use freminal_windowing::{PointerButton, PointerButtonAction};
+
+    /// A press of `button` that began without Shift.
+    fn plain_held(button: egui::PointerButton) -> HeldPress {
+        HeldPress::at_press(button, egui::Modifiers::default())
+    }
 
     /// No modifiers held — the ordinary case.
     fn plain_modifiers() -> egui::Modifiers {
@@ -1815,7 +1824,7 @@ mod held_pointer_button_tests {
             PointerButtonAction::Pressed,
             plain_modifiers(),
         );
-        assert_eq!(held, Some(egui::PointerButton::Primary));
+        assert_eq!(held, Some(plain_held(egui::PointerButton::Primary)));
 
         held = next_held_pointer_button(
             held,
@@ -1836,19 +1845,19 @@ mod held_pointer_button_tests {
     fn press_of_a_different_button_overwrites_the_single_slot() {
         // Single-button model, matching `PreviousMouseState`'s own
         // pre-existing assumption -- not a regression introduced here.
-        let mut held = Some(egui::PointerButton::Primary);
+        let mut held = Some(plain_held(egui::PointerButton::Primary));
         held = next_held_pointer_button(
             held,
             PointerButton::Right,
             PointerButtonAction::Pressed,
             plain_modifiers(),
         );
-        assert_eq!(held, Some(egui::PointerButton::Secondary));
+        assert_eq!(held, Some(plain_held(egui::PointerButton::Secondary)));
     }
 
     #[test]
     fn release_of_a_button_that_is_not_currently_held_leaves_state_untouched() {
-        let held = Some(egui::PointerButton::Middle);
+        let held = Some(plain_held(egui::PointerButton::Middle));
         let next = next_held_pointer_button(
             held,
             PointerButton::Left,
@@ -1871,6 +1880,48 @@ mod held_pointer_button_tests {
             plain_modifiers(),
         );
         assert_eq!(next, None);
+    }
+
+    // ── How the press began ─
+
+    #[test]
+    fn a_press_records_whether_shift_was_down() {
+        use crate::gui::terminal::shift_override::PressShift;
+        let shifted = next_held_pointer_button(
+            None,
+            PointerButton::Left,
+            PointerButtonAction::Pressed,
+            shift_modifiers(),
+        );
+        assert_eq!(shifted.map(|h| h.shift), Some(PressShift::Held));
+
+        let plain = next_held_pointer_button(
+            None,
+            PointerButton::Left,
+            PointerButtonAction::Pressed,
+            plain_modifiers(),
+        );
+        assert_eq!(plain.map(|h| h.shift), Some(PressShift::NotHeld));
+    }
+
+    #[test]
+    fn a_release_with_different_modifiers_does_not_rewrite_how_the_press_began() {
+        use crate::gui::terminal::shift_override::PressShift;
+        let held = next_held_pointer_button(
+            None,
+            PointerButton::Left,
+            PointerButtonAction::Pressed,
+            plain_modifiers(),
+        );
+        // A release of another button, with Shift down, leaves the left press
+        // exactly as it began.
+        let held = next_held_pointer_button(
+            held,
+            PointerButton::Middle,
+            PointerButtonAction::Released,
+            shift_modifiers(),
+        );
+        assert_eq!(held.map(|h| h.shift), Some(PressShift::NotHeld));
     }
 
     // ── Shift+secondary escape hatch ─
@@ -1901,7 +1952,7 @@ mod held_pointer_button_tests {
             PointerButtonAction::Pressed,
             plain_modifiers(),
         );
-        assert_eq!(held, Some(egui::PointerButton::Secondary));
+        assert_eq!(held, Some(plain_held(egui::PointerButton::Secondary)));
     }
 
     #[test]
@@ -1916,7 +1967,10 @@ mod held_pointer_button_tests {
             PointerButtonAction::Pressed,
             plain_modifiers(),
         );
-        assert_eq!(held_after_left_press, Some(egui::PointerButton::Primary));
+        assert_eq!(
+            held_after_left_press,
+            Some(plain_held(egui::PointerButton::Primary))
+        );
 
         let held_after_shift_right_press = next_held_pointer_button(
             held_after_left_press,
@@ -1926,7 +1980,7 @@ mod held_pointer_button_tests {
         );
         assert_eq!(
             held_after_shift_right_press,
-            Some(egui::PointerButton::Primary),
+            Some(plain_held(egui::PointerButton::Primary)),
             "the declined Shift+secondary press must leave Left's held state untouched"
         );
 
@@ -1938,7 +1992,7 @@ mod held_pointer_button_tests {
         );
         assert_eq!(
             held_after_shift_right_release,
-            Some(egui::PointerButton::Primary),
+            Some(plain_held(egui::PointerButton::Primary)),
             "releasing the never-armed Right button must not clear Left's \
              genuinely-held state"
         );

@@ -1162,7 +1162,7 @@ mod tests {
     /// `measure`/`build_instances` test suite constructs one — `fit_text`
     /// calls `ToastTextRenderer::measure`, which needs real shaping.
     fn test_font_manager() -> FontManager {
-        FontManager::new(&freminal_common::config::Config::default(), 1.0).unwrap()
+        FontManager::new_for_tests(&freminal_common::config::Config::default(), 1.0).unwrap()
     }
 
     #[test]

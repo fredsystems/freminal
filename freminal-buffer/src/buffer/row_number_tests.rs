@@ -1175,7 +1175,7 @@ fn buffer_with_padding_down_to(down: usize) -> Buffer {
 }
 
 #[test]
-fn growing_the_height_forgets_marks_on_popped_padding_rows() {
+fn shrinking_the_height_forgets_marks_on_popped_padding_rows() {
     let mut buf = buffer_with_padding_down_to(3);
     // Mark the bottom padding row, then return to the top.
     buf.mark_prompt_row();
@@ -1185,9 +1185,10 @@ fn growing_the_height_forgets_marks_on_popped_padding_rows() {
     assert_eq!(buf.rows().len(), 4, "setup: three padding rows below row 0");
     assert_eq!(buf.prompt_rows(), [marked]);
 
-    // Growing the window reclaims the padding below the cursor.
-    let _ = buf.set_size(10, 8, 0);
-    assert_eq!(buf.rows().len(), 1, "setup: the padding was popped");
+    // Shrinking to two rows needs two of the padding rows below the cursor
+    // gone, the marked one among them.
+    let _ = buf.set_size(10, 2, 0);
+    assert_eq!(buf.rows().len(), 2, "setup: the padding was popped");
     assert!(
         buf.prompt_rows().is_empty(),
         "a prompt mark on a popped row must not survive"
@@ -1198,14 +1199,16 @@ fn growing_the_height_forgets_marks_on_popped_padding_rows() {
     );
 
     // The popped numbers are issued again to new rows; no mark may name them.
-    buf.set_cursor_pos(Some(0), Some(3));
+    buf.set_cursor_pos(Some(0), Some(1));
+    buf.handle_lf();
+    buf.handle_lf();
     assert_eq!(buf.row_index_of(marked), Some(3), "the number is re-issued");
     assert_eq!(buf.prompt_rows(), []);
     assert!(buf.command_blocks().is_empty());
 }
 
 #[test]
-fn growing_the_height_keeps_marks_on_surviving_rows() {
+fn shrinking_the_height_keeps_marks_on_surviving_rows() {
     let mut buf = Buffer::new(10, 5);
     buf.mark_prompt_row();
     let _ = buf.start_command_block(None, "kept".to_owned());
@@ -1215,7 +1218,7 @@ fn growing_the_height_keeps_marks_on_surviving_rows() {
     buf.set_cursor_pos(Some(0), Some(0));
     assert_eq!(buf.rows().len(), 4, "setup: padding below the marked row");
 
-    let _ = buf.set_size(10, 8, 0);
+    let _ = buf.set_size(10, 1, 0);
 
     assert_eq!(buf.rows().len(), 1, "setup: the padding was popped");
     assert_eq!(buf.prompt_rows(), [kept]);
@@ -1225,7 +1228,7 @@ fn growing_the_height_keeps_marks_on_surviving_rows() {
 }
 
 #[test]
-fn growing_the_height_clamps_a_surviving_blocks_later_boundaries() {
+fn shrinking_the_height_clamps_a_surviving_blocks_later_boundaries() {
     let mut buf = Buffer::new(10, 5);
     buf.mark_prompt_row();
     let _ = buf.start_command_block(None, "span".to_owned());
@@ -1237,7 +1240,7 @@ fn growing_the_height_clamps_a_surviving_blocks_later_boundaries() {
     buf.set_cursor_pos(Some(0), Some(0));
     assert_eq!(buf.rows().len(), 4, "setup: padding below the marked row");
 
-    let _ = buf.set_size(10, 8, 0);
+    let _ = buf.set_size(10, 1, 0);
 
     assert_eq!(buf.rows().len(), 1, "setup: the padding was popped");
     let block = &buf.command_blocks()[0];

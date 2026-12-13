@@ -21,10 +21,17 @@ const DICT_DIR: [&str; 2] = ["fuzz", "dict"];
 /// The two byte-stream targets share one dictionary: `terminal_state` feeds the
 /// same escape-sequence stream to the whole emulator that `ansi_parser` feeds to
 /// the parser alone. A mapping (rather than a copy named after each target)
-/// keeps a single file to maintain.
+/// keeps a single file to maintain. The parser, config and layout targets each
+/// have a dictionary of their own keys; `terminal_state_host_media` builds its
+/// escape sequences itself, so a dictionary would never reach it.
 pub(super) fn dictionary_file_name(target: &str) -> Option<&'static str> {
     match target {
         "ansi_parser" | "terminal_state" => Some("ansi.dict"),
+        "kitty_graphics_parse" => Some("kitty_graphics.dict"),
+        "osc99_parse" => Some("osc99.dict"),
+        "sixel_parse" => Some("sixel.dict"),
+        "config_toml" => Some("config_toml.dict"),
+        "layout_toml" => Some("layout_toml.dict"),
         _ => None,
     }
 }
@@ -56,12 +63,26 @@ mod tests {
     }
 
     #[test]
+    fn parser_and_toml_targets_have_a_dictionary_of_their_own() {
+        for (target, file) in [
+            ("kitty_graphics_parse", "kitty_graphics.dict"),
+            ("osc99_parse", "osc99.dict"),
+            ("sixel_parse", "sixel.dict"),
+            ("config_toml", "config_toml.dict"),
+            ("layout_toml", "layout_toml.dict"),
+        ] {
+            assert_eq!(dictionary_file_name(target), Some(file), "{target}");
+        }
+    }
+
+    #[test]
     fn other_targets_have_no_dictionary() {
         for target in [
             "frec_parse",
-            "sixel_parse",
-            "config_toml",
             "base64",
+            "compact_row",
+            "gui_reply",
+            "terminal_state_host_media",
             "no_such_target",
         ] {
             assert_eq!(dictionary_file_name(target), None, "{target}");
@@ -91,30 +112,46 @@ mod tests {
         assert_eq!(dictionary_for_target(root.path(), "ansi_parser"), None);
     }
 
-    /// The committed dictionary exists and is well-formed enough that libFuzzer
-    /// will not abort on it: every non-comment line is `"..."` or
-    /// `name="..."`.
+    /// Every committed dictionary exists and is well-formed enough that
+    /// libFuzzer will not abort on it: every non-comment line is `"..."` or
+    /// `name="..."`, and a dictionary is not trivially small.
     #[test]
-    fn committed_dictionary_exists_and_every_line_is_quoted() {
+    fn committed_dictionaries_exist_and_every_line_is_quoted() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let path = dictionary_for_target(&root, "ansi_parser").expect("fuzz/dict/ansi.dict");
-        let text = fs::read_to_string(path).unwrap();
-        let entries: Vec<&str> = text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .collect();
-        assert!(entries.len() >= 90, "{} entries", entries.len());
-        for line in entries {
-            let value = if line.starts_with('"') {
-                line
-            } else {
-                line.split_once('=').map_or(line, |(_, v)| v)
-            };
+        for (target, minimum) in [
+            ("ansi_parser", 90),
+            ("kitty_graphics_parse", 50),
+            ("osc99_parse", 30),
+            ("sixel_parse", 20),
+            ("config_toml", 100),
+            ("layout_toml", 30),
+        ] {
+            let path = dictionary_for_target(&root, target)
+                .unwrap_or_else(|| panic!("no committed dictionary for {target}"));
+            let text = fs::read_to_string(&path).unwrap();
+            let entries: Vec<&str> = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .collect();
             assert!(
-                value.len() >= 2 && value.starts_with('"') && value.ends_with('"'),
-                "malformed dictionary line: {line}"
+                entries.len() >= minimum,
+                "{}: {} entries",
+                path.display(),
+                entries.len()
             );
+            for line in entries {
+                let value = if line.starts_with('"') {
+                    line
+                } else {
+                    line.split_once('=').map_or(line, |(_, v)| v)
+                };
+                assert!(
+                    value.len() >= 2 && value.starts_with('"') && value.ends_with('"'),
+                    "{}: malformed dictionary line: {line}",
+                    path.display()
+                );
+            }
         }
     }
 }

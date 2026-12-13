@@ -7,10 +7,11 @@
 
 use crate::gui::{
     folding::{RenderedRow, RowMap, compute_fold_ranges},
-    fonts::{FontConfig, setup_font_files},
+    font_fallback_index::FallbackIndexHandle,
+    fonts::ChromeFonts,
     icons::ChromeIcon,
     mouse::PreviousMouseState,
-    panes::copy_request::{CopyNotice, SelectionAfterCopy},
+    panes::copy_request::{CopyDestination, CopyNotice, SelectionAfterCopy},
     pointer_motion::PaneHoverTargets,
     published_frame_state::PanePointerReportInputs,
     shaping::{ShapedLine, VisibleContent, VisibleRowKeys},
@@ -26,6 +27,7 @@ use freminal_common::{
     },
     colors::ResolvedColors,
     config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle},
+    selection_policy::{MiddleClickPaste, PrimaryOnSelect},
     send_or_log,
     themes::ThemePalette,
 };
@@ -71,6 +73,8 @@ use super::{
         write_input_to_terminal,
     },
     key_identity::KeyIdentityTable,
+    middle_click::{MiddleClickPasteRequest, MiddleClickPolicy},
+    primary_selection::{PrimarySelectionPolicy, PrimarySupport, publish_settled_selection},
 };
 
 use conv2::{ApproxFrom, ConvUtil};
@@ -1015,6 +1019,7 @@ fn render_context_menu(
     input_tx: &Sender<InputEvent>,
     deferred_actions: &mut Vec<freminal_common::keybindings::KeyAction>,
     copied: &mut bool,
+    primary_selection: PrimarySelectionPolicy,
 ) {
     let Some(menu_pos) = view_state.context_menu_pos else {
         return;
@@ -1055,6 +1060,7 @@ fn render_context_menu(
         input_tx,
         deferred_actions,
         copied,
+        primary_selection,
     );
 
     if close {
@@ -1221,7 +1227,7 @@ fn truncate_url(url: &str, max_len: usize) -> String {
 /// Actions that require full GUI state (e.g. `NewTerminal`) are pushed onto
 /// `deferred_actions` rather than executed directly, because this function
 /// does not have access to `FreminalGui` or `TabManager`.
-// The seven parameters are cohesive context-menu-dispatch state (mirrors the
+// The eight parameters are cohesive context-menu-dispatch state (mirrors the
 // existing `too_many_arguments` allowance on `compute_command_block_hover_rows`
 // above); splitting them into a struct would not meaningfully improve clarity.
 #[allow(clippy::too_many_arguments)]
@@ -1233,6 +1239,7 @@ fn dispatch_context_menu_action(
     input_tx: &Sender<InputEvent>,
     deferred_actions: &mut Vec<freminal_common::keybindings::KeyAction>,
     copied: &mut bool,
+    primary_selection: PrimarySelectionPolicy,
 ) {
     let Some(action) = action else {
         return;
@@ -1252,6 +1259,7 @@ fn dispatch_context_menu_action(
             } else {
                 // Completed by a later frame's non-blocking receive.
                 view_state.copy_request.begin(
+                    CopyDestination::Clipboard,
                     SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
                     std::time::Instant::now(),
                 );
@@ -1259,16 +1267,17 @@ fn dispatch_context_menu_action(
         }
         ContextMenuAction::Copy => {}
         ContextMenuAction::Paste => {
-            // Ask the platform to inject an Event::Paste on the next frame.
-            // egui-winit reads the system clipboard internally and delivers
-            // the content as Event::Paste, which our existing handler in
+            // Ask the windowing layer to read the system clipboard and inject
+            // the content as an Event::Paste, which our existing handler in
             // input.rs already processes (including bracketed paste mode).
+            // The read can finish a few frames later.
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         }
         ContextMenuAction::SelectAll => {
             // Select from the first visible cell to the last visible cell.
             view_state.selection.select_all(snap);
+            publish_settled_selection(primary_selection, view_state, input_tx);
         }
         ContextMenuAction::OpenUrl(url) => {
             crate::gui::link_open::open_link(url);
@@ -1298,9 +1307,11 @@ fn dispatch_context_menu_action(
             } else {
                 // Completed by a later frame's non-blocking receive; the
                 // selection is not part of this copy and is left alone.
-                view_state
-                    .copy_request
-                    .begin(SelectionAfterCopy::Keep, std::time::Instant::now());
+                view_state.copy_request.begin(
+                    CopyDestination::Clipboard,
+                    SelectionAfterCopy::Keep,
+                    std::time::Instant::now(),
+                );
             }
         }
     }
@@ -3068,15 +3079,26 @@ pub struct FreminalTerminalWidget {
     /// (config `[keyboard] macos_option_as_alt`). Cached like
     /// `unfocused_cursor_style` and handed to the input path each frame.
     macos_option_as_alt: MacosOptionAsAlt,
-    /// The base egui `FontDefinitions` (without any preview font registered).
-    /// Captured at construction and updated on `apply_config_changes`. Used by
-    /// the settings modal to register a temporary preview font without losing
-    /// the original font set.
-    base_font_defs: egui::FontDefinitions,
-    /// Set by `apply_config_changes_no_ctx` when the font family or size
-    /// changed but no egui context was available to register the new fonts.
-    /// Cleared on the next frame when the terminal window calls
-    /// `flush_egui_fonts_if_dirty`.
+    /// Whether a finished selection is also published as the PRIMARY
+    /// selection (config `[selection] primary_on_select`). Cached like
+    /// `macos_option_as_alt`.
+    primary_on_select: PrimaryOnSelect,
+    /// Whether a middle-click pastes the PRIMARY selection (config
+    /// `[selection] middle_click_paste`). Cached like `macos_option_as_alt`.
+    middle_click_paste: MiddleClickPaste,
+    /// Whether the clipboard can set PRIMARY on this window, refreshed by the
+    /// app each frame from the windowing layer. [`PrimarySupport::Unavailable`]
+    /// until the first answer.
+    primary_support: PrimarySupport,
+    /// The egui chrome fonts (menu bar, settings window): the
+    /// `FontDefinitions` registered with the context and the family they were
+    /// built for. Built at construction and rebuilt only when the family
+    /// changes -- the definitions do not depend on the font size.
+    chrome_fonts: ChromeFonts,
+    /// Set by `apply_config_changes_no_ctx` when the font family changed but
+    /// no egui context was available to register the new fonts, and by
+    /// `mark_egui_fonts_dirty`. Cleared on the next frame when the terminal
+    /// window calls `flush_egui_fonts_if_dirty`.
     egui_fonts_dirty: bool,
     /// The window's key identities and per-event modifier state for the
     /// current `update` pass, parallel to the pass's `RawInput::events`.
@@ -3156,18 +3178,52 @@ impl FreminalTerminalWidget {
     pub fn new(
         ctx: &Context,
         config: &Config,
+        fallback_index: FallbackIndexHandle,
     ) -> Result<Self, crate::gui::font_manager::FontManagerError> {
-        let font_config = FontConfig {
-            size: config.font.size,
-            user_font: config.font.family.clone(),
-            ..FontConfig::default()
-        };
-        let base_font_defs = setup_font_files(ctx, &font_config);
+        let chrome_fonts = ChromeFonts::new(ctx, config.font.family.as_deref());
+        let font_manager = FontManager::new(config, ctx.pixels_per_point())?;
+        Ok(Self::with_font_manager(
+            config,
+            fallback_index,
+            chrome_fonts,
+            font_manager,
+        ))
+    }
 
-        let pixels_per_point = ctx.pixels_per_point();
+    /// [`Self::new`] over a [`FontManager`] and chrome fonts built without
+    /// any system-font access, for tests that do not need the installed fonts.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::new`].
+    #[cfg(test)]
+    pub(in crate::gui) fn new_for_tests(
+        ctx: &Context,
+        config: &Config,
+        fallback_index: FallbackIndexHandle,
+    ) -> Result<Self, crate::gui::font_manager::FontManagerError> {
+        let chrome_fonts = ChromeFonts::without_system_fonts(ctx, config.font.family.as_deref());
+        let font_manager = FontManager::new_for_tests(config, ctx.pixels_per_point())?;
+        Ok(Self::with_font_manager(
+            config,
+            fallback_index,
+            chrome_fonts,
+            font_manager,
+        ))
+    }
 
-        Ok(Self {
-            font_manager: FontManager::new(config, pixels_per_point)?,
+    /// Build the widget around already-constructed chrome fonts and
+    /// `FontManager`.
+    fn with_font_manager(
+        config: &Config,
+        fallback_index: FallbackIndexHandle,
+        chrome_fonts: ChromeFonts,
+        mut font_manager: FontManager,
+    ) -> Self {
+        font_manager.set_fallback_index(fallback_index);
+
+        Self {
+            font_manager,
             toggles: WidgetDisplayToggles {
                 ligatures: LigatureShaping::from_config(&config.font),
                 cursor_trail: config.cursor.trail,
@@ -3178,11 +3234,38 @@ impl FreminalTerminalWidget {
             )),
             unfocused_cursor_style: config.cursor.unfocused_style,
             macos_option_as_alt: config.keyboard.macos_option_as_alt,
-            base_font_defs,
+            primary_on_select: PrimaryOnSelect::from_config(&config.selection),
+            middle_click_paste: MiddleClickPaste::from_config(&config.selection),
+            primary_support: PrimarySupport::default(),
+            chrome_fonts,
             egui_fonts_dirty: false,
             key_identities: KeyIdentityTable::default(),
             bound_keys: Vec::new(),
-        })
+        }
+    }
+
+    /// Record whether the clipboard can set PRIMARY. The app calls this each
+    /// frame, before the panes are shown, with the windowing layer's answer.
+    pub(in crate::gui) const fn set_primary_support(&mut self, support: PrimarySupport) {
+        self.primary_support = support;
+    }
+
+    /// Whether a selection that settles is published as PRIMARY: the cached
+    /// config choice together with the cached clipboard support.
+    pub(in crate::gui) const fn primary_selection_policy(&self) -> PrimarySelectionPolicy {
+        PrimarySelectionPolicy {
+            on_select: self.primary_on_select,
+            support: self.primary_support,
+        }
+    }
+
+    /// Whether a middle press the terminal keeps pastes the PRIMARY selection:
+    /// the cached config choice together with the cached clipboard support.
+    pub(in crate::gui) const fn middle_click_policy(&self) -> MiddleClickPolicy {
+        MiddleClickPolicy {
+            paste: self.middle_click_paste,
+            support: self.primary_support,
+        }
     }
 
     /// Install this pass's key identities for every pane shown during it.
@@ -3229,13 +3312,6 @@ impl FreminalTerminalWidget {
         self.font_manager.enumerate_monospace_families()
     }
 
-    /// Load the raw font file bytes for a system font family name.
-    /// Delegates to [`FontManager::load_font_bytes_for_family`].
-    #[must_use]
-    pub fn load_font_bytes(&self, family: &str) -> Option<Vec<u8>> {
-        self.font_manager.load_font_bytes_for_family(family)
-    }
-
     /// Mutable access to this window's shared `FontManager`, for main-thread
     /// shaping/measuring outside the terminal grid (e.g. the toast overlay).
     /// Shaping must never happen inside a `PaintCallback`
@@ -3245,25 +3321,14 @@ impl FreminalTerminalWidget {
     }
 
     /// If the egui chrome fonts were marked dirty by a no-ctx config change,
-    /// re-register them now with the provided context and clear the flag.
+    /// bring them in line with `config` now and clear the flag. When the
+    /// family is already the one in place (a size-only change, or a preview
+    /// that did not touch the family) nothing is rebuilt or re-registered.
     pub fn flush_egui_fonts_if_dirty(&mut self, ctx: &egui::Context, config: &Config) {
         if self.egui_fonts_dirty {
             self.egui_fonts_dirty = false;
-            let new_font_config = FontConfig {
-                size: config.font.size,
-                user_font: config.font.family.clone(),
-                ..FontConfig::default()
-            };
-            self.base_font_defs = setup_font_files(ctx, &new_font_config);
+            self.chrome_fonts.update(ctx, config.font.family.as_deref());
         }
-    }
-
-    /// Return a reference to the base egui `FontDefinitions` (without any
-    /// preview font). Used by the settings modal to register a temporary
-    /// preview font.
-    #[must_use]
-    pub const fn base_font_defs(&self) -> &egui::FontDefinitions {
-        &self.base_font_defs
     }
 
     /// Synchronise the font manager's `pixels_per_point` with the current
@@ -3316,8 +3381,12 @@ impl FreminalTerminalWidget {
     ///   text, dropped files) goes through its `gate_input`, so a held pane
     ///   (child ended) is marked to close instead of being sent anything.
     ///
-    /// Returns `(left_mouse_button_pressed, copy_notice, deferred_actions)`.
-    /// `copy_notice` is `CopyNotice::Copied` iff a link was copied to the
+    /// Returns `(left_mouse_button_pressed, middle_click_paste, copy_notice,
+    /// deferred_actions)`. `middle_click_paste` is
+    /// `MiddleClickPasteRequest::Requested` iff a middle press inside this
+    /// pane's terminal rect asked for the PRIMARY selection to be pasted (the
+    /// caller focuses the pane if needed and starts the read). `copy_notice`
+    /// is `CopyNotice::Copied` iff a link was copied to the
     /// system clipboard from the context menu this frame, and `CopyNotice::None`
     /// otherwise. Selection copies are asynchronous and are completed (and
     /// their toasts raised) by the window's per-frame poll of every pane,
@@ -3361,6 +3430,7 @@ impl FreminalTerminalWidget {
         pane_life: &mut crate::gui::panes::PaneLife,
     ) -> (
         bool,
+        MiddleClickPasteRequest,
         CopyNotice,
         Vec<freminal_common::keybindings::KeyAction>,
     ) {
@@ -3368,6 +3438,8 @@ impl FreminalTerminalWidget {
         // `FreminalGui::ui()` before this method, so font metrics are
         // up-to-date.  We just read `ppp` for logical-pixel conversions.
         let ppp = ui.ctx().pixels_per_point();
+        // Whether a selection settled this frame is also published as PRIMARY.
+        let primary_selection = self.primary_selection_policy();
 
         let (cell_w, cell_h) = self.font_manager.cell_size();
         // Physical pixel dimensions (for vertex building / OpenGL renderer).
@@ -3623,6 +3695,9 @@ impl FreminalTerminalWidget {
         // A gutter click never reaches `write_input_to_terminal` (it is outside
         // `terminal_rect`), so its click-to-focus intent is carried here.
         let mut left_mouse_button_pressed = left_mouse_button_pressed_gutter;
+        // A middle press the terminal kept this frame (it asks the caller to
+        // paste PRIMARY into this pane).
+        let mut middle_click_paste = MiddleClickPasteRequest::NotRequested;
         // Set to `true` iff a link is copied to the system clipboard from the
         // context menu this frame (selection copies complete elsewhere).
         let mut copied_to_clipboard = false;
@@ -3697,6 +3772,10 @@ impl FreminalTerminalWidget {
                 self.bound_keys.clear();
             }
             cache.previous_mouse_state = None;
+            // The same holds for a press the Shift override took: its release
+            // will not reach this path either, and a record that outlived its
+            // gesture would swallow the next click of that button.
+            view_state.override_presses.clear();
             if border_drag_active {
                 // A pane-border drag geometrically overlaps the adjacent
                 // pane's `terminal_rect`; the same press+drag would
@@ -3717,7 +3796,14 @@ impl FreminalTerminalWidget {
                 // a not-yet-dragged point selection (clears everything) or keeps
                 // a real range as a completed selection, matching what a normal
                 // mouse-release would have done.
+                let was_dragging = view_state.selection.is_selecting;
                 view_state.selection.finalize_interrupted_drag();
+                // This runs on every suppressed frame; only the frame that
+                // ends a drag settles a selection. A selection kept from an
+                // earlier frame was published then.
+                if was_dragging {
+                    publish_settled_selection(primary_selection, view_state, input_tx);
+                }
             }
         } else {
             let repeat_characters = snap.repeat_keys;
@@ -3741,6 +3827,8 @@ impl FreminalTerminalWidget {
                     key_identities: &key_identities,
                     macos_option_as_alt: self.macos_option_as_alt,
                     host_platform: HostPlatform::CURRENT,
+                    primary_selection,
+                    middle_click: self.middle_click_policy(),
                     carry: InputCarryState {
                         last_reported_mouse_pos: cache.previous_mouse_state.clone(),
                         scroll_amount: cache.previous_scroll_amount,
@@ -3749,6 +3837,7 @@ impl FreminalTerminalWidget {
                 })
             });
             left_mouse_button_pressed |= result.left_mouse_button_pressed;
+            middle_click_paste = result.middle_click_paste;
             cache.previous_mouse_state = result.carry.last_reported_mouse_pos;
             cache.previous_scroll_amount = result.carry.scroll_amount;
             self.bound_keys = result.carry.bound_keys;
@@ -5571,6 +5660,7 @@ impl FreminalTerminalWidget {
             input_tx,
             &mut deferred_actions,
             &mut copied_to_clipboard,
+            primary_selection,
         );
 
         let copy_notice = if copied_to_clipboard {
@@ -5579,7 +5669,12 @@ impl FreminalTerminalWidget {
             CopyNotice::None
         };
 
-        (left_mouse_button_pressed, copy_notice, deferred_actions)
+        (
+            left_mouse_button_pressed,
+            middle_click_paste,
+            copy_notice,
+            deferred_actions,
+        )
     }
 
     /// Apply config changes that can be hot-reloaded at runtime.
@@ -5620,20 +5715,14 @@ impl FreminalTerminalWidget {
             Duration::from_millis(u64::from(new_config.cursor.trail_duration_ms));
         self.unfocused_cursor_style = new_config.cursor.unfocused_style;
         self.macos_option_as_alt = new_config.keyboard.macos_option_as_alt;
+        self.primary_on_select = PrimaryOnSelect::from_config(&new_config.selection);
+        self.middle_click_paste = MiddleClickPaste::from_config(&new_config.selection);
 
-        // Keep egui font infrastructure updated for chrome (menu bar, settings
-        // modal).  This is retained from the old pipeline; it can be cleaned
-        // up once chrome fonts are fully migrated.
-        let font_changed = old_config.font.family != new_config.font.family
-            || (old_config.font.size - new_config.font.size).abs() > f32::EPSILON;
-        if font_changed {
-            let new_font_config = FontConfig {
-                size: new_config.font.size,
-                user_font: new_config.font.family.clone(),
-                ..FontConfig::default()
-            };
-            self.base_font_defs = setup_font_files(ctx, &new_font_config);
-        }
+        // Keep the egui chrome fonts (menu bar, settings modal) on the
+        // configured family. Only a family change rebuilds them; the size does
+        // not enter the chrome definitions.
+        self.chrome_fonts
+            .update(ctx, new_config.font.family.as_deref());
         needs_pane_atlas_clear
     }
 
@@ -5668,12 +5757,18 @@ impl FreminalTerminalWidget {
             Duration::from_millis(u64::from(new_config.cursor.trail_duration_ms));
         self.unfocused_cursor_style = new_config.cursor.unfocused_style;
         self.macos_option_as_alt = new_config.keyboard.macos_option_as_alt;
+        self.primary_on_select = PrimaryOnSelect::from_config(&new_config.selection);
+        self.middle_click_paste = MiddleClickPaste::from_config(&new_config.selection);
 
         // Mark egui chrome fonts as needing update — will be applied on the
-        // next frame when this window's update() runs with a real ctx.
-        let font_changed = old_config.font.family != new_config.font.family
-            || (old_config.font.size - new_config.font.size).abs() > f32::EPSILON;
-        if font_changed {
+        // next frame when this window's update() runs with a real ctx. Only a
+        // family that differs from the one the chrome fonts were built for
+        // needs it, or the same one whose font could not be read last time;
+        // the size does not enter the chrome definitions.
+        if self
+            .chrome_fonts
+            .needs_update(new_config.font.family.as_deref())
+        {
             self.egui_fonts_dirty = true;
         }
         needs_pane_atlas_clear
@@ -5757,12 +5852,14 @@ impl FreminalTerminalWidget {
         true
     }
 
-    /// Schedule the egui chrome fonts to be rebuilt from the GUI's config
-    /// on this window's next frame (see [`Self::flush_egui_fonts_if_dirty`]).
+    /// Schedule the egui chrome fonts to be brought in line with the GUI's
+    /// config on this window's next frame (see
+    /// [`Self::flush_egui_fonts_if_dirty`]); that rebuilds them only if the
+    /// family differs.
     ///
     /// Used by the Settings font preview, which writes the previewed font
     /// into the GUI's config directly; without this the chrome would keep
-    /// the old font, and a later Apply would see no font change to refresh.
+    /// the old font until the next family change.
     pub const fn mark_egui_fonts_dirty(&mut self) {
         self.egui_fonts_dirty = true;
     }
@@ -5823,8 +5920,12 @@ mod visual_preview_tests {
 
     fn widget() -> FreminalTerminalWidget {
         let ctx = egui::Context::default();
-        FreminalTerminalWidget::new(&ctx, &Config::default())
-            .expect("widget construction must succeed with the bundled default font")
+        FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &Config::default(),
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font")
     }
 
     #[test]
@@ -6916,7 +7017,7 @@ mod render_state_tests {
     #[test]
     fn cell_size_from_font_manager_is_nonzero() {
         let config = freminal_common::config::Config::default();
-        let fm = FontManager::new(&config, 1.0).unwrap();
+        let fm = FontManager::new_for_tests(&config, 1.0).unwrap();
         let (w, h) = fm.cell_size();
         assert!(w > 0, "cell_width must be non-zero, got {w}");
         assert!(h > 0, "cell_height must be non-zero, got {h}");
@@ -10420,6 +10521,7 @@ mod pane_cursor_focus_geometry_tests {
     use crate::gui::terminal::input::PaneFocus;
     use freminal_common::config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle};
     use freminal_common::cursor::CursorVisualStyle;
+    use freminal_common::selection_policy::{MiddleClickPaste, PrimaryOnSelect};
     use freminal_common::themes::CATPPUCCIN_MOCHA;
 
     use super::FreminalTerminalWidget;
@@ -10537,8 +10639,12 @@ mod pane_cursor_focus_geometry_tests {
     #[test]
     fn unfocused_cursor_style_is_cached_at_construction_and_on_config_apply() {
         let ctx = egui::Context::default();
-        let mut widget = FreminalTerminalWidget::new(&ctx, &Config::default())
-            .expect("widget construction must succeed with the bundled default font");
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &Config::default(),
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
         assert_eq!(
             widget.unfocused_cursor_style,
             Config::default().cursor.unfocused_style,
@@ -10558,8 +10664,12 @@ mod pane_cursor_focus_geometry_tests {
         let ctx = egui::Context::default();
         let mut configured = Config::default();
         configured.keyboard.macos_option_as_alt = MacosOptionAsAlt::Left;
-        let mut widget = FreminalTerminalWidget::new(&ctx, &configured)
-            .expect("widget construction must succeed with the bundled default font");
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &configured,
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
         assert_eq!(
             widget.macos_option_as_alt,
             MacosOptionAsAlt::Left,
@@ -10575,6 +10685,136 @@ mod pane_cursor_focus_geometry_tests {
         both.keyboard.macos_option_as_alt = MacosOptionAsAlt::Both;
         widget.apply_config_changes(&ctx, &right, &both);
         assert_eq!(widget.macos_option_as_alt, MacosOptionAsAlt::Both);
+    }
+
+    #[test]
+    fn selection_policies_are_cached_at_construction_and_on_every_config_apply() {
+        let ctx = egui::Context::default();
+        let mut configured = Config::default();
+        configured.selection.primary_on_select = false;
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &configured,
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
+        assert_eq!(
+            widget.primary_on_select,
+            PrimaryOnSelect::Disabled,
+            "construction must cache the configured primary_on_select"
+        );
+        assert_eq!(
+            widget.middle_click_paste,
+            MiddleClickPaste::Enabled,
+            "an untouched key keeps its default"
+        );
+
+        let mut paste_off = configured.clone();
+        paste_off.selection.middle_click_paste = false;
+        widget.apply_config_changes_no_ctx(&configured, &paste_off);
+        assert_eq!(widget.primary_on_select, PrimaryOnSelect::Disabled);
+        assert_eq!(widget.middle_click_paste, MiddleClickPaste::Disabled);
+
+        let mut both_on = paste_off.clone();
+        both_on.selection.primary_on_select = true;
+        both_on.selection.middle_click_paste = true;
+        widget.apply_config_changes(&ctx, &paste_off, &both_on);
+        assert_eq!(widget.primary_on_select, PrimaryOnSelect::Enabled);
+        assert_eq!(widget.middle_click_paste, MiddleClickPaste::Enabled);
+    }
+
+    #[test]
+    fn size_only_config_change_does_not_mark_the_chrome_fonts_dirty() {
+        let ctx = egui::Context::default();
+        let old_config = Config::default();
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &old_config,
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
+
+        let mut resized = old_config.clone();
+        resized.font.size = old_config.font.size + 2.0;
+        widget.apply_config_changes_no_ctx(&old_config, &resized);
+
+        assert!(
+            !widget.egui_fonts_dirty,
+            "a size-only change must not schedule a chrome font rebuild"
+        );
+    }
+
+    #[test]
+    fn family_config_change_marks_the_chrome_fonts_dirty_and_flush_rebuilds_them() {
+        // The family is a font file path, which is read directly and never
+        // resolved against the installed system fonts.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("Chosen.ttf");
+        std::fs::write(
+            &path,
+            include_bytes!("../../../../res/CaskaydiaCoveNerdFont-Regular.ttf"),
+        )
+        .expect("write temp font");
+        let family = path.to_str().expect("utf-8 temp path");
+
+        let ctx = egui::Context::default();
+        let old_config = Config::default();
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &old_config,
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
+
+        let mut renamed = old_config.clone();
+        renamed.font.family = Some(family.to_owned());
+        widget.apply_config_changes_no_ctx(&old_config, &renamed);
+        assert!(widget.egui_fonts_dirty, "a family change must be flushed");
+
+        widget.flush_egui_fonts_if_dirty(&ctx, &renamed);
+        assert!(!widget.egui_fonts_dirty);
+        assert_eq!(widget.chrome_fonts.family(), Some(family));
+    }
+
+    #[test]
+    fn flushing_a_size_preview_keeps_the_chrome_font_definitions() {
+        let ctx = egui::Context::default();
+        let config = Config::default();
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &config,
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
+        let registered = |ctx: &egui::Context| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+            // The pass is only run to apply pending font changes; nothing paints it.
+            output.textures_delta.clear();
+            ctx.fonts(|fonts| fonts.definitions().clone())
+        };
+
+        // Put an extra face into the context, as anything else registering
+        // fonts would; a rebuild of the chrome fonts would overwrite it.
+        let mut marked = egui::FontDefinitions::default();
+        marked.font_data.insert(
+            "marker".to_owned(),
+            egui::FontData::from_static(include_bytes!(
+                "../../../../res/CaskaydiaCoveNerdFont-Regular.ttf"
+            ))
+            .into(),
+        );
+        ctx.set_fonts(marked);
+        assert!(registered(&ctx).font_data.contains_key("marker"));
+
+        let mut previewed = config.clone();
+        previewed.font.size = config.font.size + 2.0;
+        widget.mark_egui_fonts_dirty();
+        widget.flush_egui_fonts_if_dirty(&ctx, &previewed);
+
+        assert!(
+            registered(&ctx).font_data.contains_key("marker"),
+            "a size-only flush must not re-register the chrome font definitions"
+        );
     }
 }
 
@@ -11050,6 +11290,7 @@ mod show_frame_tests {
                 &tx,
                 &mut Vec::new(),
                 &mut copied,
+                PrimarySelectionPolicy::DISABLED,
             );
         });
         output.drop_without_applying_deltas();
@@ -11062,6 +11303,272 @@ mod show_frame_tests {
             ),
             "one request tagged with the applied generation: {sent:?}"
         );
+    }
+
+    /// The middle-click policy the widget hands the input path joins the cached
+    /// config choice with the cached clipboard support, and starts unsupported.
+    #[test]
+    fn the_middle_click_policy_joins_the_config_choice_and_the_clipboard_support() {
+        let ctx = egui::Context::default();
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &Config::default(),
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
+
+        assert_eq!(
+            widget.middle_click_policy(),
+            MiddleClickPolicy {
+                paste: MiddleClickPaste::Enabled,
+                support: PrimarySupport::Unavailable,
+            },
+            "nothing is pasted before the first support answer"
+        );
+
+        widget.set_primary_support(PrimarySupport::Available);
+        assert_eq!(
+            widget.middle_click_policy().support,
+            PrimarySupport::Available
+        );
+
+        let mut off = Config::default();
+        off.selection.middle_click_paste = false;
+        widget.apply_config_changes_no_ctx(&Config::default(), &off);
+        assert_eq!(
+            widget.middle_click_policy().paste,
+            MiddleClickPaste::Disabled,
+            "the config off wins over a supported clipboard"
+        );
+    }
+
+    /// The widget starts with PRIMARY unavailable, and the policy it hands the
+    /// input paths joins the cached config choice with the cached support.
+    #[test]
+    fn the_primary_policy_joins_the_config_choice_and_the_clipboard_support() {
+        let ctx = egui::Context::default();
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &Config::default(),
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
+
+        assert_eq!(
+            widget.primary_selection_policy(),
+            PrimarySelectionPolicy {
+                on_select: PrimaryOnSelect::Enabled,
+                support: PrimarySupport::Unavailable,
+            },
+            "nothing is published before the first support answer"
+        );
+        assert!(!widget.primary_selection_policy().publishes());
+
+        widget.set_primary_support(PrimarySupport::Available);
+        assert!(widget.primary_selection_policy().publishes());
+
+        let mut off = Config::default();
+        off.selection.primary_on_select = false;
+        widget.apply_config_changes_no_ctx(&Config::default(), &off);
+        assert!(
+            !widget.primary_selection_policy().publishes(),
+            "the config off wins over a supported clipboard"
+        );
+    }
+
+    /// The extractions the pane has sent to the PTY since the last call.
+    fn extractions_sent(harness: &ShowHarness) -> usize {
+        harness
+            .input_rx
+            .try_iter()
+            .filter(|event| matches!(event, InputEvent::ExtractSelection { .. }))
+            .count()
+    }
+
+    /// Hold a drag in progress from character 3 of line 20 to character 20 of
+    /// line 22 (a real range), and mark the pane as suppressed for the next
+    /// frame the way a modal closing last frame does.
+    fn interrupt_a_drag(harness: &mut ShowHarness, snap: &TerminalSnapshot) {
+        select_lines_20_to_22(harness, snap);
+        harness.follow_reflow(snap);
+        harness.view_state.selection.is_selecting = true;
+        harness.cache.overlay_was_open_last_frame = true;
+    }
+
+    /// A drag interrupted by an overlay keeps its range, and that settled
+    /// selection is published once, not again on each frame the overlay
+    /// keeps the pane suppressed.
+    #[test]
+    fn an_interrupted_drag_publishes_once() {
+        let mut harness = ShowHarness::new();
+        harness
+            .widget
+            .set_primary_support(PrimarySupport::Available);
+        let snap = harness.feed(&thirty_lines());
+        harness.show_frame(&snap, Vec::new());
+        let _ = extractions_sent(&harness);
+
+        interrupt_a_drag(&mut harness, &snap);
+        harness.show_frame(&snap, Vec::new());
+
+        assert_eq!(
+            extractions_sent(&harness),
+            1,
+            "the interrupted drag settles"
+        );
+        assert!(harness.view_state.copy_request.is_in_flight());
+        assert!(harness.view_state.selection.has_selection(), "range kept");
+        assert!(!harness.view_state.selection.is_selecting);
+
+        // The overlay is still up: the pane is suppressed again, and the
+        // kept selection is not published a second time.
+        harness.cache.overlay_was_open_last_frame = true;
+        harness.show_frame(&snap, Vec::new());
+        assert_eq!(extractions_sent(&harness), 0);
+    }
+
+    #[test]
+    fn an_interrupted_drag_publishes_nothing_when_primary_is_off_or_unavailable() {
+        // PRIMARY unavailable (the widget's starting state).
+        let mut harness = ShowHarness::new();
+        let snap = harness.feed(&thirty_lines());
+        harness.show_frame(&snap, Vec::new());
+        let _ = extractions_sent(&harness);
+        interrupt_a_drag(&mut harness, &snap);
+        harness.show_frame(&snap, Vec::new());
+        assert_eq!(extractions_sent(&harness), 0, "unavailable");
+        assert!(harness.view_state.selection.has_selection());
+
+        // PRIMARY available, config off.
+        let mut off = Config::default();
+        off.selection.primary_on_select = false;
+        let mut harness = ShowHarness::new();
+        harness
+            .widget
+            .apply_config_changes_no_ctx(&Config::default(), &off);
+        harness
+            .widget
+            .set_primary_support(PrimarySupport::Available);
+        let snap = harness.feed(&thirty_lines());
+        harness.show_frame(&snap, Vec::new());
+        let _ = extractions_sent(&harness);
+        interrupt_a_drag(&mut harness, &snap);
+        harness.show_frame(&snap, Vec::new());
+        assert_eq!(extractions_sent(&harness), 0, "config off");
+        assert!(harness.view_state.selection.has_selection());
+    }
+
+    /// A press the Shift override took has no release that can reach a
+    /// suppressed pane, so the frame that suppresses it forgets the press.
+    #[test]
+    fn a_suppressed_frame_forgets_the_presses_the_override_holds() {
+        let mut harness = ShowHarness::new();
+        let snap = harness.feed(&thirty_lines());
+        harness.show_frame(&snap, Vec::new());
+        harness
+            .view_state
+            .override_presses
+            .record(egui::PointerButton::Primary);
+        harness
+            .view_state
+            .override_presses
+            .record(egui::PointerButton::Middle);
+
+        // An unsuppressed frame leaves them alone.
+        harness.show_frame(&snap, Vec::new());
+        assert!(harness.view_state.override_presses.is_active());
+
+        harness.cache.overlay_was_open_last_frame = true;
+        harness.show_frame(&snap, Vec::new());
+        assert!(!harness.view_state.override_presses.is_active());
+    }
+
+    /// A drag that never moved collapses when interrupted: nothing to publish.
+    #[test]
+    fn an_interrupted_point_selection_publishes_nothing() {
+        let mut harness = ShowHarness::new();
+        harness
+            .widget
+            .set_primary_support(PrimarySupport::Available);
+        let snap = harness.feed(&thirty_lines());
+        harness.show_frame(&snap, Vec::new());
+        let _ = extractions_sent(&harness);
+
+        interrupt_a_drag(&mut harness, &snap);
+        harness.view_state.selection.end = harness.view_state.selection.anchor;
+        harness.show_frame(&snap, Vec::new());
+
+        assert_eq!(extractions_sent(&harness), 0);
+        assert!(!harness.view_state.selection.has_selection());
+        assert!(!harness.view_state.copy_request.is_in_flight());
+    }
+
+    /// Run the context menu's Select All over the harness's pane.
+    fn context_menu_select_all(
+        harness: &mut ShowHarness,
+        snap: &TerminalSnapshot,
+        policy: PrimarySelectionPolicy,
+    ) -> Vec<InputEvent> {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut copied = false;
+        let output = harness.ctx.run_ui(egui::RawInput::default(), |ui| {
+            dispatch_context_menu_action(
+                Some(ContextMenuAction::SelectAll),
+                ui,
+                &mut harness.view_state,
+                snap,
+                &tx,
+                &mut Vec::new(),
+                &mut copied,
+                policy,
+            );
+        });
+        output.drop_without_applying_deltas();
+        rx.try_iter().collect()
+    }
+
+    #[test]
+    fn the_context_menus_select_all_publishes_once() {
+        let mut harness = ShowHarness::new();
+        let snap = harness.feed(&thirty_lines());
+        let policy = PrimarySelectionPolicy {
+            on_select: PrimaryOnSelect::Enabled,
+            support: PrimarySupport::Available,
+        };
+
+        let sent = context_menu_select_all(&mut harness, &snap, policy);
+
+        assert!(
+            matches!(sent.as_slice(), [InputEvent::ExtractSelection { .. }]),
+            "one extraction: {sent:?}"
+        );
+        assert!(harness.view_state.copy_request.is_in_flight());
+        assert!(harness.view_state.selection.has_selection());
+    }
+
+    #[test]
+    fn the_context_menus_select_all_publishes_nothing_when_off_or_unavailable() {
+        for policy in [
+            PrimarySelectionPolicy {
+                on_select: PrimaryOnSelect::Disabled,
+                support: PrimarySupport::Available,
+            },
+            PrimarySelectionPolicy {
+                on_select: PrimaryOnSelect::Enabled,
+                support: PrimarySupport::Unavailable,
+            },
+        ] {
+            let mut harness = ShowHarness::new();
+            let snap = harness.feed(&thirty_lines());
+
+            let sent = context_menu_select_all(&mut harness, &snap, policy);
+
+            assert!(sent.is_empty(), "{policy:?}: {sent:?}");
+            assert!(
+                harness.view_state.selection.has_selection(),
+                "still selected"
+            );
+        }
     }
 
     /// Without a reflow, text rewritten under a committed selection clears it.

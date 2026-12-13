@@ -1,0 +1,67 @@
+# libFuzzer dictionary for `osc99_parse`.
+#
+# Tokens come from the kitty desktop-notification protocol
+# (https://sw.kovidgoyal.net/kitty/desktop-notifications/): every metadata key
+# (`a c d e f g i n o p s t u w`) with its documented values, the payload
+# types, the separators, and identifier edge cases. The target splits its input
+# at the first `;`, so metadata tokens work in the first half and payload
+# tokens in the second.
+#
+# Format: one `"token"` per line (optionally `name="token"`), `\xNN` escapes,
+# `\\` and `\"` for backslash and quote, `#` starts a comment.
+
+# --- Metadata keys and values ----------------------------------------------
+key_action="a=focus"
+key_action_report="a=report"
+key_action_both="a=focus,report"
+key_action_neg="a=-focus"
+key_close="c=1"
+key_close_off="c=0"
+key_done_more="d=0"
+key_done="d=1"
+key_enc_b64="e=1"
+key_enc_plain="e=0"
+key_app="f="
+key_app_b64="f=Zm9v"
+key_cache="g="
+key_id="i="
+key_id_long="i=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+key_icon_name="n="
+key_icon_name_b64="n=ZmlsZQ=="
+key_occasion_always="o=always"
+key_occasion_unfocused="o=unfocused"
+key_occasion_invisible="o=invisible"
+key_payload="p="
+key_sound="s="
+key_sound_system="s=system"
+key_sound_silent="s=silent"
+key_sound_error="s=error"
+key_sound_warn="s=warn"
+key_sound_warning="s=warning"
+key_sound_info="s=info"
+key_sound_question="s=question"
+key_type="t="
+key_type_b64="t=aW0="
+key_urgency_low="u=0"
+key_urgency_normal="u=1"
+key_urgency_critical="u=2"
+key_urgency_bad="u=3"
+key_timeout="w="
+key_timeout_never="w=0"
+key_timeout_default="w=-1"
+key_timeout_ms="w=5000"
+payload_title="p=title"
+payload_body="p=body"
+payload_query="p=?"
+payload_close="p=close"
+payload_icon="p=icon"
+payload_alive="p=alive"
+payload_buttons="p=buttons"
+sep_meta=":"
+sep_payload=";"
+sep_list=","
+button_sep="\xe2\x80\xa8"
+id_chars="abcXYZ019_+.-"
+id_bad="a b/c"
+b64_pad="=="
+png_b64="iVBORw0KGgo="

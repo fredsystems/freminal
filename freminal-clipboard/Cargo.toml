@@ -1,0 +1,36 @@
+[package]
+name = "freminal-clipboard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Platform clipboard and PRIMARY selection backends for Freminal"
+documentation.workspace = true
+readme.workspace = true
+repository.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[dependencies]
+# `wayland-data-control` makes arboard fall back to the Wayland data-control
+# protocol on compositors that offer it, so the fallback keeps working once
+# egui-winit's own clipboard feature (which enables the same arboard feature
+# today) is turned off.
+arboard = { workspace = true, features = ["wayland-data-control"] }
+thiserror.workspace = true
+tracing.workspace = true
+
+# The Wayland guest clipboard exists on the Wayland platforms only.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# `fs` for `fcntl` and `poll` for `poll`: the send thread makes its pipe
+# non-blocking and waits for it to become writable, with a timeout.
+nix = { workspace = true, features = ["fs", "poll"] }
+smithay-client-toolkit.workspace = true
+wayland-backend.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+
+[lints]
+workspace = true

@@ -424,6 +424,22 @@ class StatisticsTests(unittest.TestCase):
         first_commit = text.split("first_commit:")[1]
         self.assertEqual(next(l for l in first_commit.splitlines() if l.startswith("wezterm")).split()[1:3], ["2", "0"])
 
+    def table(self, *terminals: str) -> list[str]:
+        rows = [kl.SampleRow(name, "1", 1, 10.0, 4.0, 6.0, 1.0) for name in terminals]
+        return kl._metric_table(rows, "total_ms")
+
+    def test_the_table_for_the_default_terminals_keeps_its_ten_wide_column(self) -> None:
+        lines = self.table("freminal", "wezterm", "ghostty")
+        self.assertEqual([line[:11] for line in lines], ["terminal   ", "freminal   ", "wezterm    ", "ghostty    "])
+        self.assertEqual([line[11:16].strip() for line in lines], ["n", "1", "1", "1"])
+
+    def test_a_longer_terminal_name_widens_the_column_so_rows_stay_aligned(self) -> None:
+        lines = self.table("freminal", "freminal-base", "wezterm")
+        self.assertEqual(
+            [line[:14] for line in lines], ["terminal      ", "freminal      ", "freminal-base ", "wezterm       "]
+        )
+        self.assertEqual([line[14:19].strip() for line in lines], ["n", "1", "1", "1"])
+
 
 # Fixtures for the reads: a real UTC midnight, an arbitrary CLOCK_MONOTONIC origin, and
 # the realtime/monotonic offset between them. libwayland logs the UTC time of day.
@@ -688,6 +704,20 @@ class CommandLineTests(unittest.TestCase):
         total = result.stdout.split("render:")[0]
         freminal = next(line for line in total.splitlines() if line.startswith("freminal"))
         self.assertEqual(freminal.split()[1:4], ["2", "1", "12.00"])  # n, missed, median
+
+    def test_summary_mode_of_a_header_only_csv_prints_empty_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "latency-samples.csv"
+            path.write_text("terminal,repeat,key_index,total_ms,render_ms,echo_ms,first_commit_ms\n", encoding="utf-8")
+            result = self.run_cli("--summary", str(path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("keystroke latency, client side (ms)", result.stdout)
+        self.assertEqual(result.stdout.count("terminal"), len(kl.METRICS))
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_a_table_with_no_rows_is_just_the_header(self) -> None:
+        lines = kl.format_summary([]).splitlines()
+        self.assertEqual(sum(1 for line in lines if line.startswith("terminal")), len(kl.METRICS))
 
 
 def write_executable(path: Path, text: str) -> None:

@@ -194,6 +194,10 @@ let
         inherit (s.keyboard) macos_option_as_alt;
       };
 
+      selectionSection = lib.filterAttrs (_: v: v != null) {
+        inherit (s.selection) primary_on_select middle_click_paste;
+      };
+
       keybindingsSection = s.keybindings;
 
       shaderSection = lib.filterAttrs (_: v: v != null) {
@@ -236,6 +240,7 @@ let
       // lib.optionalAttrs (startupSection != { }) { startup = startupSection; }
       // lib.optionalAttrs (onboardingSection != { }) { onboarding = onboardingSection; }
       // lib.optionalAttrs (keyboardSection != { }) { keyboard = keyboardSection; }
+      // lib.optionalAttrs (selectionSection != { }) { selection = selectionSection; }
       // lib.optionalAttrs (keybindingsSection != { }) { keybindings = keybindingsSection; };
     in
     result;
@@ -1290,6 +1295,29 @@ in
             makes both act as Alt. An Option key acting as Alt can no longer
             type characters that need it. Ignored on other platforms.
             Null uses the default ("none").
+          '';
+        };
+      };
+
+      selection = {
+        primary_on_select = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          description = ''
+            Whether finishing a text selection also publishes it as the
+            X11/Wayland PRIMARY selection, so other programs can middle-click
+            paste it. Has no effect on macOS or Windows.
+            Null uses the default (true).
+          '';
+        };
+
+        middle_click_paste = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          description = ''
+            Whether a middle-click pastes the X11/Wayland PRIMARY selection
+            into the terminal. Has no effect on macOS or Windows.
+            Null uses the default (true).
           '';
         };
       };
