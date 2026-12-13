@@ -466,6 +466,23 @@ class PeerRequirementTests(TerminalsTestCase):
         self.assertIn("terminals=freminal", lines)
         self.assertFalse([line for line in lines if line.startswith(("wezterm_bin_sha256", "ghostty_bin_sha256"))])
 
+    def test_a_subset_without_freminal_records_it_as_not_selected_and_never_hashes_it(self) -> None:
+        self.install("ghostty")
+        lines = self.metadata(
+            PARITY_TERMINALS="freminal-base ghostty",
+            FREMINAL_BIN=str(self.tools / "no-such-freminal"),
+            FREMINAL_BASE_BIN=str(self.tools / "freminal-base"),
+        )
+        self.assertIn("freminal_bin=not-selected", lines)
+        self.assertFalse([line for line in lines if line.startswith("freminal_bin_sha256=")])
+        self.assertIn("terminals=freminal-base ghostty", lines)
+
+    def test_a_subset_with_freminal_records_its_binary_and_checksum(self) -> None:
+        lines = self.metadata(PARITY_TERMINALS="freminal")
+        self.assertIn(f"freminal_bin={self.tools}/freminal", lines)
+        self.assertTrue(any(line.startswith("freminal_bin_sha256=") and len(line) > 20 for line in lines))
+        self.assertNotIn("freminal_bin=not-selected", lines)
+
     def test_a_subset_with_wezterm_still_requires_wezterm_but_not_ghostty(self) -> None:
         result = self.preflight(PARITY_TERMINALS="freminal wezterm")
         self.assertEqual(result.returncode, 1)
