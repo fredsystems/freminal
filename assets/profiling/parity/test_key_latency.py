@@ -705,6 +705,20 @@ class CommandLineTests(unittest.TestCase):
         freminal = next(line for line in total.splitlines() if line.startswith("freminal"))
         self.assertEqual(freminal.split()[1:4], ["2", "1", "12.00"])  # n, missed, median
 
+    def test_summary_mode_of_a_header_only_csv_prints_empty_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "latency-samples.csv"
+            path.write_text("terminal,repeat,key_index,total_ms,render_ms,echo_ms,first_commit_ms\n", encoding="utf-8")
+            result = self.run_cli("--summary", str(path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("keystroke latency, client side (ms)", result.stdout)
+        self.assertEqual(result.stdout.count("terminal"), len(kl.METRICS))
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_a_table_with_no_rows_is_just_the_header(self) -> None:
+        lines = kl.format_summary([]).splitlines()
+        self.assertEqual(sum(1 for line in lines if line.startswith("terminal")), len(kl.METRICS))
+
 
 def write_executable(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")

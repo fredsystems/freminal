@@ -516,7 +516,7 @@ def _metric_table(rows: list[SampleRow], field: str) -> list[str]:
         by_repeat[row.terminal].setdefault(row.repeat, []).append(value)
     # At least ten wide, which fits the default terminals; a longer name such as
     # `freminal-base` widens the column so every row stays aligned.
-    width = max(10, *(len(name) for name in order))
+    width = max([10, *(len(name) for name in order)])
     lines = [
         f"{'terminal':<{width}} {'n':>5} {'missed':>6} {'median':>8} {'p90':>8} {'iqr':>8} {'min':>8} {'max':>8}  repeat medians"
     ]
