@@ -26,7 +26,7 @@ and plan document maintenance rules.
 | v0.12.0 | Scrollback Memory & Performance          | (retired — see DESIGN_DECISIONS.md)                                   | 118–125                   | Complete    |
 | v0.13.0 | Kitty: Foundations & Safety              | `PLAN_VERSION_130_0.md`, `PLAN_VERSION_130_0_b.md`                    | 126–132, 138–140, 147–151 | Complete    |
 | v0.13.1 | Kitty: Shipped-Protocol Conformance      | `PLAN_VERSION_130_1.md`                                               | 134–137, 152–159          | Complete    |
-| v0.13.2 | Kitty: Small & Medium New Protocols      | `PLAN_VERSION_130_2.md`                                               | 97, 103, 141–145, 160–175 | In progress |
+| v0.13.2 | Kitty: Small & Medium New Protocols      | `PLAN_VERSION_130_2.md`                                               | 97, 103, 141–145, 160–179 | In progress |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | `PLAN_VERSION_130_3.md`                                               | 102, 104, 133, 146        | Planned     |
 | v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105                       | Planned     |
 | v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96                 | Stub        |
@@ -909,19 +909,19 @@ Update this section as tasks complete:
 | 157  | 2026-12-07 | 2026-12-07 | 157.1-157.5, C1-C3, review R1-R15; Hyprland check passed; merged to v0.13.1                        |
 | 159  | 2026-12-08 | 2026-12-08 | 159.1-159.8, C1-C5 (C5 to release seq.); 136.C16, 158.C7/C9, 137.C18; in v0.13.1                   |
 | 156  | 2026-12-07 | 2026-12-10 | 156.1-156.20, C1-C22 (C8 to 161, C11/C17 to 162, C16 to 163); in v0.13.1                           |
-| 164  | 2026-12-10 | 2026-12-11 | 164.1-164.6, C1-C5 (C4 to 166, C5 to 167); merged into v0.13.2-protocols                           |
-| 160  | 2026-12-10 | 2026-12-12 | 160.1-160.14, C1-C13; freminal-owned clipboard; in v0.13.2-protocols                               |
-| 161  | 2026-12-12 | 2026-12-12 | 161.1-161.7, C1; PRIMARY selection, Shift override; in v0.13.2-protocols                           |
-| 162  | 2026-12-10 | 2026-12-11 | 162.1-162.5, C1, 162.9 (162.6/162.7 not needed); full redraw 2.28 -> 0.97 ms; in v0.13.2-protocols |
-| 163  | 2026-12-10 | 2026-12-12 | 163.1-163.6b, 6d-1; 6c, 6d-2, C5 dropped (R8); 163.7 deferred to Task 174; in v0.13.2-protocols    |
-| 165  | 2026-12-10 | 2026-12-13 | 165.1-165.5p, C1-C8 (C3 -> 168, C6 -> 173, C7 -> 168.8); 165.6 done; in v0.13.2-protocols          |
-| 166  | 2026-12-11 | 2026-12-11 | 166.1-166.4, C1-C2; blank grid after Settings Apply; in v0.13.2-protocols                          |
-| 167  | 2026-12-11 | 2026-12-12 | 167.1-167.4, C1-C8; chrome-font reuse, hermetic font tests; in v0.13.2-protocols                   |
-| 168  | 2026-12-11 | 2026-12-12 | 168.1-168.9, C1-C13 (C14/C15 -> Task 175); cursor kept on screen; in v0.13.2-protocols             |
-| 169  | 2026-12-12 | 2026-12-12 | 169.1-169.3, C1; exact-tag pins, merge-queue badge; in v0.13.2-protocols                           |
-| 171  | 2026-12-12 | 2026-12-12 | Refuted: ESC-dense parsing is linear (165.C5); in v0.13.2-protocols                                |
-| 172  | 2026-12-12 | 2026-12-12 | 172.1-172.2; Nix fileset + version-only describe; in v0.13.2-protocols                             |
-| 173  | 2026-12-12 | 2026-12-12 | 173.1-173.2, C1; O(1) debug consistency check; in v0.13.2-protocols                                |
+| 164  | 2026-12-10 | 2026-12-11 | 164.1-164.6, C1-C5 (C4 to 166, C5 to 167); merged via PR #622 (`49698003`)                         |
+| 160  | 2026-12-10 | 2026-12-12 | 160.1-160.14, C1-C13; freminal-owned clipboard; PR #622 (`49698003`)                               |
+| 161  | 2026-12-12 | 2026-12-12 | 161.1-161.7, C1; PRIMARY selection, Shift override; PR #622 (`49698003`)                           |
+| 162  | 2026-12-10 | 2026-12-11 | 162.1-162.5, C1, 162.9 (162.6/162.7 not needed); full redraw 2.28 -> 0.97 ms; PR #622 (`49698003`) |
+| 163  | 2026-12-10 | 2026-12-12 | 163.1-163.6b, 6d-1; 6c, 6d-2, C5 dropped (R8); 163.7 deferred to Task 174; PR #622 (`49698003`)    |
+| 165  | 2026-12-10 | 2026-12-13 | 165.1-165.5p, C1-C8 (C3 -> 168, C6 -> 173, C7 -> 168.8); 165.6 done; PR #622 (`49698003`)          |
+| 166  | 2026-12-11 | 2026-12-11 | 166.1-166.4, C1-C2; blank grid after Settings Apply; PR #622 (`49698003`)                          |
+| 167  | 2026-12-11 | 2026-12-12 | 167.1-167.4, C1-C8; chrome-font reuse, hermetic font tests; PR #622 (`49698003`)                   |
+| 168  | 2026-12-11 | 2026-12-12 | 168.1-168.9, C1-C13 (C14/C15 -> Task 175); cursor kept on screen; PR #622 (`49698003`)             |
+| 169  | 2026-12-12 | 2026-12-12 | 169.1-169.3, C1; exact-tag pins, merge-queue badge; PR #622 (`49698003`)                           |
+| 171  | 2026-12-12 | 2026-12-12 | Refuted: ESC-dense parsing is linear (165.C5); PR #622 (`49698003`)                                |
+| 172  | 2026-12-12 | 2026-12-12 | 172.1-172.2; Nix fileset + version-only describe; PR #622 (`49698003`)                             |
+| 173  | 2026-12-12 | 2026-12-12 | 173.1-173.2, C1; O(1) debug consistency check; PR #622 (`49698003`)                                |
 
 ---
 

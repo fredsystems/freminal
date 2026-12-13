@@ -6,8 +6,8 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 
 **Status:** In progress. Activation 1 (this document's first PR) is Tasks 160–169 and 171–173:
 160–164 were activated and decomposed on 2026-12-10, 165 was added the same day, and
-follow-ons 166–169 and 171–173 came out of the work; all are merged into the integration
-branch `v0.13.2-protocols`, with the R12 manual pass pending. Tasks 103 and 141–145, plus
+follow-ons 166–169 and 171–173 came out of the work. Activation 1 merged into `main` on
+2026-12-13 via PR #622 (`49698003`), after the R12 manual pass and the PR review. Tasks 103 and 141–145, plus
 Task 97 (moved from v0.14.0), Task 170 (issue #617), Task 174 (flood comparison per line),
 Task 175 (reverse-wraparound parity) and Tasks 176–179 (PR #622 review follow-ups), remain enriched stubs for v0.13.2's second PR
 (R10).
