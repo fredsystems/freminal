@@ -88,14 +88,21 @@ full upstream license texts are bundled under [`res/fonts/`](res/fonts/).
 These fonts are **not shipped**: they are not embedded in the freminal binary
 and are not part of any release artefact. They are test data under
 [`freminal/tests/data/fonts/`](freminal/tests/data/fonts/), read only by
-`#[cfg(test)]` code, so the shaping tests can cover Thai, Devanagari and Hebrew
-clusters on every host whatever fonts it has installed. Each is a subset of the
-upstream font holding only the code points its test uses (two each) and keeping
-the glyph substitution, positioning and definition tables (GSUB, GPOS, GDEF).
+`#[cfg(test)]` code and benchmarks. Each is a subset of an upstream font, all
+under the SIL Open Font License 1.1, with that licence's text committed beside
+it as `OFL.txt`.
 
-All three are by The Noto Project Authors, under the SIL Open Font License 1.1.
-Each directory holds the upstream `OFL.txt` byte-exact; none declares a
-Reserved Font Name.
+- **Noto Sans Thai, Devanagari and Hebrew** let the shaping tests cover those
+  clusters on every host whatever fonts it has installed. Each holds only the
+  code points its test uses (two each) and keeps the glyph substitution,
+  positioning and definition tables (GSUB, GPOS, GDEF).
+- **Noto Sans** (printable ASCII) is a proportional face for the tests of the
+  font picker's uniform-advance rule.
+- **CaskaydiaCove ASCII** (two subsets of the bundled font, mapping 89 and 90
+  printable ASCII characters) pins that rule's minimum character count.
+
+The Noto fonts are by The Noto Project Authors. Each Noto directory holds the
+upstream `OFL.txt` byte-exact; none declares a Reserved Font Name.
 
 ### Noto Sans Thai
 
@@ -125,7 +132,47 @@ Reserved Font Name.
 - **Subset:** `freminal/tests/data/fonts/NotoSansHebrew/NotoSansHebrew-Subset.ttf`
   (U+05E9, U+05BC)
 
-### Fixture provenance and regeneration
+### Noto Sans
+
+- **Upstream:** <https://github.com/notofonts/latin-greek-cyrillic>, release
+  [`NotoSans-v2.015`](https://github.com/notofonts/latin-greek-cyrillic/releases/tag/NotoSans-v2.015)
+- **Source TTF** (`NotoSans/unhinted/ttf/NotoSans-Regular.ttf`) sha256:
+  `f3961a9cde016d41a4879aecda1474d3a36d6bf54fa0e4643de029cc2248b0e8`
+- **Release archive** (`NotoSans-v2.015.zip`, retrieved 2026-12-13) sha256:
+  `0c34df072a3fa7efbb7cbf34950e1f971a4447cffe365d3a359e2d4089b958f5`
+- **Subset:** `freminal/tests/data/fonts/NotoSans/NotoSans-Subset.ttf`
+  (U+0020–U+007E, no layout tables)
+- **Regeneration:** with `$REPO` the freminal checkout and `$SRC` the unpacked
+  release archive (`pyftsubset` is fontTools 4.63.0 from the dev shell):
+
+  ```sh
+  nix develop "$REPO" --command pyftsubset \
+    "$SRC/NotoSans/unhinted/ttf/NotoSans-Regular.ttf" \
+    --unicodes=U+0020-007E --layout-features='' --no-hinting --name-IDs='*' \
+    --output-file="$REPO/freminal/tests/data/fonts/NotoSans/NotoSans-Subset.ttf"
+  ```
+
+### CaskaydiaCove ASCII
+
+- **Source:** the bundled `res/CaskaydiaCoveNerdFont-Regular.ttf` (see
+  "CaskaydiaCove Nerd Font" above), sha256
+  `701d7ec08f58f07251c1758361c5d1ab57ba0a867dd378cbb0fa52e1d2beccad`.
+- **Licence:** `OFL.txt` is the licence text from
+  `res/fonts/CaskaydiaCove-NerdFont-LICENSE.md`. The subsets keep the
+  "CaskaydiaCove" name and do not use the reserved name "Cascadia Code".
+- **Subsets:** in `freminal/tests/data/fonts/CaskaydiaCoveAscii/`,
+  `CaskaydiaCove-Ascii89.ttf` (U+0020–U+0078) and `CaskaydiaCove-Ascii90.ttf`
+  (U+0020–U+0079), no layout tables.
+- **Regeneration:** for `89` with `U+0020-0078` and `90` with `U+0020-0079`:
+
+  ```sh
+  nix develop "$REPO" --command pyftsubset \
+    "$REPO/res/CaskaydiaCoveNerdFont-Regular.ttf" \
+    --unicodes=<code points> --layout-features='' --no-hinting --name-IDs='*' \
+    --output-file="$REPO/freminal/tests/data/fonts/CaskaydiaCoveAscii/CaskaydiaCove-Ascii<N>.ttf"
+  ```
+
+### Fixture provenance and regeneration (Thai, Devanagari, Hebrew)
 
 - **Retrieved:** 2026-12-06, from the release archives
   `https://github.com/notofonts/<script>/releases/download/<tag>/<tag>.zip`

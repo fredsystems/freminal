@@ -1005,6 +1005,18 @@ Settings opens.
 - **Tests:** the bundled CaskaydiaCove Regular counts; the proportional subset does not; a
   face with fewer than 90 mapped ASCII characters does not; the index exposes the family.
 - **Gate:** `fallback_index/build/200_faces`, 5%, quiet slot.
+- **Done (2026-12-13):** `has_uniform_ascii_advances` (unscaled advances, exact compare,
+  stops at the first difference) runs on the parsed face inside the index build; the index
+  records indexed faces' family names and exposes `FallbackIndex::has_uniform_ascii`. Seven
+  new tests (25 in the module). Fixtures: a Noto Sans `NotoSans-v2.015` printable-ASCII
+  subset (proportional), plus two subsets of the bundled CaskaydiaCove Regular mapping 89 and
+  90 ASCII characters, which pin the threshold exactly (added beyond R178.3's one fixture);
+  provenance and regeneration commands in `ATTRIBUTIONS.md`.
+- **Gate (2026-12-13, 9950X, two interleaved quiet passes, base `4fb68b9b`):**
+  `build/200_faces` 0.699 → 0.897 ms (+28.3%) and 0.670 → 0.926 ms (+38.1%);
+  `lookup/hit` −1.0% / +0.0%; `lookup/miss` −4.9% / +0.4%. Over the 5% gate; **accepted by
+  the maintainer** (2026-12-13): about 1 µs per face, roughly +5 ms on ~4,770 system faces,
+  paid once per session on the background index thread, never on the GUI thread.
 
 #### 178.2 — The picker uses it
 

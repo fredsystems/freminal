@@ -15,6 +15,7 @@
 //! face's bytes: the caller loads the matching face lazily, only for the one
 //! face that won the lookup.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -37,6 +38,14 @@ const SYMBOL_BLOCK_START: u32 = 0xF000;
 /// Last codepoint of the low block ([`SYMBOL_BLOCK_START`] without its offset)
 /// that swash aliases to a symbol cmap's U+F0xx entries.
 const SYMBOL_ALIAS_MAX: u32 = 0x00FF;
+
+/// The printable ASCII range, U+0020..=U+007E, whose advances decide whether a
+/// face lays out its text on a uniform cell grid.
+const PRINTABLE_ASCII: std::ops::RangeInclusive<u32> = 0x20..=0x7E;
+
+/// How many printable ASCII characters (of the 95 in [`PRINTABLE_ASCII`]) a
+/// face must map, all with one advance, to count as a uniform-advance face.
+const MIN_UNIFORM_ASCII_CHARS: usize = 90;
 
 /// Where a face can be loaded from: the file that holds it and its index
 /// inside that file (non-zero only for font collections).
@@ -126,14 +135,61 @@ impl RangeCollector {
     }
 }
 
+/// Whether `font` lays out its printable ASCII text on one uniform advance.
+///
+/// True when the face maps at least [`MIN_UNIFORM_ASCII_CHARS`] of the
+/// characters in [`PRINTABLE_ASCII`] and every mapped one has the same,
+/// non-zero advance. Terminal-suitable fonts that carry wide icon glyphs (the
+/// Nerd Font variants) clear the `post` table's fixed-pitch flag even though
+/// their text cells are uniform, so the flag alone misses them.
+///
+/// Advances are read in unscaled font units for the default instance, where
+/// they are integers, so equality is exact. The scan stops at the first
+/// differing advance, which keeps the cost low for the common proportional
+/// face.
+fn has_uniform_ascii_advances(font: swash::FontRef<'_>) -> bool {
+    let charmap = font.charmap();
+    let metrics = font.glyph_metrics(&[]);
+    let mut reference: Option<f32> = None;
+    let mut mapped = 0_usize;
+
+    for cp in PRINTABLE_ASCII {
+        let glyph = charmap.map(cp);
+        // Glyph 0 is `.notdef`: the character is not mapped.
+        if glyph == 0 {
+            continue;
+        }
+        let advance = metrics.advance_width(glyph);
+        // Written so that NaN fails too.
+        if advance.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+            return false;
+        }
+        // Bit comparison: the values are whole font units, and it keeps the
+        // exact-equality intent explicit without a float `==`.
+        match reference {
+            None => reference = Some(advance),
+            Some(first) if first.to_bits() != advance.to_bits() => return false,
+            Some(_) => {}
+        }
+        mapped += 1;
+    }
+
+    mapped >= MIN_UNIFORM_ASCII_CHARS
+}
+
 /// Coverage index over every file-backed face of a font database.
 ///
 /// Faces are kept in the database's iteration order, and a lookup returns the
 /// first face that covers the codepoint, so the answer is the same face a
 /// linear walk over the database would have chosen.
+///
+/// While building, the index also records the family names of the faces whose
+/// printable ASCII characters share one advance (see
+/// [`Self::has_uniform_ascii`]).
 #[derive(Debug, Default)]
 pub struct FallbackIndex {
     faces: Vec<IndexedFace>,
+    uniform_ascii_families: HashSet<Box<str>>,
 }
 
 impl FallbackIndex {
@@ -147,6 +203,7 @@ impl FallbackIndex {
     #[must_use]
     pub fn build(db: &Database) -> Self {
         let mut faces: Vec<IndexedFace> = Vec::new();
+        let mut uniform_ascii_families: HashSet<Box<str>> = HashSet::new();
         // Faces of one collection are adjacent and share a path; reuse the
         // allocation instead of making one `Arc` per face.
         let mut last_path: Option<Arc<Path>> = None;
@@ -158,7 +215,7 @@ impl FallbackIndex {
             };
             let face_index = info.index;
 
-            let ranges = db
+            let parsed = db
                 .with_face_data(info.id, |data, index| {
                     let font = swash::FontRef::from_index(data, usize_from_u32(index))?;
                     let charmap = font.charmap();
@@ -187,14 +244,22 @@ impl FallbackIndex {
                         }
                     });
                     collector.extend(aliases);
-                    Some(collector.finish())
+                    Some((collector.finish(), has_uniform_ascii_advances(font)))
                 })
                 .flatten();
 
-            let Some(ranges) = ranges.filter(|r| !r.is_empty()) else {
+            let Some((ranges, uniform_ascii)) = parsed.filter(|(r, _)| !r.is_empty()) else {
                 tracing::debug!(face_index, "skipping font face that could not be indexed");
                 continue;
             };
+
+            if uniform_ascii {
+                uniform_ascii_families.extend(
+                    info.families
+                        .iter()
+                        .map(|(name, _language)| Box::<str>::from(name.as_str())),
+                );
+            }
 
             let shared_path = match &last_path {
                 Some(existing) if **existing == **path => Arc::clone(existing),
@@ -211,7 +276,21 @@ impl FallbackIndex {
             });
         }
 
-        Self { faces }
+        Self {
+            faces,
+            uniform_ascii_families,
+        }
+    }
+
+    /// Whether a face of `family` maps at least 90 of the 95 printable ASCII
+    /// characters (U+0020..=U+007E), all with one non-zero advance.
+    ///
+    /// `family` must match a name exactly as fontdb reports it. Only faces
+    /// that were indexed contribute, so a family known only from in-memory or
+    /// unreadable faces is never reported.
+    #[must_use]
+    pub fn has_uniform_ascii(&self, family: &str) -> bool {
+        self.uniform_ascii_families.contains(family)
     }
 
     /// The first face, in database order, whose character map covers `c`.
@@ -350,6 +429,11 @@ mod tests {
         include_bytes!("../../tests/data/fonts/NotoSansDevanagari/NotoSansDevanagari-Subset.ttf");
     static HEBREW: &[u8] =
         include_bytes!("../../tests/data/fonts/NotoSansHebrew/NotoSansHebrew-Subset.ttf");
+    static NOTO_SANS: &[u8] = include_bytes!("../../tests/data/fonts/NotoSans/NotoSans-Subset.ttf");
+    static ASCII_89: &[u8] =
+        include_bytes!("../../tests/data/fonts/CaskaydiaCoveAscii/CaskaydiaCove-Ascii89.ttf");
+    static ASCII_90: &[u8] =
+        include_bytes!("../../tests/data/fonts/CaskaydiaCoveAscii/CaskaydiaCove-Ascii90.ttf");
 
     /// Write each `(file name, bytes)` into a fresh temp directory and load
     /// the files into a database in the given order, so every face has a
@@ -801,5 +885,111 @@ mod tests {
         for c in ['@', 'D', '\u{F040}', '\u{F044}'] {
             assert_eq!(index.lookup(c), None, "{c:?} is not mapped");
         }
+    }
+
+    fn uniform(bytes: &[u8]) -> bool {
+        has_uniform_ascii_advances(swash::FontRef::from_index(bytes, 0).expect("font parses"))
+    }
+
+    #[test]
+    fn a_non_mono_nerd_font_has_uniform_ascii_advances() {
+        assert!(uniform(CASKAYDIA));
+    }
+
+    #[test]
+    fn a_proportional_font_does_not_have_uniform_ascii_advances() {
+        assert!(!uniform(NOTO_SANS));
+    }
+
+    #[test]
+    fn a_font_mapping_no_ascii_does_not_have_uniform_ascii_advances() {
+        assert!(!uniform(HEBREW));
+    }
+
+    #[test]
+    fn the_uniform_ascii_threshold_is_exactly_ninety_characters() {
+        assert!(!uniform(ASCII_89), "89 mapped characters are too few");
+        assert!(uniform(ASCII_90), "90 mapped characters are enough");
+    }
+
+    /// `font` with every advance width in its `hmtx` long-metrics array set
+    /// to zero.
+    fn with_zero_advances(font: &[u8]) -> Vec<u8> {
+        let u16_at = |data: &[u8], at: usize| u16::from_be_bytes([data[at], data[at + 1]]);
+        let u32_at = |data: &[u8], at: usize| {
+            u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]])
+        };
+        let table_offset = |tag: &[u8; 4]| {
+            let tables = usize::from(u16_at(font, 4));
+            let record = (0..tables)
+                .map(|n| 12 + 16 * n)
+                .find(|&at| &font[at..at + 4] == tag)
+                .expect("the font has the table");
+            usize::try_from(u32_at(font, record + 8)).expect("offset fits in usize")
+        };
+
+        let hhea = table_offset(b"hhea");
+        let hmtx = table_offset(b"hmtx");
+        let metrics = usize::from(u16_at(font, hhea + 34));
+        assert!(metrics > 0, "the font has long metrics");
+
+        let mut out = font.to_vec();
+        for n in 0..metrics {
+            let at = hmtx + 4 * n;
+            out[at..at + 2].copy_from_slice(&0_u16.to_be_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn zero_advances_are_not_uniform_ascii_advances() {
+        // The same font that qualifies unpatched must stop qualifying once its
+        // advances are zero, so "all equal" alone cannot be enough.
+        assert!(uniform(ASCII_90), "the unpatched copy must qualify");
+        let patched = with_zero_advances(ASCII_90);
+        assert_ne!(patched, ASCII_90, "the patch must change the font");
+        assert!(!uniform(&patched));
+    }
+
+    fn first_family(db: &Database, source_name: &str) -> String {
+        db.faces()
+            .find(|face| {
+                matches!(&face.source, Source::File(path) | Source::SharedFile(path, _)
+                    if path.file_name().is_some_and(|n| n == source_name))
+            })
+            .and_then(|face| face.families.first())
+            .map(|(name, _language)| name.clone())
+            .expect("the face has a family name")
+    }
+
+    #[test]
+    fn the_index_exposes_families_with_uniform_ascii_advances() {
+        let (_dir, db, _paths) =
+            database_from_files(&[("caskaydia.ttf", CASKAYDIA), ("noto.ttf", NOTO_SANS)]);
+        let uniform_family = first_family(&db, "caskaydia.ttf");
+        let proportional_family = first_family(&db, "noto.ttf");
+        assert_ne!(uniform_family, proportional_family);
+
+        let index = FallbackIndex::build(&db);
+        assert_eq!(index.face_count(), 2);
+        assert!(index.has_uniform_ascii(&uniform_family));
+        assert!(!index.has_uniform_ascii(&proportional_family));
+        assert!(!index.has_uniform_ascii("No Such Family"));
+    }
+
+    #[test]
+    fn a_face_the_index_skips_does_not_contribute_its_family() {
+        let mut db = Database::new();
+        db.load_font_data(CASKAYDIA.to_vec());
+        let family = db
+            .faces()
+            .next()
+            .and_then(|face| face.families.first())
+            .map(|(name, _language)| name.clone())
+            .expect("the in-memory face has a family name");
+
+        let index = FallbackIndex::build(&db);
+        assert_eq!(index.face_count(), 0);
+        assert!(!index.has_uniform_ascii(&family));
     }
 }
