@@ -180,15 +180,27 @@ class ScriptedWorkloadTests(unittest.TestCase):
     @unittest.skipIf(shutil.which("seq") is None, "needs seq")
     def test_the_counter_is_appended_to_not_truncated(self) -> None:
         self.write_script("throughput")
-        (self.home / "lines").write_bytes(b"...")
-        assert BASH is not None and TIMEOUT is not None
-        subprocess.run(
-            [TIMEOUT, "0.4", BASH, "-c", ". ~/w.bash"],
-            capture_output=True,
-            check=False,
+        counter = self.home / "lines"
+        counter.write_bytes(b"...")
+        assert BASH is not None
+        process = subprocess.Popen(
+            [BASH, "-c", ". ~/w.bash"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             env={"HOME": str(self.home), "PATH": _path()},
         )
-        self.assertGreater((self.home / "lines").stat().st_size, 3)
+        try:
+            # One more chunk than the three bytes already there, or a failure
+            # after a generous deadline: never a fixed sleep.
+            deadline = time.monotonic() + 30.0
+            while counter.stat().st_size <= 3 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            size = counter.stat().st_size
+        finally:
+            process.kill()
+            process.wait()
+        self.assertGreater(size, 3)
+        self.assertEqual(counter.read_bytes(), b"." * len(counter.read_bytes()))
 
 
 RUN_MATRIX = Path(__file__).resolve().parent / "run-matrix.sh"
@@ -334,7 +346,20 @@ PACED = {
     "throughput-paced-heavy": ("PARITY_PACED_HEAVY_LINES_PER_SECOND", 250_000),
 }
 TICK_HZ = 100
-TOLERANCE_PERCENT = 5
+
+
+def _shell_constant(name: str) -> str:
+    assert BASH is not None
+    return subprocess.run(
+        [BASH, "-c", f'source "{WORKLOADS}"\nprintf %s "${{{name}}}"'],
+        capture_output=True,
+        check=True,
+    ).stdout.decode()
+
+
+# The runner's own tolerance, so the real-run timing tests hold the script to
+# exactly the rate check the runner applies.
+TOLERANCE_PERCENT = int(_shell_constant("PARITY_PACED_RATE_TOLERANCE_PERCENT")) if BASH else 2
 
 
 def seq_output(count: int) -> bytes:
@@ -350,9 +375,7 @@ class PacedHelperTests(unittest.TestCase):
 
     def test_the_placeholder_rates_and_tick_are_the_documented_constants(self) -> None:
         self.assertEqual(self.out('printf "%s" "${PARITY_PACED_TICK_HZ}"'), str(TICK_HZ))
-        self.assertEqual(
-            self.out('printf "%s" "${PARITY_PACED_RATE_TOLERANCE_PERCENT}"'), str(TOLERANCE_PERCENT)
-        )
+        self.assertEqual(self.out('printf "%s" "${PARITY_PACED_RATE_TOLERANCE_PERCENT}"'), "2")
         for workload, (_, rate) in PACED.items():
             with self.subTest(workload=workload):
                 self.assertEqual(self.out(f"parity_paced_target_rate {workload}"), f"{rate}\n")
@@ -436,14 +459,14 @@ class PacedHelperTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"2000\n")
 
     def test_the_rate_check_accepts_the_target_and_the_edges_of_the_tolerance(self) -> None:
-        for lines in (1_000_000, 1_050_000, 950_000):
+        for lines in (1_000_000, 1_020_000, 980_000):
             with self.subTest(lines=lines):
                 result = bash(f"parity_paced_rate_check 100000 {lines} 10")
                 self.assertEqual(result.returncode, 0)
                 self.assertEqual(result.stdout.decode(), f"{lines / 10:.1f}\n")
 
     def test_the_rate_check_rejects_just_outside_the_tolerance_on_both_sides(self) -> None:
-        for lines in (1_050_001, 949_999, 2_000_000, 0):
+        for lines in (1_020_001, 979_999, 1_050_000, 950_000, 2_000_000, 0):
             with self.subTest(lines=lines):
                 result = bash(f"parity_paced_rate_check 100000 {lines} 10")
                 self.assertEqual(result.returncode, 1)
@@ -475,7 +498,8 @@ class PacedScriptTests(unittest.TestCase):
         self.assertEqual(lines[1], "pace_block=$(seq 1 1000; printf x)")
         self.assertEqual(lines[2], "pace_block=${pace_block%x}")
         self.assertEqual(lines[3], "exec {pace_fd}<> <(:)")
-        self.assertEqual(lines[4], "pace_next=$((${EPOCHREALTIME/[.,]/} + 10000))")
+        self.assertEqual(lines[4], "LC_NUMERIC=C")
+        self.assertEqual(lines[5], "pace_next=$((${EPOCHREALTIME/[.,]/} + 10000))")
 
     def test_the_heavy_script_has_the_heavy_block(self) -> None:
         self.assertIn("seq 1 2500; printf x", self.script("throughput-paced-heavy"))
@@ -489,6 +513,14 @@ class PacedScriptTests(unittest.TestCase):
                 self.assertNotRegex(loop, r"(?<!\|)\|(?!\|)")  # no pipe (`||` is not one)
                 for forbidden in ("`", "<(", "seq", "sleep", "date", "awk"):
                     self.assertNotIn(forbidden, loop)
+
+    def test_the_numeric_locale_is_pinned_before_the_loop(self) -> None:
+        for workload in PACED:
+            with self.subTest(workload=workload):
+                text = self.script(workload)
+                self.assertIn("\nLC_NUMERIC=C\n", text)
+                self.assertLess(text.index("LC_NUMERIC=C"), text.index("while :; do"))
+                self.assertLess(text.index("LC_NUMERIC=C"), text.index("pace_next="))
 
     def test_deadlines_are_absolute_and_a_late_tick_does_not_sleep(self) -> None:
         text = self.script("throughput-paced-light")
@@ -522,7 +554,7 @@ class PacedScriptTests(unittest.TestCase):
                 counter = self.home / "lines"
                 first = counter.stat().st_size
                 started = time.monotonic()
-                time.sleep(1.6)
+                time.sleep(3.0)
                 second = counter.stat().st_size
                 elapsed = time.monotonic() - started
             finally:

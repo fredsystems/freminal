@@ -97,9 +97,16 @@ class Sample:
 
     @property
     def cpu_ms_per_million_lines(self) -> float | None:
-        if not self.lines:
+        """CPU per million lines, as a ratio of two rates.
+
+        The task clock covers perf's nominal window and the lines the measured
+        window, so neither is divided by the other's interval: it is the task
+        clock rate over the line rate.
+        """
+        lines_rate = self.lines_per_second
+        if lines_rate is None:
             return None
-        return self.task_clock_ms / self.lines * 1_000_000.0
+        return self.task_clock_ms_per_second / lines_rate * 1_000_000.0
 
 
 @dataclass(frozen=True)
@@ -435,6 +442,11 @@ def per_line_rows(samples: list[Sample]) -> list[dict[str, object]]:
     pairs one (subject, reference) from ``pair_order`` and carries the paired
     interval of CPU ms per million lines and of lines per second. Call it after
     ``summarize``, which has already validated the terminals and repeats.
+
+    A workload with a counter whose sample counted no lines at all (a stalled
+    flood) cannot be divided by; instead of its pairs it gets one ``skipped`` row
+    naming the first such sample, in terminal order then repeat order, so it never
+    just disappears from the section.
     """
     by_workload: dict[str, dict[str, list[Sample]]] = defaultdict(
         lambda: defaultdict(list)
@@ -444,6 +456,20 @@ def per_line_rows(samples: list[Sample]) -> list[dict[str, object]]:
     present = {sample.terminal for sample in samples}
     rows: list[dict[str, object]] = []
     for workload, terminals in sorted(by_workload.items()):
+        empty = sorted(
+            (
+                (TERMINAL_ORDER.index(s.terminal), s.repeat, s.terminal)
+                for group in terminals.values()
+                for s in group
+                if s.lines is not None and s.lines == 0
+            ),
+        )
+        if empty:
+            _, repeat, terminal = empty[0]
+            rows.append(
+                {"workload": workload, "skipped_terminal": terminal, "skipped_repeat": repeat}
+            )
+            continue
         if any(
             s.cpu_ms_per_million_lines is None or s.lines_per_second is None
             for group in terminals.values()
@@ -481,6 +507,13 @@ def format_per_line_report(rows: list[dict[str, object]]) -> list[str]:
         return []
     lines = [PER_LINE_SECTION_HEADER]
     for row in rows:
+        if "skipped_terminal" in row:
+            lines.append(
+                f"{row['workload']}: per-line figures skipped: "
+                f"{row['skipped_terminal']} repeat {row['skipped_repeat']} "
+                "counted no lines"
+            )
+            continue
         cpu = row["cpu_ms_per_million_lines"]
         rate = row["lines_per_second"]
         assert isinstance(cpu, PairedInterval) and isinstance(rate, PairedInterval)
@@ -635,8 +668,13 @@ def per_thread_rows(
 
     A thread name is summed over the threads that carry it in a repeat, and a name
     absent from a repeat counts as zero for it. ``ms/Mlines`` is that sum over the
-    sample's line count, for the samples that have one. A row of ``threads`` that
-    no sample accounts for is an error: the two CSVs come from one capture.
+    sample's line count, for the samples that have one. The thread snapshots and
+    the line counter are read at the same two points, so both bracket the same
+    interval and the sum is divided by the line count directly; ``cpu_ms/s``
+    divides by the nominal ``wall_seconds`` like every other ms/s figure, so the
+    sum over threads can exceed the process task clock slightly. A row of
+    ``threads`` that no sample accounts for is an error: the two CSVs come from
+    one capture.
     """
     by_sample = {(s.workload, s.terminal, s.repeat): s for s in samples}
     cpu: dict[tuple[str, str], dict[str, dict[int, list[float]]]] = defaultdict(
@@ -718,8 +756,10 @@ def reader_rows(samples: list[Sample]) -> list[dict[str, object]]:
     """Per workload and terminal that has a reader read count: medians.
 
     ``reads/s`` divides by the nominal interval the perf counter ran over.
-    ``bytes/read`` is the bytes the terminal read over the line interval divided
-    by the reads counted; it is None without bytes, and for a sample with no reads.
+    ``bytes/read`` is the bytes read per second over the measured line interval
+    divided by the reads per second over the nominal one (the bytes and the reads
+    cover different windows, so each is first made a rate); it is None without
+    bytes or a line interval, and for a sample with no reads.
     """
     by_key: dict[tuple[str, str], list[Sample]] = defaultdict(list)
     for sample in samples:
@@ -740,9 +780,12 @@ def reader_rows(samples: list[Sample]) -> list[dict[str, object]]:
                     ),
                     "bytes_per_read": median_or_none(
                         [
-                            s.bytes / s.reader_reads
+                            (s.bytes / s.lines_wall_seconds)
+                            / (s.reader_reads / s.wall_seconds)
                             for s in group
-                            if s.bytes is not None and s.reader_reads
+                            if s.bytes is not None
+                            and s.lines_wall_seconds
+                            and s.reader_reads
                         ]
                     ),
                 }

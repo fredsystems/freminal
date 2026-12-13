@@ -309,8 +309,8 @@ parity_write_csv_headers() {
 # The comm is always quoted, with an embedded quote doubled.
 parity_threads_rows() {
 	local repeat=$1 workload=$2 terminal=$3 before=$4 after=$5
-	awk -F'\t' -v repeat="${repeat}" -v workload="${workload}" -v terminal="${terminal}" '
-		NR == FNR { start[$1] = $3; next }
+	awk -F'\t' -v before="${before}" -v repeat="${repeat}" -v workload="${workload}" -v terminal="${terminal}" '
+		FILENAME == before { start[$1] = $3; next }
 		$1 in start {
 			comm = $2
 			gsub(/"/, "\"\"", comm)
@@ -556,17 +556,23 @@ capture_collectors() {
 	cpu_before=$(parity_tree_cpu_ticks "${root}")
 	printf 'counters\n' >"${run_dir}/collector-stage"
 
-	# Each thread's CPU time, the line counter and the clock are read
-	# immediately before the collectors start and immediately after they
-	# return. The per-thread figures are CPU deltas over that interval; the
-	# per-line figures also divide by its measured length.
-	parity_thread_snapshot "${root}" >"${run_dir}/threads-before"
+	# The reader thread is looked up first, in a snapshot of its own, so the
+	# lookup is not part of the interval below.
 	if parity_is_freminal_build "${terminal}"; then
-		reader_tid=$(parity_reader_tid "${run_dir}/threads-before") || {
+		parity_thread_snapshot "${root}" >"${run_dir}/threads-reader"
+		reader_tid=$(parity_reader_tid "${run_dir}/threads-reader") || {
 			printf 'invalid-reader-thread\n' >"${run_dir}/collector-stage"
 			return 1
 		}
 	fi
+	# Each thread's CPU time, the line counter and the clock are read, in this
+	# order, immediately before the collectors start and, in the same order,
+	# immediately after they return. The same three reads at both ends means the
+	# time each takes shifts both ends alike, so the per-thread CPU deltas, the
+	# counter's line delta and the measured interval all bracket the same span.
+	# That span is slightly wider than perf's own window: it includes the
+	# collectors' start-up and teardown.
+	parity_thread_snapshot "${root}" >"${run_dir}/threads-before"
 	if [[ -n ${counter_unit} ]]; then
 		lines_bytes_before=$(parity_line_counter_bytes "${run_dir}/home")
 		lines_time_before=${EPOCHREALTIME}
@@ -602,11 +608,11 @@ capture_collectors() {
 	if [[ -n ${reader_pid} ]]; then
 		wait "${reader_pid}"
 	fi
-	if [[ -n ${counter_unit} ]]; then
-		lines_time_after=${EPOCHREALTIME}
-		lines_bytes_after=$(parity_line_counter_bytes "${run_dir}/home")
-	fi
 	parity_thread_snapshot "${root}" >"${run_dir}/threads-after"
+	if [[ -n ${counter_unit} ]]; then
+		lines_bytes_after=$(parity_line_counter_bytes "${run_dir}/home")
+		lines_time_after=${EPOCHREALTIME}
+	fi
 	COLLECTOR_PIDS=()
 	COLLECTOR_START_TIMES=()
 	finish_input_loop
@@ -1184,6 +1190,23 @@ parity_shell_has_child() {
 	return 1
 }
 
+# True when the workload's line counter under the isolated HOME directory
+# HOME_DIR grows within the same two-second budget parity_shell_has_child gets. A
+# paced workload is made of builtins only, so it never has a child process to
+# look for; its counter, which it appends to every tick, is the sign of life.
+parity_counter_grows() {
+	local home_dir=$1 before now i
+	before=$(parity_line_counter_bytes "${home_dir}")
+	for ((i = 0; i < 40; i++)); do
+		now=$(parity_line_counter_bytes "${home_dir}")
+		if ((now > before)); then
+			return 0
+		fi
+		sleep 0.05
+	done
+	return 1
+}
+
 # Fail the sample when a shell-driven workload is not actually running. A
 # window left at an idle prompt would otherwise be recorded as a "result" for
 # the workload (typing into a not-yet-ready shell, a crashed btop, a loop that
@@ -1192,8 +1215,23 @@ assert_workload_live() {
 	local workload=$1 shell_pid=$2 phase=$3 run_dir=${4:-}
 	local detail=''
 	case "${workload}" in
+	throughput-paced-light | throughput-paced-heavy)
+		if [[ -z ${run_dir} ]]; then
+			printf 'workload %s needs its run directory to be checked for liveness\n' "${workload}" >&2
+			return 1
+		fi
+		parity_counter_grows "${run_dir}/home" || {
+			if [[ -e "${run_dir}/home/${PARITY_WORKLOAD_STARTED_MARKER}" ]]; then
+				detail='; loop started, then stopped'
+			else
+				detail='; loop never started'
+			fi
+			printf 'workload %s is not running %s (its line counter did not grow%s); sample is invalid\n' \
+				"${workload}" "${phase}" "${detail}" >&2
+			return 1
+		}
+		;;
 	sparse-row | btop | btop-default | htop | watch | spinner | status-line | throughput | \
-		throughput-paced-light | throughput-paced-heavy | \
 		sustained-output | sustained-output-varying | sustained-output-marked | streaming-output)
 		parity_shell_has_child "${shell_pid}" || {
 			# A scripted workload writes a marker as its first action, which
@@ -1451,8 +1489,8 @@ parity_threads_summary_args() {
 # A set summarize.py cannot pair (a single terminal, or peers alone) gets no
 # summary; say so and name the raw CSV(s) the numbers are in.
 parity_subset_notice() {
-	printf 'PARITY_TERMINALS=%s has no paired summary (summarize.py needs two or more terminals, one of them a Freminal build). Raw results: %s\n' \
-		"${EFFECTIVE_TERMINALS[*]}" "$*"
+	printf 'PARITY_TERMINALS=%s has no paired summary (summarize.py needs two or more terminals, one of them a Freminal build). Raw results: %s %s\n' \
+		"${EFFECTIVE_TERMINALS[*]}" "$*" "$(parity_threads_csv_path "$1")"
 }
 
 run_series() {

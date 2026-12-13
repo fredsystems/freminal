@@ -1153,13 +1153,15 @@ def lined_series(
     ]
 
 
-# Three repeats, 10 s line interval. CPU ms per million lines and lines/s:
-#   freminal  4000, 3000, 3500 ms/Mlines    200000, 300000, 200000 lines/s
-#   wezterm   3000, 3000, 1500 ms/Mlines    200000, 200000, 400000 lines/s
-#   ghostty   5000, 4000, 2000 ms/Mlines    100000, 100000, 200000 lines/s
+# Three repeats; task clock over a nominal 20 s, lines over a measured 10 s, so
+# CPU per million lines is the task-clock rate over the line rate, which is half
+# of task clock over lines. CPU ms per million lines and lines/s:
+#   freminal  2000, 1500, 1750 ms/Mlines    200000, 300000, 200000 lines/s
+#   wezterm   1500, 1500,  750 ms/Mlines    200000, 200000, 400000 lines/s
+#   ghostty   2500, 2000, 1000 ms/Mlines    100000, 100000, 200000 lines/s
 # Paired deltas, first minus second:
-#   freminal - wezterm   cpu [1000, 0, 2000]     rate [0, 100000, -200000]
-#   freminal - ghostty   cpu [-1000, -1000, 1500] rate [100000, 200000, 0]
+#   freminal - wezterm   cpu [500, 0, 1000]      rate [0, 100000, -200000]
+#   freminal - ghostty   cpu [-500, -500, 750]   rate [100000, 200000, 0]
 def lined_default_set(workload: str = "throughput") -> list[summarize.Sample]:
     return [
         *lined_series(
@@ -1175,12 +1177,12 @@ def lined_default_set(workload: str = "throughput") -> list[summarize.Sample]:
 
 
 WEZTERM_LINE = (
-    "throughput: freminal vs wezterm n=3 cpu_ms/Mlines delta=1000.000 "
-    "range=[0.000,2000.000] lines/s delta=0.0 range=[-200000.0,100000.0]"
+    "throughput: freminal vs wezterm n=3 cpu_ms/Mlines delta=500.000 "
+    "range=[0.000,1000.000] lines/s delta=0.0 range=[-200000.0,100000.0]"
 )
 GHOSTTY_LINE = (
-    "throughput: freminal vs ghostty n=3 cpu_ms/Mlines delta=-1000.000 "
-    "range=[-1000.000,1500.000] lines/s delta=100000.0 range=[0.0,200000.0]"
+    "throughput: freminal vs ghostty n=3 cpu_ms/Mlines delta=-500.000 "
+    "range=[-500.000,750.000] lines/s delta=100000.0 range=[0.0,200000.0]"
 )
 # ms/s over the nominal 20 s: freminal 400, 450, 350; wezterm 300 each (the
 # slower peer); ghostty 250, 200, 200.
@@ -1199,8 +1201,15 @@ class LineFigureTests(unittest.TestCase):
         row = lined(1, "w", "freminal", 8000, 2_000_000, seconds=8.0)
         self.assertEqual(row.lines_per_second, 250_000.0)
 
-    def test_cpu_per_million_lines_is_task_clock_over_lines(self) -> None:
+    def test_cpu_per_million_lines_is_the_task_clock_rate_over_the_line_rate(self) -> None:
+        # Task clock 400 ms/s over its nominal 20 s; 200,000 lines/s over 10 s.
         row = lined(1, "w", "freminal", 8000, 2_000_000)
+        self.assertEqual(row.cpu_ms_per_million_lines, 2000.0)
+
+    def test_the_two_windows_are_never_mixed_in_one_division(self) -> None:
+        # The same counts over a longer line window are a lower line rate, so a
+        # higher cost per line: 400 ms/s over 100,000 lines/s.
+        row = lined(1, "w", "freminal", 8000, 2_000_000, seconds=20.0)
         self.assertEqual(row.cpu_ms_per_million_lines, 4000.0)
 
     def test_the_ms_per_second_figure_still_uses_the_nominal_interval(self) -> None:
@@ -1214,10 +1223,10 @@ class LineFigureTests(unittest.TestCase):
                 self.assertIsNone(row.lines_per_second)
                 self.assertIsNone(row.cpu_ms_per_million_lines)
 
-    def test_no_line_interval_gives_no_rate_but_keeps_the_cpu_figure(self) -> None:
+    def test_no_line_interval_gives_neither_figure(self) -> None:
         row = lined(1, "w", "freminal", 8000, 2_000_000, seconds=None)
         self.assertIsNone(row.lines_per_second)
-        self.assertEqual(row.cpu_ms_per_million_lines, 4000.0)
+        self.assertIsNone(row.cpu_ms_per_million_lines)
 
 
 class LineColumnReadTests(unittest.TestCase):
@@ -1269,7 +1278,7 @@ class PerLineDeltaTests(unittest.TestCase):
         (wezterm,) = [r for r in rows if r["reference"] == "wezterm"]
         cpu = wezterm["cpu_ms_per_million_lines"]
         rate = wezterm["lines_per_second"]
-        self.assertEqual((cpu.n_pairs, cpu.median, cpu.low, cpu.high), (3, 1000.0, 0.0, 2000.0))
+        self.assertEqual((cpu.n_pairs, cpu.median, cpu.low, cpu.high), (3, 500.0, 0.0, 1000.0))
         self.assertEqual((rate.median, rate.low, rate.high), (0.0, -200000.0, 100000.0))
         self.assertEqual((cpu.interval_kind, rate.interval_kind), ("range", "range"))
 
@@ -1283,20 +1292,22 @@ class PerLineDeltaTests(unittest.TestCase):
         cpu = rows[0]["cpu_ms_per_million_lines"]
         self.assertEqual(cpu.interval_kind, "ci95")
         expected = summarize.paired_interval(
-            {1: 10.0, 2: 12.0, 3: 14.0, 4: 16.0, 5: 18.0}, {r: 9.0 for r in range(1, 6)}
+            # Clocks 10..18 ms over 20 s at 100,000 lines/s: half a ms per Mline each.
+            {1: 5.0, 2: 6.0, 3: 7.0, 4: 8.0, 5: 9.0}, {r: 4.5 for r in range(1, 6)}
         )
         self.assertEqual(cpu, expected)
         self.assertIn("ci95=[", self.report(samples)[1])
 
     def test_a_ci_with_no_floor_is_reported_even_for_a_tiny_delta(self) -> None:
-        # 0.002 ms per million lines slower, far below the 0.5 ms/s floor.
+        # 0.002 ms/s of task clock is 0.001 ms per million lines at 100,000
+        # lines/s: far below the 0.5 ms/s floor.
         samples = [
             *lined_series("w", "freminal", [1000.002] * 3, [1_000_000] * 3),
             *lined_series("w", "wezterm", [1000.0] * 3, [1_000_000] * 3),
             *lined_series("w", "ghostty", [1000.0] * 3, [1_000_000] * 3),
         ]
         line = self.report(samples)[1]
-        self.assertIn("cpu_ms/Mlines delta=0.002 range=[0.002,0.002]", line)
+        self.assertIn("cpu_ms/Mlines delta=0.001 range=[0.001,0.001]", line)
         self.assertNotIn("material", line)
 
     def test_every_pair_of_a_four_terminal_set_is_reported_in_order(self) -> None:
@@ -1311,16 +1322,16 @@ class PerLineDeltaTests(unittest.TestCase):
             self.report(samples),
             [
                 summarize.PER_LINE_SECTION_HEADER,
-                "w: freminal vs freminal-base n=3 cpu_ms/Mlines delta=40.000 "
-                "range=[0.000,60.000] lines/s delta=0.0 range=[0.0,0.0]",
-                "w: freminal vs wezterm n=3 cpu_ms/Mlines delta=20.000 "
-                "range=[0.000,100.000] lines/s delta=0.0 range=[0.0,0.0]",
-                "w: freminal vs ghostty n=3 cpu_ms/Mlines delta=180.000 "
-                "range=[160.000,220.000] lines/s delta=0.0 range=[0.0,0.0]",
+                "w: freminal vs freminal-base n=3 cpu_ms/Mlines delta=20.000 "
+                "range=[0.000,30.000] lines/s delta=0.0 range=[0.0,0.0]",
+                "w: freminal vs wezterm n=3 cpu_ms/Mlines delta=10.000 "
+                "range=[0.000,50.000] lines/s delta=0.0 range=[0.0,0.0]",
+                "w: freminal vs ghostty n=3 cpu_ms/Mlines delta=90.000 "
+                "range=[80.000,110.000] lines/s delta=0.0 range=[0.0,0.0]",
                 "w: freminal-base vs wezterm n=3 cpu_ms/Mlines delta=0.000 "
-                "range=[-40.000,60.000] lines/s delta=0.0 range=[0.0,0.0]",
-                "w: freminal-base vs ghostty n=3 cpu_ms/Mlines delta=180.000 "
-                "range=[100.000,180.000] lines/s delta=0.0 range=[0.0,0.0]",
+                "range=[-20.000,30.000] lines/s delta=0.0 range=[0.0,0.0]",
+                "w: freminal-base vs ghostty n=3 cpu_ms/Mlines delta=90.000 "
+                "range=[50.000,90.000] lines/s delta=0.0 range=[0.0,0.0]",
             ],
         )
 
@@ -1334,10 +1345,50 @@ class PerLineDeltaTests(unittest.TestCase):
         samples[4] = lined(2, "throughput", "wezterm", 6000, None)
         self.assertEqual(summarize.per_line_rows(samples), [])
 
-    def test_a_zero_count_leaves_the_workload_out(self) -> None:
+    def test_a_zero_count_is_named_instead_of_dropping_the_workload(self) -> None:
         samples = lined_default_set()
         samples[0] = lined(1, "throughput", "freminal", 8000, 0.0)
-        self.assertEqual(summarize.per_line_rows(samples), [])
+        self.assertEqual(
+            self.report(samples),
+            [
+                summarize.PER_LINE_SECTION_HEADER,
+                "throughput: per-line figures skipped: freminal repeat 1 counted no lines",
+            ],
+        )
+
+    def test_the_first_empty_sample_is_named_in_terminal_then_repeat_order(self) -> None:
+        samples = lined_default_set()
+        by_key = {(s.terminal, s.repeat): i for i, s in enumerate(samples)}
+        for terminal, repeat in (("ghostty", 1), ("wezterm", 3), ("wezterm", 2)):
+            index = by_key[(terminal, repeat)]
+            samples[index] = lined(repeat, "throughput", terminal, 6000, 0.0)
+        self.assertEqual(
+            self.report(samples)[1],
+            "throughput: per-line figures skipped: wezterm repeat 2 counted no lines",
+        )
+
+    def test_a_skipped_workload_does_not_hide_another_that_counted(self) -> None:
+        stalled = [
+            lined(r, "stalled", t, 100.0, 0.0)
+            for t in ("freminal", "wezterm", "ghostty")
+            for r in (1, 2, 3)
+        ]
+        report = self.report([*stalled, *lined_default_set("throughput")])
+        self.assertEqual(
+            report,
+            [
+                summarize.PER_LINE_SECTION_HEADER,
+                "stalled: per-line figures skipped: freminal repeat 1 counted no lines",
+                WEZTERM_LINE,
+                GHOSTTY_LINE,
+            ],
+        )
+
+    def test_a_workload_with_no_counter_at_all_is_still_silent(self) -> None:
+        samples = [*lined_default_set("throughput"), *series("idle", [1.0] * 3, [2.0] * 3, [3.0] * 3)]
+        self.assertEqual(
+            [line for line in self.report(samples) if line.startswith("idle")], []
+        )
 
     def test_no_samples_have_no_section(self) -> None:
         self.assertEqual(self.report([]), [])
@@ -1404,7 +1455,7 @@ class SteadyLineColumnTests(unittest.TestCase):
     def test_rows_carry_median_lines_per_second_and_cpu_per_million_lines(self) -> None:
         row = row_for(self.rows(lined_default_set()), "throughput", "freminal")
         self.assertEqual(row["lines_per_second"], 200_000.0)
-        self.assertEqual(row["cpu_ms_per_million_lines"], 3500.0)
+        self.assertEqual(row["cpu_ms_per_million_lines"], 1750.0)
 
     def test_a_workload_without_a_counter_has_none(self) -> None:
         row = row_for(self.rows(steady_samples("w", "freminal", [300.0] * 3)), "w", "freminal")
@@ -1424,8 +1475,8 @@ class SteadyLineColumnTests(unittest.TestCase):
                 "steady table: medians across repeats, per wall-second",
                 "workload    terminal       grid   cells     cpu_ms/s    cpu/kcell    user_ms/s  system_ms/s    wakeups/s     frames/s    commits/s      lines/s    ms/Mlines",
                 "spinner     freminal        n/a     n/a       10.000          n/a          n/a          n/a          n/a          n/a          n/a          n/a          n/a",
-                "throughput  freminal        n/a     n/a      400.000          n/a          n/a          n/a          n/a          n/a          n/a       200000       3500.0",
-                "throughput  wezterm         n/a     n/a      300.000          n/a          n/a          n/a          n/a          n/a          n/a       200000       3000.0",
+                "throughput  freminal        n/a     n/a      400.000          n/a          n/a          n/a          n/a          n/a          n/a       200000       1750.0",
+                "throughput  wezterm         n/a     n/a      300.000          n/a          n/a          n/a          n/a          n/a          n/a       200000       1500.0",
             ],
         )
 
@@ -1565,7 +1616,11 @@ class PerThreadTests(unittest.TestCase):
 
 
 def with_reader(
-    repeat: int, terminal: str, reads: float | None, byte_count: float | None
+    repeat: int,
+    terminal: str,
+    reads: float | None,
+    byte_count: float | None,
+    line_seconds: float | None = 10.0,
 ) -> summarize.Sample:
     return summarize.Sample(
         repeat=repeat,
@@ -1575,6 +1630,7 @@ def with_reader(
         task_clock_ms=1000.0,
         bytes=byte_count,
         reader_reads=reads,
+        lines_wall_seconds=line_seconds,
     )
 
 
@@ -1599,7 +1655,9 @@ class ReaderReadTests(unittest.TestCase):
 
     def test_reads_per_second_and_bytes_per_read_are_medians_across_repeats(self) -> None:
         # Reads 10000 / 20000 / 15000 over 20 s: 500 / 1000 / 750 reads/s.
-        # Bytes 2,000,000 / 2,000,000 / 3,000,000: 200 / 100 / 200 bytes per read.
+        # Bytes 2,000,000 / 2,000,000 / 3,000,000 over the 10 s line window are
+        # 200,000 / 200,000 / 300,000 bytes/s, so 400 / 200 / 400 bytes per read
+        # (a rate over a rate: the reads were counted over the other, 20 s, window).
         samples = [
             with_reader(1, "freminal", 10_000, 2_000_000),
             with_reader(2, "freminal", 20_000, 2_000_000),
@@ -1609,8 +1667,19 @@ class ReaderReadTests(unittest.TestCase):
         (row,) = summarize.reader_rows(samples)
         self.assertEqual(
             (row["terminal"], row["reads_per_second"], row["bytes_per_read"]),
-            ("freminal", 750.0, 200.0),
+            ("freminal", 750.0, 400.0),
         )
+
+    def test_bytes_per_read_needs_the_line_interval(self) -> None:
+        (row,) = summarize.reader_rows(
+            [with_reader(1, "freminal", 10_000, 2_000_000, line_seconds=None)]
+        )
+        self.assertIsNone(row["bytes_per_read"])
+        (row,) = summarize.reader_rows(
+            [with_reader(1, "freminal", 10_000, 2_000_000, line_seconds=20.0)]
+        )
+        # 100,000 bytes/s over 500 reads/s.
+        self.assertEqual(row["bytes_per_read"], 200.0)
 
     def test_no_bytes_or_no_reads_give_no_bytes_per_read(self) -> None:
         for byte_count, reads in ((None, 1000.0), (5_000_000.0, 0.0)):
@@ -1632,7 +1701,7 @@ class ReaderReadTests(unittest.TestCase):
             [
                 "reader reads: medians across repeats, read syscalls of the Freminal reader thread",
                 "workload    terminal           reads/s   bytes/read",
-                "throughput  freminal             750.0        200.0",
+                "throughput  freminal             750.0        400.0",
                 "throughput  freminal-base        750.0          n/a",
             ],
         )
@@ -1716,14 +1785,14 @@ class ThreadOutputTests(unittest.TestCase):
             [
                 summarize.READER_SECTION_HEADER,
                 "workload    terminal      reads/s   bytes/read",
-                "throughput  freminal       1000.0        300.0",
+                "throughput  freminal       1000.0        600.0",
             ],
         )
 
     def test_threads_then_reader_are_the_last_two_sections(self) -> None:
         output = self.summary(reader=True, threads=True)
         self.assertLess(output.index(summarize.THREAD_SECTION_HEADER), output.index(summarize.READER_SECTION_HEADER))
-        self.assertTrue(output.endswith("300.0\n"))
+        self.assertTrue(output.endswith("600.0\n"))
 
 
 def run_cli_with_header(

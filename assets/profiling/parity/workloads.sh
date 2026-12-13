@@ -758,7 +758,7 @@ readonly PARITY_PACED_LIGHT_LINES_PER_SECOND=100000
 readonly PARITY_PACED_HEAVY_LINES_PER_SECOND=250000
 # A paced sample whose achieved line rate is further than this from the target is
 # invalid: the terminal could not keep the pace, or the pace slipped.
-readonly PARITY_PACED_RATE_TOLERANCE_PERCENT=5
+readonly PARITY_PACED_RATE_TOLERANCE_PERCENT=2
 
 # A paced workload's target rate in lines per second; nothing for any other.
 parity_paced_target_rate() {
@@ -888,11 +888,14 @@ parity_paced_script() {
 	block=$(parity_paced_block_lines "${workload}") || return 1
 	period=$((1000000 / PARITY_PACED_TICK_HZ))
 	# A quoted here-document keeps every `$` literal; only the three @TOKENS@
-	# are filled in.
+	# are filled in. LC_NUMERIC=C comes before the loop so a locale with a comma
+	# decimal separator cannot make `read -t` reject the `SECONDS.MICROS` timeout
+	# the loop builds.
 	IFS= read -r -d '' template <<'TEMPLATE' || :
 pace_block=$(seq 1 @BLOCK@; printf x)
 pace_block=${pace_block%x}
 exec {pace_fd}<> <(:)
+LC_NUMERIC=C
 pace_next=$((${EPOCHREALTIME/[.,]/} + @PERIOD@))
 while :; do
 	printf '%s' "${pace_block}"

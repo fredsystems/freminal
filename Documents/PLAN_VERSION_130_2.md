@@ -824,6 +824,25 @@ sizes today; the reader reads at most 4096 bytes and the consumer drains up to 6
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `174.CN` entry.
 
+**Done (2026-12-13):** one blocking, three should-fix and seven nits, all fixed in the
+review-fix commit; no cleanup entries.
+
+- R1 (blocking), R4: the paced loops have no child process, so `assert_workload_live`
+  rejected every paced sample; their liveness is now counter growth, tested with the
+  real script.
+- R2: CPU per million lines and bytes per read are ratios of rates (task clock and reads
+  over perf's window, lines and bytes over the measured one).
+- R3: per-thread ms/s keeps `wall_seconds`; the doc states the snapshots include
+  collector start-up, and ms/Mlines divides by lines over the same bracket.
+- R5: paced tolerance 5% -> 2%, timing tests over 3 s. R6: thread snapshot, counter
+  and clock read in the same order at both ends. R7: a zero-line sample prints a
+  "skipped" line instead of vanishing. R8: `LC_NUMERIC=C` in the paced script. R9: the
+  append test polls. R10: the subset notice names the threads CSV. R11: the threads
+  join no longer uses `NR == FNR`.
+
+Parity suite 753 -> 767 tests. 174.4 (the desktop comparison run) is not done: it needs
+the maintainer's go-ahead.
+
 ---
 
 ### Task 175 — decomposition

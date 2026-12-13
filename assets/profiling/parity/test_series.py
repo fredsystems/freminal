@@ -15,10 +15,12 @@ from __future__ import annotations
 import csv
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -27,6 +29,7 @@ WORKLOADS = PARITY / "workloads.sh"
 RUN_MATRIX = PARITY / "run-matrix.sh"
 BASH = shutil.which("bash")
 JQ = shutil.which("jq")
+TIMEOUT = shutil.which("timeout")
 
 STEADY_LIST = ["idle-steady", "btop-default", "htop", "watch", "spinner", "status-line"]
 
@@ -559,6 +562,12 @@ class ThreadRowsTests(Harness):
         rows = self.rows(records, [r[:-1] + "1000000" for r in records])
         self.assertEqual([row.split(",")[3] for row in rows], ["9", "10", "100"])
 
+    def test_an_empty_before_snapshot_gives_no_rows_and_no_error(self) -> None:
+        self.assertEqual(self.rows([], ["10\tfreminal\t5"]), [])
+
+    def test_an_empty_after_snapshot_gives_no_rows_and_no_error(self) -> None:
+        self.assertEqual(self.rows(["10\tfreminal\t5"], []), [])
+
     def test_the_comm_is_always_quoted_and_embedded_quotes_are_doubled(self) -> None:
         self.assertEqual(
             self.rows(['10\ta,b "c"\t0'], ['10\ta,b "c"\t500000']),
@@ -639,6 +648,37 @@ class ThreadCaptureTests(CaptureHarness):
         (row,) = self.rows(self.freminal("idle-blink"))
         self.assertEqual((row["reader_reads"], row["bytes"], row["lines"]), ("7000", "", ""))
 
+    def test_threads_counter_and_clock_are_read_in_the_same_order_at_both_ends(self) -> None:
+        # Each stand-in takes 0.15 s and then reports the time it finished at, so
+        # a different order at the two ends would show as different interval
+        # lengths. The thread CPU is the time read from the snapshot (in ns), the
+        # lines are the milliseconds read from the counter (one line per
+        # millisecond), and the clock is the third.
+        self.make_threads({FAKE_PID: ("wezterm", 0)})
+        result = self.capture(
+            "throughput",
+            "wezterm",
+            extra="""
+            parity_workload_counter_unit() { printf '1\\n'; }
+            parity_workload_counter_bytes() { printf '1\\n'; }
+            parity_thread_snapshot() {
+                sleep 0.15
+                printf '%s\\t%s\\t%s\\n' 1 stand-in "$(( ${EPOCHREALTIME/[.,]/} * 1000 ))"
+            }
+            parity_line_counter_bytes() {
+                sleep 0.15
+                printf '%s\\n' "$(( ${EPOCHREALTIME/[.,]/} / 1000 ))"
+            }
+            """,
+        )
+        (row,) = self.rows(result)
+        (thread,) = self.rows(result, "s-threads.csv")
+        counter_seconds = float(row["lines"]) / 1000.0
+        clock_seconds = float(row["lines_wall_seconds"])
+        thread_seconds = float(thread["cpu_ms"]) / 1000.0
+        self.assertAlmostEqual(counter_seconds, clock_seconds, delta=0.05)
+        self.assertAlmostEqual(thread_seconds, clock_seconds, delta=0.05)
+
     def test_a_peer_starts_no_reader_collector_and_needs_no_reader_thread(self) -> None:
         self.make_threads({FAKE_PID: ("wezterm-gui", 1_000_000_000)})
         self.set_after({FAKE_PID: 1_100_000_000})
@@ -691,19 +731,24 @@ class PacedRateCheckTests(CaptureHarness):
         self.assertEqual((self.root / "run" / "collector-stage").read_text(), "complete\n")
 
     def test_the_edges_of_the_tolerance_are_accepted(self) -> None:
-        for figures in ("1050000 10.000000", "950000 10.000000"):
+        for figures in ("1020000 10.000000", "980000 10.000000"):
             with self.subTest(figures=figures):
                 result = self.captured("throughput-paced-light", figures)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_rate_too_high_or_too_low_invalidates_the_sample(self) -> None:
-        for figures, achieved in (("1200000 10.000000", "120000.0"), ("800000 10.000000", "80000.0")):
+        for figures, achieved in (
+            ("1200000 10.000000", "120000.0"),
+            ("800000 10.000000", "80000.0"),
+            ("1020001 10.000000", "102000.1"),
+            ("979999 10.000000", "97999.9"),
+        ):
             with self.subTest(figures=figures):
                 result = self.captured("throughput-paced-light", figures)
                 self.assertEqual(result.returncode, 7)
                 self.assertIn(
                     "throughput-paced-light missed its rate: target 100000 lines/s, "
-                    f"achieved {achieved} lines/s (tolerance 5%); sample is invalid",
+                    f"achieved {achieved} lines/s (tolerance 2%); sample is invalid",
                     result.stderr,
                 )
                 self.assertEqual(
@@ -779,16 +824,6 @@ class PacedWorkloadWiringTests(Harness):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.log("started.log"), [workload])
 
-    def test_they_need_a_live_child_like_the_other_loops(self) -> None:
-        for workload in PACED_WORKLOADS:
-            with self.subTest(workload=workload):
-                result = self.bash(
-                    "parity_shell_has_child() { return 1; }; "
-                    f"assert_workload_live {workload} 1 'before the interval' /nonexistent",
-                )
-                self.assertEqual(result.returncode, 1)
-                self.assertIn(f"workload {workload} is not running", result.stderr)
-
     def test_they_run_with_a_steady_cursor(self) -> None:
         result = self.bash(
             "cursor_for_workload throughput-paced-light; cursor_for_workload throughput-paced-heavy"
@@ -801,6 +836,94 @@ class PacedWorkloadWiringTests(Harness):
             result.stdout.split(),
             ["page-scroll-fast", "throughput", "sustained-output-varying", "btop-default", "typing"],
         )
+
+
+@unittest.skipUnless(BASH and JQ and TIMEOUT, "needs bash, jq and timeout")
+class PacedLivenessTests(Harness):
+    """The real paced script, headless, through the real assert_workload_live.
+
+    The loop is made of builtins, so it never has a child process: its sign of
+    life is the counter it appends to every tick.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.run_dir = self.root / "run"
+
+    def start(self, workload: str) -> subprocess.Popen:
+        written = self.bash(
+            f"parity_write_workload_script {workload} '{self.run_dir}'", source=WORKLOADS
+        )
+        self.assertEqual(written.returncode, 0, written.stderr)
+        process = subprocess.Popen(
+            [BASH or "bash", "-c", ". ~/w.bash"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env={**os.environ, "HOME": str(self.run_dir / "home")},
+        )
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def live(self, workload: str, run_dir: str | None = None) -> subprocess.CompletedProcess:
+        directory = f"'{self.run_dir}'" if run_dir is None else run_dir
+        return self.bash(f"assert_workload_live {workload} 1 'before the capture interval' {directory}")
+
+    def test_a_running_paced_script_is_live(self) -> None:
+        for workload in PACED_WORKLOADS:
+            with self.subTest(workload=workload):
+                process = self.start(workload)
+                result = self.live(workload)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                process.kill()
+                process.wait()
+                shutil.rmtree(self.run_dir)
+
+    def test_a_script_that_was_never_started_is_reported_as_never_started(self) -> None:
+        (self.run_dir / "home").mkdir(parents=True)
+        result = self.live("throughput-paced-light")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            "workload throughput-paced-light is not running before the capture interval "
+            "(its line counter did not grow; loop never started); sample is invalid",
+            result.stderr,
+        )
+
+    def test_a_script_that_stopped_is_reported_as_started_then_stopped(self) -> None:
+        process = self.start("throughput-paced-heavy")
+        marker = self.run_dir / "home" / "workload-started"
+        deadline = time.monotonic() + 10
+        while not (self.run_dir / "home" / "lines").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(marker.exists())
+        # A stopped process writes nothing, exactly like a crashed loop.
+        os.kill(process.pid, signal.SIGSTOP)
+        self.addCleanup(os.kill, process.pid, signal.SIGCONT)
+        result = self.live("throughput-paced-heavy")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("its line counter did not grow; loop started, then stopped", result.stderr)
+
+    def test_the_check_needs_the_run_directory(self) -> None:
+        result = self.bash("assert_workload_live throughput-paced-light 1 'before the capture interval'")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("needs its run directory", result.stderr)
+
+    def test_the_budget_is_about_two_seconds(self) -> None:
+        (self.run_dir / "home").mkdir(parents=True)
+        started = time.monotonic()
+        self.live("throughput-paced-light")
+        self.assertTrue(1.5 < time.monotonic() - started < 6.0)
+
+    def test_the_other_workloads_still_look_for_a_child_not_a_counter(self) -> None:
+        # A counter that grows does not make a typed-loop workload live.
+        (self.run_dir / "home").mkdir(parents=True)
+        result = self.bash(
+            "parity_shell_has_child() { return 1; }; "
+            f"assert_workload_live throughput 1 'before the interval' '{self.run_dir}'"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shell 1 has no live child", result.stderr)
 
 
 @unittest.skipUnless(BASH and JQ, "needs bash and jq")
