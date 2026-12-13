@@ -4,6 +4,7 @@
 
 [![CI](https://github.com/fredsystems/freminal/actions/workflows/ci.yml/badge.svg?event=merge_group)](https://github.com/fredsystems/freminal/actions/workflows/ci.yml?query=event%3Amerge_group)
 ![License](https://img.shields.io/badge/license-MIT-blue)
+[![Discord](https://img.shields.io/badge/discord-join-5865F2?logo=discord&logoColor=white)](https://discord.freminal.com)
 
 ---
 
@@ -304,6 +305,14 @@ Freminal is under active development with a public, versioned roadmap. Every ver
 For the full task list, dependencies, and design rationale, see [`Documents/MASTER_PLAN.md`](./Documents/MASTER_PLAN.md).
 
 **Where things stand today.** The correctness-first foundation (v0.8.0) is done, and it bought real leverage: the modern-workflow feature set — command blocks, notifications, broadcast panes, paste guard (v0.9.0), the bundled-font and UI beautification pass (v0.10.0), and the first tranche of full kitty protocol coverage — desktop notifications, graphics-protocol completion, and keyboard-protocol compliance (v0.11.0) — are all built and merged, followed by a performance and memory release (v0.12.0): compact, LZ4-compressed scrollback at a 10k-line default, damage-tracked rendering, constant-time scrollback eviction, and responsive drag resizing. Next up is full kitty protocol compliance (v0.13.x): an audit found deviations in every kitty protocol freminal already claimed, so the version fixes those and adds every remaining stable kitty protocol, starting with an inactive-pane cursor improvement and shared parser foundations. Everything past that is durable design intent, not yet decomposed into implementation work.
+
+---
+
+## Community
+
+Join the [Freminal Discord](https://discord.freminal.com) to ask questions, share
+setups, and follow releases, nightly builds, issues, and pull requests as they
+happen.
 
 ---
 
