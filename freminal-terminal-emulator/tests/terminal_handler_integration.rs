@@ -233,6 +233,61 @@ fn test_backspace_behavior() {
     assert_eq!(handler.buffer().cursor().pos.x, 0);
 }
 
+/// DECSET `?1045` with scrollback present: a backspace at the top-left of the
+/// screen wraps to the bottom-right and never enters scrollback, so the write
+/// that follows lands on the screen.
+#[test]
+fn extended_reverse_wrap_backspace_at_the_top_left_stays_on_screen() {
+    use freminal_common::buffer_states::{
+        mode::{Mode, SetMode},
+        modes::xt_rev_wrap2::XtRevWrap2,
+    };
+
+    let mut handler = TerminalHandler::new(10, 4);
+    for i in 0..20 {
+        handler.handle_data(&text_to_bytes(&format!("line{i}")));
+        handler.handle_newline();
+        handler.handle_carriage_return();
+    }
+    handler.process_outputs(&[TerminalOutput::Mode(Mode::XtRevWrap2(XtRevWrap2::new(
+        &SetMode::DecSet,
+    )))]);
+    handler.handle_cursor_pos(Some(1), Some(1));
+    let window_start = handler.buffer().cursor().pos.y;
+
+    handler.process_outputs(&[TerminalOutput::Backspace]);
+
+    assert_eq!(handler.buffer().cursor_screen_pos().x, 9);
+    assert_eq!(handler.buffer().cursor_screen_pos().y, 3);
+    assert_eq!(handler.buffer().cursor().pos.y, window_start + 3);
+
+    handler.handle_data(&text_to_bytes("Z"));
+    let row = &handler.buffer().rows()[window_start + 3];
+    assert!(
+        row.cells()
+            .iter()
+            .any(|cell| cell.into_utf8(handler.buffer().clusters()) == "Z"),
+        "the write landed on the bottom screen row"
+    );
+}
+
+/// Without `?1045` the same backspace does nothing, as before.
+#[test]
+fn backspace_at_the_top_left_without_extended_reverse_wrap_stays_put() {
+    let mut handler = TerminalHandler::new(10, 4);
+    for i in 0..20 {
+        handler.handle_data(&text_to_bytes(&format!("line{i}")));
+        handler.handle_newline();
+        handler.handle_carriage_return();
+    }
+    handler.handle_cursor_pos(Some(1), Some(1));
+    let before = handler.buffer().cursor().pos;
+
+    handler.process_outputs(&[TerminalOutput::Backspace]);
+
+    assert_eq!(handler.buffer().cursor().pos, before);
+}
+
 #[test]
 fn test_cursor_movement_commands() {
     let mut handler = TerminalHandler::new(80, 24);

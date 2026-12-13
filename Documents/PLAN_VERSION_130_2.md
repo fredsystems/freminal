@@ -5293,6 +5293,94 @@ worktree `/home/fred/GitHub/freminal-168c`, from `cd334c1a`.
   - The reviewer listed the other places that compare cursor y with 0; none can step into
     scrollback except the deliberate mode 1045 step (168.C12).
 
+### 168.9 — Scrollback cursor paths (168.C12, 168.C13)
+
+Branch `task-168/scrollback-cursor-paths`, worktree `/home/fred/GitHub/freminal-168d`.
+
+**168.C12 research (2026-12-12, read-only). xterm keeps the cursor on screen, so this
+stopped for a maintainer ruling.**
+
+- **xterm** (`cursor.c`, `CursorBack`, and the comment above it; `ctlseqs.txt`: "Ps = 1045
+  → Extended Reverse-wraparound mode (XTREVWRAP2)"):
+  - with mode 1045 a backspace past the left margin wraps to the right margin of the row
+    above;
+  - on the top margin row it wraps to the bottom margin row of the screen (the scroll
+    region's bottom), not into the saved lines;
+  - the row is looked up among the screen's rows only;
+  - the comment says the 2023 revision uses mode 45 for movement within the current
+    wrapped line, and mode 1045 for movement to "any" line.
+- **Ghostty** (`src/terminal/Terminal.zig`, `cursorLeft`, `reverse_extended`): on the top
+  margin it moves to (right margin, bottom margin) and continues. It stays on screen,
+  matching xterm.
+- **WezTerm** implements mode 45 only (`reverse_wraparound_mode`); I found no mode 1045.
+- **kitty:** not checked further; its mode table carries no 1045 that I am aware of.
+- **freminal** (`Buffer::reverse_wrap_up`): with 1045 at the top screen row it moves into
+  scrollback (`cursor.pos.y - 1`). That differs from xterm and Ghostty, which wrap to the
+  bottom of the scroll region.
+- **Consequence:** option 1 (decompress before writing into scrollback) would preserve
+  behaviour that differs from xterm. The consistent fix is to make 1045 wrap within the
+  screen as xterm does, which also removes the only path that deliberately puts the
+  cursor in scrollback. That is a terminal-semantics change, so it waits for the
+  maintainer.
+
+**Maintainer ruling on 168.C12 (2026-12-12): match xterm and Ghostty.** With mode 1045, a
+backspace at the top-left wraps to the bottom row of the scroll region, at the right margin
+(xterm's `CursorBack`), never into scrollback.
+
+- **Tests first:** mode 1045 at the top-left with and without a scroll region, and with
+  DECLRMM margins as xterm's source defines.
+- **Docs:** update the escape-sequence documents if 1045's documented behaviour changes
+  (`freminal-escape-sequence-docs`).
+- **Order:** implemented after 168.C13.
+
+**168.C13 outcome (2026-12-12): not reachable. Pinned by tests, no behaviour change.**
+
+- **kitty `C=1`** maps to `PlacementCursor::Unmoved`: it makes no room, evicts nothing and
+  never restores the cursor.
+- **iTerm2 `doNotMoveCursor`** goes through `restore_cursor_to_cell`. That finds the origin
+  by `RowNumber` after any eviction and clamps it to `visible_window_start(0)`, so the
+  restored row is always on screen, even over compressed scrollback.
+- **Tests:** five tests in `image_cursor_rule_tests.rs`: a tall image and full scrollback
+  over compressed scrollback, a small scroll that follows the text row, and two `C=1`
+  cases. Dropping the clamp temporarily makes four tests fail (two new, two existing).
+- **Doc fix:** `set_cursor_pos_raw`'s doc comment, which wrongly named kitty `C=1` as a
+  caller, is corrected.
+
+**168.C12 done (2026-12-12).**
+
+- **Behaviour:** `Buffer::backspace_extended_reverse_wrap` (`lines.rs`) follows xterm's
+  `CursorBack`:
+  - mode 1045 works without mode 45, and needs DECAWM;
+  - a pending wrap only clears;
+  - at the left margin (column 0 if the cursor was already left of it) the cursor goes to
+    the right margin of the row above (the DECLRMM right margin, or the last column);
+  - from the top row of the scroll region it goes to the region's bottom row; below the
+    region, one row up;
+  - above the region on the top screen row it stays put (xterm leaves this undefined, and
+    Ghostty also stops at the top-left);
+  - it never enters scrollback.
+
+  Mode 45 alone never entered scrollback. The only mode-45 case that changes is 45 plus
+  1045 with DECAWM off, which used to step into scrollback and now stays put (that
+  combination falls through to the mode-45 path, which ignores DECAWM; xterm would not
+  wrap at all).
+- **Review (2026-12-12):** nothing blocking.
+  - **R1, R2, R4:** inaccurate doc text, fixed (docs and comments only).
+  - **R3:** mode 45 alone differs from xterm in several ways (pre-existing). Recorded as
+    168.C15.
+  - **R5:** wrapping into a double-width row sets the last column, as the mode-45 path and
+    xterm do. Folded into 168.C15's tests.
+  - **R6:** stopping above the region on the top row is a documented choice for a case
+    xterm leaves undefined.
+- **Tests:** `reverse_wrap_tests.rs` (new) plus revised `backspace_tests` and two handler
+  integration tests. 18 buffer tests and 1 integration test failed on the old code.
+- **Docs:** `ESCAPE_SEQUENCE_COVERAGE.md` (a new `?1045` row and a corrected `?45` row),
+  `ESCAPE_SEQUENCE_GAPS.md` (header), and `SUPPORTED_CONTROL_CODES.md`, whose `?1045` row
+  still said "into scrollback".
+- **Verification:** `cargo xtask test` 13692/13692 (vttest goldens unchanged); clippy, fmt,
+  machete, check-windows, fuzz-replay and lint-markdown clean. Backspace is not on a
+  benchmarked path, so there is no gate.
+
 ### Task 168 cleanup entries
 
 - **168.C1 — a placement whose origin is a reclaimed row survives and re-attaches.**
@@ -5467,6 +5555,42 @@ worktree `/home/fred/GitHub/freminal-168c`, from `cd334c1a`.
   - **Verification:** that test, plus the vttest goldens unchanged.
   - **Scheduling:** reported 2026-12-12 for a ruling. It becomes 168.9 on a follow-on
     branch once ruled.
+- **168.C15 — reverse-wraparound mode 45 alone differs from xterm.**
+  - **Surface:** `Buffer::handle_backspace` / `reverse_wrap_up` (`lines.rs`). xterm's mode
+    45 (`CursorBack`):
+    - needs DECAWM;
+    - reverse-wraps only into a row above that is soft-wrapped (otherwise it puts the
+      cursor at the left margin);
+    - with a pending wrap only clears it;
+    - honours DECLRMM margins.
+
+    freminal's mode 45 does none of these. It wraps into any row above, ignores DECAWM and
+    the margins, and moves to `width-2` from a pending wrap. It also lets 45 plus 1045 with
+    DECAWM off wrap through the mode-45 path.
+  - **Impact:** applications that rely on xterm's mode 45 (readline-style line editing over
+    wrapped lines) can see the cursor land on the wrong row or column. This is
+    pre-existing; found by the 168.9 review (R3). `ESCAPE_SEQUENCE_COVERAGE.md` now lists
+    the differences.
+  - **Fix:** a maintainer decision on matching xterm's mode 45, a terminal-semantics change.
+  - **Approach if yes:** fold mode 45 into the same `CursorBack`-shaped routine as 1045
+    (soft-wrap check, DECAWM gate, margins, pending wrap). Include a double-width row test
+    (the 168.9 review's R5).
+  - **Verification:** unit tests per case; the vttest goldens unchanged.
+  - **Scheduling:** reported 2026-12-12 for a ruling, together with 168.C14 (CUB shares
+    xterm's `CursorBack`). Both become 168.10 if ruled in.
+- **168.C14 — CUB (`CSI Ps D`) never reverse-wraps; xterm's does.**
+  - **Surface:** `handle_cursor_backward` → `Buffer::move_cursor_relative(-n, 0)` clamps to
+    column 0, or to the margins under DECLRMM, and never changes row. xterm drives CUB
+    through the same `CursorBack` as BS, so with mode 45 or 1045 set it wraps.
+  - **Impact:** an application that relies on CUB reverse-wrapping (rare; readline uses BS)
+    gets a clamped cursor. This is pre-existing, and found in the 168.C12 run.
+    `ESCAPE_SEQUENCE_COVERAGE.md` now says CUB does not wrap.
+  - **Fix:** a maintainer decision on whether CUB should share the backspace
+    reverse-wrap rules, as xterm does.
+  - **Approach if yes:** route CUB with modes 45 and 1045 through the backspace wrap logic
+    with a count; tests per mode, with margins.
+  - **Verification:** unit tests; the vttest goldens unchanged.
+  - **Scheduling:** reported 2026-12-12 for a ruling; it becomes 168.10 if ruled in.
 - **168.C13 — restoring the cursor after an image placement may land in scrollback.**
   - **Surface:** `Buffer::set_cursor_pos_raw` (`freminal-buffer/src/buffer/cursor.rs`)
     clamps only to `rows.len()`. It restores an absolute row after a kitty `C=1` or iTerm2

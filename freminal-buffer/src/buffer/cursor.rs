@@ -263,9 +263,12 @@ impl Buffer {
     /// Set the cursor to an absolute buffer position without any DECOM or
     /// screen-relative translation.
     ///
-    /// The position is clamped to the current buffer dimensions.  Used by
-    /// kitty `C=1` and iTerm2 `doNotMoveCursor` to restore the cursor after
-    /// `place_image` moves it.
+    /// The position is clamped to the current buffer dimensions, not to the
+    /// live window: `y` is a retained index and may name a scrollback row, so
+    /// a caller must pass one that is already on screen.  Used by the iTerm2
+    /// `doNotMoveCursor` restore, which clamps its row to the live window first.
+    /// The kitty `C=1` rule never reaches it: that placement does not move the
+    /// cursor or scroll.
     pub fn set_cursor_pos_raw(&mut self, pos: CursorPos) {
         self.cursor.pos.x = if self.width > 0 {
             pos.x.min(self.width - 1)

@@ -105,6 +105,8 @@ mod resize_drop_cap_tests;
 #[cfg(test)]
 mod resize_reclaim_tests;
 #[cfg(test)]
+mod reverse_wrap_tests;
+#[cfg(test)]
 mod row_number_tests;
 mod row_store;
 #[cfg(test)]
@@ -2791,7 +2793,7 @@ mod backspace_tests {
     }
 
     #[test]
-    fn reverse_wrap_into_scrollback_with_xt_rev_wrap2() {
+    fn reverse_wrap_at_top_of_screen_with_scrollback_stays_on_screen_with_xt_rev_wrap2() {
         // Create a buffer with scrollback: fill enough rows to push some
         // above the visible window.
         let mut buf = Buffer::new(10, 3);
@@ -2819,14 +2821,15 @@ mod backspace_tests {
         assert_eq!(buf.cursor.pos.y, vis_start);
         assert_eq!(buf.cursor.pos.x, 0);
 
-        // With xt_rev_wrap2=true: wraps into scrollback
+        // With xt_rev_wrap2=true: wraps to the bottom-right of the screen,
+        // never into scrollback
         buf.handle_backspace(ReverseWrapAround::WrapAround, XtRevWrap2::Enabled);
-        assert_eq!(buf.cursor.pos.y, vis_start - 1);
+        assert_eq!(buf.cursor.pos.y, vis_start + 2);
         assert_eq!(buf.cursor.pos.x, 9); // last column
     }
 
     #[test]
-    fn xt_rev_wrap2_without_reverse_wrap_does_nothing() {
+    fn xt_rev_wrap2_wraps_without_reverse_wrap() {
         let mut buf = Buffer::new(10, 5);
 
         buf.insert_text(&"abcdefghij".chars().map(TChar::from).collect::<Vec<_>>());
@@ -2835,10 +2838,10 @@ mod backspace_tests {
         buf.cursor.pos.x = 0;
         assert_eq!(buf.cursor.pos.y, 1);
 
-        // reverse_wrap=false, xt_rev_wrap2=true → no wrap (reverse_wrap gate is checked first)
+        // reverse_wrap=false, xt_rev_wrap2=true → wraps: ?1045 does not need ?45
         buf.handle_backspace(ReverseWrapAround::DontWrap, XtRevWrap2::Enabled);
-        assert_eq!(buf.cursor.pos.y, 1);
-        assert_eq!(buf.cursor.pos.x, 0);
+        assert_eq!(buf.cursor.pos.y, 0);
+        assert_eq!(buf.cursor.pos.x, 9);
     }
 
     #[test]

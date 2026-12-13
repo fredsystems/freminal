@@ -13,7 +13,7 @@
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     modes::{
-        declrmm::Declrmm, lnm::Lnm, reverse_wrap_around::ReverseWrapAround,
+        decawm::Decawm, declrmm::Declrmm, lnm::Lnm, reverse_wrap_around::ReverseWrapAround,
         xt_rev_wrap2::XtRevWrap2,
     },
 };
@@ -53,19 +53,31 @@ impl Buffer {
     ///   places it at `self.width - 2`.  This matches real VT100 hardware, where
     ///   the pending-wrap flag is separate from the reported column position and BS
     ///   clears the flag and moves left from the reported column.
-    /// - If the cell to the left is a continuation cell of a wide glyph,
-    ///   skip left until the glyph head.
-    /// - If cursor is at column 0 and `reverse_wrap` is false, do nothing.
+    /// - It moves exactly one column, even onto the continuation cell of a wide
+    ///   glyph. An application that backs over a wide glyph sends two
+    ///   backspaces; the next write cleans up the overwritten glyph.
+    /// - If cursor is at column 0 and `reverse_wrap` (`?45`) is false, do nothing.
     /// - If cursor is at column 0 and `reverse_wrap` is true, wrap to the
-    ///   last column of the previous line (within the visible screen, or
-    ///   into scrollback if `xt_rev_wrap2` is also true).
+    ///   last column of the previous line, within the visible screen. At the
+    ///   top of the screen the cursor stays put.
+    /// - With `xt_rev_wrap2` (`?1045`) set and DECAWM on, the extended rules of
+    ///   `backspace_extended_reverse_wrap` apply instead, whatever
+    ///   `?45` says.
+    /// - With DECAWM off, `?1045` alone does nothing at column 0. With `?45`
+    ///   also set, the `?45` rules above apply, and they ignore DECAWM. xterm
+    ///   requires DECAWM for both modes, so that combination differs from it.
     /// - Never deletes characters.
     pub fn handle_backspace(&mut self, reverse_wrap: ReverseWrapAround, xt_rev_wrap2: XtRevWrap2) {
+        if xt_rev_wrap2 == XtRevWrap2::Enabled && self.wrap_enabled == Decawm::AutoWrap {
+            self.backspace_extended_reverse_wrap();
+            return;
+        }
+
         if self.cursor.pos.x == 0 {
             if reverse_wrap == ReverseWrapAround::DontWrap {
                 return;
             }
-            self.reverse_wrap_up(xt_rev_wrap2);
+            self.reverse_wrap_up();
             return;
         }
 
@@ -112,23 +124,69 @@ impl Buffer {
 
     /// Move the cursor up one row and to the last column (reverse wrap).
     ///
-    /// If the cursor is already at the top of the visible screen and
-    /// `into_scrollback` is true, the cursor enters the scrollback region.
-    /// If at the top and `into_scrollback` is false, the cursor stays put.
-    fn reverse_wrap_up(&mut self, into_scrollback: XtRevWrap2) {
-        let visible_start = self.visible_window_start(0);
-
-        if self.cursor.pos.y > visible_start {
-            // Not at the top of the visible screen — wrap to previous row.
-            self.cursor.pos.y -= 1;
-            self.cursor.pos.x = self.width.saturating_sub(1);
-        } else if into_scrollback == XtRevWrap2::Enabled && self.cursor.pos.y > 0 {
-            // At top of visible screen, but scrollback exists and
-            // extended reverse-wrap is enabled.
+    /// At the top of the visible screen the cursor stays put: it never enters
+    /// scrollback.
+    fn reverse_wrap_up(&mut self) {
+        if self.cursor.pos.y > self.visible_window_start(0) {
             self.cursor.pos.y -= 1;
             self.cursor.pos.x = self.width.saturating_sub(1);
         }
-        // Otherwise: at absolute top or scrollback not allowed — no-op.
+    }
+
+    /// One backspace under extended reverse-wraparound (`?1045`, XTREVWRAP2)
+    /// with DECAWM on. xterm's `CursorBack` is the reference.
+    ///
+    /// The mode does not need `?45`. The cursor stays on the screen:
+    /// - In the pending-wrap state the backspace only clears the pending wrap:
+    ///   the cursor stays on the last column (the right margin under DECLRMM).
+    /// - Right of the left margin the cursor moves one column left. A cursor
+    ///   already left of the margin is held back by column 0, not by the margin.
+    /// - At the left margin (or column 0) the cursor goes to the right margin
+    ///   of the row above. That is the right margin with DECLRMM on, otherwise
+    ///   the last column.
+    /// - From the top row of the scroll region it goes to the bottom row of the
+    ///   region instead, so a stream of backspaces cycles through the region.
+    ///   Below the region it goes up one row, into the region if that is where
+    ///   the row is. Above the region on the top screen row there is no row to
+    ///   go to, and the cursor stays put (xterm leaves this case undefined).
+    fn backspace_extended_reverse_wrap(&mut self) {
+        let x = self.cursor.pos.x;
+        let wrap_col = self.wrap_column_for_row(self.cursor.pos.y);
+        if x == wrap_col {
+            self.cursor.pos.x = wrap_col.saturating_sub(1);
+            return;
+        }
+
+        let (margin_left, margin_right) = if self.declrmm_enabled == Declrmm::Enabled {
+            (self.scroll_region_left, self.scroll_region_right)
+        } else {
+            (0, self.width.saturating_sub(1))
+        };
+        let left = if x < margin_left { 0 } else { margin_left };
+        if x > left {
+            self.cursor.pos.x = x - 1;
+            return;
+        }
+
+        let screen_y = self.cursor_screen_y();
+        let target = if screen_y == self.scroll_region_top {
+            self.scroll_region_bottom
+        } else if screen_y > 0 {
+            screen_y - 1
+        } else {
+            return;
+        };
+
+        // A young primary buffer holds fewer rows than the screen is tall. The
+        // window starts at row 0 until it is full, so the target row index is
+        // fixed before the missing rows are made.
+        let target_idx = self.visible_window_start(0) + target;
+        while self.rows.len() <= target_idx {
+            self.push_row(RowOrigin::ScrollFill, RowJoin::NewLogicalLine);
+        }
+        self.cursor.pos.x = margin_right;
+        self.cursor.pos.y = target_idx;
+        self.debug_assert_invariants();
     }
 
     /// Fill the entire visible screen with 'E' characters (DECALN — ESC # 8).
