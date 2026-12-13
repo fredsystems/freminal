@@ -9,7 +9,7 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 follow-ons 166–169 and 171–173 came out of the work; all are merged into the integration
 branch `v0.13.2-protocols`, with the R12 manual pass pending. Tasks 103 and 141–145, plus
 Task 97 (moved from v0.14.0), Task 170 (issue #617), Task 174 (flood comparison per line),
-Task 175 (reverse-wraparound parity) and Tasks 176–177 (PR #622 review follow-ups), remain enriched stubs for v0.13.2's second PR
+Task 175 (reverse-wraparound parity) and Tasks 176–178 (PR #622 review follow-ups), remain enriched stubs for v0.13.2's second PR
 (R10).
 
 New kitty protocols of small and medium size: the misc-protocol extensions, unscroll,
@@ -47,6 +47,7 @@ below, under "Activation 1".
 | 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Planned  | 168                      |
 | 176 | Clipboard Review Follow-Ups           | v0.13.2   | M     | Planned  | 160, 161                 |
 | 177 | Reflow and Image Review Follow-Ups    | v0.13.2   | S     | Planned  | 168                      |
+| 178 | Settings Picker: Non-Mono Nerd Fonts  | v0.13.2   | S     | Planned  | 161                      |
 
 ---
 
@@ -380,6 +381,22 @@ Failing tests first. Not part of Activation 1 (R10).
 
 ---
 
+## Task 178 — Settings family picker omits non-Mono Nerd Fonts (stub, v0.13.2; second PR)
+
+**Goal.** The Settings font-family picker lists every family a user can usefully select as
+the terminal font. Added on 2026-12-13 (maintainer ruling) from 161.C13.
+
+- `enumerate_monospace_families` keeps only faces fontdb marks as monospaced. fontdb marks
+  none of the bundled CaskaydiaCove Nerd Font faces that way (the non-Mono Nerd Font
+  variants have wider icon glyphs), so families like `Caskaydia Cove Nerd Font`, which users
+  set by name, are probably missing from the picker. Confirm in a running window first.
+- Decide the rule at activation (for example: a family whose ASCII advances are uniform
+  counts as monospace for the picker), with a test font database covering both kinds.
+
+Failing tests first. Not part of Activation 1 (R10).
+
+---
+
 ## Activation 1 — Tasks 160–164 (2026-12-10)
 
 Tasks 160–164 were activated together on 2026-12-10. None of them depends on Tasks 103 or
@@ -440,7 +457,7 @@ passes over the current code (one per task); the seams below come from those pas
   (a bug found along the way, a cleanup entry scheduled into this batch); in the event those
   follow-ons were Tasks 168, 169 and 171–173. Tasks 103 and 141–145, Tasks 97 and 170
   (scheduled into v0.13.2 on 2026-12-12), and Tasks 174 and 175 (deferred from 163.7 and
-  168.9), and Tasks 176–177 (from the PR #622 review) are a separate, later PR on their own integration branch, cut from `main` after
+  168.9), and Tasks 176–178 (from the PR #622 review) are a separate, later PR on their own integration branch, cut from `main` after
   this one merges.
 - **R11 — Every fuzz finding is fixed in this PR (2026-12-11).** A crash, OOM, timeout or
   leak that a fuzz target finds during this work (a harness change in Task 165, a short
@@ -2207,6 +2224,7 @@ Fixed on `task-161/pr-review-gui` (merge `74c68eb5`). Each fix has a test, and t
   (the non-Mono Nerd Font variants have wider icon glyphs), so the picker probably leaves
   out families like `Caskaydia Cove Nerd Font` that users do set by name. This predates
   Activation 1, and is not yet confirmed in a running window.
+- **Scheduling:** Task 178 (v0.13.2, second PR; maintainer ruling).
 
 ---
 
@@ -5412,6 +5430,12 @@ Fixed on `task-165/pr-review-fuzz` (merge `b060c198`):
   stopped xtask but left cargo and the test binary running. xtask now catches SIGINT and
   SIGTERM (`signal-hook`, Unix only, no `unsafe`) and kills the group; tested, and checked
   by hand with `pgrep`. `bc48b44d`.
+- **165.C10 (CI failure on PR #622):** the group kill ran `sh -c 'kill -KILL -- -pgid'`. On
+  Debian and Ubuntu `/bin/sh` is dash, which rejects that form ("Illegal number: -"), so
+  the group was never signalled and both process-group tests failed on CI's Ubuntu runners
+  (NixOS's `sh` is bash, which accepts it). Now the POSIX `kill -s KILL -- -pgid`. Shown by
+  running the tests with `sh` resolving to dash: the old code fails both, the fix passes.
+  `6350b66b`.
 
 ---
 
