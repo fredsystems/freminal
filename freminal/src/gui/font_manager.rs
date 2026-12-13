@@ -1294,19 +1294,35 @@ impl FontManager {
         Ok(true)
     }
 
-    /// Return a sorted, deduplicated list of all monospaced font family names
+    /// Return a sorted, deduplicated list of the monospaced font family names
     /// installed on the system.
     ///
+    /// A family is listed when `fontdb` flags one of its faces as monospaced,
+    /// or when the fallback index recorded uniform printable-ASCII advances for
+    /// it. The second rule catches non-Mono Nerd Fonts, whose wide icon glyphs
+    /// clear the `post` table's fixed-pitch flag although their text glyphs
+    /// share one advance. Until the background fallback index is ready only
+    /// the `fontdb` flag is used, so the list can grow once it is.
+    ///
     /// The list is computed fresh from the `fontdb` database each time it is
-    /// called. For the settings modal this is only invoked once when the modal
-    /// opens, so the cost is negligible.
+    /// called. The settings modal reads the list once when it opens, so the
+    /// cost is negligible and the list can grow the next time Settings opens
+    /// after the index is ready.
     #[must_use]
     pub fn enumerate_monospace_families(&self) -> Vec<String> {
+        let index = self.fallback_index.get();
         let mut seen = std::collections::HashSet::new();
         let mut families: Vec<String> = self
             .font_db
             .faces()
-            .filter(|f| f.monospaced)
+            .filter(|f| {
+                f.monospaced
+                    || index.as_ref().is_some_and(|index| {
+                        f.families
+                            .iter()
+                            .any(|(name, _)| index.has_uniform_ascii(name))
+                    })
+            })
             .flat_map(|f| f.families.iter().map(|(name, _)| name.clone()))
             .filter(|name| seen.insert(name.clone()))
             .collect();
@@ -2173,6 +2189,7 @@ struct CellMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::font_fallback_index::FallbackIndex;
 
     /// Reference line-height factor for the layout tests: mirrors the runtime
     /// default `FontConfig::default().line_height` (1.05). The real value is
@@ -3361,9 +3378,7 @@ mod tests {
     }
 
     fn ready_handle(fixture: &FallbackFixture) -> FallbackIndexHandle {
-        FallbackIndexHandle::ready(super::super::font_fallback_index::FallbackIndex::build(
-            &fixture.db,
-        ))
+        FallbackIndexHandle::ready(FallbackIndex::build(&fixture.db))
     }
 
     #[test]
@@ -3719,13 +3734,14 @@ mod tests {
         db.push_face_info(face);
     }
 
-    /// The bundled and test fonts fontdb flags as monospaced are few: only
-    /// Noto Color Emoji is (`CaskaydiaCove` and the Noto Sans subsets are not),
-    /// so the other monospace families are copies of a loaded face with a new
-    /// name. Everything is inserted out of order, with a duplicated family and
-    /// several faces that must be filtered out.
-    #[test]
-    fn enumerate_monospace_families_returns_sorted_deduplicated_list() {
+    /// The database the family-enumeration tests share. The bundled and test
+    /// fonts fontdb flags as monospaced are few: only Noto Color Emoji is
+    /// (`CaskaydiaCove` and the Noto Sans subsets are not), so the other
+    /// monospace families are copies of a loaded face with a new name.
+    /// Everything is inserted out of order, with a duplicated family and
+    /// several faces that fontdb does not flag as monospaced and that must be
+    /// filtered out.
+    fn enumeration_db() -> Database {
         let mut db = Database::new();
         db.load_font_data(include_bytes!("../../../res/NotoColorEmoji.ttf").to_vec());
         db.load_font_data(
@@ -3742,12 +3758,78 @@ mod tests {
         // The same family again, as its bold face.
         push_monospace_face(&mut db, &template, "Zebra Mono", fontdb::Weight::BOLD);
         // Faces fontdb does not flag as monospaced, one with two family names.
-        db.load_font_data(
-            include_bytes!("../../../res/CaskaydiaCoveNerdFont-Regular.ttf").to_vec(),
-        );
-        db.load_font_data(include_bytes!("../../../res/CaskaydiaCoveNerdFont-Bold.ttf").to_vec());
+        db.load_font_data(CASKAYDIA_REGULAR.to_vec());
+        db.load_font_data(CASKAYDIA_BOLD.to_vec());
+        db
+    }
 
-        let fm = FontManager::with_font_database(&Config::default(), 1.0, db).unwrap();
+    static NOTO_SANS: &[u8] = include_bytes!("../../tests/data/fonts/NotoSans/NotoSans-Subset.ttf");
+
+    /// A fallback-index handle, ready, built from font files written to a
+    /// temporary directory (the index only records file-backed faces).
+    fn ready_index_over(fonts: &[(&str, &[u8])]) -> FallbackIndexHandle {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files_db = Database::new();
+        for (name, bytes) in fonts {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            files_db.load_font_file(&path).unwrap();
+        }
+        FallbackIndexHandle::ready(FallbackIndex::build(&files_db))
+    }
+
+    #[test]
+    fn enumerate_monospace_families_returns_sorted_deduplicated_list() {
+        let mut fm =
+            FontManager::with_font_database(&Config::default(), 1.0, enumeration_db()).unwrap();
+        // No index has been published: only fontdb's flag decides.
+        fm.set_fallback_index(FallbackIndexHandle::empty());
+
+        assert_eq!(
+            fm.enumerate_monospace_families(),
+            vec![
+                "Aardvark Mono".to_owned(),
+                "Noto Color Emoji".to_owned(),
+                "Zebra Mono".to_owned(),
+            ]
+        );
+    }
+
+    /// Once the index is ready, a family whose ASCII advances are uniform is
+    /// listed although fontdb does not flag it, and only once however many
+    /// faces it has; a proportional family the index also saw stays out.
+    #[test]
+    fn enumerate_monospace_families_lists_uniform_ascii_family_once_index_is_ready() {
+        let mut db = enumeration_db();
+        db.load_font_data(NOTO_SANS.to_vec());
+        let mut fm = FontManager::with_font_database(&Config::default(), 1.0, db).unwrap();
+        fm.set_fallback_index(ready_index_over(&[
+            ("caskaydia.ttf", CASKAYDIA_REGULAR),
+            ("noto-sans.ttf", NOTO_SANS),
+        ]));
+
+        let families = fm.enumerate_monospace_families();
+
+        assert_eq!(
+            families,
+            vec![
+                "Aardvark Mono".to_owned(),
+                // The family's two names (both faces carry both), each once.
+                "CaskaydiaCove NF".to_owned(),
+                "CaskaydiaCove Nerd Font".to_owned(),
+                "Noto Color Emoji".to_owned(),
+                "Zebra Mono".to_owned(),
+            ]
+        );
+    }
+
+    /// A ready index lists only the families it recorded: readiness alone does
+    /// not make every non-flagged family in the database appear.
+    #[test]
+    fn enumerate_monospace_families_ignores_family_absent_from_ready_index() {
+        let mut fm =
+            FontManager::with_font_database(&Config::default(), 1.0, enumeration_db()).unwrap();
+        fm.set_fallback_index(ready_index_over(&[("noto-sans.ttf", NOTO_SANS)]));
 
         assert_eq!(
             fm.enumerate_monospace_families(),

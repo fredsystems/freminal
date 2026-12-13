@@ -1170,6 +1170,18 @@ Settings opens.
 - **Tests:** the bundled CaskaydiaCove Regular counts; the proportional subset does not; a
   face with fewer than 90 mapped ASCII characters does not; the index exposes the family.
 - **Gate:** `fallback_index/build/200_faces`, 5%, quiet slot.
+- **Done (2026-12-13):** `has_uniform_ascii_advances` (unscaled advances, exact compare,
+  stops at the first difference) runs on the parsed face inside the index build; the index
+  records indexed faces' family names and exposes `FallbackIndex::has_uniform_ascii`. Seven
+  new tests (25 in the module). Fixtures: a Noto Sans `NotoSans-v2.015` printable-ASCII
+  subset (proportional), plus two subsets of the bundled CaskaydiaCove Regular mapping 89 and
+  90 ASCII characters, which pin the threshold exactly (added beyond R178.3's one fixture);
+  provenance and regeneration commands in `ATTRIBUTIONS.md`.
+- **Gate (2026-12-13, 9950X, two interleaved quiet passes, base `4fb68b9b`):**
+  `build/200_faces` 0.699 → 0.897 ms (+28.3%) and 0.670 → 0.926 ms (+38.1%);
+  `lookup/hit` −1.0% / +0.0%; `lookup/miss` −4.9% / +0.4%. Over the 5% gate; **accepted by
+  the maintainer** (2026-12-13): about 1 µs per face, roughly +5 ms on ~4,770 system faces,
+  paid once per session on the background index thread, never on the GUI thread.
 
 #### 178.2 — The picker uses it
 
@@ -1178,12 +1190,52 @@ Settings opens.
 - **What:** union of fontdb's flag and the index's set once the index is ready.
 - **Tests:** with a ready index the non-Mono family is listed; before it is ready, today's
   list; the sort, dedup and filter guards from 161.C8 still fail when removed.
+- **Done (2026-12-13):** a face of the manager's own database is listed if fontdb flags it
+  monospaced or, once the index is ready, one of its family names is in the index's set
+  (so only families the manager can load appear). A qualifying face lists all its names, as
+  before, so CaskaydiaCove appears as both `CaskaydiaCove NF` and `CaskaydiaCove Nerd Font`.
+  Two new tests (ready index lists it once and keeps a proportional family out; a ready
+  index without the family adds nothing) beside the unchanged not-ready test; removing the
+  index branch, the sort, the dedup or the flag filter each fails a test.
 
 #### 178.3 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `178.CN` entry.
 Manual check (R12): Settings lists `Caskaydia Cove Nerd Font` on a machine with it
 installed.
+
+- **Done (2026-12-13):** one reviewer pass, no blocking findings. Fixed: R1 (stop as soon
+  as more than five printable ASCII characters are unmapped; same result, cheaper for the
+  many faces with little ASCII), R3 (the index test checks every family name of the face),
+  R4 (`ATTRIBUTIONS.md` says "no layout features": the subsets keep empty GSUB/GPOS/GDEF),
+  R5 (module doc), R6 (doc comments of the picker callers in `terminal/widget.rs` and
+  `settings.rs`, outside the subtask scopes, doc-only), R7 (test import), R8 (the list grows
+  the next time Settings opens). R2 became 178.C1. The manual check is the maintainer's.
+
+#### 178.C1 — Symbol-encoded fonts can count as uniform ASCII
+
+- **Where:** `has_uniform_ascii_advances` in `freminal/src/gui/font_fallback_index.rs`
+  (found by the 178.3 review).
+- **Impact:** for a symbol (platform 3, encoding 0) cmap, swash's `Charmap::map` falls back
+  from U+0020–U+007E to U+F020–U+F07E, so a symbol or dingbat font whose glyphs share one
+  advance would count as mapping printable ASCII and be offered in the picker, though it
+  draws no text. Rare (symbol fonts are almost always proportional), and harmless beyond a
+  useless picker entry.
+- **Decision needed:** whether R178.1's "maps" includes swash's symbol aliasing.
+  (a) Keep it: the index's coverage lookup already treats those faces as covering ASCII,
+  and the rule stays exactly `map`-based. (b) Exclude it: pass `false` for a face whose
+  build recorded any symbol aliases; test with a hand-patched symbol cmap of the Ascii90
+  fixture (the existing `with_symbol_cmap` helper's pattern).
+- **Scheduling:** Task 178, before its merge, once the orchestrator or maintainer picks
+  (a) or (b); (a) closes it with no code change.
+- **Ruling (2026-12-13):** (b), exclude them.
+- **Done (2026-12-13):** a printable-ASCII character counts as mapped only if the cmap's
+  `enumerate` lists it directly (swash's symbol alias never appears there); the index build
+  records those code points in a 128-bit set during its existing enumeration, and the check
+  skips the `map` call for any character not in it. Coverage lookups keep the alias. Two
+  tests, failing first: a copy of the Ascii90 fixture with its cmap replaced by a symbol
+  subtable over U+F020–U+F079 (built in the test, no new fixture) no longer qualifies, and
+  an index over it records no family while `lookup('A')` still finds it.
 
 ---
 
