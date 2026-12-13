@@ -284,6 +284,16 @@ class ValidationTests(unittest.TestCase):
         # Without the expected set the smaller set is accepted, as it always was.
         self.assertTrue(summarize.summarize(samples, 3))
 
+    def test_an_empty_capture_is_rejected_when_a_set_is_named(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            r"missing terminals: \['freminal', 'ghostty', 'wezterm'\]; unexpected: \[\]",
+        ):
+            summarize.summarize([], 3, self.DEFAULT_SET)
+
+    def test_an_empty_capture_with_no_named_set_is_still_empty(self) -> None:
+        self.assertEqual(summarize.summarize([], 3), [])
+
     def test_a_terminal_outside_the_named_set_is_rejected(self) -> None:
         samples = series("w", [9.0] * 3, [8.0] * 3, [1.0] * 3)
         with self.assertRaisesRegex(
