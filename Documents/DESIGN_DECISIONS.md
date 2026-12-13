@@ -2638,8 +2638,8 @@ arboard needs no focus where the compositor offers data-control (Hyprland, Sway,
 which has none, it goes through XWayland's X11 clipboard or fails, and the failure is returned, which
 is accepted. After a successful fallback the guest drops its own sources and local copies for that
 selection on every seat at once, so a self-paste never serves stale text. arboard's Wayland path
-serves from a thread that outlives the clipboard value, but its X11 path needs the value alive, so the instance is
-kept after first use rather than made per write.
+serves from a thread that outlives the clipboard value, but its X11 path needs the value alive, so
+the instance is kept after first use rather than made per write.
 
 ### Asynchronous reads
 
@@ -2688,21 +2688,29 @@ waker is called after the lock is released.
   taken from egui's interaction snapshot (one frame old), which is the field egui's text edit inserts
   into. If that field no longer has focus (or is no longer under the pointer) the text is dropped,
   with a payload-free `debug` log, rather than inserted into whatever widget holds focus by then.
-  Terminal pastes stay unbound: the deferred, pane-bound delivery in the GUI is unchanged.
+  The check reads egui's state as of its last pass, so focus that moves during the pass that
+  handles the paste is not seen: the guard narrows the window to one frame rather than closing
+  it, which egui 0.38 offers no way to do. Terminal pastes stay unbound: the deferred, pane-bound delivery in the GUI is unchanged.
 - **A silently rejected copy is released.** Mutter drops a `set_selection` with a stale serial and
   sends nothing, not even `cancelled`, so the guest would keep answering from a copy it does not
-  own. Every guest copy is therefore followed by a non-blocking `wl_display.sync` on the guest's
-  queue. The compositor handles requests in order and announces an accepted selection to the
-  requesting client's devices before it answers the sync, so a sync that completes with no
-  `selection` event for that seat and kind means the copy was rejected, and it is released
-  (`PendingConfirmations`). A keyboard leave in that window is inconclusive, because an unfocused
-  client is sent no selection, and the copy is kept; a `selection` event that is not ours (another
-  client copying in the same window) counts as accepted, and the `cancelled` that follows clears
-  the copy. A sync for a copy that a newer copy replaced changes nothing. wlroots destroys a
-  rejected source, which sends `cancelled`, so there the confirmation agrees with it. The live
-  `test-wayland` run pastes in freminal after each focused copy, so a confirmation that misfired on
-  sway would fail it. The behaviour on GNOME and KDE has not been checked by hand yet; that manual
-  check is deferred with the other compositor checks of the v0.13.2 clipboard work.
+  own. Every guest copy is therefore bracketed by two non-blocking `wl_display.sync` requests on the
+  guest's queue: a barrier before `set_selection` and a confirming sync after it. Compositors handle
+  a client's requests in order and announce an accepted selection to the setter before they answer
+  a later sync. That is observed behaviour (verified live on sway), not a guarantee written in the
+  protocol. So only a `selection` event for that seat and kind that arrives between the barrier and
+  the confirming sync counts; one the compositor sent before it handled the copy, still queued,
+  does not. A confirming sync with no such event means the copy was rejected, and it is released
+  (`PendingConfirmations`), with a payload-free `info` log. A keyboard leave in that window is
+  inconclusive, because an unfocused client is sent no selection, and the copy is kept; a
+  `selection` event that is not ours (another client copying inside the window) counts as accepted,
+  and the `cancelled` that follows clears the copy. A sync for a copy that a newer copy replaced
+  changes nothing. wlroots destroys a rejected source, which sends `cancelled`, so there the
+  confirmation agrees with it. A compositor that announced the selection only after answering the
+  sync would make the guest release, and so destroy, a live selection; the `info` log makes that
+  visible. The live `test-wayland` run reads every focused copy from another client and from
+  freminal, so a confirmation that misfired on sway would fail it. The behaviour on GNOME and KDE
+  has not been checked by hand yet; that manual check is deferred with the other compositor checks
+  of the v0.13.2 clipboard work.
 
 ### The caps
 

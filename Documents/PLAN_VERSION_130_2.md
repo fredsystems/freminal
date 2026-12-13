@@ -953,6 +953,22 @@ with no `cancelled`, so the guest would keep answering from a copy it no longer 
   target-bound text-field pastes, the confirmation), the 160.C24–C26 entries closed here,
   `lint-markdown`. Then a `reviewer` pass; findings fixed or `176.CN` entries. The GNOME and
   KDE manual check stays deferred (R7 of Activation 1).
+- **Done (2026-12-13):** `DESIGN_DECISIONS.md` gains "Copies per seat, bound text-field pastes,
+  confirmed selections"; 160.C24–C26 marked fixed. The reviewer found nothing blocking; all
+  seven findings were fixed, none needed a cleanup entry:
+  - R1 (should-fix): a `selection` event sent before the copy but still queued counted as
+    acceptance. A barrier sync now goes before `set_selection`, only events between the
+    barrier and the confirming sync count, and `set_text` drains the guest queue first.
+  - R2 (should-fix): the ordering is documented as observed compositor behaviour, not a
+    protocol guarantee, and a release is logged at `info` only when a copy was released.
+  - R3: the middle-click lookups run only for a middle press.
+  - R4: the `PasteGuard` doc and `DESIGN_DECISIONS.md` say the guard narrows the window to
+    one frame.
+  - R5: a `DESIGN_DECISIONS.md` paragraph re-wrapped.
+  - R6: a primary `selection` with no offer no longer counts as acceptance.
+  - R7: the live test's comment says what each check catches.
+  Suite 13799 passed; `test-wayland` passed three runs in a row (implementer) plus one by the
+  lead.
 
 ---
 
