@@ -30,6 +30,14 @@ use fontdb::{Database, Source};
 /// looked up through a `char`, so they are dropped while building.
 const MAX_CODEPOINT: u32 = 0x0010_FFFF;
 
+/// First codepoint of the block a symbol cmap's characters sit in. swash maps
+/// U+0000..=U+00FF onto U+F000..=U+F0FF for such a cmap.
+const SYMBOL_BLOCK_START: u32 = 0xF000;
+
+/// Last codepoint of the low block ([`SYMBOL_BLOCK_START`] without its offset)
+/// that swash aliases to a symbol cmap's U+F0xx entries.
+const SYMBOL_ALIAS_MAX: u32 = 0x00FF;
+
 /// Where a face can be loaded from: the file that holds it and its index
 /// inside that file (non-zero only for font collections).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -91,6 +99,13 @@ impl RangeCollector {
         }
     }
 
+    /// Take over every run of `other`, to be merged with this collector's by
+    /// [`Self::finish`].
+    fn extend(&mut self, other: Self) {
+        self.runs.extend(other.runs);
+        self.runs.extend(other.current);
+    }
+
     /// Sort the runs and merge any that overlap or touch.
     fn finish(mut self) -> Box<[(u32, u32)]> {
         if let Some(run) = self.current.take() {
@@ -146,13 +161,32 @@ impl FallbackIndex {
             let ranges = db
                 .with_face_data(info.id, |data, index| {
                     let font = swash::FontRef::from_index(data, usize_from_u32(index))?;
+                    let charmap = font.charmap();
                     let mut collector = RangeCollector::default();
-                    font.charmap().enumerate(|cp, glyph| {
+                    // The low codepoints a symbol cmap aliases to, collected
+                    // apart so they do not break up the ascending run being
+                    // built from the enumeration.
+                    let mut aliases = RangeCollector::default();
+                    charmap.enumerate(|cp, glyph| {
                         // Glyph 0 is `.notdef`: the codepoint is not covered.
-                        if glyph != 0 {
-                            collector.push(cp);
+                        if glyph == 0 {
+                            return;
+                        }
+                        collector.push(cp);
+                        // For a symbol (platform 3, encoding 0) cmap, swash's
+                        // `Charmap::map` falls back from U+0000..=U+00FF to
+                        // U+F000..=U+F0FF when the direct lookup misses, but
+                        // `enumerate` lists only the U+F0xx entries. Ask swash
+                        // whether the alias applies, so the index agrees with
+                        // `map` and a font without a symbol cmap is unaffected.
+                        if let Some(low) = cp.checked_sub(SYMBOL_BLOCK_START)
+                            && low <= SYMBOL_ALIAS_MAX
+                            && charmap.map(low) != 0
+                        {
+                            aliases.push(low);
                         }
                     });
+                    collector.extend(aliases);
                     Some(collector.finish())
                 })
                 .flatten();
@@ -682,5 +716,90 @@ mod tests {
             Some(paths[0].as_path())
         );
         drop(dir);
+    }
+
+    /// `font` with its `cmap` replaced by one symbol (platform 3, encoding 0)
+    /// format 4 subtable mapping U+F041..=U+F043 to glyphs 1..=3, the layout of
+    /// a symbol font whose characters sit in the U+F000 block. The new table is
+    /// appended to the file and the table directory pointed at it.
+    fn with_symbol_cmap(font: &[u8]) -> Vec<u8> {
+        let u16_at = |data: &[u8], at: usize| u16::from_be_bytes([data[at], data[at + 1]]);
+
+        let mut subtable: Vec<u8> = Vec::new();
+        let push = |out: &mut Vec<u8>, value: u16| out.extend_from_slice(&value.to_be_bytes());
+        // Format, length, language, segCountX2 (two segments), searchRange,
+        // entrySelector, rangeShift.
+        for value in [4, 32, 0, 4, 4, 1, 0] {
+            push(&mut subtable, value);
+        }
+        // endCode, reservedPad, startCode, idDelta (glyph = code + delta,
+        // modulo 65536), idRangeOffset.
+        for value in [
+            0xF043,
+            0xFFFF,
+            0,
+            0xF041,
+            0xFFFF,
+            1_u16.wrapping_sub(0xF041),
+            1,
+            0,
+            0,
+        ] {
+            push(&mut subtable, value);
+        }
+        assert_eq!(subtable.len(), 32);
+
+        let mut table: Vec<u8> = Vec::new();
+        // cmap version 0, one encoding record: platform 3, encoding 0, at 12.
+        for value in [0, 1, 3, 0] {
+            push(&mut table, value);
+        }
+        table.extend_from_slice(&12_u32.to_be_bytes());
+        table.extend_from_slice(&subtable);
+
+        let mut out = font.to_vec();
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let offset = u32::try_from(out.len()).expect("font fits in u32");
+        let length = u32::try_from(table.len()).expect("table fits in u32");
+        out.extend_from_slice(&table);
+
+        let tables = usize::from(u16_at(font, 4));
+        let record = (0..tables)
+            .map(|n| 12 + 16 * n)
+            .find(|&at| &font[at..at + 4] == b"cmap")
+            .expect("the font has a cmap table");
+        out[record + 8..record + 12].copy_from_slice(&offset.to_be_bytes());
+        out[record + 12..record + 16].copy_from_slice(&length.to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn a_symbol_cmap_font_is_found_through_the_low_codepoints_swash_aliases_to_it() {
+        // swash maps U+0000..=U+00FF onto U+F000..=U+F0FF for a symbol cmap
+        // when the direct lookup misses, but enumerates only the U+F0xx
+        // entries, so the index has to add the aliases itself.
+        let symbol_font = with_symbol_cmap(HEBREW);
+        let (_dir, db, _paths) = database_from_files(&[("symbol.ttf", &symbol_font)]);
+        let index = FallbackIndex::build(&db);
+        assert_eq!(index.face_count(), 1);
+
+        let reference_faces = read_reference_faces(&db);
+        let charmaps = reference_charmaps(&reference_faces);
+        for c in ['A', 'B', 'C', '\u{F041}', '\u{F043}'] {
+            assert!(
+                reference_lookup(&charmaps, c).is_some(),
+                "fixture: swash maps {c:?}"
+            );
+            assert_eq!(
+                locate(&index, c),
+                reference_lookup(&charmaps, c),
+                "lookup disagrees with charmap for {c:?}"
+            );
+        }
+        for c in ['@', 'D', '\u{F040}', '\u{F044}'] {
+            assert_eq!(index.lookup(c), None, "{c:?} is not mapped");
+        }
     }
 }
