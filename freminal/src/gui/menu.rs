@@ -6,6 +6,8 @@
 use egui;
 use freminal_common::config::TabTitlePolicy;
 use freminal_common::keybindings::KeyAction;
+use std::borrow::Cow;
+
 use tracing::debug;
 
 use super::chrome_damage::{
@@ -14,7 +16,9 @@ use super::chrome_damage::{
 };
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
-use super::tab_strip_layout::{TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStripLayout, layout_tab_strip};
+use super::tab_strip_layout::{
+    OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStripLayout, layout_tab_strip,
+};
 use super::tabs::{Tab, TabId, TabManager};
 use super::terminal::cursor_appearance::EchoState;
 use super::window::PerWindowState;
@@ -1017,23 +1021,25 @@ impl super::FreminalGui {
     /// shows the chrome's pointing hand like the other buttons. The button
     /// carries a tooltip, so hovering it reports one that may show.
     fn show_overflow_menu(&self, ui: &mut egui::Ui, tabs: &TabManager) -> TabBarOutput {
-        let mut action = TabBarAction::None;
         let menu = ui.menu_button(ChromeIcon::ChevronDown.rich_text(), |ui| {
-            action = Self::show_overflow_entries(
+            Self::show_overflow_entries(
                 ui,
                 tabs,
                 self.config.tab_title.policy,
                 &self.config.tab_title.separator,
-            );
+            )
         });
-        let tooltip = if menu.response.hovered() {
+        let mut tooltip = if menu.response.hovered() {
             TabBarTooltip::MayShow
         } else {
             TabBarTooltip::Idle
         };
         menu.response.on_hover_text("All tabs");
+        let mut action = TabBarAction::None;
         // `Some` on every frame the menu is drawn, the closing frame included.
-        let popup = if menu.inner.is_some() {
+        let popup = if let Some((entry_action, entry_tooltip)) = menu.inner {
+            action = entry_action;
+            tooltip = tooltip.either(entry_tooltip);
             TabBarPopup::Open
         } else {
             TabBarPopup::Closed
@@ -1048,20 +1054,37 @@ impl super::FreminalGui {
     /// The entries of the overflow menu.
     ///
     /// Each entry shows the tab's name as its label does (a placeholder for
-    /// an empty one), cut at its end to the width of a tab. The active tab's
-    /// entry is drawn selected, and a background tab with an unacknowledged
-    /// bell has the bell icon in front of its name. Choosing the entry of a
-    /// background tab returns `SwitchTo` it and closes the menu; choosing the
-    /// active tab's only closes the menu. The entries scroll when they do not
-    /// all fit between the menu and the bottom of the screen.
+    /// an empty one). The menu is as wide as its widest entry, but never
+    /// narrower than a tab ([`TAB_MAX_WIDTH`]), never wider than
+    /// [`OVERFLOW_MENU_MAX_WIDTH`] and never wider than the screen. Every
+    /// entry fills that width, and a name is cut at its end only when it does
+    /// not fit in it; the full name of a cut entry shows on hover. The active
+    /// tab's entry is drawn selected, and a background tab with an
+    /// unacknowledged bell has the bell icon in front of its name. Choosing
+    /// the entry of a background tab returns `SwitchTo` it and closes the
+    /// menu; choosing the active tab's only closes the menu. The entries
+    /// scroll when they do not all fit between the menu and the bottom of the
+    /// screen.
+    ///
+    /// Returns the action chosen and whether the pointer is over an entry
+    /// that carries a tooltip.
     fn show_overflow_entries(
         ui: &mut egui::Ui,
         tabs: &TabManager,
         policy: TabTitlePolicy,
         separator: &str,
-    ) -> TabBarAction {
-        let active = tabs.active_index();
-        ui.set_width(TAB_MAX_WIDTH);
+    ) -> (TabBarAction, TabBarTooltip) {
+        let natural = Self::overflow_entry_widths(ui, tabs, policy, separator);
+        let widest = natural.iter().copied().fold(0.0, f32::max);
+        // What the menu's frame takes of the screen beside its entries.
+        let stroke = ui.visuals().window_stroke.width;
+        let frame_width = ui.spacing().menu_margin.sum().x + stroke + stroke;
+        let on_screen = (ui.ctx().content_rect().width() - frame_width).max(0.0);
+        ui.set_width(
+            widest
+                .clamp(TAB_MAX_WIDTH, OVERFLOW_MENU_MAX_WIDTH)
+                .min(on_screen),
+        );
         // The entries scroll when they do not all fit between the menu's top
         // and the bottom of the screen, so every tab stays reachable with
         // many tabs on a short window.
@@ -1071,51 +1094,136 @@ impl super::FreminalGui {
         let max_height = room_below.max(ui.spacing().interact_size.y);
         egui::ScrollArea::vertical()
             .max_height(max_height)
+            .auto_shrink([false, true])
             .show(ui, |ui| {
-                Self::show_overflow_entry_list(ui, tabs, active, policy, separator)
+                Self::show_overflow_entry_list(ui, tabs, &natural, policy, separator)
             })
             .inner
     }
 
-    /// The entries themselves, for [`Self::show_overflow_entries`].
+    /// The name an entry (or tab) shows: the display name under `policy`, or a
+    /// placeholder for an empty one.
+    fn tab_label_text<'a>(tab: &'a Tab, policy: TabTitlePolicy, separator: &str) -> Cow<'a, str> {
+        let resolved = tab.display_name(policy, separator);
+        if resolved.is_empty() {
+            Cow::Borrowed("Shell")
+        } else {
+            resolved
+        }
+    }
+
+    /// The atoms of an overflow-menu entry: the bell icon for a belled tab,
+    /// then `label`, which a caller marks as the atom that shrinks (or not).
+    fn overflow_entry_atoms<'a>(
+        ui: &egui::Ui,
+        bell: TabBellDot,
+        label: egui::Atom<'a>,
+    ) -> egui::Atoms<'a> {
+        let mut atoms = egui::Atoms::default();
+        if bell == TabBellDot::Shown {
+            let warn_color = ui.visuals().warn_fg_color;
+            atoms.push_right(ChromeIcon::Bell.rich_text_colored(warn_color));
+        }
+        atoms.push_right(label);
+        atoms
+    }
+
+    /// The width each tab's overflow-menu entry would take if its name were
+    /// never cut, measured by laying the entries out in a hidden sizing pass.
+    /// Nothing is allocated in `ui` and nothing is drawn.
+    fn overflow_entry_widths(
+        ui: &mut egui::Ui,
+        tabs: &TabManager,
+        policy: TabTitlePolicy,
+        separator: &str,
+    ) -> Vec<f32> {
+        let active = tabs.active_index();
+        // The probe has room for an entry twice the menu's maximum, so that an
+        // entry the maximum cuts still measures wider than the maximum.
+        let room = egui::Rect::from_min_size(
+            ui.next_widget_position(),
+            egui::vec2(2.0 * OVERFLOW_MENU_MAX_WIDTH, ui.spacing().interact_size.y),
+        );
+        let builder = egui::UiBuilder::new()
+            .id_salt("tab_overflow_entry_probe")
+            .max_rect(room)
+            .layout(egui::Layout::left_to_right(egui::Align::Center))
+            .sizing_pass()
+            .invisible();
+        let mut probe = ui.new_child(builder);
+        tabs.iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                let activity = if index == active {
+                    TabActivity::Active
+                } else {
+                    TabActivity::Background
+                };
+                let label = Self::tab_label_text(tab, policy, separator);
+                // Never cut: no atom shrinks and the text does not wrap. The
+                // grow atom is there too, as it takes a gap beside the name.
+                let mut atoms = Self::overflow_entry_atoms(
+                    &probe,
+                    TabBellDot::of(tab, activity),
+                    egui::Atom::from(label.as_ref()),
+                );
+                atoms.push_right(egui::Atom::grow());
+                let entry = egui::Button::selectable(activity == TabActivity::Active, atoms)
+                    .wrap_mode(egui::TextWrapMode::Extend);
+                probe.add(entry).rect.width()
+            })
+            .collect()
+    }
+
+    /// The entries themselves, for [`Self::show_overflow_entries`]. `natural`
+    /// is each entry's uncut width.
     fn show_overflow_entry_list(
         ui: &mut egui::Ui,
         tabs: &TabManager,
-        active: usize,
+        natural: &[f32],
         policy: TabTitlePolicy,
         separator: &str,
-    ) -> TabBarAction {
+    ) -> (TabBarAction, TabBarTooltip) {
         let mut action = TabBarAction::None;
+        let mut tooltip = TabBarTooltip::Idle;
+        let active = tabs.active_index();
         for (index, tab) in tabs.iter().enumerate() {
             let activity = if index == active {
                 TabActivity::Active
             } else {
                 TabActivity::Background
             };
-            let resolved = tab.display_name(policy, separator);
-            let label = if resolved.is_empty() {
-                "Shell"
-            } else {
-                resolved.as_ref()
-            };
+            let label = Self::tab_label_text(tab, policy, separator);
 
-            let mut atoms = egui::Atoms::default();
-            if TabBellDot::of(tab, activity) == TabBellDot::Shown {
-                let warn_color = ui.visuals().warn_fg_color;
-                atoms.push_right(ChromeIcon::Bell.rich_text_colored(warn_color));
-            }
-            atoms.push_right(egui::AtomExt::atom_shrink(label, true));
+            // The name is the atom that shrinks, so it is the one that is cut.
+            let mut atoms = Self::overflow_entry_atoms(
+                ui,
+                TabBellDot::of(tab, activity),
+                egui::AtomExt::atom_shrink(label.as_ref(), true),
+            );
             atoms.push_right(egui::Atom::grow());
 
             let entry = egui::Button::selectable(activity == TabActivity::Active, atoms).truncate();
-            if ui.add(entry).clicked() {
+            let response = ui.add(entry);
+            if response.clicked() {
                 if activity == TabActivity::Background {
                     action = TabBarAction::SwitchTo(index);
                 }
                 ui.close();
             }
+            // A name that was cut shows in full on hover; one that fits needs
+            // no tooltip.
+            let was_cut = natural
+                .get(index)
+                .is_some_and(|width| *width > response.rect.width() + 0.5);
+            if was_cut {
+                if response.hovered() {
+                    tooltip = TabBarTooltip::MayShow;
+                }
+                response.on_hover_text(label.as_ref());
+            }
         }
-        action
+        (action, tooltip)
     }
 
     /// Lay the tab strip out for `count` tabs in the width `ui` has left.
@@ -1693,7 +1801,7 @@ mod tests {
     use crate::gui::chrome_damage::{TabBarPopup, TabBarTooltip};
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::icons::ChromeIcon;
-    use crate::gui::tab_strip_layout::{TAB_MAX_WIDTH, TAB_MIN_WIDTH};
+    use crate::gui::tab_strip_layout::{OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH};
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
 
@@ -1794,6 +1902,8 @@ mod tests {
         /// The same, for the text shapes that show at least in part: those
         /// whose rect meets the clip rect they are painted under.
         shown_text_rects: Vec<(String, egui::Rect)>,
+        /// Every rectangle painted, in paint order.
+        rects: Vec<egui::Rect>,
         /// How many filled rectangles were painted in the selection colour.
         selected_fills: usize,
     }
@@ -1833,6 +1943,19 @@ mod tests {
             egui::epaint::Shape::Vec(shapes) => {
                 for inner in shapes {
                     collect_text_rects(inner, clip, all, shown);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Collect the rect of every rectangle in `shape`.
+    fn collect_rects(shape: &egui::epaint::Shape, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::epaint::Shape::Rect(rect) => out.push(rect.rect),
+            egui::epaint::Shape::Vec(shapes) => {
+                for inner in shapes {
+                    collect_rects(inner, out);
                 }
             }
             _ => {}
@@ -1886,6 +2009,7 @@ mod tests {
                 texts: Vec::new(),
                 text_rects: Vec::new(),
                 shown_text_rects: Vec::new(),
+                rects: Vec::new(),
                 selected_fills: 0,
             });
         });
@@ -1893,6 +2017,7 @@ mod tests {
         let mut texts = Vec::new();
         let mut text_rects = Vec::new();
         let mut shown_text_rects = Vec::new();
+        let mut rects = Vec::new();
         let mut selected_fills = 0;
         for clipped in &output.shapes {
             collect_texts(&clipped.shape, &mut texts);
@@ -1902,6 +2027,7 @@ mod tests {
                 &mut text_rects,
                 &mut shown_text_rects,
             );
+            collect_rects(&clipped.shape, &mut rects);
             selected_fills += count_fills(&clipped.shape, selection);
         }
         output.drop_without_applying_deltas();
@@ -1909,6 +2035,7 @@ mod tests {
         frame.texts = texts;
         frame.text_rects = text_rects;
         frame.shown_text_rects = shown_text_rects;
+        frame.rects = rects;
         frame.selected_fills = selected_fills;
         frame
     }
@@ -2776,6 +2903,171 @@ mod tests {
 
     /// Height of a screen too short for the overflow menu of many tabs.
     const SHORT_SCREEN_HEIGHT: f32 = 160.0;
+
+    /// A name too long for a tab and for the old menu, but well inside the
+    /// menu's maximum: 40 characters.
+    const MEDIUM_TITLE: &str = "projects/freminal/some/medium/dir/tree/x";
+
+    /// A name longer than the menu's maximum, which has no break points.
+    const HUGE_TITLE: &str = "/home/someone/projects/a/very/deeply/nested/directory/tree/that/keeps/going/and/going/and/going/on/and/on/and/on/forever/and/ever/and/ever/amen";
+
+    /// Ten tabs on a narrow bar, tab 3's name set to `title`; the menu open.
+    fn open_menu_with_title(
+        title: &str,
+        screen: egui::Vec2,
+    ) -> (FreminalGui, PerWindowState, egui::Context, BarFrame) {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs
+            .iter_mut()
+            .nth(3)
+            .expect("tab 3")
+            .active_pane_mut()
+            .expect("a pane")
+            .title = title.to_owned();
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| {
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        let before = bar_frame_on(&ctx, &gui, &mut win, screen, Vec::new());
+        let button = overflow_button(&before).expect("the overflow button");
+        click_on(&ctx, &gui, &mut win, screen, button.center());
+        let open = settle_on(&ctx, &gui, &mut win, screen);
+        (gui, win, ctx, open)
+    }
+
+    /// The rect of every entry of the open menu: the rectangles painted below
+    /// the bar that are one row high.
+    fn entry_rects(frame: &BarFrame) -> Vec<egui::Rect> {
+        frame
+            .rects
+            .iter()
+            .filter(|rect| rect.top() > 30.0 && rect.height() < 40.0)
+            .copied()
+            .collect()
+    }
+
+    #[test]
+    fn a_name_longer_than_a_tab_but_inside_the_menu_maximum_is_shown_whole() {
+        assert_eq!(MEDIUM_TITLE.chars().count(), 40);
+        let screen = egui::vec2(NARROW, SCREEN_HEIGHT);
+        let (_gui, _win, _ctx, open) = open_menu_with_title(MEDIUM_TITLE, screen);
+        assert_eq!(
+            shown(&open, MEDIUM_TITLE),
+            1,
+            "the menu entry shows all of it, with no ellipsis: {:?}",
+            open.texts
+        );
+    }
+
+    #[test]
+    fn a_name_longer_than_the_menu_maximum_is_cut_and_shows_in_full_on_hover() {
+        let screen = egui::vec2(900.0, SCREEN_HEIGHT);
+        let (gui, mut win, ctx, open) = open_menu_with_title(HUGE_TITLE, screen);
+        let cut = open
+            .shown_text_rects
+            .iter()
+            .find(|(text, rect)| {
+                text.starts_with("/home/someone") && text.ends_with('\u{2026}') && rect.top() > 30.0
+            })
+            .map(|(_, rect)| *rect)
+            .expect("the entry is cut at its end");
+        assert_eq!(shown(&open, HUGE_TITLE), 0, "no entry shows all of it");
+        // The cut entry is no wider than the maximum.
+        let widest = entry_rects(&open)
+            .iter()
+            .map(egui::Rect::width)
+            .fold(0.0, f32::max);
+        assert!(
+            widest <= OVERFLOW_MENU_MAX_WIDTH + 0.5,
+            "the menu is {widest} wide"
+        );
+
+        // Hovering it shows the whole name, and reports a tooltip.
+        bar_frame_on(
+            &ctx,
+            &gui,
+            &mut win,
+            screen,
+            vec![egui::Event::PointerMoved(cut.center())],
+        );
+        let mut hovered = bar_frame_on(&ctx, &gui, &mut win, screen, Vec::new());
+        for _ in 0..4 {
+            hovered = bar_frame_on(&ctx, &gui, &mut win, screen, Vec::new());
+        }
+        assert_eq!(hovered.tooltip, TabBarTooltip::MayShow);
+        let tooltip: usize = hovered
+            .texts
+            .iter()
+            .filter(|text| text.replace('\n', "") == HUGE_TITLE)
+            .count();
+        assert_eq!(tooltip, 1, "the tooltip shows the full name");
+    }
+
+    #[test]
+    fn an_entry_that_is_not_cut_has_no_tooltip() {
+        let screen = egui::vec2(NARROW, SCREEN_HEIGHT);
+        let (gui, mut win, ctx, open) = open_menu_with_title(MEDIUM_TITLE, screen);
+        let whole = open
+            .shown_text_rects
+            .iter()
+            .find(|(text, rect)| text == MEDIUM_TITLE && rect.top() > 30.0)
+            .map(|(_, rect)| *rect)
+            .expect("the whole name is in the menu");
+        bar_frame_on(
+            &ctx,
+            &gui,
+            &mut win,
+            screen,
+            vec![egui::Event::PointerMoved(whole.center())],
+        );
+        let mut hovered = bar_frame_on(&ctx, &gui, &mut win, screen, Vec::new());
+        for _ in 0..4 {
+            hovered = bar_frame_on(&ctx, &gui, &mut win, screen, Vec::new());
+        }
+        assert_eq!(hovered.tooltip, TabBarTooltip::Idle, "no tooltip to raise");
+        assert_eq!(shown(&hovered, MEDIUM_TITLE), 1, "and none is drawn");
+    }
+
+    #[test]
+    fn every_entry_fills_the_menu_and_the_menu_is_as_wide_as_its_widest_name() {
+        let screen = egui::vec2(NARROW, SCREEN_HEIGHT);
+        let (_gui, _win, _ctx, open) = open_menu_with_title(MEDIUM_TITLE, screen);
+        let entries = entry_rects(&open);
+        assert_eq!(entries.len(), 10, "one entry per tab");
+        let first = entries[0];
+        for rect in &entries {
+            assert!(
+                (rect.width() - first.width()).abs() < EPS,
+                "every entry is {} wide, got {}",
+                first.width(),
+                rect.width()
+            );
+            assert!((rect.left() - first.left()).abs() < EPS, "and they align");
+        }
+        assert!(
+            first.width() > TAB_MAX_WIDTH + 1.0,
+            "wider than a tab, since the widest name needs it: {}",
+            first.width()
+        );
+    }
+
+    #[test]
+    fn the_menu_is_no_wider_than_a_narrow_screen() {
+        let screen = egui::vec2(300.0, SCREEN_HEIGHT);
+        let (_gui, _win, _ctx, open) = open_menu_with_title(HUGE_TITLE, screen);
+        let entries = entry_rects(&open);
+        assert_eq!(entries.len(), 10);
+        for rect in &entries {
+            assert!(
+                rect.left() >= -EPS && rect.right() <= screen.x + EPS,
+                "an entry spans {}..{} of a {} wide screen",
+                rect.left(),
+                rect.right(),
+                screen.x
+            );
+        }
+    }
 
     #[test]
     fn the_overflow_menu_scrolls_so_that_the_last_tab_is_reachable() {

@@ -674,6 +674,15 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `97.CN
   The full name shows on hover when an entry is truncated.
 - **Tests:** a name narrower than the menu is not truncated; a name wider than the maximum is
   truncated, and hovering it shows the full name.
+- **Done (2026-12-13).**
+  - Cause: the menu content was fixed at `TAB_MAX_WIDTH`, which is a whole-tab width, so names
+    were cut at about 35 characters.
+  - The menu is now as wide as its widest uncut entry, measured in a sizing pass. The width is
+    held between `TAB_MAX_WIDTH` and `OVERFLOW_MENU_MAX_WIDTH` (415 pt, about 64 characters,
+    with a guard test that measures it again), and limited by the screen.
+  - Entries fill the menu. Only a cut entry gets the full-name tooltip, which reports
+    `TabBarTooltip::MayShow`.
+  - Tests: 5 new `ctx.run_ui` tests and the guard test. Suite: 13827 passed.
 
 #### Task 97 cleanup entries
 

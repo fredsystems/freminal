@@ -44,6 +44,27 @@ pub(super) const TAB_MIN_WIDTH: f32 = 125.0;
 /// label, so `245 - 53.6 = 191.4` pt, which is 32.1 characters.
 pub(super) const TAB_MAX_WIDTH: f32 = 245.0;
 
+/// Widest the overflow menu is ever drawn, in egui points (the whole entry:
+/// padding, bell icon and name). Scaled with the display, untouched by terminal
+/// zoom.
+///
+/// The menu is as wide as its widest entry, between [`TAB_MAX_WIDTH`] and this,
+/// and never wider than the window. Chosen so an entry holds about 64 average
+/// characters of its font: twice what a tab shows, because the menu is where
+/// a name that the strip cut is read in full, and it has no close button to
+/// share the room with. Measured as for [`TAB_MIN_WIDTH`], with the font and
+/// padding of a menu entry (the chrome's button font, which advances 5.97 pt
+/// per average character like the tab label): the padding, the bell icon and
+/// the gap beside it take 31.6 pt in the roomier chrome profile, so
+/// `415 - 31.6 = 383.4` pt, which is 64.2 characters. The guard test reads
+/// both off a live button.
+pub(super) const OVERFLOW_MENU_MAX_WIDTH: f32 = 415.0;
+
+const _: () = assert!(
+    OVERFLOW_MENU_MAX_WIDTH > TAB_MAX_WIDTH,
+    "the overflow menu may grow past the width of a tab"
+);
+
 const _: () = assert!(
     TAB_MIN_WIDTH > 0.0 && TAB_MIN_WIDTH < TAB_MAX_WIDTH,
     "the tab width bounds must be positive and ordered"
@@ -497,6 +518,62 @@ mod tests {
         });
         output.drop_without_applying_deltas();
         width / TEXT.chars().count().approx_as::<f32>().unwrap_or(1.0)
+    }
+
+    /// Width a menu entry reserves beside its name, and the average advance of
+    /// the font it draws the name in, under the chrome profile `profile`.
+    /// Measured on a live button that carries the bell icon, the widest entry.
+    fn menu_entry_metrics(profile: StyleProfile) -> (f32, f32) {
+        const TEXT: &str = "The quick brown fox jumps over the lazy dog";
+        let theme = profile.defaults();
+        let ctx = egui::Context::default();
+        let _ = setup_font_files(
+            &ctx,
+            &FontConfig {
+                user_font: None,
+                enable_emoji_fallback: false,
+                enable_system_last_resort: false,
+            },
+        );
+        ctx.global_style_mut(|style| apply_chrome_spacing(style, &theme));
+
+        let mut result = (0.0, 1.0);
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut atoms = egui::Atoms::default();
+            atoms.push_right(ChromeIcon::Bell.rich_text());
+            atoms.push_right(TEXT);
+            let button = egui::Button::new(atoms).wrap_mode(egui::TextWrapMode::Extend);
+            let entry = ui.add(button).rect.width();
+            let name = egui::WidgetText::from(TEXT)
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Button,
+                )
+                .size()
+                .x;
+            let advance = name / TEXT.chars().count().approx_as::<f32>().unwrap_or(1.0);
+            result = (entry - name, advance);
+        });
+        output.drop_without_applying_deltas();
+        result
+    }
+
+    /// The menu maximum is written in points but chosen in characters, like
+    /// the tab bounds: a font or padding change that moves it off target must
+    /// fail here.
+    #[test]
+    fn menu_maximum_holds_the_intended_number_of_characters_of_the_menu_font() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let (reserved, advance) = menu_entry_metrics(profile);
+            let chars = (OVERFLOW_MENU_MAX_WIDTH - reserved) / advance;
+            assert!(
+                (62.0..=66.0).contains(&chars),
+                "{profile:?}: the menu maximum holds {chars} characters \
+                 (reserved {reserved}, advance {advance})"
+            );
+        }
     }
 
     /// The bounds are written in points but chosen in characters. A font or
