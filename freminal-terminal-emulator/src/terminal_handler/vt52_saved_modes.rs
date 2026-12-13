@@ -12,10 +12,15 @@
 //! freminal models: autowrap (`?7`), reverse wrap (`?45`), extended reverse
 //! wrap (`?1045`), left/right margin mode (`?69`) and origin mode (`?6`).
 //!
-//! Neither direction moves the cursor, and the left/right margin *values*
-//! survive the round trip: xterm ignores them while the flag is clear and they
-//! apply again once it is restored. The charset save lives alongside, in
-//! `TerminalHandler::vt52_saved_charset`.
+//! xterm's `srm_DECANM` clears *all* of `xw->flags` on entry, which also
+//! includes IRM, LNM, DECSCNM and the current SGR attributes. freminal saves
+//! and clears only the five modes above and leaves everything else alone.
+//!
+//! Neither direction moves the cursor. The left/right margin values survive
+//! the round trip when DECLRMM was on at entry: xterm ignores them while the
+//! flag is clear and they apply again once it is restored. With DECLRMM off at
+//! entry the margins were already full width, so those are what come back. The
+//! charset save lives alongside, in `TerminalHandler::vt52_saved_charset`.
 
 use freminal_common::buffer_states::modes::{
     decawm::Decawm, declrmm::Declrmm, decom::Decom, reverse_wrap_around::ReverseWrapAround,
@@ -31,9 +36,11 @@ pub(super) struct Vt52SavedModes {
     reverse_wrap: ReverseWrapAround,
     extended_reverse_wrap: XtRevWrap2,
     declrmm: Declrmm,
-    /// The 0-based inclusive left margin, kept even while DECLRMM is off.
+    /// The 0-based inclusive left margin at entry. With DECLRMM off at entry
+    /// this is column 0, because turning DECLRMM off resets the margins.
     left_margin: usize,
-    /// The 0-based inclusive right margin, kept even while DECLRMM is off.
+    /// The 0-based inclusive right margin at entry. With DECLRMM off at entry
+    /// this is the last column, because turning DECLRMM off resets the margins.
     right_margin: usize,
     origin: Decom,
 }

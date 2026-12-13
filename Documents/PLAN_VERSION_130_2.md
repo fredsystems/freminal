@@ -913,6 +913,30 @@ existed for these differences, so `ESCAPE_SEQUENCE_GAPS.md` changes only in its 
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.CN` entry.
 
+**Review (2026-12-13), over `4fb68b9b..926d2543`:** nothing blocking.
+
+- **R1 (should-fix, fixed):** after a wrap onto a double-width row at the full right margin,
+  the next BS saw a pending wrap (the row's halved edge) and jumped to mid-row. The pending
+  predicate is now `pending_wrap_column`: only `x == wrap column`, or `x >= width`. Shared with
+  `save_cursor`; 6 tests, 5 failed before.
+- **R2 (should-fix):** a count from a pending wrap with a reverse-wrap mode moves `n − 1` where
+  xterm moves `n − 2`. Became 175.C8 (ruling needed).
+- **R3 (should-fix):** two notes understated xterm. Corrected; the gaps became 175.C6 (the
+  other flags xterm clears on VT52 entry) and 175.C7 (DECRC under origin mode does not clamp).
+- **R4 (nit, fixed):** `walk_rows_up` takes a private `RowsAbove` enum instead of a bool.
+- **R5 (nit, fixed):** the coverage CPR row notes the column clamp for a cursor left of the
+  margin (xterm reports 0 or less).
+- **R6 (nit, fixed):** `vt52_saved_modes.rs` docs corrected (margins at entry; xterm clears
+  all of `xw->flags`).
+- **R7 (nit, fixed):** the non-wrapping return in `cursor_back` asserts the invariants.
+- **R8 (nit, fixed):** `SUPPORTED_CONTROL_CODES.md` `?6` and DSR rows updated.
+- **R9 (nit, fixed):** a pending wrap at the screen edge right of the DECLRMM margins is
+  reachable after a VT52 round trip; `x >= width` now counts as pending (2 tests, 1 failed
+  before). Its DECRC half is folded into 175.C7.
+- **Verification:** `cargo xtask test` 13867/13867, goldens unchanged; clippy, fmt, machete,
+  fuzz-replay and `lint-markdown` clean. The CUB path does the same work as before (one
+  `wrap_column_for_row` lookup), so no new gate.
+
 #### Task 175 cleanup entries
 
 - **175.C1 — an autowrap at the bottom of a DECSTBM region does not mark the row as
@@ -936,8 +960,9 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
   them.**
   - **Surface:** found tracing xterm's VT52 handling for 175.2. On DECANM reset xterm saves
     `xw->flags` and sets it to 0 (`charproc.c`, `srm_DECANM`), restoring it when VT52 mode is
-    left. That clears DECAWM, `?45`, `?1045`, DECLRMM and DECOM. freminal's DECANM handler
-    keeps them all. Pre-existing.
+    left. Among others that clears DECAWM, `?45`, `?1045`, DECLRMM and DECOM (it clears every
+    flag in `xw->flags`; the rest is 175.C6). freminal's DECANM handler keeps them all.
+    Pre-existing.
   - **Impact:** in VT52 mode BS and `ESC D` can reverse-wrap, text can autowrap, and the
     DECSLRM margins and origin mode still apply, where xterm would do none of these.
   - **Fix and approach (maintainer ruling, 2026-12-13):** on entering VT52 save and clear
@@ -980,7 +1005,8 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
     relative to the left margin and clamps it to the right margin when DECOM and DECLRMM are
     both on (the DECOM, DECSLRM and DECSTBM homes follow); CPR (`handle_cursor_report`)
     subtracts the left margin under the same condition. 4 buffer tests; one 175.C2 test that
-    pinned the old column updated. DECSC/DECRC already store absolute positions, as xterm.
+    pinned the old column updated. DECSC/DECRC store absolute positions, as xterm, but
+    xterm's restore clamps them into the origin-mode margins (175.C7).
     Found: 175.C4. Gate passed (maranello 9950X, two interleaved passes, base `7993e77e`):
     `bench_cursor_ops/cup_then_data_24x80` +1.8% / +1.1%;
     `bench_move_cursor_relative/alternating_dx_dy_80x24` +0.7% / +0.6%;
@@ -1030,6 +1056,50 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
   - **Scheduling:** proposed for this task as one more cleanup commit (the `?5n` form is the
     same change as 175.C4), with the set of DECDSR queries to answer left to the
     orchestrator's ruling; reported 2026-12-13.
+- **175.C6 — xterm's VT52 entry clears more than the five modes freminal now saves.**
+  - **Surface:** found by the 175.4 review (R3). `srm_DECANM` sets all of `xw->flags` to 0,
+    which besides the five 175.C2 modes clears IRM (`INSERT`), LNM (`LINEFEED`), DECSCNM
+    (`REVERSE_VIDEO`) and the current SGR attributes (`BOLD`, `INVERSE`, and so on), all
+    restored on `ESC <`. freminal keeps them in VT52 mode.
+  - **Impact:** in VT52 mode insert mode still inserts, LF still acts as CR LF under LNM, and
+    the SGR rendition from ANSI mode still colours text, where xterm does none of these.
+  - **Fix and approach:** a ruling is needed on which further flags to save and clear (the
+    175.C2 ruling named five); then extend `Vt52SavedModes` and its tests.
+  - **Verification:** a test per flag through `handle_incoming_data`; `vttest_vt52` goldens
+    unchanged.
+  - **Scheduling:** reported 2026-12-13 for a ruling; proposed for this task as one cleanup
+    commit once ruled.
+- **175.C7 — DECRC under origin mode does not clamp into the margins.**
+  - **Surface:** found by the 175.4 review (R3). xterm's `CursorRestoreFlags` (`cursor.c`)
+    restores through `CursorSet` with the restored `ORIGIN` flag, which clamps the cursor into
+    the scroll region and, with DECLRMM, the left/right margins. `Buffer::restore_cursor`
+    (`cursor.rs`) restores the saved screen position unclamped. The row half predates this
+    task; the column half matters since 175.C3.
+  - **Impact:** DECSC outside the margins, then DECOM and DECRC, leaves the cursor outside the
+    region or margins, where xterm puts it inside.
+  - **Fix and approach:** when the restored DECOM is on, clamp the restored row into the
+    scroll region and (DECLRMM on) the column into the margins, as `CursorSet` does with
+    origin-relative coordinates; keep the pending-wrap restore intact. Also key the restored
+    pending wrap on the same predicate as `save_cursor` (`pending_wrap_column`): today
+    `restore_cursor` keys it on `x + 1 == edge`, so a pending wrap saved at the screen edge
+    right of the DECLRMM margins (reachable after a VT52 round trip) comes back settled.
+  - **Verification:** tests for the row and the column, with and without DECLRMM; the vttest
+    goldens unchanged. DECRC is not on a benchmarked path.
+  - **Scheduling:** reported 2026-12-13; proposed for this task as one cleanup commit.
+- **175.C8 — a count from a pending wrap with a reverse-wrap mode moves one column less in
+  xterm.**
+  - **Surface:** found by the 175.4 review (R2). In xterm's `CursorBack` a pending wrap with
+    `?45` or `?1045` takes one off the count before the loop, and the loop's first decrement
+    also passes without moving, so `n = 1` only clears the wrap and `n >= 2` moves `n − 2`
+    columns. `Buffer::cursor_back` moves `n − 1` (the tests in `reverse_wrap_tests.rs` and
+    `cub_reverse_wrap.rs` pin that). BS (`n = 1`) is the same in both.
+  - **Impact:** CUB with a count from a pending wrap, with a reverse-wrap mode set, lands one
+    column further left than in xterm. Probably an xterm off-by-one, but parity is the goal.
+  - **Fix and approach:** a ruling: match xterm (`n − 2` moves for `n >= 2`) or record the
+    difference as a deviation in the coverage rows.
+  - **Verification:** the pinned tests updated with the reason, or the deviation documented.
+  - **Scheduling:** reported 2026-12-13 for a ruling; either outcome is one small commit in
+    this task.
 
 ---
 

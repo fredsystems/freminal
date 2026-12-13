@@ -1,6 +1,7 @@
 # Supported Control Codes
 
-Last updated: 2026-12-13 — Task 175: BS, CUB, `?45` and `?1045` rows updated (shared routine, both modes need DECAWM, CUB wraps).
+Last updated: 2026-12-13 — Task 175: BS, CUB, `?45` and `?1045` rows updated (shared routine, both modes need DECAWM, CUB wraps); `?6`
+row updated (with DECLRMM on, columns are relative to the DECSLRM left margin); DSR row notes the DECXCPR reply form `CSI ? row ; col ; 1 R`.
 
 Also 2026-12-13 — Task 175.C2: `?2` row updated (entering VT52 saves and clears DECAWM, `?45`, `?1045`, DECLRMM and DECOM; `ESC <` restores them).
 
@@ -136,7 +137,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | CSI Ps h      | SM       | Set Mode — LNM (20) and IRM (4) implemented; KAM (2) and SRM (12) recognised, not implemented                                | partial |
 | CSI Ps l      | RM       | Reset Mode — same as SM                                                                                                      | partial |
 | CSI Ps m      | SGR      | Select Graphic Rendition ([SGR.md](./SGR.md))                                                                                | done    |
-| CSI Ps n      | DSR      | Device Status Report — Ps=5 status, Ps=6 cursor position                                                                     | done    |
+| CSI Ps n      | DSR      | Device Status Report — Ps=5 status, Ps=6 CPR (`CSI ? 6 n`: DECXCPR `CSI ? r;c;1 R`)                                          | done    |
 | CSI Ps > q    | XTVER    | XTVERSION query                                                                                                              | done    |
 | CSI Ps SP q   | DECSCUSR | Set Cursor Style                                                                                                             | done    |
 | CSI Ps ; Ps r | DECSTBM  | Set Scrolling Margins (top;bottom)                                                                                           | done    |
@@ -156,7 +157,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | ?3    | DECCOLM — 80/132 Column Mode             | done        | Column switching active when AllowColumnModeSwitch (?40) is enabled                                                                                                                       |
 | ?4    | DECSCLM — Scrolling Mode                 | partial     | Recognised but never settable (no smooth scrolling); DECRQM answers permanently reset                                                                                                     |
 | ?5    | DECSCNM — Reverse Video                  | done        | Per-pane, per-cell foreground/background swap at render time; a toggle repaints immediately                                                                                               |
-| ?6    | DECOM — Origin Mode                      | done        | CUP row 1 → top of scroll region when set                                                                                                                                                 |
+| ?6    | DECOM — Origin Mode                      | done        | CUP/HVP/CHA/HPA relative to the top margin and, with DECLRMM on, the left margin                                                                                                          |
 | ?7    | DECAWM — Auto Wrap Mode                  | done        | Implemented (`Decawm` enum)                                                                                                                                                               |
 | ?8    | DECARM — Auto Repeat Keys                | done        | `TerminalModes.repeat_keys`; GUI reads                                                                                                                                                    |
 | ?12   | XtCBlink — Cursor Blink                  | done        | Implemented                                                                                                                                                                               |

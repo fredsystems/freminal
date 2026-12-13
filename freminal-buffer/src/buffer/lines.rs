@@ -34,6 +34,17 @@ enum RowWalk {
     Stopped(usize),
 }
 
+/// Which rows [`Buffer::cursor_back`]'s walk may step up onto.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowsAbove {
+    /// Every row has a row above it, and the top row of the scroll region has
+    /// the region's bottom row (`?1045`).
+    Any,
+    /// A row has a row above it only when it continues that row's logical line
+    /// (`?45`).
+    SoftWrapped,
+}
+
 impl Buffer {
     /// A blank hard-break row for a line feed that needs one, backed by the
     /// row store's spare cell vector.
@@ -124,9 +135,9 @@ impl Buffer {
         let reversing = rev45 || rev1045;
 
         let x = self.cursor.pos.x;
-        let edge = self.wrap_column_for_row(self.cursor.pos.y);
-        let pending = self.is_pending_wrap_at(x, edge);
-        let col = if pending { edge.saturating_sub(1) } else { x };
+        let pending_column = self.pending_wrap_column(self.cursor.pos.y, x);
+        let pending = pending_column.is_some();
+        let col = pending_column.unwrap_or(x);
 
         let (margin_left, right) = if self.declrmm_enabled == Declrmm::Enabled {
             (self.scroll_region_left, self.scroll_region_right)
@@ -146,6 +157,7 @@ impl Buffer {
         let available = col.saturating_sub(left);
         if !reversing || moves <= available {
             self.cursor.pos.x = col.saturating_sub(moves).max(left);
+            self.debug_assert_invariants();
             return;
         }
 
@@ -154,8 +166,13 @@ impl Buffer {
         let remaining = moves - available;
         let span = right.saturating_sub(left) + 1;
         let wraps = (remaining - 1) / span + 1;
+        let rows_above = if rev1045 {
+            RowsAbove::Any
+        } else {
+            RowsAbove::SoftWrapped
+        };
         let (target_row, target_col) =
-            match self.walk_rows_up(self.cursor_screen_y(), wraps, rev1045) {
+            match self.walk_rows_up(self.cursor_screen_y(), wraps, rows_above) {
                 RowWalk::Reached(row) => (row, right - (remaining - 1) % span),
                 RowWalk::Stopped(row) => (row, left),
             };
@@ -175,16 +192,16 @@ impl Buffer {
     /// Walk `wraps` rows up the screen from screen row `start` for
     /// [`Self::cursor_back`], and say where the walk ended.
     ///
-    /// With `extended` (`?1045`) every row has a row above it, and the top row
-    /// of the scroll region has the region's bottom row. Without it a row has
-    /// a row above only when it continues that row's logical line. Either way
-    /// the top screen row has none.
+    /// With [`RowsAbove::Any`] every row has a row above it, and the top row of
+    /// the scroll region has the region's bottom row. With
+    /// [`RowsAbove::SoftWrapped`] a row has a row above only when it continues
+    /// that row's logical line. Either way the top screen row has none.
     ///
     /// Every step either moves up or ends the walk, so the loop runs at most
     /// `height` times. The one case where the sequence goes on without moving
     /// up, the cycle through the scroll region, is reduced modulo the region's
     /// height instead of being walked.
-    fn walk_rows_up(&self, start: usize, wraps: usize, extended: bool) -> RowWalk {
+    fn walk_rows_up(&self, start: usize, wraps: usize, rows_above: RowsAbove) -> RowWalk {
         let window_start = self.visible_window_start(0);
         let top = self.scroll_region_top;
         let bottom = self.scroll_region_bottom.max(top);
@@ -192,7 +209,7 @@ impl Buffer {
         let mut left_to_walk = wraps;
 
         while left_to_walk > 0 {
-            if extended && row == top {
+            if rows_above == RowsAbove::Any && row == top {
                 let height = bottom - top + 1;
                 let steps = left_to_walk % height;
                 // After `steps` more wraps from the top: the bottom row for
@@ -210,7 +227,7 @@ impl Buffer {
                     .get(window_start + row)
                     .is_some_and(|r| r.join == RowJoin::ContinueLogicalLine)
             };
-            if row == 0 || !(extended || continues_above()) {
+            if row == 0 || !(rows_above == RowsAbove::Any || continues_above()) {
                 return RowWalk::Stopped(row);
             }
             row -= 1;

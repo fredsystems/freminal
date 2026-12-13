@@ -121,20 +121,26 @@ impl Buffer {
         .0
     }
 
-    /// Whether a cursor at column `x` is in the pending-wrap position on a row
-    /// whose wrap column is `edge` (see [`Self::wrap_column_for_row`]).
+    /// The column a cursor at column `x` on buffer row `row_idx` is held on
+    /// while a wrap is pending, or `None` when no wrap is pending.
     ///
-    /// With DECLRMM on, a cursor right of the margin is not pending wrap; it is
-    /// simply outside the margins, so only `x == edge` counts. Otherwise any
-    /// `x` at or past the edge does.
-    pub(in crate::buffer) fn is_pending_wrap_at(&self, x: usize, edge: usize) -> bool {
-        if edge == 0 {
-            return false;
-        }
-        if self.declrmm_enabled == Declrmm::Enabled {
-            x == edge
+    /// A wrap is pending when `x` is exactly the row's wrap column (see
+    /// [`Self::wrap_column_for_row`]), and the cursor is then on the column
+    /// before it. A cursor at or past the screen width is also pending, on the
+    /// last screen column: that is where a write to the last column outside
+    /// the margins leaves it. Any other column past the wrap column is simply
+    /// outside the margins, or past the halved span of a double-width row, and
+    /// is not pending.
+    pub(in crate::buffer) fn pending_wrap_column(&self, row_idx: usize, x: usize) -> Option<usize> {
+        let edge = self.wrap_column_for_row(row_idx);
+        if edge == 0 || self.width == 0 {
+            None
+        } else if x >= self.width {
+            Some(self.width - 1)
+        } else if x == edge {
+            Some(edge - 1)
         } else {
-            x >= edge
+            None
         }
     }
 
@@ -472,9 +478,8 @@ impl Buffer {
     pub fn save_cursor(&mut self) {
         let mut cursor = self.cursor.clone();
         cursor.pos = self.cursor_screen_pos();
-        let edge = self.wrap_column_for_row(self.cursor.pos.y);
-        let wrap = if self.is_pending_wrap_at(cursor.pos.x, edge) {
-            cursor.pos.x = edge - 1;
+        let wrap = if let Some(column) = self.pending_wrap_column(self.cursor.pos.y, cursor.pos.x) {
+            cursor.pos.x = column;
             SavedWrapState::Pending
         } else {
             SavedWrapState::Settled

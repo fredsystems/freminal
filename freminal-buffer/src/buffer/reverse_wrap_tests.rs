@@ -757,6 +757,116 @@ fn extended_reverse_wrap_onto_a_double_width_row_keeps_counting_from_the_full_ma
     assert_eq!(screen_pos(&buf), (6, 2));
 }
 
+// ── a cursor past the edge of a double-width row ─────────────────────────────
+
+/// A screen whose screen row 2 is double-width, with the cursor at the left
+/// margin of screen row 3 so that a backward wrap lands on the double-width
+/// row's full right margin (`WIDTH - 1`, past its halved wrap column).
+fn double_width_row_above() -> Buffer {
+    let mut buf = buffer_with_scrollback(30);
+    let target = buf.visible_window_start(0) + 2;
+    buf.rows[target].line_width = LineWidth::DoubleWidth;
+    go_to(&mut buf, 0, 3);
+    buf
+}
+
+#[test]
+fn extended_reverse_wrap_onto_a_double_width_row_then_back_again_moves_one_column() {
+    let mut buf = double_width_row_above();
+
+    back_ext(&mut buf);
+    assert_eq!(
+        screen_pos(&buf),
+        (WIDTH - 1, 2),
+        "setup: landed on the margin"
+    );
+    back_ext(&mut buf);
+
+    assert_eq!(
+        screen_pos(&buf),
+        (WIDTH - 2, 2),
+        "not the middle of the row"
+    );
+}
+
+#[test]
+fn mode_45_onto_a_double_width_row_then_back_again_moves_one_column() {
+    let mut buf = soft_wrapped_screen();
+    buf.rows[1].line_width = LineWidth::DoubleWidth;
+    go_to(&mut buf, 0, 2);
+
+    back_45(&mut buf);
+    assert_eq!(
+        screen_pos(&buf),
+        (WIDTH - 1, 1),
+        "setup: landed on the margin"
+    );
+    back_45(&mut buf);
+
+    assert_eq!(
+        screen_pos(&buf),
+        (WIDTH - 2, 1),
+        "not the middle of the row"
+    );
+}
+
+#[test]
+fn both_modes_onto_a_double_width_row_then_back_again_moves_one_column() {
+    let mut buf = double_width_row_above();
+
+    back_both(&mut buf);
+    back_both(&mut buf);
+
+    assert_eq!(screen_pos(&buf), (WIDTH - 2, 2));
+}
+
+#[test]
+fn without_modes_a_cursor_past_a_double_width_rows_edge_moves_one_column() {
+    let mut buf = double_width_row_above();
+    go_to(&mut buf, WIDTH - 1, 2);
+    assert_eq!(screen_pos(&buf), (WIDTH - 1, 2), "setup");
+
+    buf.handle_backspace(ReverseWrapAround::DontWrap, XtRevWrap2::Disabled);
+
+    assert_eq!(screen_pos(&buf), (WIDTH - 2, 2), "not edge - 2");
+}
+
+#[test]
+fn a_pending_wrap_on_a_double_width_row_is_still_a_pending_wrap() {
+    let mut buf = double_width_row_above();
+    go_to(&mut buf, 0, 2);
+    buf.insert_text(&text("abcde"));
+    assert_eq!(
+        screen_pos(&buf),
+        (WIDTH / 2, 2),
+        "setup: pending at the halved edge"
+    );
+
+    back_ext(&mut buf);
+
+    assert_eq!(
+        screen_pos(&buf),
+        (WIDTH / 2 - 1, 2),
+        "only the wrap is cleared"
+    );
+}
+
+#[test]
+fn a_saved_cursor_past_a_double_width_rows_edge_is_restored_unchanged() {
+    let mut buf = double_width_row_above();
+    go_to(&mut buf, WIDTH - 1, 2);
+
+    buf.save_cursor();
+    go_to(&mut buf, 0, 0);
+    buf.restore_cursor();
+
+    assert_eq!(
+        screen_pos(&buf),
+        (WIDTH - 1, 2),
+        "not turned into a pending wrap"
+    );
+}
+
 // ── pending wrap ─────────────────────────────────────────────────────────────
 
 /// A screen whose row 2 is filled to the last column, leaving the cursor in
@@ -1110,4 +1220,58 @@ fn right_of_the_right_margin_without_modes_a_large_count_stops_at_the_left_margi
     );
 
     assert_eq!(screen_pos(&buf), (2, 3), "the margin, not column 0");
+}
+
+/// DECLRMM on with margins at columns 2..=7 and a pending wrap at the screen
+/// edge, which only the margins coming back after a write made without them
+/// (VT52 mode turns DECLRMM off and its exit restores it) can produce: writing
+/// with the margins in force never goes right of them.
+fn pending_wrap_right_of_the_margins() -> Buffer {
+    let mut buf = buffer_with_scrollback(30);
+    with_margins(&mut buf);
+    buf.set_declrmm(Declrmm::Disabled);
+    go_to(&mut buf, WIDTH - 2, 3);
+    buf.insert_text(&text("ab"));
+    assert_eq!(
+        buf.cursor().pos.x,
+        WIDTH,
+        "setup: pending wrap at the screen edge"
+    );
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.restore_left_right_margins(2, 7);
+    assert_eq!(buf.left_right_margins(), (2, 7), "setup");
+    buf
+}
+
+#[test]
+fn writing_outside_the_margins_cannot_reach_the_screen_edge() {
+    let mut buf = buffer_with_scrollback(30);
+    with_margins(&mut buf);
+    go_to(&mut buf, WIDTH - 2, 3);
+
+    buf.insert_text(&text("ab"));
+
+    assert_ne!(
+        buf.cursor().pos.x,
+        WIDTH,
+        "a write right of the margins wraps instead of reaching the edge"
+    );
+}
+
+#[test]
+fn right_of_the_margins_a_pending_wrap_at_the_screen_edge_moves_left_from_the_last_column() {
+    let mut buf = pending_wrap_right_of_the_margins();
+
+    buf.handle_backspace(ReverseWrapAround::DontWrap, XtRevWrap2::Disabled);
+
+    assert_eq!(screen_pos(&buf), (WIDTH - 2, 3));
+}
+
+#[test]
+fn right_of_the_margins_a_pending_wrap_at_the_screen_edge_is_only_cleared_by_a_mode() {
+    let mut buf = pending_wrap_right_of_the_margins();
+
+    back_ext(&mut buf);
+
+    assert_eq!(screen_pos(&buf), (WIDTH - 1, 3));
 }
