@@ -14,12 +14,22 @@
 //! window asked, and [`PendingPastes::serve_completed`] injects the text when
 //! the read completes.
 //!
-//! A middle press in a window whose focused widget is an egui text field is the
-//! other paste: it reads the PRIMARY selection and delivers it as an
-//! `Event::MiddleClickPaste` at the press position
-//! ([`PendingPastes::request_middle_click`], decided by [`middle_click_read`]).
-//! egui-winit's clipboard is off, so it never produces that event itself. Both
-//! kinds of read share one map and one in-flight bound.
+//! A paste into an egui text field is bound to that field: the request names
+//! it ([`PendingPastes::request_text_field`]) and the text is dropped, not
+//! redirected, if the field no longer has keyboard focus when the read
+//! completes. Otherwise a slow read would insert text into whichever widget
+//! happened to be focused by then. A terminal paste is not bound: it is
+//! delivered to whatever the window routes `Event::Paste` to when the read
+//! completes.
+//!
+//! A middle press while an egui text field has focus is the other paste: it
+//! reads the PRIMARY selection and delivers it as an `Event::MiddleClickPaste`
+//! at the press position ([`PendingPastes::request_middle_click`], decided by
+//! [`middle_click_read`]). Requiring a focused text field means a middle press
+//! anywhere else costs no read. The paste is bound to the text field under the
+//! pointer at the press, which is the field egui's own handling of that event
+//! inserts into. egui-winit's clipboard is off, so it never produces that
+//! event itself. Every kind of read shares one map and one in-flight bound.
 //!
 //! The decisions are pure functions and generic seams ([`PasteWindow`],
 //! [`ReadSource`]) so they are tested without a live event loop, window or
@@ -219,8 +229,12 @@ pub fn paste_action(
 /// paste into an egui text field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MiddleClickRead {
-    /// Read PRIMARY and deliver it at the press position.
-    Start,
+    /// Read PRIMARY and deliver it at the press position to `field`, the text
+    /// field under the pointer.
+    Start {
+        /// The text field the paste is bound to.
+        field: egui::Id,
+    },
     /// Not a text-field middle-click paste: egui sees the event as usual and
     /// nothing is read.
     Skip,
@@ -230,23 +244,33 @@ pub enum MiddleClickRead {
 /// field.
 ///
 /// Only the press of the middle button, with an egui text field holding
-/// keyboard focus and a clipboard that has a PRIMARY selection, starts a read.
-/// A middle press anywhere else (the terminal handles its own, in the
-/// application) reads nothing: a read costs a thread and a pipe on Wayland.
-/// The press itself reaches egui whatever this answers.
+/// keyboard focus (`focus`), an egui text field under the pointer
+/// (`under_pointer`, from egui's last pass) and a clipboard that has a PRIMARY
+/// selection, starts a read. The focus requirement keeps the cost down: a
+/// middle press anywhere else (the terminal handles its own, in the
+/// application) reads nothing, and a read costs a thread and a pipe on
+/// Wayland. The cost is that the first middle click on an unfocused field
+/// pastes nothing.
+///
+/// The paste is bound to the field under the pointer, not the focused one:
+/// egui's text edit inserts a middle-click paste when it contains the pointer,
+/// whichever field has focus. The press itself reaches egui whatever this
+/// answers.
 #[must_use]
 pub const fn middle_click_read(
     focus: FocusedWidget,
+    under_pointer: Option<egui::Id>,
     support: SelectionSupport,
     button: winit::event::MouseButton,
     state: ElementState,
 ) -> MiddleClickRead {
-    match (focus, button, state) {
-        (FocusedWidget::TextField, winit::event::MouseButton::Middle, ElementState::Pressed)
-            if support.supports(SelectionKind::Primary) =>
-        {
-            MiddleClickRead::Start
-        }
+    match (focus, under_pointer, button, state) {
+        (
+            FocusedWidget::TextField,
+            Some(field),
+            winit::event::MouseButton::Middle,
+            ElementState::Pressed,
+        ) if support.supports(SelectionKind::Primary) => MiddleClickRead::Start { field },
         _ => MiddleClickRead::Skip,
     }
 }
@@ -292,6 +316,14 @@ pub trait PasteWindow {
 
     /// Schedule an immediate frame for the input just injected.
     fn schedule_input_repaint(&mut self);
+
+    /// The egui text field that has keyboard focus, if the focused widget is
+    /// one. Reflects egui's last completed pass.
+    fn focused_text_edit(&self) -> Option<egui::Id>;
+
+    /// The egui text field under the pointer, if exactly one is. Reflects
+    /// egui's last completed pass.
+    fn text_edit_under_pointer(&self) -> Option<egui::Id>;
 }
 
 /// What a finished read becomes in the window that asked for it.
@@ -304,11 +336,47 @@ enum Delivery {
     MiddleClick { pos: egui::Pos2 },
 }
 
-/// A read in flight: the window that asked and what its text becomes.
+/// The widget a paste is bound to, checked when its read completes.
+///
+/// A read can outlive the moment it was requested in, and egui routes
+/// `Event::Paste` to whichever widget has focus when the event is handled.
+/// The guard keeps the text from landing in a different field than the one the
+/// paste was started for.
+///
+/// The guard compares against egui's state as of its last pass, so a focus
+/// change during the pass that handles the injected paste is not seen. It
+/// narrows the window to one frame rather than closing it, which egui 0.38
+/// offers no way to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PasteGuard {
+    /// Not bound: delivered whatever has focus when the read completes. The
+    /// terminal's pastes.
+    Unbound,
+    /// Bound to this text field, which must still have keyboard focus.
+    TextField(egui::Id),
+    /// Bound to this text field, which must still be the one under the
+    /// pointer.
+    UnderPointer(egui::Id),
+}
+
+impl PasteGuard {
+    /// Whether `window` still shows the widget this guard was made for.
+    fn admits<W: PasteWindow>(self, window: &W) -> bool {
+        match self {
+            Self::Unbound => true,
+            Self::TextField(field) => window.focused_text_edit() == Some(field),
+            Self::UnderPointer(field) => window.text_edit_under_pointer() == Some(field),
+        }
+    }
+}
+
+/// A read in flight: the window that asked, what its text becomes and the
+/// widget it must still reach.
 #[derive(Debug, Clone, Copy)]
 struct Waiting<K> {
     window: K,
     delivery: Delivery,
+    guard: PasteGuard,
 }
 
 /// The reads started for a paste and not yet answered, each with the window it
@@ -330,9 +398,12 @@ impl<K> Default for PendingPastes<K> {
 }
 
 impl<K: Eq + Hash + Copy> PendingPastes<K> {
-    /// Starts a clipboard read for a paste into `window`, then serves every
-    /// paste whose read has completed, which includes this one when the
+    /// Starts a clipboard read for a terminal paste into `window`, then serves
+    /// every paste whose read has completed, which includes this one when the
     /// backend answered at once. Returns how many pastes were delivered.
+    ///
+    /// The paste is not bound to a widget: it is delivered whatever has focus
+    /// when the read completes.
     ///
     /// With [`MAX_PENDING_PASTES`] reads already waiting, the clipboard is not
     /// asked and the request pastes nothing.
@@ -348,20 +419,48 @@ impl<K: Eq + Hash + Copy> PendingPastes<K> {
             window,
             SelectionKind::Clipboard,
             Delivery::Paste,
+            PasteGuard::Unbound,
         )
     }
 
-    /// Starts a read of the PRIMARY selection for a middle-click paste into a
-    /// text field of `window`, at `pos` (egui points), then serves every paste
-    /// whose read has completed. Returns how many pastes were delivered.
+    /// Starts a clipboard read for a paste into the text field `field` of
+    /// `window`, then serves every paste whose read has completed. Returns how
+    /// many pastes were delivered.
     ///
-    /// Counts against the same [`MAX_PENDING_PASTES`] bound as every other
-    /// paste read.
+    /// The text is dropped if `field` no longer has keyboard focus when the
+    /// read completes. Counts against the same [`MAX_PENDING_PASTES`] bound as
+    /// every other paste read.
+    pub fn request_text_field<W: PasteWindow>(
+        &mut self,
+        source: &mut impl ReadSource,
+        windows: &mut HashMap<K, W>,
+        window: K,
+        field: egui::Id,
+    ) -> usize {
+        self.start(
+            source,
+            windows,
+            window,
+            SelectionKind::Clipboard,
+            Delivery::Paste,
+            PasteGuard::TextField(field),
+        )
+    }
+
+    /// Starts a read of the PRIMARY selection for a middle-click paste into
+    /// the text field `field` of `window`, at `pos` (egui points), then serves
+    /// every paste whose read has completed. Returns how many pastes were
+    /// delivered.
+    ///
+    /// The text is dropped if `field` is no longer the text field under the
+    /// pointer when the read completes. Counts against the same
+    /// [`MAX_PENDING_PASTES`] bound as every other paste read.
     pub fn request_middle_click<W: PasteWindow>(
         &mut self,
         source: &mut impl ReadSource,
         windows: &mut HashMap<K, W>,
         window: K,
+        field: egui::Id,
         pos: egui::Pos2,
     ) -> usize {
         self.start(
@@ -370,11 +469,13 @@ impl<K: Eq + Hash + Copy> PendingPastes<K> {
             window,
             SelectionKind::Primary,
             Delivery::MiddleClick { pos },
+            PasteGuard::UnderPointer(field),
         )
     }
 
     /// Starts a read of `kind` whose text is delivered to `window` as
-    /// `delivery`, then serves the reads that have completed.
+    /// `delivery` if `guard` still holds, then serves the reads that have
+    /// completed.
     fn start<W: PasteWindow>(
         &mut self,
         source: &mut impl ReadSource,
@@ -382,6 +483,7 @@ impl<K: Eq + Hash + Copy> PendingPastes<K> {
         window: K,
         kind: SelectionKind,
         delivery: Delivery,
+        guard: PasteGuard,
     ) -> usize {
         if self.entries.len() >= MAX_PENDING_PASTES {
             debug!(
@@ -391,13 +493,21 @@ impl<K: Eq + Hash + Copy> PendingPastes<K> {
             return self.serve_completed(source, windows);
         }
         let token = source.request_text(kind);
-        self.entries.insert(token, Waiting { window, delivery });
+        self.entries.insert(
+            token,
+            Waiting {
+                window,
+                delivery,
+                guard,
+            },
+        );
         self.serve_completed(source, windows)
     }
 
     /// Injects `text` into the window `waiting` names, as its delivery says,
     /// and schedules its repaint. Returns the number of pastes delivered: none
-    /// for empty text, and none when the window is gone.
+    /// for empty text, none when the window is gone, and none when the widget
+    /// the paste was bound to is no longer the one it was started for.
     fn deliver<W: PasteWindow>(
         windows: &mut HashMap<K, W>,
         waiting: Waiting<K>,
@@ -410,6 +520,12 @@ impl<K: Eq + Hash + Copy> PendingPastes<K> {
             debug!("paste read finished after its window closed");
             return 0;
         };
+        if !waiting.guard.admits(window) {
+            // The text is not logged, and not redirected to the widget that
+            // has focus now: it was meant for a different one.
+            debug!("paste read finished after its target text field lost its place, dropped");
+            return 0;
+        }
         match waiting.delivery {
             Delivery::Paste => window.inject_paste(text),
             Delivery::MiddleClick { pos } => window.inject_middle_click_paste(pos, text),
@@ -423,7 +539,9 @@ impl<K: Eq + Hash + Copy> PendingPastes<K> {
     /// window's repaint. Returns how many pastes were delivered.
     ///
     /// A request yields one paste event unless the text is empty. A window
-    /// that was closed since the request gets nothing.
+    /// that was closed since the request gets nothing, and neither does a
+    /// paste whose target text field is no longer the focused (or
+    /// under-pointer) one.
     pub(crate) fn serve_completed<W: PasteWindow>(
         &mut self,
         source: &mut impl ReadSource,
@@ -980,6 +1098,10 @@ mod tests {
         pastes: Vec<String>,
         middle_pastes: Vec<(egui::Pos2, String)>,
         repaints: usize,
+        /// The text field with keyboard focus; `None` is the terminal.
+        focused: Option<egui::Id>,
+        /// The text field under the pointer, if exactly one.
+        under_pointer: Option<egui::Id>,
     }
 
     impl PasteWindow for FakeWindow {
@@ -994,6 +1116,22 @@ mod tests {
         fn schedule_input_repaint(&mut self) {
             self.repaints += 1;
         }
+
+        fn focused_text_edit(&self) -> Option<egui::Id> {
+            self.focused
+        }
+
+        fn text_edit_under_pointer(&self) -> Option<egui::Id> {
+            self.under_pointer
+        }
+    }
+
+    fn field_a() -> egui::Id {
+        egui::Id::unique("field a")
+    }
+
+    fn field_b() -> egui::Id {
+        egui::Id::unique("field b")
     }
 
     fn two_windows() -> HashMap<u32, FakeWindow> {
@@ -1365,11 +1503,12 @@ mod tests {
 
     fn press_of(
         focus: FocusedWidget,
+        under_pointer: Option<egui::Id>,
         support: SelectionSupport,
         button: MouseButton,
         state: ElementState,
     ) -> MiddleClickRead {
-        middle_click_read(focus, support, button, state)
+        middle_click_read(focus, under_pointer, support, button, state)
     }
 
     fn clipboard_and_primary() -> SelectionSupport {
@@ -1381,20 +1520,21 @@ mod tests {
     }
 
     #[test]
-    fn only_a_middle_press_in_a_text_field_with_primary_reads() {
+    fn only_a_middle_press_with_a_focused_field_under_the_pointer_and_primary_reads() {
         assert_eq!(
             press_of(
                 FocusedWidget::TextField,
+                Some(field_a()),
                 clipboard_and_primary(),
                 MouseButton::Middle,
                 ElementState::Pressed
             ),
-            MiddleClickRead::Start
+            MiddleClickRead::Start { field: field_a() }
         );
     }
 
     #[test]
-    fn exactly_one_combination_of_focus_support_button_and_state_reads() {
+    fn exactly_one_combination_of_focus_pointer_support_button_and_state_reads() {
         let buttons = [
             MouseButton::Left,
             MouseButton::Right,
@@ -1411,11 +1551,15 @@ mod tests {
         ];
         let mut starts = Vec::new();
         for focus in [FocusedWidget::TextField, FocusedWidget::Other] {
-            for (name, support) in supports {
-                for button in buttons {
-                    for state in states {
-                        if press_of(focus, support, button, state) == MiddleClickRead::Start {
-                            starts.push((focus, name, button, state));
+            for under_pointer in [Some(field_a()), None] {
+                for (name, support) in supports {
+                    for button in buttons {
+                        for state in states {
+                            if let MiddleClickRead::Start { field } =
+                                press_of(focus, under_pointer, support, button, state)
+                            {
+                                starts.push((focus, field, name, button, state));
+                            }
                         }
                     }
                 }
@@ -1425,10 +1569,55 @@ mod tests {
             starts,
             [(
                 FocusedWidget::TextField,
+                field_a(),
                 "clipboard and primary",
                 MouseButton::Middle,
                 ElementState::Pressed
             )]
+        );
+    }
+
+    #[test]
+    fn a_middle_press_over_a_text_field_with_the_terminal_focused_reads_nothing() {
+        assert_eq!(
+            press_of(
+                FocusedWidget::Other,
+                Some(field_a()),
+                clipboard_and_primary(),
+                MouseButton::Middle,
+                ElementState::Pressed
+            ),
+            MiddleClickRead::Skip
+        );
+    }
+
+    #[test]
+    fn a_middle_press_with_a_focused_field_but_none_under_the_pointer_reads_nothing() {
+        assert_eq!(
+            press_of(
+                FocusedWidget::TextField,
+                None,
+                clipboard_and_primary(),
+                MouseButton::Middle,
+                ElementState::Pressed
+            ),
+            MiddleClickRead::Skip
+        );
+    }
+
+    #[test]
+    fn a_middle_press_over_another_field_is_bound_to_that_field() {
+        // Field A is focused (the focus argument carries no identity), field B
+        // is under the pointer: the read starts, bound to B.
+        assert_eq!(
+            press_of(
+                FocusedWidget::TextField,
+                Some(field_b()),
+                clipboard_and_primary(),
+                MouseButton::Middle,
+                ElementState::Pressed
+            ),
+            MiddleClickRead::Start { field: field_b() }
         );
     }
 
@@ -1438,8 +1627,13 @@ mod tests {
         let mut windows = two_windows();
         let mut pending = PendingPastes::default();
 
-        let delivered =
-            pending.request_middle_click(&mut source, &mut windows, 1, egui::pos2(10.0, 20.0));
+        let delivered = pending.request_middle_click(
+            &mut source,
+            &mut windows,
+            1,
+            field_a(),
+            egui::pos2(10.0, 20.0),
+        );
 
         assert_eq!(
             delivered, 0,
@@ -1457,7 +1651,14 @@ mod tests {
         let mut source = deferred_source();
         let mut windows = two_windows();
         let mut pending = PendingPastes::default();
-        pending.request_middle_click(&mut source, &mut windows, 2, egui::pos2(10.0, 20.0));
+        windows.entry(2).or_default().under_pointer = Some(field_a());
+        pending.request_middle_click(
+            &mut source,
+            &mut windows,
+            2,
+            field_a(),
+            egui::pos2(10.0, 20.0),
+        );
         source.complete(ReadToken(0), text("selected\r\ntext"));
         source.wake();
 
@@ -1482,8 +1683,15 @@ mod tests {
         let mut source = deferred_source();
         let mut windows = two_windows();
         let mut pending = PendingPastes::default();
+        windows.entry(1).or_default().under_pointer = Some(field_a());
         pending.request(&mut source, &mut windows, 1);
-        pending.request_middle_click(&mut source, &mut windows, 1, egui::pos2(1.0, 2.0));
+        pending.request_middle_click(
+            &mut source,
+            &mut windows,
+            1,
+            field_a(),
+            egui::pos2(1.0, 2.0),
+        );
         source.complete(ReadToken(1), text("primary"));
         source.complete(ReadToken(0), text("clipboard"));
         source.wake();
@@ -1502,7 +1710,13 @@ mod tests {
         let mut source = deferred_source();
         let mut windows = two_windows();
         let mut pending = PendingPastes::default();
-        pending.request_middle_click(&mut source, &mut windows, 2, egui::pos2(3.0, 4.0));
+        pending.request_middle_click(
+            &mut source,
+            &mut windows,
+            2,
+            field_a(),
+            egui::pos2(3.0, 4.0),
+        );
         windows.remove(&2);
         source.complete(ReadToken(0), text("late"));
         source.wake();
@@ -1527,8 +1741,13 @@ mod tests {
             let mut windows = two_windows();
             let mut pending = PendingPastes::default();
 
-            let delivered =
-                pending.request_middle_click(&mut source, &mut windows, 1, egui::pos2(0.0, 0.0));
+            let delivered = pending.request_middle_click(
+                &mut source,
+                &mut windows,
+                1,
+                field_a(),
+                egui::pos2(0.0, 0.0),
+            );
 
             assert_eq!(delivered, 0, "{outcome:?}");
             assert_eq!(windows[&1].middle_pastes, []);
@@ -1544,8 +1763,13 @@ mod tests {
         let mut pending = PendingPastes::default();
         fill_to_the_cap(&mut pending, &mut source, &mut windows);
 
-        let delivered =
-            pending.request_middle_click(&mut source, &mut windows, 1, egui::pos2(5.0, 5.0));
+        let delivered = pending.request_middle_click(
+            &mut source,
+            &mut windows,
+            1,
+            field_a(),
+            egui::pos2(5.0, 5.0),
+        );
 
         assert_eq!(delivered, 0);
         assert_eq!(
@@ -1562,12 +1786,255 @@ mod tests {
         let mut windows = two_windows();
         let mut pending = PendingPastes::default();
         for _ in 0..MAX_PENDING_PASTES {
-            pending.request_middle_click(&mut source, &mut windows, 1, egui::pos2(0.0, 0.0));
+            pending.request_middle_click(
+                &mut source,
+                &mut windows,
+                1,
+                field_a(),
+                egui::pos2(0.0, 0.0),
+            );
         }
 
         pending.request(&mut source, &mut windows, 1);
 
         assert_eq!(source.backend().requested.len(), MAX_PENDING_PASTES);
         assert_eq!(pending.len(), MAX_PENDING_PASTES);
+    }
+
+    // ── bound to the widget the paste was started for ────────────────────
+
+    fn focus_text_field(windows: &mut HashMap<u32, FakeWindow>, key: u32, field: egui::Id) {
+        windows.entry(key).or_default().focused = Some(field);
+    }
+
+    fn put_pointer_over(windows: &mut HashMap<u32, FakeWindow>, key: u32, field: egui::Id) {
+        windows.entry(key).or_default().under_pointer = Some(field);
+    }
+
+    #[test]
+    fn a_text_field_paste_is_delivered_while_the_same_field_has_focus() {
+        let mut source = deferred_source();
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+        focus_text_field(&mut windows, 1, field_a());
+        pending.request_text_field(&mut source, &mut windows, 1, field_a());
+        source.complete(ReadToken(0), text("pasted"));
+        source.wake();
+
+        let delivered = pending.serve_completed(&mut source, &mut windows);
+
+        assert_eq!(delivered, 1);
+        assert_eq!(windows[&1].pastes, ["pasted"]);
+        assert_eq!(windows[&1].repaints, 1);
+        assert_eq!(pending.len(), 0);
+    }
+
+    #[test]
+    fn a_text_field_paste_is_dropped_when_another_field_has_focus_by_completion() {
+        let mut source = deferred_source();
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+        focus_text_field(&mut windows, 1, field_a());
+        pending.request_text_field(&mut source, &mut windows, 1, field_a());
+        focus_text_field(&mut windows, 1, field_b());
+        source.complete(ReadToken(0), text("pasted"));
+        source.wake();
+
+        let delivered = pending.serve_completed(&mut source, &mut windows);
+
+        assert_eq!(delivered, 0);
+        assert_eq!(windows[&1].pastes, Vec::<String>::new());
+        assert_eq!(
+            windows[&1].repaints, 0,
+            "nothing was injected to repaint for"
+        );
+        assert_eq!(pending.len(), 0, "the dropped paste's entry goes too");
+    }
+
+    #[test]
+    fn a_text_field_paste_is_dropped_when_focus_moved_to_the_terminal() {
+        let mut source = deferred_source();
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+        focus_text_field(&mut windows, 1, field_a());
+        pending.request_text_field(&mut source, &mut windows, 1, field_a());
+        windows.entry(1).or_default().focused = None;
+        source.complete(ReadToken(0), text("pasted"));
+        source.wake();
+
+        let delivered = pending.serve_completed(&mut source, &mut windows);
+
+        assert_eq!(delivered, 0);
+        assert_eq!(windows[&1].pastes, Vec::<String>::new());
+        assert_eq!(windows[&1].repaints, 0);
+    }
+
+    #[test]
+    fn a_text_field_paste_is_judged_by_its_own_window() {
+        // Window 2's focus is the right field, window 1's is not: the paste
+        // for window 1 must not borrow window 2's focus.
+        let mut source = deferred_source();
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+        focus_text_field(&mut windows, 2, field_a());
+        pending.request_text_field(&mut source, &mut windows, 1, field_a());
+        source.complete(ReadToken(0), text("pasted"));
+        source.wake();
+
+        let delivered = pending.serve_completed(&mut source, &mut windows);
+
+        assert_eq!(delivered, 0);
+        assert!(windows.values().all(|w| w.pastes.is_empty()));
+    }
+
+    #[test]
+    fn a_terminal_paste_is_still_deferred_and_unbound() {
+        let mut source = deferred_source();
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+        pending.request(&mut source, &mut windows, 1);
+        // Focus moves to a text field before the read completes: the terminal
+        // paste is not bound, and is delivered as before.
+        focus_text_field(&mut windows, 1, field_b());
+        source.complete(ReadToken(0), text("terminal"));
+        source.wake();
+
+        let delivered = pending.serve_completed(&mut source, &mut windows);
+
+        assert_eq!(delivered, 1);
+        assert_eq!(windows[&1].pastes, ["terminal"]);
+    }
+
+    #[test]
+    fn a_terminal_paste_is_delivered_with_the_terminal_focused() {
+        let mut source = deferred_source();
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+        pending.request(&mut source, &mut windows, 2);
+        source.complete(ReadToken(0), text("terminal"));
+        source.wake();
+
+        assert_eq!(pending.serve_completed(&mut source, &mut windows), 1);
+        assert_eq!(windows[&2].pastes, ["terminal"]);
+    }
+
+    #[test]
+    fn an_immediately_completed_text_field_paste_obeys_the_guard() {
+        // The backend answers inside `request_text_field`: the guard is
+        // checked then too.
+        let mut source = immediate_source(text("now"));
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+        focus_text_field(&mut windows, 1, field_b());
+
+        let dropped = pending.request_text_field(&mut source, &mut windows, 1, field_a());
+        assert_eq!(dropped, 0);
+        assert_eq!(windows[&1].pastes, Vec::<String>::new());
+        assert_eq!(pending.len(), 0);
+
+        let delivered = pending.request_text_field(&mut source, &mut windows, 1, field_b());
+        assert_eq!(delivered, 1);
+        assert_eq!(windows[&1].pastes, ["now"]);
+    }
+
+    #[test]
+    fn a_middle_click_paste_is_delivered_while_the_same_field_is_under_the_pointer() {
+        let mut source = deferred_source();
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+        put_pointer_over(&mut windows, 1, field_a());
+        pending.request_middle_click(
+            &mut source,
+            &mut windows,
+            1,
+            field_a(),
+            egui::pos2(4.0, 5.0),
+        );
+        source.complete(ReadToken(0), text("primary"));
+        source.wake();
+
+        let delivered = pending.serve_completed(&mut source, &mut windows);
+
+        assert_eq!(delivered, 1);
+        assert_eq!(
+            windows[&1].middle_pastes,
+            [(egui::pos2(4.0, 5.0), "primary".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_middle_click_paste_is_dropped_when_another_field_or_none_is_under_the_pointer() {
+        for under_pointer in [Some(field_b()), None] {
+            let mut source = deferred_source();
+            let mut windows = two_windows();
+            let mut pending = PendingPastes::default();
+            put_pointer_over(&mut windows, 1, field_a());
+            pending.request_middle_click(
+                &mut source,
+                &mut windows,
+                1,
+                field_a(),
+                egui::pos2(4.0, 5.0),
+            );
+            windows.entry(1).or_default().under_pointer = under_pointer;
+            source.complete(ReadToken(0), text("primary"));
+            source.wake();
+
+            let delivered = pending.serve_completed(&mut source, &mut windows);
+
+            assert_eq!(delivered, 0, "{under_pointer:?}");
+            assert_eq!(windows[&1].middle_pastes, []);
+            assert_eq!(windows[&1].repaints, 0);
+            assert_eq!(pending.len(), 0);
+        }
+    }
+
+    #[test]
+    fn a_middle_click_paste_ignores_which_field_has_focus() {
+        // The guard is the pointer, not focus: egui inserts a middle-click
+        // paste into the field under the pointer even when another has focus.
+        let mut source = deferred_source();
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+        put_pointer_over(&mut windows, 1, field_a());
+        focus_text_field(&mut windows, 1, field_b());
+        pending.request_middle_click(
+            &mut source,
+            &mut windows,
+            1,
+            field_a(),
+            egui::pos2(1.0, 1.0),
+        );
+        source.complete(ReadToken(0), text("primary"));
+        source.wake();
+
+        assert_eq!(pending.serve_completed(&mut source, &mut windows), 1);
+    }
+
+    #[test]
+    fn an_immediately_completed_middle_click_paste_obeys_the_guard() {
+        let mut source = immediate_source(text("now"));
+        let mut windows = two_windows();
+        let mut pending = PendingPastes::default();
+        put_pointer_over(&mut windows, 1, field_b());
+
+        let dropped = pending.request_middle_click(
+            &mut source,
+            &mut windows,
+            1,
+            field_a(),
+            egui::pos2(0.0, 0.0),
+        );
+        assert_eq!(dropped, 0);
+        assert_eq!(windows[&1].middle_pastes, []);
+
+        let delivered = pending.request_middle_click(
+            &mut source,
+            &mut windows,
+            1,
+            field_b(),
+            egui::pos2(0.0, 0.0),
+        );
+        assert_eq!(delivered, 1);
     }
 }

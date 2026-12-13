@@ -2636,10 +2636,10 @@ When the guest answers `NoSerial` (an OSC 52 write while no freminal window is f
 made through a lazily opened arboard clipboard instead; any other guest error is returned as it is.
 arboard needs no focus where the compositor offers data-control (Hyprland, Sway, KWin); on GNOME,
 which has none, it goes through XWayland's X11 clipboard or fails, and the failure is returned, which
-is accepted. After a successful fallback the guest drops its own source and local copy for that
-selection at once, so a self-paste never serves stale text. arboard's Wayland path serves from a
-thread that outlives the clipboard value, but its X11 path needs the value alive, so the instance is
-kept after first use rather than made per write.
+is accepted. After a successful fallback the guest drops its own sources and local copies for that
+selection on every seat at once, so a self-paste never serves stale text. arboard's Wayland path
+serves from a thread that outlives the clipboard value, but its X11 path needs the value alive, so
+the instance is kept after first use rather than made per write.
 
 ### Asynchronous reads
 
@@ -2673,6 +2673,44 @@ waker is called after the lock is released.
   protocol the compositor sends a client a selection only while one of its surfaces has keyboard
   focus, so an unfocused client has no newer offer to read; a copy made in another application
   meanwhile becomes visible on the next focus. Nothing fresher exists, so no code was added for it.
+
+### Copies per seat, bound text-field pastes, confirmed selections
+
+- **One copy per seat and kind.** A copy is announced on one seat's data device, so the guest keeps
+  its source and local copy per seat and selection kind (`OwnedSelections`). A copy on one seat
+  leaves the other seats' sources alive. A read goes to one seat (`reading_seat`): the focused seat,
+  even when it has nothing for the kind, else the lowest-numbered seat with a copy or an offer. Both
+  the local-copy answer and the offer come from that seat, so a read is never answered from another
+  seat's copy. A seat's copies go with the seat or its keyboard.
+- **Text-field pastes are bound to their field.** Each windowing-layer paste carries a guard
+  (`PasteGuard`), checked when its read completes. A keyboard paste into an egui text field is bound
+  to the focused field; a middle-click paste is bound to the field under the pointer at the press,
+  taken from egui's interaction snapshot (one frame old), which is the field egui's text edit inserts
+  into. If that field no longer has focus (or is no longer under the pointer) the text is dropped,
+  with a payload-free `debug` log, rather than inserted into whatever widget holds focus by then.
+  The check reads egui's state as of its last pass, so focus that moves during the pass that
+  handles the paste is not seen: the guard narrows the window to one frame rather than closing
+  it, which egui 0.38 offers no way to do. Terminal pastes stay unbound: the deferred, pane-bound delivery in the GUI is unchanged.
+- **A silently rejected copy is released.** Mutter drops a `set_selection` with a stale serial and
+  sends nothing, not even `cancelled`, so the guest would keep answering from a copy it does not
+  own. Every guest copy is therefore bracketed by two non-blocking `wl_display.sync` requests on the
+  guest's queue: a barrier before `set_selection` and a confirming sync after it. Compositors handle
+  a client's requests in order and announce an accepted selection to the setter before they answer
+  a later sync. That is observed behaviour (verified live on sway), not a guarantee written in the
+  protocol. So only a `selection` event for that seat and kind that arrives between the barrier and
+  the confirming sync counts; one the compositor sent before it handled the copy, still queued,
+  does not. A confirming sync with no such event means the copy was rejected, and it is released
+  (`PendingConfirmations`), with a payload-free `info` log. A keyboard leave in that window is
+  inconclusive, because an unfocused client is sent no selection, and the copy is kept; a
+  `selection` event that is not ours (another client copying inside the window) counts as accepted,
+  and the `cancelled` that follows clears the copy. A sync for a copy that a newer copy replaced
+  changes nothing. wlroots destroys a rejected source, which sends `cancelled`, so there the
+  confirmation agrees with it. A compositor that announced the selection only after answering the
+  sync would make the guest release, and so destroy, a live selection; the `info` log makes that
+  visible. The live `test-wayland` run reads every focused copy from another client and from
+  freminal, so a confirmation that misfired on sway would fail it. The behaviour on GNOME and KDE
+  has not been checked by hand yet; that manual check is deferred with the other compositor checks
+  of the v0.13.2 clipboard work.
 
 ### The caps
 
@@ -2788,10 +2826,11 @@ user moves on before the read completes.
 egui-winit's clipboard is compiled out (see "Freminal-Owned Clipboard"), so it no longer turns a
 middle press into `egui::Event::MiddleClickPaste` for chrome text fields. The windowing layer does
 it instead, through its own paste reads (so the in-flight paste cap applies), and only when the
-focused egui widget is a text field and PRIMARY is supported. egui-winit used to read PRIMARY on
-every middle press and paste into whichever field was under the pointer; reading it only for a
-focused field avoids a read per middle press, at the cost that the first middle click on an
-unfocused field pastes nothing.
+focused egui widget is a text field, a text field is under the pointer, and PRIMARY is supported.
+egui-winit used to read PRIMARY on every middle press and paste into whichever field was under the
+pointer; reading it only while a field is focused avoids a read per middle press, at the cost that
+the first middle click on an unfocused field pastes nothing. The paste is bound to the field under
+the pointer at the press (see "Copies per seat, bound text-field pastes, confirmed selections").
 
 ### The Shift override
 

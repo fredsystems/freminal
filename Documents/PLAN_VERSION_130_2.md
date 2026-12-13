@@ -908,6 +908,10 @@ with no `cancelled`, so the guest would keep answering from a copy it no longer 
   dropped when the seat or its keyboard goes; R176.4 in `resolve_copy`.
 - **Tests:** cross-seat isolation; a copy on B leaves A's source alive; reading-seat
   resolution; the fallback release on all seats.
+- **Done (2026-12-13):** `OwnedSelections<Seat, S>` holds one copy per seat and kind;
+  `reading_seat` (pure, in `seat.rs`) picks the read's seat for both the own copy and the
+  offer; seat or keyboard removal drops that seat's copies; a successful arboard fallback
+  releases the kind on every seat. 17 new unit tests (ported tests kept); suite 13767 passed.
 
 #### 176.2 — Text-field paste bound to its target (160.C25)
 
@@ -919,6 +923,15 @@ with no `cancelled`, so the guest would keep answering from a copy it no longer 
   drops on a mismatch (R176.2).
 - **Tests (the `FakeWindow` seam):** same field delivers; another field drops; focus moved
   to the terminal drops; a terminal paste still defers; the middle-click variant.
+- **Done (2026-12-13):** `PasteGuard { Unbound, TextField, UnderPointer }` in `paste.rs`,
+  checked at delivery; `PasteWindow` gains `focused_text_edit` and `text_edit_under_pointer`
+  (the latter from egui's interaction snapshot, `None` when zero or several fields contain
+  the pointer). A new `request_text_field` carries the text-field guard; `request` stays the
+  unbound terminal path (also `RequestPaste`). The middle-click read still needs a focused
+  text field (the PRIMARY-selection decision in `DESIGN_DECISIONS.md`) and now also a field
+  under the pointer, to which it is bound; a first version dropped the focus gate and was
+  corrected in a follow-up commit. 12 new tests; suite 13779 passed. The routing bench covers
+  copies only and is untouched.
 
 #### 176.3 — Rejected selection confirmation (160.C26)
 
@@ -930,6 +943,14 @@ with no `cancelled`, so the guest would keep answering from a copy it no longer 
 - **Tests:** accepted (selection event before `done`), rejected (no event; copy released),
   `Leave` inconclusive, a stale callback after a newer copy; `cargo xtask test-wayland`
   passes three runs in a row.
+- **Done (2026-12-13):** both devices expose their seat (sctk 0.19.2 `DataDeviceData::seat`,
+  `PrimarySelectionDeviceData::seat`). New pure `confirm.rs` (`PendingConfirmations`,
+  `Verdict { Accepted, Rejected, Inconclusive, Stale }`); `copy_text` follows each
+  `set_selection` with a non-blocking `wl_display.sync` on the guest queue, and a `Rejected`
+  verdict releases that seat's copy of that kind. The live test now also pastes in freminal
+  after each focused copy, so a misfire fails it; with `selection_seen` disabled it failed on
+  sway, so the confirmation runs live. 14 new unit tests; suite 13793 passed; `test-wayland`
+  passed three runs in a row, plus one by the lead.
 
 #### 176.4 — Documentation and review
 
@@ -937,6 +958,22 @@ with no `cancelled`, so the guest would keep answering from a copy it no longer 
   target-bound text-field pastes, the confirmation), the 160.C24–C26 entries closed here,
   `lint-markdown`. Then a `reviewer` pass; findings fixed or `176.CN` entries. The GNOME and
   KDE manual check stays deferred (R7 of Activation 1).
+- **Done (2026-12-13):** `DESIGN_DECISIONS.md` gains "Copies per seat, bound text-field pastes,
+  confirmed selections"; 160.C24–C26 marked fixed. The reviewer found nothing blocking; all
+  seven findings were fixed, none needed a cleanup entry:
+  - R1 (should-fix): a `selection` event sent before the copy but still queued counted as
+    acceptance. A barrier sync now goes before `set_selection`, only events between the
+    barrier and the confirming sync count, and `set_text` drains the guest queue first.
+  - R2 (should-fix): the ordering is documented as observed compositor behaviour, not a
+    protocol guarantee, and a release is logged at `info` only when a copy was released.
+  - R3: the middle-click lookups run only for a middle press.
+  - R4: the `PasteGuard` doc and `DESIGN_DECISIONS.md` say the guard narrows the window to
+    one frame.
+  - R5: a `DESIGN_DECISIONS.md` paragraph re-wrapped.
+  - R6: a primary `selection` with no offer no longer counts as acceptance.
+  - R7: the live test's comment says what each check catches.
+  Suite 13799 passed; `test-wayland` passed three runs in a row (implementer) plus one by the
+  lead.
 
 ---
 
@@ -2468,6 +2505,7 @@ Fixed on `task-160/pr-review-clipboard` (merge `422572e9`), each with tests unle
   made on another. Single-seat systems (virtually all) are unaffected.
 - **Fix:** key the owned copies by seat and kind, and resolve the reading seat first.
 - **Scheduling:** Task 176 (v0.13.2, second PR).
+- **Fixed (2026-12-13)** in 176.1 (`22af3272`).
 
 #### 160.C25 (PR #622 review #18, #19) — A text-field paste lands where focus is on arrival
 
@@ -2477,6 +2515,7 @@ Fixed on `task-160/pr-review-clipboard` (merge `422572e9`), each with tests unle
 - **Fix:** record egui's focused (or targeted) widget id with the request and drop the
   paste if it has changed, as the terminal path does for panes (160.C13).
 - **Scheduling:** Task 176 (v0.13.2, second PR).
+- **Fixed (2026-12-13)** in 176.2 (`4941619d`, plus the focus-gate follow-up).
 
 #### 160.C26 (PR #622 review #12) — Own-copy answers after a silently rejected selection
 
@@ -2486,6 +2525,8 @@ Fixed on `task-160/pr-review-clipboard` (merge `422572e9`), each with tests unle
   rejected source, which sends `cancelled` and clears the copy; other compositors are
   unverified.
 - **Scheduling:** Task 176 (v0.13.2, second PR).
+- **Fixed (2026-12-13)** in 176.3 (`b017c320`): a sync-confirmed copy (R176.1). The GNOME and KDE
+  manual check stays deferred (R7 of Activation 1).
 
 ---
 

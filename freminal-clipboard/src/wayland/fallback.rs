@@ -62,13 +62,14 @@ pub const fn fallback_policy(error: ClipboardError) -> FallbackPolicy {
 ///
 /// When `guest` failed in a way [`fallback_policy`] hands to arboard,
 /// `fallback` writes the text. If that write succeeds, another writer now owns
-/// the selection, so the guest's own source and local copy for `kind` are
-/// dropped at once: left alone they would answer a paste of our own selection
-/// with stale text until the compositor's cancellation was dispatched. If the
-/// fallback fails, the guest's state is left as it was and the fallback's
-/// error is returned.
-pub fn resolve_copy<S>(
-    owned: &mut OwnedSelections<S>,
+/// the selection, so the guest's own sources and local copies for `kind` are
+/// dropped on every seat at once, not only on the seat that would have made the
+/// copy: arboard replaced the selection for the whole session, and a copy left
+/// on any seat would answer a paste of our own selection with stale text until
+/// the compositor's cancellation was dispatched. If the fallback fails, the
+/// guest's state is left as it was and the fallback's error is returned.
+pub fn resolve_copy<Seat: Copy + Ord, S>(
+    owned: &mut OwnedSelections<Seat, S>,
     kind: SelectionKind,
     guest: Result<(), ClipboardError>,
     fallback: impl FnOnce() -> Result<(), ClipboardError>,
@@ -81,7 +82,7 @@ pub fn resolve_copy<S>(
         FallbackPolicy::ReturnError => Err(error),
         FallbackPolicy::UseFallback => {
             fallback()?;
-            drop(owned.release(kind));
+            drop(owned.release_kind(kind));
             Ok(())
         }
     }
@@ -230,11 +231,20 @@ mod tests {
 
     // -- settling a copy ---------------------------------------------------
 
-    fn owning_both() -> OwnedSelections<u32> {
-        let mut owned = OwnedSelections::default();
-        owned.replace(SelectionKind::Clipboard, 1, text("clip"));
-        owned.replace(SelectionKind::Primary, 2, text("prim"));
+    type Store = OwnedSelections<u8, u32>;
+
+    /// Seat 1 and seat 2 each own both kinds.
+    fn owning_both() -> Store {
+        let mut owned = Store::default();
+        owned.replace(1, SelectionKind::Clipboard, 1, text("clip one"));
+        owned.replace(1, SelectionKind::Primary, 2, text("prim one"));
+        owned.replace(2, SelectionKind::Clipboard, 3, text("clip two"));
+        owned.replace(2, SelectionKind::Primary, 4, text("prim two"));
         owned
+    }
+
+    fn owns(owned: &Store, seat: u8, kind: SelectionKind) -> Option<String> {
+        owned.own_text(seat, kind).map(|text| String::from(&*text))
     }
 
     #[test]
@@ -245,8 +255,12 @@ mod tests {
         });
         assert_eq!(result, Ok(()));
         assert_eq!(
-            owned.own_text(SelectionKind::Clipboard).as_deref(),
-            Some("clip")
+            owns(&owned, 1, SelectionKind::Clipboard).as_deref(),
+            Some("clip one")
+        );
+        assert_eq!(
+            owns(&owned, 2, SelectionKind::Clipboard).as_deref(),
+            Some("clip two")
         );
     }
 
@@ -265,10 +279,34 @@ mod tests {
         );
         assert_eq!(result, Ok(()));
         assert!(ran.get());
-        assert_eq!(owned.own_text(SelectionKind::Clipboard), None);
+        assert_eq!(owns(&owned, 1, SelectionKind::Clipboard), None);
         assert_eq!(
-            owned.own_text(SelectionKind::Primary).as_deref(),
-            Some("prim")
+            owns(&owned, 1, SelectionKind::Primary).as_deref(),
+            Some("prim one")
+        );
+    }
+
+    #[test]
+    fn a_successful_fallback_drops_the_copy_on_every_seat() {
+        let mut owned = owning_both();
+        let result = resolve_copy(
+            &mut owned,
+            SelectionKind::Clipboard,
+            Err(ClipboardError::NoSerial),
+            || Ok(()),
+        );
+        assert_eq!(result, Ok(()));
+        // The fallback replaced the selection for the whole session, so no
+        // seat may go on answering from its older copy.
+        assert_eq!(owns(&owned, 1, SelectionKind::Clipboard), None);
+        assert_eq!(owns(&owned, 2, SelectionKind::Clipboard), None);
+        assert_eq!(
+            owns(&owned, 1, SelectionKind::Primary).as_deref(),
+            Some("prim one")
+        );
+        assert_eq!(
+            owns(&owned, 2, SelectionKind::Primary).as_deref(),
+            Some("prim two")
         );
     }
 
@@ -282,15 +320,20 @@ mod tests {
             || Ok(()),
         );
         assert_eq!(result, Ok(()));
-        assert_eq!(owned.own_text(SelectionKind::Primary), None);
+        assert_eq!(owns(&owned, 1, SelectionKind::Primary), None);
+        assert_eq!(owns(&owned, 2, SelectionKind::Primary), None);
         assert_eq!(
-            owned.own_text(SelectionKind::Clipboard).as_deref(),
-            Some("clip")
+            owns(&owned, 1, SelectionKind::Clipboard).as_deref(),
+            Some("clip one")
+        );
+        assert_eq!(
+            owns(&owned, 2, SelectionKind::Clipboard).as_deref(),
+            Some("clip two")
         );
     }
 
     #[test]
-    fn a_failed_fallback_returns_its_error_and_keeps_the_guests_copy() {
+    fn a_failed_fallback_returns_its_error_and_keeps_every_seats_copy() {
         let mut owned = owning_both();
         let result = resolve_copy(
             &mut owned,
@@ -300,8 +343,12 @@ mod tests {
         );
         assert_eq!(result, Err(ClipboardError::Unsupported));
         assert_eq!(
-            owned.own_text(SelectionKind::Primary).as_deref(),
-            Some("prim")
+            owns(&owned, 1, SelectionKind::Primary).as_deref(),
+            Some("prim one")
+        );
+        assert_eq!(
+            owns(&owned, 2, SelectionKind::Primary).as_deref(),
+            Some("prim two")
         );
     }
 
@@ -319,8 +366,12 @@ mod tests {
             });
             assert_eq!(result, Err(error));
             assert_eq!(
-                owned.own_text(SelectionKind::Clipboard).as_deref(),
-                Some("clip")
+                owns(&owned, 1, SelectionKind::Clipboard).as_deref(),
+                Some("clip one")
+            );
+            assert_eq!(
+                owns(&owned, 2, SelectionKind::Clipboard).as_deref(),
+                Some("clip two")
             );
         }
     }
