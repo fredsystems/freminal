@@ -5044,7 +5044,7 @@ not need the new tools, so work continues meanwhile.
     - Blocks that never leave the string keep the full feed, which is what reaches the size caps.
   - **Production fix, now Task 173:** make the debug-only consistency scan incremental or sampled, so fuzz and debug builds do not pay O(rows) per line feed. That would also speed up every `terminal_state` input that scrolls.
 
-- **165.C7 — a text write lands on a compressed scrollback row after a narrowing resize plus a scroll region and reverse index (2026-12-12).**
+- **165.C7 — a text write lands on a compressed scrollback row after a narrowing resize plus a scroll region and reverse index (2026-12-12). Fixed by 168.8; the reproducer is committed as `fuzz/regressions/terminal_state/reverse-index-above-region-writes-compressed-row`.**
   - **Found by:** the final 5-minute sweep, `terminal_state`, on the tree with Tasks 168 and 173 merged.
   - **Symptom:** the same `debug_assert` as 165.C3 (`row.rs:242`, a mutable access to a row evicted to a compressed block), but by a path Task 168's fix does not cover. The 168 reproducer still passes.
   - **Reproducer:** `/tmp/opencode/t165-findings/ts-evicted-row-2/`: the original (6,154 B) and minimised files of 280 B and 127 B. The 127-byte hex is `1d2020204d4d34ffffff054b1b5c1b5b353b3132721b5b35633d0af4cc926d616c746f63203134350a00203134360a3d004d5700470000000a4d1b4d1b004d1b0a31481b4d1b4d01ca9a3b747400000a4d1b4d1b004d1b0a1b4d1b4d1b001b747470004d1b0a4d5700470000000a4d1b4d1b004d1b0a31481b4d1b4d1b004d`.
@@ -5053,6 +5053,43 @@ not need the new tools, so work continues meanwhile.
   - **Hypothesis (unchecked):** after the narrowing, the scroll region and reverse index move the write target onto a row the idle tick had already compressed.
   - **Scope of fix:** `freminal-buffer` and the handler, outside lane E.
   - **Scheduling:** routed to **168.8** (lane G). After it merges, lane E adds this reproducer under `fuzz/regressions/terminal_state/`, framed for the current harness.
+
+- **165.C8 — `string_caps` slow-unit files would show up as nightly "findings" (2026-12-12).**
+  - **What:** the smoke runs wrote two `slow-unit-*` files for `string_caps`:
+    - `060100f0fb841b5b396d`, a 1 MiB DCS-tmux body;
+    - `abaaaaaa3c9a1b5caa2aaa0a41`, a 1 MiB APC body.
+  - **Cost:** 3.7 and 5.5 s at load about 1.4. These are legitimate 1 MiB feeds, well inside the 25 s timeout. xtask does not count slow units as a failure.
+  - **Impact:** the nightly workflow counts `slow-unit-*` files as findings (`fuzz-nightly.yml`, the per-target find) and reports them to the tracking issue. `string_caps` would therefore produce issue noise every night.
+  - **Proposed fix (lane E, small):** stop counting `slow-unit-*` as findings in the workflow, since timeouts are already caught at 25 s.
+    - Alternative: pass a per-target `-report_slow_units` above the expected worst case (about 10–15 s) for `string_caps`, in `xtask/src/fuzz/args.rs`.
+  - **Scheduling:** waiting on the orchestrator's choice.
+
+#### 165.6 prep — final sweep and smoke runs (2026-12-12)
+
+- **Tree:** `task-165/fuzz-review` with the integration branch merged, including Tasks 168 (with 168.8), 169, 171 and 173.
+- **Verification:** `cargo xtask test` (13,673 passed), clippy, machete and `fuzz-replay` (13 targets) all pass. All three 165.C7 inputs pass.
+- **165.C6 input:** now 3.1–7.4 s and 29.8 G instructions (it was 515 G), so it is inside the 25 s timeout.
+- **Sweep, 300 s per target, keep-going, 8 jobs, default sandbox.** Eleven targets ran before the 165.C7 stop, at load 16–20; the two `terminal_state` targets re-ran after 168.8, at load 5–8.
+
+  | Target                      | cov    | ft      | runs/s  | Findings |
+  | --------------------------- | ------ | ------- | ------- | -------- |
+  | `ansi_parser`               | 5,255  | 26,608  | 8,403   | 0        |
+  | `base64`                    | 296    | 918     | 43,148  | 0        |
+  | `compact_row`               | 1,167  | 5,242   | 90,866  | 0        |
+  | `config_toml`               | 4,485  | 17,369  | 34,649  | 0        |
+  | `frec_parse`                | 11,984 | 17,407  | 115,990 | 0        |
+  | `gui_reply`                 | 914    | 1,981   | 48,225  | 0        |
+  | `kitty_graphics_parse`      | 602    | 1,675   | 278,798 | 0        |
+  | `layout_toml`               | 4,719  | 21,364  | 17,470  | 0        |
+  | `osc99_parse`               | 704    | 3,127   | 153,013 | 0        |
+  | `sixel_parse`               | 363    | 1,898   | 3,902   | 0        |
+  | `string_caps`               | 4,003  | 12,787  | 13      | 0        |
+  | `terminal_state`            | 23,086 | 109,559 | 69      | 0        |
+  | `terminal_state_host_media` | 4,055  | 9,942   | 2,203   | 0        |
+
+- **`fuzz-smoke --time 30`, three consecutive runs:** each passed with rc 0 and all 13 targets `ok`, taking 800, 932 and 897 s.
+  - Two `string_caps` `slow-unit` files appeared: 1 MiB DCS-tmux and APC bodies taking 3.7–5.5 s each.
+  - They are not failures, but see 165.C8.
 
 ### 165.6 — Verification run (needs go-ahead)
 
