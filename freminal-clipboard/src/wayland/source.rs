@@ -24,16 +24,16 @@ use crate::SelectionKind;
 use crate::thread_slots::ThreadSlots;
 
 /// The MIME types a copy offers, in the order they are advertised. Every one
-/// is a spelling of plain text that pasting clients commonly ask for: the
-/// MIME form with an explicit charset, the X11 atoms that bridges still use,
-/// and the bare MIME form.
-pub const OFFERED_MIME_TYPES: [&str; 5] = [
-    "text/plain;charset=utf-8",
-    "UTF8_STRING",
-    "TEXT",
-    "STRING",
-    "text/plain",
-];
+/// is a UTF-8 spelling of plain text that pasting clients commonly ask for:
+/// the MIME form with an explicit charset, the X11 atom `UTF8_STRING` that
+/// bridges use, and the bare MIME form.
+///
+/// The X11 atoms `STRING` and `TEXT` are deliberately not offered. ICCCM
+/// section 2.6.2 defines `STRING` as ISO Latin-1, and leaves the encoding of
+/// `TEXT` to the owner, signalled by the type of the reply's property, which a
+/// Wayland pipe cannot carry. The text is served as UTF-8, so offering it
+/// under either name would mislabel the bytes.
+pub const OFFERED_MIME_TYPES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 
 /// How long a send may make no progress before it is abandoned. It bounds a
 /// reader that never reads: without it the send thread would wait on a full
@@ -364,18 +364,17 @@ mod tests {
     }
 
     #[test]
-    fn offered_types_lead_with_utf8_and_keep_the_five_spellings() {
+    fn offered_types_are_the_three_utf8_spellings() {
         assert_eq!(OFFERED_MIME_TYPES[0], "text/plain;charset=utf-8");
         assert_eq!(
             OFFERED_MIME_TYPES,
-            [
-                "text/plain;charset=utf-8",
-                "UTF8_STRING",
-                "TEXT",
-                "STRING",
-                "text/plain"
-            ]
+            ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"]
         );
+        // Latin-1 and owner-chosen encodings are not claimed for UTF-8 bytes.
+        assert!(!OFFERED_MIME_TYPES.contains(&"STRING"));
+        assert!(!OFFERED_MIME_TYPES.contains(&"TEXT"));
+        assert!(!is_offered("STRING"));
+        assert!(!is_offered("TEXT"));
     }
 
     // -- local copies ------------------------------------------------------
@@ -675,9 +674,28 @@ mod tests {
     }
 
     #[test]
+    fn serve_writes_nothing_for_the_x11_atoms_that_are_not_offered() {
+        for mime in ["STRING", "TEXT"] {
+            let (reader, pipe) = write_pipe();
+            serve(
+                SelectionKind::Clipboard,
+                mime,
+                Some(text("héllo")),
+                pipe,
+                &slots(),
+            );
+            assert_eq!(
+                read_all(reader).join().expect("reader"),
+                Vec::<u8>::new(),
+                "{mime}"
+            );
+        }
+    }
+
+    #[test]
     fn serve_closes_the_pipe_when_the_source_is_no_longer_held() {
         let (reader, pipe) = write_pipe();
-        serve(SelectionKind::Primary, "STRING", None, pipe, &slots());
+        serve(SelectionKind::Primary, "UTF8_STRING", None, pipe, &slots());
         assert_eq!(read_all(reader).join().expect("reader"), Vec::<u8>::new());
     }
 
@@ -715,7 +733,7 @@ mod tests {
             let received = read_all(reader);
             serve(
                 SelectionKind::Primary,
-                "STRING",
+                "UTF8_STRING",
                 Some(text("abc")),
                 pipe,
                 &slots,

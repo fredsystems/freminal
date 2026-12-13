@@ -2659,8 +2659,10 @@ waker is called after the lock is released.
   exited, so a failed send is ignored, with a payload-free `debug` log.
 - **Self paste.** Reading a selection freminal owns is served from the local copy without a round
   trip. Invalid UTF-8 from another client is decoded lossily.
-- **Mime choice.** The first offered of `text/plain;charset=utf-8`, `UTF8_STRING`, `text/plain`,
-  `TEXT`, `STRING`.
+- **Mime choice.** A read takes the first offered of `text/plain;charset=utf-8`, `UTF8_STRING`,
+  `text/plain`, `TEXT`, `STRING`; `STRING` is decoded as Latin-1 (ICCCM §2.6.2), the rest as UTF-8
+  with replacement. A copy offers only the three UTF-8 types, never `STRING` or `TEXT`, which
+  would mislabel UTF-8 bytes.
 - **Threads.** A foreign read runs on a short-lived `freminal-clip-read` thread; serving our own
   selection runs on a short-lived `freminal-clip-send` thread, on a duplicate of the received fd.
   On Linux an arboard read runs on a `freminal-clip-arboard` worker with a `freminal-clip-read`
