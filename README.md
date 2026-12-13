@@ -2,7 +2,7 @@
 
 > A modern, GPU-accelerated terminal emulator built for speed, correctness, and the way people actually work in a terminal.
 
-[![CI](https://github.com/fredsystems/freminal/actions/workflows/ci.yml/badge.svg)](https://github.com/fredsystems/freminal/actions/workflows/ci.yml)
+[![CI](https://github.com/fredsystems/freminal/actions/workflows/ci.yml/badge.svg?event=merge_group)](https://github.com/fredsystems/freminal/actions/workflows/ci.yml?query=event%3Amerge_group)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 ---

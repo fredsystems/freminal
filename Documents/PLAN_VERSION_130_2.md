@@ -7,7 +7,8 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 **Status:** In progress. Tasks 160–164 were activated and decomposed on 2026-12-10, and
 Task 165 (fuzzing review) was added the same day, and follow-ons 166–169 after it. Tasks 103
 and 141–145, plus Task 97 (moved from v0.14.0) and Task 170 (issue #617), both scheduled on
-2026-12-12, remain enriched stubs for v0.13.2's second PR (R10).
+2026-12-12, and Task 174 (flood comparison per line), remain enriched stubs for v0.13.2's
+second PR (R10).
 
 New kitty protocols of small and medium size: the misc-protocol extensions, unscroll,
 DECCARA, colour control and the colour stack, kitty shell-integration compatibility, and
@@ -40,6 +41,7 @@ below, under "Activation 1".
 | 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Planned | None                     |
 | 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Planned | None                     |
 | 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Planned | None                     |
+| 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Planned | 163                      |
 
 ---
 
@@ -293,6 +295,29 @@ Any of A–C reuses one mode set shared with the held-pane path, so the two cann
   in-band marker.
 
 Not part of Activation 1 (R10): it is activated with the rest of v0.13.2's second PR.
+
+---
+
+## Task 174 — Flood comparison: CPU per line (stub, v0.13.2; second PR)
+
+**Goal.** Measure freminal against WezTerm and Ghostty under an output flood in CPU per unit
+of work, not CPU per second. Added on 2026-12-12 from 163.7, which found that the
+`throughput` comparison saturates every terminal, so task-clock ms/s measures occupancy and
+cannot show an efficiency change or a real gap.
+
+**Scope (decide details at activation).**
+
+- The `throughput` workload records its own line count (for example a counter file
+  written after each `seq 1 100000`), read at the start and end of the measured interval,
+  so the runner reports lines per second and CPU per million lines for every terminal.
+- Per-thread task clock for freminal (reader, consumer, GUI) and the consumer's average
+  read size, to show which thread saturates.
+- A paced flood workload at a fixed line rate below every terminal's ceiling, where ms/s is
+  CPU per unit of work directly.
+- A re-run of the four-terminal comparison (HEAD, v0.13.1, WezTerm, Ghostty) with these
+  metrics, and a fresh look at the 163.6e candidates if the consumer is saturated.
+
+Not part of Activation 1 (R10).
 
 ---
 
@@ -1334,6 +1359,21 @@ confirmed the premises):
 - **Deliverable:** the table in this section. There must be no `smithay-clipboard` thread,
   and no clipboard thread alive at idle.
 
+**Done (2026-12-12, desktop session 2).** AC, power-saver, 2.0 GHz cap, 60 Hz Hyprland;
+BASE `c70db3dc` (v0.13.1, the hybrid clipboard) against HEAD `ad85b8ee`. Wakes per update:
+
+| Workload | BASE  | HEAD  | Main thread (BASE → HEAD) |
+| -------- | ----- | ----- | ------------------------- |
+| spinner  | 9.56  | 8.53  | 6.62 → 5.60               |
+| btop     | 31.40 | 29.67 | 20.73 → 18.77             |
+
+- The whole drop is main-thread timer wakes (spinner 1.89 → 0.95, btop 4.93 → 2.93);
+  Hyprland socket wakes and frames per update are unchanged.
+- No `smithay-clipboard` thread on either build, and no clipboard thread alive at idle.
+- The planned third comparison (the hybrid forced off) cannot be built any more: HEAD has
+  no smithay clipboard and BASE has no switch for it.
+- Artifacts: `/tmp/opencode/desktop-2/` (scratch).
+
 ### 160.13 — Manual checklist (maintainer)
 
 | Check                                                          | Hyprland | macOS | Windows | GNOME    | KDE      |
@@ -2311,6 +2351,17 @@ benchmark and the memo would save only part of it. The number is kept.
   over 4 ms.
 - **Target:** shaping under 2 ms and total under 4 ms at p99. If it is missed, the gap and
   its profile go to the maintainer. No tolerance is loosened.
+
+**Done (2026-12-12, desktop session 2).** `btop-default`, 3 × 90 s per side, 124 × 31, AC,
+power-saver, 2.0 GHz cap; BASE `c70db3dc` against HEAD `ad85b8ee`:
+
+| Build | Shaping median / p99 / max (ms) | Total median / p99 / max (ms) | Frames > 4 ms |
+| ----- | ------------------------------- | ----------------------------- | ------------- |
+| BASE  | 0.294 / 2.564 / 2.683           | 1.783 / 4.085 / 4.899         | 8             |
+| HEAD  | 0.223 / 1.628 / 1.704           | 1.706 / 3.146 / 4.085         | 1             |
+
+HEAD meets both targets (shaping p99 under 2 ms, total p99 under 4 ms); no frame on either
+side exceeded the 6.94 ms budget.
 
 ### 162.9 — Review
 
@@ -3404,6 +3455,34 @@ smaller.
   regresses against the integration-branch baseline from 163.3.
 - **Target:** at or below both peers. If the target is missed, the residual gap and its
   attribution go to the maintainer.
+
+**Done (2026-12-12, desktop session 2): the metric cannot answer the question.**
+AC, power-saver, 2.0 GHz cap, 60 Hz, 124 × 31; 7 paired repeats on `throughput`:
+
+| Terminal                   | Task clock (ms/s) | User instr. (G/s) | IPC  |
+| -------------------------- | ----------------- | ----------------- | ---- |
+| freminal HEAD (`ad85b8ee`) | 1876              | 5.03              | 2.44 |
+| freminal BASE (`c70db3dc`) | 1875              | 4.56              | 2.21 |
+| WezTerm                    | 1612              | 5.92              | 3.11 |
+| Ghostty                    | 1575              | 1.02              | 1.64 |
+
+- HEAD − BASE is −0.7 ms/s (CI [−1.1, 0.5]); HEAD − WezTerm +263.9, HEAD − Ghostty +300.6.
+- `throughput` is an unthrottled flood, so every terminal saturates and task-clock ms/s
+  measures occupancy (1.6–1.9 cores), not CPU per line. The runner records no line count,
+  so CPU per line cannot be computed for any terminal.
+- HEAD retires about 9% more user instructions per second than BASE in the same cycles,
+  consistent with the benchmark's 11–20% fewer instructions per line turning into more
+  lines per second; the opposite reading cannot be excluded without a line count. Whether a
+  real gap to the peers exists is therefore unknown.
+- Steady series, HEAD − BASE (n = 3): btop −0.25, htop −0.31, spinner −0.64, status-line
+  −0.14, watch −0.10 ms/s; idle-steady +0.014 ms/s (noise in absolute terms); htop wakeups
+  18.8/s against 15.0/s with lower CPU. No regression to act on.
+- Window profile (HEAD, consumer thread, 53 × 95): the two 163.6e candidates measure 7.0%
+  and 8.7%, inflated because the consumer was input-starved in this run (86% busy, smaller
+  drains); 163.6e's decline stands.
+- **Maintainer ruling (2026-12-12): record and defer.** A lines-consumed metric, per-thread
+  CPU and a paced workload in the parity harness, and a re-run, go to Task 174 in
+  v0.13.2's second PR.
 
 ### 163.8 — Review
 
@@ -6037,6 +6116,44 @@ clamped into the new height.
   - **Verification:** `cargo xtask test` 13507/13507 (vttest goldens unchanged); clippy,
     fmt, machete, check-windows and fuzz-replay clean.
 
+### 168.8 — Reverse index above the scroll region stepped into scrollback (165.C7)
+
+Follow-on routed from Task 165 (165.C7, R11). Branch `task-168/compressed-row-write`,
+worktree `/home/fred/GitHub/freminal-168c`, from `cd334c1a`.
+
+- **Finding (165.C7):** the same `row.rs:242` debug assertion as 165.C3 (a write into a
+  scrollback row the idle tick had compressed), reached by a narrowing (300x120 → 3x24),
+  then `CSI 5;12 r` and bursts of `ESC M` and line feeds.
+- **Root cause:** `Buffer::handle_ri` (`freminal-buffer/src/buffer/lines.rs`), primary
+  screen, the arm for a cursor outside the scroll region. It tested `cursor.pos.y > 0`, but
+  `cursor.pos.y` indexes every stored row, scrollback included. RI on the top screen row,
+  above the region, therefore stepped the cursor onto the last scrollback row. The broken
+  invariant is that the primary cursor stays in the visible window. The in-region arm and
+  the alternate-screen arm already worked in screen rows.
+  - Without compression the text was silently written into scrollback, so this was
+    corruption, not only the assertion.
+- **Fix:** test the cursor's screen row (`sy > 0`) instead. That restores the existing rule
+  that RI outside the region stops at the top of the screen; no new terminal semantics.
+- **Tests:**
+  - `freminal-buffer/tests/reverse_index_outside_region.rs`, four tests. Two failed before
+    the fix (`left: 14 right: 15`, and the `row.rs:242` panic). Two guard that RI elsewhere
+    still moves up.
+  - `freminal-terminal-emulator/tests/ri_outside_region_compressed_scrollback.rs` replays
+    the decoded 127-byte reproducer (chunks, resize before chunk 5, idle ticks, snapshots).
+    It panicked before the fix.
+  - All three reproducers run clean on a scratch build of the 165 fuzz harness against
+    this branch. Lane E adds the fuzz file, framed for the current harness, after merge.
+- **Verification:** `cargo xtask test` 13661/13661 (vttest goldens unchanged); clippy, fmt,
+  machete, check-windows and fuzz-replay clean.
+- **Gate:** none. `handle_ri`'s outside-region arm is not on a benchmarked hot path.
+- **Done (2026-12-12).**
+- **Review:** nothing blocking.
+  - **R1:** both tests now also assert the cursor's absolute row, so they fail without the
+    fix in a release build, not only through the debug assertion (shown with `--release`).
+  - **R2:** became 168.C13.
+  - The reviewer listed the other places that compare cursor y with 0; none can step into
+    scrollback except the deliberate mode 1045 step (168.C12).
+
 ### Task 168 cleanup entries
 
 - **168.C1 — a placement whose origin is a reclaimed row survives and re-attaches.**
@@ -6192,6 +6309,40 @@ clamped into the new height.
   - **Verification:** the resize benchmarks gate it.
   - **Scheduling:** 168.7 of this task, after the maintainer rules (reported 2026-12-12).
     It may merge after this branch if the maintainer prefers.
+- **168.C12 — extended reverse-wraparound can write into a compressed scrollback row.**
+  - **Surface:** `Buffer::reverse_wrap_up` (`freminal-buffer/src/buffer/lines.rs`). With
+    `XtRevWrap2::Enabled` (DEC private mode 1045), a backspace at column 0 of the top
+    screen row deliberately moves the cursor into scrollback. A write that follows then
+    hits the `row.rs:242` assertion if the idle tick has compressed that row. In release the
+    write is presumably lost when the block is restored. Reproduced with a throwaway test
+    in the 168.8 run.
+  - **Impact:** needs mode 1045 set, the cursor at the top-left, scrollback already
+    compressed, and then a write. Rare, but it is the same corruption class as 165.C3 and
+    165.C7.
+  - **Fix:** a maintainer decision. Either decompress the target row before writing
+    wherever the cursor may legitimately be in scrollback, or stop extended reverse-wrap at
+    the top of the screen (a terminal-semantics change; check xterm's mode 1045 behaviour
+    first).
+  - **Approach once decided:** a failing buffer test first (the throwaway test's sequence),
+    then the chosen fix.
+  - **Verification:** that test, plus the vttest goldens unchanged.
+  - **Scheduling:** reported 2026-12-12 for a ruling. It becomes 168.9 on a follow-on
+    branch once ruled.
+- **168.C13 — restoring the cursor after an image placement may land in scrollback.**
+  - **Surface:** `Buffer::set_cursor_pos_raw` (`freminal-buffer/src/buffer/cursor.rs`)
+    clamps only to `rows.len()`. It restores an absolute row after a kitty `C=1` or iTerm2
+    `doNotMoveCursor` placement. If `place_image` scrolled in between, the saved index can
+    now name a scrollback row, and a following write would go there (and could hit
+    `row.rs:242` once that row is compressed).
+  - **Impact:** not verified as reachable. Found by the 168.8 review (R2).
+  - **Approach:** first a test that places a cursor-preserving image tall enough to scroll,
+    with scrollback present, then writes. If it reproduces, keep the restored position in
+    screen rows (or a `RowNumber`, per `freminal-row-addressing`) rather than an absolute
+    index. The kitty spec defines `C=1` as "do not move the cursor", so this is not a
+    semantics choice.
+  - **Verification:** that test; the vttest goldens unchanged.
+  - **Scheduling:** 168.9, with 168.C12, on the next follow-on branch (investigate first;
+    close it as "not reachable" with the test if it does not reproduce).
 - **168.C11 — a height grow drops blank rows when the cursor's line already started above
   the window.**
   - **Surface:** `drop_blank_rows_the_cursor_needs` counts from the first row of the
@@ -6249,6 +6400,42 @@ workflows, so one pass covers every file.
   changes.
 - **Verification:** `actionlint` (if in the dev shell; otherwise the pre-commit hooks), the
   pre-commit hooks, and a list in the plan of every pin with its SHA and tag.
+- **Done (2026-12-12).** Tags resolved with `git ls-remote --tags`, taking the most specific
+  tag at each SHA. Every action was already pinned by SHA. 40 comments changed, only the
+  comment text. `actionlint` is clean. Renovate needs no change: its `github-actions`
+  manager matches `.github/workflows/` and any `action.yaml`, so it covers the skipper
+  action, and it rewrites a version comment with the full new tag.
+
+  | Action                                      | SHA        | Tag     | Files                                               |
+  | ------------------------------------------- | ---------- | ------- | --------------------------------------------------- |
+  | `actions/cache`                             | `55cc8345` | v6.1.0  | bench                                               |
+  | `actions/checkout`                          | `3d3c42e5` | v7.0.1  | all workflows, skipper                              |
+  | `actions/download-artifact`                 | `9000827c` | v8.0.2  | deploy, nightly                                     |
+  | `actions/github-script`                     | `3a2844b7` | v9.0.0  | skipper                                             |
+  | `actions/upload-artifact`                   | `cf430e03` | v7.0.2  | bench, ci, deploy, fuzz-nightly, nightly            |
+  | `apple-actions/import-codesign-certs`       | `288b8ec9` | v7.2.0  | deploy, nightly                                     |
+  | `codecov/codecov-action`                    | `303a32d7` | v7.1.1  | ci                                                  |
+  | `DeterminateSystems/determinate-nix-action` | `4b040423` | v3.24.3 | ci, gl-pixel, nightly, wayland-test                 |
+  | `DeterminateSystems/magic-nix-cache-action` | `84c0677f` | v15     | ci, gl-pixel, nightly, wayland-test                 |
+  | `DeterminateSystems/nix-installer-action`   | `3138316d` | v23     | update-flakes                                       |
+  | `dtolnay/rust-toolchain`                    | `39008827` | none    | deploy, nightly (comment `# stable`, see 169.C1)    |
+  | `dtolnay/rust-toolchain`                    | `df2a88e9` | none    | bench, ci, security-audit (`# master`, see 169.C1)  |
+  | `fredsystems/flake-update-action`           | `76d4f6b1` | v3.0.4  | update-flakes                                       |
+  | `softprops/action-gh-release`               | `8a0cd651` | v3.0.4  | deploy, nightly                                     |
+  | `Swatinem/rust-cache`                       | `d1527c8f` | v2.9.3  | bench, ci, deploy, nightly                          |
+  | `taiki-e/install-action`                    | `25f51f6b` | v2.90.7 | ci, security-audit                                  |
+
+  Full SHAs are in the workflow files. `determinate-nix-action`'s old `# v3` comment was
+  wrong as well as vague: the `v3` tag points at a different commit.
+
+- **169.C1 — `dtolnay/rust-toolchain` SHAs have no tag.** The action is published by
+  branch (`stable`, `master`, one toolchain per branch); its only tag is `v1`, on neither
+  pinned SHA, and neither SHA is the current head of its branch. The comments were left
+  as they are, as the contract requires. Impact: the comment names a branch, not a
+  release, so a reader cannot tell how old the pin is. Fix options (maintainer decision):
+  keep branch comments, or replace the action with a `rustup` step. **Ruling (maintainer,
+  2026-12-12): keep the branch comments.** It is the action's documented model, the SHA is
+  pinned and Renovate keeps it current; this is the one exception to exact-tag comments.
 
 ### 169.3 — README CI badge reflects the merge queue
 
@@ -6262,10 +6449,16 @@ workflows, so one pass covers every file.
   (image and link), so it reflects the gate that protects `main`. No `push` trigger is
   added.
 - **Verification:** the badge URL returns "passing"; markdown lint.
+- **Done (2026-12-12).** The image has `?event=merge_group` and the link goes to the run
+  list filtered by `event:merge_group`; the image URL returned "passing".
 
 ### 169.2 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `169.CN` entry.
+
+**Done (2026-12-12).** The reviewer re-resolved every tag with `git ls-remote`, checked
+that only comment text changed, the pin table, 169.C1, the Renovate coverage and the badge.
+No findings.
 
 ---
 
