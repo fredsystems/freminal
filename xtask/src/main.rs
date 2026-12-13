@@ -175,7 +175,8 @@ enum Command {
     ///
     /// With `--coverage` the build and the run go through `cargo llvm-cov`
     /// and a passing run is followed by an lcov report of the live test in
-    /// `target/lcov-wayland.info`.
+    /// `target/lcov-wayland.info` under the workspace root, wherever the
+    /// command is started. A report from an earlier run is deleted first.
     #[command(visible_alias = "tw")]
     TestWayland {
         /// Measure the live test with `cargo llvm-cov` and write
@@ -1446,6 +1447,20 @@ mod tests {
     fn cli_definition_is_consistent() {
         // Catches duplicate subcommand aliases and malformed arg definitions.
         Args::command().debug_assert();
+    }
+
+    #[test]
+    fn test_wayland_measures_coverage_only_when_asked() {
+        let plain = Args::try_parse_from(["cargo xtask", "test-wayland"]).unwrap();
+        assert!(matches!(
+            plain.command,
+            Command::TestWayland { coverage: false }
+        ));
+        let measured = Args::try_parse_from(["cargo xtask", "test-wayland", "--coverage"]).unwrap();
+        assert!(matches!(
+            measured.command,
+            Command::TestWayland { coverage: true }
+        ));
     }
 
     #[test]

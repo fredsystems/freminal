@@ -33,8 +33,12 @@
 # `wayland` flag. The flag exists because `ci.yml`'s coverage job cannot reach
 # the code this test exercises (it needs a live compositor), so that code would
 # otherwise show as uncovered. `codecov.yml` marks the flag `carryforward` so
-# commits that do not run this workflow keep the last uploaded result. The
-# upload is advisory, like the one in `ci.yml`.
+# commits that do not run this workflow keep the last uploaded result. That
+# result is reused as uploaded, not moved to follow later edits: on a commit
+# that changes the code this test reaches, the carried-forward hits land on the
+# wrong lines and new lines show as uncovered. Such a change should have this
+# workflow dispatched on its head before `codecov/patch` is read. The upload is
+# advisory, like the one in `ci.yml`.
 name: Wayland Clipboard Test
 
 on:

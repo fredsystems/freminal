@@ -32,6 +32,8 @@
 //! `cargo llvm-cov`, which the dev shell also provides, and ends with an lcov
 //! report of the live run in `target/lcov-wayland.info`:
 //!
+//! 0. a report left by an earlier invocation is deleted first, so a failed or
+//!    interrupted run cannot leave a stale one looking current;
 //! 1. the build step is `cargo llvm-cov test --no-report` on the test binary;
 //! 2. `cargo llvm-cov clean --profraw-only` discards every profile written so
 //!    far (the build's own, and any left by an earlier invocation), so the
@@ -98,7 +100,9 @@ const CLEAN_TIMEOUT: Duration = Duration::from_mins(1);
 const REPORT_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// Where the lcov report of the live run is written, relative to the
-/// workspace root (like `target/lcov.info` for `cargo xtask coverage`).
+/// workspace root (like `target/lcov.info` for `cargo xtask coverage`). It is
+/// always joined to the workspace root ([`workspace_root`]) before use, so it
+/// does not depend on the directory the command was started in.
 const LCOV_PATH: &str = "target/lcov-wayland.info";
 
 /// The arguments of `cargo` that discard the profiles written so far.
@@ -112,10 +116,9 @@ const LCOV_PATH: &str = "target/lcov-wayland.info";
 const CLEAN_PROFILES_ARGS: [&str; 3] = ["llvm-cov", "clean", "--profraw-only"];
 
 /// Whether the live test is measured with `cargo llvm-cov`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoverageMode {
     /// Plain `cargo test`.
-    #[default]
     Off,
     /// Instrumented build and run, and an lcov report afterwards.
     On,
@@ -128,6 +131,37 @@ enum TestStep {
     Build,
     /// Run it, against the private sway.
     Run,
+}
+
+/// One stage of the command, in the order [`phases`] gives them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// Delete the report of an earlier invocation.
+    DiscardOldReport,
+    /// Compile the test.
+    Build,
+    /// Discard the coverage profiles written so far.
+    CleanProfiles,
+    /// Run the test against the private sway, which is stopped afterwards.
+    Run,
+    /// Write the lcov report; reached only if [`Phase::Run`] passed.
+    Report,
+}
+
+/// The stages for `coverage`, in order. The command stops at the first one
+/// that fails, so the report exists only after a passing run, and without
+/// coverage nothing but the build and the run happens.
+const fn phases(coverage: CoverageMode) -> &'static [Phase] {
+    match coverage {
+        CoverageMode::Off => &[Phase::Build, Phase::Run],
+        CoverageMode::On => &[
+            Phase::DiscardOldReport,
+            Phase::Build,
+            Phase::CleanProfiles,
+            Phase::Run,
+            Phase::Report,
+        ],
+    }
 }
 
 /// The compositor configuration: nothing but defaults.
@@ -422,8 +456,13 @@ fn wait_with_timeout(
 /// The test's second client is this same binary and inherits
 /// `LLVM_PROFILE_FILE`; the `%p` in cargo-llvm-cov's pattern gives each
 /// process its own profile file.
-fn test_command(coverage: CoverageMode, step: TestStep) -> Command {
-    let mut command = Command::new("cargo");
+///
+/// Every cargo command of this module is started in the workspace `root`
+/// ([`root_command`]): `cargo llvm-cov` selects its packages from the directory
+/// it is started in, so a command started inside a member would measure, or
+/// report, only that member.
+fn test_command(coverage: CoverageMode, step: TestStep, root: &Path) -> Command {
+    let mut command = root_command(root);
     match coverage {
         CoverageMode::Off => command.arg("test"),
         CoverageMode::On => command.args(["llvm-cov", "test", "--no-report"]),
@@ -442,25 +481,73 @@ fn test_command(coverage: CoverageMode, step: TestStep) -> Command {
     command
 }
 
+/// A `cargo` command started in the workspace `root`.
+fn root_command(root: &Path) -> Command {
+    let mut command = Command::new("cargo");
+    command.current_dir(root);
+    command
+}
+
 /// The command that discards every profile written so far, see
 /// [`CLEAN_PROFILES_ARGS`].
-fn clean_profiles_command() -> Command {
-    let mut command = Command::new("cargo");
+fn clean_profiles_command(root: &Path) -> Command {
+    let mut command = root_command(root);
     command.args(CLEAN_PROFILES_ARGS);
     own_process_group(&mut command);
     command
 }
 
-/// The command that writes the lcov report of the live run to [`LCOV_PATH`].
+/// The workspace root, found from this crate's manifest directory.
+fn workspace_root() -> Result<&'static Path> {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or_else(|| eyre!("could not determine workspace root"))
+}
+
+/// Where the report of the live run is written, under `root`.
+fn lcov_path(root: &Path) -> PathBuf {
+    root.join(LCOV_PATH)
+}
+
+/// The command that writes the lcov report of the live run to
+/// the path [`lcov_path`] gives for `root`.
 ///
-/// `cargo llvm-cov report` finds the instrumented binaries and the profiles in
-/// the coverage target directory by itself, so it takes none of the package or
-/// test selection the test steps take.
-fn report_command() -> Command {
-    let mut command = Command::new("cargo");
-    command.args(["llvm-cov", "report", "--lcov", "--output-path", LCOV_PATH]);
+/// It is started in `root`, because without a package selection `cargo
+/// llvm-cov report` takes the package of the directory it is started in, and
+/// from inside a member it writes an empty report. Given that, it finds the
+/// instrumented binaries and the profiles in the coverage target directory by
+/// itself and takes none of the package or test selection the test steps take.
+fn report_command(root: &Path) -> Command {
+    let mut command = root_command(root);
+    command
+        .args(["llvm-cov", "report", "--lcov", "--output-path"])
+        .arg(lcov_path(root));
     own_process_group(&mut command);
     command
+}
+
+/// Deletes the report of an earlier invocation, so that a failed or interrupted
+/// run cannot leave a stale one looking current. Absent is fine.
+fn discard_old_report(root: &Path) -> Result<()> {
+    let path = lcov_path(root);
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
+    }
+}
+
+/// Fails unless the report at `path` is non-empty and holds at least one source
+/// file record (`SF:`), so that an empty report can never pass for a result.
+fn check_report(path: &Path) -> Result<()> {
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    if !text.lines().any(|line| line.starts_with("SF:")) {
+        bail!(
+            "the coverage report {} is empty or lists no source file",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 /// Runs `command` to completion, bounded by `timeout`, and fails unless it
@@ -537,36 +624,65 @@ fn start_sway(dir: &Path, runtime_dir: &Path, interrupted: &AtomicBool) -> Resul
 /// See the module documentation for what is isolated and why.
 ///
 /// With [`CoverageMode::On`] the build and the run are instrumented and a
-/// passing run is followed by an lcov report at [`LCOV_PATH`].
+/// passing run is followed by an lcov report at [`LCOV_PATH`]. The stages
+/// are those of [`phases`].
 pub fn test_wayland(coverage: CoverageMode) -> Result<()> {
     require_tools()?;
     // Before any child starts: from here on a Ctrl-C or SIGTERM is a flag the
     // waits poll, not the end of this process with children left behind.
     let interrupted = install_interrupt_flag()?;
+    let root = workspace_root()?;
 
-    // Build first, so that sway does not sit idle through a cold compile and
-    // the build never sees the private session. The build command removes the
-    // gate and the foreign session variables, so even where it runs the binary
-    // (coverage) it can only skip.
-    let mut build = test_command(coverage, TestStep::Build);
+    for phase in phases(coverage) {
+        match phase {
+            Phase::DiscardOldReport => discard_old_report(root)?,
+            Phase::Build => build_test(coverage, root, &interrupted)?,
+            Phase::CleanProfiles => {
+                // Every time, so that no profile from an earlier invocation
+                // (or from the build step) reaches this run's report.
+                run_bounded(
+                    clean_profiles_command(root),
+                    "discarding old coverage profiles",
+                    CLEAN_TIMEOUT,
+                    &interrupted,
+                )?;
+            }
+            Phase::Run => run_live_test(coverage, root, &interrupted)?,
+            Phase::Report => {
+                run_bounded(
+                    report_command(root),
+                    "writing the coverage report",
+                    REPORT_TIMEOUT,
+                    &interrupted,
+                )?;
+                check_report(&lcov_path(root))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Compiles the test, bounded by [`BUILD_TIMEOUT`].
+///
+/// This comes first, so that sway does not sit idle through a cold compile and
+/// the build never sees the private session. The build command removes the
+/// gate and the foreign session variables, so even where it runs the binary
+/// (coverage) it can only skip.
+fn build_test(coverage: CoverageMode, root: &Path, interrupted: &AtomicBool) -> Result<()> {
+    let mut build = test_command(coverage, TestStep::Build, root);
     let mut child = build
         .spawn()
         .context("building the wayland_clipboard test")?;
-    let status = wait_with_timeout(&mut child, "building the test", BUILD_TIMEOUT, &interrupted)?;
+    let status = wait_with_timeout(&mut child, "building the test", BUILD_TIMEOUT, interrupted)?;
     if !status.success() {
         bail!("building the wayland_clipboard test failed ({status})");
     }
-    if coverage == CoverageMode::On {
-        // Every time, so that no profile from an earlier invocation (or from
-        // the build step) reaches this run's report.
-        run_bounded(
-            clean_profiles_command(),
-            "discarding old coverage profiles",
-            CLEAN_TIMEOUT,
-            &interrupted,
-        )?;
-    }
+    Ok(())
+}
 
+/// Runs the test against a private sway, bounded by [`TEST_TIMEOUT`]. Sway is
+/// stopped, and its directory removed, before this returns.
+fn run_live_test(coverage: CoverageMode, root: &Path, interrupted: &AtomicBool) -> Result<()> {
     let temp = tempfile::Builder::new()
         .prefix("freminal-wayland-test-")
         .tempdir()
@@ -577,7 +693,7 @@ pub fn test_wayland(coverage: CoverageMode) -> Result<()> {
 
     // `sway` is declared after `temp`, so it is killed before the directory
     // is removed.
-    let (sway, socket_name) = start_sway(temp.path(), &runtime_dir, &interrupted)?;
+    let (sway, socket_name) = start_sway(temp.path(), &runtime_dir, interrupted)?;
     tracing::info!("sway is serving {socket_name} in {}", runtime_dir.display());
 
     check_private_socket(
@@ -586,7 +702,7 @@ pub fn test_wayland(coverage: CoverageMode) -> Result<()> {
         std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
     )?;
 
-    let mut test = test_command(coverage, TestStep::Run);
+    let mut test = test_command(coverage, TestStep::Run, root);
     for var in FOREIGN_SESSION_VARS {
         test.env_remove(var);
     }
@@ -600,24 +716,11 @@ pub fn test_wayland(coverage: CoverageMode) -> Result<()> {
         &mut child,
         "the wayland_clipboard test",
         TEST_TIMEOUT,
-        &interrupted,
+        interrupted,
     );
 
     match outcome {
-        Ok(status) if status.success() => {
-            // The compositor is not needed to build the report: stop it first
-            // rather than hold it while llvm-cov works.
-            drop(sway);
-            match coverage {
-                CoverageMode::Off => Ok(()),
-                CoverageMode::On => run_bounded(
-                    report_command(),
-                    "writing the coverage report",
-                    REPORT_TIMEOUT,
-                    &interrupted,
-                ),
-            }
-        }
+        Ok(status) if status.success() => Ok(()),
         Ok(status) => {
             eprintln!("--- sway log (tail) ---\n{}", sway.log_tail(60));
             Err(eyre!("the wayland_clipboard test failed ({status})"))
@@ -632,9 +735,10 @@ pub fn test_wayland(coverage: CoverageMode) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_private_socket, clean_profiles_command, find_on_path, find_wayland_socket,
-        missing_tools, report_command, sway_environment, test_command, CoverageMode, TestStep,
-        FOREIGN_SESSION_VARS, GATE, LCOV_PATH, SWAY_CONFIG,
+        check_private_socket, check_report, clean_profiles_command, discard_old_report,
+        find_on_path, find_wayland_socket, lcov_path, missing_tools, phases, report_command,
+        sway_environment, test_command, workspace_root, CoverageMode, Phase, TestStep,
+        FOREIGN_SESSION_VARS, GATE, SWAY_CONFIG,
     };
     #[cfg(unix)]
     use super::{install_interrupt_flag, own_process_group, wait_with_timeout};
@@ -649,6 +753,11 @@ mod tests {
         std::env::join_paths(dirs).unwrap_or_default()
     }
 
+    /// A workspace root that need not exist: the builders only record it.
+    fn root() -> &'static Path {
+        Path::new("/work/freminal")
+    }
+
     /// The program and arguments of `command`, as strings.
     fn argv(command: &Command) -> Vec<String> {
         std::iter::once(command.get_program())
@@ -660,7 +769,7 @@ mod tests {
     #[test]
     fn without_coverage_the_steps_are_plain_cargo_test() {
         assert_eq!(
-            argv(&test_command(CoverageMode::Off, TestStep::Build)),
+            argv(&test_command(CoverageMode::Off, TestStep::Build, root())),
             [
                 "cargo",
                 "test",
@@ -672,7 +781,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            argv(&test_command(CoverageMode::Off, TestStep::Run)),
+            argv(&test_command(CoverageMode::Off, TestStep::Run, root())),
             [
                 "cargo",
                 "test",
@@ -699,11 +808,11 @@ mod tests {
             "wayland_clipboard",
         ];
         assert_eq!(
-            argv(&test_command(CoverageMode::On, TestStep::Build)),
+            argv(&test_command(CoverageMode::On, TestStep::Build, root())),
             expected
         );
         assert_eq!(
-            argv(&test_command(CoverageMode::On, TestStep::Run)),
+            argv(&test_command(CoverageMode::On, TestStep::Run, root())),
             expected
         );
     }
@@ -711,7 +820,7 @@ mod tests {
     #[test]
     fn the_build_step_cannot_reach_a_session_in_either_mode() {
         for coverage in [CoverageMode::Off, CoverageMode::On] {
-            let build = test_command(coverage, TestStep::Build);
+            let build = test_command(coverage, TestStep::Build, root());
             let removed: Vec<String> = build
                 .get_envs()
                 .filter(|(_, value)| value.is_none())
@@ -736,33 +845,137 @@ mod tests {
     fn the_run_step_command_leaves_the_environment_to_its_caller() {
         // The caller sets the private session variables itself, after this.
         for coverage in [CoverageMode::Off, CoverageMode::On] {
-            assert_eq!(test_command(coverage, TestStep::Run).get_envs().count(), 0);
+            assert_eq!(
+                test_command(coverage, TestStep::Run, root())
+                    .get_envs()
+                    .count(),
+                0
+            );
         }
-    }
-
-    #[test]
-    fn the_default_mode_is_off() {
-        assert_eq!(CoverageMode::default(), CoverageMode::Off);
     }
 
     #[test]
     fn profiles_are_cleaned_and_the_report_is_written_to_the_wayland_lcov_file() {
         assert_eq!(
-            argv(&clean_profiles_command()),
+            argv(&clean_profiles_command(root())),
             ["cargo", "llvm-cov", "clean", "--profraw-only"]
         );
+        let root = root();
         assert_eq!(
-            argv(&report_command()),
+            argv(&report_command(root)),
             [
                 "cargo",
                 "llvm-cov",
                 "report",
                 "--lcov",
                 "--output-path",
-                "target/lcov-wayland.info"
+                "/work/freminal/target/lcov-wayland.info"
             ]
         );
-        assert_eq!(LCOV_PATH, "target/lcov-wayland.info");
+        assert_eq!(
+            lcov_path(root),
+            Path::new("/work/freminal/target/lcov-wayland.info")
+        );
+    }
+
+    #[test]
+    fn every_cargo_command_starts_in_the_workspace_root() {
+        // `cargo llvm-cov` picks its packages from the directory it starts in,
+        // so none of these may depend on where the xtask itself was started.
+        let mut commands = vec![clean_profiles_command(root()), report_command(root())];
+        for coverage in [CoverageMode::Off, CoverageMode::On] {
+            for step in [TestStep::Build, TestStep::Run] {
+                commands.push(test_command(coverage, step, root()));
+            }
+        }
+        for command in &commands {
+            assert_eq!(
+                command.get_current_dir(),
+                Some(root()),
+                "{:?}",
+                argv(command)
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_or_missing_report_is_an_error_naming_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lcov-wayland.info");
+
+        let missing = check_report(&path).unwrap_err();
+        assert!(
+            missing.to_string().contains("lcov-wayland.info"),
+            "{missing}"
+        );
+
+        fs::write(&path, "").unwrap();
+        let empty = check_report(&path).unwrap_err();
+        assert!(empty.to_string().contains("lcov-wayland.info"), "{empty}");
+
+        // Non-empty but with no source file record is still no result.
+        fs::write(&path, "TN:\nend_of_record\n").unwrap();
+        assert!(check_report(&path).is_err());
+    }
+
+    #[test]
+    fn a_report_with_a_source_file_record_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lcov-wayland.info");
+        fs::write(&path, "TN:\nSF:/work/a.rs\nLF:1\nLH:1\nend_of_record\n").unwrap();
+
+        check_report(&path).unwrap();
+    }
+
+    #[test]
+    fn the_workspace_root_is_the_directory_holding_the_workspace_manifest() {
+        let root = workspace_root().unwrap();
+        assert!(root.join("xtask").join("Cargo.toml").is_file());
+        assert!(root.join("Cargo.toml").is_file());
+    }
+
+    #[test]
+    fn a_report_left_by_an_earlier_run_is_deleted_and_absence_is_fine() {
+        let root = tempfile::tempdir().unwrap();
+        let path = lcov_path(root.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "stale").unwrap();
+
+        discard_old_report(root.path()).unwrap();
+        assert!(!path.exists());
+        // Already gone: not an error.
+        discard_old_report(root.path()).unwrap();
+    }
+
+    #[test]
+    fn a_report_that_cannot_be_deleted_is_an_error_naming_it() {
+        // A directory where the file should be: removing it as a file fails
+        // with something other than NotFound.
+        let root = tempfile::tempdir().unwrap();
+        let path = lcov_path(root.path());
+        fs::create_dir_all(&path).unwrap();
+
+        let error = discard_old_report(root.path()).unwrap_err();
+        assert!(error.to_string().contains("lcov-wayland.info"), "{error}");
+    }
+
+    #[test]
+    fn coverage_adds_the_discard_clean_and_report_stages_around_build_and_run() {
+        assert_eq!(
+            phases(CoverageMode::Off),
+            [Phase::Build, Phase::Run].as_slice()
+        );
+        assert_eq!(
+            phases(CoverageMode::On),
+            [
+                Phase::DiscardOldReport,
+                Phase::Build,
+                Phase::CleanProfiles,
+                Phase::Run,
+                Phase::Report
+            ]
+            .as_slice()
+        );
     }
 
     #[test]
