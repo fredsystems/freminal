@@ -1594,6 +1594,7 @@ until a session is available and are not release-blocking). Note the
 | Settings-modal text field: copy, cut, paste                    | yes      | yes   | yes     | deferred | deferred |
 | OSC 52 write, then paste elsewhere; OSC 52 query reply         | yes      | yes   | yes     | deferred | deferred |
 | Large paste (over 1 MiB) completes; a stalled source times out | yes      | n/a   | n/a     | deferred | deferred |
+| OSC 52 write while freminal is unfocused, then paste elsewhere | yes      | yes   | yes     | deferred | deferred |
 
 - The first row is the one a regression in the idle control flow breaks: with the
   loop idle (no output, no blinking, no pointer motion), the paste in the other
@@ -1603,6 +1604,9 @@ until a session is available and are not release-blocking). Note the
   true`; with the default it is denied on the PTY thread, in stream order.
 - A stalled source (a client that offers a selection and never writes) must give
   up after 2 s and paste nothing, and freminal must keep redrawing while it waits.
+- The unfocused-copy row needs `[security] allow_clipboard_write = "all"`: the
+  default, `"active_pane"`, drops an OSC 52 write unless the window is focused, by
+  design, and logs that at `debug`.
 - Copy while no freminal window has keyboard focus (OSC 52 from a background job)
   is refused by the Wayland guest: a compositor accepts a selection only with
   the serial of a recent input event on a focused surface. The copy is then

@@ -1428,6 +1428,18 @@ BASE `c70db3dc` (v0.13.1, the hybrid clipboard) against HEAD `ad85b8ee`. Wakes p
 | Large paste (over 1 MiB) completes; a stalled source times out | yes      | —     | —       | deferred | deferred |
 | OSC 52 write while freminal is unfocused, then paste elsewhere | yes      | yes   | yes     | deferred | deferred |
 
+The unfocused-copy row needs `[security] allow_clipboard_write = "all"`: the default,
+`"active_pane"`, drops an OSC 52 write from an unfocused window by design.
+
+**Results (2026-12-13, maintainer, Hyprland, desktop, release build of `6de19b2a`).**
+Every Hyprland row passed. The OSC 52 query reply was checked with
+`allow_clipboard_read` both off (an empty reply) and on.
+
+- **Unfocused copy:** the first try dropped the write. The debug log showed the
+  `ActivePane` policy refusing it, which is correct. With `"all"` the copy landed through
+  the fallback. The row's missing setting is now noted here and in `PROFILING.md`.
+- **macOS and Windows:** deferred by maintainer ruling. They are not a gate for this PR.
+
 ### 160.14 — Review
 
 - A `reviewer` pass over the whole task diff against this section, checking the `unsafe`
@@ -1691,6 +1703,18 @@ check-windows and `test-wayland`, and all passed. Dispositions:
 - **Fix:** Task 161 injects `egui::Event::MiddleClickPaste` from a PRIMARY read made
   through the clipboard. `TextEdit` consumes it.
 - **Schedule:** Task 161, which owns PRIMARY, including middle-click paste.
+
+#### 160.C14 (from the R12 manual pass) — The unfocused-copy fallback has no live test
+
+- **Where:** `freminal-windowing/tests/wayland_clipboard.rs`.
+- **Impact:** a copy made without keyboard focus (an OSC 52 write under
+  `allow_clipboard_write = "all"`) goes through the data-control fallback, and only the
+  manual checklist exercised it. Its first manual run looked like a failure; the debug log
+  showed the default `"active_pane"` policy dropping the write, by design.
+- **Fix:** the live headless-sway test starts a second client whose window takes keyboard
+  focus, copies to CLIPBOARD and PRIMARY, reads both back with `wl-paste`, then repeats the
+  focused round trips. No production change.
+- **Fixed (2026-12-13)** in `ad8cceae`; `test-wayland` passed three runs in a row.
 
 ---
 
@@ -1977,6 +2001,25 @@ merges (R12), not in this task.
 
 (The macOS and Windows row is checked on those machines.)
 
+**Results (2026-12-13, maintainer, Hyprland, desktop, release build of `6de19b2a`).**
+Every Hyprland row passed except as noted:
+
+- **Middle click on an inactive pane:** the paste landed in the clicked pane (focus follows
+  the mouse in the maintainer's config, so hovering had already activated it). Pasting a
+  starship prompt this way mangled each Nerd Font Private Use Area glyph to a single byte
+  (U+E0B0 arrived as `0xB0`) in zsh. **Not a freminal bug:** `wl-paste --primary` returned
+  correct UTF-8, and a middle click into `od -c` delivered every glyph intact
+  (`356 202 260`). Plain `zsh -f` in a bare pseudo-terminal, with no freminal involved, shows
+  U+E0B0 and U+E0B4 as `<b0>` and `<b4>` from the same bytes, with or without bracketed
+  paste. The reverse-video background is zsh's own `zle_highlight` (`paste` and `special`,
+  both standout by default). The row passes. Investigating this found a real, separate
+  defect: freminal offered `STRING` and `TEXT` but served UTF-8 for them (161.C2).
+- **Brave:** for part of the session, Brave neither published nor accepted PRIMARY. Middle
+  click into Brave from freminal still failed at the end, while `wl-paste --primary`,
+  Discord (also Chromium-based) and other apps worked in both directions. Recorded as
+  Brave's own behaviour, not freminal's.
+- **macOS and Windows:** deferred by maintainer ruling; not a gate for this PR.
+
 ### 161.7 — Review
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
@@ -2015,6 +2058,23 @@ nits. Dispositions:
   active, under any-event tracking, reports nothing; the next ordinary click is reported.
 - **Schedule:** this task, with the 161.7 review fixes. **Fixed (2026-12-12)**, in the
   review-fix commit; each review fix and this one were break-checked against a failing test.
+
+#### 161.C2 (from the R12 manual pass) — `STRING` and `TEXT` were served as UTF-8
+
+- **Where:** `freminal-clipboard/src/wayland/source.rs` (the offered types and `serve`)
+  and `offer.rs` (reads).
+- **Impact:** freminal offered `STRING` and `TEXT` and served UTF-8 bytes for both. ICCCM
+  §2.6.2 defines `STRING` as ISO-8859-1, so an X11 client asking for it through XWayland got
+  the wrong encoding. Found while investigating the 161.6 middle-click glyph report, which
+  turned out to be zsh's own display; this defect is real but did not cause that report.
+- **Ruling (maintainer, 2026-12-13):** stop offering `STRING` and `TEXT` rather than encode
+  Latin-1.
+- **Fix:** freminal offers only `text/plain;charset=utf-8`, `UTF8_STRING` and `text/plain`.
+  A read whose offer carries only `STRING` decodes it as ISO-8859-1; `TEXT` stays UTF-8
+  (ICCCM leaves its encoding to the owner, and a Wayland pipe carries no type). The arboard
+  fallback's upstream `wl-clipboard-rs` still offers `STRING` and `TEXT` as UTF-8; that is
+  upstream and left alone. The live test asserts the offered types for both selections.
+- **Fixed (2026-12-13)** in `732555a6`.
 
 ---
 
@@ -5468,6 +5528,8 @@ On Hyprland, with the pointer outside the main window: press Apply in Settings (
 without a font-size change), and set then remove a window shader. The grid stays drawn
 after every Apply, without moving the pointer.
 
+**Passed (2026-12-13, maintainer, Hyprland, desktop, release build of `6de19b2a`).**
+
 ### 166.4 — Review (2026-12-11)
 
 A `reviewer` pass over `0c30b889..HEAD` found nothing blocking. It confirmed the 166.1
@@ -5647,6 +5709,8 @@ still wants.
 
 Change the font size through Settings several times, with the default font and with a named
 system family: no visible stall at the preview or at Apply.
+
+**Passed (2026-12-13, maintainer, Hyprland, desktop, release build of `6de19b2a`).**
 
 ### 167.4 — Review
 
