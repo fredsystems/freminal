@@ -691,6 +691,12 @@ therefore goes beyond the peers, which is why it is a toggle.
   `VisualPreview` field.
 - **Tests:** round trip, defaults (on), partial merge, and the config-to-capability wiring
   including hot-apply.
+- **Done (2026-12-13).** `reset_input_modes_on_command_end` (default on) on
+  `ShellIntegrationConfig`, `CommandEndModeReset` (default `Disabled`, the conservative
+  `HostCapabilities` answer) resolved in `gui/host_capabilities.rs`, the example config, the
+  Nix module and a Settings checkbox. Hot-apply reuses `broadcast_config_host_capabilities`.
+  Two test-only `HostCapabilities` literals (`tests/osc99_query.rs`, the `terminal_state` fuzz
+  target) gained the field. Landed before 170.1 (no dependency). 13760 tests pass.
 
 #### 170.3 — Reset on a trusted D that closes a block
 

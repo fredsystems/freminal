@@ -12,9 +12,10 @@
 
 use freminal_common::config::{Config, NotificationRouting, NotificationsConfig};
 use freminal_common::host_capabilities::{
-    ClipboardRead, HostCapabilities, KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry,
-    Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport,
-    Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
+    ClipboardRead, CommandEndModeReset, HostCapabilities, KittyFileTransmission,
+    Osc99ActivationReport, Osc99AutoExpiry, Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents,
+    Osc99Features, Osc99FocusSupport, Osc99IconSupport, Osc99SoundNames, Osc99Support,
+    Osc99UrgencySupport,
 };
 
 use freminal_common::send_or_log;
@@ -43,6 +44,7 @@ pub(super) fn host_capabilities(config: &Config, daemon: LinuxDaemon) -> HostCap
         osc99: osc99_support(config, daemon),
         kitty_file_transmission: kitty_file_transmission(config),
         clipboard_read: clipboard_read(config),
+        command_end_mode_reset: command_end_mode_reset(config),
     }
 }
 
@@ -53,6 +55,17 @@ const fn clipboard_read(config: &Config) -> ClipboardRead {
         ClipboardRead::Allowed
     } else {
         ClipboardRead::Denied
+    }
+}
+
+/// The command-end mode-reset facet of [`host_capabilities`]:
+/// [`CommandEndModeReset::Enabled`] when `[shell_integration]
+/// reset_input_modes_on_command_end` is on, which it is by default.
+const fn command_end_mode_reset(config: &Config) -> CommandEndModeReset {
+    if config.shell_integration.reset_input_modes_on_command_end {
+        CommandEndModeReset::Enabled
+    } else {
+        CommandEndModeReset::Disabled
     }
 }
 
@@ -685,6 +698,18 @@ mod tests {
         config
     }
 
+    /// The capabilities a default config resolves to, with `osc99` replaced.
+    ///
+    /// Not `HostCapabilities::default()`: that is the conservative answer, and
+    /// the config default turns the command-end mode reset on.
+    fn default_config_capabilities_with(osc99: Osc99Support) -> HostCapabilities {
+        HostCapabilities {
+            osc99,
+            command_end_mode_reset: CommandEndModeReset::Enabled,
+            ..HostCapabilities::default()
+        }
+    }
+
     #[test]
     fn host_capabilities_unsupported_when_master_switch_off() {
         for routing in ALL_ROUTINGS {
@@ -723,10 +748,12 @@ mod tests {
 
     #[test]
     fn host_capabilities_default_config_is_unsupported() {
-        // `notifications.enabled` defaults to false (opt-in).
+        // `notifications.enabled` defaults to false (opt-in); the command-end
+        // mode reset defaults to on, so it is the one capability that differs
+        // from the conservative `HostCapabilities::default()`.
         assert_eq!(
             host_capabilities(&Config::default(), LinuxDaemon::assumed()),
-            HostCapabilities::default()
+            default_config_capabilities_with(Osc99Support::Unsupported)
         );
     }
 
@@ -841,6 +868,85 @@ mod tests {
             config_change(&on, &Config::default(), daemon).map(|caps| caps.clipboard_read),
             Some(ClipboardRead::Denied)
         );
+    }
+
+    #[test]
+    fn command_end_mode_reset_is_enabled_by_default() {
+        assert_eq!(
+            host_capabilities(&Config::default(), LinuxDaemon::assumed()).command_end_mode_reset,
+            CommandEndModeReset::Enabled
+        );
+    }
+
+    #[test]
+    fn command_end_mode_reset_follows_the_shell_integration_toggle_both_ways() {
+        for daemon in all_daemons() {
+            let mut config = Config::default();
+            config.shell_integration.reset_input_modes_on_command_end = false;
+            assert_eq!(
+                host_capabilities(&config, daemon).command_end_mode_reset,
+                CommandEndModeReset::Disabled,
+                "{daemon:?}"
+            );
+            config.shell_integration.reset_input_modes_on_command_end = true;
+            assert_eq!(
+                host_capabilities(&config, daemon).command_end_mode_reset,
+                CommandEndModeReset::Enabled,
+                "{daemon:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn command_end_mode_reset_is_independent_of_the_other_capabilities() {
+        for routing in ALL_ROUTINGS {
+            let mut config = config_with(routing);
+            config.security.allow_clipboard_read = true;
+            config.security.allow_kitty_file_transfer = true;
+            config.shell_integration.reset_input_modes_on_command_end = false;
+            let caps = host_capabilities(&config, LinuxDaemon::assumed());
+            assert_eq!(caps.command_end_mode_reset, CommandEndModeReset::Disabled);
+            assert_eq!(caps.clipboard_read, ClipboardRead::Allowed);
+            assert_eq!(caps.kitty_file_transmission, KittyFileTransmission::Allowed);
+        }
+    }
+
+    #[test]
+    fn toggling_command_end_mode_reset_is_a_host_capabilities_change() {
+        // The PTY thread reads this value when a command ends, so a config
+        // change that flips the toggle must be re-sent to running panes.
+        let mut off = Config::default();
+        off.shell_integration.reset_input_modes_on_command_end = false;
+        let daemon = LinuxDaemon::assumed();
+        assert_eq!(
+            config_change(&Config::default(), &off, daemon).map(|caps| caps.command_end_mode_reset),
+            Some(CommandEndModeReset::Disabled)
+        );
+        assert_eq!(
+            config_change(&off, &Config::default(), daemon).map(|caps| caps.command_end_mode_reset),
+            Some(CommandEndModeReset::Enabled)
+        );
+    }
+
+    #[test]
+    fn toggling_command_end_mode_reset_reaches_every_pane() {
+        let mut ids = crate::gui::panes::PaneIdGenerator::new(0);
+        let (in_map, rxs_map) = window_of(&mut ids, 2);
+        let (in_flight, rxs_flight) = window_of(&mut ids, 1);
+        let old = Config::default();
+        let mut new = old.clone();
+        new.shell_integration.reset_input_modes_on_command_end = false;
+        let daemon = LinuxDaemon::assumed();
+
+        broadcast_config_change([&in_map], Some(&in_flight), &old, &new, daemon);
+
+        for rx in rxs_map.iter().chain(&rxs_flight) {
+            assert_eq!(
+                received(rx),
+                vec![host_capabilities(&new, daemon)],
+                "one event with the new capabilities"
+            );
+        }
     }
 
     #[test]
@@ -1310,10 +1416,7 @@ mod tests {
         let config = config_with(NotificationRouting::System);
         assert_eq!(
             daemon_state_change(&config, assumed_daemon(), LinuxDaemon::Unavailable),
-            Some(HostCapabilities {
-                osc99: Osc99Support::Unsupported,
-                ..HostCapabilities::default()
-            })
+            Some(default_config_capabilities_with(Osc99Support::Unsupported))
         );
     }
 
@@ -1323,10 +1426,9 @@ mod tests {
         let config = config_with(NotificationRouting::Both);
         assert_eq!(
             daemon_state_change(&config, full_daemon(), LinuxDaemon::Unavailable),
-            Some(HostCapabilities {
-                osc99: Osc99Support::Supported(toast_leg()),
-                ..HostCapabilities::default()
-            })
+            Some(default_config_capabilities_with(Osc99Support::Supported(
+                toast_leg()
+            )))
         );
     }
 
@@ -1338,10 +1440,9 @@ mod tests {
         // losing it (the toast then shows at every focus state) is a change.
         assert_eq!(
             daemon_state_change(&config, body_only_daemon(), LinuxDaemon::Unavailable),
-            Some(HostCapabilities {
-                osc99: Osc99Support::Supported(toast_leg()),
-                ..HostCapabilities::default()
-            })
+            Some(default_config_capabilities_with(Osc99Support::Supported(
+                toast_leg()
+            )))
         );
     }
 

@@ -27,9 +27,10 @@ use crossbeam_channel::Receiver;
 use freminal_common::buffer_states::osc99_notification::Osc99ControlKind;
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 use freminal_common::host_capabilities::{
-    ClipboardRead, HostCapabilities, KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry,
-    Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport,
-    Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
+    ClipboardRead, CommandEndModeReset, HostCapabilities, KittyFileTransmission,
+    Osc99ActivationReport, Osc99AutoExpiry, Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents,
+    Osc99Features, Osc99FocusSupport, Osc99IconSupport, Osc99SoundNames, Osc99Support,
+    Osc99UrgencySupport,
 };
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::state::internal::TerminalState;
@@ -62,6 +63,7 @@ const fn caps(features: Osc99Features) -> HostCapabilities {
         osc99: Osc99Support::Supported(features),
         kitty_file_transmission: KittyFileTransmission::Refused,
         clipboard_read: ClipboardRead::Denied,
+        command_end_mode_reset: CommandEndModeReset::Disabled,
     }
 }
 

@@ -32,6 +32,29 @@ pub struct HostCapabilities {
     /// contents. The PTY thread answers a denied query itself, in stream
     /// order; only a permitted one is handed to the GUI.
     pub clipboard_read: ClipboardRead,
+    /// Whether a shell-integration command-end marker that closes an open
+    /// command block turns off the input-reporting modes a crashed program
+    /// can leave on.
+    pub command_end_mode_reset: CommandEndModeReset,
+}
+
+/// Whether a trusted command-end marker (OSC 133 `D` carrying freminal's own
+/// tag) that closes an open command block resets the input-reporting modes.
+///
+/// A program that dies without cleaning up leaves mouse tracking, focus
+/// reporting and the like switched on, so the terminal reports into a shell
+/// that never asked for it. Resetting is the remedy, but it goes beyond what
+/// other terminals do, so the user can turn it off. [`Default`] is
+/// [`Self::Disabled`], the behaviour without the feature; the GUI computes
+/// the value from `[shell_integration] reset_input_modes_on_command_end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CommandEndModeReset {
+    /// A command-end marker leaves the input-reporting modes as they are.
+    #[default]
+    Disabled,
+    /// A command-end marker that closes an open command block resets the
+    /// input-reporting modes.
+    Enabled,
 }
 
 /// Whether an application may read the system clipboard through an OSC 52
@@ -202,6 +225,10 @@ mod tests {
         assert_eq!(
             HostCapabilities::default().clipboard_read,
             ClipboardRead::Denied
+        );
+        assert_eq!(
+            HostCapabilities::default().command_end_mode_reset,
+            CommandEndModeReset::Disabled
         );
     }
 }

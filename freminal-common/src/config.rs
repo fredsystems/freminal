@@ -882,6 +882,7 @@ impl Default for CloseGuardConfig {
 /// [shell_integration]
 /// set_term_program = true
 /// sudo_preserve_terminfo = true
+/// reset_input_modes_on_command_end = true
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -908,6 +909,19 @@ pub struct ShellIntegrationConfig {
     /// there.  Has no effect unless `set_term_program` is also `true`, and
     /// applies to panes spawned after the change.
     pub sudo_preserve_terminfo: bool,
+    /// When `true`, a shell-integration command-end marker (OSC 133 `D`
+    /// carrying freminal's own `freminal=1;fid=` tag) that closes an open
+    /// command block turns off the input-reporting modes a crashed or killed
+    /// program can leave on, so they do not print garbage at the prompt:
+    /// mouse tracking and encoding, focus reporting (`?1004`), the kitty
+    /// keyboard flags on both screens, modifyOtherKeys, in-band resize
+    /// (`?2048`) and the application escape key (`?7727`).  Bracketed paste,
+    /// DECCKM, keypad mode, DECBKM and alternate scroll are left alone.
+    ///
+    /// Default: `true`.  Set to `false` to keep every mode until the program
+    /// that set it clears it (or the terminal is reset).  Does not depend on
+    /// `set_term_program`, and applies to running panes immediately.
+    pub reset_input_modes_on_command_end: bool,
 }
 
 impl Default for ShellIntegrationConfig {
@@ -915,6 +929,7 @@ impl Default for ShellIntegrationConfig {
         Self {
             set_term_program: true,
             sudo_preserve_terminfo: true,
+            reset_input_modes_on_command_end: true,
         }
     }
 }
@@ -2634,6 +2649,7 @@ size = 14.0
         let mut cfg = Config::default();
         cfg.shell_integration.set_term_program = false;
         cfg.shell_integration.sudo_preserve_terminfo = false;
+        cfg.shell_integration.reset_input_modes_on_command_end = false;
         cfg.command_blocks.enabled = false;
         cfg.command_blocks.show_duration = false;
         cfg.command_blocks.duration_threshold_secs = 5.5;
@@ -2644,6 +2660,7 @@ size = 14.0
 
         assert!(!parsed.shell_integration.set_term_program);
         assert!(!parsed.shell_integration.sudo_preserve_terminfo);
+        assert!(!parsed.shell_integration.reset_input_modes_on_command_end);
         assert!(!parsed.command_blocks.enabled);
         assert!(!parsed.command_blocks.show_duration);
         assert!((parsed.command_blocks.duration_threshold_secs - 5.5_f32).abs() < f32::EPSILON);
@@ -3865,6 +3882,9 @@ mode = "none"
             !Config::default().shell_integration.set_term_program;
         original.shell_integration.sudo_preserve_terminfo =
             !Config::default().shell_integration.sudo_preserve_terminfo;
+        original.shell_integration.reset_input_modes_on_command_end = !Config::default()
+            .shell_integration
+            .reset_input_modes_on_command_end;
         original.command_blocks.enabled = !Config::default().command_blocks.enabled;
         original.notifications.enabled = !Config::default().notifications.enabled;
         original.notifications.osc99_filters = vec!["title:^build".to_owned()];
@@ -3967,6 +3987,11 @@ mode = "none"
             loaded.shell_integration.sudo_preserve_terminfo,
             original.shell_integration.sudo_preserve_terminfo,
             "shell_integration.sudo_preserve_terminfo dropped"
+        );
+        assert_eq!(
+            loaded.shell_integration.reset_input_modes_on_command_end,
+            original.shell_integration.reset_input_modes_on_command_end,
+            "shell_integration.reset_input_modes_on_command_end dropped"
         );
         assert_eq!(
             loaded.command_blocks.enabled, original.command_blocks.enabled,
@@ -4194,6 +4219,69 @@ sudo_preserve_terminfo = false
         assert!(!cfg.shell_integration.sudo_preserve_terminfo);
         assert!(
             cfg.shell_integration.set_term_program,
+            "an omitted key keeps its default inside a present section"
+        );
+    }
+
+    #[test]
+    fn reset_input_modes_on_command_end_defaults_on() {
+        assert!(
+            Config::default()
+                .shell_integration
+                .reset_input_modes_on_command_end,
+            "the command-end mode reset is on by default (an opt-out)"
+        );
+        let from_empty_section: ShellIntegrationConfig =
+            toml::from_str("").expect("empty section parses");
+        assert!(from_empty_section.reset_input_modes_on_command_end);
+    }
+
+    #[test]
+    fn reset_input_modes_on_command_end_round_trips_through_toml() {
+        let mut cfg = Config::default();
+        cfg.shell_integration.reset_input_modes_on_command_end = false;
+
+        let toml = toml::to_string_pretty(&cfg).expect("serialise config");
+        assert!(
+            toml.contains("reset_input_modes_on_command_end = false"),
+            "the key is written under its documented name: {toml}"
+        );
+        let parsed: Config = toml::from_str(&toml).expect("re-parse");
+
+        assert!(!parsed.shell_integration.reset_input_modes_on_command_end);
+    }
+
+    #[test]
+    fn reset_input_modes_on_command_end_merges_through_partial() {
+        let mut cfg = Config::default();
+        let partial: ConfigPartial = toml::from_str(
+            r"
+[shell_integration]
+reset_input_modes_on_command_end = false
+",
+        )
+        .expect("valid TOML");
+        cfg.apply_partial(partial);
+        assert!(!cfg.shell_integration.reset_input_modes_on_command_end);
+        assert!(
+            cfg.shell_integration.set_term_program,
+            "an omitted key keeps its default inside a present section"
+        );
+
+        // A layer that mentions only another key in the section leaves this
+        // one at its default.
+        let mut cfg = Config::default();
+        let partial: ConfigPartial = toml::from_str(
+            r"
+[shell_integration]
+set_term_program = false
+",
+        )
+        .expect("valid TOML");
+        cfg.apply_partial(partial);
+        assert!(!cfg.shell_integration.set_term_program);
+        assert!(
+            cfg.shell_integration.reset_input_modes_on_command_end,
             "an omitted key keeps its default inside a present section"
         );
     }
