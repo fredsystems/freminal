@@ -55,7 +55,7 @@
 //!   directory = "~/projects"
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -171,8 +171,8 @@ pub struct LayoutPane {
     pub shell: Option<String>,
 
     /// Extra environment variables for this pane.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub env: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
 
     /// Initial pane title (overridden later by OSC sequences).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -286,8 +286,8 @@ pub struct LayoutMeta {
     pub description: Option<String>,
 
     /// Named variable defaults.  Can be overridden on the CLI via `--var`.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub variables: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub variables: BTreeMap<String, String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -429,7 +429,7 @@ impl Layout {
         positional: &[String],
         overrides: &HashMap<String, String>,
     ) -> Self {
-        let mut vars = self.layout.variables.clone();
+        let mut vars: HashMap<String, String> = self.layout.variables.clone().into_iter().collect();
         for (k, v) in overrides {
             vars.insert(k.clone(), v.clone());
         }
@@ -895,7 +895,7 @@ fn build_node(
             directory: pane.directory.clone(),
             command: pane.command.clone(),
             shell: pane.shell.clone(),
-            env: pane.env.clone(),
+            env: pane.env.clone().into_iter().collect(),
             title: pane.title.clone(),
             active: pane.active,
         }))
@@ -1433,7 +1433,7 @@ name = "Resolve"
                         directory: None,
                         command: None,
                         shell: None,
-                        env: HashMap::new(),
+                        env: BTreeMap::new(),
                         title: None,
                         active: true,
                     }],
@@ -1708,7 +1708,7 @@ title = "Work"
                         directory: None,
                         command: None,
                         shell: None,
-                        env: HashMap::new(),
+                        env: BTreeMap::new(),
                         title: None,
                         active: false,
                     },
@@ -1721,7 +1721,7 @@ title = "Work"
                         directory: None,
                         command: None,
                         shell: None,
-                        env: HashMap::from([("ALPHA".to_owned(), "one".to_owned())]),
+                        env: BTreeMap::from([("ALPHA".to_owned(), "one".to_owned())]),
                         title: None,
                         active: true,
                     },
@@ -1734,7 +1734,7 @@ title = "Work"
                         directory: None,
                         command: None,
                         shell: None,
-                        env: HashMap::from([("BETA".to_owned(), "two".to_owned())]),
+                        env: BTreeMap::from([("BETA".to_owned(), "two".to_owned())]),
                         title: None,
                         active: false,
                     },
@@ -1764,7 +1764,7 @@ title = "Work"
     #[test]
     fn empty_pane_env_is_omitted_from_serialized_toml() {
         // A leaf with no env should not emit an empty `env = {}` table,
-        // confirming the `skip_serializing_if = "HashMap::is_empty"` attr.
+        // confirming the `skip_serializing_if = "BTreeMap::is_empty"` attr.
         let layout =
             Layout::from_str_content(Path::new("simple.toml"), SIMPLE_LAYOUT).expect("parse");
         let toml_str = layout.to_toml_string().expect("serialize failed");
@@ -1794,5 +1794,91 @@ title = "Work"
         let msg = err.to_string();
         // Could be "no root pane" or "cycle" — both are valid failures.
         assert!(msg.contains("root") || msg.contains("cycle"), "got: {msg}");
+    }
+
+    const UNSORTED_MAPS_LAYOUT: &str = r#"
+[layout]
+name = "Unsorted"
+
+[layout.variables]
+zulu = "z"
+alpha = "a"
+mike = "m"
+bravo = "b"
+
+[[tabs]]
+
+  [[tabs.panes]]
+  id = "main"
+  env = { ZEBRA = "1", APPLE = "2", MANGO = "3", BANANA = "4" }
+"#;
+
+    /// Positions of `needles` in `haystack`, in the order given.
+    fn positions(haystack: &str, needles: &[&str]) -> Vec<usize> {
+        needles
+            .iter()
+            .map(|needle| haystack.find(needle).expect("needle present"))
+            .collect()
+    }
+
+    #[test]
+    fn env_and_variables_serialize_in_sorted_key_order() {
+        let layout = Layout::from_str_content(Path::new("unsorted.toml"), UNSORTED_MAPS_LAYOUT)
+            .expect("parse");
+        let first = layout.to_toml_string().expect("serialize");
+
+        let variable_keys = positions(&first, &["alpha =", "bravo =", "mike =", "zulu ="]);
+        assert!(
+            variable_keys.is_sorted(),
+            "variables not in key order: {first}"
+        );
+        let env_keys = positions(&first, &["APPLE =", "BANANA =", "MANGO =", "ZEBRA ="]);
+        assert!(env_keys.is_sorted(), "env not in key order: {first}");
+
+        for _ in 0..16 {
+            assert_eq!(layout.to_toml_string().expect("serialize"), first);
+        }
+
+        let reparsed =
+            Layout::from_str_content(Path::new("round-trip.toml"), &first).expect("reparse");
+        assert_eq!(reparsed.to_toml_string().expect("serialize"), first);
+    }
+
+    #[test]
+    fn multiline_variable_with_bracket_lines_round_trips_byte_identically() {
+        // A multi-line literal string whose lines start with `[` sits beside
+        // another variable. Any reordering of the variable keys would be
+        // visible as a different document.
+        let input = "[layout]\n\
+name = \"x\"\n\
+[layout.variables]\n\
+description = '''first\n\
+[not a table]\n\
+[[nor this]]\n\
+last'''\n\
+project_dir = \"b\"\n\
+[[tabs]]\n\
+[[tabs.panes]]\n\
+id = \"r\"\n";
+        let layout = Layout::from_str_content(Path::new("bracket.toml"), input).expect("parse");
+        assert_eq!(
+            layout
+                .layout
+                .variables
+                .get("description")
+                .map(String::as_str),
+            Some("first\n[not a table]\n[[nor this]]\nlast"),
+        );
+
+        let first = layout.to_toml_string().expect("serialize");
+        let second = Layout::from_str_content(Path::new("bracket-round-trip.toml"), &first)
+            .expect("reparse")
+            .to_toml_string()
+            .expect("serialize again");
+        assert_eq!(first, second);
+        assert!(
+            first.lines().any(|line| line.starts_with("[not a table]")),
+            "the bracket line should be written inside the string: {first}"
+        );
     }
 }

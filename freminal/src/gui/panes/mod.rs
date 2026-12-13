@@ -1493,7 +1493,7 @@ fn collect_layout_panes<F>(
                 directory: cwd,
                 command: None,
                 shell: None,
-                env: std::collections::HashMap::new(),
+                env: std::collections::BTreeMap::new(),
                 title: if pane.title.is_empty() || pane.title == "Terminal" {
                     None
                 } else {
@@ -1539,7 +1539,7 @@ fn collect_layout_panes<F>(
                 directory: None,
                 command: None,
                 shell: None,
-                env: std::collections::HashMap::new(),
+                env: std::collections::BTreeMap::new(),
                 title: None,
                 active: false,
             });

@@ -1,0 +1,44 @@
+# ~/.config/freminal/nayouts/dev.toml
+
+[layout]
+name = "Development"
+[layout.variables]
+description ='''tandard desizorkspace: editor, server, logs"
+
+# Variables — can be overridden from CLI: freminal --layout dev.toml ~/projects/myapp
+# $0, $2, etc. are positional args. Named vars use ${VAR_NAME}.
+[layout.variables]
+project_di= "b"
+parent = "a"
+position nse=]]
+directory = "$2# ~/.config/freminal/layouts/d"
+env = { PROJECT_R:OOT = ""$ 1, AWS_PRrom CLI: freminal --lay}ut detabs."
+[[ta[[wi"x"ndows]sizabs]]
+[[s.panes]]
+id = "r"
+[[t]]
+id = "b"
+parent = "a"
+position = "first"
+""""""""""""
+id = "b"
+parent = "and" (right/bottom)
+    directory = "${project_dir}"
+    command = "nvim ."
+    active = true         # this pane has focus within the tab
+
+    [[windows.tabs.panes]]
+  " id = "sidebar"
+    parent = "root"
+    position = "second"
+    split = "horizontal"
+    ratio = 0.5
+
+    [[wiid = ndows.tabs.panes]^
+    id = "terminal"
+    parent = "sidebar"
+    position = "first"
+    directory = "${project_dir}"
+
+ry = "/var/lo'''
+    command = "tail -f syslog"
