@@ -4965,6 +4965,16 @@ not need the new tools, so work continues meanwhile.
     - Blocks that never leave the string keep the full feed, which is what reaches the size caps.
   - **Production fix, now Task 173:** make the debug-only consistency scan incremental or sampled, so fuzz and debug builds do not pay O(rows) per line feed. That would also speed up every `terminal_state` input that scrolls.
 
+- **165.C7 — a text write lands on a compressed scrollback row after a narrowing resize plus a scroll region and reverse index (2026-12-12).**
+  - **Found by:** the final 5-minute sweep, `terminal_state`, on the tree with Tasks 168 and 173 merged.
+  - **Symptom:** the same `debug_assert` as 165.C3 (`row.rs:242`, a mutable access to a row evicted to a compressed block), but by a path Task 168's fix does not cover. The 168 reproducer still passes.
+  - **Reproducer:** `/tmp/opencode/t165-findings/ts-evicted-row-2/`: the original (6,154 B) and minimised files of 280 B and 127 B. The 127-byte hex is `1d2020204d4d34ffffff054b1b5c1b5b353b3132721b5b35633d0af4cc926d616c746f63203134350a00203134360a3d004d5700470000000a4d1b4d1b004d1b0a31481b4d1b4d01ca9a3b747400000a4d1b4d1b004d1b0a1b4d1b4d1b001b747470004d1b0a4d5700470000000a4d1b4d1b004d1b0a31481b4d1b4d1b004d`.
+  - **Decode:** a 300x120 grid, resized before chunk 5 of 10 to 3x24. `CSI 5;12 r` sets a scroll region, and `CSI 5 c` is a DA1 query. Lines of text follow, mixed with bursts of `ESC M` (reverse index) and LF.
+  - **Top frames:** `Row::cells_vec_mut` (`row.rs:242`) ← `ensure_live` ← `insert_clusters_with_limit` ← `Buffer::insert_clusters` ← `insert_clusters_irm_aware` ← `insert_ascii_run` ← `handle_data`.
+  - **Hypothesis (unchecked):** after the narrowing, the scroll region and reverse index move the write target onto a row the idle tick had already compressed.
+  - **Scope of fix:** `freminal-buffer` and the handler, outside lane E.
+  - **Scheduling:** reported to the orchestrator for routing (R11).
+
 ### 165.6 — Verification run (needs go-ahead)
 
 - **What:** one `fuzz-nightly.yml` dispatch with the new plan, using `window: none`, at a
