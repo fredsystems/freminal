@@ -977,11 +977,13 @@ impl super::FreminalGui {
     ///
     /// Without a drag (or without a pointer, or with rects that say nothing
     /// about the visible run) it is the natural order. Otherwise the dragged
-    /// tab moves to the slot of the visible run its pointer is over: the
-    /// first rect whose centre lies right of the pointer, or the end of the
-    /// run. Tabs outside the visible run, and the dragged tab when it is one
-    /// of them, keep their places. `rects` pairs each tab's index with the
-    /// rect it was drawn in, in strip order.
+    /// tab moves to the slot of the visible run its pointer is over, decided
+    /// by the other tabs alone: its slot is the number of other shown tabs
+    /// whose centre lies left of the pointer. The tab therefore stays where
+    /// it is while the pointer is over it, and moves one slot only once the
+    /// pointer crosses a neighbour's centre. Tabs outside the visible run,
+    /// and the dragged tab when it is one of them, keep their places. `rects`
+    /// pairs each tab's index with the rect it was drawn in, in strip order.
     ///
     /// Positions in the result are indices into the whole tab list, which is
     /// what `TabBarAction::Reorder` carries.
@@ -996,22 +998,23 @@ impl super::FreminalGui {
         let (Some(from), Some(pointer_x)) = (dragged, pointer_x) else {
             return order;
         };
-        let run_rects: Vec<&egui::Rect> = rects
+        // The dragged tab's own rect is left out: it is where the tab was
+        // picked up, and counting it would move the tab while the pointer is
+        // still over it.
+        let other_rects: Vec<&egui::Rect> = rects
             .iter()
-            .filter(|(index, _)| visible.contains(index))
+            .filter(|(index, _)| visible.contains(index) && *index != from)
             .map(|(_, rect)| rect)
             .collect();
-        if !visible.contains(&from) || run_rects.is_empty() {
+        if !visible.contains(&from) || other_rects.is_empty() {
             return order;
         }
 
-        // Find the target insertion slot based on pointer.x vs each tab's
-        // centre. Walk from left to right: the first tab whose centre is to
-        // the right of the pointer determines the slot; default is the end.
-        let target_slot = run_rects
+        // The target slot is how many of the other tabs the pointer is past.
+        let target_slot = other_rects
             .iter()
-            .position(|rect| pointer_x < rect.center().x)
-            .unwrap_or(run_rects.len());
+            .filter(|rect| rect.center().x < pointer_x)
+            .count();
 
         // The visible run's indices, with `from` extracted and reinserted at
         // the slot (clamped to a valid insertion index after removal).
@@ -2354,6 +2357,45 @@ mod tests {
         assert_eq!(order(5, 80.0), vec![0, 1, 2, 3, 5, 4, 6, 7]);
         // Past every centre: the end of the run, not the end of the list.
         assert_eq!(order(3, 900.0), vec![0, 1, 2, 4, 5, 3, 6, 7]);
+    }
+
+    #[test]
+    fn preview_order_keeps_the_dragged_tab_in_place_while_the_pointer_is_over_it() {
+        let run = 3..6;
+        let natural: Vec<usize> = (0..8).collect();
+        let order = |dragged, x| {
+            FreminalGui::preview_tab_order(8, &run, Some(dragged), &run_rects(), Some(x))
+        };
+        // Rects span 0..100, 110..210 and 220..320, with centres 50, 160 and
+        // 270. Every pointer position over a tab, in either half of it, leaves
+        // the order alone for that tab.
+        for (dragged, left_half, right_half) in
+            [(3, 10.0, 90.0), (4, 120.0, 200.0), (5, 230.0, 310.0)]
+        {
+            assert_eq!(order(dragged, left_half), natural, "left half of {dragged}");
+            assert_eq!(
+                order(dragged, right_half),
+                natural,
+                "right half of {dragged}"
+            );
+        }
+    }
+
+    #[test]
+    fn preview_order_moves_one_slot_only_after_crossing_a_neighbours_centre() {
+        let run = 3..6;
+        let order = |dragged, x| {
+            FreminalGui::preview_tab_order(8, &run, Some(dragged), &run_rects(), Some(x))
+        };
+        // Tab 4 dragged right: tab 5's centre is at 270.
+        assert_eq!(order(4, 269.0), vec![0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(order(4, 271.0), vec![0, 1, 2, 3, 5, 4, 6, 7]);
+        // Tab 4 dragged left: tab 3's centre is at 50.
+        assert_eq!(order(4, 51.0), vec![0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(order(4, 49.0), vec![0, 1, 2, 4, 3, 5, 6, 7]);
+        // Past both neighbours' centres it moves two slots.
+        assert_eq!(order(3, 271.0), vec![0, 1, 2, 4, 5, 3, 6, 7]);
+        assert_eq!(order(5, 49.0), vec![0, 1, 2, 5, 3, 4, 6, 7]);
     }
 
     #[test]

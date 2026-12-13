@@ -631,6 +631,8 @@ scope is reported, not fixed, and becomes a `NNN.CM` entry. Source comments foll
 - **Checklist (maintainer, R12):** long OSC title and long custom name truncate alike with
   a tooltip; many tabs overflow into the dropdown; the active tab is always visible; drag
   reorder still works; `+` and close are always clickable; tab bar at the bottom.
+- **Done (2026-12-13).** "Tab Width and Overflow (Task 97)" added to `DESIGN_DECISIONS.md`.
+  The checklist above is for the maintainer's manual run (R12); it has not been run.
 
 #### 97.5 — Review
 
@@ -649,6 +651,9 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `97.CN
   - _Verification:_ a `preview_tab_order` unit test in which the pointer is on the right half
     of the dragged tab and the order does not change, plus the existing drag tests.
   - _Scheduled:_ this task, after 97.3 and before 97.5.
+  - _Done (2026-12-13):_ `preview_tab_order` leaves the dragged tab's rect out; the slot is the
+    number of other shown tabs whose centre is left of the pointer. Two new unit tests; suite
+    13800 passed.
 - **97.C2 — popups opened from the tab bar are not tracked as chrome popups.**
   - _Found:_ during 97.3 recon, while checking the "a new path must request a frame and be
     seen by `ChromeDamage`" requirement. The behaviour is older than this task: the tab
