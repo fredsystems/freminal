@@ -31,6 +31,7 @@ use freminal_terminal_emulator::{
     io::{InputEvent, SelectionShape},
     recording::{EventPayload, RecordingContext},
     snapshot::TerminalSnapshot,
+    terminal_handler::InputReportingReset,
 };
 use freminal_windowing::{KeyOrigin, KeyTransition, SideModifiers};
 use std::time::Instant;
@@ -706,6 +707,10 @@ pub(super) fn dispatch_binding_action(
                 "Failed to send ClearScrollback to PTY consumer"
             );
         }
+        // Acts on this pane only: `input_tx` is the focused pane's own
+        // channel, and the broadcast-input fan-out applies to typed bytes, not
+        // to actions.
+        KeyAction::ResetTerminal => request_terminal_reset(input_tx),
         KeyAction::FoldPreviousCommand => {
             if let Some(id) = find_fold_target(snap) {
                 view_state.toggle_fold(id);
@@ -738,6 +743,18 @@ pub(super) fn dispatch_binding_action(
         // not available here.  Defer them to the GUI layer.
         other => deferred_actions.push(other),
     }
+}
+
+/// Ask a pane's PTY consumer to reset its terminal.
+///
+/// The one place the [`InputEvent::ResetTerminal`] request is made: the bound
+/// key and the Edit menu entry both call it, so the two cannot diverge.
+pub fn request_terminal_reset(input_tx: &Sender<InputEvent>) {
+    send_or_log!(
+        input_tx,
+        InputEvent::ResetTerminal,
+        "Failed to send ResetTerminal to PTY consumer"
+    );
 }
 
 /// The bytes an encoder payload stands for.
@@ -1416,15 +1433,22 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
     // Standard terminal emulator behavior (xterm, kitty, WezTerm, etc.).
     //
     // A held pane's program has ended, so whatever tracking mode it left on
-    // has no listener: the pane is treated as having none, which leaves clicks,
-    // drags and selection to the terminal and reports nothing.
-    let effective_mouse_tracking = if view_state.scroll_offset > 0 || !child_reads_reports {
+    // has no listener: the pane is treated as having the value the input
+    // reporting reset gives, which leaves clicks, drags and selection to the
+    // terminal and reports nothing.
+    let effective_mouse_tracking = if !child_reads_reports {
+        &InputReportingReset::MOUSE_TRACKING
+    } else if view_state.scroll_offset > 0 {
         &MouseTrack::NoTracking
     } else {
         &snap.mouse_tracking
     };
 
-    let mouse_encoding = &snap.mouse_encoding;
+    let mouse_encoding = if child_reads_reports {
+        &snap.mouse_encoding
+    } else {
+        &InputReportingReset::MOUSE_ENCODING
+    };
 
     for (event_index, event) in input.raw.events.iter().enumerate() {
         // `trace`, not `info`: `Event::Text` / `Event::Paste` carry typed
@@ -5478,6 +5502,33 @@ mod logical_row_seam_tests {
         }
         // The request is registered as in flight; nothing waited for a reply.
         assert!(vs.copy_request.is_in_flight());
+    }
+
+    /// The bound reset key asks the pane's PTY consumer for a reset and does
+    /// nothing else: no deferred action, no other event, no local view change.
+    #[test]
+    fn reset_terminal_sends_only_the_reset_event() {
+        let mut vs = ViewState::new();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut deferred = Vec::new();
+
+        dispatch_binding_action(
+            KeyAction::ResetTerminal,
+            &mut vs,
+            &tx,
+            &snapshot_at_base(100),
+            &mut deferred,
+        );
+
+        let sent: Vec<InputEvent> = rx.try_iter().collect();
+        assert!(
+            matches!(sent.as_slice(), [InputEvent::ResetTerminal]),
+            "unexpected events {sent:?}"
+        );
+        assert!(
+            deferred.is_empty(),
+            "the reset is handled at the input layer"
+        );
     }
 
     /// `CopyLastCommandOutput` resolves the block's boundary rows against the

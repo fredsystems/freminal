@@ -684,6 +684,14 @@ therefore goes beyond the peers, which is why it is a toggle.
 - **Tests:** each half resets exactly its fields and nothing else (bracketed paste, DECCKM,
   keypad, DECBKM and alternate scroll survive); both kitty stacks are cleared; the held-pane
   encoder now zeroes modifyOtherKeys and `?7727`; the existing held-pane tests stay green.
+- **Done (2026-12-13), committed together with 170.3** (deviation, accepted: alone, the
+  emulator halves would have no caller and fail `-D warnings`). The set lives in
+  `terminal_handler/input_reporting_reset.rs`: the public `InputReportingReset` description
+  (mouse consts, `neutralise_encode_modes`) that the held-pane gate in
+  `encode_modes_for_pane` and `effective_mouse_tracking` now reads, the `TerminalModes` half
+  and the handler half. `TerminalState::reset_input_reporting` is the only caller of both.
+  The held-pane mouse branch has no direct unit test (a local in a very long function); it
+  reads the same tested constant.
 
 #### 170.2 — Config option and capability
 
@@ -696,6 +704,12 @@ therefore goes beyond the peers, which is why it is a toggle.
   `VisualPreview` field.
 - **Tests:** round trip, defaults (on), partial merge, and the config-to-capability wiring
   including hot-apply.
+- **Done (2026-12-13).** `reset_input_modes_on_command_end` (default on) on
+  `ShellIntegrationConfig`, `CommandEndModeReset` (default `Disabled`, the conservative
+  `HostCapabilities` answer) resolved in `gui/host_capabilities.rs`, the example config, the
+  Nix module and a Settings checkbox. Hot-apply reuses `broadcast_config_host_capabilities`.
+  Two test-only `HostCapabilities` literals (`tests/osc99_query.rs`, the `terminal_state` fuzz
+  target) gained the field. Landed before 170.1 (no dependency). 13760 tests pass.
 
 #### 170.3 — Reset on a trusted D that closes a block
 
@@ -709,6 +723,16 @@ therefore goes beyond the peers, which is why it is a toggle.
   D, a D with an unknown fid and the first-prompt D (no open block) reset nothing; with the
   capability `Disabled` nothing resets; the same through tmux passthrough; no bytes are
   written to the PTY.
+- **Done (2026-12-13), with 170.1.** `handle_osc_ftcs` records a `CommandBlockClosure` on
+  every D; the new `Ftcs(CommandFinished)` arm of `sync_mode_flags` takes it and resets the
+  set when it is `Closed` and the capability is `Enabled`, at every tmux depth, writing
+  nothing. 12 end-to-end tests in `tests/command_end_mode_reset.rs` (7 failed before the
+  hook). 13788 tests pass; fuzz-replay ok. Benchmark gate passed (9950X, two interleaved
+  passes, base `146ad14a`, no row over 5% in both): `seq_200_burst` +3.2%/+3.8%,
+  `flood_pipeline/seq_batch64` +1.0%/+0.9%, `seq_batch1` +1.6%/−0.0%,
+  `bench_handle_incoming_data` −3.2%..+0.5%, `bench_parse_bursty` −0.9%/−0.6%,
+  `bench_parse_cup_writes` −1.9%/−0.5%, `render_terminal_text` −5.0%..+3.7% (single pass),
+  `render_terminal_text_bursty` −0.5%/+0.8% (direct runs).
 
 #### 170.4 — "Reset terminal" action
 
@@ -722,6 +746,13 @@ therefore goes beyond the peers, which is why it is a toggle.
   `Ctrl+Shift+Delete` collides with no existing default; stop and report if it does.
 - **Tests:** the binding parses and dispatches; the consumer resets every mode RIS resets
   (both halves); the menu entry sends the same event; the count test updated.
+- **Done (2026-12-13).** `KeyAction::ResetTerminal` (`reset_terminal`, `Ctrl+Shift+Delete`,
+  no collision), `InputEvent::ResetTerminal`, one sender `request_terminal_reset` shared by
+  the key and the Edit-menu entry, and the consumer feeding `ESC c` through
+  `handle_incoming_data`. Review addition: a held pane (child ended) ignores the request,
+  because RIS would erase its exit notice and its modes are already gated off. The request
+  arms the idle tick (RIS can discard scrollback). Found in review: 170.C1, 170.C2.
+  13768 tests pass.
 
 #### 170.5 — Documentation
 
@@ -731,10 +762,63 @@ therefore goes beyond the peers, which is why it is a toggle.
   (the "Shell Integration Architecture" entry: the reset on D, why the set, the peer survey,
   the toggle), `shell-integration/README.md` (one line on the emulator-side reset), and
   `cargo xtask lint-markdown`.
+- **Done (2026-12-13).** OSC 133 D rows and a reset paragraph in the coverage and supported
+  docs, header bumps in both escape-sequence docs (no gap row changed), a "Input-reporting
+  reset on command end" subsection under "Shell Integration Architecture", and a short
+  README paragraph. The shell-integration version marker is not bumped: no script behaviour
+  changed (the README is documentation only).
 
 #### 170.6 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `170.CN` entry.
+
+- **Done (2026-12-13).** No blocking findings; dispositions:
+  - R1 (should-fix): Reset Terminal did nothing in VT52 mode and dispatched a truncated
+    OSC/DCS/APC (a cut-off OSC 52 wrote the clipboard). Fixed: the consumer now feeds
+    `CAN CAN ESC < ESC c` (still one RIS path through the stream; a deviation from the design's
+    bare `ESC c`, documented in `DESIGN_DECISIONS.md`), with tests per parser state that fail
+    on the old bytes. Found while fixing: 170.C3.
+  - R2 (should-fix): the `terminal_state` fuzz target ran with the reset `Disabled`. Fixed:
+    `Enabled`, as the default config has it.
+  - R3 (nit): comment on why an ignored request still repaints. Fixed.
+  - R4 (nit): no visible feedback when a held pane ignores the request. 170.C4.
+  - R5 (nit): `InputReportingReset` is now `struct InputReportingReset(Infallible)` (an empty
+    enum fails `clippy::empty_enums`).
+  - R6 (nit): the held-pane mouse branch has no direct test. The mouse-encoding half is
+    unobservable (no tracking means no report); the tracking half is covered by the existing
+    held-pane input tests and the shared, tested constant. No change.
+  - R7 (nit): stale "command-block UI not yet implemented" in `ESCAPE_SEQUENCE_COVERAGE.md`:
+    fixed there, and in its summary row and "Remaining Gaps" list.
+  13792 tests pass; fuzz-replay ok.
+- **170.C3 — CSI does not cancel on CAN/SUB.** Surface: 170.6 R1 fix. freminal's CSI state
+  executes CAN/SUB as C0 controls and continues the sequence; the DEC VT100/VT500 behaviour
+  (and xterm's) is that CAN/SUB abort a control sequence in progress. Impact: a CAN inside a
+  CSI does not cancel it (the reset is unaffected: its next ESC aborts the CSI). Scope: the CSI
+  states of the ANSI parser, tests, escape-sequence docs. Approach: confirm the exact semantics
+  in the VT510 / DEC STD 070 text (including whether SUB displays the error character), then
+  abort and return to ground. Verification: parser tests, fuzz-replay, the parser benchmark
+  gate. Scheduling: a later version (v0.13.3 activation), as a parser-conformance change that
+  needs its own spec check and benchmark gate.
+- **170.C4 — no feedback when a held pane ignores Reset Terminal.** Surface: 170.6 R4. Only a
+  debug log. Approach: a freminal toast (`freminal-toast-options`), if wanted. Scheduling:
+  v0.14.0 activation, with the other UX polish.
+
+#### Task 170 cleanup entries
+
+- **170.C1 — GUI-originated emulator changes are not in FREC recordings.** Surface: 170.4
+  review. `InputEvent::ResetTerminal` (new) and `InputEvent::ClearScrollback` (existing)
+  change emulator state on the PTY thread without any FREC event, so a recording that spans
+  either no longer explains the screen that follows. Scope of fix: a FREC event for each (or
+  one "user action" event), `Documents/FREC_FORMAT.md`, `sequence_decoder.py`. Approach: emit
+  at the consumer arms in `freminal/src/gui/pty.rs`, as `PaneResize` is emitted. Verification:
+  a recording test that the event appears, and the decoder prints it. Scheduling: a later
+  version (v0.14.0 activation), because it is a recording-format change that needs its own
+  decision and is pre-existing for `ClearScrollback`, not part of the stale-modes fix.
+- **170.C2 — the config fuzz dictionary lacks `reset_terminal`.** Surface: 170.4.
+  `fuzz/dict/config_toml.dict` lists keybinding action names; the new one is missing. Scope:
+  that file only. Verification: `fuzz-replay`. Scheduling: this task, after 170.4.
+  **Done (2026-12-13):** `reset_terminal` and the 170.2 key `reset_input_modes_on_command_end`
+  (also missing) added.
 
 ---
 

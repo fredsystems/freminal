@@ -770,6 +770,15 @@ pub enum KeyAction {
     /// drops the off-screen history. Useful for cleaning up a session's
     /// accumulated history without clearing the current prompt context.
     ClearScrollback,
+    /// Reset the focused pane's terminal state to its power-on defaults.
+    ///
+    /// Equivalent to the child sending `ESC c` (RIS): every mode, charset,
+    /// margin and screen is reset, including the input-reporting modes a
+    /// dead program can leave behind (mouse tracking, focus reporting,
+    /// kitty keyboard flags). The recovery action for a pane that prints
+    /// escape-sequence garbage at the shell prompt. Nothing is sent to the
+    /// application.
+    ResetTerminal,
     /// Toggle the folded/collapsed state of the OSC 133 command block
     /// containing the cursor.
     ///
@@ -935,6 +944,7 @@ impl KeyAction {
             Self::ScrollLineUp => "scroll_line_up",
             Self::ScrollLineDown => "scroll_line_down",
             Self::ClearScrollback => "clear_scrollback",
+            Self::ResetTerminal => "reset_terminal",
             Self::FoldPreviousCommand => "fold_previous_command",
             Self::FoldAll => "fold_all",
             Self::UnfoldAll => "unfold_all",
@@ -1009,6 +1019,7 @@ impl KeyAction {
             Self::ScrollLineUp => "Scroll Line Up",
             Self::ScrollLineDown => "Scroll Line Down",
             Self::ClearScrollback => "Clear Scrollback",
+            Self::ResetTerminal => "Reset Terminal",
             Self::FoldPreviousCommand => "Fold Previous Command",
             Self::FoldAll => "Fold All Commands",
             Self::UnfoldAll => "Unfold All Commands",
@@ -1080,6 +1091,7 @@ impl KeyAction {
         Self::ScrollLineUp,
         Self::ScrollLineDown,
         Self::ClearScrollback,
+        Self::ResetTerminal,
         Self::FoldPreviousCommand,
         Self::FoldAll,
         Self::UnfoldAll,
@@ -1163,6 +1175,7 @@ impl FromStr for KeyAction {
             "scroll_line_up" => Ok(Self::ScrollLineUp),
             "scroll_line_down" => Ok(Self::ScrollLineDown),
             "clear_scrollback" => Ok(Self::ClearScrollback),
+            "reset_terminal" => Ok(Self::ResetTerminal),
             "fold_previous_command" => Ok(Self::FoldPreviousCommand),
             "fold_all" => Ok(Self::FoldAll),
             "unfold_all" => Ok(Self::UnfoldAll),
@@ -1473,6 +1486,14 @@ fn register_misc_bindings(map: &mut BindingMap) {
     map.bind(
         KeyCombo::new(BindingKey::Backspace, BindingModifiers::CTRL_SHIFT),
         KeyAction::ClearScrollback,
+    );
+
+    // Reset the focused pane's terminal state (RIS). Ctrl+Shift+Delete is
+    // free on every platform, sits next to ClearScrollback's Backspace, and
+    // is the combination kitty uses for its reset action.
+    map.bind(
+        KeyCombo::new(BindingKey::Delete, BindingModifiers::CTRL_SHIFT),
+        KeyAction::ResetTerminal,
     );
 
     // Unfold every folded OSC 133 command block in the current pane.
@@ -1908,7 +1929,7 @@ mod tests {
         // roundtrip test above covers ALL, and name() is exhaustive.
         assert_eq!(
             KeyAction::ALL.len(),
-            63,
+            64,
             "KeyAction::ALL should contain all variants"
         );
     }
@@ -2318,12 +2339,42 @@ mod tests {
         //        + ZoomPane(1) + NewWindow(1) + QuitAll(1) + ClearScrollback(1)
         //        + ToggleRecording(1) + UnfoldAll(1)
         //        + CopyLastCommandOutput(1) + ShowCommandHistory(1)
-        //        + ToggleBroadcastInput(1) = 49
+        //        + ToggleBroadcastInput(1) + ResetTerminal(1) = 50
         assert_eq!(
             map.len(),
-            49,
-            "default binding map should have exactly 49 bindings"
+            50,
+            "default binding map should have exactly 50 bindings"
         );
+    }
+
+    #[test]
+    fn default_reset_terminal_binding_is_ctrl_shift_delete() {
+        let map = BindingMap::default();
+        let combo = KeyCombo::new(BindingKey::Delete, BindingModifiers::CTRL_SHIFT);
+        assert_eq!(map.lookup(&combo), Some(KeyAction::ResetTerminal));
+        assert_eq!(map.all_combos_for(KeyAction::ResetTerminal), vec![combo]);
+        // No other default uses Delete at all, so the combo has no rival.
+        let delete_bound: Vec<_> = KeyAction::ALL
+            .iter()
+            .flat_map(|&a| map.all_combos_for(a))
+            .filter(|c| c.key == BindingKey::Delete)
+            .collect();
+        assert_eq!(delete_bound, vec![combo]);
+    }
+
+    #[test]
+    fn reset_terminal_action_name_label_and_parse_round_trip() {
+        assert_eq!(KeyAction::ResetTerminal.name(), "reset_terminal");
+        assert_eq!(KeyAction::ResetTerminal.display_label(), "Reset Terminal");
+        assert_eq!(
+            "reset_terminal".parse::<KeyAction>().unwrap(),
+            KeyAction::ResetTerminal
+        );
+        assert_eq!(
+            "Reset_Terminal".parse::<KeyAction>().unwrap(),
+            KeyAction::ResetTerminal
+        );
+        assert!(KeyAction::ALL.contains(&KeyAction::ResetTerminal));
     }
 
     #[test]

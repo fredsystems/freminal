@@ -2,7 +2,14 @@
 
 ## Last updated
 
-Last updated: 2026-12-12 — Task 168.9 (extended reverse-wraparound). `?1045` no longer needs `?45` and
+Last updated: 2026-12-13 — Task 170 (stale input-reporting modes). OSC 133 `D` (trusted,
+`freminal=1;fid=`) that closes an open command block now also resets the input-reporting set
+when `[shell_integration] reset_input_modes_on_command_end` is on (default on): mouse tracking
+and encoding, focus reporting `?1004`, both kitty keyboard stacks, modifyOtherKeys, in-band
+resize `?2048` and the application escape key `?7727`. The OSC 133 D row says so. No
+status changed.
+
+Also 2026-12-12 — Task 168.9 (extended reverse-wraparound). `?1045` no longer needs `?45` and
 needs DECAWM; a backspace at the left margin goes to the right margin of the row above, from the
 top row of the scroll region to the bottom row of the region, and never into scrollback. `?45`
 alone never entered scrollback and is unchanged; the one changed `?45` case is `?45` with `?1045` and
@@ -1158,13 +1165,13 @@ payload, where useful, is in a bounded `debug!`.
 
 ## FTCS — FinalTerm Control Sequences (OSC 133)
 
-| Sequence  | Name                  | Status | Notes                                                                                           |
-| --------- | --------------------- | ------ | ----------------------------------------------------------------------------------------------- |
-| OSC 133 A | Prompt Start          | done   | Parsed with `freminal=1; fid=<id>`; stored in `FtcsState` and `CommandBlock`                    |
-| OSC 133 B | Prompt End            | done   | Parsed with `freminal=1; fid=<id>`; fid used to locate matching block                           |
-| OSC 133 C | Pre-execution (input) | done   | Parsed with `freminal=1; fid=<id>`; fid used to locate matching block                           |
-| OSC 133 D | Command Finished      | done   | Parsed with `freminal=1; fid=<id>`; exit code and fid used to close the matching `CommandBlock` |
-| OSC 133 P | Prompt Property       | done   | Accepted from any emitter (no `freminal=1` required); informational only                        |
+| Sequence  | Name                  | Status | Notes                                                                                                                                                              |
+| --------- | --------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| OSC 133 A | Prompt Start          | done   | Parsed with `freminal=1; fid=<id>`; stored in `FtcsState` and `CommandBlock`                                                                                       |
+| OSC 133 B | Prompt End            | done   | Parsed with `freminal=1; fid=<id>`; fid used to locate matching block                                                                                              |
+| OSC 133 C | Pre-execution (input) | done   | Parsed with `freminal=1; fid=<id>`; fid used to locate matching block                                                                                              |
+| OSC 133 D | Command Finished      | done   | Parsed with `freminal=1; fid=<id>`; exit code and fid used to close the matching `CommandBlock`; closing a block also resets the input-reporting modes (see below) |
+| OSC 133 P | Prompt Property       | done   | Accepted from any emitter (no `freminal=1` required); informational only                                                                                           |
 
 **Freminal `freminal=1; fid=<id>` extension:** Freminal extends OSC 133 A/B/C/D with
 `freminal=1; fid=<id>` parameters. Markers without `freminal=1` are silently dropped by the
@@ -1174,8 +1181,21 @@ that allows `A` and `D` pairs to be matched explicitly rather than by position.
 `P` (`PromptProperty`) does not require `freminal=1`. See `Documents/DESIGN_DECISIONS.md`
 "Shell Integration Architecture" for the full rationale.
 
-UI for command-block navigation (gutters, jump-to-prompt, fold) is planned for
-**Task 72** in v0.9.0 and is not yet implemented.
+**Input-reporting reset on `D` (Task 170):** a `D` that closes an open command block resets
+the input-reporting set when `[shell_integration] reset_input_modes_on_command_end` is on
+(default on): mouse tracking and mouse encoding, focus reporting `?1004`, both kitty keyboard
+stacks (primary and alternate screen), modifyOtherKeys, in-band resize `?2048` and the
+application escape key `?7727`. Bracketed paste, DECCKM, keypad mode, DECBKM and alternate
+scroll are not touched. An untagged `D`, a `D` with an unknown `fid` and a `D` with no open
+block reset nothing. The reset also runs for a `D` inside tmux passthrough, and writes
+nothing back to the application. The `fid` filters foreign emitters but does not
+authenticate: a forged `D` can only move these modes toward their defaults. The same set is
+what a pane whose child has ended encodes with (no mouse tracking, no kitty flags,
+modifyOtherKeys 0, `?7727` off). The "Reset Terminal" action (default `Ctrl+Shift+Delete`,
+Edit menu) is a full RIS on the focused pane; it is ignored for a pane whose child has ended.
+
+UI for command-block navigation (gutters, jump-to-prompt, fold) shipped in v0.9.0
+(Tasks 72 and 73).
 
 ---
 
@@ -1197,7 +1217,7 @@ UI for command-block navigation (gutters, jump-to-prompt, fold) is planned for
 | OSC 7 (CWD)                                                        | done            | done               | CWD parsed and stored                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | OSC 8 (Hyperlink)                                                  | done            | done               | Fully implemented Task 129: URIs may contain `;`, `id=` parsed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | OSC 52 (Clipboard)                                                 | done            | done               | Clipboard copy/query via base64                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| OSC 133 (FTCS)                                                     | done            | partial            | All markers parsed with `freminal=1; fid=<id>` extension; foreign markers dropped; UI in Task 72 (v0.9.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| OSC 133 (FTCS)                                                     | done            | partial            | All markers parsed with `freminal=1; fid=<id>` extension; foreign markers dropped; UI shipped (Task 72)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Mouse Tracking                                                     | done            | done               | Modes wired; GUI reads and forwards events                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | Bracketed Paste                                                    | done            | done               | Mode wired; GUI wraps paste events                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | DSR/DA Queries                                                     | done            | done               | DA1/DA2/DSR all work correctly                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -1239,8 +1259,7 @@ The gaps that remain are either low-priority polish or require significant new i
 
 1. **OSC 66** — Kitty text sizing is not implemented; the handler is a vestigial no-op that silently consumes the sequence (Task 104, v0.13.3). It is not a Contour code. DECRPM ?2031 is the functional adaptive-theme path. OSC 777 is now implemented (Task 76).
 2. **Not-planned niche modes** — KAM (2), SRM (12), `?1001` and `?1034` are recognised and not implemented (Task 147.21), as are the HP escapes `ESC F`, `ESC l` and `ESC m` (Task 147.23), XTSMTITLE / XTRMTITLE and the 96-character charset designators.
-3. **OSC 133 command-block UI** — Markers parsed; navigation/gutter UI planned for Task 72 (v0.9.0).
-4. **Kitty protocol compliance (v0.13.x)** — graphics is conformant (Tasks 135 and 136) and keyboard is conformant apart from lock-state bits, two keys winit cannot name and IME (Task 137; OSC 99 is conformant, Task 138), and OSC 21 / 72 / 5113 / 5522, the colour stack, unscroll, DECCARA, XTSAVE and multiple cursors are missing or incomplete. See the 2026-10-08 audit in `PLAN_VERSION_130.md` (Tasks 102–105, 126–146).
+3. **Kitty protocol compliance (v0.13.x)** — graphics is conformant (Tasks 135 and 136) and keyboard is conformant apart from lock-state bits, two keys winit cannot name and IME (Task 137; OSC 99 is conformant, Task 138), and OSC 21 / 72 / 5113 / 5522, the colour stack, unscroll, DECCARA, XTSAVE and multiple cursors are missing or incomplete. See the 2026-10-08 audit in `PLAN_VERSION_130.md` (Tasks 102–105, 126–146).
 
 ---
 

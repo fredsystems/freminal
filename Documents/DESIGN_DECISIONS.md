@@ -1030,6 +1030,71 @@ no-op.
 shell injection, because the two are coupled: a user who opts out of one
 is opting out of freminal's shell hooks.
 
+### Input-reporting reset on command end (Task 170)
+
+A program that turned on mouse tracking, focus reporting or an extended
+keyboard protocol and then died without cleaning up (an `ssh` drop under a
+TUI, a crash, `cat` of a file containing the sequences) leaves the terminal
+reporting mouse, focus, resize and key events into whatever reads the PTY
+next, usually the shell prompt. freminal fixes this in two places, and
+only those two.
+
+**Reset on a trusted OSC 133 D.** A `D` that carries `freminal=1;fid=`
+and closes an open command block (`finish_command_block` returned a block)
+means the shell is at its prompt again, so whatever ran under it is over.
+`TerminalState::sync_mode_flags` then runs one named operation,
+`InputReportingReset`, when the capability
+`HostCapabilities::command_end_mode_reset` is `Enabled`. The operation has
+two halves that always run together, because the state lives in two owners:
+the handler (modifyOtherKeys, `?7727`, `?2048`, both kitty stacks) and
+`TerminalState`'s `TerminalModes` (mouse tracking and encoding, `?1004`).
+An untagged `D`, a `D` with an unknown `fid` and a `D` with no open block
+(the first prompt) reset nothing. The hook runs at every tmux passthrough
+depth, as the rest of `sync_mode_flags` does, and writes nothing back to
+the application. Trust: the `fid` filters foreign emitters but does not
+authenticate, and a forged `D` can only move modes toward their defaults,
+which any program can already do with `?1000l`.
+
+**A "Reset Terminal" action.** `KeyAction::ResetTerminal` (default
+`Ctrl+Shift+Delete`, also in the Edit menu) sends `InputEvent::ResetTerminal`;
+the PTY consumer feeds `CAN CAN ESC < ESC c` through `handle_incoming_data`,
+so it is exactly RIS, with no second reset path. The prefix leaves whatever
+state the dead program left the parser in without acting on it: CAN cancels
+an open OSC, DCS or APC with nothing dispatched (a bare ESC would dispatch a
+truncated OSC 52 or DECRQSS), the second CAN finishes a VT52 `ESC Y` cursor
+address, and `ESC <` leaves VT52 mode, where `ESC c` is not a reset. It is ignored for a pane whose child
+has ended, because RIS would erase the notice saying how the child ended and
+that pane's modes are already treated as off.
+
+**Why this set.** The set is mouse tracking and encoding, focus reporting
+`?1004`, both kitty keyboard stacks, modifyOtherKeys, in-band resize
+`?2048` and the application escape key `?7727`: the modes whose stale state
+produces unsolicited input or changes how every key is encoded. Bracketed
+paste, DECCKM, keypad mode, DECBKM and alternate scroll are left alone: a
+shell sets bracketed paste and DECCKM itself and its line editor expects
+them on (zsh emits `smkx` after its prompt hook), and none of the five
+produces unsolicited input. The same named set drives the held-pane gate in
+the GUI (a pane whose child has ended encodes with no kitty flags,
+modifyOtherKeys 0, `?7727` off and no mouse tracking), so what the reset
+turns off and what a held pane ignores cannot drift apart.
+
+**Peer survey (2026-12-13).** WezTerm, Ghostty and kitty reset no modes on
+any shell marker, and their bundled shell integrations emit no reset at the
+prompt. Ghostty and kitty closed the same bug as expected behaviour and
+point to a reset keybind (kitty's default is `ctrl+shift+delete`); kitty's
+`ssh` kitten saves and restores modes around `ssh`. None of them resets
+bracketed paste, DECBKM or alternate scroll short of a full reset. The
+reset on `D` therefore goes beyond the peers, which is why it is a user option,
+`[shell_integration] reset_input_modes_on_command_end` (default on; off
+keeps every mode until the program that set it clears it). It is separate
+from `set_term_program` and applies to running panes immediately.
+
+**Not taken.** The maintainer chose these two over a prompt-hook reset
+emitted by the shell scripts and over tracking the PTY's foreground process
+group (the reset keys on the block closure the emulator already tracks, so neither
+adds a new signal). Saving and restoring modes around `ssh` belongs to the
+SSH integration task (Task 86).
+
 ### Why freminal owns the on-disk script files
 
 The scripts live on disk at runtime (see "File layout" below). They are

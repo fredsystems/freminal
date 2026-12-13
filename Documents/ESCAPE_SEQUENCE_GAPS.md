@@ -1,6 +1,11 @@
 # Escape Sequence Gaps
 
-Last updated: 2026-12-12 — Task 168.9 (extended reverse-wraparound `?1045`). Behaviour change only:
+Last updated: 2026-12-13 — Task 170 (stale input-reporting modes). Behaviour change only: a
+trusted OSC 133 `D` that closes an open command block resets the input-reporting modes (mouse,
+focus reporting, both kitty keyboard stacks, modifyOtherKeys, `?2048`, `?7727`) unless
+`[shell_integration] reset_input_modes_on_command_end` is off. No gap changed.
+
+Also 2026-12-12 — Task 168.9 (extended reverse-wraparound `?1045`). Behaviour change only:
 the mode wraps within the screen and scroll region as xterm does and no longer enters scrollback.
 No gap changed.
 

@@ -404,6 +404,18 @@ limit = 10000
 # Default: true.
 # sudo_preserve_terminfo = true
 
+# When true, a shell-integration command-end marker (OSC 133 D carrying
+# freminal's own `freminal=1;fid=` tag) that closes an open command block turns
+# off the input-reporting modes a crashed or killed program can leave on, so
+# they do not print garbage at the prompt: mouse tracking and encoding, focus
+# reporting (?1004), the kitty keyboard flags on both screens, modifyOtherKeys,
+# in-band resize (?2048) and the application escape key (?7727).  Bracketed
+# paste, DECCKM, keypad mode, DECBKM and alternate scroll are left alone.
+# Set to false to keep every mode until the program that set it clears it.
+# Does not depend on set_term_program; applies to running panes immediately.
+# Default: true.
+# reset_input_modes_on_command_end = true
+
 ## ##############################################################################
 # COMMAND BLOCKS (OSC 133 visualization)
 ## ##############################################################################
@@ -761,6 +773,13 @@ limit = 10000
 #     scroll_line_up   = "Shift+Up"
 #     scroll_line_down = "Shift+Down"
 #     clear_scrollback = "Ctrl+Shift+Backspace"  (erase scrollback; leaves visible display)
+#
+#   Terminal reset:
+#     reset_terminal   = "Ctrl+Shift+Delete"  (reset the focused pane to power-on
+#                                              defaults, as if the program sent ESC c;
+#                                              recovers a pane left printing mouse,
+#                                              focus or key reports after a program
+#                                              died. Also in the Edit menu)
 #
 #   Command-block folding (OSC 133):
 #     fold_previous_command = ""              (unbound — no default to avoid conflicting with open_search)

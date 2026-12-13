@@ -89,10 +89,13 @@ mod edit_ops;
 mod graphics_iterm2;
 mod graphics_kitty;
 mod graphics_sixel;
+mod input_reporting_reset;
+pub use input_reporting_reset::InputReportingReset;
 mod kitty_keyboard_stack;
 mod kitty_placement_size;
 mod notify_99;
 mod osc;
+pub(crate) use osc::CommandBlockClosure;
 mod osc_colors;
 mod osc_pointer;
 mod placement_evictions;
@@ -249,6 +252,11 @@ pub struct TerminalHandler {
     /// arrives.  The GUI consumes these and routes them to the corresponding
     /// pane's `recent_commands` and to the notification system.
     pending_command_events: Vec<CommandBlock>,
+    /// Whether the most recent OSC 133 `D` closed an open command block.
+    ///
+    /// Written by every `D`, read by `TerminalState` right after the handler
+    /// applied that same `D`.
+    last_command_block_closure: CommandBlockClosure,
     /// Last graphic character written (for REP — CSI b).
     ///
     /// Stored with its width so REP repeats the cell as it was drawn.
@@ -467,6 +475,7 @@ impl TerminalHandler {
             pending_resize: None,
             window_commands: Vec::new(),
             pending_command_events: Vec::new(),
+            last_command_block_closure: CommandBlockClosure::NotClosed,
             last_graphic_char: None,
             ascii_cell_scratch: Vec::new(),
             current_working_directory: None,
