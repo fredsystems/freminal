@@ -5515,6 +5515,8 @@ workflows, so one pass covers every file.
   (image and link), so it reflects the gate that protects `main`. No `push` trigger is
   added.
 - **Verification:** the badge URL returns "passing"; markdown lint.
+- **Done (2026-12-12).** The image has `?event=merge_group` and the link goes to the run
+  list filtered by `event:merge_group`; the image URL returned "passing".
 
 ### 169.2 — Review
 
