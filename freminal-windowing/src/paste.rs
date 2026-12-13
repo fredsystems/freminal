@@ -342,6 +342,11 @@ enum Delivery {
 /// `Event::Paste` to whichever widget has focus when the event is handled.
 /// The guard keeps the text from landing in a different field than the one the
 /// paste was started for.
+///
+/// The guard compares against egui's state as of its last pass, so a focus
+/// change during the pass that handles the injected paste is not seen. It
+/// narrows the window to one frame rather than closing it, which egui 0.38
+/// offers no way to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PasteGuard {
     /// Not bound: delivered whatever has focus when the read completes. The

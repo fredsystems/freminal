@@ -1223,13 +1223,22 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                         // bound to the field under the pointer: that is the
                         // one egui's text edit inserts into. The press itself
                         // has already reached egui.
-                        if let MiddleClickRead::Start { field } = middle_click_read(
-                            state.egui.focused_widget(),
-                            state.egui.text_edit_under_pointer(),
-                            self.clipboard.selection_support(),
-                            button,
-                            btn_state,
-                        ) && let Some(pos) = state.pointer_history.current()
+                        //
+                        // The egui lookups copy state (the pointer set, a
+                        // text edit's undo history), so they are made only
+                        // for a middle press, the one event that can start a
+                        // read; `middle_click_read` skips every other event
+                        // whatever they answer.
+                        if button == winit::event::MouseButton::Middle
+                            && btn_state == winit::event::ElementState::Pressed
+                            && let MiddleClickRead::Start { field } = middle_click_read(
+                                state.egui.focused_widget(),
+                                state.egui.text_edit_under_pointer(),
+                                self.clipboard.selection_support(),
+                                button,
+                                btn_state,
+                            )
+                            && let Some(pos) = state.pointer_history.current()
                         {
                             middle_click_paste_at = Some((pos, field));
                         }
