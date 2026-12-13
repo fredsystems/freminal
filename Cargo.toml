@@ -112,6 +112,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serial2 = "0.2.40"
 shared_library = "0.1.9"
 shell-words = "1.1.1"
+signal-hook = "0.4.6"
 # Exact version winit 0.30 resolves (see the Wayland comment further down).
 smithay-client-toolkit = { version = "=0.19.2", default-features = false }
 smol = "2.0.2"
