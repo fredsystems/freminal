@@ -436,6 +436,15 @@ pub(super) struct PerWindowState {
     /// stable decision boundaries for the entire drag.
     pub(super) last_tab_rects: Vec<(usize, egui::Rect)>,
 
+    /// Index of the first tab the tab strip showed on the last frame that was
+    /// not mid-drag.
+    ///
+    /// When the tabs overflow, the strip shows a run of them. The layout takes
+    /// this as the run's previous start and keeps it while the run still
+    /// holds the active tab, so choosing another shown tab does not move the
+    /// strip under the pointer. Frozen during a drag, like `last_tab_rects`.
+    pub(super) tab_strip_start: usize,
+
     /// `KeyAction`s triggered from menu items (Edit, Help, etc.) that must
     /// run against the active pane's `ViewState` + PTY `input_tx`.
     ///

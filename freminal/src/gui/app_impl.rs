@@ -5535,6 +5535,7 @@ impl FreminalGui {
             rename_buffer: String::new(),
             dragging_tab: None,
             last_tab_rects: Vec::new(),
+            tab_strip_start: 0,
             pending_menu_actions: Vec::new(),
             paste_dialog: super::paste_guard::PasteDialog::default(),
             clipboard_reads: super::clipboard_reads::ClipboardReads::default(),

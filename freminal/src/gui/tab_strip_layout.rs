@@ -83,10 +83,17 @@ impl TabStripLayout {
 /// Every shown tab gets an equal share of `available`, held between `min` and
 /// `max`. When even the minimum width does not fit all the tabs, as many as fit
 /// at the minimum are shown and the rest are overflowed. The run of shown tabs
-/// always contains `active`, so the tab being used is never hidden: it is the
-/// last shown tab when it lies past the first run, and otherwise the run starts
-/// at the first tab. Only one tab is ever shown when `available` is narrower
-/// than `min`, because the active tab must stay reachable.
+/// always contains `active`, so the tab being used is never hidden. Only one
+/// tab is ever shown when `available` is narrower than `min`, because the
+/// active tab must stay reachable.
+///
+/// The run is sticky. `start_hint` is where the run began last time. While the
+/// run from there still holds `active` it stays where it is, so choosing
+/// another shown tab never moves the strip under the pointer. Otherwise the
+/// run moves by the least that brings `active` in: it starts at `active` when
+/// `active` lies before it, and ends at `active` when `active` lies past it.
+/// The run is then slid back inside the tabs, which also follows tabs being
+/// closed. A hint of 0 starts at the first tab.
 ///
 /// A non-finite or negative `available` counts as zero, and an `active` past
 /// the last tab counts as the last tab.
@@ -94,6 +101,7 @@ pub(super) fn layout_tab_strip(
     available: f32,
     tab_count: usize,
     active: usize,
+    start_hint: usize,
     min: f32,
     max: f32,
 ) -> TabStripLayout {
@@ -126,16 +134,19 @@ pub(super) fn layout_tab_strip(
 
     // Past this point `count * min > available >= 0`, so `min` is positive. At
     // least one tab is shown even when `available` is narrower than `min`.
+    //
+    // The division can round up to `tab_count` when `available` is a hair
+    // short of `tab_count * min`, so the count is held below `tab_count`:
+    // everything fitting would contradict the overflow this branch is for.
+    // (With a single tab the one shown tab is the whole strip.)
     let fits = (available / min)
         .floor()
         .approx_as::<usize>()
         .unwrap_or(1)
-        .clamp(1, tab_count);
-    let visible = if active < fits {
-        0..fits
-    } else {
-        (active + 1 - fits)..(active + 1)
-    };
+        .min(tab_count - 1)
+        .max(1);
+    let start = sticky_run_start(start_hint, fits, active, tab_count);
+    let visible = start..(start + fits);
     let shown_f = fits.approx_as::<f32>().unwrap_or(f32::MAX);
 
     TabStripLayout {
@@ -143,6 +154,21 @@ pub(super) fn layout_tab_strip(
         visible,
         tab_count,
     }
+}
+
+/// Where a run of `fits` tabs starts: at `hint` while the run holds `active`,
+/// else moved by the least that brings `active` in, and always inside
+/// `0..tab_count`. `fits` is at least 1 and at most `tab_count`, and `active`
+/// is below `tab_count`.
+fn sticky_run_start(hint: usize, fits: usize, active: usize, tab_count: usize) -> usize {
+    let start = if active < hint {
+        active
+    } else if active >= hint.saturating_add(fits) {
+        active + 1 - fits
+    } else {
+        hint
+    };
+    start.min(tab_count - fits)
 }
 
 #[cfg(test)]
@@ -157,7 +183,7 @@ mod tests {
     const MAX: f32 = 300.0;
 
     fn layout(available: f32, tab_count: usize, active: usize) -> TabStripLayout {
-        layout_tab_strip(available, tab_count, active, MIN, MAX)
+        layout_tab_strip(available, tab_count, active, 0, MIN, MAX)
     }
 
     #[test]
@@ -307,9 +333,106 @@ mod tests {
         assert_eq!(l.visible(), 7..10);
     }
 
+    fn sticky(available: f32, tab_count: usize, active: usize, hint: usize) -> TabStripLayout {
+        layout_tab_strip(available, tab_count, active, hint, MIN, MAX)
+    }
+
+    #[test]
+    fn a_run_that_still_holds_the_active_tab_stays_where_it_was() {
+        // Three tabs fit. The run 4..7 holds every active tab from 4 to 6, so
+        // none of them moves it.
+        for active in 4..7 {
+            assert_eq!(sticky(350.0, 10, active, 4).visible(), 4..7, "{active}");
+        }
+    }
+
+    #[test]
+    fn a_fresh_hint_of_zero_matches_the_first_run_or_the_run_ending_at_active() {
+        assert_eq!(sticky(350.0, 10, 1, 0).visible(), 0..3);
+        assert_eq!(sticky(350.0, 10, 5, 0).visible(), 3..6);
+        assert_eq!(sticky(350.0, 10, 9, 0).visible(), 7..10);
+    }
+
+    #[test]
+    fn the_run_scrolls_by_the_least_to_the_left() {
+        // Run 4..7; the active tab is before it, so the run starts there.
+        assert_eq!(sticky(350.0, 10, 3, 4).visible(), 3..6);
+        assert_eq!(sticky(350.0, 10, 0, 4).visible(), 0..3);
+    }
+
+    #[test]
+    fn the_run_scrolls_by_the_least_to_the_right() {
+        // Run 4..7; the active tab is past it, so the run ends there.
+        assert_eq!(sticky(350.0, 10, 7, 4).visible(), 5..8);
+        assert_eq!(sticky(350.0, 10, 9, 4).visible(), 7..10);
+    }
+
+    #[test]
+    fn a_run_past_the_end_after_tabs_are_closed_slides_back() {
+        // The hint was 7 with ten tabs; now there are five, and tab 4 is active.
+        assert_eq!(sticky(350.0, 5, 4, 7).visible(), 2..5);
+        // The active tab is still inside the old run's start, but the run
+        // cannot run past the last tab.
+        assert_eq!(sticky(350.0, 6, 5, 5).visible(), 3..6);
+        // A hint far past every tab is harmless.
+        assert_eq!(sticky(350.0, 5, 1, usize::MAX).visible(), 1..4);
+    }
+
+    #[test]
+    fn a_sticky_run_always_holds_the_active_tab_and_stays_inside_the_tabs() {
+        for tab_count in 1..=10 {
+            for available in [0.0, 150.0, 350.0, 799.0] {
+                for active in 0..tab_count {
+                    for hint in 0..=tab_count + 1 {
+                        let run = sticky(available, tab_count, active, hint).visible();
+                        let case = format!("{tab_count} tabs, {available}, {active}, hint {hint}");
+                        assert!(run.contains(&active), "holds the active tab: {case}");
+                        assert!(run.end <= tab_count, "inside the tabs: {case}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// `available` values a hair under `count * min`, where `available / min`
+    /// rounds up to `count`.
+    fn hairline_widths(count: usize, min: f32) -> Vec<f32> {
+        let count_f = f32::from(u16::try_from(count).expect("a small count"));
+        let full = count_f * min;
+        let mut widths = Vec::new();
+        let mut bits = full.to_bits();
+        for _ in 0..64 {
+            bits -= 1;
+            let available = f32::from_bits(bits);
+            if available < full && (available / min).floor() >= count_f {
+                widths.push(available);
+            }
+        }
+        widths
+    }
+
+    #[test]
+    fn a_width_a_hair_under_count_times_min_still_overflows() {
+        let mut found = 0;
+        for count in 2..=12 {
+            for min in [MIN, 125.0, 0.1, 33.3] {
+                for available in hairline_widths(count, min) {
+                    found += 1;
+                    let l = layout_tab_strip(available, count, 0, 0, min, MAX);
+                    assert!(
+                        l.has_overflow() && l.visible().len() == count - 1,
+                        "{count} tabs of at least {min} in {available}: shown {:?}",
+                        l.visible()
+                    );
+                }
+            }
+        }
+        assert!(found > 0, "the division did round up for some width");
+    }
+
     #[test]
     fn max_below_min_is_raised_to_min() {
-        let l = layout_tab_strip(1000.0, 2, 0, 100.0, 50.0);
+        let l = layout_tab_strip(1000.0, 2, 0, 0, 100.0, 50.0);
         assert!((l.tab_width() - 100.0).abs() < f32::EPSILON);
     }
 

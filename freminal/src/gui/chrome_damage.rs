@@ -650,13 +650,14 @@ pub enum OpenPopup {
     /// A menu-bar dropdown is expanded.
     MenuDropdown,
     /// A popup opened from the tab bar is expanded: the right-click menu of a
-    /// tab, or any other menu the bar opens.
+    /// tab, or the overflow menu.
     ///
-    /// A chrome overlay like [`Self::MenuDropdown`]: it hangs below the bar
-    /// over the terminal band with no recorded extent, so it reuses the
-    /// existing paths. While it is open `any_overlay_open` forces a `Full`
-    /// present, and a change in this set (opening, closing) registers as
-    /// `popup_presence_changed`, which presents the frame that erases it.
+    /// A chrome overlay like [`Self::MenuDropdown`]: it hangs below a top bar,
+    /// or above a bottom one, over the terminal band with no recorded extent,
+    /// so it reuses the existing paths. While it is open `any_overlay_open`
+    /// forces a `Full` present, and a change in this set (opening, closing)
+    /// registers as `popup_presence_changed`, which presents the frame that
+    /// erases it.
     TabBarMenu,
     /// The inline tab rename editor replaces a tab label.
     TabRenameEditor,

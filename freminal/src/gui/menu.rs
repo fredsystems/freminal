@@ -14,7 +14,7 @@ use super::chrome_damage::{
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::tab_strip_layout::{TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStripLayout, layout_tab_strip};
-use super::tabs::{Tab, TabManager};
+use super::tabs::{Tab, TabId, TabManager};
 use super::terminal::cursor_appearance::EchoState;
 use super::window::PerWindowState;
 use super::{TabBarAction, TabBarOutput};
@@ -29,6 +29,70 @@ struct TabStripPlan {
     /// icons, the label and the close button together. The gap between tabs
     /// is not part of it.
     tab_width: f32,
+}
+
+/// Whether the drag of a tab ended this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabDragEnd {
+    /// The pointer was released over the tab: the caller resolves the drop.
+    Ended,
+    /// No drag ended on the tab this frame.
+    Continuing,
+}
+
+/// What the user did to one tab this frame.
+struct TabInteraction {
+    /// The action the tab asks for, if any.
+    action: TabBarAction,
+    /// Whether the tab's right-click menu is open.
+    popup: TabBarPopup,
+    /// Whether a drag of the tab ended.
+    drag: TabDragEnd,
+}
+
+impl TabInteraction {
+    /// Nothing happened to the tab.
+    const fn idle() -> Self {
+        Self {
+            action: TabBarAction::None,
+            popup: TabBarPopup::Closed,
+            drag: TabDragEnd::Continuing,
+        }
+    }
+}
+
+/// Which tab is drawn and in what state, besides the tab itself.
+#[derive(Clone, Copy)]
+struct TabFacts {
+    /// The tab's index in the whole tab list.
+    index: usize,
+    /// How many tabs the window has.
+    count: usize,
+    /// Whether it is the active tab.
+    activity: TabActivity,
+    /// Whether its foreground process has switched terminal echo off.
+    echo: EchoState,
+}
+
+/// The tab bar's editing and dragging state, which a tab reads and writes.
+struct TabEditState<'a> {
+    /// The tab being renamed, if any.
+    renaming: Option<TabId>,
+    /// The text of the rename editor.
+    rename_buffer: &'a mut String,
+    /// The tab being dragged, if any.
+    dragging_tab: &'a mut Option<usize>,
+}
+
+/// What a tab's title and width are drawn from; the same for every tab of the
+/// frame.
+struct TabLabelStyle<'a> {
+    /// How the custom name and the shell title combine.
+    policy: TabTitlePolicy,
+    /// The text between the two names when they combine.
+    separator: &'a str,
+    /// The outer width of the tab, in points.
+    width: f32,
 }
 
 /// The zoom entries of the "Window" menu, in menu order. Each one is the
@@ -618,15 +682,16 @@ impl super::FreminalGui {
 
     /// Render the tab bar between the menu bar and the terminal area.
     ///
-    /// Shows one button per visible tab (active tab visually distinguished
-    /// with a colored underline), a close button (x) on each tab when
-    /// more than one tab is open, and a "+" button at the end to create
-    /// new tabs. Tabs are separated by thin vertical dividers.
+    /// Shows one button per visible tab (the active tab filled with the
+    /// accent colour), a close button (x) on each tab when more than one tab
+    /// is open, and a "+" button at the end to create new tabs. Tabs are
+    /// separated by thin vertical dividers.
     ///
     /// Every shown tab is exactly [`Self::tab_strip_plan`]'s width, so a long
     /// title is cut with an ellipsis inside its tab instead of pushing the
     /// tabs after it, and the "+" button, out of the bar. Tabs that do not fit
-    /// even at the minimum width are not drawn.
+    /// even at the minimum width are not drawn in the strip; they are listed,
+    /// with every other tab, in the overflow menu that follows the strip.
     ///
     /// When `win.renaming_tab` matches a tab, that tab's label is replaced
     /// with a `TextEdit` bound to `win.rename_buffer`.  Enter commits,
@@ -634,20 +699,20 @@ impl super::FreminalGui {
     /// file-manager rename UX).
     ///
     /// Returns what the user did (if anything), and whether a popup the bar
-    /// opened (a tab's right-click menu) is expanded this frame.
+    /// opened (a tab's right-click menu or the overflow menu) is expanded this
+    /// frame.
     pub(super) fn show_tab_bar(&self, win: &mut PerWindowState, ui: &mut egui::Ui) -> TabBarOutput {
-        // Escape cancels an in-progress drag without dispatching a reorder.
-        // Checked before rendering so the dim/preview disappears on the same
-        // frame the user presses Escape.
-        if win.dragging_tab.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            win.dragging_tab = None;
-        }
-
         // Which tabs are drawn, and how wide. When tabs overflow, the room of
         // the overflow button is taken out of the strip.
         let count = win.tabs.tab_count();
-        let plan = Self::tab_strip_plan_with_overflow(ui, count, win.tabs.active_index());
+        let plan = Self::tab_strip_plan_with_overflow(
+            ui,
+            count,
+            win.tabs.active_index(),
+            win.tab_strip_start,
+        );
         let visible = plan.layout.visible();
+        Self::cancel_stale_drag(ui, win, &visible);
 
         // Compute the render order for this frame. When a tab is being
         // dragged, the source tab "floats" to the slot nearest the current
@@ -675,101 +740,161 @@ impl super::FreminalGui {
         let source_render_pos =
             drag_source.and_then(|from| preview_order.iter().position(|&i| i == from));
 
-        ui.horizontal(|ui| {
-            let active = win.tabs.active_index();
-            let renaming = win.renaming_tab;
-            let mut action = TabBarAction::None;
-            let mut popup = TabBarPopup::Closed;
-            let mut current_rects: Vec<(usize, egui::Rect)> = Vec::with_capacity(visible.len());
-            let mut drag_ended_this_frame = false;
-
-            // Render the visible tabs in the preview order. The source tab
-            // (while being dragged) renders at its preview slot, dimmed; all
-            // other tabs appear at their shifted positions so the user sees
-            // where the drop will land. Tabs outside the visible run keep
-            // their places and are not drawn.
-            for (run_pos, &orig_idx) in preview_order[visible.clone()].iter().enumerate() {
-                if run_pos > 0 {
-                    Self::tab_separator(ui);
-                }
-
-                let Some(tab) = win.tabs.iter().nth(orig_idx) else {
-                    continue;
+        let output = ui
+            .horizontal(|ui| {
+                let row_id = ui.scope_id();
+                let active = win.tabs.active_index();
+                let renaming = win.renaming_tab;
+                let mut action = TabBarAction::None;
+                let mut popup = TabBarPopup::Closed;
+                let mut current_rects: Vec<(usize, egui::Rect)> = Vec::with_capacity(visible.len());
+                let mut drag_end = TabDragEnd::Continuing;
+                let style = TabLabelStyle {
+                    policy: self.config.tab_title.policy,
+                    separator: &self.config.tab_title.separator,
+                    width: plan.tab_width,
                 };
 
-                let is_echo_off = TabBarSample::lock_of(
-                    tab,
-                    PasswordIndicator::from_config(self.config.security.password_indicator),
-                ) == EchoState::EchoOff;
+                // Render the visible tabs in the preview order. The source tab
+                // (while being dragged) renders at its preview slot, dimmed; all
+                // other tabs appear at their shifted positions so the user sees
+                // where the drop will land. Tabs outside the visible run keep
+                // their places and are not drawn.
+                let shown = preview_order.get(visible.clone()).unwrap_or_default();
+                for (run_pos, &orig_idx) in shown.iter().enumerate() {
+                    if run_pos > 0 {
+                        Self::tab_separator(ui);
+                    }
 
-                let is_renaming = renaming == Some(tab.id);
-                let is_being_dragged = win.dragging_tab == Some(orig_idx);
+                    let Some(tab) = win.tabs.iter().nth(orig_idx) else {
+                        continue;
+                    };
 
-                let (tab_action, tab_popup, tab_rect) = Self::show_single_tab(
-                    ui,
-                    tab,
-                    orig_idx,
-                    orig_idx == active,
-                    count,
-                    is_echo_off,
-                    is_renaming,
-                    is_being_dragged,
-                    &mut win.rename_buffer,
-                    &mut win.dragging_tab,
-                    &mut drag_ended_this_frame,
-                    self.config.tab_title.policy,
-                    &self.config.tab_title.separator,
-                    plan.tab_width,
-                );
-                current_rects.push((orig_idx, tab_rect));
-                popup = popup.either(tab_popup);
-                if !matches!(tab_action, TabBarAction::None) {
-                    action = tab_action;
+                    let facts = self.tab_facts(tab, orig_idx, active, count);
+                    let mut edit = TabEditState {
+                        renaming,
+                        rename_buffer: &mut win.rename_buffer,
+                        dragging_tab: &mut win.dragging_tab,
+                    };
+
+                    // Each tab draws under an id of its own, so that its
+                    // widgets (and a menu open on it) keep their identity
+                    // whatever is drawn before it: the probes that size the
+                    // buttons, the tabs the strip leaves out, an overflow
+                    // button that appears.
+                    let tab_scope = egui::UiBuilder::new().scope_id(row_id.with(("tab", tab.id)));
+                    let (interaction, tab_rect) = ui
+                        .scope_builder(tab_scope, |ui| {
+                            Self::show_single_tab(ui, tab, facts, &mut edit, &style)
+                        })
+                        .inner;
+                    current_rects.push((orig_idx, tab_rect));
+                    popup = popup.either(interaction.popup);
+                    if interaction.drag == TabDragEnd::Ended {
+                        drag_end = TabDragEnd::Ended;
+                    }
+                    if !matches!(interaction.action, TabBarAction::None) {
+                        action = interaction.action;
+                    }
                 }
-            }
 
-            // The overflow button (when tabs overflow) and the "+" button.
-            let (end_action, end_popup) = self.show_strip_end(ui, &win.tabs, &plan.layout);
-            popup = popup.either(end_popup);
-            if !matches!(end_action, TabBarAction::None) {
-                action = end_action;
-            }
+                // The overflow button (when tabs overflow) and the "+" button,
+                // under an id of their own for the same reason.
+                let end_scope = egui::UiBuilder::new().scope_id(row_id.with("tab_strip_end"));
+                let (end_action, end_popup) = ui
+                    .scope_builder(end_scope, |ui| {
+                        self.show_strip_end(ui, &win.tabs, &plan.layout)
+                    })
+                    .inner;
+                popup = popup.either(end_popup);
+                if !matches!(end_action, TabBarAction::None) {
+                    action = end_action;
+                }
 
-            // On drag release: dispatch Reorder if the preview position
-            // differs from the source tab's original position. The source
-            // `from` was captured at top-of-frame (before `show_single_tab`
-            // cleared `dragging_tab`); `to` is the preview position we
-            // rendered the source at this frame. Both are indices into the
-            // whole tab list, not into the visible run.
-            if drag_ended_this_frame
-                && let Some(from) = drag_source
-                && let Some(to) = source_render_pos
-                && from != to
-            {
-                action = TabBarAction::Reorder { from, to };
-            }
+                // On drag release: dispatch Reorder if the preview position
+                // differs from the source tab's original position. The source
+                // `from` was captured at top-of-frame (before `show_single_tab`
+                // cleared `dragging_tab`); `to` is the preview position we
+                // rendered the source at this frame. Both are indices into the
+                // whole tab list, not into the visible run.
+                if drag_end == TabDragEnd::Ended
+                    && let Some(from) = drag_source
+                    && let Some(to) = source_render_pos
+                    && from != to
+                {
+                    action = TabBarAction::Reorder { from, to };
+                }
 
-            // Stash rects for next frame's preview computation — but ONLY
-            // when this frame rendered in natural order (no drag was active
-            // at the start of the frame). During a drag, `last_tab_rects`
-            // must stay frozen at the natural pre-drag layout so
-            // slot-decision boundaries don't move under the pointer.
-            // Refreshing mid-drag causes oscillation with differently-sized
-            // tabs: the ghost shifts a rect under the pointer, which flips
-            // the decision, which shifts the rect back.
-            //
-            // We key off `drag_source` (captured at top-of-frame) rather
-            // than `win.dragging_tab` (which may have been set mid-render
-            // by `show_single_tab` on the drag-start frame). This ensures
-            // the drag-start frame's natural-order rects are captured for
-            // the drag to use.
-            if drag_source.is_none() {
-                win.last_tab_rects = current_rects;
-            }
+                // Stash rects for next frame's preview computation — but ONLY
+                // when this frame rendered in natural order (no drag was active
+                // at the start of the frame). During a drag, `last_tab_rects`
+                // must stay frozen at the natural pre-drag layout so
+                // slot-decision boundaries don't move under the pointer.
+                // Refreshing mid-drag causes oscillation with differently-sized
+                // tabs: the ghost shifts a rect under the pointer, which flips
+                // the decision, which shifts the rect back.
+                //
+                // We key off `drag_source` (captured at top-of-frame) rather
+                // than `win.dragging_tab` (which may have been set mid-render
+                // by `show_single_tab` on the drag-start frame). This ensures
+                // the drag-start frame's natural-order rects are captured for
+                // the drag to use.
+                if drag_source.is_none() {
+                    win.last_tab_rects = current_rects;
+                }
 
-            TabBarOutput { action, popup }
-        })
-        .inner
+                TabBarOutput { action, popup }
+            })
+            .inner;
+
+        // Remember where the run of shown tabs began, so that the next frame
+        // keeps it there while it still holds the active tab. Frozen during a
+        // drag, like the rects the drag decides slots from: the run the drag
+        // began with is the run the drop is resolved against.
+        if drag_source.is_none() {
+            win.tab_strip_start = visible.start;
+        }
+        output
+    }
+
+    /// The state tab `index` of `count` is drawn in, `active` being the
+    /// window's active tab.
+    fn tab_facts(&self, tab: &Tab, index: usize, active: usize, count: usize) -> TabFacts {
+        let activity = if index == active {
+            TabActivity::Active
+        } else {
+            TabActivity::Background
+        };
+        let indicator = PasswordIndicator::from_config(self.config.security.password_indicator);
+        TabFacts {
+            index,
+            count,
+            activity,
+            echo: TabBarSample::lock_of(tab, indicator),
+        }
+    }
+
+    /// End a drag that cannot continue: Escape was pressed, the dragged tab is
+    /// not among the shown tabs (the strip changed under the drag), or the
+    /// primary button is no longer held. A drag whose release was missed (the
+    /// button was let go outside the window) would otherwise leave a tab
+    /// floating after the pointer.
+    ///
+    /// The frame in which the button is released still counts as held: that
+    /// frame resolves the drop.
+    fn cancel_stale_drag(
+        ui: &egui::Ui,
+        win: &mut PerWindowState,
+        visible: &std::ops::Range<usize>,
+    ) {
+        let Some(dragged) = win.dragging_tab else {
+            return;
+        };
+        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let held = ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released());
+        if escaped || !held || !visible.contains(&dragged) {
+            win.dragging_tab = None;
+        }
     }
 
     /// The gap between one shown tab and the next, and between the last tab
@@ -830,13 +955,14 @@ impl super::FreminalGui {
         ui: &mut egui::Ui,
         count: usize,
         active: usize,
+        start_hint: usize,
     ) -> TabStripPlan {
-        let plan = Self::tab_strip_plan(ui, count, active, 0.0);
+        let plan = Self::tab_strip_plan(ui, count, active, start_hint, 0.0);
         if !plan.layout.has_overflow() {
             return plan;
         }
         let reserve = Self::overflow_button_width(ui) + Self::tab_strip_gap(ui);
-        Self::tab_strip_plan(ui, count, active, reserve)
+        Self::tab_strip_plan(ui, count, active, start_hint, reserve)
     }
 
     /// Draw what follows the last shown tab: a divider, the overflow button
@@ -905,16 +1031,40 @@ impl super::FreminalGui {
     /// entry is drawn selected, and a background tab with an unacknowledged
     /// bell has the bell icon in front of its name. Choosing the entry of a
     /// background tab returns `SwitchTo` it and closes the menu; choosing the
-    /// active tab's only closes the menu.
+    /// active tab's only closes the menu. The entries scroll when they do not
+    /// all fit between the menu and the bottom of the screen.
     fn show_overflow_entries(
         ui: &mut egui::Ui,
         tabs: &TabManager,
         policy: TabTitlePolicy,
         separator: &str,
     ) -> TabBarAction {
-        let mut action = TabBarAction::None;
         let active = tabs.active_index();
         ui.set_width(TAB_MAX_WIDTH);
+        // The entries scroll when they do not all fit between the menu's top
+        // and the bottom of the screen, so every tab stays reachable with
+        // many tabs on a short window.
+        let room_below = ui.ctx().content_rect().bottom()
+            - ui.next_widget_position().y
+            - ui.spacing().menu_margin.sum().y;
+        let max_height = room_below.max(ui.spacing().interact_size.y);
+        egui::ScrollArea::vertical()
+            .max_height(max_height)
+            .show(ui, |ui| {
+                Self::show_overflow_entry_list(ui, tabs, active, policy, separator)
+            })
+            .inner
+    }
+
+    /// The entries themselves, for [`Self::show_overflow_entries`].
+    fn show_overflow_entry_list(
+        ui: &mut egui::Ui,
+        tabs: &TabManager,
+        active: usize,
+        policy: TabTitlePolicy,
+        separator: &str,
+    ) -> TabBarAction {
+        let mut action = TabBarAction::None;
         for (index, tab) in tabs.iter().enumerate() {
             let activity = if index == active {
                 TabActivity::Active
@@ -958,6 +1108,7 @@ impl super::FreminalGui {
         ui: &mut egui::Ui,
         count: usize,
         active: usize,
+        start_hint: usize,
         reserve: f32,
     ) -> TabStripPlan {
         let gap = Self::tab_strip_gap(ui);
@@ -966,6 +1117,7 @@ impl super::FreminalGui {
             strip,
             count,
             active,
+            start_hint,
             TAB_MIN_WIDTH + gap,
             TAB_MAX_WIDTH + gap,
         );
@@ -1021,7 +1173,11 @@ impl super::FreminalGui {
         let mut run: Vec<usize> = visible.clone().filter(|&i| i != from).collect();
         let insert_at = target_slot.min(run.len());
         run.insert(insert_at, from);
-        order[visible.clone()].copy_from_slice(&run);
+        if let Some(slots) = order.get_mut(visible.clone())
+            && slots.len() == run.len()
+        {
+            slots.copy_from_slice(&run);
+        }
         order
     }
 
@@ -1153,11 +1309,10 @@ impl super::FreminalGui {
     /// grab handle and shows the chrome's pointing hand.
     ///
     /// `*dragging_tab` is set when a drag starts; when it stops
-    /// `*drag_ended_this_frame` is set and `*dragging_tab` cleared, and the
-    /// caller (`show_tab_bar`) resolves the drop.
+    /// the interaction reports [`TabDragEnd::Ended`] and `*dragging_tab` is
+    /// cleared, and the caller (`show_tab_bar`) resolves the drop.
     ///
-    /// Returns the action the user took (if any), whether the tab's
-    /// right-click menu is open, and the button's response, for the caller's
+    /// Returns what the user did, and the button's response, for the caller's
     /// tooltip and hover state.
     fn show_tab_label(
         ui: &mut egui::Ui,
@@ -1166,9 +1321,8 @@ impl super::FreminalGui {
         activity: TabActivity,
         label: egui::RichText,
         dragging_tab: &mut Option<usize>,
-        drag_ended_this_frame: &mut bool,
-    ) -> (TabBarAction, TabBarPopup, egui::Response) {
-        let mut action = TabBarAction::None;
+    ) -> (TabInteraction, egui::Response) {
+        let mut interaction = TabInteraction::idle();
 
         // Frameless button: the tab frame owns the visual, so the button must
         // not draw its own background/border (that is what made non-active
@@ -1176,7 +1330,7 @@ impl super::FreminalGui {
         // so the tab can be picked up and dragged. It takes all the room that
         // is left (the grow atom keeps the text at the start), and truncates
         // the text with an ellipsis when that room is too small for it.
-        let room = egui::vec2(ui.available_width(), 0.0);
+        let room = egui::vec2(ui.available_width().max(0.0), 0.0);
         let response = ui.add(
             egui::Button::new((label, egui::Atom::grow()))
                 .frame(false)
@@ -1185,9 +1339,9 @@ impl super::FreminalGui {
                 .sense(egui::Sense::click_and_drag()),
         );
         if response.double_clicked() {
-            action = TabBarAction::BeginRename(index);
+            interaction.action = TabBarAction::BeginRename(index);
         } else if response.clicked() && activity == TabActivity::Background {
-            action = TabBarAction::SwitchTo(index);
+            interaction.action = TabBarAction::SwitchTo(index);
         }
         if response.drag_started() {
             *dragging_tab = Some(index);
@@ -1197,7 +1351,7 @@ impl super::FreminalGui {
             // resolution (source vs. preview position) is handled in
             // `show_tab_bar` using the preview-order state captured at top of
             // frame.
-            *drag_ended_this_frame = true;
+            interaction.drag = TabDragEnd::Ended;
             *dragging_tab = None;
         }
 
@@ -1208,96 +1362,113 @@ impl super::FreminalGui {
         // frame it closes included, like a menu-bar dropdown's `inner`.
         let menu = response.context_menu(|ui| {
             if ui.button("Rename Tab\u{2026}").clicked() {
-                action = TabBarAction::BeginRename(index);
+                interaction.action = TabBarAction::BeginRename(index);
                 ui.close();
             }
             if tab.custom_name.is_some() && ui.button("Clear Custom Name").clicked() {
-                action = TabBarAction::ClearCustomName(index);
+                interaction.action = TabBarAction::ClearCustomName(index);
                 ui.close();
             }
         });
-        let popup = if menu.is_some() {
-            TabBarPopup::Open
-        } else {
-            TabBarPopup::Closed
-        };
+        if menu.is_some() {
+            interaction.popup = TabBarPopup::Open;
+        }
 
-        (action, popup, response)
+        (interaction, response)
+    }
+
+    /// Lay `add_contents` out in the room `ui` has left, and keep it inside
+    /// that room: what does not fit across the row is clipped, and the row
+    /// takes no more width than it was given.
+    ///
+    /// A tab uses this so that a tab full of icons stays exactly as wide as
+    /// the strip plan says, however little room its label has left.
+    fn show_clipped_row<R>(
+        ui: &mut egui::Ui,
+        layout: egui::Layout,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> R {
+        let room = ui.available_rect_before_wrap();
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(layout));
+        let clip = ui.clip_rect();
+        row.set_clip_rect(egui::Rect::from_x_y_ranges(
+            room.x_range().intersection(clip.x_range()),
+            clip.y_range(),
+        ));
+        let inner = add_contents(&mut row);
+        let used = row.min_rect();
+        ui.allocate_rect(
+            egui::Rect::from_x_y_ranges(
+                used.x_range().intersection(room.x_range()),
+                used.y_range(),
+            ),
+            egui::Sense::hover(),
+        );
+        inner
     }
 
     /// Render a single tab element with label, optional close button,
     /// and a distinct background color for the active tab.
     ///
-    /// The tab is exactly `tab_width` wide in every state (active, hovered,
-    /// dragged, bell, renaming), so the bar never reflows. The close button
-    /// sits at the tab's right edge, then the status icons and the label share
-    /// what is left; a long label is cut with an ellipsis, and hovering it
-    /// shows the full name.
+    /// The tab is exactly `style.width` wide in every state (active, hovered,
+    /// dragged, bell, renaming, any number of status icons), so the bar never
+    /// reflows. The close button sits at the tab's right edge, then the status
+    /// icons and the label share what is left; a long label is cut with an
+    /// ellipsis, and hovering it shows the full name. When the status icons
+    /// leave the label no room, they are clipped to the tab instead of
+    /// widening it.
     ///
     /// Inactive tabs with an unacknowledged bell are drawn with an amber
     /// text color and a warm-tinted background to make them more prominent.
     ///
-    /// A lock icon is prepended to the label when `is_echo_off` is `true`,
-    /// indicating that the foreground process has disabled terminal echo (i.e.
-    /// a password prompt such as `sudo` or `ssh` is waiting for input).
+    /// A lock icon is prepended to the label when `facts.echo` is
+    /// [`EchoState::EchoOff`], indicating that the foreground process has
+    /// disabled terminal echo (i.e. a password prompt such as `sudo` or `ssh`
+    /// is waiting for input).
     ///
-    /// When `is_renaming` is `true`, the label is replaced by a `TextEdit`
-    /// bound to `rename_buffer`.  Enter returns `CommitRename`; Escape
-    /// returns `CancelRename`; losing focus also cancels to avoid leaving
-    /// the window in a stuck-edit state.
+    /// When `edit.renaming` is this tab, the label is replaced by a
+    /// `TextEdit` bound to `edit.rename_buffer`.  Enter returns
+    /// `CommitRename`; Escape returns `CancelRename`; losing focus also
+    /// cancels to avoid leaving the window in a stuck-edit state.
     ///
     /// A double-click on the label returns `BeginRename(index)`.
     ///
-    /// A mouse drag on the label sets `*dragging_tab = Some(index)`; on
-    /// release, `*drag_ended_this_frame = true` signals the caller to
+    /// A mouse drag on the label sets `*edit.dragging_tab = Some(index)`; on
+    /// release the interaction reports [`TabDragEnd::Ended`] so the caller can
     /// dispatch the reorder action. The caller (`show_tab_bar`) owns the
     /// preview-order logic and decides the final destination slot.
-    /// While `is_being_dragged` is true, the tab is rendered with a
+    /// While the tab is the one being dragged, it is rendered with a
     /// distinct fill so the user can see which tab they picked up.
     ///
-    /// Returns the tab action (if any), whether the tab's right-click menu
-    /// is open, and the screen rect of the tab so the caller can hit-test
-    /// drop targets.
-    // Allows:
-    // - too_many_arguments / fn_params_excessive_bools: this is a single-use
-    //   helper for `show_tab_bar`. Each bool (is_active, is_echo_off,
-    //   is_renaming, is_being_dragged) reflects an independent per-tab UI
-    //   state; folding them into an enum would require a 16-variant combo
-    //   or nested structs that add more noise than the current flat list.
-    #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
-    pub(super) fn show_single_tab(
+    /// Returns what the user did plus the screen rect of the tab so the
+    /// caller can hit-test drop targets.
+    fn show_single_tab(
         ui: &mut egui::Ui,
         tab: &Tab,
-        index: usize,
-        is_active: bool,
-        count: usize,
-        is_echo_off: bool,
-        is_renaming: bool,
-        is_being_dragged: bool,
-        rename_buffer: &mut String,
-        dragging_tab: &mut Option<usize>,
-        drag_ended_this_frame: &mut bool,
-        title_policy: TabTitlePolicy,
-        title_separator: &str,
-        tab_width: f32,
-    ) -> (TabBarAction, TabBarPopup, egui::Rect) {
-        let mut action = TabBarAction::None;
-        let mut popup = TabBarPopup::Closed;
+        facts: TabFacts,
+        edit: &mut TabEditState<'_>,
+        style: &TabLabelStyle<'_>,
+    ) -> (TabInteraction, egui::Rect) {
+        let TabFacts {
+            index,
+            count,
+            activity,
+            echo,
+        } = facts;
+        let is_active = activity == TabActivity::Active;
+        let is_renaming = edit.renaming == Some(tab.id);
+        let is_being_dragged = *edit.dragging_tab == Some(index);
+        let mut interaction = TabInteraction::idle();
         // Resolve the tab label under the configured title policy, combining
         // the user-assigned custom name with the shell-asserted OSC title.
         // An empty result falls back to a "Shell" placeholder.
-        let resolved = tab.display_name(title_policy, title_separator);
+        let resolved = tab.display_name(style.policy, style.separator);
         let label = if resolved.is_empty() {
             "Shell"
         } else {
             resolved.as_ref()
         };
 
-        let activity = if is_active {
-            TabActivity::Active
-        } else {
-            TabActivity::Background
-        };
         let has_bell = TabBellDot::of(tab, activity) == TabBellDot::Shown;
 
         // Two-phase frame: lay the content out first (so we know the tab's
@@ -1309,7 +1480,7 @@ impl super::FreminalGui {
         // centered. The frame is begun in its final geometry so the content
         // starts where the painted frame will put it.
         let frame = Self::tab_frame(ui, is_active, false, is_being_dragged, has_bell);
-        let content_width = (tab_width - frame.total_margin().sum().x).max(0.0);
+        let content_width = (style.width - frame.total_margin().sum().x).max(0.0);
         let mut prepared = frame.begin(ui);
 
         let mut tab_hovered = false;
@@ -1320,75 +1491,79 @@ impl super::FreminalGui {
             // the row is laid out in the room it leaves. The row is centered
             // vertically within the constant-height frame so the label sits
             // in the middle regardless of active/inactive state.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            Self::show_clipped_row(ui, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if is_renaming {
-                    action = Self::show_tab_rename_editor(
+                    interaction.action = Self::show_tab_rename_editor(
                         ui,
                         tab.id,
                         index,
-                        rename_buffer,
+                        edit.rename_buffer,
                         content_width,
                     );
                     return;
                 }
                 // Show close button when more than one tab is open.
                 if count > 1 && ui.small_button(ChromeIcon::Close.rich_text()).clicked() {
-                    action = TabBarAction::Close(index);
+                    interaction.action = TabBarAction::Close(index);
                 }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    // Status indicators, drawn as bundled icon glyphs ahead
-                    // of the label (palette-tinted, monospace family so they
-                    // resolve from the bundled Nerd Font rather than the
-                    // proportional UI font). Order: broadcast, lock, bell.
-                    let warn_color = ui.visuals().warn_fg_color;
-                    // Text color: legible OnAccent over the active tab's
-                    // accent fill; otherwise the normal/bell color.
-                    let label_color = if is_active {
-                        ui.visuals().selection.stroke.color
-                    } else if has_bell {
-                        warn_color
-                    } else {
-                        ui.visuals().widgets.inactive.fg_stroke.color
-                    };
-                    if tab.broadcast_input {
-                        // Broadcast indicator: tab is broadcasting
-                        // keyboard input to all its panes.
-                        ui.label(ChromeIcon::Broadcast.rich_text_colored(label_color));
-                    }
-                    if is_echo_off {
-                        // Echo disabled (password prompt active).
-                        ui.label(ChromeIcon::LockKey.rich_text_colored(warn_color));
-                    }
-                    if has_bell {
-                        // Unacknowledged bell on a non-focused tab.
-                        ui.label(ChromeIcon::Bell.rich_text_colored(warn_color));
-                    }
+                Self::show_clipped_row(
+                    ui,
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        // Status indicators, drawn as bundled icon glyphs ahead
+                        // of the label (palette-tinted, monospace family so they
+                        // resolve from the bundled Nerd Font rather than the
+                        // proportional UI font). Order: broadcast, lock, bell.
+                        let warn_color = ui.visuals().warn_fg_color;
+                        // Text color: legible OnAccent over the active tab's
+                        // accent fill; otherwise the normal/bell color.
+                        let label_color = if is_active {
+                            ui.visuals().selection.stroke.color
+                        } else if has_bell {
+                            warn_color
+                        } else {
+                            ui.visuals().widgets.inactive.fg_stroke.color
+                        };
+                        if tab.broadcast_input {
+                            // Broadcast indicator: tab is broadcasting
+                            // keyboard input to all its panes.
+                            ui.label(ChromeIcon::Broadcast.rich_text_colored(label_color));
+                        }
+                        if echo == EchoState::EchoOff {
+                            // Echo disabled (password prompt active).
+                            ui.label(ChromeIcon::LockKey.rich_text_colored(warn_color));
+                        }
+                        if has_bell {
+                            // Unacknowledged bell on a non-focused tab.
+                            ui.label(ChromeIcon::Bell.rich_text_colored(warn_color));
+                        }
 
-                    // The status indicators are separate icon glyphs, not
-                    // embedded in the label string: the label uses the
-                    // proportional UI font, which carries no Nerd Font icon
-                    // glyphs.
-                    let rich_label = egui::RichText::new(label).size(13.0).color(label_color);
-                    let (label_action, label_popup, response) = Self::show_tab_label(
-                        ui,
-                        tab,
-                        index,
-                        activity,
-                        rich_label,
-                        dragging_tab,
-                        drag_ended_this_frame,
-                    );
-                    if !matches!(label_action, TabBarAction::None) {
-                        action = label_action;
-                    }
-                    popup = popup.either(label_popup);
-                    if response.hovered() {
-                        tab_hovered = true;
-                    }
-                    // The full name, for both title kinds, whether or not the
-                    // label was cut.
-                    response.on_hover_text(label);
-                });
+                        // The status indicators are separate icon glyphs, not
+                        // embedded in the label string: the label uses the
+                        // proportional UI font, which carries no Nerd Font icon
+                        // glyphs.
+                        let rich_label = egui::RichText::new(label).size(13.0).color(label_color);
+                        let (label_interaction, response) = Self::show_tab_label(
+                            ui,
+                            tab,
+                            index,
+                            activity,
+                            rich_label,
+                            edit.dragging_tab,
+                        );
+                        if !matches!(label_interaction.action, TabBarAction::None) {
+                            interaction.action = label_interaction.action;
+                        }
+                        interaction.popup = interaction.popup.either(label_interaction.popup);
+                        interaction.drag = label_interaction.drag;
+                        if response.hovered() {
+                            tab_hovered = true;
+                        }
+                        // The full name, for both title kinds, whether or not the
+                        // label was cut.
+                        response.on_hover_text(label);
+                    },
+                );
             });
         }
 
@@ -1405,7 +1580,7 @@ impl super::FreminalGui {
         prepared.paint(ui);
         let frame_response = prepared.allocate_space(ui);
 
-        (action, popup, frame_response.rect)
+        (interaction, frame_response.rect)
     }
 
     /// Show the floating "Save Layout" name-entry prompt.
@@ -1590,6 +1765,9 @@ mod tests {
         texts: Vec<String>,
         /// Each text shape's text and the rect it covers.
         text_rects: Vec<(String, egui::Rect)>,
+        /// The same, for the text shapes that show at least in part: those
+        /// whose rect meets the clip rect they are painted under.
+        shown_text_rects: Vec<(String, egui::Rect)>,
         /// How many filled rectangles were painted in the selection colour.
         selected_fills: usize,
     }
@@ -1611,15 +1789,24 @@ mod tests {
     }
 
     /// Collect each text shape's text with the rect it covers.
-    fn collect_text_rects(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+    fn collect_text_rects(
+        shape: &egui::epaint::Shape,
+        clip: egui::Rect,
+        all: &mut Vec<(String, egui::Rect)>,
+        shown: &mut Vec<(String, egui::Rect)>,
+    ) {
         match shape {
             egui::epaint::Shape::Text(text) => {
                 let rows: Vec<String> = text.galley.rows.iter().map(|row| row.text()).collect();
-                out.push((rows.join("\n"), text.visual_bounding_rect()));
+                let rect = text.visual_bounding_rect();
+                all.push((rows.join("\n"), rect));
+                if clip.intersects(rect) {
+                    shown.push((rows.join("\n"), rect));
+                }
             }
             egui::epaint::Shape::Vec(shapes) => {
                 for inner in shapes {
-                    collect_text_rects(inner, out);
+                    collect_text_rects(inner, clip, all, shown);
                 }
             }
             _ => {}
@@ -1645,11 +1832,19 @@ mod tests {
         width: f32,
         events: Vec<egui::Event>,
     ) -> BarFrame {
+        bar_frame_on(ctx, gui, win, egui::vec2(width, SCREEN_HEIGHT), events)
+    }
+
+    /// Draw the real tab bar for one frame on a screen of the given size.
+    fn bar_frame_on(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        screen: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> BarFrame {
         let raw_input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(width, SCREEN_HEIGHT),
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
             events,
             ..Default::default()
         };
@@ -1663,22 +1858,30 @@ mod tests {
                 panel_right: ui.max_rect().right(),
                 texts: Vec::new(),
                 text_rects: Vec::new(),
+                shown_text_rects: Vec::new(),
                 selected_fills: 0,
             });
         });
         let selection = ctx.global_style().visuals.selection.bg_fill;
         let mut texts = Vec::new();
         let mut text_rects = Vec::new();
+        let mut shown_text_rects = Vec::new();
         let mut selected_fills = 0;
         for clipped in &output.shapes {
             collect_texts(&clipped.shape, &mut texts);
-            collect_text_rects(&clipped.shape, &mut text_rects);
+            collect_text_rects(
+                &clipped.shape,
+                clipped.clip_rect,
+                &mut text_rects,
+                &mut shown_text_rects,
+            );
             selected_fills += count_fills(&clipped.shape, selection);
         }
         output.drop_without_applying_deltas();
         let mut frame = frame.expect("the frame ran");
         frame.texts = texts;
         frame.text_rects = text_rects;
+        frame.shown_text_rects = shown_text_rects;
         frame.selected_fills = selected_fills;
         frame
     }
@@ -1728,9 +1931,20 @@ mod tests {
         width: f32,
         pos: egui::Pos2,
     ) -> TabBarAction {
-        bar_frame(ctx, gui, win, width, vec![egui::Event::PointerMoved(pos)]);
-        bar_frame(ctx, gui, win, width, vec![pointer_button(pos, true)]);
-        bar_frame(ctx, gui, win, width, vec![pointer_button(pos, false)]).action
+        click_on(ctx, gui, win, egui::vec2(width, SCREEN_HEIGHT), pos)
+    }
+
+    /// [`click_at`] on a screen of any size.
+    fn click_on(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        screen: egui::Vec2,
+        pos: egui::Pos2,
+    ) -> TabBarAction {
+        bar_frame_on(ctx, gui, win, screen, vec![egui::Event::PointerMoved(pos)]);
+        bar_frame_on(ctx, gui, win, screen, vec![pointer_button(pos, true)]);
+        bar_frame_on(ctx, gui, win, screen, vec![pointer_button(pos, false)]).action
     }
 
     #[test]
@@ -2013,9 +2227,19 @@ mod tests {
         win: &mut PerWindowState,
         width: f32,
     ) -> BarFrame {
-        let mut frame = bar_frame(ctx, gui, win, width, Vec::new());
+        settle_on(ctx, gui, win, egui::vec2(width, SCREEN_HEIGHT))
+    }
+
+    /// [`settle`] on a screen of any size.
+    fn settle_on(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        screen: egui::Vec2,
+    ) -> BarFrame {
+        let mut frame = bar_frame_on(ctx, gui, win, screen, Vec::new());
         for _ in 0..15 {
-            frame = bar_frame(ctx, gui, win, width, Vec::new());
+            frame = bar_frame_on(ctx, gui, win, screen, Vec::new());
         }
         frame
     }
@@ -2238,6 +2462,299 @@ mod tests {
         assert!(drawn_indices(&win).contains(&9), "tab 9 is drawn");
         assert_eq!(shown(&frame, "tab-09"), 1);
         assert!(overflow_button(&frame).is_some(), "the others are listed");
+    }
+
+    #[test]
+    fn choosing_a_shown_tab_in_an_offset_run_keeps_the_strip_still() {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs.switch_to(5).expect("switch");
+        let ctx = first_frame(&gui, &mut win, NARROW);
+        assert_eq!(drawn_indices(&win), vec![3, 4, 5], "setup: an offset run");
+        let rect_of_4 = tab_rect(&win, 4);
+        let target = rect_of_4.center() - egui::vec2(20.0, 0.0);
+
+        let action = click_at(&ctx, &gui, &mut win, NARROW, target);
+        assert!(matches!(action, TabBarAction::SwitchTo(4)));
+        gui.dispatch_tab_bar_action(action, &mut win);
+        assert_eq!(win.tabs.active_index(), 4);
+
+        bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert_eq!(drawn_indices(&win), vec![3, 4, 5], "the run did not move");
+        assert_eq!(
+            tab_rect(&win, 4),
+            rect_of_4,
+            "nor did the tab under the pointer"
+        );
+    }
+
+    #[test]
+    fn a_double_click_in_an_offset_run_renames_the_tab_clicked() {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs.switch_to(5).expect("switch");
+        let ctx = first_frame(&gui, &mut win, NARROW);
+        let target = tab_rect(&win, 4).center() - egui::vec2(20.0, 0.0);
+
+        // The first click switches to the tab, which is applied before the
+        // second click lands, as the window does.
+        let first = click_at(&ctx, &gui, &mut win, NARROW, target);
+        gui.dispatch_tab_bar_action(first, &mut win);
+        bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert_eq!(
+            drawn_indices(&win),
+            vec![3, 4, 5],
+            "the strip stays put between the two clicks"
+        );
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            NARROW,
+            vec![pointer_button(target, true)],
+        );
+        let second = bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            NARROW,
+            vec![pointer_button(target, false)],
+        )
+        .action;
+        assert!(
+            matches!(second, TabBarAction::BeginRename(4)),
+            "the double click renames the tab under the pointer"
+        );
+    }
+
+    #[test]
+    fn the_run_moves_by_the_least_when_the_active_tab_leaves_it() {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs.switch_to(5).expect("switch");
+        let ctx = first_frame(&gui, &mut win, NARROW);
+        assert_eq!(drawn_indices(&win), vec![3, 4, 5]);
+
+        win.tabs.switch_to(6).expect("switch");
+        bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert_eq!(drawn_indices(&win), vec![4, 5, 6], "one step right");
+
+        win.tabs.switch_to(2).expect("switch");
+        bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert_eq!(drawn_indices(&win), vec![2, 3, 4], "left to the active tab");
+    }
+
+    /// Spreading a tab's status icons over a bar too narrow for them: broadcast,
+    /// password lock and bell on one background tab.
+    fn tab_with_every_status_icon(win: &mut PerWindowState, index: usize) {
+        let tab = win.tabs.iter_mut().nth(index).expect("the tab");
+        tab.broadcast_input = true;
+        let pane = tab.active_pane_mut().expect("a pane");
+        pane.bell_active = true;
+        pane.echo_off
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A window of three tabs whose middle tab shows every status icon, drawn
+    /// on a bar `width` wide with spacing so roomy that the icons and the
+    /// close button take more of a minimum-width tab than the label leaves.
+    fn roomy_bar_with_loaded_tab(width: f32) -> (PerWindowState, BarFrame) {
+        let (gui, mut win) = numbered_window(3);
+        tab_with_every_status_icon(&mut win, 1);
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| {
+            style.spacing.item_spacing.x = 40.0;
+            style.spacing.button_padding.x = 14.0;
+        });
+        let frame = bar_frame(&ctx, &gui, &mut win, width, Vec::new());
+        (win, frame)
+    }
+
+    #[test]
+    fn a_tab_with_every_status_icon_is_no_wider_than_the_plan() {
+        // Every icon is drawn when the bar is far wider than the tabs need.
+        let (_, wide) = roomy_bar_with_loaded_tab(3000.0);
+        for icon in [ChromeIcon::Broadcast, ChromeIcon::LockKey, ChromeIcon::Bell] {
+            assert_eq!(shown(&wide, &icon.glyph()), 1, "{icon:?} is drawn");
+        }
+
+        // From the narrowest bar that holds all three tabs, where each is at
+        // its minimum width and the icons leave the label no room, upwards:
+        // the icons are clipped instead of widening the tab.
+        for width in [900.0, 960.0, 1100.0, 1400.0] {
+            let (win, frame) = roomy_bar_with_loaded_tab(width);
+            assert_eq!(drawn_indices(&win), vec![0, 1, 2], "{width}: every tab");
+            let widths: Vec<f32> = (0..3).map(|i| tab_rect(&win, i).width()).collect();
+            assert!(
+                widths.iter().all(|w| (w - widths[0]).abs() < EPS),
+                "{width}: every tab has the plan's width, got {widths:?}"
+            );
+            assert!(
+                frame.drawn_right <= frame.panel_right + 0.5,
+                "{width}: drawn to {} of {}",
+                frame.drawn_right,
+                frame.panel_right
+            );
+        }
+    }
+
+    #[test]
+    fn a_drag_of_a_tab_the_strip_does_not_show_is_cancelled() {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs.switch_to(0).expect("switch");
+        let ctx = first_frame(&gui, &mut win, NARROW);
+        assert!(
+            !drawn_indices(&win).contains(&9),
+            "setup: tab 9 is left out"
+        );
+
+        // The button is held, so only the missing tab can cancel the drag.
+        let pos = egui::pos2(5.0, 5.0);
+        win.dragging_tab = Some(9);
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            NARROW,
+            vec![pointer_button(pos, true)],
+        );
+        assert_eq!(win.dragging_tab, None);
+    }
+
+    #[test]
+    fn a_drag_whose_button_is_no_longer_held_is_cancelled() {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs.switch_to(0).expect("switch");
+        let ctx = first_frame(&gui, &mut win, NARROW);
+        let pos = egui::pos2(5.0, 5.0);
+
+        // A shown tab, the button held: the drag goes on.
+        win.dragging_tab = Some(1);
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            NARROW,
+            vec![pointer_button(pos, true)],
+        );
+        assert_eq!(win.dragging_tab, Some(1), "held: still dragging");
+
+        // The release was missed (let go outside the window): nothing is held.
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            NARROW,
+            vec![pointer_button(pos, false)],
+        );
+        win.dragging_tab = Some(1);
+        bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert_eq!(win.dragging_tab, None, "not held: cancelled");
+    }
+
+    #[test]
+    fn a_tab_menu_stays_open_when_the_overflow_button_appears() {
+        let (gui, mut win) = numbered_window(4);
+        let wide = 1400.0;
+        let ctx = first_frame(&gui, &mut win, wide);
+        assert_eq!(drawn_indices(&win), vec![0, 1, 2, 3], "setup: no overflow");
+
+        // Right-click the active tab's label.
+        let label = tab_rect(&win, 3).center() - egui::vec2(20.0, 0.0);
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            wide,
+            vec![egui::Event::PointerMoved(label)],
+        );
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            wide,
+            vec![secondary_button(label, true)],
+        );
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            wide,
+            vec![secondary_button(label, false)],
+        );
+        let open = settle(&ctx, &gui, &mut win, wide);
+        assert_eq!(open.popup, TabBarPopup::Open, "setup: the menu is open");
+
+        // The window narrows until the tabs overflow and the overflow button
+        // is drawn; tab 3 is still shown.
+        let narrow = bar_frame(&ctx, &gui, &mut win, 520.0, Vec::new());
+        assert!(overflow_button(&narrow).is_some(), "the tabs overflow");
+        assert!(drawn_indices(&win).contains(&3), "tab 3 is still shown");
+        assert_eq!(
+            narrow.popup,
+            TabBarPopup::Open,
+            "the menu of tab 3 stays open"
+        );
+    }
+
+    /// Height of a screen too short for the overflow menu of many tabs.
+    const SHORT_SCREEN_HEIGHT: f32 = 160.0;
+
+    #[test]
+    fn the_overflow_menu_scrolls_so_that_the_last_tab_is_reachable() {
+        let (gui, mut win) = numbered_window(30);
+        win.tabs.switch_to(0).expect("switch");
+        let screen = egui::vec2(NARROW, SHORT_SCREEN_HEIGHT);
+        let ctx = egui::Context::default();
+        let before = bar_frame_on(&ctx, &gui, &mut win, screen, Vec::new());
+        let button = overflow_button(&before).expect("the overflow button");
+        click_on(&ctx, &gui, &mut win, screen, button.center());
+        let open = settle_on(&ctx, &gui, &mut win, screen);
+        assert_eq!(open.popup, TabBarPopup::Open);
+
+        // The entries are clipped to a menu that fits the screen, so the last
+        // is not shown yet.
+        let below_bar = button.bottom();
+        let last = "tab-29";
+        let entry = |frame: &BarFrame| {
+            frame
+                .shown_text_rects
+                .iter()
+                .find(|(text, rect)| text == last && rect.top() > below_bar)
+                .map(|(_, rect)| *rect)
+        };
+        assert!(entry(&open).is_none(), "the last entry starts out of view");
+        let first_entry = open
+            .shown_text_rects
+            .iter()
+            .find(|(text, rect)| text == "tab-01" && rect.top() > below_bar)
+            .map(|(_, rect)| *rect)
+            .expect("an entry is in view");
+        assert!(first_entry.bottom() <= screen.y, "the menu is on screen");
+
+        // Scroll with the pointer over the menu until the last entry shows.
+        let over = first_entry.center();
+        bar_frame_on(
+            &ctx,
+            &gui,
+            &mut win,
+            screen,
+            vec![egui::Event::PointerMoved(over)],
+        );
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -10_000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        bar_frame_on(&ctx, &gui, &mut win, screen, vec![wheel]);
+        let scrolled = settle_on(&ctx, &gui, &mut win, screen);
+        let last_entry = entry(&scrolled).expect("the last entry scrolled into view");
+        assert!(last_entry.bottom() <= screen.y, "and it is on screen");
+
+        let action = click_on(&ctx, &gui, &mut win, screen, last_entry.center());
+        assert!(
+            matches!(action, TabBarAction::SwitchTo(29)),
+            "choosing it switches to the last tab"
+        );
     }
 
     #[test]
