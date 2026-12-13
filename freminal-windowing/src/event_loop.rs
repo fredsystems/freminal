@@ -273,6 +273,14 @@ impl PasteWindow for WindowState {
         // this invalidates the suppression premise.
         self.input_since_frame.record_real_input();
     }
+
+    fn focused_text_edit(&self) -> Option<egui::Id> {
+        self.egui.focused_text_edit()
+    }
+
+    fn text_edit_under_pointer(&self) -> Option<egui::Id> {
+        self.egui.text_edit_under_pointer()
+    }
 }
 
 /// Returns `true` for the narrow set of physical keys that the pinned egui cannot
@@ -1006,25 +1014,39 @@ impl<A: App> Handler<A> {
         }
     }
 
-    /// Starts a clipboard read for a paste into `window`. The text is injected
-    /// when the read completes, which can be before this returns (arboard) or
-    /// on a later wake (another Wayland client has to send it). Returns how
-    /// many pastes were delivered before returning.
+    /// Starts a clipboard read for a terminal paste into `window`. The text is
+    /// injected when the read completes, which can be before this returns
+    /// (arboard) or on a later wake (another Wayland client has to send it).
+    /// Returns how many pastes were delivered before returning.
     fn request_paste(&mut self, window: winit::window::WindowId) -> usize {
         self.pastes
             .request(&mut self.clipboard, &mut self.windows, window)
     }
 
-    /// Starts a read of the PRIMARY selection for a middle-click paste into a
-    /// text field of `window`, at `pos` (egui points). Returns how many pastes
-    /// were delivered before returning.
+    /// Starts a clipboard read for a paste into the text field `field` of
+    /// `window`, which is dropped if `field` loses keyboard focus before the
+    /// read completes. Returns how many pastes were delivered before
+    /// returning.
+    fn request_text_field_paste(
+        &mut self,
+        window: winit::window::WindowId,
+        field: egui::Id,
+    ) -> usize {
+        self.pastes
+            .request_text_field(&mut self.clipboard, &mut self.windows, window, field)
+    }
+
+    /// Starts a read of the PRIMARY selection for a middle-click paste into the
+    /// text field `field` of `window`, at `pos` (egui points). Returns how many
+    /// pastes were delivered before returning.
     fn request_middle_click_paste(
         &mut self,
         window: winit::window::WindowId,
+        field: egui::Id,
         pos: egui::Pos2,
     ) -> usize {
         self.pastes
-            .request_middle_click(&mut self.clipboard, &mut self.windows, window, pos)
+            .request_middle_click(&mut self.clipboard, &mut self.windows, window, field, pos)
     }
 
     /// Delivers the pastes whose clipboard reads have completed.
@@ -1196,16 +1218,18 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
 
                         // egui-winit's clipboard is off, so it never turns a
                         // middle press into `Event::MiddleClickPaste`. A
-                        // press into a focused text field does it here, from
-                        // PRIMARY. The press itself has already reached egui.
-                        if middle_click_read(
-                            state.egui.focused_widget(),
+                        // press over a text field does it here, from PRIMARY,
+                        // bound to the field under the pointer: that is the
+                        // one egui's text edit inserts into. The press itself
+                        // has already reached egui.
+                        if let MiddleClickRead::Start { field } = middle_click_read(
+                            state.egui.text_edit_under_pointer(),
                             self.clipboard.selection_support(),
                             button,
                             btn_state,
-                        ) == MiddleClickRead::Start
+                        ) && let Some(pos) = state.pointer_history.current()
                         {
-                            middle_click_paste_at = state.pointer_history.current();
+                            middle_click_paste_at = Some((pos, field));
                         }
                     }
                     WindowEvent::CursorEntered { .. } | WindowEvent::MouseWheel { .. } => {
@@ -1248,8 +1272,8 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     state.input_since_frame.record_suppressed_pointer();
                 }
             }
-            if let Some(pos) = middle_click_paste_at {
-                self.request_middle_click_paste(winit_id, pos);
+            if let Some((pos, field)) = middle_click_paste_at {
+                self.request_middle_click_paste(winit_id, field, pos);
             }
             self.update_control_flow(event_loop);
             return;
@@ -1307,10 +1331,29 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
 
             match action {
                 PasteAction::Ignore => {}
-                PasteAction::Paste(_) => {
+                PasteAction::Paste(target) => {
                     // Don't pass to egui-winit: its stub clipboard would
                     // produce an empty paste.
-                    self.request_paste(winit_id);
+                    match target {
+                        PasteTarget::Terminal => {
+                            self.request_paste(winit_id);
+                        }
+                        PasteTarget::TextField => {
+                            // The key was classified from the same focus
+                            // state, so a field is expected. Without one there
+                            // is nothing to bind the paste to, and an unbound
+                            // paste could land in the wrong widget.
+                            let field = self
+                                .windows
+                                .get(&winit_id)
+                                .and_then(|state| state.egui.focused_text_edit());
+                            if let Some(field) = field {
+                                self.request_text_field_paste(winit_id, field);
+                            } else {
+                                debug!("text field paste dropped: no text field has focus");
+                            }
+                        }
+                    }
                     self.update_control_flow(event_loop);
                     return;
                 }

@@ -918,6 +918,14 @@ with no `cancelled`, so the guest would keep answering from a copy it no longer 
   drops on a mismatch (R176.2).
 - **Tests (the `FakeWindow` seam):** same field delivers; another field drops; focus moved
   to the terminal drops; a terminal paste still defers; the middle-click variant.
+- **Done (2026-12-13):** `PasteGuard { Unbound, TextField, UnderPointer }` in `paste.rs`,
+  checked at delivery; `PasteWindow` gains `focused_text_edit` and `text_edit_under_pointer`
+  (the latter from egui's interaction snapshot, `None` when zero or several fields contain
+  the pointer). A new `request_text_field` carries the text-field guard; `request` stays the
+  unbound terminal path (also `RequestPaste`). Deviation: per R176.3 the middle-click read
+  now starts when a text field is under the pointer, not when one has focus, which matches
+  egui-winit's own behaviour. 12 new tests; suite 13779 passed. The routing bench covers copies
+  only and is untouched.
 
 #### 176.3 — Rejected selection confirmation (160.C26)
 

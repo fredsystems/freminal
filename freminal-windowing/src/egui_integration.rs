@@ -1187,13 +1187,41 @@ impl EguiState {
             .push(egui::Event::MiddleClickPaste { pos, text });
     }
 
-    /// What kind of widget has egui keyboard focus.
+    /// The egui text field that has keyboard focus, if the focused widget is
+    /// one.
     ///
     /// Reflects the last completed pass, so it can be one frame stale; a paste
     /// shortcut pressed in the same frame as a focus change goes to whichever
     /// widget had focus before it.
+    pub(crate) fn focused_text_edit(&self) -> Option<egui::Id> {
+        let id = self.ctx.memory(egui::Memory::focused)?;
+        // A widget is a text edit exactly when egui holds text edit state for
+        // it, which is how `Context::text_edit_focused` decides.
+        egui::text_edit::TextEditState::load(&self.ctx, id).map(|_| id)
+    }
+
+    /// The single egui text field under the pointer, or `None` when there is
+    /// none or more than one.
+    ///
+    /// Taken from egui's interaction snapshot, so it is as of the last
+    /// completed pass and can be one frame old. A middle-click paste is
+    /// inserted by the text edit that contains the pointer, so that is the
+    /// widget a middle-click paste must be bound to. With several candidates
+    /// there is no telling which one egui will pick, so none is returned.
+    pub(crate) fn text_edit_under_pointer(&self) -> Option<egui::Id> {
+        let under_pointer = self
+            .ctx
+            .interaction_snapshot(|snapshot| snapshot.contains_pointer.clone());
+        let mut fields = under_pointer
+            .into_iter()
+            .filter(|id| egui::text_edit::TextEditState::load(&self.ctx, *id).is_some());
+        let field = fields.next()?;
+        fields.next().is_none().then_some(field)
+    }
+
+    /// What kind of widget has egui keyboard focus.
     pub(crate) fn focused_widget(&self) -> FocusedWidget {
-        if self.ctx.text_edit_focused() {
+        if self.focused_text_edit().is_some() {
             FocusedWidget::TextField
         } else {
             FocusedWidget::Other
