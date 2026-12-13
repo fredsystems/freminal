@@ -15,18 +15,14 @@
 //! compared. `resolve` returns a new structure and leaves the `Layout` alone,
 //! so the round trip is on the parsed layout, whether or not it validates.
 //!
-//! One exception, made explicitly: `env` and `[layout.variables]` are
-//! `HashMap`s, so the order their keys are written in is unspecified and
-//! differs between two maps holding the same entries. Key order inside a TOML
-//! table carries no meaning, so the comparison sorts the lines of each table
-//! (`canonical`). Nothing else is normalised. Sorting also reorders the lines
-//! inside a multi-line value (a string or an array), which can only make two
-//! different documents compare equal, never the reverse: it weakens the check
-//! for those values and cannot cause a false failure.
+//! The writer's output is deterministic: `env` and `[layout.variables]` are
+//! ordered maps, so their keys are always written in sorted order. Two layouts
+//! holding the same entries therefore serialise to byte-identical documents,
+//! and the comparison is exact, with nothing normalised.
 //!
 //! Invariant asserted: a parsed layout serialises, the output re-parses, and
-//! the re-serialised document equals the first up to key order within a table.
-//! Beyond that, the target does not panic, hang or run out of memory.
+//! the re-serialised document is byte-identical to the first. Beyond that, the
+//! target does not panic, hang or run out of memory.
 
 #![no_main]
 
@@ -72,27 +68,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     assert_eq!(
-        canonical(&first),
-        canonical(&second),
+        first, second,
         "layout changed across a round trip\nfirst:\n{first}\nsecond:\n{second}"
     );
 });
-
-/// The document's lines grouped by table (a group starts at each line that
-/// begins with `[`), with the lines inside each group sorted: key order within
-/// a TOML table is not significant, and the writer's order for a `HashMap` is
-/// not stable.
-fn canonical(document: &str) -> Vec<Vec<&str>> {
-    let mut tables: Vec<Vec<&str>> = vec![Vec::new()];
-    for line in document.lines() {
-        if line.starts_with('[') {
-            tables.push(vec![line]);
-        } else if let Some(table) = tables.last_mut() {
-            table.push(line);
-        }
-    }
-    for table in &mut tables {
-        table.sort_unstable();
-    }
-    tables
-}
