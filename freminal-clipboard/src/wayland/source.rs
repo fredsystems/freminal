@@ -184,11 +184,13 @@ pub enum SendOutcome {
 /// Writes `data` to `fd` and closes it, giving up when no byte can be written
 /// for `stall`.
 ///
-/// The descriptor shares an open file description with the reader's side of
-/// the exchange, and a reader that wants to poll its pipe makes that
-/// description non-blocking. A plain blocking `write_all` then fails partway
-/// with `EAGAIN`. This function therefore makes the descriptor non-blocking
-/// itself, so it behaves the same whichever the reader chose, and waits for
+/// The descriptor is the write end of a pipe that the peer created. A reader
+/// that wants to poll its end may have created the pipe with `pipe2` and
+/// `O_NONBLOCK`, in which case the write end is non-blocking too, and a plain
+/// blocking `write_all` fails partway with `EAGAIN` once the pipe fills. The
+/// two ends are separate open file descriptions, so this function cannot tell
+/// from the reader which it got. It therefore makes the descriptor
+/// non-blocking itself, so it behaves the same either way, and waits for
 /// writability with `poll`, bounded by the stall timeout. Polling rather than
 /// merely clearing the flag is what bounds a reader that never reads: a
 /// blocking write to a full pipe nobody drains would park the thread forever.
@@ -320,6 +322,7 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use std::io::{PipeReader, Read};
+    use std::sync::mpsc;
     use std::thread;
 
     use super::*;
@@ -532,21 +535,27 @@ mod tests {
         assert_eq!(received.join().expect("reader"), Vec::<u8>::new());
     }
 
-    /// The reader made the pipe non-blocking and drains it in small, slow
-    /// reads, so the write meets a full pipe many times over. A plain
-    /// blocking `write_all` fails with `EAGAIN` here.
+    /// The write end is non-blocking, as it is when the peer created the pipe
+    /// with `pipe2(O_NONBLOCK)`, and the reader takes nothing until the pipe
+    /// is full. The write therefore meets a full pipe and has to wait for
+    /// writability; a plain blocking `write_all` fails with `EAGAIN` here.
+    /// The reader is released by the test once the pipe is known to be full,
+    /// not by a clock, so no host speed changes what the write meets.
     #[test]
-    fn writer_survives_a_nonblocking_pipe_with_a_slow_reader() {
+    fn writer_survives_a_nonblocking_pipe_with_a_late_reader() {
         let (mut reader, writer) = pipe();
         set_nonblocking(&writer).expect("set non-blocking");
         assert!(is_nonblocking(&writer));
+        // Shares the write end's open file description, to see when it fills.
+        let probe = writer.try_clone().expect("duplicate");
         let data = payload(4 * 1024 * 1024);
         let expected = data.clone();
+        let (release, gate) = mpsc::channel::<()>();
         let received = thread::spawn(move || {
+            gate.recv().expect("released");
             let mut buffer = Vec::new();
             let mut chunk = [0_u8; 16 * 1024];
             loop {
-                thread::sleep(Duration::from_millis(1));
                 match reader.read(&mut chunk).expect("read") {
                     0 => break,
                     count => buffer.extend_from_slice(chunk.get(..count).expect("in range")),
@@ -554,12 +563,36 @@ mod tests {
             }
             buffer
         });
-        let outcome = write_with_stall_timeout(writer, &data, Duration::from_secs(5));
-        assert_eq!(outcome, SendOutcome::Complete);
+        // Only a bug can reach this bound: a stall needs the reader to take
+        // nothing for the whole of it once it has been released.
+        let sender =
+            thread::spawn(move || write_with_stall_timeout(writer, &data, Duration::from_secs(60)));
+        wait_until_full(&probe);
+        // The reader sees end of file only when every write end is closed.
+        drop(probe);
+        release.send(()).expect("release the reader");
+        assert_eq!(sender.join().expect("sender"), SendOutcome::Complete);
         assert!(received.join().expect("reader") == expected, "bytes differ");
     }
 
-    /// The premise of the slow-reader test: a plain write to a full
+    /// Waits until a write to `fd` would block because its pipe is full.
+    fn wait_until_full(fd: &OwnedFd) {
+        let give_up = Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut fds = [PollFd::new(fd.as_fd(), PollFlags::POLLOUT)];
+            poll(&mut fds, PollTimeout::ZERO).expect("poll");
+            let writable = fds[0]
+                .revents()
+                .is_some_and(|events| events.contains(PollFlags::POLLOUT));
+            if !writable {
+                return;
+            }
+            assert!(Instant::now() < give_up, "the pipe never filled");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The premise of the late-reader test: a plain write to a full
     /// non-blocking pipe fails with `WouldBlock` rather than waiting.
     #[test]
     fn a_plain_write_to_a_full_nonblocking_pipe_would_block() {
