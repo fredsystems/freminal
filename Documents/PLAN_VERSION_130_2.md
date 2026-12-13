@@ -5522,6 +5522,10 @@ workflows, so one pass covers every file.
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `169.CN` entry.
 
+**Done (2026-12-12).** The reviewer re-resolved every tag with `git ls-remote`, checked
+that only comment text changed, the pin table, 169.C1, the Renovate coverage and the badge.
+No findings.
+
 ---
 
 ## Task 171 — Superlinear parsing of ESC-dense strings (v0.13.2)
