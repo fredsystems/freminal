@@ -5360,7 +5360,18 @@ backspace at the top-left wraps to the bottom row of the scroll region, at the r
     Ghostty also stops at the top-left);
   - it never enters scrollback.
 
-  `reverse_wrap_up` (mode 45 alone) no longer enters scrollback either.
+  Mode 45 alone never entered scrollback. The only mode-45 case that changes is 45 plus
+  1045 with DECAWM off, which used to step into scrollback and now stays put (that
+  combination falls through to the mode-45 path, which ignores DECAWM; xterm would not
+  wrap at all).
+- **Review (2026-12-12):** nothing blocking.
+  - **R1, R2, R4:** inaccurate doc text, fixed (docs and comments only).
+  - **R3:** mode 45 alone differs from xterm in several ways (pre-existing). Recorded as
+    168.C15.
+  - **R5:** wrapping into a double-width row sets the last column, as the mode-45 path and
+    xterm do. Folded into 168.C15's tests.
+  - **R6:** stopping above the region on the top row is a documented choice for a case
+    xterm leaves undefined.
 - **Tests:** `reverse_wrap_tests.rs` (new) plus revised `backspace_tests` and two handler
   integration tests. 18 buffer tests and 1 integration test failed on the old code.
 - **Docs:** `ESCAPE_SEQUENCE_COVERAGE.md` (a new `?1045` row and a corrected `?45` row),
@@ -5544,6 +5555,29 @@ backspace at the top-left wraps to the bottom row of the scroll region, at the r
   - **Verification:** that test, plus the vttest goldens unchanged.
   - **Scheduling:** reported 2026-12-12 for a ruling. It becomes 168.9 on a follow-on
     branch once ruled.
+- **168.C15 — reverse-wraparound mode 45 alone differs from xterm.**
+  - **Surface:** `Buffer::handle_backspace` / `reverse_wrap_up` (`lines.rs`). xterm's mode
+    45 (`CursorBack`):
+    - needs DECAWM;
+    - reverse-wraps only into a row above that is soft-wrapped (otherwise it puts the
+      cursor at the left margin);
+    - with a pending wrap only clears it;
+    - honours DECLRMM margins.
+
+    freminal's mode 45 does none of these. It wraps into any row above, ignores DECAWM and
+    the margins, and moves to `width-2` from a pending wrap. It also lets 45 plus 1045 with
+    DECAWM off wrap through the mode-45 path.
+  - **Impact:** applications that rely on xterm's mode 45 (readline-style line editing over
+    wrapped lines) can see the cursor land on the wrong row or column. This is
+    pre-existing; found by the 168.9 review (R3). `ESCAPE_SEQUENCE_COVERAGE.md` now lists
+    the differences.
+  - **Fix:** a maintainer decision on matching xterm's mode 45, a terminal-semantics change.
+  - **Approach if yes:** fold mode 45 into the same `CursorBack`-shaped routine as 1045
+    (soft-wrap check, DECAWM gate, margins, pending wrap). Include a double-width row test
+    (the 168.9 review's R5).
+  - **Verification:** unit tests per case; the vttest goldens unchanged.
+  - **Scheduling:** reported 2026-12-12 for a ruling, together with 168.C14 (CUB shares
+    xterm's `CursorBack`). Both become 168.10 if ruled in.
 - **168.C14 — CUB (`CSI Ps D`) never reverse-wraps; xterm's does.**
   - **Surface:** `handle_cursor_backward` → `Buffer::move_cursor_relative(-n, 0)` clamps to
     column 0, or to the margins under DECLRMM, and never changes row. xterm drives CUB

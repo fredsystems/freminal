@@ -53,15 +53,19 @@ impl Buffer {
     ///   places it at `self.width - 2`.  This matches real VT100 hardware, where
     ///   the pending-wrap flag is separate from the reported column position and BS
     ///   clears the flag and moves left from the reported column.
-    /// - If the cell to the left is a continuation cell of a wide glyph,
-    ///   skip left until the glyph head.
+    /// - It moves exactly one column, even onto the continuation cell of a wide
+    ///   glyph. An application that backs over a wide glyph sends two
+    ///   backspaces; the next write cleans up the overwritten glyph.
     /// - If cursor is at column 0 and `reverse_wrap` (`?45`) is false, do nothing.
     /// - If cursor is at column 0 and `reverse_wrap` is true, wrap to the
     ///   last column of the previous line, within the visible screen. At the
     ///   top of the screen the cursor stays put.
     /// - With `xt_rev_wrap2` (`?1045`) set and DECAWM on, the extended rules of
-    ///   [`Self::backspace_extended_reverse_wrap`] apply instead, whatever
+    ///   `backspace_extended_reverse_wrap` apply instead, whatever
     ///   `?45` says.
+    /// - With DECAWM off, `?1045` alone does nothing at column 0. With `?45`
+    ///   also set, the `?45` rules above apply, and they ignore DECAWM. xterm
+    ///   requires DECAWM for both modes, so that combination differs from it.
     /// - Never deletes characters.
     pub fn handle_backspace(&mut self, reverse_wrap: ReverseWrapAround, xt_rev_wrap2: XtRevWrap2) {
         if xt_rev_wrap2 == XtRevWrap2::Enabled && self.wrap_enabled == Decawm::AutoWrap {
