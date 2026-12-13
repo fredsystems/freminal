@@ -42,6 +42,8 @@
 //! constant give the values the GUI encodes with for a held pane, so what the
 //! reset turns off and what a held pane ignores are one list.
 
+use std::convert::Infallible;
+
 use freminal_common::buffer_states::{
     mode::TerminalModes,
     modes::{
@@ -57,10 +59,13 @@ use crate::input::EncodeModes;
 
 /// The input-reporting reset set.  See the module documentation.
 ///
-/// A namespace, not a value: it carries the public description of the set (the
-/// off values and the encoder gate) and the `TerminalModes` half of the reset.
-#[derive(Debug, Clone, Copy)]
-pub struct InputReportingReset;
+/// A namespace, not a value: it wraps [`Infallible`], so none can be built. It
+/// carries the public description of the set (the off values and the encoder
+/// gate) and the `TerminalModes` half of the reset.
+///
+/// This is the uninhabited-type wrapper `clippy::empty_enums` asks for in
+/// place of a variantless enum, which the lint rejects until `!` is stable.
+pub struct InputReportingReset(Infallible);
 
 impl InputReportingReset {
     /// Mouse tracking with the set reset: no tracking, so nothing is reported.

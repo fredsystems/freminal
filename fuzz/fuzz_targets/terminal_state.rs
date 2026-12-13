@@ -126,7 +126,8 @@ const EXTRA_ROWS_RANGE: usize = 6;
 const LEGACY_MARKER: u8 = 0xFF;
 
 /// The host capabilities every run uses: OSC 99 with every optional feature,
-/// kitty graphics file transmission refused and OSC 52 reads denied.
+/// kitty graphics file transmission refused, OSC 52 reads denied, and the
+/// command-end input-reporting reset on, as the default config has it.
 const HOST_CAPABILITIES: HostCapabilities = HostCapabilities {
     osc99: Osc99Support::Supported(Osc99Features {
         activation_report: Osc99ActivationReport::Reported,
@@ -141,7 +142,7 @@ const HOST_CAPABILITIES: HostCapabilities = HostCapabilities {
     }),
     kitty_file_transmission: KittyFileTransmission::Refused,
     clipboard_read: ClipboardRead::Denied,
-    command_end_mode_reset: CommandEndModeReset::Disabled,
+    command_end_mode_reset: CommandEndModeReset::Enabled,
 };
 
 /// Assert the reply invariant on every reply written since the last call.

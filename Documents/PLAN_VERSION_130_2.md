@@ -767,6 +767,37 @@ therefore goes beyond the peers, which is why it is a toggle.
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `170.CN` entry.
 
+- **Done (2026-12-13).** No blocking findings; dispositions:
+  - R1 (should-fix): Reset Terminal did nothing in VT52 mode and dispatched a truncated
+    OSC/DCS/APC (a cut-off OSC 52 wrote the clipboard). Fixed: the consumer now feeds
+    `CAN CAN ESC < ESC c` (still one RIS path through the stream; a deviation from the design's
+    bare `ESC c`, documented in `DESIGN_DECISIONS.md`), with tests per parser state that fail
+    on the old bytes. Found while fixing: 170.C3.
+  - R2 (should-fix): the `terminal_state` fuzz target ran with the reset `Disabled`. Fixed:
+    `Enabled`, as the default config has it.
+  - R3 (nit): comment on why an ignored request still repaints. Fixed.
+  - R4 (nit): no visible feedback when a held pane ignores the request. 170.C4.
+  - R5 (nit): `InputReportingReset` is now `struct InputReportingReset(Infallible)` (an empty
+    enum fails `clippy::empty_enums`).
+  - R6 (nit): the held-pane mouse branch has no direct test. The mouse-encoding half is
+    unobservable (no tracking means no report); the tracking half is covered by the existing
+    held-pane input tests and the shared, tested constant. No change.
+  - R7 (nit): stale "command-block UI not yet implemented" in `ESCAPE_SEQUENCE_COVERAGE.md`:
+    fixed there, and in its summary row and "Remaining Gaps" list.
+  13792 tests pass; fuzz-replay ok.
+- **170.C3 — CSI does not cancel on CAN/SUB.** Surface: 170.6 R1 fix. freminal's CSI state
+  executes CAN/SUB as C0 controls and continues the sequence; the DEC VT100/VT500 behaviour
+  (and xterm's) is that CAN/SUB abort a control sequence in progress. Impact: a CAN inside a
+  CSI does not cancel it (the reset is unaffected: its next ESC aborts the CSI). Scope: the CSI
+  states of the ANSI parser, tests, escape-sequence docs. Approach: confirm the exact semantics
+  in the VT510 / DEC STD 070 text (including whether SUB displays the error character), then
+  abort and return to ground. Verification: parser tests, fuzz-replay, the parser benchmark
+  gate. Scheduling: a later version (v0.13.3 activation), as a parser-conformance change that
+  needs its own spec check and benchmark gate.
+- **170.C4 — no feedback when a held pane ignores Reset Terminal.** Surface: 170.6 R4. Only a
+  debug log. Approach: a freminal toast (`freminal-toast-options`), if wanted. Scheduling:
+  v0.14.0 activation, with the other UX polish.
+
 #### Task 170 cleanup entries
 
 - **170.C1 — GUI-originated emulator changes are not in FREC recordings.** Surface: 170.4

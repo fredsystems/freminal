@@ -231,21 +231,63 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         | InputEvent::ExtractSelection { .. }
         | InputEvent::AutoDetectUrls(_)
         | InputEvent::ClearScrollback
+        // A held pane ignores the reset (`reset_terminal`), but this
+        // classifier is pure and does not know the child's life, and one
+        // extra repaint is harmless.
         | InputEvent::ResetTerminal
         | InputEvent::CursorConfigChange(_) => true,
     }
 }
 
+/// The bytes [`reset_terminal`] feeds the parser: two CANs, `ESC <`, then RIS
+/// (`ESC c`).
+///
+/// A program that died leaves the parser mid-sequence, and RIS alone does not
+/// get through every state:
+///
+/// - In VT52 mode `ESC c` is not a reset (the VT52 escape table ignores it),
+///   and `ESC Y` consumes the next two bytes as a cursor address.
+/// - A bare ESC ends an open OSC, DCS or APC and **dispatches** what it had
+///   collected, so a reset that began with ESC would run a truncated OSC 52
+///   (a clipboard write), a truncated DECRQSS (a reply to the child) and the
+///   like. That is the one thing a reset must not do with a dead program's
+///   leftovers.
+///
+/// So the reset first drops whatever is in flight, then leaves VT52, then
+/// resets:
+///
+/// 1. CAN (`0x18`) cancels a control string in progress with nothing
+///    dispatched (ECMA-48; the DEC VT500 and xterm state machines, and the
+///    same in the tmux passthrough wrapper). It also ends a part-received
+///    ESC, `ESC (`-style or VT52 sequence. In ground state it does nothing.
+///    A CSI in progress executes it as a C0 control and continues, but the
+///    ESC that follows aborts a CSI without dispatching it.
+/// 2. The second CAN is for VT52's `ESC Y`: while it waits for its row and
+///    column bytes it takes the next two bytes as data whatever they are, so
+///    with a single CAN the ESC of `ESC <` would be swallowed as the column
+///    and the `<` printed. Two CANs finish the address from any point in it
+///    (a stray cursor move, which RIS undoes) and leave the parser in ground
+///    state; anywhere else the second CAN is ignored.
+/// 3. `ESC <` leaves VT52 mode for ANSI mode (VT52 / VT100 DECANM). In ANSI
+///    mode it is an unrecognised escape, which the parser discards.
+/// 4. `ESC c` is RIS, in ANSI mode, from ground state: exactly the in-band
+///    reset a well-behaved program would have sent.
+///
+/// Nothing the first three steps do survives step 4, which clears the
+/// screen and the modes.
+const RESET_TERMINAL_BYTES: &[u8] = b"\x18\x18\x1b<\x1bc";
+
 /// Reset `emulator` to its power-on state, as the user's "Reset Terminal"
 /// action asks.
 ///
-/// The reset is fed through the same parser path as output from the child, as
-/// an `ESC c` (RIS). That keeps one reset path: both halves of the state (the
-/// handler's reset table and the mode flags the emulator state owns) are
-/// cleared by the code an in-band RIS already runs, and in the same stream
-/// order, so nothing the child wrote earlier survives it and nothing is
-/// special-cased for the action. RIS is not a query, so nothing is written
-/// back to the child.
+/// The reset is fed through the same parser path as output from the child
+/// ([`RESET_TERMINAL_BYTES`], which ends in `ESC c`, RIS, after bytes that
+/// leave whatever state the parser was in). That keeps one reset path: both
+/// halves of the state (the handler's reset table and the mode flags the
+/// emulator state owns) are cleared by the code an in-band RIS already runs,
+/// and in the same stream order, so nothing the child wrote earlier survives
+/// it and nothing is special-cased for the action. RIS is not a query, so
+/// nothing is written back to the child.
 ///
 /// A held pane (`ChildLife::Ended`) is not reset. RIS would erase the notice
 /// that says how the child ended, leaving a blank pane whose next key closes
@@ -256,7 +298,7 @@ fn reset_terminal(emulator: &mut TerminalEmulator, child_life: ChildLife) {
         tracing::debug!("Reset Terminal ignored: the pane's child has ended");
         return;
     }
-    emulator.handle_incoming_data(b"\x1bc");
+    emulator.handle_incoming_data(RESET_TERMINAL_BYTES);
 }
 
 /// Whether the PTY consumer thread asks the GUI to wake after publishing a
@@ -2735,6 +2777,165 @@ mod tests {
             freminal_common::buffer_states::modes::mouse::MouseTrack::default()
         );
         assert_eq!(private_mode_status(&mut emu, &write_rx, 1004), 1);
+    }
+
+    /// A headless emulator with focus reporting and mouse tracking on and
+    /// then `left_in` fed to it: the state a program that died part-way
+    /// through a sequence leaves behind. Everything the setup queued for the
+    /// child or the GUI is discarded, so what a test finds afterwards came
+    /// from the reset.
+    fn emulator_left_in(
+        left_in: &[u8],
+    ) -> (TerminalEmulator, crossbeam_channel::Receiver<PtyWrite>) {
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(20, 4, 8, 16);
+        emu.handle_incoming_data(b"\x1b[?1004h\x1b[?1000h");
+        emu.handle_incoming_data(left_in);
+        let _ = write_rx.try_iter().count();
+        emu.internal.window_commands.clear();
+        (emu, write_rx)
+    }
+
+    /// Everything a reset must achieve whatever the parser was doing before
+    /// it: nothing written to the child, nothing handed to the GUI, the
+    /// input-reporting modes at their defaults, and the parser back in ANSI
+    /// ground state (the DECRQM reply and the text that prints prove that: a
+    /// VT52 parser answers neither, and swallows text after a pending escape).
+    fn assert_reset_to_ansi_ground(
+        emu: &mut TerminalEmulator,
+        write_rx: &crossbeam_channel::Receiver<PtyWrite>,
+        what: &str,
+    ) {
+        use freminal_common::buffer_states::modes::{mouse::MouseTrack, xtmsewin::XtMseWin};
+
+        assert!(
+            write_rx.try_recv().is_err(),
+            "{what}: a reset must write nothing to the child"
+        );
+        assert!(
+            emu.internal.window_commands.is_empty(),
+            "{what}: a reset must not act on the half-received sequence: {:?}",
+            emu.internal.window_commands
+        );
+        assert_eq!(
+            emu.internal.modes.focus_reporting,
+            XtMseWin::default(),
+            "{what}: focus reporting"
+        );
+        assert_eq!(
+            emu.internal.modes.mouse_tracking,
+            MouseTrack::default(),
+            "{what}: mouse tracking"
+        );
+        assert_eq!(
+            private_mode_status(emu, write_rx, 1004),
+            2,
+            "{what}: the parser must answer an ANSI mode query"
+        );
+        assert_eq!(visible_text(&emu.build_snapshot()), "", "{what}: screen");
+        emu.handle_incoming_data(b"ok");
+        assert_eq!(
+            visible_text(&emu.build_snapshot()),
+            "ok",
+            "{what}: text prints again"
+        );
+    }
+
+    /// A program that dies in VT52 mode (`CSI ? 2 l`) leaves the parser
+    /// reading VT52 escapes, where `ESC c` is not a reset, and some VT52
+    /// states swallow the bytes that would end them. The reset still returns
+    /// the terminal to ANSI mode and its power-on state from each of them.
+    #[test]
+    fn reset_terminal_leaves_vt52_mode_from_every_vt52_parser_state() {
+        let cases: [(&str, &[u8]); 6] = [
+            ("VT52 ground", b"\x1b[?2l"),
+            ("VT52 after ESC", b"\x1b[?2l\x1b"),
+            ("VT52 ESC Y, no address byte", b"\x1b[?2l\x1bY"),
+            ("VT52 ESC Y, row byte only", b"\x1b[?2l\x1bY\x25"),
+            ("VT52 ESC ( ignored sequence", b"\x1b[?2l\x1b("),
+            (
+                "VT52 after ESC, a UTF-8 character cut short",
+                b"\x1b[?2l\x1b\xe2\x82",
+            ),
+        ];
+        for (what, left_in) in cases {
+            let (mut emu, write_rx) = emulator_left_in(left_in);
+            reset_terminal(&mut emu, ChildLife::Running);
+            assert_reset_to_ansi_ground(&mut emu, &write_rx, what);
+        }
+    }
+
+    /// A sequence the program never finished is abandoned, not completed: an
+    /// unfinished CSI, escape or character-set designation must not turn into
+    /// a mode change or a charset designation, and the reset still happens.
+    #[test]
+    fn reset_terminal_abandons_an_unfinished_ansi_sequence() {
+        let cases: [(&str, &[u8]); 5] = [
+            ("ESC", b"\x1b"),
+            ("CSI parameters", b"\x1b[?100"),
+            ("8-bit CSI parameters", b"\x1b G\x9b?10"),
+            ("ESC (", b"\x1b("),
+            ("ESC #", b"\x1b#"),
+        ];
+        for (what, left_in) in cases {
+            let (mut emu, write_rx) = emulator_left_in(left_in);
+            reset_terminal(&mut emu, ChildLife::Running);
+            assert_reset_to_ansi_ground(&mut emu, &write_rx, what);
+        }
+    }
+
+    /// A reset must not dispatch a string the program left open. A bare ESC
+    /// ends an open OSC, DCS or APC *and dispatches it*, so a reset that
+    /// began with ESC would let a truncated OSC 52 write the clipboard, a
+    /// truncated DECRQSS query answer the child, or a truncated kitty query
+    /// reply. The same holds when the string is wrapped for tmux, and when
+    /// the program had switched to 8-bit controls.
+    #[test]
+    fn reset_terminal_does_not_dispatch_an_open_string() {
+        // `aGk=` is base64 for "hi".
+        let cases: [(&str, &[u8]); 7] = [
+            ("OSC 52", b"\x1b]52;c;aGk="),
+            ("OSC 52 ending in ESC", b"\x1b]52;c;aGk=\x1b"),
+            ("DCS DECRQSS", b"\x1bP$qm"),
+            (
+                "DCS tmux passthrough OSC 52",
+                b"\x1bPtmux;\x1b\x1b]52;c;aGk=",
+            ),
+            ("APC kitty graphics query", b"\x1b_Gi=31,a=q;"),
+            ("APC ending in ESC", b"\x1b_Gi=31,a=q;\x1b"),
+            ("8-bit OSC 52", b"\x1b G\x9d52;c;aGk="),
+        ];
+        for (what, left_in) in cases {
+            let (mut emu, write_rx) = emulator_left_in(left_in);
+            reset_terminal(&mut emu, ChildLife::Running);
+            assert_reset_to_ansi_ground(&mut emu, &write_rx, what);
+        }
+    }
+
+    /// The inputs above only prove the reset holds back if finishing the
+    /// strings really would have acted: each one, terminated, writes the
+    /// clipboard or answers the child.
+    #[test]
+    fn the_open_strings_would_have_acted_if_they_were_finished() {
+        let (mut emu, write_rx) = emulator_left_in(b"");
+        emu.handle_incoming_data(b"\x1b]52;c;aGk=\x07");
+        assert_eq!(emu.internal.window_commands.len(), 1);
+        emu.internal.window_commands.clear();
+
+        emu.handle_incoming_data(b"\x1bP$qm\x1b\\");
+        assert!(write_rx.try_recv().is_ok(), "DECRQSS is answered");
+        let _ = write_rx.try_iter().count();
+
+        emu.handle_incoming_data(b"\x1b_Gi=31,a=q;\x1b\\");
+        assert!(write_rx.try_recv().is_ok(), "a kitty query is answered");
+        let _ = write_rx.try_iter().count();
+
+        emu.handle_incoming_data(b"\x1bPtmux;\x1b\x1b]52;c;aGk=\x07\x1b\\");
+        assert_eq!(
+            emu.internal.window_commands.len(),
+            1,
+            "a tmux-wrapped OSC 52 is replayed"
+        );
     }
 
     /// The reply channel has no capacity limit, so replies sent while the GUI

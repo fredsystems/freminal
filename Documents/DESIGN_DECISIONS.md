@@ -1057,8 +1057,12 @@ which any program can already do with `?1000l`.
 
 **A "Reset Terminal" action.** `KeyAction::ResetTerminal` (default
 `Ctrl+Shift+Delete`, also in the Edit menu) sends `InputEvent::ResetTerminal`;
-the PTY consumer feeds `ESC c` through `handle_incoming_data`, so it is
-exactly RIS, with no second reset path. It is ignored for a pane whose child
+the PTY consumer feeds `CAN CAN ESC < ESC c` through `handle_incoming_data`,
+so it is exactly RIS, with no second reset path. The prefix leaves whatever
+state the dead program left the parser in without acting on it: CAN cancels
+an open OSC, DCS or APC with nothing dispatched (a bare ESC would dispatch a
+truncated OSC 52 or DECRQSS), the second CAN finishes a VT52 `ESC Y` cursor
+address, and `ESC <` leaves VT52 mode, where `ESC c` is not a reset. It is ignored for a pane whose child
 has ended, because RIS would erase the notice saying how the child ended and
 that pane's modes are already treated as off.
 
