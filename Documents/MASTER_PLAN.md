@@ -52,7 +52,7 @@ in two tiers. An activated version carries a **full per-subtask breakdown**, wri
 current code (v0.13.1 is the latest, partly: its Phase 2 tasks are decomposed when Phase 2
 starts). v0.13.2 is partly activated: Tasks 160–169 and 171–173 were decomposed between 2026-12-10 and
 2026-12-12, and Tasks
-97, 103, 141–145, 170 and 174–178 remain stubs. Every version not yet activated (v0.14.0 onward) is an
+97, 103, 141–145, 170 and 174–179 remain stubs. Every version not yet activated (v0.14.0 onward) is an
 **enriched stub**: goal, task summary, and every durable design decision captured, but **no subtask
 decomposition** — that happens in a dedicated session when the version is activated, against
 the code as it then exists. Capturing a durable decision in a far-term stub is expected;
@@ -274,6 +274,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 176 | Clipboard Review Follow-Ups                 | `PLAN_VERSION_130_2.md` (Task 176)            | Planned     | Tasks 160, 161                |
 | 177 | Reflow and Image Review Follow-Ups          | `PLAN_VERSION_130_2.md` (Task 177)            | Planned     | Task 168                      |
 | 178 | Settings Picker: Non-Mono Nerd Fonts        | `PLAN_VERSION_130_2.md` (Task 178)            | Planned     | Task 161                      |
+| 179 | Coverage From the Live Wayland Test         | `PLAN_VERSION_130_2.md` (Task 179)            | Planned     | Task 160                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | Planned     | Tasks 129, 130, 133           |
 | 147 | v0.13.0 Correctness Cleanup                 | `PLAN_VERSION_130_0_b.md` (Task 147)          | Complete    | Tasks 130, 131                |
 | 148 | Security & Fuzz Findings Remediation        | `PLAN_VERSION_130_0_b.md` (Task 148)          | Complete    | None                          |
@@ -936,7 +937,7 @@ Update this section as tasks complete:
 - `Documents/PLAN_VERSION_130_0.md` — v0.13.0 foundation tasks (126–132; complete)
 - `Documents/PLAN_VERSION_130_0_b.md` — v0.13.0 tasks 138–140, 147–151 (complete)
 - `Documents/PLAN_VERSION_130_1.md` — v0.13.1 tasks (134–137, 152–159)
-- `Documents/PLAN_VERSION_130_2.md` — v0.13.2 tasks (97, 103, 141–145, 170, 174–178 stubs; 160–169, 171–173 decomposed)
+- `Documents/PLAN_VERSION_130_2.md` — v0.13.2 tasks (97, 103, 141–145, 170, 174–179 stubs; 160–169, 171–173 decomposed)
 - `Documents/PLAN_VERSION_130_3.md` — v0.13.3 stubs (102, 104, 133, 146)
 - `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stub (105)
 - `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (stubs, Tasks 78–83, 96)
