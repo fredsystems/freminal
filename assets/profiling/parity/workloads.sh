@@ -713,12 +713,86 @@ parity_spinner_script() {
 		'done'
 }
 
+# Line counter. A workload that does a countable amount of work appends one byte
+# to this file, relative to the run's isolated HOME, per fixed chunk of lines;
+# the runner reads the file's size at the two ends of the measured interval.
+# parity_workload_counter_unit is the one place that says how many lines a byte
+# stands for; it prints nothing for a workload with no counter.
+readonly PARITY_LINE_COUNTER_NAME=lines
+# Lines in one `seq 1 N` chunk of the throughput workload.
+readonly PARITY_THROUGHPUT_CHUNK_LINES=100000
+
+parity_workload_counter_unit() {
+	case "$1" in
+	throughput) printf '%s\n' "${PARITY_THROUGHPUT_CHUNK_LINES}" ;;
+	esac
+}
+
+# The counter's size in bytes under the isolated HOME directory HOME_DIR; 0 when
+# the workload has not written to it yet.
+parity_line_counter_bytes() {
+	local file="$1/${PARITY_LINE_COUNTER_NAME}"
+	if [[ -e ${file} ]]; then
+		stat -c %s -- "${file}"
+	else
+		printf '0\n'
+	fi
+}
+
+# `LINES SECONDS` for one measured interval: UNIT lines per counter byte over
+# the bytes between BYTES_BEFORE and BYTES_AFTER, and the EPOCHREALTIME
+# difference with six decimals. EPOCHREALTIME is `SECONDS<sep>MICROSECONDS`,
+# and the separator follows the locale, so both . and , are accepted.
+parity_line_figures() {
+	local unit=$1 bytes_before=$2 bytes_after=$3 time_before=$4 time_after=$5
+	local micros_before micros_after elapsed
+	if ((bytes_after < bytes_before)); then
+		printf 'line counter shrank (%s -> %s bytes)\n' "${bytes_before}" "${bytes_after}" >&2
+		return 1
+	fi
+	micros_before=${time_before/[.,]/}
+	micros_after=${time_after/[.,]/}
+	elapsed=$((micros_after - micros_before))
+	if ((elapsed <= 0)); then
+		printf 'the clock did not advance over the interval (%s -> %s)\n' "${time_before}" "${time_after}" >&2
+		return 1
+	fi
+	printf '%d %d.%06d\n' "$(((bytes_after - bytes_before) * unit))" \
+		"$((elapsed / 1000000))" "$((elapsed % 1000000))"
+}
+
+# The number of bytes `seq 1 N` writes: every number's digits plus one newline
+# each. Pure arithmetic, so it needs no process.
+parity_seq_bytes() {
+	local n=$1 total=0 low=1 high=9 digits=1
+	if [[ ! ${n} =~ ^[0-9]+$ ]]; then
+		printf 'parity_seq_bytes needs a non-negative integer, not %q\n' "${n}" >&2
+		return 2
+	fi
+	while ((low <= n)); do
+		if ((high > n)); then
+			high=${n}
+		fi
+		total=$((total + (high - low + 1) * (digits + 1)))
+		low=$((low * 10))
+		high=$((low * 10 - 1))
+		digits=$((digits + 1))
+	done
+	printf '%s\n' "${total}"
+}
+
 # throughput: an unthrottled stream of numbers, as fast as the terminal accepts
 # them. Output backpressure is the pace, so this measures how the terminal copes
 # with a continuous flood rather than a fixed update rate.
+#
+# After each `seq` the loop appends one byte to the line counter, so the file's
+# size counts completed chunks. `printf` is a builtin and the append is a plain
+# redirection: the loop forks nothing extra and `seq` still writes straight to
+# the terminal, so the write pattern is that of the unthrottled loop.
 parity_throughput_script() {
 	parity_workload_script_header
-	printf '%s\n' 'while :; do seq 1 100000; done'
+	printf '%s\n' \
+		"while :; do seq 1 ${PARITY_THROUGHPUT_CHUNK_LINES}; printf . >>\"\${HOME}/${PARITY_LINE_COUNTER_NAME}\"; done"
 }
 
 # Fixed part of the status-line text. It is padded with dots to 99 characters;

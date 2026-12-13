@@ -59,7 +59,7 @@ readonly PARITY_EXPECTED_RENDERER="${PARITY_EXPECTED_RENDERER:-AMD Radeon RX 790
 # Set PARITY_ALLOW_GPU_UNAVAILABLE=1 to record (rather than reject) a sample
 # whose process exposes no DRM fdinfo; gpu_gfx_ns is then blank, never zero.
 readonly PARITY_ALLOW_GPU_UNAVAILABLE="${PARITY_ALLOW_GPU_UNAVAILABLE:-0}"
-readonly SAMPLE_CSV_HEADER='repeat,workload,terminal,wall_seconds,task_clock_ms,user_task_clock_ms,kernel_task_clock_ms,cycles,instructions,context_switches,wakeups,gpu_gfx_ns,grid_rows,grid_cols,gpu_status,exited_tids'
+readonly SAMPLE_CSV_HEADER='repeat,workload,terminal,wall_seconds,task_clock_ms,user_task_clock_ms,kernel_task_clock_ms,cycles,instructions,context_switches,wakeups,gpu_gfx_ns,grid_rows,grid_cols,gpu_status,exited_tids,lines,lines_wall_seconds'
 readonly PARITY_FREMINAL_RUST_LOG='none,freminal::frame_profiling=debug,freminal::live_render_profile=debug,freminal_windowing::frame_profiling=debug,freminal_windowing::gl_context=info,freminal::gpu_timing=debug,freminal_windowing::gpu_timing=debug'
 # The frame-times pass adds the per-frame target (it needs a frame-profiling build).
 readonly PARITY_FRAMETIMES_RUST_LOG="${PARITY_FREMINAL_RUST_LOG},freminal::frame_times=debug"
@@ -454,6 +454,8 @@ capture_collectors() {
 	local root=$1 duration=$2 run_dir=$3 workload=$4
 	local pids filter gpu_before='' gpu_after='' gpu_status cpu_before cpu_after perf_pid wake_pid context_pid
 	local user_before system_before user_after system_after
+	local counter_unit lines_bytes_before='' lines_time_before='' lines_bytes_after='' lines_time_after=''
+	counter_unit=$(parity_workload_counter_unit "${workload}")
 	printf 'process-tree\n' >"${run_dir}/collector-stage"
 	pids=$(parity_pid_csv "${root}")
 	parity_tree_tids "${root}" >"${run_dir}/tids-before"
@@ -477,6 +479,14 @@ capture_collectors() {
 	cpu_before=$(parity_tree_cpu_ticks "${root}")
 	printf 'counters\n' >"${run_dir}/collector-stage"
 
+	# The line counter is read, and the clock with it, immediately before the
+	# collectors start and immediately after they return: that is the measured
+	# interval the per-line figures divide by.
+	if [[ -n ${counter_unit} ]]; then
+		lines_bytes_before=$(parity_line_counter_bytes "${run_dir}/home")
+		lines_time_before=${EPOCHREALTIME}
+	fi
+
 	perf stat -x, -o "${run_dir}/perf.csv" \
 		-e task-clock,cycles,instructions \
 		-p "${pids}" --timeout "$((duration * 1000))" &
@@ -498,6 +508,10 @@ capture_collectors() {
 	wait "${perf_pid}"
 	wait "${context_pid}"
 	wait "${wake_pid}"
+	if [[ -n ${counter_unit} ]]; then
+		lines_time_after=${EPOCHREALTIME}
+		lines_bytes_after=$(parity_line_counter_bytes "${run_dir}/home")
+	fi
 	COLLECTOR_PIDS=()
 	COLLECTOR_START_TIMES=()
 	finish_input_loop
@@ -532,13 +546,20 @@ capture_collectors() {
 	read -r user_after system_after <<<"${cpu_after}"
 	printf '%s %s\n' "$((user_after - user_before))" "$((system_after - system_before))" \
 		>"${run_dir}/cpu-ticks"
+	if [[ -n ${counter_unit} ]]; then
+		parity_line_figures "${counter_unit}" "${lines_bytes_before}" "${lines_bytes_after}" \
+			"${lines_time_before}" "${lines_time_after}" >"${run_dir}/lines" || return 1
+	else
+		# A workload with no counter has blank line figures, never zero.
+		: >"${run_dir}/lines"
+	fi
 	printf 'complete\n' >"${run_dir}/collector-stage"
 }
 
 append_sample_csv() {
 	local csv=$1 repeat=$2 workload=$3 terminal=$4 run_dir=$5
 	local task_clock user_ticks system_ticks user_clock kernel_clock cycles instructions switches wakeups gpu clock_tick
-	local grid_rows grid_cols gpu_status exited_tids
+	local grid_rows grid_cols gpu_status exited_tids lines='' lines_seconds=''
 	task_clock=$(parity_perf_value "${run_dir}/perf.csv" task-clock)
 	read -r user_ticks system_ticks <"${run_dir}/cpu-ticks"
 	clock_tick=$(getconf CLK_TCK)
@@ -552,11 +573,14 @@ append_sample_csv() {
 	read -r grid_rows grid_cols <"${run_dir}/grid"
 	gpu_status=$(<"${run_dir}/gpu-process-status")
 	exited_tids=$(tr -d '[:space:]' <"${run_dir}/exited-tids")
-	printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+	# Empty for a workload with no line counter, which leaves both cells blank.
+	read -r lines lines_seconds <"${run_dir}/lines" || true
+	printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
 		"${repeat}" "${workload}" "${terminal}" "${SAMPLE_DURATION}" \
 		"${task_clock}" "${user_clock}" "${kernel_clock}" "${cycles}" \
 		"${instructions}" "${switches}" "${wakeups}" "${gpu}" \
-		"${grid_rows}" "${grid_cols}" "${gpu_status}" "${exited_tids}" >>"${csv}"
+		"${grid_rows}" "${grid_cols}" "${gpu_status}" "${exited_tids}" \
+		"${lines}" "${lines_seconds}" >>"${csv}"
 }
 
 parity_register_collector() {

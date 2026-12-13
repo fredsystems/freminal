@@ -769,6 +769,13 @@ sizes today; the reader reads at most 4096 bytes and the consumer drains up to 6
   ms/s but reports the CI without the ms/s floor, and adds both to the steady table.
 - **Tests:** counter growth under the real script; columns written and blank when absent;
   old CSVs without the columns still read; the per-line paired delta and its formatting.
+- **Done (2026-12-13):** `throughput` appends one byte to `~/lines` per chunk;
+  `parity_workload_counter_unit` holds the lines per byte and `parity_seq_bytes` the
+  bytes of `seq 1 N`. The sample CSV ends `lines,lines_wall_seconds`. `summarize.py`
+  prints a "per-line paired deltas" section (CPU ms per million lines and lines/s, per
+  `pair_order` pair, no floor) after the ms/s report, and the steady table gains
+  `lines/s` and `ms/Mlines` only when line data exists; output without line data is
+  unchanged. Parity suite 626 -> 672 tests.
 
 #### 174.2 — Per-thread CPU and reader read size
 

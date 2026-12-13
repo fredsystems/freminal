@@ -148,6 +148,47 @@ class ScriptedWorkloadTests(unittest.TestCase):
         text = output.split(RESTORE_CURSOR)[0][len(SAVE_CURSOR + LAST_ROW) :]
         self.assertLess(len(text), 123)
 
+    def test_the_throughput_script_counts_each_seq_chunk_with_builtins_only(
+        self,
+    ) -> None:
+        self.write_script("throughput")
+        text = (self.home / "w.bash").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            text[1:],
+            ['while :; do seq 1 100000; printf . >>"${HOME}/lines"; done'],
+        )
+
+    @unittest.skipIf(shutil.which("seq") is None, "needs seq")
+    def test_the_throughput_counter_grows_one_byte_per_completed_chunk(self) -> None:
+        output = self.run_script("throughput")
+        counter = (self.home / "lines").read_bytes()
+        chunk = subprocess.run(
+            ["seq", "1", "100000"], capture_output=True, check=True
+        ).stdout
+        self.assertEqual(len(chunk), 588895)
+        # One byte per chunk, and nothing but that byte.
+        self.assertGreaterEqual(len(counter), 1)
+        self.assertEqual(counter, b"." * len(counter))
+        # The counter is written after a chunk, so every counted chunk is in the
+        # output whole and at most one more is in flight when the loop is stopped.
+        chunks = len(counter)
+        self.assertGreaterEqual(len(output), chunks * len(chunk))
+        self.assertLessEqual(len(output), (chunks + 1) * len(chunk))
+        self.assertEqual(output[: chunks * len(chunk)], chunk * chunks)
+
+    @unittest.skipIf(shutil.which("seq") is None, "needs seq")
+    def test_the_counter_is_appended_to_not_truncated(self) -> None:
+        self.write_script("throughput")
+        (self.home / "lines").write_bytes(b"...")
+        assert BASH is not None and TIMEOUT is not None
+        subprocess.run(
+            [TIMEOUT, "0.4", BASH, "-c", ". ~/w.bash"],
+            capture_output=True,
+            check=False,
+            env={"HOME": str(self.home), "PATH": _path()},
+        )
+        self.assertGreater((self.home / "lines").stat().st_size, 3)
+
 
 RUN_MATRIX = Path(__file__).resolve().parent / "run-matrix.sh"
 
@@ -199,6 +240,82 @@ class LivenessMessageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertNotIn("loop", result.stderr.decode())
         self.assertIn("has no live child)", result.stderr.decode())
+
+
+@unittest.skipIf(BASH is None, "needs bash")
+class LineCounterHelperTests(unittest.TestCase):
+    def out(self, script: str) -> str:
+        result = bash(script)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        return result.stdout.decode()
+
+    def test_throughput_counts_one_hundred_thousand_lines_per_byte(self) -> None:
+        self.assertEqual(self.out("parity_workload_counter_unit throughput"), "100000\n")
+
+    def test_workloads_without_a_counter_print_nothing_and_succeed(self) -> None:
+        for workload in ("idle-blink", "spinner", "status-line", "sustained-output", "btop"):
+            with self.subTest(workload=workload):
+                self.assertEqual(self.out(f"parity_workload_counter_unit {workload}"), "")
+
+    def test_the_counter_file_name_is_a_constant_under_home(self) -> None:
+        self.assertEqual(self.out('printf %s "${PARITY_LINE_COUNTER_NAME}"'), "lines")
+
+    @unittest.skipIf(shutil.which("seq") is None, "needs seq")
+    def test_seq_bytes_matches_the_bytes_seq_writes(self) -> None:
+        for count in (0, 1, 9, 10, 11, 99, 100, 101, 999, 1000, 12345, 99999, 100000, 100001):
+            with self.subTest(count=count):
+                real = subprocess.run(
+                    ["seq", "1", str(count)], capture_output=True, check=True
+                ).stdout
+                self.assertEqual(self.out(f"parity_seq_bytes {count}"), f"{len(real)}\n")
+
+    def test_seq_bytes_for_the_throughput_chunk_is_588895(self) -> None:
+        self.assertEqual(self.out("parity_seq_bytes 100000"), "588895\n")
+
+    def test_seq_bytes_rejects_a_non_number(self) -> None:
+        for value in ("", "-1", "1.5", "ten"):
+            with self.subTest(value=value):
+                result = bash(f"parity_seq_bytes '{value}'")
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, b"")
+
+    def test_counter_bytes_is_zero_before_the_file_exists_then_its_size(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(self.out(f"parity_line_counter_bytes '{directory}'"), "0\n")
+            (Path(directory) / "lines").write_bytes(b".....")
+            self.assertEqual(self.out(f"parity_line_counter_bytes '{directory}'"), "5\n")
+
+    def test_line_figures_scale_the_byte_delta_and_difference_the_clock(self) -> None:
+        self.assertEqual(
+            self.out("parity_line_figures 100000 7 12 1000.250000 1030.750001"),
+            "500000 30.500001\n",
+        )
+
+    def test_line_figures_pad_the_microseconds_to_six_digits(self) -> None:
+        self.assertEqual(
+            self.out("parity_line_figures 100000 0 1 5.000000 6.000005"),
+            "100000 1.000005\n",
+        )
+
+    def test_line_figures_accept_a_comma_decimal_separator(self) -> None:
+        self.assertEqual(
+            self.out("parity_line_figures 100000 0 2 5,500000 7,000000"),
+            "200000 1.500000\n",
+        )
+
+    def test_line_figures_of_an_unchanged_counter_are_zero_lines(self) -> None:
+        self.assertEqual(
+            self.out("parity_line_figures 100000 4 4 5.000000 6.000000"),
+            "0 1.000000\n",
+        )
+
+    def test_line_figures_reject_a_shrinking_counter_and_a_stopped_clock(self) -> None:
+        for arguments in ("100000 5 4 1.000000 2.000000", "100000 4 5 2.000000 2.000000"):
+            with self.subTest(arguments=arguments):
+                result = bash(f"parity_line_figures {arguments}")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, b"")
+                self.assertNotEqual(result.stderr, b"")
 
 
 def _path() -> str:

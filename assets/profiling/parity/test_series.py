@@ -12,6 +12,7 @@ Run with: python3 -m unittest assets/profiling/parity/test_series.py
 
 from __future__ import annotations
 
+import csv
 import os
 import shutil
 import stat
@@ -247,7 +248,10 @@ class ThroughputWorkloadTests(Harness):
         result = self.bash("parity_throughput_script", source=WORKLOADS)
         lines = result.stdout.splitlines()
         self.assertEqual(lines[0], ': >"${HOME}/workload-started"')
-        self.assertEqual(lines[1:], ["while :; do seq 1 100000; done"])
+        # `seq` is not piped or captured; the counter append is a builtin.
+        self.assertEqual(
+            lines[1:], ['while :; do seq 1 100000; printf . >>"${HOME}/lines"; done']
+        )
 
     def test_it_is_a_scripted_workload_written_into_the_isolated_home(self) -> None:
         result = self.bash(
@@ -290,6 +294,97 @@ class ThroughputWorkloadTests(Harness):
     def test_it_runs_with_a_steady_cursor(self) -> None:
         result = self.bash("cursor_for_workload throughput; cursor_for_workload page-scroll-fast")
         self.assertEqual(result.stdout.split(), ["steady", "steady"])
+
+
+EXPECTED_SAMPLE_HEADER = (
+    "repeat,workload,terminal,wall_seconds,task_clock_ms,user_task_clock_ms,"
+    "kernel_task_clock_ms,cycles,instructions,context_switches,wakeups,gpu_gfx_ns,"
+    "grid_rows,grid_cols,gpu_status,exited_tids,lines,lines_wall_seconds"
+)
+
+# Stands in for everything capture_collectors reaches outside the files it
+# writes: the process tree, perf, sudo and the synthetic input. `perf` and
+# `sudo perf` run for 0.3 s and print the counter lines the sample reader looks
+# for; the stand-in input loop is the workload, so it advances the line counter
+# by three bytes (three completed chunks) while the collectors are running.
+CAPTURE_STUBS = """
+run_dir='{root}/run'
+mkdir -p "${{run_dir}}/home"
+printf 'unavailable\\n' >"${{run_dir}}/gpu-process-status"
+printf '29 124\\n' >"${{run_dir}}/grid"
+parity_pid_csv() {{ printf '1\\n'; }}
+parity_tree_tids() {{ printf '1\\n'; }}
+parity_wakeup_filter() {{ printf 'pid == 1\\n'; }}
+parity_tree_cpu_ticks() {{ printf '10 5\\n'; }}
+parity_register_collector() {{ :; }}
+perf() {{
+	local out=''
+	while (($# > 0)); do
+		[[ $1 == -o ]] && out=$2
+		shift
+	done
+	printf '600.5,msec,task-clock\\n1,,cycles\\n2,,instructions\\n' >"${{out}}"
+	sleep 0.3
+}}
+sudo() {{
+	printf '4,,context-switches\\n5,,sched:sched_wakeup\\n' >&2
+	sleep 0.3
+}}
+start_input_loop() {{ printf '...' >>"${{run_dir}}/home/lines"; }}
+finish_input_loop() {{ :; }}
+"""
+
+
+@unittest.skipUnless(BASH and JQ, "needs bash and jq")
+class LineCounterCaptureTests(Harness):
+    def capture(self, workload: str, preseed: bool = True) -> list[dict[str, str]]:
+        stubs = CAPTURE_STUBS.format(root=self.root)
+        seed = "printf '..' >\"${run_dir}/home/lines\"\n" if preseed else ""
+        result = self.bash(
+            f"""{stubs}
+            {seed}
+            SAMPLE_DURATION=1
+            printf '%s\\n' "$SAMPLE_CSV_HEADER" >'{self.root}/s.csv'
+            capture_collectors "$$" 1 "$run_dir" {workload}
+            append_sample_csv '{self.root}/s.csv' 1 {workload} freminal "$run_dir"
+            """,
+            PARITY_GPU_PCI="none",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with (self.root / "s.csv").open(newline="", encoding="utf-8") as handle:
+            return list(csv.DictReader(handle))
+
+    def test_the_sample_csv_header_ends_with_the_two_line_columns(self) -> None:
+        result = self.bash('printf "%s" "$SAMPLE_CSV_HEADER"')
+        self.assertEqual(result.stdout, EXPECTED_SAMPLE_HEADER)
+
+    def test_throughput_records_lines_over_the_measured_interval(self) -> None:
+        (row,) = self.capture("throughput")
+        # Three chunks were counted during the interval; the two bytes already in
+        # the file before it are not.
+        self.assertEqual(row["lines"], "300000")
+        self.assertRegex(row["lines_wall_seconds"], r"^\d+\.\d{6}$")
+        self.assertTrue(0.25 <= float(row["lines_wall_seconds"]) < 5.0, row)
+        self.assertEqual((self.root / "run" / "lines").read_text().split()[0], "300000")
+
+    def test_an_absent_counter_file_counts_from_zero(self) -> None:
+        (row,) = self.capture("throughput", preseed=False)
+        self.assertEqual(row["lines"], "300000")
+
+    def test_the_nominal_wall_seconds_column_is_left_alone(self) -> None:
+        (row,) = self.capture("throughput")
+        self.assertEqual(row["wall_seconds"], "1")
+        self.assertEqual(row["task_clock_ms"], "600.5")
+
+    def test_a_workload_without_a_counter_leaves_both_cells_blank(self) -> None:
+        (row,) = self.capture("idle-blink")
+        self.assertEqual(row["lines"], "")
+        self.assertEqual(row["lines_wall_seconds"], "")
+        self.assertEqual((self.root / "run" / "lines").read_text(), "")
+        # The row still has the right number of cells.
+        raw = (self.root / "s.csv").read_text().splitlines()
+        self.assertEqual(raw[1].count(","), EXPECTED_SAMPLE_HEADER.count(","))
+        self.assertTrue(raw[1].endswith(",0,,"), raw[1])
 
 
 @unittest.skipUnless(BASH and JQ, "needs bash and jq")

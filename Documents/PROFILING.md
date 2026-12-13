@@ -960,11 +960,14 @@ instead of leaving the window idle; the CPU pass already did.
 Two workloads exist for continuous updates, both with a steady cursor like the
 steady set:
 
-- `throughput`: an unthrottled stream, `while :; do seq 1 100000; done`, as fast
-  as the terminal lets the shell write. It is a loop, so, like `spinner` and
-  `status-line`, it is written to a script in the run's isolated HOME and only
-  `. ~/w.bash` is typed. The output backpressure sets the pace, so it measures
-  how a terminal copes with a flood rather than a fixed update rate.
+- `throughput`: an unthrottled stream of `seq 1 100000` chunks, looped as fast
+  as the terminal lets the shell write. The loop is
+  `while :; do seq 1 100000; printf . >>"${HOME}/lines"; done`. It is a loop, so,
+  like `spinner` and `status-line`, it is written to a script in the run's
+  isolated HOME and only `. ~/w.bash` is typed. The output backpressure sets the
+  pace, so it measures how a terminal copes with a flood rather than a fixed
+  update rate. The `printf` appends one byte to a line counter after every
+  chunk; see "Per-line figures for `throughput`".
 - `page-scroll-fast`: continuous scrolling through scrollback. After
   `seq 1 20000` is typed, a loop sends Shift+PageUp / Shift+PageDown every 50 ms
   in sweeps of 40 pages up and then 40 down (`PARITY_PAGE_SCROLL_PAGES`), so the
@@ -985,6 +988,55 @@ the frame pass. It keeps its blinking cursor. For example:
 ```sh
 run-matrix.sh series flood /tmp/freminal-flood throughput sustained-output-varying page-scroll-fast
 ```
+
+### Per-line figures for `throughput`
+
+Under a flood every terminal is saturated, so task-clock ms/s measures how busy
+the terminal was, not how much it did. The `throughput` workload therefore counts
+its own output: after each `seq 1 100000` the script appends one byte to
+`lines` in the run's isolated HOME (a builtin `printf` and a plain redirection:
+no extra process, no pipe on `seq`, so the write pattern is the unthrottled
+loop's). The file's size is the number of completed chunks. One byte stands for
+100,000 lines; `parity_workload_counter_unit` in `workloads.sh` is the one place
+that says so, and prints nothing for a workload with no counter.
+
+`capture_collectors` reads the counter's size and `EPOCHREALTIME` immediately
+before it starts the perf collectors and immediately after they all return. That
+measured interval is what the per-line figures divide by; `wall_seconds`, the
+nominal interval every ms/s figure uses, is unchanged. The sample CSV ends with
+two columns after `exited_tids`:
+
+- `lines`: the byte delta times the counter unit;
+- `lines_wall_seconds`: the measured interval in seconds, six decimals.
+
+Both are blank for a workload with no counter, never zero.
+
+The counter is quantised to whole chunks, so each end of the interval can be up
+to one chunk (100,000 lines) out: the error over an interval is about two chunks.
+At a million lines per second a 60-second confirm interval covers 600 chunks, so
+the error is small there, but it grows for a short interval or a slow terminal.
+
+`summarize.py` derives lines per second (`lines / lines_wall_seconds`) and CPU ms
+per million lines (`task_clock_ms / lines * 1e6`) for every sample. For every
+workload where every sample of every terminal carries a count, it prints a
+section of its own after the paired-delta lines (and before the `--frames` table)
+that starts `per-line paired deltas: first terminal minus second, paired by
+repeat (no materiality floor)`. It has one line per pair, the pairs being the
+ones the paired-delta section reports (for the default set, `freminal` against
+`wezterm` and `freminal` against `ghostty`):
+
+```text
+throughput: freminal vs wezterm n=3 cpu_ms/Mlines delta=1000.000 range=[0.000,2000.000] lines/s delta=0.0 range=[-200000.0,100000.0]
+```
+
+The deltas are medians of the paired differences, with the same seed, bootstrap
+and `range` / `ci95` rule (`ci95` from five pairs) as the ms/s rows, but with no
+`material` flag and no ms/s floor: the floor is a threshold for task-clock rates
+and means nothing for these units. With `--frames`, the steady table gains two
+columns, `lines/s` and `ms/Mlines` (medians across repeats), but only when some
+row has line data; a capture without it prints the table and the report exactly
+as before. A CSV written before the columns existed still reads, with no
+per-line figures.
 
 ### Keystroke latency
 
@@ -1433,8 +1485,9 @@ what its label says:
   terminal GUI thread created during the interval, invalidates the sample.
 
 The sample CSV therefore ends with `gpu_status` and `exited_tids` columns after
-`grid_cols`; `summarize.py` reads only the columns it needs and ignores the
-rest. `environment.txt` records the resolved path and SHA-256 of the Freminal,
+`grid_cols`, then the `lines` and `lines_wall_seconds` columns (see "Per-line
+figures for `throughput`"); `summarize.py` reads only the columns it needs and
+ignores the rest. `environment.txt` records the resolved path and SHA-256 of the Freminal,
 WezTerm, Ghostty, `btop`, `htop` and `watch` binaries, the nixpkgs revision, the
 GPU PCI address, the grid mode and target, the Freminal `RUST_LOG` filter, and
 the expected renderer string. WezTerm and Ghostty stderr go to `wezterm.stderr.log` and
