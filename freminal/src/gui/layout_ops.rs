@@ -511,7 +511,7 @@ impl FreminalGui {
             layout: LayoutMeta {
                 name: layout_name,
                 description: None,
-                variables: std::collections::HashMap::new(),
+                variables: std::collections::BTreeMap::new(),
             },
             windows,
             tabs: Vec::new(),
