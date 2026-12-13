@@ -5142,6 +5142,58 @@ not need the new tools, so work continues meanwhile.
 - **Deliverable:** the 165.1 metrics for that run, compared with the eight-run baseline,
   and whether the drive-temperature alert fired.
 
+**Run 1 (2026-12-13, run 49109782293, `54ef91e6`, 8 workers).** It started at 12:30 UTC and
+finished at 14:10 UTC, and succeeded. Results:
+
+- **Findings:** one, in `layout_toml`; the other 12 targets found nothing. The run opened
+  issue #621.
+- **The `layout_toml` finding** was a false failure in the harness's round-trip check, not
+  a crash in freminal. It reproduced only intermittently (reliably at `-runs=2000`).
+  - Layout `env` and `[layout.variables]` were `HashMap`s, so their key order was random.
+    The harness compensated by grouping lines into tables at each line starting with `[`
+    and sorting within each group.
+  - The input has a multi-line `'''` string whose lines start with `[`, so the grouping
+    split inside the string. Depending on key order, a key landed in a different group.
+  - **Fixed** (maintainer ruling: deterministic output) on
+    `task-165/layout-deterministic-keys`, merged as `6a5bf752`. `c6c91f30` makes both
+    maps `BTreeMap`s, so saved layouts always list keys sorted. `9c344748` makes the
+    harness compare the two documents exactly and drops its `canonical()` workaround. The
+    reproducer is `fuzz/regressions/layout_toml/multiline-string-bracket-lines-key-order`,
+    and the tests are `env_and_variables_serialize_in_sorted_key_order` and
+    `multiline_variable_with_bracket_lines_round_trips_byte_identically`.
+  - #621 is closed by the v0.13.2 PR, not earlier: the scheduled nightly runs on `main`,
+    and closing the issue before the fix reaches `main` would let it open a duplicate.
+- **Heat:** the drive-temperature alert fired at about 13:02 UTC, roughly 30 minutes into
+  fuzzing with 8 workers. Under the 165.4 ruling, a second dispatch with 4 workers
+  (run 49123492322, `6a5bf752`) tests whether 4 workers keep the drive under the alert.
+
+**Run 2 (2026-12-13, run 49123492322, `6a5bf752`, 4 workers): heat.** The alert fired again,
+about 55 min into fuzzing. Prometheus on corehub, `hostname="fredhub"`, 1-min steps:
+
+| Workers | Drive median | Drive peak | Crossed 50 °C | Ambient median |
+| ------- | ------------ | ---------- | ------------- | -------------- |
+| 8       | 57 °C        | 67 °C      | +1 min        | 64 °C          |
+| 4       | 54 °C        | 56 °C      | +13 min       | 59 °C          |
+
+"Crossed 50 °C" counts from the start of the fuzz step. Run 1's setup build had already
+warmed the drive, and run 2 started at 42 °C, warm from run 1.
+
+- **Result:** halving the workers takes about 3 °C off the drive and 5 °C off the case, but
+  the drive still sits above the 50 °C threshold and the alert still fires. This confirms
+  the 165.2 verdict: the heat comes from the case and CPU cooling, not from the worker count
+  or the disk writes.
+- **Ruling (maintainer, 2026-12-13):** keep 8 workers as the default. Halving them would halve
+  each night's fuzzing and still not stop the alert. The fix is fredhub's cooling, or a
+  fredhub-specific threshold or nightly-window silence in the nixos alert rules. Both are
+  outside this repository and this PR.
+
+**Run 2 findings.** None: all 13 targets clean (the run finished at 16:26 UTC), so the
+`layout_toml` fix holds on fredhub and #621 received nothing new.
+
+**R11 bar on the final tree (2026-12-13, `6a5bf752`).** `cargo xtask fuzz-smoke --time 30`,
+three consecutive local runs: each passed with rc 0 and all 13 targets `ok`, taking 481, 408
+and 409 s.
+
 ### 165.7 — Review
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or

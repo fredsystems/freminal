@@ -910,7 +910,7 @@ Update this section as tasks complete:
 | 161  | 2026-12-12 | 2026-12-12 | 161.1-161.7, C1; PRIMARY selection, Shift override; in v0.13.2-protocols                           |
 | 162  | 2026-12-10 | 2026-12-11 | 162.1-162.5, C1, 162.9 (162.6/162.7 not needed); full redraw 2.28 -> 0.97 ms; in v0.13.2-protocols |
 | 163  | 2026-12-10 | 2026-12-12 | 163.1-163.6b, 6d-1; 6c, 6d-2, C5 dropped (R8); 163.7 deferred to Task 174; in v0.13.2-protocols    |
-| 165  | 2026-12-10 | 2026-12-13 | 165.1-165.5p, C1-C8 (C3 -> 168, C6 -> 173, C7 -> 168.8); 165.6 pending; in v0.13.2-protocols       |
+| 165  | 2026-12-10 | 2026-12-13 | 165.1-165.5p, C1-C8 (C3 -> 168, C6 -> 173, C7 -> 168.8); 165.6 done; in v0.13.2-protocols          |
 | 166  | 2026-12-11 | 2026-12-11 | 166.1-166.4, C1-C2; blank grid after Settings Apply; in v0.13.2-protocols                          |
 | 167  | 2026-12-11 | 2026-12-12 | 167.1-167.4, C1-C8; chrome-font reuse, hermetic font tests; in v0.13.2-protocols                   |
 | 168  | 2026-12-11 | 2026-12-12 | 168.1-168.9, C1-C13 (C14/C15 -> Task 175); cursor kept on screen; in v0.13.2-protocols             |
