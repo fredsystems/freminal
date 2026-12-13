@@ -903,6 +903,10 @@ with no `cancelled`, so the guest would keep answering from a copy it no longer 
   dropped when the seat or its keyboard goes; R176.4 in `resolve_copy`.
 - **Tests:** cross-seat isolation; a copy on B leaves A's source alive; reading-seat
   resolution; the fallback release on all seats.
+- **Done (2026-12-13):** `OwnedSelections<Seat, S>` holds one copy per seat and kind;
+  `reading_seat` (pure, in `seat.rs`) picks the read's seat for both the own copy and the
+  offer; seat or keyboard removal drops that seat's copies; a successful arboard fallback
+  releases the kind on every seat. 17 new unit tests (ported tests kept); suite 13767 passed.
 
 #### 176.2 — Text-field paste bound to its target (160.C25)
 

@@ -4,7 +4,8 @@
 //! recent input event and the client holds keyboard focus. This module keeps
 //! that bookkeeping and nothing else. It is keyed by an opaque seat id and
 //! fed plain values, so it holds no Wayland object and is tested without a
-//! display.
+//! display. It also decides which seat a read goes to, since that is the same
+//! question of which seat counts right now.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -108,6 +109,24 @@ impl<Id: Clone + Eq + Hash> SeatTracker<Id> {
             _ => Err(ClipboardError::NoSerial),
         }
     }
+}
+
+/// The seat a read of one selection kind goes to.
+///
+/// `authority` is the seat that may copy now, if any: the seat whose keyboard
+/// holds the application's focus, which is the one the user is working on. It
+/// is the reading seat even when it has no selection of the kind, because a
+/// focused seat's empty selection is the real state of the clipboard and must
+/// not be answered from a seat the user is not using. `holders` are the seats
+/// that have something for the kind (an owned copy or an offer). With no
+/// authority seat (no window is focused) the lowest-numbered holder is read,
+/// which is the only seat on virtually every system, and `None` when there is
+/// no holder at all.
+pub fn reading_seat<Id: Ord>(
+    authority: Option<Id>,
+    holders: impl IntoIterator<Item = Id>,
+) -> Option<Id> {
+    authority.or_else(|| holders.into_iter().min())
 }
 
 #[cfg(test)]
@@ -232,5 +251,37 @@ mod tests {
         tracker.keyboard_entered(&1, 10);
         tracker.add_seat(1);
         assert_eq!(tracker.copy_authority(), Ok((1, 10)));
+    }
+
+    // -- the seat a read goes to -------------------------------------------
+
+    #[test]
+    fn the_authority_seat_is_read_even_when_it_holds_nothing() {
+        // Seat 2 is focused and empty; seat 1 has a selection, but it is not
+        // the one the user is working on.
+        assert_eq!(reading_seat(Some(2_u8), [1]), Some(2));
+        assert_eq!(reading_seat(Some(2_u8), []), Some(2));
+    }
+
+    #[test]
+    fn the_authority_seat_wins_over_a_lower_holder() {
+        assert_eq!(reading_seat(Some(3_u8), [1, 2, 3]), Some(3));
+    }
+
+    #[test]
+    fn without_an_authority_the_lowest_holder_is_read() {
+        assert_eq!(reading_seat(None, [5_u8, 2, 9]), Some(2));
+        assert_eq!(reading_seat(None, [4_u8]), Some(4));
+    }
+
+    #[test]
+    fn without_an_authority_or_a_holder_no_seat_is_read() {
+        assert_eq!(reading_seat(None::<u8>, []), None);
+    }
+
+    #[test]
+    fn a_repeated_holder_does_not_change_the_choice() {
+        // A seat with both a copy and an offer is listed twice.
+        assert_eq!(reading_seat(None, [3_u8, 1, 1, 3]), Some(1));
     }
 }

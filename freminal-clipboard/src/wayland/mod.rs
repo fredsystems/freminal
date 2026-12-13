@@ -93,8 +93,9 @@ impl WaylandBackend {
     }
 
     /// Takes ownership of the selection `kind` with `text` and sends the
-    /// request to the compositor. The text is kept as the local copy, and
-    /// served to whoever pastes it, until the selection is taken away.
+    /// request to the compositor. The text is kept as the local copy of the
+    /// seat the copy is made on, and served to whoever pastes it, until the
+    /// selection is taken away.
     ///
     /// A compositor refuses a selection without a recent serial and keyboard
     /// focus, so without them the guest cannot make the copy (an OSC 52 write
@@ -104,7 +105,8 @@ impl WaylandBackend {
     /// has none, arboard goes through `XWayland`'s X11 clipboard or fails, and
     /// the failure is returned. The arboard clipboard is opened on the first
     /// such copy. Once arboard has written, another writer owns the selection,
-    /// and the guest drops its own source and local copy for `kind` at once.
+    /// and the guest drops its own sources and local copies for `kind` on
+    /// every seat at once.
     /// Any other guest error is returned without a fallback.
     ///
     /// # Errors
@@ -131,17 +133,20 @@ impl WaylandBackend {
     /// Starts a read of the selection `kind`; the answer arrives through
     /// [`WaylandBackend::take_completed`].
     ///
-    /// A selection this process owns is answered from its local copy, and an
-    /// empty or unreadable one at once; both go through the same queue as a
-    /// read from another client, which is done on a short-lived thread so
-    /// the main thread never waits for the selection's owner.
+    /// The read goes to one seat: the focused one, else the lowest-numbered
+    /// seat with a copy or an offer. A selection that seat owns is answered
+    /// from its local copy, and an empty or unreadable one at once; both go
+    /// through the same queue as a read from another client, which is done on
+    /// a short-lived thread so the main thread never waits for the
+    /// selection's owner. Another seat's copy or offer never answers it.
     pub fn request_text(&self, kind: SelectionKind, token: ReadToken) {
         if !self.supports(kind) {
             self.complete(kind, token, ReadOutcome::Unsupported);
             return;
         }
         let own = self.state.own_text(kind);
-        // With a local copy the offer is not looked at: the copy answers.
+        // Both lookups resolve the same reading seat. With a local copy the
+        // offer is not looked at: the copy answers.
         let offer = if own.is_some() {
             None
         } else {

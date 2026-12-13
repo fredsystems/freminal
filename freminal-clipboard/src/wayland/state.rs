@@ -42,7 +42,7 @@ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection
 
 use super::fallback::resolve_copy;
 use super::offer::CurrentOffer;
-use super::seat::SeatTracker;
+use super::seat::{SeatTracker, reading_seat};
 use super::source::{self, MAX_SEND_THREADS, OFFERED_MIME_TYPES, OwnedSelections, SourceObject};
 use crate::thread_slots::ThreadSlots;
 use crate::{ClipboardError, SelectionKind};
@@ -118,8 +118,9 @@ pub struct GuestState {
     primary_manager: Option<PrimarySelectionManagerState>,
     seats: HashMap<SeatKey, SeatObjects>,
     tracker: SeatTracker<SeatKey>,
-    /// The selections this clipboard currently owns, with their local copies.
-    owned: OwnedSelections<SourceObject>,
+    /// The selections this clipboard currently owns on each seat, with their
+    /// local copies.
+    owned: OwnedSelections<SeatKey, SourceObject>,
     /// The send threads alive, against [`MAX_SEND_THREADS`].
     send_slots: ThreadSlots,
 }
@@ -180,8 +181,8 @@ impl GuestState {
         for objects in self.seats.values_mut() {
             objects.release_all();
         }
-        drop(self.owned.release(SelectionKind::Clipboard));
-        drop(self.owned.release(SelectionKind::Primary));
+        drop(self.owned.release_kind(SelectionKind::Clipboard));
+        drop(self.owned.release_kind(SelectionKind::Primary));
     }
 
     /// Whether the compositor offers the PRIMARY selection protocol.
@@ -196,7 +197,8 @@ impl GuestState {
 
     /// Takes ownership of the selection `kind` with `text`, announcing a new
     /// source on the seat that last had input. The request is only queued;
-    /// the caller flushes the connection.
+    /// the caller flushes the connection. The copy belongs to that seat: the
+    /// sources other seats hold are left alone.
     ///
     /// # Errors
     ///
@@ -241,8 +243,9 @@ impl GuestState {
         };
         // The displaced source is dropped (destroyed) here, after the new one
         // was announced: destroying the live selection's source first would
-        // clear the selection for an instant.
-        drop(self.owned.replace(kind, source, text));
+        // clear the selection for an instant. Only this seat's source of this
+        // kind is displaced; other seats keep theirs.
+        drop(self.owned.replace(seat, kind, source, text));
         Ok(())
     }
 }
@@ -250,8 +253,8 @@ impl GuestState {
 impl GuestState {
     /// [`GuestState::copy_text`], and when it fails only for want of a serial
     /// or focus, the copy `fallback` makes in its place. On a successful
-    /// fallback the guest gives up its own source and local copy for `kind`;
-    /// see [`resolve_copy`].
+    /// fallback the guest gives up its own sources and local copies for `kind`
+    /// on every seat; see [`resolve_copy`].
     ///
     /// # Errors
     ///
@@ -268,46 +271,60 @@ impl GuestState {
         resolve_copy(&mut self.owned, kind, guest, || fallback(text))
     }
 
-    /// The text this process owns for `kind`, if any: the local copy that a
-    /// paste of our own selection is answered from.
-    pub fn own_text(&self, kind: SelectionKind) -> Option<Arc<str>> {
-        self.owned.own_text(kind)
+    /// The seat a read of `kind` goes to: the seat that last had input and
+    /// keyboard focus, even when it has nothing for `kind` (a focused seat's
+    /// empty selection must not be answered from another seat). With no such
+    /// seat (the window is not focused) it is the lowest-numbered seat that
+    /// owns a copy or holds an offer, which is the only seat on virtually
+    /// every system.
+    fn reading_seat(&self, kind: SelectionKind) -> Option<SeatKey> {
+        let authority = self.copy_authority().ok().map(|(seat, _)| seat);
+        let with_offers = self
+            .seats
+            .keys()
+            .copied()
+            .filter(|seat| self.offer_of(*seat, kind).is_some());
+        reading_seat(authority, self.owned.seats_owning(kind).chain(with_offers))
     }
 
-    /// The compositor's current offer for `kind`.
+    /// The text the reading seat owns for `kind`, if any: the local copy that
+    /// a paste of our own selection is answered from. Another seat's copy
+    /// never answers it.
+    pub fn own_text(&self, kind: SelectionKind) -> Option<Arc<str>> {
+        let seat = self.reading_seat(kind)?;
+        self.owned.own_text(seat, kind)
+    }
+
+    /// The compositor's current offer for `kind` on the reading seat; see
+    /// [`GuestState::reading_seat`] for how that seat is chosen.
     ///
     /// The data devices track the offer themselves: it is the one the
     /// compositor last announced as the selection, and stays until it is
-    /// replaced or cleared. The seat read is the one that last had input and
-    /// keyboard focus. With no such seat (the window is not focused) it is
-    /// the lowest-numbered seat that holds an offer, which is the only seat
-    /// on virtually every system. The compositor sends no selection to an
-    /// unfocused client, so that offer is the one from the last time the
-    /// keyboard was here and may be out of date.
+    /// replaced or cleared. The compositor sends no selection to an unfocused
+    /// client, so with no focused seat the offer is the one from the last time
+    /// the keyboard was here and may be out of date.
     pub fn current_offer(&self, kind: SelectionKind) -> Option<CurrentOffer> {
-        let offer_of = |seat: &SeatKey| -> Option<CurrentOffer> {
-            let objects = self.seats.get(seat)?;
-            match kind {
-                SelectionKind::Clipboard => objects
-                    .data_device
-                    .as_ref()?
-                    .data()
-                    .selection_offer()
-                    .map(CurrentOffer::Clipboard),
-                SelectionKind::Primary => objects
-                    .primary_device
-                    .as_ref()?
-                    .data()
-                    .selection_offer()
-                    .map(CurrentOffer::Primary),
-            }
-        };
-        if let Ok((seat, _)) = self.copy_authority() {
-            return offer_of(&seat);
+        let seat = self.reading_seat(kind)?;
+        self.offer_of(seat, kind)
+    }
+
+    /// The offer `seat`'s data device holds for `kind`, if any.
+    fn offer_of(&self, seat: SeatKey, kind: SelectionKind) -> Option<CurrentOffer> {
+        let objects = self.seats.get(&seat)?;
+        match kind {
+            SelectionKind::Clipboard => objects
+                .data_device
+                .as_ref()?
+                .data()
+                .selection_offer()
+                .map(CurrentOffer::Clipboard),
+            SelectionKind::Primary => objects
+                .primary_device
+                .as_ref()?
+                .data()
+                .selection_offer()
+                .map(CurrentOffer::Primary),
         }
-        let mut seats: Vec<SeatKey> = self.seats.keys().copied().collect();
-        seats.sort_unstable();
-        seats.iter().find_map(offer_of)
     }
 }
 
@@ -382,6 +399,9 @@ impl SeatHandler for GuestState {
                 objects.primary_device = None;
                 objects.release_keyboard();
                 self.tracker.keyboard_left(&key);
+                // Without its keyboard the seat has no data device to own a
+                // selection on, so its copies go with it.
+                drop(self.owned.release_seat(key));
             }
             Capability::Pointer => {
                 objects.release_pointer();
@@ -399,6 +419,7 @@ impl SeatHandler for GuestState {
             objects.release_all();
         }
         self.tracker.remove_seat(&key);
+        drop(self.owned.release_seat(key));
     }
 }
 

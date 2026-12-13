@@ -1,10 +1,11 @@
 //! Selection sources the guest owns: what is offered, the local copy kept for
-//! each selection, and serving the compositor's `send` requests.
+//! each selection on each seat, and serving the compositor's `send` requests.
 //!
 //! When another client pastes, the compositor passes the guest the write end
 //! of a pipe and a MIME type. The text is written on a short-lived thread, so
 //! the main thread never waits for a slow or absent reader.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
@@ -80,91 +81,127 @@ struct Held<S> {
     text: Arc<str>,
 }
 
-/// The selection we currently own for each kind, with its local copy.
+/// The selections we currently own, one per seat and kind, each with its
+/// local copy.
 ///
-/// The source is generic so the bookkeeping is plain logic that tests can run
-/// without a compositor. Whether a source named by an event is the one held is
-/// decided by a caller-supplied predicate, for the same reason.
-pub struct OwnedSelections<S> {
-    clipboard: Option<Held<S>>,
-    primary: Option<Held<S>>,
+/// A copy is announced on one seat's data device, so it is that seat's: a
+/// copy made on one seat leaves the sources the others hold alone, and a
+/// paste is answered only from the seat it reads (see `reading_seat` in
+/// the seat module).
+///
+/// The seat id and the source are generic so the bookkeeping is plain logic
+/// that tests can run without a compositor. Whether a source named by an
+/// event is the one held is decided by a caller-supplied predicate, for the
+/// same reason.
+pub struct OwnedSelections<Seat, S> {
+    clipboard: BTreeMap<Seat, Held<S>>,
+    primary: BTreeMap<Seat, Held<S>>,
 }
 
-impl<S> Default for OwnedSelections<S> {
+impl<Seat, S> Default for OwnedSelections<Seat, S> {
     fn default() -> Self {
         Self {
-            clipboard: None,
-            primary: None,
+            clipboard: BTreeMap::new(),
+            primary: BTreeMap::new(),
         }
     }
 }
 
-impl<S> OwnedSelections<S> {
-    const fn slot(&self, kind: SelectionKind) -> Option<&Held<S>> {
+impl<Seat: Copy + Ord, S> OwnedSelections<Seat, S> {
+    const fn slot(&self, kind: SelectionKind) -> &BTreeMap<Seat, Held<S>> {
         match kind {
-            SelectionKind::Clipboard => self.clipboard.as_ref(),
-            SelectionKind::Primary => self.primary.as_ref(),
+            SelectionKind::Clipboard => &self.clipboard,
+            SelectionKind::Primary => &self.primary,
         }
     }
 
-    const fn slot_mut(&mut self, kind: SelectionKind) -> &mut Option<Held<S>> {
+    const fn slot_mut(&mut self, kind: SelectionKind) -> &mut BTreeMap<Seat, Held<S>> {
         match kind {
             SelectionKind::Clipboard => &mut self.clipboard,
             SelectionKind::Primary => &mut self.primary,
         }
     }
 
-    /// Makes `source` the owner of `kind`, with `text` as its local copy, and
-    /// hands back the source it displaced. The caller drops that source only
+    /// Makes `source` the owner of `kind` on `seat`, with `text` as its local
+    /// copy, and hands back the source it displaced from that seat. The other
+    /// seats' copies are untouched. The caller drops the displaced source only
     /// after the new one has been announced to the compositor, so the
     /// displaced source is never the live selection when it is destroyed.
-    pub fn replace(&mut self, kind: SelectionKind, source: S, text: Arc<str>) -> Option<S> {
+    pub fn replace(
+        &mut self,
+        seat: Seat,
+        kind: SelectionKind,
+        source: S,
+        text: Arc<str>,
+    ) -> Option<S> {
         self.slot_mut(kind)
-            .replace(Held { source, text })
+            .insert(seat, Held { source, text })
             .map(|displaced| displaced.source)
     }
 
-    /// Gives up the selection for `kind` whatever source holds it: another
-    /// writer owns it now, so the local copy must not answer a paste any
-    /// longer. Returns the dropped source, if any.
-    pub fn release(&mut self, kind: SelectionKind) -> Option<S> {
-        self.slot_mut(kind).take().map(|held| held.source)
+    /// Gives up the selection for `kind` on every seat, whatever sources hold
+    /// it: another writer owns it now, so no local copy of it may answer a
+    /// paste any longer. Returns the dropped sources.
+    pub fn release_kind(&mut self, kind: SelectionKind) -> Vec<S> {
+        std::mem::take(self.slot_mut(kind))
+            .into_values()
+            .map(|held| held.source)
+            .collect()
     }
 
-    /// Drops the selection for `kind`, and its local copy, if the source held
-    /// for it satisfies `is_current`. A cancellation naming any other source
-    /// (an older one that was replaced) leaves the newer copy alone. Returns
-    /// the dropped source, if any.
+    /// Gives up both kinds of selection `seat` holds, as when the seat or its
+    /// keyboard goes away. Returns the dropped sources.
+    pub fn release_seat(&mut self, seat: Seat) -> Vec<S> {
+        [&mut self.clipboard, &mut self.primary]
+            .into_iter()
+            .filter_map(|slot| slot.remove(&seat))
+            .map(|held| held.source)
+            .collect()
+    }
+
+    /// Drops the selection for `kind`, and its local copy, on whichever seat
+    /// holds a source that satisfies `is_current`. A cancellation naming any
+    /// other source (an older one that was replaced) leaves the newer copies
+    /// alone. Returns the dropped source, if any.
     pub fn cancel(
         &mut self,
         kind: SelectionKind,
-        is_current: impl FnOnce(&S) -> bool,
+        mut is_current: impl FnMut(&S) -> bool,
     ) -> Option<S> {
         let slot = self.slot_mut(kind);
-        if slot.as_ref().is_some_and(|held| is_current(&held.source)) {
-            slot.take().map(|held| held.source)
-        } else {
-            None
-        }
+        let seat = slot
+            .iter()
+            .find(|(_, held)| is_current(&held.source))
+            .map(|(seat, _)| *seat)?;
+        slot.remove(&seat).map(|held| held.source)
     }
 
-    /// The text to serve for `kind`, if the source held for it satisfies
-    /// `is_current`. A request addressed to a source that is no longer held
-    /// is answered with nothing rather than with a newer selection's text.
+    /// The text to serve for `kind`, if a source held for it, on any seat,
+    /// satisfies `is_current`. A request addressed to a source that is no
+    /// longer held is answered with nothing rather than with a newer
+    /// selection's text.
     pub fn text_if_current(
         &self,
         kind: SelectionKind,
-        is_current: impl FnOnce(&S) -> bool,
+        mut is_current: impl FnMut(&S) -> bool,
     ) -> Option<Arc<str>> {
         self.slot(kind)
-            .filter(|held| is_current(&held.source))
+            .values()
+            .find(|held| is_current(&held.source))
             .map(|held| Arc::clone(&held.text))
     }
 
-    /// The text this process currently owns for `kind`, whichever source
-    /// announced it.
-    pub fn own_text(&self, kind: SelectionKind) -> Option<Arc<str>> {
-        self.slot(kind).map(|held| Arc::clone(&held.text))
+    /// The text `seat` currently owns for `kind`, whichever source announced
+    /// it.
+    pub fn own_text(&self, seat: Seat, kind: SelectionKind) -> Option<Arc<str>> {
+        self.slot(kind)
+            .get(&seat)
+            .map(|held| Arc::clone(&held.text))
+    }
+
+    /// The seats that own a copy of `kind`, lowest first.
+    pub fn seats_owning(&self, kind: SelectionKind) -> impl Iterator<Item = Seat> + '_ {
+        self.slot(kind).keys().copied()
     }
 }
 
@@ -386,128 +423,205 @@ mod tests {
         Arc::from(value)
     }
 
+    /// A store keyed by integer seats and holding integer sources.
+    type Store = OwnedSelections<u8, u32>;
+
+    const CLIP: SelectionKind = SelectionKind::Clipboard;
+    const PRIM: SelectionKind = SelectionKind::Primary;
+
     #[test]
     fn a_new_store_owns_nothing() {
-        let store = OwnedSelections::<u32>::default();
-        assert_eq!(store.own_text(SelectionKind::Clipboard), None);
-        assert_eq!(store.own_text(SelectionKind::Primary), None);
+        let store = Store::default();
+        assert_eq!(store.own_text(1, CLIP), None);
+        assert_eq!(store.own_text(1, PRIM), None);
+        assert_eq!(store.seats_owning(CLIP).next(), None);
     }
 
     #[test]
     fn replace_stores_the_copy_per_kind() {
-        let mut store = OwnedSelections::default();
-        assert_eq!(
-            store.replace(SelectionKind::Clipboard, 1_u32, text("clip")),
-            None
-        );
-        assert_eq!(
-            store.replace(SelectionKind::Primary, 2_u32, text("prim")),
-            None
-        );
-        assert_eq!(
-            store.own_text(SelectionKind::Clipboard).as_deref(),
-            Some("clip")
-        );
-        assert_eq!(
-            store.own_text(SelectionKind::Primary).as_deref(),
-            Some("prim")
-        );
+        let mut store = Store::default();
+        assert_eq!(store.replace(1, CLIP, 1, text("clip")), None);
+        assert_eq!(store.replace(1, PRIM, 2, text("prim")), None);
+        assert_eq!(store.own_text(1, CLIP).as_deref(), Some("clip"));
+        assert_eq!(store.own_text(1, PRIM).as_deref(), Some("prim"));
     }
 
     #[test]
     fn replace_hands_back_the_displaced_source() {
-        let mut store = OwnedSelections::default();
-        store.replace(SelectionKind::Clipboard, 1_u32, text("old"));
+        let mut store = Store::default();
+        store.replace(1, CLIP, 1, text("old"));
+        assert_eq!(store.replace(1, CLIP, 2, text("new")), Some(1));
+        assert_eq!(store.own_text(1, CLIP).as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn a_copy_on_one_seat_does_not_answer_another_seats_read() {
+        let mut store = Store::default();
+        store.replace(2, CLIP, 20, text("on two"));
+        assert_eq!(store.own_text(1, CLIP), None);
+        assert_eq!(store.own_text(2, CLIP).as_deref(), Some("on two"));
+    }
+
+    #[test]
+    fn a_copy_on_another_seat_leaves_the_first_seats_source_alive() {
+        let mut store = Store::default();
+        store.replace(1, CLIP, 10, text("on one"));
+        // Seat 2 has no source to displace, and seat 1's is not handed back.
+        assert_eq!(store.replace(2, CLIP, 20, text("on two")), None);
+        assert_eq!(store.own_text(1, CLIP).as_deref(), Some("on one"));
+        assert_eq!(store.own_text(2, CLIP).as_deref(), Some("on two"));
+        // Both sources are still current, so each can still be served.
         assert_eq!(
-            store.replace(SelectionKind::Clipboard, 2, text("new")),
-            Some(1)
+            store.text_if_current(CLIP, |held| *held == 10).as_deref(),
+            Some("on one")
         );
         assert_eq!(
-            store.own_text(SelectionKind::Clipboard).as_deref(),
-            Some("new")
+            store.text_if_current(CLIP, |held| *held == 20).as_deref(),
+            Some("on two")
         );
+    }
+
+    #[test]
+    fn replacing_on_one_seat_displaces_only_that_seats_source() {
+        let mut store = Store::default();
+        store.replace(1, CLIP, 10, text("one"));
+        store.replace(2, CLIP, 20, text("two"));
+        assert_eq!(store.replace(2, CLIP, 21, text("two again")), Some(20));
+        assert_eq!(store.own_text(1, CLIP).as_deref(), Some("one"));
+        assert_eq!(store.own_text(2, CLIP).as_deref(), Some("two again"));
+    }
+
+    #[test]
+    fn a_seat_keeps_one_copy_per_kind() {
+        let mut store = Store::default();
+        store.replace(1, CLIP, 10, text("clip"));
+        store.replace(1, PRIM, 11, text("prim"));
+        assert_eq!(store.replace(1, PRIM, 12, text("prim 2")), Some(11));
+        assert_eq!(store.own_text(1, CLIP).as_deref(), Some("clip"));
+    }
+
+    #[test]
+    fn seats_owning_lists_the_seats_with_a_copy_of_the_kind_lowest_first() {
+        let mut store = Store::default();
+        store.replace(7, CLIP, 1, text("a"));
+        store.replace(3, CLIP, 2, text("b"));
+        store.replace(5, PRIM, 3, text("c"));
+        assert_eq!(store.seats_owning(CLIP).collect::<Vec<_>>(), vec![3, 7]);
+        assert_eq!(store.seats_owning(PRIM).collect::<Vec<_>>(), vec![5]);
     }
 
     #[test]
     fn a_stale_cancel_keeps_the_newer_copy() {
-        let mut store = OwnedSelections::default();
-        store.replace(SelectionKind::Clipboard, 1_u32, text("old"));
-        store.replace(SelectionKind::Clipboard, 2, text("new"));
+        let mut store = Store::default();
+        store.replace(1, CLIP, 1, text("old"));
+        store.replace(1, CLIP, 2, text("new"));
         // The compositor cancels the source we replaced.
-        assert_eq!(
-            store.cancel(SelectionKind::Clipboard, |held| *held == 1),
-            None
-        );
-        assert_eq!(
-            store.own_text(SelectionKind::Clipboard).as_deref(),
-            Some("new")
-        );
+        assert_eq!(store.cancel(CLIP, |held| *held == 1), None);
+        assert_eq!(store.own_text(1, CLIP).as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn a_stale_cancel_keeps_the_newer_copies_on_every_seat() {
+        let mut store = Store::default();
+        store.replace(1, CLIP, 10, text("one"));
+        store.replace(2, CLIP, 20, text("two"));
+        assert_eq!(store.cancel(CLIP, |held| *held == 99), None);
+        assert_eq!(store.own_text(1, CLIP).as_deref(), Some("one"));
+        assert_eq!(store.own_text(2, CLIP).as_deref(), Some("two"));
     }
 
     #[test]
     fn cancelling_the_current_source_drops_its_copy() {
-        let mut store = OwnedSelections::default();
-        store.replace(SelectionKind::Clipboard, 7_u32, text("mine"));
-        assert_eq!(
-            store.cancel(SelectionKind::Clipboard, |held| *held == 7),
-            Some(7)
-        );
-        assert_eq!(store.own_text(SelectionKind::Clipboard), None);
+        let mut store = Store::default();
+        store.replace(1, CLIP, 7, text("mine"));
+        assert_eq!(store.cancel(CLIP, |held| *held == 7), Some(7));
+        assert_eq!(store.own_text(1, CLIP), None);
+    }
+
+    #[test]
+    fn cancel_finds_the_source_on_any_seat_and_leaves_the_others() {
+        let mut store = Store::default();
+        store.replace(1, CLIP, 10, text("one"));
+        store.replace(2, CLIP, 20, text("two"));
+        store.replace(3, CLIP, 30, text("three"));
+        assert_eq!(store.cancel(CLIP, |held| *held == 20), Some(20));
+        assert_eq!(store.own_text(1, CLIP).as_deref(), Some("one"));
+        assert_eq!(store.own_text(2, CLIP), None);
+        assert_eq!(store.own_text(3, CLIP).as_deref(), Some("three"));
     }
 
     #[test]
     fn cancelling_one_kind_leaves_the_other() {
-        let mut store = OwnedSelections::default();
-        store.replace(SelectionKind::Clipboard, 1_u32, text("clip"));
-        store.replace(SelectionKind::Primary, 2_u32, text("prim"));
-        assert_eq!(
-            store.cancel(SelectionKind::Primary, |held| *held == 2),
-            Some(2)
-        );
-        assert_eq!(store.own_text(SelectionKind::Primary), None);
-        assert_eq!(
-            store.own_text(SelectionKind::Clipboard).as_deref(),
-            Some("clip")
-        );
+        let mut store = Store::default();
+        store.replace(1, CLIP, 1, text("clip"));
+        store.replace(1, PRIM, 2, text("prim"));
+        assert_eq!(store.cancel(PRIM, |held| *held == 2), Some(2));
+        assert_eq!(store.own_text(1, PRIM), None);
+        assert_eq!(store.own_text(1, CLIP).as_deref(), Some("clip"));
     }
 
     #[test]
-    fn release_drops_the_copy_of_one_kind_whatever_the_source() {
-        let mut store = OwnedSelections::default();
-        store.replace(SelectionKind::Clipboard, 1_u32, text("clip"));
-        store.replace(SelectionKind::Primary, 2_u32, text("prim"));
-        assert_eq!(store.release(SelectionKind::Clipboard), Some(1));
-        assert_eq!(store.own_text(SelectionKind::Clipboard), None);
-        assert_eq!(
-            store.own_text(SelectionKind::Primary).as_deref(),
-            Some("prim")
-        );
-        assert_eq!(store.release(SelectionKind::Clipboard), None);
+    fn release_kind_drops_that_kind_on_every_seat_and_not_the_other_kind() {
+        let mut store = Store::default();
+        store.replace(1, CLIP, 1, text("clip one"));
+        store.replace(2, CLIP, 2, text("clip two"));
+        store.replace(1, PRIM, 3, text("prim one"));
+        store.replace(2, PRIM, 4, text("prim two"));
+        assert_eq!(store.release_kind(CLIP), vec![1, 2]);
+        assert_eq!(store.own_text(1, CLIP), None);
+        assert_eq!(store.own_text(2, CLIP), None);
+        assert_eq!(store.own_text(1, PRIM).as_deref(), Some("prim one"));
+        assert_eq!(store.own_text(2, PRIM).as_deref(), Some("prim two"));
+        assert_eq!(store.release_kind(CLIP), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn release_seat_drops_both_kinds_of_that_seat_only() {
+        let mut store = Store::default();
+        store.replace(1, CLIP, 1, text("clip one"));
+        store.replace(1, PRIM, 2, text("prim one"));
+        store.replace(2, CLIP, 3, text("clip two"));
+        store.replace(2, PRIM, 4, text("prim two"));
+        assert_eq!(store.release_seat(1), vec![1, 2]);
+        assert_eq!(store.own_text(1, CLIP), None);
+        assert_eq!(store.own_text(1, PRIM), None);
+        assert_eq!(store.own_text(2, CLIP).as_deref(), Some("clip two"));
+        assert_eq!(store.own_text(2, PRIM).as_deref(), Some("prim two"));
+        // A seat that holds nothing, or was already released, gives up nothing.
+        assert_eq!(store.release_seat(1), Vec::<u32>::new());
+        assert_eq!(store.release_seat(9), Vec::<u32>::new());
     }
 
     #[test]
     fn cancel_of_an_empty_kind_does_nothing() {
-        let mut store = OwnedSelections::<u32>::default();
-        assert_eq!(store.cancel(SelectionKind::Clipboard, |_| true), None);
+        let mut store = Store::default();
+        assert_eq!(store.cancel(CLIP, |_| true), None);
     }
 
     #[test]
     fn text_is_served_only_for_the_held_source() {
-        let mut store = OwnedSelections::default();
-        store.replace(SelectionKind::Clipboard, 2_u32, text("new"));
+        let mut store = Store::default();
+        store.replace(1, CLIP, 2, text("new"));
         assert_eq!(
-            store
-                .text_if_current(SelectionKind::Clipboard, |held| *held == 2)
-                .as_deref(),
+            store.text_if_current(CLIP, |held| *held == 2).as_deref(),
             Some("new")
         );
+        assert_eq!(store.text_if_current(CLIP, |held| *held == 1), None);
+        assert_eq!(store.text_if_current(PRIM, |_| true), None);
+    }
+
+    #[test]
+    fn text_is_served_for_a_source_held_on_any_seat() {
+        let mut store = Store::default();
+        store.replace(1, CLIP, 10, text("one"));
+        store.replace(2, CLIP, 20, text("two"));
         assert_eq!(
-            store.text_if_current(SelectionKind::Clipboard, |held| *held == 1),
-            None
+            store.text_if_current(CLIP, |held| *held == 20).as_deref(),
+            Some("two")
         );
         assert_eq!(
-            store.text_if_current(SelectionKind::Primary, |_| true),
-            None
+            store.text_if_current(CLIP, |held| *held == 10).as_deref(),
+            Some("one")
         );
     }
 
