@@ -120,16 +120,20 @@ enum TabBarAction {
     Reorder { from: usize, to: usize },
 }
 
-/// What the tab bar did this frame: the action the user took, and whether a
-/// popup the bar opened is expanded.
+/// What the tab bar did this frame: the action the user took, whether a
+/// popup the bar opened is expanded, and whether one of its tooltips may be
+/// showing.
 ///
-/// Returned by `show_tab_bar()`. The popup state is for the chrome damage and
-/// overlay logic, which treats it like a menu-bar dropdown.
+/// Returned by `show_tab_bar()`. The popup and tooltip states are for the
+/// chrome damage and overlay logic: the popup is treated like a menu-bar dropdown, and the
+/// tooltip like the pane URL tooltip.
 struct TabBarOutput {
     /// What the user did, if anything.
     action: TabBarAction,
     /// Whether a popup opened from the tab bar is expanded.
     popup: chrome_damage::TabBarPopup,
+    /// Whether the pointer is over a tab-bar widget that carries a tooltip.
+    tooltip: chrome_damage::TabBarTooltip,
 }
 
 /// Tracks an in-progress mouse drag on a pane split border.

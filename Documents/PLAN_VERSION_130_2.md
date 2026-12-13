@@ -748,6 +748,13 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `97.CN
     present, plus the closing frame; a `ctx.run_ui` test that hovering a tab label reports
     it.
   - _Scheduled:_ this task, as a fix of the 97.5 review.
+  - _Done (2026-12-13):_ added `TabBarTooltip::{MayShow, Idle}`, reported by `show_tab_bar`
+    while a label or the overflow button is hovered.
+    - Like the pane URL tooltip, it ORs into `foreground_overlay_open`, which forces `Full`.
+    - Its end is presented through `PopupPresence` (`OpenPopup::TabBarTooltip`).
+    - It is left out of `ui_overlay_open`: a tooltip takes no input.
+    - `window_bench.rs` gained the field in its literal; it had to.
+    - 6 new or extended tests. Suite: 13821 passed.
 - **97.C4 — clicking within an offset run moves the strip.**
   - _Found:_ in the 97.5 review (R2).
   - _Impact:_

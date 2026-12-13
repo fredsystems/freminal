@@ -9,7 +9,8 @@ use freminal_common::keybindings::KeyAction;
 use tracing::debug;
 
 use super::chrome_damage::{
-    PasswordIndicator, RecordingDot, TabActivity, TabBarPopup, TabBarSample, TabBellDot,
+    PasswordIndicator, RecordingDot, TabActivity, TabBarPopup, TabBarSample, TabBarTooltip,
+    TabBellDot,
 };
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
@@ -46,6 +47,8 @@ struct TabInteraction {
     action: TabBarAction,
     /// Whether the tab's right-click menu is open.
     popup: TabBarPopup,
+    /// Whether the pointer is over the tab's label, which carries a tooltip.
+    tooltip: TabBarTooltip,
     /// Whether a drag of the tab ended.
     drag: TabDragEnd,
 }
@@ -56,6 +59,7 @@ impl TabInteraction {
         Self {
             action: TabBarAction::None,
             popup: TabBarPopup::Closed,
+            tooltip: TabBarTooltip::Idle,
             drag: TabDragEnd::Continuing,
         }
     }
@@ -698,9 +702,10 @@ impl super::FreminalGui {
     /// Escape cancels, and loss of focus also cancels (matches most
     /// file-manager rename UX).
     ///
-    /// Returns what the user did (if anything), and whether a popup the bar
+    /// Returns what the user did (if anything), whether a popup the bar
     /// opened (a tab's right-click menu or the overflow menu) is expanded this
-    /// frame.
+    /// frame, and whether the pointer is over a widget that carries a tooltip
+    /// (a tab's label or the overflow button).
     pub(super) fn show_tab_bar(&self, win: &mut PerWindowState, ui: &mut egui::Ui) -> TabBarOutput {
         // Which tabs are drawn, and how wide. When tabs overflow, the room of
         // the overflow button is taken out of the strip.
@@ -747,6 +752,7 @@ impl super::FreminalGui {
                 let renaming = win.renaming_tab;
                 let mut action = TabBarAction::None;
                 let mut popup = TabBarPopup::Closed;
+                let mut tooltip = TabBarTooltip::Idle;
                 let mut current_rects: Vec<(usize, egui::Rect)> = Vec::with_capacity(visible.len());
                 let mut drag_end = TabDragEnd::Continuing;
                 let style = TabLabelStyle {
@@ -790,6 +796,7 @@ impl super::FreminalGui {
                         .inner;
                     current_rects.push((orig_idx, tab_rect));
                     popup = popup.either(interaction.popup);
+                    tooltip = tooltip.either(interaction.tooltip);
                     if interaction.drag == TabDragEnd::Ended {
                         drag_end = TabDragEnd::Ended;
                     }
@@ -801,14 +808,15 @@ impl super::FreminalGui {
                 // The overflow button (when tabs overflow) and the "+" button,
                 // under an id of their own for the same reason.
                 let end_scope = egui::UiBuilder::new().scope_id(row_id.with("tab_strip_end"));
-                let (end_action, end_popup) = ui
+                let end = ui
                     .scope_builder(end_scope, |ui| {
                         self.show_strip_end(ui, &win.tabs, &plan.layout)
                     })
                     .inner;
-                popup = popup.either(end_popup);
-                if !matches!(end_action, TabBarAction::None) {
-                    action = end_action;
+                popup = popup.either(end.popup);
+                tooltip = tooltip.either(end.tooltip);
+                if !matches!(end.action, TabBarAction::None) {
+                    action = end.action;
                 }
 
                 // On drag release: dispatch Reorder if the preview position
@@ -843,7 +851,11 @@ impl super::FreminalGui {
                     win.last_tab_rects = current_rects;
                 }
 
-                TabBarOutput { action, popup }
+                TabBarOutput {
+                    action,
+                    popup,
+                    tooltip,
+                }
             })
             .inner;
 
@@ -969,28 +981,31 @@ impl super::FreminalGui {
     /// and a second divider when `layout` leaves tabs out, and the "+" button.
     ///
     /// Both buttons sit outside the tab strip, so they are always reachable.
-    /// Returns the action the user took on either, and whether the overflow
-    /// menu is open.
+    /// Returns the action the user took on either, whether the overflow menu
+    /// is open, and whether the pointer is over the overflow button.
     fn show_strip_end(
         &self,
         ui: &mut egui::Ui,
         tabs: &TabManager,
         layout: &TabStripLayout,
-    ) -> (TabBarAction, TabBarPopup) {
-        let mut action = TabBarAction::None;
-        let mut popup = TabBarPopup::Closed;
+    ) -> TabBarOutput {
+        let mut output = TabBarOutput {
+            action: TabBarAction::None,
+            popup: TabBarPopup::Closed,
+            tooltip: TabBarTooltip::Idle,
+        };
 
         Self::tab_separator(ui);
         if layout.has_overflow() {
-            (action, popup) = self.show_overflow_menu(ui, tabs);
+            output = self.show_overflow_menu(ui, tabs);
             Self::tab_separator(ui);
         }
 
         // "+" button to create a new tab.
         if ui.button("+").clicked() {
-            action = TabBarAction::NewTab;
+            output.action = TabBarAction::NewTab;
         }
-        (action, popup)
+        output
     }
 
     /// Draw the overflow button and, while it is open, its menu: one entry for
@@ -999,12 +1014,9 @@ impl super::FreminalGui {
     ///
     /// Choosing an entry returns `SwitchTo` its tab, which makes the tab the
     /// active one and so a shown one. The button is a menu button, so it
-    /// shows the chrome's pointing hand like the other buttons.
-    fn show_overflow_menu(
-        &self,
-        ui: &mut egui::Ui,
-        tabs: &TabManager,
-    ) -> (TabBarAction, TabBarPopup) {
+    /// shows the chrome's pointing hand like the other buttons. The button
+    /// carries a tooltip, so hovering it reports one that may show.
+    fn show_overflow_menu(&self, ui: &mut egui::Ui, tabs: &TabManager) -> TabBarOutput {
         let mut action = TabBarAction::None;
         let menu = ui.menu_button(ChromeIcon::ChevronDown.rich_text(), |ui| {
             action = Self::show_overflow_entries(
@@ -1014,6 +1026,11 @@ impl super::FreminalGui {
                 &self.config.tab_title.separator,
             );
         });
+        let tooltip = if menu.response.hovered() {
+            TabBarTooltip::MayShow
+        } else {
+            TabBarTooltip::Idle
+        };
         menu.response.on_hover_text("All tabs");
         // `Some` on every frame the menu is drawn, the closing frame included.
         let popup = if menu.inner.is_some() {
@@ -1021,7 +1038,11 @@ impl super::FreminalGui {
         } else {
             TabBarPopup::Closed
         };
-        (action, popup)
+        TabBarOutput {
+            action,
+            popup,
+            tooltip,
+        }
     }
 
     /// The entries of the overflow menu.
@@ -1558,6 +1579,9 @@ impl super::FreminalGui {
                         interaction.drag = label_interaction.drag;
                         if response.hovered() {
                             tab_hovered = true;
+                            // The label carries a tooltip, shown once the
+                            // pointer has rested on it.
+                            interaction.tooltip = TabBarTooltip::MayShow;
                         }
                         // The full name, for both title kinds, whether or not the
                         // label was cut.
@@ -1666,7 +1690,7 @@ mod tests {
     use super::ZOOM_MENU_ENTRIES;
     use crate::gui::FreminalGui;
     use crate::gui::TabBarAction;
-    use crate::gui::chrome_damage::TabBarPopup;
+    use crate::gui::chrome_damage::{TabBarPopup, TabBarTooltip};
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::icons::ChromeIcon;
     use crate::gui::tab_strip_layout::{TAB_MAX_WIDTH, TAB_MIN_WIDTH};
@@ -1756,6 +1780,8 @@ mod tests {
         action: TabBarAction,
         /// Whether a popup the bar opened was expanded.
         popup: TabBarPopup,
+        /// Whether the pointer was over a widget with a tooltip.
+        tooltip: TabBarTooltip,
         /// Right edge of everything the bar drew: the "+" button's edge.
         drawn_right: f32,
         /// Right edge of the room the bar was given.
@@ -1854,6 +1880,7 @@ mod tests {
             frame = Some(BarFrame {
                 action: output.action,
                 popup: output.popup,
+                tooltip: output.tooltip,
                 drawn_right: ui.min_rect().right(),
                 panel_right: ui.max_rect().right(),
                 texts: Vec::new(),
@@ -2146,6 +2173,59 @@ mod tests {
         let plus = egui::pos2(frame.drawn_right - 4.0, tab_rect(&win, last).center().y);
         let action = click_at(&ctx, &gui, &mut win, 800.0, plus);
         assert!(matches!(action, TabBarAction::NewTab));
+    }
+
+    #[test]
+    fn hovering_a_tab_label_reports_a_tooltip_that_may_show() {
+        let (gui, mut win) = numbered_window(3);
+        let ctx = egui::Context::default();
+        let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(idle.tooltip, TabBarTooltip::Idle, "no pointer: no tooltip");
+
+        // The pointer over a label (a tooltip carries every tab's full name).
+        // egui needs the pointer over a widget a frame before it hovers it.
+        let label = tab_rect(&win, 1).center() - egui::vec2(20.0, 0.0);
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![egui::Event::PointerMoved(label)],
+        );
+        let hovered = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(hovered.tooltip, TabBarTooltip::MayShow, "over the label");
+
+        // The pointer away from every tab.
+        // Right of everything the bar draws, at the bottom of the screen.
+        let away = egui::pos2(hovered.panel_right - 2.0, SCREEN_HEIGHT - 5.0);
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![egui::Event::PointerMoved(away)],
+        );
+        let left = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(left.tooltip, TabBarTooltip::Idle, "pointer away");
+    }
+
+    #[test]
+    fn hovering_the_overflow_button_reports_a_tooltip_that_may_show() {
+        let (gui, mut win) = numbered_window(10);
+        let ctx = egui::Context::default();
+        let before = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert_eq!(before.tooltip, TabBarTooltip::Idle);
+        let button = overflow_button(&before).expect("the overflow button");
+
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            NARROW,
+            vec![egui::Event::PointerMoved(button.center())],
+        );
+        let hovered = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert_eq!(hovered.tooltip, TabBarTooltip::MayShow);
     }
 
     #[test]
