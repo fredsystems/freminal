@@ -5255,6 +5255,44 @@ clamped into the new height.
   - **Verification:** `cargo xtask test` 13507/13507 (vttest goldens unchanged); clippy,
     fmt, machete, check-windows and fuzz-replay clean.
 
+### 168.8 — Reverse index above the scroll region stepped into scrollback (165.C7)
+
+Follow-on routed from Task 165 (165.C7, R11). Branch `task-168/compressed-row-write`,
+worktree `/home/fred/GitHub/freminal-168c`, from `cd334c1a`.
+
+- **Finding (165.C7):** the same `row.rs:242` debug assertion as 165.C3 (a write into a
+  scrollback row the idle tick had compressed), reached by a narrowing (300x120 → 3x24),
+  then `CSI 5;12 r` and bursts of `ESC M` and line feeds.
+- **Root cause:** `Buffer::handle_ri` (`freminal-buffer/src/buffer/lines.rs`), primary
+  screen, the arm for a cursor outside the scroll region. It tested `cursor.pos.y > 0`, but
+  `cursor.pos.y` indexes every stored row, scrollback included. RI on the top screen row,
+  above the region, therefore stepped the cursor onto the last scrollback row. The broken
+  invariant is that the primary cursor stays in the visible window. The in-region arm and
+  the alternate-screen arm already worked in screen rows.
+  - Without compression the text was silently written into scrollback, so this was
+    corruption, not only the assertion.
+- **Fix:** test the cursor's screen row (`sy > 0`) instead. That restores the existing rule
+  that RI outside the region stops at the top of the screen; no new terminal semantics.
+- **Tests:**
+  - `freminal-buffer/tests/reverse_index_outside_region.rs`, four tests. Two failed before
+    the fix (`left: 14 right: 15`, and the `row.rs:242` panic). Two guard that RI elsewhere
+    still moves up.
+  - `freminal-terminal-emulator/tests/ri_outside_region_compressed_scrollback.rs` replays
+    the decoded 127-byte reproducer (chunks, resize before chunk 5, idle ticks, snapshots).
+    It panicked before the fix.
+  - All three reproducers run clean on a scratch build of the 165 fuzz harness against
+    this branch. Lane E adds the fuzz file, framed for the current harness, after merge.
+- **Verification:** `cargo xtask test` 13661/13661 (vttest goldens unchanged); clippy, fmt,
+  machete, check-windows and fuzz-replay clean.
+- **Gate:** none. `handle_ri`'s outside-region arm is not on a benchmarked hot path.
+- **Done (2026-12-12).**
+- **Review:** nothing blocking.
+  - **R1:** both tests now also assert the cursor's absolute row, so they fail without the
+    fix in a release build, not only through the debug assertion (shown with `--release`).
+  - **R2:** became 168.C13.
+  - The reviewer listed the other places that compare cursor y with 0; none can step into
+    scrollback except the deliberate mode 1045 step (168.C12).
+
 ### Task 168 cleanup entries
 
 - **168.C1 — a placement whose origin is a reclaimed row survives and re-attaches.**
@@ -5410,6 +5448,40 @@ clamped into the new height.
   - **Verification:** the resize benchmarks gate it.
   - **Scheduling:** 168.7 of this task, after the maintainer rules (reported 2026-12-12).
     It may merge after this branch if the maintainer prefers.
+- **168.C12 — extended reverse-wraparound can write into a compressed scrollback row.**
+  - **Surface:** `Buffer::reverse_wrap_up` (`freminal-buffer/src/buffer/lines.rs`). With
+    `XtRevWrap2::Enabled` (DEC private mode 1045), a backspace at column 0 of the top
+    screen row deliberately moves the cursor into scrollback. A write that follows then
+    hits the `row.rs:242` assertion if the idle tick has compressed that row. In release the
+    write is presumably lost when the block is restored. Reproduced with a throwaway test
+    in the 168.8 run.
+  - **Impact:** needs mode 1045 set, the cursor at the top-left, scrollback already
+    compressed, and then a write. Rare, but it is the same corruption class as 165.C3 and
+    165.C7.
+  - **Fix:** a maintainer decision. Either decompress the target row before writing
+    wherever the cursor may legitimately be in scrollback, or stop extended reverse-wrap at
+    the top of the screen (a terminal-semantics change; check xterm's mode 1045 behaviour
+    first).
+  - **Approach once decided:** a failing buffer test first (the throwaway test's sequence),
+    then the chosen fix.
+  - **Verification:** that test, plus the vttest goldens unchanged.
+  - **Scheduling:** reported 2026-12-12 for a ruling. It becomes 168.9 on a follow-on
+    branch once ruled.
+- **168.C13 — restoring the cursor after an image placement may land in scrollback.**
+  - **Surface:** `Buffer::set_cursor_pos_raw` (`freminal-buffer/src/buffer/cursor.rs`)
+    clamps only to `rows.len()`. It restores an absolute row after a kitty `C=1` or iTerm2
+    `doNotMoveCursor` placement. If `place_image` scrolled in between, the saved index can
+    now name a scrollback row, and a following write would go there (and could hit
+    `row.rs:242` once that row is compressed).
+  - **Impact:** not verified as reachable. Found by the 168.8 review (R2).
+  - **Approach:** first a test that places a cursor-preserving image tall enough to scroll,
+    with scrollback present, then writes. If it reproduces, keep the restored position in
+    screen rows (or a `RowNumber`, per `freminal-row-addressing`) rather than an absolute
+    index. The kitty spec defines `C=1` as "do not move the cursor", so this is not a
+    semantics choice.
+  - **Verification:** that test; the vttest goldens unchanged.
+  - **Scheduling:** 168.9, with 168.C12, on the next follow-on branch (investigate first;
+    close it as "not reachable" with the test if it does not reproduce).
 - **168.C11 — a height grow drops blank rows when the cursor's line already started above
   the window.**
   - **Surface:** `drop_blank_rows_the_cursor_needs` counts from the first row of the
