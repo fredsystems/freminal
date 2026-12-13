@@ -160,18 +160,18 @@ mod driver_tests {
         let (events, record) = delivered(&KeyEvent::press(us('v', 'V'), Mods::CTRL));
         let (bytes, pending) = bytes_and_pending_paste(events, record, egui::Modifiers::NONE);
         assert_eq!(bytes, b"\x16");
-        assert!(pending.is_none(), "the appended paste is part of the key");
+        assert!(pending.is_empty(), "the appended paste is part of the key");
     }
 
     #[test]
     fn a_paste_with_no_record_is_stashed_under_the_guard() {
-        let (bytes, pending) = bytes_and_pending_paste(
+        let (bytes, mut pending) = bytes_and_pending_paste(
             vec![egui::Event::Paste("x".to_owned())],
             None,
             egui::Modifiers::NONE,
         );
         assert_eq!(bytes, Vec::<u8>::new());
-        let pending = pending.expect("a record-less paste is stashed");
+        let pending = pending.pop_front().expect("a record-less paste is queued");
         assert_eq!(pending.text, "x");
         assert_eq!(pending.guard_mode, PasteGuardMode::Enforced);
     }
@@ -184,10 +184,10 @@ mod driver_tests {
             alt: true,
             ..egui::Modifiers::NONE
         };
-        let (_, pending) =
+        let (_, mut pending) =
             bytes_and_pending_paste(vec![egui::Event::Paste("x".to_owned())], None, cmd_alt);
         assert_eq!(
-            pending.expect("stashed").guard_mode,
+            pending.pop_front().expect("queued").guard_mode,
             PasteGuardMode::Bypassed
         );
     }
@@ -198,12 +198,30 @@ mod driver_tests {
             alt: true,
             ..egui::Modifiers::NONE
         };
-        let (_, pending) =
+        let (_, mut pending) =
             bytes_and_pending_paste(vec![egui::Event::Paste("x".to_owned())], None, alt);
         assert_eq!(
-            pending.expect("stashed").guard_mode,
+            pending.pop_front().expect("queued").guard_mode,
             PasteGuardMode::Enforced
         );
+    }
+
+    #[test]
+    fn two_pastes_in_one_batch_are_both_queued_in_order() {
+        // An autorepeating Paste key delivers several `Event::Paste` in one
+        // batch, before any frame drains the pane; none may replace another.
+        let (bytes, mut pending) = bytes_and_pending_paste(
+            vec![
+                egui::Event::Paste("first".to_owned()),
+                egui::Event::Paste("second".to_owned()),
+            ],
+            None,
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(bytes, Vec::<u8>::new());
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending.pop_front().expect("first").text, "first");
+        assert_eq!(pending.pop_front().expect("second").text, "second");
     }
 
     #[test]

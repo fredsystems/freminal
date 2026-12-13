@@ -3704,33 +3704,58 @@ mod tests {
 
     // --- Test: enumerate_monospace_families returns sorted, deduplicated list ---
 
+    /// Add to `db` a monospaced face of family `name`, copied from `template`
+    /// (a real, loaded face) so it has real font data behind it.
+    fn push_monospace_face(
+        db: &mut Database,
+        template: &fontdb::FaceInfo,
+        name: &str,
+        weight: fontdb::Weight,
+    ) {
+        let mut face = template.clone();
+        face.families = vec![(name.to_owned(), fontdb::Language::English_UnitedStates)];
+        face.weight = weight;
+        face.monospaced = true;
+        db.push_face_info(face);
+    }
+
+    /// The bundled and test fonts fontdb flags as monospaced are few: only
+    /// Noto Color Emoji is (`CaskaydiaCove` and the Noto Sans subsets are not),
+    /// so the other monospace families are copies of a loaded face with a new
+    /// name. Everything is inserted out of order, with a duplicated family and
+    /// several faces that must be filtered out.
     #[test]
     fn enumerate_monospace_families_returns_sorted_deduplicated_list() {
-        let fm = default_manager();
-        let families = fm.enumerate_monospace_families();
+        let mut db = Database::new();
+        db.load_font_data(include_bytes!("../../../res/NotoColorEmoji.ttf").to_vec());
+        db.load_font_data(
+            include_bytes!("../../tests/data/fonts/NotoSansHebrew/NotoSansHebrew-Subset.ttf")
+                .to_vec(),
+        );
+        let template = db
+            .faces()
+            .find(|face| !face.monospaced)
+            .cloned()
+            .expect("a loaded face that is not monospaced");
+        push_monospace_face(&mut db, &template, "Zebra Mono", fontdb::Weight::NORMAL);
+        push_monospace_face(&mut db, &template, "Aardvark Mono", fontdb::Weight::NORMAL);
+        // The same family again, as its bold face.
+        push_monospace_face(&mut db, &template, "Zebra Mono", fontdb::Weight::BOLD);
+        // Faces fontdb does not flag as monospaced, one with two family names.
+        db.load_font_data(
+            include_bytes!("../../../res/CaskaydiaCoveNerdFont-Regular.ttf").to_vec(),
+        );
+        db.load_font_data(include_bytes!("../../../res/CaskaydiaCoveNerdFont-Bold.ttf").to_vec());
 
-        // The list may be empty on minimal CI/Docker environments where no
-        // system fonts are installed — the bundled CaskaydiaCove is loaded via
-        // swash, not registered in fontdb.  We only assert structural
-        // properties (sorted, deduplicated) here.
+        let fm = FontManager::with_font_database(&Config::default(), 1.0, db).unwrap();
 
-        // Verify sorted order.
-        for pair in families.windows(2) {
-            assert!(
-                pair[0] <= pair[1],
-                "Families must be sorted, but found {:?} before {:?}",
-                pair[0],
-                pair[1]
-            );
-        }
-
-        // Verify no duplicates.
-        let mut deduped = families.clone();
-        deduped.dedup();
         assert_eq!(
-            families.len(),
-            deduped.len(),
-            "enumerate_monospace_families must not contain duplicates"
+            fm.enumerate_monospace_families(),
+            vec![
+                "Aardvark Mono".to_owned(),
+                "Noto Color Emoji".to_owned(),
+                "Zebra Mono".to_owned(),
+            ]
         );
     }
 

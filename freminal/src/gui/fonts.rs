@@ -115,7 +115,13 @@ impl Default for FontConfig {
 /// Loads the bundled primary fonts, applies the optional user font override,
 /// emoji fallback, and last-resort system fonts according to `cfg`. Registers
 /// the resulting `FontDefinitions` with the egui context.
-pub fn setup_font_files(ctx: &egui::Context, cfg: &FontConfig) {
+///
+/// Returns what became of the user font, or `None` when `cfg` asks for none.
+/// The definitions are registered either way (a font that did not load leaves
+/// the bundled one primary); the outcome is how a caller learns that a later
+/// attempt could do better.
+#[must_use]
+pub fn setup_font_files(ctx: &egui::Context, cfg: &FontConfig) -> Option<UserFontOutcome> {
     let mut defs = FontDefinitions::default();
 
     // 1. Load bundled primary font family (CaskaydiaCove Nerd)
@@ -125,13 +131,16 @@ pub fn setup_font_files(ctx: &egui::Context, cfg: &FontConfig) {
     load_bundled_nerd_symbols(&mut defs);
 
     // 3. User-selected primary font override (optional)
-    if let Some(path_or_name) = &cfg.user_font {
-        try_load_user_primary_font(path_or_name, &mut defs);
-    }
+    let user_font = cfg
+        .user_font
+        .as_deref()
+        .map(|path_or_name| try_load_user_primary_font(path_or_name, &mut defs));
 
-    // 4. Emoji fallback for egui *chrome* (menu bar, settings modal — NOT the
-    //    terminal grid, which is drawn by the swash/atlas pipeline in
-    //    `font_manager`). This only helps chrome text render an emoji outline
+    // 4. Emoji fallback for egui *chrome*: the menu bar and the other chrome
+    //    of a terminal window (the separate Settings window has its own egui
+    //    context and does not get these definitions), NOT the terminal grid,
+    //    which is drawn by the swash/atlas pipeline in `font_manager`. This
+    //    only helps chrome text render an emoji outline
     //    (COLR/CPAL or a monochrome fallback such as Symbola); egui's grayscale
     //    font atlas cannot display CBDT/CBLC bitmap color emoji.
     if cfg.enable_emoji_fallback {
@@ -152,6 +161,22 @@ pub fn setup_font_files(ctx: &egui::Context, cfg: &FontConfig) {
     }
 
     ctx.set_fonts(defs);
+    user_font
+}
+
+/// What became of the user-selected font (a file path or a family name) when
+/// the definitions were built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserFontOutcome {
+    /// The font was read and registered as the primary face.
+    Loaded,
+    /// No installed font has that family name, and no file has that path. Asking
+    /// again finds the same, so this is not worth retrying.
+    NoSuchFamily,
+    /// A file that should hold the font could not be read: the path, or the
+    /// file of the face the family name matched. The same request can succeed
+    /// later (a permission fixed, a drive mounted), so it is worth retrying.
+    ReadFailed,
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -167,10 +192,14 @@ pub fn setup_font_files(ctx: &egui::Context, cfg: &FontConfig) {
 /// anything. The definitions themselves live in the egui context.
 ///
 /// The owner keeps the [`FontConfig`] it builds from, so a rebuild for a new
-/// family uses the same fallback flags as the first build.
+/// family uses the same fallback flags as the first build. It also keeps what
+/// became of the user font: a family whose file could not be read is asked for
+/// again, even though the family is unchanged, because the next attempt may
+/// succeed.
 #[derive(Debug)]
 pub struct ChromeFonts {
     config: FontConfig,
+    user_font: Option<UserFontOutcome>,
 }
 
 impl ChromeFonts {
@@ -209,18 +238,28 @@ impl ChromeFonts {
 
     /// Register the definitions `config` describes and keep it for rebuilds.
     fn with_config(ctx: &egui::Context, config: FontConfig) -> Self {
-        setup_font_files(ctx, &config);
-        Self { config }
+        let user_font = setup_font_files(ctx, &config);
+        Self { config, user_font }
+    }
+
+    /// Whether [`Self::update`] with `family` would rebuild the definitions:
+    /// the family differs from the current one, or it is the same and its font
+    /// could not be read last time. A family that loaded, or that no font
+    /// matches, is not rebuilt: rebuilding is expensive and a config change
+    /// that leaves the family alone must not pay for it.
+    #[must_use]
+    pub fn needs_update(&self, family: Option<&str>) -> bool {
+        self.family() != family || self.user_font == Some(UserFontOutcome::ReadFailed)
     }
 
     /// Bring the chrome fonts in line with `family`, rebuilding and
-    /// registering them only when it differs from the current one.
+    /// registering them only when [`Self::needs_update`] says so.
     pub fn update(&mut self, ctx: &egui::Context, family: Option<&str>) {
-        if self.family() == family {
+        if !self.needs_update(family) {
             return;
         }
         self.config.user_font = family.map(str::to_owned);
-        setup_font_files(ctx, &self.config);
+        self.user_font = setup_font_files(ctx, &self.config);
     }
 
     /// The family the current definitions were built for.
@@ -255,27 +294,44 @@ static NAMED_FAMILIES: LazyLock<FamilyCache> = LazyLock::new(FamilyCache::defaul
 /// preview does not retain every file read; repeated requests for the same
 /// name (a rebuild, or another window) reuse the one read. A name that matched
 /// no face is remembered too, so a missing family is not searched for again
-/// either.
+/// either. A name whose file could not be read is not: the failure is about the
+/// file, not the name, so the next request reads it again.
 #[derive(Default)]
 struct FamilyCache {
     latest: Mutex<Option<(String, Option<ResolvedFont>)>>,
 }
 
+/// What looking a family name up in the system font database found.
+enum FamilyLookup {
+    /// A face matched and its file was read.
+    Found(ResolvedFont),
+    /// No face matched the name.
+    NoMatch,
+    /// Faces matched but none of their files could be read.
+    ReadFailed,
+}
+
 impl FamilyCache {
     /// The system face matching `name` in `db`, reading the file only when
     /// `name` is not the one resolved last.
-    fn resolve(&self, db: &fontdb::Database, name: &str) -> Option<ResolvedFont> {
+    fn resolve(&self, db: &fontdb::Database, name: &str) -> FamilyLookup {
         // The lock is deliberately held across the file read: concurrent
         // requests for the same name (several windows) then read it once.
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((known, resolved)) = latest.as_ref()
             && known == name
         {
-            return resolved.clone();
+            return resolved
+                .clone()
+                .map_or(FamilyLookup::NoMatch, FamilyLookup::Found);
         }
-        let resolved = find_system_font_by_name(db, name);
-        *latest = Some((name.to_owned(), resolved.clone()));
-        resolved
+        let lookup = find_system_font_by_name(db, name);
+        match &lookup {
+            FamilyLookup::Found(font) => *latest = Some((name.to_owned(), Some(font.clone()))),
+            FamilyLookup::NoMatch => *latest = Some((name.to_owned(), None)),
+            FamilyLookup::ReadFailed => {}
+        }
+        lookup
     }
 }
 
@@ -372,9 +428,10 @@ const fn load_bundled_nerd_symbols(_defs: &mut FontDefinitions) {
 // 3. User-selected primary font
 // -------------------------------------------------------------------------------------------------
 
-fn try_load_user_primary_font(path_or_name: &str, defs: &mut FontDefinitions) {
+fn try_load_user_primary_font(path_or_name: &str, defs: &mut FontDefinitions) -> UserFontOutcome {
     // CASE 1: File path
     let path = Path::new(path_or_name);
+    let mut path_read_failed = false;
     if path.exists() && path.is_file() {
         match std::fs::read(path) {
             // A single explicit file is cheap to read, so unlike a family name
@@ -387,27 +444,40 @@ fn try_load_user_primary_font(path_or_name: &str, defs: &mut FontDefinitions) {
                     "Loaded user-selected primary font from path: {}",
                     path.display()
                 );
-                return;
+                return UserFontOutcome::Loaded;
             }
-            Err(err) => warn!("Failed to read user font '{}': {}", path_or_name, err),
+            Err(err) => {
+                warn!("Failed to read user font '{}': {}", path_or_name, err);
+                path_read_failed = true;
+            }
         }
     }
 
     // CASE 2: System font family name
-    if let Some(font) = NAMED_FAMILIES.resolve(&SYSTEM_FONT_DB, path_or_name) {
-        defs.font_data
-            .insert("user-primary".into(), font.font_data().into());
-        insert_user_primary_into_families(defs, "user-primary");
-        info!(
-            "Loaded user-selected primary font by name '{}'",
-            path_or_name
-        );
+    match NAMED_FAMILIES.resolve(&SYSTEM_FONT_DB, path_or_name) {
+        FamilyLookup::Found(font) => {
+            defs.font_data
+                .insert("user-primary".into(), font.font_data().into());
+            insert_user_primary_into_families(defs, "user-primary");
+            info!(
+                "Loaded user-selected primary font by name '{}'",
+                path_or_name
+            );
+            UserFontOutcome::Loaded
+        }
+        FamilyLookup::ReadFailed => UserFontOutcome::ReadFailed,
+        FamilyLookup::NoMatch if path_read_failed => UserFontOutcome::ReadFailed,
+        FamilyLookup::NoMatch => UserFontOutcome::NoSuchFamily,
     }
 }
 
-fn find_system_font_by_name(db: &fontdb::Database, name: &str) -> Option<ResolvedFont> {
+fn find_system_font_by_name(db: &fontdb::Database, name: &str) -> FamilyLookup {
     let lower_name = name.to_lowercase();
     let stripped_name: String = lower_name.chars().filter(|c| !c.is_whitespace()).collect();
+
+    // Whether a matching face's file could not be read: if no later matching
+    // face reads, the lookup failed rather than found nothing.
+    let mut read_failed = false;
 
     // Match family name: exact case-insensitive, substring, or
     // whitespace-stripped comparison (handles "Caskaydia Cove" vs
@@ -429,17 +499,32 @@ fn find_system_font_by_name(db: &fontdb::Database, name: &str) -> Option<Resolve
         }
 
         // Load from file
-        if let fontdb::Source::File(path) = &face.source
-            && let Ok(bytes) = std::fs::read(path)
-        {
-            return Some(ResolvedFont {
-                bytes: Arc::new(bytes),
-                index: face.index,
-            });
+        if let fontdb::Source::File(path) = &face.source {
+            match std::fs::read(path) {
+                Ok(bytes) => {
+                    return FamilyLookup::Found(ResolvedFont {
+                        bytes: Arc::new(bytes),
+                        index: face.index,
+                    });
+                }
+                Err(err) => {
+                    warn!(
+                        "Failed to read system font '{}' for family '{}': {}",
+                        path.display(),
+                        name,
+                        err
+                    );
+                    read_failed = true;
+                }
+            }
         }
     }
 
-    None
+    if read_failed {
+        FamilyLookup::ReadFailed
+    } else {
+        FamilyLookup::NoMatch
+    }
 }
 
 fn insert_user_primary_into_families(defs: &mut FontDefinitions, name: &str) {
@@ -505,8 +590,9 @@ mod emoji_fonts {
 
     /// Add a system emoji font as a chrome-text fallback.
     ///
-    /// This is the **egui chrome** path (menu bar, settings), NOT the terminal
-    /// grid. It deliberately does NOT reuse the terminal-side emoji face (the
+    /// This is the **egui chrome** path of a terminal window (menu bar and the
+    /// other chrome; not the separate Settings window, whose egui context does
+    /// not get these definitions), NOT the terminal grid. It deliberately does NOT reuse the terminal-side emoji face (the
     /// bundled Noto Color Emoji, always used): egui's
     /// grayscale atlas cannot render color (COLR/CPAL, CBDT/CBLC, sbix) glyphs
     /// — it locks glyph ownership by cmap and renders a color-only glyph as
@@ -690,7 +776,7 @@ mod system_fallback {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChromeFonts, FamilyCache, ResolvedFont};
+    use super::{ChromeFonts, FamilyCache, FamilyLookup, ResolvedFont, UserFontOutcome};
     use std::sync::Arc;
 
     const BUNDLED_REGULAR: &[u8] = include_bytes!("../../../res/CaskaydiaCoveNerdFont-Regular.ttf");
@@ -790,6 +876,17 @@ mod tests {
         (dir, path, db, family)
     }
 
+    impl FamilyLookup {
+        /// The font a lookup found; panics (with `what`) for any other outcome.
+        fn found(self, what: &str) -> ResolvedFont {
+            match self {
+                Self::Found(font) => font,
+                Self::NoMatch => panic!("{what}: no face matched"),
+                Self::ReadFailed => panic!("{what}: the file could not be read"),
+            }
+        }
+    }
+
     #[test]
     fn family_is_read_from_disk_once_and_the_bytes_are_shared() {
         let (_dir, path, db, family) = database_with_temp_font();
@@ -797,20 +894,23 @@ mod tests {
 
         let first = cache
             .resolve(&db, &family)
-            .expect("the family resolves while its file exists");
+            .found("the family resolves while its file exists");
         assert_eq!(first.bytes.as_slice(), BUNDLED_REGULAR);
 
         std::fs::remove_file(&path).expect("remove temp font");
         let second = cache
             .resolve(&db, &family)
-            .expect("the cached family still resolves after its file is gone");
+            .found("the cached family still resolves after its file is gone");
         assert!(
             Arc::ptr_eq(&first.bytes, &second.bytes),
             "a repeat resolution must reuse the first read's bytes"
         );
 
         assert!(
-            FamilyCache::default().resolve(&db, &family).is_none(),
+            matches!(
+                FamilyCache::default().resolve(&db, &family),
+                FamilyLookup::ReadFailed
+            ),
             "an uncached resolution has to read the file, which is gone"
         );
     }
@@ -821,9 +921,9 @@ mod tests {
         let (_dir_b, _path_b, db_b, family_b) = database_with_second_family();
         let cache = FamilyCache::default();
 
-        let a = cache.resolve(&db_a, &family_a).expect("A resolves");
-        let b = cache.resolve(&db_b, &family_b).expect("B resolves");
-        let b_again = cache.resolve(&db_b, &family_b).expect("B repeats");
+        let a = cache.resolve(&db_a, &family_a).found("A resolves");
+        let b = cache.resolve(&db_b, &family_b).found("B resolves");
+        let b_again = cache.resolve(&db_b, &family_b).found("B repeats");
         assert!(
             Arc::ptr_eq(&b.bytes, &b_again.bytes),
             "the latest family is reused, not re-read"
@@ -832,7 +932,7 @@ mod tests {
 
         std::fs::remove_file(&path_a).expect("remove A's file");
         assert!(
-            cache.resolve(&db_a, &family_a).is_none(),
+            matches!(cache.resolve(&db_a, &family_a), FamilyLookup::ReadFailed),
             "A was evicted by B, so resolving it again must read its (now missing) file"
         );
     }
@@ -845,7 +945,7 @@ mod tests {
 
         let font = FamilyCache::default()
             .resolve(&db, "Noto Color Emoji")
-            .expect("the second face's family resolves");
+            .found("the second face's family resolves");
 
         assert_eq!(font.index, 1, "the matched face is face 1, not face 0");
         assert_eq!(font.font_data().index, 1, "egui must be told face 1");
@@ -856,11 +956,34 @@ mod tests {
         let (_dir, _path, db, family) = database_with_temp_font();
         let cache = FamilyCache::default();
 
-        assert!(cache.resolve(&fontdb::Database::new(), &family).is_none());
+        assert!(matches!(
+            cache.resolve(&fontdb::Database::new(), &family),
+            FamilyLookup::NoMatch
+        ));
         assert!(
-            cache.resolve(&db, &family).is_none(),
+            matches!(cache.resolve(&db, &family), FamilyLookup::NoMatch),
             "a miss must be cached rather than searched for again"
         );
+    }
+
+    #[test]
+    fn a_read_failure_is_not_cached_and_the_next_resolution_reads_again() {
+        let (_dir, path, db, family) = database_with_temp_font();
+        let cache = FamilyCache::default();
+        let bytes = std::fs::read(&path).expect("read temp font");
+        std::fs::remove_file(&path).expect("remove temp font");
+
+        assert!(
+            matches!(cache.resolve(&db, &family), FamilyLookup::ReadFailed),
+            "a matching face whose file is gone is a read failure, not a missing family"
+        );
+
+        // The file comes back (a drive mounted, a permission fixed).
+        std::fs::write(&path, &bytes).expect("restore temp font");
+        let font = cache
+            .resolve(&db, &family)
+            .found("the failure must not have been remembered");
+        assert_eq!(font.bytes.as_slice(), BUNDLED_REGULAR);
     }
 
     /// What egui has registered after running a headless pass, which is when
@@ -944,8 +1067,8 @@ mod tests {
         let (_dir, _path, db, family) = database_with_temp_font();
         let cache = FamilyCache::default();
 
-        let first = cache.resolve(&db, &family).expect("resolves");
-        let second = cache.resolve(&db, &family).expect("resolves again");
+        let first = cache.resolve(&db, &family).found("resolves");
+        let second = cache.resolve(&db, &family).found("resolves again");
 
         let (a, b) = (first.font_data(), second.font_data());
         assert!(
@@ -953,6 +1076,127 @@ mod tests {
             "two definitions built from one resolution must hold the same blob"
         );
         assert_eq!(a.index, first.index);
+    }
+
+    /// A font file that exists but cannot be read, and a way to make it
+    /// readable. `None` where the platform or the user (root) can read any
+    /// file, so a read failure cannot be produced.
+    #[cfg(unix)]
+    fn unreadable_font_file(dir: &tempfile::TempDir) -> Option<std::path::PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = dir.path().join("Locked.ttf");
+        std::fs::write(&path, BUNDLED_REGULAR).expect("write temp font");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))
+            .expect("lock temp font");
+        if std::fs::read(&path).is_ok() {
+            return None;
+        }
+        Some(path)
+    }
+
+    #[cfg(unix)]
+    fn make_readable(path: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))
+            .expect("unlock temp font");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_family_whose_file_could_not_be_read_is_retried_by_the_same_family_update() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let Some(path) = unreadable_font_file(&dir) else {
+            // Running as a user for whom no file is unreadable.
+            return;
+        };
+        let family = path.to_str().expect("utf-8 temp path");
+
+        let ctx = egui::Context::default();
+        let mut fonts = ChromeFonts::without_system_fonts(&ctx, Some(family));
+        assert_eq!(fonts.user_font, Some(UserFontOutcome::ReadFailed));
+        assert!(
+            !registered_fonts(&ctx)
+                .font_data
+                .contains_key("user-primary"),
+            "the unreadable font is not registered"
+        );
+        assert!(
+            fonts.needs_update(Some(family)),
+            "the same family is to be tried again"
+        );
+
+        make_readable(&path);
+        fonts.update(&ctx, Some(family));
+
+        assert_eq!(fonts.user_font, Some(UserFontOutcome::Loaded));
+        assert!(
+            registered_fonts(&ctx)
+                .font_data
+                .contains_key("user-primary"),
+            "the retry registered the font"
+        );
+        assert!(!fonts.needs_update(Some(family)), "now it is in place");
+    }
+
+    #[test]
+    fn needs_update_is_true_for_a_new_family_or_one_that_could_not_be_read() {
+        let ctx = egui::Context::default();
+        let mut fonts = ChromeFonts::without_system_fonts(&ctx, None);
+
+        let cases = [
+            // (current family, its outcome, asked family, needs an update)
+            (None, None, None, false),
+            (None, None, Some("Other"), true),
+            (Some("A"), Some(UserFontOutcome::Loaded), Some("A"), false),
+            (
+                Some("A"),
+                Some(UserFontOutcome::NoSuchFamily),
+                Some("A"),
+                false,
+            ),
+            (
+                Some("A"),
+                Some(UserFontOutcome::ReadFailed),
+                Some("A"),
+                true,
+            ),
+            (Some("A"), Some(UserFontOutcome::Loaded), Some("B"), true),
+            (
+                Some("A"),
+                Some(UserFontOutcome::ReadFailed),
+                Some("B"),
+                true,
+            ),
+            (Some("A"), Some(UserFontOutcome::Loaded), None, true),
+        ];
+        for (current, outcome, asked, expected) in cases {
+            fonts.config.user_font = current.map(str::to_owned);
+            fonts.user_font = outcome;
+            assert_eq!(
+                fonts.needs_update(asked),
+                expected,
+                "current {current:?} ({outcome:?}), asked {asked:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_family_no_font_matches_is_not_rebuilt_by_the_same_family_update() {
+        let ctx = egui::Context::default();
+        // A name that is neither an existing file nor an installed family.
+        let family = "Freminal Test Family That Does Not Exist 0f3a";
+        let mut fonts = ChromeFonts::without_system_fonts(&ctx, Some(family));
+        assert_eq!(fonts.user_font, Some(UserFontOutcome::NoSuchFamily));
+
+        register_marker(&ctx);
+        fonts.update(&ctx, Some(family));
+
+        assert!(
+            registered_fonts(&ctx).font_data.contains_key("marker"),
+            "a family with no match is not worth rebuilding"
+        );
     }
 
     #[test]

@@ -176,7 +176,9 @@ fn bench_index(c: &mut Criterion, fixture: &Fixture) {
     let mut group = c.benchmark_group("fallback_index");
 
     group.bench_function("build/200_faces", |b| {
-        b.iter(|| black_box(FallbackIndex::build(black_box(&fixture.db))));
+        // The index is dropped by the harness after the timed section, so the
+        // measurement is the build alone, not the build and its teardown.
+        b.iter_with_large_drop(|| FallbackIndex::build(black_box(&fixture.db)));
     });
 
     let index = FallbackIndex::build(&fixture.db);

@@ -34,6 +34,7 @@ use std::sync::{Arc, Weak};
 
 use crossbeam_channel::Sender;
 use freminal_common::base64::encode;
+use freminal_common::config::SecurityConfig;
 use freminal_terminal_emulator::io::{GuiReply, InputEvent};
 use freminal_windowing::{
     ReadOutcome, ReadToken, SelectionKind, WindowHandle, WindowId, pasted_text,
@@ -236,20 +237,28 @@ pub(super) enum ReadCompletion {
 }
 
 /// Act on the finished read `token` of `win`: send the reply to the query it
-/// was, or stash the paste it was for the pane that asked.
+/// was, or queue the paste it was for the pane that asked.
 ///
-/// A paste is not run here. It is stashed in that pane's `pending_paste`, with
-/// the guard mode its request recorded, and the frame the caller asks for
-/// drains it through the same path as every other paste, so the guard dialog,
-/// bracketed paste and broadcast behave as they always did. The pane is the one
-/// that was active when the paste was requested, wherever the user has moved
-/// since: a paste never lands in a pane the user did not paste into. A pane
-/// that has closed since gets nothing, and the text is dropped. An empty paste
-/// is dropped: there is nothing to guard or send.
+/// `security` is the current `[security]` section. A query is answered with the
+/// clipboard only if `allow_clipboard_read` is still on; if it was turned off
+/// since the read was asked for, the reply is the empty one a denied read gets.
+/// A paste is the user's own action and does not depend on it.
+///
+/// A paste is not run here. It is appended to that pane's `pending_pastes`
+/// queue, with the guard mode its request recorded, and the frame the caller
+/// asks for drains it through the same path as every other paste, so the guard
+/// dialog, bracketed paste and broadcast behave as they always did. Two reads
+/// that finish in one delivery batch queue two pastes, in the order they
+/// finished; neither replaces the other. A queue already at its bound drops the
+/// new paste. The pane is the one that was active when the paste was requested,
+/// wherever the user has moved since: a paste never lands in a pane the user
+/// did not paste into. A pane that has closed since gets nothing, and the text
+/// is dropped. An empty paste is dropped: there is nothing to guard or send.
 pub(super) fn complete_clipboard_read(
     win: &mut PerWindowState,
     token: ReadToken,
     outcome: ReadOutcome,
+    security: &SecurityConfig,
 ) -> ReadCompletion {
     match win.clipboard_reads.finish(token) {
         None => {
@@ -257,7 +266,16 @@ pub(super) fn complete_clipboard_read(
             ReadCompletion::NothingToShow
         }
         Some(ReadPurpose::Osc52Query(query)) => {
-            answer_osc52_query(query, &outcome);
+            // The setting is read now, not when the read was asked for: a
+            // user who turned reads off meanwhile is not answered with what
+            // the clipboard held when they did. The program gets the reply a
+            // denied read gets, so it cannot tell the cases apart.
+            if security.allow_clipboard_read {
+                answer_osc52_query(query, &outcome);
+            } else {
+                debug!("OSC 52 query: clipboard reads were turned off while the read was pending");
+                answer_osc52_query(query, &ReadOutcome::Empty);
+            }
             ReadCompletion::NothingToShow
         }
         Some(ReadPurpose::Paste { pane, guard_mode }) => {
@@ -273,7 +291,9 @@ pub(super) fn complete_clipboard_read(
                 debug!("paste read finished after its pane closed, paste dropped");
                 return ReadCompletion::NothingToShow;
             };
-            pane.view_state.pending_paste = Some(PendingPaste { text, guard_mode });
+            pane.view_state
+                .pending_pastes
+                .push(PendingPaste { text, guard_mode });
             ReadCompletion::FrameNeeded
         }
     }
@@ -296,7 +316,9 @@ impl FreminalGui {
             debug!("clipboard read finished after its window closed");
             return;
         };
-        if complete_clipboard_read(win, token, outcome) == ReadCompletion::FrameNeeded {
+        if complete_clipboard_read(win, token, outcome, &self.config.security)
+            == ReadCompletion::FrameNeeded
+        {
             handle.request_repaint(window_id);
         }
     }
@@ -336,6 +358,32 @@ mod tests {
 
     use super::*;
     use crate::gui::test_support::gui_with_windows;
+
+    /// [`complete_clipboard_read`] under the default security policy, which
+    /// lets a query that was asked for be answered with the clipboard.
+    fn complete(
+        win: &mut PerWindowState,
+        token: ReadToken,
+        outcome: ReadOutcome,
+    ) -> ReadCompletion {
+        complete_clipboard_read(win, token, outcome, &reads_allowed())
+    }
+
+    /// The `[security]` section as it stands when reads are allowed.
+    fn reads_allowed() -> SecurityConfig {
+        SecurityConfig {
+            allow_clipboard_read: true,
+            ..SecurityConfig::default()
+        }
+    }
+
+    /// The `[security]` section after the user turned reads off.
+    fn reads_denied() -> SecurityConfig {
+        SecurityConfig {
+            allow_clipboard_read: false,
+            ..SecurityConfig::default()
+        }
+    }
 
     fn text(s: &str) -> ReadOutcome {
         ReadOutcome::Text(s.to_owned())
@@ -406,14 +454,14 @@ mod tests {
         win.tabs
             .iter_mut()
             .find_map(|tab| tab.pane_tree.find_mut(pane))
-            .and_then(|pane| pane.view_state.pending_paste.take())
+            .and_then(|pane| pane.view_state.pending_pastes.pop_front())
     }
 
     fn stashed(win: &mut PerWindowState) -> Option<PendingPaste> {
         win.tabs
             .active_tab_mut()
             .active_pane_mut()
-            .and_then(|pane| pane.view_state.pending_paste.take())
+            .and_then(|pane| pane.view_state.pending_pastes.pop_front())
     }
 
     fn only_reply(rx: &Receiver<InputEvent>) -> GuiReply {
@@ -537,7 +585,7 @@ mod tests {
         let mut next = tokens();
         win.clipboard_reads.request_queued(&mut next);
 
-        let completion = complete_clipboard_read(&mut win, ReadToken(100), text("hello"));
+        let completion = complete(&mut win, ReadToken(100), text("hello"));
         assert_eq!(completion, ReadCompletion::NothingToShow);
         assert_eq!(
             only_reply(&rx),
@@ -549,6 +597,46 @@ mod tests {
     }
 
     #[test]
+    fn a_query_whose_permission_was_withdrawn_before_the_read_finished_gets_an_empty_reply() {
+        let mut win = window();
+        let (_tx, rx, query) = query_on_new_channel("c");
+        win.clipboard_reads
+            .queue_osc52_queries(&mut collected(vec![query]));
+        win.clipboard_reads.request_queued(tokens());
+
+        // The read was asked for while reads were allowed; the user turns the
+        // setting off before it finishes, and it finishes with text.
+        let completion =
+            complete_clipboard_read(&mut win, ReadToken(100), text("secret"), &reads_denied());
+
+        assert_eq!(completion, ReadCompletion::NothingToShow);
+        assert_eq!(
+            only_reply(&rx),
+            GuiReply::Clipboard {
+                selection: "c".to_owned(),
+                base64_payload: String::new(),
+            },
+            "the same reply a denied or failed read gets"
+        );
+        assert_eq!(win.clipboard_reads.awaiting_len(), 0, "the record is gone");
+    }
+
+    #[test]
+    fn withdrawing_read_permission_does_not_affect_a_paste_read() {
+        let mut win = window();
+        track_paste(&mut win, ReadToken(1), PasteGuardMode::Enforced);
+
+        let completion =
+            complete_clipboard_read(&mut win, ReadToken(1), text("ls"), &reads_denied());
+
+        assert_eq!(completion, ReadCompletion::FrameNeeded);
+        assert_eq!(
+            stashed(&mut win).map(|paste| paste.text),
+            Some("ls".to_owned())
+        );
+    }
+
+    #[test]
     fn an_empty_clipboard_answers_with_an_empty_payload() {
         let mut win = window();
         let (_tx, rx, query) = query_on_new_channel("p");
@@ -556,7 +644,7 @@ mod tests {
             .queue_osc52_queries(&mut collected(vec![query]));
         win.clipboard_reads.request_queued(tokens());
 
-        complete_clipboard_read(&mut win, ReadToken(100), ReadOutcome::Empty);
+        complete(&mut win, ReadToken(100), ReadOutcome::Empty);
         assert_eq!(
             only_reply(&rx),
             GuiReply::Clipboard {
@@ -574,7 +662,7 @@ mod tests {
             .queue_osc52_queries(&mut collected(vec![query]));
         win.clipboard_reads.request_queued(tokens());
 
-        complete_clipboard_read(
+        complete(
             &mut win,
             ReadToken(100),
             ReadOutcome::Failed(ClipboardError::TimedOut),
@@ -599,7 +687,7 @@ mod tests {
         // holds only a `Weak`, so it did not keep the channel alive.
         drop(tx);
 
-        let completion = complete_clipboard_read(&mut win, ReadToken(100), text("secret"));
+        let completion = complete(&mut win, ReadToken(100), text("secret"));
         assert_eq!(completion, ReadCompletion::NothingToShow);
         assert!(rx.try_recv().is_err(), "nothing was sent");
         assert_eq!(win.clipboard_reads.awaiting_len(), 0, "the record is gone");
@@ -614,8 +702,8 @@ mod tests {
             .queue_osc52_queries(&mut collected(vec![a, b]));
         win.clipboard_reads.request_queued(tokens());
 
-        complete_clipboard_read(&mut win, ReadToken(101), text("for b"));
-        complete_clipboard_read(&mut win, ReadToken(100), text("for a"));
+        complete(&mut win, ReadToken(101), text("for b"));
+        complete(&mut win, ReadToken(100), text("for a"));
         assert_eq!(
             only_reply(&rx_a),
             GuiReply::Clipboard {
@@ -635,7 +723,7 @@ mod tests {
     #[test]
     fn an_unknown_token_does_nothing() {
         let mut win = window();
-        let completion = complete_clipboard_read(&mut win, ReadToken(5), text("stray"));
+        let completion = complete(&mut win, ReadToken(5), text("stray"));
         assert_eq!(completion, ReadCompletion::NothingToShow);
         assert!(stashed(&mut win).is_none());
     }
@@ -647,7 +735,7 @@ mod tests {
         for mode in [PasteGuardMode::Enforced, PasteGuardMode::Bypassed] {
             let mut win = window();
             track_paste(&mut win, ReadToken(1), mode);
-            let completion = complete_clipboard_read(&mut win, ReadToken(1), text("ls -la"));
+            let completion = complete(&mut win, ReadToken(1), text("ls -la"));
             assert_eq!(completion, ReadCompletion::FrameNeeded);
             let paste = stashed(&mut win).unwrap_or_else(|| panic!("a paste was stashed"));
             assert_eq!(paste.text, "ls -la");
@@ -656,10 +744,58 @@ mod tests {
     }
 
     #[test]
+    fn two_pastes_completing_before_a_frame_are_both_queued_in_order_with_their_own_modes() {
+        // Two reads for one pane finish in the same delivery batch (a Paste
+        // key autorepeating, a double middle click), before any frame drains
+        // either. The second must not replace the first.
+        let mut win = window();
+        track_paste(&mut win, ReadToken(1), PasteGuardMode::Bypassed);
+        track_paste(&mut win, ReadToken(2), PasteGuardMode::Enforced);
+
+        for (token, body) in [(1, "first"), (2, "second")] {
+            let completion = complete(&mut win, ReadToken(token), text(body));
+            assert_eq!(completion, ReadCompletion::FrameNeeded);
+        }
+
+        let first = stashed(&mut win).unwrap_or_else(|| panic!("the first paste is queued"));
+        assert_eq!(
+            (first.text.as_str(), first.guard_mode),
+            ("first", PasteGuardMode::Bypassed)
+        );
+        let second = stashed(&mut win).unwrap_or_else(|| panic!("the second paste is queued"));
+        assert_eq!(
+            (second.text.as_str(), second.guard_mode),
+            ("second", PasteGuardMode::Enforced)
+        );
+        assert!(stashed(&mut win).is_none());
+    }
+
+    #[test]
+    fn a_paste_completing_for_a_full_queue_is_dropped_and_the_queue_keeps_its_order() {
+        use crate::gui::view_state::MAX_QUEUED_PASTES;
+
+        let mut win = window();
+        for (id, n) in (1_u64..).zip(0..=MAX_QUEUED_PASTES) {
+            let token = ReadToken(id);
+            track_paste(&mut win, token, PasteGuardMode::Enforced);
+            complete(&mut win, token, text(&format!("paste {n}")));
+        }
+
+        for n in 0..MAX_QUEUED_PASTES {
+            let paste = stashed(&mut win).unwrap_or_else(|| panic!("paste {n} is queued"));
+            assert_eq!(paste.text, format!("paste {n}"));
+        }
+        assert!(
+            stashed(&mut win).is_none(),
+            "the one past the bound is gone"
+        );
+    }
+
+    #[test]
     fn the_pasted_text_has_windows_line_endings_normalised() {
         let mut win = window();
         track_paste(&mut win, ReadToken(1), PasteGuardMode::Enforced);
-        complete_clipboard_read(&mut win, ReadToken(1), text("a\r\nb\r\n"));
+        complete(&mut win, ReadToken(1), text("a\r\nb\r\n"));
         assert_eq!(
             stashed(&mut win).map(|paste| paste.text),
             Some("a\nb\n".to_owned())
@@ -676,14 +812,14 @@ mod tests {
         track_paste(&mut win, ReadToken(1), PasteGuardMode::Bypassed);
         track_paste(&mut win, ReadToken(2), PasteGuardMode::Enforced);
 
-        complete_clipboard_read(&mut win, ReadToken(2), text("guarded"));
+        complete(&mut win, ReadToken(2), text("guarded"));
         let second = stashed(&mut win).unwrap_or_else(|| panic!("the second paste"));
         assert_eq!(
             (second.text.as_str(), second.guard_mode),
             ("guarded", PasteGuardMode::Enforced)
         );
 
-        complete_clipboard_read(&mut win, ReadToken(1), text("unguarded"));
+        complete(&mut win, ReadToken(1), text("unguarded"));
         let first = stashed(&mut win).unwrap_or_else(|| panic!("the first paste"));
         assert_eq!(
             (first.text.as_str(), first.guard_mode),
@@ -698,13 +834,13 @@ mod tests {
         track_paste(&mut win, ReadToken(1), PasteGuardMode::Bypassed);
 
         // A stray answer stashes nothing.
-        let stray = complete_clipboard_read(&mut win, ReadToken(2), text("stray"));
+        let stray = complete(&mut win, ReadToken(2), text("stray"));
         assert_eq!(stray, ReadCompletion::NothingToShow);
         assert!(stashed(&mut win).is_none());
 
         // A later paste, with its own request, runs under its own mode.
         track_paste(&mut win, ReadToken(3), PasteGuardMode::Enforced);
-        complete_clipboard_read(&mut win, ReadToken(3), text("later"));
+        complete(&mut win, ReadToken(3), text("later"));
         let later = stashed(&mut win).unwrap_or_else(|| panic!("the later paste"));
         assert_eq!(later.guard_mode, PasteGuardMode::Enforced);
     }
@@ -719,7 +855,7 @@ mod tests {
         ] {
             let mut win = window();
             track_paste(&mut win, ReadToken(1), PasteGuardMode::Bypassed);
-            let completion = complete_clipboard_read(&mut win, ReadToken(1), outcome);
+            let completion = complete(&mut win, ReadToken(1), outcome);
             assert_eq!(completion, ReadCompletion::NothingToShow);
             assert!(stashed(&mut win).is_none());
         }
@@ -738,7 +874,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("switch tab: {e:?}"));
         assert_eq!(win.tabs.active_tab().active_pane, other);
 
-        let completion = complete_clipboard_read(&mut win, ReadToken(1), text("ls"));
+        let completion = complete(&mut win, ReadToken(1), text("ls"));
         assert_eq!(completion, ReadCompletion::FrameNeeded);
         assert!(
             stashed_in(&mut win, other).is_none(),
@@ -763,7 +899,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("close tab: {e:?}"));
         assert_eq!(win.tabs.active_tab().active_pane, other);
 
-        let completion = complete_clipboard_read(&mut win, ReadToken(1), text("rm -rf"));
+        let completion = complete(&mut win, ReadToken(1), text("rm -rf"));
         assert_eq!(completion, ReadCompletion::NothingToShow);
         assert!(stashed_in(&mut win, asked).is_none());
         assert!(
@@ -817,7 +953,7 @@ mod tests {
             "the pane that lost focus is told"
         );
 
-        let completion = complete_clipboard_read(&mut win, ReadToken(9), text("selected"));
+        let completion = complete(&mut win, ReadToken(9), text("selected"));
         assert_eq!(completion, ReadCompletion::FrameNeeded);
         let paste = stashed_in(&mut win, second)
             .unwrap_or_else(|| panic!("the clicked pane has the paste"));
@@ -836,7 +972,7 @@ mod tests {
 
         assert_eq!(win.tabs.active_tab().active_pane, first);
         assert!(first_rx.try_recv().is_err(), "no focus event for no change");
-        complete_clipboard_read(&mut win, ReadToken(3), text("x"));
+        complete(&mut win, ReadToken(3), text("x"));
         assert!(stashed_in(&mut win, first).is_some());
     }
 
@@ -845,7 +981,7 @@ mod tests {
         let (mut win, _first, second, _rx) = window_with_two_panes();
 
         begin_middle_click_paste(&mut win, second, || ReadToken(4));
-        complete_clipboard_read(&mut win, ReadToken(4), text("rm -rf /\n"));
+        complete(&mut win, ReadToken(4), text("rm -rf /\n"));
 
         let paste = stashed_in(&mut win, second).unwrap_or_else(|| panic!("a paste"));
         assert_eq!(
@@ -880,7 +1016,7 @@ mod tests {
             let (mut win, _first, second, _rx) = window_with_two_panes();
             begin_middle_click_paste(&mut win, second, || ReadToken(6));
 
-            let completion = complete_clipboard_read(&mut win, ReadToken(6), outcome);
+            let completion = complete(&mut win, ReadToken(6), outcome);
 
             assert_eq!(completion, ReadCompletion::NothingToShow);
             assert!(stashed_in(&mut win, second).is_none());
@@ -893,7 +1029,7 @@ mod tests {
         let (mut win, first, _second, _rx) = window_with_two_panes();
 
         request_paste_read(&mut win, first, PasteGuardMode::Bypassed, || ReadToken(8));
-        complete_clipboard_read(&mut win, ReadToken(8), text("ls"));
+        complete(&mut win, ReadToken(8), text("ls"));
 
         let paste = stashed_in(&mut win, first).unwrap_or_else(|| panic!("a paste"));
         assert_eq!(paste.guard_mode, PasteGuardMode::Bypassed);

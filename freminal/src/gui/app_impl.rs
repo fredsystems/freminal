@@ -2833,10 +2833,19 @@ impl freminal_windowing::App for FreminalGui {
             // before the pane loop so a reply is never seen before the
             // request it answers. `copy_text` takes a write lock on the
             // `Context`, so this stays outside any `ui.input()` closure.
+            //
+            // A copy that finished after a newer one for the same destination
+            // (made in another pane, or another window) is dropped by
+            // `admit`: no write and no toast, so it cannot replace the newer
+            // text.
             for outcome in
                 panes::copy_request::poll_all_panes(&mut win.tabs, std::time::Instant::now())
             {
                 use panes::copy_request::{CopyDestination, CopyPoll};
+
+                let Some(outcome) = self.published_copies.admit(outcome) else {
+                    continue;
+                };
 
                 let notice = panes::copy_request::CopyNotice::from(&outcome.poll);
                 match outcome.poll {
@@ -4215,12 +4224,16 @@ impl freminal_windowing::App for FreminalGui {
                 self.dispatch_deferred_action(action, &mut win, window_id, handle);
             }
 
-            // Drain a pending paste: one the windowing layer injected as an
-            // `Event::Paste`, or one a bound `Paste` / `PasteUnsafe` asked for,
-            // whose read finished in `on_clipboard_text`. Use the already-read
-            // text; do not re-read the clipboard here. The paste carries the
-            // guard mode it is to run under.
-            if let Some(pending) = win.take_pending_paste() {
+            // Drain the active pane's pending pastes, oldest first: ones the
+            // windowing layer injected as an `Event::Paste`, or ones a bound
+            // `Paste` / `PasteUnsafe` asked for, whose read finished in
+            // `on_clipboard_text`. Use the already-read text; do not re-read
+            // the clipboard here. Each paste carries the guard mode it is to
+            // run under. A flagged paste opens the confirm dialog, and
+            // `take_pending_paste` yields nothing while it is open, so the
+            // rest wait queued; this drain runs after the dialog is shown, so
+            // the frame that resolves it resumes here.
+            while let Some(pending) = win.take_pending_paste() {
                 match pending.guard_mode {
                     PasteGuardMode::Enforced => self.guarded_paste_text(&mut win, pending.text),
                     PasteGuardMode::Bypassed if !pending.text.is_empty() => {

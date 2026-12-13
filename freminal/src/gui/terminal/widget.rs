@@ -5763,8 +5763,12 @@ impl FreminalTerminalWidget {
         // Mark egui chrome fonts as needing update — will be applied on the
         // next frame when this window's update() runs with a real ctx. Only a
         // family that differs from the one the chrome fonts were built for
-        // needs it; the size does not enter the chrome definitions.
-        if self.chrome_fonts.family() != new_config.font.family.as_deref() {
+        // needs it, or the same one whose font could not be read last time;
+        // the size does not enter the chrome definitions.
+        if self
+            .chrome_fonts
+            .needs_update(new_config.font.family.as_deref())
+        {
             self.egui_fonts_dirty = true;
         }
         needs_pane_atlas_clear
