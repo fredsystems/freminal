@@ -34,6 +34,9 @@ const CHUNKS: [&[u8]; 10] = [
 const RESIZE_AT: usize = 5;
 /// The idle tick runs after every this-many chunks.
 const IDLE_TICK_EVERY: usize = 3;
+/// Screen height before and after the resize, in rows.
+const ROWS_BEFORE_RESIZE: usize = 120;
+const ROWS_AFTER_RESIZE: usize = 24;
 /// The harness's scroll-window seed byte.
 const SEED: usize = 0x20;
 
@@ -41,15 +44,31 @@ const SEED: usize = 0x20;
 fn ri_burst_after_a_narrowing_resize_never_writes_to_compressed_scrollback() {
     let (mut emulator, _replies) = TerminalEmulator::new_headless(None);
     emulator
-        .set_win_size(300, 120, 8, 16)
+        .set_win_size(300, ROWS_BEFORE_RESIZE, 8, 16)
         .expect("the initial size is valid");
 
     for (index, chunk) in CHUNKS.iter().enumerate() {
         if index == RESIZE_AT {
-            emulator.handle_resize_event(3, 24, 10, 20);
+            emulator.handle_resize_event(3, ROWS_AFTER_RESIZE, 10, 20);
         }
         emulator.handle_incoming_data(chunk);
         emulator.internal.window_commands.clear();
+
+        // The cursor row is never above the visible window. This is the
+        // absolute row index, which a debug-assertion-free build would let
+        // slide into scrollback without any other symptom.
+        let height = if index < RESIZE_AT {
+            ROWS_BEFORE_RESIZE
+        } else {
+            ROWS_AFTER_RESIZE
+        };
+        let buffer = emulator.internal.handler.buffer();
+        let window_start = buffer.rows().len().saturating_sub(height);
+        assert!(
+            buffer.cursor().pos.y >= window_start,
+            "chunk {index}: cursor row {} is above the window start {window_start}",
+            buffer.cursor().pos.y
+        );
 
         if index % IDLE_TICK_EVERY == IDLE_TICK_EVERY - 1 {
             let buffer = emulator.internal.handler.buffer_mut();

@@ -5286,6 +5286,12 @@ worktree `/home/fred/GitHub/freminal-168c`, from `cd334c1a`.
   machete, check-windows and fuzz-replay clean.
 - **Gate:** none. `handle_ri`'s outside-region arm is not on a benchmarked hot path.
 - **Done (2026-12-12).**
+- **Review:** nothing blocking.
+  - **R1:** both tests now also assert the cursor's absolute row, so they fail without the
+    fix in a release build, not only through the debug assertion (shown with `--release`).
+  - **R2:** became 168.C13.
+  - The reviewer listed the other places that compare cursor y with 0; none can step into
+    scrollback except the deliberate mode 1045 step (168.C12).
 
 ### Task 168 cleanup entries
 
@@ -5461,6 +5467,21 @@ worktree `/home/fred/GitHub/freminal-168c`, from `cd334c1a`.
   - **Verification:** that test, plus the vttest goldens unchanged.
   - **Scheduling:** reported 2026-12-12 for a ruling. It becomes 168.9 on a follow-on
     branch once ruled.
+- **168.C13 — restoring the cursor after an image placement may land in scrollback.**
+  - **Surface:** `Buffer::set_cursor_pos_raw` (`freminal-buffer/src/buffer/cursor.rs`)
+    clamps only to `rows.len()`. It restores an absolute row after a kitty `C=1` or iTerm2
+    `doNotMoveCursor` placement. If `place_image` scrolled in between, the saved index can
+    now name a scrollback row, and a following write would go there (and could hit
+    `row.rs:242` once that row is compressed).
+  - **Impact:** not verified as reachable. Found by the 168.8 review (R2).
+  - **Approach:** first a test that places a cursor-preserving image tall enough to scroll,
+    with scrollback present, then writes. If it reproduces, keep the restored position in
+    screen rows (or a `RowNumber`, per `freminal-row-addressing`) rather than an absolute
+    index. The kitty spec defines `C=1` as "do not move the cursor", so this is not a
+    semantics choice.
+  - **Verification:** that test; the vttest goldens unchanged.
+  - **Scheduling:** 168.9, with 168.C12, on the next follow-on branch (investigate first;
+    close it as "not reachable" with the test if it does not reproduce).
 - **168.C11 — a height grow drops blank rows when the cursor's line already started above
   the window.**
   - **Surface:** `drop_blank_rows_the_cursor_needs` counts from the first row of the

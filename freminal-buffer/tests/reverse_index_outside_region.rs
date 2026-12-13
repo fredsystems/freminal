@@ -97,9 +97,12 @@ fn text_after_ri_above_the_region_writes_to_a_compressed_scrollback_buffer() {
     buf.handle_ri();
     buf.insert_text(&text("X"));
 
+    // `cursor_screen_pos` saturates at 0 for a cursor above the window, so the
+    // absolute index is what shows the write stayed on the window.
     assert_eq!(
-        buf.cursor_screen_pos().y,
-        0,
-        "the write belongs to the top screen row"
+        buf.cursor().pos.y,
+        window_start(&buf),
+        "the write belongs to the top screen row, not to scrollback"
     );
+    assert_eq!(buf.cursor_screen_pos().y, 0);
 }
