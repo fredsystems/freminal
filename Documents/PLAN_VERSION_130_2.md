@@ -4973,7 +4973,7 @@ not need the new tools, so work continues meanwhile.
   - **Top frames:** `Row::cells_vec_mut` (`row.rs:242`) ← `ensure_live` ← `insert_clusters_with_limit` ← `Buffer::insert_clusters` ← `insert_clusters_irm_aware` ← `insert_ascii_run` ← `handle_data`.
   - **Hypothesis (unchecked):** after the narrowing, the scroll region and reverse index move the write target onto a row the idle tick had already compressed.
   - **Scope of fix:** `freminal-buffer` and the handler, outside lane E.
-  - **Scheduling:** reported to the orchestrator for routing (R11).
+  - **Scheduling:** routed to **168.8** (lane G). After it merges, lane E adds this reproducer under `fuzz/regressions/terminal_state/`, framed for the current harness.
 
 ### 165.6 — Verification run (needs go-ahead)
 
