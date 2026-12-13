@@ -1,6 +1,9 @@
 # Supported Control Codes
 
-Last updated: 2026-12-12 — Task 168.9: `?1045` row updated (independent of `?45`, never into scrollback).
+Last updated: 2026-12-13 — Task 170: the OSC 133 rows note that a trusted `D` that closes an open
+command block resets the input-reporting modes.
+
+Also 2026-12-12 — Task 168.9: `?1045` row updated (independent of `?45`, never into scrollback).
 
 Also 2026-11-20 — Task 147: statuses re-checked against
 `ESCAPE_SEQUENCE_COVERAGE.md` (character sets and SO/SI, SS2/SS3, the modes
@@ -223,7 +226,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | OSC 110 BEL                | Reset foreground color                  | done    | Clears the dynamic foreground override                                                                               |
 | OSC 111 BEL                | Reset background color                  | done    | Clears the dynamic background override                                                                               |
 | OSC 112 BEL                | Reset cursor color                      | done    | Clears the cursor colour override                                                                                    |
-| OSC 133 ; … BEL            | FTCS / Shell Integration                | done    | All four markers (A/B/C/D) parsed and stored                                                                         |
+| OSC 133 ; … BEL            | FTCS / Shell Integration                | done    | All four markers (A/B/C/D) parsed and stored; `D` also resets input-reporting modes (FTCS table below)               |
 | OSC 777                    | System notification (urxvt)             | done    | `notify;TITLE;BODY`, routed per `[notifications]` config                                                             |
 | OSC 1337                   | iTerm2 inline images                    | done    | `File=` and multipart `MultipartFile=` / `FilePart=` / `FileEnd`                                                     |
 
@@ -241,9 +244,9 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 
 ## FTCS — FinalTerm Control Sequences (OSC 133)
 
-| Sequence  | Name                  | Status | Notes                                        |
-| --------- | --------------------- | ------ | -------------------------------------------- |
-| OSC 133 A | Prompt Start          | done   | Parsed and stored in `FtcsState`             |
-| OSC 133 B | Prompt End            | done   | Parsed and stored in `FtcsState`             |
-| OSC 133 C | Pre-execution (input) | done   | Parsed and stored in `FtcsState`             |
-| OSC 133 D | Command Finished      | done   | Parsed; exit code stored in `last_exit_code` |
+| Sequence  | Name                  | Status | Notes                                                                                                                                                                               |
+| --------- | --------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OSC 133 A | Prompt Start          | done   | Parsed and stored in `FtcsState`                                                                                                                                                    |
+| OSC 133 B | Prompt End            | done   | Parsed and stored in `FtcsState`                                                                                                                                                    |
+| OSC 133 C | Pre-execution (input) | done   | Parsed and stored in `FtcsState`                                                                                                                                                    |
+| OSC 133 D | Command Finished      | done   | Parsed; exit code stored in `last_exit_code`; a trusted `D` that closes an open block also resets mouse, focus, kitty keyboard, modifyOtherKeys, `?2048` and `?7727` (see COVERAGE) |

@@ -2,7 +2,14 @@
 
 ## Last updated
 
-Last updated: 2026-12-12 — Task 168.9 (extended reverse-wraparound). `?1045` no longer needs `?45` and
+Last updated: 2026-12-13 — Task 170 (stale input-reporting modes). OSC 133 `D` (trusted,
+`freminal=1;fid=`) that closes an open command block now also resets the input-reporting set
+when `[shell_integration] reset_input_modes_on_command_end` is on (default on): mouse tracking
+and encoding, focus reporting `?1004`, both kitty keyboard stacks, modifyOtherKeys, in-band
+resize `?2048` and the application escape key `?7727`. The OSC 133 D row says so. No
+status changed.
+
+Also 2026-12-12 — Task 168.9 (extended reverse-wraparound). `?1045` no longer needs `?45` and
 needs DECAWM; a backspace at the left margin goes to the right margin of the row above, from the
 top row of the scroll region to the bottom row of the region, and never into scrollback. `?45`
 alone never entered scrollback and is unchanged; the one changed `?45` case is `?45` with `?1045` and
@@ -1158,13 +1165,13 @@ payload, where useful, is in a bounded `debug!`.
 
 ## FTCS — FinalTerm Control Sequences (OSC 133)
 
-| Sequence  | Name                  | Status | Notes                                                                                           |
-| --------- | --------------------- | ------ | ----------------------------------------------------------------------------------------------- |
-| OSC 133 A | Prompt Start          | done   | Parsed with `freminal=1; fid=<id>`; stored in `FtcsState` and `CommandBlock`                    |
-| OSC 133 B | Prompt End            | done   | Parsed with `freminal=1; fid=<id>`; fid used to locate matching block                           |
-| OSC 133 C | Pre-execution (input) | done   | Parsed with `freminal=1; fid=<id>`; fid used to locate matching block                           |
-| OSC 133 D | Command Finished      | done   | Parsed with `freminal=1; fid=<id>`; exit code and fid used to close the matching `CommandBlock` |
-| OSC 133 P | Prompt Property       | done   | Accepted from any emitter (no `freminal=1` required); informational only                        |
+| Sequence  | Name                  | Status | Notes                                                                                                                                                              |
+| --------- | --------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| OSC 133 A | Prompt Start          | done   | Parsed with `freminal=1; fid=<id>`; stored in `FtcsState` and `CommandBlock`                                                                                       |
+| OSC 133 B | Prompt End            | done   | Parsed with `freminal=1; fid=<id>`; fid used to locate matching block                                                                                              |
+| OSC 133 C | Pre-execution (input) | done   | Parsed with `freminal=1; fid=<id>`; fid used to locate matching block                                                                                              |
+| OSC 133 D | Command Finished      | done   | Parsed with `freminal=1; fid=<id>`; exit code and fid used to close the matching `CommandBlock`; closing a block also resets the input-reporting modes (see below) |
+| OSC 133 P | Prompt Property       | done   | Accepted from any emitter (no `freminal=1` required); informational only                                                                                           |
 
 **Freminal `freminal=1; fid=<id>` extension:** Freminal extends OSC 133 A/B/C/D with
 `freminal=1; fid=<id>` parameters. Markers without `freminal=1` are silently dropped by the
@@ -1173,6 +1180,19 @@ iTerm2, Kitty) are simultaneously active. The `fid` parameter is a per-command c
 that allows `A` and `D` pairs to be matched explicitly rather than by position.
 `P` (`PromptProperty`) does not require `freminal=1`. See `Documents/DESIGN_DECISIONS.md`
 "Shell Integration Architecture" for the full rationale.
+
+**Input-reporting reset on `D` (Task 170):** a `D` that closes an open command block resets
+the input-reporting set when `[shell_integration] reset_input_modes_on_command_end` is on
+(default on): mouse tracking and mouse encoding, focus reporting `?1004`, both kitty keyboard
+stacks (primary and alternate screen), modifyOtherKeys, in-band resize `?2048` and the
+application escape key `?7727`. Bracketed paste, DECCKM, keypad mode, DECBKM and alternate
+scroll are not touched. An untagged `D`, a `D` with an unknown `fid` and a `D` with no open
+block reset nothing. The reset also runs for a `D` inside tmux passthrough, and writes
+nothing back to the application. The `fid` filters foreign emitters but does not
+authenticate: a forged `D` can only move these modes toward their defaults. The same set is
+what a pane whose child has ended encodes with (no mouse tracking, no kitty flags,
+modifyOtherKeys 0, `?7727` off). The "Reset Terminal" action (default `Ctrl+Shift+Delete`,
+Edit menu) is a full RIS on the focused pane; it is ignored for a pane whose child has ended.
 
 UI for command-block navigation (gutters, jump-to-prompt, fold) is planned for
 **Task 72** in v0.9.0 and is not yet implemented.

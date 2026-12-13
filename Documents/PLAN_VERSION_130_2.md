@@ -757,6 +757,11 @@ therefore goes beyond the peers, which is why it is a toggle.
   (the "Shell Integration Architecture" entry: the reset on D, why the set, the peer survey,
   the toggle), `shell-integration/README.md` (one line on the emulator-side reset), and
   `cargo xtask lint-markdown`.
+- **Done (2026-12-13).** OSC 133 D rows and a reset paragraph in the coverage and supported
+  docs, header bumps in both escape-sequence docs (no gap row changed), a "Input-reporting
+  reset on command end" subsection under "Shell Integration Architecture", and a short
+  README paragraph. The shell-integration version marker is not bumped: no script behaviour
+  changed (the README is documentation only).
 
 #### 170.6 — Review
 
