@@ -2503,7 +2503,7 @@ impl freminal_windowing::App for FreminalGui {
             // the answer fresh each frame, before any pane is shown or any
             // action that can settle a selection is applied.
             win.terminal_widget
-                .set_primary_support(PrimarySupport::from_bool(
+                .set_primary_support(PrimarySupport::from(
                     handle.clipboard_supports(freminal_windowing::SelectionKind::Primary),
                 ));
 

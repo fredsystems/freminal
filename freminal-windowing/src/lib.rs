@@ -70,8 +70,11 @@ mod repaint_schedule;
 ///
 /// `route_clipboard_commands` stays crate-private; this re-exposes only that
 /// function so `benches/clipboard_routing_bench.rs` can time it without
-/// widening the crate's real API. Not part of the supported interface.
+/// widening the crate's real API. Not part of the supported interface, and
+/// compiled only under the `test-utils` feature, which production builds never
+/// enable.
 #[doc(hidden)]
+#[cfg(feature = "test-utils")]
 pub mod clipboard_bench {
     use freminal_clipboard::SelectionKind;
 
@@ -86,6 +89,7 @@ pub mod clipboard_bench {
     }
 }
 
+pub use clipboard::SelectionAvailability;
 pub use error::Error;
 pub use event_loop::run;
 pub use freminal_clipboard::{ClipboardError, ReadOutcome, ReadToken, SelectionKind};
@@ -1023,15 +1027,16 @@ impl WindowHandle<'_> {
 
     /// Whether the clipboard can use the selection `kind`, as of this callback.
     ///
-    /// `false` for PRIMARY on macOS and Windows, on a Wayland compositor that
-    /// does not offer a primary selection, and for every kind before the first
-    /// window exists (the clipboard is started with it). A write to a
-    /// selection that is not supported is dropped, and a read of one is
-    /// answered as unsupported or failed, so an application that gives a
-    /// feature up where PRIMARY is missing asks here first.
+    /// [`SelectionAvailability::Unavailable`] for PRIMARY on macOS and
+    /// Windows, on a Wayland compositor that does not offer a primary
+    /// selection, and for every kind before the first window exists (the
+    /// clipboard is started with it). A write to a selection that is not
+    /// supported is dropped, and a read of one is answered as unsupported or
+    /// failed, so an application that gives a feature up where PRIMARY is
+    /// missing asks here first.
     #[must_use]
-    pub const fn clipboard_supports(&self, kind: SelectionKind) -> bool {
-        self.selections.supports(kind)
+    pub const fn clipboard_supports(&self, kind: SelectionKind) -> SelectionAvailability {
+        self.selections.availability(kind)
     }
 
     /// Read the system selection `kind` on behalf of `window`, and return the

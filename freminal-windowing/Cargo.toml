@@ -58,6 +58,9 @@ test-utils = []
 
 [dev-dependencies]
 criterion.workspace = true
+# The clipboard routing bench reaches `clipboard_bench`, which only exists with
+# `test-utils`; this puts the feature on for the crate's own benches and tests.
+freminal-windowing = { path = ".", features = ["test-utils"] }
 
 [[bench]]
 harness = false
