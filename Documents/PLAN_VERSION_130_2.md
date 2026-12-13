@@ -2075,6 +2075,11 @@ nits. Dispositions:
   fallback's upstream `wl-clipboard-rs` still offers `STRING` and `TEXT` as UTF-8; that is
   upstream and left alone. The live test asserts the offered types for both selections.
 - **Fixed (2026-12-13)** in `732555a6`.
+- **Manual check (2026-12-13, maintainer, Hyprland, `0f351121`):** after a selection in a
+  freshly started instance, `wl-paste --primary --list-types` lists only
+  `text/plain;charset=utf-8`, `UTF8_STRING` and `text/plain`. A live check of the `STRING`
+  read is not possible with `wl-copy`, which adds every text type to its offer; the unit
+  tests cover the Latin-1 decode.
 
 ---
 
