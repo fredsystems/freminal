@@ -1,0 +1,62 @@
+Fuzz all targets	UNKNOWN STEP	﻿2026-12-11T01:00:33.4089787Z Current runner version: '2.338.2'
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:00:37.2166407Z ##[group]Run nix develop .#fuzz --command cargo xtask fuzz-corpus pull
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:00:56.1828137Z      Running `target/debug/xtask fuzz-corpus pull`
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:01:01.9908177Z ^[[32m INFO^[[0m ^[[2mxtask::fuzz::corpus_repo^[[0m^[[2m:^[[0m cloned the corpus repository into /run/github-runner/freminal-fuzz/_temp/fuzz-corpus
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:01:01.9957525Z ##[group]Run set -euo pipefail
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:01:01.9977379Z env:
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:01:01.9977846Z   SCALE: 100
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:01:01.9977948Z   JOBS: 8
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:01:01.9978326Z ##[endgroup]
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:26:48.8935726Z ##[group]fuzz base64 (5 min)
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:26:48.9956425Z ^[[32m INFO^[[0m ^[[2mxtask::fuzz^[[0m^[[2m:^[[0m running command: cargo fuzz build base64 (in /run/github-runner/freminal-fuzz/freminal/freminal/fuzz)
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:27:14.6811878Z     Finished `release` profile [optimized + debuginfo] target(s) in 25.66s
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:27:14.6961293Z ^[[32m INFO^[[0m ^[[2mxtask::fuzz^[[0m^[[2m:^[[0m fuzzing `base64` for 300s
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:27:14.7041007Z INFO: -fork=8: fuzzing in separate process(s)
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:27:14.7386427Z INFO: -fork=8: 119 seed inputs, starting to fuzz in /tmp/nix-shell.Pw0QsZ/libFuzzerTemp.FuzzWithFork3556729.dir
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:27:16.8164993Z #20671: cov: 296 ft: 917 corp: 119 exec/s: 10335 oom/timeout/crash: 0/0/0 time: 2s job: 1 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:27:17.8320531Z #54351: cov: 296 ft: 917 corp: 119 exec/s: 11226 oom/timeout/crash: 0/0/0 time: 3s job: 2 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:30:59.7468973Z #25686948: cov: 296 ft: 917 corp: 119 exec/s: 15018 oom/timeout/crash: 0/0/0 time: 225s job: 55 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:32:03.9214710Z #34267674: cov: 296 ft: 917 corp: 119 exec/s: 17672 oom/timeout/crash: 0/0/0 time: 289s job: 63 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:32:11.9143755Z #35385889: cov: 296 ft: 917 corp: 119 exec/s: 17203 oom/timeout/crash: 0/0/0 time: 297s job: 64 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:32:22.0915733Z #36442919: cov: 296 ft: 917 corp: 119 exec/s: 16015 oom/timeout/crash: 0/0/0 time: 307s job: 65 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:32:22.2899368Z INFO: exiting: 0 time: 307s
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:32:22.3233599Z ^[[32m INFO^[[0m ^[[2mxtask::fuzz^[[0m^[[2m:^[[0m `base64`: no new findings in /run/github-runner/freminal-fuzz/_temp/fuzz-artifacts/base64
+Fuzz all targets	UNKNOWN STEP	2026-12-11T01:32:22.3238410Z ##[endgroup]
+Fuzz all targets	UNKNOWN STEP	2026-12-11T03:36:34.2911636Z ##[group]fuzz terminal_state (50 min)
+Fuzz all targets	UNKNOWN STEP	2026-12-11T03:36:34.4055272Z ^[[32m INFO^[[0m ^[[2mxtask::fuzz^[[0m^[[2m:^[[0m running command: cargo fuzz build terminal_state (in /run/github-runner/freminal-fuzz/freminal/freminal/fuzz)
+Fuzz all targets	UNKNOWN STEP	2026-12-11T03:37:00.8115139Z     Finished `release` profile [optimized + debuginfo] target(s) in 26.38s
+Fuzz all targets	UNKNOWN STEP	2026-12-11T03:37:00.8260600Z ^[[32m INFO^[[0m ^[[2mxtask::fuzz^[[0m^[[2m:^[[0m fuzzing `terminal_state` for 3000s with dictionary /run/github-runner/freminal-fuzz/freminal/freminal/fuzz/dict/ansi.dict
+Fuzz all targets	UNKNOWN STEP	2026-12-11T03:37:00.8384126Z INFO: -fork=8: fuzzing in separate process(s)
+Fuzz all targets	UNKNOWN STEP	2026-12-11T03:38:33.9010462Z INFO: -fork=8: 9363 seed inputs, starting to fuzz in /tmp/nix-shell.Pw0QsZ/libFuzzerTemp.FuzzWithFork3711039.dir
+Fuzz all targets	UNKNOWN STEP	2026-12-11T03:38:36.0338873Z #189: cov: 20225 ft: 105537 corp: 9363 exec/s: 94 oom/timeout/crash: 0/0/0 time: 95s job: 1 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T03:38:37.0346422Z #492: cov: 20225 ft: 105547 corp: 9364 exec/s: 101 oom/timeout/crash: 0/0/0 time: 96s job: 2 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:14:45.7853019Z #924370: cov: 21177 ft: 122414 corp: 13052 exec/s: 48 oom/timeout/crash: 0/0/0 time: 2264s job: 180 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:26:37.0476315Z #1140219: cov: 21252 ft: 124270 corp: 13521 exec/s: 42 oom/timeout/crash: 0/0/0 time: 2976s job: 208 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:26:56.3813242Z #1147864: cov: 21254 ft: 124347 corp: 13545 exec/s: 36 oom/timeout/crash: 0/0/0 time: 2995s job: 209 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:27:23.1199422Z #1155776: cov: 21255 ft: 124387 corp: 13562 exec/s: 37 oom/timeout/crash: 0/0/0 time: 3022s job: 210 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:27:25.8605827Z INFO: exiting: 0 time: 3025s
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:27:26.0667179Z ^[[32m INFO^[[0m ^[[2mxtask::fuzz^[[0m^[[2m:^[[0m `terminal_state`: no new findings in /run/github-runner/freminal-fuzz/_temp/fuzz-artifacts/terminal_state
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:27:26.0670864Z ##[endgroup]
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:27:26.0697866Z ##[group]fuzz terminal_state_host_media (10 min)
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:27:26.1688931Z ^[[32m INFO^[[0m ^[[2mxtask::fuzz^[[0m^[[2m:^[[0m running command: cargo fuzz build terminal_state_host_media (in /run/github-runner/freminal-fuzz/freminal/freminal/fuzz)
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:27:53.0895307Z     Finished `release` profile [optimized + debuginfo] target(s) in 26.90s
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:27:53.1039551Z ^[[32m INFO^[[0m ^[[2mxtask::fuzz^[[0m^[[2m:^[[0m fuzzing `terminal_state_host_media` for 600s
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:27:53.1165207Z INFO: -fork=8: fuzzing in separate process(s)
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:27:53.1734999Z INFO: -fork=8: 9 seed inputs, starting to fuzz in /tmp/nix-shell.Pw0QsZ/libFuzzerTemp.FuzzWithFork3717998.dir
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:27:55.2551942Z #2925: cov: 3287 ft: 4872 corp: 9 exec/s: 1462 oom/timeout/crash: 0/0/0 time: 2s job: 1 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:27:56.2881367Z #8486: cov: 3414 ft: 7040 corp: 124 exec/s: 1853 oom/timeout/crash: 0/0/0 time: 3s job: 2 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:35:24.9854036Z #3746345: cov: 4251 ft: 12550 corp: 765 exec/s: 1175 oom/timeout/crash: 0/0/0 time: 451s job: 80 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:37:31.2472585Z #4966941: cov: 4300 ft: 12934 corp: 859 exec/s: 1173 oom/timeout/crash: 0/0/0 time: 578s job: 91 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:37:43.3244801Z #5086175: cov: 4307 ft: 12989 corp: 866 exec/s: 1282 oom/timeout/crash: 0/0/0 time: 590s job: 92 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:37:55.4190987Z #5219867: cov: 4317 ft: 13051 corp: 880 exec/s: 1422 oom/timeout/crash: 0/0/0 time: 602s job: 93 dft_time: 0
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:37:55.7058263Z INFO: exiting: 0 time: 602s
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:37:55.8173139Z ^[[32m INFO^[[0m ^[[2mxtask::fuzz^[[0m^[[2m:^[[0m `terminal_state_host_media`: no new findings in /run/github-runner/freminal-fuzz/_temp/fuzz-artifacts/terminal_state_host_media
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:37:55.8178652Z ##[endgroup]
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:37:55.8243881Z ##[group]Run nix develop .#fuzz --command cargo xtask fuzz-corpus push --sandbox none
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:42:42.1336068Z ^[[32m INFO^[[0m ^[[2mxtask::fuzz^[[0m^[[2m:^[[0m minimising corpus of `base64` (109 files)
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:42:42.1796884Z MERGE-OUTER: 109 new files with 915 new features added; 296 new coverage edges
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:42:59.7423907Z ^[[32m INFO^[[0m ^[[2mxtask::fuzz^[[0m^[[2m:^[[0m minimising corpus of `terminal_state` (15049 files)
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:46:35.8415386Z MERGE-OUTER: 12605 new files with 123671 new features added; 21178 new coverage edges
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:46:36.3248275Z ^[[32m INFO^[[0m ^[[2mxtask::fuzz^[[0m^[[2m:^[[0m minimising corpus of `terminal_state_host_media` (883 files)
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:46:37.3170871Z MERGE-OUTER: 662 new files with 13045 new features added; 4296 new coverage edges
+Fuzz all targets	UNKNOWN STEP	2026-12-11T04:46:41.1918356Z ##[group]Run if [ -f "${RUNNER_TEMP}/findings.md" ]; then

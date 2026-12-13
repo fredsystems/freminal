@@ -1,0 +1,37 @@
+# libFuzzer dictionary for `sixel_parse`.
+#
+# Tokens come from the sixel grammar (DEC VT330/VT340 programmer reference):
+# the DCS parameter run before `q`, the raster attributes introducer `"`, the
+# colour definition `#Pc;Pu;Px;Py;Pz` (Pu 1 = HLS, 2 = RGB), the repeat
+# introducer `!`, graphics carriage return `$` and new line `-`, and the data
+# characters `?` to `~`. Huge raster sizes and repeat counts are left out on
+# purpose: they steer a run into slow inputs (about half the exec/s in a 60 s
+# A/B) with no extra coverage; mutation still reaches the size and repeat caps.
+#
+# Format: one `"token"` per line (optionally `name="token"`), `\xNN` escapes,
+# `\\` and `\"` for backslash and quote, `#` starts a comment.
+
+# --- DCS parameters, raster, colours, repeats and data ---------------------
+dcs_q="q"
+dcs_params="0;0;8q"
+dcs_params_bg="1;1;0q"
+raster="\"1;1;"
+raster_zero="\"0;0;0;0"
+colour_rgb="#0;2;100;0;0"
+colour_hls="#1;1;120;50;100"
+colour_rgb_max="#255;2;100;100;100"
+colour_over="#256;2;1;1;1"
+colour_select="#0"
+colour_select_1="#1"
+repeat="!"
+repeat_small="!4~"
+cr="$"
+lf="-"
+band="?~"
+data_lo="?"
+data_mid="N"
+data_hi="~"
+data_at="@"
+digits="0123456789"
+semi=";"
+st="\x1b\\"

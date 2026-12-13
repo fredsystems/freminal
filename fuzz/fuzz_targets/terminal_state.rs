@@ -4,46 +4,202 @@
 //! (which wraps a `TerminalState` constructed with a live write channel),
 //! resizes it, then feeds it the input in chunks through
 //! `handle_incoming_data`: parser, handler, buffer, image store and reply
-//! generation all run. Snapshots are built periodically and at the end, which
-//! exercises the visible-window flattening and its change-tracking cache.
+//! generation all run. At most `MAX_SNAPSHOTS` evenly spaced snapshots are
+//! built per input, plus one after the last chunk, which exercises the
+//! visible-window flattening and its change-tracking cache.
+//!
+//! Host capabilities are set before any byte is fed: OSC 99 (kitty desktop
+//! notifications) is supported with every optional feature on (activation and
+//! close reports, focus, auto-expiry, urgency, standard sound names, body,
+//! buttons, icons), so the handler's reassembly, query, close and alive paths
+//! run instead of returning at the unsupported gate. Kitty graphics file
+//! transmission stays refused, which keeps this target away from host files.
+//! OSC 52 clipboard reads stay denied (the production default): the emulator
+//! then answers a query itself, in stream order, which puts that reply, and the
+//! sanitising of the selection name in it, under the reply check below. The
+//! allowed setting only hands the query to the GUI as a window command that
+//! this target drops, so it would reach less. Switching it means setting
+//! `ClipboardRead::Allowed` in `HOST_CAPABILITIES`.
 //!
 //! Input layout: byte 0 is the column count seed, byte 1 the row count seed,
 //! byte 2 seeds the chunk lengths; the remainder is the terminal byte stream.
-//! Columns are clamped to `1..=300` and rows to `1..=120`, with an 8x16 pixel
-//! cell. Inputs shorter than three bytes are ignored.
+//! The size bytes index the `COLUMN_SIZES` and `ROW_SIZES` tables of the
+//! `freminal_fuzz` crate (modulo their length), which hold the edge sizes
+//! (1 to 5, 80, 132, 256, 300 columns; 1 to 5, 24, 120 rows) that a bare byte
+//! would rarely or never reach. The cell is 8x16 pixels. Inputs shorter than
+//! three bytes are ignored.
+//!
+//! Legacy inputs: a header whose two size bytes are both `0xFF` marks a
+//! reproducer committed before the size tables, and the harness then replays it
+//! the way it was committed. Its layout is `FF FF <seed> <cols> <rows>
+//! <stream>`; the original size bytes decode with the old mapping
+//! (`1 + byte % 300` columns, `1 + byte % 120` rows), and nothing else the
+//! harness does today happens: no host capabilities, no resize, no idle tick,
+//! no scroll window, and a snapshot every fourth chunk. That is what the
+//! committed inputs in `fuzz/regressions/terminal_state/` rely on, and the
+//! only cost to fuzzing is that inputs starting `FF FF` (one in 65,536) take
+//! this path.
+//!
+//! The terminal is resized once, mid-stream, so reflow, placement rescaling,
+//! eviction and the translation of saved cursors and anchors run on populated
+//! content. The resize happens just before the chunk at index
+//! `chunks.len() / 2` is fed. The new grid swaps the two header bytes (the row
+//! seed gives the columns and the column seed gives the rows, each through
+//! its table) and the cell becomes 10x20 pixels, so the resize always changes the
+//! cell size even when the swapped grid equals the first one. It goes through
+//! `handle_resize_event`, the call the PTY thread makes for a GUI resize.
+//!
+//! Every `IDLE_TICK_EVERY` chunks the idle tick the PTY thread runs is
+//! repeated: compact scrollback rows, and compress them into blocks once
+//! compaction has nothing left to do, with the GUI's budgets. Every second
+//! snapshot is built with a scroll window requested (an offset and a number of
+//! extra rows above it, both derived from the chunk-length seed and the chunk
+//! index), so the scrolled and fold-extended flatten paths run too; the others
+//! are built at the live bottom.
 //!
 //! After every chunk the reply channel (DA, CPR, ...) and the pending window
 //! command queue are drained, so they cannot grow without bound across a long
-//! input.
+//! input. Each reply is checked with `freminal_fuzz::check_reply_bytes`: it is
+//! one well-framed sequence (introducer, body, string terminator), ESC and BEL
+//! appear only as that framing, the body holds no C0 control or DEL and is valid
+//! UTF-8, and it is not a `DCS tmux;` envelope. Application text reaches a
+//! reply only through hex-encoded names, numbers and sanitised identifiers, so
+//! a reply failing the check means the application could inject input into
+//! itself. Resize notifications and other non-reply messages are not checked.
 //!
-//! WARNING: this target can drive kitty graphics `t=f` / `t=t` / `t=s`
-//! transmission, which reads arbitrary paths and deletes kitty-marked temporary
-//! files and shared-memory segments. Run it only inside a sandbox (private
-//! `/tmp`, `/dev/shm`, no network); no input filtering is done here.
+//! WARNING: this target runs the full emulator on arbitrary bytes, with no
+//! input filtering. File transmission is refused, so kitty graphics `t=f` /
+//! `t=t` / `t=s` open nothing, but a change to that policy would let it read
+//! arbitrary paths and delete kitty-marked temporary files and shared-memory
+//! segments. Run it inside a sandbox (private `/tmp`, `/dev/shm`, no network),
+//! as `cargo xtask fuzz` does by default.
 //!
-//! Invariant asserted: none beyond "does not panic, hang or run out of memory".
+//! Invariant asserted: every reply passes `check_reply_bytes`, and the target
+//! does not panic, hang or run out of memory.
 
 #![no_main]
 
-use freminal_fuzz::split_chunks;
+use freminal_common::host_capabilities::{
+    ClipboardRead, HostCapabilities, KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry,
+    Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport,
+    Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
+};
+use freminal_common::pty_write::PtyWrite;
+use freminal_fuzz::{
+    check_reply_bytes, grid_size, legacy_grid_size, snapshot_spacing, split_chunks,
+};
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use libfuzzer_sys::fuzz_target;
 
-/// Cell size used for every run, in pixels.
+/// Cell size before the resize, in pixels.
 const CELL_WIDTH_PX: usize = 8;
 const CELL_HEIGHT_PX: usize = 16;
 
-/// Build a snapshot after every this-many chunks (and always after the last).
-const SNAPSHOT_EVERY: usize = 4;
+/// Cell size after the resize, in pixels.
+const RESIZED_CELL_WIDTH_PX: usize = 10;
+const RESIZED_CELL_HEIGHT_PX: usize = 20;
+
+/// Most snapshots built at even spacing per input; one more follows the last
+/// chunk.
+const MAX_SNAPSHOTS: usize = 16;
+
+/// Run the idle tick after every this-many chunks.
+const IDLE_TICK_EVERY: usize = 3;
+
+/// Rows the idle tick may compact per call, as in the GUI's PTY thread.
+const IDLE_COMPACTION_BUDGET: usize = 1024;
+
+/// Rows the idle tick may compress per call, as in the GUI's PTY thread.
+const IDLE_COMPRESSION_BUDGET: usize = 4096;
+
+/// Requested scroll offsets cycle through `0..SCROLL_OFFSET_RANGE`.
+const SCROLL_OFFSET_RANGE: usize = 48;
+
+/// Requested extra fold rows cycle through `0..EXTRA_ROWS_RANGE`.
+const EXTRA_ROWS_RANGE: usize = 6;
+
+/// Both size bytes of a legacy input (see the module documentation).
+const LEGACY_MARKER: u8 = 0xFF;
+
+/// The host capabilities every run uses: OSC 99 with every optional feature,
+/// kitty graphics file transmission refused and OSC 52 reads denied.
+const HOST_CAPABILITIES: HostCapabilities = HostCapabilities {
+    osc99: Osc99Support::Supported(Osc99Features {
+        activation_report: Osc99ActivationReport::Reported,
+        close_events: Osc99CloseEvents::Reported,
+        activation_focus: Osc99FocusSupport::Supported,
+        auto_expiry: Osc99AutoExpiry::Supported,
+        urgency: Osc99UrgencySupport::Supported,
+        sound_names: Osc99SoundNames::Standard,
+        body: Osc99BodySupport::Supported,
+        buttons: Osc99ButtonSupport::Supported,
+        icons: Osc99IconSupport::Supported,
+    }),
+    kitty_file_transmission: KittyFileTransmission::Refused,
+    clipboard_read: ClipboardRead::Denied,
+};
+
+/// Assert the reply invariant on every reply written since the last call.
+fn check_replies(writes: impl Iterator<Item = PtyWrite>) {
+    for write in writes {
+        if let PtyWrite::Write(reply) = write {
+            assert_eq!(
+                check_reply_bytes(&reply),
+                Ok(()),
+                "reply violates the reply rules: {reply:?}"
+            );
+        }
+    }
+}
+
+/// Replay a legacy input the way it was committed: the old size mapping, the
+/// default host capabilities, no resize, no idle tick, no scroll window, and a
+/// snapshot after every fourth chunk and the last.
+fn run_legacy(seed: u8, cols_byte: u8, rows_byte: u8, stream: &[u8]) {
+    let (cols, rows) = legacy_grid_size(cols_byte, rows_byte);
+    let (mut emulator, write_rx) = TerminalEmulator::new_headless(None);
+    if emulator
+        .set_win_size(cols, rows, CELL_WIDTH_PX, CELL_HEIGHT_PX)
+        .is_err()
+    {
+        return;
+    }
+    let chunks = split_chunks(seed, 4, stream);
+    let last = chunks.len().saturating_sub(1);
+    for (index, chunk) in chunks.into_iter().enumerate() {
+        emulator.handle_incoming_data(chunk);
+        emulator.internal.window_commands.clear();
+        check_replies(write_rx.try_iter());
+        if index % 4 == 3 || index == last {
+            drop(emulator.build_snapshot());
+        }
+    }
+}
 
 fuzz_target!(|data: &[u8]| {
+    if let [
+        LEGACY_MARKER,
+        LEGACY_MARKER,
+        seed,
+        cols_byte,
+        rows_byte,
+        stream @ ..,
+    ] = data
+    {
+        run_legacy(*seed, *cols_byte, *rows_byte, stream);
+        return;
+    }
     let [cols_byte, rows_byte, seed, stream @ ..] = data else {
         return;
     };
-    let cols = 1 + usize::from(*cols_byte) % 300;
-    let rows = 1 + usize::from(*rows_byte) % 120;
+    let (cols, rows) = grid_size(*cols_byte, *rows_byte);
+    let (resized_cols, resized_rows) = grid_size(*rows_byte, *cols_byte);
 
     let (mut emulator, write_rx) = TerminalEmulator::new_headless(None);
+    emulator
+        .internal
+        .handler
+        .set_host_capabilities(HOST_CAPABILITIES);
     if emulator
         .set_win_size(cols, rows, CELL_WIDTH_PX, CELL_HEIGHT_PX)
         .is_err()
@@ -53,14 +209,43 @@ fuzz_target!(|data: &[u8]| {
 
     let chunks = split_chunks(*seed, 4, stream);
     let last = chunks.len().saturating_sub(1);
+    let resize_at = chunks.len() / 2;
+    let spacing = snapshot_spacing(chunks.len(), MAX_SNAPSHOTS);
+    let mut snapshots_built = 0usize;
     for (index, chunk) in chunks.into_iter().enumerate() {
+        if index == resize_at {
+            emulator.handle_resize_event(
+                resized_cols,
+                resized_rows,
+                RESIZED_CELL_WIDTH_PX,
+                RESIZED_CELL_HEIGHT_PX,
+            );
+        }
         emulator.handle_incoming_data(chunk);
 
         emulator.internal.window_commands.clear();
-        write_rx.try_iter().for_each(drop);
+        check_replies(write_rx.try_iter());
 
-        if index % SNAPSHOT_EVERY == SNAPSHOT_EVERY - 1 || index == last {
+        if index % IDLE_TICK_EVERY == IDLE_TICK_EVERY - 1 {
+            // Compact first, compress second, as the PTY thread's idle tick does.
+            let buffer = emulator.internal.handler.buffer_mut();
+            if buffer.compact_idle_scrollback(IDLE_COMPACTION_BUDGET) == 0 {
+                let _ = buffer.compress_idle_scrollback(IDLE_COMPRESSION_BUDGET);
+            }
+        }
+
+        if (index + 1) % spacing == 0 || index == last {
+            let (offset, extra_rows) = if snapshots_built % 2 == 1 {
+                (
+                    (usize::from(*seed) + index) % SCROLL_OFFSET_RANGE,
+                    index % EXTRA_ROWS_RANGE,
+                )
+            } else {
+                (0, 0)
+            };
+            emulator.set_requested_scroll_window(offset, extra_rows);
             drop(emulator.build_snapshot());
+            snapshots_built += 1;
         }
     }
 });

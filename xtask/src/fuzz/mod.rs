@@ -30,7 +30,8 @@
 //! * [`artifacts`] -- finding artifacts and run summaries;
 //! * [`cmin`] -- corpus minimisation planning and the directory swap;
 //! * [`corpus_repo`] -- persisting the working corpus in a separate git
-//!   repository (`fuzz-corpus pull|push`).
+//!   repository (`fuzz-corpus pull|push`);
+//! * [`report`] -- summarising downloaded nightly logs (`fuzz-report`).
 
 mod args;
 mod artifacts;
@@ -38,6 +39,7 @@ mod cmin;
 mod corpus_repo;
 mod dictionary;
 mod exit;
+mod report;
 mod sandbox;
 
 use std::{
@@ -57,7 +59,10 @@ use duct::cmd;
 #[cfg(test)]
 pub use self::corpus_repo::{CorpusAction, DEFAULT_REPO_URL};
 use self::{
-    args::{cmin_args, collect_replay_inputs, fuzz_args, replay_args, FuzzArgsPlan},
+    args::{
+        cmin_args, collect_replay_inputs, fuzz_args, max_len_for_target, replay_args,
+        slow_unit_secs_for_target, FuzzArgsPlan,
+    },
     artifacts::{finding_artifacts, findings_summary, new_findings},
     cmin::{
         cmin_preflight, count_files, decide_cmin_swap, plan_cmin, remove_dir_if_exists, swap_cmin,
@@ -67,7 +72,11 @@ use self::{
     exit::{run_fuzz_binary, FindingsLocation},
     sandbox::ensure_inputs_visible,
 };
-pub use self::{corpus_repo::FuzzCorpusArgs, sandbox::Sandbox};
+pub use self::{
+    corpus_repo::FuzzCorpusArgs,
+    report::{fuzz_report, FuzzReportArgs},
+    sandbox::Sandbox,
+};
 
 /// What a fuzz run does when libFuzzer finds a crash, OOM or timeout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -480,6 +489,8 @@ fn fuzz_one(ctx: &FuzzContext, session: &Session, request: &FuzzRequest<'_>) -> 
         seeds: &seeds,
         artifacts: &artifacts,
         time_secs: request.time_secs,
+        max_len: max_len_for_target(target),
+        slow_unit_secs: slow_unit_secs_for_target(target),
         policy: request.policy,
         jobs: request.jobs,
         dictionary: dictionary.as_deref(),

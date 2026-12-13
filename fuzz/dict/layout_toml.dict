@@ -1,0 +1,63 @@
+# libFuzzer dictionary for `layout_toml`.
+#
+# Tokens come from `Documents/LAYOUT_FORMAT.md`: the layout, window, tab and
+# pane tables with every field, the `first`/`second` and
+# `vertical`/`horizontal` values, ratio and size edge cases, and the variable
+# substitution forms (`$1`, `${name}`, `$ENV{NAME}`, `~`). The target does not
+# run substitution, but the tokens still reach the parser and validator.
+#
+# Format: one `"token"` per line (optionally `name="token"`), `\xNN` escapes,
+# `\\` and `\"` for backslash and quote, `#` starts a comment.
+
+# --- Tables, fields, values and substitution forms -------------------------
+sec_layout="[layout]\x0a"
+sec_variables="[layout.variables]\x0a"
+sec_windows="[[windows]]\x0a"
+sec_tabs="[[windows.tabs]]\x0a"
+sec_panes="[[windows.tabs.panes]]\x0a"
+sec_tabs_short="[[tabs]]\x0a"
+sec_panes_short="[[tabs.panes]]\x0a"
+sec_startup="[startup]\x0a"
+key_name="name = "
+key_description="description = "
+key_size="size = "
+key_position="position = "
+key_monitor="monitor = "
+key_title="title = "
+key_custom_name="custom_name = "
+key_active="active = "
+key_id="id = "
+key_parent="parent = "
+key_split="split = "
+key_ratio="ratio = "
+key_directory="directory = "
+key_command="command = "
+key_shell="shell = "
+key_env="env = "
+val_first="\"first\""
+val_second="\"second\""
+val_vertical="\"vertical\""
+val_horizontal="\"horizontal\""
+val_true="true"
+val_false="false"
+val_ratio_lo="0.0"
+val_ratio_hi="1.0"
+val_ratio_over="1.5"
+val_ratio_neg="-0.5"
+val_size="[1200, 800]"
+val_pos="[-100, 200]"
+val_size_big="[4294967296, 1]"
+val_env="{ FOO = \"bar\" }"
+sub_positional="$1"
+sub_positional_10="$10"
+sub_named="${project_dir}"
+sub_named_empty="${}"
+sub_env="$ENV{HOME}"
+sub_env_empty="$ENV{}"
+sub_tilde="~/"
+sub_dollar="$$"
+id_root="id = \"root\""
+id_dup="id = \"a\""
+parent_self="parent = \"a\""
+ctrl="\x1b[31m"
+nul="\x00"

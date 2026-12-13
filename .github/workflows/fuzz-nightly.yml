@@ -133,9 +133,9 @@ jobs:
           WINDOW: ${{ inputs.window }}
           OVERRIDE: ${{ inputs.minutes_per_target }}
           WINDOW_END_UTC: "08:00"
-          # Pull + cold build + push (45) plus a 10 min reporting margin; the
-          # same allowance as the time budget check in the fuzz step.
-          OVERHEAD_MIN: "55"
+          # Pull + builds + push (25) plus a 10 min reporting margin; the same
+          # allowance as the time budget check in the fuzz step.
+          OVERHEAD_MIN: "35"
           # Below a quarter of the plan a run is not worth the overlap risk.
           MIN_SCALE: "25"
         run: |
@@ -227,13 +227,24 @@ jobs:
       # other, all inside `timeout-minutes: 300`. A job killed by that timeout
       # never reaches the steps that write findings or push the corpus, so the
       # budget is checked BEFORE fuzzing starts and the job fails fast if it
-      # cannot fit: total minutes + 45 must be <= 290. The 290 is the 300 minute
-      # timeout less a 10 minute margin for the reporting steps; the 45 is the
+      # cannot fit: total minutes + 25 must be <= 290. The 290 is the 300 minute
+      # timeout less a 10 minute margin for the reporting steps; the 25 is the
       # allowance for the work around the fuzzing that also runs inside the
-      # timeout: the pull (a small clone), the cold fuzz build, and the push
+      # timeout: the pull (a small clone), the fuzz builds, and the push
       # step (`fuzz-corpus push` minimises every corpus, then commits and
-      # pushes). Findings are additionally written after each target, so even a
-      # run that is cut short leaves partial results.
+      # pushes). Measured with a warm build cache, that work takes 12-16 min:
+      # the pull under 1 min, the per-target builds about 5 min plus about
+      # 2 min of corpus load, and the push 6-9 min; the 25 leaves headroom over
+      # that for a cold build. Findings are additionally written after each
+      # target, so even a run that is cut short leaves partial results.
+      #
+      # TMPDIR. libFuzzer's fork mode writes every job's inputs and merge
+      # files under TMPDIR. Left alone, `nix develop` puts it under /tmp, which
+      # is the runner unit's private /tmp on the root NVMe, and fork mode wrote
+      # about 4 MB/s there on average (50-90 GB a night). RUNNER_TEMP is under
+      # the unit's RuntimeDirectory, which is tmpfs, so pointing TMPDIR at it
+      # keeps those files in RAM; the cost is the in-flight jobs' temporary
+      # files (expected tens of MB), counted against the unit's MemoryMax.
       - name: Fuzz all targets
         if: steps.window.outputs.skip != 'true'
         env:
@@ -261,6 +272,9 @@ jobs:
 
           rm -rf "${FREMINAL_FUZZ_ARTIFACTS_DIR}"
           mkdir -p "${FREMINAL_FUZZ_ARTIFACTS_DIR}"
+          rm -rf "${RUNNER_TEMP}/tmp"
+          mkdir -p "${RUNNER_TEMP}/tmp"
+          export TMPDIR="${RUNNER_TEMP}/tmp"
           : > "${RUNNER_TEMP}/infra-failures.txt"
           rm -f "${RUNNER_TEMP}/findings.md" "${RUNNER_TEMP}/findings-names.txt"
 
@@ -311,7 +325,7 @@ jobs:
             done
 
             limit=290
-            overhead=45
+            overhead=25
             needed=$((total + overhead))
             if [ "${needed}" -gt "${limit}" ]; then
               echo "::error::${total} min of fuzzing + ${overhead} min overhead = ${needed} min exceeds the ${limit} min budget; lower the plan or the override"
@@ -370,11 +384,19 @@ jobs:
       # hardened unit is the sandbox; bubblewrap cannot create user namespaces
       # there). The token is again given to this step only and reaches git
       # through the inline credential helper, never argv or disk.
+      #
+      # TMPDIR is on the runner's tmpfs for the same reason as in the fuzz
+      # step: the minimisation (`-merge`) writes temporary files too.
       - name: Push corpus
         if: always() && steps.pull.outcome == 'success'
         env:
           FREMINAL_FUZZ_CORPUS_TOKEN: ${{ secrets.PAT }}
-        run: nix develop .#fuzz --command cargo xtask fuzz-corpus push --sandbox none
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/tmp"
+          mkdir -p "${RUNNER_TEMP}/tmp"
+          export TMPDIR="${RUNNER_TEMP}/tmp"
+          nix develop .#fuzz --command cargo xtask fuzz-corpus push --sandbox none
 
       - name: Publish findings summary
         if: always()

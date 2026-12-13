@@ -319,6 +319,17 @@ enum Command {
     /// Without it, your normal git credentials are used.
     #[command(visible_alias = "fcr")]
     FuzzCorpus(fuzz::FuzzCorpusArgs),
+
+    /// Summarise downloaded nightly fuzz logs as markdown
+    ///
+    /// Takes one or more `gh run view <id> --log` outputs and prints, per run
+    /// and per target, the planned and actual minutes, coverage and feature
+    /// growth (and its last-quarter share), exec/s, the corpus size before and
+    /// after the push's minimisation and the finding counts, plus the time
+    /// spent outside fuzzing: pull, builds and push. Downloading the logs is
+    /// left to you; nothing here touches the network.
+    #[command(visible_alias = "frp")]
+    FuzzReport(fuzz::FuzzReportArgs),
 }
 
 /// Linux package formats that [`package_local`] can produce.
@@ -371,6 +382,7 @@ impl Command {
             Self::FuzzReplay(args) => fuzz::fuzz_replay(&args),
             Self::FuzzCmin(args) => fuzz::fuzz_cmin(&args),
             Self::FuzzCorpus(args) => fuzz::fuzz_corpus(&args),
+            Self::FuzzReport(args) => fuzz::fuzz_report(&args),
         }
     }
 }

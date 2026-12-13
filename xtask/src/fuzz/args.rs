@@ -28,14 +28,15 @@ const RSS_LIMIT_MB: u32 = 2048;
 const MALLOC_LIMIT_MB: u32 = 2048;
 /// Per-input timeout handed to libFuzzer, in seconds.
 const INPUT_TIMEOUT_SECS: u32 = 25;
-/// `-max_len` handed to libFuzzer when fuzzing, in bytes.
+/// `-max_len` handed to libFuzzer when fuzzing a target without an entry in
+/// [`TARGET_MAX_LEN`], in bytes.
 ///
 /// Without it libFuzzer clamps the length of generated inputs to the largest
 /// corpus file, but to at least 4096 and at most 1 MiB. A corpus of small
 /// seeds therefore caps generation near 4 KiB, and the targets that need long
-/// inputs to reach their deep paths (sixel images, FREC streams, whole
-/// terminal-state sequences) would never see one. 64 KiB is large enough for
-/// those and small enough to keep executions fast.
+/// inputs to reach their deep paths (FREC streams, whole terminal-state
+/// sequences) would never see one. 64 KiB is large enough for those and small
+/// enough to keep executions fast.
 ///
 /// Deliberately **not** passed for replay (individual-file mode runs each file
 /// whole, so a limit would silently truncate a committed reproducer) and not
@@ -43,6 +44,56 @@ const INPUT_TIMEOUT_SECS: u32 = 25;
 /// libFuzzer's merge step reads up to 1 MiB, which covers anything this limit
 /// let a fuzz run produce).
 const FUZZ_MAX_LEN: u32 = 65_536;
+
+/// Targets whose generated inputs are capped below [`FUZZ_MAX_LEN`], with the
+/// cap in bytes.
+///
+/// - `terminal_state`: the longest seed is 16 KiB, and every extra input byte
+///   is another escape sequence run through the whole emulator, so a long
+///   input mostly costs time.
+/// - `sixel_parse`: the time goes into the data, not the length. A raster is
+///   declared up to 4096 x 4096 and `!9999~` repeats write tens of thousands of
+///   pixels per few bytes, so short inputs already reach the deep paths.
+/// - `string_caps`: an input is a 5-byte header and a block of at most 64
+///   bytes, which the target expands, so anything longer is ignored bytes.
+const TARGET_MAX_LEN: [(&str, u32); 3] = [
+    ("terminal_state", 32_768),
+    ("sixel_parse", 8_192),
+    ("string_caps", 128),
+];
+
+/// The `-max_len` for fuzzing `target`: its entry in [`TARGET_MAX_LEN`], else
+/// [`FUZZ_MAX_LEN`].
+pub(super) fn max_len_for_target(target: &str) -> u32 {
+    TARGET_MAX_LEN
+        .iter()
+        .find_map(|&(name, len)| (name == target).then_some(len))
+        .unwrap_or(FUZZ_MAX_LEN)
+}
+
+/// Targets whose inputs are slow by design, with the `-report_slow_units`
+/// threshold libFuzzer should use for them, in seconds. Every other target
+/// keeps libFuzzer's own default, which is 10 seconds (`-help=1`: "Report
+/// slowest units if they run for more than this number of seconds").
+///
+/// - `string_caps`: an input expands to up to 1 MiB of body fed through the
+///   whole emulator, which takes 3.7 to 5.5 seconds on an idle machine and more
+///   than 10 under load. Reports at that threshold are noise, and the
+///   per-input timeout still catches a real hang. 12 seconds leaves margin for
+///   a loaded nightly runner and stays well under [`INPUT_TIMEOUT_SECS`].
+///
+/// Passed only for fuzzing, which writes a `slow-unit-*` file for each report;
+/// replay and merge do not report slow units.
+const TARGET_SLOW_UNIT_SECS: [(&str, u32); 1] = [("string_caps", 12)];
+
+/// The `-report_slow_units` threshold for `target`: its entry in
+/// [`TARGET_SLOW_UNIT_SECS`], or `None` to leave libFuzzer's default.
+pub(super) fn slow_unit_secs_for_target(target: &str) -> Option<u32> {
+    TARGET_SLOW_UNIT_SECS
+        .iter()
+        .find_map(|&(name, secs)| (name == target).then_some(secs))
+}
+
 /// File git needs to track an otherwise-empty directory; never a replay input.
 const GITKEEP: &str = ".gitkeep";
 
@@ -76,6 +127,11 @@ pub(super) struct FuzzArgsPlan<'a> {
     pub(super) artifacts: &'a Path,
     /// Wall-clock budget in seconds.
     pub(super) time_secs: u64,
+    /// `-max_len` for the target (see [`max_len_for_target`]).
+    pub(super) max_len: u32,
+    /// `-report_slow_units` for the target (see [`slow_unit_secs_for_target`]);
+    /// `None` leaves libFuzzer's default.
+    pub(super) slow_unit_secs: Option<u32>,
     /// What to do on a finding.
     pub(super) policy: CrashPolicy,
     /// Fork-mode workers (used only for [`CrashPolicy::KeepGoing`]).
@@ -91,13 +147,16 @@ pub(super) fn fuzz_args(plan: &FuzzArgsPlan<'_>) -> Vec<OsString> {
         plan.seeds.as_os_str().to_owned(),
         artifact_prefix_arg(plan.artifacts),
         OsString::from(format!("-max_total_time={}", plan.time_secs)),
-        OsString::from(format!("-max_len={FUZZ_MAX_LEN}")),
+        OsString::from(format!("-max_len={}", plan.max_len)),
     ];
     args.extend(limit_args());
     if let Some(dictionary) = plan.dictionary {
         let mut arg = OsString::from("-dict=");
         arg.push(dictionary);
         args.push(arg);
+    }
+    if let Some(secs) = plan.slow_unit_secs {
+        args.push(OsString::from(format!("-report_slow_units={secs}")));
     }
     match plan.policy {
         CrashPolicy::Stop => {}
@@ -186,6 +245,8 @@ mod tests {
             seeds: Path::new("/s/t"),
             artifacts: Path::new("/a/t"),
             time_secs: 10,
+            max_len: FUZZ_MAX_LEN,
+            slow_unit_secs: None,
             policy: CrashPolicy::Stop,
             jobs: 4,
             dictionary: None,
@@ -214,6 +275,8 @@ mod tests {
             seeds: Path::new("/s/t"),
             artifacts: Path::new("/a/t"),
             time_secs: 60,
+            max_len: FUZZ_MAX_LEN,
+            slow_unit_secs: None,
             policy: CrashPolicy::KeepGoing,
             jobs: 3,
             dictionary: None,
@@ -311,6 +374,8 @@ mod tests {
             seeds: Path::new("/s"),
             artifacts: Path::new("/a"),
             time_secs: 1,
+            max_len: FUZZ_MAX_LEN,
+            slow_unit_secs: None,
             policy: CrashPolicy::Stop,
             jobs: 1,
             dictionary: None,
@@ -320,6 +385,8 @@ mod tests {
             seeds: Path::new("/s"),
             artifacts: Path::new("/a"),
             time_secs: 1,
+            max_len: FUZZ_MAX_LEN,
+            slow_unit_secs: None,
             policy: CrashPolicy::KeepGoing,
             jobs: 2,
             dictionary: None,
@@ -339,6 +406,8 @@ mod tests {
                 seeds: Path::new("/s/t"),
                 artifacts: Path::new("/a/t"),
                 time_secs: 10,
+                max_len: FUZZ_MAX_LEN,
+                slow_unit_secs: None,
                 policy,
                 jobs,
                 dictionary,
@@ -355,6 +424,87 @@ mod tests {
             assert_eq!(with, expected);
             assert_eq!(with[9], OsString::from("-error_exitcode=77"));
         }
+    }
+
+    #[test]
+    fn max_len_is_per_target_with_a_default() {
+        assert_eq!(max_len_for_target("terminal_state"), 32_768);
+        assert_eq!(max_len_for_target("sixel_parse"), 8_192);
+        assert_eq!(max_len_for_target("string_caps"), 128);
+        for target in [
+            "ansi_parser",
+            "base64",
+            "compact_row",
+            "config_toml",
+            "frec_parse",
+            "kitty_graphics_parse",
+            "layout_toml",
+            "osc99_parse",
+            "terminal_state_host_media",
+            "not_a_target",
+        ] {
+            assert_eq!(max_len_for_target(target), FUZZ_MAX_LEN, "{target}");
+        }
+    }
+
+    #[test]
+    fn slow_unit_threshold_is_per_target_and_absent_by_default() {
+        assert_eq!(slow_unit_secs_for_target("string_caps"), Some(12));
+        for target in [
+            "terminal_state",
+            "sixel_parse",
+            "ansi_parser",
+            "gui_reply",
+            "no_such",
+        ] {
+            assert_eq!(slow_unit_secs_for_target(target), None, "{target}");
+        }
+    }
+
+    #[test]
+    fn report_slow_units_is_passed_for_fuzzing_only_when_the_plan_has_one() {
+        let plan = |target| FuzzArgsPlan {
+            corpus: Path::new("/c"),
+            seeds: Path::new("/s"),
+            artifacts: Path::new("/a"),
+            time_secs: 1,
+            max_len: max_len_for_target(target),
+            slow_unit_secs: slow_unit_secs_for_target(target),
+            policy: CrashPolicy::KeepGoing,
+            jobs: 8,
+            dictionary: None,
+        };
+        let slow = fuzz_args(&plan("string_caps"));
+        assert!(slow.contains(&OsString::from("-report_slow_units=12")));
+        let other = fuzz_args(&plan("terminal_state"));
+        assert!(!other
+            .iter()
+            .any(|arg| arg.to_string_lossy().contains("report_slow_units")));
+        // Replay and merge never carry it.
+        let replay = replay_args(&[PathBuf::from("/s/t/a")]);
+        let cmin = cmin_args(Path::new("/f"), Path::new("/c"), Path::new("/a"));
+        for args in [&replay, &cmin] {
+            assert!(!args
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains("report_slow_units")));
+        }
+    }
+
+    #[test]
+    fn fuzz_args_carry_the_plans_max_len() {
+        let args = fuzz_args(&FuzzArgsPlan {
+            corpus: Path::new("/c"),
+            seeds: Path::new("/s"),
+            artifacts: Path::new("/a"),
+            time_secs: 1,
+            max_len: max_len_for_target("sixel_parse"),
+            slow_unit_secs: None,
+            policy: CrashPolicy::Stop,
+            jobs: 1,
+            dictionary: None,
+        });
+        assert!(args.contains(&OsString::from("-max_len=8192")));
+        assert!(!args.contains(&OsString::from("-max_len=65536")));
     }
 
     #[test]

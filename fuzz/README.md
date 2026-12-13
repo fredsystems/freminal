@@ -30,15 +30,17 @@ FFI code reached).
 | Target                      | Covers                                                                                                                                                                                                                              | Invariants asserted                                                                                                                                                                                 |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ansi_parser`               | `FreminalAnsiParser::push` alone, one parser instance across several chunks (split CSI/OSC/DCS/APC and UTF-8 sequences); every output is `Display`ed.                                                                               | No invariant.                                                                                                                                                                                       |
-| `terminal_state`            | The whole emulator headlessly (`TerminalEmulator::new_headless`): parser, handler, buffer, image store, reply generation, periodic `build_snapshot`.                                                                                | No invariant. **Sandbox mandatory**, see [Why a sandbox](#why-a-sandbox).                                                                                                                           |
+| `terminal_state`            | The whole emulator headlessly, OSC 99 supported, resized once, idle compaction, scrolled snapshots (at most 16 per input): parser, handler, buffer, reflow, replies, `build_snapshot`.                                              | One well-framed reply each (ESC, BEL only as framing; no C0, DEL, `DCS tmux;`); `FF FF` inputs replay old reproducers. **Sandbox mandatory**, see [Why a sandbox](#why-a-sandbox).                  |
 | `terminal_state_host_media` | `terminal_state` with kitty host media (`t=f`, `t=t`, `t=s`) allowed, so the file-window and shared-memory limits are reached. The input is decoded into transmission commands against a private fixture, never forwarded as bytes. | No invariant. Hermetic by construction: runs safely without a sandbox, see [Why a sandbox](#why-a-sandbox).                                                                                         |
+| `gui_reply`                 | `TerminalEmulator::write_gui_reply` for every `GuiReply` variant, with S8C1T off and on; arbitrary strings and numbers.                                                                                                             | Every reply is one well-framed sequence with no C0, DEL, `DCS tmux;` or Unicode control character in its body.                                                                                      |
+| `string_caps`               | APC, OSC, OSC 52, DCS (sixel, tmux, other) and CSI size caps, by expanding a short spec in 64 KiB pieces. The two 64 MiB caps (DCS, OSC 1337) are not reached: those strings are fed 1 MiB (64 MiB times out).                      | Open APC, DCS, CSI hold at most their cap; title at most 4096 bytes; clipboard at most 1 MiB; parser idle after a close (unless the block holds ESC, CAN, SUB or C1). Hermetic: files refused.      |
 | `frec_parse`                | `parse_recording_from_bytes`: FREC v2 header, MessagePack metadata, event stream, seek index, footer.                                                                                                                               | No invariant.                                                                                                                                                                                       |
 | `kitty_graphics_parse`      | `parse_kitty_graphics`: APC envelope, control data, `key=value` keys, base64 payload. Parsing only, never touches the filesystem.                                                                                                   | No invariant.                                                                                                                                                                                       |
 | `osc99_parse`               | `parse_osc_99` (kitty notifications); input is split at the first `;` into metadata and payload.                                                                                                                                    | No invariant.                                                                                                                                                                                       |
 | `sixel_parse`               | `parse_sixel` on DCS inner content; attacker-controlled raster size, repeat counts and colour registers (the likeliest runaway allocation).                                                                                         | No invariant.                                                                                                                                                                                       |
 | `compact_row`               | `CompactRow::from_bytes` (the scrollback compression format), then `to_row` and re-encode.                                                                                                                                          | Consumed length never exceeds the input; `from_bytes(row.to_bytes())` succeeds and consumes every byte; re-encoding is stable (compared on the encoding).                                           |
 | `base64`                    | `decode`, `decode_strict` and `StreamDecoder` on raw input, plus encode/decode round trips.                                                                                                                                         | Strict success implies lenient agrees; padded and unpadded round trips return the data; `StreamDecoder` equals one-shot `decode` on encoder output (not asserted for raw input, where they differ). |
-| `layout_toml`               | `Layout::from_str_content`, then `validate`, `resolve` and `to_toml_string`. Deliberately skips `apply_variables` and file I/O.                                                                                                     | No invariant.                                                                                                                                                                                       |
+| `layout_toml`               | `Layout::from_str_content`, then `validate`, `resolve` and `to_toml_string`. Deliberately skips `apply_variables` and file I/O.                                                                                                     | Round trip: a parsed layout serialises, re-parses, and serialises to the same document (key order within a table aside).                                                                            |
 | `config_toml`               | Loading `Config` from TOML via `Config::from_toml_str` (`ConfigPartial`, `apply_partial` and `validate`).                                                                                                                           | No invariant.                                                                                                                                                                                       |
 
 Targets that take chunked input (`ansi_parser`, `terminal_state`, `base64`)
@@ -47,6 +49,42 @@ derive their chunk lengths from the first input byte(s) via
 exactly. Harness code in this crate is linted with the same clippy bar as
 production code (see `[lints.clippy]` in `Cargo.toml`): it must not panic on
 its own, only the code under test may.
+
+`terminal_state` reads its first two bytes as indices into two size tables in
+`src/lib.rs`, modulo the table length, so the edge sizes a bare byte would
+rarely or never reach are common. Columns: 1, 2, 3, 4, 5, 8, 10, 11, 20, 40,
+80, 132, 200, 256, 300. Rows: 1, 2, 3, 4, 5, 8, 10, 24, 40, 50, 120. A byte
+below the table length selects that entry (byte 0 is 1, byte 10 of the column
+table is 80, byte 7 of the row table is 24). The mid-stream resize swaps the two
+bytes, so the columns come from the row byte's column-table entry and the rows
+from the column byte's row-table entry. It builds at most 16 evenly spaced
+snapshots per input, plus one after the last chunk.
+
+Reproducers committed before the size tables, the mid-stream resize, the idle
+tick and the OSC 99 setup start with two `0xFF` size bytes and carry the old
+size bytes after the seed (`FF FF <seed> <cols> <rows> <stream>`). The
+harness replays those the way they were committed: the old size mapping
+(`1 + byte % 300` columns, `1 + byte % 120` rows), default host capabilities,
+and none of the later steps. Inputs from the fuzzer that happen to start
+`FF FF` take the same path (one in 65,536). A new reproducer is committed as
+the fuzzer found it, in the current layout.
+
+Fuzz runs pass a per-target `-max_len` (the `TARGET_MAX_LEN` table in
+`xtask/src/fuzz/args.rs`; `fuzz` and `fuzz-smoke` share it):
+
+| Target           | `-max_len` | Why                                                                        |
+| ---------------- | ---------- | -------------------------------------------------------------------------- |
+| `terminal_state` | 32 KiB     | The longest seed is 16 KiB; longer inputs mostly cost time.                |
+| `sixel_parse`    | 8 KiB      | Cost is in the declared raster and repeat counts, not input length.        |
+| `string_caps`    | 128 bytes  | A spec is 5 header bytes plus a block of at most 64; the data is expanded. |
+| every other      | 64 KiB     | Long enough for FREC streams and the like, short enough to be fast.        |
+
+`string_caps` also runs with `-report_slow_units=12` (`TARGET_SLOW_UNIT_SECS` in the
+same file; libFuzzer's default is 10 s): one input feeds up to 1 MiB and takes 3.7 to 5.5 s
+idle, so default reports would only write noise. The 25 s timeout still catches a hang.
+
+Replay and corpus merge never pass `-max_len`, so a committed reproducer of any
+size replays whole.
 
 ## Directory layout and corpus policy
 
@@ -75,8 +113,13 @@ fuzz/
   to rediscover `ESC [ ? 1 0 4 9 h` byte by byte. `xtask` passes
   `-dict=<repo>/fuzz/dict/<file>` to every `fuzz` and `fuzz-smoke` run (and so
   to the nightly job) for the targets that have one. `ansi_parser` and
-  `terminal_state` share `ansi.dict`; the mapping is `dictionary_for_target` in
-  `xtask/src/fuzz/dictionary.rs`. Replay and corpus merge do not use it. The
+  `terminal_state` share `ansi.dict`. `kitty_graphics_parse` uses
+  `kitty_graphics.dict`, `osc99_parse` `osc99.dict`, `sixel_parse` `sixel.dict`,
+  `config_toml` `config_toml.dict` and `layout_toml` `layout_toml.dict`: their
+  own keys and values, taken from the kitty protocol specs,
+  `config_example.toml` and `Documents/LAYOUT_FORMAT.md`. The mapping is
+  `dictionary_file_name` in `xtask/src/fuzz/dictionary.rs`. Replay and corpus
+  merge do not use them. The
   repository is bound read-only at its real path inside the sandbox, so the
   file is visible there. A target with no mapping, or whose file is missing, runs
   without one.
@@ -160,6 +203,37 @@ Relative paths resolve against the workspace root.
 **Suggested cadence:** when you change parser, buffer or other code a target
 covers, run that target for one to five minutes (`--time 60` to `--time 300`)
 and run `cargo xtask fuzz-replay` before pushing.
+
+### Coverage
+
+The fuzz toolchain carries `llvm-tools-preview`, so a corpus can be turned into a
+coverage report. From `fuzz/`, inside the fuzz shell:
+
+```bash
+cargo fuzz coverage base64 seeds/base64     # the corpus directory is optional
+```
+
+This runs the target once over each input (no fuzzing) and merges the result
+into `fuzz/coverage/<target>/coverage.profdata`; cargo-fuzz finds
+`llvm-profdata` itself. `llvm-cov` lives in the sysroot, at
+`$(rustc --print sysroot)/lib/rustlib/<host>/bin/`, and reads that file together
+with the instrumented binary, which cargo-fuzz builds under
+`fuzz/target/<host>/coverage/`. Find it with:
+
+```bash
+find target/*/coverage -type f -perm -u+x -name base64
+llvm-cov report <binary> -instr-profile=coverage/base64/coverage.profdata
+```
+
+`fuzz/coverage/` is git-ignored.
+
+**Do not run `cargo fuzz coverage terminal_state` unsandboxed on a
+workstation.** It runs the target binary directly, with none of the protection
+described in "Why a sandbox", and `terminal_state` can read arbitrary paths and
+delete kitty-marked temporary files. Every other target, including
+`terminal_state_host_media`, is safe to run this way. For `terminal_state`,
+either run the coverage-instrumented binary inside the `bwrap` command from
+"Triaging a finding", or use a disposable environment.
 
 ### Persistent corpus
 
@@ -363,11 +437,27 @@ and the job runs on a self-hosted machine, so only maintainer-controlled code ma
 reach it.
 
 **Time plan.** Each target's minutes come from [`nightly-plan.txt`](nightly-plan.txt)
-(200 minutes in total). Targets whose coverage was still growing get more time,
+(90 minutes in total). Targets whose coverage was still growing get more time,
 and plateaued ones get a short top-up run. Retune it after long runs: compare
 `cov` / `ft` growth over the last quarter of each target's run. A manual
 dispatch with `minutes_per_target` set gives every target that many minutes
 instead.
+
+**Reading a run.** `cargo xtask fuzz-report <log>...` summarises downloaded
+logs (`gh run view <run-id> --log > run.log`; nothing here touches the
+network). It prints one markdown table per log, one row per target:
+planned and actual minutes, the build time, `cov` and `ft` at the start and
+end of the run, the share of that growth that came in the last quarter of the
+run, exec/s (total executions over the last reported time), the corpus size
+before and after the push's minimisation, and the finding count. A line under
+the table gives the time outside fuzzing: pull, per-target builds, corpus load
+and push. A target whose log has no fork-mode stats lines gets dashes.
+
+**Temporary files.** The fuzz and push steps point `TMPDIR` at `$RUNNER_TEMP/tmp`,
+which is on the runner unit's tmpfs. Otherwise libFuzzer's fork and merge
+temporary files land in the unit's `/tmp` on the root NVMe, where fork mode was
+measured writing about 4 MB/s (50-90 GB a night). The memory cost is the
+in-flight jobs' temporary files, expected to be tens of MB.
 
 **Nightly window.** The runner shares fredhub with the NixOS fleet's CI. That
 CI is light (most builds come from the binary cache), and the runner's systemd
