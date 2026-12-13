@@ -5500,8 +5500,9 @@ workflows, so one pass covers every file.
   pinned SHA, and neither SHA is the current head of its branch. The comments were left
   as they are, as the contract requires. Impact: the comment names a branch, not a
   release, so a reader cannot tell how old the pin is. Fix options (maintainer decision):
-  keep branch comments, or replace the action with a `rustup` step. Scheduled: decided
-  by the orchestrator before Task 169 merges.
+  keep branch comments, or replace the action with a `rustup` step. **Ruling (maintainer,
+  2026-12-12): keep the branch comments.** It is the action's documented model, the SHA is
+  pinned and Renovate keeps it current; this is the one exception to exact-tag comments.
 
 ### 169.3 — README CI badge reflects the merge queue
 
