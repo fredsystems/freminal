@@ -5871,6 +5871,71 @@ mod declrmm_tests {
         assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 0, y: 1 });
     }
 
+    // --- origin mode against the left/right margins ---
+
+    #[test]
+    fn set_cursor_pos_under_decom_is_relative_to_the_left_margin() {
+        use freminal_common::buffer_states::modes::decom::Decom;
+        let mut buf = Buffer::new(10, 5);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6); // columns 2..=5
+        buf.set_decom(Decom::OriginMode);
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 2, y: 0 });
+
+        buf.set_cursor_pos(Some(1), Some(2));
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 3, y: 2 });
+
+        buf.set_cursor_pos(Some(0), None);
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 2, y: 2 });
+    }
+
+    #[test]
+    fn set_cursor_pos_under_decom_clamps_to_the_right_margin() {
+        use freminal_common::buffer_states::modes::decom::Decom;
+        let mut buf = Buffer::new(10, 5);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        buf.set_decom(Decom::OriginMode);
+
+        buf.set_cursor_pos(Some(8), Some(0));
+        assert_eq!(buf.cursor_screen_pos().x, 5);
+
+        buf.set_cursor_pos(Some(usize::MAX), None);
+        assert_eq!(buf.cursor_screen_pos().x, 5);
+    }
+
+    #[test]
+    fn set_cursor_pos_with_none_column_under_decom_keeps_the_column() {
+        use freminal_common::buffer_states::modes::decom::Decom;
+        let mut buf = Buffer::new(10, 5);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        buf.set_decom(Decom::OriginMode);
+        buf.set_cursor_pos(Some(2), Some(0));
+
+        buf.set_cursor_pos(None, Some(3));
+
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 4, y: 3 });
+    }
+
+    #[test]
+    fn set_cursor_pos_columns_stay_absolute_without_decom_or_declrmm() {
+        use freminal_common::buffer_states::modes::decom::Decom;
+        let mut buf = Buffer::new(10, 5);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+
+        // DECLRMM on, DECOM off.
+        buf.set_cursor_pos(Some(8), Some(0));
+        assert_eq!(buf.cursor_screen_pos().x, 8);
+
+        // DECOM on, DECLRMM off: the margins are the full width.
+        buf.set_declrmm(Declrmm::Disabled);
+        buf.set_decom(Decom::OriginMode);
+        buf.set_cursor_pos(Some(8), Some(0));
+        assert_eq!(buf.cursor_screen_pos().x, 8);
+    }
+
     // --- insert_text wraps at right margin when DECLRMM active ---
 
     #[test]

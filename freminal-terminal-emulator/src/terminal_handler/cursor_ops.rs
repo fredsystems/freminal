@@ -13,7 +13,9 @@ use freminal_common::{
     buffer_states::{
         charset::CharsetState,
         format_tag::FormatTag,
-        modes::{decanm::Decanm, decom::Decom, dectcem::Dectcem, xtcblink::XtCBlink},
+        modes::{
+            decanm::Decanm, declrmm::Declrmm, decom::Decom, dectcem::Dectcem, xtcblink::XtCBlink,
+        },
     },
     cursor::CursorVisualStyle,
 };
@@ -157,12 +159,20 @@ impl TerminalHandler {
     /// Responds with `CSI <row> ; <col> R` (1-indexed).
     ///
     /// Per DEC VT510: when DECOM is enabled, the reported row is relative to the
-    /// scroll region top margin.  When DECOM is disabled, it is relative to the
+    /// scroll region top margin, and, with DECLRMM (`?69`) also on, the reported
+    /// column is relative to the left margin (xterm `charproc.c`, the `6` case of
+    /// the DSR handling).  When DECOM is disabled, both are relative to the
     /// screen origin.
     pub fn handle_cursor_report(&mut self) {
         let screen_pos = self.buffer.cursor_screen_pos();
-        let x = screen_pos.x + 1;
-        let y = if self.buffer.is_decom_enabled() == Decom::OriginMode {
+        let origin = self.buffer.is_decom_enabled() == Decom::OriginMode;
+        let x = if origin && self.buffer.is_declrmm_enabled() == Declrmm::Enabled {
+            let (left_margin, _) = self.buffer.left_right_margins();
+            screen_pos.x.saturating_sub(left_margin) + 1
+        } else {
+            screen_pos.x + 1
+        };
+        let y = if origin {
             let (region_top, _) = self.buffer.scroll_region();
             screen_pos.y.saturating_sub(region_top) + 1
         } else {

@@ -255,14 +255,16 @@ fn restored_margins_and_origin_mode_apply_again() {
     state.handle_incoming_data(ENTER_VT52);
     state.handle_incoming_data(LEAVE_VT52);
 
-    // Origin mode: row 2 is relative to the region's top row (screen row 3).
+    // Origin mode: row 2 is relative to the region's top row (screen row 3)
+    // and column 1 to the left margin (screen column 2).
     state.handle_incoming_data(b"\x1b[2;1H");
-    assert_eq!(cursor(&state), (0, 2));
+    assert_eq!(cursor(&state), (2, 2));
 
-    // Margins: text wraps at the right margin onto the left margin.
+    // Margins: text starts at the left margin and wraps at the right margin
+    // onto the left margin.
     state.handle_incoming_data(b"\x1b[1;1Habcdefgh");
-    assert_eq!(row_text(&state, 1), "abcdef    ");
-    assert_eq!(row_text(&state, 2), "  gh      ");
+    assert_eq!(row_text(&state, 1), "  abcd    ");
+    assert_eq!(row_text(&state, 2), "  efgh    ");
 }
 
 #[test]

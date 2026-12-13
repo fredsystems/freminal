@@ -369,11 +369,28 @@ impl Buffer {
     /// When DECOM (origin mode) is enabled, `y` is relative to `scroll_region_top`
     /// and is clamped to the scroll region height.  When DECOM is disabled, `y` is
     /// relative to the top of the visible window and clamped to the screen height.
+    ///
+    /// When DECOM is enabled and DECLRMM (left/right margin mode) is on, `x` is
+    /// likewise relative to the left margin and clamped to the right margin, as
+    /// in xterm's `CursorSet` (`cursor.c`).  With DECLRMM off the margins are the
+    /// full width, so `x` stays an absolute column.
     pub fn set_cursor_pos(&mut self, x: Option<usize>, y: Option<usize>) {
         // `None` means "leave this axis unchanged" (e.g. CHA only supplies x,
         // VPA only supplies y, CUP supplies both).
         let new_x = match x {
-            Some(col) => col.min(self.width.saturating_sub(1)),
+            Some(col) => {
+                let last_column = self.width.saturating_sub(1);
+                if self.decom_enabled == Decom::OriginMode
+                    && self.declrmm_enabled == Declrmm::Enabled
+                {
+                    self.scroll_region_left
+                        .saturating_add(col)
+                        .min(self.scroll_region_right)
+                        .min(last_column)
+                } else {
+                    col.min(last_column)
+                }
+            }
             None => self.cursor.pos.x,
         };
 

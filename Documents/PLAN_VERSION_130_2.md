@@ -975,6 +975,33 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
   - **Verification:** those tests; the vttest goldens unchanged (a change is a stop);
     `bench_cursor_ops` and `bench_parse_cup_writes` gate it (CUP is a hot path).
   - **Scheduling:** this task, after 175.C2, as its own commit, with its own benchmark gate.
+  - **Done (2026-12-13).** Reproduced (11 of 14 new end-to-end tests in
+    `tests/decom_left_right_margins.rs` failed). `Buffer::set_cursor_pos` takes the column
+    relative to the left margin and clamps it to the right margin when DECOM and DECLRMM are
+    both on (the DECOM, DECSLRM and DECSTBM homes follow); CPR (`handle_cursor_report`)
+    subtracts the left margin under the same condition. 4 buffer tests; one 175.C2 test that
+    pinned the old column updated. DECSC/DECRC already store absolute positions, as xterm.
+    Found: 175.C4. Gate passed (maranello 9950X, two interleaved passes, base `7993e77e`):
+    `bench_cursor_ops/cup_then_data_24x80` +1.8% / +1.1%;
+    `bench_move_cursor_relative/alternating_dx_dy_80x24` +0.7% / +0.6%;
+    `bench_parse_cup_writes/parse_and_handle_80x24` −7.4% / +1.3% (the first base run was
+    slow). `cargo xtask test` 13849/13849, goldens unchanged; clippy, fmt, machete,
+    fuzz-replay and `lint-markdown` clean.
+- **175.C4 — DECXCPR (`CSI ? 6 n`) replies in the CPR form.**
+  - **Surface:** found in 175.C3. `dsr.rs` maps both `CSI 6 n` and `CSI ? 6 n` to
+    `TerminalOutput::CursorReport`, so the reply is always `CSI r ; c R`. xterm (`charproc.c`,
+    the `6` case of the DSR handling) answers the private form as DECXCPR,
+    `CSI ? r ; c ; 1 R` (page 1). Pre-existing; `ESCAPE_SEQUENCE_COVERAGE.md` claims DECXCPR.
+  - **Impact:** an application that sends DECXCPR and parses the `?`/page form (to tell it
+    apart from a key report such as F3 with modifiers, `CSI 1 ; 2 R`) misreads or ignores the
+    reply.
+  - **Fix and approach:** carry the request form from the parser to the handler (a named
+    enum on the report output, not a bool) and frame the DECXCPR reply with `?` and the page
+    parameter through the existing reply path (`freminal-reply-path`). Check the other private
+    DSR replies the same `case` covers while there, and record any further gap as its own entry.
+  - **Verification:** parser and handler tests for both forms, with and without DECOM; the
+    reply-path tests; the escape-sequence docs.
+  - **Scheduling:** this task, after 175.C3, as its own commit.
 
 ---
 
