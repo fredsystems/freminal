@@ -79,6 +79,10 @@ Fuzz runs pass a per-target `-max_len` (the `TARGET_MAX_LEN` table in
 | `string_caps`    | 128 bytes  | A spec is 5 header bytes plus a block of at most 64; the data is expanded. |
 | every other      | 64 KiB     | Long enough for FREC streams and the like, short enough to be fast.        |
 
+`string_caps` also runs with `-report_slow_units=12` (`TARGET_SLOW_UNIT_SECS` in the
+same file; libFuzzer's default is 10 s): one input feeds up to 1 MiB and takes 3.7 to 5.5 s
+idle, so default reports would only write noise. The 25 s timeout still catches a hang.
+
 Replay and corpus merge never pass `-max_len`, so a committed reproducer of any
 size replays whole.
 

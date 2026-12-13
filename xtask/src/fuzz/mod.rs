@@ -60,7 +60,8 @@ use duct::cmd;
 pub use self::corpus_repo::{CorpusAction, DEFAULT_REPO_URL};
 use self::{
     args::{
-        cmin_args, collect_replay_inputs, fuzz_args, max_len_for_target, replay_args, FuzzArgsPlan,
+        cmin_args, collect_replay_inputs, fuzz_args, max_len_for_target, replay_args,
+        slow_unit_secs_for_target, FuzzArgsPlan,
     },
     artifacts::{finding_artifacts, findings_summary, new_findings},
     cmin::{
@@ -489,6 +490,7 @@ fn fuzz_one(ctx: &FuzzContext, session: &Session, request: &FuzzRequest<'_>) -> 
         artifacts: &artifacts,
         time_secs: request.time_secs,
         max_len: max_len_for_target(target),
+        slow_unit_secs: slow_unit_secs_for_target(target),
         policy: request.policy,
         jobs: request.jobs,
         dictionary: dictionary.as_deref(),

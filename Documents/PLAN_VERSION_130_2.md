@@ -5062,7 +5062,7 @@ not need the new tools, so work continues meanwhile.
   - **Impact:** the nightly workflow counts `slow-unit-*` files as findings (`fuzz-nightly.yml`, the per-target find) and reports them to the tracking issue. `string_caps` would therefore produce issue noise every night.
   - **Proposed fix (lane E, small):** stop counting `slow-unit-*` as findings in the workflow, since timeouts are already caught at 25 s.
     - Alternative: pass a per-target `-report_slow_units` above the expected worst case (about 10–15 s) for `string_caps`, in `xtask/src/fuzz/args.rs`.
-  - **Scheduling:** waiting on the orchestrator's choice.
+  - **Fixed (option 2, orchestrator ruling):** `string_caps` alone runs with `-report_slow_units=12` (`xtask/src/fuzz/args.rs`). libFuzzer's default of 10 s stays for every other target. A 120 s nightly-equivalent run wrote no `slow-unit` file.
 
 #### 165.6 prep — final sweep and smoke runs (2026-12-12)
 

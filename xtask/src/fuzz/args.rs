@@ -71,6 +71,29 @@ pub(super) fn max_len_for_target(target: &str) -> u32 {
         .unwrap_or(FUZZ_MAX_LEN)
 }
 
+/// Targets whose inputs are slow by design, with the `-report_slow_units`
+/// threshold libFuzzer should use for them, in seconds. Every other target
+/// keeps libFuzzer's own default, which is 10 seconds (`-help=1`: "Report
+/// slowest units if they run for more than this number of seconds").
+///
+/// - `string_caps`: an input expands to up to 1 MiB of body fed through the
+///   whole emulator, which takes 3.7 to 5.5 seconds on an idle machine and more
+///   than 10 under load. Reports at that threshold are noise, and the
+///   per-input timeout still catches a real hang. 12 seconds leaves margin for
+///   a loaded nightly runner and stays well under [`INPUT_TIMEOUT_SECS`].
+///
+/// Passed only for fuzzing, which writes a `slow-unit-*` file for each report;
+/// replay and merge do not report slow units.
+const TARGET_SLOW_UNIT_SECS: [(&str, u32); 1] = [("string_caps", 12)];
+
+/// The `-report_slow_units` threshold for `target`: its entry in
+/// [`TARGET_SLOW_UNIT_SECS`], or `None` to leave libFuzzer's default.
+pub(super) fn slow_unit_secs_for_target(target: &str) -> Option<u32> {
+    TARGET_SLOW_UNIT_SECS
+        .iter()
+        .find_map(|&(name, secs)| (name == target).then_some(secs))
+}
+
 /// File git needs to track an otherwise-empty directory; never a replay input.
 const GITKEEP: &str = ".gitkeep";
 
@@ -106,6 +129,9 @@ pub(super) struct FuzzArgsPlan<'a> {
     pub(super) time_secs: u64,
     /// `-max_len` for the target (see [`max_len_for_target`]).
     pub(super) max_len: u32,
+    /// `-report_slow_units` for the target (see [`slow_unit_secs_for_target`]);
+    /// `None` leaves libFuzzer's default.
+    pub(super) slow_unit_secs: Option<u32>,
     /// What to do on a finding.
     pub(super) policy: CrashPolicy,
     /// Fork-mode workers (used only for [`CrashPolicy::KeepGoing`]).
@@ -128,6 +154,9 @@ pub(super) fn fuzz_args(plan: &FuzzArgsPlan<'_>) -> Vec<OsString> {
         let mut arg = OsString::from("-dict=");
         arg.push(dictionary);
         args.push(arg);
+    }
+    if let Some(secs) = plan.slow_unit_secs {
+        args.push(OsString::from(format!("-report_slow_units={secs}")));
     }
     match plan.policy {
         CrashPolicy::Stop => {}
@@ -217,6 +246,7 @@ mod tests {
             artifacts: Path::new("/a/t"),
             time_secs: 10,
             max_len: FUZZ_MAX_LEN,
+            slow_unit_secs: None,
             policy: CrashPolicy::Stop,
             jobs: 4,
             dictionary: None,
@@ -246,6 +276,7 @@ mod tests {
             artifacts: Path::new("/a/t"),
             time_secs: 60,
             max_len: FUZZ_MAX_LEN,
+            slow_unit_secs: None,
             policy: CrashPolicy::KeepGoing,
             jobs: 3,
             dictionary: None,
@@ -344,6 +375,7 @@ mod tests {
             artifacts: Path::new("/a"),
             time_secs: 1,
             max_len: FUZZ_MAX_LEN,
+            slow_unit_secs: None,
             policy: CrashPolicy::Stop,
             jobs: 1,
             dictionary: None,
@@ -354,6 +386,7 @@ mod tests {
             artifacts: Path::new("/a"),
             time_secs: 1,
             max_len: FUZZ_MAX_LEN,
+            slow_unit_secs: None,
             policy: CrashPolicy::KeepGoing,
             jobs: 2,
             dictionary: None,
@@ -374,6 +407,7 @@ mod tests {
                 artifacts: Path::new("/a/t"),
                 time_secs: 10,
                 max_len: FUZZ_MAX_LEN,
+                slow_unit_secs: None,
                 policy,
                 jobs,
                 dictionary,
@@ -414,6 +448,49 @@ mod tests {
     }
 
     #[test]
+    fn slow_unit_threshold_is_per_target_and_absent_by_default() {
+        assert_eq!(slow_unit_secs_for_target("string_caps"), Some(12));
+        for target in [
+            "terminal_state",
+            "sixel_parse",
+            "ansi_parser",
+            "gui_reply",
+            "no_such",
+        ] {
+            assert_eq!(slow_unit_secs_for_target(target), None, "{target}");
+        }
+    }
+
+    #[test]
+    fn report_slow_units_is_passed_for_fuzzing_only_when_the_plan_has_one() {
+        let plan = |target| FuzzArgsPlan {
+            corpus: Path::new("/c"),
+            seeds: Path::new("/s"),
+            artifacts: Path::new("/a"),
+            time_secs: 1,
+            max_len: max_len_for_target(target),
+            slow_unit_secs: slow_unit_secs_for_target(target),
+            policy: CrashPolicy::KeepGoing,
+            jobs: 8,
+            dictionary: None,
+        };
+        let slow = fuzz_args(&plan("string_caps"));
+        assert!(slow.contains(&OsString::from("-report_slow_units=12")));
+        let other = fuzz_args(&plan("terminal_state"));
+        assert!(!other
+            .iter()
+            .any(|arg| arg.to_string_lossy().contains("report_slow_units")));
+        // Replay and merge never carry it.
+        let replay = replay_args(&[PathBuf::from("/s/t/a")]);
+        let cmin = cmin_args(Path::new("/f"), Path::new("/c"), Path::new("/a"));
+        for args in [&replay, &cmin] {
+            assert!(!args
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains("report_slow_units")));
+        }
+    }
+
+    #[test]
     fn fuzz_args_carry_the_plans_max_len() {
         let args = fuzz_args(&FuzzArgsPlan {
             corpus: Path::new("/c"),
@@ -421,6 +498,7 @@ mod tests {
             artifacts: Path::new("/a"),
             time_secs: 1,
             max_len: max_len_for_target("sixel_parse"),
+            slow_unit_secs: None,
             policy: CrashPolicy::Stop,
             jobs: 1,
             dictionary: None,
