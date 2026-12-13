@@ -1,6 +1,10 @@
 # Escape Sequence Gaps
 
-Last updated: 2026-12-12 — Task 160 (freminal-owned clipboard, OSC 52 query reply). A denied
+Last updated: 2026-12-12 — Task 168.9 (extended reverse-wraparound `?1045`). Behaviour change only:
+the mode wraps within the screen and scroll region as xterm does and no longer enters scrollback.
+No gap changed.
+
+Also 2026-12-12 — Task 160 (freminal-owned clipboard, OSC 52 query reply). A denied
 OSC 52 query is answered on the PTY thread, in stream order, so its empty reply can no
 longer follow the reply to a later DA1; the base64 payload of every OSC 52 reply is
 validated strictly before it is written. No gap changed: the OSC 52 selection parameter,

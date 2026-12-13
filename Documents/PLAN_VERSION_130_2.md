@@ -5346,6 +5346,30 @@ backspace at the top-left wraps to the bottom row of the scroll region, at the r
 - **Doc fix:** `set_cursor_pos_raw`'s doc comment, which wrongly named kitty `C=1` as a
   caller, is corrected.
 
+**168.C12 done (2026-12-12).**
+
+- **Behaviour:** `Buffer::backspace_extended_reverse_wrap` (`lines.rs`) follows xterm's
+  `CursorBack`:
+  - mode 1045 works without mode 45, and needs DECAWM;
+  - a pending wrap only clears;
+  - at the left margin (column 0 if the cursor was already left of it) the cursor goes to
+    the right margin of the row above (the DECLRMM right margin, or the last column);
+  - from the top row of the scroll region it goes to the region's bottom row; below the
+    region, one row up;
+  - above the region on the top screen row it stays put (xterm leaves this undefined, and
+    Ghostty also stops at the top-left);
+  - it never enters scrollback.
+
+  `reverse_wrap_up` (mode 45 alone) no longer enters scrollback either.
+- **Tests:** `reverse_wrap_tests.rs` (new) plus revised `backspace_tests` and two handler
+  integration tests. 18 buffer tests and 1 integration test failed on the old code.
+- **Docs:** `ESCAPE_SEQUENCE_COVERAGE.md` (a new `?1045` row and a corrected `?45` row),
+  `ESCAPE_SEQUENCE_GAPS.md` (header), and `SUPPORTED_CONTROL_CODES.md`, whose `?1045` row
+  still said "into scrollback".
+- **Verification:** `cargo xtask test` 13692/13692 (vttest goldens unchanged); clippy, fmt,
+  machete, check-windows, fuzz-replay and lint-markdown clean. Backspace is not on a
+  benchmarked path, so there is no gate.
+
 ### Task 168 cleanup entries
 
 - **168.C1 — a placement whose origin is a reclaimed row survives and re-attaches.**
@@ -5520,6 +5544,19 @@ backspace at the top-left wraps to the bottom row of the scroll region, at the r
   - **Verification:** that test, plus the vttest goldens unchanged.
   - **Scheduling:** reported 2026-12-12 for a ruling. It becomes 168.9 on a follow-on
     branch once ruled.
+- **168.C14 — CUB (`CSI Ps D`) never reverse-wraps; xterm's does.**
+  - **Surface:** `handle_cursor_backward` → `Buffer::move_cursor_relative(-n, 0)` clamps to
+    column 0, or to the margins under DECLRMM, and never changes row. xterm drives CUB
+    through the same `CursorBack` as BS, so with mode 45 or 1045 set it wraps.
+  - **Impact:** an application that relies on CUB reverse-wrapping (rare; readline uses BS)
+    gets a clamped cursor. This is pre-existing, and found in the 168.C12 run.
+    `ESCAPE_SEQUENCE_COVERAGE.md` now says CUB does not wrap.
+  - **Fix:** a maintainer decision on whether CUB should share the backspace
+    reverse-wrap rules, as xterm does.
+  - **Approach if yes:** route CUB with modes 45 and 1045 through the backspace wrap logic
+    with a count; tests per mode, with margins.
+  - **Verification:** unit tests; the vttest goldens unchanged.
+  - **Scheduling:** reported 2026-12-12 for a ruling; it becomes 168.10 if ruled in.
 - **168.C13 — restoring the cursor after an image placement may land in scrollback.**
   - **Surface:** `Buffer::set_cursor_pos_raw` (`freminal-buffer/src/buffer/cursor.rs`)
     clamps only to `rows.len()`. It restores an absolute row after a kitty `C=1` or iTerm2
