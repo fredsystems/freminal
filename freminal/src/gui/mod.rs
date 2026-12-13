@@ -478,6 +478,12 @@ struct FreminalGui {
     /// `ViewportCommand::Close` round trip a Force Close triggers.
     force_close_windows: std::collections::HashSet<WindowId>,
 
+    /// The newest copy delivered to the system clipboard and to the PRIMARY
+    /// selection. Both are shared by every window, so this is app-wide: a copy
+    /// that finishes after a newer one, from any pane of any window, is dropped
+    /// rather than written over it.
+    published_copies: panes::copy_request::PublishedCopies,
+
     /// Set when the application's only/last shell failed to spawn and there
     /// are no live panes anywhere, leaving nothing to render.
     ///
@@ -754,6 +760,7 @@ impl FreminalGui {
             }),
             notify_wake,
             force_close_windows: std::collections::HashSet::new(),
+            published_copies: panes::copy_request::PublishedCopies::default(),
             fatal_error: None,
             last_session_fingerprint: None,
             session_save_due: Arc::new(std::sync::atomic::AtomicBool::new(false)),

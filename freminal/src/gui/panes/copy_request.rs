@@ -40,11 +40,23 @@
 //!
 //! This relies on the reply channel never dropping a reply, which is why it is
 //! unbounded (see `clipboard_channel` in `gui/pty.rs`).
+//!
+//! That rule orders requests within one pane. The clipboard and the PRIMARY
+//! selection are shared by every pane and every window, and each pane's PTY
+//! thread answers on its own schedule, so an older request to a busy pane can
+//! finish after a newer one made in another pane. Writing it would replace the
+//! newer text with the older. Every request is therefore stamped, when it is
+//! begun, with a [`CopyGeneration`] from a process-wide counter, and
+//! [`PublishedCopies`] remembers the newest generation delivered to each
+//! destination. A completed copy older than that is dropped instead of
+//! delivered.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Receiver;
+use tracing::debug;
 
 use crate::gui::panes::PaneId;
 use crate::gui::tabs::TabManager;
@@ -76,11 +88,30 @@ pub enum CopyDestination {
     Primary,
 }
 
+/// The order in which copy requests were begun, across every pane and window
+/// of the process: a later request has a greater generation.
+///
+/// Allocated by [`CopyTracker::begin`]. Compare generations only to decide
+/// which of two requests was made first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CopyGeneration(u64);
+
+impl CopyGeneration {
+    /// The next generation. Requests are begun on the GUI thread, so the
+    /// counter only has to hand out each value once and in increasing order;
+    /// it orders nothing else in memory, so `Relaxed` is enough.
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// The copy of one destination that the pane is currently waiting for.
 #[derive(Debug)]
 struct InFlightCopy {
     after: SelectionAfterCopy,
     deadline: Instant,
+    generation: CopyGeneration,
 }
 
 /// Result of one destination's part of a [`CopyTracker::poll`].
@@ -148,6 +179,52 @@ pub struct PaneCopyOutcome {
     pub pane_id: PaneId,
     /// How it finished: never [`CopyPoll::Quiet`].
     pub poll: CopyPoll,
+    /// The generation of the request this outcome answers.
+    pub generation: CopyGeneration,
+}
+
+/// The newest copy delivered to each destination, for the whole process.
+///
+/// The clipboard and the PRIMARY selection are system-wide, so one instance
+/// serves every window; see "Matching replies to requests" in the module
+/// documentation.
+#[derive(Debug, Default)]
+pub struct PublishedCopies {
+    clipboard: Option<CopyGeneration>,
+    primary: Option<CopyGeneration>,
+}
+
+impl PublishedCopies {
+    const fn slot_mut(&mut self, destination: CopyDestination) -> &mut Option<CopyGeneration> {
+        match destination {
+            CopyDestination::Clipboard => &mut self.clipboard,
+            CopyDestination::Primary => &mut self.primary,
+        }
+    }
+
+    /// Decide whether `outcome` may be delivered.
+    ///
+    /// A [`CopyPoll::Copied`] that was requested before the newest copy
+    /// already delivered to its destination is dropped (`None`): delivering it
+    /// would replace newer text with older. Any other `Copied` is returned and
+    /// becomes the newest. A [`CopyPoll::TimedOut`] writes nothing and passes
+    /// through unchanged. The drop is logged without the text.
+    #[must_use]
+    pub fn admit(&mut self, outcome: PaneCopyOutcome) -> Option<PaneCopyOutcome> {
+        let CopyPoll::Copied(destination, _) = &outcome.poll else {
+            return Some(outcome);
+        };
+        let published = self.slot_mut(*destination);
+        if published.is_some_and(|newest| newest > outcome.generation) {
+            debug!(
+                "dropped a {destination:?} copy from pane {} that finished after a newer one",
+                outcome.pane_id
+            );
+            return None;
+        }
+        *published = Some(outcome.generation);
+        Some(outcome)
+    }
 }
 
 /// Per-pane state of the asynchronous copy: at most one copy per destination
@@ -182,7 +259,18 @@ impl CopyTracker {
         *self.slot_mut(destination) = Some(InFlightCopy {
             after,
             deadline: now.checked_add(COPY_REPLY_TIMEOUT).unwrap_or(now),
+            generation: CopyGeneration::next(),
         });
+    }
+
+    /// The generation of the copy in flight for `destination`, if any.
+    #[must_use]
+    pub fn in_flight_generation(&self, destination: CopyDestination) -> Option<CopyGeneration> {
+        let slot = match destination {
+            CopyDestination::Clipboard => &self.clipboard,
+            CopyDestination::Primary => &self.primary,
+        };
+        slot.as_ref().map(|flight| flight.generation)
     }
 
     /// Whether a copy for either destination is waiting for its reply.
@@ -312,7 +400,8 @@ fn settle(
 /// Poll the copy tracker of every pane in `tabs` -- the active tab's panes and
 /// those of background tabs, shown or hidden -- and return the copies that
 /// finished. The caller owns what completion means (the clipboard write and
-/// the toast), so shown and hidden panes complete identically.
+/// the toast), so shown and hidden panes complete identically, and passes each
+/// outcome through [`PublishedCopies::admit`] first.
 pub fn poll_all_panes(tabs: &mut TabManager, now: Instant) -> Vec<PaneCopyOutcome> {
     let mut outcomes = Vec::new();
     for tab in tabs.iter_mut() {
@@ -321,13 +410,32 @@ pub fn poll_all_panes(tabs: &mut TabManager, now: Instant) -> Vec<PaneCopyOutcom
         };
         for pane in panes {
             let view_state = &mut pane.view_state;
+            // The slot a poll completes is the one in flight before it: a
+            // poll never begins a request.
+            let clipboard = view_state
+                .copy_request
+                .in_flight_generation(CopyDestination::Clipboard);
+            let primary = view_state
+                .copy_request
+                .in_flight_generation(CopyDestination::Primary);
             let polls =
                 view_state
                     .copy_request
                     .poll(&pane.clipboard_rx, now, &mut view_state.selection);
-            outcomes.extend(polls.into_outcomes().map(|poll| PaneCopyOutcome {
-                pane_id: pane.id,
-                poll,
+            outcomes.extend(polls.into_outcomes().filter_map(|poll| {
+                let (CopyPoll::Copied(destination, _) | CopyPoll::TimedOut(destination)) = &poll
+                else {
+                    return None;
+                };
+                let generation = match destination {
+                    CopyDestination::Clipboard => clipboard,
+                    CopyDestination::Primary => primary,
+                }?;
+                Some(PaneCopyOutcome {
+                    pane_id: pane.id,
+                    poll,
+                    generation,
+                })
             }));
         }
     }
@@ -690,6 +798,20 @@ mod tests {
             .unwrap()
     }
 
+    /// The generation of the copy in flight for `destination` in the active
+    /// pane of tab `index`.
+    fn in_flight(
+        tabs: &mut TabManager,
+        index: usize,
+        destination: CopyDestination,
+    ) -> CopyGeneration {
+        pane_mut(tabs, index)
+            .view_state
+            .copy_request
+            .in_flight_generation(destination)
+            .unwrap()
+    }
+
     #[test]
     fn hidden_pane_reply_completes_its_copy() {
         let sel = selection(1, 2);
@@ -701,6 +823,7 @@ mod tests {
             clear_if_unchanged(&sel),
             t0,
         );
+        let generation = in_flight(&mut tabs, 1, CopyDestination::Clipboard);
         senders[1].send("hidden text".to_owned()).unwrap();
 
         let outcomes = poll_all_panes(&mut tabs, t0);
@@ -710,6 +833,7 @@ mod tests {
             vec![PaneCopyOutcome {
                 pane_id: pane_ids[1],
                 poll: CopyPoll::Copied(CopyDestination::Clipboard, "hidden text".to_owned()),
+                generation,
             }]
         );
         let pane = pane_mut(&mut tabs, 1);
@@ -734,6 +858,7 @@ mod tests {
             clear_if_unchanged(&sel),
             t0,
         );
+        let generation = in_flight(&mut tabs, 1, CopyDestination::Clipboard);
 
         assert_eq!(poll_all_panes(&mut tabs, t0), Vec::new());
         let outcomes = poll_all_panes(&mut tabs, t0 + COPY_REPLY_TIMEOUT);
@@ -743,6 +868,7 @@ mod tests {
             vec![PaneCopyOutcome {
                 pane_id: pane_ids[1],
                 poll: CopyPoll::TimedOut(CopyDestination::Clipboard),
+                generation,
             }]
         );
     }
@@ -765,6 +891,10 @@ mod tests {
             SelectionAfterCopy::Keep,
             t1,
         );
+        let generations = [
+            in_flight(&mut tabs, 0, CopyDestination::Clipboard),
+            in_flight(&mut tabs, 1, CopyDestination::Clipboard),
+        ];
         senders[1].send("answer".to_owned()).unwrap();
 
         let outcomes = poll_all_panes(&mut tabs, t1);
@@ -775,10 +905,12 @@ mod tests {
                 PaneCopyOutcome {
                     pane_id: pane_ids[0],
                     poll: CopyPoll::TimedOut(CopyDestination::Clipboard),
+                    generation: generations[0],
                 },
                 PaneCopyOutcome {
                     pane_id: pane_ids[1],
                     poll: CopyPoll::Copied(CopyDestination::Clipboard, "answer".to_owned()),
+                    generation: generations[1],
                 },
             ]
         );
@@ -1064,6 +1196,8 @@ mod tests {
             .begin(CopyDestination::Primary, SelectionAfterCopy::Keep, t0);
         view.copy_request
             .begin(CopyDestination::Clipboard, SelectionAfterCopy::Keep, t0);
+        let clipboard_generation = in_flight(&mut tabs, 0, CopyDestination::Clipboard);
+        let primary_generation = in_flight(&mut tabs, 0, CopyDestination::Primary);
         senders[0].send("p".to_owned()).unwrap();
         senders[0].send("c".to_owned()).unwrap();
 
@@ -1075,10 +1209,12 @@ mod tests {
                 PaneCopyOutcome {
                     pane_id: pane_ids[0],
                     poll: copied(CopyDestination::Clipboard, "c"),
+                    generation: clipboard_generation,
                 },
                 PaneCopyOutcome {
                     pane_id: pane_ids[0],
                     poll: copied(CopyDestination::Primary, "p"),
+                    generation: primary_generation,
                 },
             ]
         );
@@ -1101,5 +1237,164 @@ mod tests {
             Some(Duration::from_millis(1500)),
             "the older PRIMARY deadline wins"
         );
+    }
+
+    /// Begin a copy for `destination` in the active pane of tab `index`, and
+    /// answer it later with `senders`.
+    fn begin_in(tabs: &mut TabManager, index: usize, destination: CopyDestination, t0: Instant) {
+        pane_mut(tabs, index).view_state.copy_request.begin(
+            destination,
+            SelectionAfterCopy::Keep,
+            t0,
+        );
+    }
+
+    /// One consumer frame: poll every pane and admit each outcome, as the
+    /// window's frame does, returning what would be delivered.
+    fn delivered(
+        tabs: &mut TabManager,
+        published: &mut PublishedCopies,
+        now: Instant,
+    ) -> Vec<CopyPoll> {
+        poll_all_panes(tabs, now)
+            .into_iter()
+            .filter_map(|outcome| published.admit(outcome))
+            .map(|outcome| outcome.poll)
+            .collect()
+    }
+
+    #[test]
+    fn generations_increase_with_each_begun_request() {
+        let mut tracker = CopyTracker::default();
+        let t0 = Instant::now();
+        tracker.begin(CopyDestination::Clipboard, SelectionAfterCopy::Keep, t0);
+        let first = tracker.in_flight_generation(CopyDestination::Clipboard);
+        tracker.begin(CopyDestination::Primary, SelectionAfterCopy::Keep, t0);
+        let second = tracker.in_flight_generation(CopyDestination::Primary);
+        tracker.begin(CopyDestination::Clipboard, SelectionAfterCopy::Keep, t0);
+        let third = tracker.in_flight_generation(CopyDestination::Clipboard);
+
+        assert!(first < second && second < third);
+        assert_eq!(
+            CopyTracker::default().in_flight_generation(CopyDestination::Primary),
+            None
+        );
+    }
+
+    #[test]
+    fn an_older_copy_finishing_after_a_newer_one_in_another_pane_is_dropped() {
+        let sel = selection(1, 2);
+        let (mut tabs, _pane_ids, senders) = window_with_reply_senders(&sel);
+        let mut published = PublishedCopies::default();
+        let t0 = Instant::now();
+        // Pane 0's request is first, pane 1's second; pane 1 answers first.
+        begin_in(&mut tabs, 0, CopyDestination::Primary, t0);
+        begin_in(&mut tabs, 1, CopyDestination::Primary, t0);
+        senders[1].send("newer".to_owned()).unwrap();
+        assert_eq!(
+            delivered(&mut tabs, &mut published, t0),
+            vec![copied(CopyDestination::Primary, "newer")]
+        );
+
+        senders[0].send("older".to_owned()).unwrap();
+        assert_eq!(
+            delivered(&mut tabs, &mut published, t0),
+            Vec::new(),
+            "the older copy must not replace the newer one"
+        );
+        assert!(
+            !pane_mut(&mut tabs, 0)
+                .view_state
+                .copy_request
+                .is_in_flight(),
+            "the dropped copy is finished, not retried"
+        );
+    }
+
+    #[test]
+    fn copies_finishing_in_request_order_are_both_delivered() {
+        let sel = selection(1, 2);
+        let (mut tabs, _pane_ids, senders) = window_with_reply_senders(&sel);
+        let mut published = PublishedCopies::default();
+        let t0 = Instant::now();
+        begin_in(&mut tabs, 0, CopyDestination::Primary, t0);
+        begin_in(&mut tabs, 1, CopyDestination::Primary, t0);
+        senders[0].send("older".to_owned()).unwrap();
+        assert_eq!(
+            delivered(&mut tabs, &mut published, t0),
+            vec![copied(CopyDestination::Primary, "older")]
+        );
+
+        senders[1].send("newer".to_owned()).unwrap();
+        assert_eq!(
+            delivered(&mut tabs, &mut published, t0),
+            vec![copied(CopyDestination::Primary, "newer")]
+        );
+    }
+
+    #[test]
+    fn an_older_and_a_newer_copy_finishing_in_one_frame_deliver_only_the_newer_last() {
+        let sel = selection(1, 2);
+        let (mut tabs, _pane_ids, senders) = window_with_reply_senders(&sel);
+        let mut published = PublishedCopies::default();
+        let t0 = Instant::now();
+        // Pane 1 is polled after pane 0 but its request is older.
+        begin_in(&mut tabs, 1, CopyDestination::Primary, t0);
+        begin_in(&mut tabs, 0, CopyDestination::Primary, t0);
+        senders[0].send("newer".to_owned()).unwrap();
+        senders[1].send("older".to_owned()).unwrap();
+
+        assert_eq!(
+            delivered(&mut tabs, &mut published, t0),
+            vec![copied(CopyDestination::Primary, "newer")]
+        );
+    }
+
+    #[test]
+    fn clipboard_and_primary_generations_are_independent() {
+        let sel = selection(1, 2);
+        let (mut tabs, _pane_ids, senders) = window_with_reply_senders(&sel);
+        let mut published = PublishedCopies::default();
+        let t0 = Instant::now();
+        // The clipboard copy is the older request, the PRIMARY copy the newer
+        // one, and the PRIMARY copy is published first.
+        begin_in(&mut tabs, 0, CopyDestination::Clipboard, t0);
+        begin_in(&mut tabs, 1, CopyDestination::Primary, t0);
+        senders[1].send("primary".to_owned()).unwrap();
+        assert_eq!(
+            delivered(&mut tabs, &mut published, t0),
+            vec![copied(CopyDestination::Primary, "primary")]
+        );
+
+        senders[0].send("clipboard".to_owned()).unwrap();
+        assert_eq!(
+            delivered(&mut tabs, &mut published, t0),
+            vec![copied(CopyDestination::Clipboard, "clipboard")],
+            "a newer PRIMARY copy does not outdate an older clipboard copy"
+        );
+    }
+
+    #[test]
+    fn a_timeout_passes_through_whatever_was_published() {
+        let sel = selection(1, 2);
+        let (mut tabs, pane_ids, senders) = window_with_reply_senders(&sel);
+        let mut published = PublishedCopies::default();
+        let t0 = Instant::now();
+        begin_in(&mut tabs, 0, CopyDestination::Clipboard, t0);
+        begin_in(&mut tabs, 1, CopyDestination::Clipboard, t0);
+        senders[1].send("newer".to_owned()).unwrap();
+        // Pane 1's copy is published; pane 0's older one then times out.
+        let _ = delivered(&mut tabs, &mut published, t0);
+
+        let outcomes = poll_all_panes(&mut tabs, t0 + COPY_REPLY_TIMEOUT);
+        let admitted: Vec<PaneId> = outcomes
+            .into_iter()
+            .filter_map(|outcome| published.admit(outcome))
+            .map(|outcome| {
+                assert_eq!(outcome.poll, CopyPoll::TimedOut(CopyDestination::Clipboard));
+                outcome.pane_id
+            })
+            .collect();
+        assert_eq!(admitted, vec![pane_ids[0]]);
     }
 }

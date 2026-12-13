@@ -2522,6 +2522,16 @@ mod menu_copy_tests {
         pane.view_state.selection = selection(7, 9);
         reply_tx.send("copied text".to_owned()).unwrap();
 
+        let generation = win
+            .tabs
+            .active_tab()
+            .active_pane()
+            .expect("active pane")
+            .view_state
+            .copy_request
+            .in_flight_generation(CopyDestination::Clipboard)
+            .expect("the copy is in flight");
+
         let outcomes = poll_all_panes(&mut win.tabs, std::time::Instant::now());
 
         assert_eq!(
@@ -2529,6 +2539,7 @@ mod menu_copy_tests {
             vec![PaneCopyOutcome {
                 pane_id: *pane_id,
                 poll: CopyPoll::Copied(CopyDestination::Clipboard, "copied text".to_owned()),
+                generation,
             }]
         );
         let pane = win.tabs.active_tab().active_pane().expect("active pane");

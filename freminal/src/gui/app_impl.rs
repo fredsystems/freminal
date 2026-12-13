@@ -2833,10 +2833,19 @@ impl freminal_windowing::App for FreminalGui {
             // before the pane loop so a reply is never seen before the
             // request it answers. `copy_text` takes a write lock on the
             // `Context`, so this stays outside any `ui.input()` closure.
+            //
+            // A copy that finished after a newer one for the same destination
+            // (made in another pane, or another window) is dropped by
+            // `admit`: no write and no toast, so it cannot replace the newer
+            // text.
             for outcome in
                 panes::copy_request::poll_all_panes(&mut win.tabs, std::time::Instant::now())
             {
                 use panes::copy_request::{CopyDestination, CopyPoll};
+
+                let Some(outcome) = self.published_copies.admit(outcome) else {
+                    continue;
+                };
 
                 let notice = panes::copy_request::CopyNotice::from(&outcome.poll);
                 match outcome.poll {
