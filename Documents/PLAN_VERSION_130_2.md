@@ -5467,6 +5467,41 @@ workflows, so one pass covers every file.
   changes.
 - **Verification:** `actionlint` (if in the dev shell; otherwise the pre-commit hooks), the
   pre-commit hooks, and a list in the plan of every pin with its SHA and tag.
+- **Done (2026-12-12).** Tags resolved with `git ls-remote --tags`, taking the most specific
+  tag at each SHA. Every action was already pinned by SHA. 40 comments changed, only the
+  comment text. `actionlint` is clean. Renovate needs no change: its `github-actions`
+  manager matches `.github/workflows/` and any `action.yaml`, so it covers the skipper
+  action, and it rewrites a version comment with the full new tag.
+
+  | Action                                      | SHA        | Tag     | Files                                               |
+  | ------------------------------------------- | ---------- | ------- | --------------------------------------------------- |
+  | `actions/cache`                             | `55cc8345` | v6.1.0  | bench                                               |
+  | `actions/checkout`                          | `3d3c42e5` | v7.0.1  | all workflows, skipper                              |
+  | `actions/download-artifact`                 | `9000827c` | v8.0.2  | deploy, nightly                                     |
+  | `actions/github-script`                     | `3a2844b7` | v9.0.0  | skipper                                             |
+  | `actions/upload-artifact`                   | `cf430e03` | v7.0.2  | bench, ci, deploy, fuzz-nightly, nightly            |
+  | `apple-actions/import-codesign-certs`       | `288b8ec9` | v7.2.0  | deploy, nightly                                     |
+  | `codecov/codecov-action`                    | `303a32d7` | v7.1.1  | ci                                                  |
+  | `DeterminateSystems/determinate-nix-action` | `4b040423` | v3.24.3 | ci, gl-pixel, nightly, wayland-test                 |
+  | `DeterminateSystems/magic-nix-cache-action` | `84c0677f` | v15     | ci, gl-pixel, nightly, wayland-test                 |
+  | `DeterminateSystems/nix-installer-action`   | `3138316d` | v23     | update-flakes                                       |
+  | `dtolnay/rust-toolchain`                    | `39008827` | none    | deploy, nightly (comment `# stable`, see 169.C1)    |
+  | `dtolnay/rust-toolchain`                    | `df2a88e9` | none    | bench, ci, security-audit (`# master`, see 169.C1)  |
+  | `fredsystems/flake-update-action`           | `76d4f6b1` | v3.0.4  | update-flakes                                       |
+  | `softprops/action-gh-release`               | `8a0cd651` | v3.0.4  | deploy, nightly                                     |
+  | `Swatinem/rust-cache`                       | `d1527c8f` | v2.9.3  | bench, ci, deploy, nightly                          |
+  | `taiki-e/install-action`                    | `25f51f6b` | v2.90.7 | ci, security-audit                                  |
+
+  Full SHAs are in the workflow files. `determinate-nix-action`'s old `# v3` comment was
+  wrong as well as vague: the `v3` tag points at a different commit.
+
+- **169.C1 — `dtolnay/rust-toolchain` SHAs have no tag.** The action is published by
+  branch (`stable`, `master`, one toolchain per branch); its only tag is `v1`, on neither
+  pinned SHA, and neither SHA is the current head of its branch. The comments were left
+  as they are, as the contract requires. Impact: the comment names a branch, not a
+  release, so a reader cannot tell how old the pin is. Fix options (maintainer decision):
+  keep branch comments, or replace the action with a `rustup` step. Scheduled: decided
+  by the orchestrator before Task 169 merges.
 
 ### 169.3 — README CI badge reflects the merge queue
 
