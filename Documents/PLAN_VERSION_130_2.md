@@ -1025,6 +1025,13 @@ Settings opens.
 - **What:** union of fontdb's flag and the index's set once the index is ready.
 - **Tests:** with a ready index the non-Mono family is listed; before it is ready, today's
   list; the sort, dedup and filter guards from 161.C8 still fail when removed.
+- **Done (2026-12-13):** a face of the manager's own database is listed if fontdb flags it
+  monospaced or, once the index is ready, one of its family names is in the index's set
+  (so only families the manager can load appear). A qualifying face lists all its names, as
+  before, so CaskaydiaCove appears as both `CaskaydiaCove NF` and `CaskaydiaCove Nerd Font`.
+  Two new tests (ready index lists it once and keeps a proportional family out; a ready
+  index without the family adds nothing) beside the unchanged not-ready test; removing the
+  index branch, the sort, the dedup or the flag filter each fails a test.
 
 #### 178.3 — Review
 
