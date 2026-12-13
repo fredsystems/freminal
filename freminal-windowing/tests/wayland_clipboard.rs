@@ -6,7 +6,7 @@
 //! Live clipboard test: a real winit event loop, run through
 //! `freminal_windowing::run`, on a headless sway compositor.
 //!
-//! The test proves four things no unit test can:
+//! The test proves five things no unit test can:
 //!
 //! 1. **Idle serve.** After a copy, with the loop idle under the production
 //!    control flow (no repaint deadline pending), another client's paste
@@ -17,9 +17,15 @@
 //! 2. **Foreign paste.** Text another client copied is delivered to
 //!    `App::on_clipboard_text`.
 //! 3. **PRIMARY.** Both of the above for the PRIMARY selection.
-//! 4. **Serials.** Every copy is made after a real key press, sent by
-//!    `wtype` to the focused window, so sway's selection-serial check is
+//! 4. **Serials.** Every focused copy is made after a real key press, sent
+//!    by `wtype` to the focused window, so sway's selection-serial check is
 //!    exercised and not bypassed.
+//! 5. **Unfocused copy.** With a second client's window holding keyboard
+//!    focus, a copy (as an OSC 52 write under `allow_clipboard_write = "all"`
+//!    makes) cannot be made by the guest and goes through the data-control
+//!    fallback; another client must read it. Focused copies and pastes are
+//!    checked again afterwards. The second client is this binary, started
+//!    again with `FREMINAL_WAYLAND_TEST_ROLE` set.
 //!
 //! # Why this file has no libtest harness
 //!
@@ -53,7 +59,13 @@ fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
 
     match std::env::var_os(GATE) {
-        Some(value) if !value.is_empty() => live::run(&value),
+        Some(value) if !value.is_empty() => {
+            if std::env::var_os(live::ROLE).is_some_and(|role| role == live::FOCUS_THIEF) {
+                live::run_focus_thief(&value)
+            } else {
+                live::run(&value)
+            }
+        }
         _ => {
             eprintln!(
                 "skipping wayland_clipboard: {GATE} is not set; this test needs a headless \
@@ -85,6 +97,14 @@ mod live {
         App, KeyOrigin, KeyRecord, KeyTransition, ReadOutcome, ReadToken, RepaintProxy,
         SelectionKind, WindowConfig, WindowFocusState, WindowHandle, WindowId,
     };
+
+    /// Set on a copy of this binary that the test starts as a second client,
+    /// to [`FOCUS_THIEF`], so that it opens a window that takes keyboard
+    /// focus instead of running the test.
+    pub const ROLE: &str = "FREMINAL_WAYLAND_TEST_ROLE";
+
+    /// The [`ROLE`] of the focus-taking second client.
+    pub const FOCUS_THIEF: &str = "focus-thief";
 
     /// `app_id` of the test window, so a failure message can name it.
     const APP_ID: &str = "freminal-wayland-test";
@@ -684,15 +704,153 @@ mod live {
         )?;
         eprintln!("window mapped and focused ({APP_ID})");
 
+        focused_round_trips(shared, session, "")?;
+        unfocused_copies(shared, session)?;
+        // Copying and pasting with focus must still work after the fallback
+        // has written the selections from outside the guest.
+        focused_round_trips(shared, session, " again")?;
+        Ok(())
+    }
+
+    /// Both selections: copy from freminal and paste it elsewhere, then copy
+    /// elsewhere and paste it in freminal.
+    fn focused_round_trips(shared: &Shared, session: &Session, pass: &str) -> Result<(), String> {
         for kind in [SelectionKind::Clipboard, SelectionKind::Primary] {
             let started = Instant::now();
-            let from = format!("héllo from freminal ✓ {}", label(kind));
+            let from = format!("héllo from freminal ✓ {}{pass}", label(kind));
             copy_from_freminal(shared, session, kind, &from)?;
-            let to = format!("héllo from wl-copy ✓ {}", label(kind));
+            let to = format!("héllo from wl-copy ✓ {}{pass}", label(kind));
             paste_in_freminal(shared, session, kind, &to)?;
-            eprintln!("PASS {} in {:?}", label(kind), started.elapsed());
+            eprintln!("PASS {}{pass} in {:?}", label(kind), started.elapsed());
         }
         Ok(())
+    }
+
+    /// Copies made while another client's window holds keyboard focus.
+    ///
+    /// The compositor refuses the guest's own selection without focus, so the
+    /// copy must take the data-control fallback, and another client must read
+    /// the new text. The window stays mapped beside the other one, so frames,
+    /// and with them the copy, still run.
+    fn unfocused_copies(shared: &Shared, session: &Session) -> Result<(), String> {
+        let exe = std::env::current_exe()
+            .map_err(|error| format!("could not find the test binary: {error}"))?;
+        let mut command = session.client(&exe.to_string_lossy());
+        command
+            .env(ROLE, FOCUS_THIEF)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let thief =
+            Guarded(command.spawn().map_err(|error| {
+                format!("could not start the window that takes focus: {error}")
+            })?);
+        shared.wait_for(
+            "another client's window to take keyboard focus",
+            SETUP_TIMEOUT,
+            Poke::Window,
+            |inner| (inner.focus == WindowFocusState::Unfocused).then_some(()),
+        )?;
+        eprintln!("focus moved to another client");
+
+        for kind in [SelectionKind::Clipboard, SelectionKind::Primary] {
+            let text = format!("héllo while unfocused ✓ {}", label(kind));
+            shared.perform(
+                "the unfocused copy to be carried out",
+                Action::Copy(kind, text.clone()),
+            )?;
+            // The copy is queued by `update` and written after the frame, so
+            // a paste before the loop settles could read the old selection.
+            shared.wait_idle()?;
+            let pasted = wl_paste(session, kind, STEP_TIMEOUT).map_err(|error| {
+                format!(
+                    "{} copy from unfocused freminal, then wl-paste: {error}",
+                    label(kind)
+                )
+            })?;
+            let got = String::from_utf8_lossy(&pasted.stdout);
+            if got != text {
+                return Err(format!(
+                    "{} copy from unfocused freminal: wl-paste returned {got:?}, expected \
+                     {text:?}",
+                    label(kind)
+                ));
+            }
+            eprintln!("PASS {} unfocused copy -> wl-paste", label(kind));
+        }
+
+        drop(thief);
+        shared.wait_for(
+            "keyboard focus to return after the other window closed",
+            SETUP_TIMEOUT,
+            Poke::Window,
+            |inner| (inner.focus == WindowFocusState::Focused).then_some(()),
+        )?;
+        eprintln!("focus returned");
+        Ok(())
+    }
+
+    /// A second client's window that does nothing but take keyboard focus
+    /// from the test window, until it is killed.
+    struct FocusThief;
+
+    impl App for FocusThief {
+        fn update(
+            &mut self,
+            _window_id: WindowId,
+            ctx: &egui::Context,
+            _gl: &glow::Context,
+            _handle: &WindowHandle<'_>,
+        ) {
+            let mut root_ui = egui::Ui::new(
+                ctx.clone(),
+                egui::Id::unique("wayland_clipboard_thief"),
+                egui::UiBuilder::default(),
+            );
+            egui::CentralPanel::default().show(&mut root_ui, |ui| {
+                ui.label("focus thief");
+            });
+        }
+
+        fn on_window_created(
+            &mut self,
+            _window_id: WindowId,
+            _ctx: &egui::Context,
+            _handle: &WindowHandle<'_>,
+            _inner_size: (u32, u32),
+        ) {
+        }
+
+        fn on_close_requested(&mut self, _window_id: WindowId) -> bool {
+            true
+        }
+
+        fn clear_color(&self, _window_id: WindowId) -> [f32; 4] {
+            [0.2, 0.1, 0.1, 1.0]
+        }
+    }
+
+    /// Runs the focus-taking window until the process is killed.
+    pub fn run_focus_thief(gate_value: &OsStr) -> ExitCode {
+        if let Err(reason) = Session::from_env(gate_value) {
+            eprintln!("focus thief: {reason}");
+            return ExitCode::FAILURE;
+        }
+        let config = WindowConfig {
+            title: "freminal wayland clipboard focus thief".to_owned(),
+            inner_size: Some((320, 200)),
+            position: None,
+            transparent: false,
+            icon: None,
+            app_id: Some(format!("{APP_ID}-thief")),
+            option_as_alt: freminal_windowing::OptionAsAlt::None,
+        };
+        match freminal_windowing::run(config, FocusThief) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("focus thief: the event loop failed: {error}");
+                ExitCode::FAILURE
+            }
+        }
     }
 
     /// Runs the whole test, returning the process exit code.
