@@ -129,9 +129,11 @@ pub fn setup_font_files(ctx: &egui::Context, cfg: &FontConfig) {
         try_load_user_primary_font(path_or_name, &mut defs);
     }
 
-    // 4. Emoji fallback for egui *chrome* (menu bar, settings modal — NOT the
-    //    terminal grid, which is drawn by the swash/atlas pipeline in
-    //    `font_manager`). This only helps chrome text render an emoji outline
+    // 4. Emoji fallback for egui *chrome*: the menu bar and the other chrome
+    //    of a terminal window (the separate Settings window has its own egui
+    //    context and does not get these definitions), NOT the terminal grid,
+    //    which is drawn by the swash/atlas pipeline in `font_manager`. This
+    //    only helps chrome text render an emoji outline
     //    (COLR/CPAL or a monochrome fallback such as Symbola); egui's grayscale
     //    font atlas cannot display CBDT/CBLC bitmap color emoji.
     if cfg.enable_emoji_fallback {
@@ -505,8 +507,9 @@ mod emoji_fonts {
 
     /// Add a system emoji font as a chrome-text fallback.
     ///
-    /// This is the **egui chrome** path (menu bar, settings), NOT the terminal
-    /// grid. It deliberately does NOT reuse the terminal-side emoji face (the
+    /// This is the **egui chrome** path of a terminal window (menu bar and the
+    /// other chrome; not the separate Settings window, whose egui context does
+    /// not get these definitions), NOT the terminal grid. It deliberately does NOT reuse the terminal-side emoji face (the
     /// bundled Noto Color Emoji, always used): egui's
     /// grayscale atlas cannot render color (COLR/CPAL, CBDT/CBLC, sbix) glyphs
     /// — it locks glyph ownership by cmap and renders a color-only glyph as
