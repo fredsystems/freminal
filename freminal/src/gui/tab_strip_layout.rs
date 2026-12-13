@@ -53,7 +53,7 @@ const _: () = assert!(
 /// are shown.
 ///
 /// The shown tabs are one contiguous run that always contains the active tab;
-/// every other tab is overflowed and belongs in the overflow menu.
+/// every other tab is overflowed and is reached through the overflow menu.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct TabStripLayout {
     tab_width: f32,
@@ -72,41 +72,9 @@ impl TabStripLayout {
         self.visible.clone()
     }
 
-    /// Whether the tab at `index` is shown in the strip.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by the overflow menu, which is not drawn yet"
-        )
-    )]
-    pub(super) fn is_visible(&self, index: usize) -> bool {
-        self.visible.contains(&index)
-    }
-
     /// Whether any tab is left out of the strip.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by the overflow menu, which is not drawn yet"
-        )
-    )]
     pub(super) const fn has_overflow(&self) -> bool {
         self.visible.end - self.visible.start < self.tab_count
-    }
-
-    /// Indices of the tabs left out of the strip, in tab order.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by the overflow menu, which is not drawn yet"
-        )
-    )]
-    pub(super) fn overflowed(&self) -> impl Iterator<Item = usize> + use<> {
-        let visible = self.visible.clone();
-        (0..self.tab_count).filter(move |index| !visible.contains(index))
     }
 }
 
@@ -198,7 +166,6 @@ mod tests {
         assert!((l.tab_width() - 150.0).abs() < f32::EPSILON);
         assert_eq!(l.visible(), 0..4);
         assert!(!l.has_overflow());
-        assert_eq!(l.overflowed().count(), 0);
     }
 
     #[test]
@@ -235,7 +202,7 @@ mod tests {
         let l = layout(450.0, 5, 0);
         assert_eq!(l.visible(), 0..4);
         assert!((l.tab_width() - 112.5).abs() < f32::EPSILON);
-        assert_eq!(l.overflowed().collect::<Vec<_>>(), vec![4]);
+        assert!(l.has_overflow(), "tab 4 is left out");
     }
 
     #[test]
@@ -250,25 +217,22 @@ mod tests {
     fn active_tab_is_visible_at_the_start() {
         let l = layout(350.0, 10, 0);
         assert_eq!(l.visible(), 0..3);
-        assert!(l.is_visible(0));
+        assert!(l.visible().contains(&0));
     }
 
     #[test]
     fn active_tab_is_visible_in_the_middle() {
         let l = layout(350.0, 10, 5);
         assert_eq!(l.visible(), 3..6);
-        assert!(l.is_visible(5));
-        assert_eq!(
-            l.overflowed().collect::<Vec<_>>(),
-            vec![0, 1, 2, 6, 7, 8, 9]
-        );
+        assert!(l.visible().contains(&5));
+        assert!(l.has_overflow(), "tabs on both sides are left out");
     }
 
     #[test]
     fn active_tab_is_visible_at_the_end() {
         let l = layout(350.0, 10, 9);
         assert_eq!(l.visible(), 7..10);
-        assert!(l.is_visible(9));
+        assert!(l.visible().contains(&9));
     }
 
     #[test]
@@ -278,19 +242,23 @@ mod tests {
     }
 
     #[test]
-    fn every_active_tab_is_visible_and_the_split_is_a_partition() {
+    fn every_active_tab_is_visible_and_the_shown_run_is_consistent_with_overflow() {
         for tab_count in 1..=12 {
             for available in [0.0, 90.0, 100.0, 199.0, 350.0, 799.0, 1200.0, 5000.0] {
                 for active in 0..tab_count {
                     let l = layout(available, tab_count, active);
-                    assert!(l.is_visible(active), "{tab_count} {available} {active}");
-                    assert!(l.visible().end <= tab_count);
-
-                    let mut all: Vec<usize> = l.visible().collect();
-                    all.extend(l.overflowed());
-                    all.sort_unstable();
-                    assert_eq!(all, (0..tab_count).collect::<Vec<_>>());
-                    assert_eq!(l.has_overflow(), l.overflowed().next().is_some());
+                    let case = format!("{tab_count} tabs, {available} wide, active {active}");
+                    let run = l.visible();
+                    assert!(run.contains(&active), "the active tab is shown: {case}");
+                    assert!(
+                        run.start < run.end && run.end <= tab_count,
+                        "a non-empty run inside the tabs: {case}"
+                    );
+                    assert_eq!(
+                        l.has_overflow(),
+                        run.len() < tab_count,
+                        "overflow exactly when the run leaves tabs out: {case}"
+                    );
                 }
             }
         }
@@ -301,7 +269,6 @@ mod tests {
         let l = layout(800.0, 0, 0);
         assert_eq!(l.visible(), 0..0);
         assert!(!l.has_overflow());
-        assert_eq!(l.overflowed().count(), 0);
         assert!((l.tab_width() - MAX).abs() < f32::EPSILON);
     }
 
@@ -322,7 +289,7 @@ mod tests {
         let l = layout(40.0, 5, 3);
         assert_eq!(l.visible(), 3..4);
         assert!((l.tab_width() - MIN).abs() < f32::EPSILON);
-        assert_eq!(l.overflowed().collect::<Vec<_>>(), vec![0, 1, 2, 4]);
+        assert!(l.has_overflow(), "the other four tabs are left out");
     }
 
     #[test]

@@ -14,7 +14,7 @@ use super::chrome_damage::{
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::tab_strip_layout::{TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStripLayout, layout_tab_strip};
-use super::tabs::Tab;
+use super::tabs::{Tab, TabManager};
 use super::terminal::cursor_appearance::EchoState;
 use super::window::PerWindowState;
 use super::{TabBarAction, TabBarOutput};
@@ -643,11 +643,10 @@ impl super::FreminalGui {
             win.dragging_tab = None;
         }
 
-        // Which tabs are drawn, and how wide. Nothing is reserved beside the
-        // "+" button yet: this is the term an overflow button takes its width
-        // from.
+        // Which tabs are drawn, and how wide. When tabs overflow, the room of
+        // the overflow button is taken out of the strip.
         let count = win.tabs.tab_count();
-        let plan = Self::tab_strip_plan(ui, count, win.tabs.active_index(), 0.0);
+        let plan = Self::tab_strip_plan_with_overflow(ui, count, win.tabs.active_index());
         let visible = plan.layout.visible();
 
         // Compute the render order for this frame. When a tab is being
@@ -729,11 +728,11 @@ impl super::FreminalGui {
                 }
             }
 
-            Self::tab_separator(ui);
-
-            // "+" button to create a new tab.
-            if ui.button("+").clicked() {
-                action = TabBarAction::NewTab;
+            // The overflow button (when tabs overflow) and the "+" button.
+            let (end_action, end_popup) = self.show_strip_end(ui, &win.tabs, &plan.layout);
+            popup = popup.either(end_popup);
+            if !matches!(end_action, TabBarAction::None) {
+                action = end_action;
             }
 
             // On drag release: dispatch Reorder if the preview position
@@ -802,6 +801,150 @@ impl super::FreminalGui {
             .invisible();
         let mut probe = ui.new_child(builder);
         probe.button("+").rect.width()
+    }
+
+    /// The width the overflow button takes, measured like
+    /// [`Self::plus_button_width`]: the button is the one
+    /// [`Self::show_overflow_menu`] draws.
+    fn overflow_button_width(ui: &mut egui::Ui) -> f32 {
+        let builder = egui::UiBuilder::new()
+            .id_salt("tab_overflow_probe")
+            .layout(egui::Layout::left_to_right(egui::Align::Center))
+            .sizing_pass()
+            .invisible();
+        let mut probe = ui.new_child(builder);
+        probe
+            .button(ChromeIcon::ChevronDown.rich_text())
+            .rect
+            .width()
+    }
+
+    /// [`Self::tab_strip_plan`] with room kept for the overflow button when
+    /// the tabs overflow.
+    ///
+    /// The tabs are planned with no reserve first. Only when some do not fit
+    /// is the button's width, and the gap that separates it from the last
+    /// tab, taken out of the strip and the tabs planned again. Fewer tabs
+    /// never fit in less room, so a plan that overflowed still overflows.
+    fn tab_strip_plan_with_overflow(
+        ui: &mut egui::Ui,
+        count: usize,
+        active: usize,
+    ) -> TabStripPlan {
+        let plan = Self::tab_strip_plan(ui, count, active, 0.0);
+        if !plan.layout.has_overflow() {
+            return plan;
+        }
+        let reserve = Self::overflow_button_width(ui) + Self::tab_strip_gap(ui);
+        Self::tab_strip_plan(ui, count, active, reserve)
+    }
+
+    /// Draw what follows the last shown tab: a divider, the overflow button
+    /// and a second divider when `layout` leaves tabs out, and the "+" button.
+    ///
+    /// Both buttons sit outside the tab strip, so they are always reachable.
+    /// Returns the action the user took on either, and whether the overflow
+    /// menu is open.
+    fn show_strip_end(
+        &self,
+        ui: &mut egui::Ui,
+        tabs: &TabManager,
+        layout: &TabStripLayout,
+    ) -> (TabBarAction, TabBarPopup) {
+        let mut action = TabBarAction::None;
+        let mut popup = TabBarPopup::Closed;
+
+        Self::tab_separator(ui);
+        if layout.has_overflow() {
+            (action, popup) = self.show_overflow_menu(ui, tabs);
+            Self::tab_separator(ui);
+        }
+
+        // "+" button to create a new tab.
+        if ui.button("+").clicked() {
+            action = TabBarAction::NewTab;
+        }
+        (action, popup)
+    }
+
+    /// Draw the overflow button and, while it is open, its menu: one entry for
+    /// every tab, in tab order, so a tab the strip leaves out is still
+    /// reachable.
+    ///
+    /// Choosing an entry returns `SwitchTo` its tab, which makes the tab the
+    /// active one and so a shown one. The button is a menu button, so it
+    /// shows the chrome's pointing hand like the other buttons.
+    fn show_overflow_menu(
+        &self,
+        ui: &mut egui::Ui,
+        tabs: &TabManager,
+    ) -> (TabBarAction, TabBarPopup) {
+        let mut action = TabBarAction::None;
+        let menu = ui.menu_button(ChromeIcon::ChevronDown.rich_text(), |ui| {
+            action = Self::show_overflow_entries(
+                ui,
+                tabs,
+                self.config.tab_title.policy,
+                &self.config.tab_title.separator,
+            );
+        });
+        menu.response.on_hover_text("All tabs");
+        // `Some` on every frame the menu is drawn, the closing frame included.
+        let popup = if menu.inner.is_some() {
+            TabBarPopup::Open
+        } else {
+            TabBarPopup::Closed
+        };
+        (action, popup)
+    }
+
+    /// The entries of the overflow menu.
+    ///
+    /// Each entry shows the tab's name as its label does (a placeholder for
+    /// an empty one), cut at its end to the width of a tab. The active tab's
+    /// entry is drawn selected, and a background tab with an unacknowledged
+    /// bell has the bell icon in front of its name. Choosing the entry of a
+    /// background tab returns `SwitchTo` it and closes the menu; choosing the
+    /// active tab's only closes the menu.
+    fn show_overflow_entries(
+        ui: &mut egui::Ui,
+        tabs: &TabManager,
+        policy: TabTitlePolicy,
+        separator: &str,
+    ) -> TabBarAction {
+        let mut action = TabBarAction::None;
+        let active = tabs.active_index();
+        ui.set_width(TAB_MAX_WIDTH);
+        for (index, tab) in tabs.iter().enumerate() {
+            let activity = if index == active {
+                TabActivity::Active
+            } else {
+                TabActivity::Background
+            };
+            let resolved = tab.display_name(policy, separator);
+            let label = if resolved.is_empty() {
+                "Shell"
+            } else {
+                resolved.as_ref()
+            };
+
+            let mut atoms = egui::Atoms::default();
+            if TabBellDot::of(tab, activity) == TabBellDot::Shown {
+                let warn_color = ui.visuals().warn_fg_color;
+                atoms.push_right(ChromeIcon::Bell.rich_text_colored(warn_color));
+            }
+            atoms.push_right(egui::AtomExt::atom_shrink(label, true));
+            atoms.push_right(egui::Atom::grow());
+
+            let entry = egui::Button::selectable(activity == TabActivity::Active, atoms).truncate();
+            if ui.add(entry).clicked() {
+                if activity == TabActivity::Background {
+                    action = TabBarAction::SwitchTo(index);
+                }
+                ui.close();
+            }
+        }
+        action
     }
 
     /// Lay the tab strip out for `count` tabs in the width `ui` has left.
@@ -1347,6 +1490,7 @@ mod tests {
     use crate::gui::TabBarAction;
     use crate::gui::chrome_damage::TabBarPopup;
     use crate::gui::follow_up_frame::FollowUpFrame;
+    use crate::gui::icons::ChromeIcon;
     use crate::gui::tab_strip_layout::{TAB_MAX_WIDTH, TAB_MIN_WIDTH};
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
@@ -1410,8 +1554,9 @@ mod tests {
     const LONG_TITLE: &str =
         "/home/someone/projects/a/very/deeply/nested/directory/tree/that/keeps/going/and/going";
 
-    /// Height of the test screen; the bar is one row tall.
-    const SCREEN_HEIGHT: f32 = 120.0;
+    /// Height of the test screen. The bar is one row tall; the rest is room
+    /// for a menu that hangs from it.
+    const SCREEN_HEIGHT: f32 = 600.0;
 
     /// Tolerance when comparing laid-out widths, in points.
     const EPS: f32 = 0.01;
@@ -1440,6 +1585,10 @@ mod tests {
         /// The text of every text shape the frame painted, as displayed (a
         /// truncated label reads with its ellipsis).
         texts: Vec<String>,
+        /// Each text shape's text and the rect it covers.
+        text_rects: Vec<(String, egui::Rect)>,
+        /// How many filled rectangles were painted in the selection colour.
+        selected_fills: usize,
     }
 
     /// Collect the displayed text of the text shapes in `shape`.
@@ -1455,6 +1604,33 @@ mod tests {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Collect each text shape's text with the rect it covers.
+    fn collect_text_rects(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::epaint::Shape::Text(text) => {
+                let rows: Vec<String> = text.galley.rows.iter().map(|row| row.text()).collect();
+                out.push((rows.join("\n"), text.visual_bounding_rect()));
+            }
+            egui::epaint::Shape::Vec(shapes) => {
+                for inner in shapes {
+                    collect_text_rects(inner, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Count the filled rectangles in `shape` painted with `fill`.
+    fn count_fills(shape: &egui::epaint::Shape, fill: egui::Color32) -> usize {
+        match shape {
+            egui::epaint::Shape::Rect(rect) => usize::from(rect.fill == fill),
+            egui::epaint::Shape::Vec(shapes) => {
+                shapes.iter().map(|inner| count_fills(inner, fill)).sum()
+            }
+            _ => 0,
         }
     }
 
@@ -1483,15 +1659,24 @@ mod tests {
                 drawn_right: ui.min_rect().right(),
                 panel_right: ui.max_rect().right(),
                 texts: Vec::new(),
+                text_rects: Vec::new(),
+                selected_fills: 0,
             });
         });
+        let selection = ctx.global_style().visuals.selection.bg_fill;
         let mut texts = Vec::new();
+        let mut text_rects = Vec::new();
+        let mut selected_fills = 0;
         for clipped in &output.shapes {
             collect_texts(&clipped.shape, &mut texts);
+            collect_text_rects(&clipped.shape, &mut text_rects);
+            selected_fills += count_fills(&clipped.shape, selection);
         }
         output.drop_without_applying_deltas();
         let mut frame = frame.expect("the frame ran");
         frame.texts = texts;
+        frame.text_rects = text_rects;
+        frame.selected_fills = selected_fills;
         frame
     }
 
@@ -1785,6 +1970,271 @@ mod tests {
         bar_frame(&ctx, &gui, &mut win, 1400.0, vec![key(egui::Key::Escape)]);
         let closed = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
         assert_eq!(closed.popup, TabBarPopup::Closed, "the menu closed");
+    }
+
+    /// Titles `tab-00`, `tab-01`, ... for `count` tabs.
+    fn numbered_titles(count: usize) -> Vec<String> {
+        (0..count).map(|i| format!("tab-{i:02}")).collect()
+    }
+
+    /// An app and a window with `count` numbered tabs.
+    fn numbered_window(count: usize) -> (FreminalGui, PerWindowState) {
+        let titles = numbered_titles(count);
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        bar_window(&titles)
+    }
+
+    /// The rect of the first text shape that reads exactly `text`.
+    fn text_rect(frame: &BarFrame, text: &str) -> Option<egui::Rect> {
+        frame
+            .text_rects
+            .iter()
+            .find_map(|(shown, rect)| (shown == text).then_some(*rect))
+    }
+
+    /// The rect of the overflow button, which shows the chevron glyph.
+    fn overflow_button(frame: &BarFrame) -> Option<egui::Rect> {
+        text_rect(frame, &ChromeIcon::ChevronDown.glyph())
+    }
+
+    /// How many text shapes read exactly `text`.
+    fn shown(frame: &BarFrame, text: &str) -> usize {
+        frame.texts.iter().filter(|shown| *shown == text).count()
+    }
+
+    /// Run idle frames until a popup has settled: it is laid out invisibly
+    /// first, and a selected entry fades its fill in over several frames.
+    fn settle(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        width: f32,
+    ) -> BarFrame {
+        let mut frame = bar_frame(ctx, gui, win, width, Vec::new());
+        for _ in 0..15 {
+            frame = bar_frame(ctx, gui, win, width, Vec::new());
+        }
+        frame
+    }
+
+    /// Click the overflow button and let the menu settle.
+    fn open_overflow_menu(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        width: f32,
+    ) -> BarFrame {
+        let before = bar_frame(ctx, gui, win, width, Vec::new());
+        let button = overflow_button(&before).expect("the overflow button is drawn");
+        click_at(ctx, gui, win, width, button.center());
+        settle(ctx, gui, win, width)
+    }
+
+    /// Ten tabs on a bar too narrow for them.
+    const NARROW: f32 = 520.0;
+
+    #[test]
+    fn the_overflow_button_appears_exactly_when_tabs_overflow() {
+        let chevron = ChromeIcon::ChevronDown.glyph();
+        for count in [2, 6] {
+            for width in (300..=1500).step_by(50) {
+                let width = u16::try_from(width).map(f32::from).expect("a small width");
+                let (gui, mut win) = numbered_window(count);
+                let ctx = egui::Context::default();
+                let frame = bar_frame(&ctx, &gui, &mut win, width, Vec::new());
+                let overflowing = drawn_indices(&win).len() < count;
+                assert_eq!(
+                    shown(&frame, &chevron) == 1,
+                    overflowing,
+                    "{count} tabs in {width}: drawn {:?}",
+                    drawn_indices(&win)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn there_is_no_overflow_button_with_few_tabs() {
+        let (gui, mut win) = numbered_window(3);
+        let ctx = egui::Context::default();
+        let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(drawn_indices(&win), vec![0, 1, 2]);
+        assert!(overflow_button(&frame).is_none());
+    }
+
+    #[test]
+    fn the_plus_and_overflow_buttons_stay_inside_the_panel() {
+        for width in [NARROW, 640.0, 800.0] {
+            for active in [0, 5, 9] {
+                let (gui, mut win) = numbered_window(10);
+                win.tabs.switch_to(active).expect("switch");
+                let ctx = egui::Context::default();
+                let frame = bar_frame(&ctx, &gui, &mut win, width, Vec::new());
+                let overflow = overflow_button(&frame).expect("tabs overflow");
+                let last = *drawn_indices(&win).last().expect("a drawn tab");
+
+                assert!(
+                    frame.drawn_right <= frame.panel_right + 0.5,
+                    "\"+\" drawn to {} of {}",
+                    frame.drawn_right,
+                    frame.panel_right
+                );
+                assert!(overflow.right() < frame.drawn_right, "before the \"+\"");
+                assert!(
+                    tab_rect(&win, last).right() < overflow.left(),
+                    "the overflow button follows the last tab"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn opening_the_overflow_menu_reports_an_open_bar_popup() {
+        let (gui, mut win) = numbered_window(10);
+        let ctx = egui::Context::default();
+        let idle = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert_eq!(idle.popup, TabBarPopup::Closed, "closed before the click");
+
+        let open = open_overflow_menu(&ctx, &gui, &mut win, NARROW);
+        assert_eq!(open.popup, TabBarPopup::Open, "open after the click");
+
+        bar_frame(&ctx, &gui, &mut win, NARROW, vec![key(egui::Key::Escape)]);
+        let closed = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert_eq!(closed.popup, TabBarPopup::Closed, "closed after Escape");
+    }
+
+    #[test]
+    fn the_overflow_menu_lists_every_tab_and_marks_the_active_and_belled_ones() {
+        let (gui, mut win) = numbered_window(10);
+        // Tab 9 is active, so the run is 6..10 or so; tab 0 is left out.
+        win.tabs.switch_to(9).expect("switch");
+        win.tabs
+            .iter_mut()
+            .next()
+            .expect("tab 0")
+            .active_pane_mut()
+            .expect("pane")
+            .bell_active = true;
+        let ctx = egui::Context::default();
+        let before = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert!(
+            !drawn_indices(&win).contains(&0),
+            "tab 0 is left out of the strip"
+        );
+        let bell = ChromeIcon::Bell.glyph();
+        assert_eq!(shown(&before, &bell), 0, "no bell is drawn in the strip");
+
+        let open = open_overflow_menu(&ctx, &gui, &mut win, NARROW);
+
+        // Every tab's name is one more text on screen than before.
+        for (index, title) in numbered_titles(10).iter().enumerate() {
+            assert_eq!(
+                shown(&open, title),
+                shown(&before, title) + 1,
+                "the menu has one entry for tab {index}"
+            );
+        }
+        // The belled, left-out tab has the bell icon, once.
+        assert_eq!(shown(&open, &bell), 1, "one bell, in the menu");
+        // The active tab's entry is the one selected rectangle the menu adds.
+        assert_eq!(
+            open.selected_fills,
+            before.selected_fills + 1,
+            "the active tab's entry is drawn selected"
+        );
+    }
+
+    #[test]
+    fn a_long_name_is_cut_in_its_menu_entry() {
+        let titles = [LONG_TITLE; 10];
+        let (gui, mut win) = bar_window(&titles);
+        let ctx = egui::Context::default();
+        let before = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        let open = open_overflow_menu(&ctx, &gui, &mut win, NARROW);
+        let cut = |frame: &BarFrame| {
+            frame
+                .texts
+                .iter()
+                .filter(|text| text.starts_with("/home/someone") && text.ends_with('\u{2026}'))
+                .count()
+        };
+        assert_eq!(cut(&open), cut(&before) + 10, "every entry is cut");
+        assert_eq!(shown(&open, LONG_TITLE), 0, "no entry shows the whole name");
+    }
+
+    #[test]
+    fn choosing_an_entry_switches_to_its_tab_and_makes_it_visible() {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs.switch_to(0).expect("switch");
+        let ctx = egui::Context::default();
+        let before = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        let left_out = (0..10)
+            .find(|i| !drawn_indices(&win).contains(i))
+            .expect("a tab is left out");
+        let open = open_overflow_menu(&ctx, &gui, &mut win, NARROW);
+        let title = format!("tab-{left_out:02}");
+        assert_eq!(shown(&before, &title), 0, "only the menu names it");
+        let entry = text_rect(&open, &title).expect("the menu lists the tab");
+
+        let action = click_at(&ctx, &gui, &mut win, NARROW, entry.center());
+        assert!(
+            matches!(action, TabBarAction::SwitchTo(i) if i == left_out),
+            "the entry asks to switch to tab {left_out}"
+        );
+
+        // The action is applied the way the frame does, and asks for a frame.
+        assert_eq!(
+            win.follow_up,
+            FollowUpFrame::NotNeeded,
+            "setup: idle window"
+        );
+        gui.dispatch_tab_bar_action(action, &mut win);
+        assert_eq!(win.follow_up.take(), FollowUpFrame::Needed);
+        assert_eq!(win.tabs.active_index(), left_out);
+
+        let after = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert!(drawn_indices(&win).contains(&left_out), "the tab is shown");
+        assert_eq!(after.popup, TabBarPopup::Closed, "the menu closed");
+    }
+
+    #[test]
+    fn choosing_the_active_entry_only_closes_the_menu() {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs.switch_to(0).expect("switch");
+        let ctx = egui::Context::default();
+        let open = open_overflow_menu(&ctx, &gui, &mut win, NARROW);
+        // Tab 0 is active and also shown, so its name is on the bar twice.
+        let entries: Vec<egui::Rect> = open
+            .text_rects
+            .iter()
+            .filter(|(text, _)| text == "tab-00")
+            .map(|(_, rect)| *rect)
+            .collect();
+        let entry = entries.last().expect("the menu entry of tab 0");
+
+        let action = click_at(&ctx, &gui, &mut win, NARROW, entry.center());
+        assert!(matches!(action, TabBarAction::None));
+        assert_eq!(win.tabs.active_index(), 0);
+        let after = settle(&ctx, &gui, &mut win, NARROW);
+        assert_eq!(after.popup, TabBarPopup::Closed);
+    }
+
+    #[test]
+    fn a_keyboard_style_switch_to_a_left_out_tab_shows_it() {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs.switch_to(0).expect("switch");
+        let ctx = egui::Context::default();
+        bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert!(
+            !drawn_indices(&win).contains(&9),
+            "setup: tab 9 is left out"
+        );
+
+        win.tabs.switch_to(9).expect("switch");
+        let frame = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert!(drawn_indices(&win).contains(&9), "tab 9 is drawn");
+        assert_eq!(shown(&frame, "tab-09"), 1);
+        assert!(overflow_button(&frame).is_some(), "the others are listed");
     }
 
     #[test]
