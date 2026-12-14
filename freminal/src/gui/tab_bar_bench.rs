@@ -48,7 +48,23 @@
 //!   and [`detached_pane`](super::window_bench::detached_pane) with a `title`
 //!   field on `Pane`.
 //!
-//! Nothing else in the seam depends on the tab bar's behaviour.
+//! The drag accessors, [`TabBarFixture::drag_slot_pitch`] and
+//! [`TabBarFixture::drag_gap_slot`], need more of the drag than the frame
+//! itself does, and are only used by the `mid_drag` benchmark's setup, which
+//! asserts that its two pointer positions put the gap in different slots.
+//! They need:
+//!
+//! * `PerWindowState::dragging_tab` to be an `Option` of a drag that has a
+//!   `slots` field with a `pitch` (the distance between neighbouring tab
+//!   slots, in points).
+//! * A way to ask that drag for the slot its gap is in from the pointer's
+//!   last position and the strip's left edge: here `TabDrag::placement`, which
+//!   is the one computation the strip draws with.
+//!
+//! A mirror on a version without those (an older drag that has no slots or
+//! no gap computation) must provide equivalents for the accessors, or drop
+//! them together with the benchmark setup assertions that use them. A mirror
+//! that drops them still compiles from the rest of this text.
 //!
 //! Not part of the supported API: the module is `#[doc(hidden)]` and its
 //! contents may change whenever a benchmark needs them to.

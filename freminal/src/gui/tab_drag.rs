@@ -126,9 +126,11 @@ impl TabDrag {
     /// x, with the strip's first slot at `strip_left`.
     ///
     /// The strip spans [`Slots::strip_width`] of the run from `strip_left`,
-    /// which is the rect the strip is allocated. The left edge the drag froze
-    /// at pickup is `self.slots.left`; the strip draws from where the layout
-    /// puts it now, so it passes that.
+    /// which is how this derives its right edge. The caller must have
+    /// allocated the strip at exactly that width, as the strip draw does, so
+    /// a change to how the strip is allocated has to change both. The left
+    /// edge the drag froze at pickup is `self.slots.left`; the strip draws
+    /// from where the layout puts it now, so it passes that.
     pub(super) fn placement(&self, strip_left: f32) -> DragPlacement {
         let run_len = self.run.len();
         let slots = Slots {
