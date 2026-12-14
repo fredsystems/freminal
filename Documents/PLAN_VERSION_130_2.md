@@ -1587,8 +1587,8 @@ own PR, with tests, after which its entry's status in the data is updated.
   reply path or policy). OSC 1 sets the icon name only, OSC 2 the title only, OSC 0 both;
   `CSI 20 t` answers the icon name; `CSI 22/23 ; Ps t` carry `TitleStackTarget` and the stack
   entry holds both labels, popping per xterm's `xtermPopTitle` (missing label from the nearest
-  older entry). RIS changes neither label, as xterm's `ReallyReset` does not. Surfaced 183.C5
-  and 183.C6.
+  older entry). RIS changes neither label, as xterm's `ReallyReset` does not. Surfaced 183.C8
+  and 183.C9.
 
 #### 183.C3 — `?1005` encodes mouse reports as SGR
 
@@ -1604,7 +1604,7 @@ own PR, with tests, after which its entry's status in the data is updated.
   the theme (`terminal_handler/reports.rs`, `state/internal.rs`).
 - **Fix:** report the actual light/dark state and push on change (`freminal-reply-path`).
 
-#### 183.C5 — `CSI 24 t` clears the title; an empty `CSI t` parameter is rejected
+#### 183.C8 — `CSI 24 t` clears the title; an empty `CSI t` parameter is rejected
 
 - **Surfaced:** 183.C2. **Impact:** `WindowManipulation::try_from` maps `(24, 0..=2, _)` to
   `SetTitleBarText("")`, so `CSI 24 t` (xterm: resize to 24 lines, DECSLPP, under
@@ -1618,7 +1618,7 @@ own PR, with tests, after which its entry's status in the data is updated.
   `csi-window-manipulation.toml` updated.
 - **Scheduling:** its own small PR, like 183.C1–183.C4.
 
-#### 183.C6 — Restoring the title from an empty title stack resets it
+#### 183.C9 — Restoring the title from an empty title stack resets it
 
 - **Surfaced:** 183.C2. **Impact:** `CSI 23 ; 0 t` or `CSI 23 ; 2 t` on an empty stack clears
   the tab title (and, for the active pane, sets the window title to "Freminal"); xterm's
