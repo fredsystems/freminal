@@ -630,6 +630,20 @@ impl Buffer {
     /// of a virtual placement with no placeholder on the live screen is left
     /// out, as an unresolvable placement is (see [`Self::resolve_placements`]).
     fn resolve_placements_on_live_screen(&self) -> Vec<ResolvedPlacement> {
+        self.resolve_placements_on_live_screen_extended(0)
+    }
+
+    /// [`Self::resolve_placements_on_live_screen`] with the placeholder runs
+    /// read from the live screen extended upward by `rows_above_window` rows
+    /// (clamped at the first retained row), so a child of a virtual placement
+    /// is also positioned by a placeholder in those rows.
+    ///
+    /// For a caller that must judge placements against rows about to come on
+    /// screen, not only the ones already there. A delete never uses it.
+    fn resolve_placements_on_live_screen_extended(
+        &self,
+        rows_above_window: usize,
+    ) -> Vec<ResolvedPlacement> {
         // Without a child of a virtual placement no run is needed, so no row
         // is read.
         let needs_runs = self
@@ -637,7 +651,7 @@ impl Buffer {
             .iter()
             .any(|p| matches!(p.anchor, PlacementAnchor::RelativeToVirtual { .. }));
         let runs = if needs_runs {
-            let (start, end) = self.visible_window_bounds(0, 0);
+            let (start, end) = self.visible_window_bounds(0, rows_above_window);
             self.placeholder_runs_for(start..end)
         } else {
             Vec::new()
@@ -1004,18 +1018,34 @@ impl Buffer {
     ///
     /// A placement touches its origin row and every row its extent covers
     /// ([`resolved_touched_rows`]); one the clip covers entirely still touches
-    /// its origin row. Placements relative to a virtual placement are not
-    /// counted: they have no position of their own, and resolve from their
-    /// parent, which is found through placeholder cells. Such a child with a
-    /// positive vertical offset can sit on rows below its parent that hold no
-    /// cells, and those rows can be dropped. With no placement this costs
-    /// nothing.
-    pub(in crate::buffer) fn last_row_touched_by_a_placement(&self) -> Option<RowNumber> {
+    /// its origin row.
+    ///
+    /// `max_rows_dropped` is the most rows the caller is about to remove from
+    /// the bottom. Dropping `n` rows moves the live window up by `n`, so the
+    /// rows that can be on screen afterwards are the window's own plus
+    /// `max_rows_dropped` above it. Positions come from the live-screen
+    /// resolution ([`Self::resolve_placements_on_live_screen`]) over exactly
+    /// those rows: a child of a virtual placement, and a placement chained
+    /// under such a child, counts through the placeholder cells that show its
+    /// parent. A child with a positive vertical offset can sit on rows below
+    /// its parent that hold no cells, and those rows are protected. A child
+    /// whose parent has no placeholder in those rows has no position, touches
+    /// nothing, and protects no row.
+    ///
+    /// This is slightly conservative: when fewer rows than `max_rows_dropped`
+    /// end up dropped, a placeholder in the extra rows above can protect a
+    /// child although that placeholder stays just off the final screen, where
+    /// a delete would not see it. The read is bounded by one window plus
+    /// `max_rows_dropped` rows. With no placement this costs nothing, and no
+    /// row is read unless a placement is a child of a virtual placement.
+    pub(in crate::buffer) fn last_row_touched_by_a_placement(
+        &self,
+        max_rows_dropped: usize,
+    ) -> Option<RowNumber> {
         if self.placements.is_empty() {
             return None;
         }
-        self.placements
-            .resolve_all(|_| None)
+        self.resolve_placements_on_live_screen_extended(max_rows_dropped)
             .iter()
             .map(|placement| {
                 resolved_touched_rows(placement).map_or(placement.origin_row, |(_, last)| {

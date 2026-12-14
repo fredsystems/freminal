@@ -1021,7 +1021,7 @@ impl Buffer {
     fn reclaim_trailing_blank_padding(&mut self, limit: usize) -> usize {
         // Looked up once: a placement's rows are not blank, and the lookup
         // costs nothing when there is no placement.
-        let placement_floor = self.last_row_touched_by_a_placement();
+        let placement_floor = self.last_row_touched_by_a_placement(limit);
         let mut popped = 0;
         while popped < limit && self.rows.len() > self.cursor.pos.y + 1 {
             // Safe: loop guard guarantees rows.len() >= 2 here.

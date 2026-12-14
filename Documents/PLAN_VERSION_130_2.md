@@ -1504,6 +1504,36 @@ emulator side, when the resize is applied on the PTY thread.
 - **Tests (failing first):** a child below the placeholder survives a shrink and a
   narrowing; a chained child survives; an unresolvable parent still allows the drop.
 - **Gate:** the resize rows in `freminal-bench-table`, 5%, quiet slot.
+- **Maintainer ruling (2026-12-13), R177.2:** the floor is computed after the reflow, while
+  the window is still the bottom `height` rows, and the drop only runs when the cursor's line
+  starts above that window, so a parent's placeholder is nearly always above it and the
+  literal "live screen" resolution protected nothing in practice. The floor therefore
+  resolves virtual children against the window extended upward by the drop limit: every row
+  that could be on screen after the drop (a read of one window plus the drop limit, which is
+  at most the rows below the cursor; only when a virtual-placement child exists). This is slightly
+  conservative: a child can be protected by a placeholder that stays just off the final
+  screen when fewer rows are dropped, where a delete would not see it.
+
+**Done (2026-12-13).** `last_row_touched_by_a_placement` takes the drop limit and resolves
+through `resolve_placements_on_live_screen_extended` (placeholder runs over the window plus
+that many rows above it); deletes keep the unextended window. 10 tests in
+`resize_virtual_child_tests.rs` (7 failed before: a child surviving a shrink and a narrowing,
+chained children, the exact floor, and the two placeholder-above-the-window cases; the
+unresolvable-parent and beyond-the-limit cases guard the drop). Suite 14071/14071; clippy, fmt,
+machete, fuzz-replay clean.
+
+- **Gate (passed, maranello 9950X, two interleaved passes, base `1ac7f008`):** no row over 5% in
+  both passes. `buffer_resize`: `reflow_width/40` −0.4%/−3.5%, `shrink_height/20` −2.9%/−8.7%,
+  `reflow_width_cjk` −4.1%/−5.6%, `reflow_width_combining` −8.9%/−7.2%,
+  `reflow_width_emoji_zwj_flags` +15.7%/−8.0% (single-pass noise), `reflow_width_mixed`
+  +2.8%/−2.8%, `grow_height/200` +3.8%/−5.0%. `reflow_full_depth`: `live/widen` +0.9%/−49.3%
+  and `live/narrow` +9.0%/−37.2% (slow base in pass 2), `live/one_col` +2.5%/−4.6%,
+  `compacted/widen` +1.4%/−5.9%, `compacted/narrow` −3.8%/−4.9%, `compacted/one_col`
+  −3.5%/−3.1%, `compressed/*` −1.0%/−1.3%, −1.0%/−1.5%, −0.6%/−1.4% (re-run after one head run
+  was killed by an unidentified signal, not OOM). `bench_build_snapshot_images`: `clean/0`
+  +0.4%/+9.5% (single-pass), `text_change/0` +5.4%/+1.0%, `clean/8` +0.5%/+5.4%,
+  `text_change/8` +1.9%/+1.2%, `clean/64` +0.4%/+1.5%, `text_change/64` +3.9%/+3.0%,
+  `placeholder/1x10x5` +1.0%/−0.4%.
 
 #### 177.2 — The scrolled-back view keeps its place (168.C17)
 
@@ -1517,6 +1547,33 @@ emulator side, when the resize is applied on the PTY thread.
 - **Tests:** scrolled to a known line, narrow and widen, the same text is at the top; a
   cut-only drop; the evicted case; offset 0 stays 0.
 - **Gate:** as 177.1.
+
+#### 177.4 — An autowrap at a region bottom marks the line wrapped (175.C1)
+
+Scheduled into this task by the orchestrator (2026-12-13).
+
+- **Recon (xterm).** `WrapLine` (`charproc.c`) sets `LINEWRAPPED` on the line it leaves, then
+  `xtermIndex` scrolls. When the scroll shifts whole lines (`xtermScroll` with full-width
+  margins, `ScrnDeleteLine`), the line data moves with its flag, so the line above the new
+  bottom is marked wrapped and a mode-45 BS from the bottom row's left margin reverse-wraps
+  into it. freminal records the wrap on the continuation row, so the equivalent is the exposed
+  bottom row getting `RowOrigin::SoftWrap` / `RowJoin::ContinueLogicalLine`. When the scroll is
+  confined to the DECSLRM columns (`scrollInMargins`), xterm moves cells, not lines: the flag
+  stays on the bottom row itself, which says the row below the region continues it.
+  freminal has no way to say that without marking a row outside the region, so that case and
+  the one-row region (the line wraps onto itself) keep `NewLogicalLine`, recorded as a
+  deviation in the coverage document.
+- **Scope:** `freminal-buffer/src/buffer/mod.rs` (`advance_row_for_wrap`) and
+  `scroll.rs` if needed, tests, the `?45` / DECAWM rows of `ESCAPE_SEQUENCE_COVERAGE.md`.
+- **What:** when an autowrap at the region bottom scrolls whole rows (the
+  `scrolls_whole_row` case of `wrap_landing_row`, both screens), the exposed bottom row is a
+  soft-wrap continuation.
+- **Tests (failing first):** a DECSTBM region, text autowrapping at its bottom row, then a
+  mode-45 BS from the continuation row's left margin lands on the row above's last column;
+  the same on the alternate screen; the DECSLRM-confined and one-row cases keep
+  `NewLogicalLine`; reflow of a region-bottom wrap joins the line; vttest goldens unchanged.
+- **Gate:** `buffer_insert_large_line`, `buffer_insert_chunks`, `softwrap_heavy`,
+  `bench_lf_heavy`, `bench_flood_pipeline` (both IDs), 5%, quiet slot.
 
 #### 177.3 — Review
 

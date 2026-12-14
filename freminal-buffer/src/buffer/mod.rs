@@ -105,6 +105,8 @@ mod resize_drop_cap_tests;
 #[cfg(test)]
 mod resize_reclaim_tests;
 #[cfg(test)]
+mod resize_virtual_child_tests;
+#[cfg(test)]
 mod reverse_wrap_tests;
 #[cfg(test)]
 mod row_number_tests;
