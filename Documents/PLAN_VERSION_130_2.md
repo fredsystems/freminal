@@ -2143,6 +2143,12 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `177.C
   re-runs (noise), `grow_height` −10.9/−10.9 (re-run −7.1/−6.8/−2.3). `reflow_full_depth`
   −3.0..+4.6 except `compressed/widen` +7.5/+0.0 (single pass). `flood_pipeline` `seq_batch64`
   +1.2/−3.2, `seq_batch1` +1.5/−3.8. Suite 14123/14123; clippy, fmt, machete, fuzz-replay clean.
+- **PR #627 review (2026-12-14, fixed):** the parked-screen resize built its throwaway buffer
+  with an empty cluster table, so with the primary parked a placeholder stored as a cluster
+  (text past the inline limit) was invisible to the placement floor and the drop could remove
+  rows its virtual child covers. The parked resize now borrows the buffer's own table (moved
+  in and back, no copy); the live-screen path is unchanged, so no gate. One test, failing
+  before; `cargo xtask ci`, `check-windows` and fuzz-replay clean.
 
 #### Task 177 cleanup entries
 

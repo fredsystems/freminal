@@ -19,7 +19,10 @@
 //! needs to drop blank rows.
 
 use freminal_common::buffer_states::{
-    cell_width::CellWidth, format_tag::FormatTag, row_number::RowNumber, tchar::TChar,
+    cell_width::CellWidth,
+    format_tag::FormatTag,
+    row_number::RowNumber,
+    tchar::{TCHAR_MAX_UTF8_LEN, TChar},
     unicode_cells::Cluster,
 };
 use freminal_common::colors::TerminalColor;
@@ -68,6 +71,36 @@ fn put_placeholder(buf: &mut Buffer, (row, col): (usize, usize)) {
     tag.colors.underline_color = PARENT_PID;
     buf.set_format(tag);
     let text = TChar::from_cluster(&format!("\u{10EEEE}{ROW_MARK}"), buf.clusters_mut());
+    buf.insert_clusters(&[Cluster {
+        text,
+        width: CellWidth::Single,
+    }]);
+    buf.set_format(FormatTag::default());
+}
+
+/// Write the placeholder of the virtual placement `(50, 2)` at `(row, col)`
+/// with trailing marks the resolver ignores, so its text is too long to store
+/// inline in the cell and the cell holds an id into the cluster table.
+///
+/// The three marks that carry a value are all table index 0 (row 0, column 0,
+/// no image id byte), so it names the same tile as [`put_placeholder`]; the two
+/// 4-byte marks after them are beyond the slots the resolver reads.
+fn put_cluster_backed_placeholder(buf: &mut Buffer, (row, col): (usize, usize)) {
+    buf.set_cursor_pos(Some(col), Some(row));
+    let mut tag = FormatTag::default();
+    tag.colors.color = PARENT_FG;
+    tag.colors.underline_color = PARENT_PID;
+    buf.set_format(tag);
+    let long = format!("\u{10EEEE}{ROW_MARK}{ROW_MARK}{ROW_MARK}\u{1D185}\u{1D186}");
+    assert!(
+        long.len() > TCHAR_MAX_UTF8_LEN,
+        "setup: the text is too long to store inline"
+    );
+    let text = TChar::from_cluster(&long, buf.clusters_mut());
+    assert!(
+        matches!(text, TChar::Cluster(_)),
+        "setup: the placeholder cell is cluster-backed"
+    );
     buf.insert_clusters(&[Cluster {
         text,
         width: CellWidth::Single,
@@ -184,6 +217,40 @@ fn a_child_below_the_placeholder_survives_a_height_shrink() {
         "no row the child covers is dropped"
     );
     assert_eq!(resolved_index(&buf, child), Some(HEIGHT - 1));
+}
+
+/// The parked primary's resize reads the placeholder cells to find the rows a
+/// child of a virtual placement covers, and a cluster-backed placeholder can
+/// only be read through the buffer's cluster table: the resize must be handed
+/// that table, not an empty one.
+#[test]
+fn a_child_of_a_cluster_backed_placeholder_survives_a_height_shrink_while_the_primary_is_parked() {
+    let mut buf = screen();
+    buf.insert_text(&text("A"));
+    put_cluster_backed_placeholder(&mut buf, (3, 0));
+    buf.set_cursor_pos(Some(0), Some(0));
+    let parent = register_parent(&mut buf);
+    // Two rows below the placeholder: the last row, which holds no cells.
+    let child = child_of_virtual(&mut buf, parent, 2);
+    assert_eq!(
+        resolved_index(&buf, child),
+        Some(HEIGHT - 1),
+        "setup: the child is on the last row"
+    );
+
+    // Park the primary, then shrink while the alternate screen is up: the
+    // primary's blank-row drop runs on the parked screen.
+    buf.switch_to_alternate();
+    let _ = buf.set_size(WIDTH, 3, 0);
+    buf.switch_to_primary();
+
+    assert_eq!(
+        buf.rows().len(),
+        HEIGHT,
+        "no row the child covers is dropped from the parked primary"
+    );
+    assert_eq!(resolved_index(&buf, child), Some(HEIGHT - 1));
+    buf.debug_assert_invariants();
 }
 
 #[test]
