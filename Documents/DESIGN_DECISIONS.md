@@ -2851,6 +2851,8 @@ The drag behaves like a browser's:
 
 - The picked-up tab floats with the pointer, held inside the strip, and the slot it left
   stays empty.
+- The floating tab is fully opaque. A background tab keeps its hovered look for the whole
+  drag, with no bell tint, and the active tab keeps its active look.
 - When the floating tab's centre crosses the midpoint between two slots, the neighbour
   slides into the gap. The floating tab's position decides this, not the raw pointer, so a
   tab never moves while the pointer is still over it.

@@ -901,6 +901,14 @@ Suite: 13857 passed; `check-windows` clean.
   - _Verification:_ across the drag frames, the floating tab's fill is opaque. For an inactive
     tab it equals the hovered-inactive fill, and for the active tab the active fill.
   - _Scheduled:_ this task, with 97.C5, before the next preview stop.
+  - _Done (2026-12-13):_
+    - The translucent ghost is gone. `tab_frame` takes a named `TabLook::{Active, Hovered,
+      Idle}` and a `TabBellDot`, and its bool allow is removed.
+    - The floating tab is `Hovered` for a background tab and `Active` for the active one, on
+      every drag frame, with no bell tint.
+    - Tests: three `ctx.run_ui` tests over four drag frames, on and off the bar. They failed
+      before the fix.
+    - Suite: 13862 passed.
 
 ---
 

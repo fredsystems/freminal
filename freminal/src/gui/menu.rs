@@ -114,6 +114,29 @@ impl StripOutcome {
     }
 }
 
+/// How a tab's frame is coloured. Decided by the caller; the frame has the same
+/// geometry in all three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabLook {
+    /// The active tab: the accent fill and border.
+    Active,
+    /// A background tab under the pointer, or the one being dragged: the hover
+    /// fill.
+    Hovered,
+    /// A background tab at rest.
+    Idle,
+}
+
+impl TabLook {
+    /// The look of a tab at rest: active, or idle.
+    const fn resting(activity: TabActivity) -> Self {
+        match activity {
+            TabActivity::Active => Self::Active,
+            TabActivity::Background => Self::Idle,
+        }
+    }
+}
+
 /// Which tab is drawn and in what state, besides the tab itself.
 #[derive(Clone, Copy)]
 struct TabFacts {
@@ -1569,20 +1592,15 @@ impl super::FreminalGui {
     /// - **hovered (inactive)**: the `SurfaceHover` fill with a `Border` stroke.
     /// - **inactive**: the `SurfaceVariant` fill with a `Border` stroke, so
     ///   non-active tabs always carry a visible outline in every theme.
-    /// - **being-dragged**: a translucent ghost over the inactive look.
+    /// - **dragged**: the floating tab is fully opaque and keeps the look it had
+    ///   under the pointer for the whole drag: the hovered look for a
+    ///   background tab (the caller passes [`TabLook::Hovered`]), the active
+    ///   look for the active tab.
     /// - **bell-active (inactive)**: a warm tint blended toward the palette
-    ///   warning color so an unacked bell reads as attention-worthy.
-    // The four bools each describe an independent, orthogonal tab state
-    // (active / hovered / being-dragged / bell). They are not a closed set of
-    // mutually-exclusive variants, so an enum would not model them.
-    #[allow(clippy::fn_params_excessive_bools)]
-    fn tab_frame(
-        ui: &egui::Ui,
-        is_active: bool,
-        is_hovered: bool,
-        is_being_dragged: bool,
-        has_bell: bool,
-    ) -> egui::Frame {
+    ///   warning color so an unacked bell reads as attention-worthy. The caller
+    ///   passes `TabBellDot::Hidden` for the dragged tab, so the tint gives way
+    ///   to the hovered look while it is dragged.
+    fn tab_frame(ui: &egui::Ui, look: TabLook, bell: TabBellDot) -> egui::Frame {
         let v = ui.visuals();
         let corner = v.menu_corner_radius;
         let stroke_width = v.widgets.inactive.bg_stroke.width.max(1.0);
@@ -1595,35 +1613,26 @@ impl super::FreminalGui {
         //   SurfaceHover    = widgets.hovered.bg_fill
         //   Border          = widgets.inactive.bg_stroke.color
         // Geometry is identical in all cases — only colors change.
-        let (fill, border) = if is_active {
-            (v.selection.bg_fill, v.selection.stroke.color)
-        } else if is_hovered {
-            (
+        let (fill, border) = match look {
+            TabLook::Active => (v.selection.bg_fill, v.selection.stroke.color),
+            TabLook::Hovered => (
                 v.widgets.hovered.bg_fill,
                 v.widgets.inactive.bg_stroke.color,
-            )
-        } else {
-            (
+            ),
+            TabLook::Idle => (
                 v.widgets.inactive.bg_fill,
                 v.widgets.inactive.bg_stroke.color,
-            )
+            ),
         };
         let warn = v.warn_fg_color;
 
         // Blend toward the warning color for an unacked bell on an inactive tab.
-        let fill = if has_bell && !is_active {
+        let fill = if bell == TabBellDot::Shown && look != TabLook::Active {
             egui::Color32::from_rgb(
                 u8::midpoint(fill.r(), warn.r()),
                 u8::midpoint(fill.g(), warn.g()),
                 u8::midpoint(fill.b(), warn.b()),
             )
-        } else {
-            fill
-        };
-
-        // Dragged tabs render as a translucent ghost so the pickup is visible.
-        let fill = if is_being_dragged {
-            egui::Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 96)
         } else {
             fill
         };
@@ -1797,8 +1806,9 @@ impl super::FreminalGui {
     ///
     /// A mouse drag on the label is reported as [`TabPickup::PickedUp`]; the
     /// caller (`show_tab_bar`) owns the drag and decides the drop. While the
-    /// tab is the one being dragged (`edit.dragged`), it is rendered with a
-    /// distinct fill so the user can see which tab they picked up.
+    /// tab is the one being dragged (`edit.dragged`), it is rendered fully
+    /// opaque, in the look it had under the pointer: hovered for a background
+    /// tab, active for the active one, with no bell tint.
     ///
     /// Returns what the user did plus the screen rect of the tab.
     fn show_single_tab(
@@ -1816,7 +1826,7 @@ impl super::FreminalGui {
         } = facts;
         let is_active = activity == TabActivity::Active;
         let is_renaming = edit.renaming == Some(tab.id);
-        let is_being_dragged = edit.dragged == Some(index);
+        let is_floating = edit.dragged == Some(index);
         let mut interaction = TabInteraction::idle();
         // Resolve the tab label under the configured title policy, combining
         // the user-assigned custom name with the shell-asserted OSC title.
@@ -1828,7 +1838,15 @@ impl super::FreminalGui {
             resolved.as_ref()
         };
 
-        let has_bell = TabBellDot::of(tab, activity) == TabBellDot::Shown;
+        let bell = TabBellDot::of(tab, activity);
+        let has_bell = bell == TabBellDot::Shown;
+        // The floating tab is not tinted by its bell: it takes the hovered
+        // look, which the bell tint would colour over.
+        let frame_bell = if is_floating {
+            TabBellDot::Hidden
+        } else {
+            bell
+        };
 
         // Two-phase frame: lay the content out first (so we know the tab's
         // hover state and final size), then style + paint the frame around it.
@@ -1838,7 +1856,7 @@ impl super::FreminalGui {
         // tab bar (bug: tab bar grew on hover) and the label stays vertically
         // centered. The frame is begun in its final geometry so the content
         // starts where the painted frame will put it.
-        let frame = Self::tab_frame(ui, is_active, false, is_being_dragged, has_bell);
+        let frame = Self::tab_frame(ui, TabLook::resting(activity), frame_bell);
         let content_width = (style.width - frame.total_margin().sum().x).max(0.0);
         let mut prepared = frame.begin(ui);
 
@@ -1940,7 +1958,13 @@ impl super::FreminalGui {
 
         // Now that the content is laid out and hover is known, apply the
         // state-dependent fill/stroke and paint the frame behind the content.
-        prepared.frame = Self::tab_frame(ui, is_active, tab_hovered, is_being_dragged, has_bell);
+        // The floating tab keeps the hovered look for the whole drag, whether
+        // or not the pointer is over it.
+        let look = match TabLook::resting(activity) {
+            TabLook::Idle if is_floating || tab_hovered => TabLook::Hovered,
+            resting => resting,
+        };
+        prepared.frame = Self::tab_frame(ui, look, frame_bell);
         prepared.paint(ui);
         let frame_response = prepared.allocate_space(ui);
 
@@ -2137,6 +2161,8 @@ mod tests {
         /// The rect of every tab's frame, in paint order. In the natural
         /// layout that is strip order; in a drag the dragged tab is last.
         tab_frames: Vec<egui::Rect>,
+        /// The fill and the border colour of each tab frame, in the same order.
+        tab_looks: Vec<(egui::Color32, egui::Color32)>,
         /// Right edge of everything the bar drew: the "+" button's edge.
         drawn_right: f32,
         /// Right edge of the room the bar was given.
@@ -2209,10 +2235,15 @@ mod tests {
         }
     }
 
-    /// Collect the rect of every rectangle in `shape` that has a stroke.
-    fn collect_stroked_rects(shape: &egui::epaint::Shape, out: &mut Vec<egui::Rect>) {
+    /// A painted rectangle that has a stroke: its rect, fill and stroke colour.
+    type StrokedRect = (egui::Rect, egui::Color32, egui::Color32);
+
+    /// Collect every rectangle in `shape` that has a stroke.
+    fn collect_stroked_rects(shape: &egui::epaint::Shape, out: &mut Vec<StrokedRect>) {
         match shape {
-            egui::epaint::Shape::Rect(rect) if rect.stroke.width > 0.0 => out.push(rect.rect),
+            egui::epaint::Shape::Rect(rect) if rect.stroke.width > 0.0 => {
+                out.push((rect.rect, rect.fill, rect.stroke.color));
+            }
             egui::epaint::Shape::Vec(shapes) => {
                 for inner in shapes {
                     collect_stroked_rects(inner, out);
@@ -2227,17 +2258,18 @@ mod tests {
     /// well inside another (the rename editor's well inside its tab). A tab
     /// drawn exactly over another is still a tab. Anything outside the band,
     /// such as an open menu, is not a tab.
-    fn tab_frames_of(rects: &[egui::Rect], band: egui::Rangef) -> Vec<egui::Rect> {
-        let mut frames: Vec<egui::Rect> = Vec::new();
-        for rect in rects {
+    fn tab_frames_of(rects: &[StrokedRect], band: egui::Rangef) -> Vec<StrokedRect> {
+        let mut frames: Vec<StrokedRect> = Vec::new();
+        for painted in rects {
+            let rect = painted.0;
             let tab_wide =
                 rect.width() >= TAB_MIN_WIDTH - EPS && rect.width() <= TAB_MAX_WIDTH + EPS;
             let in_bar = rect.top() >= band.min - EPS && rect.bottom() <= band.max + EPS;
             let inside_a_frame = frames
                 .iter()
-                .any(|frame| frame.shrink(2.0).contains_rect(*rect));
+                .any(|frame| frame.0.shrink(2.0).contains_rect(rect));
             if tab_wide && in_bar && !inside_a_frame {
-                frames.push(*rect);
+                frames.push(*painted);
             }
         }
         frames
@@ -2316,6 +2348,7 @@ mod tests {
                     cursor: egui::CursorIcon::Default,
                     repaint_at_once: false,
                     tab_frames: Vec::new(),
+                    tab_looks: Vec::new(),
                     drawn_right: ui.min_rect().right(),
                     panel_right: ui.max_rect().right(),
                     texts: Vec::new(),
@@ -2341,7 +2374,7 @@ mod tests {
         let mut shown_text_rects = Vec::new();
         let mut rects = Vec::new();
         let mut selected_fills = 0;
-        let mut stroked = Vec::new();
+        let mut stroked: Vec<StrokedRect> = Vec::new();
         for clipped in &output.shapes {
             collect_stroked_rects(&clipped.shape, &mut stroked);
             collect_texts(&clipped.shape, &mut texts);
@@ -2363,7 +2396,9 @@ mod tests {
         let mut frame = frame.expect("the frame ran");
         frame.cursor = cursor;
         frame.repaint_at_once = repaint_at_once;
-        frame.tab_frames = tab_frames_of(&stroked, band);
+        let tabs = tab_frames_of(&stroked, band);
+        frame.tab_frames = tabs.iter().map(|tab| tab.0).collect();
+        frame.tab_looks = tabs.iter().map(|tab| (tab.1, tab.2)).collect();
         LAST_TAB_FRAMES.with(|last| last.replace(frame.tab_frames.clone()));
         frame.texts = texts;
         frame.text_rects = text_rects;
@@ -4286,6 +4321,109 @@ mod tests {
         );
         assert!(matches!(release.action, TabBarAction::None));
         assert_eq!(release.drag, TabBarDragState::Idle, "the button is up");
+    }
+
+    /// The fill and border of each look a tab frame has, from the style the
+    /// bar is drawn in.
+    struct TabLooks {
+        active: (egui::Color32, egui::Color32),
+        hovered: (egui::Color32, egui::Color32),
+        idle: (egui::Color32, egui::Color32),
+    }
+
+    fn tab_looks_of(ctx: &egui::Context) -> TabLooks {
+        let style = ctx.global_style();
+        let v = &style.visuals;
+        TabLooks {
+            active: (v.selection.bg_fill, v.selection.stroke.color),
+            hovered: (
+                v.widgets.hovered.bg_fill,
+                v.widgets.inactive.bg_stroke.color,
+            ),
+            idle: (
+                v.widgets.inactive.bg_fill,
+                v.widgets.inactive.bg_stroke.color,
+            ),
+        }
+    }
+
+    /// Drag tab `from` of three (`active` being the active one) over several
+    /// frames, on the bar and well off it, and check every frame: the floating
+    /// tab (drawn last) has `want` as fill and border, fully opaque, and the
+    /// other two tabs keep their own looks.
+    fn assert_floating_tab_look(
+        active: usize,
+        from: usize,
+        bell: bool,
+        want: impl Fn(&TabLooks) -> (egui::Color32, egui::Color32),
+    ) {
+        let (gui, mut win) = numbered_window(3);
+        win.tabs.switch_to(active).expect("switch");
+        if bell {
+            win.tabs
+                .iter_mut()
+                .nth(from)
+                .expect("the tab")
+                .active_pane_mut()
+                .expect("a pane")
+                .bell_active = true;
+        }
+        let ctx = egui::Context::default();
+        let looks = tab_looks_of(&ctx);
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, from);
+
+        let others: Vec<usize> = (0..3).filter(|index| *index != from).collect();
+        for (step, to) in [
+            press + egui::vec2(10.0, 0.0),
+            press + egui::vec2(30.0, 0.0),
+            egui::pos2(press.x + 30.0, press.y + 300.0),
+            egui::pos2(press.x + 31.0, press.y + 300.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let frame = drag_to(&ctx, &gui, &mut win, 1400.0, to);
+            assert_eq!(frame.tab_looks.len(), 3, "frame {step}");
+            let floating = frame.tab_looks[2];
+            assert_eq!(
+                floating.0.a(),
+                255,
+                "frame {step}: the floating tab is opaque"
+            );
+            assert_eq!(
+                floating,
+                want(&looks),
+                "frame {step}: the floating tab's look"
+            );
+
+            // The others are drawn in strip order, ahead of it.
+            for (look, index) in frame.tab_looks[..2].iter().zip(&others) {
+                let expect = if *index == active {
+                    looks.active
+                } else {
+                    looks.idle
+                };
+                assert_eq!(*look, expect, "frame {step}: tab {index} keeps its look");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dragged_background_tab_is_opaque_and_keeps_the_hovered_look_for_the_whole_drag() {
+        assert_floating_tab_look(0, 1, false, |looks| looks.hovered);
+    }
+
+    #[test]
+    fn a_dragged_active_tab_is_opaque_and_keeps_the_active_look() {
+        assert_floating_tab_look(1, 1, false, |looks| looks.active);
+    }
+
+    /// A background tab with a bell is tinted toward the warning colour, but
+    /// while it is dragged it takes the plain hovered look.
+    #[test]
+    fn a_dragged_belled_tab_takes_the_hovered_look_without_the_bell_tint() {
+        assert_floating_tab_look(0, 1, true, |looks| looks.hovered);
     }
 
     #[test]
