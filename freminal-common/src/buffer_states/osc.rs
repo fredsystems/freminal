@@ -92,7 +92,11 @@ pub struct ITerm2InlineImageData {
 
 #[derive(Eq, PartialEq, Debug)]
 pub enum OscTarget {
+    /// OSC 0: the icon name and the window title.
+    IconNameAndTitle,
+    /// OSC 2: the window title.
     TitleBar,
+    /// OSC 1: the icon name.
     IconName,
     // https://iterm2.com/documentation-escape-codes.html
     Ftcs,
@@ -174,7 +178,8 @@ pub enum OscTarget {
 impl From<&AnsiOscToken> for OscTarget {
     fn from(value: &AnsiOscToken) -> Self {
         match value {
-            AnsiOscToken::OscValue(0 | 2) => Self::TitleBar,
+            AnsiOscToken::OscValue(0) => Self::IconNameAndTitle,
+            AnsiOscToken::OscValue(2) => Self::TitleBar,
             AnsiOscToken::OscValue(1) => Self::IconName,
             AnsiOscToken::OscValue(4) => Self::PaletteColor,
             AnsiOscToken::OscValue(7) => Self::RemoteHost,
@@ -260,9 +265,12 @@ pub enum AnsiOscType {
     #[default]
     NoOp,
     Ftcs(FtcsMarker),
-    // NOTE: OSC 0 and 2 are conflated as title-bar-only. If tabs are added,
-    // OSC 0 should also set the icon name and OSC 2 should set only the title.
+    /// OSC 2: set the window title.
     SetTitleBar(String),
+    /// OSC 1: set the icon name.
+    SetIconName(String),
+    /// OSC 0: set the icon name and the window title.
+    SetIconNameAndTitle(String),
     Url(UrlResponse),
     RemoteHost(String),
     /// OSC 1337 File= inline image (iTerm2 protocol).
@@ -354,6 +362,8 @@ impl std::fmt::Display for AnsiOscType {
             Self::NoOp => write!(f, "NoOp"),
             Self::Url(url) => write!(f, "Url({url})"),
             Self::SetTitleBar(value) => write!(f, "SetTitleBar({value:?})"),
+            Self::SetIconName(value) => write!(f, "SetIconName({value:?})"),
+            Self::SetIconNameAndTitle(value) => write!(f, "SetIconNameAndTitle({value:?})"),
             Self::Ftcs(marker) => write!(f, "Ftcs ({marker})"),
             Self::RemoteHost(value) => write!(f, "RemoteHost ({value:?})"),
             Self::ITerm2FileInline(data) => {
@@ -852,7 +862,7 @@ mod tests {
     fn osc_target_from_token_title_bar() {
         assert_eq!(
             OscTarget::from(&AnsiOscToken::OscValue(0)),
-            OscTarget::TitleBar
+            OscTarget::IconNameAndTitle
         );
         assert_eq!(
             OscTarget::from(&AnsiOscToken::OscValue(2)),

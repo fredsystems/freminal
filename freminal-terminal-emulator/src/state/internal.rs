@@ -976,6 +976,7 @@ impl TerminalState {
 mod tests {
     use super::*;
     use freminal_common::buffer_states::modes::decscnm::Decscnm;
+    use freminal_common::buffer_states::window_manipulation::TitleStackTarget;
 
     // ── Starting size ──────────────────────────────────────────────
 
@@ -1831,6 +1832,58 @@ mod tests {
             })
             .collect();
         assert_eq!(replies, vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
+    }
+
+    /// xterm ctlseqs: OSC 1 changes the icon name only, so it must not reach
+    /// the GUI as a window-title change.
+    #[test]
+    fn osc_1_does_not_set_the_window_title() {
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(b"\x1b]1;icon\x07");
+        assert!(
+            !state
+                .window_commands
+                .iter()
+                .any(|c| matches!(c, WindowManipulation::SetTitleBarText(_))),
+            "got {:?}",
+            state.window_commands
+        );
+    }
+
+    /// xterm ctlseqs: OSC 0 sets the icon name and the window title, OSC 1 the
+    /// icon name only, OSC 2 the window title only.
+    #[test]
+    fn osc_0_1_2_set_the_labels_xterm_names() {
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(b"\x1b]0;both\x07\x1b]1;icon\x07\x1b]2;title\x07");
+        assert_eq!(
+            state.window_commands,
+            vec![
+                WindowManipulation::SetIconName("both".to_owned()),
+                WindowManipulation::SetTitleBarText("both".to_owned()),
+                WindowManipulation::SetIconName("icon".to_owned()),
+                WindowManipulation::SetTitleBarText("title".to_owned()),
+            ]
+        );
+    }
+
+    /// `CSI 22 ; Ps t` / `CSI 23 ; Ps t` keep Ps: which labels to save or
+    /// restore.
+    #[test]
+    fn title_stack_sequences_carry_their_target() {
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(b"\x1b[22;1t\x1b[22;2t\x1b[22t\x1b[23;1t\x1b[23;2t\x1b[23;0t");
+        assert_eq!(
+            state.window_commands,
+            vec![
+                WindowManipulation::SaveWindowTitleToStack(TitleStackTarget::IconName),
+                WindowManipulation::SaveWindowTitleToStack(TitleStackTarget::WindowTitle),
+                WindowManipulation::SaveWindowTitleToStack(TitleStackTarget::Both),
+                WindowManipulation::RestoreWindowTitleFromStack(TitleStackTarget::IconName),
+                WindowManipulation::RestoreWindowTitleFromStack(TitleStackTarget::WindowTitle),
+                WindowManipulation::RestoreWindowTitleFromStack(TitleStackTarget::Both),
+            ]
+        );
     }
 
     #[test]

@@ -32,7 +32,7 @@ use freminal_common::buffer_states::modes::irm::Irm;
 use freminal_common::buffer_states::terminal_output::{
     DeviceStatusForm, TabClearMode, TerminalOutput,
 };
-use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+use freminal_common::buffer_states::window_manipulation::{ResizeExtent, WindowManipulation};
 use freminal_common::buffer_states::xtsmgraphics::{
     GraphicsAttributeAction, GraphicsAttributeItem,
 };
@@ -179,7 +179,10 @@ fn cursor_and_edit_routes() -> Vec<Route> {
 /// Plain keys for SGR, modes, reports, margins and window operations (10
 /// keys).
 fn mode_and_report_routes() -> Vec<Route> {
-    let wm = WindowManipulation::ResizeWindowToLinesAndColumns(24, 80);
+    let wm = WindowManipulation::ResizeWindowToLinesAndColumns {
+        rows: ResizeExtent::from_param(Some(24)),
+        columns: ResizeExtent::from_param(Some(80)),
+    };
     vec![
         route(
             None,

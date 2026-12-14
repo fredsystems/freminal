@@ -110,10 +110,21 @@ impl TerminalHandler {
                 self.buffer.set_format(self.current_format.clone());
             }
 
-            // Window title
+            // Window labels (xterm ctlseqs): OSC 2 sets the window title,
+            // OSC 1 the icon name, OSC 0 both.
             AnsiOscType::SetTitleBar(title) => {
                 self.window_commands
                     .push(WindowManipulation::SetTitleBarText(title.clone()));
+            }
+            AnsiOscType::SetIconName(name) => {
+                self.window_commands
+                    .push(WindowManipulation::SetIconName(name.clone()));
+            }
+            AnsiOscType::SetIconNameAndTitle(text) => {
+                self.window_commands
+                    .push(WindowManipulation::SetIconName(text.clone()));
+                self.window_commands
+                    .push(WindowManipulation::SetTitleBarText(text.clone()));
             }
 
             // Colour control: OSC 4 / 104 (palette) and OSC 10-19 / 110-119

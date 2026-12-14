@@ -43,7 +43,7 @@ use super::pane_visibility::PaneVisibilityHandle;
 use super::pty::{CommandFinishedEvent, WindowCommandBudget};
 use super::terminal::PaneRenderCache;
 use super::terminal::RenderState;
-use super::title_stack::TitleStack;
+use super::title_stack::{DEFAULT_WINDOW_LABEL, TitleStack};
 use super::view_state::{PaneSizeChange, ViewState};
 
 /// Maximum number of completed command blocks retained per pane.
@@ -195,6 +195,11 @@ pub struct Pane {
     /// own stack so that background shells pushing/popping titles do not
     /// interfere with the active pane.
     pub title_stack: TitleStack,
+
+    /// Icon name, set by OSC 0/1 escape sequences and restored by the title
+    /// stack.  Not displayed anywhere; it answers `CSI 20 t`.  Starts as the
+    /// window's initial title, as xterm's icon name starts as its title.
+    pub icon_name: String,
 
     /// Per-pane GUI view state (scroll offset, selection, blink, mouse).
     pub view_state: ViewState,
@@ -385,6 +390,7 @@ impl Pane {
             title,
             bell_active: false,
             title_stack: TitleStack::new(),
+            icon_name: DEFAULT_WINDOW_LABEL.to_owned(),
             view_state,
             echo_off: channels.echo_off,
             window_cmd_budget: channels.window_cmd_budget,
@@ -2003,6 +2009,7 @@ mod tests {
         assert_eq!(pane.title, "my pane");
         assert!(!pane.bell_active);
         assert!(pane.title_stack.is_empty());
+        assert_eq!(pane.icon_name, "Freminal");
         assert_eq!(pane.view_state.scroll_offset, 0);
         assert!(!pane.echo_off.load(std::sync::atomic::Ordering::Relaxed));
     }

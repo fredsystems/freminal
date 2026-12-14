@@ -201,7 +201,7 @@ fn check_and_drain(emulator: &mut TerminalEmulator) {
     }
     for command in &emulator.internal.window_commands {
         match command {
-            WindowManipulation::SetTitleBarText(title) => {
+            WindowManipulation::SetTitleBarText(title) | WindowManipulation::SetIconName(title) => {
                 assert!(
                     title.len() <= MAX_TITLE_BYTES,
                     "title of {} bytes",

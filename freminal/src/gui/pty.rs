@@ -976,7 +976,7 @@ pub(crate) const MAX_OUTSTANDING_VIEWPORT_BYTES: usize = 16 * 1024 * 1024;
 ///
 /// Counts the variable-length strings of the variants an application controls
 /// the size of: OSC 52 clipboard writes (selection and content), OSC 9 / 777
-/// notifications (title and body) and title-bar text.  Every other variant is
+/// notifications (title and body), title-bar text and icon names.  Every other variant is
 /// fixed-size and counts as 0.
 pub(crate) fn payload_bytes(manipulation: &WindowManipulation) -> usize {
     match manipulation {
@@ -987,7 +987,9 @@ pub(crate) fn payload_bytes(manipulation: &WindowManipulation) -> usize {
             .as_ref()
             .map_or(0, String::len)
             .saturating_add(body.len()),
-        WindowManipulation::SetTitleBarText(text) => text.len(),
+        WindowManipulation::SetTitleBarText(text) | WindowManipulation::SetIconName(text) => {
+            text.len()
+        }
         // OSC 99 carries an icon (up to the OSC cap) plus title and body.
         WindowManipulation::Notification99(data) => data
             .title

@@ -9017,6 +9017,9 @@ mod frameless_pass_tests {
         feed.send(WindowCommand::Viewport(
             WindowManipulation::SetTitleBarText("changed while hidden".to_owned()),
         ));
+        feed.send(WindowCommand::Viewport(WindowManipulation::SetIconName(
+            "icon changed while hidden".to_owned(),
+        )));
         pass(&mut gui, None, &RecordingSink::default());
 
         feed.send(WindowCommand::Report(WindowManipulation::ReportTitle));
@@ -9027,9 +9030,9 @@ mod frameless_pass_tests {
             replies(&input_rx),
             vec![
                 GuiReply::WindowTitle("changed while hidden".to_owned()),
-                GuiReply::IconLabel("changed while hidden".to_owned()),
+                GuiReply::IconLabel("icon changed while hidden".to_owned()),
             ],
-            "what the next frame would read back from egui, not the pre-hide title"
+            "what the next frame would read back, not the pre-hide labels"
         );
     }
 

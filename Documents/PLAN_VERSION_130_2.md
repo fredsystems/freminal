@@ -1587,6 +1587,13 @@ answer like DA1 (xterm: "Obsolete form of `CSI c`"). VT52 is unchanged. The `c1-
   never stored, so OSC 1 (icon name only, in xterm) replaces the window title.
 - **Fix:** decide with the maintainer: store the icon name separately, or ignore OSC 1;
   OSC 0 sets both.
+- **Done (2026-12-14, branch `fix/183-c2-osc1-icon-name`).** Maintainer chose to store the
+  icon name on the GUI side next to the title (per-pane `icon_name`, no snapshot field, no new
+  reply path or policy). OSC 1 sets the icon name only, OSC 2 the title only, OSC 0 both;
+  `CSI 20 t` answers the icon name; `CSI 22/23 ; Ps t` carry `TitleStackTarget` and the stack
+  entry holds both labels, popping per xterm's `xtermPopTitle` (missing label from the nearest
+  older entry). RIS changes neither label, as xterm's `ReallyReset` does not. Surfaced 183.C8
+  and 183.C9.
 
 #### 183.C3 — `?1005` encodes mouse reports as SGR
 
@@ -1613,6 +1620,29 @@ answer like DA1 (xterm: "Obsolete form of `CSI c`"). VT52 is unchanged. The `c1-
   pushes the effective `ColorScheme` over the input channel (`InputEvent::ColorSchemeUpdate`,
   seeded at spawn); the PTY thread answers `?996` from it and reports an actual change once.
 
+#### 183.C5 — X11 mouse coordinates past column or row 222 are mis-encoded
+
+- **Surfaced:** 183.C3 (`fix/183-c3-utf8-mouse`). **Impact:** in the default mouse encoding,
+  positions whose encoded value exceeds 255 are saturated or wrapped (columns 224 and 225
+  become bytes 0 and 1) instead of xterm's clamp with a 0x00 past-end byte, so clicks on wide
+  terminals are misreported.
+- **Fix:** follow xterm's rule (`button.c`), shared with the `?1005` path.
+- **Resolved (2026-12-14)** on `fix/183-c3-utf8-mouse`: the default encoding clamps positions
+  to 223 (`MOUSE_LIMIT`, 0xFF - 32) and writes the limit as 0x00, so 222 is the last
+  representable position (0xFF). The default encoding and `?1005` share one clamp and
+  past-end rule (`CsiMCoding` in `freminal/src/gui/mouse.rs`) that differs only in its limit
+  and its byte coding.
+
+#### 183.C6 — Drags past the coordinate limit repeat identical mouse reports
+
+- **Surfaced:** 183.C5. **Impact:** with the default or `?1005` encoding, moving between
+  positions beyond the limit sends one identical report per cell, because the change check
+  uses the unclamped position; xterm compares after clamping.
+- **Fix:** compare the position as encoded for the active encoding.
+- **Resolved (2026-12-14)** on `fix/183-c3-utf8-mouse`: `motion_position_changed` compares the
+  cell position clamped to the encoding's limit for the default encoding and `?1005`, as
+  xterm's `EditorButton` does, and unclamped for SGR; SGR-pixels still compares pixels.
+
 #### 183.C7 — Layout panes start with the light palette in `auto` mode
 
 - **Surfaced:** 183.C4. **Impact:** `spawn_pane_from_leaf` (`freminal/src/gui/tab_spawning.rs`)
@@ -1636,6 +1666,78 @@ answer like DA1 (xterm: "Obsolete form of `CSI c`"). VT52 is unchanged. The `c1-
   pane's first published snapshot already has the right palette; `send_effective_theme` stays
   as the correction for a running window.
 
+#### 183.C8 — `CSI 24 t` clears the title; an empty `CSI t` parameter is rejected
+
+- **Surfaced:** 183.C2. **Impact:** `WindowManipulation::try_from` maps `(24, 0..=2, _)` to
+  `SetTitleBarText("")`, so `CSI 24 t` (xterm: resize to 24 lines, DECSLPP, under
+  `allowWindowOps`) blanks the window title. And `decslpp.rs` defaults an empty parameter to
+  `usize::MAX`, so `CSI 22 ; t` is rejected where xterm (`zero_if_default`) reads it as 0.
+- **Scope:** `freminal-common/src/buffer_states/window_manipulation.rs`,
+  `freminal-terminal-emulator/src/ansi_components/csi_commands/decslpp.rs`.
+- **Fix:** make `CSI Ps t` with Ps ≥ 24 a lines resize (or an accepted no-op, maintainer's
+  call) behind the window-ops policy, never a title change; default empty parameters as xterm
+  does. **Verification:** parser tests for `CSI 24 t` and `CSI 22 ; t`; data entry
+  `csi-window-manipulation.toml` updated.
+- **Scheduling:** its own small PR, like 183.C1–183.C4.
+- **Resolved (2026-12-14):** Ps ≥ 24 parses to `ResizeWindowToLines`, which the PTY thread
+  turns into `ResizeWindowToLinesAndColumns(lines, current columns)`: the same GUI resize path,
+  split-pane suppression and `allow_window_ops` gate as `CSI 8 t`. Omitted parameters read as
+  0, except an explicitly empty size of `CSI 4 t` / `CSI 8 t`, which keeps its `usize::MAX`
+  default (xterm keeps the current size there; reported to the orchestrator).
+
+#### 183.C9 — Restoring the title from an empty title stack resets it
+
+- **Surfaced:** 183.C2. **Impact:** `CSI 23 ; 0 t` or `CSI 23 ; 2 t` on an empty stack clears
+  the tab title (and, for the active pane, sets the window title to "Freminal"); xterm's
+  `xtermPopTitle` returns false and changes nothing. Kept as-is in 183.C2 to stay in scope.
+- **Scope:** `freminal/src/gui/rendering.rs` (`handle_window_manipulation`, the `None` arms of
+  the restore match).
+- **Fix:** leave both labels unchanged on an empty-stack pop. **Verification:** update
+  `background_pane_title_stack_is_bounded_and_restores_newest_first` and add an active-pane
+  case. **Scheduling:** its own small PR, like 183.C1–183.C4.
+- **Resolved (2026-12-14):** both restore arms ignore an empty-stack pop; the tab title, icon
+  name and window title are unchanged and no shell-set title is reported, for every `Ps` and
+  for active and background panes.
+
+#### 183.C10 — Omitted sizes in `CSI 4 t` / `CSI 8 t` do not keep the current size
+
+- **Surfaced:** 183.C8. **Impact:** an explicitly empty size reads as the maximum (clamped to
+  the monitor) and a missing trailing one as 0, where xterm keeps the current size.
+- **Fix:** model "keep current" explicitly and resolve it in the GUI, under the window-ops
+  policy.
+- **Resolved (2026-12-14):** sizes are `ResizeExtent::{KeepCurrent, Display, Exact}` on named
+  `ResizeWindow { height, width }` / `ResizeWindowToLinesAndColumns { rows, columns }` fields,
+  parsed by `WindowManipulation::from_params` (omitted keeps, 0 is the display, per xterm
+  `optional_param` / `RequestResize`) and resolved in the GUI against the current inner size
+  and the monitor. DECSLPP now parses straight to `rows: Exact, columns: KeepCurrent` (the
+  PTY-side translation and `ResizeWindowToLines` are gone). The named fields also fixed
+  `CSI 4 ; height ; width t`, whose height had been applied as the width. PR review follow-up:
+  queued resizes resolve an omitted axis from the latest `InnerSize` already queued in the
+  drain, so a width-only then a height-only resize no longer undo each other.
+
+#### 183.C11 — `CSI 4 t` sizes are applied as logical points
+
+- **Surfaced:** 183.C10. **Impact:** on a scaled display the window is sized by the scale
+  factor too large or small, inconsistent with the physical-pixel `CSI 14 ; 2 t` report.
+- **Fix:** treat the sizes as physical pixels and convert with the window's scale factor.
+- **Resolved (2026-12-14):** exact `CSI 4 t` sizes are divided by the window's scale factor
+  (`physical_to_points`, treating an unusable factor as 1) before the logical `InnerSize`
+  request; kept and display sizes were already in points. At scale 2, `CSI 4 ; 400 ; 600 t`
+  requests 300x200 points, and a `CSI 14 ; 2 t` report fed back requests the current size.
+
+#### 183.C12 — A resize after a maximise in the same frame keeps the pre-maximise size
+
+- **Surfaced:** PR #636 review follow-up (183.C10). **Impact:** when one frame's
+  window-manipulation drain holds a maximise or fullscreen request followed by a resize that
+  omits an axis, the omitted axis resolves from the last queued resize, not from the maximised
+  size, which xterm would use.
+- **Why deferred:** freminal learns the maximised size only after the window manager applies
+  it, a frame later; matching xterm means deferring the later resize until then, a design change
+  for an unlikely sequence (both operations are behind `allow_window_ops`, off by default).
+- **Fix when taken up:** hold a resize with an omitted axis that follows a maximise or
+  fullscreen in the same drain until the next frame's measured size, then resolve it.
+- **Scheduling:** not scheduled; low priority.
+
 #### 183.C13 — The OS dark-mode preference is a bool across the GUI and config
 
 - **Surfaced:** PR #635 review (183.C7). **Impact:** `ThemeConfig::active_slug(os_is_dark: bool)`
@@ -1647,29 +1749,6 @@ answer like DA1 (xterm: "Obsolete form of `CSI c`"). VT52 is unchanged. The `c1-
   `app_impl.rs`, and change every stored or passed value and `active_slug` to take it (about
   110 lines in 10 GUI files plus `freminal-common/src/config.rs` and its tests).
 - **Scheduling:** not scheduled; a self-contained refactor.
-
-#### 183.C5 — X11 mouse coordinates past column or row 222 are mis-encoded
-
-- **Surfaced:** 183.C3 (`fix/183-c3-utf8-mouse`). **Impact:** in the default mouse encoding,
-  positions whose encoded value exceeds 255 are saturated or wrapped (columns 224 and 225
-  become bytes 0 and 1) instead of xterm's clamp with a 0x00 past-end byte, so clicks on wide
-  terminals are misreported.
-- **Fix:** follow xterm's rule (`button.c`), shared with the `?1005` path.
-- **Resolved (2026-12-14)** on `fix/183-c3-utf8-mouse`: the default encoding clamps positions
-  to 223 (`MOUSE_LIMIT`, 0xFF - 32) and writes the limit as 0x00, so 222 is the last
-  representable position (0xFF). The default encoding and `?1005` share one clamp and
-  past-end rule (`CsiMCoding` in `freminal/src/gui/mouse.rs`) that differs only in its limit
-  and its byte coding.
-
-#### 183.C6 — Drags past the coordinate limit repeat identical mouse reports
-
-- **Surfaced:** 183.C5. **Impact:** with the default or `?1005` encoding, moving between
-  positions beyond the limit sends one identical report per cell, because the change check
-  uses the unclamped position; xterm compares after clamping.
-- **Fix:** compare the position as encoded for the active encoding.
-- **Resolved (2026-12-14)** on `fix/183-c3-utf8-mouse`: `motion_position_changed` compares the
-  cell position clamped to the encoding's limit for the default encoding and `?1005`, as
-  xterm's `EditorButton` does, and unclamped for SGR; SGR-pixels still compares pixels.
 
 ---
 
