@@ -1,6 +1,32 @@
 # Escape Sequence Gaps
 
-Last updated: 2026-12-13 — Task 170 (stale input-reporting modes). Behaviour change only: a
+Last updated: 2026-12-13 — Task 175 (reverse-wraparound parity with xterm). BS, CUB and VT52 `ESC D` share one
+routine and `?45` / `?1045` follow xterm's `CursorBack`. No gap changed: there was no gap row for the old differences.
+
+Also 2026-12-13 — Task 175.C2 (VT52 mode and the modes it has no notion of). Entering VT52 mode now saves and clears
+DECAWM, `?45`, `?1045`, DECLRMM and DECOM and `ESC <` restores them, as xterm does. No gap changed: there was no gap row for it.
+
+Also 2026-12-13 — Task 175.C6 (the other flags xterm clears on VT52 entry). Entering VT52 mode also saves and clears IRM, LNM
+and the SGR rendition and `ESC <` restores them, as xterm does. Reverse video (DECSCNM) is left as it is: xterm clears its bit but does not
+redraw, so the screen stays reversed. No gap changed: there was no gap row for it.
+
+Also 2026-12-13 — Task 175.C7 (DECRC under origin mode). DECRC caps the restored row and column at the scroll region and right margin, as xterm
+does. No gap changed: there was no gap row for it.
+
+Also 2026-12-13 — Task 175.C3 (origin mode against the left/right margins). With DECOM and DECLRMM on, cursor addressing and the
+cursor position report are relative to the left/right margins, as xterm does. No gap changed: there was no gap row for it.
+
+Also 2026-12-13 — Task 175.C4 (DECXCPR reply form). `CSI ? 6 n` now replies `CSI ? row ; col ; 1 R`, as xterm does. No gap changed: there was
+no gap row for it.
+
+Also 2026-12-13 — Task 175.C5 (the other private DSR replies). `CSI ? 5 n` now replies `CSI ? 0 n` and the DECDSR queries xterm answers (printer,
+keyboard, locator, DECMSR, DECCKSR, data integrity, multiple sessions) are answered, and UDK status `CSI ? 25 n` replies `CSI ? 21 n`
+(locked, because freminal does not implement DECUDK; xterm replies unlocked). No gap changed: there was no gap row for them.
+
+Also 2026-12-13 — Task 175.C9 (plain DSR parameters). `CSI n` with no Ps now gets no reply, as xterm, and a plain DSR reads only its first two parameters,
+each capped at 65535. No gap changed: there was no gap row for it.
+
+Also 2026-12-13 — Task 170 (stale input-reporting modes). Behaviour change only: a
 trusted OSC 133 `D` that closes an open command block resets the input-reporting modes (mouse,
 focus reporting, both kitty keyboard stacks, modifyOtherKeys, `?2048`, `?7727`) unless
 `[shell_integration] reset_input_modes_on_command_end` is off. No gap changed.

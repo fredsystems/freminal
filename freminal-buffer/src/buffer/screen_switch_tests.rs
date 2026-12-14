@@ -16,8 +16,14 @@ use std::sync::Arc;
 
 use freminal_common::{
     buffer_states::{
-        buffer_type::BufferType, cursor::StateColors, fonts::FontWeight, format_tag::FormatTag,
-        modes::decom::Decom, row_number::RowNumber, tchar::TChar, url::Url,
+        buffer_type::BufferType,
+        cursor::StateColors,
+        fonts::FontWeight,
+        format_tag::FormatTag,
+        modes::{declrmm::Declrmm, decom::Decom},
+        row_number::RowNumber,
+        tchar::TChar,
+        url::Url,
     },
     colors::TerminalColor,
 };
@@ -569,6 +575,165 @@ fn decrc_restores_the_saved_decom_state_without_homing() {
 
     assert_eq!(buf.is_decom_enabled(), Decom::OriginMode);
     assert_eq!(buf.cursor_screen_pos(), saved, "DECRC did not home");
+}
+
+// ── DECRC under origin mode clamps into the margins ──────────────────────
+
+#[test]
+fn decrc_under_decom_clamps_a_row_below_the_shrunken_region_to_its_bottom() {
+    let mut buf = Buffer::new(10, 6);
+    buf.set_scroll_region(1, 5);
+    buf.set_decom(Decom::OriginMode);
+    buf.set_cursor_pos(Some(0), Some(4));
+    assert_eq!(buf.cursor_screen_pos().y, 4, "precondition");
+    buf.save_cursor();
+
+    buf.set_scroll_region(1, 3);
+    buf.restore_cursor();
+
+    assert_eq!(buf.is_decom_enabled(), Decom::OriginMode);
+    assert_eq!(buf.cursor_screen_pos().y, 2, "the new bottom margin row");
+}
+
+#[test]
+fn decrc_without_decom_does_not_clamp_the_row_to_the_region() {
+    let mut buf = Buffer::new(10, 6);
+    buf.set_cursor_pos(Some(0), Some(5));
+    buf.save_cursor();
+
+    buf.set_scroll_region(1, 3);
+    buf.restore_cursor();
+
+    assert_eq!(buf.is_decom_enabled(), Decom::NormalCursor);
+    assert_eq!(buf.cursor_screen_pos().y, 5);
+}
+
+#[test]
+fn decrc_under_decom_leaves_a_row_above_the_region_where_it_was() {
+    // xterm clamps a restored row only to the bottom margin: it subtracts the
+    // top margin and `CursorSet` adds it back before the floor at row 0.
+    let mut buf = Buffer::new(10, 6);
+    buf.set_scroll_region(2, 5);
+    buf.set_decom(Decom::OriginMode);
+    buf.set_cursor_pos(Some(0), Some(0));
+    assert_eq!(buf.cursor_screen_pos().y, 1, "precondition");
+    buf.save_cursor();
+
+    buf.set_scroll_region(4, 6);
+    buf.restore_cursor();
+
+    assert_eq!(buf.cursor_screen_pos().y, 1);
+}
+
+#[test]
+fn decrc_under_decom_clamps_a_column_right_of_the_shrunken_margin() {
+    let mut buf = Buffer::new(10, 6);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(3, 8);
+    buf.set_decom(Decom::OriginMode);
+    buf.set_cursor_pos(Some(5), Some(0));
+    assert_eq!(buf.cursor_screen_pos().x, 7, "precondition");
+    buf.save_cursor();
+
+    buf.set_left_right_margins(3, 6);
+    buf.restore_cursor();
+
+    assert_eq!(buf.is_decom_enabled(), Decom::OriginMode);
+    assert_eq!(buf.cursor_screen_pos().x, 5, "the new right margin column");
+}
+
+#[test]
+fn decrc_under_decom_leaves_a_column_left_of_the_margin_where_it_was() {
+    // The column is clamped only to the right margin, as the row is only to
+    // the bottom one.
+    let mut buf = Buffer::new(10, 6);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(3, 8);
+    buf.set_decom(Decom::OriginMode);
+    buf.set_cursor_pos(Some(0), Some(0));
+    assert_eq!(buf.cursor_screen_pos().x, 2, "precondition");
+    buf.save_cursor();
+
+    buf.set_left_right_margins(5, 8);
+    buf.restore_cursor();
+
+    assert_eq!(buf.cursor_screen_pos().x, 2);
+}
+
+#[test]
+fn decrc_under_decom_without_declrmm_does_not_clamp_the_column() {
+    let mut buf = Buffer::new(10, 6);
+    buf.set_scroll_region(2, 5);
+    buf.set_decom(Decom::OriginMode);
+    buf.set_cursor_pos(Some(9), Some(0));
+    buf.save_cursor();
+
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.restore_cursor();
+
+    assert_eq!(buf.cursor_screen_pos().x, 9);
+}
+
+#[test]
+fn decrc_under_decom_inside_the_margins_restores_exactly() {
+    let mut buf = Buffer::new(10, 6);
+    buf.set_scroll_region(2, 5);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(3, 8);
+    buf.set_decom(Decom::OriginMode);
+    buf.set_cursor_pos(Some(2), Some(1));
+    let saved = buf.cursor_screen_pos();
+    assert_eq!((saved.x, saved.y), (4, 2), "precondition");
+    buf.save_cursor();
+
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.restore_cursor();
+
+    assert_eq!(buf.cursor_screen_pos(), saved);
+}
+
+/// A pending wrap at the screen edge, right of the left/right margins: the
+/// margins are off while the last column is written (VT52 mode drops them),
+/// then back on, as after a VT52 round trip. `origin` sets DECOM before the
+/// write so the save carries it.
+fn pending_wrap_at_the_screen_edge_right_of_the_margins(origin: Decom) -> Buffer {
+    let mut buf = Buffer::new(10, 6);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(3, 6);
+    buf.set_declrmm(Declrmm::Disabled);
+    buf.set_decom(origin);
+    buf.insert_text(&text("abcdefghij"));
+    assert_eq!(buf.cursor.pos.x, 10, "precondition: pending wrap");
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.restore_left_right_margins(2, 5);
+    buf
+}
+
+#[test]
+fn decrc_restores_a_pending_wrap_saved_at_the_screen_edge_right_of_the_margins() {
+    let mut buf = pending_wrap_at_the_screen_edge_right_of_the_margins(Decom::NormalCursor);
+    buf.save_cursor();
+
+    buf.set_cursor_pos(Some(0), Some(3));
+    buf.restore_cursor();
+
+    assert_eq!(buf.cursor.pos.x, 10, "still a pending wrap");
+}
+
+#[test]
+fn decrc_clamping_a_pending_wrap_to_the_right_margin_keeps_it_pending() {
+    // xterm sets the wrap flag after `CursorSet`, so it survives the clamp.
+    let mut buf = pending_wrap_at_the_screen_edge_right_of_the_margins(Decom::OriginMode);
+    buf.save_cursor();
+
+    buf.set_cursor_pos(Some(0), Some(3));
+    buf.restore_cursor();
+
+    assert_eq!(buf.is_decom_enabled(), Decom::OriginMode);
+    assert_eq!(
+        buf.cursor.pos.x, 6,
+        "pending past the right margin (column 5)"
+    );
 }
 
 // ── Idempotence ──────────────────────────────────────────────────────────

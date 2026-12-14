@@ -1032,6 +1032,23 @@ neither it clamps at the left margin.
   Update the tests that pinned the old mode-45 behaviour (`reverse_wrap_tests.rs:378`,
   `decrpm_integration.rs:167`) with the reason.
 
+**Done (2026-12-13).** `Buffer::cursor_back` (`lines.rs`) replaces `reverse_wrap_up` and
+`backspace_extended_reverse_wrap`; BS calls it with 1. The column is closed-form and the 1045
+cycle through the scroll region is reduced modulo its height, so the row walk is bounded by the
+screen height (a count of `usize::MAX` is instant). `save_cursor` and `cursor_back` share a new
+`is_pending_wrap_at` predicate (`cursor.rs`). Soft wrap is the continuation row's
+`RowJoin::ContinueLogicalLine`.
+
+- **Deviation:** on a failed mode-45 wrap below a DECSTBM region, xterm skips restoring the
+  row and leaves the cursor one row up; freminal keeps it on the last row reached, as the
+  recon above states the rule.
+- **Tests:** 38 new tests in `reverse_wrap_tests.rs`, 15 of which failed on the old behaviour;
+  the old mode-45 test and the two `decrpm_integration.rs` tests now write a soft-wrapped row
+  (xterm's mode 45 wraps only into one).
+- **Found:** 175.C1.
+- **Verification:** `cargo xtask test` 13787/13787 (vttest goldens unchanged); clippy, fmt,
+  machete and fuzz-replay clean. BS is not on a benchmarked path.
+
 #### 175.2 — CUB (and VT52 `ESC D`) through `cursor_back`
 
 - **Scope:** the CUB parser output (`csi_commands/cub.rs`) and VT52 `ESC D` (`ansi.rs`),
@@ -1045,14 +1062,322 @@ neither it clamps at the left margin.
   changes is a stop, not an update.
 - **Gate:** `bench_move_cursor_relative` and the parser rows touched, 5%, quiet slot.
 
+**Done (2026-12-13).** CUB emits a new `TerminalOutput::CursorBackward(usize)` (the accepted
+parameters are unchanged; a negative count, unreachable in practice, now counts as 1), and the
+handler's `handle_cursor_backward` runs it through `Buffer::cursor_back` with its `?45` and
+`?1045` state. VT52 `ESC D` emits `CursorBackward(1)` (xterm maps it to `CASE_CUB`, which is
+`CursorBack(1)`), with the handler's modes, as ruled (option C); xterm also clears those modes
+on VT52 entry, which is 175.C2.
+
+- **Tests:** 16 end-to-end tests in `tests/cub_reverse_wrap.rs` (4 for VT52), 9 of which failed
+  on the old code; parser and dispatch tests updated for the new variant. vttest goldens
+  (`vttest_vt52` included) unchanged.
+- **Benchmark:** a new group `bench_parse_cursor_back` (`buffer_benches.rs`), added to the
+  `freminal-bench-table` skill.
+- **Gate (passed, maranello 9950X, two interleaved passes, base `3c53a47c` plus the new bench):**
+  `bench_parse_cursor_back/default_modes_80x24` −11.3% / −12.5%;
+  `reverse_wrap_45_soft_wrapped_80x24` −1.4% / +0.0% (cost only: the base never wrapped);
+  `bench_move_cursor_relative/alternating_dx_dy_80x24` −1.2% / −0.3%; `bench_parse_cup_writes`
+  −0.7% / −1.6%.
+- **Verification:** `cargo xtask test` 13808/13808; clippy, fmt, machete, fuzz-replay and
+  `cargo bench --no-run` clean.
+
 #### 175.3 — Documentation
 
 - **Scope:** `ESCAPE_SEQUENCE_COVERAGE.md`, `ESCAPE_SEQUENCE_GAPS.md` header,
   `SUPPORTED_CONTROL_CODES.md` (the CUB, BS, `?45` and `?1045` rows), `lint-markdown`.
 
+**Done (2026-12-13).** The BS, CUB, `?45` and `?1045` rows in `ESCAPE_SEQUENCE_COVERAGE.md` and
+`SUPPORTED_CONTROL_CODES.md` describe the shared routine; the coverage rows record both
+deviations from xterm (the failed `?45` wrap below a region, and VT52 entry not yet clearing the
+modes, 175.C2) and 175.C1. The C0 table's last column was widened to fit the BS row. No gap row
+existed for these differences, so `ESCAPE_SEQUENCE_GAPS.md` changes only in its header.
+`lint-markdown` clean.
+
 #### 175.4 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.CN` entry.
+
+**Review (2026-12-13), over `4fb68b9b..926d2543`:** nothing blocking.
+
+- **R1 (should-fix, fixed):** after a wrap onto a double-width row at the full right margin,
+  the next BS saw a pending wrap (the row's halved edge) and jumped to mid-row. The pending
+  predicate is now `pending_wrap_column`: only `x == wrap column`, or `x >= width`. Shared with
+  `save_cursor`; 6 tests, 5 failed before.
+- **R2 (should-fix):** a count from a pending wrap with a reverse-wrap mode moves `n − 1` where
+  xterm moves `n − 2`. Became 175.C8 (ruling needed).
+- **R3 (should-fix):** two notes understated xterm. Corrected; the gaps became 175.C6 (the
+  other flags xterm clears on VT52 entry) and 175.C7 (DECRC under origin mode does not clamp).
+- **R4 (nit, fixed):** `walk_rows_up` takes a private `RowsAbove` enum instead of a bool.
+- **R5 (nit, fixed):** the coverage CPR row notes the column clamp for a cursor left of the
+  margin (xterm reports 0 or less).
+- **R6 (nit, fixed):** `vt52_saved_modes.rs` docs corrected (margins at entry; xterm clears
+  all of `xw->flags`).
+- **R7 (nit, fixed):** the non-wrapping return in `cursor_back` asserts the invariants.
+- **R8 (nit, fixed):** `SUPPORTED_CONTROL_CODES.md` `?6` and DSR rows updated.
+- **R9 (nit, fixed):** a pending wrap at the screen edge right of the DECLRMM margins is
+  reachable after a VT52 round trip; `x >= width` now counts as pending (2 tests, 1 failed
+  before). Its DECRC half is folded into 175.C7.
+- **Verification:** `cargo xtask test` 13867/13867, goldens unchanged; clippy, fmt, machete,
+  fuzz-replay and `lint-markdown` clean. The CUB path does the same work as before (one
+  `wrap_column_for_row` lookup), so no new gate.
+
+#### Task 175 cleanup entries
+
+- **175.C1 — an autowrap at the bottom of a DECSTBM region does not mark the row as
+  soft-wrapped.**
+  - **Surface:** found in 175.1. When autowrap rotates a partial scroll region
+    (`advance_row_for_wrap`, `at_region_bottom`; `scroll_region_up_for_wrap` and
+    `scroll_slice_up`/`scroll_slice_up_confined` in `scroll.rs`), the exposed bottom row keeps
+    `RowJoin::NewLogicalLine`. Pre-existing.
+  - **Impact:** mode 45 alone does not reverse-wrap into a row that autowrap continued at a
+    region bottom (xterm marks that line wrapped). Other join consumers (reflow, URL and
+    selection grouping) may also treat the line as two; not yet checked.
+  - **Fix and approach:** mark the exposed row as a continuation (`ContinueLogicalLine`,
+    origin `SoftWrap`) on that path, after checking what reflow does with a soft-wrapped row
+    inside a region.
+  - **Verification:** a DECSTBM region, text that autowraps at its bottom row, then mode-45 BS
+    from the continuation row's left margin wraps to the row above's last column; reflow tests
+    for a region-bottom wrap; vttest goldens unchanged; the text-insert benchmarks.
+  - **Scheduling:** Task 177 (reflow and image review follow-ups, same lane, runs after this
+    task merges), because the fix changes the join that reflow consumes.
+- **175.C2 — freminal keeps the ANSI-mode wrap and margin modes in VT52 mode; xterm clears
+  them.**
+  - **Surface:** found tracing xterm's VT52 handling for 175.2. On DECANM reset xterm saves
+    `xw->flags` and sets it to 0 (`charproc.c`, `srm_DECANM`), restoring it when VT52 mode is
+    left. Among others that clears DECAWM, `?45`, `?1045`, DECLRMM and DECOM (it clears every
+    flag in `xw->flags`; the rest is 175.C6). freminal's DECANM handler keeps them all.
+    Pre-existing.
+  - **Impact:** in VT52 mode BS and `ESC D` can reverse-wrap, text can autowrap, and the
+    DECSLRM margins and origin mode still apply, where xterm would do none of these.
+  - **Fix and approach (maintainer ruling, 2026-12-13):** on entering VT52 save and clear
+    DECAWM, `?45`, `?1045`, DECLRMM and DECOM, and restore them on leaving, as xterm does. This
+    fixes BS and `ESC D` together.
+  - **Verification:** failing tests first (BS and `ESC D` with `?45` or `?1045` set before
+    entry, autowrap in VT52, the margins, the restore on exit); `vttest_vt52` goldens
+    unchanged (a change is a stop).
+  - **Scheduling:** this task, after 175.3, as its own commit.
+  - **Done (2026-12-13).** A new `terminal_handler/vt52_saved_modes.rs` holds the saved
+    state (DECAWM, `?45`, `?1045`, DECLRMM with the margin values, DECOM). Entering VT52 from
+    ANSI saves and clears them; `ESC <` restores them; neither moves the cursor. DECLRMM is
+    turned off through `set_declrmm` (margins go to full width) and the margins come back
+    through a new non-homing `Buffer::restore_left_right_margins`; DECOM uses a new
+    `Buffer::set_decom_without_homing`. RIS drops the save; DECSTR keeps it (a CSI never
+    reaches the handler in VT52 mode). 13 end-to-end tests in `tests/vt52_mode_save.rs` (9
+    failed before), 5 handler and 5 buffer tests; the 175.2 VT52 `?45` test now pins no wrap.
+    `vttest_vt52` and the goldens unchanged; `cargo xtask test` 13831/13831, clippy, fmt,
+    machete, fuzz-replay and `lint-markdown` clean. Not on a benchmarked path. The `?2` row
+    in `ESCAPE_SEQUENCE_COVERAGE.md` has no room in its column; the detail is in the `?45`,
+    `?1045` and VT52 summary rows. Found: 175.C3.
+- **175.C3 — under DECOM, cursor addressing ignores the DECSLRM left margin.**
+  - **Surface:** noticed in 175.C2. `Buffer::set_cursor_pos` (`cursor.rs`) makes the row
+    relative to the scroll region under DECOM but leaves the column absolute, and `set_decom`
+    homes to column 0. xterm's `CursorSet` (`cursor.c`) adds the left margin to the column
+    and clamps to the right margin when origin mode is on (DEC STD 070 defines origin mode
+    against both margins). Pre-existing.
+  - **Impact:** with DECLRMM margins and DECOM, CUP, HVP, CHA, HPA and the DECOM home land
+    outside the margins. Applications that use DECSLRM with origin mode (rare; vttest's
+    DECLRMM screens) are affected.
+  - **Fix and approach:** investigate first with a test (DECSLRM 3..6, DECOM on, CUP 1;1
+    lands on column 2; CUP 1;9 clamps to the right margin); if it reproduces, make the column
+    margin-relative in `set_cursor_pos` under DECOM with DECLRMM on, and check the DECOM home
+    and the cursor-position report (CPR under DECOM reports margin-relative columns in xterm).
+  - **Verification:** those tests; the vttest goldens unchanged (a change is a stop);
+    `bench_cursor_ops` and `bench_parse_cup_writes` gate it (CUP is a hot path).
+  - **Scheduling:** this task, after 175.C2, as its own commit, with its own benchmark gate.
+  - **Done (2026-12-13).** Reproduced (11 of 14 new end-to-end tests in
+    `tests/decom_left_right_margins.rs` failed). `Buffer::set_cursor_pos` takes the column
+    relative to the left margin and clamps it to the right margin when DECOM and DECLRMM are
+    both on (the DECOM, DECSLRM and DECSTBM homes follow); CPR (`handle_cursor_report`)
+    subtracts the left margin under the same condition. 4 buffer tests; one 175.C2 test that
+    pinned the old column updated. DECSC/DECRC store absolute positions, as xterm, but
+    xterm's restore clamps them into the origin-mode margins (175.C7).
+    Found: 175.C4. Gate passed (maranello 9950X, two interleaved passes, base `7993e77e`):
+    `bench_cursor_ops/cup_then_data_24x80` +1.8% / +1.1%;
+    `bench_move_cursor_relative/alternating_dx_dy_80x24` +0.7% / +0.6%;
+    `bench_parse_cup_writes/parse_and_handle_80x24` −7.4% / +1.3% (the first base run was
+    slow). `cargo xtask test` 13849/13849, goldens unchanged; clippy, fmt, machete,
+    fuzz-replay and `lint-markdown` clean.
+- **175.C4 — DECXCPR (`CSI ? 6 n`) replies in the CPR form.**
+  - **Surface:** found in 175.C3. `dsr.rs` maps both `CSI 6 n` and `CSI ? 6 n` to
+    `TerminalOutput::CursorReport`, so the reply is always `CSI r ; c R`. xterm (`charproc.c`,
+    the `6` case of the DSR handling) answers the private form as DECXCPR,
+    `CSI ? r ; c ; 1 R` (page 1). Pre-existing; `ESCAPE_SEQUENCE_COVERAGE.md` claims DECXCPR.
+  - **Impact:** an application that sends DECXCPR and parses the `?`/page form (to tell it
+    apart from a key report such as F3 with modifiers, `CSI 1 ; 2 R`) misreads or ignores the
+    reply.
+  - **Fix and approach:** carry the request form from the parser to the handler (a named
+    enum on the report output, not a bool) and frame the DECXCPR reply with `?` and the page
+    parameter through the existing reply path (`freminal-reply-path`). Check the other private
+    DSR replies the same `case` covers while there, and record any further gap as its own entry.
+  - **Verification:** parser and handler tests for both forms, with and without DECOM; the
+    reply-path tests; the escape-sequence docs.
+  - **Scheduling:** this task, after 175.C3, as its own commit.
+  - **Done (2026-12-13).** `TerminalOutput::CursorReport` carries a `CursorReportForm`
+    (`Cpr` / `Decxcpr`, next to `TabClearMode` in `terminal_output.rs`); `dsr.rs` sets it from
+    the `?`, and `handle_cursor_report` answers DECXCPR with `?{row};{col};1R` through
+    `write_csi_response` (S8C1T framing applies). Values are the CPR values, origin-relative as
+    in 175.C3. Tests: a new `tests/decxcpr_reply.rs` (both forms, DECOM with margins, S8C1T,
+    ordering before a following DA1) and parser/handler tests; 6 failed before the fix.
+    `vttest_reports::cpr_dec_private_variant` pinned the old reply and now expects
+    `ESC[?3;7;1R` (a test assertion, not a golden file; the goldens are unchanged). Found:
+    175.C5. `cargo xtask test` 13858/13858; clippy, fmt, machete, fuzz-replay and
+    `lint-markdown` clean. A reply, not a benchmarked path.
+- **175.C5 — the other private DSR replies.**
+  - **Surface:** found in 175.C4 (`dsr.rs`, `reports.rs` `handle_device_status_report`).
+    `CSI ? 5 n` replies `CSI 0 n`; xterm puts the `?` introducer on every private DSR reply
+    (`CSI ? 0 n`). Every other private Ps (15 printer, 25 UDK, 26 keyboard, 53/55/56 locator,
+    62, 63, 75, 85 and so on) gets `TerminalOutput::Invalid` and no reply, where xterm answers
+    them at its VT level. `CSI ? 996 n` is already correct.
+    `vttest_reports::dsr_status_dec_private_variant` pins the current `?5n` reply.
+  - **Impact:** an application that waits for a DECDSR answer (printer, UDK or keyboard status)
+    gets none; one that parses the `?0n` form misreads the `?5n` reply.
+  - **Fix and approach:** carry the request form on `DeviceStatusReport` as 175.C4 did for the
+    cursor report and add `?` to the private reply; for the unanswered queries a ruling is
+    needed on which ones freminal answers (xterm's VT-level answers, per `charproc.c`) before
+    adding them through the reply path.
+  - **Verification:** parser and reply tests per Ps; `vttest_reports` updated with the reason;
+    the escape-sequence docs.
+  - **Scheduling:** proposed for this task as one more cleanup commit (the `?5n` form is the
+    same change as 175.C4), with the set of DECDSR queries to answer left to the
+    orchestrator's ruling; reported 2026-12-13.
+  - **Ruling (2026-12-13):** fix `?5n` and answer the other DEC private status queries exactly
+    as xterm does, with truthful values for freminal; never answer a query xterm does not.
+  - **Done (2026-12-13), except `?25`:** `DeviceStatusReport` carries a `DeviceStatusForm`
+    (`?5n` → `CSI ? 0 n`), and a new `DecStatusReport(DecStatusQuery)` answers, through the
+    reply helpers, `?15` → `CSI ? 13 n` (no printer), `?26` → `CSI ? 27 ; 1 ; 0 ; 0 n`, `?55` →
+    `CSI ? 53 n` and `?56` → `CSI ? 57 ; 0 n` (xterm's answers without a DEC locator; freminal
+    has none), `?62` → `CSI 0000 * {` (no macro space), `?63 ; Pid` → `DCS Pid ! ~ 0000 ST`
+    (an omitted Pid echoes 0, ECMA-48's default; a Pid too large for `usize` rejects the
+    sequence like any oversized parameter), `?75` → `CSI ? 70 n`, `?85` → `CSI ? 83 n`. `?53`,
+    plain forms of these Ps and unknown private Ps get no reply, as in xterm. A private DSR now
+    ignores extra parameters, as xterm does (`?6;1n` used to fail to parse). No terminfo
+    capability or XTGETTCAP arm describes these. 17 end-to-end tests in
+    `tests/dec_private_dsr.rs` (13 failed before) plus parser and handler tests;
+    `vttest_reports::dsr_status_dec_private_variant` now expects `ESC[?0n` (a test assertion,
+    not a golden). `cargo xtask test` 13928/13928; clippy, fmt, machete, fuzz-replay and
+    `lint-markdown` clean. Replies are not a benchmarked path.
+  - **Open, needs a ruling:** `?25` (UDK status). xterm answers `CSI ? 20 n` ("unlocked")
+    because it implements DECUDK; freminal does not implement DECUDK and does not claim it in
+    DA1. DEC defines only 20 (unlocked) and 21 (locked). Left unanswered until ruled.
+  - **Ruling and done (2026-12-13):** `?25` answers `CSI ? 21 n` (UDKs locked), truthful
+    because freminal does not implement DECUDK; a deliberate difference from xterm's 20,
+    recorded in the coverage row and the handler's doc. New `DecStatusQuery::UserDefinedKeys`;
+    parser, handler (with S8C1T) and end-to-end tests; the plain `CSI 25 n` still gets no reply.
+- **Review of 175.C5–C8 (2026-12-13, over `6775668f..8463f46f`):**
+  - **R1 (blocking, needs a ruling):** xterm's VT52 entry clears the `REVERSE_VIDEO` flag
+    without calling `ReverseVideo()`, so its screen stays visibly reversed in VT52 mode;
+    freminal's 175.C6 clears `invert_screen`, which the snapshot and renderer read, so the
+    screen visibly switches to normal video until `ESC <`. The ruling ("clear DECSCNM") and
+    xterm's visible behaviour disagree. **Ruling (2026-12-13): option (a).** VT52 entry and
+    exit leave DECSCNM as it is, matching what xterm shows; IRM, LNM and SGR stay in the
+    save. `Vt52SavedInputModes` keeps only the input-side LNM copy; the reverse-video test now
+    pins that it stays on through the round trip (it failed before).
+  - **R2 (fixed):** `CSI ? n` (no Ps) no longer answers; xterm's Ps is DEFAULT and falls to
+    no reply.
+  - **R3, R8 (fixed):** the private DSR reads only its first two parameters, each capped at
+    65535 like xterm's `MAX_I_PARAM`, and never rejects the query for a large later
+    parameter. DECCKSR echoes the Pid as xterm does: `?63n` → 0, `?63;n` → 65535 (xterm's
+    DEFAULT printed as an unsigned 16-bit value), oversized → 65535.
+  - **R4, R5 (fixed):** `SUPPORTED_CONTROL_CODES.md` `?2` row and header; IRM and LNM
+    coverage rows cross-reference the VT52 save (the coverage `?2` row has no room).
+  - **R6 (fixed):** a misnamed VT52 test renamed.
+  - **R7 (fixed, deviation recorded):** DECRC restores a pending wrap only where a pending
+    cursor can sit; xterm restores the flag at any column (doc comment and `ESC 8` row).
+  - **R9 (fixed):** this note.
+  - **R10 (fixed):** the keyboard answer is documented as xterm's fixed answer; the hex
+    constant renamed.
+  - **Found:** 175.C9.
+- **175.C9 — the plain DSR (`CSI n`) parameter handling differs from xterm.**
+  - **Surface:** found by the review of 175.C5. `CSI n` with no Ps answers `CSI 0 n`, where
+    xterm's Ps is DEFAULT and gets no reply; an oversized plain Ps is rejected where xterm
+    caps it at 65535. Pre-existing. Also, `DecStatusQuery::MemoryChecksum { pid: usize }` can
+    now be `u16`, since the Pid is capped at 65535.
+  - **Impact:** small: an application sending a bare `CSI n` gets a reply xterm would not
+    send.
+  - **Fix and approach:** route the plain form through the same capped two-parameter reading
+    and give no reply without a Ps; narrow the Pid to `u16`.
+  - **Verification:** parser and end-to-end tests; `vttest_reports` unchanged or updated with
+    the reason.
+  - **Scheduling:** reported 2026-12-13; proposed for this task with the R1 ruling round (a
+    change to an existing ANSI reply, so it waits for the orchestrator's go-ahead).
+  - **Ruling and done (2026-12-13):** do it here. The plain and private forms share one
+    parameter reader (first two fields, each saturating at 65535 in `u16`, the rest ignored);
+    `CSI n` and `CSI ; n` get no reply, an oversized Ps is capped and gets none; `CSI 5 n` and
+    `CSI 6 n` are unchanged. The DECCKSR Pid is `u16`. Tests in `dsr.rs`,
+    `tests/csi_commands_dsr.rs`, `tests/dec_private_dsr.rs`; the `vttest_reports` test that
+    pinned `CSI n` → `CSI 0 n` now expects no reply (a test assertion; goldens unchanged).
+- **Final review of the ruled changes (2026-12-13, `ba521866..6f58748c`):** no blocking or
+  should-fix findings. Three wording nits fixed in a docs commit: the `vt52_mode_save.rs`
+  module doc no longer lists DECSCNM among the saved flags, a long doc line in `reports.rs`
+  re-wrapped, and the UDK sentences in the coverage and gaps changelogs re-wrapped.
+- **175.C6 — xterm's VT52 entry clears more than the five modes freminal now saves.**
+  - **Surface:** found by the 175.4 review (R3). `srm_DECANM` sets all of `xw->flags` to 0,
+    which besides the five 175.C2 modes clears IRM (`INSERT`), LNM (`LINEFEED`), DECSCNM
+    (`REVERSE_VIDEO`) and the current SGR attributes (`BOLD`, `INVERSE`, and so on), all
+    restored on `ESC <`. freminal keeps them in VT52 mode.
+  - **Impact:** in VT52 mode insert mode still inserts, LF still acts as CR LF under LNM, and
+    the SGR rendition from ANSI mode still colours text, where xterm does none of these.
+  - **Fix and approach:** a ruling is needed on which further flags to save and clear (the
+    175.C2 ruling named five); then extend `Vt52SavedModes` and its tests.
+  - **Verification:** a test per flag through `handle_incoming_data`; `vttest_vt52` goldens
+    unchanged.
+  - **Scheduling:** reported 2026-12-13 for a ruling; proposed for this task as one cleanup
+    commit once ruled.
+  - **Ruling and done (2026-12-13): match xterm.** (DECSCNM was later dropped from the set by
+    the review's R1 ruling: xterm's display stays reversed.) `Vt52SavedModes` also saves and
+    clears insert mode (to replace), LNM and the SGR rendition (to the default; the OSC 8 hyperlink
+    is kept, as xterm keeps it outside its flags), restored by `ESC <`. DECSCNM and the input
+    side's LNM copy live in `TerminalModes`, so `state/internal.rs` gains a small
+    `Vt52SavedInputModes` save in its DECANM arm, dropped on RIS (one self-contained hunk;
+    Task 170 also edits that file). Clearing the input-side LNM copy is a step beyond the
+    literal ruling: it makes Enter send CR, not CR LF, in VT52 mode, as in xterm. 9 end-to-end
+    tests in `tests/vt52_mode_save.rs` and handler/state unit tests; 5 failed before.
+    `vttest_vt52` and the goldens unchanged; `cargo xtask test`, clippy, fmt, machete,
+    fuzz-replay and `lint-markdown` clean. Not on a benchmarked path.
+- **175.C7 — DECRC under origin mode does not clamp into the margins.**
+  - **Surface:** found by the 175.4 review (R3). xterm's `CursorRestoreFlags` (`cursor.c`)
+    restores through `CursorSet` with the restored `ORIGIN` flag, which clamps the cursor into
+    the scroll region and, with DECLRMM, the left/right margins. `Buffer::restore_cursor`
+    (`cursor.rs`) restores the saved screen position unclamped. The row half predates this
+    task; the column half matters since 175.C3.
+  - **Impact:** DECSC outside the margins, then DECOM and DECRC, leaves the cursor outside the
+    region or margins, where xterm puts it inside.
+  - **Fix and approach:** when the restored DECOM is on, clamp the restored row into the
+    scroll region and (DECLRMM on) the column into the margins, as `CursorSet` does with
+    origin-relative coordinates; keep the pending-wrap restore intact. Also key the restored
+    pending wrap on the same predicate as `save_cursor` (`pending_wrap_column`): today
+    `restore_cursor` keys it on `x + 1 == edge`, so a pending wrap saved at the screen edge
+    right of the DECLRMM margins (reachable after a VT52 round trip) comes back settled.
+  - **Verification:** tests for the row and the column, with and without DECLRMM; the vttest
+    goldens unchanged. DECRC is not on a benchmarked path.
+  - **Scheduling:** reported 2026-12-13; proposed for this task as one cleanup commit.
+  - **Done (2026-12-13).** With the restored DECOM on, `Buffer::restore_cursor` caps the row
+    at the scroll region's bottom and, with DECLRMM on, the column at the right margin. These
+    are upper bounds only: xterm makes the saved position origin-relative and `CursorSet` adds
+    the margins back before flooring at 0, so a position above or left of the margins comes
+    back unchanged. A saved pending wrap restores when the column is the one before the row's
+    wrap column or the last screen column. 10 buffer tests (`screen_switch_tests.rs`) and
+    end-to-end tests in `tests/decom_left_right_margins.rs`; 7 failed on the old body.
+    `cargo xtask test` 13882/13882, goldens unchanged; clippy, fmt, machete, fuzz-replay and
+    `lint-markdown` clean. DECRC is not on a benchmarked path.
+- **175.C8 — a count from a pending wrap with a reverse-wrap mode moves one column less in
+  xterm.**
+  - **Surface:** found by the 175.4 review (R2). In xterm's `CursorBack` a pending wrap with
+    `?45` or `?1045` takes one off the count before the loop, and the loop's first decrement
+    also passes without moving, so `n = 1` only clears the wrap and `n >= 2` moves `n − 2`
+    columns. `Buffer::cursor_back` moves `n − 1` (the tests in `reverse_wrap_tests.rs` and
+    `cub_reverse_wrap.rs` pin that). BS (`n = 1`) is the same in both.
+  - **Impact:** CUB with a count from a pending wrap, with a reverse-wrap mode set, lands one
+    column further left than in xterm. Probably an xterm off-by-one, but parity is the goal.
+  - **Fix and approach:** a ruling: match xterm (`n − 2` moves for `n >= 2`) or record the
+    difference as a deviation in the coverage rows.
+  - **Verification:** the pinned tests updated with the reason, or the deviation documented.
+  - **Scheduling:** reported 2026-12-13 for a ruling; either outcome is one small commit in
+    this task.
+  - **Ruling and done (2026-12-13):** keep `n − 1`, a deliberate deviation from xterm (likely
+    an xterm off-by-one). Recorded in the CUB row of `ESCAPE_SEQUENCE_COVERAGE.md` and its
+    header; the tests that pin `n − 1` stay. Docs only.
 
 ---
 

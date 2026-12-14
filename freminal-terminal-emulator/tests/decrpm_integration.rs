@@ -166,10 +166,17 @@ fn decrpm_reverse_wrap_around_default_is_reset() {
 #[test]
 fn backspace_at_column_zero_does_not_wrap_until_mode_45_is_set() {
     let (mut state, _rx) = make_state();
-    let last_col = state.handler.win_size().0 - 1;
+    let width = state.handler.win_size().0;
+    let last_col = width - 1;
 
-    // "AB" on the first row, then CR LF: cursor at column 0 of the second row.
-    state.handle_incoming_data(b"AB\r\n");
+    // One more cell than a row holds, then CR: autowrap continues the line on
+    // the second row and the cursor is at its column 0. The row must be
+    // soft-wrapped: mode 45 alone wraps only into a row that autowrap
+    // continued from the row above (xterm's `CursorBack`), so a hard-broken
+    // row (after CR LF) would leave the cursor in place.
+    let mut data = vec![b'A'; width + 1];
+    data.push(b'\r');
+    state.handle_incoming_data(&data);
     let before = state.handler.cursor_pos();
     assert_eq!((before.x, before.y), (0, 1));
 
@@ -198,8 +205,15 @@ fn backspace_at_column_zero_does_not_wrap_until_mode_45_is_set() {
 #[test]
 fn querying_reverse_wrap_around_reports_and_keeps_the_set_state() {
     let (mut state, rx) = make_state();
-    let last_col = state.handler.win_size().0 - 1;
-    state.handle_incoming_data(b"AB\r\n\x1b[?45h");
+    let width = state.handler.win_size().0;
+    let last_col = width - 1;
+    // One more cell than a row holds, then CR: the second row is soft-wrapped,
+    // which is the only kind of row mode 45 alone wraps into (xterm's
+    // `CursorBack`); a row after CR LF would leave the cursor in place.
+    let mut data = vec![b'A'; width + 1];
+    data.push(b'\r');
+    state.handle_incoming_data(&data);
+    state.handle_incoming_data(b"\x1b[?45h");
     let resp = feed_and_collect(&mut state, &rx, b"\x1b[?45$p");
     assert_eq!(resp, "\x1b[?45;1$y", "?45 after set → Ps=1");
 

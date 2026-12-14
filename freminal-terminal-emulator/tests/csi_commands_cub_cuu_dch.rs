@@ -25,8 +25,8 @@ fn test_cub_normal_and_default_param() {
     assert!(
         outputs
             .iter()
-            .any(|o| matches!(o, TerminalOutput::SetCursorPosRel { .. })),
-        "Expected SetCursorPosRel variant, got: {outputs:?}"
+            .any(|o| matches!(o, TerminalOutput::CursorBackward(3))),
+        "Expected CursorBackward(3), got: {outputs:?}"
     );
 
     // Default param
@@ -35,8 +35,8 @@ fn test_cub_normal_and_default_param() {
     assert!(
         outputs_default
             .iter()
-            .any(|o| matches!(o, TerminalOutput::SetCursorPosRel { .. })),
-        "Expected SetCursorPosRel with default param"
+            .any(|o| matches!(o, TerminalOutput::CursorBackward(1))),
+        "Expected CursorBackward(1) with default param"
     );
 }
 

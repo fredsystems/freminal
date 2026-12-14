@@ -14,6 +14,7 @@ use freminal_common::{
             MouseModeNumber, ReportMode,
             alt_sends_escape::AltSendsEscape,
             alternate_scroll::AlternateScroll,
+            decanm::Decanm,
             decarm::Decarm,
             decbkm::Decbkm,
             decckm::Decckm,
@@ -90,6 +91,20 @@ fn hex_preview(data: &[u8], max_bytes: usize) -> String {
     out
 }
 
+/// The input-side modes VT52 mode takes away, as they were at entry.
+///
+/// The handler saves and clears the modes it owns when DECANM is reset (see
+/// `TerminalHandler::save_and_clear_modes_for_vt52`); the copy of LNM that
+/// input encoding reads lives in [`TerminalModes`], so this is its half of
+/// the same save. VT52 mode has no line feed mode, and `ESC <` puts it back.
+/// DECSCNM is deliberately not saved: xterm clears its reverse-video bit on
+/// entry without redrawing, so the screen stays reversed, and freminal leaves
+/// reverse video as it is to match what xterm shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Vt52SavedInputModes {
+    line_feed_mode: Lnm,
+}
+
 #[derive(Debug)]
 pub struct TerminalState {
     pub parser: FreminalAnsiParser,
@@ -97,6 +112,10 @@ pub struct TerminalState {
     pub write_tx: crossbeam_channel::Sender<PtyWrite>,
     pub leftover_data: Option<Vec<u8>>,
     pub window_commands: Vec<WindowManipulation>,
+
+    /// LNM as it was when VT52 mode was entered; `None` in ANSI mode. RIS
+    /// drops it.
+    vt52_saved_input_modes: Option<Vt52SavedInputModes>,
 
     /// The `freminal-buffer` implementation — the sole source of truth for
     /// terminal content, cursor position, and format state.
@@ -209,6 +228,7 @@ impl TerminalState {
             write_tx,
             leftover_data: None,
             window_commands: Vec::new(),
+            vt52_saved_input_modes: None,
             handler,
         }
     }
@@ -486,10 +506,25 @@ impl TerminalState {
             | Mode::ReverseWrapAround(_)
             | Mode::XtRevWrap2(_)
             | Mode::LineFeedMode(Lnm::Query)
-            // DECANM: the handler owns the authoritative `vt52_mode` flag and
-            // the parser applied its own copy when it emitted the output.
-            | Mode::Decanm(_)
+            | Mode::Decanm(Decanm::Query)
             | Mode::Decsclm(Decsclm::Query) => {}
+            // DECANM: the handler owns the authoritative `vt52_mode` flag and
+            // the parser applied its own copy when it emitted the output. Only
+            // the LNM copy here changes: VT52 mode has no line feed mode, and
+            // `ESC <` brings it back. DECSCNM is left alone in both directions.
+            Mode::Decanm(Decanm::Vt52) => {
+                if self.vt52_saved_input_modes.is_none() {
+                    self.vt52_saved_input_modes = Some(Vt52SavedInputModes {
+                        line_feed_mode: self.modes.line_feed_mode,
+                    });
+                }
+                self.modes.line_feed_mode = Lnm::LineFeed;
+            }
+            Mode::Decanm(Decanm::Ansi) => {
+                if let Some(saved) = self.vt52_saved_input_modes.take() {
+                    self.modes.line_feed_mode = saved.line_feed_mode;
+                }
+            }
             // ── ?2031 Theming Set/Reset — only honoured when mode is Auto ──
             //
             // When `theme_mode` is `Dark` or `Light`, the mode is locked and
@@ -754,6 +789,7 @@ impl TerminalState {
             theming,
             ..TerminalModes::default()
         };
+        self.vt52_saved_input_modes = None;
     }
 
     /// Process one chunk of raw PTY bytes through the full terminal pipeline.
@@ -938,6 +974,7 @@ impl TerminalState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::buffer_states::modes::decscnm::Decscnm;
 
     // ── Starting size ──────────────────────────────────────────────
 
@@ -1173,6 +1210,59 @@ mod tests {
         let b = TerminalState::default();
         a.leftover_data = Some(vec![0xC3]); // incomplete UTF-8
         assert_ne!(a, b);
+    }
+
+    // ── VT52 entry and the input-side modes ─────────────────────────────────
+
+    #[test]
+    fn ris_in_vt52_drops_the_saved_input_modes() {
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(b"\x1b[?5h\x1b[20h\x1b[?2l");
+        assert!(state.vt52_saved_input_modes.is_some());
+        assert_eq!(state.modes.invert_screen, Decscnm::ReverseDisplay);
+
+        // `ESC c` is ignored by the parser in VT52 mode, so RIS there is
+        // reachable only as a parsed output.
+        state.process_parsed_outputs(
+            &[TerminalOutput::ResetDevice],
+            ReplayModes {
+                vt52_mode: Decanm::Vt52,
+                s8c1t_mode: S8c1t::SevenBit,
+            },
+        );
+
+        assert!(state.vt52_saved_input_modes.is_none());
+        assert_eq!(state.modes.invert_screen, Decscnm::NormalDisplay);
+        assert_eq!(state.modes.line_feed_mode, Lnm::LineFeed);
+        // With the save gone, a later DECANM set restores nothing.
+        state.sync_mode_flags(&TerminalOutput::Mode(Mode::Decanm(Decanm::Ansi)));
+        assert_eq!(state.modes.invert_screen, Decscnm::NormalDisplay);
+        assert_eq!(state.modes.line_feed_mode, Lnm::LineFeed);
+    }
+
+    #[test]
+    fn vt52_entry_and_exit_leave_reverse_video_alone() {
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(b"\x1b[?5h");
+
+        state.sync_mode_flags(&TerminalOutput::Mode(Mode::Decanm(Decanm::Vt52)));
+        assert_eq!(state.modes.invert_screen, Decscnm::ReverseDisplay);
+
+        state.sync_mode_flags(&TerminalOutput::Mode(Mode::Decanm(Decanm::Ansi)));
+        assert_eq!(state.modes.invert_screen, Decscnm::ReverseDisplay);
+    }
+
+    #[test]
+    fn entering_vt52_twice_keeps_the_first_saved_input_modes() {
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(b"\x1b[?5h\x1b[20h");
+        let vt52 = TerminalOutput::Mode(Mode::Decanm(Decanm::Vt52));
+        state.sync_mode_flags(&vt52);
+        state.sync_mode_flags(&vt52);
+
+        state.sync_mode_flags(&TerminalOutput::Mode(Mode::Decanm(Decanm::Ansi)));
+
+        assert_eq!(state.modes.line_feed_mode, Lnm::NewLine);
     }
 
     // ── sync_mode_flags with NoOp/Unknown ───────────────────────────────────

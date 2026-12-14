@@ -51,6 +51,62 @@ impl TryFrom<usize> for TabClearMode {
     }
 }
 
+/// Which cursor-position request a `CSI Ps n` with `Ps = 6` was.
+///
+/// The two forms ask for the same row and column but expect differently framed
+/// replies: an application that sent the private form parses the `?` introducer
+/// and the page parameter to tell the answer apart from a key report such as
+/// F3 with modifiers (`CSI 1 ; 2 R`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorReportForm {
+    /// CPR (`CSI 6 n`): reply `CSI row ; col R`.
+    Cpr,
+    /// DECXCPR (`CSI ? 6 n`): reply `CSI ? row ; col ; page R`.
+    Decxcpr,
+}
+
+/// Which operating-status request a `CSI Ps n` with `Ps = 5` was.
+///
+/// Both forms ask whether the terminal is working, but an application that sent
+/// the private form (DECDSR) parses the `?` introducer on the answer, so the
+/// reply is framed for the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceStatusForm {
+    /// DSR (`CSI 5 n`): reply `CSI 0 n`.
+    Ansi,
+    /// DECDSR (`CSI ? 5 n`): reply `CSI ? 0 n`.
+    DecPrivate,
+}
+
+/// A DEC private status request (`CSI ? Ps n`, DECDSR) that is answered with a
+/// fixed report of what this terminal does not have.
+///
+/// The operating-status (`Ps = 5`), cursor-position (`Ps = 6`) and colour-theme
+/// (`Ps = 996`) requests have their own outputs; these are the remaining ones
+/// xterm answers (`charproc.c`, `CASE_DSR`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecStatusQuery {
+    /// `Ps = 15`: printer status.
+    Printer,
+    /// `Ps = 25`: user-defined key (DECUDK) status.
+    UserDefinedKeys,
+    /// `Ps = 26`: keyboard status.
+    Keyboard,
+    /// `Ps = 55`: locator status.
+    LocatorStatus,
+    /// `Ps = 56`: locator type.
+    LocatorType,
+    /// `Ps = 62`: macro space (DECMSR).
+    MacroSpace,
+    /// `Ps = 63`: memory checksum (DECCKSR), carrying the request id the reply
+    /// echoes (`0` when the request omitted it); the parser caps it at 65535.
+    MemoryChecksum { pid: u16 },
+    /// `Ps = 75`: data integrity.
+    DataIntegrity,
+    /// `Ps = 85`: multiple-session status.
+    MultiSession,
+}
+
 /// High-level actions produced by the ANSI/OSC parser.
 ///
 /// This enum represents normalized terminal effects (cursor movement,
@@ -70,6 +126,12 @@ pub enum TerminalOutput {
         x: Option<i32>,
         y: Option<i32>,
     },
+    /// CUB (`CSI Ps D`): move the cursor `n` columns backward, `n >= 1`.
+    ///
+    /// The move follows the reverse-wrap rules of `Buffer::cursor_back`: it
+    /// wraps to the row above under `?45` and `?1045`, and a cursor in the
+    /// pending-wrap state moves from the last column.
+    CursorBackward(usize),
     ClearDisplayfromCursortoEndofDisplay,
     ClearDisplayfromStartofDisplaytoCursor,
     ClearScrollbackandDisplay,
@@ -98,11 +160,16 @@ pub enum TerminalOutput {
     // ich (8.3.64 of ecma-48)
     InsertSpaces(usize),
     OscResponse(AnsiOscType),
-    CursorReport,
+    /// DSR `Ps = 6`: report the cursor position, framed for the request form.
+    CursorReport(CursorReportForm),
     /// DSR ?996 — Color theme query.
     /// Respond with `CSI ? 997 ; Ps n` where Ps = 1 (light) or 2 (dark).
     ColorThemeReport,
-    DeviceStatusReport,
+    /// DSR `Ps = 5`: report the operating status, framed for the request form.
+    DeviceStatusReport(DeviceStatusForm),
+    /// A DEC private status request other than the operating status, the cursor
+    /// position and the colour theme.
+    DecStatusReport(DecStatusQuery),
     Invalid,
     Skipped,
     /// `ESC ( F`, `ESC ) F`, `ESC * F`, `ESC + F`: designate `set` into `slot`.
@@ -247,6 +314,7 @@ impl std::fmt::Display for TerminalOutput {
             Self::SetCursorPosRel { x, y } => {
                 write!(f, "SetCursorPosRel: x: {x:?}, y: {y:?}")
             }
+            Self::CursorBackward(n) => write!(f, "CursorBackward: {n}"),
             Self::ClearDisplayfromCursortoEndofDisplay => write!(f, "ClearForwards"),
             Self::ClearScrollbackandDisplay => write!(f, "ClearAll"),
             Self::ClearDisplayfromStartofDisplaytoCursor => write!(f, "ClearBackwards"),
@@ -279,9 +347,10 @@ impl std::fmt::Display for TerminalOutput {
             Self::InvokeGr(slot) => write!(f, "InvokeGr({slot:?})"),
             Self::SingleShift(slot) => write!(f, "SingleShift({slot:?})"),
             Self::Invalid => write!(f, "Invalid"),
-            Self::CursorReport => write!(f, "CursorReport"),
+            Self::CursorReport(_) => write!(f, "CursorReport"),
             Self::ColorThemeReport => write!(f, "ColorThemeReport"),
-            Self::DeviceStatusReport => write!(f, "DeviceStatusReport"),
+            Self::DeviceStatusReport(_) => write!(f, "DeviceStatusReport"),
+            Self::DecStatusReport(_) => write!(f, "DecStatusReport"),
             Self::Skipped => write!(f, "Skipped"),
             Self::ApplicationKeypadMode => write!(f, "ApplicationKeypadMode"),
             Self::NormalKeypadMode => write!(f, "NormalKeypadMode"),
@@ -405,7 +474,14 @@ mod tests {
             TerminalOutput::CursorToLowerLeftCorner.to_string(),
             "CursorToLowerLeftCorner"
         );
-        assert_eq!(TerminalOutput::CursorReport.to_string(), "CursorReport");
+        assert_eq!(
+            TerminalOutput::CursorReport(CursorReportForm::Cpr).to_string(),
+            "CursorReport"
+        );
+        assert_eq!(
+            TerminalOutput::CursorReport(CursorReportForm::Decxcpr).to_string(),
+            "CursorReport"
+        );
     }
 
     #[test]
@@ -518,8 +594,16 @@ mod tests {
             "ColorThemeReport"
         );
         assert_eq!(
-            TerminalOutput::DeviceStatusReport.to_string(),
+            TerminalOutput::DeviceStatusReport(DeviceStatusForm::Ansi).to_string(),
             "DeviceStatusReport"
+        );
+        assert_eq!(
+            TerminalOutput::DeviceStatusReport(DeviceStatusForm::DecPrivate).to_string(),
+            "DeviceStatusReport"
+        );
+        assert_eq!(
+            TerminalOutput::DecStatusReport(DecStatusQuery::MemoryChecksum { pid: 3 }).to_string(),
+            "DecStatusReport"
         );
     }
 

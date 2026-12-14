@@ -5,7 +5,8 @@
 
 //! Line feed, cursor movement, and line manipulation operations for [`Buffer`].
 //!
-//! Covers backspace (`handle_backspace`, `reverse_wrap_up`), line feed
+//! Covers backspace and cursor-backward movement (`handle_backspace`,
+//! `cursor_back`, which wrap under `?45` and `?1045`), line feed
 //! variants (`handle_lf`, `handle_ind`, `handle_nel`, `handle_ri`), screen
 //! alignment test (`screen_alignment_test`), and insert/delete line/character
 //! operations (`insert_lines`, `delete_lines`, `insert_spaces`, `delete_chars`).
@@ -25,6 +26,25 @@ use crate::buffer::{
     images::{IndexDirection, TouchedCells},
 };
 
+/// Where [`Buffer::cursor_back`]'s walk up the screen ended, as a screen row.
+enum RowWalk {
+    /// Every wrap found a row to go to, and this is the last one.
+    Reached(usize),
+    /// A wrap had no row to go to; this is the last row the walk reached.
+    Stopped(usize),
+}
+
+/// Which rows [`Buffer::cursor_back`]'s walk may step up onto.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowsAbove {
+    /// Every row has a row above it, and the top row of the scroll region has
+    /// the region's bottom row (`?1045`).
+    Any,
+    /// A row has a row above it only when it continues that row's logical line
+    /// (`?45`).
+    SoftWrapped,
+}
+
 impl Buffer {
     /// A blank hard-break row for a line feed that needs one, backed by the
     /// row store's spare cell vector.
@@ -43,150 +63,177 @@ impl Buffer {
         )
     }
 
-    /// Handle ANSI Backspace (BS, 0x08).
+    /// Handle ANSI Backspace (BS, 0x08): [`Self::cursor_back`] by one column.
     ///
-    /// Semantics (ECMA-48, VT100):
-    /// - Move cursor left by one cell.
-    /// - If the cursor is in the pending-wrap state (`cursor.pos.x == self.width`,
-    ///   i.e. just wrote into the last column), BS treats the cursor as if it were
-    ///   at `self.width - 1` (the last visible column) before subtracting, which
-    ///   places it at `self.width - 2`.  This matches real VT100 hardware, where
-    ///   the pending-wrap flag is separate from the reported column position and BS
-    ///   clears the flag and moves left from the reported column.
-    /// - It moves exactly one column, even onto the continuation cell of a wide
-    ///   glyph. An application that backs over a wide glyph sends two
+    /// - Without either reverse-wrap mode the cursor moves one column left and
+    ///   stops at the left margin: column 0, or the DECSLRM margin with DECLRMM
+    ///   on. It moves exactly one column, even onto the continuation cell of a
+    ///   wide glyph. An application that backs over a wide glyph sends two
     ///   backspaces; the next write cleans up the overwritten glyph.
-    /// - If cursor is at column 0 and `reverse_wrap` (`?45`) is false, do nothing.
-    /// - If cursor is at column 0 and `reverse_wrap` is true, wrap to the
-    ///   last column of the previous line, within the visible screen. At the
-    ///   top of the screen the cursor stays put.
-    /// - With `xt_rev_wrap2` (`?1045`) set and DECAWM on, the extended rules of
-    ///   `backspace_extended_reverse_wrap` apply instead, whatever
-    ///   `?45` says.
-    /// - With DECAWM off, `?1045` alone does nothing at column 0. With `?45`
-    ///   also set, the `?45` rules above apply, and they ignore DECAWM. xterm
-    ///   requires DECAWM for both modes, so that combination differs from it.
+    /// - From the pending-wrap state without a reverse-wrap mode, BS treats the
+    ///   cursor as on the last column and moves left from there, landing at
+    ///   `width - 2`. With a reverse-wrap mode set (and DECAWM on) BS only
+    ///   clears the pending wrap.
+    /// - With `reverse_wrap` (`?45`) or `xt_rev_wrap2` (`?1045`) set and DECAWM
+    ///   on, BS at the left margin wraps to the row above; see
+    ///   [`Self::cursor_back`] for which rows and which column.
     /// - Never deletes characters.
     pub fn handle_backspace(&mut self, reverse_wrap: ReverseWrapAround, xt_rev_wrap2: XtRevWrap2) {
-        if xt_rev_wrap2 == XtRevWrap2::Enabled && self.wrap_enabled == Decawm::AutoWrap {
-            self.backspace_extended_reverse_wrap();
-            return;
-        }
-
-        if self.cursor.pos.x == 0 {
-            if reverse_wrap == ReverseWrapAround::DontWrap {
-                return;
-            }
-            self.reverse_wrap_up();
-            return;
-        }
-
-        let row_idx = self.cursor.pos.y;
-
-        // The bounds check protects the cursor invariant even though we no
-        // longer index the row directly (BS no longer inspects cells).
-        if row_idx >= self.rows.len() {
-            return;
-        }
-
-        // When in pending-wrap state the internal x equals self.width (one past
-        // the last column).  A real VT100 keeps the cursor at the last column with
-        // a separate pending-wrap bit; BS clears the bit and moves left from the
-        // reported column, landing at width-2 (0-based).  Clamp before subtracting.
-        let effective_x = self.cursor.pos.x.min(self.width.saturating_sub(1));
-
-        // BS (cursor backward) moves exactly one column, regardless of wide-glyph
-        // continuation cells.  Applications that need to move the cursor over a
-        // double-width glyph emit two backspaces (xterm/VT behaviour); skipping
-        // continuation cells here would consume both backspaces as one move and
-        // drift the cursor by one per wide glyph.  The cursor may legitimately
-        // land on a continuation cell; the next write triggers wide-overwrite
-        // cleanup at that position.
-        //
-        // `effective_x` is 0 only when `width == 1` and the cursor was in
-        // pending-wrap (`x == 1 == width`): `x == 0` returned above, and for
-        // `width >= 2` the clamp yields at least 1.  xterm's `CursorBack`
-        // (`cursor.c`) handles `do_wrap` by either consuming only the pending
-        // wrap (reverse-wrap enabled) or decrementing and clamping at the
-        // left margin (otherwise); in a one-column terminal both leave the
-        // cursor at column 0 with the wrap cleared, and neither reverse-wraps.
-        let Some(new_x) = effective_x.checked_sub(1) else {
-            self.cursor.pos.x = 0;
-            return;
-        };
-
-        self.cursor.pos.x = new_x;
-
-        // This MUST be the only post-condition for backspace.
-        debug_assert!(self.cursor.pos.y < self.rows.len());
-        debug_assert!(self.cursor.pos.x < self.width);
+        self.cursor_back(1, reverse_wrap, xt_rev_wrap2);
     }
 
-    /// Move the cursor up one row and to the last column (reverse wrap).
+    /// Move the cursor `n` columns backward, wrapping to the rows above as the
+    /// reverse-wrap modes allow. This is the one routine behind BS and cursor
+    /// backward movement; xterm's `CursorBack` (`cursor.c`) is the reference.
     ///
-    /// At the top of the visible screen the cursor stays put: it never enters
-    /// scrollback.
-    fn reverse_wrap_up(&mut self) {
-        if self.cursor.pos.y > self.visible_window_start(0) {
-            self.cursor.pos.y -= 1;
-            self.cursor.pos.x = self.width.saturating_sub(1);
-        }
-    }
-
-    /// One backspace under extended reverse-wraparound (`?1045`, XTREVWRAP2)
-    /// with DECAWM on. xterm's `CursorBack` is the reference.
+    /// Terms: the margins are the DECSLRM columns with DECLRMM on and
+    /// `0..=width - 1` otherwise. The right margin is never reduced for a
+    /// double-width row (DECDWL/DECDHL): a wrap onto such a row lands on the
+    /// full right margin, as xterm does.
     ///
-    /// The mode does not need `?45`. The cursor stays on the screen:
-    /// - In the pending-wrap state the backspace only clears the pending wrap:
-    ///   the cursor stays on the last column (the right margin under DECLRMM).
-    /// - Right of the left margin the cursor moves one column left. A cursor
-    ///   already left of the margin is held back by column 0, not by the margin.
-    /// - At the left margin (or column 0) the cursor goes to the right margin
-    ///   of the row above. That is the right margin with DECLRMM on, otherwise
+    /// Rules:
+    /// - Both reverse-wrap modes require DECAWM. With it off neither counts.
+    /// - A cursor in the pending-wrap state is on the last column of its row
+    ///   (`wrap column - 1`) with the wrap flag set. `n == 0` only clears the
+    ///   flag. With a reverse-wrap mode set the pending wrap consumes one of
+    ///   the `n` moves; otherwise it consumes none and the moves start from
     ///   the last column.
-    /// - From the top row of the scroll region it goes to the bottom row of the
-    ///   region instead, so a stream of backspaces cycles through the region.
-    ///   Below the region it goes up one row, into the region if that is where
-    ///   the row is. Above the region on the top screen row there is no row to
-    ///   go to, and the cursor stays put (xterm leaves this case undefined).
-    fn backspace_extended_reverse_wrap(&mut self) {
-        let x = self.cursor.pos.x;
-        let wrap_col = self.wrap_column_for_row(self.cursor.pos.y);
-        if x == wrap_col {
-            self.cursor.pos.x = wrap_col.saturating_sub(1);
-            return;
-        }
+    /// - A cursor already left of the left margin is held back by column 0, not
+    ///   by the margin, on the row it is on and on every row it wraps onto.
+    /// - Without a reverse-wrap mode the cursor stops at the left margin and
+    ///   stays on its row.
+    /// - Moving left from the left margin wraps: one move to the right margin
+    ///   of the row above, then `right - left` more to reach its left margin.
+    ///   - `?1045` wraps onto any row above. From the top row of the scroll
+    ///     region it goes to the region's bottom row, so a long run cycles
+    ///     through the region; from below the region it walks up and enters
+    ///     the region from its bottom; above the region on the top screen row
+    ///     there is no row to go to.
+    ///   - `?45` alone wraps only onto a row that autowrap continued from the
+    ///     row above ([`RowJoin::ContinueLogicalLine`]), never past the top of
+    ///     the screen and never from the region's top row to its bottom.
+    ///   - The cursor never enters scrollback.
+    /// - When there is no row to go to, the cursor stops at the left margin of
+    ///   the last row it reached. (Below a scroll region xterm leaves the
+    ///   cursor on the row above after a failed wrap; this keeps it on the
+    ///   last row reached.)
+    ///
+    /// The work is bounded by the screen height, not by `n`: the rows are
+    /// walked at most once up to the region, the cycle through the region is
+    /// reduced modulo its height, and the column is closed-form, so a count
+    /// of `usize::MAX` returns at once. This is a trust boundary: `n` comes
+    /// from the application.
+    pub fn cursor_back(
+        &mut self,
+        n: usize,
+        reverse_wrap: ReverseWrapAround,
+        xt_rev_wrap2: XtRevWrap2,
+    ) {
+        let autowrap = self.wrap_enabled == Decawm::AutoWrap;
+        let rev45 = autowrap && reverse_wrap == ReverseWrapAround::WrapAround;
+        let rev1045 = autowrap && xt_rev_wrap2 == XtRevWrap2::Enabled;
+        let reversing = rev45 || rev1045;
 
-        let (margin_left, margin_right) = if self.declrmm_enabled == Declrmm::Enabled {
+        let x = self.cursor.pos.x;
+        let pending_column = self.pending_wrap_column(self.cursor.pos.y, x);
+        let pending = pending_column.is_some();
+        let col = pending_column.unwrap_or(x);
+
+        let (margin_left, right) = if self.declrmm_enabled == Declrmm::Enabled {
             (self.scroll_region_left, self.scroll_region_right)
         } else {
             (0, self.width.saturating_sub(1))
         };
-        let left = if x < margin_left { 0 } else { margin_left };
-        if x > left {
-            self.cursor.pos.x = x - 1;
+        let left = if col < margin_left { 0 } else { margin_left };
+
+        let moves = if n == 0 {
+            0
+        } else if pending && reversing {
+            n - 1
+        } else {
+            n
+        };
+
+        let available = col.saturating_sub(left);
+        if !reversing || moves <= available {
+            self.cursor.pos.x = col.saturating_sub(moves).max(left);
+            self.debug_assert_invariants();
             return;
         }
 
-        let screen_y = self.cursor_screen_y();
-        let target = if screen_y == self.scroll_region_top {
-            self.scroll_region_bottom
-        } else if screen_y > 0 {
-            screen_y - 1
+        // Past the left margin: each wrap costs one move and lands on the
+        // right margin, and the rest of that row is `right - left` more moves.
+        let remaining = moves - available;
+        let span = right.saturating_sub(left) + 1;
+        let wraps = (remaining - 1) / span + 1;
+        let rows_above = if rev1045 {
+            RowsAbove::Any
         } else {
-            return;
+            RowsAbove::SoftWrapped
         };
+        let (target_row, target_col) =
+            match self.walk_rows_up(self.cursor_screen_y(), wraps, rows_above) {
+                RowWalk::Reached(row) => (row, right - (remaining - 1) % span),
+                RowWalk::Stopped(row) => (row, left),
+            };
 
         // A young primary buffer holds fewer rows than the screen is tall. The
         // window starts at row 0 until it is full, so the target row index is
         // fixed before the missing rows are made.
-        let target_idx = self.visible_window_start(0) + target;
+        let target_idx = self.visible_window_start(0) + target_row;
         while self.rows.len() <= target_idx {
             self.push_row(RowOrigin::ScrollFill, RowJoin::NewLogicalLine);
         }
-        self.cursor.pos.x = margin_right;
+        self.cursor.pos.x = target_col;
         self.cursor.pos.y = target_idx;
         self.debug_assert_invariants();
+    }
+
+    /// Walk `wraps` rows up the screen from screen row `start` for
+    /// [`Self::cursor_back`], and say where the walk ended.
+    ///
+    /// With [`RowsAbove::Any`] every row has a row above it, and the top row of
+    /// the scroll region has the region's bottom row. With
+    /// [`RowsAbove::SoftWrapped`] a row has a row above only when it continues
+    /// that row's logical line. Either way the top screen row has none.
+    ///
+    /// Every step either moves up or ends the walk, so the loop runs at most
+    /// `height` times. The one case where the sequence goes on without moving
+    /// up, the cycle through the scroll region, is reduced modulo the region's
+    /// height instead of being walked.
+    fn walk_rows_up(&self, start: usize, wraps: usize, rows_above: RowsAbove) -> RowWalk {
+        let window_start = self.visible_window_start(0);
+        let top = self.scroll_region_top;
+        let bottom = self.scroll_region_bottom.max(top);
+        let mut row = start;
+        let mut left_to_walk = wraps;
+
+        while left_to_walk > 0 {
+            if rows_above == RowsAbove::Any && row == top {
+                let height = bottom - top + 1;
+                let steps = left_to_walk % height;
+                // After `steps` more wraps from the top: the bottom row for
+                // one, the row above that for two, and so on.
+                let row_after = if steps == 0 {
+                    top
+                } else {
+                    bottom - (steps - 1)
+                };
+                return RowWalk::Reached(row_after);
+            }
+
+            let continues_above = || {
+                self.rows
+                    .get(window_start + row)
+                    .is_some_and(|r| r.join == RowJoin::ContinueLogicalLine)
+            };
+            if row == 0 || !(rows_above == RowsAbove::Any || continues_above()) {
+                return RowWalk::Stopped(row);
+            }
+            row -= 1;
+            left_to_walk -= 1;
+        }
+        RowWalk::Reached(row)
     }
 
     /// Fill the entire visible screen with 'E' characters (DECALN — ESC # 8).

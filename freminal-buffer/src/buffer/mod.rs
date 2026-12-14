@@ -5804,6 +5804,138 @@ mod declrmm_tests {
         assert_eq!(buf.left_right_margins(), (0, 9));
     }
 
+    // --- restore_left_right_margins ---
+
+    #[test]
+    fn restore_margins_puts_the_margins_back_without_moving_the_cursor() {
+        let mut buf = buf_with_margins();
+        let (left, right) = buf.left_right_margins();
+        buf.set_declrmm(Declrmm::Disabled);
+        assert_eq!(buf.left_right_margins(), (0, 9));
+        buf.set_cursor_pos(Some(4), Some(3));
+        buf.set_declrmm(Declrmm::Enabled);
+
+        buf.restore_left_right_margins(left, right);
+
+        assert_eq!(buf.left_right_margins(), (2, 7));
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 4, y: 3 });
+    }
+
+    #[test]
+    fn restore_margins_that_no_longer_fit_falls_back_to_full_width() {
+        let mut buf = Buffer::new(10, 5);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.restore_left_right_margins(2, 12); // right >= width
+        assert_eq!(buf.left_right_margins(), (0, 9));
+
+        buf.restore_left_right_margins(5, 5); // left == right
+        assert_eq!(buf.left_right_margins(), (0, 9));
+    }
+
+    #[test]
+    fn restore_margins_is_a_no_op_while_declrmm_is_disabled() {
+        let mut buf = Buffer::new(10, 5);
+
+        buf.restore_left_right_margins(2, 7);
+
+        assert_eq!(buf.left_right_margins(), (0, 9));
+    }
+
+    // --- set_decom_without_homing ---
+
+    #[test]
+    fn set_decom_without_homing_leaves_the_cursor_alone() {
+        use freminal_common::buffer_states::modes::decom::Decom;
+        let mut buf = Buffer::new(10, 5);
+        buf.set_scroll_region(2, 4);
+        buf.set_cursor_pos(Some(4), Some(0));
+
+        buf.set_decom_without_homing(Decom::OriginMode);
+        assert_eq!(buf.is_decom_enabled(), Decom::OriginMode);
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 4, y: 0 });
+
+        buf.set_decom_without_homing(Decom::NormalCursor);
+        assert_eq!(buf.is_decom_enabled(), Decom::NormalCursor);
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 4, y: 0 });
+    }
+
+    #[test]
+    fn set_decom_homes_the_cursor_where_without_homing_does_not() {
+        use freminal_common::buffer_states::modes::decom::Decom;
+        let mut buf = Buffer::new(10, 5);
+        buf.set_scroll_region(2, 4);
+        buf.set_cursor_pos(Some(4), Some(0));
+
+        buf.set_decom(Decom::OriginMode);
+
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 0, y: 1 });
+    }
+
+    // --- origin mode against the left/right margins ---
+
+    #[test]
+    fn set_cursor_pos_under_decom_is_relative_to_the_left_margin() {
+        use freminal_common::buffer_states::modes::decom::Decom;
+        let mut buf = Buffer::new(10, 5);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6); // columns 2..=5
+        buf.set_decom(Decom::OriginMode);
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 2, y: 0 });
+
+        buf.set_cursor_pos(Some(1), Some(2));
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 3, y: 2 });
+
+        buf.set_cursor_pos(Some(0), None);
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 2, y: 2 });
+    }
+
+    #[test]
+    fn set_cursor_pos_under_decom_clamps_to_the_right_margin() {
+        use freminal_common::buffer_states::modes::decom::Decom;
+        let mut buf = Buffer::new(10, 5);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        buf.set_decom(Decom::OriginMode);
+
+        buf.set_cursor_pos(Some(8), Some(0));
+        assert_eq!(buf.cursor_screen_pos().x, 5);
+
+        buf.set_cursor_pos(Some(usize::MAX), None);
+        assert_eq!(buf.cursor_screen_pos().x, 5);
+    }
+
+    #[test]
+    fn set_cursor_pos_with_none_column_under_decom_keeps_the_column() {
+        use freminal_common::buffer_states::modes::decom::Decom;
+        let mut buf = Buffer::new(10, 5);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        buf.set_decom(Decom::OriginMode);
+        buf.set_cursor_pos(Some(2), Some(0));
+
+        buf.set_cursor_pos(None, Some(3));
+
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 4, y: 3 });
+    }
+
+    #[test]
+    fn set_cursor_pos_columns_stay_absolute_without_decom_or_declrmm() {
+        use freminal_common::buffer_states::modes::decom::Decom;
+        let mut buf = Buffer::new(10, 5);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+
+        // DECLRMM on, DECOM off.
+        buf.set_cursor_pos(Some(8), Some(0));
+        assert_eq!(buf.cursor_screen_pos().x, 8);
+
+        // DECOM on, DECLRMM off: the margins are the full width.
+        buf.set_declrmm(Declrmm::Disabled);
+        buf.set_decom(Decom::OriginMode);
+        buf.set_cursor_pos(Some(8), Some(0));
+        assert_eq!(buf.cursor_screen_pos().x, 8);
+    }
+
     // --- insert_text wraps at right margin when DECLRMM active ---
 
     #[test]
