@@ -17,7 +17,7 @@ ships it shows the changelog too. A fragment you write today is read by a user d
 whether to upgrade, long after the PR that added it is forgotten. Write for
 that reader, not for the diff.
 
-## When: does this change need a fragment?
+## When a change needs a fragment
 
 The filter is: **would a user of the previous tag notice this
 difference in the next one?** Walk the change through this list:
@@ -37,7 +37,7 @@ difference in the next one?** Walk the change through this list:
 - **A refactor, internal cleanup, or test-only change with no observable
   effect** → no fragment. Apply the `no-changelog` label to the PR instead.
 - **A dependency, flake, CI, or tooling change** → no fragment, `no-changelog`
-  label, *unless* the bump changes behaviour a user can notice (a new codec
+  label, _unless_ the bump changes behaviour a user can notice (a new codec
   supported, a protocol version bump that changes wire behaviour) — then it
   gets a fragment describing the user-visible effect, not the bump itself.
 - **A plan, skill, or other internal-document change** → no fragment.
@@ -53,7 +53,7 @@ failure, and the one the "Changelog fragment" CI check exists to catch.
 `<slug>` matches `^[a-z0-9][a-z0-9-]*\.toml$` — lowercase, digits and hyphens,
 no underscores, no leading hyphen. Name it after what changed
 (`reverse-wrap-xterm.toml`), not after the task or PR. One fragment per
-*change*, not per commit: if a change took three commits to land correctly
+_change_, not per commit: if a change took three commits to land correctly
 (including fixups from review), it is still one fragment.
 
 **Fields** (the authoritative schema is `xtask/src/changelog/schema.rs`;
@@ -75,7 +75,7 @@ rejects it.
   is not a thing a fragment does; raise it with the maintainer if none fits.
 - `summary` — required, see below.
 - `details` — optional Markdown shown under the summary. Add it when the
-  summary alone would leave a reader wondering *how* to use the feature, what
+  summary alone would leave a reader wondering _how_ to use the feature, what
   the limits are, or which exact scenario a fix covers. Skip it when the
   summary already says everything a user needs.
 - `migration` — Markdown, present **only** on a breaking change: exactly what
@@ -100,7 +100,7 @@ American English spelling. Write "kitty" lowercase (it is a program name, not
 a proper noun in this context) even at the start of a sentence — rephrase the
 sentence rather than capitalize it.
 
-**Editing versus adding.** An *unreleased* fragment describes a change that
+**Editing versus adding.** An _unreleased_ fragment describes a change that
 has not reached a tag yet, so it can simply be corrected in place when
 follow-up work changes what it describes — there is no reader to mislead by
 rewriting history that was never published. A fragment already folded into a

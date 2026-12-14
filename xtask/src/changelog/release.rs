@@ -402,12 +402,41 @@ fn delete_fragments(
 
 /// Create `path`, failing if it exists, and write `text` to it.
 fn write_new_file(path: &Path, text: &str) -> io::Result<()> {
+    write_new_file_with(path, |file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    })
+}
+
+/// Create `path`, failing if it exists, and fill it with `write_contents`.
+///
+/// If `write_contents` fails the new file is removed, so a failed write
+/// leaves nothing behind: an empty or partial version file would make the
+/// next release refuse, and a stray probe would sit in `changelog.d/`. The
+/// error returned is the one `write_contents` produced; if the removal also
+/// failed, that is added to its message.
+fn write_new_file_with(
+    path: &Path,
+    write_contents: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()
+    let Err(error) = write_contents(&mut file) else {
+        return Ok(());
+    };
+    drop(file);
+    match fs::remove_file(path) {
+        Ok(()) => Err(error),
+        Err(cleanup) => Err(io::Error::new(
+            error.kind(),
+            format!(
+                "{error}; additionally failed to remove {}: {cleanup}",
+                path.display()
+            ),
+        )),
+    }
 }
 
 /// Read the file at `path` back and check it holds `expected`.
@@ -458,6 +487,70 @@ mod tests {
             fs::write(dir.path().join(FRAGMENTS_DIR).join(name), text).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn a_failed_fill_removes_the_new_file_and_returns_the_original_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.toml");
+        let error = write_new_file_with(&path, |file| {
+            file.write_all(b"partial")?;
+            Err(io::Error::new(io::ErrorKind::StorageFull, "disk is full"))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(error.to_string(), "disk is full");
+        assert!(!path.exists());
+    }
+
+    /// Unix only: Windows will not remove a file that is still open.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_fill_that_cannot_be_cleaned_up_reports_both_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.toml");
+        let error = write_new_file_with(&path, |_file| {
+            // Replace the file with a non-empty directory, which
+            // `remove_file` cannot remove.
+            fs::remove_file(&path)?;
+            fs::create_dir(&path)?;
+            fs::write(path.join("inner"), "x")?;
+            Err(io::Error::new(io::ErrorKind::StorageFull, "disk is full"))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        let message = error.to_string();
+        assert!(message.starts_with("disk is full"), "{message}");
+        assert!(
+            message.contains("additionally failed to remove"),
+            "{message}"
+        );
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn a_successful_fill_keeps_the_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.toml");
+        write_new_file(&path, "text").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "text");
+    }
+
+    #[test]
+    fn writing_over_an_existing_file_is_refused_and_leaves_it_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.toml");
+        fs::write(&path, "old").unwrap();
+        let error = write_new_file_with(&path, |_| Ok(())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+    }
+
+    #[test]
+    fn the_writability_probe_leaves_nothing_behind() {
+        let dir = repository(&[]);
+        ensure_fragments_deletable(dir.path()).unwrap();
+        assert!(snapshot(&dir.path().join(FRAGMENTS_DIR)).is_empty());
     }
 
     /// Every file under `root` with its contents.

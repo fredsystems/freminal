@@ -68,7 +68,9 @@ integration-branch version, its own plan documents).
 2. **Write the highlights:** two to four sentences in
    `changelog/vX.Y.Z.toml`, for a reader deciding whether to upgrade.
    `cargo xtask changelog check` fails until this is done; that failure
-   is the reminder, not a bug.
+   is the reminder, not a bug. Then run `cargo xtask changelog render`:
+   `CHANGELOG.md` was rendered with the empty highlights and is stale
+   until you do.
 3. **Dependency refresh**, if the version needs one (for example so
    `cargo deny check` passes against newly-published advisories).
 4. **Bump the version:** `cargo xtask bump-version X.Y.Z`, then
@@ -98,9 +100,18 @@ integration-branch version, its own plan documents).
    this point and stop if the maintainer has not said to tag in this
    session.
 
-   If the expected publication date has slipped since step 1, correct
-   `date` in `changelog/vX.Y.Z.toml` on `main` (a small follow-up PR)
-   before tagging, so the published date matches reality.
+   Before tagging, reconcile the version file with what is actually
+   being tagged, in one small PR on `main` if anything changed:
+   - **Fragments merged after the release PR.** If a fix PR merged
+     after the fold, its fragment is in `changelog.d/` and not in
+     `changelog/vX.Y.Z.toml`, so the release notes would leave it out.
+     Move each such entry into the version file by hand as an
+     `[[entry]]` table (same keys, placed with its kind), and delete the
+     fragment. `changelog release` cannot do this: it refuses a version
+     file that already exists.
+   - **The date.** If the expected publication date has slipped since
+     step 1, correct `date` in the version file.
+   Then `cargo xtask changelog render` and `cargo xtask changelog check`.
 8. **Confirm the release published correctly:** the tag push triggers
    `deploy.yaml`'s `release` job. Check that:
    - The Deploy run succeeded (all four build jobs plus `release`).

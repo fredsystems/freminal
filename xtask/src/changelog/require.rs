@@ -526,6 +526,70 @@ mod tests {
         assert!(error.to_string().contains("--base"), "{error}");
     }
 
+    /// The whole environment a test git runs in: `vars` without any `GIT_*`
+    /// variable, plus no user or system configuration and a fixed identity.
+    /// It is the only environment handed to git: `full_env` replaces whatever
+    /// was set before it, so nothing may be added with `env` afterwards.
+    #[cfg(unix)]
+    fn test_git_environment(
+        vars: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> HashMap<OsString, OsString> {
+        let mut environment: HashMap<OsString, OsString> = vars
+            .into_iter()
+            .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_"))
+            .collect();
+        for (name, value) in [
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_SYSTEM", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_AUTHOR_NAME", "test"),
+            ("GIT_AUTHOR_EMAIL", "test@example.com"),
+            ("GIT_COMMITTER_NAME", "test"),
+            ("GIT_COMMITTER_EMAIL", "test@example.com"),
+        ] {
+            environment.insert(OsString::from(name), OsString::from(value));
+        }
+        environment
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_test_git_environment_has_an_identity_and_no_inherited_git_variable() {
+        let environment = test_git_environment([
+            (OsString::from("GIT_DIR"), OsString::from("/elsewhere")),
+            (
+                OsString::from("GIT_INDEX_FILE"),
+                OsString::from("/elsewhere"),
+            ),
+            (
+                OsString::from("GIT_AUTHOR_NAME"),
+                OsString::from("someone else"),
+            ),
+            (OsString::from("PATH"), OsString::from("/bin")),
+        ]);
+        assert!(!environment.contains_key(OsStr::new("GIT_DIR")));
+        assert!(!environment.contains_key(OsStr::new("GIT_INDEX_FILE")));
+        assert_eq!(
+            environment.get(OsStr::new("PATH")),
+            Some(&OsString::from("/bin"))
+        );
+        for (name, value) in [
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_SYSTEM", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_AUTHOR_NAME", "test"),
+            ("GIT_AUTHOR_EMAIL", "test@example.com"),
+            ("GIT_COMMITTER_NAME", "test"),
+            ("GIT_COMMITTER_EMAIL", "test@example.com"),
+        ] {
+            assert_eq!(
+                environment.get(OsStr::new(name)),
+                Some(&OsString::from(value)),
+                "{name}"
+            );
+        }
+    }
+
     /// Run git in `dir` with no user configuration, so the test needs neither
     /// an identity nor the machine's hooks and signing settings. Every
     /// inherited `GIT_*` variable is dropped: under a commit hook git exports
@@ -533,18 +597,9 @@ mod tests {
     /// re-initialises the hook's repository instead of `dir`.
     #[cfg(unix)]
     fn git(dir: &Path, args: &[&str]) {
-        let environment: HashMap<OsString, OsString> = std::env::vars_os()
-            .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_"))
-            .collect();
         cmd("git", args)
             .dir(dir)
-            .full_env(environment)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env("GIT_AUTHOR_NAME", "test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .full_env(test_git_environment(std::env::vars_os()))
             .stdout_null()
             .run()
             .unwrap_or_else(|error| panic!("git {args:?} failed: {error}"));

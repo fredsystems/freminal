@@ -33,14 +33,27 @@ pub const ADVISORY_PATTERN: &str = r"^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$";
 /// number such as `126.C1`, a plan document name and the master plan.
 ///
 /// A subtask number has three digits before the dot, which is what keeps
-/// `Ubuntu 24.04` and `18.4 ms` out; a cleanup number may have two.
-pub const INTERNAL_REFERENCE_PATTERNS: [&str; 5] = [
-    r"\bTasks?\s+\d",
-    r"\b[1-9]\d{2}\.\d+[a-z]?\b",
-    r"\b\d{2,3}\.C\d+\b",
-    r"PLAN_",
-    r"MASTER_PLAN",
+/// `Ubuntu 24.04` and `18.4 ms` out; a cleanup number may have two. Those two
+/// patterns are [`VersionNumbers::Exempt`], because the digits of a dotted
+/// version such as `0.13.2` look like a subtask number; the others are
+/// [`VersionNumbers::Checked`], so `Task 5.1` is still a task reference.
+pub const INTERNAL_REFERENCE_PATTERNS: [(&str, VersionNumbers); 5] = [
+    (r"\bTasks?\s+\d", VersionNumbers::Checked),
+    (r"\b[1-9]\d{2}\.\d+[a-z]?\b", VersionNumbers::Exempt),
+    (r"\b\d{2,3}\.C\d+\b", VersionNumbers::Exempt),
+    (r"PLAN_", VersionNumbers::Checked),
+    (r"MASTER_PLAN", VersionNumbers::Checked),
 ];
+
+/// Whether a match of an internal-reference pattern that lies inside a dotted
+/// version number is ignored.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VersionNumbers {
+    /// A match inside a dotted version number is not a reference.
+    Exempt,
+    /// A match is a reference wherever it is.
+    Checked,
+}
 
 /// What kind of change an entry describes. The declaration order is the order
 /// the kinds render in.
@@ -309,7 +322,7 @@ impl ReleasedVersion {
 pub struct Patterns {
     fragment_file_name: Regex,
     advisory: Regex,
-    internal_references: Vec<Regex>,
+    internal_references: Vec<(Regex, VersionNumbers)>,
 }
 
 impl Patterns {
@@ -324,7 +337,9 @@ impl Patterns {
             advisory: Regex::new(ADVISORY_PATTERN)?,
             internal_references: INTERNAL_REFERENCE_PATTERNS
                 .iter()
-                .map(|pattern| Regex::new(pattern))
+                .map(|&(pattern, version_numbers)| {
+                    Regex::new(pattern).map(|regex| (regex, version_numbers))
+                })
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -409,10 +424,11 @@ pub fn internal_reference_problems(field: &str, text: &str, patterns: &Patterns)
     patterns
         .internal_references
         .iter()
-        .filter_map(|pattern| {
-            pattern
-                .find_iter(text)
-                .find(|found| !is_inside_version_number(text, found.start(), found.end()))
+        .filter_map(|(pattern, version_numbers)| {
+            pattern.find_iter(text).find(|found| {
+                *version_numbers == VersionNumbers::Checked
+                    || !is_inside_version_number(text, found.start(), found.end())
+            })
         })
         .map(|found| {
             format!(
@@ -443,23 +459,32 @@ pub fn html_tag_problem(field: &str, text: &str) -> Option<String> {
 }
 
 /// `text` without the lines of its fenced code blocks. A fence is a line
-/// opening with three or more backticks or tildes, closed by a line of the same
-/// character at least as long; an unclosed fence runs to the end of the text.
+/// opening with at most three spaces and then three or more backticks or
+/// tildes, closed by such a line of the same character at least as long with
+/// nothing after it; an unclosed fence runs to the end of the text. The text
+/// after a backtick opener cannot hold a backtick, so a line such as
+/// ```` ```<b>``` then <i> ```` is inline code followed by prose.
 fn without_fenced_code(text: &str) -> String {
     let mut kept = Vec::new();
     let mut open: Option<(char, usize)> = None;
     for line in text.lines() {
-        let trimmed = line.trim_start();
-        let fence = trimmed
-            .chars()
-            .next()
-            .filter(|c| matches!(c, '`' | '~'))
-            .map(|c| (c, trimmed.chars().take_while(|&d| d == c).count()))
-            .filter(|&(_, length)| length >= 3);
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let rest = &line[indent..];
+        let fence = if indent <= MAX_FENCE_INDENT {
+            fence_run(rest)
+        } else {
+            None
+        };
         match (open, fence) {
-            (None, Some(opener)) => open = Some(opener),
+            (None, Some((mark, run))) => {
+                if mark == '~' || !rest[run..].contains('`') {
+                    open = Some((mark, run));
+                } else {
+                    kept.push(line);
+                }
+            }
             (Some((mark, length)), Some((found, run)))
-                if found == mark && run >= length && trimmed.trim_end().len() == run =>
+                if found == mark && run >= length && rest.trim_end().len() == run =>
             {
                 open = None;
             }
@@ -468,6 +493,18 @@ fn without_fenced_code(text: &str) -> String {
         }
     }
     kept.join("\n")
+}
+
+/// The most spaces a fence line may start with; a line indented further is
+/// part of an indented code block or of a paragraph, not a fence.
+const MAX_FENCE_INDENT: usize = 3;
+
+/// The character and length of the run of three or more backticks or tildes
+/// that `line` starts with, or `None` when it does not start with one.
+fn fence_run(line: &str) -> Option<(char, usize)> {
+    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let run = line.chars().take_while(|&c| c == mark).count();
+    (run >= 3).then_some((mark, run))
 }
 
 /// The byte offset of the first `<` that starts an HTML tag in `text` and is
@@ -862,6 +899,8 @@ mod tests {
             "in 0.13.2, from 148.4",
             "listed in PLAN_VERSION_130_2.md",
             "see MASTER_PLAN",
+            "See Task 5.1.",
+            "Task 5.1",
         ] {
             assert_eq!(
                 internal_reference_problems("summary", bad, &patterns).len(),
@@ -952,6 +991,29 @@ mod tests {
         ] {
             assert_eq!(html_tag_problem("details", good), None, "{good}");
         }
+    }
+
+    #[test]
+    fn a_fence_is_indented_by_at_most_three_spaces() {
+        for bad in [
+            "    ~~~\n\n<b>text</b>",
+            "    ```\n<b>text</b>",
+            "\t```\n<b>",
+        ] {
+            assert!(html_tag_problem("details", bad).is_some(), "{bad}");
+        }
+        assert_eq!(
+            html_tag_problem("details", "   ```\n<b>text</b>\n   ```"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_backtick_fence_cannot_have_a_backtick_in_its_info_string() {
+        let message = html_tag_problem("details", "```<b>``` then <i>.").unwrap();
+        assert!(message.contains("<i>"), "{message}");
+        // A tilde fence may hold a backtick in its info string.
+        assert_eq!(html_tag_problem("details", "~~~ a`b\n<div>\n~~~"), None);
     }
 
     #[test]

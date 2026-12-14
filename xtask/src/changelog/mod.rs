@@ -18,7 +18,7 @@
 //! and the functions that write or read `CHANGELOG.md` touch the disk.
 //!
 //! [`render`] turns the data into `CHANGELOG.md` and into the release notes
-//! of one section of it. [`release`] folds the fragments into a version file.
+//! of one section of it. [`mod@release`] folds the fragments into a version file.
 //! [`require`] is the pull-request gate that wants a fragment for a change to
 //! the product.
 

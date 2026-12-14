@@ -261,13 +261,18 @@ fn link_group(entry: &Entry) -> Option<String> {
 }
 
 /// `text` without the blank lines around it and without trailing whitespace
-/// on any line.
+/// on any line. The indentation of the first content line is kept, because it
+/// can be the indentation of a code block.
 fn trim_paragraph(text: &str) -> String {
-    text.trim()
-        .lines()
-        .map(str::trim_end)
-        .collect::<Vec<_>>()
-        .join("\n")
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    let Some(first) = lines.iter().position(|line| !line.is_empty()) else {
+        return String::new();
+    };
+    let last = lines
+        .iter()
+        .rposition(|line| !line.is_empty())
+        .unwrap_or(first);
+    lines[first..=last].join("\n")
 }
 
 /// `text` with every non-blank line indented to sit inside a list item;
@@ -419,6 +424,24 @@ mod tests {
             item,
             "- **Terminal emulation:** Does a thing.\n\n  one\n  two"
         );
+    }
+
+    #[test]
+    fn the_indentation_of_the_first_content_line_is_kept() {
+        let item = render_entry(
+            &entry("added", "details = \"    first\\n    second\"\n"),
+            Section::Of(Kind::Added),
+        );
+        assert_eq!(
+            item,
+            "- **Terminal emulation:** Does a thing.\n\n      first\n      second"
+        );
+    }
+
+    #[test]
+    fn blank_lines_around_the_text_are_removed_but_not_those_inside_it() {
+        assert_eq!(trim_paragraph("\n  \n    a\n\n  b\n \n"), "    a\n\n  b");
+        assert_eq!(trim_paragraph("  \n\n"), "");
     }
 
     #[test]

@@ -1017,6 +1017,16 @@ A `reviewer` pass over 182.1–182.6e against this section. Every finding is fix
 - The new CI job runs the toolchain it installs (the other jobs stay 182.C1).
 - Skills: `bump-version` refreshes `fuzz/Cargo.lock`; the schema lives in `schema.rs`; the
   performance example is a real entry.
+- **PR #629 review round (2026-12-14).** CI: rustdoc rejected an ambiguous intra-doc link
+  (`release` is a function and a module), which local verification missed because it did
+  not run `cargo xtask check-docs`; the real-git tests had no identity on CI because duct's
+  `full_env` discards `.env` calls chained after it (now one environment map). CodeRabbit,
+  all fixed: a file left behind when a new file's write or sync fails; `trim` stripping the
+  first line's indentation; "Task 5.1" escaping through the version-number exemption (now
+  only the numeric patterns are exempt); fence detection (at most three leading spaces, no
+  backtick in a backtick fence's info string); the release skill renders after editing
+  highlights or the date, and folds fragments merged after the release PR before tagging;
+  two markdown nits. The fuzz smoke finding is pre-existing: 182.C2.
 - **Incident while committing these fixes (2026-12-14).** The new `require-fragment` tests ran
   `git init` in a temporary directory. Under the commit hook git exports `GIT_DIR` and
   `GIT_INDEX_FILE`, so `git init` re-initialised the shared repository as bare
@@ -1166,6 +1176,21 @@ old generated lists are lost, but every PR they named is still on GitHub.
   `toolchain-ownership` and `ci-workflow-setup`.
 - **Verification:** `actionlint`; a CI run whose log shows a single toolchain install.
 - **Scheduling:** independent; not part of Task 182's scope.
+
+#### 182.C2 — OSC 52 write cap is checked before lossy UTF-8 conversion
+
+- **Surfaced:** PR #629's `Fuzz smoke (advisory)` job (run 49318865391), `string_caps`:
+  "clipboard write of 1714227 bytes". Pre-existing; Task 182 changes no product code.
+- **Impact:** `handle_osc_clipboard` (`freminal-terminal-emulator/src/ansi_components/osc_clipboard.rs`)
+  drops a payload whose decoded bytes exceed `MAX_OSC52_WRITE_BYTES` (1 MiB), then converts
+  the bytes with `String::from_utf8_lossy`. Each invalid byte becomes U+FFFD (three bytes), so
+  terminal output can push up to about 3 MiB into `SetClipboard`: a bounded (3x) bypass of the
+  cap the security remediation set.
+- **Fix:** apply the cap to the converted content too (or refuse invalid UTF-8), so the
+  clipboard write never exceeds `MAX_OSC52_WRITE_BYTES`; per `freminal-trust-boundary`, a
+  boundary test and the fuzz reproducer committed under `fuzz/regressions/` with the fix.
+- **Reproducer:** the run's `fuzz-smoke-artifacts` (`string_caps` crash input).
+- **Scheduling:** its own small fix PR; not part of Task 182.
 
 ---
 
