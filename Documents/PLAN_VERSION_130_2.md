@@ -1663,6 +1663,19 @@ own PR, with tests, after which its entry's status in the data is updated.
   request; kept and display sizes were already in points. At scale 2, `CSI 4 ; 400 ; 600 t`
   requests 300x200 points, and a `CSI 14 ; 2 t` report fed back requests the current size.
 
+#### 183.C12 — A resize after a maximise in the same frame keeps the pre-maximise size
+
+- **Surfaced:** PR #636 review follow-up (183.C10). **Impact:** when one frame's
+  window-manipulation drain holds a maximise or fullscreen request followed by a resize that
+  omits an axis, the omitted axis resolves from the last queued resize, not from the maximised
+  size, which xterm would use.
+- **Why deferred:** freminal learns the maximised size only after the window manager applies
+  it, a frame later; matching xterm means deferring the later resize until then, a design change
+  for an unlikely sequence (both operations are behind `allow_window_ops`, off by default).
+- **Fix when taken up:** hold a resize with an omitted axis that follows a maximise or
+  fullscreen in the same drain until the next frame's measured size, then resolve it.
+- **Scheduling:** not scheduled; low priority.
+
 ---
 
 ## Activation 2 — Tasks 97, 170, 174–179 (2026-12-13)
