@@ -1833,18 +1833,30 @@ All predate that work except where stated.
   - **Scheduled:** next session, maintainer to rule.
 - **175.C13 — a vertical move from a real pending wrap keeps it pending.**
   - **Where:** `set_cursor_pos` with only a row (VPA) and `move_cursor_relative` with `dx == 0`
-    (`cursor.rs`), plus LF/IND/RI (`lines.rs`) where a margin keeps the column. Pinned by
-    `a_vertical_move_leaves_a_real_pending_wrap_as_it_was` (`settled_cursor_tests.rs`).
+    (`cursor.rs`), plus LF/IND/RI (`lines.rs`) where a margin keeps the column.
   - **xterm (`cursor.c`, `CursorUp`/`CursorDown`/`CursorSet`):** all of these reset the wrap
     flag, which leaves the cursor on the last column of the margin, not pending.
   - **Impact:** after printing up to a margin and moving vertically, the next print wraps
     where xterm would overwrite the margin column. BS/CUB end up the same.
   - **Scheduled:** next session, maintainer to rule; the pinning test changes with the fix.
-- **175.C14 — hot-path additions from the settled-cursor mark.** `insert_clusters` and
-  `handle_cr` gain one store each. `handle_lf`, `handle_ri` and `move_cursor_relative` gain an
-  `Option` check. `set_cursor_pos` with a column and the tab movers gain a
-  `wrap_column_for_row` lookup. OSC 133 C gains a `String` clone and D a comparison. The
-  orchestrator is running the benchmark gate.
+- **175.C14 — an addressed cursor on the wrap column reads as a pending wrap (PR #625
+  review, CodeRabbit comment 4908624360).**
+  - **Where:** `Buffer::pending_wrap_column` (`cursor.rs`) infers a pending wrap from the
+    cursor's column alone (`x` at the row's wrap column). With DECLRMM margins (2,5), CUP to
+    column 6 then CUB 1 lands on column 4; xterm lands on 5, because `CursorSet` resets its
+    wrap flag. DECSC there also saves a pending wrap.
+  - **Attempted fix, not merged:** a "placed cursor" mark recorded by every non-printing mover
+    and checked where a pending wrap is consumed (local branch `wip/pr625-settled-cursor`,
+    head `dc29073d`, with about 40 tests). Its benchmark gate (desktop `maranello`, quiet,
+    three interleaved passes against `736b9d71`) showed
+    `bench_move_cursor_relative/alternating_dx_dy_80x24` at +25.1% / +25.2% / +25.3%
+    (28.9 → 36.2 µs), from the per-move check and store; every other row was within ±3%
+    (`bench_parse_cursor_back` noise: +20.6% / +4.9% / −1.2%). Over the 5% gate, so it was
+    left out of the PR rather than optimised around.
+  - **Candidate design:** an explicit pending-wrap flag set only by a print that leaves the
+    cursor on the wrap column and cleared by every mover, as xterm's wrap flag is, which
+    makes the movers a single store and removes the inference. That also covers 175.C13.
+  - **Scheduled:** next session, maintainer to rule.
 
 ---
 
