@@ -92,21 +92,33 @@ pub fn ansi_parser_inner_csi_finished_decslpp(
         ));
     };
 
-    let (ps1, ps2, ps3) = if params.len() == 1 {
-        (param_or(&params, 0, usize::MAX), 0, 0)
-    } else if params.len() == 2 {
-        (
-            param_or(&params, 0, usize::MAX),
-            param_or(&params, 1, usize::MAX),
-            0,
-        )
-    } else {
-        (
-            param_or(&params, 0, usize::MAX),
-            param_or(&params, 1, usize::MAX),
-            param_or(&params, 2, usize::MAX),
-        )
-    };
+    // xterm reads an omitted parameter as 0 (`zero_if_default` in
+    // charproc.c `window_ops`). The size parameters of the two resize
+    // operations (`CSI 4` and `CSI 8`) are the exception: xterm reads them with
+    // `optional_param`, where an omitted size keeps the current one. freminal
+    // does not keep the current size there; an explicitly empty size
+    // parameter (`CSI 8 ; ; 80 t`) is `usize::MAX`, which the GUI clamps to
+    // the monitor, and a missing trailing one is 0.
+    let ps1 = param_or(&params, 0, 0);
+    let empty_size_default = if matches!(ps1, 4 | 8) { usize::MAX } else { 0 };
+    let ps2 = param_or(
+        &params,
+        1,
+        if params.len() > 1 {
+            empty_size_default
+        } else {
+            0
+        },
+    );
+    let ps3 = param_or(
+        &params,
+        2,
+        if params.len() > 2 {
+            empty_size_default
+        } else {
+            0
+        },
+    );
 
     let parsed = match WindowManipulation::try_from((ps1, ps2, ps3)) {
         Ok(parsed) => parsed,
@@ -140,16 +152,37 @@ mod tests {
     }
 
     #[test]
-    fn decslpp_zero_params_is_invalid() {
-        // Empty slice → split produces 0 params, but split gives one empty item.
-        // Actually an empty byte slice → split on `;` gives `[""]` → parse as None.
-        // That gives params.len() == 1, ps1 = MAX → WindowManipulation::try_from fails.
+    fn decslpp_unknown_code_is_invalid() {
+        // 17 is not an XTWINOPS operation (and is below DECSLPP's 24).
         let mut output = Vec::new();
-        // We use a known-bad value to test the Err branch from try_from
-        // ps1=usize::MAX → will fail or be handled as invalid by try_from
-        let result = ansi_parser_inner_csi_finished_decslpp(b"999", &mut output);
-        // 999 is not a known WindowManipulation code → InvalidParserFailure
+        let result = ansi_parser_inner_csi_finished_decslpp(b"17", &mut output);
         assert!(matches!(result, ParserOutcome::InvalidParserFailure(_)));
+    }
+
+    #[test]
+    fn decslpp_no_params_is_invalid() {
+        // An omitted first parameter reads as 0, which is no operation.
+        let mut output = Vec::new();
+        let result = ansi_parser_inner_csi_finished_decslpp(b"", &mut output);
+        assert!(matches!(result, ParserOutcome::InvalidParserFailure(_)));
+    }
+
+    #[test]
+    fn empty_resize_size_keeps_its_previous_default() {
+        let mut output = Vec::new();
+        ansi_parser_inner_csi_finished_decslpp(b"8;;80", &mut output);
+        ansi_parser_inner_csi_finished_decslpp(b"8;30", &mut output);
+        assert_eq!(
+            output,
+            vec![
+                TerminalOutput::WindowManipulation(
+                    WindowManipulation::ResizeWindowToLinesAndColumns(usize::MAX, 80)
+                ),
+                TerminalOutput::WindowManipulation(
+                    WindowManipulation::ResizeWindowToLinesAndColumns(30, 0)
+                ),
+            ]
+        );
     }
 
     #[test]

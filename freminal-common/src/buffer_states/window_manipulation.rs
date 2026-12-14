@@ -120,6 +120,12 @@ pub enum WindowManipulation {
     LowerWindowToBottomOfStackingOrder,
     RefreshWindow,
     ResizeWindowToLinesAndColumns(usize, usize),
+    /// `CSI Ps t` with Ps >= 24 (DECSLPP): resize to Ps lines, keeping the
+    /// current number of columns (xterm `window_ops`: `RequestResize(xw, code,
+    /// -1, True)`). The PTY thread, which knows the column count, turns it
+    /// into [`Self::ResizeWindowToLinesAndColumns`], so the GUI applies it
+    /// through the same path and the same window-ops policy as `CSI 8 t`.
+    ResizeWindowToLines(usize),
     MaximizeWindow,
     RestoreNonMaximizedWindow,
     NotFullScreen,
@@ -272,7 +278,8 @@ impl TryFrom<(usize, usize, usize)> for WindowManipulation {
             (23, 2, _) => Ok(Self::RestoreWindowTitleFromStack(
                 TitleStackTarget::WindowTitle,
             )),
-            (24, 0..=2, _) => Ok(Self::SetTitleBarText(String::new())),
+            // xterm ctlseqs: `Ps >= 24` resizes to Ps lines (DECSLPP).
+            (lines @ 24.., _, _) => Ok(Self::ResizeWindowToLines(lines)),
             _ => Err(WindowManipulationError::UnrecognizedCommand {
                 command,
                 param_ps2,
@@ -362,6 +369,16 @@ mod tests {
         }
         assert!(WindowManipulation::try_from((22, 3, 0)).is_err());
         assert!(WindowManipulation::try_from((23, 3, 0)).is_err());
+    }
+
+    #[test]
+    fn ps_24_and_above_is_a_lines_resize() {
+        for lines in [24, 25, 36, 48, 72, 144, usize::MAX] {
+            assert_eq!(
+                WindowManipulation::try_from((lines, 1, 0)),
+                Ok(WindowManipulation::ResizeWindowToLines(lines))
+            );
+        }
     }
 
     #[test]

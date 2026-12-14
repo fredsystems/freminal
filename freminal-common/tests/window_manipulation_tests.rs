@@ -123,11 +123,11 @@ fn save_restore_and_title_bar_text_variants() {
         WindowManipulation::RestoreWindowTitleFromStack(TitleStackTarget::WindowTitle)
     );
 
-    // Title bar text should produce a variant with an empty string
-    match WindowManipulation::try_from((24, 1, 0)).unwrap() {
-        WindowManipulation::SetTitleBarText(s) => assert_eq!(s, ""),
-        _ => panic!("Expected SetTitleBarText"),
-    }
+    // xterm ctlseqs: Ps >= 24 is DECSLPP, a lines resize, never a title change.
+    assert_eq!(
+        WindowManipulation::try_from((24, 1, 0)).unwrap(),
+        WindowManipulation::ResizeWindowToLines(24)
+    );
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn payload_variants_are_correct() {
 
 #[test]
 fn invalid_command_returns_error() {
-    let result = WindowManipulation::try_from((99, 0, 0));
+    let result = WindowManipulation::try_from((17, 0, 0));
     assert!(result.is_err());
 }
 
@@ -161,11 +161,11 @@ fn clone_and_debug_work() {
 }
 
 proptest! {
-    /// Any command code not explicitly defined should yield an error.
+    /// Every command code from 24 up is DECSLPP, a resize to that many lines.
     #[test]
-    fn invalid_commands_return_error(cmd in 25usize..=1000usize, p2 in 0usize..10usize, p3 in 0usize..10usize) {
+    fn codes_from_24_are_lines_resizes(cmd in 24usize..=1000usize, p2 in 0usize..10usize, p3 in 0usize..10usize) {
         let result = WindowManipulation::try_from((cmd, p2, p3));
-        prop_assert!(result.is_err());
+        prop_assert_eq!(result, Ok(WindowManipulation::ResizeWindowToLines(cmd)));
     }
 
     /// Move and resize preserve coordinates.

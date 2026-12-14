@@ -1617,6 +1617,11 @@ own PR, with tests, after which its entry's status in the data is updated.
   does. **Verification:** parser tests for `CSI 24 t` and `CSI 22 ; t`; data entry
   `csi-window-manipulation.toml` updated.
 - **Scheduling:** its own small PR, like 183.C1–183.C4.
+- **Resolved (2026-12-14):** Ps ≥ 24 parses to `ResizeWindowToLines`, which the PTY thread
+  turns into `ResizeWindowToLinesAndColumns(lines, current columns)`: the same GUI resize path,
+  split-pane suppression and `allow_window_ops` gate as `CSI 8 t`. Omitted parameters read as
+  0, except an explicitly empty size of `CSI 4 t` / `CSI 8 t`, which keeps its `usize::MAX`
+  default (xterm keeps the current size there; reported to the orchestrator).
 
 #### 183.C9 — Restoring the title from an empty title stack resets it
 

@@ -192,6 +192,7 @@ const fn is_mutating_window_op(op: &WindowManipulation) -> bool {
         | WindowManipulation::MoveWindow(_, _)
         | WindowManipulation::ResizeWindow(_, _)
         | WindowManipulation::ResizeWindowToLinesAndColumns(_, _)
+        | WindowManipulation::ResizeWindowToLines(_)
         | WindowManipulation::MaximizeWindow
         | WindowManipulation::RestoreNonMaximizedWindow
         | WindowManipulation::NotFullScreen
@@ -744,10 +745,14 @@ pub(super) fn handle_window_manipulation(
             // ReportRootWindowSizeInCharacters are handled synchronously by the
             // PTY thread (TerminalHandler::handle_window_manipulation) so that
             // responses arrive in the same batch as DA1.  They never reach here.
+            // `ResizeWindowToLines` is likewise turned into
+            // `ResizeWindowToLinesAndColumns` on the PTY thread, which knows
+            // the column count.
             WindowManipulation::ReportWindowTextAreaSizeInPixels
             | WindowManipulation::ReportCharacterSizeInPixels
             | WindowManipulation::ReportTerminalSizeInCharacters
-            | WindowManipulation::ReportRootWindowSizeInCharacters => {}
+            | WindowManipulation::ReportRootWindowSizeInCharacters
+            | WindowManipulation::ResizeWindowToLines(_) => {}
             WindowManipulation::ReportIconLabel => {
                 send_gui_reply(reply_tx, GuiReply::IconLabel(icon_name.clone()));
             }
@@ -1949,6 +1954,7 @@ mod window_manipulation_reply_tests {
                 WindowManipulation::ResizeWindowToLinesAndColumns(1, 2),
                 true,
             ),
+            (WindowManipulation::ResizeWindowToLines(24), true),
             (WindowManipulation::MaximizeWindow, true),
             (WindowManipulation::RestoreNonMaximizedWindow, true),
             (WindowManipulation::NotFullScreen, true),
