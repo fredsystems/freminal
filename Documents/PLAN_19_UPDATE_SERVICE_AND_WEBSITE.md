@@ -300,6 +300,8 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   `cargo xtask vt check` first and fails on any problem.
 - **Tests:** 284 entries; no output contains an entry's `internal_notes` text (checked
   against a fixture entry with a unique marker); concept files are copied byte for byte.
+- **Done:** `site_data/vt.rs`, `Vt*` output types; runs `vt check` first; 284 entries, 37
+  sources, 6 concepts.
 
 ### 19.7 — `docs/` export and the published-text check
 

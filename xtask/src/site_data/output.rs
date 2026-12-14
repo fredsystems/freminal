@@ -220,3 +220,79 @@ pub struct Asset {
     /// The URL the download button points at.
     pub url: String,
 }
+
+/// One entry of `vt/sequences.json`: an escape sequence, control code, mode or
+/// SGR code, and how much of it freminal supports. Implementation notes are
+/// not part of this type, so they cannot be published.
+#[derive(Debug, Serialize)]
+pub struct VtSequence {
+    /// The entry's identifier, such as `csi-cup`, used in its page URL.
+    pub id: String,
+    /// The kind of sequence (`csi`, `osc`, `dec-mode`, ...); the site groups
+    /// the reference by it.
+    pub family: String,
+    /// The standard's short name, such as `CUP`, or `null`.
+    pub mnemonic: Option<String>,
+    /// The sequence's name, such as `Cursor Position`.
+    pub name: String,
+    /// How the sequence is written, such as `CSI Pl ; Pc H`.
+    pub syntax: String,
+    /// How much of it freminal supports: `done`, `partial`, `stub` or
+    /// `missing`.
+    pub status: String,
+    /// One sentence saying what the sequence does.
+    pub summary: String,
+    /// Markdown for a reader who wants more than the summary, or `null`.
+    pub description: Option<String>,
+    /// A command that shows the sequence at work, or `null`.
+    pub example: Option<String>,
+    /// Slugs of the concept pages the entry links to.
+    pub concepts: Vec<String>,
+    /// Where the behaviour is defined, shown as links to the sources.
+    pub references: Vec<VtReference>,
+    /// What is missing from a sequence that is not fully supported, or `null`
+    /// for one that is.
+    pub gap: Option<VtGap>,
+    /// The mode number, for the mode families, or `null`.
+    pub number: Option<u32>,
+    /// The code range an SGR entry covers, such as `30-37`, or `null`.
+    pub codes: Option<String>,
+}
+
+/// One place in a source that defines an entry's behaviour.
+#[derive(Debug, Serialize)]
+pub struct VtReference {
+    /// The id of the source in `vt/sources.json`.
+    pub source: String,
+    /// A page of the source, for a manual with one page per function, or
+    /// `null`.
+    pub page: Option<String>,
+    /// A section number, or `null`.
+    pub section: Option<String>,
+    /// An anchor on the source's web page, or `null`.
+    pub anchor: Option<String>,
+}
+
+/// What is missing from a sequence freminal does not fully support.
+#[derive(Debug, Serialize)]
+pub struct VtGap {
+    /// How much the gap matters: `low`, `medium` or `not-planned`.
+    pub importance: String,
+    /// The release that is planned to close the gap, such as `v0.13.3`, or
+    /// `null`.
+    pub planned: Option<String>,
+}
+
+/// One entry of `vt/sources.json`: a document the reference cites.
+#[derive(Debug, Serialize)]
+pub struct VtSource {
+    /// The identifier entries cite the source by.
+    pub id: String,
+    /// The document's title, shown as the link text.
+    pub title: String,
+    /// How the source is authoritative: `specification`, `de-facto` or
+    /// `freminal`.
+    pub kind: String,
+    /// Where to read the document.
+    pub url: String,
+}

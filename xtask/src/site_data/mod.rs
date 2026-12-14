@@ -26,6 +26,7 @@ mod cli;
 mod keybindings;
 pub mod output;
 mod themes;
+mod vt;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -273,6 +274,13 @@ fn build_bundle(root: &Path, options: &Options) -> Result<Bundle> {
     insert_json(&mut bundle, "themes.json", &themes::themes())?;
     insert_json(&mut bundle, "keybindings.json", &keybindings::keybindings())?;
     insert_json(&mut bundle, "changelog.json", &changelog::changelog(root)?)?;
+
+    let vt = vt::vt(root)?;
+    insert_json(&mut bundle, "vt/sequences.json", &vt.sequences)?;
+    insert_json(&mut bundle, "vt/sources.json", &vt.sources)?;
+    for (slug, page) in vt.concepts {
+        bundle.insert(format!("vt/concepts/{slug}.md"), page);
+    }
 
     if let Some(directory) = &options.assets {
         // `resolve_options` guarantees a tag whenever there is an assets
@@ -587,6 +595,7 @@ mod tests {
 
     #[test]
     fn every_listed_file_is_written_and_unfilled_ones_are_empty() {
+        // The temporary root has no `docs/vt/`, so the reference is empty.
         let root = root_with_version("1.0.0");
         let bundle = build_bundle(root.path(), &options()).unwrap();
 
@@ -598,7 +607,9 @@ mod tests {
                 "config.json",
                 "keybindings.json",
                 "manifest.json",
-                "themes.json"
+                "themes.json",
+                "vt/sequences.json",
+                "vt/sources.json"
             ]
         );
         assert_eq!(
