@@ -335,6 +335,8 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   `url` built from the tag.
 - **Verification:** `actionlint` (via pre-commit) clean; a `workflow_dispatch` dry run of the
   nightly is the maintainer's call (outward-facing).
+- **Done:** both `release` jobs build the bundle, then write `SHA256SUMS` over every other
+  file; changelog fragment `release-checksums-and-site-data.toml`.
 
 ### 19.10 — The dispatch
 

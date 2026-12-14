@@ -402,6 +402,26 @@ jobs:
             printf '%s\n' "$CHANGES"
           } > release-notes.md
 
+      # The website's data bundle. It lists every other release file (name,
+      # size, SHA-256, download URL), so it is built before it is copied into
+      # artifacts/, and SHA256SUMS is written last, over everything else.
+      - name: Build the site-data bundle
+        env:
+          NIGHTLY_TAG: ${{ needs.check-changes.outputs.tag }}
+        run: cargo xtask site-data --out site-out --channel nightly --tag "$NIGHTLY_TAG" --assets artifacts
+
+      - name: Attach the site-data bundle and SHA256SUMS
+        id: site-data
+        run: |
+          set -euo pipefail
+          cp site-out/site-data.tar.gz artifacts/site-data.tar.gz
+          cd artifacts
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' \
+            | LC_ALL=C sort \
+            | xargs -d '\n' sha256sum -- > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
+          echo "sha256=$(sha256sum site-data.tar.gz | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
       - name: Create nightly tag
         run: |
           # The tag is computed in check-changes with a ".N" suffix if a
