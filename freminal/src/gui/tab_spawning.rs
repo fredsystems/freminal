@@ -12,6 +12,7 @@ use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
 use freminal_terminal_emulator::io::InputEvent;
 use tracing::{error, warn};
 
+use super::effective_theme::EffectiveTheme;
 use super::layout_ops::LayoutPaneSpawn;
 use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
 use super::settings_dispatch::option_as_alt_for;
@@ -329,6 +330,28 @@ impl FreminalGui {
 
     // ── Layout application ───────────────────────────────────────
 
+    /// The state a layout pane is seeded with before its PTY thread starts:
+    /// the configured URL detection, cursor style and host capabilities, and
+    /// `theme`, its window's effective palette and colour scheme.
+    pub(super) fn layout_pane_initial_state(
+        &self,
+        theme: EffectiveTheme,
+    ) -> pty::PtyTabInitialState {
+        pty::PtyTabInitialState {
+            theme: theme.palette,
+            auto_detect_urls: self.config.ui.auto_detect_urls,
+            cursor_style: freminal_common::cursor::CursorVisualStyle::from_config(
+                &self.config.cursor.shape,
+                self.config.cursor.blink,
+            ),
+            host_capabilities: super::host_capabilities::host_capabilities(
+                &self.config,
+                self.osc99_daemon.get(),
+            ),
+            color_scheme: theme.color_scheme,
+        }
+    }
+
     /// Spawn a PTY-backed `Pane` for a resolved layout leaf.
     ///
     /// Returns `None` and logs an error if the PTY cannot be spawned.
@@ -377,19 +400,7 @@ impl FreminalGui {
         let channels = match pty::spawn_pty_tab(
             &self.args,
             self.config.scrollback.limit,
-            pty::PtyTabInitialState {
-                theme: spawn.theme.palette,
-                auto_detect_urls: self.config.ui.auto_detect_urls,
-                cursor_style: freminal_common::cursor::CursorVisualStyle::from_config(
-                    &self.config.cursor.shape,
-                    self.config.cursor.blink,
-                ),
-                host_capabilities: super::host_capabilities::host_capabilities(
-                    &self.config,
-                    self.osc99_daemon.get(),
-                ),
-                color_scheme: spawn.theme.color_scheme,
-            },
+            self.layout_pane_initial_state(spawn.theme),
             spawn.repaint_handle,
             spawn.initial_size.clone(),
             pty::PtyTabConfig {

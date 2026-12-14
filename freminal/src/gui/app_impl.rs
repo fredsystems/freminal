@@ -9,7 +9,6 @@ use conv2::{ApproxFrom, ConvUtil, ValueFrom};
 use egui::{self, CentralPanel, Panel, ViewportCommand};
 use egui_glow::CallbackFn;
 use freminal_common::buffer_states::buffer_type::BufferType;
-use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::{CommandBlocksConfig, ThemeMode};
 use freminal_common::geometry::Rect;
 use freminal_common::term_name::{TermName, TermPlatform};
@@ -1219,11 +1218,11 @@ impl freminal_windowing::App for FreminalGui {
                         &self.config,
                         self.osc99_daemon.get(),
                     ),
-                    color_scheme: self.config.theme.mode.color_scheme(if os_dark_mode {
-                        ColorScheme::Dark
-                    } else {
-                        ColorScheme::Light
-                    }),
+                    color_scheme: self
+                        .config
+                        .theme
+                        .mode
+                        .color_scheme(super::effective_theme::os_color_scheme(os_dark_mode)),
                 },
                 &repaint_handle,
                 initial_size,
@@ -5407,11 +5406,11 @@ impl FreminalGui {
                     &self.config,
                     self.osc99_daemon.get(),
                 ),
-                color_scheme: self.config.theme.mode.color_scheme(if os_dark_mode {
-                    ColorScheme::Dark
-                } else {
-                    ColorScheme::Light
-                }),
+                color_scheme: self
+                    .config
+                    .theme
+                    .mode
+                    .color_scheme(super::effective_theme::os_color_scheme(os_dark_mode)),
             },
             &repaint_handle,
             initial_size,

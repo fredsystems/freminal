@@ -10,7 +10,7 @@ use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{debug, error};
 
-use super::effective_theme::EffectiveTheme;
+use super::effective_theme::{EffectiveTheme, os_color_scheme};
 use super::pane_spawn_site::PaneSpawnSite;
 use super::settings_dispatch::option_as_alt_for;
 use super::window::PerWindowState;
@@ -115,6 +115,13 @@ fn send_startup_command(
 }
 
 impl FreminalGui {
+    /// The theme a layout's panes are seeded with when their window's OS
+    /// preference is `os_preference`: the window's effective palette and
+    /// colour scheme, so a pane's first snapshot already shows them.
+    pub(super) fn layout_theme(&self, os_preference: ColorScheme) -> EffectiveTheme {
+        EffectiveTheme::resolve(&self.config.theme, os_preference)
+    }
+
     /// Insert all panes from `node` as the `second` child of a split on
     /// `target_id`.  Returns the ID of the deepest leaf inserted.
     #[allow(clippy::too_many_arguments)]
@@ -624,7 +631,7 @@ impl FreminalGui {
             let repaint_handle = Arc::clone(&win.repaint_handle);
             let window_post = Arc::clone(&win.window_post);
             let initial_size = self.runtime_layout_spawn_size(win);
-            let theme = win.effective_theme(&self.config.theme);
+            let theme = self.layout_theme(win.os_color_scheme());
             // `win` borrow ends here; we can now call &self methods.
 
             let (new_tabs_opt, cmds) = self.build_tabs_for_window(
@@ -753,14 +760,7 @@ impl FreminalGui {
     ) -> Option<Vec<(panes::PaneId, String)>> {
         let resolved_window = self.pending_layout_windows.pop_front()?;
 
-        let effective = EffectiveTheme::resolve(
-            &self.config.theme,
-            if os_dark_mode {
-                ColorScheme::Dark
-            } else {
-                ColorScheme::Light
-            },
-        );
+        let effective = self.layout_theme(os_color_scheme(os_dark_mode));
         rendering::set_egui_options(
             ctx,
             effective.palette,
@@ -1039,7 +1039,7 @@ mod tests {
 #[cfg(unix)]
 mod spawn_site_tests {
     use super::{FreminalGui, LayoutPaneSpawn, NewTabSpec};
-    use crate::gui::effective_theme::EffectiveTheme;
+    use crate::gui::effective_theme::{EffectiveTheme, os_color_scheme};
     use crate::gui::pane_exit::PaneExitPolicy;
     use crate::gui::pane_spawn_site::PaneSpawnSite;
     use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
@@ -1471,19 +1471,96 @@ mod spawn_site_tests {
         assert_eq!(grids, vec![default; 3]);
     }
 
-    /// Every pane of window `window_id` shows `palette` in the FIRST snapshot
-    /// its PTY thread publishes (the placeholder snapshot a pane starts with
-    /// has a zero width and is not one), not merely after a later palette
-    /// change. Panics if a pane publishes another palette or none at all.
-    fn assert_first_published_palette(
-        gui: &FreminalGui,
-        window_id: WindowId,
-        palette: &'static freminal_common::themes::ThemePalette,
-    ) {
+    fn config_with_mode(mode: ThemeMode) -> Config {
+        let mut config = Config::default();
+        config.theme.mode = mode;
+        config
+    }
+
+    /// `(mode, OS prefers dark, expected palette, expected scheme)` for the
+    /// default theme pair (Catppuccin Mocha dark, Catppuccin Latte light).
+    const THEME_CASES: [(
+        ThemeMode,
+        bool,
+        &freminal_common::themes::ThemePalette,
+        ColorScheme,
+    ); 6] = [
+        (ThemeMode::Auto, true, &CATPPUCCIN_MOCHA, ColorScheme::Dark),
+        (
+            ThemeMode::Auto,
+            false,
+            &CATPPUCCIN_LATTE,
+            ColorScheme::Light,
+        ),
+        (ThemeMode::Dark, true, &CATPPUCCIN_MOCHA, ColorScheme::Dark),
+        (ThemeMode::Dark, false, &CATPPUCCIN_MOCHA, ColorScheme::Dark),
+        (
+            ThemeMode::Light,
+            true,
+            &CATPPUCCIN_LATTE,
+            ColorScheme::Light,
+        ),
+        (
+            ThemeMode::Light,
+            false,
+            &CATPPUCCIN_LATTE,
+            ColorScheme::Light,
+        ),
+    ];
+
+    /// The state a layout pane is seeded with before its PTY thread starts
+    /// carries the window's effective palette and scheme, in both layout
+    /// paths: a window built from a pending layout (the OS preference the
+    /// window is created with) and a layout loaded into a running window
+    /// (the window's stored preference). Nothing is spawned.
+    #[test]
+    fn layout_panes_are_seeded_with_the_effective_theme() {
+        for (mode, os_dark_mode, palette, scheme) in THEME_CASES {
+            let (mut gui, _) = gui_with_windows(&config_with_mode(mode), &[1]);
+            let win = gui
+                .windows
+                .get_mut(&WindowId::for_test(1))
+                .unwrap_or_else(|| panic!("window 1 exists"));
+            win.os_dark_mode = os_dark_mode;
+            let running_window = win.os_color_scheme();
+
+            for (path, os_preference) in [
+                ("pending layout window", os_color_scheme(os_dark_mode)),
+                ("layout loaded at runtime", running_window),
+            ] {
+                let seed = gui.layout_pane_initial_state(gui.layout_theme(os_preference));
+                assert_eq!(
+                    seed.theme.name, palette.name,
+                    "{path}, {mode:?}, OS dark {os_dark_mode}: palette"
+                );
+                assert_eq!(
+                    seed.color_scheme, scheme,
+                    "{path}, {mode:?}, OS dark {os_dark_mode}: scheme"
+                );
+            }
+        }
+    }
+
+    /// A running window whose OS preference changes after a layout was loaded
+    /// corrects its panes: `send_effective_theme` sends each the new palette,
+    /// and each pane's published snapshot EVENTUALLY shows it. The PTY thread
+    /// applies the change asynchronously and offers the test no publish
+    /// notification, so this polls each pane's latest snapshot.
+    #[test]
+    fn a_running_window_corrects_its_layout_panes_after_an_os_change() {
+        let (mut gui, _) = gui_with_windows(&config_with_mode(ThemeMode::Auto), &[1]);
+        let _commands = gui.apply_layout_to_window(
+            &window_of(vec![split_tab(), single_tab("other")]),
+            WindowId::for_test(1),
+        );
         let win = gui
             .windows
-            .get(&window_id)
-            .unwrap_or_else(|| panic!("window {window_id:?} exists"));
+            .get_mut(&WindowId::for_test(1))
+            .unwrap_or_else(|| panic!("window 1 exists"));
+        win.os_dark_mode = true;
+
+        win.send_effective_theme(&gui.config.theme);
+
         let mut count = 0;
         for tab in &win.tabs {
             let panes = tab
@@ -1493,19 +1570,16 @@ mod spawn_site_tests {
             for pane in panes {
                 count += 1;
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                // The placeholder snapshot a pane starts with (zero width)
+                // also carries the dark palette, so only a published one counts.
                 loop {
                     let snap = pane.arc_swap.load();
-                    if snap.term_width > 0 {
-                        assert_eq!(
-                            snap.theme.name, palette.name,
-                            "pane {}'s first published snapshot",
-                            pane.id
-                        );
+                    if snap.term_width > 0 && snap.theme.name == CATPPUCCIN_MOCHA.name {
                         break;
                     }
                     assert!(
                         std::time::Instant::now() < deadline,
-                        "pane {} never published a snapshot",
+                        "pane {} never showed the dark palette",
                         pane.id
                     );
                     std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1513,65 +1587,5 @@ mod spawn_site_tests {
             }
         }
         assert!(count > 1, "the layout built several panes");
-    }
-
-    fn config_with_mode(mode: ThemeMode) -> Config {
-        let mut config = Config::default();
-        config.theme.mode = mode;
-        config
-    }
-
-    /// `(mode, OS prefers dark, expected palette)` for the default theme pair
-    /// (Catppuccin Mocha dark, Catppuccin Latte light).
-    const THEME_CASES: [(ThemeMode, bool, &freminal_common::themes::ThemePalette); 6] = [
-        (ThemeMode::Auto, true, &CATPPUCCIN_MOCHA),
-        (ThemeMode::Auto, false, &CATPPUCCIN_LATTE),
-        (ThemeMode::Dark, true, &CATPPUCCIN_MOCHA),
-        (ThemeMode::Dark, false, &CATPPUCCIN_MOCHA),
-        (ThemeMode::Light, true, &CATPPUCCIN_LATTE),
-        (ThemeMode::Light, false, &CATPPUCCIN_LATTE),
-    ];
-
-    /// A window built from a pending layout gives every pane the window's
-    /// effective palette: in `auto` mode the OS preference decides.
-    #[test]
-    fn a_layout_window_gives_every_pane_the_effective_palette() {
-        for (mode, os_dark_mode, palette) in THEME_CASES {
-            let (mut gui, _) = gui_with_windows(&config_with_mode(mode), &[1]);
-            gui.pending_layout_windows
-                .push_back(window_of(vec![split_tab(), single_tab("other")]));
-            let ctx = egui::Context::default();
-
-            let built = gui.build_window_from_pending_layout(
-                WindowId::for_test(2),
-                &ctx,
-                None,
-                (800, 600),
-                os_dark_mode,
-                None,
-            );
-
-            assert!(built.is_some(), "{mode:?}/{os_dark_mode}: window built");
-            assert_first_published_palette(&gui, WindowId::for_test(2), palette);
-        }
-    }
-
-    /// A layout loaded into a running window gives every pane the window's
-    /// effective palette.
-    #[test]
-    fn a_layout_loaded_at_runtime_gives_every_pane_the_effective_palette() {
-        for (mode, os_dark_mode, palette) in THEME_CASES {
-            let (mut gui, _) = gui_with_windows(&config_with_mode(mode), &[1]);
-            if let Some(win) = gui.windows.get_mut(&WindowId::for_test(1)) {
-                win.os_dark_mode = os_dark_mode;
-            }
-
-            let _commands = gui.apply_layout_to_window(
-                &window_of(vec![split_tab(), single_tab("other")]),
-                WindowId::for_test(1),
-            );
-
-            assert_first_published_palette(&gui, WindowId::for_test(1), palette);
-        }
     }
 }

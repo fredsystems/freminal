@@ -734,11 +734,7 @@ impl PerWindowState {
     /// The operating system's colour-scheme preference, as this window last
     /// saw it.
     pub(super) const fn os_color_scheme(&self) -> ColorScheme {
-        if self.os_dark_mode {
-            ColorScheme::Dark
-        } else {
-            ColorScheme::Light
-        }
+        super::effective_theme::os_color_scheme(self.os_dark_mode)
     }
 
     /// The effective colour scheme of this window under `mode`: the mode's

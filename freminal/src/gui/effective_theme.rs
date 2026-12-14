@@ -10,6 +10,17 @@ use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::ThemeConfig;
 use freminal_common::themes::{self, ThemePalette};
 
+/// The operating system's colour-scheme preference from the GUI's stored
+/// `os_dark_mode` flag (what egui reports). The one place that flag becomes
+/// a [`ColorScheme`].
+pub(super) const fn os_color_scheme(os_dark_mode: bool) -> ColorScheme {
+    if os_dark_mode {
+        ColorScheme::Dark
+    } else {
+        ColorScheme::Light
+    }
+}
+
 /// The palette and colour scheme a window shows.
 ///
 /// With `[theme] mode = "dark"` or `"light"` that mode decides both; with
