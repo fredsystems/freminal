@@ -23,8 +23,10 @@
 
 mod changelog;
 mod cli;
+mod docs;
 mod keybindings;
 pub mod output;
+mod published;
 mod themes;
 mod vt;
 
@@ -44,6 +46,8 @@ use flate2::{Compression, GzBuilder};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+
+use crate::published_text::PublishedText;
 
 /// The version of the bundle format. A change a reader of the bundle would
 /// break on bumps this.
@@ -263,19 +267,44 @@ fn build_bundle(root: &Path, options: &Options) -> Result<Bundle> {
             commit_date: options.commit_date.clone(),
         },
     )?;
-    insert_json(
-        &mut bundle,
-        "config.json",
-        &output::ConfigFile {
-            sections: Vec::new(),
-        },
-    )?;
-    insert_json(&mut bundle, "cli.json", &cli::cli())?;
-    insert_json(&mut bundle, "themes.json", &themes::themes())?;
-    insert_json(&mut bundle, "keybindings.json", &keybindings::keybindings())?;
-    insert_json(&mut bundle, "changelog.json", &changelog::changelog(root)?)?;
-
+    let config = output::ConfigFile {
+        sections: Vec::new(),
+    };
+    let cli = cli::cli();
+    let themes = themes::themes();
+    let keybindings = keybindings::keybindings();
+    let docs = docs::docs(root)?;
     let vt = vt::vt(root)?;
+
+    // Everything shown to readers passes the published-text rules before any
+    // of it is put in the bundle.
+    let published = PublishedText::new().wrap_err("a published-text pattern does not compile")?;
+    let problems = published::published_problems(
+        &published::Parts {
+            docs: &docs,
+            config: &config,
+            cli: &cli,
+            keybindings: &keybindings,
+            themes: &themes,
+        },
+        &published,
+    );
+    if !problems.is_empty() {
+        bail!(
+            "the site-data text breaks the published-text rules:\n{}",
+            problems.join("\n")
+        );
+    }
+
+    insert_json(&mut bundle, "config.json", &config)?;
+    insert_json(&mut bundle, "cli.json", &cli)?;
+    insert_json(&mut bundle, "themes.json", &themes)?;
+    insert_json(&mut bundle, "keybindings.json", &keybindings)?;
+    insert_json(&mut bundle, "changelog.json", &changelog::changelog(root)?)?;
+    for doc in docs {
+        bundle.insert(format!("docs/{}", doc.name), doc.bytes);
+    }
+
     insert_json(&mut bundle, "vt/sequences.json", &vt.sequences)?;
     insert_json(&mut bundle, "vt/sources.json", &vt.sources)?;
     for (slug, page) in vt.concepts {
@@ -632,6 +661,77 @@ mod tests {
             json(&bundle, "changelog.json"),
             serde_json::json!({ "released": [], "unreleased": [] })
         );
+    }
+
+    #[test]
+    fn the_real_tree_builds_and_its_text_passes_the_published_text_rules() {
+        let bundle = build_bundle(workspace_root().unwrap(), &options()).unwrap();
+
+        assert!(bundle.contains_key("cli.json"));
+        assert!(bundle.contains_key("vt/sequences.json"));
+    }
+
+    #[test]
+    fn pages_in_docs_are_copied_into_the_bundle_byte_for_byte() {
+        let root = root_with_version("1.0.0");
+        fs::create_dir_all(root.path().join("docs/vt")).unwrap();
+        let page = "---\ntitle: Install\ndescription: How to install.\norder: 1\n---\n# Install\n";
+        fs::write(root.path().join("docs/install.md"), page).unwrap();
+        fs::write(root.path().join("docs/vt/ignored.md"), "no front matter").unwrap();
+
+        let bundle = build_bundle(root.path(), &options()).unwrap();
+
+        assert_eq!(bundle["docs/install.md"], page.as_bytes());
+        assert!(!bundle.keys().any(|path| path.contains("ignored")));
+    }
+
+    #[test]
+    fn a_page_without_a_title_fails_the_build_naming_the_file() {
+        let root = root_with_version("1.0.0");
+        fs::create_dir(root.path().join("docs")).unwrap();
+        fs::write(
+            root.path().join("docs/a.md"),
+            "---\ndescription: D.\norder: 1\n---\nBody\n",
+        )
+        .unwrap();
+
+        let error = build_bundle(root.path(), &options()).unwrap_err();
+
+        let message = format!("{error:#}");
+        assert!(message.contains("docs/a.md"), "{message}");
+        assert!(message.contains("missing `title`"), "{message}");
+    }
+
+    #[test]
+    fn a_page_with_a_task_reference_fails_the_build_naming_the_file_and_field() {
+        let root = root_with_version("1.0.0");
+        fs::create_dir(root.path().join("docs")).unwrap();
+        fs::write(
+            root.path().join("docs/b.md"),
+            "---\ntitle: B\ndescription: D.\norder: 1\n---\nSee Task 123.\n",
+        )
+        .unwrap();
+
+        let error = build_bundle(root.path(), &options()).unwrap_err();
+
+        let message = format!("{error:#}");
+        assert!(message.contains("docs/b.md body"), "{message}");
+        assert!(message.contains("internal planning document"), "{message}");
+    }
+
+    #[test]
+    fn a_page_with_a_bad_file_name_fails_the_build() {
+        let root = root_with_version("1.0.0");
+        fs::create_dir(root.path().join("docs")).unwrap();
+        fs::write(
+            root.path().join("docs/Bad_Name.md"),
+            "---\ntitle: B\ndescription: D.\norder: 1\n---\n",
+        )
+        .unwrap();
+
+        let message = format!("{:#}", build_bundle(root.path(), &options()).unwrap_err());
+
+        assert!(message.contains("docs/Bad_Name.md"), "{message}");
     }
 
     #[test]

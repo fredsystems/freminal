@@ -313,6 +313,8 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   descriptions, CLI help, theme names. Any problem fails the command with the file and field.
 - **Tests:** a doc missing `title` fails; a config description containing a task reference
   fails; the real tree passes (with an empty `docs/` until Phase C).
+- **Done:** `site_data/{docs,published}.rs`; hand-parsed front-matter subset (documented in
+  `docs.rs`); the config walk is in place for 19.4.
 
 ### 19.8 — Run `site-data` in CI
 
