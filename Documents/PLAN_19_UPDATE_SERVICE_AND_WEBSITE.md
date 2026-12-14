@@ -128,6 +128,23 @@ Decomposed at activation. The freminal-side phases may take their own task numbe
 - **G (maintainer):** DNS, the front nginx redirects, and the container on the maintainer's
   infrastructure.
 
+## Skills
+
+**R19.13 (maintainer, 2026-12-14):** every procedure this work creates or changes is written
+down as a skill, in the phase that creates it, not left as habit. Each is its own subtask at
+activation.
+
+| Phase | Skill                                            | Where                          | Covers                                                                                                                                                                                                                |
+| ----- | ------------------------------------------------ | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A     | `freminal-site-data` (new)                       | freminal `.opencode/skills/`   | What the bundle exports and from where; a change to config, CLI, themes or keybindings that must still generate; adding a new exported kind                                                                           |
+| A     | `freminal-config-options` (amended)              | freminal `.opencode/skills/`   | The new option's description reaches the published reference (per the source chosen at activation)                                                                                                                    |
+| A     | `freminal-release` (amended; Task 182)           | freminal `.opencode/skills/`   | The bundle and dispatch are part of a release; confirming the site picked it up                                                                                                                                       |
+| B     | `freminal-escape-sequence-docs` (rewritten)      | freminal `.opencode/skills/`   | Data first: adding or changing a sequence file (fields, status values, user text versus internal notes, spec references, examples), regenerating the markdown, the changelog fragment; the "Last updated" log retired |
+| B     | Skills that cite the coverage document (amended) | freminal `.opencode/skills/`   | `freminal-kitty-protocol-work`, `freminal-shell-integration`, `freminal-source-comments`, `freminal-terminfo`, `freminal-version-activation` and `agents.md` point at the data, not the old file                      |
+| C     | `freminal-user-docs` (new)                       | freminal `.opencode/skills/`   | Writing for `docs/`: audience and voice, where a topic goes, no internal references, stable versus nightly visibility, when a change needs a docs update                                                              |
+| D     | Website `AGENTS.md` and `agent-docs/`            | `fredsystems/freminal-website` | Architecture, theming, CSP and the theme-script hash, testing, as zabnatca-site has                                                                                                                                   |
+| F     | Website data-sync skill (new)                    | website `.opencode/skills/`    | How `freminal-data/` arrives, that it is never edited by hand, re-running a sync, pinning or rolling back a channel                                                                                                   |
+
 ## Open questions (decide at activation)
 
 - The configuration reference's source: doc comments on the `Config` structs exported as a

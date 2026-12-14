@@ -575,8 +575,14 @@ mechanically.
 - **R182.10 — The escape-sequence "Last updated" log stays for now.** The 570-line log at the
   top of `ESCAPE_SEQUENCE_COVERAGE.md` is changelog history in the wrong place, but it moves
   out when that file becomes generated from structured data (Task 19, phase B). Until then
-  `freminal-escape-sequence-docs` is unchanged and an escape-sequence change also adds a
-  fragment.
+  `freminal-escape-sequence-docs` keeps its procedure and gains one step: an
+  escape-sequence change also adds a fragment (182.6d).
+- **R182.11 — Procedures are skills (maintainer, 2026-12-14).** How and when to write an
+  entry is the `freminal-changelog` skill; cutting a beta or a release is the
+  `freminal-release` skill, which today exists only as habit. Existing checklists that end in
+  a user-visible change point at the changelog skill rather than restating it. Skills for the
+  website's data and docs are scoped in Task 19 (`PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`,
+  "Skills").
 
 ### Data format
 
@@ -725,7 +731,8 @@ Highlights paragraph.
 ### Execution model
 
 - **Tooling, in order:** 182.1 → 182.2 → 182.3 (one module, one editor), then 182.4 and
-  182.5 (disjoint files; either order), then 182.6, then the 182.7 review.
+  182.5 (disjoint files; either order), then the skills (182.6a, then 182.6b → 182.6c, then
+  182.6d and 182.6e), then the 182.7 review. 182.6b is read-only and can start at once.
 - **History, in parallel with the tooling:** 182.8 can start at once. The drafting subtasks
   (182.10a–k) need only 182.1's checker, then run concurrently in the same worktree: each
   writes only its own version files, and none commits. 182.11 waits for all of them and
@@ -828,23 +835,77 @@ Highlights paragraph.
 - **Deliverable:** `actionlint` clean; both commands run locally against the real data with
   their output inspected. A real tag or nightly run is not part of this subtask.
 
-#### 182.6 — Skill, `agents.md` and README
+#### 182.6a — Skill: `freminal-changelog` (when and how to write an entry)
 
-- **Scope:** `.opencode/skills/freminal-changelog/SKILL.md` (new), `agents.md`, `README.md`.
-- **What:**
-  - The skill fires on any user-visible change, on writing or reviewing a fragment, and on
-    cutting a release. It carries the R182.3 filter with worked examples (an included fix, an
-    excluded fix to unreleased work, a breaking change with migration), the schema summary,
-    the no-internal-references rule, and the release procedure: `cargo xtask bump-version`,
-    `cargo xtask changelog release`, write the highlights, commit, tag.
-  - `agents.md`: a row in the skills table, and a "Branch & Commit Workflow" bullet saying a
-    user-visible change adds a fragment.
-  - `README.md`: a one-line pointer to `CHANGELOG.md` near "Roadmap".
+- **Scope:** `.opencode/skills/freminal-changelog/SKILL.md` (new).
+- **What:** the skill an agent loads before finishing any change a user could notice. Its
+  description fires on: a change to a product path (182.4's list), writing or reviewing a
+  fragment, the PR fragment check failing, and deciding whether a change needs an entry at
+  all. It carries:
+  - **When:** the R182.3 filter as a decision list, with worked examples: a fix to behaviour
+    that shipped in a tag (entry), a fix to a feature not yet in any tag (no entry; amend that
+    feature's fragment instead), a refactor or test-only change (no entry, `no-changelog`
+    label), a dependency bump that changes behaviour (entry) or does not (no entry).
+  - **How:** the file location and naming, every field with the choice rules (which `kind`,
+    which `area`, when `platforms`, when `migration`), how to write a `summary` (one sentence,
+    what the user sees, not what the code does) and when `details` are worth adding, one
+    fragment per change rather than per commit, and editing an existing unreleased fragment
+    when follow-up work changes what it describes.
+  - **Rules:** no internal references (R182.4), `cargo xtask changelog check` before
+    committing, never edit `CHANGELOG.md` by hand, never edit a released version file except to
+    correct an error.
+- **Deliverable:** `cargo xtask lint-markdown` and the pre-commit hooks clean; every example
+  fragment in the skill passes `changelog check` (paste each into `changelog.d/`, check,
+  remove).
+
+#### 182.6b — Audit: how releases are cut today (read-only)
+
+- **What:** reconstruct the current release flow from git history and the workflows: the
+  `chore: bump version to X-beta.N` and `X` commits (`cargo xtask bump-version`), where and
+  when tags are created and pushed, how `nightly.yml` derives its version and tag, what
+  `deploy.yaml` publishes, and the release-time duties other skills already define
+  (`freminal-plan-status-lifecycle` for version rows, `freminal-retire-plan` after a tag,
+  `freminal-terminfo` for `bump-version` refreshing the terminfo tarball). Report the flow as
+  observed, and every step that exists only as habit.
+- **Deliverable:** a findings note in this section, the brief for 182.6c. Any question the
+  audit cannot answer from history goes to the maintainer before 182.6c starts.
+
+#### 182.6c — Skill: `freminal-release` (cutting betas and releases)
+
+- **Scope:** `.opencode/skills/freminal-release/SKILL.md` (new).
+- **What:** the ordered procedure for a beta bump and for a release, from 182.6b's findings
+  with the new changelog steps in place: `cargo xtask bump-version`, `cargo xtask changelog
+  release <version> --date … [--roadmap …]`, writing the highlights, the full verification,
+  the version commit and its PR, the plan-status updates, the tag (irreversible and
+  outward-facing: only on the maintainer's instruction), confirming the release run used the
+  changelog section as its body, and then plan retirement. It points to the owning skill for
+  each step rather than restating it.
+- **Deliverable:** `cargo xtask lint-markdown` and the pre-commit hooks clean.
+
+#### 182.6d — Existing checklists point at the changelog
+
+- **Scope:** `.opencode/skills/freminal-escape-sequence-docs/SKILL.md`,
+  `.opencode/skills/freminal-config-options/SKILL.md`,
+  `.opencode/skills/freminal-plan-status-lifecycle/SKILL.md`,
+  `.opencode/skills/freminal-retire-plan/SKILL.md`.
+- **What:** one step each, no restated rules. The escape-sequence and config-option
+  checklists gain "add a changelog fragment (`freminal-changelog`)" (R182.10 keeps the
+  escape-sequence "Last updated" log for now). The status-lifecycle and retire-plan skills
+  point at `freminal-release` where they mention tagging a release.
+- **Deliverable:** `cargo xtask lint-markdown` and the pre-commit hooks clean.
+
+#### 182.6e — `agents.md` and README
+
+- **Scope:** `agents.md`, `README.md`.
+- **What:** `agents.md` gains rows for `freminal-changelog` and `freminal-release` in the
+  skills table, a "Branch & Commit Workflow" bullet saying a user-visible change adds a
+  fragment, and `cargo xtask changelog check` in the build and test command table. The
+  README gains a one-line pointer to `CHANGELOG.md` near "Roadmap".
 - **Deliverable:** `cargo xtask lint-markdown` and the pre-commit hooks clean.
 
 #### 182.7 — Tooling review
 
-A `reviewer` pass over 182.1–182.6 against this section. Every finding is fixed or becomes a
+A `reviewer` pass over 182.1–182.6e against this section. Every finding is fixed or becomes a
 `182.CN` entry.
 
 #### 182.8 — Audit: tags, dates and roadmap versions (read-only)
