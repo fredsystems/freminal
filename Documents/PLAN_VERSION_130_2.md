@@ -716,6 +716,26 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `97.CN
 - **Gate:** the orchestrator captures in a quiet slot, against base `4fb68b9b` with only the
   seam applied if the bench cannot compile on the base itself. The task lead stops at "ready
   for gate".
+- **Done (2026-12-13).**
+  - Seam: a new `#[doc(hidden)] pub mod tab_bar_bench` (`TabBarFixture`) under `gui`. It
+    drives the real `show_tab_bar` in a top panel and drops its return value, so the same
+    bench text compiles on the base with only the seam applied.
+  - Bench: `freminal/benches/tab_bar_bench.rs`, group `tab_bar`, registered in
+    `freminal-bench-table`. One iteration is `run_ui` plus `tessellate`.
+  - Gate: run by the orchestrator on maranello (9950X, performance profile, quiet checks,
+    two interleaved passes). Base was `4fb68b9b` plus the seam and bench only; head was
+    `38a10fc9` plus 97.8. The head runs varied between passes, so the numbers are ranges:
+
+    | Bench ID                | Base (µs)   | Head (µs)   | Change           |
+    | ----------------------- | ----------- | ----------- | ---------------- |
+    | `tab_bar/few_tabs/4`    | 18.1–18.3   | 24.2–24.3   | +32.4% / +33.7%  |
+    | `tab_bar/overflow/40`   | 105.0–106.1 | 45.8–67.8   | −36.1% / −56.4%  |
+    | `tab_bar/long_titles/8` | 24.0–24.6   | 43.4–63.1   | +80.5% / +156.5% |
+    | `tab_bar/mid_drag/8`    | 32.3–33.3   | 42.2–62.0   | +30.6% / +86.3%  |
+
+  - The increase is over the gate. The maintainer accepted it (2026-12-13): the worst case is
+    about 60 µs per drawn chrome frame, under 1% of a 144 Hz frame. Overflow got faster
+    because only the shown tabs are drawn.
 
 #### Task 97 final review (2026-12-13)
 

@@ -80,6 +80,8 @@ mod rendering;
 mod run;
 mod session;
 mod settings_dispatch;
+#[doc(hidden)]
+pub mod tab_bar_bench;
 mod tab_drag;
 mod tab_spawning;
 mod tab_strip_layout;
