@@ -107,10 +107,47 @@ pub(super) enum CancelledPress {
     Clear,
 }
 
+/// Where a drag's floating tab is, and the slot the gap is in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct DragPlacement {
+    /// The left edge of the floating tab, held inside the strip.
+    pub(super) floating_left: f32,
+    /// The slot the gap is in, counted from the first slot of the run.
+    pub(super) gap: usize,
+}
+
 impl TabDrag {
     /// The slot the dragged tab started in: its position in the run.
     pub(super) const fn start_slot(&self) -> usize {
         self.from.saturating_sub(self.run.start)
+    }
+
+    /// Where the floating tab is and where the gap is, for the pointer's last
+    /// x, with the strip's first slot at `strip_left`.
+    ///
+    /// The strip spans [`Slots::strip_width`] of the run from `strip_left`,
+    /// which is how this derives its right edge. The caller must have
+    /// allocated the strip at exactly that width, as the strip draw does, so
+    /// a change to how the strip is allocated has to change both. The left
+    /// edge the drag froze at pickup is `self.slots.left`; the strip draws
+    /// from where the layout puts it now, so it passes that.
+    pub(super) fn placement(&self, strip_left: f32) -> DragPlacement {
+        let run_len = self.run.len();
+        let slots = Slots {
+            left: strip_left,
+            ..self.slots
+        };
+        let floating = floating_left(
+            self.pointer_x,
+            self.grab_offset,
+            strip_left,
+            strip_left + slots.strip_width(run_len),
+            slots.width,
+        );
+        DragPlacement {
+            floating_left: floating,
+            gap: gap_slot(floating + slots.width / 2.0, slots, run_len),
+        }
     }
 }
 
@@ -186,6 +223,62 @@ mod tests {
     /// the midpoint of the centres of `slot` and the next one.
     fn boundary_after(slot: usize) -> f32 {
         SLOTS.slot_left(slot) + SLOTS.width / 2.0 + SLOTS.pitch / 2.0
+    }
+
+    /// A drag of the tab in slot 2 of [`SLOTS`], grabbed 40 points from its
+    /// left edge, with the pointer at `pointer_x`.
+    fn drag_with_pointer_at(pointer_x: f32) -> TabDrag {
+        TabDrag {
+            from: 2,
+            grab_offset: 40.0,
+            run: 0..RUN_LEN,
+            run_ids: Vec::new(),
+            slots: SLOTS,
+            height: 28.0,
+            pointer_x,
+        }
+    }
+
+    #[test]
+    fn the_placement_has_the_gap_under_the_floating_tab() {
+        // The pointer is over the tab's own slot, at the grab offset.
+        let own = drag_with_pointer_at(SLOTS.slot_left(2) + 40.0).placement(SLOTS.left);
+        assert!((own.floating_left - SLOTS.slot_left(2)).abs() < f32::EPSILON);
+        assert_eq!(own.gap, 2);
+
+        // Dragged a pitch to the right, the tab is in the next slot.
+        let next =
+            drag_with_pointer_at(SLOTS.slot_left(2) + 40.0 + SLOTS.pitch).placement(SLOTS.left);
+        assert!((next.floating_left - SLOTS.slot_left(3)).abs() < f32::EPSILON);
+        assert_eq!(next.gap, 3);
+    }
+
+    #[test]
+    fn the_placement_holds_the_tab_and_the_gap_inside_the_strip_at_both_ends() {
+        let far_left = drag_with_pointer_at(-500.0).placement(SLOTS.left);
+        assert!((far_left.floating_left - SLOTS.left).abs() < f32::EPSILON);
+        assert_eq!(far_left.gap, 0);
+
+        // The last tab's right edge is the strip's: left + strip width.
+        let far_right = drag_with_pointer_at(5000.0).placement(SLOTS.left);
+        assert!((far_right.floating_left - SLOTS.slot_left(RUN_LEN - 1)).abs() < f32::EPSILON);
+        assert_eq!(far_right.gap, RUN_LEN - 1);
+    }
+
+    #[test]
+    fn the_placement_follows_the_strip_left_it_is_given() {
+        // The strip drawn 80 points right of where the drag froze its slots,
+        // more than half a pitch.
+        let moved = 80.0;
+        let drag = drag_with_pointer_at(SLOTS.slot_left(2) + 40.0);
+        let placement = drag.placement(SLOTS.left + moved);
+        // The pointer has not moved, so the tab is now 80 points left of its
+        // slot, and the gap is where that puts its centre.
+        assert!((placement.floating_left - SLOTS.slot_left(2)).abs() < f32::EPSILON);
+        assert_eq!(placement.gap, 1);
+        // And the far left of the strip is the strip's left, not the frozen one.
+        let pinned = drag_with_pointer_at(-500.0).placement(SLOTS.left + moved);
+        assert!((pinned.floating_left - (SLOTS.left + moved)).abs() < f32::EPSILON);
     }
 
     #[test]

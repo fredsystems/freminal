@@ -18,9 +18,7 @@ use super::chrome_damage::{
 };
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
-use super::tab_drag::{
-    CancelledPress, Slots, TAB_SLIDE_SECONDS, TabDrag, floating_left, gap_slot, slot_of,
-};
+use super::tab_drag::{CancelledPress, DragPlacement, Slots, TAB_SLIDE_SECONDS, TabDrag, slot_of};
 use super::tab_strip_layout::{
     OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStripLayout, layout_tab_strip,
 };
@@ -805,7 +803,8 @@ impl super::FreminalGui {
     /// When `win.renaming_tab` matches a tab, that tab's label is replaced
     /// with a `TextEdit` bound to `win.rename_buffer`.  Enter commits,
     /// Escape cancels, and loss of focus also cancels (matches most
-    /// file-manager rename UX).
+    /// file-manager rename UX). A rename of a tab the strip does not draw
+    /// (it moved into the overflow menu, or was closed) is cancelled.
     ///
     /// Dragging a tab works like a browser's. The picked-up tab floats and
     /// follows the pointer horizontally, held inside the strip, and its slot
@@ -834,6 +833,7 @@ impl super::FreminalGui {
         );
         let visible = plan.layout.visible();
         Self::cancel_stale_drag(ui, win, &visible, plan.tab_width);
+        Self::cancel_rename_of_undrawn_tab(win, &visible);
 
         // Whether the frame starts mid-drag, after the drag was cancelled if
         // it could not go on. The run the drag began with is frozen, so a
@@ -1029,14 +1029,10 @@ impl super::FreminalGui {
         if let Some(pos) = ui.input(|i| i.pointer.latest_pos()) {
             drag.pointer_x = pos.x;
         }
-        let floating = floating_left(
-            drag.pointer_x,
-            drag.grab_offset,
-            slots.left,
-            strip.right(),
-            slots.width,
-        );
-        let gap = gap_slot(floating + slots.width / 2.0, slots, run_len);
+        let DragPlacement {
+            floating_left: floating,
+            gap,
+        } = drag.placement(strip.left());
         let from_pos = drag.start_slot();
         let size = egui::vec2(slots.width, drag.height);
 
@@ -1245,6 +1241,38 @@ impl super::FreminalGui {
                 win.cancelled_press = CancelledPress::Held;
             }
         }
+    }
+
+    /// Cancel the rename of a tab this frame does not draw: one in the overflow
+    /// menu rather than in the strip, or one that no longer exists. Its inline
+    /// editor is not drawn, so the rename could not be finished or cancelled,
+    /// while a rename in progress keeps keyboard input away from the terminal.
+    ///
+    /// A drag that is still live has been cancelled by now unless its run is
+    /// `visible`, so `visible` is the run the frame draws either way.
+    fn cancel_rename_of_undrawn_tab(win: &mut PerWindowState, visible: &std::ops::Range<usize>) {
+        let Some(renaming) = win.renaming_tab else {
+            return;
+        };
+        let drawn = win
+            .tabs
+            .iter()
+            .skip(visible.start)
+            .take(visible.len())
+            .any(|tab| tab.id == renaming);
+        if !drawn {
+            win.renaming_tab = None;
+            win.rename_buffer.clear();
+        }
+    }
+
+    /// Cancel any rename when the tab bar is not drawn this frame (one tab and
+    /// `show_single_tab` off). The inline editor lives in the bar, so with the
+    /// bar hidden a rename could be neither finished nor cancelled, while it
+    /// keeps keyboard input away from the terminal. No tab is drawn, so this
+    /// is [`Self::cancel_rename_of_undrawn_tab`] with an empty run.
+    pub(super) fn cancel_rename_of_hidden_tab_bar(win: &mut PerWindowState) {
+        Self::cancel_rename_of_undrawn_tab(win, &(0..0));
     }
 
     /// The gap between one shown tab and the next, and between the last tab
@@ -1764,7 +1792,10 @@ impl super::FreminalGui {
         } else if response.clicked() && activity == TabActivity::Background {
             interaction.action = TabBarAction::SwitchTo(index);
         }
-        if response.drag_started() {
+        // Only the primary button picks a tab up: egui also reports a drag
+        // started by the secondary button, which must stay a context-menu
+        // gesture and never reach the bar's drag handling.
+        if response.drag_started_by(egui::PointerButton::Primary) {
             interaction.pickup = TabPickup::PickedUp;
         }
         // Right-click context menu. "Clear Custom Name" is only offered when
@@ -2337,16 +2368,6 @@ mod tests {
         Bottom,
     }
 
-    thread_local! {
-        /// The edge the bar is drawn at on this thread; a test sets it with
-        /// [`draw_bar_at_bottom`], whose guard resets it. Every helper that draws a frame follows it.
-        static BAR_SIDE: std::cell::Cell<BarSide> = const { std::cell::Cell::new(BarSide::Top) };
-
-        /// The tab frames of the last frame drawn on this thread.
-        static LAST_TAB_FRAMES: std::cell::RefCell<Vec<egui::Rect>> =
-            const { std::cell::RefCell::new(Vec::new()) };
-    }
-
     /// Count the filled rectangles in `shape` painted with `fill`.
     fn count_fills(shape: &egui::epaint::Shape, fill: egui::Color32) -> usize {
         match shape {
@@ -2369,8 +2390,22 @@ mod tests {
         bar_frame_on(ctx, gui, win, egui::vec2(width, SCREEN_HEIGHT), events)
     }
 
-    /// Draw the real tab bar for one frame on a screen of the given size.
+    /// Draw the real tab bar for one frame on a screen of the given size,
+    /// straight into the root ui.
     fn bar_frame_on(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        screen: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> BarFrame {
+        bar_frame_at(BarSide::Top, ctx, gui, win, screen, events)
+    }
+
+    /// Draw the real tab bar for one frame on a screen of the given size, at
+    /// the edge of the screen `side` names.
+    fn bar_frame_at(
+        side: BarSide,
         ctx: &egui::Context,
         gui: &FreminalGui,
         win: &mut PerWindowState,
@@ -2384,7 +2419,6 @@ mod tests {
         };
         let mut frame = None;
         let mut band = egui::Rangef::EVERYTHING;
-        let side = BAR_SIDE.with(std::cell::Cell::get);
         let output = ctx.run_ui(raw_input, |ui| {
             let mut draw = |ui: &mut egui::Ui| {
                 let output = gui.show_tab_bar(win, ui);
@@ -2448,7 +2482,6 @@ mod tests {
         let tabs = tab_frames_of(&stroked, band);
         frame.tab_frames = tabs.iter().map(|tab| tab.0).collect();
         frame.tab_looks = tabs.iter().map(|tab| (tab.1, tab.2)).collect();
-        LAST_TAB_FRAMES.with(|last| last.replace(frame.tab_frames.clone()));
         frame.texts = texts;
         frame.text_rects = text_rects;
         frame.shown_text_rects = shown_text_rects;
@@ -2457,48 +2490,31 @@ mod tests {
         frame
     }
 
-    /// Draws the bar at one edge of the screen while it lives, and puts it
-    /// back at the top when dropped, so no test leaves the side behind.
-    #[must_use = "the bar goes back to the top when this is dropped"]
-    struct BarSideGuard;
-
-    impl Drop for BarSideGuard {
-        fn drop(&mut self) {
-            BAR_SIDE.with(|side| side.set(BarSide::Top));
-        }
-    }
-
-    /// Draw the bar at `side` until the guard is dropped.
-    fn draw_bar_at(side: BarSide) -> BarSideGuard {
-        BAR_SIDE.with(|current| current.set(side));
-        BarSideGuard
-    }
-
-    /// Draw the bar at the bottom of the screen until the guard is dropped.
-    fn draw_bar_at_bottom() -> BarSideGuard {
-        draw_bar_at(BarSide::Bottom)
-    }
-
     /// Draw a first frame on a `width` wide screen, so tab rects are known.
-    fn first_frame(gui: &FreminalGui, win: &mut PerWindowState, width: f32) -> egui::Context {
+    /// Returns the context, to draw later frames on, and the frame drawn.
+    fn first_frame(
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        width: f32,
+    ) -> (egui::Context, BarFrame) {
         let ctx = egui::Context::default();
-        bar_frame(&ctx, gui, win, width, Vec::new());
-        ctx
+        let frame = bar_frame(&ctx, gui, win, width, Vec::new());
+        (ctx, frame)
     }
 
-    /// The rect tab `index` was drawn in on the last frame, which must not
-    /// have been drawn mid-drag (the tabs are then in strip order).
-    fn tab_rect(win: &PerWindowState, index: usize) -> egui::Rect {
+    /// The rect tab `index` was drawn in in `frame`, which must not have been
+    /// drawn mid-drag (the tabs are then in strip order).
+    fn tab_rect(frame: &BarFrame, win: &PerWindowState, index: usize) -> egui::Rect {
         index
             .checked_sub(win.tab_strip_start)
-            .and_then(|pos| LAST_TAB_FRAMES.with(|last| last.borrow().get(pos).copied()))
+            .and_then(|pos| frame.tab_frames.get(pos).copied())
             .unwrap_or_else(|| panic!("tab {index} was not drawn"))
     }
 
-    /// The indices of the tabs the last frame drew, which must not have been
-    /// drawn mid-drag.
-    fn drawn_indices(win: &PerWindowState) -> Vec<usize> {
-        let drawn = LAST_TAB_FRAMES.with(|last| last.borrow().len());
+    /// The indices of the tabs `frame` drew, which must not have been drawn
+    /// mid-drag.
+    fn drawn_indices(frame: &BarFrame, win: &PerWindowState) -> Vec<usize> {
+        let drawn = frame.tab_frames.len();
         (win.tab_strip_start..win.tab_strip_start + drawn).collect()
     }
 
@@ -2540,9 +2556,25 @@ mod tests {
         screen: egui::Vec2,
         pos: egui::Pos2,
     ) -> TabBarAction {
-        bar_frame_on(ctx, gui, win, screen, vec![egui::Event::PointerMoved(pos)]);
-        bar_frame_on(ctx, gui, win, screen, vec![pointer_button(pos, true)]);
-        bar_frame_on(ctx, gui, win, screen, vec![pointer_button(pos, false)]).action
+        click_frame_at(BarSide::Top, ctx, gui, win, screen, pos).action
+    }
+
+    /// [`click_on`] with the bar at `side`, returning the frame the release
+    /// was drawn in.
+    fn click_frame_at(
+        side: BarSide,
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        screen: egui::Vec2,
+        pos: egui::Pos2,
+    ) -> BarFrame {
+        let moved = vec![egui::Event::PointerMoved(pos)];
+        bar_frame_at(side, ctx, gui, win, screen, moved);
+        let pressed = vec![pointer_button(pos, true)];
+        bar_frame_at(side, ctx, gui, win, screen, pressed);
+        let released = vec![pointer_button(pos, false)];
+        bar_frame_at(side, ctx, gui, win, screen, released)
     }
 
     #[test]
@@ -2550,9 +2582,9 @@ mod tests {
         let (gui, mut win) = bar_window(&[LONG_TITLE, "tab", "tab"]);
         // Tab 2 has a long custom name over a short shell title.
         win.tabs.iter_mut().nth(2).expect("tab 2").custom_name = Some(LONG_TITLE.to_owned());
-        let _ctx = first_frame(&gui, &mut win, 1400.0);
+        let (_ctx, frame) = first_frame(&gui, &mut win, 1400.0);
 
-        let widths: Vec<f32> = (0..3).map(|i| tab_rect(&win, i).width()).collect();
+        let widths: Vec<f32> = (0..3).map(|i| tab_rect(&frame, &win, i).width()).collect();
         for width in &widths {
             assert!(
                 (width - TAB_MAX_WIDTH).abs() < EPS,
@@ -2598,7 +2630,7 @@ mod tests {
                 style.interaction.tooltip_delay = 0.0;
                 style.interaction.show_tooltips_only_when_still = false;
             });
-            bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let first = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
             let full = win
                 .tabs
                 .iter()
@@ -2618,7 +2650,7 @@ mod tests {
             };
             assert_eq!(shown(&rest), 0, "the full name only fits in the tooltip");
 
-            let over = tab_rect(&win, 0).center();
+            let over = tab_rect(&first, &win, 0).center();
             bar_frame(
                 &ctx,
                 &gui,
@@ -2660,8 +2692,8 @@ mod tests {
         };
 
         // Hover the label of tab 1 until its tooltip is up.
-        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
-        let press = tab_rect(&win, 1).center() - egui::vec2(20.0, 0.0);
+        let first = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let press = tab_rect(&first, &win, 1).center() - egui::vec2(20.0, 0.0);
         bar_frame(
             &ctx,
             &gui,
@@ -2716,9 +2748,9 @@ mod tests {
     #[test]
     fn a_short_title_tab_is_as_wide_as_the_layout_says() {
         let (gui, mut win) = bar_window(&["a", "b"]);
-        let _ctx = first_frame(&gui, &mut win, 1400.0);
-        assert!((tab_rect(&win, 0).width() - TAB_MAX_WIDTH).abs() < EPS);
-        assert!((tab_rect(&win, 1).width() - TAB_MAX_WIDTH).abs() < EPS);
+        let (_ctx, frame) = first_frame(&gui, &mut win, 1400.0);
+        assert!((tab_rect(&frame, &win, 0).width() - TAB_MAX_WIDTH).abs() < EPS);
+        assert!((tab_rect(&frame, &win, 1).width() - TAB_MAX_WIDTH).abs() < EPS);
     }
 
     #[test]
@@ -2727,7 +2759,7 @@ mod tests {
         let ctx = egui::Context::default();
         let frame = bar_frame(&ctx, &gui, &mut win, 600.0, Vec::new());
 
-        let widths: Vec<f32> = (0..3).map(|i| tab_rect(&win, i).width()).collect();
+        let widths: Vec<f32> = (0..3).map(|i| tab_rect(&frame, &win, i).width()).collect();
         assert!(widths[0] > TAB_MIN_WIDTH && widths[0] < TAB_MAX_WIDTH);
         assert!(widths.iter().all(|w| (w - widths[0]).abs() < EPS));
         // The tabs, their gaps and the "+" button use exactly the bar.
@@ -2743,11 +2775,11 @@ mod tests {
     fn a_tab_keeps_its_width_in_every_state() {
         let (gui, mut win) = bar_window(&["one", LONG_TITLE, "three"]);
         win.tabs.iter_mut().next().expect("tab 0").broadcast_input = true;
-        let ctx = first_frame(&gui, &mut win, 600.0);
-        let natural = tab_rect(&win, 1).width();
+        let (ctx, first) = first_frame(&gui, &mut win, 600.0);
+        let natural = tab_rect(&first, &win, 1).width();
 
         // Hovered.
-        let over = tab_rect(&win, 1).center();
+        let over = tab_rect(&first, &win, 1).center();
         bar_frame(
             &ctx,
             &gui,
@@ -2755,8 +2787,11 @@ mod tests {
             600.0,
             vec![egui::Event::PointerMoved(over)],
         );
-        bar_frame(&ctx, &gui, &mut win, 600.0, Vec::new());
-        assert!((tab_rect(&win, 1).width() - natural).abs() < EPS, "hovered");
+        let hovered = bar_frame(&ctx, &gui, &mut win, 600.0, Vec::new());
+        assert!(
+            (tab_rect(&hovered, &win, 1).width() - natural).abs() < EPS,
+            "hovered"
+        );
 
         // Active, with a bell, and being renamed.
         win.tabs
@@ -2767,15 +2802,18 @@ mod tests {
             .expect("pane")
             .bell_active = true;
         win.tabs.switch_to(1).expect("switch");
-        bar_frame(&ctx, &gui, &mut win, 600.0, Vec::new());
-        assert!((tab_rect(&win, 1).width() - natural).abs() < EPS, "active");
+        let active = bar_frame(&ctx, &gui, &mut win, 600.0, Vec::new());
+        assert!(
+            (tab_rect(&active, &win, 1).width() - natural).abs() < EPS,
+            "active"
+        );
         let id = win.tabs.iter().nth(1).expect("tab 1").id;
         win.renaming_tab = Some(id);
         win.rename_buffer = LONG_TITLE.to_owned();
         bar_frame(&ctx, &gui, &mut win, 600.0, Vec::new());
-        bar_frame(&ctx, &gui, &mut win, 600.0, Vec::new());
+        let renaming = bar_frame(&ctx, &gui, &mut win, 600.0, Vec::new());
         assert!(
-            (tab_rect(&win, 1).width() - natural).abs() < EPS,
+            (tab_rect(&renaming, &win, 1).width() - natural).abs() < EPS,
             "renaming"
         );
     }
@@ -2795,7 +2833,7 @@ mod tests {
                 frame.drawn_right,
                 frame.panel_right
             );
-            let drawn = drawn_indices(&win);
+            let drawn = drawn_indices(&frame, &win);
             assert!(!drawn.is_empty() && drawn.len() < 30, "only a run is drawn");
             assert!(
                 drawn.contains(&active),
@@ -2806,7 +2844,7 @@ mod tests {
                 "the drawn tabs are one run: {drawn:?}"
             );
             for index in &drawn {
-                assert!(tab_rect(&win, *index).width() >= TAB_MIN_WIDTH - EPS);
+                assert!(tab_rect(&frame, &win, *index).width() >= TAB_MIN_WIDTH - EPS);
             }
         }
     }
@@ -2817,9 +2855,12 @@ mod tests {
         let (gui, mut win) = bar_window(&titles);
         let ctx = egui::Context::default();
         let frame = bar_frame(&ctx, &gui, &mut win, 800.0, Vec::new());
-        let last = *drawn_indices(&win).last().expect("a drawn tab");
+        let last = *drawn_indices(&frame, &win).last().expect("a drawn tab");
         // Just inside the bar's right edge, which is the "+" button's.
-        let plus = egui::pos2(frame.drawn_right - 4.0, tab_rect(&win, last).center().y);
+        let plus = egui::pos2(
+            frame.drawn_right - 4.0,
+            tab_rect(&frame, &win, last).center().y,
+        );
         let action = click_at(&ctx, &gui, &mut win, 800.0, plus);
         assert!(matches!(action, TabBarAction::NewTab));
     }
@@ -2833,7 +2874,7 @@ mod tests {
 
         // The pointer over a label (a tooltip carries every tab's full name).
         // egui needs the pointer over a widget a frame before it hovers it.
-        let label = tab_rect(&win, 1).center() - egui::vec2(20.0, 0.0);
+        let label = tab_rect(&idle, &win, 1).center() - egui::vec2(20.0, 0.0);
         bar_frame(
             &ctx,
             &gui,
@@ -2885,7 +2926,7 @@ mod tests {
         assert_eq!(idle.popup, TabBarPopup::Closed, "no menu before a click");
 
         // Secondary-click the second tab's label.
-        let label = tab_rect(&win, 1).center() - egui::vec2(20.0, 0.0);
+        let label = tab_rect(&idle, &win, 1).center() - egui::vec2(20.0, 0.0);
         bar_frame(
             &ctx,
             &gui,
@@ -2916,6 +2957,178 @@ mod tests {
         bar_frame(&ctx, &gui, &mut win, 1400.0, vec![key(egui::Key::Escape)]);
         let closed = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
         assert_eq!(closed.popup, TabBarPopup::Closed, "the menu closed");
+    }
+
+    #[test]
+    fn dragging_with_the_secondary_button_does_not_pick_a_tab_up() {
+        let (gui, mut win) = numbered_window(4);
+        let ctx = egui::Context::default();
+        let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let label = tab_rect(&idle, &win, 1).center() - egui::vec2(20.0, 0.0);
+
+        // Press the secondary button on a label and move well past egui's
+        // drag threshold, one frame at a time, then let go and rest.
+        let mut gesture = vec![
+            bar_frame(
+                &ctx,
+                &gui,
+                &mut win,
+                1400.0,
+                vec![egui::Event::PointerMoved(label)],
+            ),
+            bar_frame(
+                &ctx,
+                &gui,
+                &mut win,
+                1400.0,
+                vec![secondary_button(label, true)],
+            ),
+        ];
+        for shift in [12.0, 30.0, 30.0, 60.0] {
+            gesture.push(drag_to(
+                &ctx,
+                &gui,
+                &mut win,
+                1400.0,
+                label + egui::vec2(shift, 0.0),
+            ));
+            assert_eq!(win.dragging_tab, None, "no drag is held at shift {shift}");
+        }
+        gesture.push(bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![secondary_button(label + egui::vec2(60.0, 0.0), false)],
+        ));
+        gesture.push(bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new()));
+
+        for (step, frame) in gesture.iter().enumerate() {
+            assert_ne!(
+                frame.drag,
+                TabBarDragState::Dragging,
+                "frame {step}: the bar owns no drag"
+            );
+            assert_ne!(
+                frame.cursor,
+                egui::CursorIcon::Grabbing,
+                "frame {step}: no closed hand"
+            );
+        }
+        assert_eq!(win.dragging_tab, None);
+    }
+
+    /// Start renaming tab `index` of `win`, as the rename action does.
+    fn begin_rename(win: &mut PerWindowState, index: usize, text: &str) {
+        win.renaming_tab = Some(win.tabs.iter().nth(index).expect("the tab").id);
+        win.rename_buffer = text.to_owned();
+    }
+
+    #[test]
+    fn a_rename_is_cancelled_when_its_tab_leaves_the_drawn_run() {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs.switch_to(0).expect("switch");
+        let (ctx, wide) = first_frame(&gui, &mut win, 3000.0);
+        assert!(
+            drawn_indices(&wide, &win).contains(&9),
+            "setup: tab 9 is drawn"
+        );
+
+        // A background tab is being renamed, then the window narrows until
+        // the tab only has its entry in the overflow menu.
+        begin_rename(&mut win, 9, "new name");
+        let narrow = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert!(
+            !drawn_indices(&narrow, &win).contains(&9),
+            "setup: tab 9 left the strip"
+        );
+        assert_eq!(win.renaming_tab, None, "no editor is left for a hidden tab");
+        assert!(win.rename_buffer.is_empty(), "the buffer is cleared");
+        assert!(matches!(narrow.action, TabBarAction::None));
+        assert_eq!(narrow.popup, TabBarPopup::Closed);
+        assert_eq!(narrow.drag, TabBarDragState::Idle);
+
+        // It stays cancelled when the tab comes back into view.
+        let back = bar_frame(&ctx, &gui, &mut win, 3000.0, Vec::new());
+        assert!(drawn_indices(&back, &win).contains(&9), "tab 9 is back");
+        assert_eq!(win.renaming_tab, None);
+    }
+
+    #[test]
+    fn a_rename_is_cancelled_when_its_tab_no_longer_exists() {
+        let (gui, mut win) = numbered_window(3);
+        let ctx = egui::Context::default();
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        begin_rename(&mut win, 2, "gone");
+        win.tabs.close_tab(2).expect("close the tab");
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(win.renaming_tab, None);
+        assert_eq!(win.rename_buffer, "");
+    }
+
+    #[test]
+    fn a_rename_of_a_tab_that_stays_drawn_is_kept_across_frames_and_widths() {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs.switch_to(5).expect("switch");
+        let (ctx, first) = first_frame(&gui, &mut win, NARROW);
+        assert_eq!(drawn_indices(&first, &win), vec![3, 4, 5], "setup: a run");
+        begin_rename(&mut win, 4, "kept");
+        let id = win.renaming_tab;
+
+        for width in [NARROW, NARROW, 640.0, NARROW + 30.0] {
+            let frame = bar_frame(&ctx, &gui, &mut win, width, Vec::new());
+            assert!(
+                drawn_indices(&frame, &win).contains(&4),
+                "setup: tab 4 is drawn at {width}"
+            );
+            assert_eq!(win.renaming_tab, id, "kept at {width}");
+            assert_eq!(win.rename_buffer, "kept", "buffer kept at {width}");
+        }
+    }
+
+    #[test]
+    fn a_rename_is_cancelled_when_the_tab_bar_is_hidden() {
+        // One tab with `show_single_tab` off: the bar is not drawn, so the
+        // editor never is. Also: a rename of tab A while tab B closes leaves a
+        // single tab and a hidden bar.
+        let (_gui, mut win) = numbered_window(2);
+        begin_rename(&mut win, 0, "stuck");
+        win.tabs.close_tab(1).expect("close the other tab");
+        assert!(win.renaming_tab.is_some(), "setup: the rename is live");
+
+        FreminalGui::cancel_rename_of_hidden_tab_bar(&mut win);
+        assert_eq!(win.renaming_tab, None, "no editor can be drawn");
+        assert!(win.rename_buffer.is_empty(), "the buffer is cleared");
+    }
+
+    #[test]
+    fn hiding_the_tab_bar_with_no_rename_changes_nothing() {
+        let (_gui, mut win) = numbered_window(1);
+        win.rename_buffer = "scratch".to_owned();
+        FreminalGui::cancel_rename_of_hidden_tab_bar(&mut win);
+        assert_eq!(win.renaming_tab, None);
+        assert_eq!(win.rename_buffer, "scratch", "no rename, nothing to clear");
+    }
+
+    #[test]
+    fn a_rename_survives_a_live_tab_drag_whose_run_still_draws_it() {
+        // The drag is cancelled (or not) before the rename is judged, so a
+        // drag that goes on over an unchanged strip leaves a rename of a tab
+        // in its frozen run alone.
+        let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
+        let (press, pickup) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
+        assert_eq!(pickup.drag, TabBarDragState::Dragging, "setup: dragging");
+
+        begin_rename(&mut win, 2, "renamed");
+        let id = win.renaming_tab;
+        for step in 1..=3_u8 {
+            let to = press + egui::vec2(10.0_f32.mul_add(f32::from(step), 12.0), 0.0);
+            let frame = drag_to(&ctx, &gui, &mut win, 1400.0, to);
+            assert_eq!(frame.drag, TabBarDragState::Dragging, "drag frame {step}");
+            assert!(win.dragging_tab.is_some(), "the drag goes on at {step}");
+            assert_eq!(win.renaming_tab, id, "the rename is kept at {step}");
+            assert_eq!(win.rename_buffer, "renamed", "buffer kept at {step}");
+        }
     }
 
     /// Titles `tab-00`, `tab-01`, ... for `count` tabs.
@@ -2966,9 +3179,20 @@ mod tests {
         win: &mut PerWindowState,
         screen: egui::Vec2,
     ) -> BarFrame {
-        let mut frame = bar_frame_on(ctx, gui, win, screen, Vec::new());
+        settle_at(BarSide::Top, ctx, gui, win, screen)
+    }
+
+    /// [`settle_on`] with the bar at `side`.
+    fn settle_at(
+        side: BarSide,
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        screen: egui::Vec2,
+    ) -> BarFrame {
+        let mut frame = bar_frame_at(side, ctx, gui, win, screen, Vec::new());
         for _ in 0..15 {
-            frame = bar_frame_on(ctx, gui, win, screen, Vec::new());
+            frame = bar_frame_at(side, ctx, gui, win, screen, Vec::new());
         }
         frame
     }
@@ -2998,12 +3222,12 @@ mod tests {
                 let (gui, mut win) = numbered_window(count);
                 let ctx = egui::Context::default();
                 let frame = bar_frame(&ctx, &gui, &mut win, width, Vec::new());
-                let overflowing = drawn_indices(&win).len() < count;
+                let overflowing = drawn_indices(&frame, &win).len() < count;
                 assert_eq!(
                     shown(&frame, &chevron) == 1,
                     overflowing,
                     "{count} tabs in {width}: drawn {:?}",
-                    drawn_indices(&win)
+                    drawn_indices(&frame, &win)
                 );
             }
         }
@@ -3014,7 +3238,7 @@ mod tests {
         let (gui, mut win) = numbered_window(3);
         let ctx = egui::Context::default();
         let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
-        assert_eq!(drawn_indices(&win), vec![0, 1, 2]);
+        assert_eq!(drawn_indices(&frame, &win), vec![0, 1, 2]);
         assert!(overflow_button(&frame).is_none());
     }
 
@@ -3027,7 +3251,7 @@ mod tests {
                 let ctx = egui::Context::default();
                 let frame = bar_frame(&ctx, &gui, &mut win, width, Vec::new());
                 let overflow = overflow_button(&frame).expect("tabs overflow");
-                let last = *drawn_indices(&win).last().expect("a drawn tab");
+                let last = *drawn_indices(&frame, &win).last().expect("a drawn tab");
 
                 assert!(
                     frame.drawn_right <= frame.panel_right + 0.5,
@@ -3037,7 +3261,7 @@ mod tests {
                 );
                 assert!(overflow.right() < frame.drawn_right, "before the \"+\"");
                 assert!(
-                    tab_rect(&win, last).right() < overflow.left(),
+                    tab_rect(&frame, &win, last).right() < overflow.left(),
                     "the overflow button follows the last tab"
                 );
             }
@@ -3074,7 +3298,7 @@ mod tests {
         let ctx = egui::Context::default();
         let before = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
         assert!(
-            !drawn_indices(&win).contains(&0),
+            !drawn_indices(&before, &win).contains(&0),
             "tab 0 is left out of the strip"
         );
         let bell = ChromeIcon::Bell.glyph();
@@ -3125,7 +3349,7 @@ mod tests {
         let ctx = egui::Context::default();
         let before = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
         let left_out = (0..10)
-            .find(|i| !drawn_indices(&win).contains(i))
+            .find(|i| !drawn_indices(&before, &win).contains(i))
             .expect("a tab is left out");
         let open = open_overflow_menu(&ctx, &gui, &mut win, NARROW);
         let title = format!("tab-{left_out:02}");
@@ -3149,7 +3373,10 @@ mod tests {
         assert_eq!(win.tabs.active_index(), left_out);
 
         let after = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
-        assert!(drawn_indices(&win).contains(&left_out), "the tab is shown");
+        assert!(
+            drawn_indices(&after, &win).contains(&left_out),
+            "the tab is shown"
+        );
         assert_eq!(after.popup, TabBarPopup::Closed, "the menu closed");
     }
 
@@ -3180,15 +3407,15 @@ mod tests {
         let (gui, mut win) = numbered_window(10);
         win.tabs.switch_to(0).expect("switch");
         let ctx = egui::Context::default();
-        bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        let before = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
         assert!(
-            !drawn_indices(&win).contains(&9),
+            !drawn_indices(&before, &win).contains(&9),
             "setup: tab 9 is left out"
         );
 
         win.tabs.switch_to(9).expect("switch");
         let frame = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
-        assert!(drawn_indices(&win).contains(&9), "tab 9 is drawn");
+        assert!(drawn_indices(&frame, &win).contains(&9), "tab 9 is drawn");
         assert_eq!(shown(&frame, "tab-09"), 1);
         assert!(overflow_button(&frame).is_some(), "the others are listed");
     }
@@ -3197,9 +3424,13 @@ mod tests {
     fn choosing_a_shown_tab_in_an_offset_run_keeps_the_strip_still() {
         let (gui, mut win) = numbered_window(10);
         win.tabs.switch_to(5).expect("switch");
-        let ctx = first_frame(&gui, &mut win, NARROW);
-        assert_eq!(drawn_indices(&win), vec![3, 4, 5], "setup: an offset run");
-        let rect_of_4 = tab_rect(&win, 4);
+        let (ctx, first) = first_frame(&gui, &mut win, NARROW);
+        assert_eq!(
+            drawn_indices(&first, &win),
+            vec![3, 4, 5],
+            "setup: an offset run"
+        );
+        let rect_of_4 = tab_rect(&first, &win, 4);
         let target = rect_of_4.center() - egui::vec2(20.0, 0.0);
 
         let action = click_at(&ctx, &gui, &mut win, NARROW, target);
@@ -3207,10 +3438,14 @@ mod tests {
         gui.dispatch_tab_bar_action(action, &mut win);
         assert_eq!(win.tabs.active_index(), 4);
 
-        bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
-        assert_eq!(drawn_indices(&win), vec![3, 4, 5], "the run did not move");
+        let after = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
         assert_eq!(
-            tab_rect(&win, 4),
+            drawn_indices(&after, &win),
+            vec![3, 4, 5],
+            "the run did not move"
+        );
+        assert_eq!(
+            tab_rect(&after, &win, 4),
             rect_of_4,
             "nor did the tab under the pointer"
         );
@@ -3220,16 +3455,16 @@ mod tests {
     fn a_double_click_in_an_offset_run_renames_the_tab_clicked() {
         let (gui, mut win) = numbered_window(10);
         win.tabs.switch_to(5).expect("switch");
-        let ctx = first_frame(&gui, &mut win, NARROW);
-        let target = tab_rect(&win, 4).center() - egui::vec2(20.0, 0.0);
+        let (ctx, first_drawn) = first_frame(&gui, &mut win, NARROW);
+        let target = tab_rect(&first_drawn, &win, 4).center() - egui::vec2(20.0, 0.0);
 
         // The first click switches to the tab, which is applied before the
         // second click lands, as the window does.
         let first = click_at(&ctx, &gui, &mut win, NARROW, target);
         gui.dispatch_tab_bar_action(first, &mut win);
-        bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        let between = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
         assert_eq!(
-            drawn_indices(&win),
+            drawn_indices(&between, &win),
             vec![3, 4, 5],
             "the strip stays put between the two clicks"
         );
@@ -3258,16 +3493,20 @@ mod tests {
     fn the_run_moves_by_the_least_when_the_active_tab_leaves_it() {
         let (gui, mut win) = numbered_window(10);
         win.tabs.switch_to(5).expect("switch");
-        let ctx = first_frame(&gui, &mut win, NARROW);
-        assert_eq!(drawn_indices(&win), vec![3, 4, 5]);
+        let (ctx, first) = first_frame(&gui, &mut win, NARROW);
+        assert_eq!(drawn_indices(&first, &win), vec![3, 4, 5]);
 
         win.tabs.switch_to(6).expect("switch");
-        bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
-        assert_eq!(drawn_indices(&win), vec![4, 5, 6], "one step right");
+        let right = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert_eq!(drawn_indices(&right, &win), vec![4, 5, 6], "one step right");
 
         win.tabs.switch_to(2).expect("switch");
-        bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
-        assert_eq!(drawn_indices(&win), vec![2, 3, 4], "left to the active tab");
+        let left = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert_eq!(
+            drawn_indices(&left, &win),
+            vec![2, 3, 4],
+            "left to the active tab"
+        );
     }
 
     /// Spreading a tab's status icons over a bar too narrow for them: broadcast,
@@ -3309,8 +3548,12 @@ mod tests {
         // the icons are clipped instead of widening the tab.
         for width in [900.0, 960.0, 1100.0, 1400.0] {
             let (win, frame) = roomy_bar_with_loaded_tab(width);
-            assert_eq!(drawn_indices(&win), vec![0, 1, 2], "{width}: every tab");
-            let widths: Vec<f32> = (0..3).map(|i| tab_rect(&win, i).width()).collect();
+            assert_eq!(
+                drawn_indices(&frame, &win),
+                vec![0, 1, 2],
+                "{width}: every tab"
+            );
+            let widths: Vec<f32> = (0..3).map(|i| tab_rect(&frame, &win, i).width()).collect();
             assert!(
                 widths.iter().all(|w| (w - widths[0]).abs() < EPS),
                 "{width}: every tab has the plan's width, got {widths:?}"
@@ -3357,15 +3600,15 @@ mod tests {
     fn a_drag_of_a_tab_the_strip_does_not_show_is_cancelled() {
         let (gui, mut win) = numbered_window(10);
         win.tabs.switch_to(0).expect("switch");
-        let ctx = first_frame(&gui, &mut win, NARROW);
+        let (ctx, first) = first_frame(&gui, &mut win, NARROW);
         assert!(
-            !drawn_indices(&win).contains(&9),
+            !drawn_indices(&first, &win).contains(&9),
             "setup: tab 9 is left out"
         );
 
         // The button is held, so only the missing tab can cancel the drag.
         let pos = egui::pos2(5.0, 5.0);
-        let width = tab_rect(&win, 0).width();
+        let width = tab_rect(&first, &win, 0).width();
         win.dragging_tab = Some(drag_of(&win, 9, 0..3, width));
         bar_frame(
             &ctx,
@@ -3381,9 +3624,9 @@ mod tests {
     fn a_drag_whose_button_is_no_longer_held_is_cancelled() {
         let (gui, mut win) = numbered_window(10);
         win.tabs.switch_to(0).expect("switch");
-        let ctx = first_frame(&gui, &mut win, NARROW);
+        let (ctx, first) = first_frame(&gui, &mut win, NARROW);
         let pos = egui::pos2(5.0, 5.0);
-        let width = tab_rect(&win, 0).width();
+        let width = tab_rect(&first, &win, 0).width();
 
         // A shown tab, the button held: the drag goes on.
         win.dragging_tab = Some(drag_of(&win, 1, 0..3, width));
@@ -3412,10 +3655,10 @@ mod tests {
     #[test]
     fn a_drag_is_cancelled_when_the_strip_is_no_longer_the_one_it_began_with() {
         let (gui, mut win) = numbered_window(4);
-        let ctx = first_frame(&gui, &mut win, 1400.0);
+        let (ctx, first) = first_frame(&gui, &mut win, 1400.0);
         // Over no tab, so the press starts no drag of its own.
         let pos = egui::pos2(5.0, 400.0);
-        let width = tab_rect(&win, 0).width();
+        let width = tab_rect(&first, &win, 0).width();
 
         // The run it began with, at the width it began with: it goes on. The
         // button is pressed once, and stays held.
@@ -3444,11 +3687,15 @@ mod tests {
     fn a_tab_menu_stays_open_when_the_overflow_button_appears() {
         let (gui, mut win) = numbered_window(4);
         let wide = 1400.0;
-        let ctx = first_frame(&gui, &mut win, wide);
-        assert_eq!(drawn_indices(&win), vec![0, 1, 2, 3], "setup: no overflow");
+        let (ctx, first) = first_frame(&gui, &mut win, wide);
+        assert_eq!(
+            drawn_indices(&first, &win),
+            vec![0, 1, 2, 3],
+            "setup: no overflow"
+        );
 
         // Right-click the active tab's label.
-        let label = tab_rect(&win, 3).center() - egui::vec2(20.0, 0.0);
+        let label = tab_rect(&first, &win, 3).center() - egui::vec2(20.0, 0.0);
         bar_frame(
             &ctx,
             &gui,
@@ -3478,7 +3725,7 @@ mod tests {
         let narrow = bar_frame(&ctx, &gui, &mut win, 520.0, Vec::new());
         assert!(overflow_button(&narrow).is_some(), "the tabs overflow");
         assert_eq!(
-            drawn_indices(&win),
+            drawn_indices(&narrow, &win),
             vec![1, 2, 3],
             "the run keeps tab 3 and scrolls by the least"
         );
@@ -3756,19 +4003,19 @@ mod tests {
 
     #[test]
     fn with_a_bottom_bar_the_overflow_menu_opens_above_it_fits_and_stays_stable() {
-        let _bottom = draw_bar_at_bottom();
+        let side = BarSide::Bottom;
         let (gui, mut win) = numbered_window(30);
         win.tabs.switch_to(0).expect("switch");
         let screen = egui::vec2(NARROW, SHORT_SCREEN_HEIGHT);
         let ctx = egui::Context::default();
-        bar_frame_on(&ctx, &gui, &mut win, screen, Vec::new());
-        let before = bar_frame_on(&ctx, &gui, &mut win, screen, Vec::new());
+        bar_frame_at(side, &ctx, &gui, &mut win, screen, Vec::new());
+        let before = bar_frame_at(side, &ctx, &gui, &mut win, screen, Vec::new());
         let button = overflow_button(&before).expect("the overflow button");
         let bar_top = before.tab_frames[0].top();
         assert!(bar_top > screen.y / 2.0, "setup: the bar is at the bottom");
 
-        click_on(&ctx, &gui, &mut win, screen, button.center());
-        let open = settle_on(&ctx, &gui, &mut win, screen);
+        click_frame_at(side, &ctx, &gui, &mut win, screen, button.center());
+        let open = settle_at(side, &ctx, &gui, &mut win, screen);
         assert_eq!(open.popup, TabBarPopup::Open);
 
         // The menu is above the bar, on the screen, and holds several entries
@@ -3780,7 +4027,7 @@ mod tests {
 
         // And it does not change from one frame to the next.
         for step in 0..5 {
-            let later = bar_frame_on(&ctx, &gui, &mut win, screen, Vec::new());
+            let later = bar_frame_at(side, &ctx, &gui, &mut win, screen, Vec::new());
             let (later_top, later_bottom, later_count) = menu_extent(&later, bar_top);
             assert!(
                 (later_top - top).abs() < EPS && (later_bottom - bottom).abs() < EPS,
@@ -3796,7 +4043,8 @@ mod tests {
             .find(|(text, rect)| text == "tab-02" && rect.bottom() <= bar_top)
             .map(|(_, rect)| rect.center())
             .expect("an entry is in view");
-        bar_frame_on(
+        bar_frame_at(
+            side,
             &ctx,
             &gui,
             &mut win,
@@ -3810,8 +4058,8 @@ mod tests {
             source: egui::MouseWheelSource::Wheel,
             modifiers: egui::Modifiers::NONE,
         };
-        bar_frame_on(&ctx, &gui, &mut win, screen, vec![wheel]);
-        let scrolled = settle_on(&ctx, &gui, &mut win, screen);
+        bar_frame_at(side, &ctx, &gui, &mut win, screen, vec![wheel]);
+        let scrolled = settle_at(side, &ctx, &gui, &mut win, screen);
         let last = scrolled
             .shown_text_rects
             .iter()
@@ -3819,7 +4067,7 @@ mod tests {
             .map(|(_, rect)| *rect)
             .expect("the last entry scrolled into view");
         assert!(last.top() >= 0.0, "on the screen");
-        let action = click_on(&ctx, &gui, &mut win, screen, last.center());
+        let action = click_frame_at(side, &ctx, &gui, &mut win, screen, last.center()).action;
         assert!(matches!(action, TabBarAction::SwitchTo(29)));
     }
 
@@ -3859,14 +4107,14 @@ mod tests {
         // into the ui, in a top panel as the window does, and in a bottom one.
         for profile in [None, Some(StyleProfile::Modern), Some(StyleProfile::Retro)] {
             for side in [BarSide::Top, BarSide::TopPanel, BarSide::Bottom] {
-                let _side = draw_bar_at(side);
                 let (gui, mut win) = numbered_window(3);
                 let ctx = egui::Context::default();
                 if let Some(profile) = profile {
                     ctx.global_style_mut(|style| apply_chrome_spacing(style, &profile.defaults()));
                 }
                 for step in 0..3 {
-                    let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+                    let screen = egui::vec2(1400.0, SCREEN_HEIGHT);
+                    let frame = bar_frame_at(side, &ctx, &gui, &mut win, screen, Vec::new());
                     assert_close_buttons_centred(
                         &frame,
                         &format!("{profile:?} {side:?} frame {step}"),
@@ -3897,8 +4145,8 @@ mod tests {
 
     #[test]
     fn the_close_button_stays_centred_in_every_tab_during_a_drag() {
-        let (gui, mut win, ctx, _) = drag_setup(3, 1400.0);
-        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let (gui, mut win, ctx, natural) = drag_setup(3, 1400.0);
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
         for (step, shift) in [30.0_f32, 40.0, 50.0].into_iter().enumerate() {
             let frame = drag_to(&ctx, &gui, &mut win, 1400.0, press + egui::vec2(shift, 0.0));
             assert_close_buttons_centred(&frame, &format!("drag frame {step}"));
@@ -3908,8 +4156,8 @@ mod tests {
     #[test]
     fn the_close_button_is_clickable_on_a_truncated_tab() {
         let (gui, mut win) = bar_window(&[LONG_TITLE, LONG_TITLE]);
-        let ctx = first_frame(&gui, &mut win, 1400.0);
-        let rect = tab_rect(&win, 1);
+        let (ctx, first) = first_frame(&gui, &mut win, 1400.0);
+        let rect = tab_rect(&first, &win, 1);
         // The close button hugs the right edge, inside the frame margin.
         let close = egui::pos2(rect.right() - 20.0, rect.center().y);
         let action = click_at(&ctx, &gui, &mut win, 1400.0, close);
@@ -3923,8 +4171,8 @@ mod tests {
     fn clicking_a_truncated_label_switches_to_its_tab() {
         let (gui, mut win) = bar_window(&[LONG_TITLE, LONG_TITLE]);
         win.tabs.switch_to(1).expect("switch");
-        let ctx = first_frame(&gui, &mut win, 1400.0);
-        let rect = tab_rect(&win, 0);
+        let (ctx, first) = first_frame(&gui, &mut win, 1400.0);
+        let rect = tab_rect(&first, &win, 0);
         let action = click_at(
             &ctx,
             &gui,
@@ -3944,8 +4192,8 @@ mod tests {
         from: usize,
         to_x: f32,
     ) -> TabBarAction {
-        let ctx = first_frame(gui, win, width);
-        let start = tab_rect(win, from).center() - egui::vec2(20.0, 0.0);
+        let (ctx, first) = first_frame(gui, win, width);
+        let start = tab_rect(&first, win, from).center() - egui::vec2(20.0, 0.0);
         let y = start.y;
         bar_frame(
             &ctx,
@@ -3968,9 +4216,9 @@ mod tests {
         // Active tab 5 puts the visible run at 3..6.
         let (gui, mut win) = bar_window(&titles);
         win.tabs.switch_to(5).expect("switch");
-        let ctx = first_frame(&gui, &mut win, 520.0);
-        assert_eq!(drawn_indices(&win), vec![3, 4, 5]);
-        let left_of_run = tab_rect(&win, 3).left() + 4.0;
+        let (ctx, first) = first_frame(&gui, &mut win, 520.0);
+        assert_eq!(drawn_indices(&first, &win), vec![3, 4, 5]);
+        let left_of_run = tab_rect(&first, &win, 3).left() + 4.0;
         drop(ctx);
         let action = drag_tab(&gui, &mut win, 520.0, 5, left_of_run);
         assert!(
@@ -3980,8 +4228,8 @@ mod tests {
 
         let (gui, mut win) = bar_window(&titles);
         win.tabs.switch_to(5).expect("switch");
-        let ctx = first_frame(&gui, &mut win, 520.0);
-        let right_of_run = tab_rect(&win, 5).right() - 4.0;
+        let (ctx, first) = first_frame(&gui, &mut win, 520.0);
+        let right_of_run = tab_rect(&first, &win, 5).right() - 4.0;
         drop(ctx);
         let action = drag_tab(&gui, &mut win, 520.0, 3, right_of_run);
         assert!(
@@ -3992,29 +4240,30 @@ mod tests {
 
     // ── browser-style tab drag ────────────────────────────────────────────
 
-    /// A window of `count` numbered tabs at `width`, drawn once, with the rect
-    /// of every tab as it sits in the natural layout.
+    /// A window of `count` numbered tabs at `width`, drawn once, with that
+    /// frame, whose tab frames are the tabs as they sit in the natural
+    /// layout.
     fn drag_setup(
         count: usize,
         width: f32,
-    ) -> (FreminalGui, PerWindowState, egui::Context, Vec<egui::Rect>) {
+    ) -> (FreminalGui, PerWindowState, egui::Context, BarFrame) {
         let (gui, mut win) = numbered_window(count);
-        let ctx = first_frame(&gui, &mut win, width);
-        let natural = LAST_TAB_FRAMES.with(|last| last.borrow().clone());
+        let (ctx, natural) = first_frame(&gui, &mut win, width);
         (gui, win, ctx, natural)
     }
 
-    /// Press on tab `from`, 20 pt left of its centre, and move a little: the
-    /// frame that picks the tab up. Returns the press position and that frame.
-    /// None of these frames asks for an action.
+    /// Press on tab `from`, as `natural` drew it, 20 pt left of its centre,
+    /// and move a little: the frame that picks the tab up. Returns the press
+    /// position and that frame. None of these frames asks for an action.
     fn pick_up(
+        natural: &BarFrame,
         ctx: &egui::Context,
         gui: &FreminalGui,
         win: &mut PerWindowState,
         width: f32,
         from: usize,
     ) -> (egui::Pos2, BarFrame) {
-        let press = tab_rect(win, from).center() - egui::vec2(20.0, 0.0);
+        let press = tab_rect(natural, win, from).center() - egui::vec2(20.0, 0.0);
         let moved = press + egui::vec2(12.0, 0.0);
         let mut last = None;
         for events in [
@@ -4067,11 +4316,14 @@ mod tests {
     #[test]
     fn a_picked_up_tab_floats_with_the_pointer_and_leaves_an_empty_slot() {
         let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
-        let (press, pickup) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let (press, pickup) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
         assert_eq!(pickup.drag, TabBarDragState::Dragging, "from the pickup");
         let drag = win.dragging_tab.clone().expect("the drag started");
         assert_eq!(drag.from, 1);
-        assert!(same_x(drag.grab_offset, press.x - natural[1].left()));
+        assert!(same_x(
+            drag.grab_offset,
+            press.x - natural.tab_frames[1].left()
+        ));
 
         let to = press + egui::vec2(30.0, 0.0);
         let frame = drag_to(&ctx, &gui, &mut win, 1400.0, to);
@@ -4085,28 +4337,35 @@ mod tests {
         // last, above them, where the pointer carries it.
         let lefts = lefts_of(&frame);
         assert_eq!(lefts.len(), 4);
-        assert!(same_x(lefts[0], natural[0].left()));
-        assert!(same_x(lefts[1], natural[2].left()));
-        assert!(same_x(lefts[2], natural[3].left()));
+        assert!(same_x(lefts[0], natural.tab_frames[0].left()));
+        assert!(same_x(lefts[1], natural.tab_frames[2].left()));
+        assert!(same_x(lefts[2], natural.tab_frames[3].left()));
         assert!(same_x(lefts[3], to.x - drag.grab_offset), "{lefts:?}");
         // Slot 1 is empty: no other tab is in it.
-        assert!(!lefts[..3].iter().any(|x| same_x(*x, natural[1].left())));
+        assert!(
+            !lefts[..3]
+                .iter()
+                .any(|x| same_x(*x, natural.tab_frames[1].left()))
+        );
         // The floating tab is as wide as the others.
-        assert!(same_x(frame.tab_frames[3].width(), natural[1].width()));
+        assert!(same_x(
+            frame.tab_frames[3].width(),
+            natural.tab_frames[1].width()
+        ));
     }
 
     #[test]
     fn crossing_a_midpoint_slides_the_neighbour_into_the_gap() {
         let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
-        let pitch = natural[1].left() - natural[0].left();
-        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let pitch = natural.tab_frames[1].left() - natural.tab_frames[0].left();
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
 
         // Just short of the midpoint towards tab 2: nothing has moved.
         let short = press + egui::vec2(pitch / 2.0 - 5.0, 0.0);
         drag_to(&ctx, &gui, &mut win, 1400.0, short);
         let frame = settle_drag(&ctx, &gui, &mut win, 1400.0);
         assert!(
-            same_x(lefts_of(&frame)[1], natural[2].left()),
+            same_x(lefts_of(&frame)[1], natural.tab_frames[2].left()),
             "tab 2 stays"
         );
 
@@ -4117,28 +4376,42 @@ mod tests {
         assert!(crossing.repaint_at_once, "a slide in progress needs frames");
         let sliding = lefts_of(&bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new()))[1];
         assert!(
-            sliding < natural[2].left() - EPS && sliding > natural[1].left() + EPS,
+            sliding < natural.tab_frames[2].left() - EPS
+                && sliding > natural.tab_frames[1].left() + EPS,
             "tab 2 is between its slot and the gap, at {sliding}"
         );
 
         // It arrives, and only it moved.
         let lefts = lefts_of(&settle_drag(&ctx, &gui, &mut win, 1400.0));
-        assert!(same_x(lefts[0], natural[0].left()), "tab 0 stays");
-        assert!(same_x(lefts[1], natural[1].left()), "tab 2 is in the gap");
-        assert!(same_x(lefts[2], natural[3].left()), "tab 3 stays");
+        assert!(
+            same_x(lefts[0], natural.tab_frames[0].left()),
+            "tab 0 stays"
+        );
+        assert!(
+            same_x(lefts[1], natural.tab_frames[1].left()),
+            "tab 2 is in the gap"
+        );
+        assert!(
+            same_x(lefts[2], natural.tab_frames[3].left()),
+            "tab 3 stays"
+        );
         // The gap is now slot 2, and the floating tab is over it.
         assert!(same_x(
             lefts[3],
             past.x - win.dragging_tab.as_ref().expect("drag").grab_offset
         ));
-        assert!(!lefts[..3].iter().any(|x| same_x(*x, natural[2].left())));
+        assert!(
+            !lefts[..3]
+                .iter()
+                .any(|x| same_x(*x, natural.tab_frames[2].left()))
+        );
     }
 
     #[test]
     fn crossing_back_slides_the_neighbour_out_of_the_gap() {
         let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
-        let pitch = natural[1].left() - natural[0].left();
-        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let pitch = natural.tab_frames[1].left() - natural.tab_frames[0].left();
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
         drag_to(
             &ctx,
             &gui,
@@ -4150,14 +4423,17 @@ mod tests {
 
         drag_to(&ctx, &gui, &mut win, 1400.0, press + egui::vec2(10.0, 0.0));
         let lefts = lefts_of(&settle_drag(&ctx, &gui, &mut win, 1400.0));
-        assert!(same_x(lefts[1], natural[2].left()), "tab 2 went back");
+        assert!(
+            same_x(lefts[1], natural.tab_frames[2].left()),
+            "tab 2 went back"
+        );
     }
 
     #[test]
     fn releasing_drops_the_tab_into_the_gap_with_one_reorder() {
         let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
-        let pitch = natural[1].left() - natural[0].left();
-        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let pitch = natural.tab_frames[1].left() - natural.tab_frames[0].left();
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
         let past = press + egui::vec2(pitch / 2.0 + 5.0, 0.0);
 
         let mut actions = Vec::new();
@@ -4197,7 +4473,7 @@ mod tests {
         let after = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
         assert_eq!(after.drag, TabBarDragState::Idle);
         let lefts = lefts_of(&after);
-        for (got, want) in lefts.iter().zip(&natural) {
+        for (got, want) in lefts.iter().zip(&natural.tab_frames) {
             assert!(same_x(*got, want.left()), "{lefts:?}");
         }
         let title_left = |text: &str| text_rect(&after, text).expect("the title").left();
@@ -4210,7 +4486,7 @@ mod tests {
     #[test]
     fn releasing_where_the_tab_started_reorders_nothing_and_clicks_nothing() {
         let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
-        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
         let near = press + egui::vec2(25.0, 0.0);
         drag_to(&ctx, &gui, &mut win, 1400.0, near);
         let release = bar_frame(
@@ -4230,8 +4506,8 @@ mod tests {
         let after = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
         assert_eq!(after.drag, TabBarDragState::Idle, "the drag has ended");
         let lefts = lefts_of(&after);
-        assert_eq!(lefts.len(), natural.len());
-        for (got, want) in lefts.iter().zip(&natural) {
+        assert_eq!(lefts.len(), natural.tab_frames.len());
+        for (got, want) in lefts.iter().zip(&natural.tab_frames) {
             assert!(same_x(*got, want.left()), "{lefts:?}");
         }
     }
@@ -4240,12 +4516,16 @@ mod tests {
     fn a_drop_in_an_offset_run_reorders_by_whole_list_index() {
         let (gui, mut win) = numbered_window(10);
         win.tabs.switch_to(5).expect("switch");
-        let ctx = first_frame(&gui, &mut win, NARROW);
-        assert_eq!(drawn_indices(&win), vec![3, 4, 5], "setup: an offset run");
-        let pitch = tab_rect(&win, 4).left() - tab_rect(&win, 3).left();
+        let (ctx, natural) = first_frame(&gui, &mut win, NARROW);
+        assert_eq!(
+            drawn_indices(&natural, &win),
+            vec![3, 4, 5],
+            "setup: an offset run"
+        );
+        let pitch = tab_rect(&natural, &win, 4).left() - tab_rect(&natural, &win, 3).left();
 
         for (shift, want) in [(pitch / 2.0 + 5.0, (4, 5)), (-pitch / 2.0 - 5.0, (4, 3))] {
-            let (press, _) = pick_up(&ctx, &gui, &mut win, NARROW, 4);
+            let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, NARROW, 4);
             let to = press + egui::vec2(shift, 0.0);
             drag_to(&ctx, &gui, &mut win, NARROW, to);
             let release = bar_frame(
@@ -4266,8 +4546,8 @@ mod tests {
     #[test]
     fn a_release_with_the_pointer_off_the_strip_drops_at_the_gap() {
         let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
-        let pitch = natural[1].left() - natural[0].left();
-        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let pitch = natural.tab_frames[1].left() - natural.tab_frames[0].left();
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
         let below = egui::pos2(press.x + pitch / 2.0 + 5.0, press.y + 300.0);
         drag_to(&ctx, &gui, &mut win, 1400.0, below);
         settle_drag(&ctx, &gui, &mut win, 1400.0);
@@ -4287,8 +4567,8 @@ mod tests {
     #[test]
     fn escape_cancels_the_drag_and_the_tab_returns_to_its_slot() {
         let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
-        let pitch = natural[1].left() - natural[0].left();
-        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let pitch = natural.tab_frames[1].left() - natural.tab_frames[0].left();
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
         let past = press + egui::vec2(pitch / 2.0 + 5.0, 0.0);
         drag_to(&ctx, &gui, &mut win, 1400.0, past);
         settle_drag(&ctx, &gui, &mut win, 1400.0);
@@ -4302,7 +4582,7 @@ mod tests {
         assert_ne!(escape.cursor, egui::CursorIcon::Grabbing);
         assert!(win.dragging_tab.is_none());
         let lefts = lefts_of(&escape);
-        for (got, want) in lefts.iter().zip(&natural) {
+        for (got, want) in lefts.iter().zip(&natural.tab_frames) {
             assert!(same_x(*got, want.left()), "{lefts:?}");
         }
 
@@ -4314,7 +4594,11 @@ mod tests {
         assert_eq!(moved.drag, TabBarDragState::Dragging);
         assert!(matches!(moved.action, TabBarAction::None));
         assert_ne!(moved.cursor, egui::CursorIcon::Grabbing);
-        assert_eq!(moved.tab_frames.len(), natural.len(), "no floating tab");
+        assert_eq!(
+            moved.tab_frames.len(),
+            natural.tab_frames.len(),
+            "no floating tab"
+        );
 
         // The release reorders nothing and ends the bar's hold on the press.
         let release = bar_frame(
@@ -4333,15 +4617,18 @@ mod tests {
     #[test]
     fn the_floating_tab_is_held_inside_the_strip() {
         let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
-        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
 
         let far_right = drag_to(&ctx, &gui, &mut win, 1400.0, egui::pos2(5000.0, press.y));
         let floating = far_right.tab_frames[3];
-        assert!(same_x(floating.right(), natural[3].right()), "right end");
+        assert!(
+            same_x(floating.right(), natural.tab_frames[3].right()),
+            "right end"
+        );
 
         let far_left = drag_to(&ctx, &gui, &mut win, 1400.0, egui::pos2(-500.0, press.y));
         assert!(
-            same_x(far_left.tab_frames[3].left(), natural[0].left()),
+            same_x(far_left.tab_frames[3].left(), natural.tab_frames[0].left()),
             "left end"
         );
 
@@ -4361,8 +4648,8 @@ mod tests {
 
     #[test]
     fn the_floating_tab_stays_put_when_the_pointer_leaves_the_window() {
-        let (gui, mut win, ctx, _) = drag_setup(4, 1400.0);
-        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
         let to = press + egui::vec2(60.0, 0.0);
         let before = drag_to(&ctx, &gui, &mut win, 1400.0, to);
         let gone = bar_frame(&ctx, &gui, &mut win, 1400.0, vec![egui::Event::PointerGone]);
@@ -4373,10 +4660,10 @@ mod tests {
     #[test]
     fn a_new_drag_starts_with_every_tab_in_its_slot() {
         let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
-        let pitch = natural[1].left() - natural[0].left();
+        let pitch = natural.tab_frames[1].left() - natural.tab_frames[0].left();
 
         // A first drag slides tab 2 into slot 1, and is cancelled.
-        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
         drag_to(
             &ctx,
             &gui,
@@ -4396,25 +4683,29 @@ mod tests {
         bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
 
         // A second one finds tab 2 where it is, with no slide to play.
-        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
         let first = drag_to(&ctx, &gui, &mut win, 1400.0, press + egui::vec2(20.0, 0.0));
         let lefts = lefts_of(&first);
-        assert!(same_x(lefts[0], natural[0].left()));
+        assert!(same_x(lefts[0], natural.tab_frames[0].left()));
         assert!(
-            same_x(lefts[1], natural[2].left()),
+            same_x(lefts[1], natural.tab_frames[2].left()),
             "tab 2 did not slide: {lefts:?}"
         );
-        assert!(same_x(lefts[2], natural[3].left()));
+        assert!(same_x(lefts[2], natural.tab_frames[3].left()));
     }
 
     #[test]
     fn a_drag_is_cancelled_when_a_tab_before_the_run_is_closed_under_it() {
         let (gui, mut win) = numbered_window(10);
         win.tabs.switch_to(5).expect("switch");
-        let ctx = first_frame(&gui, &mut win, NARROW);
-        assert_eq!(drawn_indices(&win), vec![3, 4, 5], "setup: an offset run");
-        let pitch = tab_rect(&win, 4).left() - tab_rect(&win, 3).left();
-        let (press, _) = pick_up(&ctx, &gui, &mut win, NARROW, 4);
+        let (ctx, natural) = first_frame(&gui, &mut win, NARROW);
+        assert_eq!(
+            drawn_indices(&natural, &win),
+            vec![3, 4, 5],
+            "setup: an offset run"
+        );
+        let pitch = tab_rect(&natural, &win, 4).left() - tab_rect(&natural, &win, 3).left();
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, NARROW, 4);
         assert!(win.dragging_tab.is_some(), "setup: tab 4 is dragged");
 
         // Tab 0 is closed: every tab after it moves down an index, and the
@@ -4423,7 +4714,11 @@ mod tests {
         win.tabs.close_tab(0).expect("close tab 0");
         let past = press + egui::vec2(pitch / 2.0 + 5.0, 0.0);
         let frame = drag_to(&ctx, &gui, &mut win, NARROW, past);
-        assert_eq!(drawn_indices(&win), vec![3, 4, 5], "the run is the same");
+        assert_eq!(
+            drawn_indices(&frame, &win),
+            vec![3, 4, 5],
+            "the run is the same"
+        );
         assert!(win.dragging_tab.is_none(), "the drag was cancelled");
         assert!(matches!(frame.action, TabBarAction::None));
         // The button is still down: the bar keeps the press, and egui still
@@ -4497,8 +4792,8 @@ mod tests {
         }
         let ctx = egui::Context::default();
         let looks = tab_looks_of(&ctx);
-        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
-        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, from);
+        let natural = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, from);
 
         let others: Vec<usize> = (0..3).filter(|index| *index != from).collect();
         for (step, to) in [
@@ -4563,8 +4858,8 @@ mod tests {
         win.tabs.switch_to(active).expect("switch");
         let ctx = egui::Context::default();
         let looks = tab_looks_of(&ctx);
-        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
-        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let natural = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
 
         let mut under_pointer = 0;
         let mut check = |frame: &BarFrame, pointer: egui::Pos2, what: &str| {
@@ -4616,13 +4911,16 @@ mod tests {
         win.tabs.switch_to(0).expect("switch");
         let ctx = egui::Context::default();
         let looks = tab_looks_of(&ctx);
-        let natural = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new()).tab_frames;
-        let (_, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let natural = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let (_, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
         bar_frame(&ctx, &gui, &mut win, 1400.0, vec![key(egui::Key::Escape)]);
 
         // The pointer travels over tab 2 with the button down.
         for (step, x) in [20.0_f32, 60.0, 100.0].into_iter().enumerate() {
-            let pointer = egui::pos2(natural[2].left() + x, natural[2].center().y);
+            let pointer = egui::pos2(
+                natural.tab_frames[2].left() + x,
+                natural.tab_frames[2].center().y,
+            );
             let frame = drag_to(&ctx, &gui, &mut win, 1400.0, pointer);
             assert_eq!(frame.drag, TabBarDragState::Dragging, "frame {step}");
             assert_eq!(frame.tab_looks.len(), 3, "frame {step}");
@@ -4637,12 +4935,12 @@ mod tests {
     fn the_end_buttons_do_not_move_while_a_tab_is_dragged() {
         let (gui, mut win) = numbered_window(10);
         win.tabs.switch_to(5).expect("switch");
-        let ctx = first_frame(&gui, &mut win, NARROW);
+        let (ctx, _) = first_frame(&gui, &mut win, NARROW);
         let idle = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
         let plus = text_rect(&idle, "+").expect("the plus button");
         let overflow = overflow_button(&idle).expect("the overflow button");
 
-        let (press, _) = pick_up(&ctx, &gui, &mut win, NARROW, 4);
+        let (press, _) = pick_up(&idle, &ctx, &gui, &mut win, NARROW, 4);
         let dragged = drag_to(&ctx, &gui, &mut win, NARROW, press + egui::vec2(60.0, 0.0));
         assert_eq!(dragged.drag, TabBarDragState::Dragging);
         let moved_by = |now: egui::Rect, was: egui::Rect| {
@@ -4664,13 +4962,13 @@ mod tests {
 
     #[test]
     fn the_cursor_is_the_closed_hand_for_as_long_as_a_tab_is_dragged() {
-        let (gui, mut win, ctx, _) = drag_setup(4, 1400.0);
+        let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
         ctx.global_style_mut(|style| {
             style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
         });
 
         // Hovering a tab keeps the pointing hand every button has.
-        let over = tab_rect(&win, 1).center() - egui::vec2(20.0, 0.0);
+        let over = tab_rect(&natural, &win, 1).center() - egui::vec2(20.0, 0.0);
         bar_frame(
             &ctx,
             &gui,
@@ -4682,7 +4980,7 @@ mod tests {
         assert_eq!(hover.cursor, egui::CursorIcon::PointingHand);
 
         // Dragging it, over the bar and well off it.
-        let (press, pickup) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        let (press, pickup) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
         assert_eq!(pickup.cursor, egui::CursorIcon::Grabbing, "from the pickup");
         let on_bar = drag_to(&ctx, &gui, &mut win, 1400.0, press + egui::vec2(40.0, 0.0));
         assert_eq!(on_bar.cursor, egui::CursorIcon::Grabbing);

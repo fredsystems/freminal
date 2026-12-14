@@ -30,8 +30,10 @@
 //!   has to truncate; no input.
 //! * `mid_drag/8`: eight tabs and a drag in progress. Setup, outside the
 //!   timing, presses on the first tab and moves past the drag threshold; each
-//!   timed iteration is one frame in which the pointer moves a few points,
-//!   alternating between two positions so the drag stays live.
+//!   timed iteration is one frame in which the pointer moves one slot pitch,
+//!   alternating between two positions in neighbouring slots. The floating
+//!   tab's centre crosses a slot boundary on every frame, so the insertion gap
+//!   changes slot each time and a neighbour slides into it.
 
 use std::hint::black_box;
 use std::time::Duration;
@@ -98,8 +100,8 @@ fn bench_tab_bar(c: &mut Criterion) {
     });
 
     // Press on the first tab and move past the drag threshold. Each timed
-    // frame then moves the pointer a few points, one way and back, so the
-    // drag stays live and the floating tab changes position.
+    // frame then moves the pointer one slot pitch, one way and back, so the
+    // drag stays live and the insertion gap changes slot on every frame.
     let (mut dragged, ctx) = warmed(8, short_title);
     let y = dragged.bar_middle();
     let press_x = 40.0;
@@ -107,15 +109,27 @@ fn bench_tab_bar(c: &mut Criterion) {
     dragged.frame(&ctx, vec![pointer_pressed(press_x, y)]);
     dragged.frame(&ctx, vec![pointer_moved(press_x + 30.0, y)]);
     assert!(dragged.is_dragging(), "the setup must leave a drag live");
+    // The two positions are a slot pitch apart, taken from the drag itself.
+    let near_x = press_x + 30.0;
+    let Some(pitch) = dragged.drag_slot_pitch() else {
+        panic!("the drag is live, so it has a slot pitch");
+    };
+    let far_x = near_x + pitch;
+    dragged.frame(&ctx, vec![pointer_moved(near_x, y)]);
+    let near_gap = dragged.drag_gap_slot();
+    dragged.frame(&ctx, vec![pointer_moved(far_x, y)]);
+    let far_gap = dragged.drag_gap_slot();
+    assert!(
+        near_gap.is_some() && far_gap.is_some() && near_gap != far_gap,
+        "the two positions must put the gap in different slots: {near_gap:?}, {far_gap:?}"
+    );
+    dragged.frame(&ctx, vec![pointer_moved(near_x, y)]);
+    assert_eq!(dragged.drag_gap_slot(), near_gap, "and the gap comes back");
     let mut nudge = false;
     group.bench_function("mid_drag/8", |b| {
         b.iter(|| {
             nudge = !nudge;
-            let x = if nudge {
-                press_x + 50.0
-            } else {
-                press_x + 30.0
-            };
+            let x = if nudge { far_x } else { near_x };
             black_box(dragged.frame(&ctx, vec![pointer_moved(x, y)]))
         });
     });

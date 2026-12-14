@@ -1621,47 +1621,48 @@ fn load_user_faces_by_name(
     font_db: &Database,
 ) -> Result<Option<PrimaryFaces>, FontManagerError> {
     // Find the family in fontdb (case-insensitive substring match).
-    let Some(regular_data) =
+    let Some(regular_match) =
         find_system_font_data(font_db, name, fontdb::Weight::NORMAL, fontdb::Style::Normal)
     else {
         return Ok(None);
     };
-    let Some(regular) = LoadedFace::from_owned(regular_data, 0) else {
+    let Some(regular) = LoadedFace::from_owned(regular_match.data, regular_match.index) else {
         return Ok(None);
     };
 
+    // Each style is loaded from the face the lookup matched: a family can be
+    // a face at a non-zero index inside a font collection.
+    let load_style = |weight, style| {
+        find_system_font_data(font_db, name, weight, style)
+            .and_then(|m| LoadedFace::from_owned(m.data, m.index))
+    };
+
     // Try to find bold variant.
-    let bold = find_system_font_data(font_db, name, fontdb::Weight::BOLD, fontdb::Style::Normal)
-        .and_then(|d| LoadedFace::from_owned(d, 0));
+    let bold = load_style(fontdb::Weight::BOLD, fontdb::Style::Normal);
 
     // Try to find italic variant.
-    let italic =
-        find_system_font_data(font_db, name, fontdb::Weight::NORMAL, fontdb::Style::Italic)
-            .and_then(|d| LoadedFace::from_owned(d, 0));
+    let italic = load_style(fontdb::Weight::NORMAL, fontdb::Style::Italic);
 
     // Try to find bold-italic variant.
-    let bold_italic =
-        find_system_font_data(font_db, name, fontdb::Weight::BOLD, fontdb::Style::Italic)
-            .and_then(|d| LoadedFace::from_owned(d, 0));
+    let bold_italic = load_style(fontdb::Weight::BOLD, fontdb::Style::Italic);
 
-    // Fall back to regular for missing variants (clone the data).
+    // Fall back to regular for missing variants (clone the data, keeping the
+    // regular face's collection index).
+    let regular_copy = |variant| {
+        LoadedFace::from_owned(regular.data.as_bytes().to_vec(), regular.index)
+            .ok_or(FontManagerError::ReparseFailed { variant })
+    };
     let bold = match bold {
         Some(face) => face,
-        None => LoadedFace::from_owned(regular.data.as_bytes().to_vec(), 0)
-            .ok_or(FontManagerError::ReparseFailed { variant: "bold" })?,
+        None => regular_copy("bold")?,
     };
     let italic = match italic {
         Some(face) => face,
-        None => LoadedFace::from_owned(regular.data.as_bytes().to_vec(), 0)
-            .ok_or(FontManagerError::ReparseFailed { variant: "italic" })?,
+        None => regular_copy("italic")?,
     };
     let bold_italic = match bold_italic {
         Some(face) => face,
-        None => LoadedFace::from_owned(regular.data.as_bytes().to_vec(), 0).ok_or(
-            FontManagerError::ReparseFailed {
-                variant: "bold-italic",
-            },
-        )?,
+        None => regular_copy("bold-italic")?,
     };
 
     Ok(Some(PrimaryFaces {
@@ -1690,6 +1691,15 @@ pub fn family_matches_bundled(family: &str) -> bool {
         .eq_ignore_ascii_case(&strip_whitespace(&BUNDLED_FONT_FAMILY.to_lowercase()))
 }
 
+/// A font file found by family name, with the matched face's position in it.
+struct SystemFontMatch {
+    /// The whole font file.
+    data: Vec<u8>,
+    /// Index of the matched face within the file (non-zero only for a face in
+    /// a font collection).
+    index: usize,
+}
+
 /// Search the fontdb for a font matching a family name, weight, and style.
 ///
 /// Matching strategy (in order):
@@ -1699,12 +1709,15 @@ pub fn family_matches_bundled(family: &str) -> bool {
 ///    the font family name, then compare case-insensitively.  This handles
 ///    naming variations like "Caskaydia Cove Nerd Font" vs "`CaskaydiaCove` Nerd
 ///    Font" that fontconfig resolves via aliases but fontdb does not.
+///
+/// The result carries the matched face's index within its file, because a
+/// family can be a non-zero face of a font collection.
 fn find_system_font_data(
     font_db: &Database,
     name: &str,
     weight: fontdb::Weight,
     style: fontdb::Style,
-) -> Option<Vec<u8>> {
+) -> Option<SystemFontMatch> {
     let lower_name = name.to_lowercase();
     let stripped_name = strip_whitespace(&lower_name);
 
@@ -1730,10 +1743,13 @@ fn find_system_font_data(
             continue;
         }
 
+        // A face index that does not fit `usize` cannot be loaded; reading
+        // face 0 in its place would load a different face, so skip it.
         if let fontdb::Source::File(path) = &face.source
+            && let Ok(index) = usize::value_from(face.index)
             && let Ok(bytes) = std::fs::read(path)
         {
-            return Some(bytes);
+            return Some(SystemFontMatch { data: bytes, index });
         }
     }
 
@@ -3345,6 +3361,136 @@ mod tests {
             db,
             thai,
         }
+    }
+
+    /// Pack single-font files into one font collection (`ttcf`, version 1.0).
+    ///
+    /// Each font's bytes are appended unchanged at a 4-byte-aligned offset and
+    /// the offsets in its table directory (which are absolute from the start of
+    /// the file) are shifted by that base, so every embedded font keeps
+    /// resolving its own tables. Fonts are numbered in the order given.
+    fn build_collection(fonts: &[&[u8]]) -> Vec<u8> {
+        let be32 = |bytes: &[u8], at: usize| -> u32 {
+            u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap())
+        };
+        let header_len = 12 + 4 * fonts.len();
+        let mut out = Vec::new();
+        out.extend_from_slice(b"ttcf");
+        out.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
+        out.extend_from_slice(&u32::try_from(fonts.len()).unwrap().to_be_bytes());
+        out.resize(header_len, 0);
+
+        for (slot, font) in fonts.iter().enumerate() {
+            while out.len() % 4 != 0 {
+                out.push(0);
+            }
+            let base = out.len();
+            let at = 12 + 4 * slot;
+            out[at..at + 4].copy_from_slice(&u32::try_from(base).unwrap().to_be_bytes());
+            out.extend_from_slice(font);
+
+            let table_count = usize::from(u16::from_be_bytes([font[4], font[5]]));
+            for record in 0..table_count {
+                // Record layout: tag, checksum, offset, length (4 bytes each).
+                let offset_at = 12 + 16 * record + 8;
+                let shifted = be32(font, offset_at) + u32::try_from(base).unwrap();
+                out[base + offset_at..base + offset_at + 4].copy_from_slice(&shifted.to_be_bytes());
+            }
+        }
+        out
+    }
+
+    /// Selecting a family that is a non-zero face of a font collection must
+    /// load that face, not face 0 of the file (a different family) — in every
+    /// style slot, including the ones filled by cloning the regular face.
+    #[test]
+    fn user_family_in_a_collection_loads_its_own_face() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pair.ttc");
+        std::fs::write(&path, build_collection(&[HEBREW, THAI])).unwrap();
+        let mut db = Database::new();
+        db.load_font_file(&path).unwrap();
+
+        let family_of = |data: &[u8]| -> String {
+            let font = swash::FontRef::from_index(data, 0).unwrap();
+            font.localized_strings()
+                .find_by_id(swash::StringId::Family, None)
+                .unwrap()
+                .to_string()
+        };
+        let hebrew_family = family_of(HEBREW);
+        let thai_family = family_of(THAI);
+        assert_ne!(hebrew_family, thai_family);
+
+        let faces = load_user_faces_by_name(&thai_family, &db)
+            .unwrap()
+            .expect("the collection's second family must be found");
+        for (label, face) in [
+            ("regular", &faces.regular),
+            ("bold", &faces.bold),
+            ("italic", &faces.italic),
+            ("bold-italic", &faces.bold_italic),
+        ] {
+            assert_eq!(face.index, 1, "{label} face must keep the collection index");
+            let font = face.as_font_ref().unwrap();
+            let family = font
+                .localized_strings()
+                .find_by_id(swash::StringId::Family, None)
+                .unwrap()
+                .to_string();
+            assert_eq!(family, thai_family, "{label} face must be the Thai face");
+        }
+
+        let hebrew = load_user_faces_by_name(&hebrew_family, &db)
+            .unwrap()
+            .expect("the collection's first family must be found");
+        assert_eq!(hebrew.regular.index, 0);
+    }
+
+    /// A styled lookup (not the regular-face clone) of a family that is a
+    /// non-zero face of a collection must also load from that face.
+    ///
+    /// The test collection holds one face per family, so a bold entry for the
+    /// Thai family is registered by hand: the same collection file, the same
+    /// face index, but a bold weight. Only the bold lookup can match it.
+    #[test]
+    fn styled_lookup_in_a_collection_keeps_the_face_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pair.ttc");
+        std::fs::write(&path, build_collection(&[HEBREW, THAI])).unwrap();
+        let mut db = Database::new();
+        db.load_font_file(&path).unwrap();
+
+        let thai_info = db
+            .faces()
+            .find(|face| face.index == 1)
+            .expect("the collection's second face must be registered")
+            .clone();
+        let thai_family = thai_info.families[0].0.clone();
+        let bold_info = fontdb::FaceInfo {
+            weight: fontdb::Weight::BOLD,
+            style: fontdb::Style::Normal,
+            ..thai_info
+        };
+        db.push_face_info(bold_info);
+
+        let faces = load_user_faces_by_name(&thai_family, &db)
+            .unwrap()
+            .expect("the collection's second family must be found");
+        assert_eq!(faces.regular.index, 1);
+        assert_eq!(
+            faces.bold.index, 1,
+            "the styled lookup must load the matched face, not face 0"
+        );
+        let family = faces
+            .bold
+            .as_font_ref()
+            .unwrap()
+            .localized_strings()
+            .find_by_id(swash::StringId::Family, None)
+            .unwrap()
+            .to_string();
+        assert_eq!(family, thai_family, "the bold face must be the Thai face");
     }
 
     /// The first two codepoints in the Thai block that the Thai face maps.

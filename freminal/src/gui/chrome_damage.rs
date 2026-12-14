@@ -38,7 +38,7 @@
 //! Like [`super::frame_damage`], every function here is pure — no `self`,
 //! no `egui` context, no window state — so it is directly unit-testable.
 
-use crate::gui::panes::{Pane, PaneId};
+use crate::gui::panes::{Pane, PaneId, TabBarPointer};
 use crate::gui::tabs::{Tab, TabId, TabManager};
 use crate::gui::terminal::cursor_appearance::EchoState;
 
@@ -762,6 +762,20 @@ pub enum TabBarDragState {
     Idle,
 }
 
+impl From<TabBarDragState> for TabBarPointer {
+    /// Whether the tab bar owns the pointer on a frame that drew `drag`.
+    ///
+    /// `Dragging` is reported on every frame the bar owns the pointer: a live
+    /// drag, and a cancelled drag whose press is still held. That is exactly
+    /// when a pane under the pointer must not take focus from it.
+    fn from(drag: TabBarDragState) -> Self {
+        match drag {
+            TabBarDragState::Dragging => Self::Owned,
+            TabBarDragState::Idle => Self::Free,
+        }
+    }
+}
+
 impl TabBarTooltip {
     /// `MayShow` when either may show one.
     #[must_use]
@@ -1104,8 +1118,8 @@ mod tests {
     use super::{
         BellFlash, ChromeLayoutSample, ChromeSignals, ChromeTabSnapshot, DismissiblePresence,
         MenuDropdown, OpenPopup, PaneForegroundOverlayInputs, PasswordIndicator, PopupPresence,
-        RecordingDot, TabBadges, TabBarDragState, TabBarPopup, TabBarSample, TabBarTooltip,
-        TabBellDot, WARMUP_FRAMES, decide_chrome_damage, diff_tab_snapshots,
+        RecordingDot, TabBadges, TabBarDragState, TabBarPointer, TabBarPopup, TabBarSample,
+        TabBarTooltip, TabBellDot, WARMUP_FRAMES, decide_chrome_damage, diff_tab_snapshots,
         dismissible_presence_transitioned, is_chrome_warming_up,
         pane_forces_foreground_overlay_open, point_in_chrome_rects,
     };
@@ -2553,6 +2567,26 @@ mod tests {
             &border,
             &toast,
         ));
+    }
+
+    // ── `TabBarDragState` -> `TabBarPointer` ──
+
+    #[test]
+    fn a_tab_bar_that_drew_a_drag_owns_the_pointer() {
+        // `Dragging` covers a live drag and a cancelled one whose press is
+        // still held: in both the bar, not the pane under the pointer, owns it.
+        assert_eq!(
+            TabBarPointer::from(TabBarDragState::Dragging),
+            TabBarPointer::Owned
+        );
+    }
+
+    #[test]
+    fn a_tab_bar_that_drew_no_drag_leaves_the_pointer_free() {
+        assert_eq!(
+            TabBarPointer::from(TabBarDragState::Idle),
+            TabBarPointer::Free
+        );
     }
 
     // ── `is_chrome_interactive_at` wrapper decision ──

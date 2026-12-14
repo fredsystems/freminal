@@ -48,7 +48,23 @@
 //!   and [`detached_pane`](super::window_bench::detached_pane) with a `title`
 //!   field on `Pane`.
 //!
-//! Nothing else in the seam depends on the tab bar's behaviour.
+//! The drag accessors, [`TabBarFixture::drag_slot_pitch`] and
+//! [`TabBarFixture::drag_gap_slot`], need more of the drag than the frame
+//! itself does, and are only used by the `mid_drag` benchmark's setup, which
+//! asserts that its two pointer positions put the gap in different slots.
+//! They need:
+//!
+//! * `PerWindowState::dragging_tab` to be an `Option` of a drag that has a
+//!   `slots` field with a `pitch` (the distance between neighbouring tab
+//!   slots, in points).
+//! * A way to ask that drag for the slot its gap is in from the pointer's
+//!   last position and the strip's left edge: here `TabDrag::placement`, which
+//!   is the one computation the strip draws with.
+//!
+//! A mirror on a version without those (an older drag that has no slots or
+//! no gap computation) must provide equivalents for the accessors, or drop
+//! them together with the benchmark setup assertions that use them. A mirror
+//! that drops them still compiles from the rest of this text.
 //!
 //! Not part of the supported API: the module is `#[doc(hidden)]` and its
 //! contents may change whenever a benchmark needs them to.
@@ -232,6 +248,27 @@ impl TabBarFixture {
     pub const fn is_dragging(&self) -> bool {
         self.win.dragging_tab.is_some()
     }
+
+    /// The distance between the left edges of neighbouring tab slots of the
+    /// live drag, in logical points: a pointer that moves this far moves the
+    /// floating tab's centre one slot. `None` when no tab is dragged.
+    #[must_use]
+    pub fn drag_slot_pitch(&self) -> Option<f32> {
+        self.win.dragging_tab.as_ref().map(|drag| drag.slots.pitch)
+    }
+
+    /// The slot the live drag's insertion gap is in, as of the last frame's
+    /// pointer position, counted from the first tab the strip shows. `None`
+    /// when no tab is dragged.
+    ///
+    /// It is the placement the strip draws with, `TabDrag::placement`, at
+    /// the left edge the drag froze at pickup, which is where the strip sits
+    /// in the bar's layout.
+    #[must_use]
+    pub fn drag_gap_slot(&self) -> Option<usize> {
+        let drag = self.win.dragging_tab.as_ref()?;
+        Some(drag.placement(drag.slots.left).gap)
+    }
 }
 
 #[cfg(test)]
@@ -360,6 +397,33 @@ mod tests {
 
         fixture.frame(&ctx, vec![pointer_released(70.0, y)]);
         assert!(!fixture.is_dragging(), "a release ends the drag");
+    }
+
+    #[test]
+    fn moving_the_pointer_a_slot_pitch_moves_the_drags_gap_to_another_slot() {
+        let mut fixture = fixture(8, titled);
+        let ctx = egui::Context::default();
+        assert_eq!(fixture.drag_gap_slot(), None, "no drag, no gap");
+        assert_eq!(fixture.drag_slot_pitch(), None, "no drag, no pitch");
+
+        let y = begin_drag(&mut fixture, &ctx);
+        let pitch = fixture.drag_slot_pitch().expect("a drag is live");
+        assert!(pitch > 0.0, "slots are a positive pitch apart: {pitch}");
+        let near = 40.0 + 30.0;
+        let far = near + pitch;
+
+        fixture.frame(&ctx, vec![pointer_moved(near, y)]);
+        let gap_near = fixture.drag_gap_slot().expect("a drag is live");
+        fixture.frame(&ctx, vec![pointer_moved(far, y)]);
+        let gap_far = fixture.drag_gap_slot().expect("a drag is live");
+        assert_ne!(gap_near, gap_far, "one pitch moves the gap to another slot");
+        assert!(fixture.is_dragging(), "the drag stays live");
+
+        fixture.frame(&ctx, vec![pointer_moved(near, y)]);
+        assert_eq!(fixture.drag_gap_slot(), Some(gap_near), "and back again");
+
+        fixture.frame(&ctx, vec![pointer_released(near, y)]);
+        assert_eq!(fixture.drag_gap_slot(), None, "a release ends the drag");
     }
 
     #[test]

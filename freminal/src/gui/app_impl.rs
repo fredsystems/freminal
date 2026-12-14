@@ -56,6 +56,7 @@ use super::terminal::cursor_appearance::{
 use super::terminal::input::{BroadcastTarget, PaneFocus, broadcast_targets};
 use super::terminal::middle_click::MiddleClickPasteRequest;
 use super::terminal::primary_selection::PrimarySupport;
+use super::terminal::shift_override::PressOrigin;
 use super::terminal::{FreminalTerminalWidget, PaneRenderCache, SplitBorderHover};
 use super::view_state::{self, PasteGuardMode};
 use super::viewport_effects::{FramelessHost, settle_frameless_effects};
@@ -2457,6 +2458,14 @@ impl freminal_windowing::App for FreminalGui {
             drawn_tab_bar_tooltip = tab_bar.tooltip;
             drawn_tab_bar_drag = tab_bar.drag;
             self.dispatch_tab_bar_action(tab_bar.action, &mut win);
+        } else {
+            // The inline rename editor lives in the tab bar. With the bar
+            // hidden (a single tab and `show_single_tab` off) a rename could
+            // be neither finished nor cancelled, yet it would keep keyboard
+            // input from the terminal through `ui_overlay_open` below. It is
+            // reached by the rename key, and by closing the other tabs while
+            // one is being renamed.
+            Self::cancel_rename_of_hidden_tab_bar(&mut win);
         }
 
         win.published.publish_chrome_head_rects(head_rects);
@@ -3631,12 +3640,21 @@ impl freminal_windowing::App for FreminalGui {
                 // doesn't flicker between panes as the pointer moves.
                 // On release, focus is set to the pane under the
                 // pointer (see the drag_stopped handler).
+                //
+                // The same holds while the tab bar owns the pointer: a tab
+                // dragged across a split pane (or a cancelled drag whose
+                // button is still down) says nothing about where the user
+                // wants keyboard focus, so only the hover arm yields; a click
+                // still focuses. `drawn_tab_bar_drag` is `Dragging` on exactly
+                // the frames the bar owns the pointer.
+                let tab_bar_pointer = crate::gui::panes::TabBarPointer::from(drawn_tab_bar_drag);
                 let should_focus = !is_active
                     && !border_drag_active
                     && crate::gui::panes::should_focus_inactive_pane(
                         left_clicked,
                         self.config.tabs.focus_follows_mouse,
                         pointer_over_content,
+                        tab_bar_pointer,
                     );
                 if should_focus {
                     // Switches the active pane (with the focus event pair)
@@ -4869,8 +4887,9 @@ impl freminal_windowing::App for FreminalGui {
     }
 
     /// Synchronous, out-of-frame pointer-motion observation.
-    /// Resolves the active pane of the active tab (mirroring the frame-time
-    /// active-pane routing exactly — see
+    /// Records the pointer position window-side (so a press can be classified
+    /// as over chrome or over the terminal), resolves the active pane of the
+    /// active tab (mirroring the frame-time active-pane routing exactly — see
     /// `terminal::pty_mouse_report::maybe_send_immediate_motion_report`'s
     /// doc for the full gate list) and delegates the report decision/send
     /// to that function, which has no access to `FreminalGui` itself.
@@ -4882,6 +4901,10 @@ impl freminal_windowing::App for FreminalGui {
         let Some(win) = self.windows.get_mut(&window_id) else {
             return;
         };
+        // Remember where the pointer is before anything can return early: a
+        // press carries no position, so `on_pointer_button` classifies it
+        // from this.
+        win.last_pointer_pos = Some(event.pos);
         // The held-button identity is
         // window-owned (`held_pointer_button`), not pane-owned — read it
         // here, before resolving the pane, and pass it through explicitly.
@@ -4912,11 +4935,31 @@ impl freminal_windowing::App for FreminalGui {
     /// Updates the WINDOW-owned held-button state (see `PerWindowState::held_pointer_button`'s doc for why this is not
     /// pane-owned), used by `on_pointer_moved`'s `?1002`/`?1003`
     /// reporting; does not itself emit any PTY report.
+    ///
+    /// A press is classified here, at the press, as beginning over window
+    /// chrome or over the terminal, using the last position
+    /// `on_pointer_moved` recorded and the same chrome test the windowing
+    /// layer's chrome-drag latch uses ([`Self::is_chrome_interactive_at`]).
+    /// The classification cannot wait for a frame: the motion that carries the
+    /// pointer from a tab label into the terminal can arrive before the next
+    /// frame has seen the press, and the previous frame's published inputs
+    /// know nothing of it. A press with no known position counts as a
+    /// terminal press, which keeps the terminal's ordinary handling for a
+    /// press the window never saw a motion for.
     fn on_pointer_button(
         &mut self,
         window_id: WindowId,
         event: freminal_windowing::PointerButtonEvent,
     ) {
+        let over_chrome = self
+            .windows
+            .get(&window_id)
+            .and_then(|win| win.last_pointer_pos)
+            .map(|pos| self.is_chrome_interactive_at(window_id, pos));
+        let origin = match over_chrome {
+            Some(true) => PressOrigin::Chrome,
+            Some(false) | None => PressOrigin::Terminal,
+        };
         let Some(win) = self.windows.get_mut(&window_id) else {
             return;
         };
@@ -4925,6 +4968,7 @@ impl freminal_windowing::App for FreminalGui {
             event.button,
             event.action,
             event.modifiers,
+            origin,
         );
     }
 
@@ -4961,6 +5005,10 @@ impl freminal_windowing::App for FreminalGui {
             freminal_windowing::PointerPresenceLoss::LeftWindow
             | freminal_windowing::PointerPresenceLoss::FocusLost => {
                 win.held_pointer_button = None;
+                // The last position is as untrustworthy as the held press: a
+                // later press must not be classified from where the pointer
+                // was before it left.
+                win.last_pointer_pos = None;
             }
         }
         let pane_id = win.tabs.active_tab().active_pane;
@@ -5548,6 +5596,7 @@ impl FreminalGui {
             pending_focus_direction: None,
             border_drag: None,
             held_pointer_button: None,
+            last_pointer_pos: None,
             published: super::published_frame_state::PublishedFrameState::new(),
             shader_last_mtime: None,
             window_post,
@@ -8483,6 +8532,210 @@ mod held_pane_pointer_tests {
     fn motion_is_not_reported_to_a_held_pane() {
         let sent = motion_over_pane(PaneLife::Held);
         assert!(sent.is_empty(), "nothing is sent: {sent:?}");
+    }
+}
+
+#[cfg(test)]
+mod press_origin_tests {
+    //! Where a press began decides whether its out-of-frame motion is reported:
+    //! a press on window chrome (a tab label, the menu bar) is the chrome's
+    //! gesture and must not leak PTY motion reports when the pointer crosses
+    //! into the terminal before the next frame has seen the press.
+
+    use crate::gui::published_frame_state::PanePointerReportInputs;
+    use crate::gui::test_support::gui_with_windows;
+    use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
+    use freminal_common::config::Config;
+    use freminal_terminal_emulator::io::InputEvent;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use freminal_windowing::{
+        App as _, PointerButton, PointerButtonAction, PointerButtonEvent, PointerMotionEvent,
+        PointerPresenceLoss, WindowId,
+    };
+    use std::sync::Arc;
+
+    const TAB_BAR_POS: egui::Pos2 = egui::pos2(50.0, 10.0);
+    const TERMINAL_POS: egui::Pos2 = egui::pos2(50.0, 60.0);
+    const OTHER_TERMINAL_POS: egui::Pos2 = egui::pos2(90.0, 90.0);
+
+    /// A one-pane window whose program asked for all-motion reports. The
+    /// published chrome covers the top 30 points (the tab bar) and the
+    /// pane's terminal rect is the rest of a 100x100 window.
+    struct Fixture {
+        gui: crate::gui::FreminalGui,
+        window_id: WindowId,
+        input_rx: crossbeam_channel::Receiver<InputEvent>,
+    }
+
+    fn fixture() -> Fixture {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let window_id = WindowId::for_test(1);
+        let (pane_id, input_rx) = panes[0][0].clone();
+
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = MouseTrack::XtMseAny;
+        snap.mouse_encoding = MouseEncoding::Sgr;
+        let win = gui.windows.get_mut(&window_id).expect("window 1 exists");
+        win.tabs
+            .active_tab_mut()
+            .pane_tree
+            .find_mut(pane_id)
+            .expect("the pane exists")
+            .arc_swap
+            .store(Arc::new(snap));
+        win.published
+            .publish_chrome_head_rects(vec![egui::Rect::from_min_max(
+                egui::pos2(0.0, 0.0),
+                egui::pos2(100.0, 30.0),
+            )]);
+        // The previous frame's inputs: no suppressor is set, which is the
+        // state a frame that has not yet seen the press leaves behind.
+        win.published.publish_pane_pointer_report_inputs(
+            pane_id,
+            PanePointerReportInputs {
+                terminal_rect: egui::Rect::from_min_max(
+                    egui::pos2(0.0, 30.0),
+                    egui::pos2(100.0, 100.0),
+                ),
+                cell_size: egui::vec2(8.0, 16.0),
+                pixels_per_point: 1.0,
+                modal_or_drag: false,
+                context_menu: false,
+                search_overlay: false,
+                command_history: false,
+                scrollbar_drag: false,
+                scrollbar_hit_rect: None,
+            },
+        );
+        Fixture {
+            gui,
+            window_id,
+            input_rx,
+        }
+    }
+
+    impl Fixture {
+        fn move_to(&mut self, pos: egui::Pos2) {
+            self.gui.on_pointer_moved(
+                self.window_id,
+                PointerMotionEvent {
+                    pos,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            );
+        }
+
+        fn button(&mut self, action: PointerButtonAction) {
+            self.gui.on_pointer_button(
+                self.window_id,
+                PointerButtonEvent {
+                    button: PointerButton::Left,
+                    action,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            );
+        }
+
+        /// The reports sent to the pane since the last call.
+        fn reports(&self) -> Vec<InputEvent> {
+            self.input_rx.try_iter().collect()
+        }
+    }
+
+    /// The mouse reports among `sent`, as bytes. Anything else sent is a
+    /// failure: this fixture's pane is only ever sent mouse reports.
+    fn mouse_reports(sent: &[InputEvent]) -> Vec<&[u8]> {
+        sent.iter()
+            .map(|event| match event {
+                InputEvent::Key(bytes) => bytes.as_slice(),
+                other => panic!("expected only mouse reports, got {other:?}"),
+            })
+            .collect()
+    }
+
+    /// Whether `report` is the SGR motion report of a drag with the primary
+    /// button held: `ESC [ < 32 ; col ; row M`.
+    fn is_primary_drag_report(report: &[u8]) -> bool {
+        report.starts_with(b"\x1b[<32;") && report.ends_with(b"M")
+    }
+
+    #[test]
+    fn motion_into_the_terminal_after_a_press_on_chrome_is_not_reported() {
+        let mut f = fixture();
+        f.move_to(TAB_BAR_POS);
+        f.button(PointerButtonAction::Pressed);
+        f.move_to(TERMINAL_POS);
+        f.move_to(OTHER_TERMINAL_POS);
+        let sent = f.reports();
+        assert!(sent.is_empty(), "nothing is sent: {sent:?}");
+    }
+
+    #[test]
+    fn motion_after_a_press_in_the_terminal_is_reported() {
+        let mut f = fixture();
+        f.move_to(TERMINAL_POS);
+        f.button(PointerButtonAction::Pressed);
+        f.move_to(OTHER_TERMINAL_POS);
+        let sent = f.reports();
+        let reports = mouse_reports(&sent);
+        assert!(
+            reports.last().is_some_and(|r| is_primary_drag_report(r)),
+            "the primary-held drag is reported as an SGR drag report: {reports:?}"
+        );
+    }
+
+    #[test]
+    fn a_press_with_no_known_position_counts_as_a_terminal_press() {
+        let mut f = fixture();
+        f.button(PointerButtonAction::Pressed);
+        f.move_to(TERMINAL_POS);
+        let sent = f.reports();
+        let reports = mouse_reports(&sent);
+        assert!(
+            reports.last().is_some_and(|r| is_primary_drag_report(r)),
+            "the primary-held drag is reported as an SGR drag report: {reports:?}"
+        );
+    }
+
+    #[test]
+    fn reporting_resumes_after_the_chrome_press_is_released() {
+        let mut f = fixture();
+        f.move_to(TAB_BAR_POS);
+        f.button(PointerButtonAction::Pressed);
+        f.move_to(TERMINAL_POS);
+        f.button(PointerButtonAction::Released);
+        assert!(f.reports().is_empty());
+        f.move_to(OTHER_TERMINAL_POS);
+        let sent = f.reports();
+        let reports = mouse_reports(&sent);
+        // What matters here is that a motion report is sent again; the exact
+        // button code of a hover with no button held is the encoder's own
+        // business and is not pinned by this test.
+        assert!(
+            reports
+                .last()
+                .is_some_and(|r| r.starts_with(b"\x1b[<32;") && r.ends_with(b"m")),
+            "hover is reported again as an SGR motion report: {reports:?}"
+        );
+    }
+
+    #[test]
+    fn losing_pointer_presence_ends_the_chrome_press_and_forgets_the_position() {
+        let mut f = fixture();
+        f.move_to(TAB_BAR_POS);
+        f.button(PointerButtonAction::Pressed);
+        f.gui
+            .on_pointer_presence_lost(f.window_id, PointerPresenceLoss::LeftWindow);
+        // Re-entering over the terminal and pressing with no motion seen since
+        // the loss: the stale tab-bar position must not classify this press.
+        f.button(PointerButtonAction::Pressed);
+        f.move_to(TERMINAL_POS);
+        let sent = f.reports();
+        let reports = mouse_reports(&sent);
+        assert!(
+            reports.last().is_some_and(|r| is_primary_drag_report(r)),
+            "the primary-held drag is reported as an SGR drag report: {reports:?}"
+        );
     }
 }
 
