@@ -1174,6 +1174,11 @@ therefore goes beyond the peers, which is why it is a toggle.
   `bench_handle_incoming_data` −3.2%..+0.5%, `bench_parse_bursty` −0.9%/−0.6%,
   `bench_parse_cup_writes` −1.9%/−0.5%, `render_terminal_text` −5.0%..+3.7% (single pass),
   `render_terminal_text_bursty` −0.5%/+0.8% (direct runs).
+- **R170.3 refined (2026-12-13, PR #625 review):** scrollback eviction prunes an open block
+  whose prompt row left the scrollback, so a command whose output outgrew the scrollback had
+  no block for its D and skipped the reset. A D now also counts as closing when its `fid` is
+  the running command's (remembered from its trusted C, cleared by A, by that D and by RIS).
+  The first-prompt D and a D with any other `fid` still reset nothing.
 
 #### 170.4 — "Reset terminal" action
 
@@ -1794,6 +1799,64 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
   - **Ruling and done (2026-12-13):** keep `n − 1`, a deliberate deviation from xterm (likely
     an xterm off-by-one). Recorded in the CUB row of `ESCAPE_SEQUENCE_COVERAGE.md` and its
     header; the tests that pin `n − 1` stay. Docs only.
+
+The next five entries came from the PR #625 review fixes (2026-12-13). That work separated a
+cursor placed on its row's wrap column by addressing from a real pending wrap
+(`Buffer::settled_at_wrap_column`). These are the remaining xterm differences next to it.
+All predate that work except where stated.
+
+- **175.C10 — printing with the cursor right of the DECSLRM right margin wraps.**
+  - **Where:** `Buffer::insert_clusters` (`freminal-buffer/src/buffer/mod.rs`), the pre-wrap
+    `col >= wrap_col` check, with `wrap_col` set to the right margin + 1 under DECLRMM.
+  - **xterm (verified in `charproc.c`, `dotext`):** when the cursor is right of the right
+    margin, the right limit for the print is the line's last column (`LineMaxCol`), not the
+    margin. Text prints up to the screen edge there and only wraps at the edge.
+  - **Impact:** with DECLRMM margins, a print right of the right margin wraps at once to the
+    next row's left margin, where xterm writes in place.
+  - **Scheduled:** next session, maintainer to rule.
+- **175.C11 — HT goes past the right margin under DECLRMM.**
+  - **Where:** `Buffer::advance_to_next_tab_stop` (`freminal-buffer/src/buffer/tabs.rs`)
+    clamps the next stop to the last screen column.
+  - **xterm (`tabs.c`, `TabToNextStop`):** with left/right mode on, the limit is always the
+    right margin. From right of it, HT moves the cursor back to the margin. HT also leaves
+    the wrap flag alone.
+  - **Impact:** HT and CHT inside or right of the margins can land right of the right margin.
+    The end-to-end test reaches the wrap column with CBT so that this behaviour is not pinned.
+  - **Scheduled:** next session, maintainer to rule.
+- **175.C12 — CUF from a real pending wrap at a margin moves past the margin.**
+  - **Where:** `Buffer::move_cursor_relative` (`freminal-buffer/src/buffer/cursor.rs`). A
+    pending cursor sits at the right margin + 1, which the margin-zone check treats as outside
+    the margins, so it gets the full-width clamp.
+  - **xterm (`cursor.c`, `CursorForward`):** the pending cursor is on the margin column (inside
+    the margins), so CUF clamps at the right margin.
+  - **Impact:** CUF after printing up to a DECSLRM right margin leaves the margins.
+  - **Scheduled:** next session, maintainer to rule.
+- **175.C13 — a vertical move from a real pending wrap keeps it pending.**
+  - **Where:** `set_cursor_pos` with only a row (VPA) and `move_cursor_relative` with `dx == 0`
+    (`cursor.rs`), plus LF/IND/RI (`lines.rs`) where a margin keeps the column.
+  - **xterm (`cursor.c`, `CursorUp`/`CursorDown`/`CursorSet`):** all of these reset the wrap
+    flag, which leaves the cursor on the last column of the margin, not pending.
+  - **Impact:** after printing up to a margin and moving vertically, the next print wraps
+    where xterm would overwrite the margin column. BS/CUB end up the same.
+  - **Scheduled:** next session, maintainer to rule; the pinning test changes with the fix.
+- **175.C14 — an addressed cursor on the wrap column reads as a pending wrap (PR #625
+  review, CodeRabbit comment 4908624360).**
+  - **Where:** `Buffer::pending_wrap_column` (`cursor.rs`) infers a pending wrap from the
+    cursor's column alone (`x` at the row's wrap column). With DECLRMM margins (2,5), CUP to
+    column 6 then CUB 1 lands on column 4; xterm lands on 5, because `CursorSet` resets its
+    wrap flag. DECSC there also saves a pending wrap.
+  - **Attempted fix, not merged:** a "placed cursor" mark recorded by every non-printing mover
+    and checked where a pending wrap is consumed (local branch `wip/pr625-settled-cursor`,
+    head `dc29073d`, with about 40 tests). Its benchmark gate (desktop `maranello`, quiet,
+    three interleaved passes against `736b9d71`) showed
+    `bench_move_cursor_relative/alternating_dx_dy_80x24` at +25.1% / +25.2% / +25.3%
+    (28.9 → 36.2 µs), from the per-move check and store; every other row was within ±3%
+    (`bench_parse_cursor_back` noise: +20.6% / +4.9% / −1.2%). Over the 5% gate, so it was
+    left out of the PR rather than optimised around.
+  - **Candidate design:** an explicit pending-wrap flag set only by a print that leaves the
+    cursor on the wrap column and cleared by every mover, as xterm's wrap flag is, which
+    makes the movers a single store and removes the inference. That also covers 175.C13.
+  - **Scheduled:** next session, maintainer to rule.
 
 ---
 

@@ -5792,6 +5792,8 @@ mod declrmm_tests {
     fn set_margins_invalid_left_ge_right_resets() {
         let mut buf = Buffer::new(10, 5);
         buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(4, 8); // 0-based: 3..7
+        assert_eq!(buf.left_right_margins(), (3, 7));
         buf.set_left_right_margins(5, 5); // left == right → invalid
         assert_eq!(buf.left_right_margins(), (0, 9));
     }
@@ -5800,6 +5802,8 @@ mod declrmm_tests {
     fn set_margins_right_beyond_width_resets() {
         let mut buf = Buffer::new(10, 5);
         buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(4, 8); // 0-based: 3..7
+        assert_eq!(buf.left_right_margins(), (3, 7));
         buf.set_left_right_margins(1, 11); // right >= width → invalid
         assert_eq!(buf.left_right_margins(), (0, 9));
     }
@@ -5825,9 +5829,13 @@ mod declrmm_tests {
     fn restore_margins_that_no_longer_fit_falls_back_to_full_width() {
         let mut buf = Buffer::new(10, 5);
         buf.set_declrmm(Declrmm::Enabled);
+        buf.restore_left_right_margins(3, 7);
+        assert_eq!(buf.left_right_margins(), (3, 7));
         buf.restore_left_right_margins(2, 12); // right >= width
         assert_eq!(buf.left_right_margins(), (0, 9));
 
+        buf.restore_left_right_margins(3, 7);
+        assert_eq!(buf.left_right_margins(), (3, 7));
         buf.restore_left_right_margins(5, 5); // left == right
         assert_eq!(buf.left_right_margins(), (0, 9));
     }
