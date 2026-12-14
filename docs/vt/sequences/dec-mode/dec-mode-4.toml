@@ -13,6 +13,7 @@ are not acted on. DECRQM (`CSI ? 4 $ p`) answers `CSI ? 4 ; 4 $ y`, permanently 
 
 [[reference]]
 source = "vt510"
+page = "DECSCLM.html"
 anchor = "NDECSCLM"
 
 [gap]

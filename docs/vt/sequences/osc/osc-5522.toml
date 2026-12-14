@@ -3,6 +3,7 @@ name = "Kitty Clipboard"
 syntax = "OSC 5522 ; metadata ; payload ST"
 status = "missing"
 summary = "Not implemented: copying arbitrary data types (not just text) to the clipboard has no effect."
+concepts = ["osc-parsing"]
 description = '''
 Kitty's protocol for writing and reading several MIME types to/from the
 system clipboard in one request. Payloads are currently warn-logged by

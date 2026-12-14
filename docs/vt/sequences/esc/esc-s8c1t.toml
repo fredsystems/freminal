@@ -19,7 +19,7 @@ handler sets `S8c1t::EightBit` (Tasks 147.3, 147.4), matching xterm's
 
 [[reference]]
 source = "vt510"
-anchor = "S8C1T.html"
+page = "S8C1T.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

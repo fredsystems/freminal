@@ -20,7 +20,7 @@ double-height rows (Task 117, v0.11.1).
 
 [[reference]]
 source = "vt510"
-anchor = "DECDHL.html"
+page = "DECDHL.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

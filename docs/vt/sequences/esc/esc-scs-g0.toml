@@ -28,4 +28,4 @@ anchor = "h4-Controls-beginning-with-ESC:ESC-lparen-C.F20"
 
 [[reference]]
 source = "vt510"
-anchor = "SCS.html"
+page = "SCS.html"

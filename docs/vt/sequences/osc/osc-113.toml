@@ -3,6 +3,7 @@ name = "Reset the Pointer Foreground Color"
 syntax = "OSC 113 ST"
 status = "stub"
 summary = "Recognised and ignored; the mouse pointer's color is not customizable."
+concepts = ["osc-parsing"]
 description = '''
 Freminal has no override for OSC 13 to reset, so this is a no-op (it never
 reaches the "unknown OSC" path, unlike a genuinely unrecognised sequence).

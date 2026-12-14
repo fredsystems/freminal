@@ -14,7 +14,7 @@ was misrouted to DECSCUSR and changed the cursor style instead. Distinct from
 
 [[reference]]
 source = "vt510"
-anchor = "DECLL.html"
+page = "DECLL.html"
 
 [gap]
 importance = "low"

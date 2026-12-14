@@ -19,4 +19,4 @@ anchor = "h4-Controls-beginning-with-ESC:ESC-*-C.CC8"
 
 [[reference]]
 source = "vt510"
-anchor = "SCS.html"
+page = "SCS.html"

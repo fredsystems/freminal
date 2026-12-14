@@ -11,7 +11,7 @@ internal_notes = '''
 
 [[reference]]
 source = "vt510"
-anchor = "DECALN.html"
+page = "DECALN.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

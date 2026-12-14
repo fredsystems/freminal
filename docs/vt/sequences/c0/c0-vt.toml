@@ -4,6 +4,7 @@ name = "Vertical Tab"
 syntax = "VT (0x0B)"
 status = "done"
 summary = "Is treated the same as Line Feed."
+concepts = ["c0-in-sequences"]
 internal_notes = "ECMA-48 calls this function LINE TABULATION (VT)."
 
 [[reference]]

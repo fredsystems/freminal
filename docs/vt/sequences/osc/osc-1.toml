@@ -3,6 +3,7 @@ name = "Change Icon Name"
 syntax = "OSC 1 ; Pt ST"
 status = "partial"
 summary = "Overwrites the window title; the icon name it is meant to set has no effect."
+concepts = ["osc-parsing"]
 description = '''
 Freminal has nowhere to put an icon name, so an `OSC 1` is handled exactly
 like `OSC 0`: it replaces the window title. A shell or application that sends

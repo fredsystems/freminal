@@ -4,6 +4,7 @@ name = "Prompt End"
 syntax = "OSC 133 ; B ; freminal=1 ; fid=id ST"
 status = "done"
 summary = "Marks the end of the prompt and the start of the user's typed command."
+concepts = ["osc-parsing", "osc-133-freminal"]
 description = '''
 Freminal extends the FinalTerm/semantic-prompts `B` marker with its own
 `freminal=1 ; fid=<id>` parameters; a marker without `freminal=1` is

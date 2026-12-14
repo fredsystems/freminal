@@ -4,6 +4,7 @@ name = "Cancel"
 syntax = "CAN (0x18)"
 status = "done"
 summary = "Cancels an escape or control sequence in progress, with no output."
+concepts = ["c0-in-sequences"]
 description = """Outside a sequence, in ground state, it is silently
 ignored."""
 internal_notes = """ECMA-48 defines CAN generically as "the data preceding it

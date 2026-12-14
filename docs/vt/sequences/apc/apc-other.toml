@@ -3,6 +3,7 @@ name = "Other APC Sub-command"
 syntax = "APC Pt ST"
 status = "stub"
 summary = "Logs and ignores any APC command other than kitty graphics."
+concepts = ["dcs-apc-limits"]
 description = """
 A non-kitty-graphics APC is consumed through its terminator and produces no output. A sequence
 whose stored body exceeds 1 MiB is dropped before dispatch, with one bounded log line carrying

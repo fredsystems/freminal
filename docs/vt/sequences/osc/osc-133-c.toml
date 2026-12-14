@@ -4,6 +4,7 @@ name = "Pre-execution"
 syntax = "OSC 133 ; C ; freminal=1 ; fid=id ST"
 status = "done"
 summary = "Marks the end of the typed command and the start of its output."
+concepts = ["osc-parsing", "osc-133-freminal"]
 description = '''
 Freminal extends the FinalTerm/semantic-prompts `C` marker with its own
 `freminal=1 ; fid=<id>` parameters; a marker without `freminal=1` is

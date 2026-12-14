@@ -3,6 +3,7 @@ name = "Reset the Selection Background Color"
 syntax = "OSC 117 ST"
 status = "done"
 summary = "Resets the highlighted-selection background color override to the theme color."
+concepts = ["osc-parsing"]
 description = '''
 Clears a color previously set by OSC 17, restoring the theme's selection
 background (the color used for selection quads and the command-block

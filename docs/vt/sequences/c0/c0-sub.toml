@@ -4,6 +4,7 @@ name = "Substitute"
 syntax = "SUB (0x1A)"
 status = "done"
 summary = "Cancels an escape or control sequence in progress, with no output."
+concepts = ["c0-in-sequences"]
 description = """Outside a sequence, in ground state, it is silently
 ignored."""
 internal_notes = """Same cancel behaviour as CAN (`c0-can`); ECMA-48 defines

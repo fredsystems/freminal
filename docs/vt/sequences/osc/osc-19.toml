@@ -3,6 +3,7 @@ name = "Set or Query the Selection Foreground Color"
 syntax = "OSC 19 ; spec ST"
 status = "done"
 summary = "Sets or queries the highlighted-selection text color."
+concepts = ["osc-parsing"]
 description = '''
 A set overrides the foreground used for selected text; `?` replies
 `OSC 19 ; rgb:RRRR/GGGG/BBBB ST` from the override, or the theme color when

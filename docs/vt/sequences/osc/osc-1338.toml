@@ -3,6 +3,7 @@ name = "Freminal Shell-History Path"
 syntax = "OSC 1338 ; HISTFILE=path ST"
 status = "done"
 summary = "Tells freminal the live shell's history file, for the command-history search."
+concepts = ["osc-parsing"]
 description = '''
 Freminal-private (adjacent to iTerm2's OSC 1337, unassigned in any
 public registry), emitted once per session by the bundled shell-

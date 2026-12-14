@@ -3,6 +3,7 @@ name = "Set or Query the Default Background Color"
 syntax = "OSC 11 ; spec ST"
 status = "done"
 summary = "Sets or queries the default background color."
+concepts = ["osc-parsing"]
 description = '''
 A set overrides the theme's background, drawn as a pane-wide fill underneath
 the cells (so window background opacity still applies); `?` replies

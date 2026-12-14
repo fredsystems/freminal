@@ -26,7 +26,7 @@ region bottom stays inside the margins on both screens (xterm
 
 [[reference]]
 source = "vt510"
-anchor = "DECSLRM"
+page = "DECSLRM.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

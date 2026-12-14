@@ -3,6 +3,7 @@ name = "Clipboard Copy or Paste"
 syntax = "OSC 52 ; Pc ; Pd ST"
 status = "done"
 summary = "Sets or queries the system clipboard with base64-encoded data."
+concepts = ["osc-parsing"]
 description = '''
 `Pc` names which selection (clipboard, primary, or a cut-buffer); `Pd` is the
 base64 payload, or `?` to query it back.

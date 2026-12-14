@@ -3,6 +3,7 @@ name = "Kitty Push Colors Onto Stack"
 syntax = "OSC 30001 ST"
 status = "missing"
 summary = "Not implemented: saving the current color theme onto a stack has no effect."
+concepts = ["osc-parsing"]
 description = '''
 Kitty's original (pre-xterm) color-stack push, saving the default
 foreground, background, selection and cursor colors and the 256-color

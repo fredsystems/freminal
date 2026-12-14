@@ -15,4 +15,5 @@ report do (Task 175.C3).
 
 [[reference]]
 source = "vt510"
+page = "DECOM.html"
 anchor = "NDECOM"

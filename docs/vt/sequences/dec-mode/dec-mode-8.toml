@@ -11,4 +11,5 @@ Mode stored in `TerminalModes.repeat_keys`; the GUI reads it.
 
 [[reference]]
 source = "vt510"
+page = "DECARM.html"
 anchor = "NDECARM"

@@ -15,4 +15,5 @@ Column switching is active only when `AllowColumnModeSwitch` (`?40`) is enabled.
 
 [[reference]]
 source = "vt510"
+page = "DECCOLM.html"
 anchor = "NDECCOLM"

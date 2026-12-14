@@ -13,7 +13,7 @@ records the fix: removed an extra `-1` from `Buffer::set_scroll_region`.
 
 [[reference]]
 source = "vt510"
-anchor = "DECSTBM"
+page = "DECSTBM.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

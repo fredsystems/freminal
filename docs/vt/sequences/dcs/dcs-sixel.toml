@@ -3,6 +3,7 @@ name = "Sixel Graphics"
 syntax = "DCS Pa ; Pb ; Ph q Ps..Ps ST"
 status = "done"
 summary = "Decodes a Sixel bitmap image and places it at the cursor or at the top-left of the screen."
+concepts = ["dcs-apc-limits"]
 description = """
 Supports the palette, repeat introducer and raster-attributes sub-commands, DECSDM (mode `?80`)
 switching between cursor-anchored and screen-top placement, and private or shared colour

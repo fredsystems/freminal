@@ -1,6 +1,6 @@
-# The source registry for freminal's escape-sequence reference data (Task 183).
+# The source registry for freminal's escape-sequence reference data.
 #
-# Every entry in docs/vt/sequences/ cites one of these sources by id (R183.4).
+# Every entry in docs/vt/sequences/ cites one of these sources by id.
 # Each URL here was fetched and confirmed to load and to be the right
 # document before being added. Order: specifications, then de-facto
 # references, then freminal's own documents.
@@ -25,13 +25,13 @@ title = "VT510 Video Terminal Programmer Information (EK-VT510-RM, 1st edition, 
 kind = "specification"
 url = "https://vt100.net/docs/vt510-rm/"
 
-# --- De-facto references ---
-
 [[source]]
 id = "vt220"
 title = "Digital VT220 Programmer Reference Manual"
 kind = "specification"
 url = "https://vt100.net/docs/vt220-rm/"
+
+# --- De-facto references ---
 
 [[source]]
 id = "xterm-ctlseqs"
@@ -142,6 +142,30 @@ kind = "de-facto"
 url = "https://iterm2.com/documentation-escape-codes.html"
 
 [[source]]
+id = "iterm2-images"
+title = "iTerm2: Images (inline image protocol, OSC 1337 File= and MultipartFile=)"
+kind = "de-facto"
+url = "https://iterm2.com/documentation-images.html"
+
+[[source]]
+id = "tmux-manual"
+title = "tmux manual page (the allow-passthrough option and the passthrough wrapper)"
+kind = "de-facto"
+url = "https://man.openbsd.org/tmux.1"
+
+[[source]]
+id = "tmux-faq"
+title = "tmux wiki: FAQ (the passthrough escape sequence and how to use it)"
+kind = "de-facto"
+url = "https://github.com/tmux/tmux/wiki/FAQ"
+
+[[source]]
+id = "mintty-tips"
+title = "mintty: Tips (text attributes and rendering, SGR 73/74/75)"
+kind = "de-facto"
+url = "https://github.com/mintty/mintty/wiki/Tips"
+
+[[source]]
 id = "osc8-hyperlinks"
 title = "Hyperlinks (a.k.a. HTML-like anchors) in Terminal Emulators (OSC 8)"
 kind = "de-facto"
@@ -152,8 +176,6 @@ id = "conemu"
 title = "Ghostty: ConEmu Extensions (OSC 9;n)"
 kind = "de-facto"
 url = "https://ghostty.org/docs/vt/osc/conemu"
-
-# --- Freminal documents ---
 
 [[source]]
 id = "semantic-prompts"
@@ -196,6 +218,8 @@ id = "mintty-ctrlseqs"
 title = "mintty: control sequences"
 kind = "de-facto"
 url = "https://github.com/mintty/mintty/wiki/CtrlSeqs"
+
+# --- Freminal documents ---
 
 [[source]]
 id = "freminal-kitty-reference"

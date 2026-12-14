@@ -3,6 +3,7 @@ name = "Kitty Color Control"
 syntax = "OSC 21 ; key = value ; … ST"
 status = "missing"
 summary = "Not implemented: setting or querying a named color by key has no effect."
+concepts = ["osc-parsing"]
 description = '''
 Kitty's extended color-control protocol: a list of `key=value` pairs naming a
 color slot (including ones freminal has no override for yet, such as

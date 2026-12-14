@@ -34,7 +34,7 @@ terminal_handler/reset.rs. Issue #507.
 
 [[reference]]
 source = "vt510"
-anchor = "DECSTR.html"
+page = "DECSTR.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

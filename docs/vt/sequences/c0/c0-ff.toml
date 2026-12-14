@@ -4,6 +4,7 @@ name = "Form Feed"
 syntax = "FF (0x0C)"
 status = "done"
 summary = "Is treated the same as Line Feed."
+concepts = ["c0-in-sequences"]
 
 [[reference]]
 source = "ecma-48"

@@ -8,4 +8,5 @@ summary = "Shows the cursor."
 
 [[reference]]
 source = "vt510"
+page = "DECTCEM.html"
 anchor = "DECTCEM"

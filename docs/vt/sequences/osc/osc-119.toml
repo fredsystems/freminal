@@ -3,6 +3,7 @@ name = "Reset the Selection Foreground Color"
 syntax = "OSC 119 ST"
 status = "done"
 summary = "Resets the highlighted-selection text color override to the theme color."
+concepts = ["osc-parsing"]
 description = '''
 Clears a color previously set by OSC 19, restoring the theme's foreground
 used for selected text.

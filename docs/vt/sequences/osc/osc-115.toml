@@ -3,6 +3,7 @@ name = "Reset the Tektronix Foreground Color"
 syntax = "OSC 115 ST"
 status = "stub"
 summary = "Recognised and ignored; freminal has no Tektronix emulation mode."
+concepts = ["osc-parsing"]
 description = '''
 Freminal has no override for OSC 15 to reset, so this is a no-op (it never
 reaches the "unknown OSC" path, unlike a genuinely unrecognised sequence).

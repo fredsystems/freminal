@@ -309,18 +309,34 @@ fn source_links(references: &[Reference], sources: &SourceRegistry) -> String {
 }
 
 /// One reference as a link: the text is the source id and where in it, the
-/// target is the source's URL, with the anchor appended for an anchor.
-/// A source that is not in the registry is shown without a link.
+/// target is the source's URL joined with the page, with the anchor appended
+/// for an anchor. A source that is not in the registry is shown without a
+/// link.
 fn reference_link(reference: &Reference, sources: &SourceRegistry) -> String {
     let anchor = reference
         .anchor
         .as_deref()
         .map(|anchor| anchor.trim_start_matches('#'));
-    let label = match (&reference.section, anchor) {
-        (Some(section), _) => format!("{} §{section}", reference.source),
-        (None, Some(anchor)) => format!("{} #{anchor}", reference.source),
-        (None, None) => reference.source.clone(),
-    };
+    let page = reference
+        .page
+        .as_deref()
+        .map(|page| page.strip_suffix(".html").unwrap_or(page));
+    let label = [
+        Some(reference.source.clone()),
+        page.map(str::to_owned),
+        reference
+            .section
+            .as_ref()
+            .map(|section| format!("§{section}")),
+        match (&reference.section, anchor) {
+            (None, Some(anchor)) => Some(format!("#{anchor}")),
+            _ => None,
+        },
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ");
     let Some(source) = sources
         .source
         .iter()
@@ -328,10 +344,15 @@ fn reference_link(reference: &Reference, sources: &SourceRegistry) -> String {
     else {
         return label;
     };
-    match (&reference.section, anchor) {
-        (None, Some(anchor)) => format!("[{label}]({}#{anchor})", source.url),
-        _ => format!("[{label}]({})", source.url),
+    let mut target = source.url.clone();
+    if let Some(page) = &reference.page {
+        target.push_str(page);
     }
+    if let (None, Some(anchor)) = (&reference.section, anchor) {
+        target.push('#');
+        target.push_str(anchor);
+    }
+    format!("[{label}]({target})")
 }
 
 /// A table whose columns are as wide as their widest cell, so every row lines
@@ -413,6 +434,7 @@ mod tests {
     fn section(source: &str, section: &str) -> Reference {
         Reference {
             source: source.to_owned(),
+            page: None,
             section: Some(section.to_owned()),
             anchor: None,
         }
@@ -421,8 +443,18 @@ mod tests {
     fn anchor(source: &str, anchor: &str) -> Reference {
         Reference {
             source: source.to_owned(),
+            page: None,
             section: None,
             anchor: Some(anchor.to_owned()),
+        }
+    }
+
+    fn page(source: &str, page: &str) -> Reference {
+        Reference {
+            source: source.to_owned(),
+            page: Some(page.to_owned()),
+            section: None,
+            anchor: None,
         }
     }
 
@@ -464,6 +496,40 @@ mod tests {
             reference_link(&anchor("ecma-48", "#cup"), &registry()),
             "[ecma-48 #cup](https://example.org/ecma-48#cup)",
             "a leading # is not doubled"
+        );
+    }
+
+    #[test]
+    fn a_page_reference_joins_the_page_to_the_url_and_drops_the_extension_from_the_text() {
+        let manual = SourceRegistry {
+            source: vec![Source {
+                url: "https://example.org/manual/".to_owned(),
+                ..registry().source[0].clone()
+            }],
+        };
+        assert_eq!(
+            reference_link(&page("ecma-48", "CUP.html"), &manual),
+            "[ecma-48 CUP](https://example.org/manual/CUP.html)"
+        );
+        let mut with_anchor = page("ecma-48", "CUP.html");
+        with_anchor.anchor = Some("#top".to_owned());
+        assert_eq!(
+            reference_link(&with_anchor, &manual),
+            "[ecma-48 CUP #top](https://example.org/manual/CUP.html#top)"
+        );
+        let mut with_section = page("ecma-48", "CUP.html");
+        with_section.section = Some("2".to_owned());
+        assert_eq!(
+            reference_link(&with_section, &manual),
+            "[ecma-48 CUP §2](https://example.org/manual/CUP.html)"
+        );
+        assert_eq!(
+            reference_link(&page("ecma-48", "notes"), &manual),
+            "[ecma-48 notes](https://example.org/manual/notes)"
+        );
+        assert_eq!(
+            reference_link(&page("nowhere", "CUP.html"), &manual),
+            "nowhere CUP"
         );
     }
 

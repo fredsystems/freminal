@@ -12,7 +12,7 @@ handler sets `S8c1t::SevenBit`.
 
 [[reference]]
 source = "vt510"
-anchor = "S7C1T.html"
+page = "S7C1T.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

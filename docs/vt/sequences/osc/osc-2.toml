@@ -3,6 +3,7 @@ name = "Change Window Title"
 syntax = "OSC 2 ; Pt ST"
 status = "done"
 summary = "Sets the window title to the given text."
+concepts = ["osc-parsing"]
 description = '''
 The text is everything after the first `;`, so it may itself contain `;`,
 and is kept exactly even if it ends in `\`. It is cut to 4096 bytes on a

@@ -4,6 +4,7 @@ name = "Command Finished"
 syntax = "OSC 133 ; D [ ; exit-code ] ; freminal=1 ; fid=id ST"
 status = "done"
 summary = "Marks the end of a command and closes its command block."
+concepts = ["osc-parsing", "osc-133-freminal"]
 description = '''
 Freminal extends the FinalTerm/semantic-prompts `D` marker with its own
 `freminal=1 ; fid=<id>` parameters; a marker without `freminal=1` is

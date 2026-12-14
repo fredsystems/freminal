@@ -3,6 +3,7 @@ name = "Report Current Working Directory"
 syntax = "OSC 7 ; URI ST"
 status = "done"
 summary = "Tells freminal the shell's current working directory."
+concepts = ["osc-parsing"]
 description = '''
 The URI is everything after the first `;`, so it may itself contain `;`. The
 host part must be empty, `localhost`, or the local hostname, and the decoded

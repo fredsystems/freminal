@@ -4,6 +4,7 @@ name = "Line Feed"
 syntax = "LF (0x0A)"
 status = "done"
 summary = "Moves the cursor down one line, scrolling at the bottom margin."
+concepts = ["c0-in-sequences"]
 description = """Below the bottom margin the cursor stops at the last row
 without scrolling, as xterm's `CursorDown` does."""
 internal_notes = "Task 148.C3."

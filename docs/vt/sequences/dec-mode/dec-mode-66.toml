@@ -11,4 +11,5 @@ Alias for `ESC =` / `ESC >`; DECRQM supported (Task 20).
 
 [[reference]]
 source = "vt510"
+page = "DECNKM.html"
 anchor = "NDECNKM"

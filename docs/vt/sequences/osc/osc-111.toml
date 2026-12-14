@@ -3,6 +3,7 @@ name = "Reset the Default Background Color"
 syntax = "OSC 111 ST"
 status = "done"
 summary = "Resets the default text background color override to the theme color."
+concepts = ["osc-parsing"]
 description = '''
 Clears a color previously set by OSC 11, restoring the theme's background.
 '''

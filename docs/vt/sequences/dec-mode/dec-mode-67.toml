@@ -12,4 +12,5 @@ Backspace sends BS (set) or DEL (reset); wired in the keyboard input path; snaps
 
 [[reference]]
 source = "vt510"
+page = "DECBKM.html"
 anchor = "NDECBKM"

@@ -20,7 +20,7 @@ protection is not saved, since DECSCA is unsupported.
 
 [[reference]]
 source = "vt510"
-anchor = "DECSC.html"
+page = "DECSC.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

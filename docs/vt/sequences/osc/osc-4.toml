@@ -3,6 +3,7 @@ name = "Set or Query Palette Colors"
 syntax = "OSC 4 ; index ; spec ; …  ST"
 status = "done"
 summary = "Sets or queries one or more entries of the 256-color palette."
+concepts = ["osc-parsing"]
 description = '''
 Takes any number of `index ; spec` pairs; an odd number of fields drops the
 whole sequence, and one bad pair is skipped while the rest still apply. A

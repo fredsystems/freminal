@@ -4,6 +4,7 @@ name = "Request Termcap/Terminfo String"
 syntax = "DCS + q Pt ST"
 status = "done"
 summary = "Answers termcap/terminfo capability queries by hex-encoded name."
+concepts = ["dcs-apc-limits"]
 description = """
 Each `;`-separated name is hex-decoded and looked up; a known capability answers
 `DCS 1 + r name = value ST`, an unknown one `DCS 0 + r name ST`. A name that is not well-formed

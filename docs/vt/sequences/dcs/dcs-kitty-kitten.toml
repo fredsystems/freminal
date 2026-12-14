@@ -3,6 +3,7 @@ name = "Kitty Kitten Transport"
 syntax = "DCS @kitty-… ST"
 status = "stub"
 summary = "Recognises kitty's private kitten and remote-control DCS wrapper and ignores it."
+concepts = ["dcs-apc-limits"]
 description = """
 Kitty's remote-control protocol (`@kitty-cmd`) and other private kitten plumbing
 (`@kitty-print`, `@kitty-echo`, `@kitty-ssh`, `@kitty-ask`, `@kitty-clone`, `@kitty-edit`) are out

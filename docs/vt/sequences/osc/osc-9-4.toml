@@ -3,6 +3,7 @@ name = "Progress State (ConEmu)"
 syntax = "OSC 9 ; 4 ; state ; progress ST"
 status = "done"
 summary = "Shows a progress bar across the top of the pane."
+concepts = ["osc-parsing"]
 description = '''
 `state` is `0` (clear), `1` (in progress), `2` (error), `3` (indeterminate) or
 `4` (paused); `progress` is a percentage. States `2`-`4` keep the previous

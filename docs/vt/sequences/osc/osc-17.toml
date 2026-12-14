@@ -3,6 +3,7 @@ name = "Set or Query the Selection Background Color"
 syntax = "OSC 17 ; spec ST"
 status = "done"
 summary = "Sets or queries the highlighted-selection background color."
+concepts = ["osc-parsing"]
 description = '''
 A set overrides the color used for selection quads and the command-block
 hover tint; `?` replies `OSC 17 ; rgb:RRRR/GGGG/BBBB ST` from the override,

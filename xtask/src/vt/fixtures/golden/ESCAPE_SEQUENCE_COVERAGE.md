@@ -34,9 +34,9 @@ Status:
 
 ## Escape Sequences
 
-| Sequence | Name                | Status | Summary                                  | Sources                                                |
-| -------- | ------------------- | ------ | ---------------------------------------- | ------------------------------------------------------ |
-| `ESC 7`  | DECSC — Save Cursor | done   | Saves the cursor position and rendition. | [vt510 #DECSC](https://vt100.net/docs/vt510-rm/#DECSC) |
+| Sequence | Name                | Status | Summary                                  | Sources                                                   |
+| -------- | ------------------- | ------ | ---------------------------------------- | --------------------------------------------------------- |
+| `ESC 7`  | DECSC — Save Cursor | done   | Saves the cursor position and rendition. | [vt510 DECSC](https://vt100.net/docs/vt510-rm/DECSC.html) |
 
 ## CSI Sequences
 
@@ -63,7 +63,7 @@ Status:
 | Sequence       | Name                               | Status | Summary                                                    | Sources                                                                                                                                                                                         |
 | -------------- | ---------------------------------- | ------ | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `CSI ? 7 h`    | DECAWM — Auto-Wrap                 | done   | Wraps to the next line when text reaches the right margin. | [vt510 #DECAWM](https://vt100.net/docs/vt510-rm/#DECAWM)                                                                                                                                        |
-| `CSI ? 25 h`   | DECTCEM — Text Cursor Enable       | done   | Shows the cursor.                                          | [vt510 #DECTCEM](https://vt100.net/docs/vt510-rm/#DECTCEM)                                                                                                                                      |
+| `CSI ? 25 h`   | DECTCEM — Text Cursor Enable       | done   | Shows the cursor.                                          | [vt510 DECTCEM #DECTCEM](https://vt100.net/docs/vt510-rm/DECTCEM.html#DECTCEM)                                                                                                                  |
 | `CSI ? 1049 h` | Alternate Screen with Saved Cursor | done   | Switches to the alternate screen, saving the cursor first. | [xterm-ctlseqs #h3-Functions-using-CSI-_-ordered-by-the-final-character_s_](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h3-Functions-using-CSI-_-ordered-by-the-final-character_s_) |
 
 ## ANSI Modes

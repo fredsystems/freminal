@@ -4,6 +4,7 @@ name = "Request Selection or Setting"
 syntax = "DCS $ q Pt ST"
 status = "done"
 summary = "Reports the terminal's current SGR attributes, scroll margins, cursor style or conformance level for a setting the host names."
+concepts = ["dcs-apc-limits"]
 description = """
 Supports `m` (SGR), `r` (DECSTBM), `SP q` (DECSCUSR) and `" p` (DECSCL); an unrecognized setting
 gets `DCS 0 $ r ST`. The SGR reply reports an indexed colour as `38;5;n` / `48;5;n` / `58;5;n`
@@ -25,7 +26,7 @@ See freminal-terminal-emulator/src/terminal_handler/dcs.rs (`handle_decrqss`,
 
 [[reference]]
 source = "vt510"
-anchor = "DECRQSS.html"
+page = "DECRQSS.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

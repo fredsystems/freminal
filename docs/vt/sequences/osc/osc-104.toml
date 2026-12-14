@@ -3,6 +3,7 @@ name = "Reset Palette Color"
 syntax = "OSC 104 ; index ; … ST"
 status = "done"
 summary = "Resets one or more 256-color palette entries, or the whole palette, to the theme default."
+concepts = ["osc-parsing"]
 description = '''
 With no index (or only empty ones), every entry resets. Otherwise each
 listed index resets individually; a non-numeric index is skipped and the

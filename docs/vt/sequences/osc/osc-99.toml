@@ -3,6 +3,7 @@ name = "Kitty Desktop Notification"
 syntax = "OSC 99 ; metadata ; payload ST"
 status = "done"
 summary = "Shows a stateful desktop notification with a title, body, icon and buttons."
+concepts = ["osc-parsing", "osc-99"]
 description = '''
 Conformant with kitty 0.49.2: colon-separated `key=value` metadata (id,
 payload type, icon, buttons, focus, expiry and more) followed by the

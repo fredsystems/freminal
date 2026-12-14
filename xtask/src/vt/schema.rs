@@ -180,6 +180,10 @@ pub enum Importance {
 pub struct Reference {
     /// The id of a source in the registry.
     pub source: String,
+    /// A page of the source, as a path relative to the source's URL, for a
+    /// manual that has one page per function: `DECRQSS.html`.
+    #[serde(default)]
+    pub page: Option<String>,
     /// A section number, for a document that has them.
     #[serde(default)]
     pub section: Option<String>,
@@ -373,8 +377,9 @@ fn summary_problems(summary: &str) -> Vec<String> {
     problems
 }
 
-/// At least one reference, and each names exactly one of a section and an
-/// anchor, not blank. Whether the source exists is the parent module's rule.
+/// At least one reference, and each names a `page` and/or one of a section
+/// and an anchor, none blank. Whether the source exists is the parent
+/// module's rule.
 fn reference_shape_problems(references: &[Reference]) -> Vec<String> {
     if references.is_empty() {
         return vec!["has no `[[reference]]` tables; cite at least one source".to_owned()];
@@ -386,9 +391,10 @@ fn reference_shape_problems(references: &[Reference]) -> Vec<String> {
             (Some(_), Some(_)) => problems.push(format!(
                 "reference {number} has both `section` and `anchor`; use one"
             )),
-            (None, None) => problems.push(format!(
-                "reference {number} has neither `section` nor `anchor`; use one"
+            (None, None) if reference.page.is_none() => problems.push(format!(
+                "reference {number} has none of `page`, `section` and `anchor`; use at least one"
             )),
+            (None, None) => {}
             (Some(text), None) | (None, Some(text)) => {
                 if text.trim().is_empty() {
                     problems.push(format!(
@@ -397,8 +403,32 @@ fn reference_shape_problems(references: &[Reference]) -> Vec<String> {
                 }
             }
         }
+        if let Some(page) = &reference.page {
+            if let Some(why) = page_problem(page) {
+                problems.push(format!("reference {number} has page {page:?}, {why}"));
+            }
+        }
     }
     problems
+}
+
+/// Why `page` is not a path relative to a source's URL, if it is not.
+fn page_problem(page: &str) -> Option<&'static str> {
+    if page.is_empty() {
+        Some("which is empty")
+    } else if page.contains("://") {
+        Some("which is a URL; give a path relative to the source's URL")
+    } else if page.starts_with('/') {
+        Some("which starts with `/`; give a path relative to the source's URL")
+    } else if page.contains('#') {
+        Some("which contains `#`; put the fragment in `anchor`")
+    } else if page.contains(char::is_whitespace) {
+        Some("which contains whitespace")
+    } else if page.contains("..") {
+        Some("which contains `..`")
+    } else {
+        None
+    }
 }
 
 /// A `gap` exactly when `status` is not `done`, and a `planned` that is a
@@ -664,17 +694,63 @@ mod tests {
     }
 
     #[test]
-    fn a_reference_has_exactly_one_of_section_and_anchor() {
+    fn a_reference_never_has_both_a_section_and_an_anchor() {
         assert_one_problem(
             &problems_of(&format!("{VALID}anchor = \"x\"\n")),
             "both `section` and `anchor`",
         );
         assert_one_problem(
             &problems_of(&VALID.replace("section = \"8.3.21\"\n", "")),
-            "neither",
+            "none of",
         );
         assert_one_problem(&problems_of(&VALID.replace("\"8.3.21\"", "\" \"")), "blank");
         assert_empty(&problems_of(&VALID.replace("section", "anchor")));
+    }
+
+    #[test]
+    fn a_reference_may_be_a_page_alone_or_with_a_section_or_an_anchor() {
+        let without_locator = VALID.replace("section = \"8.3.21\"\n", "");
+        for locator in [
+            "page = \"CUP.html\"\n",
+            "page = \"CUP.html\"\nanchor = \"x\"\n",
+            "page = \"CUP.html\"\nsection = \"2\"\n",
+        ] {
+            let text = format!("{without_locator}{locator}");
+            assert_empty(&problems_of(&text));
+            assert_eq!(
+                Entry::parse(&text).unwrap().reference[0].page.as_deref(),
+                Some("CUP.html")
+            );
+        }
+        assert_one_problem(
+            &problems_of(&format!("{VALID}page = \"CUP.html\"\nanchor = \"x\"\n")),
+            "both `section` and `anchor`",
+        );
+    }
+
+    #[test]
+    fn a_page_is_a_relative_path_without_a_fragment_or_spaces() {
+        let with_page = |page: &str| {
+            format!(
+                "{}page = {page:?}\n",
+                VALID.replace("section = \"8.3.21\"\n", "")
+            )
+        };
+        for good in ["CUP.html", "a/b.html", "x"] {
+            assert_empty(&problems_of(&with_page(good)));
+        }
+        for (bad, why) in [
+            ("", "empty"),
+            ("https://example.org/x.html", "URL"),
+            ("/CUP.html", "starts with `/`"),
+            ("CUP.html#x", "`#`"),
+            ("CUP .html", "whitespace"),
+            ("CUP\t.html", "whitespace"),
+            ("../CUP.html", "`..`"),
+            ("a/../b", "`..`"),
+        ] {
+            assert_one_problem(&problems_of(&with_page(bad)), why);
+        }
     }
 
     #[test]

@@ -19,7 +19,7 @@ Ps=2 and Ps=3 as the ED values that must clear extra cursors.
 
 [[reference]]
 source = "kitty-misc-protocol"
-anchor = "An escape code to move the contents of the screen into the scrollback"
+anchor = "an-escape-code-to-move-the-contents-of-the-screen-into-the-scrollback"
 
 [gap]
 importance = "low"

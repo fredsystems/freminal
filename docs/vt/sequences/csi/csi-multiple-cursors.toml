@@ -21,7 +21,7 @@ dropped and the sequence misrouted to XTVERSION (126.3).
 
 [[reference]]
 source = "kitty-multiple-cursors"
-anchor = "Quickstart"
+anchor = "quickstart"
 
 [gap]
 importance = "medium"

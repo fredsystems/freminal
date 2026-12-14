@@ -13,7 +13,7 @@ encoder reads this mode when producing key output.
 
 [[reference]]
 source = "vt510"
-anchor = "DECKPAM.html"
+page = "DECKPAM.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

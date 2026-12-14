@@ -17,7 +17,7 @@ anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rpare
 
 [[reference]]
 source = "vt510"
-anchor = "DECSMBV.html"
+page = "DECSMBV.html"
 
 [gap]
 importance = "low"

@@ -17,4 +17,5 @@ longer paint opaque foreground quads over it (Task 147.27).
 
 [[reference]]
 source = "vt510"
+page = "DECSCNM.html"
 anchor = "NDECSCNM"

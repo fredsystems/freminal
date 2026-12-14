@@ -18,7 +18,7 @@ anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rpare
 
 [[reference]]
 source = "vt510"
-anchor = "DECCARA.html"
+page = "DECCARA.html"
 
 [gap]
 importance = "medium"

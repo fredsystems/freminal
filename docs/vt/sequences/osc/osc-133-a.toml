@@ -4,6 +4,7 @@ name = "Prompt Start"
 syntax = "OSC 133 ; A ; freminal=1 ; fid=id ST"
 status = "done"
 summary = "Marks the start of a shell prompt for command-block tracking."
+concepts = ["osc-parsing", "osc-133-freminal"]
 description = '''
 Freminal extends the FinalTerm/semantic-prompts `A` marker with its own
 `freminal=1 ; fid=<id>` parameters; a marker without `freminal=1` is

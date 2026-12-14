@@ -3,6 +3,7 @@ name = "General DCS Handling"
 syntax = "DCS … ST"
 status = "done"
 summary = "Dispatches a DCS string to its matching sub-command handler within a size cap."
+concepts = ["dcs-apc-limits"]
 description = """
 A DCS whose body is not one of the known sub-commands (`$q`, `+q`, a Sixel payload, `tmux;` or
 `@kitty-`) gets no reply and is logged. A sequence whose stored body exceeds 64 MiB is dropped

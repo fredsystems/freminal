@@ -7,4 +7,4 @@ summary = "Saves the cursor position and rendition."
 
 [[reference]]
 source = "vt510"
-anchor = "DECSC"
+page = "DECSC.html"

@@ -7,13 +7,18 @@ codes = "75"
 internal_notes = '''
 Completion "not planned" in SGR.md. `freminal-common/src/sgr.rs:160`
 (`75 => Self::NeitherSuperscriptNorSubscript`);
-`terminal_handler/sgr.rs:279` is the catch-all no-op arm. UNSOURCED:
-see the SGR 73 entry — the same caveat applies.
+`terminal_handler/sgr.rs:279` is the catch-all no-op arm. ECMA-48 does not
+define 75; mintty's Tips wiki page (`mintty-tips`) documents it, as for
+the SGR 73 entry.
 '''
 
 [[reference]]
 source = "ecma-48"
 section = "8.3.117"
+
+[[reference]]
+source = "mintty-tips"
+anchor = "text-attributes-and-rendering"
 
 [gap]
 importance = "not-planned"

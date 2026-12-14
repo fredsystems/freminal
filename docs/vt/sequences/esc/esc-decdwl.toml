@@ -20,7 +20,7 @@ applies 2x x-scale (Task 49). The discard-on-overflow behaviour is Task
 
 [[reference]]
 source = "vt510"
-anchor = "DECDWL.html"
+page = "DECDWL.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

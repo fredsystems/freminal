@@ -24,7 +24,7 @@ dispatch guard.
 
 [[reference]]
 source = "vt510"
-anchor = "SCOSC"
+page = "SCOSC.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

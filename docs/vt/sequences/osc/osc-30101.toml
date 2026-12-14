@@ -3,6 +3,7 @@ name = "Kitty Pop Colors From Stack"
 syntax = "OSC 30101 ST"
 status = "missing"
 summary = "Not implemented: restoring colors previously saved with OSC 30001 has no effect."
+concepts = ["osc-parsing"]
 description = '''
 Kitty's original (pre-xterm) color-stack pop, restoring the default
 foreground, background, selection and cursor colors and the 256-color

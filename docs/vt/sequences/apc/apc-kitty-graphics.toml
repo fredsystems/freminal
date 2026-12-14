@@ -3,6 +3,7 @@ name = "Kitty Graphics"
 syntax = "APC _G … ST"
 status = "done"
 summary = "Transmits, places, deletes, animates and queries inline images using kitty's graphics protocol."
+concepts = ["dcs-apc-limits"]
 description = """
 Supports transmit, put, delete, query (`a=q`), feature queries (`a=q,e=`), animation
 (`a=f`/`a=a`/`a=c`), Unicode placeholders, image numbers (`I=`), relative placements
@@ -90,4 +91,4 @@ anchor = "the-graphics-escape-code"
 
 [[reference]]
 source = "freminal-kitty-reference"
-anchor = "Documented differences from kitty (graphics)"
+section = "Documented differences from kitty (graphics)"

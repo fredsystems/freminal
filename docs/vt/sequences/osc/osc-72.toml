@@ -3,6 +3,7 @@ name = "Kitty Drag and Drop"
 syntax = "OSC 72 ; … ST"
 status = "missing"
 summary = "Not implemented: dragging files into or out of the terminal has no effect."
+concepts = ["osc-parsing"]
 description = '''
 Kitty's protocol lets a program accept files, text and other data dropped
 onto the terminal, and lets it start a drag that another application can

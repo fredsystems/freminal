@@ -12,7 +12,7 @@ internal_notes = '''
 
 [[reference]]
 source = "vt510"
-anchor = "DECSWL.html"
+page = "DECSWL.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

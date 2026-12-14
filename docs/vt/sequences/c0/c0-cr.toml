@@ -4,6 +4,7 @@ name = "Carriage Return"
 syntax = "CR (0x0D)"
 status = "done"
 summary = "Moves the cursor to column 0."
+concepts = ["c0-in-sequences"]
 
 [[reference]]
 source = "ecma-48"

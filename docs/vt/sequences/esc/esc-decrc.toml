@@ -20,7 +20,7 @@ character-set state from `saved_decsc`.
 
 [[reference]]
 source = "vt510"
-anchor = "DECRC.html"
+page = "DECRC.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

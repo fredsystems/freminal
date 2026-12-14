@@ -3,6 +3,7 @@ name = "Kitty Pointer Shapes"
 syntax = "OSC 22 ; op names ST"
 status = "done"
 summary = "Sets, pushes, pops or queries the mouse pointer shape shown over the terminal."
+concepts = ["osc-parsing"]
 description = '''
 The first byte chooses the operation: `=` or no prefix sets (replacing the
 top of a 16-entry stack), `>` pushes, `<` pops, and `?` queries, always

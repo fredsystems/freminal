@@ -3,6 +3,7 @@ name = "Hyperlink"
 syntax = "OSC 8 ; params ; URI ST"
 status = "done"
 summary = "Marks the following text as a clickable hyperlink until the next OSC 8."
+concepts = ["osc-parsing"]
 description = '''
 `params` is a `:`-separated list; only an `id=` item is read, which groups
 adjacent links so they highlight together on hover. An empty URI, or no `;`

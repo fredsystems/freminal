@@ -19,4 +19,4 @@ section = "8.3.24"
 
 [[reference]]
 source = "vt510"
-anchor = "DA1.html"
+page = "DA1.html"

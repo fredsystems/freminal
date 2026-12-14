@@ -26,7 +26,7 @@ the plain dispatch and is the "any parameter ignored" case).
 
 [[reference]]
 source = "vt510"
-anchor = "SCORC"
+page = "SCORC.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

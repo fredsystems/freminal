@@ -23,7 +23,7 @@ which answers `CSI 0 SP q` (restores the configured style).
 
 [[reference]]
 source = "vt510"
-anchor = "DECSCUSR"
+page = "DECSCUSR.html"
 
 [[reference]]
 source = "xterm-ctlseqs"
