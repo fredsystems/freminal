@@ -813,6 +813,13 @@ MD041.
 - **Deliverable:** tests in a temporary directory: the happy path, each refusal, and a
   round trip (write, parse, compare) with text containing quotes, backslashes and `'''`.
 
+**Done (2026-12-14).** `xtask/src/changelog/release.rs`, 24 tests; `slug()` on `Kind`,
+`Area` and `Platform`. All refusal reasons are reported together and leave the tree
+untouched. The version file is written with `create_new`, read back and compared before any
+fragment is deleted. Single-line text is written as a basic string; only text with a newline
+uses `'''` (or `"""` with escapes). A date earlier than the previous release is not refused
+here; `check` reports it.
+
 #### 182.4 — Gates: pre-commit and the PR fragment check
 
 - **Scope:** `xtask/src/main.rs` (`precommit()` calls the changelog check),

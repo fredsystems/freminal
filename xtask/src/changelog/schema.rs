@@ -59,6 +59,23 @@ pub enum Kind {
     Removed,
 }
 
+impl Kind {
+    /// The name this kind has in a changelog file: the kebab-case form that
+    /// deserialisation accepts.
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Changed => "changed",
+            Self::Performance => "performance",
+            Self::Fixed => "fixed",
+            Self::Security => "security",
+            Self::Deprecated => "deprecated",
+            Self::Removed => "removed",
+        }
+    }
+}
+
 /// The part of freminal an entry is about.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "kebab-case")]
@@ -108,6 +125,35 @@ pub enum Area {
 }
 
 impl Area {
+    /// The name this area has in a changelog file: the kebab-case form that
+    /// deserialisation accepts.
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Terminal => "terminal",
+            Self::Graphics => "graphics",
+            Self::Keyboard => "keyboard",
+            Self::Mouse => "mouse",
+            Self::Clipboard => "clipboard",
+            Self::Selection => "selection",
+            Self::Search => "search",
+            Self::Scrollback => "scrollback",
+            Self::Rendering => "rendering",
+            Self::Fonts => "fonts",
+            Self::Themes => "themes",
+            Self::Ui => "ui",
+            Self::TabsAndPanes => "tabs-and-panes",
+            Self::Windows => "windows",
+            Self::Layouts => "layouts",
+            Self::Recording => "recording",
+            Self::ShellIntegration => "shell-integration",
+            Self::Notifications => "notifications",
+            Self::Config => "config",
+            Self::Cli => "cli",
+            Self::Packaging => "packaging",
+        }
+    }
+
     /// The name the changelog shows for this area.
     #[must_use]
     pub const fn display_name(self) -> &'static str {
@@ -150,6 +196,17 @@ pub enum Platform {
 }
 
 impl Platform {
+    /// The name this platform has in a changelog file: the kebab-case form
+    /// that deserialisation accepts.
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Linux => "linux",
+            Self::Macos => "macos",
+            Self::Windows => "windows",
+        }
+    }
+
     /// The name the changelog shows for this platform.
     #[must_use]
     pub const fn display_name(self) -> &'static str {
@@ -773,5 +830,59 @@ mod tests {
         assert!(!is_leap_year(1900));
         assert!(!is_leap_year(2100));
         assert!(!is_leap_year(2026));
+    }
+
+    /// Parse `value` as a quoted TOML string into `T`, the way a file does.
+    fn from_slug<T: serde::de::DeserializeOwned>(value: &str) -> T {
+        #[derive(Deserialize)]
+        struct Wrapper<T> {
+            value: T,
+        }
+        toml::from_str::<Wrapper<T>>(&format!("value = \"{value}\""))
+            .unwrap()
+            .value
+    }
+
+    #[test]
+    fn every_slug_deserialises_back_to_its_variant() {
+        for kind in [
+            Kind::Added,
+            Kind::Changed,
+            Kind::Performance,
+            Kind::Fixed,
+            Kind::Security,
+            Kind::Deprecated,
+            Kind::Removed,
+        ] {
+            assert_eq!(from_slug::<Kind>(kind.slug()), kind);
+        }
+        for area in [
+            Area::Terminal,
+            Area::Graphics,
+            Area::Keyboard,
+            Area::Mouse,
+            Area::Clipboard,
+            Area::Selection,
+            Area::Search,
+            Area::Scrollback,
+            Area::Rendering,
+            Area::Fonts,
+            Area::Themes,
+            Area::Ui,
+            Area::TabsAndPanes,
+            Area::Windows,
+            Area::Layouts,
+            Area::Recording,
+            Area::ShellIntegration,
+            Area::Notifications,
+            Area::Config,
+            Area::Cli,
+            Area::Packaging,
+        ] {
+            assert_eq!(from_slug::<Area>(area.slug()), area);
+        }
+        for platform in [Platform::Linux, Platform::Macos, Platform::Windows] {
+            assert_eq!(from_slug::<Platform>(platform.slug()), platform);
+        }
     }
 }

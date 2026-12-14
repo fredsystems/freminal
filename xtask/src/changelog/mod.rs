@@ -18,8 +18,9 @@
 //! and the functions that write or read `CHANGELOG.md` touch the disk.
 //!
 //! [`render`] turns the data into `CHANGELOG.md` and into the release notes
-//! of one section of it.
+//! of one section of it. [`release`] folds the fragments into a version file.
 
+mod release;
 mod render;
 mod schema;
 
@@ -34,6 +35,7 @@ use color_eyre::{
     Result,
 };
 
+use release::{release, ReleaseRequest};
 use render::{render_changelog, unreleased_notes, version_notes};
 use schema::{
     date_problem, entry_problems, internal_reference_problems, Fragment, Patterns, ReleasedVersion,
@@ -78,6 +80,32 @@ pub enum ChangelogAction {
         #[arg(value_name = "VERSION|unreleased")]
         version: String,
     },
+
+    /// Fold the unreleased fragments into a new version
+    ///
+    /// Writes `changelog/v<VERSION>.toml` with one `[[entry]]` per fragment
+    /// (ordered by kind, then file name), deletes the fragments and renders
+    /// `CHANGELOG.md`. The file's `highlights` are written empty, so `check`
+    /// fails until you write them. Refuses, changing nothing, when VERSION is
+    /// not `SemVer` or not greater than every released version, when its file
+    /// exists, when the date is not a real date, when there are no fragments,
+    /// or when a fragment is invalid.
+    Release {
+        /// The new version, `0.13.2` or `v0.13.2`
+        #[arg(value_name = "VERSION")]
+        version: String,
+
+        /// The release's publication date (UTC)
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        date: String,
+
+        /// A plan version this release delivered; repeat for several
+        ///
+        /// Recorded as given, for a release whose plan versions differ from
+        /// its own, such as `--roadmap v0.11.0 --roadmap v0.11.1`.
+        #[arg(long, value_name = "PLAN_VERSION")]
+        roadmap: Vec<String>,
+    },
 }
 
 /// Run one changelog action.
@@ -92,6 +120,18 @@ pub fn run(action: ChangelogAction) -> Result<()> {
             }
             Ok(())
         }
+        ChangelogAction::Release {
+            version,
+            date,
+            roadmap,
+        } => release(
+            workspace_root()?,
+            &ReleaseRequest {
+                version,
+                date,
+                roadmap,
+            },
+        ),
     }
 }
 
