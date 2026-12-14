@@ -58,12 +58,17 @@ fn argument(arg: &Arg) -> output::CliArg {
             .map(|text| text.to_string().trim().to_owned())
             .unwrap_or_default(),
         default: default_value(arg),
-        possible_values: arg
-            .get_possible_values()
-            .iter()
-            .filter(|value| !value.is_hide_set())
-            .map(|value| value.get_name().to_owned())
-            .collect(),
+        // A flag takes no value, though clap gives its (boolean) parser the
+        // values `true` and `false`; they are not something a reader can type.
+        possible_values: if takes_value {
+            arg.get_possible_values()
+                .iter()
+                .filter(|value| !value.is_hide_set())
+                .map(|value| value.get_name().to_owned())
+                .collect()
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -144,6 +149,20 @@ mod tests {
             Some("DIR")
         );
         assert_eq!(find(&cli, "var").value_name.as_deref(), Some("NAME=VALUE"));
+    }
+
+    #[test]
+    fn flags_list_no_possible_values() {
+        let cli = cli();
+
+        for flag in ["hold", "show-all-debug", "hide-menu-bar"] {
+            assert_eq!(find(&cli, flag).possible_values.len(), 0, "--{flag}");
+        }
+        // A valued option that accepts a boolean still lists its values.
+        assert_eq!(
+            find(&cli, "write-logs-to-file").possible_values,
+            ["true", "false"]
+        );
     }
 
     #[test]

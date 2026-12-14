@@ -24,7 +24,7 @@ use color_eyre::{
 
 use super::output;
 use crate::vt::{
-    check_root, read_tree,
+    check_and_read,
     schema::{Entry, Family, Importance, Reference, Source, SourceKind, SourceRegistry, Status},
     Tree,
 };
@@ -46,7 +46,7 @@ pub(super) struct VtFiles {
 ///
 /// Fails, naming every problem, when the data does not pass `vt check`.
 pub(super) fn vt(root: &Path) -> Result<VtFiles> {
-    let problems = check_root(root).wrap_err("failed to check docs/vt/")?;
+    let (tree, problems) = check_and_read(root).wrap_err("failed to check docs/vt/")?;
     if !problems.is_empty() {
         bail!(
             "docs/vt/ does not pass `cargo xtask vt check`; fix it before building site-data:\n{}",
@@ -57,7 +57,6 @@ pub(super) fn vt(root: &Path) -> Result<VtFiles> {
                 .join("\n")
         );
     }
-    let tree = read_tree(root).wrap_err("failed to read docs/vt/")?;
     Ok(VtFiles {
         sequences: sequences(&tree)?,
         sources: sources(&tree)?,
@@ -320,6 +319,12 @@ mod tests {
         fs::write(
             copy.path().join("Cargo.toml"),
             "[workspace.package]\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        // `changelog check` wants `CHANGELOG.md` to match the (empty) data.
+        fs::write(
+            copy.path().join("CHANGELOG.md"),
+            crate::changelog::render_repository(copy.path()).unwrap(),
         )
         .unwrap();
         let options = Options {

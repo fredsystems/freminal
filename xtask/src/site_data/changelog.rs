@@ -12,17 +12,37 @@
 
 use std::{cmp::Reverse, path::Path};
 
-use color_eyre::{eyre::Context, Result};
+use color_eyre::{
+    eyre::{bail, Context},
+    Result,
+};
 
 use super::output;
 use crate::changelog::{
-    load_data,
+    check_all, load_data,
     schema::{Entry, Fragment, ReleasedVersion},
 };
 
 /// The changelog under `root`: released versions newest first, then the
 /// fragments, which are the unreleased changes, in file-name order.
+///
+/// # Errors
+///
+/// Fails, naming every problem, when the changelog does not pass `cargo xtask
+/// changelog check`: the site never publishes what the repository rejects.
 pub(super) fn changelog(root: &Path) -> Result<output::Changelog> {
+    let problems = check_all(root).wrap_err("failed to check the changelog")?;
+    if !problems.is_empty() {
+        bail!(
+            "the changelog does not pass `cargo xtask changelog check`; \
+             fix it before building site-data:\n{}",
+            problems
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
     let data = load_data(root).wrap_err("failed to read the changelog for site-data")?;
     Ok(output::Changelog {
         released: newest_first(&data.versions)
@@ -91,6 +111,7 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::changelog::render_repository;
 
     /// The changelog fixture the `changelog` command's own tests use: two
     /// released versions (0.1.0, 0.2.0) and three fragments.
@@ -108,6 +129,12 @@ mod tests {
         }
         for (name, text) in fragments {
             fs::write(root.path().join("changelog.d").join(name), text).unwrap();
+        }
+        // The committed `CHANGELOG.md` must match the data for the export's
+        // `changelog check` to pass. Data that does not render is left without
+        // one: those tests expect to fail earlier.
+        if let Ok(rendered) = render_repository(root.path()) {
+            fs::write(root.path().join("CHANGELOG.md"), rendered).unwrap();
         }
         root
     }
@@ -227,6 +254,29 @@ mod tests {
         assert_eq!(only.platforms, ["linux", "macos", "windows"]);
         assert_eq!(only.advisories, ["GHSA-2222-3333-4444"]);
         assert_eq!(changelog.released.len(), 0);
+    }
+
+    #[test]
+    fn a_fragment_that_breaks_the_published_text_rules_fails_the_export_naming_the_file() {
+        let fragment = "kind = \"fixed\"\narea = \"terminal\"\nsummary = \"See Task 123.\"\n";
+        let root = root_with(&[], &[("internal.toml", fragment)]);
+
+        let error = changelog(root.path()).unwrap_err();
+
+        let message = format!("{error:#}");
+        assert!(message.contains("changelog check"), "{message}");
+        assert!(message.contains("changelog.d/internal.toml"), "{message}");
+        assert!(message.contains("internal planning document"), "{message}");
+    }
+
+    #[test]
+    fn an_out_of_date_changelog_file_fails_the_export() {
+        let root = root_with(&[("v1.0.0.toml", &version_file("1.0.0"))], &[]);
+        fs::write(root.path().join("CHANGELOG.md"), "stale\n").unwrap();
+
+        let message = format!("{:#}", changelog(root.path()).unwrap_err());
+
+        assert!(message.contains("CHANGELOG.md"), "{message}");
     }
 
     #[test]

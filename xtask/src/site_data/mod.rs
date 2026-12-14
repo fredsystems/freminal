@@ -187,6 +187,20 @@ fn resolve_options(args: &SiteDataArgs, root: &Path) -> Result<Options> {
     if args.assets.is_some() && args.tag.is_none() {
         bail!("--assets needs --tag: the download URLs in assets.json contain the tag");
     }
+    if args.channel == Channel::Stable {
+        // A stable bundle describes a release, so its tag is the release's:
+        // `v` and the version the workspace is at.
+        let expected = format!("v{}", workspace_version(root)?);
+        match args.tag.as_deref() {
+            None => {
+                bail!("--channel stable needs --tag {expected}: a stable bundle is for a release")
+            }
+            Some(tag) if tag != expected => {
+                bail!("--channel stable needs --tag {expected} (the workspace version), not {tag}")
+            }
+            Some(_) => {}
+        }
+    }
     let commit = match &args.commit {
         Some(commit) => commit.clone(),
         None => git_output(root, &["rev-parse", "HEAD"])?,
@@ -208,12 +222,7 @@ fn resolve_options(args: &SiteDataArgs, root: &Path) -> Result<Options> {
 /// output, acting on the repository in `directory` whatever git was started
 /// from.
 fn git_output(directory: &Path, args: &[&str]) -> Result<String> {
-    let mut command = std::process::Command::new("git");
-    command.args(args).current_dir(directory);
-    for variable in GIT_REPOSITORY_VARIABLES {
-        command.env_remove(variable);
-    }
-    let output = command
+    let output = git_command(directory, args)
         .output()
         .wrap_err_with(|| format!("failed to run `git {}`", args.join(" ")))?;
     if !output.status.success() {
@@ -226,6 +235,18 @@ fn git_output(directory: &Path, args: &[&str]) -> Result<String> {
     let text = String::from_utf8(output.stdout)
         .wrap_err_with(|| format!("`git {}` printed text that is not UTF-8", args.join(" ")))?;
     Ok(text.trim().to_owned())
+}
+
+/// The `git` command that runs `args` on the repository in `directory`: started
+/// there, and with every variable that could point git at another repository
+/// removed from its environment.
+fn git_command(directory: &Path, args: &[&str]) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command.args(args).current_dir(directory);
+    for variable in GIT_REPOSITORY_VARIABLES {
+        command.env_remove(variable);
+    }
+    command
 }
 
 /// The workspace version, read from `[workspace.package]` in the root
@@ -538,7 +559,7 @@ mod tests {
     fn args(out: &Path) -> SiteDataArgs {
         SiteDataArgs {
             out: out.to_path_buf(),
-            channel: Channel::Stable,
+            channel: Channel::Nightly,
             tag: Some("v1.2.3".to_owned()),
             assets: None,
             commit: Some("c0ffee".to_owned()),
@@ -554,6 +575,10 @@ mod tests {
             format!("[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"{version}\"\n"),
         )
         .unwrap();
+        // The export runs `changelog check`, which wants `CHANGELOG.md` to
+        // match the (here empty) changelog data.
+        let changelog = crate::changelog::render_repository(root.path()).unwrap();
+        fs::write(root.path().join("CHANGELOG.md"), changelog).unwrap();
         root
     }
 
@@ -732,6 +757,72 @@ mod tests {
         let message = format!("{:#}", build_bundle(root.path(), &options()).unwrap_err());
 
         assert!(message.contains("docs/Bad_Name.md"), "{message}");
+    }
+
+    #[test]
+    fn git_runs_in_the_given_directory_with_every_redirect_variable_removed() {
+        // Built and inspected, never run: tests must not run git.
+        let command = git_command(Path::new("/some/where"), &["rev-parse", "HEAD"]);
+
+        assert_eq!(command.get_program(), "git");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["rev-parse", "HEAD"]
+        );
+        assert_eq!(command.get_current_dir(), Some(Path::new("/some/where")));
+        let envs: Vec<_> = command.get_envs().collect();
+        for variable in GIT_REPOSITORY_VARIABLES {
+            assert!(
+                envs.iter()
+                    .any(|(name, value)| *name == std::ffi::OsStr::new(variable) && value.is_none()),
+                "{variable} is not removed from git's environment"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stable_bundle_needs_the_tag_of_the_workspace_version() {
+        let root = root_with_version("9.8.7");
+        let out = tempfile::tempdir().unwrap();
+        let stable = |tag: Option<&str>| SiteDataArgs {
+            channel: Channel::Stable,
+            tag: tag.map(str::to_owned),
+            ..args(out.path())
+        };
+
+        let accepted = resolve_options(&stable(Some("v9.8.7")), root.path()).unwrap();
+        assert_eq!(accepted.tag.as_deref(), Some("v9.8.7"));
+
+        let wrong = resolve_options(&stable(Some("v9.8.6")), root.path()).unwrap_err();
+        let message = wrong.to_string();
+        assert!(
+            message.contains("v9.8.7") && message.contains("v9.8.6"),
+            "{message}"
+        );
+
+        let unprefixed = resolve_options(&stable(Some("9.8.7")), root.path()).unwrap_err();
+        assert!(unprefixed.to_string().contains("v9.8.7"), "{unprefixed}");
+
+        let missing = resolve_options(&stable(None), root.path()).unwrap_err();
+        assert!(
+            missing.to_string().contains("needs --tag v9.8.7"),
+            "{missing}"
+        );
+    }
+
+    #[test]
+    fn a_nightly_bundle_takes_any_tag_or_none() {
+        let root = root_with_version("9.8.7");
+        let out = tempfile::tempdir().unwrap();
+
+        for tag in [Some("nightly-20261214"), Some("v1.2.3"), None] {
+            let nightly = SiteDataArgs {
+                tag: tag.map(str::to_owned),
+                ..args(out.path())
+            };
+
+            assert!(resolve_options(&nightly, root.path()).is_ok(), "{tag:?}");
+        }
     }
 
     #[test]

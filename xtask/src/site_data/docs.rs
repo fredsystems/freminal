@@ -28,10 +28,25 @@
 //!   line, a comment, a list item) is an error;
 //! * `title` and `description` are bare text, or text wrapped in a matching
 //!   pair of double or single quotes, which are removed; there are no escapes,
-//!   so a quoted value cannot contain its own quote character;
+//!   so a quoted value cannot contain its own quote character, and a
+//!   double-quoted value cannot contain a backslash;
 //! * `description` is at most 200 characters (characters, not bytes), and
 //!   `title` is not blank;
-//! * `order` is a non-negative integer, the page's place in the page list.
+//! * `order` is a non-negative integer, the page's place in the page list,
+//!   written in decimal without leading zeros.
+//!
+//! The site reads the front matter with a real YAML parser, so the subset is
+//! kept strict enough that both parsers see the same strings. A bare
+//! `title` or `description` is therefore also refused when it:
+//!
+//! * contains `: ` or ` #`, or ends with `:` (YAML starts a mapping or a
+//!   comment there);
+//! * starts with one of ``[ { & * ! | > % @ ` # ``, or with `- `, `? ` or `: `
+//!   (YAML indicators); a value that starts with a quote must be a properly
+//!   quoted one;
+//! * is one of `true`, `false`, `yes`, `no`, `on`, `off`, `null` or `~`, in
+//!   any case, or looks like a number: YAML would read those as a boolean,
+//!   null or a number and not as text. Quote the value to keep it text.
 
 use std::{fs, path::Path};
 
@@ -228,9 +243,15 @@ fn read_pairs(pairs: &[(&str, &str)]) -> Result<FrontMatter, String> {
         ));
     }
     let order_text = value("order")?;
-    order_text.parse::<u32>().map_err(|_| {
-        format!("front matter `order` is {order_text:?}, not a non-negative integer")
-    })?;
+    // Digits only, and no leading zero: YAML 1.1 reads `010` as octal.
+    let plain_integer = order_text.chars().all(|c| c.is_ascii_digit())
+        && (order_text == "0" || !order_text.starts_with('0'));
+    if !plain_integer || order_text.parse::<u32>().is_err() {
+        return Err(format!(
+            "front matter `order` is {order_text:?}, not a non-negative integer \
+             in decimal without leading zeros"
+        ));
+    }
     Ok(FrontMatter { title, description })
 }
 
@@ -238,6 +259,7 @@ fn read_pairs(pairs: &[(&str, &str)]) -> Result<FrontMatter, String> {
 /// escapes, so a quoted value may not contain its own quote character.
 fn unquote(key: &str, value: &str) -> Result<String, String> {
     let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+        plain_scalar_problem(key, value)?;
         return Ok(value.to_owned());
     };
     let inner = value[quote.len_utf8()..]
@@ -251,7 +273,99 @@ fn unquote(key: &str, value: &str) -> Result<String, String> {
              there are no escapes, so use the other kind of quote or none"
         ));
     }
+    if quote == '"' && inner.contains('\\') {
+        return Err(format!(
+            "front matter `{key}` contains a backslash inside double quotes, which YAML \
+             reads as an escape; use single quotes"
+        ));
+    }
     Ok(inner.to_owned())
+}
+
+/// The characters a bare value may not start with: YAML indicators.
+const PLAIN_FORBIDDEN_STARTS: &str = "[{&*!|>%@`#";
+
+/// The bare values YAML reads as a boolean or null, not as text.
+const PLAIN_NON_TEXT: [&str; 8] = ["true", "false", "yes", "no", "on", "off", "null", "~"];
+
+/// Why the bare (unquoted) `value` of `key` would be read as something other
+/// than the same text by a YAML parser, or `Ok` when it would not.
+fn plain_scalar_problem(key: &str, value: &str) -> Result<(), String> {
+    let refuse = |why: &str| -> Result<(), String> {
+        Err(format!(
+            "front matter `{key}` is {value:?}, which YAML would not read as that text ({why}); \
+             wrap it in quotes"
+        ))
+    };
+    if value.contains(": ") || value.ends_with(':') {
+        return refuse("it contains `:`");
+    }
+    if value.contains(" #") {
+        return refuse("it contains ` #`");
+    }
+    if value
+        .chars()
+        .next()
+        .is_some_and(|first| PLAIN_FORBIDDEN_STARTS.contains(first))
+    {
+        return refuse("it starts with a YAML indicator");
+    }
+    if ["- ", "? ", ": "]
+        .iter()
+        .any(|start| value.starts_with(start))
+        || value == "-"
+    {
+        return refuse("it starts with a YAML indicator");
+    }
+    if PLAIN_NON_TEXT
+        .iter()
+        .any(|word| value.eq_ignore_ascii_case(word))
+    {
+        return refuse("it is a boolean or null");
+    }
+    if looks_numeric(value) {
+        return refuse("it is a number");
+    }
+    Ok(())
+}
+
+/// Whether a YAML parser would read `value` as a number.
+fn looks_numeric(value: &str) -> bool {
+    let digits = value.replace('_', "");
+    let lowered = digits.to_ascii_lowercase();
+    let unsigned = lowered.trim_start_matches(['+', '-']);
+    digits.parse::<f64>().is_ok()
+        || ["0x", "0o", "0b"].iter().any(|prefix| {
+            unsigned
+                .strip_prefix(prefix)
+                .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_hexdigit()))
+        })
+        || matches!(unsigned, ".inf" | ".nan")
+        || is_sexagesimal(value)
+        || is_date(value)
+}
+
+/// Whether `value` is digits joined by colons, like `12:30`, which YAML 1.1
+/// reads as a base-60 number.
+fn is_sexagesimal(value: &str) -> bool {
+    value.contains(':')
+        && value
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ':' || c == '.')
+        && value.chars().any(|c| c.is_ascii_digit())
+}
+
+/// Whether `value` starts like a YAML timestamp, `2026-01-31`.
+fn is_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 10
+        && bytes[..10]
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| match index {
+                4 | 7 => *byte == b'-',
+                _ => byte.is_ascii_digit(),
+            })
 }
 
 #[cfg(test)]
@@ -402,6 +516,102 @@ mod tests {
             .unwrap_err()
             .contains("is not `key: value`"));
         assert!(front_matter("").unwrap_err().contains("must start"));
+    }
+
+    /// The error for a page whose `title` is `title`, written as it is.
+    fn title_error(title: &str) -> Option<String> {
+        let text = page(&format!("title: {title}\ndescription: D.\norder: 1\n"), "");
+        front_matter(&text).err()
+    }
+
+    #[test]
+    fn a_bare_value_that_yaml_would_read_differently_is_an_error() {
+        for (value, why) in [
+            ("Foo: bar", "contains `:`"),
+            ("Foo:", "contains `:`"),
+            ("Foo # note", "contains ` #`"),
+            ("[list]", "indicator"),
+            ("{map}", "indicator"),
+            ("&anchor", "indicator"),
+            ("*alias", "indicator"),
+            ("!tag", "indicator"),
+            ("|block", "indicator"),
+            (">folded", "indicator"),
+            ("%directive", "indicator"),
+            ("@at", "indicator"),
+            ("`tick", "indicator"),
+            ("#comment", "indicator"),
+            ("- item", "indicator"),
+            ("? key", "indicator"),
+            ("true", "boolean or null"),
+            ("False", "boolean or null"),
+            ("YES", "boolean or null"),
+            ("no", "boolean or null"),
+            ("On", "boolean or null"),
+            ("off", "boolean or null"),
+            ("Null", "boolean or null"),
+            ("~", "boolean or null"),
+            ("42", "number"),
+            ("3.14", "number"),
+            ("1e3", "number"),
+            ("0x1F", "number"),
+            ("1_000", "number"),
+            ("12:30", "number"),
+            ("2026-01-31", "number"),
+        ] {
+            let error = title_error(value).unwrap_or_else(|| panic!("{value:?} was accepted"));
+
+            assert!(error.contains("wrap it in quotes"), "{value:?}: {error}");
+            assert!(error.contains(why), "{value:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn quoting_makes_those_values_text() {
+        for value in [
+            "\"Foo: bar\"",
+            "'true'",
+            "\"42\"",
+            "'[list]'",
+            "\"2026-01-31\"",
+            "'# note'",
+        ] {
+            assert_eq!(title_error(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn ordinary_bare_text_is_accepted() {
+        for value in [
+            "Install",
+            "Using the - dash",
+            "Version 2",
+            "What is a `code span`?",
+            "Tabs & panes",
+            "a:b",
+            "C#",
+        ] {
+            assert_eq!(title_error(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_backslash_inside_double_quotes_is_an_error_but_not_inside_single_quotes() {
+        let error = title_error("\"C:\\path\"").unwrap();
+        assert!(error.contains("backslash"), "{error}");
+
+        assert_eq!(title_error("'C:\\path'"), None);
+    }
+
+    #[test]
+    fn order_with_a_leading_zero_or_a_sign_is_an_error() {
+        for bad in ["010", "00", "+1"] {
+            let text = page(&format!("title: T\ndescription: D.\norder: {bad}\n"), "");
+
+            assert!(front_matter(&text).is_err(), "{bad}");
+        }
+        let text = page("title: T\ndescription: D.\norder: 0\n", "");
+        assert!(front_matter(&text).is_ok());
     }
 
     /// A root with `docs/` holding the given files.

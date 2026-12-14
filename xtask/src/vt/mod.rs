@@ -265,11 +265,18 @@ fn concept_title(text: &str) -> String {
 /// An `Err` means the directories could not be read; a problem with the data
 /// is a [`Problem`] in the returned list.
 pub fn check_root(root: &Path) -> Result<Vec<Problem>> {
+    let (_, problems) = check_and_read(root)?;
+    Ok(problems)
+}
+
+/// [`check_root`], and the tree it read, so a caller that wants the data after
+/// checking it does not read the directories a second time.
+pub fn check_and_read(root: &Path) -> Result<(Tree, Vec<Problem>)> {
     let (tree, mut problems) = read_and_check(root)?;
     if problems.is_empty() {
         problems.extend(stale_documents(root, &tree)?);
     }
-    Ok(problems)
+    Ok((tree, problems))
 }
 
 /// Read `docs/vt/` under `root` and the problems with the data in it.
