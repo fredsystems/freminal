@@ -1764,7 +1764,10 @@ impl super::FreminalGui {
         } else if response.clicked() && activity == TabActivity::Background {
             interaction.action = TabBarAction::SwitchTo(index);
         }
-        if response.drag_started() {
+        // Only the primary button picks a tab up: egui also reports a drag
+        // started by the secondary button, which must stay a context-menu
+        // gesture and never reach the bar's drag handling.
+        if response.drag_started_by(egui::PointerButton::Primary) {
             interaction.pickup = TabPickup::PickedUp;
         }
         // Right-click context menu. "Clear Custom Name" is only offered when
@@ -2926,6 +2929,65 @@ mod tests {
         bar_frame(&ctx, &gui, &mut win, 1400.0, vec![key(egui::Key::Escape)]);
         let closed = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
         assert_eq!(closed.popup, TabBarPopup::Closed, "the menu closed");
+    }
+
+    #[test]
+    fn dragging_with_the_secondary_button_does_not_pick_a_tab_up() {
+        let (gui, mut win) = numbered_window(4);
+        let ctx = egui::Context::default();
+        let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let label = tab_rect(&idle, &win, 1).center() - egui::vec2(20.0, 0.0);
+
+        // Press the secondary button on a label and move well past egui's
+        // drag threshold, one frame at a time, then let go and rest.
+        let mut gesture = vec![
+            bar_frame(
+                &ctx,
+                &gui,
+                &mut win,
+                1400.0,
+                vec![egui::Event::PointerMoved(label)],
+            ),
+            bar_frame(
+                &ctx,
+                &gui,
+                &mut win,
+                1400.0,
+                vec![secondary_button(label, true)],
+            ),
+        ];
+        for shift in [12.0, 30.0, 30.0, 60.0] {
+            gesture.push(drag_to(
+                &ctx,
+                &gui,
+                &mut win,
+                1400.0,
+                label + egui::vec2(shift, 0.0),
+            ));
+            assert_eq!(win.dragging_tab, None, "no drag is held at shift {shift}");
+        }
+        gesture.push(bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![secondary_button(label + egui::vec2(60.0, 0.0), false)],
+        ));
+        gesture.push(bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new()));
+
+        for (step, frame) in gesture.iter().enumerate() {
+            assert_ne!(
+                frame.drag,
+                TabBarDragState::Dragging,
+                "frame {step}: the bar owns no drag"
+            );
+            assert_ne!(
+                frame.cursor,
+                egui::CursorIcon::Grabbing,
+                "frame {step}: no closed hand"
+            );
+        }
+        assert_eq!(win.dragging_tab, None);
     }
 
     /// Titles `tab-00`, `tab-01`, ... for `count` tabs.
