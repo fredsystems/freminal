@@ -1,0 +1,22 @@
+family = "c1"
+mnemonic = "PM"
+name = "Privacy Message"
+syntax = "ESC ^ (0x9E)"
+status = "missing"
+summary = "Is not recognised."
+internal_notes = """The 8-bit form falls into `ansi.rs:595,596`'s `_ => {}`
+catch-all with an explicit comment ("PM (0x9E) has no handler either and is
+ignored"), and there is no 7-bit `b'^'` arm anywhere in
+`ansi_components/standard.rs`, so the 7-bit form is `Invalid`. Test:
+`ansi.rs:2829-2833`."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.94"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-%5E.116E"
+
+[gap]
+importance = "low"

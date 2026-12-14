@@ -1,0 +1,17 @@
+family = "c0"
+mnemonic = "SI"
+name = "Shift In"
+syntax = "SI (0x0F)"
+status = "done"
+summary = "Invokes the G0 character set into GL as a locking shift."
+description = "Ignored in VT52 mode."
+internal_notes = """`ansi.rs:523-537` (shared branch with SO). VT52 ignore:
+Task 147.C2. Charset-state generalisation: Task 147.20."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.119"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Single-character-functions:SI.BE1"

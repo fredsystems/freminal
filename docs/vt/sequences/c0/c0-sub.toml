@@ -1,0 +1,16 @@
+family = "c0"
+mnemonic = "SUB"
+name = "Substitute"
+syntax = "SUB (0x1A)"
+status = "done"
+summary = "Cancels an escape or control sequence in progress, with no output."
+description = """Outside a sequence, in ground state, it is silently
+ignored."""
+internal_notes = """Same cancel behaviour as CAN (`c0-can`); ECMA-48 defines
+SUB only as a replacement for an invalid character, not this cancel
+convention, which follows xterm's `sos_table` `CASE_SUB` and the DEC VT500
+state machine (Task 129.C5, Task 134.9)."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.148"

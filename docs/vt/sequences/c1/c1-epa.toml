@@ -1,0 +1,22 @@
+family = "c1"
+mnemonic = "EPA"
+name = "End of Guarded Area"
+syntax = "ESC W (0x97)"
+status = "missing"
+summary = "Is not recognised."
+internal_notes = """No 7-bit `b'W'` arm in `ansi_components/standard.rs`'s
+intermediate-less match (falls to `_ => Invalid`), and the 8-bit form falls
+into `ansi.rs:596`'s `_ => {}` catch-all. Paired with SPA (`c1-spa`);
+COVERAGE's "ESC X / ESC V/W" row wrongly merged it with SOS under
+"Start/End Guarded Area"."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.46"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-W.1126"
+
+[gap]
+importance = "low"

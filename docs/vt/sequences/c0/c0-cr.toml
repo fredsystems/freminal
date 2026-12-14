@@ -1,0 +1,14 @@
+family = "c0"
+mnemonic = "CR"
+name = "Carriage Return"
+syntax = "CR (0x0D)"
+status = "done"
+summary = "Moves the cursor to column 0."
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.15"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Single-character-functions:CR.BDA"

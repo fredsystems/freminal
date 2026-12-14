@@ -1,0 +1,19 @@
+family = "c0"
+mnemonic = "CAN"
+name = "Cancel"
+syntax = "CAN (0x18)"
+status = "done"
+summary = "Cancels an escape or control sequence in progress, with no output."
+description = """Outside a sequence, in ground state, it is silently
+ignored."""
+internal_notes = """ECMA-48 defines CAN generically as "the data preceding it
+... is in error ... shall be ignored", application-defined; freminal applies
+that to an in-progress escape/CSI/OSC/DCS/APC sequence, matching xterm's
+`sos_table` `CASE_CAN` and the DEC VT500 state machine (comments in
+`ansi.rs:1109`, `ansi_components/{osc,dcs,apc}.rs`; Task 129.C5, Task 134.9).
+In ground state it falls into the unassigned-C0 match arm
+(`ansi.rs:551`) and does nothing."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.6"

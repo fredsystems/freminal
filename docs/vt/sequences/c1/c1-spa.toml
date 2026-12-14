@@ -1,0 +1,23 @@
+family = "c1"
+mnemonic = "SPA"
+name = "Start of Guarded Area"
+syntax = "ESC V (0x96)"
+status = "missing"
+summary = "Is not recognised."
+internal_notes = """No 7-bit `b'V'` arm in `ansi_components/standard.rs`'s
+intermediate-less match (falls to `_ => Invalid`), and the 8-bit form falls
+into `ansi.rs:596`'s `_ => {}` catch-all. COVERAGE's "ESC X / ESC V/W" row
+wrongly merged this with SOS under "Start/End Guarded Area"; corrected per
+R183.1/R183.5 (one entry per sequence; the code decides between conflicting
+documents)."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.129"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-V.1125"
+
+[gap]
+importance = "low"

@@ -1,0 +1,14 @@
+family = "c0"
+mnemonic = "FF"
+name = "Form Feed"
+syntax = "FF (0x0C)"
+status = "done"
+summary = "Is treated the same as Line Feed."
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.51"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Single-character-functions:FF.BD1"

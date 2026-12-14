@@ -1,0 +1,17 @@
+family = "c0"
+mnemonic = "LF"
+name = "Line Feed"
+syntax = "LF (0x0A)"
+status = "done"
+summary = "Moves the cursor down one line, scrolling at the bottom margin."
+description = """Below the bottom margin the cursor stops at the last row
+without scrolling, as xterm's `CursorDown` does."""
+internal_notes = "Task 148.C3."
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.74"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Single-character-functions:LF.BD7"

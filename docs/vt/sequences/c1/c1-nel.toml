@@ -1,0 +1,21 @@
+family = "c1"
+mnemonic = "NEL"
+name = "Next Line"
+syntax = "ESC E (0x85)"
+status = "done"
+summary = "Combines Carriage Return and Line Feed."
+description = """Below the bottom margin the cursor stops at the last row
+without scrolling (the same rule as Index). The 8-bit form (`0x85`) acts
+only when S8C1T is active, in ANSI mode, and at a UTF-8 character
+boundary."""
+internal_notes = """`TerminalOutput::NextLine`; 7-bit dispatch
+`standard.rs:302`, 8-bit dispatch `ansi.rs:569`. Below-margin rule:
+Task 148.C3."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.86"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-E.1114"

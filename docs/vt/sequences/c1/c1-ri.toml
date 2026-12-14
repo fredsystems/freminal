@@ -1,0 +1,19 @@
+family = "c1"
+mnemonic = "RI"
+name = "Reverse Index"
+syntax = "ESC M (0x8D)"
+status = "done"
+summary = "Moves the cursor up one line, scrolling at the top margin."
+description = """The 8-bit form (`0x8D`) acts only when S8C1T is active, in
+ANSI mode, and at a UTF-8 character boundary."""
+internal_notes = """`TerminalOutput::ReverseIndex`; 7-bit dispatch
+`standard.rs:300`, 8-bit dispatch `ansi.rs:573`. ECMA-48 titles this function
+REVERSE LINE FEED."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.104"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-M.111C"
