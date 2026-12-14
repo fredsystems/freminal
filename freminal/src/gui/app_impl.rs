@@ -3632,12 +3632,26 @@ impl freminal_windowing::App for FreminalGui {
                 // doesn't flicker between panes as the pointer moves.
                 // On release, focus is set to the pane under the
                 // pointer (see the drag_stopped handler).
+                //
+                // The same holds while the tab bar owns the pointer: a tab
+                // dragged across a split pane (or a cancelled drag whose
+                // button is still down) says nothing about where the user
+                // wants keyboard focus, so only the hover arm yields; a click
+                // still focuses. `drawn_tab_bar_drag` is `Dragging` on exactly
+                // the frames the bar owns the pointer.
+                let tab_bar_pointer = match drawn_tab_bar_drag {
+                    chrome_damage::TabBarDragState::Dragging => {
+                        crate::gui::panes::TabBarPointer::Owned
+                    }
+                    chrome_damage::TabBarDragState::Idle => crate::gui::panes::TabBarPointer::Free,
+                };
                 let should_focus = !is_active
                     && !border_drag_active
                     && crate::gui::panes::should_focus_inactive_pane(
                         left_clicked,
                         self.config.tabs.focus_follows_mouse,
                         pointer_over_content,
+                        tab_bar_pointer,
                     );
                 if should_focus {
                     // Switches the active pane (with the focus event pair)

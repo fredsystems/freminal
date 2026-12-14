@@ -1646,6 +1646,25 @@ const fn split_rect(rect: Rect, direction: SplitDirection, ratio: f32) -> (Rect,
     }
 }
 
+/// Whether the tab bar owns the pointer this frame.
+///
+/// The bar owns it while a tab is being dragged, and while a drag that was
+/// cancelled (Escape) is still held until the button comes up. Whatever the
+/// pointer is over meanwhile, it belongs to the tab bar's gesture, not to the
+/// pane under it.
+///
+/// A named enum rather than `chrome_damage::TabBarDragState`: that type
+/// describes what the tab bar drew for damage purposes, and `chrome_damage`
+/// already depends on this module, so reusing it here would make the two
+/// depend on each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabBarPointer {
+    /// The tab bar owns the pointer.
+    Owned,
+    /// The tab bar does not own the pointer.
+    Free,
+}
+
 /// Decide whether a **non-active** pane should receive keyboard focus this
 /// frame.
 ///
@@ -1654,8 +1673,14 @@ const fn split_rect(rect: Rect, direction: SplitDirection, ratio: f32) -> (Rect,
 /// either:
 ///
 /// - it was explicitly left-clicked (`left_clicked`), or
-/// - focus-follows-mouse is enabled (`focus_follows_mouse`) and the pointer is
-///   currently over the pane's content rect (`pointer_over_content`).
+/// - focus-follows-mouse is enabled (`focus_follows_mouse`), the pointer is
+///   currently over the pane's content rect (`pointer_over_content`), and the
+///   tab bar does not own the pointer (`tab_bar`).
+///
+/// Only the hover arm yields to the tab bar: dragging a tab across a split
+/// pane must not change the active pane, because the pointer's position then
+/// says nothing about where the user wants keyboard focus. A click is the
+/// user's explicit choice and is unaffected.
 ///
 /// Following the mouse only changes the *focused* (keyboard target) pane; it
 /// never retargets in-flight mouse input.
@@ -1664,8 +1689,11 @@ pub const fn should_focus_inactive_pane(
     left_clicked: bool,
     focus_follows_mouse: bool,
     pointer_over_content: bool,
+    tab_bar: TabBarPointer,
 ) -> bool {
-    left_clicked || (focus_follows_mouse && pointer_over_content)
+    let follows_mouse =
+        focus_follows_mouse && pointer_over_content && matches!(tab_bar, TabBarPointer::Free);
+    left_clicked || follows_mouse
 }
 
 /// Find which pane (if any) a point lands in, given the current pane
@@ -1695,27 +1723,46 @@ mod tests {
 
     // ── should_focus_pane tests ───────────────────────────
 
+    use TabBarPointer::{Free, Owned};
+
     #[test]
     fn click_focuses_inactive_pane_regardless_of_ffm() {
         // A left-click on a non-active pane always transfers focus, even when
         // focus-follows-mouse is disabled and the pointer is not over it.
-        assert!(should_focus_inactive_pane(true, false, false));
-        assert!(should_focus_inactive_pane(true, true, true));
+        assert!(should_focus_inactive_pane(true, false, false, Free));
+        assert!(should_focus_inactive_pane(true, true, true, Free));
+    }
+
+    #[test]
+    fn click_focuses_inactive_pane_even_while_the_tab_bar_owns_the_pointer() {
+        // The click arm is the user's explicit choice; only the hover arm
+        // yields to the tab bar.
+        assert!(should_focus_inactive_pane(true, false, false, Owned));
+        assert!(should_focus_inactive_pane(true, true, true, Owned));
     }
 
     #[test]
     fn hover_focuses_inactive_pane_only_when_ffm_enabled() {
         // Hover over a non-active pane focuses it only when focus-follows-mouse
         // is enabled.
-        assert!(should_focus_inactive_pane(false, true, true));
-        assert!(!should_focus_inactive_pane(false, false, true));
+        assert!(should_focus_inactive_pane(false, true, true, Free));
+        assert!(!should_focus_inactive_pane(false, false, true, Free));
+    }
+
+    #[test]
+    fn hover_does_not_focus_inactive_pane_while_the_tab_bar_owns_the_pointer() {
+        // A tab dragged over a split pane (or a cancelled drag still held)
+        // must not switch the active pane, with focus-follows-mouse on.
+        assert!(!should_focus_inactive_pane(false, true, true, Owned));
+        assert!(!should_focus_inactive_pane(false, false, true, Owned));
     }
 
     #[test]
     fn no_focus_when_inactive_and_no_interaction() {
         // A non-active pane with no click and no pointer-over does not focus.
-        assert!(!should_focus_inactive_pane(false, true, false));
-        assert!(!should_focus_inactive_pane(false, false, false));
+        assert!(!should_focus_inactive_pane(false, true, false, Free));
+        assert!(!should_focus_inactive_pane(false, false, false, Free));
+        assert!(!should_focus_inactive_pane(false, true, false, Owned));
     }
 
     // ── pane_at_pos tests ───────────────────────────────
