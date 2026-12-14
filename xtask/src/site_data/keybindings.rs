@@ -24,8 +24,8 @@ use super::{config::plain_description, output};
 /// shortcuts. An action with no default binding has an empty list.
 ///
 /// The description of an action is its doc comment, found in the action's JSON
-/// Schema by the name serde gives the variant, which is not always the name
-/// configuration files use (`name()`).
+/// Schema by the name serde gives the variant, which is the name configuration
+/// files use (`name()`).
 ///
 /// # Errors
 ///
@@ -186,9 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn an_action_whose_serde_name_differs_from_its_published_name_is_described() {
-        // serde spells `SwitchToTab1` `switch_to_tab1`; configuration files and
-        // the export use `switch_to_tab_1`.
+    fn the_numbered_tab_actions_are_described() {
         let keybindings = keybindings().unwrap();
 
         let tab_one = find(&keybindings, KeyAction::SwitchToTab1);

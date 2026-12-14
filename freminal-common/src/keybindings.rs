@@ -658,6 +658,10 @@ impl FromStr for KeyCombo {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+// Every variant serialises as `name()`, the form configuration files use. serde's
+// `snake_case` leaves a digit attached to the word before it (`switch_to_tab1`),
+// so the numbered variants carry an explicit `rename` to `name()` and an `alias`
+// for the form earlier versions wrote.
 pub enum KeyAction {
     // -- Tab actions --------------------------------------------------------
     /// Create a new tab.
@@ -669,22 +673,31 @@ pub enum KeyAction {
     /// Switch to the previous tab.
     PrevTab,
     /// Switch to tab 1.
+    #[serde(rename = "switch_to_tab_1", alias = "switch_to_tab1")]
     SwitchToTab1,
     /// Switch to tab 2.
+    #[serde(rename = "switch_to_tab_2", alias = "switch_to_tab2")]
     SwitchToTab2,
     /// Switch to tab 3.
+    #[serde(rename = "switch_to_tab_3", alias = "switch_to_tab3")]
     SwitchToTab3,
     /// Switch to tab 4.
+    #[serde(rename = "switch_to_tab_4", alias = "switch_to_tab4")]
     SwitchToTab4,
     /// Switch to tab 5.
+    #[serde(rename = "switch_to_tab_5", alias = "switch_to_tab5")]
     SwitchToTab5,
     /// Switch to tab 6.
+    #[serde(rename = "switch_to_tab_6", alias = "switch_to_tab6")]
     SwitchToTab6,
     /// Switch to tab 7.
+    #[serde(rename = "switch_to_tab_7", alias = "switch_to_tab7")]
     SwitchToTab7,
     /// Switch to tab 8.
+    #[serde(rename = "switch_to_tab_8", alias = "switch_to_tab8")]
     SwitchToTab8,
     /// Switch to tab 9.
+    #[serde(rename = "switch_to_tab_9", alias = "switch_to_tab9")]
     SwitchToTab9,
     /// Move the active tab one position to the left.
     MoveTabLeft,
@@ -902,7 +915,7 @@ pub enum KeyAction {
 impl KeyAction {
     /// Returns the canonical `snake_case` name for this action.
     ///
-    /// This matches the serde serialization format and the TOML config key.
+    /// This is also the serde serialization format and the TOML config key.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -2615,6 +2628,76 @@ mod tests {
         let combo = map.combo_for(KeyAction::CloseTab);
         assert!(combo.is_none(), "CloseTab should have no default binding");
     }
+
+    // -- serde names ---------------------------------------------------------
+
+    /// What `action` serialises as in TOML.
+    fn serialised(action: KeyAction) -> String {
+        match toml::Value::try_from(action).unwrap() {
+            toml::Value::String(name) => name,
+            other => panic!("{action:?} serialises as {other}, not a string"),
+        }
+    }
+
+    /// `name` read back as an action through serde.
+    fn deserialised(name: &str) -> Result<KeyAction, toml::de::Error> {
+        toml::Value::String(name.to_owned()).try_into()
+    }
+
+    #[test]
+    fn every_action_serialises_as_its_name() {
+        for &action in KeyAction::ALL {
+            assert_eq!(serialised(action), action.name(), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn every_action_name_deserialises_to_the_action() {
+        for &action in KeyAction::ALL {
+            assert_eq!(deserialised(action.name()).unwrap(), action, "{action:?}");
+        }
+    }
+
+    #[test]
+    fn the_serde_form_is_the_form_from_str_accepts() {
+        for &action in KeyAction::ALL {
+            assert_eq!(action.name().parse::<KeyAction>().unwrap(), action);
+            assert_eq!(serialised(action).parse::<KeyAction>().unwrap(), action);
+        }
+    }
+
+    #[test]
+    fn the_numbered_tab_names_written_by_earlier_versions_still_load() {
+        let numbered = [
+            KeyAction::SwitchToTab1,
+            KeyAction::SwitchToTab2,
+            KeyAction::SwitchToTab3,
+            KeyAction::SwitchToTab4,
+            KeyAction::SwitchToTab5,
+            KeyAction::SwitchToTab6,
+            KeyAction::SwitchToTab7,
+            KeyAction::SwitchToTab8,
+            KeyAction::SwitchToTab9,
+        ];
+        for (index, action) in numbered.into_iter().enumerate() {
+            let number = index + 1;
+            assert_eq!(
+                deserialised(&format!("switch_to_tab{number}")).unwrap(),
+                action
+            );
+            assert_eq!(
+                deserialised(&format!("switch_to_tab_{number}")).unwrap(),
+                action
+            );
+            assert_eq!(serialised(action), format!("switch_to_tab_{number}"));
+        }
+    }
+
+    #[test]
+    fn an_unknown_action_name_does_not_deserialise() {
+        assert!(deserialised("launch_rockets").is_err());
+        assert!(deserialised("switch_to_tab_10").is_err());
+    }
 }
 
 /// Tests of the generated JSON Schema of [`KeyAction`], which the website's
@@ -2634,8 +2717,7 @@ mod schema_tests {
             .and_then(|alts| alts.as_array())
             .expect("every variant is documented, so the schema lists each one");
 
-        // The schema names a variant as serde writes it, which is not always
-        // `name()`: serde spells `SwitchToTab1` `switch_to_tab1`.
+        // The schema names a variant as serde writes it, which is `name()`.
         let mut described: Vec<&str> = Vec::new();
         for alternative in alternatives {
             let alternative = <&Schema>::try_from(alternative).unwrap();

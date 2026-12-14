@@ -394,6 +394,16 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   - **Fix:** `agents.md` (the command table and the verification suite) now says
     `cargo clippy --workspace --all-targets --all-features -- -D warnings`. No CI change.
   - **Resolved** in the `docs: 19.C1` commit.
+- **19.C2 — `KeyAction`'s serde names disagreed with `name()`.** Found during 19.3: serde's
+  `snake_case` wrote `switch_to_tab1` while `name()` and `FromStr` (the config-file form) use
+  `switch_to_tab_1`.
+  - **Impact:** none for users: no user-visible file serialises `KeyAction` with serde
+    (`[keybindings]` keys are strings parsed by `FromStr`). The JSON schema's values and the
+    site-data lookup used the serde form.
+  - **Fix:** `rename` to the `name()` form with an `alias` for the old one on the nine numbered
+    tab variants; tests that every action round-trips as `name()` and the old forms still load.
+    No changelog fragment (nothing user-visible).
+  - **Resolved** in the `fix(common): 19.C2` commit.
 
 ## Phase C — freminal: user docs
 
