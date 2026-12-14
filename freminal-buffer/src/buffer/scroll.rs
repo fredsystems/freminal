@@ -377,8 +377,39 @@ impl Buffer {
         self.scroll_placements_down(clamped);
     }
 
+    /// Give the row in `slot`, the top slot of a whole-row scroll, the `join`
+    /// the slot had before the scroll.
+    ///
+    /// xterm keeps its "this line wrapped" flag on the line that wraps, so a
+    /// scroll moves it with the rows and leaves the line above the scrolled
+    /// slice alone. freminal records a wrap as `ContinueLogicalLine` on the
+    /// continuation row, which makes a row's `join` a statement about the row
+    /// above it. That row is outside the slice and did not change, so the
+    /// statement about it must not change either; a row scrolled into the slot
+    /// would otherwise claim to continue a row it was never wrapped from. The
+    /// origin follows the join (`SoftWrap` for a continuation, `HardBreak`
+    /// for a line start) and is left alone when the join already agrees.
+    fn restore_top_slot_join(&mut self, slot: usize, join: RowJoin) {
+        let row = &mut self.rows[slot];
+        if row.join == join {
+            return;
+        }
+        row.join = join;
+        row.origin = match join {
+            RowJoin::ContinueLogicalLine => RowOrigin::SoftWrap,
+            RowJoin::NewLogicalLine => RowOrigin::HardBreak,
+        };
+        // `join` and `origin` feed wrapped-URL grouping, so the cached flat
+        // representation of the row is stale.
+        self.rows.cache_mut()[slot] = None;
+    }
+
     /// Scroll a contiguous vertical slice [first, last] UP by one line.
     /// Rows outside that range are untouched. New bottom line is blank.
+    ///
+    /// Rows move with their `join`, except the one landing in slot `first`:
+    /// the row above the slice did not change, so the slot keeps the join it
+    /// had. See [`Self::restore_top_slot_join`].
     pub(in crate::buffer) fn scroll_slice_up(&mut self, first: usize, last: usize) {
         if first >= last {
             return;
@@ -386,6 +417,8 @@ impl Buffer {
         if last >= self.rows.len() {
             return;
         }
+
+        let top_slot_join = self.rows[first].join;
 
         for row_idx in first..last {
             let next = self.rows[row_idx + 1].clone();
@@ -407,6 +440,8 @@ impl Buffer {
         // New blank row at `last` — no cached representation yet.
         self.rows.cache_mut()[last] = None;
 
+        self.restore_top_slot_join(first, top_slot_join);
+
         // This loop rotates already-clean row-cache
         // entries between row indices (a moved row's cache moves with it)
         // without marking the moved rows dirty or nulling their cache, and
@@ -422,6 +457,10 @@ impl Buffer {
 
     /// Scroll a contiguous vertical slice [first, last] DOWN by one line.
     /// Rows outside that range are untouched. New top line is blank.
+    ///
+    /// The blank row in slot `first` keeps the join the slot had (the row
+    /// above the slice did not change), and the row pushed down to
+    /// `first + 1` now follows a blank row, so it starts a new logical line.
     pub(in crate::buffer) fn scroll_slice_down(&mut self, first: usize, last: usize) {
         if first >= last {
             return;
@@ -429,6 +468,8 @@ impl Buffer {
         if last >= self.rows.len() {
             return;
         }
+
+        let top_slot_join = self.rows[first].join;
 
         for row_idx in (first + 1..=last).rev() {
             let prev = self.rows[row_idx - 1].clone();
@@ -448,6 +489,18 @@ impl Buffer {
         self.rows[first] = new_row;
         // New blank row at `first` — no cached representation yet.
         self.rows.cache_mut()[first] = None;
+
+        self.restore_top_slot_join(first, top_slot_join);
+
+        // The old top row now follows the blank row, not the row above the
+        // slice, so a continuation it carried no longer has anything to
+        // continue.
+        let moved = &mut self.rows[first + 1];
+        if moved.join == RowJoin::ContinueLogicalLine {
+            moved.join = RowJoin::NewLogicalLine;
+            moved.origin = RowOrigin::HardBreak;
+            self.rows.cache_mut()[first + 1] = None;
+        }
 
         // Same rationale as the equivalent comment in
         // `scroll_slice_up` — this loop rotates already-clean row-cache

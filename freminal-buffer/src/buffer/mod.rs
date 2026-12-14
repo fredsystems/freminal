@@ -94,6 +94,8 @@ mod placement_window_tests;
 mod primary_wrap_below_margin_tests;
 mod reflow_remap;
 #[cfg(test)]
+mod region_edge_join_tests;
+#[cfg(test)]
 mod region_wrap_join_tests;
 mod resize_and_alt;
 #[cfg(test)]
