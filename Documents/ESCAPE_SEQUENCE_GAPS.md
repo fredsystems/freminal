@@ -61,7 +61,6 @@ Every sequence freminal does not fully support, most important first, then in th
 | `OSC 66 ; meta ; text ST`                     | Kitty Text Sizing                                           | osc       | stub    | low         | v0.13.3 |
 | `OSC 72 ; … ST`                               | Kitty Drag and Drop                                         | osc       | missing | low         | v0.13.4 |
 | `APC Pt ST`                                   | Other APC Sub-command                                       | apc       | stub    | low         | —       |
-| `CSI ? 1005 h`                                | UTF-8 Mouse Mode                                            | dec-mode  | partial | low         | —       |
 | `CSI ? 1039 h`                                | Alt Sends Escape                                            | dec-mode  | stub    | low         | —       |
 | `CSI ? 2031 h`                                | Adaptive Theme Notification                                 | dec-mode  | partial | low         | —       |
 | `CSI ? 42 h`                                  | DECNRCM — National Replacement Character Set Mode           | dec-mode  | stub    | low         | —       |
