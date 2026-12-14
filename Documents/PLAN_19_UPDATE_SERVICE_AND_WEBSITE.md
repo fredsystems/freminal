@@ -1,7 +1,7 @@
 # PLAN 19 — freminal.com: Website and Update Feed
 
-**Status:** Planned. Activated on 2026-12-14, after Task 182 (the changelog) and Task 183 (the
-escape-sequence data) merged; awaiting maintainer sign-off of this breakdown.
+**Status:** In progress. Activated on 2026-12-14, after Task 182 (the changelog) and Task 183
+(the escape-sequence data) merged; breakdown signed off (PR #638). Phase A started 2026-12-14.
 
 **Supersedes** the earlier version of this plan (a Cloudflare Worker with a KV cache at
 `updates.freminal.dev`, plus an Astro and Tailwind site on Cloudflare Pages at
