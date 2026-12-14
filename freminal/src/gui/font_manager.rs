@@ -3447,6 +3447,52 @@ mod tests {
         assert_eq!(hebrew.regular.index, 0);
     }
 
+    /// A styled lookup (not the regular-face clone) of a family that is a
+    /// non-zero face of a collection must also load from that face.
+    ///
+    /// The test collection holds one face per family, so a bold entry for the
+    /// Thai family is registered by hand: the same collection file, the same
+    /// face index, but a bold weight. Only the bold lookup can match it.
+    #[test]
+    fn styled_lookup_in_a_collection_keeps_the_face_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pair.ttc");
+        std::fs::write(&path, build_collection(&[HEBREW, THAI])).unwrap();
+        let mut db = Database::new();
+        db.load_font_file(&path).unwrap();
+
+        let thai_info = db
+            .faces()
+            .find(|face| face.index == 1)
+            .expect("the collection's second face must be registered")
+            .clone();
+        let thai_family = thai_info.families[0].0.clone();
+        let bold_info = fontdb::FaceInfo {
+            weight: fontdb::Weight::BOLD,
+            style: fontdb::Style::Normal,
+            ..thai_info
+        };
+        db.push_face_info(bold_info);
+
+        let faces = load_user_faces_by_name(&thai_family, &db)
+            .unwrap()
+            .expect("the collection's second family must be found");
+        assert_eq!(faces.regular.index, 1);
+        assert_eq!(
+            faces.bold.index, 1,
+            "the styled lookup must load the matched face, not face 0"
+        );
+        let family = faces
+            .bold
+            .as_font_ref()
+            .unwrap()
+            .localized_strings()
+            .find_by_id(swash::StringId::Family, None)
+            .unwrap()
+            .to_string();
+        assert_eq!(family, thai_family, "the bold face must be the Thai face");
+    }
+
     /// The first two codepoints in the Thai block that the Thai face maps.
     fn thai_codepoints() -> [char; 2] {
         let font = swash::FontRef::from_index(THAI, 0).unwrap();
