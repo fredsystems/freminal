@@ -2040,8 +2040,11 @@ impl TerminalHandler {
             TerminalOutput::ColorThemeReport => {
                 self.handle_color_theme_report();
             }
-            TerminalOutput::DeviceStatusReport => {
-                self.handle_device_status_report();
+            TerminalOutput::DeviceStatusReport(form) => {
+                self.handle_device_status_report(*form);
+            }
+            TerminalOutput::DecStatusReport(query) => {
+                self.handle_dec_status_report(*query);
             }
             TerminalOutput::DesignateCharset { slot, set } => {
                 self.charset.designate(*slot, *set);
@@ -2199,7 +2202,7 @@ mod tests {
             fonts::{BlinkState, FontWeight},
             modes::kitty_keyboard::KittyKeyboardFlags,
             osc::{AnsiOscType, UrlResponse},
-            terminal_output::{CursorReportForm, TerminalOutput},
+            terminal_output::{CursorReportForm, DecStatusQuery, DeviceStatusForm, TerminalOutput},
             url::Url,
         },
         colors::TerminalColor,
@@ -3984,9 +3987,28 @@ mod tests {
     #[test]
     fn dsr_response() {
         let (mut handler, rx) = handler_with_pty();
-        handler.handle_device_status_report();
-        let resp = recv_pty_string(&rx);
-        assert!(resp.contains("0n"), "DSR should respond with '0n'");
+        handler.handle_device_status_report(DeviceStatusForm::Ansi);
+        assert_eq!(recv_pty_string(&rx), "\x1b[0n");
+    }
+
+    #[test]
+    fn dec_private_dsr_response_has_the_private_introducer() {
+        let (mut handler, rx) = handler_with_pty();
+        handler.process_outputs(&[TerminalOutput::DeviceStatusReport(
+            DeviceStatusForm::DecPrivate,
+        )]);
+        assert_eq!(recv_pty_string(&rx), "\x1b[?0n");
+    }
+
+    #[test]
+    fn dec_status_report_dispatch_answers_each_query() {
+        let (mut handler, rx) = handler_with_pty();
+        handler.process_outputs(&[
+            TerminalOutput::DecStatusReport(DecStatusQuery::LocatorStatus),
+            TerminalOutput::DecStatusReport(DecStatusQuery::MemoryChecksum { pid: 2 }),
+        ]);
+        assert_eq!(recv_pty_string(&rx), "\x1b[?53n");
+        assert_eq!(recv_pty_string(&rx), "\x1bP2!~0000\x1b\\");
     }
 
     #[test]

@@ -29,7 +29,9 @@
 use freminal_common::buffer_states::mode::Mode;
 use freminal_common::buffer_states::modes::dectcem::Dectcem;
 use freminal_common::buffer_states::modes::irm::Irm;
-use freminal_common::buffer_states::terminal_output::{TabClearMode, TerminalOutput};
+use freminal_common::buffer_states::terminal_output::{
+    DeviceStatusForm, TabClearMode, TerminalOutput,
+};
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 use freminal_common::buffer_states::xtsmgraphics::{
     GraphicsAttributeAction, GraphicsAttributeItem,
@@ -206,7 +208,7 @@ fn mode_and_report_routes() -> Vec<Route> {
             b"",
             b'n',
             b"5",
-            vec![TerminalOutput::DeviceStatusReport],
+            vec![TerminalOutput::DeviceStatusReport(DeviceStatusForm::Ansi)],
         ),
         route(
             None,

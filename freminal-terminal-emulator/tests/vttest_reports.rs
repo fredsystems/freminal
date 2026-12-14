@@ -38,14 +38,16 @@ fn dsr_status_responds_terminal_ok() {
 
 #[test]
 fn dsr_status_dec_private_variant() {
-    // CSI ? 5 n is also accepted as a status query.
+    // CSI ? 5 n is also accepted as a status query. xterm answers the private
+    // form in kind, `CSI ? 0 n` (charproc.c, CASE_DSR), and a client that sent
+    // DECDSR parses the `?` introducer to tell the answer from a plain DSR.
     let mut h = VtTestHelper::new_default();
     let _ = h.drain_pty_writes();
 
     h.feed(b"\x1b[?5n");
 
     let response = h.drain_pty_writes_concatenated();
-    assert_eq!(response, b"\x1b[0n", "DSR ? Ps=5 must also respond CSI 0 n");
+    assert_eq!(response, b"\x1b[?0n", "DSR ? Ps=5 must respond CSI ? 0 n");
 }
 
 #[test]

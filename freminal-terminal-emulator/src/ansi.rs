@@ -1333,7 +1333,7 @@ impl FreminalAnsiParser {
 mod tests {
     use super::*;
     use freminal_common::buffer_states::osc::AnsiOscType;
-    use freminal_common::buffer_states::terminal_output::CursorReportForm;
+    use freminal_common::buffer_states::terminal_output::{CursorReportForm, DecStatusQuery};
 
     // -------------------------------------------------------------------------
     // Existing tests
@@ -2528,6 +2528,30 @@ mod tests {
             ]
         );
         assert_eq!(p.s8c1t_mode, S8c1t::EightBit);
+    }
+
+    /// A DEC private status request keeps its parameters through a `push()`,
+    /// for the 7-bit and the 8-bit CSI introducer alike.
+    #[test]
+    fn dec_private_status_requests_parse_through_push() {
+        let mut p = FreminalAnsiParser::new();
+        assert_eq!(
+            p.push(b"\x1b[?63;12n"),
+            vec![TerminalOutput::DecStatusReport(
+                DecStatusQuery::MemoryChecksum { pid: 12 }
+            )]
+        );
+        assert_eq!(
+            p.push(b"\x1b[?15n"),
+            vec![TerminalOutput::DecStatusReport(DecStatusQuery::Printer)]
+        );
+        assert_eq!(
+            p.push(b"\x1b G\x9b?85n"),
+            vec![
+                TerminalOutput::EightBitControl,
+                TerminalOutput::DecStatusReport(DecStatusQuery::MultiSession)
+            ]
+        );
     }
 
     /// `ESC SP F` then `0x9B 6 n` in one `push()`: the 0x9B is no longer a CSI

@@ -1056,6 +1056,25 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
   - **Scheduling:** proposed for this task as one more cleanup commit (the `?5n` form is the
     same change as 175.C4), with the set of DECDSR queries to answer left to the
     orchestrator's ruling; reported 2026-12-13.
+  - **Ruling (2026-12-13):** fix `?5n` and answer the other DEC private status queries exactly
+    as xterm does, with truthful values for freminal; never answer a query xterm does not.
+  - **Done (2026-12-13), except `?25`:** `DeviceStatusReport` carries a `DeviceStatusForm`
+    (`?5n` → `CSI ? 0 n`), and a new `DecStatusReport(DecStatusQuery)` answers, through the
+    reply helpers, `?15` → `CSI ? 13 n` (no printer), `?26` → `CSI ? 27 ; 1 ; 0 ; 0 n`, `?55` →
+    `CSI ? 53 n` and `?56` → `CSI ? 57 ; 0 n` (xterm's answers without a DEC locator; freminal
+    has none), `?62` → `CSI 0000 * {` (no macro space), `?63 ; Pid` → `DCS Pid ! ~ 0000 ST`
+    (an omitted Pid echoes 0, ECMA-48's default; a Pid too large for `usize` rejects the
+    sequence like any oversized parameter), `?75` → `CSI ? 70 n`, `?85` → `CSI ? 83 n`. `?53`,
+    plain forms of these Ps and unknown private Ps get no reply, as in xterm. A private DSR now
+    ignores extra parameters, as xterm does (`?6;1n` used to fail to parse). No terminfo
+    capability or XTGETTCAP arm describes these. 17 end-to-end tests in
+    `tests/dec_private_dsr.rs` (13 failed before) plus parser and handler tests;
+    `vttest_reports::dsr_status_dec_private_variant` now expects `ESC[?0n` (a test assertion,
+    not a golden). `cargo xtask test` 13928/13928; clippy, fmt, machete, fuzz-replay and
+    `lint-markdown` clean. Replies are not a benchmarked path.
+  - **Open, needs a ruling:** `?25` (UDK status). xterm answers `CSI ? 20 n` ("unlocked")
+    because it implements DECUDK; freminal does not implement DECUDK and does not claim it in
+    DA1. DEC defines only 20 (unlocked) and 21 (locked). Left unanswered until ruled.
 - **175.C6 — xterm's VT52 entry clears more than the five modes freminal now saves.**
   - **Surface:** found by the 175.4 review (R3). `srm_DECANM` sets all of `xw->flags` to 0,
     which besides the five 175.C2 modes clears IRM (`INSERT`), LNM (`LINEFEED`), DECSCNM

@@ -65,6 +65,46 @@ pub enum CursorReportForm {
     Decxcpr,
 }
 
+/// Which operating-status request a `CSI Ps n` with `Ps = 5` was.
+///
+/// Both forms ask whether the terminal is working, but an application that sent
+/// the private form (DECDSR) parses the `?` introducer on the answer, so the
+/// reply is framed for the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceStatusForm {
+    /// DSR (`CSI 5 n`): reply `CSI 0 n`.
+    Ansi,
+    /// DECDSR (`CSI ? 5 n`): reply `CSI ? 0 n`.
+    DecPrivate,
+}
+
+/// A DEC private status request (`CSI ? Ps n`, DECDSR) that is answered with a
+/// fixed report of what this terminal does not have.
+///
+/// The operating-status (`Ps = 5`), cursor-position (`Ps = 6`) and colour-theme
+/// (`Ps = 996`) requests have their own outputs; these are the remaining ones
+/// xterm answers (`charproc.c`, `CASE_DSR`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecStatusQuery {
+    /// `Ps = 15`: printer status.
+    Printer,
+    /// `Ps = 26`: keyboard status.
+    Keyboard,
+    /// `Ps = 55`: locator status.
+    LocatorStatus,
+    /// `Ps = 56`: locator type.
+    LocatorType,
+    /// `Ps = 62`: macro space (DECMSR).
+    MacroSpace,
+    /// `Ps = 63`: memory checksum (DECCKSR), carrying the request id the reply
+    /// echoes (`0` when the request omitted it).
+    MemoryChecksum { pid: usize },
+    /// `Ps = 75`: data integrity.
+    DataIntegrity,
+    /// `Ps = 85`: multiple-session status.
+    MultiSession,
+}
+
 /// High-level actions produced by the ANSI/OSC parser.
 ///
 /// This enum represents normalized terminal effects (cursor movement,
@@ -123,7 +163,11 @@ pub enum TerminalOutput {
     /// DSR ?996 — Color theme query.
     /// Respond with `CSI ? 997 ; Ps n` where Ps = 1 (light) or 2 (dark).
     ColorThemeReport,
-    DeviceStatusReport,
+    /// DSR `Ps = 5`: report the operating status, framed for the request form.
+    DeviceStatusReport(DeviceStatusForm),
+    /// A DEC private status request other than the operating status, the cursor
+    /// position and the colour theme.
+    DecStatusReport(DecStatusQuery),
     Invalid,
     Skipped,
     /// `ESC ( F`, `ESC ) F`, `ESC * F`, `ESC + F`: designate `set` into `slot`.
@@ -303,7 +347,8 @@ impl std::fmt::Display for TerminalOutput {
             Self::Invalid => write!(f, "Invalid"),
             Self::CursorReport(_) => write!(f, "CursorReport"),
             Self::ColorThemeReport => write!(f, "ColorThemeReport"),
-            Self::DeviceStatusReport => write!(f, "DeviceStatusReport"),
+            Self::DeviceStatusReport(_) => write!(f, "DeviceStatusReport"),
+            Self::DecStatusReport(_) => write!(f, "DecStatusReport"),
             Self::Skipped => write!(f, "Skipped"),
             Self::ApplicationKeypadMode => write!(f, "ApplicationKeypadMode"),
             Self::NormalKeypadMode => write!(f, "NormalKeypadMode"),
@@ -547,8 +592,16 @@ mod tests {
             "ColorThemeReport"
         );
         assert_eq!(
-            TerminalOutput::DeviceStatusReport.to_string(),
+            TerminalOutput::DeviceStatusReport(DeviceStatusForm::Ansi).to_string(),
             "DeviceStatusReport"
+        );
+        assert_eq!(
+            TerminalOutput::DeviceStatusReport(DeviceStatusForm::DecPrivate).to_string(),
+            "DeviceStatusReport"
+        );
+        assert_eq!(
+            TerminalOutput::DecStatusReport(DecStatusQuery::MemoryChecksum { pid: 3 }).to_string(),
+            "DecStatusReport"
         );
     }
 

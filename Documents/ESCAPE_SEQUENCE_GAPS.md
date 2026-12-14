@@ -15,6 +15,9 @@ cursor position report are relative to the left/right margins, as xterm does. No
 Also 2026-12-13 — Task 175.C4 (DECXCPR reply form). `CSI ? 6 n` now replies `CSI ? row ; col ; 1 R`, as xterm does. No gap changed: there was
 no gap row for it.
 
+Also 2026-12-13 — Task 175.C5 (the other private DSR replies). `CSI ? 5 n` now replies `CSI ? 0 n` and the DECDSR queries xterm answers (printer,
+keyboard, locator, DECMSR, DECCKSR, data integrity, multiple sessions) are answered. No gap changed: there was no gap row for them.
+
 Also 2026-12-12 — Task 168.9 (extended reverse-wraparound `?1045`). Behaviour change only:
 the mode wraps within the screen and scroll region as xterm does and no longer enters scrollback.
 No gap changed.

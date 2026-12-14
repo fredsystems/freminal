@@ -10,6 +10,7 @@
 
 use freminal_common::buffer_states::modes::decanm::Decanm;
 use freminal_common::buffer_states::sixel::{MAX_PALETTE, MAX_SIXEL_DIMENSION, MAX_SIXEL_PIXELS};
+use freminal_common::buffer_states::terminal_output::{DecStatusQuery, DeviceStatusForm};
 use freminal_common::buffer_states::xtsmgraphics::{
     GraphicsAttributeAction, GraphicsAttributeItem,
 };
@@ -156,9 +157,51 @@ impl TerminalHandler {
     }
 
     /// Handle DSR — Device Status Report (Ps=5).
-    /// Responds with `CSI 0 n` (device OK).
-    pub fn handle_device_status_report(&mut self) {
-        self.write_csi_response("0n");
+    ///
+    /// Responds with `CSI 0 n` (device OK) to the ANSI request and with
+    /// `CSI ? 0 n` to the DEC private one, as xterm does (`charproc.c`,
+    /// `CASE_DSR`; DEC STD 070 DECDSR).
+    pub fn handle_device_status_report(&mut self, form: DeviceStatusForm) {
+        match form {
+            DeviceStatusForm::Ansi => self.write_csi_response("0n"),
+            DeviceStatusForm::DecPrivate => self.write_csi_response("?0n"),
+        }
+    }
+
+    /// Handle a DEC private status request (`CSI ? Ps n`, DECDSR).
+    ///
+    /// The values are xterm's (`charproc.c`, `CASE_DSR`) at VT420 level and
+    /// above, which freminal's DA1 claims, with the truthful answer for a
+    /// terminal that has no printer, no DEC locator, no macro storage and no
+    /// second session (VT510 Programmer Reference, DECDSR):
+    ///
+    /// - printer: `CSI ? 13 n` (no printer);
+    /// - keyboard: `CSI ? 27 ; 1 ; 0 ; 0 n` (North American, ready, LK201);
+    /// - locator status: `CSI ? 53 n` (no locator);
+    /// - locator type: `CSI ? 57 ; 0 n` (unknown);
+    /// - macro space (DECMSR): `CSI 0000 * {`, with no `?` introducer;
+    /// - memory checksum (DECCKSR): `DCS Pid ! ~ 0000 ST`, echoing the request
+    ///   id; the checksum is zero because no macros are stored;
+    /// - data integrity: `CSI ? 70 n` (no errors);
+    /// - multiple sessions: `CSI ? 83 n` (not configured).
+    pub fn handle_dec_status_report(&mut self, query: DecStatusQuery) {
+        // No macro storage, so the macro space and the checksum are zero.
+        const MACRO_SPACE: u16 = 0;
+
+        match query {
+            DecStatusQuery::Printer => self.write_csi_response("?13n"),
+            DecStatusQuery::Keyboard => self.write_csi_response("?27;1;0;0n"),
+            DecStatusQuery::LocatorStatus => self.write_csi_response("?53n"),
+            DecStatusQuery::LocatorType => self.write_csi_response("?57;0n"),
+            DecStatusQuery::MacroSpace => {
+                self.write_csi_response(&format!("{MACRO_SPACE:04X}*{{"));
+            }
+            DecStatusQuery::MemoryChecksum { pid } => {
+                self.write_dcs_response(&format!("{pid}!~{MACRO_SPACE:04X}"));
+            }
+            DecStatusQuery::DataIntegrity => self.write_csi_response("?70n"),
+            DecStatusQuery::MultiSession => self.write_csi_response("?83n"),
+        }
     }
 
     /// Handle DSR ?996 — Color Theme Report.
@@ -186,6 +229,8 @@ impl TerminalHandler {
 mod tests {
     use super::MAX_SIXEL_GEOMETRY;
     use crate::terminal_handler::TerminalHandler;
+    use freminal_common::buffer_states::modes::s8c1t::S8c1t;
+    use freminal_common::buffer_states::terminal_output::{DecStatusQuery, DeviceStatusForm};
     use freminal_common::buffer_states::xtsmgraphics::{
         GraphicsAttributeAction, GraphicsAttributeItem,
     };
@@ -274,5 +319,74 @@ mod tests {
             format!("\x1bP>|XTerm(Freminal {version})\x1b\\"),
             "XTVERSION response must keep the tmux-compatible XTerm( prefix"
         );
+    }
+
+    fn dec_status_reply(handler: &mut TerminalHandler, query: DecStatusQuery) -> String {
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+        handler.handle_dec_status_report(query);
+        recv_pty_response(&rx)
+    }
+
+    #[test]
+    fn device_status_report_frames_each_form() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+
+        handler.handle_device_status_report(DeviceStatusForm::Ansi);
+        assert_eq!(recv_pty_response(&rx), "\x1b[0n");
+        handler.handle_device_status_report(DeviceStatusForm::DecPrivate);
+        assert_eq!(recv_pty_response(&rx), "\x1b[?0n");
+    }
+
+    #[test]
+    fn dec_status_reports_use_xterms_values() {
+        let cases = [
+            (DecStatusQuery::Printer, "\x1b[?13n"),
+            (DecStatusQuery::Keyboard, "\x1b[?27;1;0;0n"),
+            (DecStatusQuery::LocatorStatus, "\x1b[?53n"),
+            (DecStatusQuery::LocatorType, "\x1b[?57;0n"),
+            (DecStatusQuery::MacroSpace, "\x1b[0000*{"),
+            (
+                DecStatusQuery::MemoryChecksum { pid: 0 },
+                "\x1bP0!~0000\x1b\\",
+            ),
+            (
+                DecStatusQuery::MemoryChecksum { pid: 65535 },
+                "\x1bP65535!~0000\x1b\\",
+            ),
+            (DecStatusQuery::DataIntegrity, "\x1b[?70n"),
+            (DecStatusQuery::MultiSession, "\x1b[?83n"),
+        ];
+        for (query, expected) in cases {
+            let mut handler = TerminalHandler::new(80, 24);
+            assert_eq!(dec_status_reply(&mut handler, query), expected, "{query:?}");
+        }
+    }
+
+    #[test]
+    fn dec_status_reports_use_8bit_framing_under_s8c1t() {
+        let cases = [
+            (DecStatusQuery::Keyboard, "\u{9b}?27;1;0;0n"),
+            (DecStatusQuery::MacroSpace, "\u{9b}0000*{"),
+            (
+                DecStatusQuery::MemoryChecksum { pid: 4 },
+                "\u{90}4!~0000\u{9c}",
+            ),
+        ];
+        for (query, expected) in cases {
+            let mut handler = TerminalHandler::new(80, 24);
+            handler.set_s8c1t_mode(S8c1t::EightBit);
+            let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+            handler.set_write_tx(tx);
+            handler.handle_dec_status_report(query);
+            let Ok(PtyWrite::Write(bytes)) = rx.try_recv() else {
+                panic!("expected a reply to {query:?}");
+            };
+            // C1 bytes are not valid UTF-8 on their own; compare as Latin-1.
+            let got: String = bytes.iter().map(|b| char::from(*b)).collect();
+            assert_eq!(got, expected, "{query:?}");
+        }
     }
 }

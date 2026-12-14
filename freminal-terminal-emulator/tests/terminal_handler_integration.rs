@@ -8,7 +8,7 @@ use freminal_common::buffer_states::modes::application_escape_key::ApplicationEs
 use freminal_common::buffer_states::modes::in_band_resize_mode::InBandResizeMode;
 use freminal_common::buffer_states::modes::xtextscrn::XtExtscrn;
 use freminal_common::buffer_states::terminal_output::{
-    CursorReportForm, TabClearMode, TerminalOutput,
+    CursorReportForm, DeviceStatusForm, TabClearMode, TerminalOutput,
 };
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::ansi_components::csi_commands::ed::EraseDisplayMode;
@@ -2615,7 +2615,7 @@ fn test_dsr_ps5_device_status_report() {
     let mut handler = TerminalHandler::new(80, 24);
     handler.set_write_tx(tx);
 
-    handler.process_outputs(&[TerminalOutput::DeviceStatusReport]);
+    handler.process_outputs(&[TerminalOutput::DeviceStatusReport(DeviceStatusForm::Ansi)]);
 
     let msg = rx
         .try_recv()

@@ -1,7 +1,9 @@
 // Copyright (C) 2024-2026 Fred Clausen
 // MIT license, see LICENSE file.
 
-use freminal_common::buffer_states::terminal_output::{CursorReportForm, TerminalOutput};
+use freminal_common::buffer_states::terminal_output::{
+    CursorReportForm, DecStatusQuery, DeviceStatusForm, TerminalOutput,
+};
 use freminal_terminal_emulator::ansi::FreminalAnsiParser;
 
 fn push_seq(seq: &str) -> Vec<TerminalOutput> {
@@ -15,10 +17,11 @@ fn push_seq(seq: &str) -> Vec<TerminalOutput> {
 fn dsr_ps5_produces_device_status_report() {
     let outputs = push_seq("\x1b[5n");
     assert!(
-        outputs
-            .iter()
-            .any(|o| matches!(o, TerminalOutput::DeviceStatusReport)),
-        "ESC[5n must produce DeviceStatusReport, got: {outputs:?}"
+        outputs.iter().any(|o| matches!(
+            o,
+            TerminalOutput::DeviceStatusReport(DeviceStatusForm::Ansi)
+        )),
+        "ESC[5n must produce DeviceStatusReport(Ansi), got: {outputs:?}"
     );
 }
 
@@ -39,10 +42,11 @@ fn dsr_ps6_produces_cursor_report() {
 fn dec_private_dsr_ps5_produces_device_status_report() {
     let outputs = push_seq("\x1b[?5n");
     assert!(
-        outputs
-            .iter()
-            .any(|o| matches!(o, TerminalOutput::DeviceStatusReport)),
-        "ESC[?5n must produce DeviceStatusReport, got: {outputs:?}"
+        outputs.iter().any(|o| matches!(
+            o,
+            TerminalOutput::DeviceStatusReport(DeviceStatusForm::DecPrivate)
+        )),
+        "ESC[?5n must produce DeviceStatusReport(DecPrivate), got: {outputs:?}"
     );
 }
 
@@ -57,6 +61,43 @@ fn dec_private_dsr_ps6_produces_cursor_report() {
     );
 }
 
+#[test]
+fn dec_private_dsr_status_queries_produce_dec_status_reports() {
+    let cases = [
+        ("\x1b[?15n", DecStatusQuery::Printer),
+        ("\x1b[?26n", DecStatusQuery::Keyboard),
+        ("\x1b[?55n", DecStatusQuery::LocatorStatus),
+        ("\x1b[?56n", DecStatusQuery::LocatorType),
+        ("\x1b[?62n", DecStatusQuery::MacroSpace),
+        ("\x1b[?63;9n", DecStatusQuery::MemoryChecksum { pid: 9 }),
+        ("\x1b[?63n", DecStatusQuery::MemoryChecksum { pid: 0 }),
+        ("\x1b[?75n", DecStatusQuery::DataIntegrity),
+        ("\x1b[?85n", DecStatusQuery::MultiSession),
+    ];
+    for (seq, query) in cases {
+        assert_eq!(
+            push_seq(seq),
+            vec![TerminalOutput::DecStatusReport(query)],
+            "{seq:?}"
+        );
+    }
+}
+
+#[test]
+fn dsr_dec_private_only_queries_without_the_question_mark_are_invalid() {
+    for seq in ["\x1b[15n", "\x1b[26n", "\x1b[62n", "\x1b[63n", "\x1b[85n"] {
+        assert_eq!(push_seq(seq), vec![TerminalOutput::Invalid], "{seq:?}");
+    }
+}
+
+#[test]
+fn dec_private_dsr_unanswered_queries_are_invalid() {
+    // 25 (UDK status) is awaiting a ruling and 53 has no case in xterm.
+    for seq in ["\x1b[?25n", "\x1b[?53n", "\x1b[?54n"] {
+        assert_eq!(push_seq(seq), vec![TerminalOutput::Invalid], "{seq:?}");
+    }
+}
+
 // ── Default parameter (no Ps digit) ─────────────────────────────────
 
 #[test]
@@ -64,10 +105,11 @@ fn dsr_default_produces_device_status_report() {
     // ESC[n with no parameter defaults to Ps=5 (device status)
     let outputs = push_seq("\x1b[n");
     assert!(
-        outputs
-            .iter()
-            .any(|o| matches!(o, TerminalOutput::DeviceStatusReport)),
-        "ESC[n (default) must produce DeviceStatusReport, got: {outputs:?}"
+        outputs.iter().any(|o| matches!(
+            o,
+            TerminalOutput::DeviceStatusReport(DeviceStatusForm::Ansi)
+        )),
+        "ESC[n (default) must produce DeviceStatusReport(Ansi), got: {outputs:?}"
     );
 }
 
