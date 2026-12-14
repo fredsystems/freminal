@@ -32,7 +32,8 @@ forms, including under DECOM. The `CSI ? Ps n` row is updated.
 Also 2026-12-13 — Task 175.C5 (the other private DSR replies). `CSI ? 5 n` now replies `CSI ? 0 n` (plain `CSI 5 n` keeps `CSI 0 n`), and the
 DECDSR queries xterm answers (`charproc.c`, `CASE_DSR`) at VT420 level and above get truthful fixed answers: printer (15), keyboard (26),
 locator status and type (55, 56), macro space (62, DECMSR), memory checksum (63, DECCKSR, a DCS reply), data integrity (75) and multiple
-sessions (85). UDK status (25) is answered `CSI ? 21 n` (locked): freminal does not implement DECUDK, whereas xterm answers `CSI ? 20 n` (unlocked) because it does, a deliberate difference. `?53` stays unanswered, as does every other value. The `CSI ? Ps n` row is updated.
+sessions (85). UDK status (25) is answered `CSI ? 21 n` (locked): freminal does not implement DECUDK, whereas xterm answers `CSI ? 20 n`
+(unlocked) because it does, a deliberate difference. `?53` stays unanswered, as does every other value. The `CSI ? Ps n` row is updated.
 
 Also 2026-12-13 — Task 175.C5 review. A private DSR now reads only its first two parameters, each capped at 65535 as xterm's parser caps
 them (`MAX_I_PARAM`), and ignores the rest; a huge later parameter no longer refuses the query. `CSI ? n` with no Ps is not answered

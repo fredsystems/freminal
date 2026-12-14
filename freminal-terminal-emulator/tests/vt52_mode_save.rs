@@ -9,12 +9,12 @@
 //!
 //! xterm does this in `srm_DECANM` (`charproc.c`): resetting DECANM from ANSI
 //! mode copies `xw->flags` aside and clears it, and `CASE_VT52_FINISH` puts it
-//! back. Of the flags, freminal models autowrap, reverse wrap (`?45`),
-//! extended reverse wrap (`?1045`), left/right margin mode (`?69`), origin
-//! mode (`?6`), insert mode (IRM), line feed mode (LNM), reverse video
-//! (DECSCNM) and the current SGR rendition. Reverse video is the exception:
-//! xterm clears its bit on entry but does not redraw, so the screen stays
-//! reversed, and freminal leaves it as it is. Neither the clear nor the
+//! back. Of the flags, freminal saves and clears autowrap, reverse wrap
+//! (`?45`), extended reverse wrap (`?1045`), left/right margin mode (`?69`),
+//! origin mode (`?6`), insert mode (IRM), line feed mode (LNM) and the
+//! current SGR rendition. Reverse video (DECSCNM) is left as it is: xterm
+//! clears its bit on entry but does not redraw, so the screen stays
+//! reversed. Neither the clear nor the
 //! restore moves the cursor, and the stored left/right margin values survive
 //! the round trip.
 

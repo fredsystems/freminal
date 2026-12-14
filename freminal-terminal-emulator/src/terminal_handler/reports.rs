@@ -170,10 +170,11 @@ impl TerminalHandler {
 
     /// Handle a DEC private status request (`CSI ? Ps n`, DECDSR).
     ///
-    /// The values are xterm's (`charproc.c`, `CASE_DSR`, except where noted) at VT420 level and
-    /// above, which freminal's DA1 claims, with the truthful answer for a
-    /// terminal that has no printer, no DEC locator, no macro storage and no
-    /// second session (VT510 Programmer Reference, DECDSR):
+    /// The values are xterm's (`charproc.c`, `CASE_DSR`, except where
+    /// noted) at VT420 level and above, which freminal's DA1 claims, with the
+    /// truthful answer for a terminal that has no printer, no DEC locator, no
+    /// macro storage and no second session (VT510 Programmer Reference,
+    /// DECDSR):
     ///
     /// - printer: `CSI ? 13 n` (no printer);
     /// - user-defined keys: `CSI ? 21 n` (locked). freminal does not implement

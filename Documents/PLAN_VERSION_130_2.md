@@ -1122,6 +1122,10 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
     `CSI 6 n` are unchanged. The DECCKSR Pid is `u16`. Tests in `dsr.rs`,
     `tests/csi_commands_dsr.rs`, `tests/dec_private_dsr.rs`; the `vttest_reports` test that
     pinned `CSI n` → `CSI 0 n` now expects no reply (a test assertion; goldens unchanged).
+- **Final review of the ruled changes (2026-12-13, `ba521866..6f58748c`):** no blocking or
+  should-fix findings. Three wording nits fixed in a docs commit: the `vt52_mode_save.rs`
+  module doc no longer lists DECSCNM among the saved flags, a long doc line in `reports.rs`
+  re-wrapped, and the UDK sentences in the coverage and gaps changelogs re-wrapped.
 - **175.C6 — xterm's VT52 entry clears more than the five modes freminal now saves.**
   - **Surface:** found by the 175.4 review (R3). `srm_DECANM` sets all of `xw->flags` to 0,
     which besides the five 175.C2 modes clears IRM (`INSERT`), LNM (`LINEFEED`), DECSCNM
