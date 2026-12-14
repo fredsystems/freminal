@@ -1,0 +1,3 @@
+kind = "security"
+area = "clipboard"
+summary = "An OSC 52 clipboard write that expands past the 1 MiB cap when converted to text is now dropped, like any other oversized write."
