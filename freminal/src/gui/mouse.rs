@@ -436,45 +436,70 @@ fn csi_sgr_report(s8c1t: S8c1t, cb: usize, x: usize, y: usize, final_char: char)
     csi_report(s8c1t, format!("<{cb};{x};{y}{final_char}").as_bytes())
 }
 
-/// The largest 0-based cell position `?1005` can carry. An encoded
-/// coordinate is the position plus 1 (one-based) plus 32 (printability
-/// padding), and xterm writes it as at most a two-byte UTF-8 sequence, so it
-/// must stay below 0x800 (xterm `button.c`, `EXT_MOUSE_LIMIT`).
-const UTF8_MOUSE_POSITION_LIMIT: usize = 0x7FF - 32;
-
-/// Append `value` as one UTF-8 encoded code point.
-fn push_utf8_mouse_value(out: &mut Vec<u8>, value: usize) {
-    if let Some(ch) = value.value_as::<u32>().ok().and_then(char::from_u32) {
-        let mut buf = [0_u8; 4];
-        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-    } else {
-        error!("Mouse report value {value} is not a code point; writing 0");
-        out.push(0);
-    }
-}
-
-/// Append a 0-based cell position as a `?1005` coordinate.
+/// How a `CSI M` mouse report (the default encoding and `?1005`) writes
+/// each of `Cb`, `Cx` and `Cy`.
 ///
-/// Like xterm, a position past the limit is clamped to it, and the limit
-/// itself is written as a single 0x00 byte, the past-end marker xterm keeps
-/// from the original 8-bit encoding (xterm `button.c`, `EmitMousePosition`).
-fn push_utf8_mouse_position(out: &mut Vec<u8>, position: usize) {
-    if position >= UTF8_MOUSE_POSITION_LIMIT {
-        out.push(0);
-    } else {
-        push_utf8_mouse_value(out, position + 1 + 32);
+/// Both follow one rule (xterm `button.c`, `EmitMousePosition`): a 0-based
+/// position is clamped to the coding's limit, the limit itself is written as
+/// the single past-end byte 0x00, and any other position is written as
+/// position + 1 (one-based) + 32 (printability padding). Only the limit and
+/// the way a value becomes bytes differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CsiMCoding {
+    /// Default encoding: one byte per value, so the limit is 255 - 32
+    /// (xterm `MOUSE_LIMIT`).
+    Byte,
+    /// `?1005`: one UTF-8 encoded code point per value, at most two bytes,
+    /// so the limit is 0x7FF - 32 (xterm `EXT_MOUSE_LIMIT`).
+    Utf8,
+}
+
+impl CsiMCoding {
+    /// The 0-based position written as the past-end byte; every position
+    /// below it is representable.
+    const fn position_limit(self) -> usize {
+        match self {
+            Self::Byte => 0xFF - 32,
+            Self::Utf8 => 0x7FF - 32,
+        }
+    }
+
+    /// Append `value` (already padded) in this coding.
+    fn push_value(self, out: &mut Vec<u8>, value: usize) {
+        match self {
+            // xterm writes the low eight bits (`CharOf`).
+            Self::Byte => out.push((value % 0x100).value_as::<u8>().unwrap_or(0)),
+            Self::Utf8 => {
+                if let Some(ch) = value.value_as::<u32>().ok().and_then(char::from_u32) {
+                    let mut buf = [0_u8; 4];
+                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                } else {
+                    error!("Mouse report value {value} is not a code point; writing 0");
+                    out.push(0);
+                }
+            }
+        }
+    }
+
+    /// Append a 0-based cell position, clamped to the limit, with the limit
+    /// written as the past-end byte 0x00.
+    fn push_position(self, out: &mut Vec<u8>, position: usize) {
+        if position >= self.position_limit() {
+            out.push(0);
+        } else {
+            self.push_value(out, position + 1 + 32);
+        }
     }
 }
 
-/// A `?1005` mouse report: `CSI M Cb Cx Cy` with each of `Cb`, `Cx` and
-/// `Cy` written as a UTF-8 encoded code point (xterm ctlseqs, "Extended
-/// coordinates"). `cb` already carries the 32 padding; `column` and `row`
-/// are 0-based cell positions.
-fn csi_utf8_report(s8c1t: S8c1t, cb: usize, column: usize, row: usize) -> Vec<u8> {
+/// A `CSI M Cb Cx Cy` mouse report (xterm ctlseqs, "Normal tracking mode"
+/// and "Extended coordinates"). `cb` already carries the 32 padding;
+/// `column` and `row` are 0-based cell positions.
+fn csi_m_report(s8c1t: S8c1t, coding: CsiMCoding, cb: usize, column: usize, row: usize) -> Vec<u8> {
     let mut body = vec![b'M'];
-    push_utf8_mouse_value(&mut body, cb);
-    push_utf8_mouse_position(&mut body, column);
-    push_utf8_mouse_position(&mut body, row);
+    coding.push_value(&mut body, cb);
+    coding.push_position(&mut body, column);
+    coding.push_position(&mut body, row);
     csi_report(s8c1t, &body)
 }
 
@@ -525,31 +550,6 @@ const fn encode_modifiers_for_x11(modifiers: Modifiers) -> usize {
     cb
 }
 
-fn encode_cb_and_x_and_y_as_u8_from_usize(cb: usize, x: usize, y: usize) -> (u8, u8, u8) {
-    if x > 0x100 {
-        error!("X: {x} is out of range");
-    }
-    if y > 0x100 {
-        error!("Y: {y} is out of range");
-    }
-
-    let cb = cb.approx_as::<u8>().unwrap_or_else(|_| {
-        error!("Failed to convert {} to char. Using default of 255", cb);
-        255
-    });
-
-    let x = x.approx_as::<u8>().unwrap_or_else(|_| {
-        error!("Failed to convert {} to char. Using default of 255", x);
-        255
-    });
-    let y = y.approx_as::<u8>().unwrap_or_else(|_| {
-        error!("Failed to convert {} to char. Using default of 255", y);
-        255
-    });
-
-    (cb, x, y)
-}
-
 #[must_use]
 fn encode_x11_mouse_wheel(
     delta: Vec2,
@@ -581,23 +581,20 @@ fn encode_x11_mouse_wheel(
     // Both X11 and SGR protocols use 1-based coordinates.
     // X11 additionally adds 32 as a "padding" offset to make the byte printable.
     match encoding {
-        MouseEncoding::X11 => {
-            let padding: usize = 32;
-            let cb = padding + button_code + modifiers_code;
-            let x = pos.x_as_character_column + 1 + padding;
-            let y = pos.y_as_character_row + 1 + padding;
-            let (cb, x, y) = encode_cb_and_x_and_y_as_u8_from_usize(cb, x, y);
-            Some(csi_report(s8c1t, &[b'M', cb, x, y]))
-        }
-        MouseEncoding::Utf8 => {
-            let cb = 32 + button_code + modifiers_code;
-            Some(csi_utf8_report(
-                s8c1t,
-                cb,
-                pos.x_as_character_column,
-                pos.y_as_character_row,
-            ))
-        }
+        MouseEncoding::X11 => Some(csi_m_report(
+            s8c1t,
+            CsiMCoding::Byte,
+            32 + button_code + modifiers_code,
+            pos.x_as_character_column,
+            pos.y_as_character_row,
+        )),
+        MouseEncoding::Utf8 => Some(csi_m_report(
+            s8c1t,
+            CsiMCoding::Utf8,
+            32 + button_code + modifiers_code,
+            pos.x_as_character_column,
+            pos.y_as_character_row,
+        )),
         MouseEncoding::SgrPixels => {
             // Same SGR framing as `?1006`, but `x`/`y` are
             // one-based PHYSICAL PIXEL coordinates relative to the
@@ -646,16 +643,20 @@ fn encode_x11_mouse_button(
     // Both X11 and SGR protocols use 1-based coordinates.
     // X11 additionally adds 32 as a "padding" offset to make the byte printable.
     match encoding {
-        MouseEncoding::X11 => {
-            // X11 binary encoding: add the printability padding (32) and encode as bytes.
-            let x = pos.x_as_character_column + 1 + padding;
-            let y = pos.y_as_character_row + 1 + padding;
-            let (cb, x, y) = encode_cb_and_x_and_y_as_u8_from_usize(cb, x, y);
-            csi_report(s8c1t, &[b'M', cb, x, y])
-        }
-        MouseEncoding::Utf8 => {
-            csi_utf8_report(s8c1t, cb, pos.x_as_character_column, pos.y_as_character_row)
-        }
+        MouseEncoding::X11 => csi_m_report(
+            s8c1t,
+            CsiMCoding::Byte,
+            cb,
+            pos.x_as_character_column,
+            pos.y_as_character_row,
+        ),
+        MouseEncoding::Utf8 => csi_m_report(
+            s8c1t,
+            CsiMCoding::Utf8,
+            cb,
+            pos.x_as_character_column,
+            pos.y_as_character_row,
+        ),
         MouseEncoding::SgrPixels => {
             // Same SGR framing as `?1006`, but `x`/`y` are
             // one-based PHYSICAL PIXEL coordinates relative to the
@@ -1791,6 +1792,89 @@ mod tests {
         .expect("?1002 tracking reports a drag");
         // cb = 32 + 32 (motion) + 0 = '@'.
         assert_eq!(report, b"\x1b[M@\xc3\xa9\xc5\x8d");
+    }
+
+    // ── Default (X11) encoding limit ────────────────────────
+    //
+    // xterm `button.c`, `EmitMousePosition`, default branch: a position is
+    // clamped to 223 (`MOUSE_LIMIT`, 255 - 32) and the limit itself is
+    // written as the single past-end byte 0x00; below it the byte is
+    // position + 1 + 32, so 222 is the last representable position (0xFF).
+
+    fn x11_press(column: usize, row: usize, s8c1t: S8c1t) -> Vec<u8> {
+        handle_pointer_button(
+            PointerButton::Primary,
+            &press_at(column, row),
+            &MouseTrack::XtMseX11,
+            &MouseEncoding::X11,
+            s8c1t,
+        )
+        .expect("?1000 tracking reports a button press")
+    }
+
+    #[test]
+    fn x11_press_at_last_representable_position() {
+        assert_eq!(x11_press(222, 222, S8c1t::SevenBit), b"\x1b[M \xff\xff");
+    }
+
+    #[test]
+    fn x11_press_at_or_beyond_the_limit_writes_the_past_end_marker() {
+        assert_eq!(x11_press(223, 0, S8c1t::SevenBit), b"\x1b[M \x00!");
+        assert_eq!(x11_press(224, 0, S8c1t::SevenBit), b"\x1b[M \x00!");
+        assert_eq!(x11_press(225, 0, S8c1t::SevenBit), b"\x1b[M \x00!");
+        assert_eq!(x11_press(0, 223, S8c1t::SevenBit), b"\x1b[M !\x00");
+        assert_eq!(x11_press(0, 5000, S8c1t::SevenBit), b"\x1b[M !\x00");
+    }
+
+    #[test]
+    fn x11_press_beyond_the_limit_uses_the_eight_bit_introducer_under_s8c1t() {
+        assert_eq!(x11_press(300, 222, S8c1t::EightBit), b"\x9bM \x00\xff");
+    }
+
+    #[test]
+    fn x11_release_beyond_the_limit_writes_the_past_end_marker() {
+        let released = PreviousMouseState::new(
+            PointerButton::Primary,
+            false,
+            FreminalMousePosition::new(224, 222),
+            Modifiers::default(),
+        );
+        let report = handle_pointer_button(
+            PointerButton::Primary,
+            &released,
+            &MouseTrack::XtMseX11,
+            &MouseEncoding::X11,
+            S8c1t::SevenBit,
+        )
+        .expect("?1000 tracking reports a release");
+        assert_eq!(report, b"\x1b[M#\x00\xff");
+    }
+
+    #[test]
+    fn x11_wheel_beyond_the_limit_writes_the_past_end_marker() {
+        let report = handle_pointer_scroll(
+            Vec2::new(0.0, 1.0),
+            &press_at(225, 222),
+            &MouseTrack::XtMseX11,
+            &MouseEncoding::X11,
+            S8c1t::SevenBit,
+        )
+        .expect("?1000 tracking reports a wheel event");
+        assert_eq!(report, b"\x1b[M`\x00\xff");
+    }
+
+    #[test]
+    fn x11_drag_beyond_the_limit_writes_the_past_end_marker() {
+        let previous = press_at(0, 300);
+        let report = handle_pointer_moved(
+            &press_at(222, 300),
+            Some(&previous),
+            &MouseTrack::XtMseBtn,
+            &MouseEncoding::X11,
+            S8c1t::SevenBit,
+        )
+        .expect("?1002 tracking reports a drag");
+        assert_eq!(report, b"\x1b[M@\xff\x00");
     }
 
     fn press_report_after(modes: &[u8]) -> Vec<u8> {
