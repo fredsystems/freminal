@@ -2529,10 +2529,12 @@ fn bench_build_image_verts(c: &mut Criterion) {
 //
 // The chrome is a **synthetic approximation** of freminal's real menu/tab bars
 // (`show_menu_bar` / `show_tab_bar` in `gui::menu`), which are private methods
-// on the non-`pub` `FreminalGui`/`PerWindowState` and cannot be reached from a
-// bench. It uses the same egui panel/widget shape (`Panel::top` menu row,
+// on the non-`pub` `FreminalGui`/`PerWindowState` and cannot be reached from
+// this bench. It uses the same egui panel/widget shape (`Panel::top` menu row,
 // `Panel::top` tab row, `CentralPanel`) so the tessellation cost is
-// directionally representative.
+// directionally representative. The real tab bar is measured by
+// `tab_bar_bench`, through the hidden `gui::tab_bar_bench` fixture; this
+// bench's tab row stays synthetic so its numbers remain comparable over time.
 //
 // The `egui::Context` is warmed once (outside the timed region) so the
 // steady-state recurring per-frame cost is measured, not the one-time

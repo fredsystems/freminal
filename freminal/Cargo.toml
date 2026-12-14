@@ -160,6 +160,10 @@ name = "paste_guard_bench"
 harness = false
 name = "render_loop_bench"
 
+[[bench]]
+harness = false
+name = "tab_bar_bench"
+
 [dependencies]
 anyhow.workspace = true
 arc-swap.workspace = true

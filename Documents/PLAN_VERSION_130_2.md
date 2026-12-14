@@ -642,6 +642,14 @@ scope is reported, not fixed, and becomes a `NNN.CM` entry. Source comments foll
 - **Tests:** equal share between the bounds; clamped at max with few tabs; overflow starts
   exactly when `n × min > available`; the active tab is always visible, at either end and in
   the middle; zero and one tab; a width smaller than one minimum tab.
+- **Done (2026-12-13).** `tab_strip_layout.rs` with `layout_tab_strip` and `TabStripLayout`.
+  The constants are whole-tab widths: `TAB_MIN_WIDTH` 125 pt and `TAB_MAX_WIDTH` 245 pt.
+  They were measured from egui's Ubuntu-Light at 13 pt (5.97 pt average advance), with
+  53.6 pt reserved for the frame, the spacing and the close button. That leaves room for
+  about 12 and 32 characters. A guard test re-measures the font under both chrome profiles.
+  An overflowing strip shows `max(1, floor(available / min))` tabs. The run starts at the
+  first tab, or ends at the active tab when the active tab lies past that run.
+  18 tests; suite 13770 passed.
 
 #### 97.2 — Render with bounded widths, truncation and tooltip
 
@@ -656,6 +664,17 @@ scope is reported, not fixed, and becomes a `NNN.CM` entry. Source comments foll
   pattern): a very long OSC title and a very long custom name both produce a tab of the
   same bounded width; the `+` button rect stays inside the panel with many tabs; the close
   button is clickable on a truncated tab.
+- **Done (2026-12-13).** The strip is drawn from `tab_strip_plan`, which measures the `+`
+  button and the gaps from the live `ui`. The `+` width comes from a hidden sizing pass, and
+  each gap is three item spacings because the separator is now drawn one item-spacing wide.
+  The layout bounds include the gap. Every tab's outer width equals the layout width in every
+  state. The close button is pinned at the right of the tab. The label is a frameless,
+  truncating `Button` that fills the room left, and its tooltip always shows the full name.
+  The rename editor takes the tab's content width. `last_tab_rects` now pairs each rect with
+  its whole-list index. The pure `preview_tab_order` reorders only the visible run.
+  Overflowed tabs are not drawn until 97.3. Every input the layout reads is already sampled
+  by `TabBarSample` and chrome `size_changed`. 13 new `ctx.run_ui` tests; suite 13784
+  passed. One pre-existing drag quirk was found: 97.C1.
 
 #### 97.3 — Overflow dropdown
 
@@ -671,6 +690,20 @@ scope is reported, not fixed, and becomes a `NNN.CM` entry. Source comments foll
   which are already sampled).
 - **Tests:** the button appears exactly when tabs overflow; selecting an entry switches tab;
   the switched-to tab becomes visible; no overflow button with few tabs.
+- **Done (2026-12-13).** Built on 97.C2.
+  - The strip is planned with no reserve first. When tabs overflow it is planned again,
+    reserving the overflow button (measured in a sizing pass) and one gap. Draw order: tabs,
+    overflow button, `+`.
+  - The overflow button is a `menu_button` with a new `ChromeIcon::ChevronDown` (`U+F078`)
+    and the hover text "All tabs".
+  - The menu lists every tab in tab order. Names are truncated at `TAB_MAX_WIDTH`. The active
+    entry is drawn selected (`Button::selectable`), and a belled background tab shows the
+    bell icon.
+  - Choosing a background tab returns `SwitchTo`, which requests a follow-up frame.
+  - An open menu ORs into `TabBarPopup`.
+  - In review, `TabStripLayout::is_visible` and `overflowed` were removed: they were left
+    test-only once the menu lists every tab.
+  - Tests: 9 new `ctx.run_ui` tests. Suite: 13798 passed. Commit `1c6a10d6`.
 
 #### 97.4 — Documentation and manual checklist
 
@@ -680,10 +713,337 @@ scope is reported, not fixed, and becomes a `NNN.CM` entry. Source comments foll
 - **Checklist (maintainer, R12):** long OSC title and long custom name truncate alike with
   a tooltip; many tabs overflow into the dropdown; the active tab is always visible; drag
   reorder still works; `+` and close are always clickable; tab bar at the bottom.
+- **Done (2026-12-13).** "Tab Width and Overflow (Task 97)" added to `DESIGN_DECISIONS.md`.
+  The checklist above is for the maintainer's manual run (R12); it has not been run.
 
 #### 97.5 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `97.CN` entry.
+
+#### 97.6 — Browser-style tab drag (maintainer feedback, 2026-12-13)
+
+- **Why:** on a preview build (`c4009d24`), a drag gave no feedback: you click, drag, and at
+  some point two tabs swap. That felt "more right" on `main` before 97.C1, but the maintainer
+  ruled that neither is right. The drag should behave like a modern browser's.
+- **Scope:** the drag parts of `show_tab_bar`, `show_single_tab` and `show_tab_label`, plus
+  new pure helpers (a small module if it carries the gap/slot model); `window.rs` drag state;
+  tests.
+- **What:**
+  - When a drag starts, the dragged tab floats and follows the pointer horizontally. It is
+    drawn above the strip and clamped to it.
+  - Its original slot is shown as an empty gap.
+  - When the pointer crosses into a neighbouring slot, that neighbour moves into the gap,
+    with a short slide (`animate_value`), so the gap is always under the pointer.
+  - Releasing drops the tab into the gap with one `Reorder`.
+  - The behaviour for Escape and for a release outside the strip is decided in the
+    implementation, recorded here and tested.
+  - Overflow, the dropdown, close and `+` stay reachable. Every frame of a drag repaints
+    (`freminal-damage-model`). The cursor is the grabbing hand while dragging
+    (`freminal-cursor-affordances`). The 97.C2 popup tracking is kept.
+  - Check again whether 97.C1's crossing rule still applies and record the answer here.
+- **Tests:** pure functions for the gap position and the slot offsets, given the pointer x and
+  the slot rects; `ctx.run_ui` tests for start, cross, release and cancel. The existing
+  reorder tests stay green.
+- **Done (2026-12-13).**
+  - The pure model lives in `tab_drag.rs`: `Slots`, `floating_left`, `gap_slot` and
+    `slot_of`. `TabDrag` freezes the run and the slot geometry at pickup.
+  - The floating tab's centre decides the gap, which moves at the midpoint between two slot
+    centres. 97.C1's pointer-versus-centre rule is superseded, and `preview_tab_order` and
+    `last_tab_rects` are gone.
+  - Neighbours slide into place with `animate_value_with_time` (0.1 s), snapped at pickup.
+  - A release anywhere drops the tab into the gap: one `Reorder` with whole-list indices.
+    Escape cancels. A stale drag cancels when the button is no longer held or the strip
+    changed.
+  - Damage: `TabBarDragState::Dragging` is ORed into `ui_overlay_open`. That forces `Full`
+    and suppresses terminal input during the drag. It also takes part in `PopupPresence`
+    (`OpenPopup::TabBarDrag`), so the frame after the drag is presented.
+  - Cursor: `Grabbing` through `HoverAffordance::draggable()`. The terminal pane's cursor
+    write now abstains while `ui_overlay_open`, in `terminal/widget.rs`, a one-condition
+    scope extension that was accepted. The pane suppresses its input then, so its own icon
+    would be untruthful.
+  - Tests: 15 pure, 14 `ctx.run_ui`, and damage tests. The five `preview_order_*` tests were
+    removed together with the function. Suite: 13854 passed; `check-windows` clean.
+
+#### 97.7 — Dropdown entries truncate too early (maintainer feedback, 2026-12-13)
+
+- **Why:** the overflow dropdown cuts names off even when there is plenty of room to their
+  right.
+- **Scope:** `show_overflow_menu` / `show_overflow_entries` in `menu.rs`, a named constant, and
+  tests.
+- **What:** entries use the menu's full width and truncate only at the menu's maximum width.
+  That maximum is a named constant wider than `TAB_MAX_WIDTH`, bounded by the window width.
+  The full name shows on hover when an entry is truncated.
+- **Tests:** a name narrower than the menu is not truncated; a name wider than the maximum is
+  truncated, and hovering it shows the full name.
+- **Done (2026-12-13).**
+  - Cause: the menu content was fixed at `TAB_MAX_WIDTH`, which is a whole-tab width, so names
+    were cut at about 35 characters.
+  - The menu is now as wide as its widest uncut entry, measured in a sizing pass. The width is
+    held between `TAB_MAX_WIDTH` and `OVERFLOW_MENU_MAX_WIDTH` (415 pt, re-measured to 400 pt in the final review; about 64 characters,
+    with a guard test that measures it again), and limited by the screen.
+  - Entries fill the menu. Only a cut entry gets the full-name tooltip, which reports
+    `TabBarTooltip::MayShow`.
+  - Tests: 5 new `ctx.run_ui` tests and the guard test. Suite: 13827 passed.
+
+#### 97.8 — Tab bar per-frame cost (maintainer ruling, 2026-12-13)
+
+- **Why:** first-review finding R14. `show_tab_bar` now runs 1–3 hidden sizing passes every
+  frame, and nobody has measured what that costs. The chrome benches draw a synthetic tab bar
+  because the real one was out of their reach.
+- **Scope:** a benchmark that drives the real `show_tab_bar`, through the smallest seam that
+  keeps production visibility unchanged (the `#[doc(hidden)]` `window_bench` fixture). Also
+  its registration in the `freminal-bench-table` skill.
+- **Rows:** few tabs; many tabs overflowing; long titles; a frame mid-drag. Drag inputs are
+  synthetic pointer events, so the same bench also drives the drag that predates this task.
+- **Gate:** the orchestrator captures in a quiet slot, against base `4fb68b9b` with only the
+  seam applied if the bench cannot compile on the base itself. The task lead stops at "ready
+  for gate".
+- **Done (2026-12-13).**
+  - Seam: a new `#[doc(hidden)] pub mod tab_bar_bench` (`TabBarFixture`) under `gui`. It
+    drives the real `show_tab_bar` in a top panel and drops its return value, so the same
+    bench text compiles on the base with only the seam applied.
+  - Bench: `freminal/benches/tab_bar_bench.rs`, group `tab_bar`, registered in
+    `freminal-bench-table`. One iteration is `run_ui` plus `tessellate`.
+  - Gate: run by the orchestrator on maranello (9950X, performance profile, quiet checks,
+    two interleaved passes). Base was `4fb68b9b` plus the seam and bench only; head was
+    `38a10fc9` plus 97.8. The head runs varied between passes, so the numbers are ranges:
+
+    | Bench ID                | Base (µs)   | Head (µs)   | Change           |
+    | ----------------------- | ----------- | ----------- | ---------------- |
+    | `tab_bar/few_tabs/4`    | 18.1–18.3   | 24.2–24.3   | +32.4% / +33.7%  |
+    | `tab_bar/overflow/40`   | 105.0–106.1 | 45.8–67.8   | −36.1% / −56.4%  |
+    | `tab_bar/long_titles/8` | 24.0–24.6   | 43.4–63.1   | +80.5% / +156.5% |
+    | `tab_bar/mid_drag/8`    | 32.3–33.3   | 42.2–62.0   | +30.6% / +86.3%  |
+
+  - The increase is over the gate. The maintainer accepted it (2026-12-13): the worst case is
+    about 60 µs per drawn chrome frame, under 1% of a 144 Hz frame. Overflow got faster
+    because only the shown tabs are drawn.
+
+#### Task 97 final review (2026-12-13)
+
+A second `reviewer` pass over `4fb68b9b..HEAD`, after 97.6 and 97.7. Every finding is fixed:
+
+- **R1, blocking.** The drop frame reported `Idle` although it still drew the drag. Any frame
+  that drew the drag now reports `Dragging`, so the frame after a release presents.
+- **R2.** `TabDrag` records the run's `TabId`s, and the drag cancels when they change.
+- **R3.** The overflow menu's scroll room is measured from the button's rect, so it also works
+  with a bottom bar.
+- **R4.** `DESIGN_DECISIONS.md` now covers the sticky run, the menu width, tooltip damage and
+  the drop frame.
+- **R5.** The damage tests model the real release sequence.
+- **R6.** The cut tolerance is a named constant.
+- **R7.** The menu-max guard measures the production entry. The constant was re-picked as
+  400 pt (63.7 characters).
+- **R8 and R9.** The test helpers and the menu-width test are exact.
+- **R10.** The module doc is in the past tense.
+- **R11.** This plan's 97.C4 note marks R6 as superseded.
+- **R12.** The `TabBarTooltip` doc states the cost of the whole hover.
+
+Suite: 13857 passed; `check-windows` clean.
+
+#### Task 97 third review (2026-12-13)
+
+A third `reviewer` pass over `93ce998a` and how it interacts with `c68a22d7` found nothing
+blocking. Every finding is fixed:
+
+- **R1.** A cancelled drag now keeps the pointer until the button comes up
+  (`CancelledPress::Held`). The bar keeps reporting `Dragging`, so the rest of the press never
+  reaches the terminal.
+- **R2.** `Grabbing` is written in one place, on every frame that drew a live drag, the drop
+  frame included.
+- **R3.** The overflow menu's height leaves a one-pixel margin.
+- **R4.** The cancel wording is corrected in the code and in `DESIGN_DECISIONS.md`.
+- **R5.** A comment pins egui's rule that a drag never starts on a release frame.
+- **R6.** The test fixture is consistent.
+- **R7.** The bottom-bar test state resets through a guard.
+
+Suite: 13857 passed; `check-windows` clean.
+
+#### Task 97 cleanup entries
+
+- **97.C1 — a drag moves the tab before the pointer leaves it.**
+  - _Found:_ during 97.2. The behaviour is older than this task.
+  - _Impact:_ the drop-slot rule in `preview_tab_order`, inherited from the old
+    `show_tab_bar`, counts the dragged tab's own rect. Dragging a tab right past its own
+    centre already previews it one slot to the right, while the pointer is still over the
+    tab itself.
+  - _Fix:_ leave the dragged tab's rect out of the slot hit-test, so that crossing a
+    neighbour's centre decides the slot.
+  - _Verification:_ a `preview_tab_order` unit test in which the pointer is on the right half
+    of the dragged tab and the order does not change, plus the existing drag tests.
+  - _Scheduled:_ this task, after 97.3 and before 97.5.
+  - _Done (2026-12-13):_ `preview_tab_order` leaves the dragged tab's rect out; the slot is the
+    number of other shown tabs whose centre is left of the pointer. Two new unit tests; suite
+    13800 passed.
+- **97.C2 — popups opened from the tab bar are not tracked as chrome popups.**
+  - _Found:_ during 97.3 recon, while checking the "a new path must request a frame and be
+    seen by `ChromeDamage`" requirement. The behaviour is older than this task: the tab
+    label's right-click `context_menu` already has it.
+  - _Impact:_
+    - Menu-bar dropdowns report `any_menu_open`. That feeds `MenuDropdown` /
+      `PopupPresence`, which makes the closing frame present in full. It also feeds
+      `ui_overlay_open`, which forces a `Full` present and suppresses terminal input under
+      the popup.
+    - `show_tab_bar` reports nothing. A popup from the tab bar (the context menu today, the
+      overflow menu in 97.3) can therefore present only partially while hovered. It can stay
+      on screen after it closes, and the terminal under it stays interactive.
+  - _Fix:_ `show_tab_bar` reports whether one of its popups is open, alongside its
+    `TabBarAction`. A new `OpenPopup` variant for the tab bar's popup is fed into
+    `PopupPresence`, and the same signal is ORed into `ui_overlay_open`, following the
+    `MenuDropdown` pattern. Scope: `menu.rs` (the tab-bar functions), `chrome_damage.rs`,
+    `app_impl.rs` (the tab-bar call site, the popup and overlay inputs) and `mod.rs`.
+  - _Verification:_
+    - `show_tab_bar` reports the context menu as open while it is open.
+    - The popup-presence change is seen on the frames that open and close it.
+    - The existing chrome-damage tests still pass.
+  - _Scheduled:_ this task, before 97.3, which builds on it.
+  - _Done (2026-12-13):_
+    - `show_tab_bar` returns `TabBarOutput { action, popup }`, with
+      `TabBarPopup::{Open, Closed}` and an `either` fold.
+    - `OpenPopup::TabBarMenu` feeds `PopupPresence` (`refill` / `still_open` / `sample`), and
+      the same value is ORed into `ui_overlay_open`.
+    - `window_bench.rs` gained the new field in its `ChromeSignalInputs` literal. It had to:
+      the literal would not compile without it.
+    - Tests:
+      - a real `show_tab_bar` secondary-click test;
+      - three `chrome_damage` tests;
+      - the close-frame-presents test in `app_impl`;
+      - the extended shortcut and agreement tests.
+    - Suite: 13789 passed.
+- **97.C3 — tab-bar tooltips are not classified for damage.**
+  - _Found:_ in the 97.5 review (R1).
+  - _Impact:_
+    - 97.2 added the tab label's full-name tooltip and 97.3 added the overflow button's "All
+      tabs" tooltip. Both paint outside the tab bar's rect, over the terminal band.
+    - egui shows a tooltip only once the pointer has been still for a moment. At that point
+      nothing in `ChromeSignals` or `FrameDamageInputs` has changed, so the tooltip can fail
+      to reach the screen, or leave a stale fragment behind when it goes.
+    - The pane URL tooltip (`hover_tooltip_active`) and the search overlay
+      (`SearchOverlaySafety::TooltipMayEscape`) already handle this hazard.
+  - _Fix:_
+    - The tab bar reports a hover that can raise a tooltip as a named state alongside
+      `TabBarPopup`.
+    - That state forces a `Full` present while the tooltip may be up (classification
+      BOUNDABLE-WITH-WORK: the tooltip's rect is not recorded). It also takes part in
+      `PopupPresence`, so the frame that removes the tooltip is presented.
+    - Scope: the tab-bar functions in `menu.rs`, `chrome_damage.rs`, `app_impl.rs` (the
+      tab-bar call site and the chrome inputs), and `mod.rs` for `TabBarOutput`.
+  - _Verification:_ a test in `chrome_damage` / `app_impl` that the hover state forces a
+    present, plus the closing frame; a `ctx.run_ui` test that hovering a tab label reports
+    it.
+  - _Scheduled:_ this task, as a fix of the 97.5 review.
+  - _Done (2026-12-13):_ added `TabBarTooltip::{MayShow, Idle}`, reported by `show_tab_bar`
+    while a label or the overflow button is hovered.
+    - Like the pane URL tooltip, it ORs into `foreground_overlay_open`, which forces `Full`.
+    - Its end is presented through `PopupPresence` (`OpenPopup::TabBarTooltip`).
+    - It is left out of `ui_overlay_open`: a tooltip takes no input.
+    - `window_bench.rs` gained the field in its literal; it had to.
+    - 6 new or extended tests. Suite: 13821 passed.
+- **97.C4 — clicking within an offset run moves the strip.**
+  - _Found:_ in the 97.5 review (R2).
+  - _Impact:_
+    - `layout_tab_strip` keeps no memory of the previous run: when the active tab lies past
+      the first run, the run ends at it. So clicking a shown tab inside an offset run moves
+      the strip under the pointer.
+    - A double-click on a background tab in such a run renames a different tab, because the
+      second click lands on whichever tab took the slot.
+  - _Fix:_ the run is sticky. `layout_tab_strip` takes the previous run's start as a hint,
+    kept in `PerWindowState`. It keeps the hint while the run still contains the active tab
+    and fits. Otherwise it scrolls the run by the smallest amount that brings the active tab
+    in. This stays within R97.2 and the Design ("a contiguous run that always contains the
+    active tab").
+  - _Verification:_ pure tests that the run stays put when the active tab moves inside it, and
+    scrolls minimally when the active tab leaves it; a `ctx.run_ui` double-click test on a
+    background tab in an offset run returning `BeginRename` for that tab.
+  - _Scheduled:_ this task, as a fix of the 97.5 review.
+  - _Done (2026-12-13):_ committed with the other review fixes (R2–R12).
+    - The layout takes `start_hint`, with `PerWindowState::tab_strip_start` as the hint. The
+      start is frozen during a drag.
+    - Six pure tests and three `ctx.run_ui` tests. The double-click test alone cannot tell the
+      old behaviour from the new: tab widget ids are now stable, so egui sends the second click
+      to the same tab either way. The single-click and least-move tests catch a regression.
+    - The same commit carries the other review fixes:
+      - R3: the overflow menu scrolls.
+      - R4: the icon and label rows are clipped to the tab, which fixes a real overgrowth.
+      - R5: a stale drag is cancelled.
+      - R6: `TabDragEnd` replaces the drag bool (superseded by 97.6, which removed the type).
+      - R7: `TabFacts`, `TabEditState` and `TabLabelStyle`, so the `#[allow]` is gone.
+      - R8, R9: the docs.
+      - R10: each tab draws under a stable scope id.
+      - R11: no panicking slices.
+      - R12: `fits` is clamped below the tab count.
+    - Scope deviation: a one-line field initialiser in `app_impl.rs` (accepted).
+    - Suite: 13815 passed.
+
+- **97.C5 — the first tab's close button is not vertically centred.**
+  - _Found:_ the maintainer, testing the `93ce998a` preview.
+  - _Impact:_ on the first tab in the row, the close "x" sits near the top-right of the tab.
+    On every other tab it is centred.
+  - _Fix:_ find why the first tab's layout differs: row height or vertical alignment not yet
+    known when it is laid out, or a different inner rect. Lay every tab out the same way.
+  - _Verification:_ a `ctx.run_ui` test, written failing first, that the close button's rect is
+    vertically centred in the tab rect, for the first tab and a later one, over at least two
+    frames.
+  - _Scheduled:_ this task, after the third review's fixes and before 97.8.
+  - _Done (2026-12-13):_
+    - Cause: in the horizontal row the first tab is laid out before the row has grown to a
+      tab's height. Its right-to-left, centre-aligned content row therefore centred the close
+      button in a shorter area, 2.5 pt above where it sits on the other tabs.
+    - Fix: `set_min_height(interact_size.y)` on the tab's content area. Tab geometry is
+      unchanged.
+    - Tests: two `ctx.run_ui` tests over three frames, both chrome profiles and top, top-panel
+      and bottom bars. The cross-tab test failed before the fix; the drag-frame test is a guard.
+    - Suite: 13859 passed.
+- **97.C6 — the floating tab's look (maintainer ruling, 2026-12-13).**
+  - _Found:_ the maintainer, testing the `93ce998a` preview.
+  - _Impact:_ the dragged tab is drawn translucent, so an inactive tab dragged over the bar has
+    the wrong contrast. Its hover fill also changes or disappears once the drag starts.
+  - _Fix:_ the floating tab is drawn fully opaque. An inactive tab keeps the hovered-inactive
+    fill for the whole drag. The active tab keeps its active look.
+  - _Verification:_ across the drag frames, the floating tab's fill is opaque. For an inactive
+    tab it equals the hovered-inactive fill, and for the active tab the active fill.
+  - _Scheduled:_ this task, with 97.C5, before the next preview stop.
+  - _Done (2026-12-13):_
+    - The translucent ghost is gone. `tab_frame` takes a named `TabLook::{Active, Hovered,
+      Idle}` and a `TabBellDot`, and its bool allow is removed.
+    - The floating tab is `Hovered` for a background tab and `Active` for the active one, on
+      every drag frame, with no bell tint.
+    - Tests: three `ctx.run_ui` tests over four drag frames, on and off the bar. They failed
+      before the fix.
+    - Suite: 13862 passed.
+
+- **97.C7 — the tooltip stays up during a drag.**
+  - _Found:_ the maintainer, testing the `38a10fc9` preview.
+  - _Impact:_ if you hover a tab until its full-name tooltip appears and then start dragging
+    it, the tooltip stays on screen for the whole drag.
+  - _Fix:_ the tooltip goes as soon as a drag starts and does not come back while dragging.
+    The frame on which it disappears still presents (the 97.C3 path).
+  - _Verification:_ a `ctx.run_ui` test, failing first: the tooltip is shown, then the drag
+    starts, and no drag frame paints a tooltip.
+  - _Scheduled:_ this task, before the next preview stop.
+  - _Done (2026-12-13):_
+    - Cause: egui keeps an open tooltip while the pointer stays inside the widget's rect,
+      and during a drag that rect follows the floating tab.
+    - Fix: the label attaches no tooltip, and reports no `MayShow`, while it is dragged or on
+      the frame its drag stops. egui then closes the tooltip.
+    - The frame it disappears on is a `Dragging` frame, so it presents in full.
+    - Test: one `ctx.run_ui` test, which failed first. Suite: 13868 passed.
+- **97.C8 — a neighbour takes the hover look during a drag.**
+  - _Found:_ the maintainer, testing the `38a10fc9` preview.
+  - _Impact:_ while dragging, the tab under the floating tab (the neighbour about to slide)
+    takes the hovered fill.
+  - _Fix:_ during a drag, no tab other than the floating one shows a hover look. Neighbours
+    keep their inactive or active look while they slide.
+  - _Verification:_ a `ctx.run_ui` test, failing first: during a drag, the fill of the tab
+    under the pointer equals its non-hovered fill.
+  - _Scheduled:_ this task, before the next preview stop.
+  - _Done (2026-12-13):_
+    - Cause: each tab took its hover look from `rect_contains_pointer`, which also holds for
+      the neighbour under the floating tab.
+    - Fix: `TabEditState` carries `TabHover::{Allowed, Withheld}`. It is `Withheld` in the
+      dragged strip, and while a cancelled press is held. The floating tab keeps its 97.C6
+      look.
+    - Tests: three `ctx.run_ui` tests, two of which failed first. Suite: 13871 passed.
 
 ---
 

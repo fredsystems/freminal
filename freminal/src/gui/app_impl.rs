@@ -621,6 +621,17 @@ struct ChromeSignalInputs {
     /// Whether the menu bar drew an expanded dropdown this frame; part of the
     /// popup set behind `ChromeSignals::popup_presence_changed`.
     menu_dropdown: chrome_damage::MenuDropdown,
+    /// Whether a popup opened from the tab bar was expanded when the bar was
+    /// drawn; part of the same popup set.
+    tab_bar_popup: chrome_damage::TabBarPopup,
+    /// Whether the pointer was over a tab-bar widget with a tooltip when the
+    /// bar was drawn; part of the same popup set, and a source of
+    /// `ChromeSignals::foreground_overlay_open` like the pane URL tooltip.
+    tab_bar_tooltip: chrome_damage::TabBarTooltip,
+    /// Whether a tab was being dragged when the bar was drawn; part of the
+    /// same popup set. The level itself reaches `any_overlay_open` through
+    /// `ui_overlay_open`.
+    tab_bar_drag: chrome_damage::TabBarDragState,
     /// The per-pane popups open this frame (see
     /// `FrameDamageObservations::pane_popups`); part of the popup set behind
     /// `ChromeSignals::popup_presence_changed`.
@@ -680,9 +691,14 @@ fn stage_chrome_snapshot(
         .extend(pane_layout.iter().map(|(id, _)| *id));
     snapshot.zoomed_pane = zoomed_pane;
     snapshot.broadcast_input = win.tabs.active_tab().broadcast_input;
-    snapshot
-        .popups
-        .refill(inputs.menu_dropdown, win.renaming_tab, &inputs.pane_popups);
+    snapshot.popups.refill(
+        inputs.menu_dropdown,
+        inputs.tab_bar_popup,
+        inputs.tab_bar_tooltip,
+        inputs.tab_bar_drag,
+        win.renaming_tab,
+        &inputs.pane_popups,
+    );
     snapshot.bell_flash = bell_flash_of(per_pane_damage);
     snapshot.recording_dot = inputs.recording_dot;
     let chrome_tab_diff =
@@ -725,7 +741,10 @@ fn chrome_signals_of(
         ppp_changed: inputs.ppp_changed,
         focus_changed: inputs.chrome_focus_changed,
         warming_up: inputs.chrome_warming_up,
-        foreground_overlay_open: inputs.foreground_overlay_open,
+        // A tab-bar tooltip is unbounded chrome over the terminal band, like
+        // the pane URL tooltip, so it joins the same signal.
+        foreground_overlay_open: inputs.foreground_overlay_open
+            || inputs.tab_bar_tooltip == chrome_damage::TabBarTooltip::MayShow,
         popup_presence_changed: chrome_tab_diff.popup_presence_changed,
         bell_flash_cleared: chrome_tab_diff.bell_flash_cleared,
         recording_dot_changed: chrome_tab_diff.recording_dot_changed,
@@ -773,7 +792,14 @@ fn chrome_snapshot_unchanged(
         && *previous_zoomed_pane == zoomed_pane
         && layout.still_lays_out(win.published.chrome_head_rects(), central_rect, pane_layout)
         && *broadcast_input == win.tabs.active_tab().broadcast_input
-        && popups.still_open(inputs.menu_dropdown, win.renaming_tab, &inputs.pane_popups)
+        && popups.still_open(
+            inputs.menu_dropdown,
+            inputs.tab_bar_popup,
+            inputs.tab_bar_tooltip,
+            inputs.tab_bar_drag,
+            win.renaming_tab,
+            &inputs.pane_popups,
+        )
         && *bell_flash == bell_flash_of(per_pane_damage)
         && *recording_dot == inputs.recording_dot
 }
@@ -2412,6 +2438,11 @@ impl freminal_windowing::App for FreminalGui {
         // Tab bar: shown when multiple tabs are open, or when the
         // config option `tabs.show_single_tab` is enabled.
         let show_tab_bar = win.tabs.tab_count() > 1 || self.config.tabs.show_single_tab;
+        // What the tab bar drew, like `drawn_menu_dropdown`: a hidden bar has
+        // no popup open.
+        let mut drawn_tab_bar_popup = chrome_damage::TabBarPopup::Closed;
+        let mut drawn_tab_bar_tooltip = chrome_damage::TabBarTooltip::Idle;
+        let mut drawn_tab_bar_drag = chrome_damage::TabBarDragState::Idle;
 
         if show_tab_bar {
             let panel = match self.config.tabs.position {
@@ -2421,8 +2452,11 @@ impl freminal_windowing::App for FreminalGui {
             let tab_response =
                 panel.show(&mut chrome_root_ui, |ui| self.show_tab_bar(&mut win, ui));
             head_rects.push(tab_response.response.rect);
-            let tab_action = tab_response.inner;
-            self.dispatch_tab_bar_action(tab_action, &mut win);
+            let tab_bar = tab_response.inner;
+            drawn_tab_bar_popup = tab_bar.popup;
+            drawn_tab_bar_tooltip = tab_bar.tooltip;
+            drawn_tab_bar_drag = tab_bar.drag;
+            self.dispatch_tab_bar_action(tab_bar.action, &mut win);
         }
 
         win.published.publish_chrome_head_rects(head_rects);
@@ -2869,6 +2903,12 @@ impl freminal_windowing::App for FreminalGui {
             // focus and stop consuming pointer events, or keystrokes would
             // be forwarded to the PTY instead of the edit buffer.
             let ui_overlay_open = any_menu_open
+                || drawn_tab_bar_popup == chrome_damage::TabBarPopup::Open
+                // A tab being dragged owns the pointer and Escape: the
+                // release that drops it, and the Escape that cancels it, must
+                // not reach the terminal. It also forces every frame of the
+                // drag to present in full.
+                || drawn_tab_bar_drag == chrome_damage::TabBarDragState::Dragging
                 || self.pending_save_layout.is_some()
                 || self.about_window_open
                 || self.welcome.is_open()
@@ -3861,6 +3901,9 @@ impl freminal_windowing::App for FreminalGui {
                     chrome_warming_up,
                     foreground_overlay_open,
                     menu_dropdown: drawn_menu_dropdown,
+                    tab_bar_popup: drawn_tab_bar_popup,
+                    tab_bar_tooltip: drawn_tab_bar_tooltip,
+                    tab_bar_drag: drawn_tab_bar_drag,
                     pane_popups,
                     recording_dot: drawn_recording_dot,
                 },
@@ -5517,7 +5560,8 @@ impl FreminalGui {
             renaming_tab: None,
             rename_buffer: String::new(),
             dragging_tab: None,
-            last_tab_rects: Vec::new(),
+            cancelled_press: super::tab_drag::CancelledPress::default(),
+            tab_strip_start: 0,
             pending_menu_actions: Vec::new(),
             paste_dialog: super::paste_guard::PasteDialog::default(),
             clipboard_reads: super::clipboard_reads::ClipboardReads::default(),
@@ -6901,6 +6945,9 @@ mod tab_label_damage_tests {
             chrome_warming_up: false,
             foreground_overlay_open: false,
             menu_dropdown: chrome_damage::MenuDropdown::Closed,
+            tab_bar_popup: chrome_damage::TabBarPopup::Closed,
+            tab_bar_tooltip: chrome_damage::TabBarTooltip::Idle,
+            tab_bar_drag: chrome_damage::TabBarDragState::Idle,
             pane_popups: Vec::new(),
             recording_dot: chrome_damage::RecordingDot::Hidden,
         }
@@ -7240,7 +7287,8 @@ mod popup_and_geometry_damage_tests {
     use super::{ChromeSignalInputs, FrameDamageInputs, stage_chrome_signals, stage_frame_damage};
     use crate::gui::FreminalGui;
     use crate::gui::chrome_damage::{
-        self, ChromeLayoutSample, MenuDropdown, RecordingDot, TabBarSample,
+        self, ChromeLayoutSample, MenuDropdown, RecordingDot, TabBarDragState, TabBarPopup,
+        TabBarSample, TabBarTooltip,
     };
     use crate::gui::frame_damage::compose_with_chrome_damage;
     use crate::gui::panes::PaneId;
@@ -7254,6 +7302,9 @@ mod popup_and_geometry_damage_tests {
     struct Frame {
         overlay_open: bool,
         menu_dropdown: MenuDropdown,
+        tab_bar_popup: TabBarPopup,
+        tab_bar_tooltip: TabBarTooltip,
+        tab_bar_drag: TabBarDragState,
         recording_dot: RecordingDot,
         layout: Vec<(PaneId, egui::Rect)>,
     }
@@ -7323,6 +7374,9 @@ mod popup_and_geometry_damage_tests {
                 chrome_warming_up: false,
                 foreground_overlay_open: observed.foreground_overlay_open,
                 menu_dropdown: frame.menu_dropdown,
+                tab_bar_popup: frame.tab_bar_popup,
+                tab_bar_tooltip: frame.tab_bar_tooltip,
+                tab_bar_drag: frame.tab_bar_drag,
                 pane_popups: observed.pane_popups,
                 recording_dot: frame.recording_dot,
             },
@@ -7338,6 +7392,9 @@ mod popup_and_geometry_damage_tests {
         Frame {
             overlay_open: false,
             menu_dropdown: MenuDropdown::Closed,
+            tab_bar_popup: TabBarPopup::Closed,
+            tab_bar_tooltip: TabBarTooltip::Idle,
+            tab_bar_drag: TabBarDragState::Idle,
             recording_dot: RecordingDot::Hidden,
             layout: vec![(pane, rect((0.0, 0.0), (800.0, 600.0)))],
         }
@@ -7437,6 +7494,139 @@ mod popup_and_geometry_damage_tests {
         assert_nothing_presented(
             &composed(&gui, &mut win, &closed),
             "the idle frame after the dropdown closed",
+        );
+    }
+
+    /// A popup opened from the tab bar reaches the decision as the level
+    /// `ui_overlay_open`, which is false by the time the frame that closes it
+    /// is staged; the closing frame is found through the popup set.
+    #[test]
+    fn the_frame_that_closes_a_tab_bar_popup_presents() {
+        let (gui, mut win) = settled();
+
+        let mut open = quiet_frame(&win);
+        open.overlay_open = true;
+        open.tab_bar_popup = TabBarPopup::Open;
+        assert_presents(&composed(&gui, &mut win, &open), "tab bar popup open");
+
+        let closed = quiet_frame(&win);
+        assert_presents(
+            &composed(&gui, &mut win, &closed),
+            "the frame that closes a tab bar popup",
+        );
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &closed),
+            "the idle frame after the tab bar popup closed",
+        );
+    }
+
+    /// A tab-bar tooltip may be up from the moment the pointer rests on a
+    /// label, with nothing else changing: every frame it may show presents in
+    /// full, like the pane URL tooltip. The frame on which the hover ends has no
+    /// level left to read, and presents through the popup set; the frame after
+    /// that is idle again. A tooltip takes no input, so unlike a popup it does
+    /// not raise the overlay level.
+    #[test]
+    fn a_tab_bar_tooltip_presents_while_it_may_show_and_on_the_frame_it_ends() {
+        let (gui, mut win) = settled();
+
+        let mut hover = quiet_frame(&win);
+        hover.tab_bar_tooltip = TabBarTooltip::MayShow;
+        assert!(!hover.overlay_open, "a tooltip is not a modal overlay");
+        assert_presents(&composed(&gui, &mut win, &hover), "the hover starts");
+        assert_presents(
+            &composed(&gui, &mut win, &hover),
+            "a later frame of the same hover",
+        );
+
+        let away = quiet_frame(&win);
+        assert_presents(
+            &composed(&gui, &mut win, &away),
+            "the frame on which the hover ends",
+        );
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &away),
+            "the idle frame after the hover ended",
+        );
+    }
+
+    /// The frames of a tab drag as the tab bar reports them. `show_tab_bar`
+    /// reports `Dragging` on every frame that drew the drag, the frame of the
+    /// drop included, because that frame still draws the floating tab; the
+    /// frame after it draws the tabs in their slots and reports `Idle`. The
+    /// drag raises `ui_overlay_open` while it is reported.
+    fn drag_frame(win: &PerWindowState) -> Frame {
+        let mut frame = quiet_frame(win);
+        frame.overlay_open = true;
+        frame.tab_bar_drag = TabBarDragState::Dragging;
+        frame
+    }
+
+    /// A dragged tab moves under a pointer that may be anywhere, and the pointer
+    /// may rest or leave the bar mid-drag, so no pointer-motion signal is to be
+    /// relied on: every frame of the drag presents in full, as an overlay
+    /// does (it also keeps the terminal from reading the release and the
+    /// Escape the drag uses).
+    ///
+    /// A drop that reorders nothing changes no tab, so the frame after the
+    /// release has no other reason to present, and it is the one that takes
+    /// the floating tab off the screen. It presents through the popup set,
+    /// which saw `Dragging` on the release frame and sees `Idle` on this one.
+    /// The frame after that is idle again.
+    #[test]
+    fn a_dropped_tab_presents_every_drag_frame_and_the_frame_that_follows_the_release() {
+        let (gui, mut win) = settled();
+
+        let drag = drag_frame(&win);
+        assert_presents(&composed(&gui, &mut win, &drag), "the pickup frame");
+        for step in 0..3 {
+            assert_presents(
+                &composed(&gui, &mut win, &drag),
+                &format!("frame {step} of a drag with the pointer still"),
+            );
+        }
+        // The release frame: the bar still reports the drag.
+        assert_presents(&composed(&gui, &mut win, &drag), "the release frame");
+
+        let settled_tabs = quiet_frame(&win);
+        assert_presents(
+            &composed(&gui, &mut win, &settled_tabs),
+            "the frame after the release, which draws the tabs in their slots",
+        );
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &settled_tabs),
+            "the idle frame after the drop",
+        );
+    }
+
+    /// A cancelled drag draws the tabs in their slots on the frame of the
+    /// cancel, but the button is still down, so the bar goes on reporting the
+    /// drag (the overlay level holds, and the terminal stays out of the rest of
+    /// the press). Those frames present as overlay frames; the frame on which
+    /// the button comes up reports `Idle`, and presents through the popup set.
+    #[test]
+    fn a_cancelled_tab_drag_presents_while_its_press_is_held_and_when_it_ends() {
+        let (gui, mut win) = settled();
+
+        let drag = drag_frame(&win);
+        assert_presents(&composed(&gui, &mut win, &drag), "the pickup frame");
+        assert_presents(&composed(&gui, &mut win, &drag), "a drag frame");
+        // The Escape frame, and the frames of the press that follow.
+        for step in 0..3 {
+            assert_presents(
+                &composed(&gui, &mut win, &drag),
+                &format!("frame {step} of the held press after the cancel"),
+            );
+        }
+
+        let released = quiet_frame(&win);
+        assert_presents(
+            &composed(&gui, &mut win, &released),
+            "the frame on which the button comes up",
+        );
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &released),
+            "the idle frame after the press ended",
         );
     }
 
@@ -7555,7 +7745,7 @@ mod chrome_snapshot_shortcut_tests {
     use crate::gui::FreminalGui;
     use crate::gui::chrome_damage::{
         self, ChromeLayoutSample, ChromeSignals, ChromeSnapshotStart, MenuDropdown,
-        PasswordIndicator, RecordingDot, TabBarSample,
+        PasswordIndicator, RecordingDot, TabBarDragState, TabBarPopup, TabBarSample, TabBarTooltip,
     };
     use crate::gui::panes::{PaneId, PaneIdGenerator};
     use crate::gui::test_support::gui_with_windows;
@@ -7588,6 +7778,9 @@ mod chrome_snapshot_shortcut_tests {
         central: egui::Rect,
         zoomed: Option<PaneId>,
         menu_dropdown: MenuDropdown,
+        tab_bar_popup: TabBarPopup,
+        tab_bar_tooltip: TabBarTooltip,
+        tab_bar_drag: TabBarDragState,
         recording_dot: RecordingDot,
         policy: TabTitlePolicy,
         separator: String,
@@ -7613,6 +7806,9 @@ mod chrome_snapshot_shortcut_tests {
                 central: rect((0.0, 28.0), (800.0, 600.0)),
                 zoomed: None,
                 menu_dropdown: MenuDropdown::Closed,
+                tab_bar_popup: TabBarPopup::Closed,
+                tab_bar_tooltip: TabBarTooltip::Idle,
+                tab_bar_drag: TabBarDragState::Idle,
                 recording_dot: RecordingDot::Hidden,
                 policy: TabTitlePolicy::Prefix,
                 separator: ": ".to_owned(),
@@ -7657,6 +7853,9 @@ mod chrome_snapshot_shortcut_tests {
                 chrome_warming_up: false,
                 foreground_overlay_open: observed.foreground_overlay_open,
                 menu_dropdown: self.menu_dropdown,
+                tab_bar_popup: self.tab_bar_popup,
+                tab_bar_tooltip: self.tab_bar_tooltip,
+                tab_bar_drag: self.tab_bar_drag,
                 pane_popups: observed.pane_popups,
                 recording_dot: self.recording_dot,
             };
@@ -8046,6 +8245,24 @@ mod chrome_snapshot_shortcut_tests {
         );
         assert_change_is_reported(
             Scenario::settled(1),
+            |s| s.tab_bar_popup = TabBarPopup::Open,
+            |signals| signals.popup_presence_changed,
+            "tab bar popup",
+        );
+        assert_change_is_reported(
+            Scenario::settled(1),
+            |s| s.tab_bar_tooltip = TabBarTooltip::MayShow,
+            |signals| signals.popup_presence_changed && signals.foreground_overlay_open,
+            "tab bar tooltip",
+        );
+        assert_change_is_reported(
+            Scenario::settled(1),
+            |s| s.tab_bar_drag = TabBarDragState::Dragging,
+            |signals| signals.popup_presence_changed,
+            "tab drag",
+        );
+        assert_change_is_reported(
+            Scenario::settled(1),
             |s| s.win.renaming_tab = Some(s.win.tabs.active_tab().id),
             |signals| signals.popup_presence_changed,
             "rename editor",
@@ -8138,27 +8355,52 @@ mod chrome_snapshot_shortcut_tests {
 
         let tab = crate::gui::tabs::TabId::first();
         let pane_popups = [chrome_damage::OpenPopup::ContextMenu(first)];
+        // Every combination of the popups, compared with every other.
+        let mut combos = Vec::new();
         for menu in [MenuDropdown::Open, MenuDropdown::Closed] {
-            for rename in [Some(tab), None] {
-                for popups in [&pane_popups[..], &[]] {
-                    let sampled = chrome_damage::PopupPresence::sample(menu, rename, popups);
-                    assert!(sampled.still_open(menu, rename, popups));
-                    for other_menu in [MenuDropdown::Open, MenuDropdown::Closed] {
-                        for other_rename in [Some(tab), None] {
-                            for other_popups in [&pane_popups[..], &[]] {
-                                assert_eq!(
-                                    sampled.still_open(other_menu, other_rename, other_popups),
-                                    sampled
-                                        == chrome_damage::PopupPresence::sample(
-                                            other_menu,
-                                            other_rename,
-                                            other_popups
-                                        )
-                                );
+            for tab_bar in [TabBarPopup::Open, TabBarPopup::Closed] {
+                for tooltip in [TabBarTooltip::MayShow, TabBarTooltip::Idle] {
+                    for drag in [TabBarDragState::Dragging, TabBarDragState::Idle] {
+                        for rename in [Some(tab), None] {
+                            for popups in [&pane_popups[..], &[]] {
+                                combos.push((menu, tab_bar, tooltip, drag, rename, popups));
                             }
                         }
                     }
                 }
+            }
+        }
+        for &(menu, tab_bar, tooltip, drag, rename, popups) in &combos {
+            let sampled =
+                chrome_damage::PopupPresence::sample(menu, tab_bar, tooltip, drag, rename, popups);
+            for &(
+                other_menu,
+                other_tab_bar,
+                other_tooltip,
+                other_drag,
+                other_rename,
+                other_popups,
+            ) in &combos
+            {
+                assert_eq!(
+                    sampled.still_open(
+                        other_menu,
+                        other_tab_bar,
+                        other_tooltip,
+                        other_drag,
+                        other_rename,
+                        other_popups
+                    ),
+                    sampled
+                        == chrome_damage::PopupPresence::sample(
+                            other_menu,
+                            other_tab_bar,
+                            other_tooltip,
+                            other_drag,
+                            other_rename,
+                            other_popups
+                        )
+                );
             }
         }
     }

@@ -649,6 +649,36 @@ impl ChromeLayoutSample {
 pub enum OpenPopup {
     /// A menu-bar dropdown is expanded.
     MenuDropdown,
+    /// A popup opened from the tab bar is expanded: the right-click menu of a
+    /// tab, or the overflow menu.
+    ///
+    /// A chrome overlay like [`Self::MenuDropdown`]: it hangs below a top bar,
+    /// or above a bottom one, over the terminal band with no recorded extent,
+    /// so it reuses the existing paths. While it is open `any_overlay_open`
+    /// forces a `Full` present, and a change in this set (opening, closing)
+    /// registers as `popup_presence_changed`, which presents the frame that
+    /// erases it.
+    TabBarMenu,
+    /// The pointer is over a tab-bar widget that carries a tooltip, so a
+    /// tooltip may be on screen.
+    ///
+    /// Like the pane URL tooltip, a tab-bar tooltip is an `Order::Tooltip`
+    /// overlay that paints below a top bar (above a bottom one), over the
+    /// terminal band, with no recorded extent: **BOUNDABLE-WITH-WORK**, since
+    /// its rect is not recorded, and it is forced `Full` instead. While the
+    /// pointer is over the widget the level forces `foreground_overlay_open`;
+    /// this entry makes the frame on which the hover ends a
+    /// `popup_presence_changed` frame, so the tooltip is erased.
+    TabBarTooltip,
+    /// A tab is being dragged along the tab bar.
+    ///
+    /// While it holds, `any_overlay_open` forces a `Full` present: the floating
+    /// tab, the slide of its neighbours and the gap it leaves all move under a
+    /// pointer that may be anywhere on screen. A change in this set (the drag
+    /// starting, or ending by a drop, a cancel or a release outside the
+    /// window) registers as `popup_presence_changed`, which presents the frame
+    /// that settles the tabs into their places.
+    TabBarDrag,
     /// The inline tab rename editor replaces a tab label.
     TabRenameEditor,
     /// The right-click context menu of this pane.
@@ -667,6 +697,94 @@ pub enum MenuDropdown {
     Closed,
 }
 
+/// Whether a popup opened from the tab bar was expanded when the tab bar was
+/// drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TabBarPopup {
+    /// A popup the tab bar opened is expanded.
+    Open,
+    /// No popup from the tab bar is expanded, or the tab bar is hidden.
+    #[default]
+    Closed,
+}
+
+/// Whether the pointer was over a tab-bar widget that carries a tooltip when
+/// the tab bar was drawn.
+///
+/// egui shows a tooltip once the pointer has rested on the widget for a
+/// moment, a time at which no other signal has changed, so the hover itself is
+/// the state to act on: while it holds a tooltip may be on screen.
+///
+/// **Classification: BOUNDABLE-WITH-WORK.** The tooltip's rect is not
+/// recorded, so it is treated like the pane URL tooltip: global, forcing a
+/// `Full` present while it may show (through `foreground_overlay_open`) and on
+/// the frame it stops (through [`PopupPresence`]). It is not a modal overlay:
+/// a tooltip takes no input, so it does not join `ui_overlay_open` and the
+/// terminal under it stays interactive.
+///
+/// `MayShow` holds for the whole hover, not only while a tooltip is on
+/// screen: the bar cannot tell when egui's delay has passed. A pointer resting
+/// on a tab label or the overflow button therefore forces a `Full` present on
+/// every frame the bar is drawn. That cost is accepted under
+/// BOUNDABLE-WITH-WORK, as it is for the pane URL tooltip, until the
+/// tooltip's rect is recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TabBarTooltip {
+    /// The pointer is over a widget with a tooltip.
+    MayShow,
+    /// It is not, or the tab bar is hidden.
+    #[default]
+    Idle,
+}
+
+/// Whether the tab bar drew a tab being dragged along it.
+///
+/// `Dragging` is reported on every frame that drew the drag, the frame of the
+/// drop included (it still draws the floating tab); the frame after the drop,
+/// which draws the tabs in their slots, reports `Idle`. A frame that cancelled
+/// the drag before drawing drew the tabs in place and reports `Idle`.
+///
+/// **Classification: BOUNDABLE-WITH-WORK.** The dragged tab, the neighbours
+/// that slide and the gap all stay inside the tab strip, so a present bounded
+/// to the strip would do. That bound is not recorded, and the pointer may
+/// leave the bar while the drag goes on (so the pointer-over-chrome signal
+/// does not cover it), so until it is recorded the drag is forced `Full`. Every
+/// frame of it presents in full (through `ui_overlay_open`, which also keeps
+/// the terminal from reading the pointer release and the Escape that cancels
+/// the drag), and the frame after it ends presents too (through
+/// [`PopupPresence`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TabBarDragState {
+    /// A tab is being dragged.
+    Dragging,
+    /// No tab is being dragged, or the tab bar is hidden.
+    #[default]
+    Idle,
+}
+
+impl TabBarTooltip {
+    /// `MayShow` when either may show one.
+    #[must_use]
+    pub const fn either(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Idle, Self::Idle) => Self::Idle,
+            _ => Self::MayShow,
+        }
+    }
+}
+
+impl TabBarPopup {
+    /// `Open` when either is open: the bar has one state however many popups
+    /// it can open.
+    #[must_use]
+    pub const fn either(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Closed, Self::Closed) => Self::Closed,
+            _ => Self::Open,
+        }
+    }
+}
+
 /// The popups drawn over the window this frame.
 ///
 /// Sampled once the frame's widgets have run, so it reflects what the frame
@@ -681,8 +799,9 @@ pub enum MenuDropdown {
 /// which is the reason `foreground_overlay_open` is global too.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PopupPresence {
-    /// Every open popup, in a fixed order: the dropdown, the rename editor,
-    /// then the per-pane popups in pane layout order.
+    /// Every open popup, in a fixed order: the dropdown, the tab bar's popup,
+    /// the tab bar's tooltip, the tab drag, the rename editor, then the
+    /// per-pane popups in pane layout order.
     open: Vec<OpenPopup>,
 }
 
@@ -694,12 +813,22 @@ impl PopupPresence {
     #[must_use]
     pub fn sample(
         menu_dropdown: MenuDropdown,
+        tab_bar_popup: TabBarPopup,
+        tab_bar_tooltip: TabBarTooltip,
+        tab_bar_drag: TabBarDragState,
         tab_rename_editor: Option<TabId>,
         pane_popups: &[OpenPopup],
     ) -> Self {
         // A default set does not allocate: the common frame has no popup open.
         let mut sample = Self::default();
-        sample.refill(menu_dropdown, tab_rename_editor, pane_popups);
+        sample.refill(
+            menu_dropdown,
+            tab_bar_popup,
+            tab_bar_tooltip,
+            tab_bar_drag,
+            tab_rename_editor,
+            pane_popups,
+        );
         sample
     }
 
@@ -708,12 +837,24 @@ impl PopupPresence {
     pub fn refill(
         &mut self,
         menu_dropdown: MenuDropdown,
+        tab_bar_popup: TabBarPopup,
+        tab_bar_tooltip: TabBarTooltip,
+        tab_bar_drag: TabBarDragState,
         tab_rename_editor: Option<TabId>,
         pane_popups: &[OpenPopup],
     ) {
         self.open.clear();
         if menu_dropdown == MenuDropdown::Open {
             self.open.push(OpenPopup::MenuDropdown);
+        }
+        if tab_bar_popup == TabBarPopup::Open {
+            self.open.push(OpenPopup::TabBarMenu);
+        }
+        if tab_bar_tooltip == TabBarTooltip::MayShow {
+            self.open.push(OpenPopup::TabBarTooltip);
+        }
+        if tab_bar_drag == TabBarDragState::Dragging {
+            self.open.push(OpenPopup::TabBarDrag);
         }
         if tab_rename_editor.is_some() {
             self.open.push(OpenPopup::TabRenameEditor);
@@ -728,13 +869,24 @@ impl PopupPresence {
     pub fn still_open(
         &self,
         menu_dropdown: MenuDropdown,
+        tab_bar_popup: TabBarPopup,
+        tab_bar_tooltip: TabBarTooltip,
+        tab_bar_drag: TabBarDragState,
         tab_rename_editor: Option<TabId>,
         pane_popups: &[OpenPopup],
     ) -> bool {
         let dropdown = (menu_dropdown == MenuDropdown::Open).then_some(OpenPopup::MenuDropdown);
+        let tab_bar_menu = (tab_bar_popup == TabBarPopup::Open).then_some(OpenPopup::TabBarMenu);
+        let tab_bar_tip =
+            (tab_bar_tooltip == TabBarTooltip::MayShow).then_some(OpenPopup::TabBarTooltip);
+        let tab_bar_dragged =
+            (tab_bar_drag == TabBarDragState::Dragging).then_some(OpenPopup::TabBarDrag);
         let rename_editor = tab_rename_editor.map(|_| OpenPopup::TabRenameEditor);
         self.open.iter().copied().eq(dropdown
             .into_iter()
+            .chain(tab_bar_menu)
+            .chain(tab_bar_tip)
+            .chain(tab_bar_dragged)
             .chain(rename_editor)
             .chain(pane_popups.iter().copied()))
     }
@@ -952,8 +1104,9 @@ mod tests {
     use super::{
         BellFlash, ChromeLayoutSample, ChromeSignals, ChromeTabSnapshot, DismissiblePresence,
         MenuDropdown, OpenPopup, PaneForegroundOverlayInputs, PasswordIndicator, PopupPresence,
-        RecordingDot, TabBadges, TabBarSample, TabBellDot, WARMUP_FRAMES, decide_chrome_damage,
-        diff_tab_snapshots, dismissible_presence_transitioned, is_chrome_warming_up,
+        RecordingDot, TabBadges, TabBarDragState, TabBarPopup, TabBarSample, TabBarTooltip,
+        TabBellDot, WARMUP_FRAMES, decide_chrome_damage, diff_tab_snapshots,
+        dismissible_presence_transitioned, is_chrome_warming_up,
         pane_forces_foreground_overlay_open, point_in_chrome_rects,
     };
     use crate::gui::panes::{PaneId, PaneIdGenerator};
@@ -1679,13 +1832,30 @@ mod tests {
 
         let mut popups = PopupPresence::sample(
             MenuDropdown::Open,
+            TabBarPopup::Open,
+            TabBarTooltip::MayShow,
+            TabBarDragState::Dragging,
             Some(TabId::first()),
             &[OpenPopup::ContextMenu(PaneId::first())],
         );
-        popups.refill(MenuDropdown::Closed, None, &[]);
+        popups.refill(
+            MenuDropdown::Closed,
+            TabBarPopup::Closed,
+            TabBarTooltip::Idle,
+            TabBarDragState::Idle,
+            None,
+            &[],
+        );
         assert_eq!(
             popups,
-            PopupPresence::sample(MenuDropdown::Closed, None, &[])
+            PopupPresence::sample(
+                MenuDropdown::Closed,
+                TabBarPopup::Closed,
+                TabBarTooltip::Idle,
+                TabBarDragState::Idle,
+                None,
+                &[]
+            )
         );
     }
 
@@ -1864,7 +2034,47 @@ mod tests {
     // ── popups, bell flash, recording dot, pane rects ─────────
 
     fn popups(menu: MenuDropdown, rename: Option<TabId>, panes: &[OpenPopup]) -> PopupPresence {
-        PopupPresence::sample(menu, rename, panes)
+        PopupPresence::sample(
+            menu,
+            TabBarPopup::Closed,
+            TabBarTooltip::Idle,
+            TabBarDragState::Idle,
+            rename,
+            panes,
+        )
+    }
+
+    fn tab_bar_popups(tab_bar: TabBarPopup) -> PopupPresence {
+        PopupPresence::sample(
+            MenuDropdown::Closed,
+            tab_bar,
+            TabBarTooltip::Idle,
+            TabBarDragState::Idle,
+            None,
+            &[],
+        )
+    }
+
+    fn tab_bar_tooltips(tooltip: TabBarTooltip) -> PopupPresence {
+        PopupPresence::sample(
+            MenuDropdown::Closed,
+            TabBarPopup::Closed,
+            tooltip,
+            TabBarDragState::Idle,
+            None,
+            &[],
+        )
+    }
+
+    fn tab_bar_drags(drag: TabBarDragState) -> PopupPresence {
+        PopupPresence::sample(
+            MenuDropdown::Closed,
+            TabBarPopup::Closed,
+            TabBarTooltip::Idle,
+            drag,
+            None,
+            &[],
+        )
     }
 
     fn snapshot_with_popups(popups: PopupPresence) -> ChromeTabSnapshot {
@@ -1895,6 +2105,9 @@ mod tests {
         let pane = PaneId::first();
         let cases = [
             ("dropdown", popups(MenuDropdown::Open, None, &[])),
+            ("tab bar popup", tab_bar_popups(TabBarPopup::Open)),
+            ("tab bar tooltip", tab_bar_tooltips(TabBarTooltip::MayShow)),
+            ("tab drag", tab_bar_drags(TabBarDragState::Dragging)),
             (
                 "rename editor",
                 popups(MenuDropdown::Closed, Some(TabId::first()), &[]),
@@ -1919,6 +2132,138 @@ mod tests {
             );
             assert!(diff.popup_presence_changed, "closing the {name}");
         }
+    }
+
+    #[test]
+    fn a_tab_bar_popup_opening_is_reported() {
+        let diff = diff_tab_snapshots(
+            &snapshot_with_popups(tab_bar_popups(TabBarPopup::Closed)),
+            &snapshot_with_popups(tab_bar_popups(TabBarPopup::Open)),
+        );
+        assert!(diff.popup_presence_changed);
+    }
+
+    /// The tooltip appearing is reported, and so is the frame on which it
+    /// stops, which is the one that must erase it; a steady hover is not.
+    #[test]
+    fn a_tab_bar_tooltip_starting_and_stopping_is_reported() {
+        let diff = |was, now| {
+            diff_tab_snapshots(
+                &snapshot_with_popups(tab_bar_tooltips(was)),
+                &snapshot_with_popups(tab_bar_tooltips(now)),
+            )
+            .popup_presence_changed
+        };
+        assert!(diff(TabBarTooltip::Idle, TabBarTooltip::MayShow), "starts");
+        assert!(diff(TabBarTooltip::MayShow, TabBarTooltip::Idle), "stops");
+        assert!(!diff(TabBarTooltip::MayShow, TabBarTooltip::MayShow));
+        assert!(!diff(TabBarTooltip::Idle, TabBarTooltip::Idle));
+    }
+
+    /// A tab drag starting is reported, and so is the frame on which it ends
+    /// (a drop, a cancel or a release outside the window), which is the one
+    /// that must settle the tabs into their slots; a steady drag is not.
+    #[test]
+    fn a_tab_drag_starting_and_ending_is_reported() {
+        use TabBarDragState::{Dragging, Idle};
+        let diff = |was, now| {
+            diff_tab_snapshots(
+                &snapshot_with_popups(tab_bar_drags(was)),
+                &snapshot_with_popups(tab_bar_drags(now)),
+            )
+            .popup_presence_changed
+        };
+        assert!(diff(Idle, Dragging), "starts");
+        assert!(diff(Dragging, Idle), "ends");
+        assert!(!diff(Dragging, Dragging));
+        assert!(!diff(Idle, Idle));
+    }
+
+    #[test]
+    fn a_tab_drag_is_neither_a_tab_bar_popup_nor_a_tooltip() {
+        let drag = tab_bar_drags(TabBarDragState::Dragging);
+        assert_ne!(drag, tab_bar_popups(TabBarPopup::Open));
+        assert_ne!(drag, tab_bar_tooltips(TabBarTooltip::MayShow));
+        assert!(drag.still_open(
+            MenuDropdown::Closed,
+            TabBarPopup::Closed,
+            TabBarTooltip::Idle,
+            TabBarDragState::Dragging,
+            None,
+            &[]
+        ));
+        assert!(!drag.still_open(
+            MenuDropdown::Closed,
+            TabBarPopup::Open,
+            TabBarTooltip::Idle,
+            TabBarDragState::Idle,
+            None,
+            &[]
+        ));
+    }
+
+    #[test]
+    fn a_tab_bar_tooltip_is_not_a_tab_bar_popup() {
+        let tip = tab_bar_tooltips(TabBarTooltip::MayShow);
+        let popup = tab_bar_popups(TabBarPopup::Open);
+        assert_ne!(tip, popup);
+        assert!(tip.still_open(
+            MenuDropdown::Closed,
+            TabBarPopup::Closed,
+            TabBarTooltip::MayShow,
+            TabBarDragState::Idle,
+            None,
+            &[]
+        ));
+        assert!(!tip.still_open(
+            MenuDropdown::Closed,
+            TabBarPopup::Open,
+            TabBarTooltip::Idle,
+            TabBarDragState::Idle,
+            None,
+            &[]
+        ));
+    }
+
+    #[test]
+    fn a_tab_bar_tooltip_is_shown_when_any_of_its_sources_may_show_one() {
+        use TabBarTooltip::{Idle, MayShow};
+        assert_eq!(Idle.either(Idle), Idle);
+        assert_eq!(MayShow.either(Idle), MayShow);
+        assert_eq!(Idle.either(MayShow), MayShow);
+        assert_eq!(MayShow.either(MayShow), MayShow);
+    }
+
+    #[test]
+    fn a_tab_bar_popup_and_a_menu_dropdown_are_different_popups() {
+        let dropdown = popups(MenuDropdown::Open, None, &[]);
+        let tab_bar = tab_bar_popups(TabBarPopup::Open);
+        assert_ne!(dropdown, tab_bar);
+        assert!(!dropdown.still_open(
+            MenuDropdown::Closed,
+            TabBarPopup::Open,
+            TabBarTooltip::Idle,
+            TabBarDragState::Idle,
+            None,
+            &[]
+        ));
+        assert!(tab_bar.still_open(
+            MenuDropdown::Closed,
+            TabBarPopup::Open,
+            TabBarTooltip::Idle,
+            TabBarDragState::Idle,
+            None,
+            &[]
+        ));
+    }
+
+    #[test]
+    fn a_tab_bar_popup_is_open_when_any_of_its_sources_is() {
+        use TabBarPopup::{Closed, Open};
+        assert_eq!(Closed.either(Closed), Closed);
+        assert_eq!(Open.either(Closed), Open);
+        assert_eq!(Closed.either(Open), Open);
+        assert_eq!(Open.either(Open), Open);
     }
 
     #[test]

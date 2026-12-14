@@ -78,6 +78,9 @@ pub enum ChromeIcon {
     SystemMonitor,
     /// Text document — the OSC 99 standard `text-editor` icon name.
     TextEditor,
+    /// Down chevron — the button that opens the menu of every tab when the tab
+    /// bar has more tabs than fit.
+    ChevronDown,
 }
 
 impl ChromeIcon {
@@ -102,6 +105,7 @@ impl ChromeIcon {
         Self::FileManager,
         Self::SystemMonitor,
         Self::TextEditor,
+        Self::ChevronDown,
     ];
 
     /// The Nerd Font codepoint for this icon.
@@ -147,6 +151,8 @@ impl ChromeIcon {
             Self::SystemMonitor => '\u{f0e4}',
             // nf-fa-file_text
             Self::TextEditor => '\u{f15c}',
+            // nf-fa-chevron_down
+            Self::ChevronDown => '\u{f078}',
         }
     }
 
@@ -245,7 +251,7 @@ mod tests {
             codepoints.len(),
             "duplicate codepoints in ChromeIcon::ALL"
         );
-        assert_eq!(before, 17, "ChromeIcon::ALL must list every variant");
+        assert_eq!(before, 18, "ChromeIcon::ALL must list every variant");
     }
 
     #[test]
