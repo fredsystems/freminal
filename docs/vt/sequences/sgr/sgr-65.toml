@@ -1,0 +1,19 @@
+family = "sgr"
+name = "No Ideogram Attributes"
+syntax = "CSI 65 m"
+status = "stub"
+summary = "Resets the effects of SGR 60 through 64; freminal recognises this but none of them have a visual effect to reset."
+codes = "65"
+internal_notes = '''
+SGR.md note: "Reset the effects of all of 60–64." Completion
+"not planned". `freminal-common/src/sgr.rs:157`
+(`65 => Self::IdeogramAttributes`); `terminal_handler/sgr.rs:276` is
+the catch-all no-op arm.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[gap]
+importance = "not-planned"

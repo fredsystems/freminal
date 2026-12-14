@@ -1,0 +1,18 @@
+family = "sgr"
+name = "Ideogram Stress Marking"
+syntax = "CSI 64 m"
+status = "stub"
+summary = "Applies ideogram stress marking; freminal recognises this but does not render it."
+codes = "64"
+internal_notes = '''
+Completion "not planned" in SGR.md. `freminal-common/src/sgr.rs:156`
+(`64 => Self::IdeogramStress`); `terminal_handler/sgr.rs:275` is the
+catch-all no-op arm.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[gap]
+importance = "not-planned"

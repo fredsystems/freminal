@@ -1,0 +1,22 @@
+family = "sgr"
+name = "Bold Off (Independent)"
+syntax = "CSI 221 m"
+status = "done"
+summary = "Clears bold only, leaving faint untouched."
+codes = "221"
+description = '''
+A kitty extension: there is normally only one code (SGR 22) to reset
+both bold and faint, with no way to reset one without the other. SGR
+221 resets bold only; SGR 222 resets faint only. Not in ECMA-48.
+'''
+internal_notes = '''
+SGR.md note: "Kitty extension: clears bold only and leaves faint
+alone. Not in ECMA-48." COVERAGE: "SGR 221 clears bold only, SGR 222
+clears faint only; 22 still clears both and 21 is double underline,
+not bold-off (Task 140.1)." `freminal-common/src/sgr.rs:177`
+(`221 => Self::ResetBold`); `terminal_handler/sgr.rs:174-176`.
+'''
+
+[[reference]]
+source = "kitty-misc-protocol"
+anchor = "independent-control-of-bold-and-faint-sgr-properties"

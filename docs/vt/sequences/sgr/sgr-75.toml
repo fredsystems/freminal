@@ -1,0 +1,19 @@
+family = "sgr"
+name = "Neither Superscript Nor Subscript"
+syntax = "CSI 75 m"
+status = "stub"
+summary = "Cancels superscript (SGR 73) and subscript (SGR 74); freminal recognises this but neither has a visual effect to cancel."
+codes = "75"
+internal_notes = '''
+Completion "not planned" in SGR.md. `freminal-common/src/sgr.rs:160`
+(`75 => Self::NeitherSuperscriptNorSubscript`);
+`terminal_handler/sgr.rs:279` is the catch-all no-op arm. UNSOURCED:
+see the SGR 73 entry — the same caveat applies.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[gap]
+importance = "not-planned"

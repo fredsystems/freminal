@@ -1,0 +1,23 @@
+family = "sgr"
+name = "Framed"
+syntax = "CSI 51 m"
+status = "stub"
+summary = "Draws a frame around following text; freminal recognises this but does not render it."
+codes = "51"
+internal_notes = '''
+SGR.md note: "Implemented as \"emoji variation selector\" in mintty."
+Completion "missing" in SGR.md, but the code treats it as recognised
+and ignored (not falling through to `Unknown`), so status follows the
+code (R183.6) rather than the document: `stub`, not `missing`.
+`freminal-common/src/sgr.rs:140` (`51 => Self::Framed`);
+`terminal_handler/sgr.rs:266` is the catch-all no-op arm. Neither
+SGR.md nor GAPS.md marks this `not planned`, so importance is `low`
+per R183.8.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[gap]
+importance = "low"

@@ -1,0 +1,19 @@
+family = "sgr"
+name = "Crossed-out, or Strike"
+syntax = "CSI 9 m"
+status = "done"
+summary = "Marks following text as crossed-out, as if for deletion."
+codes = "9"
+internal_notes = '''
+SGR.md note: "Characters legible but marked as if for deletion. Not
+supported in Terminal.app." `freminal-common/src/sgr.rs:88`
+(`9 => Self::Strikethrough`); `terminal_handler/sgr.rs:211`.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m.1CA7"

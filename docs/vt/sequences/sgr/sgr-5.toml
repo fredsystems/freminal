@@ -1,0 +1,19 @@
+family = "sgr"
+name = "Slow Blink"
+syntax = "CSI 5 m"
+status = "done"
+summary = "Blinks following text slowly, about once per second."
+codes = "5"
+internal_notes = '''
+SGR.md note: "Sets blinking to less than 150 times per minute (~1 Hz;
+500 ms on/off)". `freminal-common/src/sgr.rs:84` (`5 => Self::SlowBlink`);
+`terminal_handler/sgr.rs:238` drives the GPU-side blink timer.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m.1CA7"

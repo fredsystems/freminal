@@ -1,0 +1,21 @@
+family = "sgr"
+name = "Overlined"
+syntax = "CSI 53 m"
+status = "stub"
+summary = "Draws a line above following text; freminal recognises this but does not render it."
+codes = "53"
+internal_notes = '''
+SGR.md note: "Not supported in Terminal.app." Completion "missing"; the
+code recognises and ignores it (not `Unknown`), so status follows the
+code (R183.6): `stub`. `freminal-common/src/sgr.rs:142`
+(`53 => Self::Overlined`); `terminal_handler/sgr.rs:268` is the
+catch-all no-op arm. Neither SGR.md nor GAPS.md marks this
+`not planned`, so importance is `low` per R183.8.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[gap]
+importance = "low"

@@ -1,0 +1,19 @@
+family = "sgr"
+name = "Proportional Spacing"
+syntax = "CSI 26 m"
+status = "stub"
+summary = "Selects proportional character spacing; freminal recognises this but does not implement variable-width spacing."
+codes = "26"
+internal_notes = '''
+SGR.md note: "ITU T.61 and T.416, not known to be used on terminals."
+Completion "not planned". `freminal-common/src/sgr.rs:105`
+(`26 => Self::ProportionalSpacing`); `terminal_handler/sgr.rs:264` is
+the catch-all no-op arm.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[gap]
+importance = "not-planned"

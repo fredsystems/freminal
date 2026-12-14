@@ -1,0 +1,18 @@
+family = "sgr"
+name = "Ideogram Double Underline, or Double Line on the Right Side"
+syntax = "CSI 61 m"
+status = "stub"
+summary = "Draws an ideogram double underline or double right-side line; freminal recognises this but does not render it."
+codes = "61"
+internal_notes = '''
+Completion "not planned" in SGR.md. `freminal-common/src/sgr.rs:153`
+(`61 => Self::IdeogramDoubleUnderline`); `terminal_handler/sgr.rs:272`
+is the catch-all no-op arm.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[gap]
+importance = "not-planned"

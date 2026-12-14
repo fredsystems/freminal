@@ -1,0 +1,19 @@
+family = "sgr"
+name = "Alternative Font"
+syntax = "CSI 11–19 m"
+status = "stub"
+summary = "Selects alternative font n − 10; freminal recognises these but has no alternate fonts to switch to."
+codes = "11-19"
+internal_notes = '''
+SGR.md note: "Select alternative font n − 10." Completion "not
+planned". `freminal-common/src/sgr.rs:90-98` map each code to
+`AlternativeFont1`..`AlternativeFont9`; `terminal_handler/sgr.rs:254-262`
+is the catch-all no-op arm that ignores all nine.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[gap]
+importance = "not-planned"

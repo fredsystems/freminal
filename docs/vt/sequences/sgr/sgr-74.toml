@@ -1,0 +1,20 @@
+family = "sgr"
+name = "Subscript"
+syntax = "CSI 74 m"
+status = "stub"
+summary = "Renders following text as subscript; freminal recognises this but does not render it."
+codes = "74"
+internal_notes = '''
+Completion "not planned" in SGR.md. `freminal-common/src/sgr.rs:159`
+(`74 => Self::Subscript`); `terminal_handler/sgr.rs:278` is the
+catch-all no-op arm. UNSOURCED: see the SGR 73 entry — the same
+caveat applies (mintty's "Tips" wiki page documents this, not the
+registered `mintty-ctrlseqs` source).
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[gap]
+importance = "not-planned"

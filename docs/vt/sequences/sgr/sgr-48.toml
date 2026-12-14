@@ -1,0 +1,31 @@
+family = "sgr"
+name = "Set Background Color (Extended)"
+syntax = "CSI 48 ; … m"
+status = "done"
+summary = "Sets the background color to a 256-color palette index or a 24-bit RGB value."
+codes = "48"
+description = '''
+`5;n` selects palette index n (masked to 8 bits); `2;r;g;b` is direct
+color (components masked to 8 bits). The colon form `48:5:n` /
+`48:2:r:g:b` is accepted, with the same colour-space-id skipping rule
+as SGR 38. An incomplete color changes nothing, so a bare `48` no
+longer resets the color (use SGR 49).
+'''
+internal_notes = '''
+COVERAGE's shared "CSI 38 / 48 ; … m" row (Task 132.7).
+`freminal-common/src/sgr.rs:132-137` is unreachable in practice for the
+same reason as the SGR 38 bare-code arm: the shared extractor consumes
+the colour components first.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m:Ps-=-4-8-colon-2-colon-Pi-colon-Pr-colon-Pg-colon-Pb.2DC1"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m:Ps-=-4-8-colon-5-colon-Ps.2444"

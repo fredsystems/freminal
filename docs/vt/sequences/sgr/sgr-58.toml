@@ -1,0 +1,28 @@
+family = "sgr"
+name = "Set Underline Color"
+syntax = "CSI 58 ; … m"
+status = "done"
+summary = "Sets the underline color independently of the foreground color."
+codes = "58"
+description = '''
+Not in the ECMA-48 standard (the code number is reserved there);
+implemented by kitty, VTE, mintty and iTerm2. Takes the same `5;n`
+(palette) and `2;r;g;b` (direct color) forms, and the same colon
+sub-parameter forms, as SGR 38 / 48. Not swapped by reverse video
+(SGR 7); it follows the effective foreground color when unset.
+'''
+internal_notes = '''
+SGR.md note: "Not in standard; implemented in Kitty, VTE, mintty, and
+iTerm2. Next arguments are 5;n or 2;r;g;b (also the colon forms). Not
+swapped by reverse video." COVERAGE: "Underline color separate from
+fg; TrueColor (2:R:G:B) and palette (5:IDX) forms; reset via SGR 59
+(Task 47). Parsed by the shared extractor described in the SGR 38 / 48
+row (Task 132)." `freminal-common/src/sgr.rs:145-150` is unreachable in
+practice for the same reason as the SGR 38/48 bare-code arms: the
+shared extractor consumes the colour components first.
+`terminal_handler/sgr.rs:233-237` applies `UnderlineColor`.
+'''
+
+[[reference]]
+source = "kitty-underlines"
+anchor = "colored-and-styled-underlines"

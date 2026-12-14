@@ -1,0 +1,36 @@
+family = "sgr"
+name = "Set Foreground Color (Extended)"
+syntax = "CSI 38 ; … m"
+status = "done"
+summary = "Sets the foreground color to a 256-color palette index or a 24-bit RGB value."
+codes = "38"
+description = '''
+`5;n` selects palette index n (masked to 8 bits); `2;r;g;b` is direct
+color (components masked to 8 bits). The colon form `38:5:n` /
+`38:2:r:g:b` is accepted, with an optional colour-space id after the
+`2` that is skipped when four or more values follow it (`38:2::r:g:b`,
+`38:2:0:r:g:b`). An empty or unparsable value counts as 0. An
+incomplete color changes nothing, so a bare `38` no longer resets the
+color (use SGR 39). An unknown color type (neither 2 nor 5) drops the
+rest of the SGR sequence; parameters before it still apply.
+'''
+internal_notes = '''
+COVERAGE's "CSI 38 / 48 ; … m" row (shared extractor, Task 132.7).
+Palette index 16 is `(0, 0, 0)` whatever the theme, as in xterm (it was
+the theme's ANSI black). `freminal-common/src/sgr.rs:117-122` is
+unreachable in practice: the colour components are consumed by the
+shared extractor before `from_usize` ever sees a bare 38, so that arm
+only fires (and logs an error) if the extractor is bypassed.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m:Ps-=-3-8-colon-2-colon-Pi-colon-Pr-colon-Pg-colon-Pb.2DC0"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m:Ps-=-3-8-colon-5-colon-Ps.2443"

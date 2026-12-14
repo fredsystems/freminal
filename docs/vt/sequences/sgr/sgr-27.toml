@@ -1,0 +1,18 @@
+family = "sgr"
+name = "Not Reversed"
+syntax = "CSI 27 m"
+status = "done"
+summary = "Turns off reverse video."
+codes = "27"
+internal_notes = '''
+`freminal-common/src/sgr.rs:106` (`27 => Self::ResetReverseVideo`);
+`terminal_handler/sgr.rs:222-226`.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m.1CA7"

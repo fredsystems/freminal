@@ -1,0 +1,18 @@
+family = "sgr"
+name = "Neither Italic, Nor Blackletter"
+syntax = "CSI 23 m"
+status = "done"
+summary = "Turns off italic and Fraktur rendering."
+codes = "23"
+internal_notes = '''
+`freminal-common/src/sgr.rs:102` (`23 => Self::NotItalic`);
+`terminal_handler/sgr.rs:190-194` clears the italic decoration.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m.1CA7"

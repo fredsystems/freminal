@@ -1,0 +1,18 @@
+family = "sgr"
+name = "Primary (Default) Font"
+syntax = "CSI 10 m"
+status = "stub"
+summary = "Selects the primary font; freminal recognises this but has no alternate font to switch away from."
+codes = "10"
+internal_notes = '''
+SGR.md completion: "not planned". `freminal-common/src/sgr.rs:89`
+(`10 => Self::PrimaryFont`); `terminal_handler/sgr.rs:253` is the
+catch-all no-op arm that ignores `PrimaryFont`.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[gap]
+importance = "not-planned"
