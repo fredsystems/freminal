@@ -5,11 +5,11 @@
 
 //! Width and overflow layout of the tab strip.
 //!
-//! A tab is as wide as its label, so one long title pushes every later tab, its
-//! close button and the `+` button past the panel edge, where they are clipped
-//! and cannot be reached. Bounding the width of each tab keeps the strip inside
-//! the bar, and the tabs that do not fit even at the minimum width are listed in
-//! an overflow menu instead of being clipped.
+//! Without a bound, a tab was as wide as its label, so one long title pushed
+//! every later tab, its close button and the `+` button past the panel edge,
+//! where they were clipped and could not be reached. Bounding the width of each
+//! tab keeps the strip inside the bar, and the tabs that do not fit even at the
+//! minimum width are listed in an overflow menu instead of being clipped.
 //!
 //! [`layout_tab_strip`] is the whole policy and is pure: it takes the width the
 //! strip may use and the tab count, and says how wide each tab is and which of
@@ -52,13 +52,14 @@ pub(super) const TAB_MAX_WIDTH: f32 = 245.0;
 /// and never wider than the window. Chosen so an entry holds about 64 average
 /// characters of its font: twice what a tab shows, because the menu is where
 /// a name that the strip cut is read in full, and it has no close button to
-/// share the room with. Measured as for [`TAB_MIN_WIDTH`], with the font and
-/// padding of a menu entry (the chrome's button font, which advances 5.97 pt
-/// per average character like the tab label): the padding, the bell icon and
-/// the gap beside it take 31.6 pt in the roomier chrome profile, so
-/// `415 - 31.6 = 383.4` pt, which is 64.2 characters. The guard test reads
-/// both off a live button.
-pub(super) const OVERFLOW_MENU_MAX_WIDTH: f32 = 415.0;
+/// share the room with. Measured as for [`TAB_MIN_WIDTH`], on the entry the menu
+/// lays out (a selectable button of the bell icon, the name and the grow atom,
+/// in the menu popup's style) with the font of a menu entry, which advances
+/// 5.97 pt per average character like the tab label: the padding, the bell icon
+/// and the gap beside it take 19.6 pt in both chrome profiles, so
+/// `400 - 19.6 = 380.4` pt, which is 63.7 characters. The guard test reads both
+/// off a live button.
+pub(super) const OVERFLOW_MENU_MAX_WIDTH: f32 = 400.0;
 
 const _: () = assert!(
     OVERFLOW_MENU_MAX_WIDTH > TAB_MAX_WIDTH,
@@ -522,7 +523,8 @@ mod tests {
 
     /// Width a menu entry reserves beside its name, and the average advance of
     /// the font it draws the name in, under the chrome profile `profile`.
-    /// Measured on a live button that carries the bell icon, the widest entry.
+    /// Measured on the entry the menu lays out: a selectable button with the
+    /// bell icon, the widest entry, in the menu popup's style.
     fn menu_entry_metrics(profile: StyleProfile) -> (f32, f32) {
         const TEXT: &str = "The quick brown fox jumps over the lazy dog";
         let theme = profile.defaults();
@@ -535,15 +537,36 @@ mod tests {
                 enable_system_last_resort: false,
             },
         );
-        ctx.global_style_mut(|style| apply_chrome_spacing(style, &theme));
+        // The style the menu's entries are drawn in: the chrome spacing under
+        // the menu popup's own style.
+        ctx.global_style_mut(|style| {
+            apply_chrome_spacing(style, &theme);
+            egui::containers::menu::menu_style(style);
+        });
 
         let mut result = (0.0, 1.0);
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            // The entry the menu draws: a selectable button of the bell icon,
+            // the name and the grow atom, laid out in a sizing pass with room
+            // for a name wider than the maximum so it is never cut.
+            let room = egui::Rect::from_min_size(
+                ui.next_widget_position(),
+                egui::vec2(2.0 * OVERFLOW_MENU_MAX_WIDTH, ui.spacing().interact_size.y),
+            );
+            let builder = egui::UiBuilder::new()
+                .id_salt("menu_entry_guard_probe")
+                .max_rect(room)
+                .layout(egui::Layout::left_to_right(egui::Align::Center))
+                .sizing_pass()
+                .invisible();
+            let mut probe = ui.new_child(builder);
             let mut atoms = egui::Atoms::default();
             atoms.push_right(ChromeIcon::Bell.rich_text());
             atoms.push_right(TEXT);
-            let button = egui::Button::new(atoms).wrap_mode(egui::TextWrapMode::Extend);
-            let entry = ui.add(button).rect.width();
+            atoms.push_right(egui::Atom::grow());
+            let button =
+                egui::Button::selectable(false, atoms).wrap_mode(egui::TextWrapMode::Extend);
+            let entry = probe.add(button).rect.width();
             let name = egui::WidgetText::from(TEXT)
                 .into_galley(
                     ui,

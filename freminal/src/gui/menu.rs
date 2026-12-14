@@ -151,6 +151,11 @@ struct TabLabelStyle<'a> {
 /// frame from the same inputs, so only a change of the strip exceeds it.
 const SAME_WIDTH_TOLERANCE: f32 = 0.5;
 
+/// How much narrower than its uncut width a menu entry must be drawn before its
+/// name counts as cut, in points. Layout rounds widths to whole pixels, so an
+/// entry that fits can still come out a hair narrower than it measured.
+const ENTRY_CUT_TOLERANCE: f32 = 0.5;
+
 /// The zoom entries of the "Window" menu, in menu order. Each one is the
 /// zoom `KeyAction` the zoom keys dispatch, so the menu adds no zoom code
 /// path of its own.
@@ -848,11 +853,19 @@ impl super::FreminalGui {
                     }
                 }
 
+                // `Dragging` on every frame that drew the drag: one that began
+                // with a drag live (the frame of the drop included, which
+                // still draws the floating tab) or that picked a tab up. The
+                // frame after the drop then reports `Idle`, the change that
+                // makes it present the tabs back in their slots. A frame that
+                // cancelled the drag before drawing drew the tabs in place, so
+                // it is `Idle` itself.
+                let drew_drag = mid_drag || win.dragging_tab.is_some();
                 TabBarOutput {
                     action,
                     popup,
                     tooltip,
-                    drag: if win.dragging_tab.is_some() {
+                    drag: if drew_drag {
                         TabBarDragState::Dragging
                     } else {
                         TabBarDragState::Idle
@@ -1089,6 +1102,12 @@ impl super::FreminalGui {
             from,
             grab_offset: press_x - rect.left(),
             run: visible.clone(),
+            run_ids: tabs
+                .iter()
+                .skip(visible.start)
+                .take(visible.len())
+                .map(|tab| tab.id)
+                .collect(),
             slots,
             height: rect.height(),
             pointer_x: pointer.1.map_or(press_x, |pos| pos.x),
@@ -1113,8 +1132,9 @@ impl super::FreminalGui {
     }
 
     /// End a drag that cannot continue: Escape was pressed, the strip no longer
-    /// shows the run the drag began with at the width it began with (a tab
-    /// was added or closed, the window was resized), or the primary button is
+    /// shows the run the drag began with, the same tabs in it, at the width it
+    /// began with (a tab was added, closed or moved, the window was resized;
+    /// the drag follows tab ids, not indices), or the primary button is
     /// no longer held. A drag whose release was missed (the button was let go
     /// outside the window) would otherwise leave a tab floating after the
     /// pointer.
@@ -1133,7 +1153,15 @@ impl super::FreminalGui {
         };
         let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let held = ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released());
+        let same_tabs = win
+            .tabs
+            .iter()
+            .skip(drag.run.start)
+            .take(drag.run.len())
+            .map(|tab| tab.id)
+            .eq(drag.run_ids.iter().copied());
         let same_strip = drag.run == *visible
+            && same_tabs
             && (drag.slots.width - tab_width).abs() <= SAME_WIDTH_TOLERANCE
             && visible.contains(&drag.from);
         if escaped || !held || !same_strip {
@@ -1250,14 +1278,21 @@ impl super::FreminalGui {
     /// shows the chrome's pointing hand like the other buttons. The button
     /// carries a tooltip, so hovering it reports one that may show.
     fn show_overflow_menu(&self, ui: &mut egui::Ui, tabs: &TabManager) -> TabBarOutput {
+        // Where the button was drawn last frame: the menu opens on the frame
+        // of the click, when the button is already on screen, and its entries
+        // are sized to the room the button leaves above or below it.
+        let button_id = ui.scope_id().with("tab_overflow_button_rect");
+        let button = ui.data(|data| data.get_temp::<egui::Rect>(button_id));
         let menu = ui.menu_button(ChromeIcon::ChevronDown.rich_text(), |ui| {
             Self::show_overflow_entries(
                 ui,
                 tabs,
+                button,
                 self.config.tab_title.policy,
                 &self.config.tab_title.separator,
             )
         });
+        ui.data_mut(|data| data.insert_temp(button_id, menu.response.rect));
         let mut tooltip = if menu.response.hovered() {
             TabBarTooltip::MayShow
         } else {
@@ -1293,14 +1328,16 @@ impl super::FreminalGui {
     /// unacknowledged bell has the bell icon in front of its name. Choosing
     /// the entry of a background tab returns `SwitchTo` it and closes the
     /// menu; choosing the active tab's only closes the menu. The entries
-    /// scroll when they do not all fit between the menu and the bottom of the
-    /// screen.
+    /// scroll when they do not all fit on the screen on the side of `button`
+    /// (the overflow button's rect, when it is known) that has more room: the
+    /// menu opens below a top bar and above a bottom one.
     ///
     /// Returns the action chosen and whether the pointer is over an entry
     /// that carries a tooltip.
     fn show_overflow_entries(
         ui: &mut egui::Ui,
         tabs: &TabManager,
+        button: Option<egui::Rect>,
         policy: TabTitlePolicy,
         separator: &str,
     ) -> (TabBarAction, TabBarTooltip) {
@@ -1315,13 +1352,17 @@ impl super::FreminalGui {
                 .clamp(TAB_MAX_WIDTH, OVERFLOW_MENU_MAX_WIDTH)
                 .min(on_screen),
         );
-        // The entries scroll when they do not all fit between the menu's top
-        // and the bottom of the screen, so every tab stays reachable with
-        // many tabs on a short window.
-        let room_below = ui.ctx().content_rect().bottom()
-            - ui.next_widget_position().y
-            - ui.spacing().menu_margin.sum().y;
-        let max_height = room_below.max(ui.spacing().interact_size.y);
+        // The entries scroll when they do not all fit on the screen, so every
+        // tab stays reachable with many tabs on a short window. The menu
+        // opens on the side of the button with more room, whichever side the
+        // bar is on; without the button's rect it may have the whole screen.
+        let screen = ui.ctx().content_rect();
+        let room = button.map_or_else(
+            || screen.height(),
+            |button| (button.top() - screen.top()).max(screen.bottom() - button.bottom()),
+        );
+        let frame_height = ui.spacing().menu_margin.sum().y + stroke + stroke;
+        let max_height = (room - frame_height).max(ui.spacing().interact_size.y);
         egui::ScrollArea::vertical()
             .max_height(max_height)
             .auto_shrink([false, true])
@@ -1445,7 +1486,7 @@ impl super::FreminalGui {
             // no tooltip.
             let was_cut = natural
                 .get(index)
-                .is_some_and(|width| *width > response.rect.width() + 0.5);
+                .is_some_and(|width| *width > response.rect.width() + ENTRY_CUT_TOLERANCE);
             if was_cut {
                 if response.hovered() {
                     tooltip = TabBarTooltip::MayShow;
@@ -2038,6 +2079,10 @@ mod tests {
     /// Tolerance when comparing laid-out widths, in points.
     const EPS: f32 = 0.01;
 
+    /// Tolerance when comparing a laid-out width with one measured in a
+    /// separate pass, in points: layout rounds to whole pixels.
+    const MEASURED_WIDTH_TOLERANCE: f32 = 1.0;
+
     /// An app and a window with one tab per entry of `titles`, each tab's
     /// shell-asserted title set to its entry.
     fn bar_window(titles: &[&str]) -> (FreminalGui, PerWindowState) {
@@ -2152,26 +2197,42 @@ mod tests {
         }
     }
 
-    /// Which of the stroked `rects` are tab frames: the ones as wide as a tab
-    /// can be, leaving out one that lies well inside another (the rename
-    /// editor's well inside its tab). A tab drawn exactly over another is
-    /// still a tab.
-    fn tab_frames_of(rects: &[egui::Rect]) -> Vec<egui::Rect> {
+    /// Which of the stroked `rects` are tab frames: the ones inside the bar's
+    /// height `band` and as wide as a tab can be, leaving out one that lies
+    /// well inside another (the rename editor's well inside its tab). A tab
+    /// drawn exactly over another is still a tab. Anything outside the band,
+    /// such as an open menu, is not a tab.
+    fn tab_frames_of(rects: &[egui::Rect], band: egui::Rangef) -> Vec<egui::Rect> {
         let mut frames: Vec<egui::Rect> = Vec::new();
         for rect in rects {
             let tab_wide =
                 rect.width() >= TAB_MIN_WIDTH - EPS && rect.width() <= TAB_MAX_WIDTH + EPS;
+            let in_bar = rect.top() >= band.min - EPS && rect.bottom() <= band.max + EPS;
             let inside_a_frame = frames
                 .iter()
                 .any(|frame| frame.shrink(2.0).contains_rect(*rect));
-            if tab_wide && !inside_a_frame {
+            if tab_wide && in_bar && !inside_a_frame {
                 frames.push(*rect);
             }
         }
         frames
     }
 
+    /// Which edge of the screen the bar of a test is drawn at.
+    #[derive(Debug, Clone, Copy)]
+    enum BarSide {
+        /// Drawn straight into the root ui, from the top of the screen.
+        Top,
+        /// Drawn in a bottom panel, as the window does with `tabs.position`
+        /// set to the bottom.
+        Bottom,
+    }
+
     thread_local! {
+        /// The edge the bar is drawn at on this thread; a test sets it with
+        /// [`draw_bar_at_bottom`]. Every helper that draws a frame follows it.
+        static BAR_SIDE: std::cell::Cell<BarSide> = const { std::cell::Cell::new(BarSide::Top) };
+
         /// The tab frames of the last frame drawn on this thread.
         static LAST_TAB_FRAMES: std::cell::RefCell<Vec<egui::Rect>> =
             const { std::cell::RefCell::new(Vec::new()) };
@@ -2213,24 +2274,35 @@ mod tests {
             ..Default::default()
         };
         let mut frame = None;
+        let mut band = egui::Rangef::EVERYTHING;
+        let side = BAR_SIDE.with(std::cell::Cell::get);
         let output = ctx.run_ui(raw_input, |ui| {
-            let output = gui.show_tab_bar(win, ui);
-            frame = Some(BarFrame {
-                action: output.action,
-                popup: output.popup,
-                tooltip: output.tooltip,
-                drag: output.drag,
-                cursor: egui::CursorIcon::Default,
-                repaint_at_once: false,
-                tab_frames: Vec::new(),
-                drawn_right: ui.min_rect().right(),
-                panel_right: ui.max_rect().right(),
-                texts: Vec::new(),
-                text_rects: Vec::new(),
-                shown_text_rects: Vec::new(),
-                rects: Vec::new(),
-                selected_fills: 0,
-            });
+            let mut draw = |ui: &mut egui::Ui| {
+                let output = gui.show_tab_bar(win, ui);
+                band = ui.min_rect().y_range();
+                frame = Some(BarFrame {
+                    action: output.action,
+                    popup: output.popup,
+                    tooltip: output.tooltip,
+                    drag: output.drag,
+                    cursor: egui::CursorIcon::Default,
+                    repaint_at_once: false,
+                    tab_frames: Vec::new(),
+                    drawn_right: ui.min_rect().right(),
+                    panel_right: ui.max_rect().right(),
+                    texts: Vec::new(),
+                    text_rects: Vec::new(),
+                    shown_text_rects: Vec::new(),
+                    rects: Vec::new(),
+                    selected_fills: 0,
+                });
+            };
+            match side {
+                BarSide::Top => draw(ui),
+                BarSide::Bottom => {
+                    egui::Panel::bottom("tab_bar").show(ui, |ui| draw(ui));
+                }
+            }
         });
         let selection = ctx.global_style().visuals.selection.bg_fill;
         let mut texts = Vec::new();
@@ -2260,7 +2332,7 @@ mod tests {
         let mut frame = frame.expect("the frame ran");
         frame.cursor = cursor;
         frame.repaint_at_once = repaint_at_once;
-        frame.tab_frames = tab_frames_of(&stroked);
+        frame.tab_frames = tab_frames_of(&stroked, band);
         LAST_TAB_FRAMES.with(|last| last.replace(frame.tab_frames.clone()));
         frame.texts = texts;
         frame.text_rects = text_rects;
@@ -2268,6 +2340,11 @@ mod tests {
         frame.rects = rects;
         frame.selected_fills = selected_fills;
         frame
+    }
+
+    /// Draw the bar at the bottom of the screen for the rest of this test.
+    fn draw_bar_at_bottom() {
+        BAR_SIDE.with(|side| side.set(BarSide::Bottom));
     }
 
     /// Draw a first frame on a `width` wide screen, so tab rects are known.
@@ -3037,11 +3114,24 @@ mod tests {
         }
     }
 
-    /// A drag of tab `from`, frozen to the run `run` of tabs `width` wide.
-    fn drag_of(from: usize, run: std::ops::Range<usize>, width: f32) -> TabDrag {
+    /// A drag of tab `from`, frozen to the run `run` of `win`'s tabs, `width`
+    /// wide.
+    fn drag_of(
+        win: &PerWindowState,
+        from: usize,
+        run: std::ops::Range<usize>,
+        width: f32,
+    ) -> TabDrag {
         TabDrag {
             from,
             grab_offset: 10.0,
+            run_ids: win
+                .tabs
+                .iter()
+                .skip(run.start)
+                .take(run.len())
+                .map(|tab| tab.id)
+                .collect(),
             run,
             slots: Slots {
                 left: 0.0,
@@ -3066,7 +3156,7 @@ mod tests {
         // The button is held, so only the missing tab can cancel the drag.
         let pos = egui::pos2(5.0, 5.0);
         let width = tab_rect(&win, 0).width();
-        win.dragging_tab = Some(drag_of(9, 0..3, width));
+        win.dragging_tab = Some(drag_of(&win, 9, 0..3, width));
         bar_frame(
             &ctx,
             &gui,
@@ -3086,7 +3176,7 @@ mod tests {
         let width = tab_rect(&win, 0).width();
 
         // A shown tab, the button held: the drag goes on.
-        win.dragging_tab = Some(drag_of(1, 0..3, width));
+        win.dragging_tab = Some(drag_of(&win, 1, 0..3, width));
         bar_frame(
             &ctx,
             &gui,
@@ -3104,7 +3194,7 @@ mod tests {
             NARROW,
             vec![pointer_button(pos, false)],
         );
-        win.dragging_tab = Some(drag_of(1, 0..3, width));
+        win.dragging_tab = Some(drag_of(&win, 1, 0..3, width));
         bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
         assert_eq!(win.dragging_tab, None, "not held: cancelled");
     }
@@ -3119,7 +3209,7 @@ mod tests {
 
         // The run it began with, at the width it began with: it goes on. The
         // button is pressed once, and stays held.
-        win.dragging_tab = Some(drag_of(1, 0..4, width));
+        win.dragging_tab = Some(drag_of(&win, 1, 0..4, width));
         bar_frame(
             &ctx,
             &gui,
@@ -3130,12 +3220,12 @@ mod tests {
         assert!(win.dragging_tab.is_some(), "the same strip");
 
         // The strip lost a tab: not the run the drag began with.
-        win.dragging_tab = Some(drag_of(1, 0..5, width));
+        win.dragging_tab = Some(drag_of(&win, 1, 0..5, width));
         bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
         assert_eq!(win.dragging_tab, None, "another run");
 
         // The window narrowed, so the tabs are narrower than they were.
-        win.dragging_tab = Some(drag_of(1, 0..4, width));
+        win.dragging_tab = Some(drag_of(&win, 1, 0..4, width));
         bar_frame(&ctx, &gui, &mut win, 700.0, Vec::new());
         assert_eq!(win.dragging_tab, None, "another width");
     }
@@ -3177,7 +3267,11 @@ mod tests {
         // is drawn; tab 3 is still shown.
         let narrow = bar_frame(&ctx, &gui, &mut win, 520.0, Vec::new());
         assert!(overflow_button(&narrow).is_some(), "the tabs overflow");
-        assert!(drawn_indices(&win).contains(&3), "tab 3 is still shown");
+        assert_eq!(
+            drawn_indices(&win),
+            vec![1, 2, 3],
+            "the run keeps tab 3 and scrolls by the least"
+        );
         assert_eq!(
             narrow.popup,
             TabBarPopup::Open,
@@ -3316,7 +3410,7 @@ mod tests {
     #[test]
     fn every_entry_fills_the_menu_and_the_menu_is_as_wide_as_its_widest_name() {
         let screen = egui::vec2(NARROW, SCREEN_HEIGHT);
-        let (_gui, _win, _ctx, open) = open_menu_with_title(MEDIUM_TITLE, screen);
+        let (gui, win, _ctx, open) = open_menu_with_title(MEDIUM_TITLE, screen);
         let entries = entry_rects(&open);
         assert_eq!(entries.len(), 10, "one entry per tab");
         let first = entries[0];
@@ -3329,9 +3423,29 @@ mod tests {
             );
             assert!((rect.left() - first.left()).abs() < EPS, "and they align");
         }
+
+        // The widest entry's uncut width, measured as the menu measures it:
+        // in the style the menu popup draws its entries in.
+        let measure = egui::Context::default();
+        measure.global_style_mut(egui::containers::menu::menu_style);
+        let mut widest = 0.0_f32;
+        let output = measure.run_ui(egui::RawInput::default(), |ui| {
+            let widths = FreminalGui::overflow_entry_widths(
+                ui,
+                &win.tabs,
+                gui.config.tab_title.policy,
+                &gui.config.tab_title.separator,
+            );
+            widest = widths.into_iter().fold(0.0, f32::max);
+        });
+        output.drop_without_applying_deltas();
         assert!(
-            first.width() > TAB_MAX_WIDTH + 1.0,
-            "wider than a tab, since the widest name needs it: {}",
+            widest > TAB_MAX_WIDTH && widest < OVERFLOW_MENU_MAX_WIDTH,
+            "setup: the widest name is between the bounds, at {widest}"
+        );
+        assert!(
+            (first.width() - widest).abs() <= MEASURED_WIDTH_TOLERANCE,
+            "the menu is {} wide, its widest entry measures {widest}",
             first.width()
         );
     }
@@ -3411,6 +3525,92 @@ mod tests {
             matches!(action, TabBarAction::SwitchTo(29)),
             "choosing it switches to the last tab"
         );
+    }
+
+    /// The extent of the entries (`tab-NN` texts) of the open menu above
+    /// `bar_top`: its first top and last bottom, and how many are shown.
+    fn menu_extent(frame: &BarFrame, bar_top: f32) -> (f32, f32, usize) {
+        let entries: Vec<egui::Rect> = frame
+            .shown_text_rects
+            .iter()
+            .filter(|(text, rect)| text.starts_with("tab-") && rect.bottom() <= bar_top)
+            .map(|(_, rect)| *rect)
+            .collect();
+        let top = entries.iter().map(egui::Rect::top).fold(f32::MAX, f32::min);
+        let bottom = entries
+            .iter()
+            .map(egui::Rect::bottom)
+            .fold(f32::MIN, f32::max);
+        (top, bottom, entries.len())
+    }
+
+    #[test]
+    fn with_a_bottom_bar_the_overflow_menu_opens_above_it_fits_and_stays_stable() {
+        draw_bar_at_bottom();
+        let (gui, mut win) = numbered_window(30);
+        win.tabs.switch_to(0).expect("switch");
+        let screen = egui::vec2(NARROW, SHORT_SCREEN_HEIGHT);
+        let ctx = egui::Context::default();
+        bar_frame_on(&ctx, &gui, &mut win, screen, Vec::new());
+        let before = bar_frame_on(&ctx, &gui, &mut win, screen, Vec::new());
+        let button = overflow_button(&before).expect("the overflow button");
+        let bar_top = before.tab_frames[0].top();
+        assert!(bar_top > screen.y / 2.0, "setup: the bar is at the bottom");
+
+        click_on(&ctx, &gui, &mut win, screen, button.center());
+        let open = settle_on(&ctx, &gui, &mut win, screen);
+        assert_eq!(open.popup, TabBarPopup::Open);
+
+        // The menu is above the bar, on the screen, and holds several entries
+        // (not the one row a room measured below the bar would leave).
+        let (top, bottom, shown_count) = menu_extent(&open, bar_top);
+        assert!(shown_count >= 3, "only {shown_count} entries are shown");
+        assert!(top >= 0.0, "the menu starts on the screen, at {top}");
+        assert!(bottom <= bar_top, "and ends above the bar");
+
+        // And it does not change from one frame to the next.
+        for step in 0..5 {
+            let later = bar_frame_on(&ctx, &gui, &mut win, screen, Vec::new());
+            let (later_top, later_bottom, later_count) = menu_extent(&later, bar_top);
+            assert!(
+                (later_top - top).abs() < EPS && (later_bottom - bottom).abs() < EPS,
+                "frame {step}: the menu moved from {top}..{bottom} to {later_top}..{later_bottom}"
+            );
+            assert_eq!(later_count, shown_count, "frame {step}");
+        }
+
+        // Scrolled to its end, the last entry is on the screen and reachable.
+        let over = open
+            .shown_text_rects
+            .iter()
+            .find(|(text, rect)| text == "tab-02" && rect.bottom() <= bar_top)
+            .map(|(_, rect)| rect.center())
+            .expect("an entry is in view");
+        bar_frame_on(
+            &ctx,
+            &gui,
+            &mut win,
+            screen,
+            vec![egui::Event::PointerMoved(over)],
+        );
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -10_000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        bar_frame_on(&ctx, &gui, &mut win, screen, vec![wheel]);
+        let scrolled = settle_on(&ctx, &gui, &mut win, screen);
+        let last = scrolled
+            .shown_text_rects
+            .iter()
+            .find(|(text, rect)| text == "tab-29" && rect.bottom() <= bar_top)
+            .map(|(_, rect)| *rect)
+            .expect("the last entry scrolled into view");
+        assert!(last.top() >= 0.0, "on the screen");
+        let action = click_on(&ctx, &gui, &mut win, screen, last.center());
+        assert!(matches!(action, TabBarAction::SwitchTo(29)));
     }
 
     #[test]
@@ -3678,7 +3878,10 @@ mod tests {
             1400.0,
             vec![pointer_button(past, false)],
         );
-        assert_eq!(release.drag, TabBarDragState::Idle, "the drag is over");
+        // The release frame still drew the floating tab, so it reports the
+        // drag; the frame after it, which draws the tabs in their slots,
+        // reports the end.
+        assert_eq!(release.drag, TabBarDragState::Dragging, "drew the drag");
         assert!(win.dragging_tab.is_none());
         actions.push(release.action);
 
@@ -3714,7 +3917,7 @@ mod tests {
 
     #[test]
     fn releasing_where_the_tab_started_reorders_nothing_and_clicks_nothing() {
-        let (gui, mut win, ctx, _) = drag_setup(4, 1400.0);
+        let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
         let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
         let near = press + egui::vec2(25.0, 0.0);
         drag_to(&ctx, &gui, &mut win, 1400.0, near);
@@ -3728,6 +3931,17 @@ mod tests {
         // Tab 1 is a background tab, so a click would switch to it.
         assert!(matches!(release.action, TabBarAction::None));
         assert!(win.dragging_tab.is_none());
+        // Nothing was reordered, so the frame after the drop is the one that
+        // takes the floating tab off the screen: the release frame reports the
+        // drag, and the next one reports its end.
+        assert_eq!(release.drag, TabBarDragState::Dragging, "drew the drag");
+        let after = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(after.drag, TabBarDragState::Idle, "the drag has ended");
+        let lefts = lefts_of(&after);
+        assert_eq!(lefts.len(), natural.len());
+        for (got, want) in lefts.iter().zip(&natural) {
+            assert!(same_x(*got, want.left()), "{lefts:?}");
+        }
     }
 
     #[test]
@@ -3884,6 +4098,38 @@ mod tests {
             "tab 2 did not slide: {lefts:?}"
         );
         assert!(same_x(lefts[2], natural[3].left()));
+    }
+
+    #[test]
+    fn a_drag_is_cancelled_when_a_tab_before_the_run_is_closed_under_it() {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs.switch_to(5).expect("switch");
+        let ctx = first_frame(&gui, &mut win, NARROW);
+        assert_eq!(drawn_indices(&win), vec![3, 4, 5], "setup: an offset run");
+        let pitch = tab_rect(&win, 4).left() - tab_rect(&win, 3).left();
+        let (press, _) = pick_up(&ctx, &gui, &mut win, NARROW, 4);
+        assert!(win.dragging_tab.is_some(), "setup: tab 4 is dragged");
+
+        // Tab 0 is closed: every tab after it moves down an index, and the
+        // strip shows the run 3..6 again, but of other tabs. An index-based
+        // drag would carry on with the tab now at index 4.
+        win.tabs.close_tab(0).expect("close tab 0");
+        let past = press + egui::vec2(pitch / 2.0 + 5.0, 0.0);
+        let frame = drag_to(&ctx, &gui, &mut win, NARROW, past);
+        assert_eq!(drawn_indices(&win), vec![3, 4, 5], "the run is the same");
+        assert!(win.dragging_tab.is_none(), "the drag was cancelled");
+        assert_eq!(frame.drag, TabBarDragState::Idle);
+        assert!(matches!(frame.action, TabBarAction::None));
+
+        // The release that follows reorders nothing.
+        let release = bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            NARROW,
+            vec![pointer_button(past, false)],
+        );
+        assert!(matches!(release.action, TabBarAction::None));
     }
 
     #[test]

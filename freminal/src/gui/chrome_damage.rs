@@ -721,6 +721,13 @@ pub enum TabBarPopup {
 /// the frame it stops (through [`PopupPresence`]). It is not a modal overlay:
 /// a tooltip takes no input, so it does not join `ui_overlay_open` and the
 /// terminal under it stays interactive.
+///
+/// `MayShow` holds for the whole hover, not only while a tooltip is on
+/// screen: the bar cannot tell when egui's delay has passed. A pointer resting
+/// on a tab label or the overflow button therefore forces a `Full` present on
+/// every frame the bar is drawn. That cost is accepted under
+/// BOUNDABLE-WITH-WORK, as it is for the pane URL tooltip, until the
+/// tooltip's rect is recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TabBarTooltip {
     /// The pointer is over a widget with a tooltip.
@@ -730,7 +737,12 @@ pub enum TabBarTooltip {
     Idle,
 }
 
-/// Whether a tab was being dragged along the tab bar when it was drawn.
+/// Whether the tab bar drew a tab being dragged along it.
+///
+/// `Dragging` is reported on every frame that drew the drag, the frame of the
+/// drop included (it still draws the floating tab); the frame after the drop,
+/// which draws the tabs in their slots, reports `Idle`. A frame that cancelled
+/// the drag before drawing drew the tabs in place and reports `Idle`.
 ///
 /// **Classification: BOUNDABLE-WITH-WORK.** The dragged tab, the neighbours
 /// that slide and the gap all stay inside the tab strip, so a present bounded

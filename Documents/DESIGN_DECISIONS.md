@@ -2836,8 +2836,10 @@ equal share of the strip, held between the bounds.
 
 When `count × min` does not fit, the strip shows as many tabs as fit at the minimum width: one
 contiguous run that always contains the active tab. So switching to a tab from the keyboard or the
-dropdown always brings it into view. The run starts at the first tab, unless the active tab lies
-beyond it; then the run ends at the active tab.
+dropdown always brings it into view. The run is sticky: it stays where it was as long as it still
+holds the active tab, so choosing a shown tab never moves the strip under the pointer. When the
+active tab leaves the run, the run moves by the least that brings it back in, and slides back
+inside the tabs when tabs close.
 
 The `+` button and the overflow button sit outside the strip, so they can always be reached.
 Drag-reorder works only within the shown run. A tab that is not shown is first chosen from the
@@ -2853,12 +2855,15 @@ The drag behaves like a browser's:
   slides into the gap. The floating tab's position decides this, not the raw pointer, so a
   tab never moves while the pointer is still over it.
 - A release anywhere drops the tab into the gap with one reorder. Escape cancels.
-- The run and the slot geometry are frozen at pickup. A strip that changes under the drag
-  (a tab added or closed, a resize) cancels it.
+- The run and the slot geometry are frozen at pickup. A strip that changes under the drag (a
+  tab added or closed, a resize) cancels it. The drag remembers which tab it carries, not only
+  its index.
 
 While a tab is being dragged, the drag counts as an overlay (`ui_overlay_open`). Every frame
 then presents in full and the terminal under the pointer takes no input. The terminal pane
-leaves the cursor to the overlay, so the grabbing hand holds over the terminal too.
+leaves the cursor to the overlay, so the grabbing hand holds over the terminal too. The frame
+that resolves a drop still draws the drag, so it counts as a drag frame. The frame after it,
+which puts the tabs back in their slots, is the one the end of the drag is presented on.
 
 ### Truncation and the tooltip
 
@@ -2867,13 +2872,28 @@ the tab leaves for its label. Hovering a tab always shows the full name, whether
 cut. The rename editor takes the tab's content width, so a tab never changes width while it is
 being renamed.
 
+A tooltip paints outside the tab bar, over the terminal band, and egui shows it only once the
+pointer has rested a moment, a frame on which nothing else changes. `show_tab_bar` therefore
+reports `TabBarTooltip::MayShow` for the whole hover over a widget that carries a tooltip. That
+value joins `foreground_overlay_open`, as the pane URL tooltip does, and forces a full present.
+It also takes part in `PopupPresence`, so the frame on which the hover ends is presented. The
+tooltip's rect is not recorded, so its damage is classed BOUNDABLE-WITH-WORK: a pointer resting
+on a label presents every frame in full. It is kept out of `ui_overlay_open`, because a tooltip
+takes no input.
+
 ### The overflow dropdown
 
 Scroll chevrons were rejected in favour of a dropdown, because a dropdown reaches any tab in one
 click. The dropdown is a chevron menu button placed before `+`, drawn only when tabs overflow. It
 lists every tab, not only the hidden ones, so its order matches the tab order. Each entry carries
-the truncated name, the selected state for the active tab, and the bell icon for a background tab
-with an unacknowledged bell.
+the tab's name, the selected state for the active tab, and the bell icon for a background tab with
+an unacknowledged bell.
+
+The menu is as wide as its widest entry. It is never narrower than a tab (`TAB_MAX_WIDTH`) and
+never wider than `OVERFLOW_MENU_MAX_WIDTH`, about 64 average characters, measured from the font
+like the tab bounds. It is also never wider than the screen. Every entry fills that width. A name
+is cut at the end only when it does not fit, and only a cut entry shows the full name on hover.
+The entries scroll when they do not fit between the button and the edge of the screen.
 
 Popups opened from the tab bar are chrome overlays. This covers the overflow menu and a tab's
 right-click menu. `show_tab_bar` reports them as `TabBarPopup`, and that value feeds both

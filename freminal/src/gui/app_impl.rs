@@ -7549,36 +7549,74 @@ mod popup_and_geometry_damage_tests {
         );
     }
 
+    /// The frames of a tab drag as the tab bar reports them. `show_tab_bar`
+    /// reports `Dragging` on every frame that drew the drag, the frame of the
+    /// drop included, because that frame still draws the floating tab; the
+    /// frame after it draws the tabs in their slots and reports `Idle`. The
+    /// drag raises `ui_overlay_open` while it is reported.
+    fn drag_frame(win: &PerWindowState) -> Frame {
+        let mut frame = quiet_frame(win);
+        frame.overlay_open = true;
+        frame.tab_bar_drag = TabBarDragState::Dragging;
+        frame
+    }
+
     /// A dragged tab moves under a pointer that may be anywhere, and the pointer
     /// may rest or leave the bar mid-drag, so no pointer-motion signal is to be
     /// relied on: every frame of the drag presents in full, as an overlay
     /// does (it also keeps the terminal from reading the release and the
-    /// Escape the drag uses). The frame on which it ends has no level left to
-    /// read, and presents through the popup set to settle the tabs; the frame
-    /// after that is idle again.
+    /// Escape the drag uses).
+    ///
+    /// A drop that reorders nothing changes no tab, so the frame after the
+    /// release has no other reason to present, and it is the one that takes
+    /// the floating tab off the screen. It presents through the popup set,
+    /// which saw `Dragging` on the release frame and sees `Idle` on this one.
+    /// The frame after that is idle again.
     #[test]
-    fn a_tab_drag_presents_on_every_frame_of_it_and_on_the_frame_it_ends() {
+    fn a_dropped_tab_presents_every_drag_frame_and_the_frame_that_follows_the_release() {
         let (gui, mut win) = settled();
 
-        let mut drag = quiet_frame(&win);
-        drag.overlay_open = true;
-        drag.tab_bar_drag = TabBarDragState::Dragging;
-        assert_presents(&composed(&gui, &mut win, &drag), "the drag starts");
+        let drag = drag_frame(&win);
+        assert_presents(&composed(&gui, &mut win, &drag), "the pickup frame");
         for step in 0..3 {
             assert_presents(
                 &composed(&gui, &mut win, &drag),
                 &format!("frame {step} of a drag with the pointer still"),
             );
         }
+        // The release frame: the bar still reports the drag.
+        assert_presents(&composed(&gui, &mut win, &drag), "the release frame");
 
-        let dropped = quiet_frame(&win);
+        let settled_tabs = quiet_frame(&win);
         assert_presents(
-            &composed(&gui, &mut win, &dropped),
-            "the frame on which the drag ends",
+            &composed(&gui, &mut win, &settled_tabs),
+            "the frame after the release, which draws the tabs in their slots",
         );
         assert_nothing_presented(
-            &composed(&gui, &mut win, &dropped),
-            "the idle frame after the drag ended",
+            &composed(&gui, &mut win, &settled_tabs),
+            "the idle frame after the drop",
+        );
+    }
+
+    /// A cancelled drag draws the tabs in their slots on the frame of the
+    /// cancel itself, which reports `Idle`: the change from the last drag frame
+    /// presents it.
+    #[test]
+    fn a_cancelled_tab_drag_presents_on_the_frame_that_cancels_it() {
+        let (gui, mut win) = settled();
+
+        let drag = drag_frame(&win);
+        assert_presents(&composed(&gui, &mut win, &drag), "the pickup frame");
+        assert_presents(&composed(&gui, &mut win, &drag), "a drag frame");
+
+        let cancelled = quiet_frame(&win);
+        assert_presents(
+            &composed(&gui, &mut win, &cancelled),
+            "the frame that cancels the drag",
+        );
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &cancelled),
+            "the idle frame after the cancel",
         );
     }
 

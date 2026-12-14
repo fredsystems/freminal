@@ -28,6 +28,8 @@ use std::ops::Range;
 
 use conv2::ConvUtil;
 
+use super::tabs::TabId;
+
 /// How long a neighbour takes to slide into the gap, in seconds.
 pub(super) const TAB_SLIDE_SECONDS: f32 = 0.1;
 
@@ -75,6 +77,12 @@ pub(super) struct TabDrag {
     pub(super) grab_offset: f32,
     /// The tabs the strip showed at pickup, as indices into the whole list.
     pub(super) run: Range<usize>,
+    /// The id of each tab of the run at pickup, in order. The dragged tab is
+    /// the one at [`Self::start_slot`]. An index names a position, and tabs
+    /// move under it (one before the run is closed, the list is reordered by
+    /// a shortcut), so the drag follows the ids: it goes on only while the tabs
+    /// at the run's indices are these.
+    pub(super) run_ids: Vec<TabId>,
     /// The slots of the run at pickup.
     pub(super) slots: Slots,
     /// The height of a tab at pickup.
@@ -306,6 +314,7 @@ mod tests {
             from: 5,
             grab_offset: 10.0,
             run: 3..8,
+            run_ids: Vec::new(),
             slots: SLOTS,
             height: 30.0,
             pointer_x: 0.0,

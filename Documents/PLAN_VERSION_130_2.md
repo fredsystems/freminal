@@ -697,11 +697,33 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `97.CN
   - Cause: the menu content was fixed at `TAB_MAX_WIDTH`, which is a whole-tab width, so names
     were cut at about 35 characters.
   - The menu is now as wide as its widest uncut entry, measured in a sizing pass. The width is
-    held between `TAB_MAX_WIDTH` and `OVERFLOW_MENU_MAX_WIDTH` (415 pt, about 64 characters,
+    held between `TAB_MAX_WIDTH` and `OVERFLOW_MENU_MAX_WIDTH` (415 pt, re-measured to 400 pt in the final review; about 64 characters,
     with a guard test that measures it again), and limited by the screen.
   - Entries fill the menu. Only a cut entry gets the full-name tooltip, which reports
     `TabBarTooltip::MayShow`.
   - Tests: 5 new `ctx.run_ui` tests and the guard test. Suite: 13827 passed.
+
+#### Task 97 final review (2026-12-13)
+
+A second `reviewer` pass over `4fb68b9b..HEAD`, after 97.6 and 97.7. Every finding is fixed:
+
+- **R1, blocking.** The drop frame reported `Idle` although it still drew the drag. Any frame
+  that drew the drag now reports `Dragging`, so the frame after a release presents.
+- **R2.** `TabDrag` records the run's `TabId`s, and the drag cancels when they change.
+- **R3.** The overflow menu's scroll room is measured from the button's rect, so it also works
+  with a bottom bar.
+- **R4.** `DESIGN_DECISIONS.md` now covers the sticky run, the menu width, tooltip damage and
+  the drop frame.
+- **R5.** The damage tests model the real release sequence.
+- **R6.** The cut tolerance is a named constant.
+- **R7.** The menu-max guard measures the production entry. The constant was re-picked as
+  400 pt (63.7 characters).
+- **R8 and R9.** The test helpers and the menu-width test are exact.
+- **R10.** The module doc is in the past tense.
+- **R11.** This plan's 97.C4 note marks R6 as superseded.
+- **R12.** The `TabBarTooltip` doc states the cost of the whole hover.
+
+Suite: 13857 passed; `check-windows` clean.
 
 #### Task 97 cleanup entries
 
@@ -810,7 +832,7 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `97.CN
       - R3: the overflow menu scrolls.
       - R4: the icon and label rows are clipped to the tab, which fixes a real overgrowth.
       - R5: a stale drag is cancelled.
-      - R6: `TabDragEnd` replaces the drag bool.
+      - R6: `TabDragEnd` replaces the drag bool (superseded by 97.6, which removed the type).
       - R7: `TabFacts`, `TabEditState` and `TabLabelStyle`, so the `#[allow]` is gone.
       - R8, R9: the docs.
       - R10: each tab draws under a stable scope id.
