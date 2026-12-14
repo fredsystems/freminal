@@ -121,6 +121,31 @@ Decomposed at activation. The freminal-side phases may take their own task numbe
   notes for users (about 1,200 lines today, full of task references); generate the markdown;
   update `freminal-escape-sequence-docs`. Starts only when no active lane is editing the
   coverage document.
+  **Becomes Task 183 in v0.13.2** (maintainer, 2026-12-14): after Task 182 merges, before
+  the remaining v0.13.2 protocol tasks and before the rest of this plan. Decisions recorded
+  before its decomposition:
+  - **R183.1 — One source for all four documents.** The data replaces
+    `ESCAPE_SEQUENCE_COVERAGE.md`, `ESCAPE_SEQUENCE_GAPS.md`, `SUPPORTED_CONTROL_CODES.md`
+    and `SGR.md`. Each entry also carries the gap fields (importance, planned). COVERAGE
+    and GAPS are generated; `SUPPORTED_CONTROL_CODES.md` (a drifted duplicate) is retired;
+    SGR codes become entries. Where the documents disagree, the code decides.
+  - **R183.2 — Prose becomes concept pages.** The non-tabular sections (OSC parsing rules,
+    OSC 99 behaviour, the OSC 133 freminal extension, DCS/APC caps, C0 mid-sequence
+    handling) move to hand-written `docs/vt/*.md` pages, linked from the entries, with
+    internal references removed.
+  - **R183.3 — The "Last updated" logs are retired** to git history; the changelog records
+    user-visible behaviour changes from now on.
+  - **R183.4 — Every entry cites at least one source,** in this order of preference: a
+    published specification with its section (ECMA-48, DEC STD 070 / the VT510 manual, an
+    RFC); else the de-facto reference (xterm's control sequences, the kitty protocol pages,
+    the iTerm2 documentation, the OSC 8 hyperlink specification); else, for freminal's own
+    extensions, a freminal document. Sources live in one registry with canonical URLs;
+    entries cite a source and a section or anchor. Only what was verified in the source is
+    cited; a section number is never guessed. `Documents/reference/` holds ECMA-48 and the
+    xterm control sequences for this.
+  - **R183.5 — One file per sequence.** Rows that cover several sequences are split; a range
+    of identical meaning (SGR 30–37) may stay one entry with a range key. Modes are keyed by
+    their number.
 - **C (freminal):** the `docs/` directory of user-facing prose.
 - **D (website):** scaffold from zabnatca-site; layouts, navigation, theme, CSP and nginx.
 - **E (website):** the pages in the site map, rendered from `freminal-data/`.
