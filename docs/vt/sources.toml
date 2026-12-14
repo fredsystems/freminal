@@ -1,0 +1,180 @@
+# The source registry for freminal's escape-sequence reference data (Task 183).
+#
+# Every entry in docs/vt/sequences/ cites one of these sources by id (R183.4).
+# Each URL here was fetched and confirmed to load and to be the right
+# document before being added. Order: specifications, then de-facto
+# references, then freminal's own documents.
+
+# --- Specifications ---
+
+[[source]]
+id = "ecma-48"
+title = "ECMA-48: Control Functions for Coded Character Sets, 5th edition (June 1991)"
+kind = "specification"
+url = "https://ecma-international.org/publications-and-standards/standards/ecma-48/"
+
+[[source]]
+id = "dec-std-070"
+title = "DEC STD 070 Video Systems Reference Manual (EL-SM070-00, Rev. H, December 1991)"
+kind = "specification"
+url = "https://bitsavers.org/pdf/dec/standards/EL-SM070-00_DEC_STD_070_Video_Systems_Reference_Manual_Dec91.pdf"
+
+[[source]]
+id = "vt510"
+title = "VT510 Video Terminal Programmer Information (EK-VT510-RM, 1st edition, November 1993)"
+kind = "specification"
+url = "https://vt100.net/docs/vt510-rm/"
+
+# --- De-facto references ---
+
+[[source]]
+id = "vt220"
+title = "Digital VT220 Programmer Reference Manual"
+kind = "specification"
+url = "https://vt100.net/docs/vt220-rm/"
+
+[[source]]
+id = "xterm-ctlseqs"
+title = "XTerm Control Sequences (ctlseqs.txt)"
+kind = "de-facto"
+url = "https://invisible-island.net/xterm/ctlseqs/ctlseqs.html"
+
+[[source]]
+id = "xterm-source"
+title = "XTerm — Terminal Emulator for the X Window System (source distribution)"
+kind = "de-facto"
+url = "https://invisible-island.net/xterm/xterm.html"
+
+[[source]]
+id = "kitty-keyboard"
+title = "Kitty: Comprehensive Keyboard Handling in Terminals (keyboard protocol)"
+kind = "de-facto"
+url = "https://sw.kovidgoyal.net/kitty/keyboard-protocol/"
+
+[[source]]
+id = "kitty-graphics"
+title = "Kitty: Terminal Graphics Protocol"
+kind = "de-facto"
+url = "https://sw.kovidgoyal.net/kitty/graphics-protocol/"
+
+[[source]]
+id = "kitty-desktop-notifications"
+title = "Kitty: Desktop Notifications (OSC 99)"
+kind = "de-facto"
+url = "https://sw.kovidgoyal.net/kitty/desktop-notifications/"
+
+[[source]]
+id = "kitty-pointer-shapes"
+title = "Kitty: Mouse Pointer Shapes (OSC 22)"
+kind = "de-facto"
+url = "https://sw.kovidgoyal.net/kitty/pointer-shapes/"
+
+[[source]]
+id = "kitty-text-sizing"
+title = "Kitty: The Text Sizing Protocol (OSC 66)"
+kind = "de-facto"
+url = "https://sw.kovidgoyal.net/kitty/text-sizing-protocol/"
+
+[[source]]
+id = "kitty-file-transfer"
+title = "Kitty: File Transfer Over the TTY (OSC 5113)"
+kind = "de-facto"
+url = "https://sw.kovidgoyal.net/kitty/file-transfer-protocol/"
+
+[[source]]
+id = "kitty-clipboard"
+title = "Kitty: Copying All Data Types to the Clipboard (OSC 5522)"
+kind = "de-facto"
+url = "https://sw.kovidgoyal.net/kitty/clipboard/"
+
+[[source]]
+id = "kitty-color-stack"
+title = "Kitty: Color Control, and the Color-Stack Extension (OSC 21, XTPUSHCOLORS/XTPOPCOLORS)"
+kind = "de-facto"
+url = "https://sw.kovidgoyal.net/kitty/color-stack/"
+
+[[source]]
+id = "kitty-misc-protocol"
+title = "Kitty: Miscellaneous Protocol Extensions"
+kind = "de-facto"
+url = "https://sw.kovidgoyal.net/kitty/misc-protocol/"
+
+[[source]]
+id = "kitty-underlines"
+title = "Kitty: Colored and Styled Underlines"
+kind = "de-facto"
+url = "https://sw.kovidgoyal.net/kitty/underlines/"
+
+[[source]]
+id = "kitty-shell-integration"
+title = "Kitty: Shell Integration"
+kind = "de-facto"
+url = "https://sw.kovidgoyal.net/kitty/shell-integration/"
+
+[[source]]
+id = "kitty-multiple-cursors"
+title = "Kitty: The Multiple Cursors Protocol"
+kind = "de-facto"
+url = "https://sw.kovidgoyal.net/kitty/multiple-cursors-protocol/"
+
+[[source]]
+id = "kitty-unscroll"
+title = "Kitty: Unscrolling the Screen (CSI Ps + T)"
+kind = "de-facto"
+url = "https://sw.kovidgoyal.net/kitty/unscroll/"
+
+[[source]]
+id = "kitty-deccara"
+title = "Kitty: Setting Text Styles/Colors in Arbitrary Regions of the Screen (DECCARA)"
+kind = "de-facto"
+url = "https://sw.kovidgoyal.net/kitty/deccara/"
+
+[[source]]
+id = "kitty-dnd"
+title = "Kitty: The Drag and Drop Protocol (OSC 72)"
+kind = "de-facto"
+url = "https://sw.kovidgoyal.net/kitty/dnd-protocol/"
+
+[[source]]
+id = "iterm2-escape-codes"
+title = "iTerm2: Proprietary Escape Codes"
+kind = "de-facto"
+url = "https://iterm2.com/documentation-escape-codes.html"
+
+[[source]]
+id = "osc8-hyperlinks"
+title = "Hyperlinks (a.k.a. HTML-like anchors) in Terminal Emulators (OSC 8)"
+kind = "de-facto"
+url = "https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda"
+
+[[source]]
+id = "conemu"
+title = "Ghostty: ConEmu Extensions (OSC 9;n)"
+kind = "de-facto"
+url = "https://ghostty.org/docs/vt/osc/conemu"
+
+# --- Freminal documents ---
+
+[[source]]
+id = "semantic-prompts"
+title = "Semantic prompts (OSC 133) proposal, Per Bothner"
+kind = "de-facto"
+url = "https://gitlab.freedesktop.org/Per_Bothner/specifications/-/blob/master/proposals/semantic-prompts.md"
+
+[[source]]
+id = "wezterm-shell-integration"
+title = "WezTerm: shell integration (OSC 7 working directory)"
+kind = "de-facto"
+url = "https://wezterm.org/shell-integration.html"
+
+[[source]]
+id = "freminal-kitty-reference"
+title = "Freminal: Kitty Protocol Reference (implementation notes)"
+kind = "freminal"
+url = "https://github.com/fredsystems/freminal/blob/main/Documents/KITTY_PROTOCOL_REFERENCE.md"
+
+[[source]]
+id = "freminal-shell-integration"
+title = "Freminal: Shell Integration README"
+kind = "freminal"
+url = "https://github.com/fredsystems/freminal/blob/main/shell-integration/README.md"

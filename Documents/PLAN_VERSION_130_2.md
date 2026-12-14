@@ -1328,6 +1328,9 @@ the changelog's published-text rules (no internal references, no stray HTML).
 
 - **Branch:** `task-183/escape-sequence-data`, worktree `/home/fred/GitHub/freminal-183`.
   One PR to `main`.
+- **Data worktree (added 2026-12-14):** the conversion lanes work on branch
+  `task-183/data` in `/home/fred/GitHub/freminal-183-data`, so their `vt check` runs never
+  compile the renderer (183.2) mid-edit; it merges back before 183.8.
 - **No other lane edits the four documents while this runs.** A protocol task that would
   change one waits, or records its change in the new data once 183.1 has landed.
 - **Order:** 183.1 → 183.2 → 183.3 (tooling, one editor), with 183.4 (sources, read-mostly)
@@ -1353,6 +1356,11 @@ the changelog's published-text rules (no internal references, no stray HTML).
   only if status is not `done`, published fields pass the published-text checks, `example`
   and `syntax` are one line. Missing directories are empty.
 - **Tests:** a passing and failing case per rule; the changelog tests still pass unchanged.
+
+**Done (2026-12-14).** `xtask/src/published_text.rs` (`PublishedText`, moved with its tests),
+`xtask/src/vt/{mod,schema}.rs`, `cargo xtask vt check`; 384 xtask tests. Open points the
+contract left to the implementer: `name` and `syntax` must be non-empty; `planned` accepts a
+pre-release (`v0.14.0-beta.1`); `Problem` is duplicated in `vt` rather than shared.
 
 #### 183.2 — Generate `ESCAPE_SEQUENCE_COVERAGE.md` and `ESCAPE_SEQUENCE_GAPS.md`
 
@@ -1383,6 +1391,13 @@ the changelog's published-text rules (no internal references, no stray HTML).
 - **Deliverable:** the file passes `vt check`; a list of sources that could not be confirmed
   goes to the orchestrator, not into the file.
 
+**Done (2026-12-14).** 28 sources, every URL opened: ECMA-48, DEC STD 070 (bitsavers), the
+VT510 and VT220 manuals (vt100.net), xterm's control sequences and source, 15 kitty protocol
+pages, iTerm2, the OSC 8 hyperlink specification, the semantic-prompts (OSC 133) proposal,
+WezTerm's shell integration (OSC 7), the ConEmu progress page as COVERAGE already cites it
+(ghostty.org), and two freminal documents. The FinalTerm `preexec.md` link now redirects to a
+directory listing and is not used.
+
 #### 183.5 — Audit: conflicts between the four documents (read-only)
 
 - **What:** every sequence on which the documents disagree (status, presence, naming), each
@@ -1391,6 +1406,40 @@ the changelog's published-text rules (no internal references, no stray HTML).
   rows with no GAPS row.
 - **Deliverable:** a findings table recorded in this section; it is the conversion lanes'
   ruling list. A conflict the code cannot settle is a maintainer question.
+
+**Done (2026-12-14).** Findings (resolved against the parser and handler; each lane prompt
+carries the items for its family):
+
+- **Rows to add** (in no document, or only in SUPPORTED_CONTROL_CODES): ENQ (`done`, empty
+  answerback as xterm's default), ST `ESC \` (`done`), `ESC SP L/M/N` (`stub`), `ESC ( A`
+  (`done`), DEC modes `?9` (`done`), `?42` (`partial`: stored and reported, not applied),
+  `?80`, `?1046`, `?1070`, `?2027`, `?2048`, `?7727` (`done`), `?1005` (`partial`).
+- **Status corrections:** ANSI-mode `ESC Z` (DECID) `partial` (answered only in VT52 mode;
+  183.C1); `?2031` `partial` (183.C4); `?1035` `done`; APC `_G` `done`; OSC 133 UI `done`
+  (the GAPS row goes); OSC 0 and 1 `partial` (183.C2), OSC 2 `done`; `ESC % @/G` `stub`; TBC
+  notes gain Ps 5 and the accepted no-op Ps 1, 2, 4.
+- **The plan's starting points were partly wrong:** OSC 21 and 72 are in all four documents
+  (`missing`), DECSCA has a COVERAGE row, and the GR, multi-byte-designator and 8-bit C1 gaps
+  all have COVERAGE rows.
+- **CSI split:** lane 183.6c takes the 32 cursor and editing rows; lane 183.6d the reports and
+  other rows, without the four `CSI … m` SGR rows (to 183.6e) and the `CSI Ps h/l`,
+  `CSI ? Pm h/l` rows (to 183.6h).
+
+**Rulings from the audit (2026-12-14).**
+
+- **R183.6 (maintainer) — Status follows the code.** `stub`: recognised, no effect.
+  `missing`: not recognised. A sequence deliberately ignored is `stub` with gap importance
+  `not-planned` (the HP escapes, KAM, SRM, `?1001`, `?1034`, XTSMTITLE, the ignored SGR codes).
+- **R183.7 (maintainer) — Behaviour the documents got wrong is documented truthfully** and
+  fixed separately: cleanup entries 183.C1–183.C4, each its own small PR. Task 183 changes
+  no product code.
+- **R183.8 (maintainer) — Gap importance:** `not-planned` if any document says so, else
+  `low`. The maintainer may raise items to `medium` later.
+- **R183.9 (orchestrator) — Placement.** A C1 control is one `c1` entry covering its 7-bit
+  and 8-bit forms (IND is `ESC D` and `0x84`). SM, RM, DECSET and DECRST are `done` entries;
+  each mode carries its own status. The kitty keyboard gaps (lock-state bits,
+  ISO_Level5_Shift, MEDIA_REVERSE, IME) go in the kitty keyboard entries' `gap`, which makes
+  them `partial`. OSC 133 is one set of entries in `osc`.
 
 #### 183.6 — Conversion, one lane per family
 
@@ -1447,6 +1496,42 @@ is fixed or becomes a `183.CN` entry.
 #### 183.11 — Maintainer review (stop)
 
 The maintainer reads the generated documents and a sample of entries before the PR.
+
+---
+
+### Task 183 cleanup entries
+
+Product behaviour that differs from what the documents claimed (R183.7). Each is fixed in its
+own PR, with tests, after which its entry's status in the data is updated.
+
+#### 183.C1 — ANSI-mode DECID (`ESC Z`) is not answered
+
+- **Surfaced:** 183.5. **Impact:** COVERAGE and SUPPORTED_CONTROL_CODES said `done`; in ANSI
+  mode `Z` is not a final byte of the standard-escape table (`ansi_components/standard.rs`),
+  so `ESC Z` is `Invalid`; only VT52 mode answers. xterm answers DECID like DA1.
+- **Fix:** route ANSI-mode `ESC Z` to the DA1 reply (`freminal-reply-path`); test; the data
+  entry becomes `done`.
+
+#### 183.C2 — OSC 1 overwrites the window title
+
+- **Surfaced:** 183.5. **Impact:** OSC 0, 1 and 2 all emit `SetTitleBar`; the icon name is
+  never stored, so OSC 1 (icon name only, in xterm) replaces the window title.
+- **Fix:** decide with the maintainer: store the icon name separately, or ignore OSC 1;
+  OSC 0 sets both.
+
+#### 183.C3 — `?1005` encodes mouse reports as SGR
+
+- **Surfaced:** 183.5. **Impact:** with `?1005` set, reports use the SGR encoding rather than
+  xterm's UTF-8 coordinates (`freminal/src/gui/mouse.rs`).
+- **Fix:** implement the UTF-8 encoding (coordinates above 95 as UTF-8), or document the
+  choice with the maintainer.
+
+#### 183.C4 — `?2031` sends no unsolicited theme report; `DSR ?996` always answers dark
+
+- **Surfaced:** 183.5. **Impact:** with `?2031` set, a theme change should send
+  `CSI ? 997 ; Ps n`; none is sent, and `CSI ? 996 n` answers `?997;2n` (dark) regardless of
+  the theme (`terminal_handler/reports.rs`, `state/internal.rs`).
+- **Fix:** report the actual light/dark state and push on change (`freminal-reply-path`).
 
 ---
 
