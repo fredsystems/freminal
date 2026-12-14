@@ -12,6 +12,7 @@
 //! This crate is **not** production code. `anyhow`/`color-eyre` are
 //! acceptable here.
 
+mod changelog;
 mod fuzz;
 mod terminfo;
 mod unicode_tables;
@@ -340,6 +341,16 @@ enum Command {
     /// left to you; nothing here touches the network.
     #[command(visible_alias = "frp")]
     FuzzReport(fuzz::FuzzReportArgs),
+
+    /// Work with the structured changelog (`changelog/` and `changelog.d/`)
+    ///
+    /// Released versions are one TOML file each in `changelog/`; unreleased
+    /// changes are one fragment each in `changelog.d/`.
+    Changelog {
+        /// What to do with the changelog.
+        #[command(subcommand)]
+        action: changelog::ChangelogAction,
+    },
 }
 
 /// Linux package formats that [`package_local`] can produce.
@@ -397,6 +408,7 @@ impl Command {
             Self::FuzzCmin(args) => fuzz::fuzz_cmin(&args),
             Self::FuzzCorpus(args) => fuzz::fuzz_corpus(&args),
             Self::FuzzReport(args) => fuzz::fuzz_report(&args),
+            Self::Changelog { action } => changelog::run(action),
         }
     }
 }

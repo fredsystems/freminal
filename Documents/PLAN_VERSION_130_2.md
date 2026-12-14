@@ -767,6 +767,13 @@ Highlights paragraph.
   and one failing case per rule), plus a test that the repository's own directories pass.
 - **Prohibitions:** no rendering (182.2), no release folding (182.3), no gate wiring (182.4).
 
+**Done (2026-12-14).** `xtask/src/changelog/{mod,schema}.rs`, 52 tests. Review fix: the
+subtask-number pattern also matched the `13.2` inside a version such as `0.13.2`, so a match
+preceded by a digit or `.`, or followed by `.` and a digit, is treated as part of a version.
+`Area::display_name` and `Platform::display_name` are `#[cfg(test)]` until 182.2 renders
+them; 182.2 removes the gate. A file in either directory that is not a valid changelog file
+(a `.gitkeep`, a README) is an error, so neither directory carries placeholder files.
+
 #### 182.2 — Render `CHANGELOG.md`; `changelog render` and `changelog notes`
 
 - **Scope:** `xtask/src/changelog/render.rs`, `xtask/src/changelog/mod.rs`,
@@ -870,6 +877,47 @@ Highlights paragraph.
 - **Deliverable:** a findings note in this section, the brief for 182.6c. Any question the
   audit cannot answer from history goes to the maintainer before 182.6c starts.
 
+**Done (2026-12-14).** Observed flow, from the v0.12.0–v0.13.2-beta.2 history:
+
+- **Beta bump.** `cargo xtask bump-version X.Y.Z-beta.N` rewrites the workspace version in
+  `Cargo.toml`, every occurrence in `flake.nix`, the RPM version in `freminal/Cargo.toml`
+  (`-` becomes `~`), and refreshes `fuzz/Cargo.lock`; `Cargo.lock` needs a manual
+  `cargo check` (the command only reminds). The commit is `chore: bump version to …` on a
+  task or integration branch, never straight on `main`. Betas are not tagged; only nightlies
+  carry the beta version. There is no fixed cadence, and once (0.13.0-beta.3) the bump rode
+  along in a dependency commit.
+- **Stable release.** Plan docs marked complete; a dependency refresh (often so `cargo deny`
+  passes); the stable bump commit; the PR merges to `main`; a lightweight tag `vX.Y.Z` on the
+  merge commit on `main` that holds the final state (for v0.13.1 that was a later fix PR,
+  #608, not the bump PR #604); the tag push runs `deploy.yaml` (about 15 minutes, 12 assets,
+  generated notes); then the next version's beta bump, and plan retirement.
+- **Nightly.** `nightly.yml` is `workflow_dispatch` only; the daily dispatch comes from the
+  scheduler in the maintainer's `nixos` repo. It tags `nightly-YYYYMMDD[.N]` when `main` moved,
+  derives `X.Y.Z-beta.N.nightly.DATE` or `X.Y.Z-nightly.DATE` from `Cargo.toml`, runs a CI
+  gate, builds everything, and publishes a prerelease with generated notes.
+- **Duties owned elsewhere.** Status at merge (`freminal-plan-status-lifecycle`), retirement
+  after the tag (`freminal-retire-plan`), terminfo regeneration only when the entry changes
+  (`freminal-terminfo`), `cargo xtask check-windows` before the PR
+  (`freminal-windows-crosscheck`).
+- **Habit only:** the order of those stable steps, the manual `Cargo.lock` refresh, which
+  commit is tagged, lightweight tags, checking the Deploy run afterwards, the post-release
+  beta bump, and `chore/deps-X.Y.Z` branches for the release PR.
+
+**Maintainer rulings for 182.6c (2026-12-14).**
+
+- **R182.12 — The tag goes on the final merge commit on `main`,** once everything for the
+  release has landed; the bump may be in an earlier PR.
+- **R182.13 — Release tags are annotated** (`git tag -a vX.Y.Z -m "freminal X.Y.Z"`).
+- **R182.14 — An agent may create and push the tag only when the maintainer says so in that
+  session;** otherwise it prepares everything and stops.
+- **R182.15 — Betas are bumped on the maintainer's request** (typically when an integration
+  branch merges), are never tagged, and reach users only through nightlies.
+- **R182.16 — The stable release has its own PR,** on a `release/vX.Y.Z` branch from `main`:
+  the changelog fold and highlights, a dependency refresh if needed, and the bump. It merges
+  last; then the tag.
+- **R182.17 — The procedure ends with the next version's beta bump** in a small PR right
+  after the tag.
+
 #### 182.6c — Skill: `freminal-release` (cutting betas and releases)
 
 - **Scope:** `.opencode/skills/freminal-release/SKILL.md` (new).
@@ -912,27 +960,45 @@ A `reviewer` pass over 182.1–182.6e against this section. Every finding is fix
 
 - **What:** for each of the 20 tags, confirm the release date (`gh release list`), the plan
   tasks whose merges fall in the tag's range (Completion Tracking in `MASTER_PLAN.md`, checked
-  against `git log --merges`), and the `roadmap` value. Expected, to be confirmed:
+  against `git log --merges`), and the `roadmap` value.
 
-  | Tag     | Roadmap / tasks                          |
-  | ------- | ---------------------------------------- |
-  | v0.1.0  | Tasks 1–17 (baseline)                    |
-  | v0.2.0  | Tasks 20–35                              |
-  | v0.3.0  | v0.3.0 (36–44)                           |
-  | v0.4.x  | v0.4.0 (45–52)                           |
-  | v0.5.0  | v0.5.0 (53–58)                           |
-  | v0.6.0  | v0.6.0 (62–67)                           |
-  | v0.7.0  | v0.7.0 (59, 61, 68, 69)                  |
-  | v0.8.0  | v0.8.0 (70, 71)                          |
-  | v0.9.0  | v0.9.0 (72–77, 94, 95, 98, 106–110)      |
-  | v0.10.x | v0.10.0 (111–113); .1 and .2 are patches |
-  | v0.11.2 | v0.11.0 (99–101, 114), v0.11.1 (115–117) |
-  | v0.12.0 | v0.12.0 (118–125)                        |
-  | v0.13.0 | v0.13.0 (126–132, 138–140, 147–151)      |
-  | v0.13.1 | v0.13.1 (134–137, 152–159)               |
+**Done (2026-12-14).** Confirmed by the tag ranges' merge history. This table is the brief
+for 182.10; `date` is the publication date, `roadmap` is set where the last column says so.
 
-- **Deliverable:** the confirmed table replaces the one above, with corrections noted. It
-  is the brief for 182.10.
+| Tag     | Published  | Roadmap              | Content                                                                         |
+| ------- | ---------- | -------------------- | ------------------------------------------------------------------------------- |
+| v0.1.0  | 2026-03-17 | (none)               | Baseline: Tasks 1–17 (last merge PR #231)                                       |
+| v0.1.1  | 2026-03-17 | (none)               | Windows temp dir, child exit, terminfo symlink; `hide_menu_bar`; `managed_by`   |
+| v0.1.2  | 2026-03-17 | (none)               | Windows console window suppressed; early warnings go to tracing                 |
+| v0.1.3  | 2026-03-26 | (none)               | `TERMINFO_DIRS`, egui 0.34, Apply text fix, tmux passthrough, kitty image fixes |
+| v0.2.0  | 2026-04-06 | `v0.2.0`             | Tasks 20–35; OSC 12, modifyOtherKeys, mode 7727, font picker                    |
+| v0.3.0  | 2026-04-08 | `v0.3.0`             | Tasks 36–44 (PRs #272–#278)                                                     |
+| v0.4.0  | 2026-04-09 | `v0.4.0`             | Tasks 45–52                                                                     |
+| v0.4.1  | 2026-04-09 | `v0.5.0` (part)      | Task 57, render-loop optimisation (PR #288)                                     |
+| v0.5.0  | 2026-04-16 | `v0.5.0`             | Tasks 53, 54, 55, 58                                                            |
+| v0.6.0  | 2026-04-19 | `v0.6.0`             | Tasks 62–67; MSRV bump (PR #308)                                                |
+| v0.7.0  | 2026-04-21 | `v0.7.0`             | Tasks 59, 61, 68, 69 (PRs #317–#321); settings-window geometry                  |
+| v0.8.0  | 2026-05-17 | `v0.8.0`             | Tasks 70 (PR #324), 71 (PR #325)                                                |
+| v0.9.0  | 2026-06-15 | `v0.9.0`             | Tasks 72–77, 94, 95, 98, 106–110                                                |
+| v0.10.0 | 2026-06-19 | `v0.10.0`            | Tasks 111–113 (PRs #361–#363)                                                   |
+| v0.10.1 | 2026-06-28 | (none)               | `last_session.toml` hardened against corruption; egui 0.35                      |
+| v0.10.2 | 2026-06-29 | (none)               | Packaging: deb/rpm dependencies, hicolor icons, icon refresh (PR #376)          |
+| v0.11.2 | 2026-07-13 | `v0.11.0`, `v0.11.1` | Tasks 99–101, 114 (PR #382); 115–117 (PR #383); together PR #384                |
+| v0.12.0 | 2026-10-08 | `v0.12.0`            | Tasks 118–125; issue-numbered work (#433, #436, #502, #509, #510, others)       |
+| v0.13.0 | 2026-11-21 | `v0.13.0`            | Tasks 126–132, 138–140, 147–151; harfrust migration (PR #574)                   |
+| v0.13.1 | 2026-12-10 | `v0.13.1`            | Tasks 134–137, 152–159 (PR #604 and task PRs); fallback faces (PR #608)         |
+
+Corrections to the expected mapping:
+
+- v0.4.1 is a feature release: it carries Task 57 from the v0.5.0 plan, so v0.5.0 holds only
+  53, 54, 55 and 58.
+- Task 118 merged the day after the v0.11.2 tag and is in v0.12.0.
+- Tasks 68 and 69 merged after the v0.6.0 tag and are in v0.7.0.
+- Task 20 merged on 2026-03-31 (PR #248) and is in v0.2.0, although Completion Tracking dates
+  it 2026-03-17.
+- Some v0.12.0 and v0.13.0 work has an issue or PR number and no task number; its entries
+  cite the PR.
+- Tasks 97 and 160–179 (PR #622 onward) are in no tag: they belong to 182.10k.
 
 #### 182.9 — Remove the stale release branches and the stray tag
 
