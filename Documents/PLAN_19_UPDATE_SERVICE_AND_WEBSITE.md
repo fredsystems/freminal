@@ -357,6 +357,7 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   change to config, CLI, themes, keybindings, changelog, vt data or `docs/` must still
   generate; adding a new exported kind (output type, schema version bump, website Zod schema in
   step); never exporting internal fields.
+- **Done:** skill written; `agents.md` row added.
 
 ### 19.12 — Skill amendments
 
