@@ -23,7 +23,7 @@ below, under "Activation 1".
 
 | #   | Task                                  | Milestone | Scope | Status   | Depends on               |
 | --- | ------------------------------------- | --------- | ----- | -------- | ------------------------ |
-| 97  | Dynamic Tab Width & Overflow          | v0.13.2   | S     | Planned  | v0.8.0 (71.1)            |
+| 97  | Dynamic Tab Width & Overflow          | v0.13.2   | S     | Complete | v0.8.0 (71.1)            |
 | 103 | Multiple Cursors                      | v0.13.2   | L     | Planned  | 127, 128, 131, 132, 141  |
 | 141 | Misc Protocol Extensions              | v0.13.2   | M     | Planned  | 128, 131                 |
 | 142 | Unscroll (`CSI Ps + T`)               | v0.13.2   | M     | Planned  | 128                      |
@@ -40,16 +40,16 @@ below, under "Activation 1".
 | 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Complete | 164                      |
 | 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Complete | None                     |
 | 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Complete | 160, 165                 |
-| 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Planned  | None                     |
+| 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Complete | None                     |
 | 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Complete | None                     |
 | 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Complete | None                     |
 | 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Complete | None                     |
-| 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Planned  | 163                      |
-| 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Planned  | 168                      |
-| 176 | Clipboard Review Follow-Ups           | v0.13.2   | M     | Planned  | 160, 161                 |
-| 177 | Reflow and Image Review Follow-Ups    | v0.13.2   | S     | Planned  | 168                      |
-| 178 | Settings Picker: Non-Mono Nerd Fonts  | v0.13.2   | S     | Planned  | 161                      |
-| 179 | Coverage From the Live Wayland Test   | v0.13.2   | S     | Planned  | 160                      |
+| 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Complete | 163                      |
+| 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Complete | 168                      |
+| 176 | Clipboard Review Follow-Ups           | v0.13.2   | M     | Complete | 160, 161                 |
+| 177 | Reflow and Image Review Follow-Ups    | v0.13.2   | S     | In progress| 168                      |
+| 178 | Settings Picker: Non-Mono Nerd Fonts  | v0.13.2   | S     | Complete | 161                      |
+| 179 | Coverage From the Live Wayland Test   | v0.13.2   | S     | Complete | 160                      |
 | 180 | Tab Groups and Tab Bar Revamp         | v0.13.2   | L     | Stub     | 97                       |
 | 181 | Shell Prompt After Reset Terminal     | v0.13.2   | S     | Stub     | 170                      |
 
@@ -531,6 +531,10 @@ peer survey for Task 170). The seams below come from those passes.
 - **Task branches** are cut from the integration branch, each in its own worktree
   (`agents.md`, "Worktrees"), and merge back with `--no-ff` after review. The integration
   branch reaches `main` by one PR.
+- **PR scope (maintainer ruling, 2026-12-13):** the PR does not wait for Task 177. Tasks
+  97, 170, 174, 175, 176, 178 and 179 go to `main` in the `v0.13.2-followups` PR; Task 177
+  continues on `task-177/reflow-image-review` and reaches `main` in a small follow-up PR.
+  Tasks 180 and 181 (added during this activation) are stubs and in neither PR.
 - Activation 1's rulings R8 (wins must pay for their complexity), R9 (disk stewardship),
   R11 (fuzz findings are fixed in the PR) and R12 (manual testing comes last) carry over
   unchanged.
@@ -1345,6 +1349,38 @@ sizes today; the reader reads at most 4096 bytes and the consumer drains up to 6
   measure each terminal's ceiling; set the rates (R174.3); then the paced and unpaced
   comparison with the new metrics. Report CPU per million lines per terminal and per
   thread, and revisit the 163.6e candidates if freminal's consumer saturates.
+- **Done (2026-12-13, desktop `maranello`, Ryzen 9 9950X, power profile `performance`,
+  Hyprland, 124×31 grid, 7 paired repeats per workload).** HEAD `7e135ec3`
+  (`v0.13.2-followups` with Task 97 merged) against `v0.13.1`, WezTerm and Ghostty.
+  Artifacts were in `/tmp/opencode/p174/` (scratch). The rates are committed in
+  `f90e7bbe`.
+  - **Run conditions.** lan-mouse was stopped and 1Password quit for each stage and both
+    were restored afterwards: an idle 1Password stops reading its X11 socket, and twice
+    pushed Xwayland's queue for it past the desktop guard's 65,536 bytes, aborting the
+    run. The guard was not overridden.
+  - **Unpaced ceilings (`throughput`).** Median lines per second: freminal HEAD 3.70 M,
+    v0.13.1 3.71 M, WezTerm 3.53 M, Ghostty 3.16 M. Every terminal is saturated
+    (1.58–1.82 cores), so CPU per second is occupancy. CPU per million lines: HEAD −1.1
+    against v0.13.1 (CI [−5.4, 1.0]), +20.4 against WezTerm (CI [13.7, 22.0]), −8.3
+    against Ghostty (CI [−16.3, −4.9]). The consumer (946 ms/s) and the reader
+    (749 ms/s) are each close to a core; the reader makes about 841,000 reads a second
+    at about 30 bytes each.
+  - **Rates set (R174.3):** light 800,000 lines/s and heavy 1,900,000 lines/s, about 25%
+    and 60% of Ghostty's ceiling.
+  - **Paced, CPU per million lines (paired deltas, 95% CI):**
+
+    | Workload | HEAD − v0.13.1       | HEAD − WezTerm       | HEAD − Ghostty       |
+    | -------- | -------------------- | -------------------- | -------------------- |
+    | light    | −16.0 [−18.2, −11.3] | −93.9 [−95.3, −92.8] | −76.1 [−78.4, −74.2] |
+    | heavy    | −5.0 [−7.4, −3.6]    | −69.7 [−73.5, −68.6] | −75.8 [−78.9, −72.6] |
+
+    Every terminal held the target rate (achieved-rate deltas within ±250 lines/s).
+  - **Conclusion.** At equal work freminal uses the least CPU per line of the four,
+    and HEAD improves on v0.13.1; the flood gap seen in 163.3 and 163.7 was saturation,
+    not inefficiency. The consumer does not saturate at either paced rate (444 ms/s at
+    heavy), so the 163.6e candidates are not revisited. One small observation, not
+    acted on: HEAD's GUI thread uses more than v0.13.1's under flood (31–62 ms/s
+    against 22–43 ms/s); a later profiling pass can attribute it.
 
 #### 174.5 — Review
 
@@ -1998,6 +2034,24 @@ installed.
   tests, failing first: a copy of the Ascii90 fixture with its cmap replaced by a symbol
   subtable over U+F020–U+F079 (built in the test, no new fixture) no longer qualifies, and
   an index over it records no family while `lookup('A')` still finds it.
+
+#### 178.C2 — Lookup miss slower after the final Task 178 commits (record measurement)
+
+- **Where:** `fallback_index/lookup/miss` in `freminal/benches/font_fallback_bench.rs`.
+- **Measured (2026-12-13, desktop `maranello`, power profile `performance`, quiet checks
+  before every run, two interleaved passes; base `4fb68b9b`, head `f90e7bbe`):**
+  `build/200_faces` +9.2% / +8.5% (down from the +28.3% / +38.1% accepted at the 178.1
+  gate, as R1 and 178.C1 predicted); `lookup/hit` +0.5% / +0.3%; `lookup/miss`
+  +12.1% / +8.2% (about 185 → 205 ns), against −4.9% / +0.4% at the 178.1 gate.
+- **Likely cause (not confirmed):** the lookup code and `IndexedFace` are unchanged since
+  the gate; the later commits add only build-time state (the family set and the direct
+  ASCII bitmap). A miss binary-searches every face's ranges, so a different allocation
+  layout of those ranges after a busier build would show up there. Confirm with
+  instruction counts (equal counts mean layout) before changing anything.
+- **Impact:** about 20 ns per lookup of a codepoint no font covers, which is paid once:
+  the result is cached (`system_fallback_cache`).
+- **Scheduling:** reported to the maintainer (over the 5% gate, so not optimised around);
+  disposition at the next session.
 
 ---
 

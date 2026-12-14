@@ -206,7 +206,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 94  | Tab Title Precedence (OSC vs custom)        | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1)                 |
 | 95  | Persist Custom Tab Names in Layouts         | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1), Task 61        |
 | 96  | Per-Pane Title Bar                          | `PLAN_VERSION_140.md` (Task 96)               | Stub        | Task 58                       |
-| 97  | Dynamic Tab Width & Overflow                | `PLAN_VERSION_130_2.md` (Task 97)             | Planned     | v0.8.0 (71.1)                 |
+| 97  | Dynamic Tab Width & Overflow                | `PLAN_VERSION_130_2.md` (Task 97)             | Complete    | v0.8.0 (71.1)                 |
 | 98  | Block Close on Running Commands             | See `DESIGN_DECISIONS.md`                     | Complete    | Task 72                       |
 | 99  | Kitty Desktop Notifications (OSC 99)        | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | v0.9.0 (Task 76)              |
 | 100 | Kitty Graphics Protocol Completion          | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | Task 13                       |
@@ -265,16 +265,16 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 167 | Font-Change Stall: Chrome Font Reuse        | `PLAN_VERSION_130_2.md` (Task 167)            | Complete    | Task 164                      |
 | 168 | Cursor Left in Scrollback After Reflow      | `PLAN_VERSION_130_2.md` (Task 168)            | Complete    | None                          |
 | 169 | CI Action Pins: Exact Tag Comments          | `PLAN_VERSION_130_2.md` (Task 169)            | Complete    | Tasks 160, 165                |
-| 170 | Stale Input-Reporting Modes (#617)          | `PLAN_VERSION_130_2.md` (Task 170)            | Planned     | None                          |
+| 170 | Stale Input-Reporting Modes (#617)          | `PLAN_VERSION_130_2.md` (Task 170)            | Complete    | None                          |
 | 171 | Superlinear ESC-Dense String Parsing        | `PLAN_VERSION_130_2.md` (Task 171)            | Complete    | None                          |
 | 172 | Nix Package Rebuilds on Every Commit        | `PLAN_VERSION_130_2.md` (Task 172)            | Complete    | None                          |
 | 173 | Cheap Debug Buffer Consistency Check        | `PLAN_VERSION_130_2.md` (Task 173)            | Complete    | None                          |
-| 174 | Flood Comparison: CPU per Line              | `PLAN_VERSION_130_2.md` (Task 174)            | Planned     | Task 163                      |
-| 175 | Reverse-Wraparound Parity with xterm        | `PLAN_VERSION_130_2.md` (Task 175)            | Planned     | Task 168                      |
-| 176 | Clipboard Review Follow-Ups                 | `PLAN_VERSION_130_2.md` (Task 176)            | Planned     | Tasks 160, 161                |
-| 177 | Reflow and Image Review Follow-Ups          | `PLAN_VERSION_130_2.md` (Task 177)            | Planned     | Task 168                      |
-| 178 | Settings Picker: Non-Mono Nerd Fonts        | `PLAN_VERSION_130_2.md` (Task 178)            | Planned     | Task 161                      |
-| 179 | Coverage From the Live Wayland Test         | `PLAN_VERSION_130_2.md` (Task 179)            | Planned     | Task 160                      |
+| 174 | Flood Comparison: CPU per Line              | `PLAN_VERSION_130_2.md` (Task 174)            | Complete    | Task 163                      |
+| 175 | Reverse-Wraparound Parity with xterm        | `PLAN_VERSION_130_2.md` (Task 175)            | Complete    | Task 168                      |
+| 176 | Clipboard Review Follow-Ups                 | `PLAN_VERSION_130_2.md` (Task 176)            | Complete    | Tasks 160, 161                |
+| 177 | Reflow and Image Review Follow-Ups          | `PLAN_VERSION_130_2.md` (Task 177)            | In progress | Task 168                      |
+| 178 | Settings Picker: Non-Mono Nerd Fonts        | `PLAN_VERSION_130_2.md` (Task 178)            | Complete    | Task 161                      |
+| 179 | Coverage From the Live Wayland Test         | `PLAN_VERSION_130_2.md` (Task 179)            | Complete    | Task 160                      |
 | 180 | Tab Groups and Tab Bar Revamp               | `PLAN_VERSION_130_2.md` (Task 180)            | Stub        | Task 97                       |
 | 181 | Shell Prompt After Reset Terminal           | `PLAN_VERSION_130_2.md` (Task 181)            | Stub        | Task 170                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | Planned     | Tasks 129, 130, 133           |
@@ -924,6 +924,13 @@ Update this section as tasks complete:
 | 171  | 2026-12-12 | 2026-12-12 | Refuted: ESC-dense parsing is linear (165.C5); PR #622 (`49698003`)                                |
 | 172  | 2026-12-12 | 2026-12-12 | 172.1-172.2; Nix fileset + version-only describe; PR #622 (`49698003`)                             |
 | 173  | 2026-12-12 | 2026-12-12 | 173.1-173.2, C1; O(1) debug consistency check; PR #622 (`49698003`)                                |
+| 97   | 2026-12-13 | 2026-12-13 | 97.1-97.8, C1-C8; browser-style drag; merged into v0.13.2-followups (not yet on main)              |
+| 170  | 2026-12-13 | 2026-12-13 | 170.1-170.6, C2; reset on OSC 133 D, Reset Terminal; in v0.13.2-followups                          |
+| 174  | 2026-12-13 | 2026-12-13 | 174.1-174.5; CPU per line, paced rates; merged into v0.13.2-followups                              |
+| 175  | 2026-12-13 | 2026-12-13 | 175.1-175.4, C2-C9 (C1 to 177); xterm CursorBack; in v0.13.2-followups                             |
+| 176  | 2026-12-13 | 2026-12-13 | 176.1-176.4; per-seat copies, bound pastes; merged into v0.13.2-followups                          |
+| 178  | 2026-12-13 | 2026-12-13 | 178.1-178.3, C1 (C2 open); uniform-ASCII picker; in v0.13.2-followups                              |
+| 179  | 2026-12-13 | 2026-12-13 | 179.1-179.3; test-wayland --coverage, wayland flag; in v0.13.2-followups                           |
 
 ---
 
