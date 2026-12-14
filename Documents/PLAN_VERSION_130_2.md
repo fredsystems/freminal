@@ -1651,6 +1651,16 @@ own PR, with tests, after which its entry's status in the data is updated.
   PTY-side translation and `ResizeWindowToLines` are gone). The named fields also fixed
   `CSI 4 ; height ; width t`, whose height had been applied as the width.
 
+#### 183.C11 — `CSI 4 t` sizes are applied as logical points
+
+- **Surfaced:** 183.C10. **Impact:** on a scaled display the window is sized by the scale
+  factor too large or small, inconsistent with the physical-pixel `CSI 14 ; 2 t` report.
+- **Fix:** treat the sizes as physical pixels and convert with the window's scale factor.
+- **Resolved (2026-12-14):** exact `CSI 4 t` sizes are divided by the window's scale factor
+  (`physical_to_points`, treating an unusable factor as 1) before the logical `InnerSize`
+  request; kept and display sizes were already in points. At scale 2, `CSI 4 ; 400 ; 600 t`
+  requests 300x200 points, and a `CSI 14 ; 2 t` report fed back requests the current size.
+
 ---
 
 ## Activation 2 — Tasks 97, 170, 174–179 (2026-12-13)

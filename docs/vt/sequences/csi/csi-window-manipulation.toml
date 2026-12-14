@@ -9,8 +9,10 @@ Only the plain (no prefix, no intermediate) form is routed. Size reports are
 in physical pixels: `CSI 14 t` is the pane's text area, `CSI 14 ; 2 t` the OS
 window's inner size, `CSI 15 t` the monitor, and `CSI 16 t` the cell size.
 `CSI Ps t` with Ps of 24 or more (DECSLPP) resizes the window to Ps lines,
-keeping the current number of columns, like `CSI 8 ; Ps t`. In `CSI 4 ; height ;
-width t` and `CSI 8 ; rows ; columns t` an omitted size keeps the window's
+keeping the current number of columns, like `CSI 8 ; Ps t`.
+`CSI 4 ; height ; width t` sizes the window in physical pixels, the unit
+`CSI 14 ; 2 t` reports. In `CSI 4 ; height ; width t` and
+`CSI 8 ; rows ; columns t` an omitted size keeps the window's
 current size on that axis and 0 uses the display's, as in xterm. Any other
 omitted parameter reads as 0, so `CSI 22 ; t` is `CSI 22 ; 0 t`.
 The operations that move or resize the window (de-iconify, iconify, move,
@@ -48,8 +50,10 @@ xterm's `window_ops` calls `RequestResize(xw, code, -1, True)`, so it shares
 the GUI's resize path, the split-pane suppression and the `allow_window_ops`
 gate. Before cleanup entry 183.C8 DECSLPP set an empty title; before 183.C10 an
 empty size read as the maximum and a missing one as 0, and `CSI 4 t` used its
-height parameter as the width. `CSI 4 t` sizes are applied as logical points,
-not physical pixels. See
+height parameter as the width; before 183.C11 `CSI 4 t` sizes were applied as
+logical points. They are now physical pixels divided by the window's scale
+factor (`physical_to_points`), so a `CSI 14 ; 2 t` report fed back is a no-op.
+See
 freminal-terminal-emulator/src/ansi_components/csi_commands/decslpp.rs.
 """
 

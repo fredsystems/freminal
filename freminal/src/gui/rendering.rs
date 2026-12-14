@@ -284,6 +284,18 @@ fn points_to_physical(size_points: Vec2, pixels_per_point: f32) -> (usize, usize
     (axis(size_points.x), axis(size_points.y))
 }
 
+/// `pixels` physical pixels in points at `pixels_per_point`, the inverse of
+/// [`points_to_physical`]. A scale factor that is not a positive finite
+/// number is treated as 1.
+fn physical_to_points(pixels: usize, pixels_per_point: f32) -> f32 {
+    let scale = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+        pixels_per_point
+    } else {
+        1.0
+    };
+    count_to_f32(pixels) / scale
+}
+
 /// The OS window's inner size in physical pixels, as `(width, height)`.
 ///
 /// Uses the viewport's inner rectangle when the windowing layer has reported
@@ -643,11 +655,15 @@ pub(super) fn handle_window_manipulation(
                 )));
             }
             WindowManipulation::ResizeWindow { height, width } => {
+                // xterm ctlseqs: the sizes are pixels, the physical pixels
+                // `CSI 14 ; 2 t` reports; the windowing layer takes points.
+                // The kept and display sizes are already in points.
                 let bounds = monitor_bounds(facts.monitor_size);
                 let current = current_inner_size(facts);
+                let to_points = |pixels| physical_to_points(pixels, facts.pixels_per_point);
                 let requested = Vec2::new(
-                    resolve_extent(width, current.x, bounds.x, count_to_f32),
-                    resolve_extent(height, current.y, bounds.y, count_to_f32),
+                    resolve_extent(width, current.x, bounds.x, to_points),
+                    resolve_extent(height, current.y, bounds.y, to_points),
                 );
                 let target = clamp_resize_target(requested.x, requested.y, bounds);
 
@@ -979,7 +995,7 @@ mod window_manipulation_reply_tests {
         FALLBACK_MONITOR_EXTENT, Osc52Events, Osc52Query, Osc52ToastEvent, WindowManipFlags,
         WindowOpsPolicy, cells_to_points, clamp_move_target, clamp_resize_target,
         clipboard_write_permitted, handle_window_manipulation, is_mutating_window_op,
-        monitor_bounds, screen_physical_size, window_inner_physical_size,
+        monitor_bounds, physical_to_points, screen_physical_size, window_inner_physical_size,
     };
     use crate::gui::frame_drain::WindowFocus;
     use crate::gui::osc99::{
@@ -2081,6 +2097,17 @@ mod window_manipulation_reply_tests {
         policy: WindowOpsPolicy,
         monitor_size: Option<egui::Vec2>,
     ) -> (Vec<egui::ViewportCommand>, Vec<GuiReply>) {
+        run_scaled_window_op_frame(commands, policy, monitor_size, None)
+    }
+
+    /// [`run_window_op_frame`] on a window whose monitor scale factor is
+    /// `native_pixels_per_point` (egui's default, 1, when `None`).
+    fn run_scaled_window_op_frame(
+        commands: Vec<WindowManipulation>,
+        policy: WindowOpsPolicy,
+        monitor_size: Option<egui::Vec2>,
+        native_pixels_per_point: Option<f32>,
+    ) -> (Vec<egui::ViewportCommand>, Vec<GuiReply>) {
         let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
         let (reply_tx, reply_rx): (_, Receiver<InputEvent>) = unbounded();
         let reply_tx = Arc::new(reply_tx);
@@ -2110,6 +2137,7 @@ mod window_manipulation_reply_tests {
         let mut raw = egui::RawInput::default();
         let viewport = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
         viewport.monitor_size = monitor_size;
+        viewport.native_pixels_per_point = native_pixels_per_point;
         viewport.inner_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, TEST_INNER_SIZE));
         let ctx = egui::Context::default();
         // No painter here: defuse the `TexturesDelta` drop-bomb (A2 in
@@ -2384,6 +2412,60 @@ mod window_manipulation_reply_tests {
         assert!(sizes[1].y >= 24.0 * 16.0, "24 rows of 16 px: {sizes:?}");
         assert_eq!(sizes[2], TEST_INNER_SIZE);
         assert_eq!(sizes[3], egui::Vec2::new(1920.0, 1080.0));
+    }
+
+    /// The `InnerSize` requests and replies of one allowed frame on a window
+    /// with scale factor 2.
+    fn scale_2_frame(commands: Vec<WindowManipulation>) -> (Vec<egui::Vec2>, Vec<GuiReply>) {
+        let (commands, replies) = run_scaled_window_op_frame(
+            commands,
+            WindowOpsPolicy::Allowed,
+            Some(egui::Vec2::new(1920.0, 1080.0)),
+            Some(2.0),
+        );
+        let sizes = commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::ViewportCommand::InnerSize(size) => Some(*size),
+                _ => None,
+            })
+            .collect();
+        (sizes, replies)
+    }
+
+    /// xterm ctlseqs: `CSI 4 ; height ; width t` is in pixels, the unit
+    /// `CSI 14 ; 2 t` reports (physical). The windowing layer takes a logical
+    /// size, so at scale factor 2 a 600x400 pixel request is 300x200 points.
+    #[test]
+    fn pixel_resize_is_in_physical_pixels() {
+        let (sizes, _) = scale_2_frame(vec![WindowManipulation::ResizeWindow {
+            height: exact(400),
+            width: exact(600),
+        }]);
+        assert_eq!(sizes, vec![egui::Vec2::new(300.0, 200.0)]);
+    }
+
+    #[test]
+    fn physical_to_points_divides_by_a_usable_scale_factor_only() {
+        assert_eq!(physical_to_points(600, 2.0), 300.0);
+        for unusable in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(physical_to_points(600, unusable), 600.0, "{unusable}");
+        }
+    }
+
+    /// Feeding the `CSI 14 ; 2 t` report back into `CSI 4 t` requests the size
+    /// the window already has.
+    #[test]
+    fn window_size_report_round_trips_through_pixel_resize() {
+        let (_, replies) = scale_2_frame(vec![WindowManipulation::ReportWindowSizeInPixels]);
+        let [GuiReply::WindowSizePixels { height, width }] = replies.as_slice() else {
+            panic!("expected one window size report, got {replies:?}");
+        };
+        let (sizes, _) = scale_2_frame(vec![WindowManipulation::ResizeWindow {
+            height: exact(*height),
+            width: exact(*width),
+        }]);
+        assert_eq!(sizes, vec![TEST_INNER_SIZE]);
     }
 
     #[test]
