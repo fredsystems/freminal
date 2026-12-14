@@ -26,6 +26,10 @@ use freminal_terminal_emulator::state::internal::TerminalState;
 
 const COLS: usize = 10;
 const ROWS: usize = 4;
+/// A width wider than `COLS`, for resizes made while in VT52 mode.
+const WIDER_COLS: usize = 12;
+/// A width narrower than the margins used by the resize tests.
+const NARROWER_COLS: usize = 6;
 
 /// Leave ANSI mode for VT52 (`CSI ? 2 l`).
 const ENTER_VT52: &[u8] = b"\x1b[?2l";
@@ -295,6 +299,84 @@ fn restored_margins_and_origin_mode_apply_again() {
     state.handle_incoming_data(b"\x1b[1;1Habcdefgh");
     assert_eq!(row_text(&state, 1), "  abcd    ");
     assert_eq!(row_text(&state, 2), "  efgh    ");
+}
+
+/// Enter VT52 mode, widen the terminal to `WIDER_COLS` while in it, and leave.
+fn round_trip_through_vt52_with_a_resize(state: &mut TerminalState) {
+    state.handle_incoming_data(ENTER_VT52);
+    state.set_win_size(WIDER_COLS, ROWS, 8, 16);
+    state.handle_incoming_data(LEAVE_VT52);
+}
+
+#[test]
+fn full_width_margins_follow_a_resize_made_while_in_vt52() {
+    let (mut state, rx) = make_state();
+    state.handle_incoming_data(b"\x1b[?69h");
+    assert_eq!(state.handler.buffer().left_right_margins(), (0, COLS - 1));
+
+    round_trip_through_vt52_with_a_resize(&mut state);
+
+    assert_eq!(mode_status(&mut state, &rx, 69), SET, "left/right margins");
+    assert_eq!(
+        state.handler.buffer().left_right_margins(),
+        (0, WIDER_COLS - 1),
+        "margins that spanned the screen at entry span the wider screen"
+    );
+}
+
+#[test]
+fn partial_margins_that_still_fit_survive_a_resize_made_while_in_vt52() {
+    let (mut state, _rx) = make_state();
+    state.handle_incoming_data(b"\x1b[?69h\x1b[3;7s");
+    assert_eq!(state.handler.buffer().left_right_margins(), (2, 6));
+
+    round_trip_through_vt52_with_a_resize(&mut state);
+
+    assert_eq!(state.handler.buffer().left_right_margins(), (2, 6));
+}
+
+#[test]
+fn margins_that_no_longer_fit_after_a_vt52_resize_fall_back_to_full_width() {
+    let (mut state, _rx) = make_state();
+    state.handle_incoming_data(b"\x1b[?69h\x1b[3;9s");
+    assert_eq!(state.handler.buffer().left_right_margins(), (2, 8));
+    state.handle_incoming_data(ENTER_VT52);
+    state.set_win_size(NARROWER_COLS, ROWS, 8, 16);
+
+    state.handle_incoming_data(LEAVE_VT52);
+
+    assert_eq!(
+        state.handler.buffer().left_right_margins(),
+        (0, NARROWER_COLS - 1)
+    );
+}
+
+#[test]
+fn full_width_margins_after_a_vt52_resize_let_origin_mode_reach_the_new_columns() {
+    let (mut state, _rx) = make_state();
+    state.handle_incoming_data(b"\x1b[?69h\x1b[?6h");
+
+    round_trip_through_vt52_with_a_resize(&mut state);
+
+    state.handle_incoming_data(b"\x1b[1;12H");
+    assert_eq!(cursor(&state), (WIDER_COLS - 1, 0));
+}
+
+#[test]
+fn margin_mode_off_at_entry_stays_full_width_across_a_vt52_resize() {
+    let (mut state, rx) = make_state();
+
+    round_trip_through_vt52_with_a_resize(&mut state);
+
+    assert_eq!(
+        mode_status(&mut state, &rx, 69),
+        RESET,
+        "left/right margins"
+    );
+    assert_eq!(
+        state.handler.buffer().left_right_margins(),
+        (0, WIDER_COLS - 1)
+    );
 }
 
 #[test]
