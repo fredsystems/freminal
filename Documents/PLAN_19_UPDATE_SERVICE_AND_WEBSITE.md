@@ -377,8 +377,7 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   because it is the published description (the schema test enforces it). Release: the bundle
   and `SHA256SUMS` are part of every release and nightly; confirm the dispatch ran and the
   website's sync committed the new data; a failed dispatch is caught by the daily sync.
-- **Partly done:** `freminal-release` amended. The `freminal-config-options` amendment names
-  the schema derive and tests, so it lands with 19.3.
+- **Done:** `freminal-release` amended; `freminal-config-options` amended after 19.3 landed.
 
 ## Phase C — freminal: user docs
 
