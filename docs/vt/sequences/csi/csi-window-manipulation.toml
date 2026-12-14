@@ -42,7 +42,9 @@ cleared the tab title and set the window title to "Freminal"; xterm's
 `xtermPopTitle` returns false and changes nothing. The third parameter of `CSI 22/23 t` (xterm's stack index) is
 ignored. Resize sizes are `ResizeExtent` (`KeepCurrent`, `Display`,
 `Exact`), parsed by `WindowManipulation::from_params` and resolved in the GUI
-against the window's current inner size and the monitor
+against the window's current inner size (or the size an earlier resize in the
+same drain requested, as xterm resolves from the previous `RequestResize`) and
+the monitor
 (`resolve_extent` in freminal/src/gui/rendering.rs), following xterm's
 `optional_param` and `RequestResize` (charproc.c). DECSLPP parses to
 `ResizeWindowToLinesAndColumns { rows: Exact(Ps), columns: KeepCurrent }`, as

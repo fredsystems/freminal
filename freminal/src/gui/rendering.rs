@@ -362,10 +362,21 @@ fn cells_to_points(count: usize, cell: usize, chrome: f32) -> f32 {
     count_to_f32(count.saturating_mul(cell)) + chrome
 }
 
-/// The window's current inner size in points, the size a resize keeps on an
-/// axis whose size was omitted.
-fn current_inner_size(facts: &ViewportFacts) -> Vec2 {
-    facts.inner_rect.unwrap_or(facts.viewport_rect).size()
+/// The window's inner size in points as of the next effect: the size a
+/// resize keeps on an axis whose size was omitted.
+///
+/// xterm resolves an omitted axis from the geometry the previous resize left
+/// (charproc.c `RequestResize`), so the latest `InnerSize` already queued in
+/// `effects` wins over the frame's `facts`, which predate it.
+fn effective_inner_size(facts: &ViewportFacts, effects: &[ViewportEffect]) -> Vec2 {
+    effects
+        .iter()
+        .rev()
+        .find_map(|effect| match effect {
+            ViewportEffect::Command(ViewportCommand::InnerSize(size)) => Some(*size),
+            _ => None,
+        })
+        .unwrap_or_else(|| facts.inner_rect.unwrap_or(facts.viewport_rect).size())
 }
 
 /// One axis of a resize request, in points (xterm `RequestResize`): an
@@ -659,7 +670,7 @@ pub(super) fn handle_window_manipulation(
                 // `CSI 14 ; 2 t` reports; the windowing layer takes points.
                 // The kept and display sizes are already in points.
                 let bounds = monitor_bounds(facts.monitor_size);
-                let current = current_inner_size(facts);
+                let current = effective_inner_size(facts, effects);
                 let to_points = |pixels| physical_to_points(pixels, facts.pixels_per_point);
                 let requested = Vec2::new(
                     resolve_extent(width, current.x, bounds.x, to_points),
@@ -681,7 +692,7 @@ pub(super) fn handle_window_manipulation(
                     facts.content_rect.height() - facts.available_size.y,
                 );
                 let bounds = monitor_bounds(facts.monitor_size);
-                let current = current_inner_size(facts);
+                let current = effective_inner_size(facts, effects);
                 let requested = Vec2::new(
                     resolve_extent(columns, current.x, bounds.x, |cols| {
                         cells_to_points(cols, font_width, chrome.x)
@@ -2366,6 +2377,14 @@ mod window_manipulation_reply_tests {
             .collect()
     }
 
+    /// The `InnerSize` request of each command run alone, in its own frame.
+    fn sizes_one_frame_each(commands: Vec<WindowManipulation>) -> Vec<egui::Vec2> {
+        commands
+            .into_iter()
+            .flat_map(|command| allowed_resize_sizes(vec![command]))
+            .collect()
+    }
+
     /// xterm `RequestResize`: an omitted size keeps the window's current size
     /// on that axis and 0 uses the display's; `CSI 4 t` is in pixels.
     #[test]
@@ -2374,7 +2393,7 @@ mod window_manipulation_reply_tests {
         let display = ResizeExtent::Display;
         let resize = |height, width| WindowManipulation::ResizeWindow { height, width };
         assert_eq!(
-            allowed_resize_sizes(vec![
+            sizes_one_frame_each(vec![
                 resize(keep, exact(1000)),
                 resize(exact(500), keep),
                 resize(keep, keep),
@@ -2399,7 +2418,7 @@ mod window_manipulation_reply_tests {
         let display = ResizeExtent::Display;
         let resize =
             |rows, columns| WindowManipulation::ResizeWindowToLinesAndColumns { rows, columns };
-        let sizes = allowed_resize_sizes(vec![
+        let sizes = sizes_one_frame_each(vec![
             resize(keep, exact(80)),
             resize(exact(24), keep),
             resize(keep, keep),
@@ -2412,6 +2431,45 @@ mod window_manipulation_reply_tests {
         assert!(sizes[1].y >= 24.0 * 16.0, "24 rows of 16 px: {sizes:?}");
         assert_eq!(sizes[2], TEST_INNER_SIZE);
         assert_eq!(sizes[3], egui::Vec2::new(1920.0, 1080.0));
+    }
+
+    /// xterm resolves an omitted axis from the geometry the previous resize
+    /// left: a width-only resize then a height-only one, queued together,
+    /// keep each other's axis instead of the second undoing the first.
+    #[test]
+    fn queued_pixel_resizes_keep_the_previous_resize() {
+        let keep = ResizeExtent::KeepCurrent;
+        let resize = |height, width| WindowManipulation::ResizeWindow { height, width };
+        assert_eq!(
+            allowed_resize_sizes(vec![resize(keep, exact(1000)), resize(exact(500), keep)]),
+            vec![
+                egui::Vec2::new(1000.0, 600.0),
+                egui::Vec2::new(1000.0, 500.0),
+            ]
+        );
+    }
+
+    /// The same for queued cell resizes, and across the two kinds.
+    #[test]
+    fn queued_cell_resizes_keep_the_previous_resize() {
+        let keep = ResizeExtent::KeepCurrent;
+        let cells =
+            |rows, columns| WindowManipulation::ResizeWindowToLinesAndColumns { rows, columns };
+        let pixels = |height, width| WindowManipulation::ResizeWindow { height, width };
+        let alone = sizes_one_frame_each(vec![cells(keep, exact(120)), cells(exact(20), keep)]);
+        let sizes = allowed_resize_sizes(vec![
+            cells(keep, exact(120)),
+            cells(exact(20), keep),
+            pixels(exact(450), keep),
+        ]);
+        assert_eq!(
+            sizes,
+            vec![
+                egui::Vec2::new(alone[0].x, TEST_INNER_SIZE.y),
+                egui::Vec2::new(alone[0].x, alone[1].y),
+                egui::Vec2::new(alone[0].x, 450.0),
+            ]
+        );
     }
 
     /// The `InnerSize` requests and replies of one allowed frame on a window

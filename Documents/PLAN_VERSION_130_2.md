@@ -1649,7 +1649,9 @@ own PR, with tests, after which its entry's status in the data is updated.
   `optional_param` / `RequestResize`) and resolved in the GUI against the current inner size
   and the monitor. DECSLPP now parses straight to `rows: Exact, columns: KeepCurrent` (the
   PTY-side translation and `ResizeWindowToLines` are gone). The named fields also fixed
-  `CSI 4 ; height ; width t`, whose height had been applied as the width.
+  `CSI 4 ; height ; width t`, whose height had been applied as the width. PR review follow-up:
+  queued resizes resolve an omitted axis from the latest `InnerSize` already queued in the
+  drain, so a width-only then a height-only resize no longer undo each other.
 
 #### 183.C11 — `CSI 4 t` sizes are applied as logical points
 
