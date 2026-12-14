@@ -1594,6 +1594,12 @@ answer like DA1 (xterm: "Obsolete form of `CSI c`"). VT52 is unchanged. The `c1-
   xterm's UTF-8 coordinates (`freminal/src/gui/mouse.rs`).
 - **Fix:** implement the UTF-8 encoding (coordinates above 95 as UTF-8), or document the
   choice with the maintainer.
+- **Resolved (2026-12-14)** on `fix/183-c3-utf8-mouse` (`5dffb805`): `?1005` sends
+  `CSI M Cb Cx Cy` with each value a UTF-8 code point, per xterm ctlseqs ("Extended
+  coordinates") and `button.c` (`EmitButtonCode`, `EmitMousePosition`). Positions clamp to
+  2015 (`EXT_MOUSE_LIMIT`, 0x7FF - 32) and the limit is written as the past-end byte 0x00;
+  release stays button 3. The encoding is one `MouseEncoding` value, so the last of
+  `?1005`/`?1006`/`?1016` set wins, as in xterm.
 
 #### 183.C4 — `?2031` sends no unsolicited theme report; `DSR ?996` always answers dark
 
@@ -1601,6 +1607,29 @@ answer like DA1 (xterm: "Obsolete form of `CSI c`"). VT52 is unchanged. The `c1-
   `CSI ? 997 ; Ps n`; none is sent, and `CSI ? 996 n` answers `?997;2n` (dark) regardless of
   the theme (`terminal_handler/reports.rs`, `state/internal.rs`).
 - **Fix:** report the actual light/dark state and push on change (`freminal-reply-path`).
+
+#### 183.C5 — X11 mouse coordinates past column or row 222 are mis-encoded
+
+- **Surfaced:** 183.C3 (`fix/183-c3-utf8-mouse`). **Impact:** in the default mouse encoding,
+  positions whose encoded value exceeds 255 are saturated or wrapped (columns 224 and 225
+  become bytes 0 and 1) instead of xterm's clamp with a 0x00 past-end byte, so clicks on wide
+  terminals are misreported.
+- **Fix:** follow xterm's rule (`button.c`), shared with the `?1005` path.
+- **Resolved (2026-12-14)** on `fix/183-c3-utf8-mouse`: the default encoding clamps positions
+  to 223 (`MOUSE_LIMIT`, 0xFF - 32) and writes the limit as 0x00, so 222 is the last
+  representable position (0xFF). The default encoding and `?1005` share one clamp and
+  past-end rule (`CsiMCoding` in `freminal/src/gui/mouse.rs`) that differs only in its limit
+  and its byte coding.
+
+#### 183.C6 — Drags past the coordinate limit repeat identical mouse reports
+
+- **Surfaced:** 183.C5. **Impact:** with the default or `?1005` encoding, moving between
+  positions beyond the limit sends one identical report per cell, because the change check
+  uses the unclamped position; xterm compares after clamping.
+- **Fix:** compare the position as encoded for the active encoding.
+- **Resolved (2026-12-14)** on `fix/183-c3-utf8-mouse`: `motion_position_changed` compares the
+  cell position clamped to the encoding's limit for the default encoding and `?1005`, as
+  xterm's `EditorButton` does, and unclamped for SGR; SGR-pixels still compares pixels.
 
 ---
 
