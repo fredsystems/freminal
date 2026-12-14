@@ -525,7 +525,7 @@ impl Buffer {
     /// the wrap flag after `CursorSet`, so the flag survives a clamp; here a
     /// pending wrap exists only at a row's wrap column, so it is restored
     /// whenever the final column is the last one before the row's wrap column
-    /// (see [`Self::pending_wrap_column`]) or the last screen column, and the
+    /// (see `pending_wrap_column`) or the last screen column, and the
     /// cursor is otherwise settled on its column. A resize that leaves the
     /// saved column away from the right edge has already turned the pending
     /// wrap into the next column.
