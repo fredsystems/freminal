@@ -360,6 +360,11 @@ jobs:
       - build-linux-arm64
       - build-windows
       - build-macos
+    # The root rust-toolchain.toml (the Nix toolchain) overrides `rustup
+    # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
+    # outranks it.
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -372,6 +377,30 @@ jobs:
 
       - name: Attach the terminfo source
         run: cp res/freminal.ti artifacts/freminal.ti
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # The body lists the changelog's unreleased changes. The file is written
+      # outside artifacts/ so it is not attached as an asset.
+      - name: Generate nightly release notes
+        env:
+          NIGHTLY_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CHANGES=$(cargo xtask changelog notes unreleased)
+          if [ -z "$CHANGES" ]; then
+            CHANGES='No user-visible changes recorded since the last release.'
+          fi
+          {
+            printf "Automated nightly build from \`main\` at %s.\n\n" "$NIGHTLY_SHA"
+            printf '**This is a pre-release build and may be unstable.**\n\n'
+            printf '## Changes since the last release\n\n'
+            printf '%s\n' "$CHANGES"
+          } > release-notes.md
 
       - name: Create nightly tag
         run: |
@@ -388,9 +417,5 @@ jobs:
           tag_name: ${{ needs.check-changes.outputs.tag }}
           name: "Nightly ${{ needs.check-changes.outputs.nightly_version }}"
           prerelease: true
-          generate_release_notes: true
+          body_path: release-notes.md
           files: artifacts/*
-          body: |
-            Automated nightly build from `main` at ${{ github.sha }}.
-
-            **This is a pre-release build and may be unstable.**

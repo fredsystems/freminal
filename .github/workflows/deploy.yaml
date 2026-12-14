@@ -205,6 +205,11 @@ jobs:
     needs: [build-linux-amd64, build-linux-arm64, build-windows, build-macos]
     # Only create a release when triggered by a version tag
     if: startsWith(github.ref, 'refs/tags/v')
+    # The root rust-toolchain.toml (the Nix toolchain) overrides `rustup
+    # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
+    # outranks it.
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -218,10 +223,24 @@ jobs:
       - name: Attach the terminfo source
         run: cp res/freminal.ti artifacts/freminal.ti
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # The release body is the changelog section for the tag's version. A tag
+      # with no matching changelog version file makes this step fail, and that
+      # is deliberate: it stops a release from being published without notes.
+      # The file is written outside artifacts/ so it is not attached as an
+      # asset.
+      - name: Generate release notes from the changelog
+        run: cargo xtask changelog notes "${GITHUB_REF_NAME#v}" > release-notes.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
-          generate_release_notes: true
+          body_path: release-notes.md
           files: artifacts/*
 
   build-macos:

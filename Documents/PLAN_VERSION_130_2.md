@@ -865,6 +865,13 @@ is not created yet (R182.9). Pre-existing problem found: 182.C1.
 - **Deliverable:** `actionlint` clean; both commands run locally against the real data with
   their output inspected. A real tag or nightly run is not part of this subtask.
 
+**Done (2026-12-14).** Both release jobs install the toolchain as their build jobs do and
+pass `body_path: release-notes.md`; generated notes are off. The nightly body keeps its two
+lines and adds "Changes since the last release", falling back to "No user-visible changes
+recorded since the last release." when there are no fragments. Local runs: a tag with no
+version file fails the step; the nightly fallback renders. Review fix: xtask's logs went to
+stdout, where a log line from `notes` would land in the release body; they now go to stderr.
+
 #### 182.6a — Skill: `freminal-changelog` (when and how to write an entry)
 
 - **Scope:** `.opencode/skills/freminal-changelog/SKILL.md` (new).

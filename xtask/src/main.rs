@@ -31,9 +31,12 @@ use tracing_log::AsTrace;
 fn main() -> Result<()> {
     color_eyre::install()?;
     let args = Args::parse();
+    // Logs go to stderr so that commands whose stdout is data (such as
+    // `changelog notes`, redirected into release notes) never carry them.
     tracing_subscriber::fmt()
         .with_max_level(args.log_level())
         .without_time()
+        .with_writer(std::io::stderr)
         .init();
 
     match args.run() {
