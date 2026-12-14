@@ -1800,6 +1800,52 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
     an xterm off-by-one). Recorded in the CUB row of `ESCAPE_SEQUENCE_COVERAGE.md` and its
     header; the tests that pin `n − 1` stay. Docs only.
 
+The next five entries came from the PR #625 review fixes (2026-12-13). That work separated a
+cursor placed on its row's wrap column by addressing from a real pending wrap
+(`Buffer::settled_at_wrap_column`). These are the remaining xterm differences next to it.
+All predate that work except where stated.
+
+- **175.C10 — printing with the cursor right of the DECSLRM right margin wraps.**
+  - **Where:** `Buffer::insert_clusters` (`freminal-buffer/src/buffer/mod.rs`), the pre-wrap
+    `col >= wrap_col` check, with `wrap_col` set to the right margin + 1 under DECLRMM.
+  - **xterm (verified in `charproc.c`, `dotext`):** when the cursor is right of the right
+    margin, the right limit for the print is the line's last column (`LineMaxCol`), not the
+    margin. Text prints up to the screen edge there and only wraps at the edge.
+  - **Impact:** with DECLRMM margins, a print right of the right margin wraps at once to the
+    next row's left margin, where xterm writes in place.
+  - **Scheduled:** next session, maintainer to rule.
+- **175.C11 — HT goes past the right margin under DECLRMM.**
+  - **Where:** `Buffer::advance_to_next_tab_stop` (`freminal-buffer/src/buffer/tabs.rs`)
+    clamps the next stop to the last screen column.
+  - **xterm (`tabs.c`, `TabToNextStop`):** with left/right mode on, the limit is always the
+    right margin. From right of it, HT moves the cursor back to the margin. HT also leaves
+    the wrap flag alone.
+  - **Impact:** HT and CHT inside or right of the margins can land right of the right margin.
+    The end-to-end test reaches the wrap column with CBT so that this behaviour is not pinned.
+  - **Scheduled:** next session, maintainer to rule.
+- **175.C12 — CUF from a real pending wrap at a margin moves past the margin.**
+  - **Where:** `Buffer::move_cursor_relative` (`freminal-buffer/src/buffer/cursor.rs`). A
+    pending cursor sits at the right margin + 1, which the margin-zone check treats as outside
+    the margins, so it gets the full-width clamp.
+  - **xterm (`cursor.c`, `CursorForward`):** the pending cursor is on the margin column (inside
+    the margins), so CUF clamps at the right margin.
+  - **Impact:** CUF after printing up to a DECSLRM right margin leaves the margins.
+  - **Scheduled:** next session, maintainer to rule.
+- **175.C13 — a vertical move from a real pending wrap keeps it pending.**
+  - **Where:** `set_cursor_pos` with only a row (VPA) and `move_cursor_relative` with `dx == 0`
+    (`cursor.rs`), plus LF/IND/RI (`lines.rs`) where a margin keeps the column. Pinned by
+    `a_vertical_move_leaves_a_real_pending_wrap_as_it_was` (`settled_cursor_tests.rs`).
+  - **xterm (`cursor.c`, `CursorUp`/`CursorDown`/`CursorSet`):** all of these reset the wrap
+    flag, which leaves the cursor on the last column of the margin, not pending.
+  - **Impact:** after printing up to a margin and moving vertically, the next print wraps
+    where xterm would overwrite the margin column. BS/CUB end up the same.
+  - **Scheduled:** next session, maintainer to rule; the pinning test changes with the fix.
+- **175.C14 — hot-path additions from the settled-cursor mark.** `insert_clusters` and
+  `handle_cr` gain one store each. `handle_lf`, `handle_ri` and `move_cursor_relative` gain an
+  `Option` check. `set_cursor_pos` with a column and the tab movers gain a
+  `wrap_column_for_row` lookup. OSC 133 C gains a `String` clone and D a comparison. The
+  orchestrator is running the benchmark gate.
+
 ---
 
 ### Task 176 — decomposition
