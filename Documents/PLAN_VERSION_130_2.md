@@ -23,38 +23,38 @@ below, under "Activation 1".
 
 ## Tasks
 
-| #   | Task                                  | Milestone | Scope | Status        | Depends on               |
-| --- | ------------------------------------- | --------- | ----- | ------------- | ------------------------ |
-| 97  | Dynamic Tab Width & Overflow          | v0.13.2   | S     | Complete      | v0.8.0 (71.1)            |
-| 103 | Multiple Cursors                      | v0.13.2   | L     | Planned       | 127, 128, 131, 132, 141  |
-| 141 | Misc Protocol Extensions              | v0.13.2   | M     | Planned       | 128, 131                 |
-| 142 | Unscroll (`CSI Ps + T`)               | v0.13.2   | M     | Planned       | 128                      |
-| 143 | DECCARA / DECSACE                     | v0.13.2   | M     | Planned       | 128, 140                 |
-| 144 | Color Control (OSC 21) & Colour Stack | v0.13.2   | L     | Planned       | 128, 129, 130, 132       |
-| 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned       | 129; maintainer decision |
-| 160 | Freminal-Owned Clipboard              | v0.13.2   | L     | Complete      | 156 (hybrid clipboard)   |
-| 161 | PRIMARY Selection                     | v0.13.2   | M     | Complete      | 160                      |
-| 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Complete      | 156                      |
-| 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Complete      | 156                      |
-| 164 | System Fallback Coverage Index        | v0.13.2   | M     | Complete      | None                     |
-| 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Complete      | None                     |
-| 166 | Full Present After a Font Change      | v0.13.2   | S     | Complete      | 164                      |
-| 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Complete      | 164                      |
-| 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Complete      | None                     |
-| 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Complete      | 160, 165                 |
-| 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Complete      | None                     |
-| 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Complete      | None                     |
-| 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Complete      | None                     |
-| 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Complete      | None                     |
-| 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Complete      | 163                      |
-| 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Complete      | 168                      |
-| 176 | Clipboard Review Follow-Ups           | v0.13.2   | M     | Complete      | 160, 161                 |
-| 177 | Reflow and Image Review Follow-Ups    | v0.13.2   | S     | Complete      | 168                      |
-| 178 | Settings Picker: Non-Mono Nerd Fonts  | v0.13.2   | S     | Complete      | 161                      |
-| 179 | Coverage From the Live Wayland Test   | v0.13.2   | S     | Complete      | 160                      |
-| 180 | Tab Groups and Tab Bar Revamp         | v0.13.2   | L     | Stub          | 97                       |
-| 181 | Shell Prompt After Reset Terminal     | v0.13.2   | S     | Stub          | 170                      |
-| 182 | Changelog: Fragments and History      | v0.13.2   | M     | Pending merge | None                     |
+| #   | Task                                  | Milestone | Scope | Status   | Depends on               |
+| --- | ------------------------------------- | --------- | ----- | -------- | ------------------------ |
+| 97  | Dynamic Tab Width & Overflow          | v0.13.2   | S     | Complete | v0.8.0 (71.1)            |
+| 103 | Multiple Cursors                      | v0.13.2   | L     | Planned  | 127, 128, 131, 132, 141  |
+| 141 | Misc Protocol Extensions              | v0.13.2   | M     | Planned  | 128, 131                 |
+| 142 | Unscroll (`CSI Ps + T`)               | v0.13.2   | M     | Planned  | 128                      |
+| 143 | DECCARA / DECSACE                     | v0.13.2   | M     | Planned  | 128, 140                 |
+| 144 | Color Control (OSC 21) & Colour Stack | v0.13.2   | L     | Planned  | 128, 129, 130, 132       |
+| 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned  | 129; maintainer decision |
+| 160 | Freminal-Owned Clipboard              | v0.13.2   | L     | Complete | 156 (hybrid clipboard)   |
+| 161 | PRIMARY Selection                     | v0.13.2   | M     | Complete | 160                      |
+| 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Complete | 156                      |
+| 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Complete | 156                      |
+| 164 | System Fallback Coverage Index        | v0.13.2   | M     | Complete | None                     |
+| 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Complete | None                     |
+| 166 | Full Present After a Font Change      | v0.13.2   | S     | Complete | 164                      |
+| 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Complete | 164                      |
+| 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Complete | None                     |
+| 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Complete | 160, 165                 |
+| 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Complete | None                     |
+| 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Complete | None                     |
+| 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Complete | None                     |
+| 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Complete | None                     |
+| 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Complete | 163                      |
+| 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Complete | 168                      |
+| 176 | Clipboard Review Follow-Ups           | v0.13.2   | M     | Complete | 160, 161                 |
+| 177 | Reflow and Image Review Follow-Ups    | v0.13.2   | S     | Complete | 168                      |
+| 178 | Settings Picker: Non-Mono Nerd Fonts  | v0.13.2   | S     | Complete | 161                      |
+| 179 | Coverage From the Live Wayland Test   | v0.13.2   | S     | Complete | 160                      |
+| 180 | Tab Groups and Tab Bar Revamp         | v0.13.2   | L     | Stub     | 97                       |
+| 181 | Shell Prompt After Reset Terminal     | v0.13.2   | S     | Stub     | 170                      |
+| 182 | Changelog: Fragments and History      | v0.13.2   | M     | Complete | None                     |
 
 ---
 
@@ -1163,6 +1163,9 @@ After the maintainer's go-ahead (R182.9), and after the PR merges: for each of t
 releases, `gh release edit <tag> --notes-file` with the output of `changelog notes`. The
 old generated lists are lost, but every PR they named is still on GitHub.
 
+**Done (2026-12-14),** after PR #629 merged (`030542da`): all 20 release bodies now hold their
+version's section from `cargo xtask changelog notes`; v0.13.1 is still marked Latest.
+
 ### Task 182 cleanup entries
 
 #### 182.C1 — CI installs one Rust patch release and runs another
@@ -1200,6 +1203,10 @@ version exists only in `toolchain:`. Safe because the action's own `rustc` calls
   boundary test and the fuzz reproducer committed under `fuzz/regressions/` with the fix.
 - **Reproducer:** the run's `fuzz-smoke-artifacts` (`string_caps` crash input).
 - **Scheduling:** its own small fix PR; not part of Task 182.
+
+**Resolved (2026-12-14)** by PR #630 (`9c16af1a`): the converted text is held to the same cap
+and an oversized write is dropped like an oversized payload; two tests that failed on the old
+code, boundary tests, and the reproducer under `fuzz/regressions/string_caps/`.
 
 ---
 
