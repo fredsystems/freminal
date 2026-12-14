@@ -317,7 +317,10 @@ pub fn handle_pointer_button(
 /// [`MouseEncoding::SgrPixels`], cell otherwise) — see
 /// [`PreviousMouseState::should_report`] and
 /// [`PreviousMouseState::pixel_position_changed`] for what each
-/// granularity compares.
+/// granularity compares. For the `CSI M` encodings (X11 and `?1005`) the
+/// cell positions are compared after clamping to the encoding's limit, so
+/// moves beyond it, which would all be written as the same past-end byte,
+/// count as unchanged.
 ///
 /// `previous == None` (no prior observed position at all — the very
 /// first motion event on this report stream, or the report baseline was
@@ -342,10 +345,15 @@ pub fn motion_position_changed(
     let Some(previous) = previous else {
         return MotionPositionChange::Changed;
     };
-    let changed = if *encoding == MouseEncoding::SgrPixels {
-        previous.pixel_position_changed(current)
-    } else {
-        previous.should_report(current)
+    // The comparison is on the position as the active encoding will write
+    // it: xterm clamps to the `CSI M` encodings' limit before comparing
+    // (`button.c`, `EditorButton`), so moves that all clamp to the limit
+    // are one position. The SGR encodings have no limit.
+    let changed = match encoding {
+        MouseEncoding::SgrPixels => previous.pixel_position_changed(current),
+        MouseEncoding::Sgr => previous.should_report(current),
+        MouseEncoding::X11 => CsiMCoding::Byte.position_changed(previous, current),
+        MouseEncoding::Utf8 => CsiMCoding::Utf8.position_changed(previous, current),
     };
     if changed {
         MotionPositionChange::Changed
@@ -464,6 +472,23 @@ impl CsiMCoding {
         }
     }
 
+    /// `position` clamped to the limit, as this coding will write it.
+    fn clamp_position(self, position: usize) -> usize {
+        position.min(self.position_limit())
+    }
+
+    /// Whether the cell position differs between `previous` and `current`
+    /// once each is clamped as this coding will write it.
+    fn position_changed(self, previous: &PreviousMouseState, current: &PreviousMouseState) -> bool {
+        let clamped = |state: &PreviousMouseState| {
+            (
+                self.clamp_position(state.mouse_position.x_as_character_column),
+                self.clamp_position(state.mouse_position.y_as_character_row),
+            )
+        };
+        clamped(previous) != clamped(current)
+    }
+
     /// Append `value` (already padded) in this coding.
     fn push_value(self, out: &mut Vec<u8>, value: usize) {
         match self {
@@ -484,7 +509,7 @@ impl CsiMCoding {
     /// Append a 0-based cell position, clamped to the limit, with the limit
     /// written as the past-end byte 0x00.
     fn push_position(self, out: &mut Vec<u8>, position: usize) {
-        if position >= self.position_limit() {
+        if self.clamp_position(position) == self.position_limit() {
             out.push(0);
         } else {
             self.push_value(out, position + 1 + 32);
@@ -1875,6 +1900,57 @@ mod tests {
         )
         .expect("?1002 tracking reports a drag");
         assert_eq!(report, b"\x1b[M@\xff\x00");
+    }
+
+    // ── Drag de-duplication on the encoded position ─────────
+    //
+    // xterm `button.c`, `EditorButton`: the position is clamped to the
+    // encoding's limit before the motion check compares it with the last
+    // reported position, so moves that all clamp to the limit report once.
+
+    fn drag(from: usize, to: usize, encoding: &MouseEncoding) -> Option<Vec<u8>> {
+        handle_pointer_moved(
+            &press_at(to, 0),
+            Some(&press_at(from, 0)),
+            &MouseTrack::XtMseBtn,
+            encoding,
+            S8c1t::SevenBit,
+        )
+    }
+
+    #[test]
+    fn x11_drags_past_the_limit_report_once() {
+        assert_eq!(
+            drag(100, 300, &MouseEncoding::X11),
+            Some(b"\x1b[M@\x00!".to_vec())
+        );
+        assert_eq!(drag(300, 301, &MouseEncoding::X11), None);
+    }
+
+    #[test]
+    fn utf8_drags_past_the_limit_report_once() {
+        assert_eq!(
+            drag(100, 3000, &MouseEncoding::Utf8),
+            Some(b"\x1b[M@\x00!".to_vec())
+        );
+        assert_eq!(drag(3000, 3001, &MouseEncoding::Utf8), None);
+    }
+
+    #[test]
+    fn sgr_drags_past_the_x11_limit_report_each_cell() {
+        assert_eq!(
+            drag(300, 301, &MouseEncoding::Sgr),
+            Some(b"\x1b[<32;302;1M".to_vec())
+        );
+    }
+
+    #[test]
+    fn x11_drag_from_inside_to_beyond_the_limit_reports_the_clamp_once() {
+        assert_eq!(
+            drag(222, 223, &MouseEncoding::X11),
+            Some(b"\x1b[M@\x00!".to_vec())
+        );
+        assert_eq!(drag(223, 224, &MouseEncoding::X11), None);
     }
 
     fn press_report_after(modes: &[u8]) -> Vec<u8> {

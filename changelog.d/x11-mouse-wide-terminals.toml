@@ -4,5 +4,5 @@ summary = "Mouse clicks past column or row 223 in the default mouse reporting fo
 details = """
 Positions the default format cannot represent are reported with xterm's out-of-range marker,
 a zero byte, rather than being wrapped to columns near the left edge or clamped to the last
-column.
+column. Dragging across those positions sends one report, not one per cell.
 """

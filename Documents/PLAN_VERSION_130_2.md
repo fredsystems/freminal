@@ -1616,6 +1616,16 @@ own PR, with tests, after which its entry's status in the data is updated.
   past-end rule (`CsiMCoding` in `freminal/src/gui/mouse.rs`) that differs only in its limit
   and its byte coding.
 
+#### 183.C6 — Drags past the coordinate limit repeat identical mouse reports
+
+- **Surfaced:** 183.C5. **Impact:** with the default or `?1005` encoding, moving between
+  positions beyond the limit sends one identical report per cell, because the change check
+  uses the unclamped position; xterm compares after clamping.
+- **Fix:** compare the position as encoded for the active encoding.
+- **Resolved (2026-12-14)** on `fix/183-c3-utf8-mouse`: `motion_position_changed` compares the
+  cell position clamped to the encoding's limit for the default encoding and `?1005`, as
+  xterm's `EditorButton` does, and unclamped for SGR; SGR-pixels still compares pixels.
+
 ---
 
 ## Activation 2 — Tasks 97, 170, 174–179 (2026-12-13)
