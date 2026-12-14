@@ -258,7 +258,7 @@ fn a_chained_child_of_a_parent_with_no_placeholder_protects_no_row() {
 }
 
 #[test]
-fn rows_below_a_virtual_childs_rows_are_still_dropped() {
+fn rows_below_the_rows_of_a_virtual_child_are_still_dropped() {
     let mut buf = placeholder_below_cursor();
     let parent = register_parent(&mut buf);
     // One row below the placeholder: the row after it is blank padding.

@@ -332,9 +332,9 @@ impl TerminalHandler {
     /// the one published in the snapshot), not by the buffer, and an offset
     /// measured in rows from the bottom does not survive a resize. The
     /// emulator's resize path instead notes the row at the top of the view
-    /// before the resize ([`Self::scrolled_view_top_row`]) and recomputes the
+    /// before the resize (`scrolled_view_top_row`) and recomputes the
     /// offset from the row's new number after it
-    /// ([`Self::scroll_offset_for_top_row`]).
+    /// (`scroll_offset_for_top_row`).
     ///
     /// The underlying `Buffer::set_size` call triggers `reflow_to_width` when
     /// the column count changes, and drops as many blank rows below the cursor
