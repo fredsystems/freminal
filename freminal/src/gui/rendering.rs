@@ -604,22 +604,16 @@ pub(super) fn handle_window_manipulation(
             WindowManipulation::SaveWindowTitleToStack(target) if !flags.is_active => {
                 title_stack.push(target, icon_name, tab_title);
             }
+            // An empty stack restores nothing (xterm `xtermPopTitle`).
             WindowManipulation::RestoreWindowTitleFromStack(target) if !flags.is_active => {
-                match title_stack.pop(target) {
-                    Some(labels) => {
-                        if let Some(name) = labels.icon_name {
-                            *icon_name = name;
-                        }
-                        if let Some(title) = labels.window_title {
-                            *tab_title = title;
-                            shell_set_title = true;
-                        }
+                if let Some(labels) = title_stack.pop(target) {
+                    if let Some(name) = labels.icon_name {
+                        *icon_name = name;
                     }
-                    None if target.includes_window_title() => {
-                        tab_title.clear();
+                    if let Some(title) = labels.window_title {
+                        *tab_title = title;
                         shell_set_title = true;
                     }
-                    None => {}
                 }
             }
             WindowManipulation::DeIconifyWindow => {
@@ -776,26 +770,17 @@ pub(super) fn handle_window_manipulation(
                 let title = viewport_title(facts);
                 title_stack.push(target, icon_name, &title);
             }
+            // An empty stack restores nothing (xterm `xtermPopTitle`).
             WindowManipulation::RestoreWindowTitleFromStack(target) => {
-                match title_stack.pop(target) {
-                    Some(labels) => {
-                        if let Some(name) = labels.icon_name {
-                            *icon_name = name;
-                        }
-                        if let Some(title) = labels.window_title {
-                            tab_title.clone_from(&title);
-                            effects.push(ViewportEffect::Command(ViewportCommand::Title(title)));
-                            shell_set_title = true;
-                        }
+                if let Some(labels) = title_stack.pop(target) {
+                    if let Some(name) = labels.icon_name {
+                        *icon_name = name;
                     }
-                    None if target.includes_window_title() => {
-                        tab_title.clear();
-                        effects.push(ViewportEffect::Command(ViewportCommand::Title(
-                            DEFAULT_WINDOW_LABEL.to_owned(),
-                        )));
+                    if let Some(title) = labels.window_title {
+                        tab_title.clone_from(&title);
+                        effects.push(ViewportEffect::Command(ViewportCommand::Title(title)));
                         shell_set_title = true;
                     }
-                    None => {}
                 }
             }
             // These are ignored. eGui doesn't give us a stacking order thing (that I can tell).
@@ -990,7 +975,7 @@ mod window_manipulation_reply_tests {
     use crate::gui::panes::PaneIdGenerator;
     use crate::gui::pty::WindowCommandBudget;
     use crate::gui::title_stack::{DEFAULT_WINDOW_LABEL, MAX_TITLE_STACK_DEPTH, TitleStack};
-    use crate::gui::viewport_effects::ViewportFacts;
+    use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts};
     use freminal_common::buffer_states::window_manipulation::TitleStackTarget;
     use freminal_windowing::WindowId;
     use std::sync::atomic::Ordering;
@@ -1170,6 +1155,13 @@ mod window_manipulation_reply_tests {
         Background,
     }
 
+    /// What one title frame produced: the viewport effects it applied and
+    /// whether it reported a shell-set title.
+    struct TitleFrame {
+        effects: Vec<ViewportEffect>,
+        shell_set_title: bool,
+    }
+
     /// Run one frame of `commands` through `handle_window_manipulation` for a
     /// pane of the given `role`, mutating the caller's `title_stack`,
     /// `tab_title` and `icon_name` so state persists across frames.
@@ -1179,7 +1171,7 @@ mod window_manipulation_reply_tests {
         title_stack: &mut TitleStack,
         tab_title: &mut String,
         icon_name: &mut String,
-    ) {
+    ) -> TitleFrame {
         let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
         let (reply_tx, _reply_rx): (_, Receiver<InputEvent>) = unbounded();
         let reply_tx = Arc::new(reply_tx);
@@ -1206,9 +1198,13 @@ mod window_manipulation_reply_tests {
         let ctx = egui::Context::default();
         // No painter here: defuse the `TexturesDelta` drop-bomb (A2 in
         // EGUI_UPGRADE_ASSUMPTIONS.md).
+        let mut frame = TitleFrame {
+            effects: Vec::new(),
+            shell_set_title: false,
+        };
         let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let mut effects = Vec::new();
-            handle_window_manipulation(
+            frame.shell_set_title = handle_window_manipulation(
                 &ViewportFacts::from_ui(ui),
                 &mut effects,
                 &window_cmd_rx,
@@ -1229,10 +1225,12 @@ mod window_manipulation_reply_tests {
             );
             // A frame applies the effects it drained, so the egui output shows them.
             for effect in effects {
+                frame.effects.push(effect.clone());
                 effect.apply(ui.ctx());
             }
         });
         full_output.textures_delta.clear();
+        frame
     }
 
     /// Run one frame in which a pane of `role`, under `policy`, receives an
@@ -1493,14 +1491,14 @@ mod window_manipulation_reply_tests {
             }
         }
 
-        fn run(&mut self, commands: Vec<WindowManipulation>, role: PaneRole) {
+        fn run(&mut self, commands: Vec<WindowManipulation>, role: PaneRole) -> TitleFrame {
             run_title_frame(
                 commands,
                 role,
                 &mut self.title_stack,
                 &mut self.tab_title,
                 &mut self.icon_name,
-            );
+            )
         }
     }
 
@@ -1527,8 +1525,12 @@ mod window_manipulation_reply_tests {
             assert_eq!(labels.tab_title, format!("t{i}"));
         }
         assert!(labels.title_stack.is_empty());
-        labels.run(vec![RESTORE_BOTH], PaneRole::Background);
-        assert_eq!(labels.tab_title, "", "an empty stack clears the title");
+        let frame = labels.run(vec![RESTORE_BOTH], PaneRole::Background);
+        assert_eq!(
+            labels.tab_title, "t4990",
+            "xterm's xtermPopTitle: an empty stack restores nothing"
+        );
+        assert!(!frame.shell_set_title);
     }
 
     #[test]
@@ -1612,22 +1614,29 @@ mod window_manipulation_reply_tests {
         }
     }
 
-    /// Popping an empty stack for the icon name only changes nothing; the
-    /// title's empty-stack fallback does not apply.
+    /// Restoring from an empty stack changes neither label, sets no window
+    /// title and reports no shell-set title, whatever `Ps` names: xterm's
+    /// `xtermPopTitle` returns false and the restore does nothing.
     #[test]
-    fn icon_name_restore_from_an_empty_stack_changes_nothing() {
+    fn restore_from_an_empty_stack_changes_nothing() {
         for role in [PaneRole::Active, PaneRole::Background] {
-            let mut labels = PaneLabels::new();
-            labels.tab_title = "shell".to_owned();
-            labels.icon_name = "icon".to_owned();
-            labels.run(
-                vec![WindowManipulation::RestoreWindowTitleFromStack(
-                    TitleStackTarget::IconName,
-                )],
-                role,
-            );
-            assert_eq!(labels.tab_title, "shell");
-            assert_eq!(labels.icon_name, "icon");
+            for target in [
+                TitleStackTarget::Both,
+                TitleStackTarget::IconName,
+                TitleStackTarget::WindowTitle,
+            ] {
+                let mut labels = PaneLabels::new();
+                labels.tab_title = "shell".to_owned();
+                labels.icon_name = "icon".to_owned();
+                let frame = labels.run(
+                    vec![WindowManipulation::RestoreWindowTitleFromStack(target)],
+                    role,
+                );
+                assert_eq!(labels.tab_title, "shell", "{target:?}");
+                assert_eq!(labels.icon_name, "icon", "{target:?}");
+                assert!(frame.effects.is_empty(), "{target:?}: {:?}", frame.effects);
+                assert!(!frame.shell_set_title, "{target:?}");
+            }
         }
     }
 

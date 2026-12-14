@@ -1633,6 +1633,9 @@ own PR, with tests, after which its entry's status in the data is updated.
 - **Fix:** leave both labels unchanged on an empty-stack pop. **Verification:** update
   `background_pane_title_stack_is_bounded_and_restores_newest_first` and add an active-pane
   case. **Scheduling:** its own small PR, like 183.C1–183.C4.
+- **Resolved (2026-12-14):** both restore arms ignore an empty-stack pop; the tab title, icon
+  name and window title are unchanged and no shell-set title is reported, for every `Ps` and
+  for active and background panes.
 
 ---
 
