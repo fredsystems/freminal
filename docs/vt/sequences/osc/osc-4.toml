@@ -21,4 +21,4 @@ palette entry recolors text already on screen, and the basic ANSI colors
 
 [[reference]]
 source = "xterm-ctlseqs"
-anchor = "Operating System Commands"
+anchor = "h3-Operating-System-Commands"

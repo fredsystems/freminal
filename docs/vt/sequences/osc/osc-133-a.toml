@@ -1,0 +1,26 @@
+family = "osc"
+mnemonic = "FTCS_PROMPT"
+name = "Prompt Start"
+syntax = "OSC 133 ; A ; freminal=1 ; fid=id ST"
+status = "done"
+summary = "Marks the start of a shell prompt for command-block tracking."
+description = '''
+Freminal extends the FinalTerm/semantic-prompts `A` marker with its own
+`freminal=1 ; fid=<id>` parameters; a marker without `freminal=1` is
+silently dropped so that another shell integration running at the same
+time (WezTerm, Starship, iTerm2, Kitty) does not create duplicate command
+blocks. See the freminal shell-integration scripts for how `fid` is
+generated.
+'''
+
+[[reference]]
+source = "semantic-prompts"
+section = "Commands"
+
+[[reference]]
+source = "iterm2-escape-codes"
+section = "FTCS_PROMPT"
+
+[[reference]]
+source = "freminal-shell-integration"
+section = "Freminal Shell Integration"

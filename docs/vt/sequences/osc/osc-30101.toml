@@ -1,0 +1,18 @@
+family = "osc"
+name = "Kitty Pop Colors From Stack"
+syntax = "OSC 30101 ST"
+status = "missing"
+summary = "Not implemented: restoring colors previously saved with OSC 30001 has no effect."
+description = '''
+Kitty's original (pre-xterm) color-stack pop, restoring the default
+foreground, background, selection and cursor colors and the 256-color
+ANSI table saved by OSC 30001.
+'''
+
+[[reference]]
+source = "kitty-color-stack"
+anchor = "saving-and-restoring-colors"
+
+[gap]
+importance = "low"
+planned = "v0.13.2"

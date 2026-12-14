@@ -1,0 +1,21 @@
+family = "osc"
+name = "iTerm2 Inline Image"
+syntax = "OSC 1337 ; File=args ; base64 ST"
+status = "done"
+summary = "Displays an image inline in the terminal, in one sequence or as multipart chunks."
+description = '''
+Supports both the single-sequence `File=` form and the multipart
+`MultipartFile=` / `FilePart=` / `FileEnd` form. Arguments (name, size,
+width, height, aspect ratio, inline, cursor) use the shared bounded
+key-value tokenizer.
+'''
+internal_notes = '''
+`freminal-common/src/buffer_states/osc.rs` (`ITerm2InlineImageData`,
+`ImageDimension`); 64 MiB cap per sequence (129.9); multipart
+accumulation capped at 64 MiB total, never pre-allocated from `size=`
+(129.11).
+'''
+
+[[reference]]
+source = "iterm2-escape-codes"
+section = "File Transfer"

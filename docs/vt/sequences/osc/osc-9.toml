@@ -11,4 +11,4 @@ per-platform backend as OSC 777 and OSC 99.
 
 [[reference]]
 source = "iterm2-escape-codes"
-anchor = "Post a notification"
+section = "Post a notification"

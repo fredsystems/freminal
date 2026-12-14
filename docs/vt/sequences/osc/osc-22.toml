@@ -22,4 +22,4 @@ anchor = "mouse-pointer-shapes"
 
 [[reference]]
 source = "freminal-kitty-reference"
-anchor = "Pointer shapes (OSC 22)"
+section = "Pointer shapes (OSC 22)"

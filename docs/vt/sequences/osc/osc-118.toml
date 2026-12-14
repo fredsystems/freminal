@@ -1,0 +1,16 @@
+family = "osc"
+name = "Reset the Tektronix Cursor Color"
+syntax = "OSC 118 ST"
+status = "stub"
+summary = "Recognised and ignored; freminal has no Tektronix emulation mode."
+description = '''
+Freminal has no override for OSC 18 to reset, so this is a no-op (it never
+reaches the "unknown OSC" path, unlike a genuinely unrecognised sequence).
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h3-Operating-System-Commands"
+
+[gap]
+importance = "low"

@@ -23,7 +23,7 @@ separately or to make OSC 1 a no-op and have OSC 0 set both.
 
 [[reference]]
 source = "xterm-ctlseqs"
-anchor = "Operating System Commands"
+anchor = "h3-Operating-System-Commands"
 
 [gap]
 importance = "low"

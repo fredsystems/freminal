@@ -1,0 +1,13 @@
+family = "osc"
+name = "Reset the Selection Foreground Color"
+syntax = "OSC 119 ST"
+status = "done"
+summary = "Resets the highlighted-selection text color override to the theme color."
+description = '''
+Clears a color previously set by OSC 19, restoring the theme's foreground
+used for selected text.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h3-Operating-System-Commands"
