@@ -1,16 +1,24 @@
 version = "0.7.0"
 date = "2026-04-21"
 highlights = '''
-freminal gains session recording and saved layouts: a new recording format captures every
+This release adds session recording and saved layouts: a new recording format captures every
 window, tab and pane in one file, and TOML layout files can describe, save and restore a
 whole multi-window workspace. Settings open in their own window with remembered geometry, and
 macOS idle CPU and GPU usage drops by roughly half.
 '''
 
 [[entry]]
-kind = "added"
+kind = "removed"
 area = "recording"
-summary = "Record a session to a file with --recording-path, covering every window, tab and pane."
+summary = "Recording playback (`--with-playback-file`) and the old recording format are removed; recordings now use a new format."
+details = "Playback had only been available in builds with the optional `playback` feature since 0.2.0."
+migration = "Recordings made before this release can no longer be played back; there is no playback feature to open them with."
+prs = [319]
+
+[[entry]]
+kind = "changed"
+area = "recording"
+summary = "Session recording is built in again and now captures every window, tab and pane in a new format."
 details = '''
 The recording includes keyboard and mouse input and window and pane topology, for later
 inspection or playback tooling.
@@ -43,7 +51,7 @@ prs = [317, 323]
 [[entry]]
 kind = "changed"
 area = "layouts"
-summary = "freminal now saves the current layout on exit and restores it automatically on the next launch."
+summary = "The current layout is now saved on exit and restored automatically on the next launch."
 details = '''
 Set restore_last_session = false in the startup section of your config to disable this.
 '''
@@ -86,7 +94,7 @@ Previously it could appear in the wrong pane of a split tab.
 prs = [317]
 
 [[entry]]
-kind = "fixed"
+kind = "changed"
 area = "tabs-and-panes"
 summary = "Splitting a pane or opening a new tab now inherits the focused pane's working directory."
 prs = [320]

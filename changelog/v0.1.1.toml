@@ -25,7 +25,7 @@ prs = [236]
 [[entry]]
 kind = "fixed"
 area = "packaging"
-summary = "Freminal no longer crashes on startup on Windows when preparing its temporary directory."
+summary = "Startup on Windows no longer crashes while preparing the temporary directory."
 platforms = ["windows"]
 prs = [236]
 

@@ -52,7 +52,7 @@ prs = [286]
 [[entry]]
 kind = "added"
 area = "keyboard"
-summary = "The Kitty keyboard protocol now reports key event types, shifted keys and associated text."
+summary = "The kitty keyboard protocol now reports key event types, shifted keys and associated text."
 prs = [286]
 
 [[entry]]

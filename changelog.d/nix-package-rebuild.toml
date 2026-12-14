@@ -1,4 +1,0 @@
-kind = "fixed"
-area = "packaging"
-summary = "The Nix package no longer rebuilds for commits that only touch documentation, CI workflows or other files the build does not use."
-prs = [622]

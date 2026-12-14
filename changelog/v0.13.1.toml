@@ -1,11 +1,12 @@
 version = "0.13.1"
 date = "2026-12-10"
 highlights = '''
-Kitty protocol conformance across the board: Unicode width and grapheme segmentation, the
-graphics protocol's responses and limits, a full placement model with z-layers and relative
-placements, and a native keyboard encoder. macOS gains a configurable Option-as-Alt setting,
-command-line launcher support grows `-e`, `--working-directory`, `--app-id` and `--hold`, and a
-steady-load CPU and repaint pass cuts idle and background cost across every platform.
+This release brings kitty protocol conformance across the board: Unicode width and grapheme
+segmentation, the graphics protocol's responses and limits, a full placement model with
+z-layers and relative placements, and a native keyboard encoder. macOS gains a configurable
+Option-as-Alt setting, command-line launcher support grows `-e`, `--working-directory`,
+`--app-id` and `--hold`, and a steady-load CPU and repaint pass cuts idle and background cost
+across every platform.
 '''
 
 [[entry]]
@@ -17,19 +18,19 @@ prs = [604]
 [[entry]]
 kind = "added"
 area = "graphics"
-summary = "Kitty graphics commands now return the typed success and error responses the protocol specifies instead of being silently accepted or ignored."
+summary = "Graphics commands now return the typed success and error responses the kitty protocol specifies instead of being silently accepted or ignored."
 prs = [604]
 
 [[entry]]
 kind = "added"
 area = "graphics"
-summary = "Kitty graphics image ids, data transmission and animation frames are now tracked and limited as the protocol specifies, including the full delete (`d=`) family."
+summary = "Graphics image ids, data transmission and animation frames are now tracked and limited as the kitty protocol specifies, including the full delete (`d=`) family."
 prs = [604]
 
 [[entry]]
 kind = "added"
 area = "graphics"
-summary = "Kitty image placements now follow kitty's placement model: anchored to a row, layered below or above text, with Unicode placeholder support."
+summary = "Image placements now follow kitty's placement model: anchored to a row, layered below or above text, with Unicode placeholder support."
 details = '''
 Relative placements follow their parent and are deleted along with it. Placements survive text
 edits, scrolling and most erase sequences; only a full erase, a terminal reset or leaving the
@@ -78,7 +79,7 @@ prs = [604]
 [[entry]]
 kind = "added"
 area = "cli"
-summary = "Freminal now accepts `-e COMMAND...`, the form application launchers and desktop entries use, as an alternative to passing the command directly."
+summary = "A new `-e COMMAND...` form, the one application launchers and desktop entries use, is now accepted as an alternative to passing the command directly."
 prs = [594]
 
 [[entry]]
@@ -106,7 +107,7 @@ prs = [604]
 [[entry]]
 kind = "changed"
 area = "cli"
-summary = "A command given on the command line now runs only in the first pane and skips a configured startup layout or the restored session."
+summary = "A command given on the command line now runs only in the first pane, and also skips a configured startup layout."
 prs = [604]
 
 [[entry]]
@@ -118,13 +119,13 @@ prs = [604]
 [[entry]]
 kind = "performance"
 area = "rendering"
-summary = "Frame presentation is now paced to the monitor's refresh rate, so an output flood presents up to 144 frames per second at flat CPU instead of near 60."
+summary = "On a 144 Hz monitor, an output flood now presents about 144 frames per second instead of about 60, at the same CPU."
 prs = [604]
 
 [[entry]]
 kind = "performance"
 area = "rendering"
-summary = "A hidden pane producing plain output no longer triggers a repaint, cutting background-tab cost by roughly 25x."
+summary = "A hidden pane producing plain output no longer triggers a repaint, cutting background-tab cost."
 details = '''
 The idle scrollback-compaction tick now also only runs when scrollback actually changed.
 '''
@@ -138,8 +139,8 @@ prs = [604]
 
 [[entry]]
 kind = "fixed"
-area = "terminal"
-summary = "The terminal cursor's trailing damage now tracks the cursor actually drawn, fixing stray leftover pixels as the cursor moves."
+area = "rendering"
+summary = "With the smooth cursor trail on, a fast cursor glide no longer leaves stale cursor blocks behind."
 issues = [592]
 prs = [604]
 

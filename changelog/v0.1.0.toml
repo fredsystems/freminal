@@ -1,19 +1,19 @@
 version = "0.1.0"
 date = "2026-03-17"
 highlights = '''
-freminal's first tagged release is a complete terminal emulator: a custom GPU-accelerated renderer with font ligatures and color emoji, full ANSI/DEC/xterm escape-sequence support, and inline image display through iTerm2, Kitty graphics, and Sixel. Configuration is a layered TOML file with CLI overrides and a live-preview settings modal, and twenty-five built-in themes ship out of the box. It installs through a Nix flake with a home-manager module, or as prebuilt packages for Linux, Windows, and macOS.
+This first tagged release is a complete terminal emulator: a custom GPU-accelerated renderer with font ligatures and color emoji, full ANSI/DEC/xterm escape-sequence support, and inline image display through iTerm2, kitty graphics, and Sixel. Configuration is a layered TOML file with CLI overrides and a live-preview settings modal, and twenty-five built-in themes ship out of the box. It installs through a Nix flake with a home-manager module, or as prebuilt packages for Linux, Windows, and macOS.
 '''
 
 [[entry]]
 kind = "added"
 area = "rendering"
-summary = "Terminal text is rendered by freminal's own OpenGL pipeline: a glyph atlas, rustybuzz text shaping, and swash glyph rasterization, including color emoji."
+summary = "Terminal text is drawn by a custom GPU renderer with text shaping and color emoji."
 prs = [216]
 
 [[entry]]
 kind = "added"
 area = "fonts"
-summary = "Programming-font ligatures such as -> and => render correctly, with JetBrains Mono, Fira Code, and Cascadia Code all working out of the box."
+summary = "Programming-font ligatures such as -> and => render with fonts like JetBrains Mono, Fira Code and Cascadia Code, and can be turned off."
 prs = [226]
 
 [[entry]]
@@ -36,7 +36,7 @@ prs = [226]
 [[entry]]
 kind = "added"
 area = "packaging"
-summary = "Tagged releases publish Linux .deb packages for amd64 and arm64, a Windows executable, and a macOS app bundle, built by GitHub Actions."
+summary = "Tagged releases publish Linux .deb and AppImage packages, standalone Linux, Windows and macOS binaries, and a macOS app bundle, built by GitHub Actions."
 prs = [231]
 
 [[entry]]
@@ -48,13 +48,13 @@ prs = [226]
 [[entry]]
 kind = "added"
 area = "terminal"
-summary = "The bundled terminfo entry is corrected so programs that query terminal capabilities get accurate answers."
+summary = "A bundled terminfo entry describes what freminal supports, for programs that query terminal capabilities."
 prs = [226]
 
 [[entry]]
 kind = "added"
 area = "graphics"
-summary = "Inline images display through the iTerm2 protocol, the Kitty graphics protocol (RGB, RGBA, PNG, chunked transmission, query and delete), and Sixel."
+summary = "Inline images display through the iTerm2 protocol, the kitty graphics protocol (RGB, RGBA, PNG, chunked transmission, query and delete), and Sixel."
 prs = [226]
 
 [[entry]]
@@ -65,7 +65,8 @@ summary = "Escape-sequence handling covers SGR with 256-color and truecolor, CSI
 [[entry]]
 kind = "added"
 area = "scrollback"
-summary = "Primary-screen scrollback keeps up to 100,000 lines, with the scroll position tracked entirely on the GUI side so it never blocks rendering."
+summary = "Primary-screen scrollback, 4,000 lines by default and configurable up to 100,000."
+details = "Scrolling never blocks rendering, even while the shell keeps producing output."
 
 [[entry]]
 kind = "added"
@@ -94,5 +95,5 @@ prs = [228]
 [[entry]]
 kind = "added"
 area = "cli"
-summary = "freminal can launch any program in place of the default shell, for example a file manager or an editor, and exits when that program exits."
+summary = "Any program can be launched in place of the default shell, for example a file manager or an editor; freminal exits when that program exits."
 prs = [228]

@@ -1,10 +1,10 @@
 version = "0.10.0"
 date = "2026-06-19"
 highlights = '''
-freminal bundles CaskaydiaCove Nerd Font for ligatures and icon coverage out of the box, and
-restyles all chrome -- the menu bar, tabs, modals, and toast notifications -- to follow the
-active theme. This release also fixes an intermittent resize bug that could strand the live
-prompt in unreachable scrollback.
+This release bundles CaskaydiaCove Nerd Font for ligatures and icon coverage out of the box,
+and restyles all chrome -- the menu bar, tabs, modals, and toast notifications -- to follow the
+active theme. It also fixes an intermittent resize bug that could strand the live prompt in
+unreachable scrollback.
 '''
 
 [[entry]]

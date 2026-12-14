@@ -2,21 +2,21 @@ version = "0.11.2"
 date = "2026-07-13"
 roadmap = ["v0.11.0", "v0.11.1"]
 highlights = '''
-v0.11.2 delivers kitty's desktop-notification and graphics milestones, which never shipped as
-v0.11.0 or v0.11.1 on their own: stateful OSC 99 notifications, a much more complete kitty
-graphics protocol, and expanded keyboard encoding. It also folds in correctness fixes for
-per-pane reverse video, stuck text selection, double-width and double-height lines, and a
-tab-renaming bug.
+v0.11.2 brings kitty's stateful desktop notifications (OSC 99), a much more complete kitty
+graphics protocol and expanded keyboard encoding, plus fixes for per-pane reverse video, stuck
+text selection, double-width and double-height lines, and a tab-renaming bug. These milestones
+never shipped as v0.11.0 or v0.11.1 on their own.
 '''
 
 [[entry]]
 kind = "added"
 area = "notifications"
-summary = "freminal supports kitty's stateful desktop notifications (OSC 99), including buttons, icons, sounds, and click-to-activate."
+summary = "Desktop notifications now follow kitty's stateful OSC 99 spec, including buttons, icons, sounds, and click-to-activate."
 details = '''
 Notifications can be updated or closed by id, assembled from multi-chunk payloads, set to
-auto-expire, and clicking one reports back to the program that sent it. Enabled by default,
-toggle with `[notifications] osc_99`.
+auto-expire, and clicking one reports back to the program that sent it. Works once
+notifications are enabled (`[notifications] enabled = true`); `osc_99` turns off OSC 99 on its
+own.
 '''
 prs = [382]
 
@@ -33,7 +33,7 @@ prs = [382]
 [[entry]]
 kind = "added"
 area = "keyboard"
-summary = "Kitty keyboard protocol support expands to the super modifier, F13-F35, modifier keys reported as keys, and keypad, media, and Print Screen/Pause/Menu keys."
+summary = "The kitty keyboard protocol now covers the super modifier, F13-F35, modifier keys as keys, and keypad, media, and Print Screen/Pause/Menu keys."
 prs = [382]
 
 [[entry]]

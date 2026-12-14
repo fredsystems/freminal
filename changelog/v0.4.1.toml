@@ -12,6 +12,6 @@ area = "rendering"
 summary = "Mouse movement over the terminal no longer triggers unnecessary redraw work."
 details = """
 URL-hover detection and other per-frame work are skipped when there is nothing for them to do,
-and rendering uses a faster hash internally, so wasted frames cost close to nothing.
+so wasted frames cost close to nothing.
 """
 prs = [288]

@@ -1,9 +1,9 @@
 version = "0.1.3"
 date = "2026-03-26"
 highlights = '''
-Fixes a terminfo lookup that broke programs other than freminal's own entry, a settings
-Apply click that could blank the terminal, and several tmux and Kitty graphics protocol
-issues. Escape-sequence problems are now logged more visibly to help diagnose compatibility
+A terminfo lookup that broke programs other than freminal's own entry, a settings Apply click
+that could blank the terminal, and several tmux and kitty graphics protocol issues are all
+fixed. Escape-sequence problems are now logged more visibly to help diagnose compatibility
 issues.
 '''
 
@@ -46,7 +46,7 @@ prs = [242]
 [[entry]]
 kind = "fixed"
 area = "graphics"
-summary = "Several Kitty graphics protocol issues are fixed, including file-based image transmission, image deletion, and image sizing in cell-pixel calculations."
+summary = "Several kitty graphics protocol issues are fixed, including file-based image transmission, image deletion, and image sizing in cell-pixel calculations."
 prs = [242]
 
 [[entry]]

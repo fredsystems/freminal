@@ -1,10 +1,8 @@
 version = "0.8.0"
 date = "2026-05-17"
 highlights = '''
-A correctness-and-polish release with no new terminal features: the whole release is devoted
-to closing rough edges from the UX audit and hardening startup and error handling. Toasts now
-surface failures that used to happen silently, several menus and keyboard actions round out
-day-to-day use, and a first-run overlay welcomes new users.
+A polish release: failures that used to be silent now show as toasts, new Edit and Help menus,
+clickable plain URLs, audible bells, and a first-run welcome.
 '''
 
 [[entry]]
@@ -99,18 +97,4 @@ prs = [325]
 kind = "fixed"
 area = "rendering"
 summary = "Shader compile errors are now surfaced on every open window, not only on a window created after the error."
-prs = [325]
-
-[[entry]]
-kind = "deprecated"
-area = "config"
-summary = "The first-run overlay flag moves from config.toml to a separate state file, so read-only managed configs can still remember it."
-details = '''
-An existing `[onboarding] first_run_complete` value in `config.toml` is still honored on first
-launch and migrated forward automatically.
-'''
-migration = '''
-To reset onboarding on a managed install, delete the platform state file (for example
-`state.toml` under `$XDG_STATE_HOME/freminal/` on Linux) rather than editing `config.toml`.
-'''
 prs = [325]

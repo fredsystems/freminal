@@ -37,7 +37,7 @@ prs = [450]
 [[entry]]
 kind = "added"
 area = "notifications"
-summary = "Freminal's own actions now show an in-app toast: clipboard copy, layout save/load, recording start/stop, a blocked paste, and a reloaded config."
+summary = "In-app toasts now cover freminal's own actions: clipboard copy, layout save/load, recording start/stop, a blocked paste, and a reloaded config."
 details = "Each of these is routed independently and can be silenced on its own without affecting error or command-finished notifications."
 prs = [449, 450, 451, 454]
 
@@ -51,7 +51,7 @@ issues = [402, 431]
 [[entry]]
 kind = "added"
 area = "fonts"
-summary = "A line-height setting lets you add extra vertical spacing between rows without changing glyph size."
+summary = "A new `[font] line_height` setting controls row spacing; the default, 1.05, adds a little space between rows (set 1.0 for tighter rows)."
 prs = [414]
 
 [[entry]]
@@ -62,10 +62,10 @@ details = "Scrollback rows are now stored compactly and compressed in the backgr
 prs = [389, 419]
 
 [[entry]]
-kind = "changed"
+kind = "deprecated"
 area = "config"
 summary = "The routing_info config key is renamed to routing_osc_text."
-migration = "Rename routing_info to routing_osc_text in config.toml. The old key still works but logs a startup warning."
+details = "The old key still works but logs a startup warning; rename routing_info to routing_osc_text in config.toml when convenient."
 prs = [449]
 
 [[entry]]
@@ -105,7 +105,7 @@ prs = [532]
 [[entry]]
 kind = "performance"
 area = "rendering"
-summary = "Idle CPU use drops sharply while a full-screen program (btop, htop, vim, less) is redrawing its own screen."
+summary = "CPU use drops sharply while a full-screen program (btop, htop, vim, less) is redrawing its own screen."
 details = "A workload that previously forced 40-60 full redraws per second now settles to about 2 redraws per second and near-zero CPU, matching the program's own pace."
 issues = [439]
 prs = [442]
@@ -113,9 +113,8 @@ prs = [442]
 [[entry]]
 kind = "performance"
 area = "rendering"
-summary = "The menu bar, tab bar, and pane borders are no longer rebuilt on every frame when nothing in them changed."
-issues = [436]
-prs = [441]
+summary = "Rendering repaints only the rows that changed instead of the whole pane."
+prs = [503]
 
 [[entry]]
 kind = "performance"
@@ -182,21 +181,22 @@ prs = [426]
 
 [[entry]]
 kind = "fixed"
-area = "scrollback"
-summary = "Heavy output at a full scrollback no longer freezes the display on stale content while dropping genuinely new lines."
-prs = [458]
-
-[[entry]]
-kind = "fixed"
 area = "mouse"
 summary = "A URL at the very top of a split pane no longer leaves a stuck tooltip that follows the pointer into a neighboring pane."
 issues = [510]
 prs = [511]
 
 [[entry]]
-kind = "fixed"
+kind = "added"
 area = "ui"
-summary = "The Settings dialog's confirm button is correctly labeled Apply, and canceling after previewing a change now reverts it properly."
+summary = "Every visual setting in Settings now previews live, and Cancel reverts the preview."
+issues = [452]
+prs = [496, 527]
+
+[[entry]]
+kind = "changed"
+area = "ui"
+summary = "Settings now has Cancel, Apply and OK: Apply saves and keeps the dialog open, OK saves and closes."
 issues = [452]
 prs = [496, 527]
 

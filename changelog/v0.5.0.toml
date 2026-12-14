@@ -10,7 +10,7 @@ bundled example effects.
 [[entry]]
 kind = "added"
 area = "windows"
-summary = "Open additional OS windows from the same freminal process, each with its own tabs and panes."
+summary = "Additional OS windows can be opened from the same freminal process, each with its own tabs and panes."
 details = '''
 Use Ctrl+Shift+N or Window > New Window. Each window keeps its own tabs, panes and shell
 sessions.
@@ -20,7 +20,7 @@ prs = [307]
 [[entry]]
 kind = "added"
 area = "tabs-and-panes"
-summary = "Split a tab into multiple panes, horizontally or vertically, tmux-style."
+summary = "A tab can be split into multiple panes, horizontally or vertically, tmux-style."
 details = '''
 Panes support mouse or keyboard resize, directional focus navigation (Ctrl+Shift+H/J/K/L),
 closing, and a zoom toggle that expands the focused pane to fill the tab.
@@ -30,7 +30,7 @@ prs = [295]
 [[entry]]
 kind = "added"
 area = "rendering"
-summary = "Display a background image behind the terminal grid."
+summary = "A background image can be displayed behind the terminal grid."
 details = '''
 Supports fill, fit, cover and tile display modes with adjustable opacity.
 '''
@@ -39,7 +39,7 @@ prs = [299]
 [[entry]]
 kind = "added"
 area = "rendering"
-summary = "Apply a custom GLSL fragment shader as a post-processing pass, with hot reload."
+summary = "A custom GLSL fragment shader can be applied as a post-processing pass, with hot reload."
 details = '''
 Four example shaders are bundled: CRT scanlines, bloom, grayscale, and retro amber.
 '''

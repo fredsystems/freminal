@@ -8,8 +8,8 @@ lost.
 
 [[entry]]
 kind = "fixed"
-area = "ui"
-summary = "Freminal no longer opens an extra console window behind the main window on Windows."
+area = "cli"
+summary = "An extra console window no longer opens behind the main window on Windows."
 platforms = ["windows"]
 
 [[entry]]

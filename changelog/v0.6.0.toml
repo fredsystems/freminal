@@ -1,10 +1,9 @@
 version = "0.6.0"
 date = "2026-04-19"
 highlights = '''
-freminal replaces its windowing engine (eframe) with its own winit, glutin and egui
-integration. The change is almost entirely internal, but it fixes several multi-window bugs
-along the way. Linux releases gain an RPM package, and macOS releases are now properly signed
-and notarized.
+This release replaces freminal's windowing engine with a leaner, directly-integrated one. The
+change is almost entirely internal, but it fixes several multi-window bugs along the way. Linux
+releases gain an RPM package, and macOS releases are now properly signed and notarized.
 '''
 
 [[entry]]
@@ -14,9 +13,9 @@ summary = "Linux releases now include an RPM package alongside the existing .deb
 prs = [310]
 
 [[entry]]
-kind = "added"
+kind = "changed"
 area = "packaging"
-summary = "macOS releases ship a signed, notarized .app bundle."
+summary = "macOS releases are now signed and notarized."
 details = '''
 Installing through Nix places the bundle in ~/Applications automatically.
 '''
@@ -58,5 +57,5 @@ prs = [309]
 [[entry]]
 kind = "fixed"
 area = "windows"
-summary = "Fixed a rendering glitch that could stretch window content when resizing under a tiling window manager."
+summary = "Resizing under a tiling window manager no longer stretches window content."
 prs = [308]

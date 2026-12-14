@@ -1,17 +1,17 @@
 version = "0.9.0"
 date = "2026-06-15"
 highlights = '''
-The "Modern Workflow Terminal" release. Shell integration now installs itself automatically
-and draws command blocks with status gutters, fold/collapse, duration labels, and a quick
-command-history palette. Panes gained broadcast input and a close guard for running commands,
-tabs gained a configurable title precedence and focus-follows-mouse, and freminal can now
-raise desktop notifications and guard risky pastes before they reach the shell.
+Shell integration now installs itself automatically and draws command blocks with status
+gutters, fold/collapse, duration labels, and a quick command-history palette. Panes gained
+broadcast input, focus-follows-mouse and a close guard for running commands; tabs gained a
+configurable title precedence. Desktop notifications can now be raised, and risky pastes
+guarded, before they reach the shell.
 '''
 
 [[entry]]
 kind = "added"
-area = "terminal"
-summary = "Freminal now draws command blocks around each shell prompt and its output, using the OSC 133 and iTerm2 FTCS markers shells already emit."
+area = "shell-integration"
+summary = "Command blocks are now drawn around each shell prompt and its output, using the OSC 133 and iTerm2 FTCS markers shells already emit."
 details = '''
 Shell integration for bash, zsh, and fish installs itself automatically when freminal launches
 a plain interactive shell, with no sourcing or setup required; it can be turned off with
@@ -24,20 +24,20 @@ prs = [333, 334]
 
 [[entry]]
 kind = "added"
-area = "terminal"
+area = "shell-integration"
 summary = "A Quick Command History Palette (Ctrl+Shift+M) lets you filter and reinsert a previous command from your shell's history file."
 prs = [333]
 
 [[entry]]
 kind = "added"
-area = "terminal"
+area = "mouse"
 summary = "Right-clicking an OSC 8 hyperlink now offers a Copy URL action."
 prs = [333]
 
 [[entry]]
 kind = "added"
 area = "notifications"
-summary = "Freminal can raise toast and desktop notifications from OSC 9, OSC 777, and command-finished events, with configurable routing and a message template."
+summary = "Toast and desktop notifications can now be raised from OSC 9, OSC 777, and command-finished events, with configurable routing and a message template."
 details = '''
 Opt-in via `[notifications] enabled = true` (default off). Routing, the message template, and
 a Test Notification button live in the Settings Notifications tab.
@@ -127,32 +127,8 @@ prs = [356]
 
 [[entry]]
 kind = "fixed"
-area = "terminal"
-summary = "Command-block duration no longer counts time spent idle at the prompt, and the running-command gutter no longer extends past the cursor."
-prs = [356]
-
-[[entry]]
-kind = "fixed"
-area = "notifications"
-summary = "Canceling a command with Ctrl+C no longer fires a false command-finished notification."
-prs = [356]
-
-[[entry]]
-kind = "fixed"
 area = "tabs-and-panes"
 summary = "Closing a pane or tab now restores keyboard focus to the correct remaining tab."
-prs = [356]
-
-[[entry]]
-kind = "fixed"
-area = "terminal"
-summary = "The command-history palette now lists the current session's commands first instead of hiding them behind older seeded history."
-prs = [356]
-
-[[entry]]
-kind = "fixed"
-area = "clipboard"
-summary = "The paste-guard confirmation now pastes into the pane the paste was triggered from, even if the mouse moved to another pane while the dialog was open."
 prs = [356]
 
 [[entry]]
@@ -164,7 +140,7 @@ prs = [359]
 [[entry]]
 kind = "fixed"
 area = "keyboard"
-summary = "The Kitty keyboard protocol now encodes key-release and key-repeat events for functional keys with the correct event-type field."
+summary = "The kitty keyboard protocol now encodes key-release and key-repeat events for functional keys with the correct event-type field."
 prs = [348]
 
 [[entry]]
@@ -179,12 +155,6 @@ prs = [348]
 [[entry]]
 kind = "fixed"
 area = "packaging"
-summary = "Nightly builds no longer fail to produce an RPM package, and the nightly release title no longer repeats the word Nightly."
-prs = [342]
-
-[[entry]]
-kind = "fixed"
-area = "packaging"
-summary = "The Freminal app icon now displays correctly in Linux taskbars and launchers, including AppImage builds."
+summary = "The freminal app icon now displays correctly in Linux taskbars and launchers, including AppImage builds."
 platforms = ["linux"]
 prs = [360]

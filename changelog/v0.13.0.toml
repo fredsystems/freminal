@@ -3,8 +3,8 @@ date = "2026-11-21"
 highlights = '''
 v0.13.0 opens full kitty protocol compliance with a safety and correctness pass first: a
 configurable cursor for unfocused panes, stricter escape-sequence dispatch, consistent
-terminal replies, a proper per-screen reset lifecycle, a complete color system, and
-conformance fixes to kitty desktop notifications and pointer shapes. It also remediates
+terminal replies, correct state when switching screens and on reset, a complete color system,
+and conformance fixes to kitty desktop notifications and pointer shapes. It also remediates
 thirteen published security advisories covering memory-exhaustion crashes, unauthorized file
 and shared-memory access, and unauthenticated clipboard, link and window manipulation, with
 new settings to control each of them. Programs run in a pane now see TERM=xterm-freminal by
@@ -15,10 +15,10 @@ entry. System notifications also move to a native backend per platform.
 [[entry]]
 kind = "added"
 area = "rendering"
-summary = "A pane without keyboard focus now draws a steady hollow cursor instead of hiding it, configurable to the old solid style or hidden."
+summary = "A pane without keyboard focus (an inactive split, or any pane of an unfocused window) now draws a steady hollow cursor instead of hiding it."
 details = '''
-New `[cursor] unfocused_style` setting (`hollow`, `unchanged` or `hidden`), with a live
-preview in Settings. An unfocused cursor no longer blinks.
+`[cursor] unfocused_style` can make it the old solid style or hidden instead (`hollow`,
+`unchanged` or `hidden`), with a live preview in Settings. An unfocused cursor no longer blinks.
 '''
 prs = [535]
 issues = [531]
@@ -52,7 +52,7 @@ prs = [588]
 [[entry]]
 kind = "added"
 area = "packaging"
-summary = "Freminal's terminfo entry can now be installed system-wide via the .deb and .rpm packages, a new flake terminfo package, and a NixOS module option."
+summary = "A terminfo entry for freminal can now be installed system-wide via the .deb and .rpm packages, a new flake terminfo package, and a NixOS module option."
 platforms = ["linux"]
 prs = [588]
 
@@ -67,8 +67,8 @@ kind = "changed"
 area = "terminal"
 summary = "Programs run in a pane now see TERM=xterm-freminal by default instead of xterm-256color, so they can use freminal's real terminal capabilities."
 details = '''
-Freminal bundles and installs its own terminfo entry, so this works locally with nothing extra
-to install. On Windows the default is unchanged (xterm-256color).
+The matching terminfo entry is bundled and installed automatically, so this works locally with
+nothing extra to install. On Windows the default is unchanged (xterm-256color).
 '''
 migration = '''
 On a host without the xterm-freminal entry, such as a server reached over ssh, programs may
@@ -227,7 +227,7 @@ prs = [587]
 [[entry]]
 kind = "fixed"
 area = "notifications"
-summary = "Kitty desktop notifications (OSC 99) now follow the spec for focusing, closing, expiry and chunked updates, and report only what freminal actually supports."
+summary = "Desktop notifications (OSC 99) now follow the kitty spec for focusing, closing, expiry and chunked updates, and report only what freminal actually supports."
 prs = [555]
 
 [[entry]]
@@ -251,13 +251,15 @@ prs = [572]
 [[entry]]
 kind = "security"
 area = "terminal"
-summary = "Kitty graphics file and shared-memory transmission, and the shell-history feature, could read or delete files chosen by terminal output without consent."
+summary = "Graphics file and shared-memory transmission (kitty protocol), and the shell-history feature, could read or delete files without consent."
 details = '''
-On Windows, file transmission also accepted network (UNC) paths, which could leak credentials.
+The files were chosen by terminal output, not by the person at the keyboard. On Windows, file
+transmission also accepted network (UNC) paths, which could leak credentials.
 '''
 migration = '''
-Kitty's direct file and shared-memory transmission (t=f, t=t, t=s) is now refused by default.
-To re-enable it, set `[security] allow_kitty_file_transfer = true` in config.toml.
+Direct file and shared-memory transmission in the kitty graphics protocol (t=f, t=t, t=s) is now
+refused by default. To re-enable it, set `[security] allow_kitty_file_transfer = true` in
+config.toml.
 '''
 advisories = [
   "GHSA-4whv-2cx6-772h",
@@ -287,7 +289,7 @@ prs = [572]
 [[entry]]
 kind = "security"
 area = "terminal"
-summary = "Malformed color escape sequences could crash the terminal, and kitty file transfers could probe paths such as /proc that were never meant to be reachable."
+summary = "Malformed color escape sequences could crash the terminal, and kitty graphics file transmission could open device files and /proc paths."
 details = '''
 A crafted sequence could also force an unsolicited terminal-version reply into the running
 program's input.
