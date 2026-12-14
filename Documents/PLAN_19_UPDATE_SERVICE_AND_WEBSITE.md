@@ -103,10 +103,11 @@ recon findings):
   shows status and importance on each sequence page and in the reference table; it has no
   separate gaps or roadmap page.
 - **R19.16 — Dispatch through a GitHub App.** A fredsystems GitHub App with `contents: write`
-  on `fredsystems/freminal-website` only. freminal holds its id and private key as
-  `SITE_SYNC_APP_ID` and `SITE_SYNC_APP_PRIVATE_KEY`; the workflows mint a short-lived token
-  with `actions/create-github-app-token`. The website repository holds the same two secrets
-  and uses the same App to push the synced data, so the push triggers its deploy (a push made
+  on `fredsystems/freminal-website` only. freminal holds its Client ID as the repository
+  variable `SITE_SYNC_CLIENT_ID` (it is not secret) and its private key as the secret
+  `SITE_SYNC_APP_PRIVATE_KEY`; the workflows mint a short-lived token with
+  `actions/create-github-app-token` (`client-id` input; `app-id` is deprecated in v3). The
+  website repository holds the same variable and secret and uses the same App to push the synced data, so the push triggers its deploy (a push made
   with `GITHUB_TOKEN` would not) and the App is the ruleset's only bypass actor.
 - **R19.17 — A failed dispatch never fails a release.** The dispatch step is
   `continue-on-error: true` and emits a warning annotation; the daily sync (R19.7.4) catches
@@ -352,12 +353,14 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
 
 - **Scope:** `.github/workflows/deploy.yaml`, `.github/workflows/nightly.yml`.
 - **What:** after the release step: `actions/create-github-app-token` (SHA-pinned, exact tag
-  comment) with `SITE_SYNC_APP_ID` / `SITE_SYNC_APP_PRIVATE_KEY`, `owner: fredsystems`,
+  comment) with `client-id: vars.SITE_SYNC_CLIENT_ID` and `SITE_SYNC_APP_PRIVATE_KEY`,
+  `owner: fredsystems`,
   `repositories: freminal-website`; then `gh api repos/fredsystems/freminal-website/dispatches`
   with `event_type: freminal-site-data` and `client_payload: {channel, tag, sha256}` (the
   bundle's hash). Both steps `continue-on-error: true` with a `::warning::` on failure (R19.17).
 - **Verification:** `actionlint` clean.
-- **Done:** token (`create-github-app-token` v3.4.0, `app-id` input), `gh api` dispatch and a
+- **Done:** token (`create-github-app-token` v3.4.0, `client-id` from the
+  `SITE_SYNC_CLIENT_ID` variable, `permission-contents: write`), `gh api` dispatch and a
   warning step, in both `release` jobs.
 
 ### 19.11 — Skill: `freminal-site-data` (new)
@@ -521,7 +524,8 @@ tests for any transform, and e2e/axe coverage. Shared verification as Phase D.
 ## Phase G — maintainer
 
 - **19.G1 — The GitHub App** (R19.16): create it, install it on `freminal-website`, add the
-  two secrets to both repositories, add it as the ruleset bypass actor.
+  `SITE_SYNC_CLIENT_ID` variable and the `SITE_SYNC_APP_PRIVATE_KEY` secret to both
+  repositories, add it as the ruleset bypass actor.
 - **19.G2 — Container:** run the image on the maintainer's infrastructure with automatic
   `latest` updates, `--read-only --tmpfs /tmp --cap-drop ALL`.
 - **19.G3 — Launch:** DNS for `freminal.com` and the front nginx (redirects from the other
