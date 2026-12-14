@@ -3,12 +3,14 @@ mnemonic = "XTRMTITLE"
 name = "Reset Title Mode Features"
 syntax = "CSI > Pm T"
 status = "stub"
-summary = "Resets title get/set features to their default value."
-description = "Recognised and ignored, with no warning, matching kitty, Ghostty and WezTerm."
+summary = "Recognised and ignored, with no warning, matching kitty, Ghostty and WezTerm; freminal has no title mode features to reset."
+description = "In xterm, this resets title get/set features to their default value."
 internal_notes = """
-Routed to the ignored-sequence path in the CSI dispatch table
-(csi_commands/mod.rs: `> none t/T -> (ignored, in router)`), alongside its
-companion XTSMTITLE.
+Status confirmed per the 183.10 audit (R183.10: `stub` applies because
+freminal has code for this specific sequence that ignores it). `greater()`
+has a `b't' | b'T'` arm that logs a debug message and pushes
+`TerminalOutput::Skipped` (csi_dispatch.rs:235-242), alongside its companion
+XTSMTITLE.
 """
 
 [[reference]]

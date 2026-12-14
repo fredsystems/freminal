@@ -15,4 +15,4 @@ section = "8.3.10"
 
 [[reference]]
 source = "xterm-ctlseqs"
-section = "Functions using CSI, ordered by the final character(s)"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-I.1C89"

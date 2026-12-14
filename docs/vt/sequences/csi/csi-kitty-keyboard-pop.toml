@@ -7,6 +7,9 @@ description = """
 Pops `number` entries (default 1, 0 also treated as 1) from the active
 screen's stack; see `csi-kitty-keyboard-push.toml` for the per-screen stack
 and the flags it carries. Popping every entry leaves the active flags at 0.
+Not reported, for any mode still on the stack: the Caps Lock and Num Lock
+lock-state bits, the ISO_Level5_Shift and media-reverse keys, and IME
+composition commits.
 """
 internal_notes = """
 Shares the `u` final byte with plain `CSI u` (SCORC, see `csi-scorc.toml`),
@@ -15,7 +18,7 @@ the same gap as the push entry (lock-state bits, ISO_LEVEL5_SHIFT,
 MEDIA_REVERSE, IME commits): there is nothing pop-specific left undone, but
 the family is only as complete as what was pushed. See
 freminal-terminal-emulator/src/ansi_components/csi_commands/scorc.rs
-(`Some(b'<')` arm, `n.max(1)`) and
+(`Some(b'<')` arm, `scorc.rs:49-54`, `n.max(1)`) and
 terminal_handler/kitty_keyboard_stack.rs (`KittyKeyboardStack::pop`, which
 saturates at the stack's depth).
 """

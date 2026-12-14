@@ -3,10 +3,14 @@ mnemonic = "XTPUSHCOLORS"
 name = "Push Colours Onto Stack"
 syntax = "CSI Ps # P"
 status = "missing"
-summary = "Pushes the current dynamic and ANSI palette colours onto a stack."
+summary = "Not supported; freminal does not recognise this sequence."
+description = "In xterm and kitty, this pushes the current dynamic and ANSI palette colours onto a stack."
 internal_notes = """
-Not recognised at all: the CSI dispatch table has no entry for a `#`
-intermediate on a CSI sequence (csi_commands/mod.rs). Before the dispatch
+Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
+`dispatch_csi`'s group match has no `(CsiPrefix::None, CsiIntermediate::Hash)`
+arm, so it falls to the outer `_ => None` (csi_dispatch.rs:99), and
+`warn_unhandled` logs and drops it (csi_dispatch.rs:102-105). No arm is
+specific to this sequence, so `stub` does not apply. Before the dispatch
 table existed, the plain form (`CSI # P`) collided with DCH and deleted
 characters instead.
 """

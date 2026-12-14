@@ -3,11 +3,16 @@ mnemonic = "DECSCA"
 name = "Select Character Protection Attribute"
 syntax = "CSI Ps \" q"
 status = "missing"
-summary = "Marks subsequently written cells as protected or unprotected against selective erase."
+summary = "Not supported; freminal does not recognise this sequence."
+description = "In the specification, this marks subsequently written cells as protected or unprotected against selective erase."
 internal_notes = """
-Recognised and ignored, with no effect, since the CSI dispatch table gave it
-no route (before, it was misrouted to DECSCUSR and changed the cursor
-style). Not planned: the buffer's cell model has no per-cell
+Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
+`dispatch_csi`'s group match has no
+`(CsiPrefix::None, CsiIntermediate::DoubleQuote)` arm, so it falls to the
+outer `_ => None` (csi_dispatch.rs:99), and `warn_unhandled` logs and drops
+it (csi_dispatch.rs:102-105). No arm is specific to this sequence, so `stub`
+does not apply. Before, it was misrouted to DECSCUSR and changed the cursor
+style. Not planned: the buffer's cell model has no per-cell
 protected-character bit, so DECSED (`CSI ? Ps J`) and DECSEL
 (`CSI ? Ps K`) selective erase are unimplemented as a consequence.
 """

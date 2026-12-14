@@ -3,7 +3,7 @@ number = 1034
 name = "Meta Sets the Eighth Bit"
 syntax = "CSI ? 1034 h"
 status = "stub"
-summary = "Makes the Meta key set the eighth bit of the character it sends."
+summary = "Recognised and ignored; freminal does not set the eighth bit for Meta-prefixed characters."
 internal_notes = """
 Recognised and not implemented: `Mode::MetaSendsEighthBit` is matched explicitly in
 `terminal_handler/mod.rs` (~2016-2033); set and reset log at `debug!`, and DECRQM answers `Ps = 0`.

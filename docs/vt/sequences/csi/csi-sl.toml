@@ -2,13 +2,17 @@ family = "csi"
 mnemonic = "SL"
 name = "Scroll Left"
 syntax = "CSI Ps SP @"
-status = "stub"
-summary = "Shifts the screen's content left by the given number of columns."
+status = "missing"
+summary = "Not supported; freminal does not recognise this sequence, so the screen content is never shifted left."
 internal_notes = """
-No row in the CSI dispatch table for none/SP/`@` (csi_commands/mod.rs), so
-the sequence is recognised but has no effect. Before the dispatch table
-existed, this final byte (without the SP check) was misrouted to ICH and
-inserted blank characters instead.
+Status corrected per the 183.10 audit (R183.10: unrouted CSI is `missing`,
+not `stub`). `space()` routes only final byte `q` (DECSCUSR,
+csi_dispatch.rs:280-286); final byte `@` falls to `_ => None`
+(csi_dispatch.rs:284), and `warn_unhandled` logs and drops it
+(csi_dispatch.rs:102-105). There is no arm specific to this final byte, so
+`stub` does not apply. Before the dispatch table existed, this final byte
+(without the SP check) was misrouted to ICH and inserted blank characters
+instead.
 """
 
 [[reference]]

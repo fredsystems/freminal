@@ -13,10 +13,10 @@ APC string as if the string terminator had arrived: the body collected so
 far is dispatched, and the ESC starts a new escape sequence from the next
 byte. BEL does not end a DCS or APC string (unlike OSC, where it does). The
 C1 string-terminator byte `0x9C` ends either string only while 8-bit control
-mode (S8C1T) is active; while it is active, a `0x9C` byte that occurs inside
-UTF-8 text also ends the string early, for the same reason any other C1 byte
-does under S8C1T. CAN and SUB cancel a DCS or APC string outright, with
-nothing dispatched.
+mode (S8C1T) is active, and only when that byte is not a UTF-8 continuation
+byte: a `0x9C` that completes a multi-byte character (`Ü` is `C3 9C`) stays
+part of the body instead. CAN and SUB cancel a DCS or APC string outright,
+with nothing dispatched.
 
 One case is handled differently: inside a tmux passthrough sequence (`DCS
 tmux;`), a doubled `ESC ESC` pair is treated as literal data rather than as a
@@ -28,8 +28,8 @@ a byte other than `\` ends the wrapper.
 DCS and APC sequences have independent caps, because DCS routinely carries
 large payloads (sixel images, tmux passthrough) that APC does not:
 
-- APC sequences are capped at 1 MiB (`MAX_APC_BYTES`).
-- DCS sequences are capped at 64 MiB (`MAX_DCS_BYTES`).
+- APC sequences are capped at 1 MiB.
+- DCS sequences are capped at 64 MiB.
 
 A sequence over its cap is consumed through its terminator, produces no
 output, and is logged with only its introducer, its cap and its length —

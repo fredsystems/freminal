@@ -20,16 +20,16 @@ Every sequence freminal does not fully support, most important first, then in th
 | `ESC SP L`                                    | ANSI Conformance Level 1                                    | esc       | stub    | low         | —       |
 | `ESC SP M`                                    | ANSI Conformance Level 2                                    | esc       | stub    | low         | —       |
 | `ESC SP N`                                    | ANSI Conformance Level 3                                    | esc       | stub    | low         | —       |
-| `CSI > SP c`                                  | Unassigned (private-marker and SP-intermediate combination) | csi       | stub    | low         | —       |
-| `CSI Ps q`                                    | DECLL — Load LEDs                                           | csi       | stub    | low         | —       |
-| `CSI Ps SP u`                                 | DECSMBV — Set Margin Bell Volume                            | csi       | stub    | low         | —       |
+| `CSI > SP c`                                  | Unassigned (private-marker and SP-intermediate combination) | csi       | missing | low         | —       |
+| `CSI Ps q`                                    | DECLL — Load LEDs                                           | csi       | missing | low         | —       |
+| `CSI Ps SP u`                                 | DECSMBV — Set Margin Bell Volume                            | csi       | missing | low         | —       |
 | `CSI < number u`                              | Kitty Keyboard: Pop Flags                                   | csi       | partial | low         | —       |
 | `CSI > flags u`                               | Kitty Keyboard: Push Flags                                  | csi       | partial | low         | —       |
 | `CSI ? u`                                     | Kitty Keyboard: Query Flags                                 | csi       | partial | low         | —       |
 | `CSI = flags ; mode u`                        | Kitty Keyboard: Set Flags                                   | csi       | partial | low         | —       |
 | `CSI < 288 ; x ; y M`                         | Mouse Leave Report (SGR-pixel)                              | csi       | missing | low         | v0.13.2 |
 | `CSI 22 J`                                    | Move Screen to Scrollback                                   | csi       | missing | low         | v0.13.2 |
-| `CSI Ps SP @`                                 | SL — Scroll Left                                            | csi       | stub    | low         | —       |
+| `CSI Ps SP @`                                 | SL — Scroll Left                                            | csi       | missing | low         | —       |
 | `CSI > Ps ; Pv m`                             | XTMODKEYS — Set Key Modifier Options                        | csi       | partial | low         | —       |
 | `CSI Ps # Q`                                  | XTPOPCOLORS — Pop Colours From Stack                        | csi       | missing | low         | v0.13.2 |
 | `CSI Ps # P`                                  | XTPUSHCOLORS — Push Colours Onto Stack                      | csi       | missing | low         | v0.13.2 |
@@ -62,10 +62,9 @@ Every sequence freminal does not fully support, most important first, then in th
 | `OSC 72 ; … ST`                               | Kitty Drag and Drop                                         | osc       | missing | low         | v0.13.4 |
 | `APC Pt ST`                                   | Other APC Sub-command                                       | apc       | stub    | low         | —       |
 | `CSI ? 1005 h`                                | UTF-8 Mouse Mode                                            | dec-mode  | partial | low         | —       |
-| `CSI ? 1039 h`                                | Alt Sends Escape                                            | dec-mode  | partial | low         | —       |
+| `CSI ? 1039 h`                                | Alt Sends Escape                                            | dec-mode  | stub    | low         | —       |
 | `CSI ? 2031 h`                                | Adaptive Theme Notification                                 | dec-mode  | partial | low         | —       |
-| `CSI ? 4 h`                                   | DECSCLM — Scrolling Mode                                    | dec-mode  | partial | low         | —       |
-| `CSI ? 42 h`                                  | DECNRCM — National Replacement Character Set Mode           | dec-mode  | partial | low         | —       |
+| `CSI ? 42 h`                                  | DECNRCM — National Replacement Character Set Mode           | dec-mode  | stub    | low         | —       |
 | `0x01-0x04, 0x06, 0x10-0x17, 0x19, 0x1C-0x1F` | Unassigned C0 (ground state)                                | c0        | stub    | not-planned | —       |
 | `ESC % @`                                     | Select Default Character Set                                | esc       | stub    | not-planned | —       |
 | `ESC % G`                                     | Select UTF-8 Character Set                                  | esc       | stub    | not-planned | —       |
@@ -101,5 +100,6 @@ Every sequence freminal does not fully support, most important first, then in th
 | `DCS @kitty-… ST`                             | Kitty Kitten Transport                                      | dcs       | stub    | not-planned | —       |
 | `CSI ? 1001 h`                                | Hilite Mouse Tracking                                       | dec-mode  | stub    | not-planned | —       |
 | `CSI ? 1034 h`                                | Meta Sets the Eighth Bit                                    | dec-mode  | stub    | not-planned | —       |
+| `CSI ? 4 h`                                   | DECSCLM — Scrolling Mode                                    | dec-mode  | stub    | not-planned | —       |
 | `CSI 12 h`                                    | SRM — Send/Receive Mode                                     | ansi-mode | stub    | not-planned | —       |
 | `CSI 2 h`                                     | KAM — Keyboard Action Mode                                  | ansi-mode | stub    | not-planned | —       |

@@ -3,14 +3,15 @@ mnemonic = "XTMODKEYS"
 name = "Set Key Modifier Options"
 syntax = "CSI > Ps ; Pv m"
 status = "partial"
-summary = "Changes how modified keys are encoded (modifyOtherKeys)."
+summary = "Supported for modifyOtherKeys (`Ps = 4`) only; the other resources are accepted but have no effect."
 description = """
-Only `Ps = 4` (modifyOtherKeys) is implemented, with `Pv` clamped to 0-2;
-`CSI > 4 m` resets it to 0. Level 1 keeps the legacy key table. Level 2
-reports any key held with Ctrl or Alt, and modified Enter, Tab, Backspace and
-Escape, as `CSI 27 ; modifier ; code ~`. The other resources
-(modifyCursorKeys, modifyFunctionKeys, modifyKeyboard) are accepted but
-skipped, and none of this applies while a kitty keyboard flag is active.
+In xterm, this changes how modified keys are encoded. Freminal implements
+`Ps = 4` (modifyOtherKeys), with `Pv` clamped to 0-2; `CSI > 4 m` resets it
+to 0. Level 1 keeps the legacy key table. Level 2 reports any key held with
+Ctrl or Alt, and modified Enter, Tab, Backspace and Escape, as
+`CSI 27 ; modifier ; code ~`. The other resources (modifyCursorKeys,
+modifyFunctionKeys, modifyKeyboard) are accepted but skipped, and none of
+this applies while a kitty keyboard flag is active.
 """
 internal_notes = """
 Covers resources other than modifyOtherKeys (modifyCursorKeys,

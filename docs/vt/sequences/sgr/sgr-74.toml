@@ -7,13 +7,10 @@ codes = "74"
 internal_notes = '''
 Completion "not planned" in SGR.md. `freminal-common/src/sgr.rs:159`
 (`74 => Self::Subscript`); `terminal_handler/sgr.rs:278` is the
-catch-all no-op arm. ECMA-48 does not define 74; mintty's Tips wiki
-page (`mintty-tips`) documents it, as for the SGR 73 entry.
+catch-all no-op arm. ECMA-48 8.3.117 enumerates SGR parameters only up
+to 65 and does not define 74, so no ECMA-48 citation applies; mintty's
+Tips wiki page (`mintty-tips`) documents it, as for the SGR 73 entry.
 '''
-
-[[reference]]
-source = "ecma-48"
-section = "8.3.117"
 
 [[reference]]
 source = "mintty-tips"

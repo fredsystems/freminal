@@ -3,13 +3,16 @@ mnemonic = "DECCARA"
 name = "Change Attributes in Rectangular Area"
 syntax = "CSI Pt ; Pl ; Pb ; Pr ; Pm $ r"
 status = "missing"
-summary = "Changes SGR attributes of every cell in a rectangular area."
+summary = "Not supported; freminal does not recognise this sequence."
+description = "In the specification, this changes SGR attributes of every cell in a rectangular area."
 internal_notes = """
-Recognised and ignored, with no effect, since the CSI dispatch table gave it
-no route (it used to be misrouted to DECSTBM, changing the scroll region).
-Pairs with DECSACE, which selects stream versus rectangle extent for this and
-DECRARA. See freminal-terminal-emulator/src/ansi_components/csi_commands/
-mod.rs (no `$ r` row). Kitty's own deccara page documents the same control.
+Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
+`dollar()` routes only final byte `p` (DECRQM); final byte `r` falls to
+`_ => None` (csi_dispatch.rs:306), and `warn_unhandled` logs and drops it
+(csi_dispatch.rs:102-105). No arm is specific to this sequence, so `stub`
+does not apply. It used to be misrouted to DECSTBM, changing the scroll
+region. Pairs with DECSACE, which selects stream versus rectangle extent for
+this and DECRARA. Kitty's own deccara page documents the same control.
 """
 
 [[reference]]

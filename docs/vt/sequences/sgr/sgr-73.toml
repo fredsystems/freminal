@@ -8,14 +8,11 @@ internal_notes = '''
 SGR.md note: "Implemented only in mintty." Completion "not planned".
 `freminal-common/src/sgr.rs:158` (`73 => Self::Superscript`);
 `terminal_handler/sgr.rs:277` is the catch-all no-op arm. ECMA-48 8.3.117
-enumerates SGR parameters only up to 65 and does not define 73; mintty's
-CtrlSeqs wiki page does not mention it, but its Tips wiki page does
-(registered as `mintty-tips`, "Text attributes and rendering").
+enumerates SGR parameters only up to 65 and does not define 73, so no
+ECMA-48 citation applies; mintty's CtrlSeqs wiki page does not mention
+it, but its Tips wiki page does (registered as `mintty-tips`, "Text
+attributes and rendering").
 '''
-
-[[reference]]
-source = "ecma-48"
-section = "8.3.117"
 
 [[reference]]
 source = "mintty-tips"

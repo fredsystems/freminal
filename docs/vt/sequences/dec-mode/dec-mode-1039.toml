@@ -2,11 +2,16 @@ family = "dec-mode"
 number = 1039
 name = "Alt Sends Escape"
 syntax = "CSI ? 1039 h"
-status = "partial"
-summary = "Makes the Alt key prefix the character it sends with ESC, in xterm's non-Meta form."
+status = "stub"
+summary = "Recognised and ignored; the setting is stored and reported by DECRQM but nothing uses it."
+description = """
+Freminal tracks and truthfully reports `?1039`'s state, but nothing consumes it: whether Alt
+prefixes its character with ESC is controlled entirely by `?1036` (Meta Sends Escape), as in
+Ghostty.
+"""
 internal_notes = """
-Typed, stored and reported by DECRQM (`Ps` 1 or 2), with no further effect, as in Ghostty. RIS
-and DECSTR return it to its default (Task 147.24).
+Typed, stored and reported by DECRQM (`Ps` 1 or 2). RIS and DECSTR return it to its default
+(Task 147.24).
 """
 
 [[reference]]

@@ -3,10 +3,14 @@ mnemonic = "XTREPORTCOLORS"
 name = "Report Colour Stack"
 syntax = "CSI # R"
 status = "missing"
-summary = "Reports the current entry on the colour-palette stack and how many entries it holds."
+summary = "Not supported; freminal does not recognise this sequence."
+description = "In xterm and kitty, this reports the current entry on the colour-palette stack and how many entries it holds."
 internal_notes = """
-Not recognised at all: the CSI dispatch table has no entry for a `#`
-intermediate on a CSI sequence (csi_commands/mod.rs).
+Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
+`dispatch_csi`'s group match has no `(CsiPrefix::None, CsiIntermediate::Hash)`
+arm, so it falls to the outer `_ => None` (csi_dispatch.rs:99), and
+`warn_unhandled` logs and drops it (csi_dispatch.rs:102-105). No arm is
+specific to this sequence, so `stub` does not apply.
 """
 
 [[reference]]

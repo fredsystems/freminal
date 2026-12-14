@@ -3,7 +3,7 @@ number = 1001
 name = "Hilite Mouse Tracking"
 syntax = "CSI ? 1001 h"
 status = "stub"
-summary = "Highlights the region between a mouse press and release."
+summary = "Recognised and ignored; freminal does not implement hilite mouse tracking."
 internal_notes = """
 Recognised and not implemented: `Mode::HiliteMouseTracking` is matched explicitly in
 `terminal_handler/mod.rs` (~2016-2033); set and reset log at `debug!` and change nothing, and DECRQM

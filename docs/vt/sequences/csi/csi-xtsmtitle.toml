@@ -3,15 +3,16 @@ mnemonic = "XTSMTITLE"
 name = "Set Title Mode Features"
 syntax = "CSI > Pm t"
 status = "stub"
-summary = "Enables hexadecimal or UTF-8 title get/set features."
-description = "Recognised and ignored, with no warning, matching kitty, Ghostty and WezTerm."
+summary = "Recognised and ignored, with no warning, matching kitty, Ghostty and WezTerm; freminal's window titles are always UTF-8 and have no hexadecimal mode to toggle."
+description = "In xterm, this enables hexadecimal or UTF-8 title get/set features."
 internal_notes = """
-Routed to the ignored-sequence path in the CSI dispatch table
-(csi_commands/mod.rs: `> none t/T -> (ignored, in router)`); before that
-routing rule existed it collided with `CSI Ps ; Ps ; Ps t` window
-manipulation. freminal's window titles are always UTF-8 and freminal has no
-hexadecimal title mode to toggle, so there is nothing for these features to
-change.
+Status confirmed per the 183.10 audit (R183.10: `stub` applies because
+freminal has code for this specific sequence that ignores it). `greater()`
+has a `b't' | b'T'` arm that logs a debug message and pushes
+`TerminalOutput::Skipped` (csi_dispatch.rs:235-242); before that routing rule
+existed it collided with `CSI Ps ; Ps ; Ps t` window manipulation. freminal's
+window titles are always UTF-8 and freminal has no hexadecimal title mode to
+toggle, so there is nothing for these features to change.
 """
 
 [[reference]]

@@ -3,12 +3,17 @@ number = 2031
 name = "Adaptive Theme Notification"
 syntax = "CSI ? 2031 h"
 status = "partial"
-summary = "Lets an application ask the terminal whether it is using a light or dark theme."
+summary = "Tracks the DECRQM state correctly, but never sends the change report this mode enables."
+description = """
+Setting or resetting `?2031` (and the DECRQM query for it) is tracked correctly, including the
+actual light/dark preference when `[theme] mode` is `auto`. The gap is what that state does: no
+unsolicited `CSI ? 997 ; Ps n` report is sent when the theme changes, and the separate query
+`CSI ? 996 n` always answers `dark`, regardless of the terminal's actual theme.
+"""
 internal_notes = """
-Status correction per the 183.5 audit: COVERAGE said `done` (DECRPM query path implemented, Task 52), but
-with `?2031` set, a theme change sends no unsolicited `CSI ? 997 ; Ps n` report, and `CSI ? 996 n` always
-answers `?997;2n` (dark) regardless of the actual theme (`terminal_handler/reports.rs:214-219`,
-`state/internal.rs:541-662`). Cleanup 183.C4: report the real light/dark state and push it on change.
+Status correction per the 183.5 audit: COVERAGE said `done` (DECRPM query path implemented, Task 52)
+(`terminal_handler/reports.rs:214-219`, `state/internal.rs:541-662`). Cleanup 183.C4: report the
+real light/dark state and push it on change.
 """
 
 [[reference]]

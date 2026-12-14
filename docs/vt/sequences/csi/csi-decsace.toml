@@ -3,12 +3,15 @@ mnemonic = "DECSACE"
 name = "Select Attribute Change Extent"
 syntax = "CSI Ps * x"
 status = "missing"
-summary = "Selects stream or rectangle extent for DECCARA and DECRARA."
+summary = "Not supported; freminal does not recognise this sequence."
+description = "In the specification, this selects stream or rectangle extent for DECCARA and DECRARA."
 internal_notes = """
-Recognised and ignored, with no effect, since the CSI dispatch table gave it
-no route (it used to write an unsolicited DECREQTPARM reply, a stray
-collision with the `x` final byte). See freminal-terminal-emulator/src/
-ansi_components/csi_commands/mod.rs (no `* x` row).
+Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
+`dispatch_csi`'s group match has no `(CsiPrefix::None, CsiIntermediate::Star)`
+arm, so it falls to the outer `_ => None` (csi_dispatch.rs:99), and
+`warn_unhandled` logs and drops it (csi_dispatch.rs:102-105). No arm is
+specific to this sequence, so `stub` does not apply. It used to write an
+unsolicited DECREQTPARM reply, a stray collision with the `x` final byte.
 """
 
 [[reference]]

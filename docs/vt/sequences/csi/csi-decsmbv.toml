@@ -2,13 +2,16 @@ family = "csi"
 mnemonic = "DECSMBV"
 name = "Set Margin Bell Volume"
 syntax = "CSI Ps SP u"
-status = "stub"
-summary = "Sets the volume of the margin bell."
+status = "missing"
+summary = "Not supported; freminal does not recognise this sequence and has no margin bell to set a volume for."
 internal_notes = """
-No row in the CSI dispatch table for none/SP/`u` (csi_commands/mod.rs), so
-the sequence is recognised but has no effect: freminal has no margin bell to
-set a volume for. Before the dispatch table existed, this final byte (without
-the SP check) collided with plain `CSI u` and was treated as SCORC.
+Status corrected per the 183.10 audit (R183.10: unrouted CSI is `missing`,
+not `stub`). `space()` routes only final byte `q` (DECSCUSR,
+csi_dispatch.rs:280-286); final byte `u` falls to `_ => None`
+(csi_dispatch.rs:284), and `warn_unhandled` logs and drops it
+(csi_dispatch.rs:102-105). There is no arm specific to this final byte, so
+`stub` does not apply. Before the dispatch table existed, this final byte
+(without the SP check) collided with plain `CSI u` and was treated as SCORC.
 """
 
 [[reference]]

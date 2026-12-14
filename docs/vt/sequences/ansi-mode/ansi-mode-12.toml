@@ -4,7 +4,11 @@ number = 12
 name = "Send/Receive Mode"
 syntax = "CSI 12 h"
 status = "stub"
-summary = "Controls whether the terminal echoes typed input locally."
+summary = "Recognised and ignored; freminal never changes how typed input is echoed."
+description = """
+ECMA-48 defines Send/Receive Mode as a local-echo switch: set, the terminal echoes typed input
+locally instead of relying on the host to echo it back.
+"""
 internal_notes = """
 Recognised and not implemented: `Mode::Srm` is matched explicitly in `terminal_handler/mod.rs`
 (~2016-2033); set and reset log at `debug!` and change nothing. Because the mode is recognised but not

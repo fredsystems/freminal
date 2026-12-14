@@ -2,12 +2,16 @@ family = "csi"
 name = "Mouse Leave Report (SGR-pixel)"
 syntax = "CSI < 288 ; x ; y M"
 status = "missing"
-summary = "Reports that the pointer has left the terminal surface, under SGR-pixel mouse encoding."
+summary = "Not supported; freminal never emits this report, regardless of mouse mode."
+description = "In xterm, this reports that the pointer has left the terminal surface, under SGR-pixel mouse encoding."
 internal_notes = """
-Not generated at all: no code path emits this report on a window leave or a
-pane-to-pane focus transition. The cited reference is SGR Mouse Pixel-Mode
-(`?1016`), the encoding mode this report rides on; xterm's own description of
-the leave report sits alongside it in the same control-sequence family.
+Re-audited per 183.10: this is a reply freminal would emit, not an incoming
+CSI freminal dispatches, so the R183.10 unrouted-CSI-dispatch rule does not
+apply here. `missing` is still correct: not generated at all, no code path
+emits this report on a window leave or a pane-to-pane focus transition. The
+cited reference is SGR Mouse Pixel-Mode (`?1016`), the encoding mode this
+report rides on; xterm's own description of the leave report sits alongside
+it in the same control-sequence family.
 """
 
 [[reference]]

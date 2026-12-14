@@ -3,12 +3,16 @@ number = 1005
 name = "UTF-8 Mouse Mode"
 syntax = "CSI ? 1005 h"
 status = "partial"
-summary = "Extends mouse coordinate reporting past 223 using UTF-8 encoded bytes."
+summary = "Reports mouse events using the SGR coordinate encoding instead of xterm's UTF-8 extension."
+description = """
+With `?1005` set, freminal reports mouse events using the same SGR-style text coordinates as
+`?1006`, not the UTF-8 byte encoding this mode defines. Coordinates past column or row 223 are
+still reported correctly, just in the SGR format rather than UTF-8.
+"""
 internal_notes = """
 Added per the 183.5 audit: present in the code (`MouseEncoding::Utf8`) but missing from COVERAGE
-and SUPPORTED_CONTROL_CODES. With `?1005` set, reports use the SGR encoding (`?1006`'s framing)
-rather than xterm's UTF-8 coordinate encoding (`freminal/src/gui/mouse.rs:559,617`). Cleanup
-183.C3: implement the UTF-8 encoding, or document the choice with the maintainer.
+and SUPPORTED_CONTROL_CODES (`freminal/src/gui/mouse.rs:559,617`). Cleanup 183.C3: implement the
+UTF-8 encoding, or document the choice with the maintainer.
 """
 
 [[reference]]

@@ -2,17 +2,22 @@ family = "csi"
 name = "Move Screen to Scrollback"
 syntax = "CSI 22 J"
 status = "missing"
-summary = "Moves the whole screen, text and images, into the scrollback, then erases the screen as `CSI 2 J` would."
+summary = "Not supported; freminal rejects `Ps = 22` as an invalid ED parameter rather than moving the screen into scrollback."
 description = '''
-A kitty extension of ED (Erase in Display, `CSI Ps J`) that preserves the
+This is a kitty extension of ED (Erase in Display, `CSI Ps J`) that, in the
+specification, moves the whole screen, text and images, into the
+scrollback, then erases the screen as `CSI 2 J` would, preserving the
 screen's prior content in scrollback instead of discarding it.
 '''
 internal_notes = '''
-COVERAGE / GAPS: "Not implemented; `EraseDisplayMode` has no variant for
-it. Task 141 (v0.13.2)". Confirmed against `csi_commands/ed.rs`:
-`EraseDisplayMode::try_from` only accepts 0-3; Ps=22 falls through to
-`Err(UnknownEraseDisplayMode(22))`, so `CSI 22 J` is `Invalid`, not a no-op.
-GAPS also notes it as a prerequisite for the multiple-cursors protocol
+Status confirmed per the 183.10 audit: the `J` final byte is routed (`plain()`
+dispatches it to the ED handler, csi_dispatch.rs:122), so this is not an
+unrouted-CSI case; the handler itself has no case for Ps=22.
+`EraseDisplayMode::try_from` (csi_commands/ed.rs:29-35) only accepts 0-3;
+Ps=22 falls through to `other => Err(UnknownEraseDisplayMode(other))`
+(ed.rs:35), so `CSI 22 J` is `Invalid`, not a no-op; `missing` is correct
+since there is no code implementing this specific Ps value. Task 141
+(v0.13.2). Also a prerequisite for the multiple-cursors protocol
 (`csi-multiple-cursors.toml`), since kitty's spec lists Ps=22 alongside
 Ps=2 and Ps=3 as the ED values that must clear extra cursors.
 '''

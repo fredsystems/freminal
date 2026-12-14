@@ -1553,6 +1553,15 @@ descriptions in some lanes; two concept pages with claims the code contradicts.
 - **R183.11 (maintainer) — DECSCLM (`?4`) is `stub`, gap `not-planned`:** it can never be set
   and DECRQM reports it permanently reset; smooth scroll is deliberately not implemented.
 
+**Data fixes applied (2026-12-14):** SGR 73–75 no longer cite ECMA-48; CSI statuses follow
+R183.10 (SL, DECLL, DECSMBV and the `CSI > SP c` form become `missing`); the kitty keyboard
+entries name what is not reported; DECSCLM, DECNRCM (`?42`) and `?1039` are `stub` (stored and
+reported, never used); every non-done summary says what freminal does; 31 broad xterm
+citations became per-sequence anchors; two concept pages corrected (a `0x9C` completing a UTF-8
+character is body text; C0 inside DCS/APC bodies is kept, DEL invalidates a CSI) and their
+unsupported citation removed. Final: 189 done, 13 partial, 55 stub, 27 missing of 284; every
+anchor and page resolves on a live check.
+
 ### Task 183 cleanup entries
 
 Product behaviour that differs from what the documents claimed (R183.7). Each is fixed in its

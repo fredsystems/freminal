@@ -4,7 +4,11 @@ number = 2
 name = "Keyboard Action Mode"
 syntax = "CSI 2 h"
 status = "stub"
-summary = "Locks the keyboard so a program can refuse further input."
+summary = "Recognised and ignored; freminal never locks the keyboard."
+description = """
+ECMA-48 defines Keyboard Action Mode as a software keyboard lock: a program sets it to refuse
+further input, typically pending its own readiness, and resets it to let input through again.
+"""
 internal_notes = """
 Recognised and not implemented: `Mode::Kam` is matched explicitly in `terminal_handler/mod.rs`
 (~2016-2033); set and reset log at `debug!` and change nothing. Because the mode is recognised but not
