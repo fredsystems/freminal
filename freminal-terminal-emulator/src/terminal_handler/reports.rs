@@ -211,14 +211,6 @@ impl TerminalHandler {
         }
     }
 
-    /// Handle DSR ?996 — Color Theme Report.
-    /// Responds with `CSI ? 997 ; Ps n` where Ps = 1 (light) or 2 (dark).
-    /// Freminal's default background is dark (#45475a), so we report dark (2).
-    pub fn handle_color_theme_report(&mut self) {
-        // 1 = light, 2 = dark
-        self.write_csi_response("?997;2n");
-    }
-
     /// Handle DA1 — Primary Device Attributes.
     /// Responds with the capability string used by the old buffer (iTerm2 DA set).
     pub fn handle_request_device_attributes(&mut self) {

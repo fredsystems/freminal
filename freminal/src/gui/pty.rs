@@ -19,7 +19,7 @@ use crossbeam_channel::{Receiver, RecvError, Sender, TryRecvError, unbounded};
 use freminal_common::args::Args;
 use freminal_common::buffer_states::command_block::CommandBlock;
 use freminal_common::buffer_states::modes::sync_updates::SynchronizedUpdates;
-use freminal_common::buffer_states::modes::theme::Theming;
+use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::progress::ProgressReport;
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
@@ -170,10 +170,12 @@ fn send_clipboard_reply(clipboard_tx: &crossbeam_channel::Sender<String>, text: 
 ///   change — the echo arrives later via `pty_read_rx`, which requests its own
 ///   repaint); `HostCapabilitiesChange` (updates a handler field no snapshot
 ///   carries); `Reply` (a GUI-originated reply serialised to the child fd; no
-///   emulator state change); `ReflowApplied` (prunes the reflow log, which
-///   nothing on screen depends on).
+///   emulator state change); `ColorSchemeUpdate` (updates a mode field no
+///   snapshot carries, and may write a report to the child fd);
+///   `ReflowApplied` (prunes the reflow log, which nothing on screen depends
+///   on).
 /// - `Repaint`: `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
-///   `AutoDetectUrls`, `ThemeModeUpdate`, `ClearScrollback` (all mutate
+///   `AutoDetectUrls`, `ClearScrollback` (all mutate
 ///   snapshot-visible state), and `RequestSearchBuffer` / `ExtractSelection`
 ///   (read-only, but the GUI POLLS `search_buffer_rx` / `clipboard_rx` on a
 ///   LATER frame, so each needs a guaranteed wake or the result can stall while
@@ -203,12 +205,14 @@ enum InputOutcome {
 ///   carries; it only changes how later protocol queries are answered.
 /// - `Reply`: a GUI-originated reply written to the child fd; no emulator
 ///   state change, nothing for the GUI to render.
+/// - `ColorSchemeUpdate`: updates a mode field no snapshot carries; at most it
+///   writes a `?2031` report to the child fd.
 /// - `ReflowApplied`: prunes the reflow log, which no pixel depends on; the
 ///   GUI has already applied what it acknowledges.
 ///
 /// `true` (repaint needed):
 /// - `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
-///   `AutoDetectUrls`, `ThemeModeUpdate`, `ClearScrollback`, `ResetTerminal`:
+///   `AutoDetectUrls`, `ClearScrollback`, `ResetTerminal`:
 ///   all mutate snapshot-visible state.
 /// - `RequestSearchBuffer` / `ExtractSelection`: read-only, BUT the GUI POLLS
 ///   `search_buffer_rx` / `clipboard_rx` on a LATER frame (never a blocking
@@ -222,11 +226,11 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         | InputEvent::FocusChange(_)
         | InputEvent::HostCapabilitiesChange(_)
         | InputEvent::Reply(_)
+        | InputEvent::ColorSchemeUpdate(_)
         | InputEvent::ReflowApplied(_) => false,
         InputEvent::Resize(..)
         | InputEvent::ScrollOffset { .. }
         | InputEvent::ThemeChange(_)
-        | InputEvent::ThemeModeUpdate(..)
         | InputEvent::RequestSearchBuffer
         | InputEvent::ExtractSelection { .. }
         | InputEvent::AutoDetectUrls(_)
@@ -592,7 +596,7 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
         | InputEvent::Reply(_)
         | InputEvent::ReflowApplied(_)
         | InputEvent::ThemeChange(_)
-        | InputEvent::ThemeModeUpdate(..)
+        | InputEvent::ColorSchemeUpdate(_)
         | InputEvent::AutoDetectUrls(_)
         | InputEvent::CursorConfigChange(_) => ScrollbackTouch::Untouched,
         // A reset clears the screen and can discard scrollback, like an
@@ -1182,6 +1186,9 @@ pub struct PtyTabInitialState {
     /// `host_capabilities::host_capabilities`
     /// (`InputEvent::HostCapabilitiesChange` is the live-apply equivalent).
     pub host_capabilities: freminal_common::host_capabilities::HostCapabilities,
+    /// The effective colour scheme (`InputEvent::ColorSchemeUpdate` is the
+    /// live-apply equivalent).
+    pub color_scheme: ColorScheme,
 }
 
 /// Apply `initial_state` to a freshly constructed pane's handler.
@@ -1417,6 +1424,11 @@ pub fn spawn_pty_tab(
         },
     )?;
 
+    // `?2031` is reset in a fresh terminal, so seeding the scheme reports
+    // nothing; it only makes `CSI ? 996 n` correct from the first byte.
+    terminal
+        .internal
+        .set_color_scheme(initial_state.color_scheme);
     apply_initial_state(&mut terminal.internal.handler, initial_state);
 
     // Shared snapshot (ArcSwap).
@@ -1880,15 +1892,8 @@ fn spawn_pty_consumer_thread(
                                 .buffer_mut()
                                 .set_auto_detect_urls(enabled);
                         }
-                        InputEvent::ThemeModeUpdate(theme_mode, os_is_dark) => {
-                            emulator.internal.modes.theme_mode = theme_mode;
-                            // Sync the live theming state to match the OS preference
-                            // so that ?2031 queries reflect reality immediately.
-                            if os_is_dark {
-                                emulator.internal.modes.theming = Theming::Dark;
-                            } else {
-                                emulator.internal.modes.theming = Theming::Light;
-                            }
+                        InputEvent::ColorSchemeUpdate(scheme) => {
+                            emulator.internal.set_color_scheme(scheme);
                         }
                         InputEvent::ExtractSelection {
                             start_row,
@@ -2536,6 +2541,7 @@ mod tests {
                 auto_detect_urls: seeded_auto_detect_urls,
                 cursor_style: CursorVisualStyle::VerticalLineCursorBlink,
                 host_capabilities: seeded_host_capabilities,
+                color_scheme: ColorScheme::Light,
             },
         );
 
@@ -2581,7 +2587,6 @@ mod tests {
     /// compile error until it is classified AND added here.
     #[test]
     fn input_event_repaint_classification() {
-        use freminal_common::config::ThemeMode;
         use freminal_common::cursor::CursorVisualStyle;
         use freminal_common::themes::DRACULA;
 
@@ -2598,6 +2603,10 @@ mod tests {
         assert!(!input_event_needs_repaint(&InputEvent::Reply(
             GuiReply::WindowState(WindowStateReport::Normal)
         )));
+        // ColorSchemeUpdate changes no snapshot-visible state.
+        assert!(!input_event_needs_repaint(&InputEvent::ColorSchemeUpdate(
+            ColorScheme::Light
+        )));
 
         // Repaint: everything that mutates snapshot-visible state, plus
         // RequestSearchBuffer and ExtractSelection (their replies are polled
@@ -2611,10 +2620,6 @@ mod tests {
         }));
         assert!(input_event_needs_repaint(&InputEvent::ThemeChange(
             &DRACULA
-        )));
-        assert!(input_event_needs_repaint(&InputEvent::ThemeModeUpdate(
-            ThemeMode::Auto,
-            true,
         )));
         assert!(input_event_needs_repaint(&InputEvent::RequestSearchBuffer));
         assert!(input_event_needs_repaint(&InputEvent::ExtractSelection {
@@ -4495,7 +4500,6 @@ mod tests {
 
     #[test]
     fn input_events_that_leave_scrollback_alone_do_not_arm_the_tick() {
-        use freminal_common::config::ThemeMode;
         use freminal_common::cursor::CursorVisualStyle;
         use freminal_common::themes::DRACULA;
 
@@ -4508,7 +4512,7 @@ mod tests {
             InputEvent::Reply(GuiReply::WindowState(WindowStateReport::Normal)),
             InputEvent::ReflowApplied(ReflowGeneration::ZERO.next()),
             InputEvent::ThemeChange(&DRACULA),
-            InputEvent::ThemeModeUpdate(ThemeMode::Auto, true),
+            InputEvent::ColorSchemeUpdate(ColorScheme::Light),
             InputEvent::AutoDetectUrls(true),
             InputEvent::CursorConfigChange(CursorVisualStyle::VerticalLineCursorBlink),
         ] {
@@ -4696,6 +4700,7 @@ mod tests {
                 auto_detect_urls: false,
                 cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
                 host_capabilities: HostCapabilities::default(),
+                color_scheme: ColorScheme::Dark,
             },
             &Arc::new(OnceLock::new()),
             initial_size,

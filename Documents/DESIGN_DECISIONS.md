@@ -197,8 +197,8 @@ sequences. `?1006` (SGR) is the universally preferred replacement. Do not implem
 `?4` (DECSCLM — smooth scroll): No modern terminal implements this. All rendering is already
 smooth at 60+ fps. Left as a no-op stub.
 
-`?2031` (Color Palette Updates): Contour extension for dark/light mode change notifications.
-Niche — no action needed.
+`?2031` (Color Palette Updates) was listed here; it has since been implemented (see "Adaptive
+Theming and DECRPM ?2031" below).
 
 ---
 
@@ -479,17 +479,26 @@ mode, the theme follows the OS dark-mode setting at startup and on change
 (macOS and GNOME supported; other desktops fall back to the configured
 default).
 
-The DECRPM response to `CSI ? 2031 $p` encodes the mode as follows:
+The terminal's **effective colour scheme** (`ColorScheme::{Dark, Light}`) is that mode, or the OS
+preference in auto mode. The GUI owns it and pushes it to each pane's PTY thread on the existing
+input channel (`InputEvent::ColorSchemeUpdate`, seeded at spawn through `PtyTabInitialState`);
+the PTY thread stores it in `TerminalModes`, where RIS does not reset it.
 
-| User Setting | Ps (DECRPM response)                          |
-| ------------ | --------------------------------------------- |
-| auto         | 1 (dark mode active) or 2 (light mode active) |
-| dark         | 4 (permanently set)                           |
-| light        | 3 (permanently reset)                         |
+Both halves follow contour's "Dark and Light Mode detection" extension
+(<https://contour-terminal.org/vt-extensions/color-palette-update-notifications/>):
 
-Applications that understand `?2031` (the "ColorScheme" query proposed by
-contour) can adapt their colors accordingly without probing the background
-color.
+- `CSI ? 996 n` is answered in stream order with `CSI ? 997 ; 1 n` (dark) or
+  `CSI ? 997 ; 2 n` (light).
+- `?2031` is a plain set/reset mode (reset by default and by RIS). While it is set, each actual
+  change of the effective scheme sends one unsolicited `CSI ? 997 ; Ps n`; a push of the
+  unchanged scheme sends nothing. DECRQM answers 1 (set) or 2 (reset).
+
+An earlier design treated DECSET/DECRST `?2031` as the application choosing light or dark (only
+honoured in auto mode) and answered DECRQM with 1-4 from the configured mode. That is not what
+the extension defines, and it was replaced.
+
+A palette change that keeps the scheme (one dark theme for another) is not reported: the report
+carries only the scheme, so it would tell the application nothing new.
 
 ---
 

@@ -28,7 +28,7 @@ use freminal_common::buffer_states::modes::{
     reverse_wrap_around::ReverseWrapAround,
     rl_bracket::RlBracket,
     sync_updates::SynchronizedUpdates,
-    theme::Theming,
+    theme::ColorSchemeReporting,
     xt_rev_wrap2::XtRevWrap2,
     xtcblink::XtCBlink,
     xtextscrn::{AltScreen47, AltScreen1047, SaveCursor1048, XtExtscrn},
@@ -326,18 +326,18 @@ test_mode_type!(
     "Query"
 );
 
-// Theming (?2031): default=Light, Set=Light, Reset=Dark
+// ColorSchemeReporting (?2031): default=Disabled, Set=Enabled, Reset=Disabled
 test_mode_type!(
-    theming_tests,
-    Theming,
+    color_scheme_reporting_tests,
+    ColorSchemeReporting,
     2031,
-    Theming::Light,
-    Theming::Light,
-    Theming::Dark,
-    Theming::Query,
-    "Theming Mode (DEC 2031) Light",
-    "Theming Mode (DEC 2031) Dark",
-    "Theming Mode (DEC 2031) Query"
+    ColorSchemeReporting::Disabled,
+    ColorSchemeReporting::Enabled,
+    ColorSchemeReporting::Disabled,
+    ColorSchemeReporting::Query,
+    "Colour Scheme Reporting (DEC 2031) Enabled",
+    "Colour Scheme Reporting (DEC 2031) Disabled",
+    "Colour Scheme Reporting (DEC 2031) Query"
 );
 
 // XtCBlink (?12): default=Steady, Set=Blinking, Reset=Steady

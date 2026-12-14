@@ -1607,6 +1607,46 @@ answer like DA1 (xterm: "Obsolete form of `CSI c`"). VT52 is unchanged. The `c1-
   `CSI ? 997 ; Ps n`; none is sent, and `CSI ? 996 n` answers `?997;2n` (dark) regardless of
   the theme (`terminal_handler/reports.rs`, `state/internal.rs`).
 - **Fix:** report the actual light/dark state and push on change (`freminal-reply-path`).
+- **Done** (branch `fix/183-c4-theme-report`). Per contour, `Ps = 1` is dark and `Ps = 2`
+  light, so the old `?997;2n` actually said light. `?2031` became a plain set/reset reporting
+  flag (the old DECSET-picks-the-scheme model and its 1-4 DECRQM answers were removed); the GUI
+  pushes the effective `ColorScheme` over the input channel (`InputEvent::ColorSchemeUpdate`,
+  seeded at spawn); the PTY thread answers `?996` from it and reports an actual change once.
+
+#### 183.C7 — Layout panes start with the light palette in `auto` mode
+
+- **Surfaced:** 183.C4. **Impact:** `spawn_pane_from_leaf` (`freminal/src/gui/tab_spawning.rs`)
+  picks the pane palette with `active_slug(false)`, so with `[theme] mode = "auto"` and a dark
+  OS, panes built from a saved layout get the light theme, and nothing corrects them: the
+  window's OS-change check sees no change. (Their colour scheme is corrected by the window's
+  push since 183.C4; the palette is not.)
+- **Scope:** the layout spawn path only (`spawn_pane_from_leaf` and its callers in
+  `layout_ops.rs`). **Approach:** pass the window's OS preference into the layout spawn (or
+  send `ThemeChange` with the window's active palette once the window holds the panes, as
+  183.C4 does for the scheme). **Verification:** a GUI test that a layout window in `auto` mode
+  with a dark OS gives every pane the dark palette.
+- **Scheduling:** its own small PR in the Task 183 cleanup series, like C1-C4.
+- **Resolved (2026-12-14)** on `fix/183-c4-theme-report`: once a window holds a layout's
+  panes (a window built from a pending layout, or a layout loaded into a running window), it
+  sends every pane its effective palette and then its colour scheme
+  (`PerWindowState::send_effective_theme`), the same `ThemeChange` the OS-change path sends.
+  Tests build layout windows in every mode/OS combination and wait for each pane's published
+  palette. Follow-up: layout panes are now seeded at spawn with the window's effective palette
+  and scheme (`LayoutPaneSpawn` carries an `EffectiveTheme` into `PtyTabInitialState`), so a
+  pane's first published snapshot already has the right palette; `send_effective_theme` stays
+  as the correction for a running window.
+
+#### 183.C13 — The OS dark-mode preference is a bool across the GUI and config
+
+- **Surfaced:** PR #635 review (183.C7). **Impact:** `ThemeConfig::active_slug(os_is_dark: bool)`
+  (31 uses), `PerWindowState.os_dark_mode`, `SettingsModal.os_dark_mode` and its public
+  methods, and `VisualPreview::from_config` carry the OS preference as a bool, contrary to
+  `freminal-state-representation`; 183.C4/C7 code converts to and from `ColorScheme` at the
+  seams.
+- **Fix when taken up:** read the preference once as `ColorScheme` from `ctx.theme()` in
+  `app_impl.rs`, and change every stored or passed value and `active_slug` to take it (about
+  110 lines in 10 GUI files plus `freminal-common/src/config.rs` and its tests).
+- **Scheduling:** not scheduled; a self-contained refactor.
 
 #### 183.C5 — X11 mouse coordinates past column or row 222 are mis-encoded
 

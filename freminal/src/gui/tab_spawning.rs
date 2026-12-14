@@ -3,21 +3,21 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use conv2::ConvUtil as _;
 use freminal_common::pty_write::FreminalTerminalSize;
-use freminal_common::send_or_log;
 use freminal_common::term_name::{TermName, TermPlatform};
 use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
 use freminal_terminal_emulator::io::InputEvent;
-use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{error, warn};
 
+use super::effective_theme::EffectiveTheme;
+use super::layout_ops::LayoutPaneSpawn;
 use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
 use super::settings_dispatch::option_as_alt_for;
 use super::window::PerWindowState;
-use super::{FreminalGui, panes, pty, renderer, tabs};
+use super::{FreminalGui, panes, pty, tabs};
 
 /// The PTY size of a `cols` x `rows` grid of `cell_width` x `cell_height`
 /// pixel cells.
@@ -115,6 +115,7 @@ impl FreminalGui {
                     &self.config,
                     self.osc99_daemon.get(),
                 ),
+                color_scheme: win.color_scheme(self.config.theme.mode),
             },
             &win.repaint_handle,
             initial_size,
@@ -139,18 +140,6 @@ impl FreminalGui {
                     "Terminal".to_owned(),
                 );
                 let tab = tabs::Tab::new(id, pane);
-                // Inform the new tab of the current theme mode so DECRPM
-                // ?2031 queries return the correct locked/dynamic status.
-                if let Some(active) = tab.active_pane() {
-                    if let Err(e) = active.input_tx.send(InputEvent::ThemeModeUpdate(
-                        self.config.theme.mode,
-                        win.os_dark_mode,
-                    )) {
-                        error!("Failed to send ThemeModeUpdate to new tab: {e}");
-                    }
-                } else {
-                    warn!("new tab has no active pane when sending ThemeModeUpdate");
-                }
                 win.tabs.add_tab(tab);
             }
             Err(e) => {
@@ -246,6 +235,7 @@ impl FreminalGui {
                     &self.config,
                     self.osc99_daemon.get(),
                 ),
+                color_scheme: win.color_scheme(self.config.theme.mode),
             },
             &win.repaint_handle,
             initial_size,
@@ -310,14 +300,6 @@ impl FreminalGui {
                 error!("Failed to send FocusChange(true) to new pane {new_pane_id}: {e}");
             }
 
-            // Notify the new pane of the current theme mode so DECRPM ?2031
-            // responses are correct from the start.
-            send_or_log!(
-                new_pane.input_tx,
-                InputEvent::ThemeModeUpdate(self.config.theme.mode, win.os_dark_mode,),
-                "Failed to send ThemeModeUpdate to split pane"
-            );
-
             // Propagate any active background image to the new pane.
             let new_bg_path = self.config.ui.background_image.clone();
             if new_bg_path.is_some()
@@ -348,6 +330,28 @@ impl FreminalGui {
 
     // ── Layout application ───────────────────────────────────────
 
+    /// The state a layout pane is seeded with before its PTY thread starts:
+    /// the configured URL detection, cursor style and host capabilities, and
+    /// `theme`, its window's effective palette and colour scheme.
+    pub(super) fn layout_pane_initial_state(
+        &self,
+        theme: EffectiveTheme,
+    ) -> pty::PtyTabInitialState {
+        pty::PtyTabInitialState {
+            theme: theme.palette,
+            auto_detect_urls: self.config.ui.auto_detect_urls,
+            cursor_style: freminal_common::cursor::CursorVisualStyle::from_config(
+                &self.config.cursor.shape,
+                self.config.cursor.blink,
+            ),
+            host_capabilities: super::host_capabilities::host_capabilities(
+                &self.config,
+                self.osc99_daemon.get(),
+            ),
+            color_scheme: theme.color_scheme,
+        }
+    }
+
     /// Spawn a PTY-backed `Pane` for a resolved layout leaf.
     ///
     /// Returns `None` and logs an error if the PTY cannot be spawned.
@@ -355,14 +359,9 @@ impl FreminalGui {
     pub(super) fn spawn_pane_from_leaf(
         &self,
         leaf: &freminal_common::layout::ResolvedLeaf,
-        repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
-        window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
-        initial_size: pty::SpawnSize,
+        spawn: LayoutPaneSpawn<'_>,
         site: PaneSpawnSite,
     ) -> Option<panes::Pane> {
-        let theme = freminal_common::themes::by_slug(self.config.theme.active_slug(false))
-            .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
-
         let pane_id = self
             .pane_id_gen
             .lock()
@@ -401,20 +400,9 @@ impl FreminalGui {
         let channels = match pty::spawn_pty_tab(
             &self.args,
             self.config.scrollback.limit,
-            pty::PtyTabInitialState {
-                theme,
-                auto_detect_urls: self.config.ui.auto_detect_urls,
-                cursor_style: freminal_common::cursor::CursorVisualStyle::from_config(
-                    &self.config.cursor.shape,
-                    self.config.cursor.blink,
-                ),
-                host_capabilities: super::host_capabilities::host_capabilities(
-                    &self.config,
-                    self.osc99_daemon.get(),
-                ),
-            },
-            repaint_handle,
-            initial_size,
+            self.layout_pane_initial_state(spawn.theme),
+            spawn.repaint_handle,
+            spawn.initial_size.clone(),
             pty::PtyTabConfig {
                 spawn: pane_spawn_choice(site, &self.args),
                 cwd,
@@ -441,7 +429,7 @@ impl FreminalGui {
         Some(panes::Pane::from_channels(
             pane_id,
             channels,
-            Arc::clone(window_post),
+            Arc::clone(spawn.window_post),
             leaf.title.clone().unwrap_or_else(|| "Terminal".to_owned()),
         ))
     }
@@ -489,13 +477,16 @@ mod tests {
 mod spawn_site_tests {
     use super::{PaneSpawnSite, panes, spawn_size_for_grid};
     use crate::gui::FreminalGui;
+    use crate::gui::effective_theme::EffectiveTheme;
+    use crate::gui::layout_ops::LayoutPaneSpawn;
     use crate::gui::pane_exit::PaneExitPolicy;
     use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
     use crate::gui::renderer::WindowPostRenderer;
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
     use freminal_common::args::Args;
-    use freminal_common::config::Config;
+    use freminal_common::buffer_states::modes::theme::ColorScheme;
+    use freminal_common::config::{Config, ThemeConfig};
     use freminal_common::layout::ResolvedLeaf;
     use freminal_windowing::WindowId;
     use std::sync::{Arc, Mutex, OnceLock};
@@ -589,8 +580,16 @@ mod spawn_site_tests {
         ] {
             drop(spawn_recorder::take());
 
-            let pane =
-                gui.spawn_pane_from_leaf(&leaf, &repaint_handle, &window_post, size.clone(), site);
+            let pane = gui.spawn_pane_from_leaf(
+                &leaf,
+                LayoutPaneSpawn {
+                    repaint_handle: &repaint_handle,
+                    window_post: &window_post,
+                    initial_size: &size,
+                    theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+                },
+                site,
+            );
 
             assert!(pane.is_some(), "{site:?}: the leaf spawned");
             assert_eq!(
