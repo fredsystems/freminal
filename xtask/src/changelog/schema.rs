@@ -109,9 +109,6 @@ pub enum Area {
 
 impl Area {
     /// The name the changelog shows for this area.
-    ///
-    /// Only tests call this so far; nothing that prints the changelog exists yet.
-    #[cfg(test)]
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
@@ -154,9 +151,6 @@ pub enum Platform {
 
 impl Platform {
     /// The name the changelog shows for this platform.
-    ///
-    /// Only tests call this so far; nothing that prints the changelog exists yet.
-    #[cfg(test)]
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
@@ -464,7 +458,7 @@ mod tests {
     fn a_fully_populated_entry_parses() {
         let parsed = entry(
             "details = \"More.\"\nmigration = \"Do this.\"\nplatforms = [\"linux\", \"macos\"]\n\
-             prs = [1, 2]\nissues = [3]\nadvisories = [\"GHSA-cfgh-2345-vwxc\"]\n",
+             prs = [1, 2]\nissues = [3]\nadvisories = [\"GHSA-8f32-mj37-fw6v\"]\n",
         )
         .unwrap();
         assert_eq!(parsed.kind, Kind::Fixed);
@@ -645,7 +639,7 @@ mod tests {
     #[test]
     fn well_formed_advisories_pass() {
         assert_empty(&problems_of(
-            "advisories = [\"GHSA-cfgh-2345-vwxc\", \"GHSA-cfgh-jmpq-rvwx\"]\n",
+            "advisories = [\"GHSA-8f32-mj37-fw6v\", \"GHSA-cfgh-jmpq-rvwx\"]\n",
         ));
     }
 
@@ -654,7 +648,7 @@ mod tests {
         for bad in [
             "GHSA-cfgh-2345",
             "ghsa-cfgh-2345-vwxc",
-            "GHSA-cfgh-2345-vwxc-cfgh",
+            "GHSA-8f32-mj37-fw6v-cfgh",
             // `o`, `l`, `i`, `u`, `y`, `0` and `1` are outside the alphabet.
             "GHSA-cfgo-2345-vwxc",
             "GHSA-cfgh-2345-vwxy",

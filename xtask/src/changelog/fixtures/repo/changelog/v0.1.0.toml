@@ -1,0 +1,8 @@
+version = "0.1.0"
+date = "2026-03-17"
+highlights = "The first release: a terminal emulator with a custom renderer."
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "A terminal emulator with a GPU renderer."

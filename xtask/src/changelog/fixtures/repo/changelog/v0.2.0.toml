@@ -1,0 +1,78 @@
+version = "0.2.0"
+date = "2026-04-01"
+roadmap = ["0.2.0", "0.1.5"]
+highlights = """
+The second release is about pictures and keys. Images now follow the cell grid and the
+keyboard protocol gains a macOS-only fix.
+
+It also removes a theme and renames a setting, so read the breaking changes first.
+"""
+
+[[entry]]
+kind = "added"
+area = "graphics"
+summary = "Inline images scale to the cell grid."
+details = """
+An image keeps its aspect ratio and snaps to whole cells.
+
+- Wide images shrink to the pane width.
+- Tall images scroll with the text.
+
+```text
+printf '\\e]1337;File=inline=1:...\\a'
+```
+"""
+prs = [10, 11]
+issues = [4]
+
+[[entry]]
+kind = "added"
+area = "keyboard"
+summary = "Option acts as Alt in the kitty keyboard protocol."
+platforms = ["macos"]
+prs = [12]
+
+[[entry]]
+kind = "changed"
+area = "config"
+summary = "The `scrollback` key is now called `scrollback_lines`."
+details = "The old name keeps working until the next release."
+migration = """
+Rename `scrollback` to `scrollback_lines` in `config.toml`.
+
+Then restart freminal so it reads the new name.
+"""
+platforms = ["linux", "windows"]
+prs = [14]
+
+[[entry]]
+kind = "performance"
+area = "rendering"
+summary = "A full redraw takes 0.97 ms, down from 2.28 ms."
+prs = [15]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Reverse wraparound no longer enters scrollback."
+platforms = ["linux", "macos", "windows"]
+issues = [7]
+
+[[entry]]
+kind = "security"
+area = "clipboard"
+summary = "A clipboard query can no longer read the clipboard without consent."
+prs = [13]
+advisories = ["GHSA-8f32-mj37-fw6v"]
+
+[[entry]]
+kind = "deprecated"
+area = "cli"
+summary = "The `--legacy-title` flag is deprecated."
+
+[[entry]]
+kind = "removed"
+area = "themes"
+summary = "The Solarized Dark theme is gone."
+migration = "Pick another theme in Settings."
+prs = [16]

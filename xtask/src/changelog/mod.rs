@@ -15,8 +15,12 @@
 //! version order) and the thin layer that reads the directories. Everything
 //! that decides whether the data is valid is a pure function over file names
 //! and text, so it is tested without a filesystem; only [`read_directory`]
-//! touches the disk.
+//! and the functions that write or read `CHANGELOG.md` touch the disk.
+//!
+//! [`render`] turns the data into `CHANGELOG.md` and into the release notes
+//! of one section of it.
 
+mod render;
 mod schema;
 
 use std::{
@@ -30,6 +34,7 @@ use color_eyre::{
     Result,
 };
 
+use render::{render_changelog, unreleased_notes, version_notes};
 use schema::{
     date_problem, entry_problems, internal_reference_problems, Fragment, Patterns, ReleasedVersion,
 };
@@ -40,20 +45,53 @@ const VERSIONS_DIR: &str = "changelog";
 /// The directory of unreleased fragments, relative to the workspace root.
 const FRAGMENTS_DIR: &str = "changelog.d";
 
+/// The generated changelog, relative to the workspace root.
+const CHANGELOG_FILE: &str = "CHANGELOG.md";
+
+/// The `notes` argument that selects the unreleased changes.
+const UNRELEASED: &str = "unreleased";
+
 /// What `cargo xtask changelog` can do.
-#[derive(Clone, Copy, Debug, Subcommand)]
+#[derive(Clone, Debug, Subcommand)]
 pub enum ChangelogAction {
     /// Validate every file in `changelog/` and `changelog.d/`
     ///
     /// Prints each problem as `<path>: <message>` and exits non-zero when
-    /// there is one. A missing directory counts as empty.
+    /// there is one. A missing directory counts as empty. When the files are
+    /// valid it also fails if `CHANGELOG.md` is missing or differs from what
+    /// `render` would write.
     Check,
+
+    /// Write `CHANGELOG.md` from `changelog/` and `changelog.d/`
+    ///
+    /// Overwrites the file at the workspace root. It is generated: edit the
+    /// source files and run this again.
+    Render,
+
+    /// Print the release notes of one version, or of the unreleased changes
+    ///
+    /// Prints what `CHANGELOG.md` shows under that section's heading, without
+    /// the heading. Fails when the version has no file in `changelog/`;
+    /// `unreleased` with no fragments prints nothing and succeeds.
+    Notes {
+        /// The version, `0.13.1` or `v0.13.1`, or `unreleased`
+        #[arg(value_name = "VERSION|unreleased")]
+        version: String,
+    },
 }
 
 /// Run one changelog action.
 pub fn run(action: ChangelogAction) -> Result<()> {
     match action {
         ChangelogAction::Check => check(),
+        ChangelogAction::Render => write_changelog(workspace_root()?),
+        ChangelogAction::Notes { version } => {
+            let notes = notes(workspace_root()?, &version)?;
+            if !notes.is_empty() {
+                println!("{notes}");
+            }
+            Ok(())
+        }
     }
 }
 
@@ -109,7 +147,7 @@ fn workspace_root() -> Result<&'static Path> {
 
 /// `cargo xtask changelog check`.
 fn check() -> Result<()> {
-    let problems = check_repository(workspace_root()?)?;
+    let problems = check_all(workspace_root()?)?;
     if problems.is_empty() {
         tracing::info!("changelog: no problems found");
         return Ok(());
@@ -118,6 +156,115 @@ fn check() -> Result<()> {
         println!("{problem}");
     }
     bail!("changelog: {} problem(s) found", problems.len())
+}
+
+/// The problems with the data and, only when the data has none, with the
+/// committed `CHANGELOG.md`. A render of data that is not valid means nothing,
+/// so the file is compared only once the data is clean.
+fn check_all(root: &Path) -> Result<Vec<Problem>> {
+    let mut problems = check_repository(root)?;
+    if problems.is_empty() {
+        let expected = render_repository(root)?;
+        let committed = match fs::read_to_string(root.join(CHANGELOG_FILE)) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(error).wrap_err_with(|| format!("failed to read {CHANGELOG_FILE}"));
+            }
+        };
+        problems.extend(committed_file_problem(committed.as_deref(), &expected));
+    }
+    Ok(problems)
+}
+
+/// Why the committed file (`None` when it does not exist) is not `expected`,
+/// or `None` when it is.
+fn committed_file_problem(committed: Option<&str>, expected: &str) -> Option<Problem> {
+    match committed {
+        Some(text) if text == expected => None,
+        Some(_) => Some(Problem::new(
+            CHANGELOG_FILE,
+            "is out of date; run `cargo xtask changelog render` to regenerate it",
+        )),
+        None => Some(Problem::new(
+            CHANGELOG_FILE,
+            "is missing; run `cargo xtask changelog render` to generate it",
+        )),
+    }
+}
+
+/// The changelog data parsed from the directories under `root`.
+struct Data {
+    versions: Vec<ReleasedVersion>,
+    fragments: Vec<Fragment>,
+}
+
+/// Read and parse both directories under `root`.
+///
+/// This does not apply the validation rules: data that parses can be rendered,
+/// and `check` is what reports data that is wrong. An `Err` means a file could
+/// not be read or does not parse, with every such file named.
+fn load_data(root: &Path) -> Result<Data> {
+    let (version_files, mut problems) = read_directory(root, VERSIONS_DIR)?;
+    let (fragment_files, unreadable) = read_directory(root, FRAGMENTS_DIR)?;
+    problems.extend(unreadable);
+
+    let mut versions = Vec::new();
+    for file in &version_files {
+        match ReleasedVersion::parse(&file.text) {
+            Ok(released) => versions.push(released),
+            Err(error) => problems.push(Problem::new(&file.path, error.to_string())),
+        }
+    }
+    let mut fragments = Vec::new();
+    for file in &fragment_files {
+        match Fragment::parse(&file.name, &file.text) {
+            Ok(fragment) => fragments.push(fragment),
+            Err(error) => problems.push(Problem::new(&file.path, error.to_string())),
+        }
+    }
+
+    if !problems.is_empty() {
+        bail!(
+            "the changelog files cannot be read:\n{}",
+            problems
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+    Ok(Data {
+        versions,
+        fragments,
+    })
+}
+
+/// The text `CHANGELOG.md` should have for the data under `root`.
+fn render_repository(root: &Path) -> Result<String> {
+    let data = load_data(root)?;
+    Ok(render_changelog(&data.versions, &data.fragments))
+}
+
+/// Write `CHANGELOG.md` at `root`.
+fn write_changelog(root: &Path) -> Result<()> {
+    let text = render_repository(root)?;
+    fs::write(root.join(CHANGELOG_FILE), text)
+        .wrap_err_with(|| format!("failed to write {CHANGELOG_FILE}"))?;
+    tracing::info!("changelog: wrote {CHANGELOG_FILE}");
+    Ok(())
+}
+
+/// The body of the section `selector` names: a version, with or without a
+/// leading `v`, or `unreleased`.
+fn notes(root: &Path, selector: &str) -> Result<String> {
+    let data = load_data(root)?;
+    if selector == UNRELEASED {
+        return Ok(unreleased_notes(&data.fragments));
+    }
+    let version = selector.strip_prefix('v').unwrap_or(selector);
+    version_notes(&data.versions, version)
+        .ok_or_else(|| eyre!("there is no file in {VERSIONS_DIR}/ for version {version}"))
 }
 
 /// Read both directories under `root` and validate everything in them.
@@ -660,6 +807,182 @@ mod tests {
         )
         .unwrap();
         assert_eq!(check_repository(dir.path()).unwrap().len(), 1);
+    }
+
+    /// A repository laid out like the real one, with every kind of entry.
+    fn fixture_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/changelog/fixtures/repo")
+    }
+
+    /// Copy the fixture repository, without its `CHANGELOG.md`, into `target`.
+    fn copy_fixture_sources(target: &Path) {
+        for dir in [VERSIONS_DIR, FRAGMENTS_DIR] {
+            fs::create_dir_all(target.join(dir)).unwrap();
+            for item in fs::read_dir(fixture_root().join(dir)).unwrap() {
+                let path = item.unwrap().path();
+                fs::copy(&path, target.join(dir).join(path.file_name().unwrap())).unwrap();
+            }
+        }
+    }
+
+    const FIXTURE_GOLDEN: &str = include_str!("fixtures/repo/CHANGELOG.md");
+    const FIXTURE_NOTES_0_2_0: &str = include_str!("fixtures/repo/notes-0.2.0.txt");
+    const FIXTURE_NOTES_UNRELEASED: &str = include_str!("fixtures/repo/notes-unreleased.txt");
+    const EMPTY_GOLDEN: &str = include_str!("fixtures/empty/CHANGELOG.md");
+
+    #[test]
+    fn the_fixture_data_is_valid() {
+        assert_empty(&check_repository(&fixture_root()).unwrap());
+    }
+
+    #[test]
+    fn the_fixture_renders_to_the_golden_file() {
+        assert_eq!(render_repository(&fixture_root()).unwrap(), FIXTURE_GOLDEN);
+    }
+
+    #[test]
+    fn an_empty_repository_renders_the_header_and_notice_only() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(render_repository(dir.path()).unwrap(), EMPTY_GOLDEN);
+    }
+
+    #[test]
+    fn notes_print_one_version_with_or_without_the_v() {
+        for selector in ["0.2.0", "v0.2.0"] {
+            assert_eq!(
+                format!("{}\n", notes(&fixture_root(), selector).unwrap()),
+                FIXTURE_NOTES_0_2_0,
+                "{selector}"
+            );
+        }
+        assert!(notes(&fixture_root(), "0.1.0")
+            .unwrap()
+            .starts_with("The first release"));
+    }
+
+    #[test]
+    fn notes_print_the_unreleased_changes() {
+        assert_eq!(
+            format!("{}\n", notes(&fixture_root(), UNRELEASED).unwrap()),
+            FIXTURE_NOTES_UNRELEASED
+        );
+    }
+
+    #[test]
+    fn notes_are_the_body_of_their_section_in_the_golden_file() {
+        let body = notes(&fixture_root(), "0.2.0").unwrap();
+        assert!(FIXTURE_GOLDEN.contains(&format!("## 0.2.0 — 2026-04-01\n\n{body}\n\n## 0.1.0")));
+        let unreleased = notes(&fixture_root(), UNRELEASED).unwrap();
+        assert!(FIXTURE_GOLDEN.contains(&format!("## Unreleased\n\n{unreleased}\n\n## 0.2.0")));
+    }
+
+    #[test]
+    fn notes_for_a_version_without_a_file_fail() {
+        let error = notes(&fixture_root(), "9.9.9").unwrap_err().to_string();
+        assert!(error.contains("9.9.9"), "{error}");
+        assert!(notes(&fixture_root(), "v9.9.9").is_err());
+    }
+
+    #[test]
+    fn notes_for_unreleased_without_fragments_are_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        copy_fixture_sources(dir.path());
+        fs::remove_dir_all(dir.path().join(FRAGMENTS_DIR)).unwrap();
+        assert_eq!(notes(dir.path(), UNRELEASED).unwrap(), "");
+        assert!(notes(dir.path(), "0.2.0").is_ok());
+    }
+
+    #[test]
+    fn notes_refuse_files_that_do_not_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        copy_fixture_sources(dir.path());
+        fs::write(dir.path().join(FRAGMENTS_DIR).join("broken.toml"), "kind =").unwrap();
+        let error = notes(dir.path(), "0.2.0").unwrap_err().to_string();
+        assert!(error.contains("changelog.d/broken.toml"), "{error}");
+    }
+
+    #[test]
+    fn render_writes_the_changelog_at_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        copy_fixture_sources(dir.path());
+        write_changelog(dir.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(CHANGELOG_FILE)).unwrap(),
+            FIXTURE_GOLDEN
+        );
+    }
+
+    #[test]
+    fn check_passes_when_the_committed_changelog_is_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        copy_fixture_sources(dir.path());
+        write_changelog(dir.path()).unwrap();
+        assert_empty(&check_all(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn check_reports_a_stale_changelog() {
+        let dir = tempfile::tempdir().unwrap();
+        copy_fixture_sources(dir.path());
+        write_changelog(dir.path()).unwrap();
+        fs::write(
+            dir.path().join(FRAGMENTS_DIR).join("d-new.toml"),
+            "kind = \"added\"\narea = \"cli\"\nsummary = \"Adds a flag.\"\n",
+        )
+        .unwrap();
+        let problems = check_all(dir.path()).unwrap();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].path, CHANGELOG_FILE);
+        assert!(problems[0].message.contains("out of date"));
+        assert!(problems[0].message.contains("cargo xtask changelog render"));
+
+        write_changelog(dir.path()).unwrap();
+        assert_empty(&check_all(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn check_reports_a_changelog_that_was_edited_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        copy_fixture_sources(dir.path());
+        fs::write(
+            dir.path().join(CHANGELOG_FILE),
+            format!("{FIXTURE_GOLDEN}extra\n"),
+        )
+        .unwrap();
+        let problems = check_all(dir.path()).unwrap();
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].message.contains("out of date"));
+    }
+
+    #[test]
+    fn check_reports_a_missing_changelog() {
+        let dir = tempfile::tempdir().unwrap();
+        let problems = check_all(dir.path()).unwrap();
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].path, CHANGELOG_FILE);
+        assert!(problems[0].message.contains("missing"));
+        assert!(problems[0].message.contains("cargo xtask changelog render"));
+    }
+
+    #[test]
+    fn check_reports_data_problems_and_not_the_changelog_file() {
+        let dir = tempfile::tempdir().unwrap();
+        copy_fixture_sources(dir.path());
+        fs::write(
+            dir.path().join(FRAGMENTS_DIR).join("bad.toml"),
+            "kind = \"added\"\narea = \"cli\"\nsummary = \"No stop\"\n",
+        )
+        .unwrap();
+        let problems = check_all(dir.path()).unwrap();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].path, "changelog.d/bad.toml");
+    }
+
+    #[test]
+    fn a_committed_file_matches_only_the_exact_render() {
+        assert_eq!(committed_file_problem(Some("a\n"), "a\n"), None);
+        assert!(committed_file_problem(Some("a\n"), "b\n").is_some());
+        assert!(committed_file_problem(None, "a\n").is_some());
     }
 
     #[test]

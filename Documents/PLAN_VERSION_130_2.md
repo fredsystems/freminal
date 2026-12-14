@@ -790,6 +790,14 @@ them; 182.2 removes the gate. A file in either directory that is not a valid cha
   the empty repository state passes `cargo xtask lint-markdown`.
 - **Prohibitions:** no change to the schema or rules from 182.1 without the lead.
 
+**Done (2026-12-14).** `xtask/src/changelog/render.rs`; the whole file is assembled from the
+same per-section functions `notes` prints. Links sit in one parenthesis per entry, PRs then
+issues then advisories, separated by commas. Under "Breaking changes" an entry shows its
+migration only; its details stay under its kind. `render` and `notes` need the files to parse
+but do not apply the validation rules, so `release` can re-render with empty highlights.
+`roadmap` is not rendered. The notes goldens are `.txt`, since a body without an H1 fails
+MD041.
+
 #### 182.3 — `changelog release`: fold fragments into a version
 
 - **Scope:** `xtask/src/changelog/release.rs`, `xtask/src/changelog/mod.rs`,

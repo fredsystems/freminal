@@ -1,0 +1,5 @@
+kind = "changed"
+area = "ui"
+summary = "The tab bar moves to the bottom of the window by default."
+migration = "Set `tab_bar_position = \"top\"` in `[ui]` to keep the old position."
+prs = [626]

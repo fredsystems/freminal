@@ -1,0 +1,5 @@
+kind = "fixed"
+area = "terminal"
+summary = "Backspace at the left margin with reverse wraparound now matches xterm."
+platforms = ["linux", "windows"]
+issues = [617]
