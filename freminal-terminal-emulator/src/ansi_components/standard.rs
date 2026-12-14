@@ -301,6 +301,9 @@ impl StandardParser {
                         'D' => output.push(TerminalOutput::Index),
                         'E' => output.push(TerminalOutput::NextLine),
                         'H' => output.push(TerminalOutput::HorizontalTabSet),
+                        // DECID: xterm's obsolete form of `CSI c`, answered
+                        // like Primary Device Attributes.
+                        'Z' => output.push(TerminalOutput::RequestDeviceAttributes),
                         _ => {
                             output.push(TerminalOutput::Invalid);
                             return ParserOutcome::Invalid(
@@ -340,9 +343,10 @@ const fn is_ignored_designator(intermediate: u8) -> bool {
 
 #[must_use]
 pub const fn is_standard_intermediate_final(b: u8) -> bool {
-    // 7 8 = > F H N O c l m n o | } ~ are final and we want to enter the finished state
+    // 7 8 = > D E F H M N O Z c l m n o | } ~ are final and we want to enter the finished state
     // H (0x48) is HTS — Horizontal Tab Set
     // N (0x4E) and O (0x4F) are SS2 and SS3
+    // Z (0x5A) is DECID — Return Terminal ID
 
     matches!(
         b,
@@ -366,6 +370,7 @@ pub const fn is_standard_intermediate_final(b: u8) -> bool {
             | 0x4d
             | 0x44
             | 0x45
+            | 0x5a
     )
 }
 

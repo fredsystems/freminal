@@ -2,23 +2,23 @@ family = "c1"
 mnemonic = "DECID"
 name = "Return Terminal ID"
 syntax = "ESC Z (0x9A)"
-status = "partial"
-summary = "Is answered only in VT52 mode; ANSI mode does not recognise it."
-description = """In VT52 mode it emits a device-attributes request, answered
-`ESC / Z`, always 7-bit. In ANSI mode `ESC Z` is not a final byte of the
-standard-escape table, so it is treated as an invalid sequence instead of
-being routed to the DA1 reply xterm gives it (`ESC Z` is xterm's obsolete
-form of `CSI c`)."""
-internal_notes = """VT52 path: `ansi.rs:1269-1272`, response
-`terminal_handler/reports.rs:227-228`. ANSI-mode gap: no `'Z'` arm in
-`ansi_components/standard.rs`'s intermediate-less match (falls to `_ =>
-Invalid`, `standard.rs:304-307`). Surfaced by 183.5; cleanup 183.C1 routes
-ANSI-mode `ESC Z` to the DA1 reply. COVERAGE and SUPPORTED_CONTROL_CODES both
-said `done`; corrected here per R183.6/183.7."""
+status = "done"
+summary = "Reports the terminal's identity, answered like Primary Device Attributes (`CSI c`)."
+description = """In ANSI mode the reply is the same as for `CSI c`, using 8-bit
+framing when S8C1T is active. The 8-bit form (`0x9A`) acts only when S8C1T is
+active, in ANSI mode, and at a UTF-8 character boundary; VT52 mode has no
+8-bit C1 forms. In VT52 mode `ESC Z` is the VT52 Identify and is answered
+`ESC / Z`, always 7-bit."""
+internal_notes = """`TerminalOutput::RequestDeviceAttributes`, answered by
+`handle_request_device_attributes` (`terminal_handler/reports.rs`), which picks
+the VT52 or the DA1 reply from the DECANM mode. 7-bit ANSI dispatch: the `'Z'`
+arm in `ansi_components/standard.rs` (`Z` is in
+`is_standard_intermediate_final`); 8-bit dispatch: the `0x9A` arm of the C1
+match in `ansi.rs`; VT52 dispatch: the `b'Z'` arm of the VT52 escape match in
+`ansi.rs`. Before cleanup 183.C1 ANSI-mode `ESC Z` was invalid and `0x9A` was
+dropped, although COVERAGE and SUPPORTED_CONTROL_CODES said `done`; 183.C1
+routed both to the DA1 reply."""
 
 [[reference]]
 source = "xterm-ctlseqs"
 anchor = "h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-Z.1129"
-
-[gap]
-importance = "low"

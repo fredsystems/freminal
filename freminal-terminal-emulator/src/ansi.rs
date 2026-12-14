@@ -591,6 +591,8 @@ impl FreminalAnsiParser {
                 0x8E => output.push(TerminalOutput::SingleShift(CharsetSlot::G2)),
                 // SS3 (0x8F) ≡ ESC O — Single Shift G3
                 0x8F => output.push(TerminalOutput::SingleShift(CharsetSlot::G3)),
+                // DECID (0x9A) ≡ ESC Z — answered like Primary Device Attributes
+                0x9A => output.push(TerminalOutput::RequestDeviceAttributes),
                 // ST (0x9C) — String Terminator (no-op when no string is open)
                 // PM (0x9E) — Privacy Message (ignored, no handler)
                 // Other bytes in 0x80–0x9F without defined C1 meaning — silently ignored
@@ -3203,6 +3205,33 @@ mod tests {
             has_cursor_up,
             "8-bit CSI 1A should produce cursor up: {result:?}"
         );
+    }
+
+    #[test]
+    fn c1_decid_0x9a_requests_device_attributes() {
+        let mut p = FreminalAnsiParser::new();
+        p.s8c1t_mode = S8c1t::EightBit;
+        let result = p.push(b"\x9A");
+        assert_eq!(p.inner, ParserInner::Empty);
+        assert_eq!(result, vec![TerminalOutput::RequestDeviceAttributes]);
+    }
+
+    #[test]
+    fn c1_decid_0x9a_without_s8c1t_is_not_a_request() {
+        let mut p = FreminalAnsiParser::new();
+        let result = p.push(b"\x9A");
+        assert!(
+            !result.contains(&TerminalOutput::RequestDeviceAttributes),
+            "0x9A under S7C1T must not be DECID: {result:?}"
+        );
+    }
+
+    #[test]
+    fn ansi_mode_esc_z_requests_device_attributes() {
+        let mut p = FreminalAnsiParser::new();
+        let result = p.push(b"\x1bZ");
+        assert_eq!(p.inner, ParserInner::Empty);
+        assert_eq!(result, vec![TerminalOutput::RequestDeviceAttributes]);
     }
 
     // ── 8-bit C1 not active in VT52 mode ───────────────────────────────────
