@@ -1075,6 +1075,40 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
   - **Open, needs a ruling:** `?25` (UDK status). xterm answers `CSI ? 20 n` ("unlocked")
     because it implements DECUDK; freminal does not implement DECUDK and does not claim it in
     DA1. DEC defines only 20 (unlocked) and 21 (locked). Left unanswered until ruled.
+- **Review of 175.C5–C8 (2026-12-13, over `6775668f..8463f46f`):**
+  - **R1 (blocking, needs a ruling):** xterm's VT52 entry clears the `REVERSE_VIDEO` flag
+    without calling `ReverseVideo()`, so its screen stays visibly reversed in VT52 mode;
+    freminal's 175.C6 clears `invert_screen`, which the snapshot and renderer read, so the
+    screen visibly switches to normal video until `ESC <`. The ruling ("clear DECSCNM") and
+    xterm's visible behaviour disagree. Unchanged until ruled.
+  - **R2 (fixed):** `CSI ? n` (no Ps) no longer answers; xterm's Ps is DEFAULT and falls to
+    no reply.
+  - **R3, R8 (fixed):** the private DSR reads only its first two parameters, each capped at
+    65535 like xterm's `MAX_I_PARAM`, and never rejects the query for a large later
+    parameter. DECCKSR echoes the Pid as xterm does: `?63n` → 0, `?63;n` → 65535 (xterm's
+    DEFAULT printed as an unsigned 16-bit value), oversized → 65535.
+  - **R4, R5 (fixed):** `SUPPORTED_CONTROL_CODES.md` `?2` row and header; IRM and LNM
+    coverage rows cross-reference the VT52 save (the coverage `?2` row has no room).
+  - **R6 (fixed):** a misnamed VT52 test renamed.
+  - **R7 (fixed, deviation recorded):** DECRC restores a pending wrap only where a pending
+    cursor can sit; xterm restores the flag at any column (doc comment and `ESC 8` row).
+  - **R9 (fixed):** this note.
+  - **R10 (fixed):** the keyboard answer is documented as xterm's fixed answer; the hex
+    constant renamed.
+  - **Found:** 175.C9.
+- **175.C9 — the plain DSR (`CSI n`) parameter handling differs from xterm.**
+  - **Surface:** found by the review of 175.C5. `CSI n` with no Ps answers `CSI 0 n`, where
+    xterm's Ps is DEFAULT and gets no reply; an oversized plain Ps is rejected where xterm
+    caps it at 65535. Pre-existing. Also, `DecStatusQuery::MemoryChecksum { pid: usize }` can
+    now be `u16`, since the Pid is capped at 65535.
+  - **Impact:** small: an application sending a bare `CSI n` gets a reply xterm would not
+    send.
+  - **Fix and approach:** route the plain form through the same capped two-parameter reading
+    and give no reply without a Ps; narrow the Pid to `u16`.
+  - **Verification:** parser and end-to-end tests; `vttest_reports` unchanged or updated with
+    the reason.
+  - **Scheduling:** reported 2026-12-13; proposed for this task with the R1 ruling round (a
+    change to an existing ANSI reply, so it waits for the orchestrator's go-ahead).
 - **175.C6 — xterm's VT52 entry clears more than the five modes freminal now saves.**
   - **Surface:** found by the 175.4 review (R3). `srm_DECANM` sets all of `xw->flags` to 0,
     which besides the five 175.C2 modes clears IRM (`INSERT`), LNM (`LINEFEED`), DECSCNM

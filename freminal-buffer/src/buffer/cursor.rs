@@ -530,6 +530,11 @@ impl Buffer {
     /// saved column away from the right edge has already turned the pending
     /// wrap into the next column.
     ///
+    /// This deliberately differs from xterm, which restores the pending-wrap
+    /// flag at whatever column `CursorSet` produced. A pending wrap saved at a
+    /// right margin that was widened afterwards therefore comes back settled
+    /// here, where xterm would keep it pending.
+    ///
     /// The slot is per screen: each screen has its own DECSC slot, parked and
     /// restored with the screen (xterm `sc[]`, Ghostty `saved_cursor` per
     /// screen). A save made on one screen is therefore **not** visible on the

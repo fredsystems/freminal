@@ -98,6 +98,40 @@ fn dec_private_dsr_unanswered_queries_are_invalid() {
     }
 }
 
+#[test]
+fn dec_private_dsr_without_a_ps_is_invalid() {
+    for seq in ["\x1b[?n", "\x1b[?;n"] {
+        assert_eq!(push_seq(seq), vec![TerminalOutput::Invalid], "{seq:?}");
+    }
+}
+
+#[test]
+fn dec_private_dsr_reads_only_the_first_two_parameters_capped_at_65535() {
+    let huge = "9".repeat(64);
+    let cases = [
+        (
+            "\x1b[?63;70000n".to_string(),
+            vec![TerminalOutput::DecStatusReport(
+                DecStatusQuery::MemoryChecksum { pid: 65535 },
+            )],
+        ),
+        (
+            "\x1b[?63;n".to_string(),
+            vec![TerminalOutput::DecStatusReport(
+                DecStatusQuery::MemoryChecksum { pid: 65535 },
+            )],
+        ),
+        (
+            format!("\x1b[?15;1;{huge}n"),
+            vec![TerminalOutput::DecStatusReport(DecStatusQuery::Printer)],
+        ),
+        (format!("\x1b[?{huge}n"), vec![TerminalOutput::Invalid]),
+    ];
+    for (seq, expected) in cases {
+        assert_eq!(push_seq(&seq), expected, "{seq:?}");
+    }
+}
+
 // ── Default parameter (no Ps digit) ─────────────────────────────────
 
 #[test]

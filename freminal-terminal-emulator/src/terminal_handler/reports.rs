@@ -176,7 +176,9 @@ impl TerminalHandler {
     /// second session (VT510 Programmer Reference, DECDSR):
     ///
     /// - printer: `CSI ? 13 n` (no printer);
-    /// - keyboard: `CSI ? 27 ; 1 ; 0 ; 0 n` (North American, ready, LK201);
+    /// - keyboard: `CSI ? 27 ; 1 ; 0 ; 0 n` (North American, ready, LK201); this
+    ///   is xterm's fixed answer, not something freminal knows about the
+    ///   keyboard layout or state;
     /// - locator status: `CSI ? 53 n` (no locator);
     /// - locator type: `CSI ? 57 ; 0 n` (unknown);
     /// - macro space (DECMSR): `CSI 0000 * {`, with no `?` introducer;
@@ -185,8 +187,8 @@ impl TerminalHandler {
     /// - data integrity: `CSI ? 70 n` (no errors);
     /// - multiple sessions: `CSI ? 83 n` (not configured).
     pub fn handle_dec_status_report(&mut self, query: DecStatusQuery) {
-        // No macro storage, so the macro space and the checksum are zero.
-        const MACRO_SPACE: u16 = 0;
+        // No macro storage, so the macro space and the checksum are both zero.
+        const NO_MACRO_STORAGE: u16 = 0;
 
         match query {
             DecStatusQuery::Printer => self.write_csi_response("?13n"),
@@ -194,10 +196,10 @@ impl TerminalHandler {
             DecStatusQuery::LocatorStatus => self.write_csi_response("?53n"),
             DecStatusQuery::LocatorType => self.write_csi_response("?57;0n"),
             DecStatusQuery::MacroSpace => {
-                self.write_csi_response(&format!("{MACRO_SPACE:04X}*{{"));
+                self.write_csi_response(&format!("{NO_MACRO_STORAGE:04X}*{{"));
             }
             DecStatusQuery::MemoryChecksum { pid } => {
-                self.write_dcs_response(&format!("{pid}!~{MACRO_SPACE:04X}"));
+                self.write_dcs_response(&format!("{pid}!~{NO_MACRO_STORAGE:04X}"));
             }
             DecStatusQuery::DataIntegrity => self.write_csi_response("?70n"),
             DecStatusQuery::MultiSession => self.write_csi_response("?83n"),

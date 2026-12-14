@@ -98,18 +98,59 @@ fn memory_checksum_reply_is_a_dcs_that_echoes_the_pid() {
 #[test]
 fn memory_checksum_without_a_pid_echoes_zero() {
     assert_reply(b"\x1b[?63n", b"\x1bP0!~0000\x1b\\");
-    assert_reply(b"\x1b[?63;n", b"\x1bP0!~0000\x1b\\");
 }
 
 #[test]
-fn memory_checksum_echoes_a_large_pid_and_stays_bounded() {
-    assert_reply(b"\x1b[?63;4294967295n", b"\x1bP4294967295!~0000\x1b\\");
+fn memory_checksum_with_an_explicit_empty_pid_echoes_65535() {
+    // xterm stores an explicit empty parameter as DEFAULT (-1), and its
+    // unsigned 16-bit reply conversion prints that as 65535.
+    assert_reply(b"\x1b[?63;n", b"\x1bP65535!~0000\x1b\\");
+    assert_reply(b"\x1b[?63;;n", b"\x1bP65535!~0000\x1b\\");
+}
 
-    // A Pid beyond what the parameter parser accepts is refused like any other
-    // oversized parameter: no reply, and no overflow.
+#[test]
+fn memory_checksum_pid_is_capped_at_65535() {
+    assert_reply(b"\x1b[?63;65535n", b"\x1bP65535!~0000\x1b\\");
+    assert_reply(b"\x1b[?63;70000n", b"\x1bP65535!~0000\x1b\\");
+    assert_reply(b"\x1b[?63;4294967295n", b"\x1bP65535!~0000\x1b\\");
+
     let (mut state, rx) = make_state();
     let request = format!("\x1b[?63;{}n", "9".repeat(64));
-    assert_eq!(reply_to(&mut state, &rx, request.as_bytes()), b"");
+    assert_eq!(
+        reply_to(&mut state, &rx, request.as_bytes()),
+        b"\x1bP65535!~0000\x1b\\"
+    );
+}
+
+#[test]
+fn parameters_after_the_second_are_ignored() {
+    assert_reply(b"\x1b[?63;5;7;9n", b"\x1bP5!~0000\x1b\\");
+    assert_reply(b"\x1b[?5;1;2n", b"\x1b[?0n");
+
+    let (mut state, rx) = make_state();
+    let request = format!("\x1b[?5;1;{}n", "9".repeat(64));
+    assert_eq!(reply_to(&mut state, &rx, request.as_bytes()), b"\x1b[?0n");
+}
+
+#[test]
+fn a_private_query_with_no_ps_gets_no_reply() {
+    for request in [&b"\x1b[?n"[..], b"\x1b[?;n", b"\x1b[?;5n", b"\x1b[?;63;1n"] {
+        let (mut state, rx) = make_state();
+        assert_eq!(reply_to(&mut state, &rx, request), b"", "{request:?}");
+    }
+}
+
+#[test]
+fn a_private_ps_over_65535_is_capped_and_gets_no_reply() {
+    for ps in ["65536", "99999", &"9".repeat(64)] {
+        let (mut state, rx) = make_state();
+        let request = format!("\x1b[?{ps}n");
+        assert_eq!(
+            reply_to(&mut state, &rx, request.as_bytes()),
+            b"",
+            "CSI ? {ps} n"
+        );
+    }
 }
 
 #[test]

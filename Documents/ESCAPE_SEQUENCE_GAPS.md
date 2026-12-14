@@ -9,6 +9,9 @@ DECAWM, `?45`, `?1045`, DECLRMM and DECOM and `ESC <` restores them, as xterm do
 Also 2026-12-13 — Task 175.C6 (the other flags xterm clears on VT52 entry). Entering VT52 mode also saves and clears IRM, LNM,
 DECSCNM and the SGR rendition and `ESC <` restores them, as xterm does. No gap changed: there was no gap row for it.
 
+Also 2026-12-13 — Task 175.C7 (DECRC under origin mode). DECRC caps the restored row and column at the scroll region and right margin, as xterm
+does. No gap changed: there was no gap row for it.
+
 Also 2026-12-13 — Task 175.C3 (origin mode against the left/right margins). With DECOM and DECLRMM on, cursor addressing and the
 cursor position report are relative to the left/right margins, as xterm does. No gap changed: there was no gap row for it.
 

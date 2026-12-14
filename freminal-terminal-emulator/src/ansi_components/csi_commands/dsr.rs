@@ -3,12 +3,47 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use crate::ansi::{ParserOutcome, parse_param_as, split_params_into_semicolon_delimited_usize};
+use crate::ansi::{ParserOutcome, parse_param_as};
 use crate::ansi_components::tracer::escape_sequence_for_log;
 use crate::error::ParserFailures;
 use freminal_common::buffer_states::terminal_output::{
     CursorReportForm, DecStatusQuery, DeviceStatusForm, TerminalOutput,
 };
+
+/// The largest value xterm keeps for a numeric parameter (`MAX_I_PARAM`): a
+/// longer run of digits saturates here instead of growing or being refused.
+const MAX_PARAM: usize = 65_535;
+
+/// What xterm echoes as the DECCKSR Pid when the second parameter is present
+/// but empty (`CSI ? 63 ; n`). It stores that parameter as DEFAULT (-1) and
+/// prints it as an unsigned 16-bit value.
+const EMPTY_PID: usize = MAX_PARAM;
+
+/// Parse the first two `;`-separated parameters of a private DSR the way
+/// xterm does: a run of digits saturates at [`MAX_PARAM`], an empty field is
+/// `None`, and every parameter after the second is ignored whatever it holds.
+///
+/// The result has one entry per parameter present among the first two, so a
+/// missing second parameter is distinguishable from an empty one. `None` is
+/// returned when either of those two fields holds anything but digits.
+fn parse_private_params(params: &[u8]) -> Option<Vec<Option<usize>>> {
+    params
+        .split(|b| *b == b';')
+        .take(2)
+        .map(|field| {
+            if field.is_empty() {
+                return Some(None);
+            }
+            field
+                .iter()
+                .try_fold(0_usize, |value, byte| {
+                    byte.is_ascii_digit()
+                        .then(|| (value * 10 + usize::from(byte - b'0')).min(MAX_PARAM))
+                })
+                .map(Some)
+        })
+        .collect()
+}
 
 /// DSR — Device Status Report (`CSI Ps n` / `CSI ? Ps n`)
 ///
@@ -23,9 +58,13 @@ use freminal_common::buffer_states::terminal_output::{
 ///   `CSI ? row ; col ; 1 R`
 /// - Ps = 15, 26, 55, 56, 62, 75, 85 → fixed status reports
 ///   ([`DecStatusQuery`])
-/// - Ps = 63 ; Pid → memory checksum (DECCKSR); an omitted Pid is `0`
+/// - Ps = 63 ; Pid → memory checksum (DECCKSR); an absent Pid is `0`, an
+///   empty one (`CSI ? 63 ; n`) is `65535`, as in xterm
 /// - Ps = 996 → Color theme query: respond with `CSI ? 997 ; Ps n`
 ///   where Ps = 1 (light) or 2 (dark)
+///
+/// A private query reads only its first two parameters, each capped at 65535,
+/// and ignores the rest; one with no Ps is not answered.
 pub fn ansi_parser_inner_csi_finished_dsr(
     params: &[u8],
     output: &mut Vec<TerminalOutput>,
@@ -36,11 +75,13 @@ pub fn ansi_parser_inner_csi_finished_dsr(
 
     // Only the private form carries more than one parameter (DECCKSR's Pid).
     let parsed = if is_private {
-        split_params_into_semicolon_delimited_usize(actual_params)
+        parse_private_params(actual_params)
     } else {
-        parse_param_as::<usize>(actual_params).map(|param| vec![param])
+        parse_param_as::<usize>(actual_params)
+            .ok()
+            .map(|param| vec![param])
     };
-    let Ok(parsed) = parsed else {
+    let Some(parsed) = parsed else {
         warn!(
             "Invalid DSR command (CSI n); raw params: \"{}\"",
             escape_sequence_for_log(params)
@@ -53,26 +94,33 @@ pub fn ansi_parser_inner_csi_finished_dsr(
     };
     let param = parsed.first().copied().flatten();
 
-    let report = match (is_private, param.unwrap_or(5)) {
-        (true, 5) => TerminalOutput::DeviceStatusReport(DeviceStatusForm::DecPrivate),
-        (false, 5) => TerminalOutput::DeviceStatusReport(DeviceStatusForm::Ansi),
-        (true, 6) => TerminalOutput::CursorReport(CursorReportForm::Decxcpr),
-        (false, 6) => TerminalOutput::CursorReport(CursorReportForm::Cpr),
-        (true, 15) => TerminalOutput::DecStatusReport(DecStatusQuery::Printer),
-        (true, 26) => TerminalOutput::DecStatusReport(DecStatusQuery::Keyboard),
-        (true, 55) => TerminalOutput::DecStatusReport(DecStatusQuery::LocatorStatus),
-        (true, 56) => TerminalOutput::DecStatusReport(DecStatusQuery::LocatorType),
-        (true, 62) => TerminalOutput::DecStatusReport(DecStatusQuery::MacroSpace),
-        (true, 63) => {
-            // An omitted Pid is ECMA-48's default numeric parameter, 0. A Pid
-            // too large for `usize` is rejected above like any other
-            // oversized parameter, so the echoed value is always bounded.
-            let pid = parsed.get(1).copied().flatten().unwrap_or(0);
+    // A private query with no Ps is not answered: xterm's Ps is then DEFAULT,
+    // which no case matches. Only the plain form treats a missing Ps as 5.
+    let ps = if is_private { param } else { param.or(Some(5)) };
+
+    let report = match (is_private, ps) {
+        (true, Some(5)) => TerminalOutput::DeviceStatusReport(DeviceStatusForm::DecPrivate),
+        (false, Some(5)) => TerminalOutput::DeviceStatusReport(DeviceStatusForm::Ansi),
+        (true, Some(6)) => TerminalOutput::CursorReport(CursorReportForm::Decxcpr),
+        (false, Some(6)) => TerminalOutput::CursorReport(CursorReportForm::Cpr),
+        (true, Some(15)) => TerminalOutput::DecStatusReport(DecStatusQuery::Printer),
+        (true, Some(26)) => TerminalOutput::DecStatusReport(DecStatusQuery::Keyboard),
+        (true, Some(55)) => TerminalOutput::DecStatusReport(DecStatusQuery::LocatorStatus),
+        (true, Some(56)) => TerminalOutput::DecStatusReport(DecStatusQuery::LocatorType),
+        (true, Some(62)) => TerminalOutput::DecStatusReport(DecStatusQuery::MacroSpace),
+        (true, Some(63)) => {
+            // Absent reads as 0 (xterm's cleared parameter slot); present but
+            // empty reads as 65535 (its DEFAULT, printed unsigned).
+            let pid = match parsed.get(1) {
+                None => 0,
+                Some(None) => EMPTY_PID,
+                Some(Some(pid)) => *pid,
+            };
             TerminalOutput::DecStatusReport(DecStatusQuery::MemoryChecksum { pid })
         }
-        (true, 75) => TerminalOutput::DecStatusReport(DecStatusQuery::DataIntegrity),
-        (true, 85) => TerminalOutput::DecStatusReport(DecStatusQuery::MultiSession),
-        (true, 996) => TerminalOutput::ColorThemeReport,
+        (true, Some(75)) => TerminalOutput::DecStatusReport(DecStatusQuery::DataIntegrity),
+        (true, Some(85)) => TerminalOutput::DecStatusReport(DecStatusQuery::MultiSession),
+        (true, Some(996)) => TerminalOutput::ColorThemeReport,
         _ => {
             warn!(
                 "Unhandled DSR Ps value: {param:?} (CSI n); raw params: \"{}\"",
@@ -203,23 +251,88 @@ mod tests {
         );
     }
 
+    fn memory_checksum(pid: usize) -> Vec<TerminalOutput> {
+        vec![TerminalOutput::DecStatusReport(
+            DecStatusQuery::MemoryChecksum { pid },
+        )]
+    }
+
     #[test]
-    fn dsr_private_63_empty_pid_defaults_to_zero() {
-        let (_, output) = parse(b"?63;");
+    fn dsr_private_63_without_a_second_parameter_echoes_zero() {
+        // xterm clears the parameter slots, so an absent Pid reads as 0.
+        let (result, output) = parse(b"?63");
+        assert_eq!(result, ParserOutcome::Finished);
+        assert_eq!(output, memory_checksum(0));
+    }
+
+    #[test]
+    fn dsr_private_63_explicit_empty_pid_echoes_65535() {
+        // xterm marks an explicit but empty parameter DEFAULT (-1), which its
+        // unsigned 16-bit reply conversion turns into 65535.
+        for params in [&b"?63;"[..], b"?63;;", b"?63;;7"] {
+            let (result, output) = parse(params);
+            assert_eq!(result, ParserOutcome::Finished, "{params:?}");
+            assert_eq!(output, memory_checksum(65535), "{params:?}");
+        }
+    }
+
+    #[test]
+    fn dsr_private_63_pid_is_capped_at_65535() {
+        for pid in ["65535", "65536", "70000", "4294967295", &"9".repeat(64)] {
+            let params = format!("?63;{pid}");
+            let (result, output) = parse(params.as_bytes());
+            assert_eq!(result, ParserOutcome::Finished, "{params}");
+            assert_eq!(output, memory_checksum(65535), "{params}");
+        }
+        let (_, output) = parse(b"?63;65534");
+        assert_eq!(output, memory_checksum(65534));
+    }
+
+    #[test]
+    fn dsr_private_ignores_every_parameter_after_the_second() {
+        let (result, output) = parse(b"?63;5;7;9");
+        assert_eq!(result, ParserOutcome::Finished);
+        assert_eq!(output, memory_checksum(5));
+
+        // A huge parameter after the second is never a reason to refuse.
+        let params = format!("?5;1;{}", "9".repeat(64));
+        let (result, output) = parse(params.as_bytes());
+        assert_eq!(result, ParserOutcome::Finished);
         assert_eq!(
             output,
-            vec![TerminalOutput::DecStatusReport(
-                DecStatusQuery::MemoryChecksum { pid: 0 }
+            vec![TerminalOutput::DeviceStatusReport(
+                DeviceStatusForm::DecPrivate
             )]
+        );
+
+        // Nor is a huge second parameter on a query that does not use it.
+        let params = format!("?6;{}", "9".repeat(64));
+        let (result, output) = parse(params.as_bytes());
+        assert_eq!(result, ParserOutcome::Finished);
+        assert_eq!(
+            output,
+            vec![TerminalOutput::CursorReport(CursorReportForm::Decxcpr)]
         );
     }
 
     #[test]
-    fn dsr_private_63_oversized_pid_is_rejected() {
-        let params = format!("?63;{}", "9".repeat(64));
-        let (result, output) = parse(params.as_bytes());
-        assert!(matches!(result, ParserOutcome::InvalidParserFailure(_)));
-        assert_eq!(output, vec![TerminalOutput::Invalid]);
+    fn dsr_private_without_a_ps_is_not_answered() {
+        // xterm's Ps is DEFAULT, which falls into its `default:` arm.
+        for params in [&b"?"[..], b"?;", b"?;5", b"?;63;1"] {
+            let (result, output) = parse(params);
+            assert_eq!(result, ParserOutcome::Finished, "{params:?}");
+            assert_eq!(output, vec![TerminalOutput::Invalid], "{params:?}");
+        }
+    }
+
+    #[test]
+    fn dsr_private_ps_is_capped_at_65535_and_then_unknown() {
+        for ps in ["65535", "65536", "99999", &"9".repeat(64)] {
+            let params = format!("?{ps}");
+            let (result, output) = parse(params.as_bytes());
+            assert_eq!(result, ParserOutcome::Finished, "{params}");
+            assert_eq!(output, vec![TerminalOutput::Invalid], "{params}");
+        }
     }
 
     #[test]

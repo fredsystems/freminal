@@ -466,7 +466,7 @@ fn text_in_vt52_has_the_default_rendition_and_the_saved_one_returns_after() {
 }
 
 #[test]
-fn a_rendition_set_in_vt52_does_not_survive_leaving_it() {
+fn the_rendition_saved_on_entering_vt52_comes_back_on_leaving_it() {
     let (mut state, _rx) = make_state();
     state.handle_incoming_data(b"\x1b[1;31m");
     state.handle_incoming_data(ENTER_VT52);

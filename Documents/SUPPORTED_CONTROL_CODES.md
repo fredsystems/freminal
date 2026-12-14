@@ -3,7 +3,11 @@
 Last updated: 2026-12-13 — Task 175: BS, CUB, `?45` and `?1045` rows updated (shared routine, both modes need DECAWM, CUB wraps); `?6`
 row updated (with DECLRMM on, columns are relative to the DECSLRM left margin); DSR row notes the DECXCPR reply form `CSI ? row ; col ; 1 R`.
 
-Also 2026-12-13 — Task 175.C5: DSR row notes the private forms (`CSI ? 5 n` replies `CSI ? 0 n`; the DECDSR queries xterm answers are answered).
+Also 2026-12-13 — Task 175.C7: `ESC 8` / DECRC under DECOM caps the restored row and column at the scroll region and right margin (upper bounds only).
+
+Also 2026-12-13 — Task 175.C6: `?2` row updated (VT52 entry also saves and clears IRM, LNM and the SGR rendition).
+
+Also 2026-12-13 — Task 175.C5: DSR row notes the private forms (`CSI ? 5 n` replies `CSI ? 0 n`; the DECDSR queries xterm answers are answered; only the first two parameters are read, capped at 65535, and `CSI ? n` with no Ps gets no reply).
 
 Also 2026-12-13 — Task 175.C2: `?2` row updated (entering VT52 saves and clears DECAWM, `?45`, `?1045`, DECLRMM and DECOM; `ESC <` restores them).
 
@@ -155,7 +159,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | Mode  | Name                                     | Status      | Notes                                                                                                                                                                                     |
 | ----- | ---------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | ?1    | DECCKM — Cursor Keys Mode                | done        | `TerminalModes.cursor_key`; GUI translates arrow keys when set                                                                                                                            |
-| ?2    | DECANM — VT52 Mode                       | done        | Full VT52 parser, 15 commands; `ESC <` returns to ANSI (Task 20.8); VT52 saves, clears and restores ?7, ?45, ?1045, ?69, ?6                                                               |
+| ?2    | DECANM — VT52 Mode                       | done        | Full VT52 parser, 15 commands; `ESC <` returns to ANSI (Task 20.8); VT52 saves, clears and restores ?7, ?45, ?1045, ?69, ?6, IRM, LNM and SGR                                             |
 | ?3    | DECCOLM — 80/132 Column Mode             | done        | Column switching active when AllowColumnModeSwitch (?40) is enabled                                                                                                                       |
 | ?4    | DECSCLM — Scrolling Mode                 | partial     | Recognised but never settable (no smooth scrolling); DECRQM answers permanently reset                                                                                                     |
 | ?5    | DECSCNM — Reverse Video                  | done        | Per-pane, per-cell foreground/background swap at render time; a toggle repaints immediately                                                                                               |
