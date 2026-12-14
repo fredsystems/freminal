@@ -1548,6 +1548,26 @@ machete, fuzz-replay clean.
   cut-only drop; the evicted case; offset 0 stays 0.
 - **Gate:** as 177.1.
 
+**Done (2026-12-13).** `handle_resize_event` notes the view's top row by number
+(`TerminalHandler::scrolled_view_top_row`) and the reflow generation before the resize, only
+when the offset is above 0 on the primary screen, and afterwards sets
+`requested_scroll_offset` from `scroll_offset_for_top_row`, which follows the row through the
+log entries this resize recorded (`follow_cell`, column 0) and recomputes the offset from the
+new `row_base` and height. A row that is gone (evicted, dropped, or behind a log gap) goes to
+the oldest retained row. The stale "the GUI owns the offset" comments in `scroll_ops.rs` are
+corrected. The GUI only sends `ScrollOffset` from user actions and adopts the snapshot's offset
+each frame, so nothing undoes the translation. DECCOLM needs nothing: output resets the offset
+to 0. 8 tests in `tests/resize_scrolled_view.rs`; 4 failed before (narrow/widen, a wrapped top
+line, a height-only change, the evicted case); the cut-only drop and offset-0 cases passed
+before and stay as guards. Suite 14079/14079; clippy, fmt, machete, check-windows, fuzz-replay
+clean.
+
+- **Gate (passed, maranello 9950X, two interleaved passes, base `68471c1e`):** no row over 5%.
+  `buffer_resize`: `reflow_width/40` +0.4%/+1.6%, `shrink_height/20` +1.7%/−1.6%,
+  `reflow_width_cjk` −3.9%/−2.8%, `reflow_width_combining` −1.8%/+2.9%,
+  `reflow_width_emoji_zwj_flags` +0.8%/+4.9%, `reflow_width_mixed` −1.0%/−0.5%,
+  `grow_height/200` −0.4%/+4.6%. `reflow_full_depth`: every row −2.4%..+1.0%.
+
 #### 177.4 — An autowrap at a region bottom marks the line wrapped (175.C1)
 
 Scheduled into this task by the orchestrator (2026-12-13).

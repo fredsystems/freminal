@@ -722,12 +722,32 @@ impl TerminalEmulator {
         font_pixel_width: usize,
         font_pixel_height: usize,
     ) {
+        // A scrolled-back view is an offset from the live bottom, which a
+        // resize changes the meaning of: note the row at its top now, by
+        // number, and find it again once the resize has been applied. A view
+        // at the live bottom (and the alternate screen) has nothing to keep.
+        let view_top = if self.requested_scroll_offset > 0 {
+            self.internal
+                .handler
+                .scrolled_view_top_row(self.requested_scroll_offset)
+                .map(|row| (row, self.internal.handler.reflow_log().latest()))
+        } else {
+            None
+        };
+
         self.internal.set_win_size(
             width_chars,
             height_chars,
             u32::value_from(font_pixel_width).unwrap_or(0),
             u32::value_from(font_pixel_height).unwrap_or(0),
         );
+
+        if let Some((top_row, resized_from)) = view_top {
+            self.requested_scroll_offset = self
+                .internal
+                .handler
+                .scroll_offset_for_top_row(top_row, resized_from);
+        }
 
         // The PTY's TIOCGWINSZ expects the *total* window pixel dimensions
         // (ws_xpixel, ws_ypixel), not per-cell sizes.  Applications like nvim

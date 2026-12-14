@@ -17,14 +17,16 @@ use freminal_common::{
         modes::{
             decawm::Decawm, declrmm::Declrmm, in_band_resize_mode::InBandResizeMode, lnm::Lnm,
         },
+        row_number::RowNumber,
     },
     pty_write::{FreminalTerminalSize, PtyWrite},
     send_or_log,
 };
 
-use freminal_buffer::buffer::Buffer;
+use freminal_buffer::buffer::{Buffer, MappedCell};
 
 use super::TerminalHandler;
+use crate::reflow_log::{ReflowGeneration, ReflowSince};
 
 /// Which DEC private mode drives an alternate-screen transition.
 ///
@@ -246,6 +248,61 @@ impl TerminalHandler {
         Buffer::scroll_to_bottom()
     }
 
+    /// The logical number of the row at the top of the view that is
+    /// `scroll_offset` rows above the live bottom, for a view that has to be
+    /// found again after a resize.
+    ///
+    /// The offset is clamped to what the scrollback allows. `None` on the
+    /// alternate screen, which has no scrollback to be scrolled into.
+    #[must_use]
+    pub fn scrolled_view_top_row(&self, scroll_offset: usize) -> Option<RowNumber> {
+        if self.buffer.is_alternate_screen() {
+            return None;
+        }
+        let total = self.buffer.rows().len();
+        let shown = self.buffer.terminal_height().min(total);
+        let offset = scroll_offset.min(self.buffer.max_scroll_offset());
+        let top_index = total.saturating_sub(shown + offset);
+        Some(self.buffer.row_base().saturating_add(top_index))
+    }
+
+    /// The scroll offset that puts the text that was at row `top` before the
+    /// resizes since `resized_from` back at the top of the view.
+    ///
+    /// `top` is followed through every reflow and drop of blank rows the log
+    /// recorded after `resized_from`, so it names the same text in the new
+    /// row numbering. A row that was evicted, dropped from the bottom as
+    /// blank, or can no longer be followed has no text left to show, and the
+    /// view goes to the oldest row retained (the largest offset). A top row too
+    /// near the bottom for a full window above it clamps to the live bottom.
+    #[must_use]
+    pub fn scroll_offset_for_top_row(
+        &self,
+        top: RowNumber,
+        resized_from: ReflowGeneration,
+    ) -> usize {
+        let oldest_retained = self.buffer.max_scroll_offset();
+        let followed = match self.reflow_log.since(resized_from) {
+            ReflowSince::Current => Some(top),
+            ReflowSince::Stages(stages) => {
+                stages
+                    .into_iter()
+                    .try_fold(top, |row, remap| match remap.follow_cell(row, 0) {
+                        MappedCell::At(next, _) => Some(next),
+                        MappedCell::Gone => None,
+                    })
+            }
+            ReflowSince::Gap => None,
+        };
+        let Some(top_index) = followed.and_then(|row| row.rows_after(self.buffer.row_base()))
+        else {
+            return oldest_retained;
+        };
+        let total = self.buffer.rows().len();
+        let shown = self.buffer.terminal_height().min(total);
+        total.saturating_sub(shown + top_index).min(oldest_retained)
+    }
+
     /// Resize the terminal grid to `width` × `height` characters.
     ///
     /// Also updates the stored pixel-per-cell dimensions used for building
@@ -254,11 +311,14 @@ impl TerminalHandler {
     /// known once a single call carries both a non-zero width and a non-zero
     /// height; a call with a zero dimension leaves that knowledge unchanged.
     ///
-    /// `scroll_offset` is **always `0`** here — it is owned by `ViewState` on
-    /// the GUI side.  The PTY thread never holds a scroll offset.  `set_size`
-    /// returns the post-reflow offset (which may differ when scrollback rows
-    /// are removed), but we discard it because the GUI's `ViewState` will
-    /// clamp its own offset the next time it sends a snapshot request.
+    /// The buffer is always resized with a scroll offset of `0`: the offset of
+    /// a scrolled-back view is held by the emulator (the GUI's copy mirrors
+    /// the one published in the snapshot), not by the buffer, and an offset
+    /// measured in rows from the bottom does not survive a resize. The
+    /// emulator's resize path instead notes the row at the top of the view
+    /// before the resize ([`Self::scrolled_view_top_row`]) and recomputes the
+    /// offset from the row's new number after it
+    /// ([`Self::scroll_offset_for_top_row`]).
     ///
     /// The underlying `Buffer::set_size` call triggers `reflow_to_width` when
     /// the column count changes, and drops as many blank rows below the cursor
@@ -285,8 +345,8 @@ impl TerminalHandler {
         if cell_pixel_width > 0 && cell_pixel_height > 0 {
             self.cell_size_knowledge = CellSizeKnowledge::Reported;
         }
-        // scroll_offset is owned by ViewState on the GUI side; the PTY thread
-        // always passes 0 when resizing.
+        // The buffer does not track the view; the caller translates it from
+        // the row numbers (see above), so the offset it returns is not used.
         let _new_offset = self.buffer.set_size(width, height, 0);
         // A width change reflows the buffer, and any resize may drop blank
         // rows from its end; each leaves its row translation behind, which
