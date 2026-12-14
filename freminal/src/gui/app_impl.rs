@@ -3647,12 +3647,7 @@ impl freminal_windowing::App for FreminalGui {
                 // wants keyboard focus, so only the hover arm yields; a click
                 // still focuses. `drawn_tab_bar_drag` is `Dragging` on exactly
                 // the frames the bar owns the pointer.
-                let tab_bar_pointer = match drawn_tab_bar_drag {
-                    chrome_damage::TabBarDragState::Dragging => {
-                        crate::gui::panes::TabBarPointer::Owned
-                    }
-                    chrome_damage::TabBarDragState::Idle => crate::gui::panes::TabBarPointer::Free,
-                };
+                let tab_bar_pointer = crate::gui::panes::TabBarPointer::from(drawn_tab_bar_drag);
                 let should_focus = !is_active
                     && !border_drag_active
                     && crate::gui::panes::should_focus_inactive_pane(

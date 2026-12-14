@@ -1656,9 +1656,10 @@ const fn split_rect(rect: Rect, direction: SplitDirection, ratio: f32) -> (Rect,
 /// A named enum rather than `chrome_damage::TabBarDragState`: that type
 /// describes what the tab bar drew for damage purposes, and `chrome_damage`
 /// already depends on this module, so reusing it here would make the two
-/// depend on each other.
+/// depend on each other. `chrome_damage` converts one into the other
+/// (`From<TabBarDragState>`), so this module names no chrome type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TabBarPointer {
+pub(in crate::gui) enum TabBarPointer {
     /// The tab bar owns the pointer.
     Owned,
     /// The tab bar does not own the pointer.
@@ -1685,7 +1686,7 @@ pub enum TabBarPointer {
 /// Following the mouse only changes the *focused* (keyboard target) pane; it
 /// never retargets in-flight mouse input.
 #[must_use]
-pub const fn should_focus_inactive_pane(
+pub(in crate::gui) const fn should_focus_inactive_pane(
     left_clicked: bool,
     focus_follows_mouse: bool,
     pointer_over_content: bool,
