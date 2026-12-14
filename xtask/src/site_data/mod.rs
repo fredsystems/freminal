@@ -21,6 +21,8 @@
 //! `insert_json` or `bundle.insert` call in [`build_bundle`], fed by its own
 //! module.
 
+mod changelog;
+mod cli;
 mod keybindings;
 pub mod output;
 mod themes;
@@ -267,25 +269,10 @@ fn build_bundle(root: &Path, options: &Options) -> Result<Bundle> {
             sections: Vec::new(),
         },
     )?;
-    insert_json(
-        &mut bundle,
-        "cli.json",
-        &output::Cli {
-            name: "freminal".to_owned(),
-            about: String::new(),
-            args: Vec::new(),
-        },
-    )?;
+    insert_json(&mut bundle, "cli.json", &cli::cli())?;
     insert_json(&mut bundle, "themes.json", &themes::themes())?;
     insert_json(&mut bundle, "keybindings.json", &keybindings::keybindings())?;
-    insert_json(
-        &mut bundle,
-        "changelog.json",
-        &output::Changelog {
-            released: Vec::new(),
-            unreleased: Vec::new(),
-        },
-    )?;
+    insert_json(&mut bundle, "changelog.json", &changelog::changelog(root)?)?;
 
     if let Some(directory) = &options.assets {
         // `resolve_options` guarantees a tag whenever there is an assets
@@ -618,10 +605,9 @@ mod tests {
             json(&bundle, "config.json"),
             serde_json::json!({ "sections": [] })
         );
-        assert_eq!(
-            json(&bundle, "cli.json"),
-            serde_json::json!({ "name": "freminal", "about": "", "args": [] })
-        );
+        let cli = json(&bundle, "cli.json");
+        assert_eq!(cli["name"], "freminal");
+        assert!(cli["args"].as_array().is_some_and(|args| !args.is_empty()));
         assert_eq!(
             json(&bundle, "themes.json").as_array().map(Vec::len),
             Some(27)
@@ -630,6 +616,7 @@ mod tests {
             json(&bundle, "keybindings.json").as_array().map(Vec::len),
             Some(freminal_common::keybindings::KeyAction::ALL.len())
         );
+        // The temporary root has no `changelog/` or `changelog.d/`.
         assert_eq!(
             json(&bundle, "changelog.json"),
             serde_json::json!({ "released": [], "unreleased": [] })

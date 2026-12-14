@@ -25,7 +25,7 @@
 mod release;
 mod render;
 mod require;
-mod schema;
+pub mod schema;
 
 use std::{
     fmt, fs, io,
@@ -251,9 +251,9 @@ fn committed_file_problem(committed: Option<&str>, expected: &str) -> Option<Pro
 }
 
 /// The changelog data parsed from the directories under `root`.
-struct Data {
-    versions: Vec<ReleasedVersion>,
-    fragments: Vec<Fragment>,
+pub struct Data {
+    pub versions: Vec<ReleasedVersion>,
+    pub fragments: Vec<Fragment>,
 }
 
 /// Read and parse both directories under `root`.
@@ -261,7 +261,7 @@ struct Data {
 /// This does not apply the validation rules: data that parses can be rendered,
 /// and `check` is what reports data that is wrong. An `Err` means a file could
 /// not be read or does not parse, with every such file named.
-fn load_data(root: &Path) -> Result<Data> {
+pub fn load_data(root: &Path) -> Result<Data> {
     let (version_files, mut problems) = read_directory(root, VERSIONS_DIR)?;
     let (fragment_files, unreadable) = read_directory(root, FRAGMENTS_DIR)?;
     problems.extend(unreadable);

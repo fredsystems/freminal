@@ -96,8 +96,9 @@ pub struct Cli {
 /// One command-line option.
 #[derive(Debug, Serialize)]
 pub struct CliArg {
-    /// The long name without the leading dashes, shown as `--name`.
-    pub long: String,
+    /// The long name without the leading dashes, shown as `--name`, or `null`
+    /// for an option that has none (the positional program, `-e`).
+    pub long: Option<String>,
     /// The one-letter short name, or `null` when the option has none.
     pub short: Option<String>,
     /// The placeholder for the option's argument, or `null` for a flag.

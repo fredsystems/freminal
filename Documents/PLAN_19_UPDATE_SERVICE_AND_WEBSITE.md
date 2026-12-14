@@ -288,6 +288,8 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   mapped into the output types.
 - **Tests:** `--layout` is present with its help text; the newest released version is first;
   a fragment appears under `unreleased`.
+- **Done:** `site_data/{cli,changelog}.rs`; `CliArg.long` is nullable (the positional
+  command and `-e`); `about` is the short description, not the type's developer docs.
 
 ### 19.6 — Escape-sequence data
 
