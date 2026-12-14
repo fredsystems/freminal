@@ -1576,6 +1576,11 @@ own PR, with tests, after which its entry's status in the data is updated.
 - **Fix:** route ANSI-mode `ESC Z` to the DA1 reply (`freminal-reply-path`); test; the data
   entry becomes `done`.
 
+**Resolved (2026-12-14)** on `fix/183-c1-decid-ansi`: `Z` is a standard-escape final, and the
+8-bit `0x9A` joins the other 8-bit C1 controls (S8C1T, ANSI mode, character boundary); both
+answer like DA1 (xterm: "Obsolete form of `CSI c`"). VT52 is unchanged. The `c1-decid` entry is
+`done`.
+
 #### 183.C2 — OSC 1 overwrites the window title
 
 - **Surfaced:** 183.5. **Impact:** OSC 0, 1 and 2 all emit `SetTitleBar`; the icon name is
