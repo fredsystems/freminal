@@ -1069,6 +1069,16 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
     unchanged.
   - **Scheduling:** reported 2026-12-13 for a ruling; proposed for this task as one cleanup
     commit once ruled.
+  - **Ruling and done (2026-12-13): match xterm.** `Vt52SavedModes` also saves and clears
+    insert mode (to replace), LNM and the SGR rendition (to the default; the OSC 8 hyperlink
+    is kept, as xterm keeps it outside its flags), restored by `ESC <`. DECSCNM and the input
+    side's LNM copy live in `TerminalModes`, so `state/internal.rs` gains a small
+    `Vt52SavedInputModes` save in its DECANM arm, dropped on RIS (one self-contained hunk;
+    Task 170 also edits that file). Clearing the input-side LNM copy is a step beyond the
+    literal ruling: it makes Enter send CR, not CR LF, in VT52 mode, as in xterm. 9 end-to-end
+    tests in `tests/vt52_mode_save.rs` and handler/state unit tests; 5 failed before.
+    `vttest_vt52` and the goldens unchanged; `cargo xtask test`, clippy, fmt, machete,
+    fuzz-replay and `lint-markdown` clean. Not on a benchmarked path.
 - **175.C7 — DECRC under origin mode does not clamp into the margins.**
   - **Surface:** found by the 175.4 review (R3). xterm's `CursorRestoreFlags` (`cursor.c`)
     restores through `CursorSet` with the restored `ORIGIN` flag, which clamps the cursor into

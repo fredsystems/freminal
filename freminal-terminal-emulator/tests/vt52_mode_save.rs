@@ -10,11 +10,15 @@
 //! xterm does this in `srm_DECANM` (`charproc.c`): resetting DECANM from ANSI
 //! mode copies `xw->flags` aside and clears it, and `CASE_VT52_FINISH` puts it
 //! back. Of the flags, freminal models autowrap, reverse wrap (`?45`),
-//! extended reverse wrap (`?1045`), left/right margin mode (`?69`) and origin
-//! mode (`?6`). Neither the clear nor the restore moves the cursor, and the
-//! stored left/right margin values survive the round trip.
+//! extended reverse wrap (`?1045`), left/right margin mode (`?69`), origin
+//! mode (`?6`), insert mode (IRM), line feed mode (LNM), reverse video
+//! (DECSCNM) and the current SGR rendition. Neither the clear nor the restore
+//! moves the cursor, and the stored left/right margin values survive the
+//! round trip.
 
 use crossbeam_channel::Receiver;
+use freminal_common::buffer_states::{fonts::FontWeight, modes::decscnm::ScreenInversion};
+use freminal_common::colors::TerminalColor;
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::state::internal::TerminalState;
 
@@ -56,25 +60,49 @@ fn row_text(state: &TerminalState, row: usize) -> String {
         .collect()
 }
 
-/// Ask DECRQM about private mode `mode` and return the `Ps` of the reply:
-/// 1 set, 2 reset.
+/// Send the DECRQM `request` and return the `Ps` of the reply, which starts
+/// with `prefix`: 1 set, 2 reset.
 // Test helper; not a #[test] fn, so clippy.toml's allow-*-in-tests does not cover it.
 #[allow(clippy::expect_used)]
-fn mode_status(state: &mut TerminalState, rx: &Receiver<PtyWrite>, mode: u16) -> u8 {
+fn query_status(
+    state: &mut TerminalState,
+    rx: &Receiver<PtyWrite>,
+    request: &str,
+    prefix: &str,
+) -> u8 {
     while rx.try_recv().is_ok() {}
-    state.handle_incoming_data(format!("\x1b[?{mode}$p").as_bytes());
+    state.handle_incoming_data(request.as_bytes());
     let mut reply = Vec::new();
     while let Ok(PtyWrite::Write(bytes)) = rx.try_recv() {
         reply.extend_from_slice(&bytes);
     }
     let reply = String::from_utf8(reply).expect("DECRPM replies are ASCII");
-    let prefix = format!("\x1b[?{mode};");
     let rest = reply
-        .strip_prefix(&prefix)
-        .unwrap_or_else(|| panic!("unexpected reply {reply:?} for mode {mode}"));
+        .strip_prefix(prefix)
+        .unwrap_or_else(|| panic!("unexpected reply {reply:?} to {request:?}"));
     rest.strip_suffix("$y")
         .and_then(|ps| ps.parse().ok())
-        .unwrap_or_else(|| panic!("unexpected reply {reply:?} for mode {mode}"))
+        .unwrap_or_else(|| panic!("unexpected reply {reply:?} to {request:?}"))
+}
+
+/// Ask DECRQM about private mode `mode`.
+fn mode_status(state: &mut TerminalState, rx: &Receiver<PtyWrite>, mode: u16) -> u8 {
+    query_status(
+        state,
+        rx,
+        &format!("\x1b[?{mode}$p"),
+        &format!("\x1b[?{mode};"),
+    )
+}
+
+/// Ask DECRQM about ANSI mode `mode`.
+fn ansi_mode_status(state: &mut TerminalState, rx: &Receiver<PtyWrite>, mode: u16) -> u8 {
+    query_status(
+        state,
+        rx,
+        &format!("\x1b[{mode}$p"),
+        &format!("\x1b[{mode};"),
+    )
 }
 
 const SET: u8 = 1;
@@ -287,4 +315,179 @@ fn modes_set_off_before_entry_stay_off_after_leaving() {
         "left/right margins"
     );
     assert_eq!(mode_status(&mut state, &rx, 6), RESET, "origin mode");
+}
+
+// ── Insert mode, line feed mode, reverse video, SGR rendition ────────────
+
+/// ANSI mode 4: insert/replace mode (IRM).
+const IRM: u16 = 4;
+/// ANSI mode 20: line feed/new line mode (LNM).
+const LNM: u16 = 20;
+/// DEC private mode 5: reverse video (DECSCNM).
+const DECSCNM: u16 = 5;
+
+/// The format of the cell at screen column `col` of row 0.
+// Test helper; not a #[test] fn, so clippy.toml's allow-*-in-tests does not cover it.
+#[allow(clippy::expect_used)]
+fn tag_at(
+    state: &TerminalState,
+    col: usize,
+) -> freminal_common::buffer_states::format_tag::FormatTag {
+    state
+        .handler
+        .buffer()
+        .rows()
+        .first()
+        .and_then(|row| row.cells().get(col))
+        .expect("the cell exists")
+        .tag()
+        .clone()
+}
+
+#[test]
+fn text_in_vt52_overwrites_with_insert_mode_set_before_entry() {
+    let (mut state, _rx) = make_state();
+    state.handle_incoming_data(b"abcdef\x1b[4h\x1b[1;3H");
+    state.handle_incoming_data(ENTER_VT52);
+    assert_eq!(cursor(&state), (2, 0), "entering VT52 does not move");
+
+    state.handle_incoming_data(b"XY");
+
+    assert_eq!(row_text(&state, 0), "abXYef    ");
+}
+
+#[test]
+fn insert_mode_is_back_after_leaving_vt52() {
+    let (mut state, rx) = make_state();
+    state.handle_incoming_data(b"abcdef\x1b[4h\x1b[1;3H");
+    state.handle_incoming_data(ENTER_VT52);
+    state.handle_incoming_data(LEAVE_VT52);
+    assert_eq!(cursor(&state), (2, 0), "leaving VT52 does not move");
+    assert_eq!(ansi_mode_status(&mut state, &rx, IRM), SET);
+
+    state.handle_incoming_data(b"XY");
+
+    assert_eq!(row_text(&state, 0), "abXYcdef  ");
+}
+
+#[test]
+fn replace_mode_stays_replace_after_a_vt52_round_trip() {
+    let (mut state, rx) = make_state();
+    state.handle_incoming_data(ENTER_VT52);
+    state.handle_incoming_data(LEAVE_VT52);
+
+    assert_eq!(ansi_mode_status(&mut state, &rx, IRM), RESET);
+    assert_eq!(ansi_mode_status(&mut state, &rx, LNM), RESET);
+    assert_eq!(mode_status(&mut state, &rx, DECSCNM), RESET);
+}
+
+#[test]
+fn line_feed_in_vt52_keeps_the_column_with_line_feed_mode_set_before_entry() {
+    let (mut state, _rx) = make_state();
+    state.handle_incoming_data(b"\x1b[20hab");
+    assert_eq!(cursor(&state), (2, 0));
+    state.handle_incoming_data(ENTER_VT52);
+
+    state.handle_incoming_data(b"\n");
+
+    assert_eq!(cursor(&state), (2, 1), "LF does not return to column 0");
+}
+
+#[test]
+fn line_feed_mode_is_back_after_leaving_vt52() {
+    let (mut state, rx) = make_state();
+    state.handle_incoming_data(b"\x1b[20hab");
+    state.handle_incoming_data(ENTER_VT52);
+    state.handle_incoming_data(LEAVE_VT52);
+    assert_eq!(cursor(&state), (2, 0), "leaving VT52 does not move");
+    assert_eq!(ansi_mode_status(&mut state, &rx, LNM), SET);
+
+    state.handle_incoming_data(b"\n");
+
+    assert_eq!(cursor(&state), (0, 1), "LF returns to column 0 again");
+}
+
+#[test]
+fn input_encoding_sees_no_line_feed_mode_in_vt52_and_gets_it_back() {
+    use freminal_common::buffer_states::modes::lnm::Lnm;
+    let (mut state, _rx) = make_state();
+    state.handle_incoming_data(b"\x1b[20h");
+    assert_eq!(state.modes.line_feed_mode, Lnm::NewLine);
+
+    state.handle_incoming_data(ENTER_VT52);
+    assert_eq!(state.modes.line_feed_mode, Lnm::LineFeed);
+
+    state.handle_incoming_data(LEAVE_VT52);
+    assert_eq!(state.modes.line_feed_mode, Lnm::NewLine);
+}
+
+#[test]
+fn reverse_video_is_normal_in_vt52_and_back_after_leaving() {
+    let (mut state, rx) = make_state();
+    state.handle_incoming_data(b"\x1b[?5h");
+    assert_eq!(
+        state.modes.invert_screen.screen_inversion(),
+        ScreenInversion::Reversed
+    );
+
+    state.handle_incoming_data(ENTER_VT52);
+    assert_eq!(
+        state.modes.invert_screen.screen_inversion(),
+        ScreenInversion::Normal,
+        "VT52 mode shows normal video"
+    );
+
+    state.handle_incoming_data(LEAVE_VT52);
+    assert_eq!(
+        state.modes.invert_screen.screen_inversion(),
+        ScreenInversion::Reversed
+    );
+    assert_eq!(mode_status(&mut state, &rx, DECSCNM), SET);
+}
+
+#[test]
+fn text_in_vt52_has_the_default_rendition_and_the_saved_one_returns_after() {
+    let (mut state, _rx) = make_state();
+    state.handle_incoming_data(b"\x1b[1;31m");
+    state.handle_incoming_data(ENTER_VT52);
+    assert_eq!(cursor(&state), (0, 0), "entering VT52 does not move");
+
+    state.handle_incoming_data(b"a");
+    state.handle_incoming_data(LEAVE_VT52);
+    assert_eq!(cursor(&state), (1, 0), "leaving VT52 does not move");
+    state.handle_incoming_data(b"b");
+
+    let in_vt52 = tag_at(&state, 0);
+    assert_eq!(in_vt52.font_weight, FontWeight::Normal);
+    assert_eq!(in_vt52.colors.color, TerminalColor::Default);
+    let after = tag_at(&state, 1);
+    assert_eq!(after.font_weight, FontWeight::Bold);
+    assert_eq!(after.colors.color, TerminalColor::Red);
+}
+
+#[test]
+fn a_rendition_set_in_vt52_does_not_survive_leaving_it() {
+    let (mut state, _rx) = make_state();
+    state.handle_incoming_data(b"\x1b[1;31m");
+    state.handle_incoming_data(ENTER_VT52);
+
+    state.handle_incoming_data(LEAVE_VT52);
+    state.handle_incoming_data(b"a");
+
+    let tag = tag_at(&state, 0);
+    assert_eq!(tag.font_weight, FontWeight::Bold, "the saved rendition");
+    assert_eq!(tag.colors.color, TerminalColor::Red);
+}
+
+#[test]
+fn entering_and_leaving_vt52_with_every_extra_mode_set_does_not_move_the_cursor() {
+    let (mut state, _rx) = make_state();
+    state.handle_incoming_data(b"\x1b[4h\x1b[20h\x1b[?5h\x1b[1;32m\x1b[3;5H");
+    assert_eq!(cursor(&state), (4, 2));
+
+    state.handle_incoming_data(ENTER_VT52);
+    assert_eq!(cursor(&state), (4, 2));
+
+    state.handle_incoming_data(LEAVE_VT52);
+    assert_eq!(cursor(&state), (4, 2));
 }

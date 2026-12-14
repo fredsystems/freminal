@@ -4725,6 +4725,9 @@ mod tests {
             TerminalOutput::Mode(Mode::ReverseWrapAround(ReverseWrapAround::WrapAround)),
             TerminalOutput::Mode(Mode::XtRevWrap2(XtRevWrap2::Enabled)),
             TerminalOutput::Mode(Mode::Declrmm(Declrmm::Enabled)),
+            TerminalOutput::Mode(Mode::Irm(Irm::Insert)),
+            TerminalOutput::Mode(Mode::LineFeedMode(Lnm::NewLine)),
+            TerminalOutput::Sgr(SelectGraphicRendition::Bold),
         ]);
         handler.handle_set_left_right_margins(3, 6);
         handler.handle_set_scroll_region(2, 3);
@@ -4747,6 +4750,9 @@ mod tests {
         assert_eq!(handler.buffer().is_declrmm_enabled(), Declrmm::Disabled);
         assert_eq!(handler.buffer().left_right_margins(), (0, 9));
         assert_eq!(handler.buffer().is_decom_enabled(), Decom::NormalCursor);
+        assert_eq!(handler.insert_mode, Irm::Replace);
+        assert_eq!(handler.buffer().is_lnm_enabled(), Lnm::LineFeed);
+        assert_eq!(handler.current_format, FormatTag::default());
         assert_eq!(handler.buffer().cursor_screen_pos(), cursor);
     }
 
@@ -4766,14 +4772,38 @@ mod tests {
         assert_eq!(handler.buffer().left_right_margins(), (2, 5));
         assert_eq!(handler.buffer().scroll_region(), (1, 2));
         assert_eq!(handler.buffer().is_decom_enabled(), Decom::OriginMode);
+        assert_eq!(handler.insert_mode, Irm::Insert);
+        assert_eq!(handler.buffer().is_lnm_enabled(), Lnm::NewLine);
+        assert_eq!(handler.current_format.font_weight, FontWeight::Bold);
         assert_eq!(handler.buffer().cursor_screen_pos(), cursor);
+    }
+
+    #[test]
+    fn the_hyperlink_is_left_alone_across_a_vt52_round_trip() {
+        let mut handler = handler_with_every_vt52_cleared_mode_set();
+        handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Url(
+            UrlResponse::Url(Url {
+                id: None,
+                url: "https://example.com".to_string(),
+            }),
+        ))]);
+        let url = handler.current_format.url.clone();
+        assert!(url.is_some());
+
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Vt52))]);
+        assert_eq!(handler.current_format.url, url);
+        assert_eq!(handler.current_format.font_weight, FontWeight::Normal);
+
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Ansi))]);
+        assert_eq!(handler.current_format.url, url);
+        assert_eq!(handler.current_format.font_weight, FontWeight::Bold);
     }
 
     #[test]
     fn entering_vt52_twice_keeps_the_first_saved_modes() {
         let mut handler = handler_with_every_vt52_cleared_mode_set();
         handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Vt52))]);
-        let first = handler.vt52_saved_modes;
+        let first = handler.vt52_saved_modes.clone();
 
         // A second entry must not replace the saved ANSI modes with the
         // cleared ones.
@@ -4811,6 +4841,9 @@ mod tests {
         assert_eq!(handler.buffer().is_declrmm_enabled(), Declrmm::Disabled);
         assert_eq!(handler.buffer().left_right_margins(), (0, 9));
         assert_eq!(handler.buffer().is_decom_enabled(), Decom::NormalCursor);
+        assert_eq!(handler.insert_mode, Irm::Replace);
+        assert_eq!(handler.buffer().is_lnm_enabled(), Lnm::LineFeed);
+        assert_eq!(handler.current_format, FormatTag::default());
     }
 
     #[test]

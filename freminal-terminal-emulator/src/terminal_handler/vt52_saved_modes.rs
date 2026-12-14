@@ -8,13 +8,16 @@
 //! A VT52 has no autowrap, no reverse wrap, no margins and no origin mode.
 //! xterm's `srm_DECANM` (`charproc.c`) copies its mode flags aside when DECANM
 //! is reset from ANSI mode and clears them; `CASE_VT52_FINISH` (`ESC <`) puts
-//! them back. [`Vt52SavedModes`] is that copy, for the five of those flags
-//! freminal models: autowrap (`?7`), reverse wrap (`?45`), extended reverse
-//! wrap (`?1045`), left/right margin mode (`?69`) and origin mode (`?6`).
+//! them back. [`Vt52SavedModes`] is that copy, for the flags freminal models
+//! in the handler: autowrap (`?7`), reverse wrap (`?45`), extended reverse
+//! wrap (`?1045`), left/right margin mode (`?69`), origin mode (`?6`), insert
+//! mode (IRM), line feed mode (LNM) and the current SGR rendition. The other
+//! flag xterm clears, DECSCNM, lives in `TerminalState`, which saves it (and
+//! the input-encoding copy of LNM) alongside this.
 //!
-//! xterm's `srm_DECANM` clears *all* of `xw->flags` on entry, which also
-//! includes IRM, LNM, DECSCNM and the current SGR attributes. freminal saves
-//! and clears only the five modes above and leaves everything else alone.
+//! The rendition in force is the default while in VT52 mode and the saved one
+//! comes back on exit. The OSC 8 hyperlink is not part of it (xterm keeps it
+//! outside the flags), so it is left as it is in both directions.
 //!
 //! Neither direction moves the cursor. The left/right margin values survive
 //! the round trip when DECLRMM was on at entry: xterm ignores them while the
@@ -22,15 +25,18 @@
 //! entry the margins were already full width, so those are what come back. The
 //! charset save lives alongside, in `TerminalHandler::vt52_saved_charset`.
 
-use freminal_common::buffer_states::modes::{
-    decawm::Decawm, declrmm::Declrmm, decom::Decom, reverse_wrap_around::ReverseWrapAround,
-    xt_rev_wrap2::XtRevWrap2,
+use freminal_common::buffer_states::{
+    format_tag::FormatTag,
+    modes::{
+        decawm::Decawm, declrmm::Declrmm, decom::Decom, irm::Irm, lnm::Lnm,
+        reverse_wrap_around::ReverseWrapAround, xt_rev_wrap2::XtRevWrap2,
+    },
 };
 
 use super::TerminalHandler;
 
 /// The ANSI-mode values of the modes VT52 mode clears.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Vt52SavedModes {
     autowrap: Decawm,
     reverse_wrap: ReverseWrapAround,
@@ -43,6 +49,10 @@ pub(super) struct Vt52SavedModes {
     /// this is the last column, because turning DECLRMM off resets the margins.
     right_margin: usize,
     origin: Decom,
+    insert_mode: Irm,
+    line_feed_mode: Lnm,
+    /// The SGR rendition in force at entry.
+    format: FormatTag,
 }
 
 impl TerminalHandler {
@@ -61,6 +71,9 @@ impl TerminalHandler {
             left_margin,
             right_margin,
             origin: self.buffer.is_decom_enabled(),
+            insert_mode: self.insert_mode,
+            line_feed_mode: self.buffer.is_lnm_enabled(),
+            format: self.current_format.clone(),
         });
 
         self.buffer.set_wrap(Decawm::NoAutoWrap);
@@ -70,6 +83,11 @@ impl TerminalHandler {
         // the margin columns sees stale values while VT52 mode is on.
         self.buffer.set_declrmm(Declrmm::Disabled);
         self.buffer.set_decom_without_homing(Decom::NormalCursor);
+        self.insert_mode = Irm::Replace;
+        self.buffer.set_lnm(Lnm::LineFeed);
+        let mut cleared = FormatTag::default();
+        cleared.url.clone_from(&self.current_format.url);
+        self.set_format(cleared);
     }
 
     /// Put back the modes [`Self::save_and_clear_modes_for_vt52`] saved, if
@@ -86,5 +104,10 @@ impl TerminalHandler {
         self.buffer
             .restore_left_right_margins(saved.left_margin, saved.right_margin);
         self.buffer.set_decom_without_homing(saved.origin);
+        self.insert_mode = saved.insert_mode;
+        self.buffer.set_lnm(saved.line_feed_mode);
+        let mut format = saved.format;
+        format.url.clone_from(&self.current_format.url);
+        self.set_format(format);
     }
 }
