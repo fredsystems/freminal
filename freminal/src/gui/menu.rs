@@ -805,7 +805,8 @@ impl super::FreminalGui {
     /// When `win.renaming_tab` matches a tab, that tab's label is replaced
     /// with a `TextEdit` bound to `win.rename_buffer`.  Enter commits,
     /// Escape cancels, and loss of focus also cancels (matches most
-    /// file-manager rename UX).
+    /// file-manager rename UX). A rename of a tab the strip does not draw
+    /// (it moved into the overflow menu, or was closed) is cancelled.
     ///
     /// Dragging a tab works like a browser's. The picked-up tab floats and
     /// follows the pointer horizontally, held inside the strip, and its slot
@@ -834,6 +835,7 @@ impl super::FreminalGui {
         );
         let visible = plan.layout.visible();
         Self::cancel_stale_drag(ui, win, &visible, plan.tab_width);
+        Self::cancel_rename_of_undrawn_tab(win, &visible);
 
         // Whether the frame starts mid-drag, after the drag was cancelled if
         // it could not go on. The run the drag began with is frozen, so a
@@ -1244,6 +1246,29 @@ impl super::FreminalGui {
             if down {
                 win.cancelled_press = CancelledPress::Held;
             }
+        }
+    }
+
+    /// Cancel the rename of a tab this frame does not draw: one in the overflow
+    /// menu rather than in the strip, or one that no longer exists. Its inline
+    /// editor is not drawn, so the rename could not be finished or cancelled,
+    /// while a rename in progress keeps keyboard input away from the terminal.
+    ///
+    /// A drag that is still live has been cancelled by now unless its run is
+    /// `visible`, so `visible` is the run the frame draws either way.
+    fn cancel_rename_of_undrawn_tab(win: &mut PerWindowState, visible: &std::ops::Range<usize>) {
+        let Some(renaming) = win.renaming_tab else {
+            return;
+        };
+        let drawn = win
+            .tabs
+            .iter()
+            .skip(visible.start)
+            .take(visible.len())
+            .any(|tab| tab.id == renaming);
+        if !drawn {
+            win.renaming_tab = None;
+            win.rename_buffer.clear();
         }
     }
 
@@ -2988,6 +3013,74 @@ mod tests {
             );
         }
         assert_eq!(win.dragging_tab, None);
+    }
+
+    /// Start renaming tab `index` of `win`, as the rename action does.
+    fn begin_rename(win: &mut PerWindowState, index: usize, text: &str) {
+        win.renaming_tab = Some(win.tabs.iter().nth(index).expect("the tab").id);
+        win.rename_buffer = text.to_owned();
+    }
+
+    #[test]
+    fn a_rename_is_cancelled_when_its_tab_leaves_the_drawn_run() {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs.switch_to(0).expect("switch");
+        let (ctx, wide) = first_frame(&gui, &mut win, 3000.0);
+        assert!(
+            drawn_indices(&wide, &win).contains(&9),
+            "setup: tab 9 is drawn"
+        );
+
+        // A background tab is being renamed, then the window narrows until
+        // the tab only has its entry in the overflow menu.
+        begin_rename(&mut win, 9, "new name");
+        let narrow = bar_frame(&ctx, &gui, &mut win, NARROW, Vec::new());
+        assert!(
+            !drawn_indices(&narrow, &win).contains(&9),
+            "setup: tab 9 left the strip"
+        );
+        assert_eq!(win.renaming_tab, None, "no editor is left for a hidden tab");
+        assert!(win.rename_buffer.is_empty(), "the buffer is cleared");
+        assert!(matches!(narrow.action, TabBarAction::None));
+        assert_eq!(narrow.popup, TabBarPopup::Closed);
+        assert_eq!(narrow.drag, TabBarDragState::Idle);
+
+        // It stays cancelled when the tab comes back into view.
+        let back = bar_frame(&ctx, &gui, &mut win, 3000.0, Vec::new());
+        assert!(drawn_indices(&back, &win).contains(&9), "tab 9 is back");
+        assert_eq!(win.renaming_tab, None);
+    }
+
+    #[test]
+    fn a_rename_is_cancelled_when_its_tab_no_longer_exists() {
+        let (gui, mut win) = numbered_window(3);
+        let ctx = egui::Context::default();
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        begin_rename(&mut win, 2, "gone");
+        win.tabs.close_tab(2).expect("close the tab");
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(win.renaming_tab, None);
+        assert_eq!(win.rename_buffer, "");
+    }
+
+    #[test]
+    fn a_rename_of_a_tab_that_stays_drawn_is_kept_across_frames_and_widths() {
+        let (gui, mut win) = numbered_window(10);
+        win.tabs.switch_to(5).expect("switch");
+        let (ctx, first) = first_frame(&gui, &mut win, NARROW);
+        assert_eq!(drawn_indices(&first, &win), vec![3, 4, 5], "setup: a run");
+        begin_rename(&mut win, 4, "kept");
+        let id = win.renaming_tab;
+
+        for width in [NARROW, NARROW, 640.0, NARROW + 30.0] {
+            let frame = bar_frame(&ctx, &gui, &mut win, width, Vec::new());
+            assert!(
+                drawn_indices(&frame, &win).contains(&4),
+                "setup: tab 4 is drawn at {width}"
+            );
+            assert_eq!(win.renaming_tab, id, "kept at {width}");
+            assert_eq!(win.rename_buffer, "kept", "buffer kept at {width}");
+        }
     }
 
     /// Titles `tab-00`, `tab-01`, ... for `count` tabs.

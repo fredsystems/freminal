@@ -403,7 +403,8 @@ pub(super) struct PerWindowState {
     /// a `TextEdit` widget in place of the label for this tab.
     ///
     /// Cleared when the user commits (Enter) or cancels (Escape) the
-    /// rename, or when the target tab is closed.
+    /// rename, when the target tab is closed, or when the tab bar does not
+    /// draw the target tab (it moved into the overflow menu).
     pub(super) renaming_tab: Option<TabId>,
 
     /// Scratch buffer for the in-progress rename.
