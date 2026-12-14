@@ -1,0 +1,24 @@
+family = "osc"
+name = "Freminal Shell-History Path"
+syntax = "OSC 1338 ; HISTFILE=path ST"
+status = "done"
+summary = "Tells freminal the live shell's history file, for the command-history search."
+concepts = ["osc-parsing"]
+description = '''
+Freminal-private (adjacent to iTerm2's OSC 1337, unassigned in any
+public registry), emitted once per session by the bundled shell-
+integration scripts after the user's rc files run. The path is treated
+as untrusted terminal output: only a known history-file basename is
+accepted per shell, only a regular file is read (no symlink, no FIFO),
+and at most the newest 8 MiB is read.
+'''
+internal_notes = '''
+`OscTarget::ShellInfo` / `AnsiOscType::ShellInfoHistFile` in
+freminal-common/src/buffer_states/osc.rs. Basename allow-list and
+symlink/FIFO refusal added by Task 148.9/148.14 after an initial
+version that followed symlinks.
+'''
+
+[[reference]]
+source = "freminal-shell-integration"
+section = "Freminal Shell Integration"

@@ -1,0 +1,27 @@
+family = "csi"
+mnemonic = "DECRARA"
+name = "Reverse Attributes in Rectangular Area"
+syntax = "CSI Pt ; Pl ; Pb ; Pr ; Pm $ t"
+status = "missing"
+summary = "Not supported; freminal does not recognise this sequence."
+description = "In the specification, this toggles SGR attributes of every cell in a rectangular area."
+internal_notes = """
+Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
+`dollar()` routes only final byte `p` (DECRQM); final byte `t` falls to
+`_ => None` (csi_dispatch.rs:306), and `warn_unhandled` logs and drops it
+(csi_dispatch.rs:102-105). No arm is specific to this sequence, so `stub`
+does not apply. It used to be handled as a window operation, colliding with
+the `t` final byte of XTWINOPS. Unlike its sibling DECCARA, this one has no
+tracked plan to implement it.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pt;Pl;Pb;Pr;Pm-$-t.20DF"
+
+[[reference]]
+source = "vt510"
+page = "DECRARA.html"
+
+[gap]
+importance = "not-planned"

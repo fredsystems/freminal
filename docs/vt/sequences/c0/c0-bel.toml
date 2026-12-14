@@ -1,0 +1,16 @@
+family = "c0"
+mnemonic = "BEL"
+name = "Bell"
+syntax = "BEL (0x07)"
+status = "done"
+summary = "Rings the bell: a tab-bar flash, and an audible beep if enabled."
+internal_notes = """Emits `TerminalOutput::Bell` (`ansi.rs:511-515`); visual
+tab-bar flash plus optional audible beep (Task 41)."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.3"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Single-character-functions:BEL.C18"

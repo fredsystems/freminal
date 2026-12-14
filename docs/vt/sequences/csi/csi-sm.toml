@@ -1,0 +1,18 @@
+family = "csi"
+mnemonic = "SM"
+name = "Set Mode"
+syntax = "CSI Ps h"
+status = "done"
+summary = "Sets one of the standard (ANSI) modes; each mode has its own support status."
+description = """
+See the `ansi-mode` entries for what each `Ps` value does and whether freminal implements it.
+"""
+internal_notes = """
+Dispatch for the standard-mode form of `CSI Ps h` (as opposed to `CSI ? Pm h`, DECSET); routes to
+`Mode::from_params` and the matching handler in `terminal_handler/mod.rs`. All recognised modes have
+explicit handlers; see the `ansi-mode` family for per-mode status.
+"""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.125"

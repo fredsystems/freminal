@@ -1,0 +1,17 @@
+family = "dec-mode"
+number = 1046
+name = "Allow Alternate Screen Switching"
+syntax = "CSI ? 1046 h"
+status = "done"
+summary = "Allows switching to and from the alternate screen buffer."
+description = """
+Default set. While reset, `?47`, `?1047` and `?1049` set and reset are silently ignored.
+"""
+internal_notes = """
+Added per the 183.5 audit: present in the code (`AllowAltScreen`) but missing from COVERAGE
+(Task 20.6).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-1-0-4-6.1F82"

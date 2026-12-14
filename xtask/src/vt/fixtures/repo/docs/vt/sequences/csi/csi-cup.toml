@@ -1,0 +1,15 @@
+family = "csi"
+mnemonic = "CUP"
+name = "Cursor Position"
+syntax = "CSI Pl ; Pc H"
+status = "done"
+summary = "Moves the cursor to row Pl, column Pc."
+example = 'printf "\e[5;10H"'
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.21"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h3-Functions-using-CSI-_-ordered-by-the-final-character_s_"

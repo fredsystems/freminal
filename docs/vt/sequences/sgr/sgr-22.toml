@@ -1,0 +1,20 @@
+family = "sgr"
+name = "Normal Intensity"
+syntax = "CSI 22 m"
+status = "done"
+summary = "Clears both bold and faint, restoring normal intensity."
+codes = "22"
+internal_notes = '''
+SGR.md note: "Neither bold nor faint; clears both. For independent
+control see 221 and 222." `freminal-common/src/sgr.rs:101`
+(`22 => Self::NormalIntensity`); `terminal_handler/sgr.rs:181-186`
+clears both the bold and faint decorations.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m.1CA7"

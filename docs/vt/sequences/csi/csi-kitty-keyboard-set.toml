@@ -1,0 +1,31 @@
+family = "csi"
+name = "Kitty Keyboard: Set Flags"
+syntax = "CSI = flags ; mode u"
+status = "partial"
+summary = "Modifies the active screen's keyboard-encoding flags in place."
+description = """
+`mode` (default 1) controls how `flags` applies: 1 replaces the active
+flags outright, 2 sets the given bits leaving the rest unchanged, 3 clears
+the given bits leaving the rest unchanged. See `csi-kitty-keyboard-push.toml`
+for the per-screen stack and the flags themselves. Not reported: the Caps
+Lock and Num Lock lock-state bits, the ISO_Level5_Shift and media-reverse
+keys, and IME composition commits.
+"""
+internal_notes = """
+Shares the `u` final byte with plain `CSI u` (SCORC, see `csi-scorc.toml`),
+disambiguated by the leading parameter byte (`=` for this set form); an
+unrecognised `mode` leaves the active flags unchanged. Carries the same gap
+as the push entry (lock-state bits, ISO_LEVEL5_SHIFT, MEDIA_REVERSE, IME
+commits). See
+freminal-terminal-emulator/src/ansi_components/csi_commands/scorc.rs
+(`Some(b'=')` arm, `scorc.rs:55-60`, `parse_two_params`, `mode == 0` defaults to 1) and
+terminal_handler/kitty_keyboard_stack.rs (`KittyKeyboardStack::set`, which
+pushes a first entry if the stack is empty).
+"""
+
+[[reference]]
+source = "kitty-keyboard"
+anchor = "progressive-enhancement"
+
+[gap]
+importance = "low"

@@ -1,0 +1,34 @@
+family = "dcs"
+name = "Kitty Kitten Transport"
+syntax = "DCS @kitty-… ST"
+status = "stub"
+summary = "Recognises kitty's private kitten and remote-control DCS wrapper and ignores it."
+concepts = ["dcs-apc-limits"]
+description = """
+Kitty's remote-control protocol (`@kitty-cmd`) and other private kitten plumbing
+(`@kitty-print`, `@kitty-echo`, `@kitty-ssh`, `@kitty-ask`, `@kitty-clone`, `@kitty-edit`) are out
+of scope for freminal. The wrapper is consumed silently: no reply, and no payload bytes in any
+log line.
+"""
+internal_notes = """
+COVERAGE: "Not implemented and not planned (private kitten plumbing and the `@kitty-cmd`
+remote-control API are out of scope; see `PLAN_VERSION_130.md` Out of scope). Consumed silently
+since Task 129.14: no warn and no output; a dedicated debug line carries the length only (the
+generic, bounded `DCS received` debug line still applies)."
+
+Finding (183.6g): the old GAPS table's Importance column for this row was literally `low` even
+though its own Notes text says "not implemented and not planned", and R183.6 directs a
+deliberately-ignored sequence to `not-planned`. This entry uses `not-planned`, correcting that
+drift.
+
+See freminal-terminal-emulator/src/terminal_handler/dcs.rs (`handle_device_control_string`: the
+`inner.starts_with(b"@kitty-")` arm logs one bounded `debug!` line with the length only, never a
+`tracing::warn!`).
+"""
+
+[[reference]]
+source = "kitty-misc-protocol"
+anchor = "kitty-specific-private-escape-codes"
+
+[gap]
+importance = "not-planned"

@@ -1,0 +1,27 @@
+family = "esc"
+mnemonic = "DECRC"
+name = "Restore Cursor"
+syntax = "ESC 8"
+status = "done"
+summary = "Restores the cursor position, rendition, character-set state and origin mode most recently saved with DECSC."
+description = '''
+Restores from the active screen's own slot; `ESC 8`, `CSI u` and DEC private
+mode `?1048` share it. With nothing saved on that screen the cursor goes
+home with default rendition, default character set and origin mode off. A
+resize or reflow carries the saved position with the text it was taken on.
+The live OSC 8 hyperlink is kept, not restored.
+'''
+internal_notes = '''
+`standard.rs:286` dispatches to `TerminalOutput::RestoreCursor`;
+`terminal_handler/mod.rs:2128` routes it to `handle_restore_cursor`
+(`cursor_ops.rs:136`), which calls `Buffer::restore_cursor` and restores the
+character-set state from `saved_decsc`.
+'''
+
+[[reference]]
+source = "vt510"
+page = "DECRC.html"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Controls-beginning-with-ESC:ESC-8.C66"

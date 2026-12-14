@@ -1,0 +1,21 @@
+family = "c0"
+mnemonic = "ENQ"
+name = "Enquiry"
+syntax = "ENQ (0x05)"
+status = "done"
+summary = "Replies with the answerback string, which freminal always leaves empty."
+description = """Requests the answerback message. Freminal's answerback is
+always the empty string, matching xterm's default (no `answerbackString`
+resource set)."""
+internal_notes = """`ansi.rs:539-544` pushes `TerminalOutput::Enq`; the
+handler replies with an empty string. 183.5 "Rows to add": ENQ was in no
+document before this conversion ("done, empty answerback as xterm's
+default")."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.44"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Single-character-functions:ENQ.C29"

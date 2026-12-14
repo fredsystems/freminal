@@ -1,0 +1,25 @@
+family = "csi"
+mnemonic = "CUP"
+name = "Cursor Position"
+syntax = "CSI Pl ; Pc H"
+status = "done"
+summary = "Moves the cursor to row Pl, column Pc."
+description = '''
+With DECOM set, row Pl is relative to the top margin; with DECLRMM also on,
+column Pc is relative to the left margin and clamped to the right margin.
+'''
+example = 'printf "\e[5;10H"'
+internal_notes = '''
+COVERAGE: "Move cursor to row;col; with DECOM set, row is relative to the
+top margin and, with DECLRMM on, col to the left margin (clamped to the
+right margin)". Shares a handler with HVP (`CSI Pl ; Pc f`); see that entry.
+`csi_commands/cup.rs`.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.21"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps;Ps-H.1D86"

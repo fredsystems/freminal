@@ -1,0 +1,13 @@
+family = "dec-mode"
+number = 40
+name = "Allow 80/132 Column Mode Switching"
+syntax = "CSI ? 40 h"
+status = "done"
+summary = "Allows DECCOLM (`?3`) to switch the screen between 80 and 132 columns."
+internal_notes = """
+Gates DECCOLM behavior. Stored as `AllowColumnModeSwitch`.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-4-0.1EC1"

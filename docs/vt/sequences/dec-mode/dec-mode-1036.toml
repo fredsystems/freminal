@@ -1,0 +1,22 @@
+family = "dec-mode"
+number = 1036
+name = "Meta Sends Escape"
+syntax = "CSI ? 1036 h"
+status = "done"
+summary = "Makes the Meta (Alt) key prefix the character it sends with ESC."
+description = """
+Default set. While set, legacy Alt+text sends `ESC` followed by the text; while reset it sends
+the text alone.
+"""
+internal_notes = """
+Legacy Ctrl+Alt+key is `ESC` followed by the Ctrl form. With any kitty keyboard flag active, Alt
+is reported as a modifier instead, whatever `?1036` says. On macOS, `[keyboard]
+macos_option_as_alt` makes the named Option side act as Alt (Task 152). Follows Ghostty
+(`key_encode.zig:540,555-583`); xterm's `metaSendsEscape` / `altSendsEscape` are the same idea
+(`input.c:1470-1535`) and kitty always prefixes. DECRQM answers `Ps` 1 or 2; RIS and DECSTR
+return it to set (Task 147.24).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-1-0-3-6.1F81"

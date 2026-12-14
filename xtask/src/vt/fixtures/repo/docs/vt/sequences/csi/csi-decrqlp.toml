@@ -1,0 +1,13 @@
+family = "csi"
+mnemonic = "DECRQLP"
+name = "Request Locator Position"
+syntax = "CSI Ps ' |"
+status = "missing"
+summary = "Asks a DEC locator for its position."
+
+[[reference]]
+source = "vt510"
+anchor = "DECRQLP"
+
+[gap]
+importance = "not-planned"

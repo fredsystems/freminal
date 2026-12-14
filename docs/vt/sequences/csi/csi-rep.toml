@@ -1,0 +1,24 @@
+family = "csi"
+mnemonic = "REP"
+name = "Repeat Last Character"
+syntax = "CSI Ps b"
+status = "done"
+summary = "Repeats the preceding graphic character Ps times with the same SGR attributes."
+description = '''
+The count is clamped to 65535, xterm's `MAX_I_PARAM`, so one sequence
+cannot allocate unbounded memory.
+'''
+example = 'printf "a\e[9b"'
+internal_notes = '''
+COVERAGE: "Repeats preceding graphic character Ps times with same SGR
+attributes. The count is clamped to 65535, xterm's `MAX_I_PARAM`, so one
+sequence cannot allocate unbounded memory (Task 148.1)".
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.103"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-b.1CA2"

@@ -14,8 +14,10 @@
 
 mod changelog;
 mod fuzz;
+mod published_text;
 mod terminfo;
 mod unicode_tables;
+mod vt;
 mod wayland_test;
 
 use std::{fmt::Debug, fs, io, process::Output, vec};
@@ -354,6 +356,16 @@ enum Command {
         #[command(subcommand)]
         action: changelog::ChangelogAction,
     },
+
+    /// Work with the escape-sequence reference (`docs/vt/`)
+    ///
+    /// Sources, one file per sequence and the concept pages are structured
+    /// data under `docs/vt/`.
+    Vt {
+        /// What to do with the reference.
+        #[command(subcommand)]
+        action: vt::VtAction,
+    },
 }
 
 /// Linux package formats that [`package_local`] can produce.
@@ -412,6 +424,7 @@ impl Command {
             Self::FuzzCorpus(args) => fuzz::fuzz_corpus(&args),
             Self::FuzzReport(args) => fuzz::fuzz_report(&args),
             Self::Changelog { action } => changelog::run(action),
+            Self::Vt { action } => vt::run(&action),
         }
     }
 }
@@ -916,6 +929,8 @@ fn precommit() -> Result<()> {
     // First, because it is fast and a stale `CHANGELOG.md` is the likeliest
     // reason a commit is rejected.
     changelog::check()?;
+    // Also fast: the escape-sequence data, and the documents generated from it.
+    vt::check()?;
     test()?;
     machete()?;
     Ok(())

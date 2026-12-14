@@ -1,0 +1,26 @@
+family = "osc"
+name = "Kitty Color Control"
+syntax = "OSC 21 ; key = value ; … ST"
+status = "missing"
+summary = "Not implemented: setting or querying a named color by key has no effect."
+concepts = ["osc-parsing"]
+description = '''
+Kitty's extended color-control protocol: a list of `key=value` pairs naming a
+color slot (including ones freminal has no override for yet, such as
+`cursor_text` and `visual_bell`) and a `?` query form. A request is currently
+silently consumed.
+'''
+internal_notes = '''
+Falls into `OscTarget::Unknown` (freminal-common/src/buffer_states/osc.rs:194)
+and is warn-logged by `warn_unknown_osc`
+(freminal-terminal-emulator/src/ansi_components/osc.rs:660). Also owns
+`@alpha` (not accepted by the color-spec parser).
+'''
+
+[[reference]]
+source = "kitty-color-stack"
+anchor = "setting-and-querying-colors"
+
+[gap]
+importance = "low"
+planned = "v0.13.2"

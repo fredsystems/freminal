@@ -1,0 +1,94 @@
+family = "apc"
+name = "Kitty Graphics"
+syntax = "APC _G … ST"
+status = "done"
+summary = "Transmits, places, deletes, animates and queries inline images using kitty's graphics protocol."
+concepts = ["dcs-apc-limits"]
+description = """
+Supports transmit, put, delete, query (`a=q`), feature queries (`a=q,e=`), animation
+(`a=f`/`a=a`/`a=c`), Unicode placeholders, image numbers (`I=`), relative placements
+(`P`/`Q`/`H`/`V`), storage quotas and z-index layering (below backgrounds, below text, above
+text). Conforms to kitty 0.51.0 apart from the differences documented in
+`KITTY_PROTOCOL_REFERENCE.md`.
+
+A placement is independent of the text cells under it and survives scrolling, eviction and
+reflow; only `ED 2`, `ED 3`, `RIS` and the alternate-screen `?1049` entry remove it outright, and
+`d=` removes placements by geometry or identity. Formats `f=8`/`f=16` (indexed colour), `f=24`,
+`f=32` and `f=100` (PNG) are supported, each within its own size limit (10000 px per side, 400 MiB
+per transfer, 1 MiB per APC command).
+
+Reading a file or shared-memory segment from the host disk (`t=f`, `t=t`, `t=s`) is off by
+default and gated by `[security] allow_kitty_file_transfer`; while off, nothing is read, unlinked
+or deleted, and a denied or failed read always answers the same `EBADF` code so a script cannot
+distinguish why it failed.
+"""
+internal_notes = '''
+COVERAGE: "Transmit, put, delete, query (`a=q`), feature queries (`a=q,e=`), animation
+(`a=f`/`a=a`/`a=c`), unicode placeholders, image numbers (`I=`), relative placements, storage
+quotas, z-index layering (below backgrounds, below text, above text). Conforms to kitty 0.51.0
+apart from the deliberate differences listed in `KITTY_PROTOCOL_REFERENCE.md` ("Documented
+differences from kitty (graphics)"). **Replies:** only to a command that sent `i` or `I`; `i` and
+`I` together is `EINVAL` on every action; keys `i`, `I`, `p`, `r` (`r` on `a=f`); `q=1` hides
+`OK`, `q=2` errors too; a chunked command takes the first chunk's ids and `q` (the last chunk's
+`q` if non-zero); framed per S8C1T (8-bit `0x9F` … `0x9C` when active, 7-bit otherwise) and never
+tmux-wrapped, also when the command arrived inside `DCS tmux`. **Ids:** client ids are
+`1..=4294967295`; ids freminal assigns itself (sixel, iTerm2, a kitty transmit with no id) start
+at 2^32; `I=` alone gets the smallest free id; re-transmitting an id first deletes its placements,
+frames and animation. **Formats and limits:** `f=8`/`f=16` indexed colour (drawn from the pane's
+current colours; index 254 is ANSI blue), `f=24`/`f=32`, `f=100` (PNG only); `o=z` inflates within
+the size the pixel data implies (`S` for PNG); at most 10000 px per side (`EINVAL`; a PNG is
+`ENOMEM`), 400 MiB per transfer, 1 MiB per APC; a chunked transfer never allocates from `S=`; an
+oversize or dropped chunk (also inside `DCS tmux`) abandons the transfer with one `EFBIG`; `a=q`
+runs the full load and stores nothing; `N=1` marks data transient (evicted first). **Host media**
+(`t=f`, `t=t`, `t=s`) are off by default and enabled by `[security] allow_kitty_file_transfer`;
+while off nothing is read, unlinked or deleted; every failure (disabled, open, path refusal,
+window, size, truncation, decode) gets the uniform `EBADF:Failed to read image file`. `S=`/`O=`
+select the range; shared-memory names are accepted with or without a leading `/` and passed
+unmodified to `shm_open`/`shm_unlink` (a `..` component and an over-long name are refused), read
+with `pread` (never `mmap`) and unlinked only when owned by the effective uid; on Windows `t=f` /
+`t=t` accept only `X:\` local-drive paths. A marked `t=t` file is deleted after a successful read
+and on any failure after the open, bound to the file that was opened (`unlinkat` by identity on
+unix; on Windows the handle's final path must equal the canonical path and the handle is marked
+for deletion after the read). **Animation:** an edit uses the existing frame as its canvas,
+gapless frames are skipped, playback advances one frame per tick, `c=` is a one-shot seek, a
+non-zero `s` resets the loop count, the frame pool (5 x 320 MiB) refuses growth with `ENOSPC`, and
+`d=f`/`d=F` delete one frame. **Per screen:** placements (virtual and real) are per screen, as in
+kitty; RIS clears both screens' maps and any transfer in flight. **Placement model:** a placement
+is a record in a per-screen store, independent of the text cells under it, with its own size, `z`,
+crop, offset and clip, anchored to a stable row number (it follows its text through scrolling,
+eviction and reflow). Text, EL, ED 0 and ED 1, ECH, ICH, DCH, IL, DL and DECALN leave a kitty
+placement alone; only ED 2 (visible and below), ED 3 (all), RIS (both screens) and the `?1049`
+entry clear remove them, and `d=` removes them by geometry or identity. Placements overlap and
+several of one image coexist; at most 4096 real and 4096 virtual placements per screen, the oldest
+evicted. `z` below -1,073,741,824 draws under cell backgrounds, other negative `z` under text, `z`
+of 0 or more over text; ties break by lower image id. `c` or `r` alone derives the other axis from
+the aspect ratio; `c` with `r` stretches. After a placement the cursor is right by its columns and
+down by its rows (a cursor inside DECSTBM margins stops on the bottom margin; `C=1`, `U=1` and
+relative placements move nothing and make no room). SU, SD, IND and RI move placements (confined
+to DECSTBM rows and DECLRMM columns, clipping or deleting at the edge); IL and DL do not. A width
+change keeps an anchor on its origin cell. Relative placements (`P`/`Q`/`H`/`V`) follow their
+parent, cascade on its removal (a virtual parent too: by delete, by re-transmit or by eviction
+over the cap, and a later virtual placement under the same name does not take the children),
+check `EINVAL`, `ECYCLE` and `ETOODEEP` (root plus 8 links accepted) in kitty's order, and a
+virtual parent is positioned from the placeholders that show it in the window being drawn, and
+from those on the live screen when a delete or ED 2 judges its children. Unicode placeholders are
+text resolved when a row is flattened: aspect-fit and centred in the virtual placement, 16-colour
+ids, inheritance only from the cell to the left on the same row (nothing across CR LF or cursor
+motion), placement id 0 takes the newest virtual placement, always drawn under text. Sixel and
+iTerm2 images use the same store and still disappear whole when text or an erase touches them. The
+feature-query table reports `z` for `e=p` and `e=T`. Below full window opacity only
+default-background cells are translucent (Task 136)."
+
+See freminal-terminal-emulator/src/terminal_handler/graphics_kitty.rs and
+freminal-terminal-emulator/src/terminal_handler/osc.rs
+(`handle_application_program_command` dispatches `_G…` to `parse_kitty_graphics`; any other APC
+falls through to `apc-other`).
+'''
+
+[[reference]]
+source = "kitty-graphics"
+anchor = "the-graphics-escape-code"
+
+[[reference]]
+source = "freminal-kitty-reference"
+section = "Documented differences from kitty (graphics)"

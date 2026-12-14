@@ -1,0 +1,18 @@
+family = "dec-mode"
+mnemonic = "DECSDM"
+number = 80
+name = "Sixel Display Mode"
+syntax = "CSI ? 80 h"
+status = "done"
+summary = "Controls whether the cursor advances past a Sixel image or the image overwrites in place."
+description = """
+Set: the cursor does not advance past the image. Reset (default): the cursor advances below the
+image, scrolling if needed.
+"""
+internal_notes = """
+Added per the 183.5 audit: present in the code (`Decsdm`) but missing from COVERAGE (Task 20.5).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Sixel-Graphics:CSI-?-Pm-h:Ps-=-8-0.AE7"

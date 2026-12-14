@@ -1,0 +1,21 @@
+family = "csi"
+mnemonic = "XTRMTITLE"
+name = "Reset Title Mode Features"
+syntax = "CSI > Pm T"
+status = "stub"
+summary = "Recognised and ignored, with no warning, matching kitty, Ghostty and WezTerm; freminal has no title mode features to reset."
+description = "In xterm, this resets title get/set features to their default value."
+internal_notes = """
+Status confirmed per the 183.10 audit (R183.10: `stub` applies because
+freminal has code for this specific sequence that ignores it). `greater()`
+has a `b't' | b'T'` arm that logs a debug message and pushes
+`TerminalOutput::Skipped` (csi_dispatch.rs:235-242), alongside its companion
+XTSMTITLE.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-gt-Pm-T.1D96"
+
+[gap]
+importance = "not-planned"

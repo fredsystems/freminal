@@ -1,0 +1,28 @@
+family = "csi"
+mnemonic = "XTPUSHCOLORS"
+name = "Push Colours Onto Stack"
+syntax = "CSI Ps # P"
+status = "missing"
+summary = "Not supported; freminal does not recognise this sequence."
+description = "In xterm and kitty, this pushes the current dynamic and ANSI palette colours onto a stack."
+internal_notes = """
+Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
+`dispatch_csi`'s group match has no `(CsiPrefix::None, CsiIntermediate::Hash)`
+arm, so it falls to the outer `_ => None` (csi_dispatch.rs:99), and
+`warn_unhandled` logs and drops it (csi_dispatch.rs:102-105). No arm is
+specific to this sequence, so `stub` does not apply. Before the dispatch
+table existed, the plain form (`CSI # P`) collided with DCH and deleted
+characters instead.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-pound-P.1DF3"
+
+[[reference]]
+source = "kitty-color-stack"
+anchor = "saving-and-restoring-colors"
+
+[gap]
+importance = "low"
+planned = "v0.13.2"

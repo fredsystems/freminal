@@ -1,0 +1,22 @@
+family = "csi"
+mnemonic = "ECH"
+name = "Erase Characters"
+syntax = "CSI Ps X"
+status = "done"
+summary = "Erases Ps cells starting at the cursor, without shifting the rest of the line."
+description = '''
+Erased cells take only the current background colour (BCE).
+'''
+example = 'printf "\e[2X"'
+internal_notes = '''
+COVERAGE: "Erases n cells on line; erased cells take only the current
+background colour (BCE, Task 48; background-only since Task 140.2)".
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.38"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-X.1C98"

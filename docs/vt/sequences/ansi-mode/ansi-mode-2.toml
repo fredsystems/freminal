@@ -1,0 +1,25 @@
+family = "ansi-mode"
+mnemonic = "KAM"
+number = 2
+name = "Keyboard Action Mode"
+syntax = "CSI 2 h"
+status = "stub"
+summary = "Recognised and ignored; freminal never locks the keyboard."
+description = """
+ECMA-48 defines Keyboard Action Mode as a software keyboard lock: a program sets it to refuse
+further input, typically pending its own readiness, and resets it to let input through again.
+"""
+internal_notes = """
+Recognised and not implemented: `Mode::Kam` is matched explicitly in `terminal_handler/mod.rs`
+(~2016-2033); set and reset log at `debug!` and change nothing. Because the mode is recognised but not
+implemented, DECRQM answers `Ps = 0` (not recognised), in the ANSI form (no `?`). kitty and WezTerm do
+not implement it; Ghostty enforces it only behind `vt-kam-allowed`, off by default, because letting any
+program lock the keyboard is hostile; xterm alone enforces it (Task 147.21).
+"""
+
+[[reference]]
+source = "ecma-48"
+section = "7.2.11"
+
+[gap]
+importance = "not-planned"

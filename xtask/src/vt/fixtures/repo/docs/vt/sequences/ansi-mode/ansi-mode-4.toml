@@ -1,0 +1,15 @@
+family = "ansi-mode"
+mnemonic = "IRM"
+number = 4
+name = "Insertion-Replacement Mode"
+syntax = "CSI 4 h"
+status = "missing"
+summary = "Makes new text push existing text right instead of overwriting it."
+
+[[reference]]
+source = "ecma-48"
+section = "7.2.10"
+
+[gap]
+importance = "low"
+planned = "v0.15.0"

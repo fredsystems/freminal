@@ -23,38 +23,39 @@ below, under "Activation 1".
 
 ## Tasks
 
-| #   | Task                                  | Milestone | Scope | Status   | Depends on               |
-| --- | ------------------------------------- | --------- | ----- | -------- | ------------------------ |
-| 97  | Dynamic Tab Width & Overflow          | v0.13.2   | S     | Complete | v0.8.0 (71.1)            |
-| 103 | Multiple Cursors                      | v0.13.2   | L     | Planned  | 127, 128, 131, 132, 141  |
-| 141 | Misc Protocol Extensions              | v0.13.2   | M     | Planned  | 128, 131                 |
-| 142 | Unscroll (`CSI Ps + T`)               | v0.13.2   | M     | Planned  | 128                      |
-| 143 | DECCARA / DECSACE                     | v0.13.2   | M     | Planned  | 128, 140                 |
-| 144 | Color Control (OSC 21) & Colour Stack | v0.13.2   | L     | Planned  | 128, 129, 130, 132       |
-| 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned  | 129; maintainer decision |
-| 160 | Freminal-Owned Clipboard              | v0.13.2   | L     | Complete | 156 (hybrid clipboard)   |
-| 161 | PRIMARY Selection                     | v0.13.2   | M     | Complete | 160                      |
-| 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Complete | 156                      |
-| 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Complete | 156                      |
-| 164 | System Fallback Coverage Index        | v0.13.2   | M     | Complete | None                     |
-| 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Complete | None                     |
-| 166 | Full Present After a Font Change      | v0.13.2   | S     | Complete | 164                      |
-| 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Complete | 164                      |
-| 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Complete | None                     |
-| 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Complete | 160, 165                 |
-| 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Complete | None                     |
-| 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Complete | None                     |
-| 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Complete | None                     |
-| 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Complete | None                     |
-| 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Complete | 163                      |
-| 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Complete | 168                      |
-| 176 | Clipboard Review Follow-Ups           | v0.13.2   | M     | Complete | 160, 161                 |
-| 177 | Reflow and Image Review Follow-Ups    | v0.13.2   | S     | Complete | 168                      |
-| 178 | Settings Picker: Non-Mono Nerd Fonts  | v0.13.2   | S     | Complete | 161                      |
-| 179 | Coverage From the Live Wayland Test   | v0.13.2   | S     | Complete | 160                      |
-| 180 | Tab Groups and Tab Bar Revamp         | v0.13.2   | L     | Stub     | 97                       |
-| 181 | Shell Prompt After Reset Terminal     | v0.13.2   | S     | Stub     | 170                      |
-| 182 | Changelog: Fragments and History      | v0.13.2   | M     | Complete | None                     |
+| #   | Task                                  | Milestone | Scope | Status        | Depends on               |
+| --- | ------------------------------------- | --------- | ----- | ------------- | ------------------------ |
+| 97  | Dynamic Tab Width & Overflow          | v0.13.2   | S     | Complete      | v0.8.0 (71.1)            |
+| 103 | Multiple Cursors                      | v0.13.2   | L     | Planned       | 127, 128, 131, 132, 141  |
+| 141 | Misc Protocol Extensions              | v0.13.2   | M     | Planned       | 128, 131                 |
+| 142 | Unscroll (`CSI Ps + T`)               | v0.13.2   | M     | Planned       | 128                      |
+| 143 | DECCARA / DECSACE                     | v0.13.2   | M     | Planned       | 128, 140                 |
+| 144 | Color Control (OSC 21) & Colour Stack | v0.13.2   | L     | Planned       | 128, 129, 130, 132       |
+| 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned       | 129; maintainer decision |
+| 160 | Freminal-Owned Clipboard              | v0.13.2   | L     | Complete      | 156 (hybrid clipboard)   |
+| 161 | PRIMARY Selection                     | v0.13.2   | M     | Complete      | 160                      |
+| 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Complete      | 156                      |
+| 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Complete      | 156                      |
+| 164 | System Fallback Coverage Index        | v0.13.2   | M     | Complete      | None                     |
+| 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Complete      | None                     |
+| 166 | Full Present After a Font Change      | v0.13.2   | S     | Complete      | 164                      |
+| 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Complete      | 164                      |
+| 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Complete      | None                     |
+| 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Complete      | 160, 165                 |
+| 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Complete      | None                     |
+| 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Complete      | None                     |
+| 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Complete      | None                     |
+| 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Complete      | None                     |
+| 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Complete      | 163                      |
+| 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Complete      | 168                      |
+| 176 | Clipboard Review Follow-Ups           | v0.13.2   | M     | Complete      | 160, 161                 |
+| 177 | Reflow and Image Review Follow-Ups    | v0.13.2   | S     | Complete      | 168                      |
+| 178 | Settings Picker: Non-Mono Nerd Fonts  | v0.13.2   | S     | Complete      | 161                      |
+| 179 | Coverage From the Live Wayland Test   | v0.13.2   | S     | Complete      | 160                      |
+| 180 | Tab Groups and Tab Bar Revamp         | v0.13.2   | L     | Stub          | 97                       |
+| 181 | Shell Prompt After Reset Terminal     | v0.13.2   | S     | Stub          | 170                      |
+| 182 | Changelog: Fragments and History      | v0.13.2   | M     | Complete      | None                     |
+| 183 | Escape-Sequence Reference as Data     | v0.13.2   | L     | Pending merge | 182                      |
 
 ---
 
@@ -1207,6 +1208,394 @@ version exists only in `toolchain:`. Safe because the action's own `rustc` calls
 **Resolved (2026-12-14)** by PR #630 (`9c16af1a`): the converted text is held to the same cap
 and an oversized write is dropped like an oversized payload; two tests that failed on the old
 code, boundary tests, and the reproducer under `fuzz/regressions/string_caps/`.
+
+---
+
+## Task 183 — Escape-sequence reference as structured data (v0.13.2)
+
+**Status:** Pending merge. Decomposed and signed off on 2026-12-14; implemented the same day.
+
+**Goal.** One structured data set describes every escape sequence, control code, mode and SGR
+code freminal handles or knows it does not: what it is, whether freminal supports it, what a
+user should know, internal notes, and where the behaviour is defined. The four hand-written
+documents that describe this today are generated from the data or retired. Every entry cites
+its source. The data is what the website's terminal reference (Task 19) renders, so this task
+comes first. Moved out of Task 19's Phase B on 2026-12-14 (maintainer); it runs after Task 182
+and before the remaining v0.13.2 protocol tasks (103, 141–145), so every protocol task after
+it writes data instead of markdown.
+
+### Rulings (maintainer, 2026-12-14)
+
+- **R183.1 — One source for all four documents.** The data replaces
+  `ESCAPE_SEQUENCE_COVERAGE.md`, `ESCAPE_SEQUENCE_GAPS.md`, `SUPPORTED_CONTROL_CODES.md` and
+  `SGR.md`. Each entry also carries the gap fields (importance, planned). COVERAGE and GAPS
+  are generated; `SUPPORTED_CONTROL_CODES.md` (a drifted duplicate) is retired; SGR codes
+  become entries. Where the documents disagree, the code decides.
+- **R183.2 — Prose becomes concept pages.** The non-tabular sections (OSC parsing rules, OSC
+  99 behaviour, the OSC 133 freminal extension, DCS/APC caps, C0 mid-sequence handling, text
+  and width) move to hand-written `docs/vt/concepts/*.md` pages, linked from the entries,
+  with internal references removed.
+- **R183.3 — The "Last updated" logs are retired** to git history; the changelog records
+  user-visible behaviour changes from now on.
+- **R183.4 — Every entry cites at least one source,** in this order of preference: a
+  published specification with its section (ECMA-48, DEC STD 070 / the VT510 manual, an RFC);
+  else the de-facto reference (xterm's control sequences, the kitty protocol pages, the iTerm2
+  documentation, the OSC 8 hyperlink specification); else, for freminal's own extensions, a
+  freminal document. Sources live in one registry with canonical URLs; entries cite a source
+  and a section or anchor. Only what was verified in the source is cited; a section number is
+  never guessed. `Documents/reference/` holds ECMA-48 and xterm's control sequences.
+- **R183.5 — One file per sequence.** Rows that cover several sequences are split; a range of
+  identical meaning (SGR 30–37) may stay one entry with a range key. Modes are keyed by their
+  number.
+
+### Recon (2026-12-14)
+
+- **COVERAGE:** 251 table rows in 12 tables, 205 of them per-sequence (C0/C1 14, text and
+  width 4, ESC 29, C1 6, CSI 66, OSC 34, DCS/APC 8, DEC modes 35, standard modes 4, OSC 133 5),
+  plus a Known Bugs table (8) and a Specification Coverage Summary (38 category rows with a
+  second "common in VT/xterm" axis). Status words: `done` 162, `missing` 29, `partial` 9,
+  `stub` 5. A 50-entry "Last updated" log (lines 3–637) and long prose sections (OSC parsing,
+  OSC 99, OSC 133 extension, DCS/APC caps, C0 mid-sequence).
+- **GAPS:** 34 rows in 9 tables with differing columns (Importance `low`/`medium`/`not
+  planned`, Type, Planned), two roadmap tables, a 42-entry log. No shared key with COVERAGE;
+  several non-done COVERAGE rows have no GAPS row and several GAPS rows have no COVERAGE row.
+- **SUPPORTED_CONTROL_CODES:** 179 rows largely duplicating COVERAGE, with drift (DEC modes
+  `?42 ?80 ?1046 ?1070 ?2027 ?2048 ?7727` only here, `?2031` only in COVERAGE; APC `_G`
+  `partial` here and `done` there). **SGR.md:** 49 codes, keys include ranges.
+- **Sources today:** no table row cites ECMA-48 or DEC STD 070; 13 cite xterm source lines, 1
+  xterm's ctlseqs, 1 the VT510 manual, 1 a URL. About 138 of 205 rows cite nothing external;
+  134 cite internal task numbers. Most references are new research.
+- **Identity:** rows have no stable key; the first column is free text (raw syntax, `?N` for
+  modes); about 20 rows cover several sequences; OSC 133 appears twice.
+- **Consumers:** `freminal-escape-sequence-docs` (the dual-doc checklist), five other skills,
+  `agents.md`, `.coderabbit.yaml` (two review rules), a comment in `res/freminal.ti`, and plan
+  documents. No code, xtask or CI reads the files.
+- **Code seams for a cross-check:** DEC and ANSI modes are enumerated in
+  `freminal-common/src/buffer_states/mode.rs` and `modes/`.
+
+### Data layout
+
+```text
+docs/vt/
+  sources.toml                  # the source registry
+  sequences/<family>/<id>.toml  # one entry per sequence
+  concepts/<slug>.md            # hand-written concept pages (R183.2)
+```
+
+Families: `c0`, `c1`, `esc`, `csi`, `sgr`, `osc`, `dcs`, `apc`, `dec-mode`, `ansi-mode`. The
+file stem is the entry's id (`csi-cup`, `dec-mode-1049`, `sgr-30-37`), unique across families.
+
+**A source** in `sources.toml`:
+
+```toml
+[[source]]
+id = "ecma-48"
+title = "ECMA-48, 5th edition (June 1991)"
+kind = "specification"          # specification | de-facto | freminal
+url = "https://ecma-international.org/publications-and-standards/standards/ecma-48/"
+```
+
+**An entry:**
+
+```toml
+family = "csi"
+mnemonic = "CUP"                # optional
+name = "Cursor Position"
+syntax = "CSI Pl ; Pc H"
+status = "done"                 # done | partial | stub | missing
+summary = "Moves the cursor to row Pl, column Pc."
+description = """Optional user-facing markdown."""
+example = 'printf "\e[5;10H"'   # optional
+concepts = ["c0-in-sequences"]  # optional, concept page slugs
+internal_notes = """Implementation detail, code paths, task history. Never published."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.21"              # or anchor = "…" for a web page; one of the two
+
+[gap]                           # only when status is not done
+importance = "low"              # low | medium | not-planned
+planned = "v0.13.3"             # optional release; no task numbers
+```
+
+Modes add `number` and use `syntax` for the set form; SGR ranges add `codes = "30-37"`. Unknown
+keys are errors. Published fields (`name`, `summary`, `description`, `syntax`, `example`) obey
+the changelog's published-text rules (no internal references, no stray HTML).
+
+### Execution model
+
+- **Branch:** `task-183/escape-sequence-data`, worktree `/home/fred/GitHub/freminal-183`.
+  One PR to `main`.
+- **Data worktree (added 2026-12-14):** the conversion lanes work on branch
+  `task-183/data` in `/home/fred/GitHub/freminal-183-data`, so their `vt check` runs never
+  compile the renderer (183.2) mid-edit; it merges back before 183.8.
+- **No other lane edits the four documents while this runs.** A protocol task that would
+  change one waits, or records its change in the new data once 183.1 has landed.
+- **Order:** 183.1 → 183.2 → 183.3 (tooling, one editor), with 183.4 (sources, read-mostly)
+  and 183.5 (conflict audit, read-only) in parallel from the start. The conversion lanes
+  183.6a–h run in parallel after 183.1 and 183.4, each writing only its own family directory.
+  Then 183.7 (concepts), 183.8 (cut-over), 183.9 (skills), 183.10 (review), 183.11 (sign-off).
+- **Verification (tooling subtasks):** `cargo xtask test`, clippy `-D warnings`,
+  `cargo machete`, `cargo xtask check-docs`, `cargo xtask lint-markdown`, and the pre-commit
+  hooks on the changed files. **Data subtasks:** `cargo xtask vt check`.
+- Standing prohibitions as in Activation 2. Any test that runs git builds its environment
+  through one `full_env` map (182.7 incident).
+
+#### 183.1 — Shared published-text checks; schema and `cargo xtask vt check`
+
+- **Scope:** `xtask/src/published_text.rs` (new, moved from `changelog/schema.rs`: the
+  internal-reference patterns, the version-number exemption, the HTML-tag check);
+  `xtask/src/changelog/schema.rs` (uses it); `xtask/src/vt/{mod,schema}.rs` (new);
+  `xtask/src/main.rs`.
+- **What:** the types for a source and an entry exactly as in "Data layout", with
+  `deny_unknown_fields`. `cargo xtask vt check` validates: file location matches `family`, id
+  unique, every entry has at least one reference, every reference names a known source and
+  exactly one of `section` / `anchor`, every concept slug has a page, `gap` present if and
+  only if status is not `done`, published fields pass the published-text checks, `example`
+  and `syntax` are one line. Missing directories are empty.
+- **Tests:** a passing and failing case per rule; the changelog tests still pass unchanged.
+
+**Done (2026-12-14).** `xtask/src/published_text.rs` (`PublishedText`, moved with its tests),
+`xtask/src/vt/{mod,schema}.rs`, `cargo xtask vt check`; 384 xtask tests. Open points the
+contract left to the implementer: `name` and `syntax` must be non-empty; `planned` accepts a
+pre-release (`v0.14.0-beta.1`); `Problem` is duplicated in `vt` rather than shared.
+
+#### 183.2 — Generate `ESCAPE_SEQUENCE_COVERAGE.md` and `ESCAPE_SEQUENCE_GAPS.md`
+
+- **Scope:** `xtask/src/vt/render.rs` (new), `xtask/src/vt/mod.rs`, fixtures.
+- **What:** `cargo xtask vt render` writes both documents from the data: COVERAGE has one
+  table per family (columns Sequence, Name, Status, Notes, Sources; Notes is the summary,
+  Sources the reference links); GAPS has one table of every entry with a `gap`, sorted by
+  importance then family (columns Sequence, Name, Status, Importance, Planned). Both start
+  with a generated-from note and link the concept pages. `vt check` fails when either file
+  is stale. Column padding as the repo's markdown lint requires.
+- **Tests:** golden fixtures; the output passes `cargo xtask lint-markdown`.
+
+**Done (2026-12-14).** `xtask/src/vt/render.rs`; `vt render [--out DIR]`; a generated file is
+recognised by a marker comment on line 3, so the hand-written documents are not reported
+stale before the cut-over. Summary table of counts per family and status; GAPS sorted by
+importance, then family, then id. Concept pages are linked from the intro only.
+
+#### 183.3 — Gates
+
+- **Scope:** `xtask/src/main.rs` (`precommit()` runs `vt check`).
+- **What:** `cargo xtask precommit` runs the check, so pre-commit and CI's `build-and-check`
+  enforce it. No new CI job.
+
+**Done (2026-12-14).**
+
+#### 183.4 — The source registry
+
+- **Scope:** `docs/vt/sources.toml`.
+- **What:** one entry per source the conversion cites, each URL opened and confirmed:
+  ECMA-48, DEC STD 070 and the VT510 manual (vt100.net), xterm's control sequences
+  (invisible-island), the xterm source where cited by file, the kitty protocol pages (one
+  per protocol), the iTerm2 escape codes, the OSC 8 hyperlink specification, the ConEmu
+  documentation, and the freminal documents (`KITTY_PROTOCOL_REFERENCE.md` and the concept
+  pages). Each with `kind` per R183.4.
+- **Deliverable:** the file passes `vt check`; a list of sources that could not be confirmed
+  goes to the orchestrator, not into the file.
+
+**Done (2026-12-14).** 28 sources, every URL opened: ECMA-48, DEC STD 070 (bitsavers), the
+VT510 and VT220 manuals (vt100.net), xterm's control sequences and source, 15 kitty protocol
+pages, iTerm2, the OSC 8 hyperlink specification, the semantic-prompts (OSC 133) proposal,
+WezTerm's shell integration (OSC 7), the ConEmu progress page as COVERAGE already cites it
+(ghostty.org), and two freminal documents. The FinalTerm `preexec.md` link now redirects to a
+directory listing and is not used.
+
+#### 183.5 — Audit: conflicts between the four documents (read-only)
+
+- **What:** every sequence on which the documents disagree (status, presence, naming), each
+  resolved against the code (parser and handler), with the file and function that decides it.
+  Includes the SCC-only DEC modes, `?2031`, APC `_G`, OSC 21/72, and the non-done COVERAGE
+  rows with no GAPS row.
+- **Deliverable:** a findings table recorded in this section; it is the conversion lanes'
+  ruling list. A conflict the code cannot settle is a maintainer question.
+
+**Done (2026-12-14).** Findings (resolved against the parser and handler; each lane prompt
+carries the items for its family):
+
+- **Rows to add** (in no document, or only in SUPPORTED_CONTROL_CODES): ENQ (`done`, empty
+  answerback as xterm's default), ST `ESC \` (`done`), `ESC SP L/M/N` (`stub`), `ESC ( A`
+  (`done`), DEC modes `?9` (`done`), `?42` (`partial`: stored and reported, not applied),
+  `?80`, `?1046`, `?1070`, `?2027`, `?2048`, `?7727` (`done`), `?1005` (`partial`).
+- **Status corrections:** ANSI-mode `ESC Z` (DECID) `partial` (answered only in VT52 mode;
+  183.C1); `?2031` `partial` (183.C4); `?1035` `done`; APC `_G` `done`; OSC 133 UI `done`
+  (the GAPS row goes); OSC 0 and 1 `partial` (183.C2), OSC 2 `done`; `ESC % @/G` `stub`; TBC
+  notes gain Ps 5 and the accepted no-op Ps 1, 2, 4.
+- **The plan's starting points were partly wrong:** OSC 21 and 72 are in all four documents
+  (`missing`), DECSCA has a COVERAGE row, and the GR, multi-byte-designator and 8-bit C1 gaps
+  all have COVERAGE rows.
+- **CSI split:** lane 183.6c takes the 32 cursor and editing rows; lane 183.6d the reports and
+  other rows, without the four `CSI … m` SGR rows (to 183.6e) and the `CSI Ps h/l`,
+  `CSI ? Pm h/l` rows (to 183.6h).
+
+**Rulings from the audit (2026-12-14).**
+
+- **R183.6 (maintainer) — Status follows the code.** `stub`: recognised, no effect.
+  `missing`: not recognised. A sequence deliberately ignored is `stub` with gap importance
+  `not-planned` (the HP escapes, KAM, SRM, `?1001`, `?1034`, XTSMTITLE, the ignored SGR codes).
+- **R183.7 (maintainer) — Behaviour the documents got wrong is documented truthfully** and
+  fixed separately: cleanup entries 183.C1–183.C4, each its own small PR. Task 183 changes
+  no product code.
+- **R183.8 (maintainer) — Gap importance:** `not-planned` if any document says so, else
+  `low`. The maintainer may raise items to `medium` later.
+- **R183.9 (orchestrator) — Placement.** A C1 control is one `c1` entry covering its 7-bit
+  and 8-bit forms (IND is `ESC D` and `0x84`). SM, RM, DECSET and DECRST are `done` entries;
+  each mode carries its own status. The kitty keyboard gaps (lock-state bits,
+  ISO_Level5_Shift, MEDIA_REVERSE, IME) go in the kitty keyboard entries' `gap`, which makes
+  them `partial`. OSC 133 is one set of entries in `osc`.
+
+#### 183.6 — Conversion, one lane per family
+
+Each lane writes only `docs/vt/sequences/<family>/`, converts every row of its family from
+all four documents, and follows 183.5's rulings. Per entry: split multi-sequence rows (R183.5);
+write `summary` (and `description` when needed) for a user, moving implementation detail,
+code paths and task history to `internal_notes`; set `gap` from GAPS (`Planned` becomes a
+release, never a task number); add references per R183.4, verified in the source (the PDFs in
+`Documents/reference/` for ECMA-48 and xterm, the registry URLs otherwise). An entry whose
+behaviour no source defines cites the de-facto implementation it matches, or a freminal
+document; an entry for which none can be found is reported, not guessed.
+
+| Lane   | Family                  | Rows today (approx.)                         |
+| ------ | ----------------------- | -------------------------------------------- |
+| 183.6a | `c0`, `c1`              | 14 + 6                                       |
+| 183.6b | `esc`                   | 29 (several split)                           |
+| 183.6c | `csi` (cursor, editing) | first half of 66                             |
+| 183.6d | `csi` (reports, other)  | second half of 66; the halves split in 183.5 |
+| 183.6e | `sgr`                   | 49 in SGR.md plus the CSI SGR rows           |
+| 183.6f | `osc` (with OSC 133)    | 34 + 5                                       |
+| 183.6g | `dcs`, `apc`            | 8                                            |
+| 183.6h | `dec-mode`, `ansi-mode` | 35 + SCC extras, 4                           |
+
+**Done (2026-12-14).** 284 entries: C0 16, C1 16, ESC 32, CSI 69, SGR 49, OSC 46, DCS 6, APC 2,
+DEC modes 44, ANSI modes 4. The first run of the lanes stopped part-way when the API balance
+ran out; the 91 files it left had top-level keys after a table (TOML scoping) and were repaired
+mechanically, then the lanes resumed. Statuses the lanes corrected against the code include
+the HP escapes, the 96-character designators, KAM, SRM, `?1001`, `?1034`, SGR 51–55 and 73–75
+(all `stub`), SOS, SPA and EPA (split from one merged row, `missing`), DECID (`partial`), and a
+DECRQSS query (`" p`) the documents omitted. A fix-up pass added `page` to references (the
+VT510 manual is one page per function), repaired 55 anchors that did not exist on their page
+(every anchor and page now resolves on a live check), added nine sources the lanes needed
+(contour's synchronized output, palette notifications and Unicode core, the in-band resize
+proposal, mintty's control sequences and tips, tmux's manual and FAQ, iTerm2's images page),
+and linked entries to their concept pages. `rin` (a terminfo capability) joined the codespell
+dictionary.
+
+#### 183.7 — Concept pages
+
+- **Scope:** `docs/vt/concepts/*.md` (new): `osc-parsing`, `osc-99`, `osc-133-freminal`,
+  `dcs-apc-limits`, `c0-in-sequences`, `text-and-width`; from COVERAGE's prose (R183.2),
+  written for users, internal references removed, sources cited inline.
+
+**Done (2026-12-14).** Six pages; claims checked against the code and `config_example.toml`.
+
+#### 183.8 — Cut-over
+
+- **What:** render the two documents; delete `SUPPORTED_CONTROL_CODES.md` and `SGR.md`; drop
+  the Known Bugs table and the "Last updated" logs (R183.3); the coverage summary's category
+  table becomes a per-family count in the generated COVERAGE (the "common in VT/xterm" axis is
+  dropped). Repoint every inbound reference found in recon: the `res/freminal.ti` comment,
+  `DESIGN_DECISIONS.md`, `KITTY_PROTOCOL_REFERENCE.md`, and `.coderabbit.yaml`'s two rules (now:
+  a change to a sequence edits its data file).
+
+**Done (2026-12-14).** COVERAGE (364 lines) and GAPS (105 lines) are generated; the
+summary is 189 done, 16 partial, 56 stub, 23 missing of 284. `SUPPORTED_CONTROL_CODES.md` and
+`SGR.md` are deleted; `.coderabbit.yaml`'s two rules and the `res/freminal.ti` comment point at
+the data (`cargo xtask terminfo` leaves the compiled entry unchanged). `DESIGN_DECISIONS.md`,
+`KITTY_PROTOCOL_REFERENCE.md` and the README needed no change.
+
+#### 183.9 — Skills
+
+- **Scope:** `.opencode/skills/freminal-escape-sequence-docs/SKILL.md` (rewritten: edit or add
+  the entry, cite a source, `cargo xtask vt render`, a changelog fragment; the dual-doc and
+  "Last updated" steps are gone), and the pointers in `freminal-kitty-protocol-work`,
+  `freminal-shell-integration`, `freminal-source-comments`, `freminal-terminfo`,
+  `freminal-version-activation`, `freminal-trust-boundary`, `freminal-retire-plan`, and
+  `agents.md`.
+
+**Done (2026-12-14).** `freminal-escape-sequence-docs` is rewritten around the data;
+`freminal-kitty-protocol-work`, `freminal-source-comments`, `freminal-terminfo`,
+`freminal-version-activation` and `agents.md` point at it. The other named skills already
+spoke of "the escape-sequence docs" generically and needed no change.
+
+#### 183.10 — Review
+
+A `reviewer` pass over the tooling and a sampled audit of the data: for at least 10% of
+entries per family, the cited section is opened and checked against the claim. Every finding
+is fixed or becomes a `183.CN` entry.
+
+#### 183.11 — Maintainer review (stop)
+
+The maintainer reads the generated documents and a sample of entries before the PR.
+
+**Done (2026-12-14).** Approved without corrections.
+
+---
+
+#### 183.10 — Review: findings and rulings (2026-12-14)
+
+Two reviewers. **Tooling and skills:** nothing blocking; 15 findings, all fixed: the stale
+check no longer exempts missing or unmarked generated documents; a mode's id is its family
+and number; SGR entries need `codes`, the id matches it, and ranges may not overlap; a `page`
+reference needs a source URL ending in `/`; anchors reject whitespace and brackets and
+percent-encode parentheses when rendered; COVERAGE links each concept page and `vt check`
+runs the published-text rules over the concept pages; CodeRabbit loads the skill for
+`docs/vt/**`; skill corrections (importance wording, triggers, concept pages, a real anchor
+example). **Data audit:** every ECMA-48 citation (113) checked mechanically and every anchor
+resolves; six families clean in the sample. Findings: three SGR entries cite an ECMA-48
+clause that does not define them; inconsistent CSI statuses; partial DEC modes and kitty
+keyboard entries whose user text hides the gap; stub/missing summaries written as spec
+descriptions in some lanes; two concept pages with claims the code contradicts.
+
+- **R183.10 (maintainer) — Unrouted CSI is `missing`.** `stub` only when freminal has code
+  for that specific sequence that ignores it (XTSMTITLE, the HP escapes); a CSI the dispatcher
+  logs as unhandled is `missing`, as unknown ESC and OSC already are.
+- **R183.11 (maintainer) — DECSCLM (`?4`) is `stub`, gap `not-planned`:** it can never be set
+  and DECRQM reports it permanently reset; smooth scroll is deliberately not implemented.
+
+**Data fixes applied (2026-12-14):** SGR 73–75 no longer cite ECMA-48; CSI statuses follow
+R183.10 (SL, DECLL, DECSMBV and the `CSI > SP c` form become `missing`); the kitty keyboard
+entries name what is not reported; DECSCLM, DECNRCM (`?42`) and `?1039` are `stub` (stored and
+reported, never used); every non-done summary says what freminal does; 31 broad xterm
+citations became per-sequence anchors; two concept pages corrected (a `0x9C` completing a UTF-8
+character is body text; C0 inside DCS/APC bodies is kept, DEL invalidates a CSI) and their
+unsupported citation removed. Final: 189 done, 13 partial, 55 stub, 27 missing of 284; every
+anchor and page resolves on a live check.
+
+### Task 183 cleanup entries
+
+Product behaviour that differs from what the documents claimed (R183.7). Each is fixed in its
+own PR, with tests, after which its entry's status in the data is updated.
+
+#### 183.C1 — ANSI-mode DECID (`ESC Z`) is not answered
+
+- **Surfaced:** 183.5. **Impact:** COVERAGE and SUPPORTED_CONTROL_CODES said `done`; in ANSI
+  mode `Z` is not a final byte of the standard-escape table (`ansi_components/standard.rs`),
+  so `ESC Z` is `Invalid`; only VT52 mode answers. xterm answers DECID like DA1.
+- **Fix:** route ANSI-mode `ESC Z` to the DA1 reply (`freminal-reply-path`); test; the data
+  entry becomes `done`.
+
+#### 183.C2 — OSC 1 overwrites the window title
+
+- **Surfaced:** 183.5. **Impact:** OSC 0, 1 and 2 all emit `SetTitleBar`; the icon name is
+  never stored, so OSC 1 (icon name only, in xterm) replaces the window title.
+- **Fix:** decide with the maintainer: store the icon name separately, or ignore OSC 1;
+  OSC 0 sets both.
+
+#### 183.C3 — `?1005` encodes mouse reports as SGR
+
+- **Surfaced:** 183.5. **Impact:** with `?1005` set, reports use the SGR encoding rather than
+  xterm's UTF-8 coordinates (`freminal/src/gui/mouse.rs`).
+- **Fix:** implement the UTF-8 encoding (coordinates above 95 as UTF-8), or document the
+  choice with the maintainer.
+
+#### 183.C4 — `?2031` sends no unsolicited theme report; `DSR ?996` always answers dark
+
+- **Surfaced:** 183.5. **Impact:** with `?2031` set, a theme change should send
+  `CSI ? 997 ; Ps n`; none is sent, and `CSI ? 996 n` answers `?997;2n` (dark) regardless of
+  the theme (`terminal_handler/reports.rs`, `state/internal.rs`).
+- **Fix:** report the actual light/dark state and push on change (`freminal-reply-path`).
 
 ---
 

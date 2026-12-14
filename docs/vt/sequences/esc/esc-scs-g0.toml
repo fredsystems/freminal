@@ -1,0 +1,31 @@
+family = "esc"
+mnemonic = "SCS"
+name = "G0 Character Set Designation"
+syntax = "ESC ( C"
+status = "done"
+summary = "Designates a 94-character set into G0: US ASCII, the UK set or DEC Special Graphics."
+description = '''
+`C` is `B` (ASCII), `A` (UK: `#` becomes `£` unconditionally, as kitty,
+Ghostty and WezTerm; xterm alone requires NRC mode) or `0` (DEC Special
+Graphics line drawing). An unknown final in `0x30`-`0x7E` is ignored and
+the slot keeps its current set, matching kitty, Ghostty and WezTerm; xterm
+alone resets it to ASCII. Extra intermediates before the final
+(`ESC ( % 5`, `ESC ( " 4`) make a multi-byte designator, recognised and
+ignored as a whole with the slot unchanged.
+'''
+internal_notes = '''
+`standard.rs:247-269` dispatches `ESC ( C` through `designated_slot(b'(')`
+= `CharsetSlot::G0` and `CharacterSet::from_designator_final`
+(`freminal-common/src/buffer_states/charset.rs:34-42`, supporting `B`, `A`,
+`0`). A second intermediate or an unknown final is debug-logged and leaves
+the slot unchanged (Task 147.20; Task 147 review A3, A4). `ESC ( A` (UK) is
+`done`, generalising the same path `ESC ) C` uses.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Controls-beginning-with-ESC:ESC-lparen-C.F20"
+
+[[reference]]
+source = "vt510"
+page = "SCS.html"

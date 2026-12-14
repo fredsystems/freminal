@@ -1,0 +1,16 @@
+family = "dec-mode"
+number = 2026
+name = "Synchronized Output"
+syntax = "CSI ? 2026 h"
+status = "done"
+summary = "Holds back drawing the screen until a program has finished writing a batch of updates."
+internal_notes = """
+Mode stored in `TerminalModes.synchronized_updates`; while set (`DontDraw`), `build_snapshot()` suppresses
+the frame draw. A 200 ms auto-resume timeout clears it if the application never resets the mode
+(`interface.rs:163,342-385`), matching the spec's warning that a terminal holding back drawing should give
+up after a time limit.
+"""
+
+[[reference]]
+source = "contour-synchronized-output"
+anchor = "using-the-feature"

@@ -1,0 +1,18 @@
+family = "sgr"
+name = "Ideogram Underline or Right Side Line"
+syntax = "CSI 60 m"
+status = "stub"
+summary = "Draws an ideogram underline or right-side line; freminal recognises this but does not render it."
+codes = "60"
+internal_notes = '''
+SGR.md note: "Rarely supported." Completion "not planned".
+`freminal-common/src/sgr.rs:152` (`60 => Self::IdeogramUnderline`);
+`terminal_handler/sgr.rs:271` is the catch-all no-op arm.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[gap]
+importance = "not-planned"

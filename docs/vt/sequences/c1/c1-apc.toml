@@ -1,0 +1,22 @@
+family = "c1"
+mnemonic = "APC"
+name = "Application Program Command"
+syntax = "ESC _ (0x9F)"
+status = "done"
+summary = "Introduces an application program command string."
+description = """Delegated to the APC parser, which dispatches `_G...` to
+the kitty graphics protocol handler; other APC commands, including kitty's
+`@kitty-...` kitten transport, are consumed silently. The 8-bit form
+(`0x9F`) acts only when S8C1T is active, in ANSI mode, and at a UTF-8
+character boundary."""
+internal_notes = """7-bit dispatch `ansi.rs:636-638`, 8-bit dispatch
+`ansi.rs:586-589`. Kitty graphics behaviour is the `apc` family's own
+entry."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.2"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-_.112E"

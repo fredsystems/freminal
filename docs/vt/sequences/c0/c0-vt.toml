@@ -1,0 +1,16 @@
+family = "c0"
+mnemonic = "VT"
+name = "Vertical Tab"
+syntax = "VT (0x0B)"
+status = "done"
+summary = "Is treated the same as Line Feed."
+concepts = ["c0-in-sequences"]
+internal_notes = "ECMA-48 calls this function LINE TABULATION (VT)."
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.161"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Single-character-functions:VT.BEF"

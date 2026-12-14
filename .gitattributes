@@ -37,3 +37,13 @@ freminal/tests/data/fonts/**/*.ttf binary
 changelog/** text eol=lf
 changelog.d/** text eol=lf
 xtask/src/changelog/fixtures/** text eol=lf
+
+# The escape-sequence data, its concept pages, and the two documents generated
+# from them are written with LF by `cargo xtask vt`, which compares the
+# committed documents with a fresh render byte for byte. Force LF on checkout,
+# or a CRLF working copy on Windows is reported as stale. The vt fixtures are
+# the render tests' expected output and need the same.
+docs/vt/** text eol=lf
+/Documents/ESCAPE_SEQUENCE_COVERAGE.md text eol=lf
+/Documents/ESCAPE_SEQUENCE_GAPS.md text eol=lf
+xtask/src/vt/fixtures/** text eol=lf

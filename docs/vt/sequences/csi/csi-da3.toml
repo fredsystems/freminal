@@ -1,0 +1,19 @@
+family = "csi"
+mnemonic = "DA3"
+name = "Tertiary Device Attributes"
+syntax = "CSI = c"
+status = "done"
+summary = "Replies with a fixed terminal unit identifier."
+description = "The reply is `DCS ! | 00000000 ST`: an all-zero unit ID, since freminal is not a DEC unit."
+internal_notes = """
+See freminal-terminal-emulator/src/ansi_components/csi_commands/da.rs; routed
+at prefix `=` / none / `c` in the CSI dispatch table (csi_commands/mod.rs).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-=-Ps-c.1D0D"
+
+[[reference]]
+source = "vt510"
+page = "DA3.html"

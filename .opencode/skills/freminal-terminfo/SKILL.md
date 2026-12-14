@@ -56,7 +56,8 @@ it and emit sequences freminal then mangles. The durable rationale is
    `res/terminfo/` and `res/terminfo.tar` together. The stdin-compile test fails with a
    message naming the xtask if you forget.
 6. **Escape-sequence docs.** A capability change is usually an escape-sequence change too;
-   `freminal-escape-sequence-docs` applies (COVERAGE and GAPS, including the XTGETTCAP rows).
+   `freminal-escape-sequence-docs` applies (the `dcs-xtgettcap` entry covers the XTGETTCAP
+   path).
 7. **Verify:** `cargo xtask test` (runs the truth, tree and real-child tests; on CI a missing
    `tic`/`infocmp` fails instead of skipping) and `infocmp -x -A res/terminfo xterm-freminal`
    to eyeball the compiled result.

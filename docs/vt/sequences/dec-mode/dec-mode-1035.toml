@@ -1,0 +1,20 @@
+family = "dec-mode"
+number = 1035
+name = "NumLock Overrides the Application Keypad"
+syntax = "CSI ? 1035 h"
+status = "done"
+summary = "Makes the NumLock state take precedence over application keypad mode."
+description = """
+Freminal's keypad always behaves as xterm's default with this mode set: the keypad keys that
+NumLock turns into characters send their character even while the application keypad is on.
+"""
+internal_notes = """
+Reported permanently set (DECRQM `Ps = 3`), per the 183.5 audit's status correction: this mode
+is permanently set and cannot be changed, so set and reset are logged at `debug!` and change
+nothing. winit exposes no NumLock state, so NumLock is inferred per key from what the layout
+reports (Task 137).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-1-0-3-5.1F80"

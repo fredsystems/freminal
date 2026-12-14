@@ -1,0 +1,18 @@
+family = "sgr"
+name = "Disable Proportional Spacing"
+syntax = "CSI 50 m"
+status = "stub"
+summary = "Cancels proportional spacing (SGR 26); freminal recognises this but never implemented proportional spacing to cancel."
+codes = "50"
+internal_notes = '''
+SGR.md note: "T.61 and T.416." Completion "not planned".
+`freminal-common/src/sgr.rs:139` (`50 => Self::DisableProportionalSpacing`);
+`terminal_handler/sgr.rs:265` is the catch-all no-op arm.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[gap]
+importance = "not-planned"

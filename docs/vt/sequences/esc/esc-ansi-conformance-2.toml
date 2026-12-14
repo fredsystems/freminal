@@ -1,0 +1,18 @@
+family = "esc"
+name = "ANSI Conformance Level 2"
+syntax = "ESC SP M"
+status = "stub"
+summary = "Recognised and ignored; freminal does not change its parsing to ANSI conformance level 2."
+internal_notes = '''
+`standard.rs:186` dispatches to `TerminalOutput::AnsiConformanceLevelTwo`;
+`terminal_handler/mod.rs:2095` warn-logs "AnsiConformanceLevelTwo not yet
+implemented (ignored)". No GAPS row exists for this; importance follows
+R183.8's default.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Controls-beginning-with-ESC:ESC-SP-M.D4B"
+
+[gap]
+importance = "low"

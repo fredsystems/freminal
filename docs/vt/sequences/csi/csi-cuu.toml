@@ -1,0 +1,19 @@
+family = "csi"
+mnemonic = "CUU"
+name = "Cursor Up"
+syntax = "CSI Ps A"
+status = "done"
+summary = "Moves the cursor up Ps rows without changing the column."
+example = 'printf "\e[5A"'
+internal_notes = '''
+COVERAGE: "Relative cursor motion". SUPPORTED_CONTROL_CODES: "Cursor Up [Ps]
+(default = 1)". Ps defaults to 1 when omitted or 0 (`csi_commands/cuu.rs`).
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.22"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-A.1C81"

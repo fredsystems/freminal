@@ -1,0 +1,28 @@
+family = "dec-mode"
+number = 2
+mnemonic = "DECANM"
+name = "ANSI Mode (VT52 Mode)"
+syntax = "CSI ? 2 l"
+status = "done"
+summary = "Switches the terminal between VT52 emulation and full ANSI/VT100 mode."
+description = """
+Resetting this mode (`CSI ? 2 l`) enters VT52 mode; `ESC <` returns to ANSI mode. Setting it
+with `CSI ? 2 h` while already in ANSI mode is a no-op, since the sequence only parses in that
+mode.
+"""
+internal_notes = """
+Full VT52/ANSI state machine toggle; VT52 ESC sequences, `ESC <` returns to ANSI (Task 20).
+Entering VT52 saves the ANSI character-set state and leaving restores it, as xterm does
+(`charproc.c:7546-7550,5055-5064`); `ESC F` / `ESC G` select line drawing / ASCII. SO and SI
+are ignored (xterm `vt52_table`, `VTPrsTbl.c:9262-9263`; Task 147.C2). After an ESC the parser
+follows xterm's `vt52_esc_table` byte for byte (Task 147.C5). Keys in VT52 mode follow xterm's
+VT52-style function-key table (Task 137). Entering VT52 mode now also saves and clears DECAWM,
+`?45`, `?1045`, DECLRMM, DECOM, IRM, LNM and the current SGR rendition; `ESC <` restores them
+(Task 175.C2, 175.C6). Reverse video (DECSCNM) is left as it is in both directions, matching
+xterm, which clears its bit on entry but does not redraw.
+"""
+
+[[reference]]
+source = "vt510"
+page = "DECANM.html"
+anchor = "NDECANM"

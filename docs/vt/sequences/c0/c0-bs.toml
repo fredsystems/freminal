@@ -1,0 +1,23 @@
+family = "c0"
+mnemonic = "BS"
+name = "Backspace"
+syntax = "BS (0x08)"
+status = "done"
+summary = "Moves the cursor left one cell, stopping at the left margin."
+concepts = ["c0-in-sequences"]
+description = """Shares its routine with CUB and the VT52 `ESC D` key, so it
+stops at column 0 or the DECLRMM left margin. With reverse-wraparound
+(`?45` or `?1045`, both needing DECAWM on) it wraps to the row above instead;
+from a pending wrap it only clears the wrap."""
+internal_notes = """`Buffer::cursor_back`, mirroring xterm's `CursorBack`
+(Task 148.4, Task 175). Interacts with the `dec-mode-45` / `dec-mode-1045`
+entries, which say which rows qualify for the wrap and where the cursor
+lands."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.5"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Single-character-functions:BS.BDA"

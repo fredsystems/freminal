@@ -1,0 +1,19 @@
+family = "esc"
+mnemonic = "DECPNM"
+name = "Normal Keypad Mode"
+syntax = "ESC >"
+status = "done"
+summary = "Switches the numeric keypad back to numeric mode, so its keys send plain digits and operators."
+internal_notes = '''
+`standard.rs:288` dispatches to `TerminalOutput::NormalKeypadMode`;
+`terminal_handler/mod.rs:1585` records it in `TerminalModes.keypad_mode`
+(debug-logged, no further action there).
+'''
+
+[[reference]]
+source = "vt510"
+page = "DECKPNM.html"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Controls-beginning-with-ESC:ESC-gt.D09"

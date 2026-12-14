@@ -1,0 +1,20 @@
+family = "sgr"
+name = "Subscript"
+syntax = "CSI 74 m"
+status = "stub"
+summary = "Renders following text as subscript; freminal recognises this but does not render it."
+codes = "74"
+internal_notes = '''
+Completion "not planned" in SGR.md. `freminal-common/src/sgr.rs:159`
+(`74 => Self::Subscript`); `terminal_handler/sgr.rs:278` is the
+catch-all no-op arm. ECMA-48 8.3.117 enumerates SGR parameters only up
+to 65 and does not define 74, so no ECMA-48 citation applies; mintty's
+Tips wiki page (`mintty-tips`) documents it, as for the SGR 73 entry.
+'''
+
+[[reference]]
+source = "mintty-tips"
+anchor = "text-attributes-and-rendering"
+
+[gap]
+importance = "not-planned"

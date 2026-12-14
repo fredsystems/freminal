@@ -1,0 +1,29 @@
+family = "csi"
+name = "Unscroll"
+syntax = "CSI Ps + T"
+status = "missing"
+summary = "Not supported; freminal does not recognise this sequence, so no scrollback content is restored."
+description = '''
+This is a kitty extension to SD (Scroll Down, `CSI Ps T`): the same escape
+with a trailing `+` intermediate. In the specification it scrolls the
+screen down Ps lines, filling the newly exposed rows from scrollback instead
+of leaving them blank; if scrollback is empty, or there is none (the
+alternate screen), the newly inserted lines are blank, exactly as plain SD.
+'''
+internal_notes = '''
+Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
+`dispatch_csi`'s group match has no `(CsiPrefix::None, CsiIntermediate::Plus)`
+arm (csi_dispatch.rs:87-99), so it falls to the outer `_ => None`
+(csi_dispatch.rs:99), and `warn_unhandled` logs and drops it
+(csi_dispatch.rs:102-105), not executed as SD. No arm is specific to this
+sequence, so `stub` does not apply. Task 142 (v0.13.2). Before Task 128, it
+executed as SD because the `+` intermediate was dropped.
+'''
+
+[[reference]]
+source = "kitty-unscroll"
+anchor = "unscrolling-the-screen"
+
+[gap]
+importance = "medium"
+planned = "v0.13.2"

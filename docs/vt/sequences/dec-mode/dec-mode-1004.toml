@@ -1,0 +1,14 @@
+family = "dec-mode"
+number = 1004
+name = "Focus Reporting"
+syntax = "CSI ? 1004 h"
+status = "done"
+summary = "Reports when the terminal window gains or loses focus."
+internal_notes = """
+Mode stored in `TerminalModes.focus_reporting`; the GUI sends focus events, framed per S8C1T
+(Task 147.4).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-1-0-0-4.1F7C"

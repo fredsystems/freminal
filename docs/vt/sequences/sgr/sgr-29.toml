@@ -1,0 +1,18 @@
+family = "sgr"
+name = "Not Crossed Out"
+syntax = "CSI 29 m"
+status = "done"
+summary = "Turns off strikethrough."
+codes = "29"
+internal_notes = '''
+`freminal-common/src/sgr.rs:108` (`29 => Self::NotStrikethrough`);
+`terminal_handler/sgr.rs:214-218`.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m.1CA7"

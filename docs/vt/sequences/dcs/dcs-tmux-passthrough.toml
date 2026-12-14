@@ -1,0 +1,40 @@
+family = "dcs"
+name = "tmux Passthrough"
+syntax = "DCS tmux ; … ST"
+status = "done"
+summary = "Runs the inner escape sequence of a tmux passthrough wrapper through a fresh parser, in stream order."
+concepts = ["dcs-apc-limits"]
+description = """
+Un-doubles the escaped `ESC` bytes in the wrapped payload and queues the whole inner sequence —
+CSI, OSC, APC or another DCS — to be parsed and processed immediately after the wrapper's own
+position in the stream, nested up to 4 levels deep (a deeper payload is dropped). Replies to a
+wrapped query are sent directly, not wrapped back in `DCS tmux ; … ST`, since tmux does not
+unwrap terminal replies either.
+"""
+internal_notes = """
+COVERAGE: "Un-doubles ESC and runs every inner sequence (CSI, OSC, APC, DCS) through a fresh real
+parser, in stream order, immediately after the wrapper's position on the wire; nesting is
+processed up to 4 levels and deeper payloads are dropped. Replies are never tmux-wrapped, because
+tmux does not unwrap terminal replies (Task 130.2; before it, only plain CSI was direct-dispatched
+and kitty graphics replies were wrapped)."
+
+The wrapper convention and the `allow-passthrough` option are documented by tmux itself: the
+manual page (`tmux-manual`, option `allow-passthrough`, wrapper form `ESC P tmux ; …` closed by ST) and the
+wiki FAQ (`tmux-faq`, which also states that every `ESC` in the wrapped sequence is doubled).
+
+See freminal-terminal-emulator/src/ansi_components/dcs.rs (`undouble_esc`, `DcsKind`,
+`passthrough_payload_is_kitty_graphics`) and
+freminal-terminal-emulator/src/terminal_handler/dcs.rs (`handle_tmux_passthrough`).
+"""
+
+[[reference]]
+source = "tmux-manual"
+anchor = "allow-passthrough"
+
+[[reference]]
+source = "tmux-faq"
+anchor = "what-is-the-passthrough-escape-sequence-and-how-do-i-use-it"
+
+[[reference]]
+source = "freminal-kitty-reference"
+section = "Responses and error codes"

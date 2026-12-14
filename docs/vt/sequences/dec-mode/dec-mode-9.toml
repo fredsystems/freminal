@@ -1,0 +1,17 @@
+family = "dec-mode"
+number = 9
+name = "X10 Mouse — Send Mouse X and Y on Button Press"
+syntax = "CSI ? 9 h"
+status = "done"
+summary = "Reports the coordinates of a mouse button press, in the original X10 compatibility format."
+internal_notes = """
+Added per the 183.5 audit: present in the code (`MouseTrack::XtMsex10`) but missing from
+COVERAGE and SUPPORTED_CONTROL_CODES. Mode stored in `TerminalModes.mouse_tracking`; the GUI
+reads and forwards mouse events. Reports are sent as raw bytes, not through the key encoder, so
+a kitty keyboard flag no longer re-encodes each byte as `CSI u` (Task 147.C1). Reports honour
+S8C1T (Task 147.4).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-9.1E69"

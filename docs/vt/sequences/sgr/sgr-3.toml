@@ -1,0 +1,19 @@
+family = "sgr"
+name = "Italic"
+syntax = "CSI 3 m"
+status = "done"
+summary = "Renders following text in italics."
+codes = "3"
+internal_notes = '''
+SGR.md note: "Not widely supported. Sometimes treated as inverse or
+blink." `freminal-common/src/sgr.rs:82` (`3 => Self::Italic`);
+`terminal_handler/sgr.rs:187` sets the italic font decoration.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m.1CA7"

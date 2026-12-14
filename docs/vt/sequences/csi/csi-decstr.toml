@@ -1,0 +1,41 @@
+family = "csi"
+mnemonic = "DECSTR"
+name = "Soft Terminal Reset"
+syntax = "CSI ! p"
+status = "done"
+summary = "Resets a subset of terminal modes, margins and attributes to their power-on defaults."
+description = """
+Unlike RIS (`ESC c`), DECSTR does not clear screen content, scrollback,
+images, the palette, the window title, tab stops, or the alternate-screen
+flag, and it does not move the live cursor. `CSI ! p` takes no parameters; a
+parameter string alongside the `!` intermediate is rejected as invalid.
+"""
+internal_notes = """
+Resets DECTCEM, IRM, DECOM (without moving the live cursor), DECAWM,
+DECNRCM, DECSTBM, the character-set state (G0-G3 to ASCII, GL=G0, GR=G2, no
+pending single shift; Task 147.20), SGR, and DECSC per Table 5-9 (VT510);
+`TerminalState` also resets DECCKM and DECNKM. DECAWM goes back on, not off
+as Table 5-9 literally reads -- a deliberate deviation shared by xterm, kitty,
+Ghostty and WezTerm (Task 131.8). Beyond Table 5-9 it also resets
+`modifyOtherKeys`, the OSC 4 palette (the OSC 10/11/12/17/19 dynamic colour
+overrides are kept, since DECSTR has no row for them), the cursor style (to
+the configured style), `?45` and `?1045`, `?1036`/`?1039` (to their defaults,
+Task 147.24), both OSC 22 pointer-shape stacks, and both kitty keyboard
+stacks (kitty `do_screen_reset`; see the `CSI > u` entry). The DECSC reset
+and the G0 charset reset touch only the active screen's slot. Also resets
+DECLRMM and the left/right margins -- a documented deviation from Table 5-9,
+which predates DECSLRM. No-ops, since freminal has no representation for
+them: KAM, DECSCA, DECAUPSS, DECSASD, DECKPM, DECRLM, DECPCTERM. See
+freminal-terminal-emulator/src/ansi_components/csi_commands/decstr.rs
+(`ansi_parser_inner_csi_finished_decstr`, routed at none/`!`/`p` in the CSI
+dispatch table) and `TerminalHandler::soft_reset` /
+terminal_handler/reset.rs. Issue #507.
+"""
+
+[[reference]]
+source = "vt510"
+page = "DECSTR.html"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-!-p.1C0E"

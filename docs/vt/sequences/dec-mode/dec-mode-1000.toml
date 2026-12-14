@@ -1,0 +1,15 @@
+family = "dec-mode"
+number = 1000
+name = "X11 Mouse Tracking — Normal Tracking Mode"
+syntax = "CSI ? 1000 h"
+status = "done"
+summary = "Reports mouse button presses and releases with the cell coordinates."
+internal_notes = """
+Mode stored in `TerminalModes.mouse_tracking`; the GUI reads and forwards mouse events. Reports
+are sent as raw bytes, not through the key encoder, so a kitty keyboard flag no longer
+re-encodes each byte as `CSI u` (Task 147.C1). Reports honour S8C1T (Task 147.4).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-1-0-0-0.1F78"

@@ -69,7 +69,7 @@ These were built once in v0.13.0 so protocol tasks do not re-implement them:
 
 1. `Documents/KITTY_PROTOCOL_REFERENCE.md`: the protocol's section, refreshed to the kitty
    version checked against, including the list of deliberate differences.
-2. `ESCAPE_SEQUENCE_COVERAGE.md` and `ESCAPE_SEQUENCE_GAPS.md` (`freminal-escape-sequence-docs`).
+2. The escape-sequence reference data under `docs/vt/sequences/` (`freminal-escape-sequence-docs`).
 3. `res/freminal.ti` and `lookup_termcap` if a terminfo capability describes the feature
    (`freminal-terminfo`).
 4. A `test-scripts/` exerciser where the behaviour is only checkable by a human (notifications,

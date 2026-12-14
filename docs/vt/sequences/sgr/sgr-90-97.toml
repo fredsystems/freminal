@@ -1,0 +1,16 @@
+family = "sgr"
+name = "Set Bright Foreground Color"
+syntax = "CSI 90–97 m"
+status = "done"
+summary = "Sets the foreground color to one of the eight bright ANSI colors."
+codes = "90-97"
+internal_notes = '''
+SGR.md note: "Not in standard; originally implemented by aixterm."
+Bright black, red, green, yellow, blue, magenta, cyan, white
+respectively. COVERAGE: "SGR 30–37 / 90–97 follow OSC 4 overrides of
+0–15 (132.9–132.12)." `freminal-common/src/sgr.rs:161-168`.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m:Ps-=-9-0.1E5F"

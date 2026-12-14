@@ -1,0 +1,23 @@
+family = "csi"
+mnemonic = "XTRESTORE"
+name = "Restore DEC Private Mode Values"
+syntax = "CSI ? Pm r"
+status = "missing"
+summary = "Not supported; freminal does not recognise this sequence, so no saved mode values are ever restored."
+description = "In xterm, this restores the listed DEC private modes from their previously saved values; the bare `CSI ? r` form, with no parameters, is included."
+internal_notes = """
+Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
+`question()` routes only `h l n u S`; final byte `r` falls to `_ => None`
+(csi_dispatch.rs:210), and `warn_unhandled` logs and drops it
+(csi_dispatch.rs:102-105). No arm is specific to this sequence, so `stub`
+does not apply. Before the dispatch table existed, it was misrouted to
+DECSTBM and failed as Invalid.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-r.1D18"
+
+[gap]
+importance = "low"
+planned = "v0.13.2"

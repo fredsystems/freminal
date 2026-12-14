@@ -1,0 +1,18 @@
+family = "sgr"
+name = "Default Background Color"
+syntax = "CSI 49 m"
+status = "done"
+summary = "Resets the background color to the terminal's default."
+codes = "49"
+internal_notes = '''
+SGR.md note: "Implementation defined (according to standard)."
+`freminal-common/src/sgr.rs:138` (`49 => Self::Background(TerminalColor::DefaultBackground)`).
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m.1CA7"

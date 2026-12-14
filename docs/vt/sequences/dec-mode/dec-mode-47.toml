@@ -1,0 +1,19 @@
+family = "dec-mode"
+number = 47
+name = "Alternate Screen Buffer (legacy)"
+syntax = "CSI ? 47 h"
+status = "done"
+summary = "Switches to the alternate screen buffer."
+description = """
+Switches to the alternate screen and nothing else: no cursor save, no clear (matching xterm and
+Ghostty). `?47 l` switches back without restoring a cursor.
+"""
+internal_notes = """
+The cursor position and attributes are kept across the switch, and the alternate screen's
+contents persist, so a later `?47h` shows the old content (Task 131.6). A real switch ends an
+open OSC 8 hyperlink, as kitty and Ghostty do.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-4-7.1EC8"

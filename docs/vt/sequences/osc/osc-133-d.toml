@@ -1,0 +1,33 @@
+family = "osc"
+mnemonic = "FTCS_COMMAND_FINISHED"
+name = "Command Finished"
+syntax = "OSC 133 ; D [ ; exit-code ] ; freminal=1 ; fid=id ST"
+status = "done"
+summary = "Marks the end of a command and closes its command block."
+concepts = ["osc-parsing", "osc-133-freminal"]
+description = '''
+Freminal extends the FinalTerm/semantic-prompts `D` marker with its own
+`freminal=1 ; fid=<id>` parameters; a marker without `freminal=1` is
+silently dropped so that another shell integration running at the same
+time does not create duplicate command blocks. `fid` must match the `A`
+that opened the block; the optional exit code closes it.
+
+A `D` that closes an open, matching block also resets the
+input-reporting modes a crashed program may have left on (mouse
+tracking, focus reporting, both kitty keyboard stacks, modifyOtherKeys,
+in-band resize and the application escape key), governed by
+`[shell_integration] reset_input_modes_on_command_end` (default on); an
+untagged `D` or one with no matching block resets nothing.
+'''
+
+[[reference]]
+source = "semantic-prompts"
+section = "Commands"
+
+[[reference]]
+source = "iterm2-escape-codes"
+section = "FTCS_COMMAND_FINISHED"
+
+[[reference]]
+source = "freminal-shell-integration"
+section = "Freminal Shell Integration"

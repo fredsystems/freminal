@@ -1,0 +1,11 @@
+family = "dec-mode"
+mnemonic = "DECAWM"
+number = 7
+name = "Auto-Wrap"
+syntax = "CSI ? 7 h"
+status = "done"
+summary = "Wraps to the next line when text reaches the right margin."
+
+[[reference]]
+source = "vt510"
+anchor = "DECAWM"

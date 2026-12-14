@@ -1,0 +1,21 @@
+family = "osc"
+name = "Kitty Text Sizing"
+syntax = "OSC 66 ; meta ; text ST"
+status = "stub"
+summary = "Not implemented: text is shown at normal size regardless of the sizing metadata sent."
+concepts = ["osc-parsing", "text-and-width"]
+description = '''
+Kitty's protocol for drawing text at a different cell size (multi-cell
+glyphs, sub/superscript, scaled text). The handler currently warn-logs and
+silently consumes the payload. This is not the same sequence as Contour's
+color-scheme notification, which uses `CSI ? 996 n` / DEC private mode
+`?2031` instead.
+'''
+
+[[reference]]
+source = "kitty-text-sizing"
+anchor = "the-escape-code"
+
+[gap]
+importance = "low"
+planned = "v0.13.3"

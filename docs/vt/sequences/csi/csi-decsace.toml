@@ -1,0 +1,27 @@
+family = "csi"
+mnemonic = "DECSACE"
+name = "Select Attribute Change Extent"
+syntax = "CSI Ps * x"
+status = "missing"
+summary = "Not supported; freminal does not recognise this sequence."
+description = "In the specification, this selects stream or rectangle extent for DECCARA and DECRARA."
+internal_notes = """
+Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
+`dispatch_csi`'s group match has no `(CsiPrefix::None, CsiIntermediate::Star)`
+arm, so it falls to the outer `_ => None` (csi_dispatch.rs:99), and
+`warn_unhandled` logs and drops it (csi_dispatch.rs:102-105). No arm is
+specific to this sequence, so `stub` does not apply. It used to write an
+unsolicited DECREQTPARM reply, a stray collision with the `x` final byte.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-*-x.1D0F"
+
+[[reference]]
+source = "vt510"
+page = "DECSACE.html"
+
+[gap]
+importance = "medium"
+planned = "v0.13.2"

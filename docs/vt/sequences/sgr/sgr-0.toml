@@ -1,0 +1,20 @@
+family = "sgr"
+name = "Reset or Normal"
+syntax = "CSI 0 m"
+status = "done"
+summary = "Clears every SGR attribute back to the default rendition."
+codes = "0"
+internal_notes = '''
+SGR.md: "All attributes become turned off". `CSI m` with no parameters is
+treated the same (`Ps` default value 0). `freminal-common/src/sgr.rs:79`
+(`0 => Self::Reset`); `freminal-terminal-emulator/src/terminal_handler/sgr.rs:166`
+resets the format tag to its default.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m.1CA7"

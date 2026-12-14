@@ -1,0 +1,10 @@
+family = "sgr"
+name = "Foreground Colour, Standard Palette"
+syntax = "CSI Ps m"
+codes = "30-37"
+status = "done"
+summary = "Sets the foreground to one of the eight standard colours."
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"

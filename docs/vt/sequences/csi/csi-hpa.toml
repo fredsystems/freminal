@@ -1,0 +1,20 @@
+family = "csi"
+mnemonic = "HPA"
+name = "Horizontal Position Absolute"
+syntax = "CSI Ps `"
+status = "done"
+summary = "Moves the cursor to column Ps in the current row, as an alias for CHA."
+example = 'printf "\e[10`"'
+internal_notes = '''
+COVERAGE: "Alias for CHA (CSI G)". Routed to the same handler as CHA
+(`csi_dispatch.rs`: `b'G' | b'`' => ansi_parser_inner_csi_finished_cha`), so
+it inherits CHA's DECOM/DECLRMM margin-relative behaviour.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.57"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-%60.1CCB"

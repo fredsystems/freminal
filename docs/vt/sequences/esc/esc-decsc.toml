@@ -1,0 +1,27 @@
+family = "esc"
+mnemonic = "DECSC"
+name = "Save Cursor"
+syntax = "ESC 7"
+status = "done"
+summary = "Saves the cursor position, rendition, character-set state and origin mode for later restoration."
+description = '''
+Saves into the active screen's own slot: the primary and alternate screens
+keep independent saved positions, and `ESC 7`, `CSI s` and DEC private mode
+`?1048` all share the same slot. An open OSC 8 hyperlink is not part of the
+save.
+'''
+internal_notes = '''
+`standard.rs:285` dispatches to `TerminalOutput::SaveCursor`;
+`terminal_handler/mod.rs:2125` routes it to `handle_save_cursor`
+(`cursor_ops.rs:123`), which calls `Buffer::save_cursor` and records the
+character-set state in `saved_decsc` keyed by the active screen. DECSCA
+protection is not saved, since DECSCA is unsupported.
+'''
+
+[[reference]]
+source = "vt510"
+page = "DECSC.html"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Controls-beginning-with-ESC:ESC-7.C65"

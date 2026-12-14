@@ -1,0 +1,18 @@
+family = "sgr"
+name = "Ideogram Double Overline, or Double Line on the Left Side"
+syntax = "CSI 63 m"
+status = "stub"
+summary = "Draws an ideogram double overline or double left-side line; freminal recognises this but does not render it."
+codes = "63"
+internal_notes = '''
+Completion "not planned" in SGR.md. `freminal-common/src/sgr.rs:155`
+(`63 => Self::IdeogramDoubleOverline`); `terminal_handler/sgr.rs:274`
+is the catch-all no-op arm.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[gap]
+importance = "not-planned"

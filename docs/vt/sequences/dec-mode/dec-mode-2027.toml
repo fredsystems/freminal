@@ -1,0 +1,17 @@
+family = "dec-mode"
+number = 2027
+name = "Grapheme Clustering"
+syntax = "CSI ? 2027 h"
+status = "done"
+summary = "Measures and advances the cursor by whole Unicode grapheme clusters instead of individual codepoints."
+concepts = ["text-and-width"]
+internal_notes = """
+Always-on via `unicode-segmentation`: set and reset are accepted and silently ignored
+(`terminal_handler/mod.rs:1922,1945-1946`), and DECRQM always answers `?2027;3$y` (permanently set),
+whichever variant is queried (`grapheme.rs`). The mode number is defined by the spec's own
+`\\VtModeNum{2027}` macro.
+"""
+
+[[reference]]
+source = "contour-unicode-core"
+section = "Mode Switching"

@@ -1,0 +1,13 @@
+family = "osc"
+name = "Reset the Text Cursor Color"
+syntax = "OSC 112 ST"
+status = "done"
+summary = "Resets the text cursor color override to the theme color."
+concepts = ["osc-parsing"]
+description = '''
+Clears a color previously set by OSC 12, restoring the theme's cursor color.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h3-Operating-System-Commands"

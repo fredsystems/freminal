@@ -1,0 +1,15 @@
+family = "ansi-mode"
+mnemonic = "IRM"
+number = 4
+name = "Insertion Replacement Mode"
+syntax = "CSI 4 h"
+status = "done"
+summary = "Shifts existing text right instead of overwriting it as new characters are written."
+internal_notes = """
+Insert-mode text shifting via the `Irm` enum; `insert_text_irm_aware()` shifts cells right; saved and
+cleared on VT52 entry, restored by `ESC <`.
+"""
+
+[[reference]]
+source = "ecma-48"
+section = "7.2.10"

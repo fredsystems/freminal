@@ -1,0 +1,19 @@
+family = "sgr"
+name = "Bold or Increased Intensity"
+syntax = "CSI 1 m"
+status = "done"
+summary = "Renders following text in bold or increased intensity."
+codes = "1"
+internal_notes = '''
+SGR.md note: "As with faint, the color change is a PC (SCO / CGA)
+invention." `freminal-common/src/sgr.rs:80` (`1 => Self::Bold`);
+`terminal_handler/sgr.rs:171` sets the bold font decoration.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m.1CA7"

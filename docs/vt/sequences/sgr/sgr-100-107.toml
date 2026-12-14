@@ -1,0 +1,15 @@
+family = "sgr"
+name = "Set Bright Background Color"
+syntax = "CSI 100–107 m"
+status = "done"
+summary = "Sets the background color to one of the eight bright ANSI colors."
+codes = "100-107"
+internal_notes = '''
+SGR.md: not in standard, same aixterm origin as SGR 90–97. Bright
+black, red, green, yellow, blue, magenta, cyan, white respectively.
+`freminal-common/src/sgr.rs:169-176`.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m:Ps-=-1-0-0.1EB4"

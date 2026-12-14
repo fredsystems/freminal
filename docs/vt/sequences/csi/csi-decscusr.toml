@@ -1,0 +1,30 @@
+family = "csi"
+mnemonic = "DECSCUSR"
+name = "Set Cursor Style"
+syntax = "CSI Ps SP q"
+status = "done"
+summary = "Sets the text cursor's shape and blink: block, underline or bar, steady or blinking."
+description = '''
+`Ps` 0 (or omitted) restores the configured cursor style, matching kitty,
+Ghostty and WezTerm; `Ps` 1 is a blinking block. The SP intermediate is
+required: a bare `CSI Ps q` (DECLL) and `CSI Ps " q` (DECSCA) are
+recognised and ignored, not accepted as DECSCUSR.
+'''
+example = 'printf "\e[2 q"'
+internal_notes = '''
+COVERAGE: "Block, underline, bar cursor styles. `Ps` 0 (or omitted)
+restores the configured cursor style (kitty, Ghostty, WezTerm; Task 131
+review); `Ps` 1 is a blinking block. The SP intermediate is required:
+since Task 128 a bare `CSI Ps q` (DECLL) and `CSI Ps " q` (DECSCA) are no
+longer accepted as DECSCUSR -- they are recognised and ignored". Also
+exposed via DECRQSS (`DCS $ q SP q ST`) and XTGETTCAP's `Se` capability,
+which answers `CSI 0 SP q` (restores the configured style).
+'''
+
+[[reference]]
+source = "vt510"
+page = "DECSCUSR.html"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-SP-q.1D81"

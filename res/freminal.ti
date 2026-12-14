@@ -17,11 +17,11 @@
 #
 #       Deliberately absent because freminal does not implement them: `invis` and
 #       the SGR 8 part of `sgr` (conceal is parsed but ignored, see
-#       ESCAPE_SEQUENCE_GAPS.md) and `km` (Alt sends no 8th bit and there is no
-#       ?1034).  `acsc` is the xterm-256color value (freminal prints `+ , - . 0 h`
-#       as ASCII or U+2424, not as board glyphs).  Deliberately not declared
-#       because their values are unverified: `RGB`, `xm`, `RV`, `is2`/`rs2` and
-#       `smglp`/`smglr`/`smgrp`.
+#       docs/vt/sequences/sgr/sgr-8.toml) and `km` (Alt sends no 8th bit and
+#       there is no ?1034).  `acsc` is the xterm-256color value (freminal prints
+#       `+ , - . 0 h` as ASCII or U+2424, not as board glyphs).  Deliberately not
+#       declared because their values are unverified: `RGB`, `xm`, `RV`,
+#       `is2`/`rs2` and `smglp`/`smglr`/`smgrp`.
 #
 #       Extended (user-defined) capabilities are read from the xterm-256color,
 #       xterm-kitty and foot entries, after checking the behaviour in freminal:

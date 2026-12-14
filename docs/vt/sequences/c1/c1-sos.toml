@@ -1,0 +1,24 @@
+family = "c1"
+mnemonic = "SOS"
+name = "Start of String"
+syntax = "ESC X (0x98)"
+status = "missing"
+summary = "Is not recognised."
+internal_notes = """Not matched anywhere in the parser: the 8-bit form falls
+into `ansi.rs:596`'s `_ => {}` catch-all, and there is no 7-bit `b'X'` arm in
+`ansi_components/standard.rs`'s intermediate-less match, so it is `Invalid`
+in ANSI mode. COVERAGE's "ESC X / ESC V/W" row wrongly merged this with SPA
+and EPA under "Start/End Guarded Area"; SUPPORTED_CONTROL_CODES had it right
+as a separate "Start of String" row (183.5 status corrections: the code
+decides per R183.1)."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.128"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-X.1127"
+
+[gap]
+importance = "low"

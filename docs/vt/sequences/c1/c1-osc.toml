@@ -1,0 +1,19 @@
+family = "c1"
+mnemonic = "OSC"
+name = "Operating System Command"
+syntax = "ESC ] (0x9D)"
+status = "done"
+summary = "Introduces an operating-system command string."
+description = """Delegated to the OSC parser. The 8-bit form (`0x9D`) acts
+only when S8C1T is active, in ANSI mode, and at a UTF-8 character
+boundary."""
+internal_notes = """7-bit dispatch `ansi.rs:630-632`, 8-bit dispatch
+`ansi.rs:582-585`. Per-command behaviour is in the `osc` family entries."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.89"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-C1-lparen-8-Bit-rparen-Control-Characters:ESC-%5D.116D"

@@ -1,0 +1,23 @@
+family = "csi"
+mnemonic = "ICH"
+name = "Insert Characters"
+syntax = "CSI Ps @"
+status = "done"
+summary = "Inserts Ps blank cells at the cursor, shifting the rest of the line right."
+description = '''
+Inserted blanks take only the current background colour (BCE); with
+DECLRMM on, the shift is confined to the right margin.
+'''
+example = 'printf "\e[2@"'
+internal_notes = '''
+COVERAGE: "Inserted blanks take only the current background colour (BCE,
+Task 140.2); with DECLRMM on, the shift is confined to the right margin".
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.64"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-@.1C80"

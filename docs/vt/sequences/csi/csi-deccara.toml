@@ -1,0 +1,28 @@
+family = "csi"
+mnemonic = "DECCARA"
+name = "Change Attributes in Rectangular Area"
+syntax = "CSI Pt ; Pl ; Pb ; Pr ; Pm $ r"
+status = "missing"
+summary = "Not supported; freminal does not recognise this sequence."
+description = "In the specification, this changes SGR attributes of every cell in a rectangular area."
+internal_notes = """
+Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
+`dollar()` routes only final byte `p` (DECRQM); final byte `r` falls to
+`_ => None` (csi_dispatch.rs:306), and `warn_unhandled` logs and drops it
+(csi_dispatch.rs:102-105). No arm is specific to this sequence, so `stub`
+does not apply. It used to be misrouted to DECSTBM, changing the scroll
+region. Pairs with DECSACE, which selects stream versus rectangle extent for
+this and DECRARA. Kitty's own deccara page documents the same control.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pt;Pl;Pb;Pr;Pm-$-r.20DD"
+
+[[reference]]
+source = "vt510"
+page = "DECCARA.html"
+
+[gap]
+importance = "medium"
+planned = "v0.13.2"

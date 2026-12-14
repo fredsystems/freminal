@@ -1,0 +1,20 @@
+family = "sgr"
+name = "Reverse Video or Invert"
+syntax = "CSI 7 m"
+status = "done"
+summary = "Swaps the foreground and background colors of following text."
+codes = "7"
+internal_notes = '''
+SGR.md note: "Swap foreground and background colors; inconsistent
+emulation". Underline color (SGR 58) is deliberately not swapped by
+this (see the SGR 58 entry). `freminal-common/src/sgr.rs:86`
+(`7 => Self::ReverseVideo`); `terminal_handler/sgr.rs:219`.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pm-m.1CA7"

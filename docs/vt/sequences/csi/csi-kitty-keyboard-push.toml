@@ -1,0 +1,39 @@
+family = "csi"
+name = "Kitty Keyboard: Push Flags"
+syntax = "CSI > flags u"
+status = "partial"
+summary = "Pushes a new keyboard-encoding mode onto the active screen's flag stack."
+description = """
+Every progressive-enhancement flag is implemented: disambiguate escape codes
+(1), report event types (2), report alternate keys (4, shifted and
+base-layout key from the platform's key identity), report all keys as
+escape codes (8, including modifier, lock, keypad and media keys, F13-F35,
+Menu, Hyper and Meta), and report associated text (16). The flag stack is
+per screen: the primary and alternate screens each keep their own, the
+alternate stack persists between alternate-screen sessions, and RIS and
+DECSTR clear both. Not reported: the Caps Lock and Num Lock lock-state bits,
+the ISO_Level5_Shift and media-reverse keys, and IME composition commits,
+since the terminal's input handling cannot observe any of them today.
+"""
+internal_notes = """
+Shares the `u` final byte with plain `CSI u` (SCORC, see `csi-scorc.toml`),
+disambiguated by the leading parameter byte (`>` for this push form).
+Not reported: the `caps_lock` / `num_lock` bits (winit exposes no lock
+state; tracked upstream, egui#3653, egui#2041, winit#1426), ISO_LEVEL5_SHIFT
+and MEDIA_REVERSE (winit has no key for either), and IME commits (the
+terminal widget does not enable IME; Task 88 readies the encoder's pure-text
+path). See
+freminal-terminal-emulator/src/ansi_components/csi_commands/scorc.rs
+(`Some(b'>')` arm, `scorc.rs:44-48`) and terminal_handler/kitty_keyboard_stack.rs (the
+per-screen bounded stack, `KittyKeyboardStack::push`, at most
+`KittyKeyboardFlags::MAX_STACK_DEPTH` = 256 entries, oldest evicted first).
+Differences from kitty's own implementation are catalogued in
+`KITTY_PROTOCOL_REFERENCE.md` (Task 137).
+"""
+
+[[reference]]
+source = "kitty-keyboard"
+anchor = "progressive-enhancement"
+
+[gap]
+importance = "low"

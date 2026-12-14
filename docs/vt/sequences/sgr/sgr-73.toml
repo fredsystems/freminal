@@ -1,0 +1,22 @@
+family = "sgr"
+name = "Superscript"
+syntax = "CSI 73 m"
+status = "stub"
+summary = "Renders following text as superscript; freminal recognises this but does not render it."
+codes = "73"
+internal_notes = '''
+SGR.md note: "Implemented only in mintty." Completion "not planned".
+`freminal-common/src/sgr.rs:158` (`73 => Self::Superscript`);
+`terminal_handler/sgr.rs:277` is the catch-all no-op arm. ECMA-48 8.3.117
+enumerates SGR parameters only up to 65 and does not define 73, so no
+ECMA-48 citation applies; mintty's CtrlSeqs wiki page does not mention
+it, but its Tips wiki page does (registered as `mintty-tips`, "Text
+attributes and rendering").
+'''
+
+[[reference]]
+source = "mintty-tips"
+anchor = "text-attributes-and-rendering"
+
+[gap]
+importance = "not-planned"

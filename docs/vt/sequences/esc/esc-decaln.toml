@@ -1,0 +1,18 @@
+family = "esc"
+mnemonic = "DECALN"
+name = "Screen Alignment Test"
+syntax = "ESC # 8"
+status = "done"
+summary = "Fills the screen with the letter E and resets the cursor and scroll region, for a screen-alignment test."
+internal_notes = '''
+`standard.rs:212` dispatches to `TerminalOutput::ScreenAlignmentTest`;
+`terminal_handler/mod.rs:2117` calls `Buffer::screen_alignment_test`.
+'''
+
+[[reference]]
+source = "vt510"
+page = "DECALN.html"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Controls-beginning-with-ESC:ESC-pound-8.EB9"

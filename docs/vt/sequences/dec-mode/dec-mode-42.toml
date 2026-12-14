@@ -1,0 +1,23 @@
+family = "dec-mode"
+mnemonic = "DECNRCM"
+number = 42
+name = "National Replacement Character Set Mode"
+syntax = "CSI ? 42 h"
+status = "stub"
+summary = "Recognised and ignored; the setting is stored and reported by DECRQM but does not change how characters are mapped."
+description = """
+Setting or resetting `?42` is tracked correctly and DECRQM reports it truthfully, but nothing
+reads the stored state: when the UK national replacement set (`ESC ( A`) is designated, `#`
+always becomes `£`, whether `?42` is set or reset.
+"""
+internal_notes = """
+Added per the 183.5 audit: present in the code (`Decnrcm`) but missing from COVERAGE.
+"""
+
+[[reference]]
+source = "vt510"
+page = "DECNRCM.html"
+anchor = "NDECNRCM"
+
+[gap]
+importance = "low"

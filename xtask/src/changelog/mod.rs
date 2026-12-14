@@ -38,10 +38,11 @@ use color_eyre::{
     Result,
 };
 
+use crate::published_text::text_problems;
 use release::{release, ReleaseRequest};
 use render::{render_changelog, unreleased_notes, version_notes};
 use require::require_fragment;
-use schema::{date_problem, entry_problems, text_problems, Fragment, Patterns, ReleasedVersion};
+use schema::{date_problem, entry_problems, Fragment, Patterns, ReleasedVersion};
 
 /// The directory of released versions, relative to the workspace root.
 const VERSIONS_DIR: &str = "changelog";
@@ -475,7 +476,11 @@ fn check_version_file(
     if released.highlights.trim().is_empty() {
         messages.push("`highlights` is empty".to_owned());
     }
-    messages.extend(text_problems("highlights", &released.highlights, patterns));
+    messages.extend(text_problems(
+        "highlights",
+        &released.highlights,
+        patterns.published(),
+    ));
     if released.entry.is_empty() {
         messages.push("has no `[[entry]]` tables; a version needs at least one".to_owned());
     }

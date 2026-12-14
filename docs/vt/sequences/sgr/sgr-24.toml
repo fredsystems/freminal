@@ -1,0 +1,20 @@
+family = "sgr"
+name = "Not Underlined"
+syntax = "CSI 24 m"
+status = "done"
+summary = "Clears every underline style: single, double, curly, dotted, and dashed."
+codes = "24"
+internal_notes = '''
+SGR.md note: "Neither singly nor doubly underlined; clears every
+underline style (single, double, curly, dotted, dashed)." (Task 140.1)
+`freminal-common/src/sgr.rs:103` (`24 => Self::NotUnderlined`);
+`terminal_handler/sgr.rs:206-210`.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.117"
+
+[[reference]]
+source = "kitty-underlines"
+anchor = "colored-and-styled-underlines"

@@ -1,0 +1,23 @@
+family = "csi"
+mnemonic = "XTSMTITLE"
+name = "Set Title Mode Features"
+syntax = "CSI > Pm t"
+status = "stub"
+summary = "Recognised and ignored, with no warning, matching kitty, Ghostty and WezTerm; freminal's window titles are always UTF-8 and have no hexadecimal mode to toggle."
+description = "In xterm, this enables hexadecimal or UTF-8 title get/set features."
+internal_notes = """
+Status confirmed per the 183.10 audit (R183.10: `stub` applies because
+freminal has code for this specific sequence that ignores it). `greater()`
+has a `b't' | b'T'` arm that logs a debug message and pushes
+`TerminalOutput::Skipped` (csi_dispatch.rs:235-242); before that routing rule
+existed it collided with `CSI Ps ; Ps ; Ps t` window manipulation. freminal's
+window titles are always UTF-8 and freminal has no hexadecimal title mode to
+toggle, so there is nothing for these features to change.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-gt-Pm-t.1DB6"
+
+[gap]
+importance = "not-planned"

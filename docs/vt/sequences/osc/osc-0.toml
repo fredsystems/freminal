@@ -1,0 +1,32 @@
+family = "osc"
+name = "Change Icon Name and Window Title"
+syntax = "OSC 0 ; Pt ST"
+status = "partial"
+summary = "Sets the window title to the given text."
+concepts = ["osc-parsing"]
+description = '''
+The text is everything after the first `;`, so it may itself contain `;`, and
+it is kept exactly even if it ends in `\`. It is cut to 4096 bytes on a UTF-8
+boundary; text that is not valid UTF-8 is dropped and leaves the title
+unchanged.
+
+Freminal does not track a separate icon name, so this only sets the window
+title; the "icon" half of the sequence has no effect.
+'''
+internal_notes = '''
+`OscTarget::TitleBar | OscTarget::IconName => push_osc_title(...)` at
+freminal-terminal-emulator/src/ansi_components/osc.rs:584 routes both OSC 0
+and OSC 1 to the same title parser, and terminal_handler/osc.rs:114-116 only
+emits `WindowManipulation::SetTitleBarText`; there is no icon-name field
+anywhere downstream. Cleanup entry 183.C2 tracks fixing this (store the icon
+name separately, or have the maintainer decide to ignore OSC 1 and have OSC 0
+set both). Title truncated to 4096 bytes at a UTF-8 boundary; full-remainder
+parsing after the first `;`.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Operating-System-Commands:OSC-Ps;Pt-ST:Ps-=-0.FB7"
+
+[gap]
+importance = "low"

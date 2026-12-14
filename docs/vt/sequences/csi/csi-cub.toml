@@ -1,0 +1,37 @@
+family = "csi"
+mnemonic = "CUB"
+name = "Cursor Backward"
+syntax = "CSI Ps D"
+status = "done"
+summary = "Moves the cursor left Ps columns, reverse-wrapping to the row above when `?45` or `?1045` is set."
+description = '''
+Without a reverse-wrap mode the cursor stops at the left margin and stays on
+its row. With `?45` or `?1045` set (each also needs DECAWM on) it wraps to
+the row above at the left margin instead of stopping. The margins are the
+DECLRMM margins when set, or the full screen width otherwise.
+'''
+example = 'printf "\e[5D"'
+internal_notes = '''
+COVERAGE: moves the cursor left Ps columns (default 1) by the routine BS and
+VT52 `ESC D` share (`Buffer::cursor_back`, xterm `CursorBack`; Task 175). The
+margins are the DECLRMM margins, or the full width. Without a reverse-wrap
+mode it stops at the left margin and stays on its row: from a pending wrap it
+counts from the last column (`CUB n` lands on width - 1 - n); a cursor right
+of the right margin stops at the left margin, not column 0; a cursor left of
+the left margin is held back by column 0. With `?45` or `?1045` (each needs
+DECAWM on) it wraps to the row above at the left margin, and a pending wrap
+consumes one move, so a count `n` from a pending wrap moves `n - 1` columns.
+xterm moves `n - 2` there (its pending wrap uses two of the count, which
+looks like an off-by-one); freminal keeps `n - 1` deliberately; the `?45` and
+`?1045` entries say which rows qualify and where the cursor lands. The count
+is closed-form, with no per-step loop, so a huge `Ps` costs no more than a
+small one.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.18"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-D.1C84"

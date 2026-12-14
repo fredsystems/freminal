@@ -1,0 +1,16 @@
+family = "c0"
+mnemonic = "HT"
+name = "Horizontal Tab"
+syntax = "HT (0x09)"
+status = "done"
+summary = "Advances the cursor to the next tab stop."
+internal_notes = """Default spacing is every 8 columns; full tab-stop
+infrastructure (set/clear/list) backs it."""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.60"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Single-character-functions:TAB.C1C"

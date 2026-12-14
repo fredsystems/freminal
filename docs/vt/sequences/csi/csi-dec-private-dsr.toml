@@ -1,0 +1,32 @@
+family = "csi"
+name = "DEC Private Device Status Report"
+syntax = "CSI ? Ps n"
+status = "done"
+summary = "Reports a DEC-specific device, cursor, keyboard, locator or colour-theme status."
+description = """
+`Ps = 5` reports device status, `Ps = 6` reports the cursor position in the
+DECXCPR form (`CSI ? row ; col ; 1 R`), and `Ps = 996` reports the active
+colour theme. The DEC status queries (printer, user-defined keys, keyboard,
+locator, macro space, memory checksum, data integrity, multiple sessions) get
+fixed answers describing a terminal with none of those features. Every other
+value, and a bare `CSI ? n`, get no reply.
+"""
+internal_notes = """
+Ps=15 printer -> CSI ? 13 n (no printer); Ps=25 user-defined key status ->
+CSI ? 21 n (locked: freminal does not implement DECUDK; xterm answers unlocked
+because it does -- a deliberate difference); Ps=26 keyboard ->
+CSI ? 27 ; 1 ; 0 ; 0 n; Ps=55 locator -> CSI ? 53 n (none); Ps=56 locator type
+-> CSI ? 57 ; 0 n; Ps=62 macro space -> CSI 0000 * { ; Ps=63 memory checksum
+-> DCS Pid ! ~ 0000 ST; Ps=75 data integrity -> CSI ? 70 n; Ps=85 multiple
+sessions -> CSI ? 83 n. Only the first two parameters are read, capped at
+65535. See
+freminal-terminal-emulator/src/ansi_components/csi_commands/dsr.rs.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Ps-n.1D1A"
+
+[[reference]]
+source = "vt510"
+page = "DSR.html"

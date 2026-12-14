@@ -1,0 +1,25 @@
+family = "csi"
+mnemonic = "IL"
+name = "Insert Lines"
+syntax = "CSI Ps L"
+status = "done"
+summary = "Inserts Ps blank lines at the cursor, shifting the rows below down."
+description = '''
+New whole-row blanks use default attributes (not BCE, matching kitty).
+With DECLRMM on, the column-confined fill takes only the current
+background.
+'''
+example = 'printf "\e[2L"'
+internal_notes = '''
+COVERAGE: "Inserts n blank lines. New whole-row blanks use default
+attributes (not BCE: deliberate, kitty parity). With DECLRMM on, the
+column-confined fill takes the current background only".
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.67"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-L.1C8C"

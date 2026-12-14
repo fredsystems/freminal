@@ -1,0 +1,19 @@
+family = "dec-mode"
+number = 1034
+name = "Meta Sets the Eighth Bit"
+syntax = "CSI ? 1034 h"
+status = "stub"
+summary = "Recognised and ignored; freminal does not set the eighth bit for Meta-prefixed characters."
+internal_notes = """
+Recognised and not implemented: `Mode::MetaSendsEighthBit` is matched explicitly in
+`terminal_handler/mod.rs` (~2016-2033); set and reset log at `debug!`, and DECRQM answers `Ps = 0`.
+Ghostty, WezTerm and kitty do not implement it, and it conflicts with UTF-8 input. (The
+ESC-prefix behaviour this row's earlier description gave belongs to `?1036`.) (Task 147.21)
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-1-0-3-4.1F7F"
+
+[gap]
+importance = "not-planned"
