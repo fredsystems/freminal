@@ -1,7 +1,7 @@
 # PLAN 19 — freminal.com: Website and Update Feed
 
-**Status:** Pending (enriched stub). Re-planned on 2026-12-14 with the maintainer; decomposed
-at activation, after Task 182 (the changelog) and Task 183 (the escape-sequence data) merge.
+**Status:** Planned. Activated on 2026-12-14, after Task 182 (the changelog) and Task 183 (the
+escape-sequence data) merged; awaiting maintainer sign-off of this breakdown.
 
 **Supersedes** the earlier version of this plan (a Cloudflare Worker with a KV cache at
 `updates.freminal.dev`, plus an Astro and Tailwind site on Cloudflare Pages at
@@ -45,9 +45,9 @@ Recorded on 2026-12-13 and 2026-12-14 (maintainer).
     `mkCheck`; `deploy.yaml` building and pushing the image with provenance on every push to
     the default branch; `agent-docs/` for architecture, content, testing and theming.
 - **R19.4 — JavaScript.** Zero by default. Exactly two exceptions: the inline theme script
-  (allowed by its SHA-256 hash in the CSP, with a test that fails when the hash is stale, as
-  in zabnatca-site), and Pagefind search, as progressive enhancement: every page works with
-  scripts blocked, and search is hidden then.
+  (allowed by its SHA-256 hash in the CSP, with a test that fails when the hash is stale), and
+  Pagefind search, as progressive enhancement: every page works with scripts blocked, and
+  search is hidden then.
 - **R19.5 — Catppuccin.** Mocha for dark and Latte for light. "Auto" follows
   `prefers-color-scheme` in plain CSS; the toggle remembers a choice through the theme
   script. Code blocks are highlighted at build time by Shiki with its `catppuccin-mocha` and
@@ -75,88 +75,450 @@ Recorded on 2026-12-13 and 2026-12-14 (maintainer).
   generated at build time from the stable data, in the response format in
   `PLAN_18_UPDATE_MECHANISM.md`. A new release triggers a dispatch, a rebuild and a new image,
   so the feed updates with the site. There is no Worker, KV cache or invalidation token.
-- **R19.10 — Structured escape-sequence data.** The escape-sequence reference becomes one
-  TOML file per sequence in freminal (for example `docs/vt/csi/cup.toml`), with the
-  mnemonic, name, syntax, parameters, status, a user-facing summary and description, an
-  example, spec references (ECMA-48, xterm, VT510, kitty), and internal notes that are never
-  published. The site renders one page per sequence plus the full reference table, as
-  ghostty.org does. `ESCAPE_SEQUENCE_COVERAGE.md` becomes generated from that data, and
-  the `freminal-escape-sequence-docs` skill changes from "update two markdown files" to
-  "update the data". The coverage document's "Last updated" log moves into the changelog
-  then (Task 182, R182.10).
+- **R19.10 — Structured escape-sequence data.** Delivered by Task 183 (`docs/vt/`; rulings
+  R183.1–R183.11 in `PLAN_VERSION_130_2.md`). The site renders one page per sequence, the
+  concept pages, and the full reference table.
 - **R19.11 — User-facing docs live in freminal.** A new `docs/` directory in freminal holds
   the published prose (installation, configuration guide, layouts, shell integration,
-  recording, the kitty protocols from a user's view). Published text carries no task numbers
-  or plan references; `site-data` checks this as Task 182's checker does.
+  recording, terminfo, the kitty protocols from a user's view). Published text carries no
+  task numbers or plan references; `site-data` checks this with Task 182's checker.
 - **R19.12 — Generated references.** Configuration (every option with its default and
   description), command line, themes (the real palettes from `ALL_THEMES`, rendered as an
   HTML terminal mock-up per theme, so there are no screenshots to go stale), default
   keybindings, and the changelog (with an Atom feed).
+- **R19.13 — Skills.** Every procedure this work creates or changes is written down as a
+  skill, in the phase that creates it, as its own subtask (see "Skills" below).
+
+Recorded at activation on 2026-12-14 (maintainer, answering the stub's open questions and the
+recon findings):
+
+- **R19.14 — The configuration reference comes from the code.** `freminal-common` derives
+  `schemars::JsonSchema` on `Config`, its section structs and their enums, behind a new
+  `schema` cargo feature that only xtask enables. Descriptions, types and enum values come
+  from the schema (that is, from the `///` doc comments); defaults come from serialising
+  `Config::default()`. Every option and every enum value must carry a doc comment, enforced by
+  a test. `config_example.toml` stays as the hand-written example for users.
+- **R19.15 — The generated Markdown stays.** `ESCAPE_SEQUENCE_COVERAGE.md` and
+  `ESCAPE_SEQUENCE_GAPS.md` remain generated in the repository for agents and skills. The site
+  shows status and importance on each sequence page and in the reference table; it has no
+  separate gaps or roadmap page.
+- **R19.16 — Dispatch through a GitHub App.** A fredsystems GitHub App with `contents: write`
+  on `fredsystems/freminal-website` only. freminal holds its id and private key as
+  `SITE_SYNC_APP_ID` and `SITE_SYNC_APP_PRIVATE_KEY`; the workflows mint a short-lived token
+  with `actions/create-github-app-token`. The website repository holds the same two secrets
+  and uses the same App to push the synced data, so the push triggers its deploy (a push made
+  with `GITHUB_TOKEN` would not) and the App is the ruleset's only bypass actor.
+- **R19.17 — A failed dispatch never fails a release.** The dispatch step is
+  `continue-on-error: true` and emits a warning annotation; the daily sync (R19.7.4) catches
+  up.
+- **R19.18 — The README is slimmed** once the site is live: intro, why freminal, a short
+  feature list, a quick install, and links to freminal.com for installation, configuration,
+  the command line, terminfo and the changelog. The roadmap table is removed.
+- **R19.19 — Emulator-rendered examples are deferred** to `FUTURE_PLANS.md` (B.22).
+- **R19.20 — The theme toggle stays, as new work.** Recon found that zabnatca-site has no
+  toggle, no inline script, no CSP hash test, and serves from root nginx on port 80. R19.4 and
+  R19.5 stand; the toggle, the hash test and the unprivileged image are built here, not copied.
+- **R19.21 — The image is unprivileged:** `nginx/nginx-unprivileged`, UID 101, listening on
+  8080; the maintainer's front nginx proxies to it.
+- **R19.22 — Releases publish `SHA256SUMS`.** The release and nightly jobs write and attach
+  it; `site-data` records each attached asset's name, size and SHA-256, so the feed is built
+  from the bundle with no API calls.
+- **R19.23 — One task, both repositories.** All work is numbered 19.N. freminal-side phases
+  ship in v0.13.2; the website-repository phases do not gate any freminal release.
+
+Decided by the orchestrator at activation, within the rulings above:
+
+- **R19.24 — Bundle format** (the contract between the two repositories; full field list in
+  19.1 and in the `freminal-site-data` skill). `site-data.tar.gz` holds a `site-data/`
+  directory: `manifest.json`, `config.json`, `cli.json`, `themes.json`, `keybindings.json`,
+  `changelog.json`, `vt/sequences.json`, `vt/sources.json`, `vt/concepts/*.md`, `docs/*.md`,
+  and, only when built by a release job, `assets.json`. The output is byte-for-byte
+  reproducible: keys and lists sorted, no timestamps other than the commit date. Every file
+  carries no field the site must not publish; `internal_notes` is never exported. Breaking
+  changes bump `manifest.json`'s `schema_version`.
+- **R19.25 — Output types are separate from input types.** `site-data` defines its own
+  `Serialize` output structs and maps the changelog, vt and config data into them, so a field
+  added to an input schema is never published by accident.
+- **R19.26 — URLs.** Stable at `/docs/…`, `/docs/vt/…`; nightly at `/nightly/docs/…`, with a
+  banner and a link to the stable page. The download page lists both channels. With no JS
+  for platform detection (R19.4), the download page lists every platform in a fixed order.
+- **R19.27 — A missing channel builds.** Until the first stable release carries a bundle, the
+  site builds from the nightly data alone: stable pages and `/v1/latest.json` are omitted, and
+  the download page shows the nightly only. Public launch (19.G3) waits for the first stable
+  bundle (v0.13.2).
+- **R19.28 — The website's default branch is `main`.**
 
 ## Site map
 
-| Path                   | Content                                                                                             |
-| ---------------------- | --------------------------------------------------------------------------------------------------- |
-| `/`                    | Landing page (copy adapted from the README)                                                         |
-| `/download`            | Stable and nightly, per platform: deb, rpm, AppImage, binary, macOS app, Windows exe, Nix           |
-| `/docs/…`              | Install, configuration (generated), keybindings, themes, layouts, shell integration, recording, CLI |
-| `/docs/vt/…`           | Overview, full reference table, one page per sequence, kitty protocols                              |
-| `/changelog`           | Every release, newest first, plus Unreleased from the nightly data                                  |
-| `/changelog/<version>` | One release                                                                                         |
-| `/changelog.xml`       | Atom feed                                                                                           |
-| `/v1/latest.json`      | Update feed for Task 18                                                                             |
+| Path                   | Content                                                                                   |
+| ---------------------- | ----------------------------------------------------------------------------------------- |
+| `/`                    | Landing page (copy adapted from the README)                                               |
+| `/download`            | Stable and nightly, per platform: deb, rpm, AppImage, binary, macOS app, Windows exe, Nix |
+| `/docs/…`              | The `docs/` prose, plus the generated configuration, keybindings, themes and CLI pages    |
+| `/docs/vt/…`           | Overview, full reference table, one page per sequence, concept pages                      |
+| `/nightly/docs/…`      | The same, from the nightly data                                                           |
+| `/changelog`           | Every release, newest first, plus Unreleased from the nightly data                        |
+| `/changelog/<version>` | One release                                                                               |
+| `/changelog.xml`       | Atom feed                                                                                 |
+| `/v1/latest.json`      | Update feed for Task 18                                                                   |
 
-Release assets as of v0.13.1: `freminal-<ver>-linux-{amd64,arm64}` (binary, `.AppImage`,
-`.deb`, `.rpm`), `freminal-<ver>-macos-arm64` (binary, `.app.zip`),
-`freminal-<ver>-windows-amd64.exe`, and `freminal.ti`. Re-read `deploy.yaml` at activation.
+Release assets (from `deploy.yaml` and `nightly.yml` at activation):
+`freminal-<ver>-linux-{amd64,arm64}` (binary, `.AppImage`, `.deb`, `.rpm`),
+`freminal-<ver>-macos-arm64` (binary, `.app.zip`), `freminal-<ver>-windows-amd64.exe`, and
+`freminal.ti`; plus `SHA256SUMS` and `site-data.tar.gz` from this task. Nightly tags are
+`nightly-YYYYMMDD[.N]`, each its own prerelease.
 
-## Work, by phase
+## Execution model
 
-Decomposed at activation. The freminal-side phases may take their own task numbers then.
+Phases and branches:
 
-- **A (freminal):** `cargo xtask site-data` for configuration, CLI, themes, keybindings and
-  the changelog; CI runs it; the release and nightly workflows attach the bundle and send the
-  dispatch.
-- **B (freminal):** convert `ESCAPE_SEQUENCE_COVERAGE.md` to per-sequence data, rewriting the
-  notes for users (about 1,200 lines today, full of task references); generate the markdown;
-  update `freminal-escape-sequence-docs`. Starts only when no active lane is editing the
-  coverage document.
-  **Became Task 183 in v0.13.2** (maintainer, 2026-12-14), decomposed in
-  `PLAN_VERSION_130_2.md` ("Task 183"), where its rulings R183.1–R183.5 now live. It runs
-  after Task 182 and before the rest of this plan.
-- **C (freminal):** the `docs/` directory of user-facing prose.
-- **D (website):** scaffold from zabnatca-site; layouts, navigation, theme, CSP and nginx.
-- **E (website):** the pages in the site map, rendered from `freminal-data/`.
-- **F (website):** the data sync workflow (R19.7) and the static update feed.
-- **G (maintainer):** DNS, the front nginx redirects, and the container on the maintainer's
-  infrastructure.
+- **A — freminal: the bundle** (19.1–19.12), branch `task-19/site-data`, one PR.
+- **C — freminal: user docs** (19.13–19.21), branch `task-19/user-docs`, one PR; 19.22 (the
+  README) is a separate small PR after the site is live.
+- **D — website: scaffold** (19.D1–19.D8), **E — pages** (19.E1–19.E11), **F — data sync**
+  (19.F1–19.F4), in `fredsystems/freminal-website`, one PR per phase.
+- **G — maintainer** (19.G1–19.G4): the App, DNS, the front nginx, the container.
+
+Order and parallelism:
+
+- A and D run in parallel (different repositories).
+- 19.1 is A's foundation: the output types every later A subtask fills. 19.2–19.7 are then
+  independent of each other except 19.3 → 19.4 (schema feature before its export).
+- C's 19.13 (the `docs/` front-matter rules and the skill) comes first; the per-topic pages
+  19.14–19.20 are parallel-safe (one new file each). C merges after A, because A's 19.7
+  exports `docs/`.
+- E starts when D is merged; it develops against a fixture bundle produced by `cargo xtask
+  site-data` from freminal `main` after A merges (committed as `test/fixtures/site-data/`).
+- F needs A merged and 19.G1 (the App) done.
+- 19.G3 (public launch) needs E and F merged and the first stable bundle (v0.13.2).
+
+Creating `fredsystems/freminal-website` (19.D1) is outward-facing and needs the maintainer's
+explicit go-ahead at that point.
+
+## Phase A — freminal: the bundle
+
+Shared rules for every A subtask: work in the `task-19/site-data` worktree; touch only the
+named files; no `unwrap`/`expect` outside tests; new dependencies pinned to a full version and
+sorted; tests first where behaviour is being pinned. Verification for every subtask:
+`cargo xtask test`, `cargo clippy --all-targets --all-features -- -D warnings`,
+`cargo machete`, plus the subtask's own commands.
+
+### 19.1 — The `site-data` command and its output types
+
+- **Scope:** `xtask/src/site_data/mod.rs`, `xtask/src/site_data/output.rs` (new),
+  `xtask/src/main.rs` (one `Command::SiteData` variant and its dispatch), `xtask/Cargo.toml`,
+  root `Cargo.toml` (`serde_json` in `[workspace.dependencies]`).
+- **What:** `cargo xtask site-data --out <dir> [--channel stable|nightly] [--tag <tag>]
+  [--assets <dir>]`. It writes `<dir>/site-data/` and `<dir>/site-data.tar.gz`. Define every
+  output struct in `output.rs` (`Serialize` only), with these files and top-level shapes:
+  - `manifest.json`: `{schema_version: 1, channel, version, tag, commit, commit_date}`
+    (`version` from the workspace `Cargo.toml`; `commit`/`commit_date` from `git`).
+  - `config.json`: `{sections: [{key, description, options: [{key, type, default,
+    description, values: [{value, description}], deprecated}]}]}` (`default` is the TOML
+    literal as a string).
+  - `cli.json`: `{name, about, args: [{long, short, value_name, help, default,
+    possible_values}]}`.
+  - `themes.json`: `[{slug, name, default: bool, foreground, background, cursor, cursor_text,
+    selection_bg, selection_fg, ansi: [16]}]`, colours as `#rrggbb`.
+  - `keybindings.json`: `[{action, label, description, defaults: [{key, ctrl, shift, alt}]}]`.
+  - `changelog.json`: `{released: [{version, date, highlights, entries}], unreleased:
+    [entries]}`, each entry `{kind, area, summary, details, migration, platforms, prs, issues,
+    advisories}`.
+  - `vt/sequences.json`, `vt/sources.json`, `vt/concepts/*.md`, `docs/*.md`: filled in 19.6
+    and 19.7.
+  - `assets.json`: `[{name, size, sha256, url}]`, written only with `--assets`.
+  This subtask writes `manifest.json` and empty arrays for the rest; JSON is written
+  pretty-printed with sorted keys and a trailing newline; the tarball has fixed mtimes and
+  ordering so the same input gives the same bytes.
+- **Tests:** manifest fields; two runs give byte-identical output; `--assets` absent means no
+  `assets.json`.
+
+### 19.2 — Themes and keybindings
+
+- **Scope:** `xtask/src/site_data/themes.rs`, `xtask/src/site_data/keybindings.rs` (new),
+  `xtask/src/site_data/mod.rs`, `xtask/Cargo.toml` (path dependency on `freminal-common`).
+- **What:** map `freminal_common::themes::all_themes()` into `themes.json`
+  (`default` is `DEFAULT_THEME`'s slug). Map `KeyAction::ALL` with `name()`, `display_label()`
+  and `BindingMap::default()` into `keybindings.json`; `description` comes from the
+  `KeyAction` schema added in 19.3 (wire it there; until then empty). Combos are exported as
+  structured keys, never as display strings, so the site formats both the `Ctrl+` and `⌘`
+  forms.
+- **Tests:** 27 themes with 16 ANSI colours each; every `KeyAction` appears once; the
+  New Tab default is exported as its structured combo.
+
+### 19.3 — The `schema` feature in `freminal-common`
+
+- **Scope:** `freminal-common/Cargo.toml`, `freminal-common/src/config.rs`,
+  `freminal-common/src/keybindings.rs`, root `Cargo.toml` (`schemars` in
+  `[workspace.dependencies]`, latest 1.x, exact pin).
+- **What:** an optional `schemars` dependency behind a `schema` feature; `#[cfg_attr(feature
+  = "schema", derive(schemars::JsonSchema))]` on `Config`, every section struct, every enum
+  they use, and `KeyAction`. No behaviour change. Write the four missing doc comments
+  (`FontConfig::family`, `size`; `CursorConfig::shape`, `blink`) and a doc comment on every
+  enum variant used by a config option, moving each value list from `config_example.toml`'s
+  prose into the variant docs (the example keeps its own text).
+- **Tests:** `every_config_option_has_a_description` and
+  `every_config_enum_value_has_a_description` (with the feature on), walking the generated
+  schema. `cargo xtask check-windows` and `cargo machete` stay green (the feature is off in
+  every non-xtask build).
+
+### 19.4 — Configuration export
+
+- **Scope:** `xtask/src/site_data/config.rs` (new), `xtask/src/site_data/mod.rs`,
+  `xtask/Cargo.toml` (enable `freminal-common/schema`).
+- **What:** walk `schemars::schema_for!(Config)` into `config.json` sections in `Config`
+  field order: descriptions, types, enum values with their descriptions, and `deprecated`
+  (from the doc comment's "Deprecated" lead, as for `LoggingConfig::write_to_file`); defaults
+  from `toml::Value` of `Config::default()`. `keybindings` is exported as a section whose
+  description links to the keybindings page, with no options.
+- **Tests:** every leaf field appears once; `font.size` has default `12.0`; an enum option
+  lists all its values; the output contains no option without a description.
+
+### 19.5 — Command line and changelog
+
+- **Scope:** `xtask/src/site_data/cli.rs`, `xtask/src/site_data/changelog.rs` (new),
+  `xtask/src/site_data/mod.rs`, `xtask/src/changelog/mod.rs` (make `load_data` and the data
+  types `pub(crate)`; no other change).
+- **What:** `freminal_common::args::Args::command()` into `cli.json` (hidden args excluded);
+  the changelog's released versions (newest first) and fragments into `changelog.json`,
+  mapped into the output types.
+- **Tests:** `--layout` is present with its help text; the newest released version is first;
+  a fragment appears under `unreleased`.
+
+### 19.6 — Escape-sequence data
+
+- **Scope:** `xtask/src/site_data/vt.rs` (new), `xtask/src/site_data/mod.rs`,
+  `xtask/src/vt/mod.rs` (make `read_tree` and the tree types `pub(crate)`; no other change).
+- **What:** map every entry into `vt/sequences.json` without `internal_notes`, sources into
+  `vt/sources.json`, and copy `docs/vt/concepts/*.md`. The export runs the same validation as
+  `cargo xtask vt check` first and fails on any problem.
+- **Tests:** 284 entries; no output contains an entry's `internal_notes` text (checked
+  against a fixture entry with a unique marker); concept files are copied byte for byte.
+
+### 19.7 — `docs/` export and the published-text check
+
+- **Scope:** `xtask/src/site_data/docs.rs` (new), `xtask/src/site_data/mod.rs`,
+  `xtask/src/published_text.rs` (only if a new public helper is needed).
+- **What:** copy `docs/*.md` (not `docs/vt/`) into the bundle, requiring YAML front matter
+  with `title`, `description` (≤ 200 characters) and `order` (integer), and nothing else. Run
+  `published_text` over every exported free-text field: docs bodies, config and keybinding
+  descriptions, CLI help, theme names. Any problem fails the command with the file and field.
+- **Tests:** a doc missing `title` fails; a config description containing a task reference
+  fails; the real tree passes (with an empty `docs/` until Phase C).
+
+### 19.8 — Run `site-data` in CI
+
+- **Scope:** `.github/workflows/ci.yml`.
+- **What:** a `cargo xtask site-data --out target/site-data` step in the `check` job's
+  ubuntu-latest stable leg, beside `check-docs`. No new job, so `ci-success` needs no change.
+- **Verification:** the step runs on the PR.
+
+### 19.9 — `SHA256SUMS` and the bundle on releases
+
+- **Scope:** `.github/workflows/deploy.yaml`, `.github/workflows/nightly.yml`.
+- **What:** in each `release` job, before the release is created: run `cargo xtask site-data
+  --out site-out --channel <stable|nightly> --tag <tag> --assets artifacts`, copy
+  `site-out/site-data.tar.gz` into `artifacts/`, then write `artifacts/SHA256SUMS`
+  (`sha256sum` over every other file in `artifacts/`, sorted by name). Both are attached by the
+  existing `files: artifacts/*`. `assets.json` lists every file except the bundle itself, with
+  `url` built from the tag.
+- **Verification:** `actionlint` (via pre-commit) clean; a `workflow_dispatch` dry run of the
+  nightly is the maintainer's call (outward-facing).
+
+### 19.10 — The dispatch
+
+- **Scope:** `.github/workflows/deploy.yaml`, `.github/workflows/nightly.yml`.
+- **What:** after the release step: `actions/create-github-app-token` (SHA-pinned, exact tag
+  comment) with `SITE_SYNC_APP_ID` / `SITE_SYNC_APP_PRIVATE_KEY`, `owner: fredsystems`,
+  `repositories: freminal-website`; then `gh api repos/fredsystems/freminal-website/dispatches`
+  with `event_type: freminal-site-data` and `client_payload: {channel, tag, sha256}` (the
+  bundle's hash). Both steps `continue-on-error: true` with a `::warning::` on failure (R19.17).
+- **Verification:** `actionlint` clean.
+
+### 19.11 — Skill: `freminal-site-data` (new)
+
+- **Scope:** `.opencode/skills/freminal-site-data/SKILL.md`, `agents.md` (skills table row).
+- **What:** what the bundle exports and from where (the R19.24 field list); the rule that a
+  change to config, CLI, themes, keybindings, changelog, vt data or `docs/` must still
+  generate; adding a new exported kind (output type, schema version bump, website Zod schema in
+  step); never exporting internal fields.
+
+### 19.12 — Skill amendments
+
+- **Scope:** `.opencode/skills/freminal-config-options/SKILL.md`,
+  `.opencode/skills/freminal-release/SKILL.md`.
+- **What:** config options: a new option and each enum value need a user-facing doc comment,
+  because it is the published description (the schema test enforces it). Release: the bundle
+  and `SHA256SUMS` are part of every release and nightly; confirm the dispatch ran and the
+  website's sync committed the new data; a failed dispatch is caught by the daily sync.
+
+## Phase C — freminal: user docs
+
+Shared rules: one new file per subtask unless named; front matter per 19.7; no task numbers,
+plan references or internal file paths in the prose; facts checked against the code, not the
+old documents. Verification: `cargo xtask site-data --out target/site-data`,
+`cargo xtask lint-markdown`.
+
+### 19.13 — Skill: `freminal-user-docs` (new)
+
+- **Scope:** `.opencode/skills/freminal-user-docs/SKILL.md`, `agents.md` (skills table row).
+- **What:** audience and voice; where a topic goes (`docs/` versus generated references versus
+  `Documents/`); front matter; no internal references; stable versus nightly visibility (the
+  nightly docs show unreleased behaviour); when a code change needs a docs change in the same
+  PR.
+
+### 19.14 — `docs/install.md`
+
+From the README's Installation and the flake: Nix (`packages`, `overlays.default`,
+`homeManagerModules.default`, `nixosModules.default` with `programs.freminal.terminfo`), deb,
+rpm, AppImage, binary, macOS app, Windows exe, from source.
+
+### 19.15 — `docs/configuration.md`
+
+The guide: file location, `--config`, hot reload, layering, the Settings window, home-manager
+`programs.freminal.settings`; links to the generated reference for every option.
+
+### 19.16 — `docs/layouts.md`
+
+The user view of `Documents/LAYOUT_FORMAT.md` (which stays as the format reference).
+
+### 19.17 — `docs/shell-integration.md`
+
+From `shell-integration/README.md`; that README becomes a pointer to this page (in scope).
+
+### 19.18 — `docs/recording.md`
+
+`--recording-path`, what is recorded, `sequence_decoder.py`; `Documents/FREC_FORMAT.md` stays
+the format reference.
+
+### 19.19 — `docs/terminfo.md`
+
+From the README's Terminfo section: `TERM=xterm-freminal`, installing the entry, remote hosts.
+
+### 19.20 — `docs/kitty-protocols.md`
+
+Which kitty protocols freminal supports and how far, from a user's view, with links to the
+sequence pages; facts from `docs/vt/` and `Documents/KITTY_PROTOCOL_REFERENCE.md`, without its
+task references.
+
+### 19.21 — Phase C review pass
+
+READ-ONLY review of 19.14–19.20 against the code (every flag, option name and path verified)
+before the PR.
+
+### 19.22 — Slim the README (after 19.G3)
+
+- **Scope:** `README.md`.
+- **What:** per R19.18. Separate PR, after the site is live, so no link points at a page that
+  does not exist.
+
+## Phase D — website: scaffold
+
+In `fredsystems/freminal-website`. Shared rules: TypeScript strict; Biome and prettier clean;
+no JavaScript beyond R19.4's two exceptions; every action SHA-pinned with an exact tag
+comment. Verification for every subtask: `npm run check`, `npm run lint`, `npm run
+format:check`, `npm test`, `npm run test:e2e`, and the flake's pre-commit hooks.
+
+- **19.D1 — Create the repository** (maintainer go-ahead required): public, default branch
+  `main`, MIT licence, from an empty tree; ruleset `default` requiring the three CI checks
+  (D6), with the App (19.G1) as the only bypass actor once it exists.
+- **19.D2 — Toolchain:** `package.json` (exact pins as zabnatca-site, `"license": "MIT"`),
+  `astro.config.mjs` (`site: "https://freminal.com"`, static, directory format, sitemap),
+  `tsconfig.json` (strictest), `biome.json`, `.prettierrc`, `flake.nix` (`mkCheck` as
+  zabnatca-site; `default` and `e2e` shells), `.envrc`, `renovate.json`.
+- **19.D3 — Theme:** `_flavors.scss`, `_tokens.scss`, `_theme.scss` from zabnatca-site
+  without its brand colours; Mocha and Latte emitted under `[data-theme]`, with
+  `@media (prefers-color-scheme)` choosing when no choice is stored.
+- **19.D4 — Theme toggle and its hash:** a three-state toggle (auto, dark, light) in
+  `BaseLayout.astro`; an inline script that applies the stored choice before first paint and
+  wires the toggle; the toggle is hidden without JS. A vitest that computes the script's
+  SHA-256 and fails if `nginx.conf`'s CSP does not carry it.
+- **19.D5 — Container:** `Dockerfile` (digest-pinned `node:26-alpine` build,
+  digest-pinned `nginx/nginx-unprivileged` serve, UID 101, port 8080, `COPY` of
+  `freminal-data/` with no network), `nginx.conf` (cache map, server-level headers, CSP
+  `script-src 'self' 'sha256-…'` plus Pagefind's needs, `/healthz`, styled 404),
+  `.dockerignore`. Verified by `docker run --read-only --tmpfs /tmp --cap-drop ALL`.
+- **19.D6 — CI:** `lint.yaml` (pre-commit), `test.yaml` (types, lint, unit; e2e and axe),
+  `deploy.yaml` (GHCR, `latest` + sha tags, provenance, SBOM, attestation), on `main`.
+- **19.D7 — Base layout:** header, navigation (Docs, VT reference, Download, Changelog,
+  GitHub, Discord), footer, skip link, favicon and logo from freminal's
+  `assets/source/freminal-icon-mark.svg` and `assets/logo.png`, styled 404, Playwright and axe
+  smoke tests in both themes.
+- **19.D8 — `AGENTS.md` and `agent-docs/`:** architecture (the R19.6 split, data arrival),
+  theming (the toggle, the CSP hash and how to update it), testing, content (the landing copy
+  is the only hand-written content).
+
+## Phase E — website: pages
+
+Each page renders from `freminal-data/<channel>/` through Zod schemas that mirror the bundle
+(`schema_version` 1); a schema mismatch fails the build. Each subtask adds its route(s), unit
+tests for any transform, and e2e/axe coverage. Shared verification as Phase D.
+
+- **19.E1 — Data loading:** Zod schemas for every bundle file; loaders for both channels;
+  the missing-channel rule (R19.27); the fixture bundle under `test/fixtures/site-data/`.
+- **19.E2 — Landing page** (`/`), copy adapted from the README.
+- **19.E3 — Download page** (`/download`): both channels from `assets.json`, every platform
+  in a fixed order, sizes and SHA-256, Nix instructions.
+- **19.E4 — Docs pages** (`/docs/<slug>`, `/nightly/docs/<slug>`) from `docs/*.md`, ordered
+  by `order`, Shiki-highlighted (Mocha/Latte), nightly banner.
+- **19.E5 — Configuration reference** from `config.json`.
+- **19.E6 — Keybindings** from `keybindings.json`, with both the `Ctrl+` and `⌘` forms.
+- **19.E7 — Themes gallery and CLI page:** one HTML terminal mock-up per theme from
+  `themes.json`; the CLI reference from `cli.json`.
+- **19.E8 — VT reference:** overview, the full table (status and importance), one page per
+  sequence with its references to `sources.json`, the concept pages.
+- **19.E9 — Changelog:** `/changelog` (Unreleased from nightly, then released), one page per
+  version, `/changelog.xml` (Atom).
+- **19.E10 — Update feed:** `/v1/latest.json` from the stable manifest and `assets.json`, in
+  Plan 18's format (`sha256sums_url` points at the release's `SHA256SUMS`); a test validates
+  it against that format.
+- **19.E11 — Search:** Pagefind at build time; the search box hidden without JS; CSP updated
+  and its test extended.
+
+## Phase F — website: data sync
+
+- **19.F1 — Sync workflow** (`sync-data.yaml`): triggers `repository_dispatch`
+  (`freminal-site-data`), daily `schedule`, and `workflow_dispatch` (channel, tag). Mints the
+  App token; downloads `site-data.tar.gz` from the freminal release; verifies its SHA-256
+  against the payload and the release's `SHA256SUMS`; replaces `freminal-data/<channel>/`;
+  writes `freminal-data/<channel>.lock.json` (`{tag, commit, sha256}`); commits and pushes to
+  `main` as the App. The scheduled run picks the newest stable release and newest nightly
+  prerelease and does nothing when the lock already matches.
+- **19.F2 — Tests:** the selection and verification logic as a small TypeScript module with
+  vitest (hash mismatch refused, unchanged lock is a no-op).
+- **19.F3 — First sync:** run it manually for the nightly channel (maintainer go-ahead).
+- **19.F4 — Skill:** website `.opencode/skills/freminal-data-sync/SKILL.md`: how
+  `freminal-data/` arrives, that it is never edited by hand, re-running a sync, pinning or
+  rolling back a channel (`workflow_dispatch` with an older tag).
+
+## Phase G — maintainer
+
+- **19.G1 — The GitHub App** (R19.16): create it, install it on `freminal-website`, add the
+  two secrets to both repositories, add it as the ruleset bypass actor.
+- **19.G2 — Container:** run the image on the maintainer's infrastructure with automatic
+  `latest` updates, `--read-only --tmpfs /tmp --cap-drop ALL`.
+- **19.G3 — Launch:** DNS for `freminal.com` and the front nginx (redirects from the other
+  domains, TLS, proxy to 8080), after the first stable bundle.
+- **19.G4 — Post-launch check:** every page loads; `/v1/latest.json` matches the release;
+  the next nightly arrives through the dispatch.
 
 ## Skills
 
-**R19.13 (maintainer, 2026-12-14):** every procedure this work creates or changes is written
-down as a skill, in the phase that creates it, not left as habit. Each is its own subtask at
-activation.
+| Phase | Skill                                       | Where                          | Subtask |
+| ----- | ------------------------------------------- | ------------------------------ | ------- |
+| A     | `freminal-site-data` (new)                  | freminal `.opencode/skills/`   | 19.11   |
+| A     | `freminal-config-options` (amended)         | freminal `.opencode/skills/`   | 19.12   |
+| A     | `freminal-release` (amended)                | freminal `.opencode/skills/`   | 19.12   |
+| B     | `freminal-escape-sequence-docs` (rewritten) | freminal `.opencode/skills/`   | Done    |
+| C     | `freminal-user-docs` (new)                  | freminal `.opencode/skills/`   | 19.13   |
+| D     | Website `AGENTS.md` and `agent-docs/`       | `fredsystems/freminal-website` | 19.D8   |
+| F     | `freminal-data-sync` (new)                  | website `.opencode/skills/`    | 19.F4   |
 
-| Phase | Skill                                            | Where                          | Covers                                                                                                                                                                                                                |
-| ----- | ------------------------------------------------ | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A     | `freminal-site-data` (new)                       | freminal `.opencode/skills/`   | What the bundle exports and from where; a change to config, CLI, themes or keybindings that must still generate; adding a new exported kind                                                                           |
-| A     | `freminal-config-options` (amended)              | freminal `.opencode/skills/`   | The new option's description reaches the published reference (per the source chosen at activation)                                                                                                                    |
-| A     | `freminal-release` (amended; Task 182)           | freminal `.opencode/skills/`   | The bundle and dispatch are part of a release; confirming the site picked it up                                                                                                                                       |
-| B     | `freminal-escape-sequence-docs` (rewritten)      | freminal `.opencode/skills/`   | Data first: adding or changing a sequence file (fields, status values, user text versus internal notes, spec references, examples), regenerating the markdown, the changelog fragment; the "Last updated" log retired |
-| B     | Skills that cite the coverage document (amended) | freminal `.opencode/skills/`   | `freminal-kitty-protocol-work`, `freminal-shell-integration`, `freminal-source-comments`, `freminal-terminfo`, `freminal-version-activation` and `agents.md` point at the data, not the old file                      |
-| C     | `freminal-user-docs` (new)                       | freminal `.opencode/skills/`   | Writing for `docs/`: audience and voice, where a topic goes, no internal references, stable versus nightly visibility, when a change needs a docs update                                                              |
-| D     | Website `AGENTS.md` and `agent-docs/`            | `fredsystems/freminal-website` | Architecture, theming, CSP and the theme-script hash, testing, as zabnatca-site has                                                                                                                                   |
-| F     | Website data-sync skill (new)                    | website `.opencode/skills/`    | How `freminal-data/` arrives, that it is never edited by hand, re-running a sync, pinning or rolling back a channel                                                                                                   |
+Phase B (the escape-sequence data) became Task 183 and is complete (PR #632).
 
-## Open questions (decide at activation)
+## Out of scope
 
-- The configuration reference's source: doc comments on the `Config` structs exported as a
-  schema, or the comments in `config_example.toml` parsed. The first is truer to the code;
-  the second already exists and is maintained.
-- Whether `ESCAPE_SEQUENCE_COVERAGE.md` stays as generated output or is deleted once the site
-  renders the data, and whether `ESCAPE_SEQUENCE_GAPS.md` is published.
-- Dispatch credentials: a GitHub App or a fine-grained token, and where it is stored.
-- Whether the README's feature sections move to the site, leaving the README short.
-- A stretch goal: escape-sequence examples rendered by the real emulator (feed the example to
-  a headless `TerminalEmulator`, turn the snapshot into HTML), so each example shows exactly
-  what freminal draws.
+- The home-manager module's own option list (`nix/home-manager-module.nix`), which mirrors
+  the configuration by hand; generating it from the schema is a possible follow-up.
+- Compressed release archives (Plan 18, 18.9); the feed lists the assets as they are.
+- Emulator-rendered examples (R19.19).
