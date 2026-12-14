@@ -13,6 +13,7 @@ use freminal_common::themes::ThemePalette;
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{PointerButtonAction, RepaintProxy, WindowId};
 
+use super::effective_theme::EffectiveTheme;
 use super::{
     PaneBorderDrag,
     chrome_damage::{ChromeSnapshotStart, ChromeTabSnapshot, DismissiblePresence},
@@ -730,15 +731,25 @@ pub(super) struct PerWindowState {
 }
 
 impl PerWindowState {
-    /// The effective colour scheme of this window under `mode`: the mode's
-    /// own scheme, or this window's last-seen OS preference for `auto`.
-    pub(super) const fn color_scheme(&self, mode: ThemeMode) -> ColorScheme {
-        let os_preference = if self.os_dark_mode {
+    /// The operating system's colour-scheme preference, as this window last
+    /// saw it.
+    pub(super) const fn os_color_scheme(&self) -> ColorScheme {
+        if self.os_dark_mode {
             ColorScheme::Dark
         } else {
             ColorScheme::Light
-        };
-        mode.color_scheme(os_preference)
+        }
+    }
+
+    /// The effective colour scheme of this window under `mode`: the mode's
+    /// own scheme, or this window's last-seen OS preference for `auto`.
+    pub(super) const fn color_scheme(&self, mode: ThemeMode) -> ColorScheme {
+        mode.color_scheme(self.os_color_scheme())
+    }
+
+    /// The palette and colour scheme this window shows under `theme`.
+    pub(super) fn effective_theme(&self, theme: &ThemeConfig) -> EffectiveTheme {
+        EffectiveTheme::resolve(theme, self.os_color_scheme())
     }
 
     /// Send `event` (built per pane) to every pane in every tab.
@@ -774,10 +785,9 @@ impl PerWindowState {
     /// colour scheme, so an application told of a scheme change already
     /// reads the new colours.
     pub(super) fn send_effective_theme(&self, theme: &ThemeConfig) {
-        let palette = freminal_common::themes::by_slug(theme.active_slug(self.os_dark_mode))
-            .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
-        self.send_palette(palette);
-        self.send_color_scheme(theme.mode);
+        let effective = self.effective_theme(theme);
+        self.send_palette(effective.palette);
+        self.send_to_every_pane(|| InputEvent::ColorSchemeUpdate(effective.color_scheme));
     }
 
     /// Resolve this window's queued key records against the egui events of

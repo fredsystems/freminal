@@ -53,6 +53,7 @@ mod clipboard_reads;
 mod close_guard;
 mod command_blocks;
 mod command_history;
+mod effective_theme;
 mod follow_up_frame;
 mod frame_damage;
 mod frame_drain;

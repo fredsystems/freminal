@@ -5,10 +5,12 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
+use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{debug, error};
 
+use super::effective_theme::EffectiveTheme;
 use super::pane_spawn_site::PaneSpawnSite;
 use super::settings_dispatch::option_as_alt_for;
 use super::window::PerWindowState;
@@ -22,6 +24,18 @@ pub(super) type FirstWindowPrealloc = (
     Arc<OnceLock<(RepaintProxy, WindowId)>>,
     Arc<Mutex<renderer::WindowPostRenderer>>,
 );
+
+/// What every pane a layout spawns shares: the window it will belong to
+/// (its repaint handle and post-renderer), its starting size, and the
+/// window's effective theme, so a pane's first snapshot already shows the
+/// right palette.
+#[derive(Clone, Copy)]
+pub(super) struct LayoutPaneSpawn<'a> {
+    pub(super) repaint_handle: &'a Arc<OnceLock<(RepaintProxy, WindowId)>>,
+    pub(super) window_post: &'a Arc<Mutex<renderer::WindowPostRenderer>>,
+    pub(super) initial_size: &'a super::pty::SpawnSize,
+    pub(super) theme: EffectiveTheme,
+}
 
 /// Which tab a layout builds and the spawn site of its first pane.  Only the
 /// startup window's first tab names its first pane
@@ -111,22 +125,14 @@ impl FreminalGui {
         target_id: panes::PaneId,
         direction: panes::SplitDirection,
         ratio: f32,
-        repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
-        window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
-        initial_size: &super::pty::SpawnSize,
+        spawn: LayoutPaneSpawn<'_>,
         commands: &mut Vec<(panes::PaneId, String)>,
         active_pane: &mut Option<panes::PaneId>,
     ) -> Option<panes::PaneId> {
         use freminal_common::layout::ResolvedNode;
         match node {
             ResolvedNode::Leaf(leaf) => {
-                let pane = self.spawn_pane_from_leaf(
-                    leaf,
-                    repaint_handle,
-                    window_post,
-                    initial_size.clone(),
-                    PaneSpawnSite::LayoutPane,
-                )?;
+                let pane = self.spawn_pane_from_leaf(leaf, spawn, PaneSpawnSite::LayoutPane)?;
                 let id = pane.id;
                 if leaf.active {
                     *active_pane = Some(id);
@@ -159,9 +165,7 @@ impl FreminalGui {
                     target_id,
                     direction,
                     ratio,
-                    repaint_handle,
-                    window_post,
-                    initial_size,
+                    spawn,
                     commands,
                     active_pane,
                 )?;
@@ -172,9 +176,7 @@ impl FreminalGui {
                     first_id,
                     sub_dir_pane,
                     *sub_ratio,
-                    repaint_handle,
-                    window_post,
-                    initial_size,
+                    spawn,
                     commands,
                     active_pane,
                 )
@@ -190,9 +192,7 @@ impl FreminalGui {
         &self,
         resolved_tab: &freminal_common::layout::ResolvedTab,
         spec: &NewTabSpec,
-        repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
-        window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
-        initial_size: &super::pty::SpawnSize,
+        spawn: LayoutPaneSpawn<'_>,
         commands: &mut Vec<(panes::PaneId, String)>,
     ) -> Option<(tabs::Tab, Option<panes::PaneId>)> {
         let root_node = resolved_tab.root.as_ref()?;
@@ -200,13 +200,7 @@ impl FreminalGui {
         // Spawn root leaf or first leaf of the tree as the initial pane.
         let (root_pane, root_node_rest) = extract_root_leaf(root_node);
         let root_leaf = root_pane?;
-        let root_spawned = self.spawn_pane_from_leaf(
-            root_leaf,
-            repaint_handle,
-            window_post,
-            initial_size.clone(),
-            spec.first_pane_site,
-        )?;
+        let root_spawned = self.spawn_pane_from_leaf(root_leaf, spawn, spec.first_pane_site)?;
 
         let root_id = root_spawned.id;
         let mut active_pane: Option<panes::PaneId> = if root_leaf.active {
@@ -250,9 +244,7 @@ impl FreminalGui {
                     root_id,
                     dir,
                     *ratio,
-                    repaint_handle,
-                    window_post,
-                    initial_size,
+                    spawn,
                     commands,
                     &mut active_pane,
                 );
@@ -632,13 +624,17 @@ impl FreminalGui {
             let repaint_handle = Arc::clone(&win.repaint_handle);
             let window_post = Arc::clone(&win.window_post);
             let initial_size = self.runtime_layout_spawn_size(win);
+            let theme = win.effective_theme(&self.config.theme);
             // `win` borrow ends here; we can now call &self methods.
 
             let (new_tabs_opt, cmds) = self.build_tabs_for_window(
                 first_window,
-                &repaint_handle,
-                &window_post,
-                &initial_size,
+                LayoutPaneSpawn {
+                    repaint_handle: &repaint_handle,
+                    window_post: &window_post,
+                    initial_size: &initial_size,
+                    theme,
+                },
                 PaneSpawnSite::LayoutPane,
             );
             commands.extend(cmds);
@@ -647,8 +643,8 @@ impl FreminalGui {
                 && let Some(win) = self.windows.get_mut(&window_id)
             {
                 win.tabs = new_tabs;
-                // Layout panes are spawned without the window's OS preference;
-                // give them the window's effective palette and scheme.
+                // The panes started with the window's effective theme; this
+                // corrects them if the OS preference changed meanwhile.
                 win.send_effective_theme(&self.config.theme);
                 // The old tabs' recency, targets and in-flight resizes name
                 // panes that no longer exist; the new tabs are sized afresh,
@@ -671,9 +667,7 @@ impl FreminalGui {
     pub(super) fn build_tabs_for_window(
         &self,
         resolved_window: &freminal_common::layout::ResolvedWindow,
-        repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
-        window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
-        initial_size: &super::pty::SpawnSize,
+        spawn: LayoutPaneSpawn<'_>,
         first_pane_site: PaneSpawnSite,
     ) -> (Option<tabs::TabManager>, Vec<(panes::PaneId, String)>) {
         let mut commands: Vec<(panes::PaneId, String)> = Vec::new();
@@ -702,14 +696,9 @@ impl FreminalGui {
                     PaneSpawnSite::LayoutPane
                 },
             };
-            if let Some((mut tab, active_pane)) = self.build_tab_from_resolved(
-                resolved_tab,
-                &spec,
-                repaint_handle,
-                window_post,
-                initial_size,
-                &mut commands,
-            ) {
+            if let Some((mut tab, active_pane)) =
+                self.build_tab_from_resolved(resolved_tab, &spec, spawn, &mut commands)
+            {
                 if resolved_tab.active || active_tab_idx.is_none() {
                     active_tab_idx = Some(built_tabs.len());
                 }
@@ -764,11 +753,17 @@ impl FreminalGui {
     ) -> Option<Vec<(panes::PaneId, String)>> {
         let resolved_window = self.pending_layout_windows.pop_front()?;
 
-        let theme = freminal_common::themes::by_slug(self.config.theme.active_slug(os_dark_mode))
-            .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
+        let effective = EffectiveTheme::resolve(
+            &self.config.theme,
+            if os_dark_mode {
+                ColorScheme::Dark
+            } else {
+                ColorScheme::Light
+            },
+        );
         rendering::set_egui_options(
             ctx,
-            theme,
+            effective.palette,
             self.config.ui.background_opacity,
             &self.gui_theme,
         );
@@ -803,9 +798,12 @@ impl FreminalGui {
 
         let (tab_mgr_opt, commands) = self.build_tabs_for_window(
             &resolved_window,
-            &repaint_handle,
-            &window_post,
-            &initial_size,
+            LayoutPaneSpawn {
+                repaint_handle: &repaint_handle,
+                window_post: &window_post,
+                initial_size: &initial_size,
+                theme: effective,
+            },
             first_pane_site,
         );
         let tab_mgr = tab_mgr_opt?;
@@ -833,9 +831,6 @@ impl FreminalGui {
             repaint_handle,
         );
         win.pending_geometry = pending_geometry;
-        // Layout panes are spawned without the window's OS preference; give
-        // them the window's effective palette and scheme.
-        win.send_effective_theme(&self.config.theme);
         self.insert_terminal_window(window_id, win);
 
         self.emit_window_create_recording(window_id, inner_size);
@@ -1043,7 +1038,8 @@ mod tests {
 #[cfg(test)]
 #[cfg(unix)]
 mod spawn_site_tests {
-    use super::{FreminalGui, NewTabSpec};
+    use super::{FreminalGui, LayoutPaneSpawn, NewTabSpec};
+    use crate::gui::effective_theme::EffectiveTheme;
     use crate::gui::pane_exit::PaneExitPolicy;
     use crate::gui::pane_spawn_site::PaneSpawnSite;
     use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
@@ -1053,7 +1049,8 @@ mod spawn_site_tests {
     use crate::gui::tabs::TabId;
     use crate::gui::test_support::gui_with_windows;
     use freminal_common::args::Args;
-    use freminal_common::config::{Config, GutterPosition, ThemeMode};
+    use freminal_common::buffer_states::modes::theme::ColorScheme;
+    use freminal_common::config::{Config, GutterPosition, ThemeConfig, ThemeMode};
     use freminal_common::layout::{
         LayoutSplitDirection, ResolvedLeaf, ResolvedNode, ResolvedTab, ResolvedWindow,
     };
@@ -1100,6 +1097,20 @@ mod spawn_site_tests {
                 first: Box::new(ResolvedNode::Leaf(leaf("left"))),
                 second: Box::new(ResolvedNode::Leaf(leaf("right"))),
             }),
+        }
+    }
+
+    /// A layout spawn into a detached window with the default theme.
+    fn test_spawn<'a>(
+        repaint_handle: &'a Arc<OnceLock<(freminal_windowing::RepaintProxy, WindowId)>>,
+        window_post: &'a Arc<Mutex<WindowPostRenderer>>,
+        initial_size: &'a crate::gui::pty::SpawnSize,
+    ) -> LayoutPaneSpawn<'a> {
+        LayoutPaneSpawn {
+            repaint_handle,
+            window_post,
+            initial_size,
+            theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
         }
     }
 
@@ -1154,9 +1165,11 @@ mod spawn_site_tests {
                 id: TabId::first(),
                 first_pane_site: PaneSpawnSite::StartupLayoutFirstPane,
             },
-            &repaint_handle,
-            &window_post,
-            &spawn_size_for_grid(80, 24, 8, 16),
+            test_spawn(
+                &repaint_handle,
+                &window_post,
+                &spawn_size_for_grid(80, 24, 8, 16),
+            ),
             &mut Vec::new(),
         );
 
@@ -1178,9 +1191,11 @@ mod spawn_site_tests {
 
         let (tabs, _commands) = gui.build_tabs_for_window(
             &window_of(vec![single_tab("one"), single_tab("two")]),
-            &repaint_handle,
-            &window_post,
-            &spawn_size_for_grid(80, 24, 8, 16),
+            test_spawn(
+                &repaint_handle,
+                &window_post,
+                &spawn_size_for_grid(80, 24, 8, 16),
+            ),
             PaneSpawnSite::StartupLayoutFirstPane,
         );
 
@@ -1456,11 +1471,11 @@ mod spawn_site_tests {
         assert_eq!(grids, vec![default; 3]);
     }
 
-    /// Every pane of window `window_id`, waited on until a snapshot published
-    /// by its PTY thread carries `palette` (the thread applies a palette
-    /// change asynchronously; the placeholder snapshot a pane starts with has
-    /// a zero width and does not count). Panics if a pane never gets there.
-    fn wait_for_every_pane_palette(
+    /// Every pane of window `window_id` shows `palette` in the FIRST snapshot
+    /// its PTY thread publishes (the placeholder snapshot a pane starts with
+    /// has a zero width and is not one), not merely after a later palette
+    /// change. Panics if a pane publishes another palette or none at all.
+    fn assert_first_published_palette(
         gui: &FreminalGui,
         window_id: WindowId,
         palette: &'static freminal_common::themes::ThemePalette,
@@ -1480,16 +1495,18 @@ mod spawn_site_tests {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
                 loop {
                     let snap = pane.arc_swap.load();
-                    let theme = snap.theme;
-                    if snap.term_width > 0 && theme.name == palette.name {
+                    if snap.term_width > 0 {
+                        assert_eq!(
+                            snap.theme.name, palette.name,
+                            "pane {}'s first published snapshot",
+                            pane.id
+                        );
                         break;
                     }
                     assert!(
                         std::time::Instant::now() < deadline,
-                        "pane {} has {} rather than {}",
-                        pane.id,
-                        theme.name,
-                        palette.name
+                        "pane {} never published a snapshot",
+                        pane.id
                     );
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
@@ -1535,7 +1552,7 @@ mod spawn_site_tests {
             );
 
             assert!(built.is_some(), "{mode:?}/{os_dark_mode}: window built");
-            wait_for_every_pane_palette(&gui, WindowId::for_test(2), palette);
+            assert_first_published_palette(&gui, WindowId::for_test(2), palette);
         }
     }
 
@@ -1554,7 +1571,7 @@ mod spawn_site_tests {
                 WindowId::for_test(1),
             );
 
-            wait_for_every_pane_palette(&gui, WindowId::for_test(1), palette);
+            assert_first_published_palette(&gui, WindowId::for_test(1), palette);
         }
     }
 }

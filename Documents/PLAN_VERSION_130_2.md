@@ -1620,7 +1620,10 @@ own PR, with tests, after which its entry's status in the data is updated.
   sends every pane its effective palette and then its colour scheme
   (`PerWindowState::send_effective_theme`), the same `ThemeChange` the OS-change path sends.
   Tests build layout windows in every mode/OS combination and wait for each pane's published
-  palette.
+  palette. Follow-up: layout panes are now seeded at spawn with the window's effective palette
+  and scheme (`LayoutPaneSpawn` carries an `EffectiveTheme` into `PtyTabInitialState`), so a
+  pane's first published snapshot already has the right palette; `send_effective_theme` stays
+  as the correction for a running window.
 
 ---
 
