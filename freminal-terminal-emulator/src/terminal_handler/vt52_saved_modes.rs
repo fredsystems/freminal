@@ -11,9 +11,14 @@
 //! them back. [`Vt52SavedModes`] is that copy, for the flags freminal models
 //! in the handler: autowrap (`?7`), reverse wrap (`?45`), extended reverse
 //! wrap (`?1045`), left/right margin mode (`?69`), origin mode (`?6`), insert
-//! mode (IRM), line feed mode (LNM) and the current SGR rendition. The other
-//! flag xterm clears, DECSCNM, lives in `TerminalState`, which saves it (and
-//! the input-encoding copy of LNM) alongside this.
+//! mode (IRM), line feed mode (LNM) and the current SGR rendition. The
+//! input-encoding copy of LNM lives in `TerminalState`, which saves it
+//! alongside this.
+//!
+//! Reverse video (DECSCNM) is deliberately left alone. xterm clears its
+//! reverse-video bit on entry but does not redraw, so what the user sees stays
+//! reversed, and the bit comes back on `ESC <`. Freminal leaves reverse video
+//! as it is to match what xterm shows.
 //!
 //! The rendition in force is the default while in VT52 mode and the saved one
 //! comes back on exit. The OSC 8 hyperlink is not part of it (xterm keeps it

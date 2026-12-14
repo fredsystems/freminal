@@ -6,8 +6,9 @@ routine and `?45` / `?1045` follow xterm's `CursorBack`. No gap changed: there w
 Also 2026-12-13 — Task 175.C2 (VT52 mode and the modes it has no notion of). Entering VT52 mode now saves and clears
 DECAWM, `?45`, `?1045`, DECLRMM and DECOM and `ESC <` restores them, as xterm does. No gap changed: there was no gap row for it.
 
-Also 2026-12-13 — Task 175.C6 (the other flags xterm clears on VT52 entry). Entering VT52 mode also saves and clears IRM, LNM,
-DECSCNM and the SGR rendition and `ESC <` restores them, as xterm does. No gap changed: there was no gap row for it.
+Also 2026-12-13 — Task 175.C6 (the other flags xterm clears on VT52 entry). Entering VT52 mode also saves and clears IRM, LNM
+and the SGR rendition and `ESC <` restores them, as xterm does. Reverse video (DECSCNM) is left as it is: xterm clears its bit but does not
+redraw, so the screen stays reversed. No gap changed: there was no gap row for it.
 
 Also 2026-12-13 — Task 175.C7 (DECRC under origin mode). DECRC caps the restored row and column at the scroll region and right margin, as xterm
 does. No gap changed: there was no gap row for it.

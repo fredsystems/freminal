@@ -1080,7 +1080,10 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
     without calling `ReverseVideo()`, so its screen stays visibly reversed in VT52 mode;
     freminal's 175.C6 clears `invert_screen`, which the snapshot and renderer read, so the
     screen visibly switches to normal video until `ESC <`. The ruling ("clear DECSCNM") and
-    xterm's visible behaviour disagree. Unchanged until ruled.
+    xterm's visible behaviour disagree. **Ruling (2026-12-13): option (a).** VT52 entry and
+    exit leave DECSCNM as it is, matching what xterm shows; IRM, LNM and SGR stay in the
+    save. `Vt52SavedInputModes` keeps only the input-side LNM copy; the reverse-video test now
+    pins that it stays on through the round trip (it failed before).
   - **R2 (fixed):** `CSI ? n` (no Ps) no longer answers; xterm's Ps is DEFAULT and falls to
     no reply.
   - **R3, R8 (fixed):** the private DSR reads only its first two parameters, each capped at
@@ -1122,8 +1125,9 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
     unchanged.
   - **Scheduling:** reported 2026-12-13 for a ruling; proposed for this task as one cleanup
     commit once ruled.
-  - **Ruling and done (2026-12-13): match xterm.** `Vt52SavedModes` also saves and clears
-    insert mode (to replace), LNM and the SGR rendition (to the default; the OSC 8 hyperlink
+  - **Ruling and done (2026-12-13): match xterm.** (DECSCNM was later dropped from the set by
+    the review's R1 ruling: xterm's display stays reversed.) `Vt52SavedModes` also saves and
+    clears insert mode (to replace), LNM and the SGR rendition (to the default; the OSC 8 hyperlink
     is kept, as xterm keeps it outside its flags), restored by `ESC <`. DECSCNM and the input
     side's LNM copy live in `TerminalModes`, so `state/internal.rs` gains a small
     `Vt52SavedInputModes` save in its DECANM arm, dropped on RIS (one self-contained hunk;

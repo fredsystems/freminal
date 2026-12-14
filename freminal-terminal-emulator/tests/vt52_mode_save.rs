@@ -12,9 +12,11 @@
 //! back. Of the flags, freminal models autowrap, reverse wrap (`?45`),
 //! extended reverse wrap (`?1045`), left/right margin mode (`?69`), origin
 //! mode (`?6`), insert mode (IRM), line feed mode (LNM), reverse video
-//! (DECSCNM) and the current SGR rendition. Neither the clear nor the restore
-//! moves the cursor, and the stored left/right margin values survive the
-//! round trip.
+//! (DECSCNM) and the current SGR rendition. Reverse video is the exception:
+//! xterm clears its bit on entry but does not redraw, so the screen stays
+//! reversed, and freminal leaves it as it is. Neither the clear nor the
+//! restore moves the cursor, and the stored left/right margin values survive
+//! the round trip.
 
 use crossbeam_channel::Receiver;
 use freminal_common::buffer_states::{fonts::FontWeight, modes::decscnm::ScreenInversion};
@@ -422,7 +424,7 @@ fn input_encoding_sees_no_line_feed_mode_in_vt52_and_gets_it_back() {
 }
 
 #[test]
-fn reverse_video_is_normal_in_vt52_and_back_after_leaving() {
+fn reverse_video_stays_on_in_vt52_and_after_leaving() {
     let (mut state, rx) = make_state();
     state.handle_incoming_data(b"\x1b[?5h");
     assert_eq!(
@@ -433,16 +435,31 @@ fn reverse_video_is_normal_in_vt52_and_back_after_leaving() {
     state.handle_incoming_data(ENTER_VT52);
     assert_eq!(
         state.modes.invert_screen.screen_inversion(),
-        ScreenInversion::Normal,
-        "VT52 mode shows normal video"
+        ScreenInversion::Reversed,
+        "entering VT52 leaves reverse video as it is"
     );
 
     state.handle_incoming_data(LEAVE_VT52);
     assert_eq!(
         state.modes.invert_screen.screen_inversion(),
-        ScreenInversion::Reversed
+        ScreenInversion::Reversed,
+        "leaving VT52 leaves reverse video as it is"
     );
     assert_eq!(mode_status(&mut state, &rx, DECSCNM), SET);
+}
+
+#[test]
+fn normal_video_stays_normal_across_a_vt52_round_trip() {
+    let (mut state, rx) = make_state();
+
+    state.handle_incoming_data(ENTER_VT52);
+    assert_eq!(
+        state.modes.invert_screen.screen_inversion(),
+        ScreenInversion::Normal
+    );
+    state.handle_incoming_data(LEAVE_VT52);
+
+    assert_eq!(mode_status(&mut state, &rx, DECSCNM), RESET);
 }
 
 #[test]
