@@ -2033,6 +2033,157 @@ fn bench_reflow_full_depth_100k(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// Benchmark: scrolls inside a partial DECSTBM region
+// ---------------------------------------------------------------
+
+/// Which screen a region benchmark runs on.
+#[derive(Clone, Copy)]
+enum RegionScreen {
+    Primary,
+    Alternate,
+}
+
+/// First and last 1-based rows of the benchmark region on an 80x24 screen
+/// (0-based rows 2..=21).
+const REGION_TOP: usize = 3;
+const REGION_BOTTOM: usize = 22;
+/// 0-based screen rows of the region's edges.
+const REGION_TOP_ROW: usize = REGION_TOP - 1;
+const REGION_BOTTOM_ROW: usize = REGION_BOTTOM - 1;
+/// Operations per timed iteration: one iteration lands in the tens of
+/// microseconds.
+const REGION_OPS: usize = 100;
+
+/// An 80x24 buffer with the region set, its rows filled with short lines, and
+/// the cursor at the left margin of the region's bottom row. Built untimed.
+fn region_buffer(screen: RegionScreen) -> Buffer {
+    let mut buf = Buffer::new(80, 24);
+    if matches!(screen, RegionScreen::Alternate) {
+        buf.switch_to_alternate_cleared();
+    }
+    buf.set_scroll_region(REGION_TOP, REGION_BOTTOM);
+    assert_eq!(buf.scroll_region(), (REGION_TOP_ROW, REGION_BOTTOM_ROW));
+    let line = gen_ascii_tchars(20);
+    buf.set_cursor_pos(Some(0), Some(REGION_TOP_ROW));
+    for _ in REGION_TOP..=REGION_BOTTOM {
+        buf.insert_text(&line);
+        buf.handle_cr();
+        buf.handle_lf();
+    }
+    buf.set_cursor_pos(Some(0), Some(REGION_BOTTOM_ROW));
+    buf
+}
+
+fn bench_region_scroll(c: &mut Criterion) {
+    // Scrolls that stay inside a partial region take the whole-row shift of
+    // the region's rows (`scroll_slice_up` / `scroll_slice_down`), not the
+    // full-screen push-a-row path `bench_lf_heavy` covers. Each ID does
+    // `REGION_OPS` operations on an 80x24 screen with region rows 3..=22.
+    // Every routine returns the buffer so it is dropped outside the timed
+    // region.
+    let line = gen_ascii_tchars(10);
+    // 80 cells per wrapped row at the bottom margin: one scroll per row.
+    let wrapped = gen_ascii_tchars(80 * REGION_OPS);
+
+    let mut group = c.benchmark_group("bench_region_scroll");
+    group.throughput(Throughput::Elements(REGION_OPS as u64));
+
+    for (id, screen) in [
+        ("lf_at_region_bottom", RegionScreen::Primary),
+        ("alt_lf_at_region_bottom", RegionScreen::Alternate),
+    ] {
+        group.bench_function(id, |b| {
+            b.iter_batched(
+                || region_buffer(screen),
+                |mut buf| {
+                    for _ in 0..REGION_OPS {
+                        buf.insert_text(&line);
+                        buf.handle_cr();
+                        buf.handle_lf();
+                    }
+                    buf
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.bench_function("wrap_at_region_bottom", |b| {
+        b.iter_batched(
+            || region_buffer(RegionScreen::Primary),
+            |mut buf| {
+                buf.insert_text(&wrapped);
+                buf
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    group.bench_function("su", |b| {
+        b.iter_batched(
+            || region_buffer(RegionScreen::Primary),
+            |mut buf| {
+                for _ in 0..REGION_OPS {
+                    buf.scroll_region_up_n(1);
+                }
+                buf
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    group.bench_function("sd", |b| {
+        b.iter_batched(
+            || region_buffer(RegionScreen::Primary),
+            |mut buf| {
+                for _ in 0..REGION_OPS {
+                    buf.scroll_region_down_n(1);
+                }
+                buf
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    // IL and DL at the region's top row move every row of the region.
+    group.bench_function("il", |b| {
+        b.iter_batched(
+            || {
+                let mut buf = region_buffer(RegionScreen::Primary);
+                buf.set_cursor_pos(Some(0), Some(REGION_TOP_ROW));
+                buf
+            },
+            |mut buf| {
+                for _ in 0..REGION_OPS {
+                    buf.insert_lines(1);
+                }
+                buf
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    group.bench_function("dl", |b| {
+        b.iter_batched(
+            || {
+                let mut buf = region_buffer(RegionScreen::Primary);
+                buf.set_cursor_pos(Some(0), Some(REGION_TOP_ROW));
+                buf
+            },
+            |mut buf| {
+                for _ in 0..REGION_OPS {
+                    buf.delete_lines(1);
+                }
+                buf
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // Criterion bootstrap
 // ---------------------------------------------------------------
 criterion_group!(
@@ -2051,6 +2202,7 @@ criterion_group!(
         bench_cursor_ops,
         bench_move_cursor_relative,
         bench_lf_heavy,
+        bench_region_scroll,
         bench_lf_flatten_at_capacity,
         bench_lf_batch_then_flatten_at_capacity,
         bench_erase_display,

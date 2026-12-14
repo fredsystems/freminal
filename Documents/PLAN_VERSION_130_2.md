@@ -8,8 +8,9 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 160–164 were activated and decomposed on 2026-12-10, 165 was added the same day, and
 follow-ons 166–169 and 171–173 came out of the work. Activation 1 merged into `main` on
 2026-12-13 via PR #622 (`49698003`), after the R12 manual pass and the PR review.
-Activation 2 (Tasks 97, 170 and 174–179) was activated on 2026-12-13 and runs on the
-integration branch `v0.13.2-followups`; see "Activation 2". Tasks 103 and 141–145 remain
+Activation 2 (Tasks 97, 170 and 174–179) was activated on 2026-12-13 and merged into `main`
+on 2026-12-14 via PR #625 (`7b512164`), except Task 177, which follows in its own PR; see
+"Activation 2". Tasks 103 and 141–145 remain
 enriched stubs, and so does Task 180 (tab groups, added 2026-12-13), which is not part of
 Activation 2.
 
@@ -21,37 +22,37 @@ below, under "Activation 1".
 
 ## Tasks
 
-| #   | Task                                  | Milestone | Scope | Status      | Depends on               |
-| --- | ------------------------------------- | --------- | ----- | ----------- | ------------------------ |
-| 97  | Dynamic Tab Width & Overflow          | v0.13.2   | S     | Complete    | v0.8.0 (71.1)            |
-| 103 | Multiple Cursors                      | v0.13.2   | L     | Planned     | 127, 128, 131, 132, 141  |
-| 141 | Misc Protocol Extensions              | v0.13.2   | M     | Planned     | 128, 131                 |
-| 142 | Unscroll (`CSI Ps + T`)               | v0.13.2   | M     | Planned     | 128                      |
-| 143 | DECCARA / DECSACE                     | v0.13.2   | M     | Planned     | 128, 140                 |
-| 144 | Color Control (OSC 21) & Colour Stack | v0.13.2   | L     | Planned     | 128, 129, 130, 132       |
-| 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned     | 129; maintainer decision |
-| 160 | Freminal-Owned Clipboard              | v0.13.2   | L     | Complete    | 156 (hybrid clipboard)   |
-| 161 | PRIMARY Selection                     | v0.13.2   | M     | Complete    | 160                      |
-| 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Complete    | 156                      |
-| 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Complete    | 156                      |
-| 164 | System Fallback Coverage Index        | v0.13.2   | M     | Complete    | None                     |
-| 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Complete    | None                     |
-| 166 | Full Present After a Font Change      | v0.13.2   | S     | Complete    | 164                      |
-| 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Complete    | 164                      |
-| 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Complete    | None                     |
-| 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Complete    | 160, 165                 |
-| 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Complete    | None                     |
-| 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Complete    | None                     |
-| 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Complete    | None                     |
-| 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Complete    | None                     |
-| 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Complete    | 163                      |
-| 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Complete    | 168                      |
-| 176 | Clipboard Review Follow-Ups           | v0.13.2   | M     | Complete    | 160, 161                 |
-| 177 | Reflow and Image Review Follow-Ups    | v0.13.2   | S     | In progress | 168                      |
-| 178 | Settings Picker: Non-Mono Nerd Fonts  | v0.13.2   | S     | Complete    | 161                      |
-| 179 | Coverage From the Live Wayland Test   | v0.13.2   | S     | Complete    | 160                      |
-| 180 | Tab Groups and Tab Bar Revamp         | v0.13.2   | L     | Stub        | 97                       |
-| 181 | Shell Prompt After Reset Terminal     | v0.13.2   | S     | Stub        | 170                      |
+| #   | Task                                  | Milestone | Scope | Status        | Depends on               |
+| --- | ------------------------------------- | --------- | ----- | ------------- | ------------------------ |
+| 97  | Dynamic Tab Width & Overflow          | v0.13.2   | S     | Complete      | v0.8.0 (71.1)            |
+| 103 | Multiple Cursors                      | v0.13.2   | L     | Planned       | 127, 128, 131, 132, 141  |
+| 141 | Misc Protocol Extensions              | v0.13.2   | M     | Planned       | 128, 131                 |
+| 142 | Unscroll (`CSI Ps + T`)               | v0.13.2   | M     | Planned       | 128                      |
+| 143 | DECCARA / DECSACE                     | v0.13.2   | M     | Planned       | 128, 140                 |
+| 144 | Color Control (OSC 21) & Colour Stack | v0.13.2   | L     | Planned       | 128, 129, 130, 132       |
+| 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned       | 129; maintainer decision |
+| 160 | Freminal-Owned Clipboard              | v0.13.2   | L     | Complete      | 156 (hybrid clipboard)   |
+| 161 | PRIMARY Selection                     | v0.13.2   | M     | Complete      | 160                      |
+| 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Complete      | 156                      |
+| 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Complete      | 156                      |
+| 164 | System Fallback Coverage Index        | v0.13.2   | M     | Complete      | None                     |
+| 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Complete      | None                     |
+| 166 | Full Present After a Font Change      | v0.13.2   | S     | Complete      | 164                      |
+| 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Complete      | 164                      |
+| 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Complete      | None                     |
+| 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Complete      | 160, 165                 |
+| 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Complete      | None                     |
+| 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Complete      | None                     |
+| 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Complete      | None                     |
+| 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Complete      | None                     |
+| 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Complete      | 163                      |
+| 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Complete      | 168                      |
+| 176 | Clipboard Review Follow-Ups           | v0.13.2   | M     | Complete      | 160, 161                 |
+| 177 | Reflow and Image Review Follow-Ups    | v0.13.2   | S     | Pending merge | 168                      |
+| 178 | Settings Picker: Non-Mono Nerd Fonts  | v0.13.2   | S     | Complete      | 161                      |
+| 179 | Coverage From the Live Wayland Test   | v0.13.2   | S     | Complete      | 160                      |
+| 180 | Tab Groups and Tab Bar Revamp         | v0.13.2   | L     | Stub          | 97                       |
+| 181 | Shell Prompt After Reset Terminal     | v0.13.2   | S     | Stub          | 170                      |
 
 ---
 
@@ -1579,6 +1580,7 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
     for a region-bottom wrap; vttest goldens unchanged; the text-insert benchmarks.
   - **Scheduling:** Task 177 (reflow and image review follow-ups, same lane, runs after this
     task merges), because the fix changes the join that reflow consumes.
+  - **Resolved:** 177.4 (2026-12-13), with the region-edge join fix from the 177.3 review (R1).
 - **175.C2 — freminal keeps the ANSI-mode wrap and margin modes in VT52 mode; xterm clears
   them.**
   - **Surface:** found tracing xterm's VT52 handling for 175.2. On DECANM reset xterm saves
@@ -2000,6 +2002,36 @@ emulator side, when the resize is applied on the PTY thread.
 - **Tests (failing first):** a child below the placeholder survives a shrink and a
   narrowing; a chained child survives; an unresolvable parent still allows the drop.
 - **Gate:** the resize rows in `freminal-bench-table`, 5%, quiet slot.
+- **Maintainer ruling (2026-12-13), R177.2:** the floor is computed after the reflow, while
+  the window is still the bottom `height` rows, and the drop only runs when the cursor's line
+  starts above that window, so a parent's placeholder is nearly always above it and the
+  literal "live screen" resolution protected nothing in practice. The floor therefore
+  resolves virtual children against the window extended upward by the drop limit: every row
+  that could be on screen after the drop (a read of one window plus the drop limit, which is
+  at most the rows below the cursor; only when a virtual-placement child exists). This is slightly
+  conservative: a child can be protected by a placeholder that stays just off the final
+  screen when fewer rows are dropped, where a delete would not see it.
+
+**Done (2026-12-13).** `last_row_touched_by_a_placement` takes the drop limit and resolves
+through `resolve_placements_on_live_screen_extended` (placeholder runs over the window plus
+that many rows above it); deletes keep the unextended window. 10 tests in
+`resize_virtual_child_tests.rs` (7 failed before: a child surviving a shrink and a narrowing,
+chained children, the exact floor, and the two placeholder-above-the-window cases; the
+unresolvable-parent and beyond-the-limit cases guard the drop). Suite 14071/14071; clippy, fmt,
+machete, fuzz-replay clean.
+
+- **Gate (passed, maranello 9950X, two interleaved passes, base `1ac7f008`):** no row over 5% in
+  both passes. `buffer_resize`: `reflow_width/40` −0.4%/−3.5%, `shrink_height/20` −2.9%/−8.7%,
+  `reflow_width_cjk` −4.1%/−5.6%, `reflow_width_combining` −8.9%/−7.2%,
+  `reflow_width_emoji_zwj_flags` +15.7%/−8.0% (single-pass noise), `reflow_width_mixed`
+  +2.8%/−2.8%, `grow_height/200` +3.8%/−5.0%. `reflow_full_depth`: `live/widen` +0.9%/−49.3%
+  and `live/narrow` +9.0%/−37.2% (slow base in pass 2), `live/one_col` +2.5%/−4.6%,
+  `compacted/widen` +1.4%/−5.9%, `compacted/narrow` −3.8%/−4.9%, `compacted/one_col`
+  −3.5%/−3.1%, `compressed/*` −1.0%/−1.3%, −1.0%/−1.5%, −0.6%/−1.4% (re-run after one head run
+  was killed by an unidentified signal, not OOM). `bench_build_snapshot_images`: `clean/0`
+  +0.4%/+9.5% (single-pass), `text_change/0` +5.4%/+1.0%, `clean/8` +0.5%/+5.4%,
+  `text_change/8` +1.9%/+1.2%, `clean/64` +0.4%/+1.5%, `text_change/64` +3.9%/+3.0%,
+  `placeholder/1x10x5` +1.0%/−0.4%.
 
 #### 177.2 — The scrolled-back view keeps its place (168.C17)
 
@@ -2014,9 +2046,181 @@ emulator side, when the resize is applied on the PTY thread.
   cut-only drop; the evicted case; offset 0 stays 0.
 - **Gate:** as 177.1.
 
+**Done (2026-12-13).** `handle_resize_event` notes the view's top row by number
+(`TerminalHandler::scrolled_view_top_row`) and the reflow generation before the resize, only
+when the offset is above 0 on the primary screen, and afterwards sets
+`requested_scroll_offset` from `scroll_offset_for_top_row`, which follows the row through the
+log entries this resize recorded (`follow_cell`, column 0) and recomputes the offset from the
+new `row_base` and height. A row that is gone (evicted, dropped, or behind a log gap) goes to
+the oldest retained row. The stale "the GUI owns the offset" comments in `scroll_ops.rs` are
+corrected. The GUI only sends `ScrollOffset` from user actions and adopts the snapshot's offset
+each frame, so nothing undoes the translation. DECCOLM needs nothing: output resets the offset
+to 0. 8 tests in `tests/resize_scrolled_view.rs`; 4 failed before (narrow/widen, a wrapped top
+line, a height-only change, the evicted case); the cut-only drop and offset-0 cases passed
+before and stay as guards. Suite 14079/14079; clippy, fmt, machete, check-windows, fuzz-replay
+clean.
+
+- **Gate (passed, maranello 9950X, two interleaved passes, base `68471c1e`):** no row over 5%.
+  `buffer_resize`: `reflow_width/40` +0.4%/+1.6%, `shrink_height/20` +1.7%/−1.6%,
+  `reflow_width_cjk` −3.9%/−2.8%, `reflow_width_combining` −1.8%/+2.9%,
+  `reflow_width_emoji_zwj_flags` +0.8%/+4.9%, `reflow_width_mixed` −1.0%/−0.5%,
+  `grow_height/200` −0.4%/+4.6%. `reflow_full_depth`: every row −2.4%..+1.0%.
+
+#### 177.4 — An autowrap at a region bottom marks the line wrapped (175.C1)
+
+Scheduled into this task by the orchestrator (2026-12-13).
+
+- **Recon (xterm).** `WrapLine` (`charproc.c`) sets `LINEWRAPPED` on the line it leaves, then
+  `xtermIndex` scrolls. When the scroll shifts whole lines (`xtermScroll` with full-width
+  margins, `ScrnDeleteLine`), the line data moves with its flag, so the line above the new
+  bottom is marked wrapped and a mode-45 BS from the bottom row's left margin reverse-wraps
+  into it. freminal records the wrap on the continuation row, so the equivalent is the exposed
+  bottom row getting `RowOrigin::SoftWrap` / `RowJoin::ContinueLogicalLine`. When the scroll is
+  confined to the DECSLRM columns (`scrollInMargins`), xterm moves cells, not lines: the flag
+  stays on the bottom row itself, which says the row below the region continues it.
+  freminal has no way to say that without marking a row outside the region, so that case and
+  the one-row region (the line wraps onto itself) keep `NewLogicalLine`, recorded as a
+  deviation in the coverage document.
+- **Scope:** `freminal-buffer/src/buffer/mod.rs` (`advance_row_for_wrap`) and
+  `scroll.rs` if needed, tests, the `?45` / DECAWM rows of `ESCAPE_SEQUENCE_COVERAGE.md`.
+- **What:** when an autowrap at the region bottom scrolls whole rows (the
+  `scrolls_whole_row` case of `wrap_landing_row`, both screens), the exposed bottom row is a
+  soft-wrap continuation.
+- **Tests (failing first):** a DECSTBM region, text autowrapping at its bottom row, then a
+  mode-45 BS from the continuation row's left margin lands on the row above's last column;
+  the same on the alternate screen; the DECSLRM-confined and one-row cases keep
+  `NewLogicalLine`; reflow of a region-bottom wrap joins the line; vttest goldens unchanged.
+- **Gate:** `buffer_insert_large_line`, `buffer_insert_chunks`, `softwrap_heavy`,
+  `bench_lf_heavy`, `bench_flood_pipeline` (both IDs), 5%, quiet slot.
+
+**Done (2026-12-13).** `Buffer::region_wrap_scrolls_whole_rows` (`scroll.rs`) holds the one rule
+`wrap_landing_row` and `advance_row_for_wrap` share; after a region-bottom wrap scroll that
+shifts whole rows, `advance_row_for_wrap` marks the exposed row with `reuse_row_as_softwrap`
+(no row scan). Any region on the alternate screen, the full screen included, is covered too:
+it scrolls whole rows and did not mark either. Reflow works only from `join`, so a widen joins
+the two rows and a narrow splits them back. 15 buffer tests in `region_wrap_join_tests.rs`
+(7 failed before) and 4 parser-driven tests in `tests/region_bottom_wrap.rs` (2 failed before);
+the confined, one-row, LF, SU and below-the-region cases are guards. The `?7` and `?45`
+coverage rows and both document headers are updated. vttest goldens unchanged. Found: 177.C1.
+
+- **Gate (passed, maranello 9950X, two interleaved passes, base `7dc5e49d`):**
+  `buffer_insert_large_line` −7.6%/−1.6%; `insert_chunks_1000` −1.6%/+5.4% (single pass);
+  `insert_chunks_1000_cjk` +43.8%/+31.5% in the gate but bimodal on this machine (base alone
+  4.58–7.47 ms), so re-run as five alternated pairs: −4.3%, +1.1%, +4.0%, −4.3%, +0.3% (noise);
+  combining +1.0%/−1.5%; emoji_zwj_flags −1.8%/−1.2%; mixed −0.8%/+4.5%; `softwrap_heavy`
+  +0.3%/+1.7%; `bench_lf_heavy` −4.2%/−4.8%; `bench_lf_heavy_bce` −5.1%/−6.3%;
+  `flood_pipeline/seq_batch64` +0.3%/−0.3%, `seq_batch1` +1.3%/+0.9%.
+
 #### 177.3 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `177.CN` entry.
+
+**Review (2026-12-14), over `1ac7f008..4de1684d`:**
+
+- **R1 (blocking, fixed):** a whole-row region scroll moved a row's `join` into the region's
+  top slot, so a continuation pushed there claimed to continue the row above the region; 177.4
+  made that common. The scroll paths now keep the top slot's own join (xterm keeps the wrap
+  flag on the line that wraps), and a row pushed down below an inserted blank starts a new
+  line. IL/DL share those primitives and are fixed with them (177.C2).
+- **R2 (should-fix, fixed):** the extended placeholder read skipped compressed scrollback rows;
+  the drop now restores that range first when a virtual-placement child exists.
+- **R3 (should-fix):** the translated offset is reset by the shell's SIGWINCH redraw: 177.C3.
+- **R4 (should-fix, fixed):** a dropped top row or a log gap (both unreachable) now goes to the
+  live bottom; only an evicted top row goes to the oldest retained row. This settles the
+  question left open in 177.2.
+- **R5, R6, R10 (nits, fixed):** doc wording. **R7 (nit):** visibility of the two new handler
+  methods. **R8 (nit, fixed):** the 168.C16, 168.C17 and 175.C1 entries name their fix.
+  **R9 (nit, fixed):** IND, compressed-row and region-top tests added.
+- **New benchmark:** `bench_region_scroll` (`buffer_row_bench.rs`; scrolls inside a partial
+  DECSTBM region), added to the `freminal-bench-table` skill.
+- **Gate (passed, maranello 9950X, two interleaved passes, base `4de1684d` plus the new bench):**
+  no row over 5% in both passes after re-runs. `bench_region_scroll`: `lf_at_region_bottom`
+  +2.0/+2.5%, `alt_lf_at_region_bottom` −0.9/−0.0%, `wrap_at_region_bottom` +1.9/+1.6%, `su`
+  +1.1/+3.2%, `sd` +2.4/+3.5%, `il` +1.1/+1.4%, `dl` +2.9/+0.2%. `bench_lf_heavy` −0.9/+3.4%,
+  `bench_lf_heavy_bce` −1.7/+1.4%, `softwrap_heavy` +1.8/+1.4%. `buffer_resize`: `reflow_width`
+  −0.3/+0.9, cjk −4.9/−2.7, combining −8.6/−8.2, emoji_zwj_flags +1.1/+8.5 (single pass), mixed
+  +2.9/+4.2, `shrink_height` +9.6/+16.2 in the gate but −1.9/−1.8/−4.1 on three alternated
+  re-runs (noise), `grow_height` −10.9/−10.9 (re-run −7.1/−6.8/−2.3). `reflow_full_depth`
+  −3.0..+4.6 except `compressed/widen` +7.5/+0.0 (single pass). `flood_pipeline` `seq_batch64`
+  +1.2/−3.2, `seq_batch1` +1.5/−3.8. Suite 14123/14123; clippy, fmt, machete, fuzz-replay clean.
+- **PR #627 review (2026-12-14, fixed):** the parked-screen resize built its throwaway buffer
+  with an empty cluster table, so with the primary parked a placeholder stored as a cluster
+  (text past the inline limit) was invisible to the placement floor and the drop could remove
+  rows its virtual child covers. The parked resize now borrows the buffer's own table (moved
+  in and back, no copy). No gate: the live-screen path is unchanged, and the parked-screen
+  path has no benchmark in `freminal-bench-table` (it runs once per resize while the
+  alternate screen is up), while the change itself adds only two moves of an owned table and
+  no work per row. One test, failing before; `cargo xtask ci`, `check-windows` and
+  fuzz-replay clean.
+
+#### Task 177 cleanup entries
+
+- **177.C1 — with DECLRMM on and full-width margins, the primary screen's region scroll is
+  treated as column-confined.**
+  - **Surface:** found in 177.4. `region_wrap_scrolls_whole_rows` (and the primary region
+    scroll it describes) confines the primary screen's scroll whenever DECLRMM is enabled;
+    the alternate screen confines only when the margins are narrower than the screen.
+    Pre-existing.
+  - **Impact:** xterm's `xtermScroll` scrolls whole lines whenever the margins are the full
+    width (`scroll_full_line`), whatever DECLRMM is. With DECLRMM on and full margins, a
+    region-bottom autowrap on the primary screen does not mark the continuation, and row
+    metadata (line width, join) stays on its row instead of moving with the line.
+  - **Fix and approach:** use the partial-margins test on the primary screen as on the
+    alternate one, for the wrap and for the region scroll it predicts; check IND/LF/SU use
+    the same predicate and that DECDWL rows move with their line as in xterm.
+  - **Verification:** failing tests first (DECLRMM on, full margins, region-bottom wrap marks
+    the continuation; a DECDWL row moves with its line); vttest goldens unchanged; the 177.4
+    gate rows.
+  - **Scheduling:** this task, after 177.4, as its own commit with its own gate.
+  - **Deferred (2026-12-13, orchestrator decision with the maintainer away):** to a later
+    session after PR #625 merges, because the fix needs `lines.rs`, which that PR changes.
+    The attempt moved `scroll_slice_up_confined`, `scroll_slice_down_confined_n` and
+    `region_wrap_scrolls_whole_rows` to `declrmm_margins_are_partial()` on both screens (SU,
+    SD, LF/IND/NEL and RI at the region edges, IL/DL, the wrap scroll). 16 new tests, 9 of
+    which failed before; vttest goldens unchanged. The scratch patch is
+    `/tmp/opencode/t177-c1-wip.patch` (not durable; the description here is enough to redo
+    it). Open decisions:
+    - `freminal-buffer/tests/wide_glyph_wider_than_line.rs`,
+      `primary_declrmm_column_scroll_keeps_the_double_width_row`, asserts the old rule with
+      full-width margins; switch it to partial margins (`set_left_right_margins(1, 2)`) so it
+      guards the confined case again.
+    - `shift_placements_for_lines` (`lines.rs`) returns early whenever DECLRMM is on; it must
+      use `declrmm_margins_are_partial()`, or IL/DL with full-width margins neither move nor
+      delete sixel and iTerm2 placements.
+    - The exposed blank row's background: the confined fill uses the current background
+      (BCE, as xterm always does), the whole-row path uses default attributes (freminal's
+      documented kitty-parity rule). With DECLRMM on, full margins and a non-default
+      background, the fix changes it from BCE to default. Maintainer to rule.
+    - Once done, the coverage rows that state the confinement rule (SU, SD, IL, DL, DECSLRM,
+      `?69`, the SU/SD and DECSLRM summary rows, BCE if it changes, and `?7` / `?45`) say
+      "margins narrower than the screen".
+- **177.C2 — IL and DL leave a stale join at the region edges.**
+  - **Surface:** 177.3 review (R1). IL/DL (`lines.rs`) shift whole rows with their `join`, so
+    the row that lands next to an unchanged neighbour, or next to an inserted blank, can claim
+    to continue a row it does not follow. Pre-existing; the same defect in the scroll paths
+    (SU, SD, LF/IND/RI, the wrap scroll) is fixed in the 177.3 review fixes.
+  - **Impact:** reflow, `?45` and wrapped-URL grouping can join across an IL/DL boundary.
+  - **Fix and approach:** the rule the scroll paths use (xterm keeps the wrap flag on the
+    line that wraps): the first slot keeps its pre-shift join, a row that now follows an
+    inserted blank becomes a new logical line, rows that move together keep their joins.
+  - **Verification:** failing tests first for IL and DL inside a region with a wrapped pair
+    and a line straddling the region top; vttest goldens unchanged; `bench_cursor_ops`.
+  - **Scheduling:** with 177.C1, in the later session after PR #625 merges (`lines.rs`).
+  - **Resolved (2026-12-14) by the R1 fix:** IL and DL scroll through the same
+    `scroll_slice_up` / `scroll_slice_down` primitives, so the top-slot rule reaches them
+    without a `lines.rs` change; IL and DL tests are in `region_edge_join_tests.rs`.
+- **177.C3 — a scrolled-back view does not survive the shell's redraw after a resize.**
+  - **Surface:** 177.3 review (R3). `handle_incoming_data` resets the scroll offset to 0 on any
+    output, and bash (readline) and zsh (zle) redraw the prompt on SIGWINCH, so at an
+    interactive prompt 177.2's translated offset lasts one PTY read.
+  - **Impact:** the 168.C17 symptom is fixed only while the foreground program prints nothing
+    after the resize.
+  - **Fix and approach:** a maintainer decision about auto-scroll on output (for example,
+    keep a scrolled-back view while output arrives, as some terminals do); then the
+    implementation and a manual check in a real shell.
+  - **Verification:** per the decision; a manual check needs the desktop.
+  - **Scheduling:** with 177.C1 and 177.C2, in the later session after PR #625 merges; the
+    maintainer rules first.
 
 ---
 
@@ -8707,12 +8911,15 @@ backspace at the top-left wraps to the bottom row of the scroll region, at the r
     seen, a limitation stated in the function's doc comment.
   - _Impact:_ a row holding only a virtual-placement child could be dropped as blank.
   - _Scheduling:_ Task 177 (v0.13.2, second PR).
+  - _Resolved:_ 177.1 (2026-12-13), with ruling R177.2 and the 177.3 review fix R2.
 - **168.C17 — A scrolled-back view drifts when a reflow drops rows (PR #622 review).**
   - _Where:_ the GUI-owned scroll offset; `reflow_anchors.rs` translates selection and
     other anchors through a reflow but never the offset.
   - _Impact:_ a view scrolled into history moves by the number of dropped rows. This
     predates Task 168, which only made the drop possible on more resizes.
   - _Scheduling:_ Task 177 (v0.13.2, second PR).
+  - _Resolved:_ 177.2 (2026-12-13), translated on the emulator side (R177.1); the shell's
+    redraw after a resize still resets it (177.C3).
 
 ---
 

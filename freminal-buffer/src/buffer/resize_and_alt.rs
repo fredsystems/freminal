@@ -248,6 +248,7 @@ impl Buffer {
                 (new_width, new_height),
                 self.scrollback_limit,
                 margins,
+                &mut self.clusters,
             );
             // The primary marks held in `self` belong to the store that was
             // just reflowed / trimmed; translate them with it (primary marks
@@ -274,6 +275,7 @@ impl Buffer {
                 (new_width, new_height),
                 self.scrollback_limit,
                 margins,
+                &mut self.clusters,
             ));
         }
 
@@ -327,6 +329,7 @@ impl Buffer {
         new_size: (usize, usize),
         scrollback_limit: usize,
         margins: LeftRightMargins,
+        clusters: &mut ClusterTable,
     ) -> (ParkedScreen, Option<ReflowRemap>) {
         Self::resize_parked_screen(
             parked,
@@ -335,6 +338,7 @@ impl Buffer {
             new_size,
             scrollback_limit,
             margins,
+            clusters,
         )
     }
 
@@ -350,6 +354,7 @@ impl Buffer {
         new_size: (usize, usize),
         scrollback_limit: usize,
         margins: LeftRightMargins,
+        clusters: &mut ClusterTable,
     ) -> ParkedScreen {
         Self::resize_parked_screen(
             parked,
@@ -358,6 +363,7 @@ impl Buffer {
             new_size,
             scrollback_limit,
             margins,
+            clusters,
         )
         .0
     }
@@ -371,6 +377,11 @@ impl Buffer {
     /// the real buffer's pre-resize ones (`margins`), so the saved cursor
     /// settles against the same wrap edge; the temporary buffer's margins are
     /// discarded afterwards (they are shared and live on the real buffer).
+    ///
+    /// `clusters` is the real buffer's cluster table. It is moved into the
+    /// temporary buffer for the resize and moved back before this returns, so
+    /// nothing is copied and an id interned meanwhile stays valid (the table is
+    /// append-only).
     fn resize_parked_screen(
         parked: ParkedScreen,
         kind: BufferType,
@@ -378,6 +389,7 @@ impl Buffer {
         (new_width, new_height): (usize, usize),
         scrollback_limit: usize,
         margins: LeftRightMargins,
+        clusters: &mut ClusterTable,
     ) -> (ParkedScreen, Option<ReflowRemap>) {
         let mut tmp = Self {
             rows: parked.rows,
@@ -429,15 +441,19 @@ impl Buffer {
             blocks: parked.blocks,
             next_block_id: parked.next_block_id,
             decompress_scratch: Vec::new(),
-            // Resizing moves and re-wraps cells without ever reading their
-            // text, so this throwaway buffer needs no cluster table; the real
-            // buffer's table is untouched.
-            clusters: ClusterTable::new(),
+            // The buffer's own table, lent for the resize and handed back
+            // below. The blank-row drop reads placeholder cells to find the
+            // rows a child of a virtual placement covers, and a placeholder
+            // whose text is too long to store inline is only an id into this
+            // table; an empty one would hide that row and let the drop remove
+            // it.
+            clusters: std::mem::take(clusters),
         };
 
         // A parked screen has no scroll offset: the view is not tied to it.
         tmp.set_size(new_width, new_height, 0);
         let remap = tmp.pending_reflow_remap.take();
+        *clusters = tmp.clusters;
 
         let resized = ParkedScreen {
             rows: tmp.rows,
@@ -1019,9 +1035,13 @@ impl Buffer {
     /// it leaves nothing behind: the wrap is recorded on the continuation row
     /// itself, so the row above simply becomes the end of its line.
     fn reclaim_trailing_blank_padding(&mut self, limit: usize) -> usize {
+        // The lookup reads the rows the drop could bring on screen, some of
+        // which may be compressed scrollback; restore them so a placeholder
+        // there is seen.
+        self.restore_rows_above_window_for_resolution(limit);
         // Looked up once: a placement's rows are not blank, and the lookup
         // costs nothing when there is no placement.
-        let placement_floor = self.last_row_touched_by_a_placement();
+        let placement_floor = self.last_row_touched_by_a_placement(limit);
         let mut popped = 0;
         while popped < limit && self.rows.len() > self.cursor.pos.y + 1 {
             // Safe: loop guard guarantees rows.len() >= 2 here.

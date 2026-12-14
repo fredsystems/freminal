@@ -17,14 +17,16 @@ use freminal_common::{
         modes::{
             decawm::Decawm, declrmm::Declrmm, in_band_resize_mode::InBandResizeMode, lnm::Lnm,
         },
+        row_number::RowNumber,
     },
     pty_write::{FreminalTerminalSize, PtyWrite},
     send_or_log,
 };
 
-use freminal_buffer::buffer::Buffer;
+use freminal_buffer::buffer::{Buffer, MappedCell};
 
 use super::TerminalHandler;
+use crate::reflow_log::{ReflowGeneration, ReflowSince};
 
 /// Which DEC private mode drives an alternate-screen transition.
 ///
@@ -246,6 +248,77 @@ impl TerminalHandler {
         Buffer::scroll_to_bottom()
     }
 
+    /// The logical number of the row at the top of the view that is
+    /// `scroll_offset` rows above the live bottom, for a view that has to be
+    /// found again after a resize.
+    ///
+    /// The offset is clamped to what the scrollback allows. `None` on the
+    /// alternate screen, which has no scrollback to be scrolled into.
+    #[must_use]
+    pub(crate) fn scrolled_view_top_row(&self, scroll_offset: usize) -> Option<RowNumber> {
+        if self.buffer.is_alternate_screen() {
+            return None;
+        }
+        let total = self.buffer.rows().len();
+        let shown = self.buffer.terminal_height().min(total);
+        let offset = scroll_offset.min(self.buffer.max_scroll_offset());
+        let top_index = total.saturating_sub(shown + offset);
+        Some(self.buffer.row_base().saturating_add(top_index))
+    }
+
+    /// The scroll offset that puts the text that was at row `top` before the
+    /// resizes since `resized_from` back at the top of the view.
+    ///
+    /// `top` is followed through every reflow and drop of blank rows the log
+    /// recorded after `resized_from`, so it names the same text in the new
+    /// row numbering. Where the text cannot be found the view goes to a
+    /// nearby edge instead:
+    ///
+    /// - A row the scrollback limit evicted during the resize has nothing
+    ///   left to show, and the view goes to the oldest row retained (the
+    ///   largest offset). This is the reachable case: the limit is enforced
+    ///   after the reflow.
+    /// - A row dropped from the bottom as blank ([`MappedCell::Gone`]) goes to
+    ///   the live bottom, the nearest surviving text. It cannot occur for a
+    ///   scrolled view, because the drop removes only rows strictly below the
+    ///   cursor and the cursor is in the live window, below a scrolled view's
+    ///   top.
+    /// - A log with a gap ([`ReflowSince::Gap`]) says nothing about where the
+    ///   row went, so the view goes to the live bottom. It cannot occur within
+    ///   one resize, which adds at most two entries to a log that holds many.
+    ///
+    /// A top row too near the bottom for a full window below it clamps to the
+    /// live bottom.
+    #[must_use]
+    pub(crate) fn scroll_offset_for_top_row(
+        &self,
+        top: RowNumber,
+        resized_from: ReflowGeneration,
+    ) -> usize {
+        const LIVE_BOTTOM: usize = 0;
+        let oldest_retained = self.buffer.max_scroll_offset();
+        let followed = match self.reflow_log.since(resized_from) {
+            ReflowSince::Current => top,
+            ReflowSince::Stages(stages) => {
+                let mut row = top;
+                for remap in stages {
+                    match remap.follow_cell(row, 0) {
+                        MappedCell::At(next, _) => row = next,
+                        MappedCell::Gone => return LIVE_BOTTOM,
+                    }
+                }
+                row
+            }
+            ReflowSince::Gap => return LIVE_BOTTOM,
+        };
+        let Some(top_index) = followed.rows_after(self.buffer.row_base()) else {
+            return oldest_retained;
+        };
+        let total = self.buffer.rows().len();
+        let shown = self.buffer.terminal_height().min(total);
+        total.saturating_sub(shown + top_index).min(oldest_retained)
+    }
+
     /// Resize the terminal grid to `width` × `height` characters.
     ///
     /// Also updates the stored pixel-per-cell dimensions used for building
@@ -254,11 +327,14 @@ impl TerminalHandler {
     /// known once a single call carries both a non-zero width and a non-zero
     /// height; a call with a zero dimension leaves that knowledge unchanged.
     ///
-    /// `scroll_offset` is **always `0`** here — it is owned by `ViewState` on
-    /// the GUI side.  The PTY thread never holds a scroll offset.  `set_size`
-    /// returns the post-reflow offset (which may differ when scrollback rows
-    /// are removed), but we discard it because the GUI's `ViewState` will
-    /// clamp its own offset the next time it sends a snapshot request.
+    /// The buffer is always resized with a scroll offset of `0`: the offset of
+    /// a scrolled-back view is held by the emulator (the GUI's copy mirrors
+    /// the one published in the snapshot), not by the buffer, and an offset
+    /// measured in rows from the bottom does not survive a resize. The
+    /// emulator's resize path instead notes the row at the top of the view
+    /// before the resize (`scrolled_view_top_row`) and recomputes the
+    /// offset from the row's new number after it
+    /// (`scroll_offset_for_top_row`).
     ///
     /// The underlying `Buffer::set_size` call triggers `reflow_to_width` when
     /// the column count changes, and drops as many blank rows below the cursor
@@ -285,8 +361,8 @@ impl TerminalHandler {
         if cell_pixel_width > 0 && cell_pixel_height > 0 {
             self.cell_size_knowledge = CellSizeKnowledge::Reported;
         }
-        // scroll_offset is owned by ViewState on the GUI side; the PTY thread
-        // always passes 0 when resizing.
+        // The buffer does not track the view; the caller translates it from
+        // the row numbers (see above), so the offset it returns is not used.
         let _new_offset = self.buffer.set_size(width, height, 0);
         // A width change reflows the buffer, and any resize may drop blank
         // rows from its end; each leaves its row translation behind, which
@@ -415,9 +491,82 @@ pub enum PtyResizeSend {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{CellSizeKnowledge, TerminalHandler};
+    use crate::ansi_components::csi_commands::ed::EraseDisplayMode;
     use freminal_common::buffer_states::modes::in_band_resize_mode::InBandResizeMode;
+    use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::pty_write::PtyWrite;
+
+    /// A handler of `width` x `height` that has written `lines` short lines, so
+    /// the scrollback holds the older ones, and then homed the cursor and
+    /// erased below it. The window is left with the cursor on its top row and
+    /// blank rows under it, which a shrink may drop.
+    fn handler_with_scrollback_and_blank_rows(
+        width: usize,
+        height: usize,
+        lines: usize,
+        limit: usize,
+    ) -> TerminalHandler {
+        let mut handler = TerminalHandler::new(width, height).with_scrollback_limit(limit);
+        for i in 0..lines {
+            handler.handle_data(format!("L{i}").as_bytes());
+            handler.handle_carriage_return();
+            handler.handle_newline();
+        }
+        handler.handle_cursor_pos(Some(1), Some(1));
+        handler.handle_erase_in_display(EraseDisplayMode::CursorToEnd);
+        handler
+    }
+
+    #[test]
+    fn a_top_row_dropped_as_blank_goes_to_the_live_bottom() {
+        let mut handler = handler_with_scrollback_and_blank_rows(5, 4, 14, 100);
+        let last = handler.buffer.rows().len() - 1;
+        let top = handler.buffer.row_base().saturating_add(last);
+        let resized_from = handler.reflow_log().latest();
+
+        handler.handle_resize(5, 2, 8, 16);
+
+        assert!(
+            handler.buffer.max_scroll_offset() > 0,
+            "setup: the answer differs from the oldest row retained"
+        );
+        assert!(
+            handler.reflow_log().latest() > resized_from,
+            "setup: the resize dropped rows and logged it"
+        );
+        assert_eq!(handler.scroll_offset_for_top_row(top, resized_from), 0);
+    }
+
+    #[test]
+    fn a_log_with_a_gap_sends_the_view_to_the_live_bottom() {
+        let mut handler = handler_with_scrollback_and_blank_rows(5, 4, 14, 100);
+        let top = handler.buffer.row_base().saturating_add(3);
+        let resized_from = handler.reflow_log().latest();
+        Arc::make_mut(&mut handler.reflow_log).invalidate();
+
+        assert!(handler.buffer.max_scroll_offset() > 0, "setup");
+        assert_eq!(handler.scroll_offset_for_top_row(top, resized_from), 0);
+    }
+
+    #[test]
+    fn a_top_row_the_scrollback_limit_evicted_goes_to_the_oldest_row_retained() {
+        let handler = handler_with_scrollback_and_blank_rows(5, 4, 30, 6);
+        let resized_from = handler.reflow_log().latest();
+
+        assert!(
+            handler.buffer.row_base() > RowNumber::new(0),
+            "setup: rows were evicted"
+        );
+        let evicted = RowNumber::new(0);
+
+        let offset = handler.scroll_offset_for_top_row(evicted, resized_from);
+
+        assert!(handler.buffer.max_scroll_offset() > 0, "setup");
+        assert_eq!(offset, handler.buffer.max_scroll_offset());
+    }
 
     #[test]
     fn grid_pixel_size_is_cells_times_cell_size() {

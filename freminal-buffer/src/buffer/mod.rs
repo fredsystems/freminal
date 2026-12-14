@@ -93,6 +93,10 @@ mod placement_window_tests;
 #[cfg(test)]
 mod primary_wrap_below_margin_tests;
 mod reflow_remap;
+#[cfg(test)]
+mod region_edge_join_tests;
+#[cfg(test)]
+mod region_wrap_join_tests;
 mod resize_and_alt;
 #[cfg(test)]
 mod resize_and_alt_tests;
@@ -104,6 +108,8 @@ mod resize_cursor_on_screen_tests;
 mod resize_drop_cap_tests;
 #[cfg(test)]
 mod resize_reclaim_tests;
+#[cfg(test)]
+mod resize_virtual_child_tests;
 #[cfg(test)]
 mod reverse_wrap_tests;
 #[cfg(test)]
@@ -1388,17 +1394,10 @@ impl Buffer {
         if at_region_bottom && self.kind == BufferType::Primary && is_full_screen_region {
             WrapLanding::Fresh
         } else if at_region_bottom {
-            // The wrap-scroll (`scroll_region_up_for_wrap`) is confined to
-            // the DECLRMM columns on the primary screen, and on the
-            // alternate screen when the margins are narrower than the
-            // screen (xterm `xtermScroll`); otherwise it shifts whole rows.
-            let confined_to_columns = match self.kind {
-                BufferType::Primary => self.declrmm_enabled == Declrmm::Enabled,
-                BufferType::Alternate => self.declrmm_margins_are_partial(),
-            };
-            let scrolls_whole_row =
-                !confined_to_columns && self.scroll_region_top < self.scroll_region_bottom;
-            if scrolls_whole_row {
+            // The wrap-scroll (`scroll_region_up_for_wrap`) either shifts
+            // whole rows, which exposes a fresh bottom row, or is confined
+            // to columns or absent, which keeps the cursor's own row.
+            if self.region_wrap_scrolls_whole_rows() {
                 WrapLanding::Fresh
             } else {
                 WrapLanding::Existing(row_idx)
@@ -1535,9 +1534,19 @@ impl Buffer {
                 self.push_row(RowOrigin::SoftWrap, RowJoin::ContinueLogicalLine);
                 next
             } else if at_region_bottom {
+                let scrolls_whole_rows = self.region_wrap_scrolls_whole_rows();
                 self.scroll_region_up_for_wrap();
                 // row_idx stays the same — it now points to the freshly blanked
                 // bottom row of the scroll region.
+                if scrolls_whole_rows {
+                    // The line being wrapped continues on that row. xterm's
+                    // `WrapLine` flags the line it leaves and the whole-line
+                    // scroll moves the flag up with it; freminal records the
+                    // wrap on the continuation row. A scroll confined to
+                    // columns, or a one-row region, has no row to carry the
+                    // join and leaves the row a new logical line.
+                    self.reuse_row_as_softwrap(row_idx);
+                }
                 row_idx
             } else if self.is_cursor_on_last_screen_row() {
                 // Below the bottom margin on the last screen row: there is no

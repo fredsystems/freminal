@@ -1,6 +1,9 @@
 # Escape Sequence Gaps
 
-Last updated: 2026-12-13 — Task 175 (reverse-wraparound parity with xterm). BS, CUB and VT52 `ESC D` share one
+Last updated: 2026-12-13 — Task 177.4 (an autowrap at a region bottom marks the line wrapped). An autowrap that scrolls a
+scroll region by whole rows now marks the exposed row as a continuation, as xterm does. No gap changed: there was no gap row for it.
+
+Also 2026-12-13 — Task 175 (reverse-wraparound parity with xterm). BS, CUB and VT52 `ESC D` share one
 routine and `?45` / `?1045` follow xterm's `CursorBack`. No gap changed: there was no gap row for the old differences.
 
 Also 2026-12-13 — Task 175.C2 (VT52 mode and the modes it has no notion of). Entering VT52 mode now saves and clears

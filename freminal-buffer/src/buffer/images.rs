@@ -630,14 +630,30 @@ impl Buffer {
     /// of a virtual placement with no placeholder on the live screen is left
     /// out, as an unresolvable placement is (see [`Self::resolve_placements`]).
     fn resolve_placements_on_live_screen(&self) -> Vec<ResolvedPlacement> {
+        self.resolve_placements_on_live_screen_extended(0)
+    }
+
+    /// [`Self::resolve_placements_on_live_screen`] with the placeholder runs
+    /// read from the live screen extended upward by `rows_above_window` rows
+    /// (clamped at the first retained row), so a child of a virtual placement
+    /// is also positioned by a placeholder in those rows.
+    ///
+    /// For a caller that must judge placements against rows about to come on
+    /// screen, not only the ones already there. A delete never uses it, which
+    /// is why it may read rows above the window: those rows can sit in a
+    /// compressed block, which a read through `&self` cannot restore and
+    /// [`Self::placeholders_of_row`] reports as holding no placeholder. The
+    /// caller restores them first
+    /// ([`Self::restore_rows_above_window_for_resolution`]).
+    fn resolve_placements_on_live_screen_extended(
+        &self,
+        rows_above_window: usize,
+    ) -> Vec<ResolvedPlacement> {
         // Without a child of a virtual placement no run is needed, so no row
         // is read.
-        let needs_runs = self
-            .placements
-            .iter()
-            .any(|p| matches!(p.anchor, PlacementAnchor::RelativeToVirtual { .. }));
+        let needs_runs = self.has_child_of_virtual_placement();
         let runs = if needs_runs {
-            let (start, end) = self.visible_window_bounds(0, 0);
+            let (start, end) = self.visible_window_bounds(0, rows_above_window);
             self.placeholder_runs_for(start..end)
         } else {
             Vec::new()
@@ -651,8 +667,14 @@ impl Buffer {
     /// row is clean and has an entry), and computed from the row's cells
     /// otherwise, so the answer is right whether or not a flatten has run since
     /// the row changed. A compact row is read in place, so the call leaves it
-    /// compact. A row evicted to a compressed block has none: it lies outside
-    /// every flatten window, which decompresses what it reads.
+    /// compact.
+    ///
+    /// A row evicted to a compressed block reports none, because reading it
+    /// needs `&mut self` to restore the block. The rows of the live window are
+    /// never compressed, so a read of the window alone is complete; a read
+    /// that reaches above it must restore those rows first, as the flatten
+    /// path does for the window it reads
+    /// ([`Self::restore_rows_above_window_for_resolution`]).
     fn placeholders_of_row(&self, index: usize) -> Cow<'_, [ResolvedPlaceholder]> {
         let row = &self.rows[index];
         if let Some(entry) = self.rows.cache().get(index).and_then(Option::as_ref)
@@ -999,23 +1021,71 @@ impl Buffer {
         self.settle_removed_images(&removed);
     }
 
+    /// Whether any placement of the active screen is a child of a virtual
+    /// placement, so that positioning it reads placeholder cells.
+    fn has_child_of_virtual_placement(&self) -> bool {
+        self.placements
+            .iter()
+            .any(|p| matches!(p.anchor, PlacementAnchor::RelativeToVirtual { .. }))
+    }
+
+    /// Restore the compressed rows [`Self::last_row_touched_by_a_placement`]
+    /// is about to read above the live window: the `max_rows_dropped` rows
+    /// before it, where a placeholder can sit on scrollback the idle tick has
+    /// compressed. A height-only shrink does not reflow, so nothing else has
+    /// restored them.
+    ///
+    /// A no-op unless some placement is a child of a virtual placement, the
+    /// only kind positioned from placeholder cells.
+    pub(in crate::buffer) fn restore_rows_above_window_for_resolution(
+        &mut self,
+        max_rows_dropped: usize,
+    ) {
+        if !self.has_child_of_virtual_placement() {
+            return;
+        }
+        let (start, end) = self.visible_window_bounds(0, max_rows_dropped);
+        self.ensure_decompressed(start..end);
+    }
+
     /// The lowest row of the active screen any placement still touches, or
     /// `None` when there is no placement.
     ///
     /// A placement touches its origin row and every row its extent covers
     /// ([`resolved_touched_rows`]); one the clip covers entirely still touches
-    /// its origin row. Placements relative to a virtual placement are not
-    /// counted: they have no position of their own, and resolve from their
-    /// parent, which is found through placeholder cells. Such a child with a
-    /// positive vertical offset can sit on rows below its parent that hold no
-    /// cells, and those rows can be dropped. With no placement this costs
-    /// nothing.
-    pub(in crate::buffer) fn last_row_touched_by_a_placement(&self) -> Option<RowNumber> {
+    /// its origin row.
+    ///
+    /// `max_rows_dropped` is the most rows the caller is about to remove from
+    /// the bottom. Dropping `n` rows moves the live window up by `n`, so the
+    /// rows that can be on screen afterwards are the window's own plus
+    /// `max_rows_dropped` above it. Positions come from the live-screen
+    /// resolution ([`Self::resolve_placements_on_live_screen`]) over exactly
+    /// those rows: a child of a virtual placement, and a placement chained
+    /// under such a child, counts through the placeholder cells that show its
+    /// parent. A child with a positive vertical offset can sit on rows below
+    /// its parent that hold no cells, and those rows are protected. A child
+    /// whose parent has no placeholder in those rows has no position, touches
+    /// nothing, and protects no row.
+    ///
+    /// This is slightly conservative: when fewer rows than `max_rows_dropped`
+    /// end up dropped, a placeholder in the extra rows above can protect a
+    /// child although that placeholder stays just off the final screen, where
+    /// a delete would not see it. The read is bounded by one window plus
+    /// `max_rows_dropped` rows. With no placement this costs nothing, and no
+    /// row is read unless a placement is a child of a virtual placement.
+    ///
+    /// The rows above the window may be compressed, and a compressed row
+    /// reports no placeholder: call
+    /// [`Self::restore_rows_above_window_for_resolution`] with the same
+    /// `max_rows_dropped` first.
+    pub(in crate::buffer) fn last_row_touched_by_a_placement(
+        &self,
+        max_rows_dropped: usize,
+    ) -> Option<RowNumber> {
         if self.placements.is_empty() {
             return None;
         }
-        self.placements
-            .resolve_all(|_| None)
+        self.resolve_placements_on_live_screen_extended(max_rows_dropped)
             .iter()
             .map(|placement| {
                 resolved_touched_rows(placement).map_or(placement.origin_row, |(_, last)| {
