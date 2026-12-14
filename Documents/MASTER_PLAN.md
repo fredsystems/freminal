@@ -26,7 +26,7 @@ and plan document maintenance rules.
 | v0.12.0 | Scrollback Memory & Performance          | (retired — see DESIGN_DECISIONS.md)                                   | 118–125                   | Complete    |
 | v0.13.0 | Kitty: Foundations & Safety              | `PLAN_VERSION_130_0.md`, `PLAN_VERSION_130_0_b.md`                    | 126–132, 138–140, 147–151 | Complete    |
 | v0.13.1 | Kitty: Shipped-Protocol Conformance      | `PLAN_VERSION_130_1.md`                                               | 134–137, 152–159          | Complete    |
-| v0.13.2 | Kitty: Small & Medium New Protocols      | `PLAN_VERSION_130_2.md`                                               | 97, 103, 141–145, 160–180 | In progress |
+| v0.13.2 | Kitty: Small & Medium New Protocols      | `PLAN_VERSION_130_2.md`                                               | 97, 103, 141–145, 160–181 | In progress |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | `PLAN_VERSION_130_3.md`                                               | 102, 104, 133, 146        | Planned     |
 | v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105                       | Planned     |
 | v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96                 | Stub        |
@@ -52,7 +52,7 @@ in two tiers. An activated version carries a **full per-subtask breakdown**, wri
 current code (v0.13.1 is the latest, partly: its Phase 2 tasks are decomposed when Phase 2
 starts). v0.13.2 is partly activated: Tasks 160–169 and 171–173 were decomposed between 2026-12-10 and
 2026-12-12, Tasks 97, 170 and 174–179 on 2026-12-13 (Activation 2), and Tasks 103,
-141–145 and 180 remain stubs. Every version not yet activated (v0.14.0 onward) is an
+141–145, 180 and 181 remain stubs. Every version not yet activated (v0.14.0 onward) is an
 **enriched stub**: goal, task summary, and every durable design decision captured, but **no subtask
 decomposition** — that happens in a dedicated session when the version is activated, against
 the code as it then exists. Capturing a durable decision in a far-term stub is expected;
@@ -206,7 +206,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 94  | Tab Title Precedence (OSC vs custom)        | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1)                 |
 | 95  | Persist Custom Tab Names in Layouts         | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1), Task 61        |
 | 96  | Per-Pane Title Bar                          | `PLAN_VERSION_140.md` (Task 96)               | Stub        | Task 58                       |
-| 97  | Dynamic Tab Width & Overflow                | `PLAN_VERSION_130_2.md` (Task 97)             | Planned     | v0.8.0 (71.1)                 |
+| 97  | Dynamic Tab Width & Overflow                | `PLAN_VERSION_130_2.md` (Task 97)             | Complete    | v0.8.0 (71.1)                 |
 | 98  | Block Close on Running Commands             | See `DESIGN_DECISIONS.md`                     | Complete    | Task 72                       |
 | 99  | Kitty Desktop Notifications (OSC 99)        | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | v0.9.0 (Task 76)              |
 | 100 | Kitty Graphics Protocol Completion          | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | Task 13                       |
@@ -265,17 +265,18 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 167 | Font-Change Stall: Chrome Font Reuse        | `PLAN_VERSION_130_2.md` (Task 167)            | Complete    | Task 164                      |
 | 168 | Cursor Left in Scrollback After Reflow      | `PLAN_VERSION_130_2.md` (Task 168)            | Complete    | None                          |
 | 169 | CI Action Pins: Exact Tag Comments          | `PLAN_VERSION_130_2.md` (Task 169)            | Complete    | Tasks 160, 165                |
-| 170 | Stale Input-Reporting Modes (#617)          | `PLAN_VERSION_130_2.md` (Task 170)            | Planned     | None                          |
+| 170 | Stale Input-Reporting Modes (#617)          | `PLAN_VERSION_130_2.md` (Task 170)            | Complete    | None                          |
 | 171 | Superlinear ESC-Dense String Parsing        | `PLAN_VERSION_130_2.md` (Task 171)            | Complete    | None                          |
 | 172 | Nix Package Rebuilds on Every Commit        | `PLAN_VERSION_130_2.md` (Task 172)            | Complete    | None                          |
 | 173 | Cheap Debug Buffer Consistency Check        | `PLAN_VERSION_130_2.md` (Task 173)            | Complete    | None                          |
-| 174 | Flood Comparison: CPU per Line              | `PLAN_VERSION_130_2.md` (Task 174)            | Planned     | Task 163                      |
-| 175 | Reverse-Wraparound Parity with xterm        | `PLAN_VERSION_130_2.md` (Task 175)            | Planned     | Task 168                      |
-| 176 | Clipboard Review Follow-Ups                 | `PLAN_VERSION_130_2.md` (Task 176)            | Planned     | Tasks 160, 161                |
-| 177 | Reflow and Image Review Follow-Ups          | `PLAN_VERSION_130_2.md` (Task 177)            | Planned     | Task 168                      |
-| 178 | Settings Picker: Non-Mono Nerd Fonts        | `PLAN_VERSION_130_2.md` (Task 178)            | Planned     | Task 161                      |
-| 179 | Coverage From the Live Wayland Test         | `PLAN_VERSION_130_2.md` (Task 179)            | Planned     | Task 160                      |
+| 174 | Flood Comparison: CPU per Line              | `PLAN_VERSION_130_2.md` (Task 174)            | Complete    | Task 163                      |
+| 175 | Reverse-Wraparound Parity with xterm        | `PLAN_VERSION_130_2.md` (Task 175)            | Complete    | Task 168                      |
+| 176 | Clipboard Review Follow-Ups                 | `PLAN_VERSION_130_2.md` (Task 176)            | Complete    | Tasks 160, 161                |
+| 177 | Reflow and Image Review Follow-Ups          | `PLAN_VERSION_130_2.md` (Task 177)            | In progress | Task 168                      |
+| 178 | Settings Picker: Non-Mono Nerd Fonts        | `PLAN_VERSION_130_2.md` (Task 178)            | Complete    | Task 161                      |
+| 179 | Coverage From the Live Wayland Test         | `PLAN_VERSION_130_2.md` (Task 179)            | Complete    | Task 160                      |
 | 180 | Tab Groups and Tab Bar Revamp               | `PLAN_VERSION_130_2.md` (Task 180)            | Stub        | Task 97                       |
+| 181 | Shell Prompt After Reset Terminal           | `PLAN_VERSION_130_2.md` (Task 181)            | Stub        | Task 170                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | Planned     | Tasks 129, 130, 133           |
 | 147 | v0.13.0 Correctness Cleanup                 | `PLAN_VERSION_130_0_b.md` (Task 147)          | Complete    | Tasks 130, 131                |
 | 148 | Security & Fuzz Findings Remediation        | `PLAN_VERSION_130_0_b.md` (Task 148)          | Complete    | None                          |
@@ -923,6 +924,13 @@ Update this section as tasks complete:
 | 171  | 2026-12-12 | 2026-12-12 | Refuted: ESC-dense parsing is linear (165.C5); PR #622 (`49698003`)                                |
 | 172  | 2026-12-12 | 2026-12-12 | 172.1-172.2; Nix fileset + version-only describe; PR #622 (`49698003`)                             |
 | 173  | 2026-12-12 | 2026-12-12 | 173.1-173.2, C1; O(1) debug consistency check; PR #622 (`49698003`)                                |
+| 97   | 2026-12-13 | 2026-12-13 | 97.1-97.8, C1-C8; browser-style drag; merged into v0.13.2-followups (not yet on main)              |
+| 170  | 2026-12-13 | 2026-12-13 | 170.1-170.6, C2; reset on OSC 133 D, Reset Terminal; in v0.13.2-followups                          |
+| 174  | 2026-12-13 | 2026-12-13 | 174.1-174.5; CPU per line, paced rates; merged into v0.13.2-followups                              |
+| 175  | 2026-12-13 | 2026-12-13 | 175.1-175.4, C2-C9 (C1 to 177); xterm CursorBack; in v0.13.2-followups                             |
+| 176  | 2026-12-13 | 2026-12-13 | 176.1-176.4; per-seat copies, bound pastes; merged into v0.13.2-followups                          |
+| 178  | 2026-12-13 | 2026-12-13 | 178.1-178.3, C1 (C2 open); uniform-ASCII picker; in v0.13.2-followups                              |
+| 179  | 2026-12-13 | 2026-12-13 | 179.1-179.3; test-wayland --coverage, wayland flag; in v0.13.2-followups                           |
 
 ---
 
@@ -938,7 +946,7 @@ Update this section as tasks complete:
 - `Documents/PLAN_VERSION_130_0.md` — v0.13.0 foundation tasks (126–132; complete)
 - `Documents/PLAN_VERSION_130_0_b.md` — v0.13.0 tasks 138–140, 147–151 (complete)
 - `Documents/PLAN_VERSION_130_1.md` — v0.13.1 tasks (134–137, 152–159)
-- `Documents/PLAN_VERSION_130_2.md` — v0.13.2 tasks (103, 141–145, 180 stubs; 97, 160–179 decomposed)
+- `Documents/PLAN_VERSION_130_2.md` — v0.13.2 tasks (103, 141–145, 180, 181 stubs; 97, 160–179 decomposed)
 - `Documents/PLAN_VERSION_130_3.md` — v0.13.3 stubs (102, 104, 133, 146)
 - `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stub (105)
 - `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (stubs, Tasks 78–83, 96)

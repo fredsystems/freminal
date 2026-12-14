@@ -103,7 +103,9 @@ const REPORT_TIMEOUT: Duration = Duration::from_mins(5);
 /// workspace root (like `target/lcov.info` for `cargo xtask coverage`). It is
 /// always joined to the workspace root ([`workspace_root`]) before use, so it
 /// does not depend on the directory the command was started in.
-const LCOV_PATH: &str = "target/lcov-wayland.info";
+/// The lcov report of the live run, relative to the workspace root, one path
+/// component at a time so the joined path uses the platform's separator.
+const LCOV_PATH: [&str; 2] = ["target", "lcov-wayland.info"];
 
 /// The arguments of `cargo` that discard the profiles written so far.
 ///
@@ -506,7 +508,9 @@ fn workspace_root() -> Result<&'static Path> {
 
 /// Where the report of the live run is written, under `root`.
 fn lcov_path(root: &Path) -> PathBuf {
-    root.join(LCOV_PATH)
+    LCOV_PATH
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part))
 }
 
 /// The command that writes the lcov report of the live run to
@@ -861,6 +865,7 @@ mod tests {
             ["cargo", "llvm-cov", "clean", "--profraw-only"]
         );
         let root = root();
+        let expected = root.join("target").join("lcov-wayland.info");
         assert_eq!(
             argv(&report_command(root)),
             [
@@ -869,13 +874,10 @@ mod tests {
                 "report",
                 "--lcov",
                 "--output-path",
-                "/work/freminal/target/lcov-wayland.info"
+                &expected.to_string_lossy()
             ]
         );
-        assert_eq!(
-            lcov_path(root),
-            Path::new("/work/freminal/target/lcov-wayland.info")
-        );
+        assert_eq!(lcov_path(root), expected);
     }
 
     #[test]

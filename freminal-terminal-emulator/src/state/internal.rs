@@ -389,7 +389,20 @@ impl TerminalState {
             // keeps the cost off every other output.  The handler has already
             // applied this `D`, so its answer is current, and it is read only
             // here, so it cannot leak to a later one.  The reset also runs for
-            // a `D` reparsed from a tmux passthrough payload, at that depth.
+            // a `D` reparsed from a tmux passthrough payload, at that depth,
+            // and for a shell nested directly in the PTY (an inner `bash`
+            // with its own `fid`) closing one of its own blocks: that shell is
+            // at its own prompt then, so the reset is just as correct.  A `D`
+            // that ends the command the shell started running counts even if
+            // scrollback eviction pruned that command's block.
+            //
+            // Limitation: if an outer full-screen program that uses input
+            // reporting forwards a nested shell's OSC 133 markers to the
+            // terminal, that shell's `D` resets modes the outer program still
+            // owns.  freminal's own shell integration does not wrap its
+            // markers for passthrough, so this needs an outer program that
+            // forwards them; a user who hits it turns the reset off with
+            // `[shell_integration] reset_input_modes_on_command_end = false`.
             //
             // Trust: the `fid` filters foreign emitters but does not
             // authenticate, so any program can forge a `D` for an open block.

@@ -561,6 +561,41 @@ on this.
   every Wayland compositor. Another client's paste works while freminal is
   busy repainting, so manual testing while typing hides it.
 
+### A17 — egui text-edit state marks a text field, and the interaction snapshot is from the last pass
+
+Pastes into egui text fields are bound to their target field (the clipboard
+read is asynchronous, so the field is recorded with the request and the paste
+is dropped if the target changed). Two readings of egui state decide the
+target, and neither is a documented contract:
+
+- a widget is a text field exactly when egui holds `TextEditState` for its id
+  (`TextEditState::load(ctx, id).is_some()`); this is the rule
+  `Context::text_edit_focused` itself uses, applied here to an arbitrary id;
+- `Context::interaction_snapshot` (`contains_pointer`) and `Memory::focused`
+  describe the last completed pass, so the target can be one frame old, and a
+  middle-click paste is inserted by the text edit that contains the pointer.
+
+- **Our code:** `freminal-windowing/src/egui_integration.rs`
+  (`focused_text_edit`, `text_edit_under_pointer`, `focused_widget`) and the
+  paste guards in `freminal-windowing/src/paste.rs`.
+- **Upstream (egui 0.38):** `TextEditState::load`, `Context::text_edit_focused`,
+  `Context::interaction_snapshot`, `Memory::focused`; and `TextEdit`'s handling
+  of `Event::MiddleClickPaste` (`text_edit/builder.rs`), which inserts at the
+  pointer when `response.contains_pointer()`.
+- **Regression tests:** the text-field and middle-click tests in
+  `freminal-windowing/src/paste.rs` (for example
+  `a_text_field_paste_is_delivered_while_the_same_field_has_focus` and
+  `only_a_middle_press_with_a_focused_field_under_the_pointer_and_primary_reads`)
+  drive the decision through a fake window; they do not exercise egui itself,
+  so on a bump re-read the upstream functions above.
+- **What to check on a bump:** that `text_edit_focused` still means "the
+  focused id has `TextEditState`", that `TextEdit` still stores that state for
+  every text field, and that `MiddleClickPaste` is still consumed by the field
+  under the pointer rather than the focused one.
+- **Symptom if broken:** a paste into a Settings text field is dropped, or
+  lands in a different field or the terminal; a middle-click paste does
+  nothing over a field.
+
 ## What is NOT covered here
 
 Behaviours that _are_ part of a stable public API (e.g. `Context::run_ui`,

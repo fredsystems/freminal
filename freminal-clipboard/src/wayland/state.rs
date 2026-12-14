@@ -365,20 +365,20 @@ impl GuestState {
         resolve_copy(&mut self.owned, kind, guest, || fallback(text))
     }
 
-    /// The seat a read of `kind` goes to: the seat that last had input and
-    /// keyboard focus, even when it has nothing for `kind` (a focused seat's
-    /// empty selection must not be answered from another seat). With no such
-    /// seat (the window is not focused) it is the lowest-numbered seat that
-    /// owns a copy or holds an offer, which is the only seat on virtually
-    /// every system.
+    /// The seat a read of `kind` goes to: the focused seat that last had
+    /// input, chosen from keyboard focus and not from copy authority, even
+    /// when it has nothing for `kind` (a focused seat's empty selection must
+    /// not be answered from another seat). With no focused seat (the window
+    /// is not focused) it is the lowest-numbered seat that owns a copy or
+    /// holds an offer, which is the only seat on virtually every system.
     fn reading_seat(&self, kind: SelectionKind) -> Option<SeatKey> {
-        let authority = self.copy_authority().ok().map(|(seat, _)| seat);
+        let focused = self.tracker.reading_authority();
         let with_offers = self
             .seats
             .keys()
             .copied()
             .filter(|seat| self.offer_of(*seat, kind).is_some());
-        reading_seat(authority, self.owned.seats_owning(kind).chain(with_offers))
+        reading_seat(focused, self.owned.seats_owning(kind).chain(with_offers))
     }
 
     /// The text the reading seat owns for `kind`, if any: the local copy that
@@ -677,13 +677,18 @@ impl PrimarySelectionDeviceHandler for GuestState {
         device: &ZwpPrimarySelectionDeviceV1,
     ) {
         // The toolkit also calls this when the selection was cleared (no
-        // offer); only an announced selection is an answer to a copy, as for
-        // the clipboard handler.
-        if let Some(data) = device.data::<PrimarySelectionDeviceData>()
-            && data.selection_offer().is_some()
-        {
-            self.confirmations
-                .selection_seen(SeatKey::of(data.seat()), SelectionKind::Primary);
+        // offer). That still shows the device receives selection events, but
+        // only an announced selection is an answer to a copy, as for the
+        // clipboard handler.
+        if let Some(data) = device.data::<PrimarySelectionDeviceData>() {
+            let seat = SeatKey::of(data.seat());
+            if data.selection_offer().is_some() {
+                self.confirmations
+                    .selection_seen(seat, SelectionKind::Primary);
+            } else {
+                self.confirmations
+                    .selection_heard(seat, SelectionKind::Primary);
+            }
         }
     }
 }
