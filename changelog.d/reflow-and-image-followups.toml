@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "scrollback"
+summary = "A view scrolled back into history now keeps its place when the window is resized, instead of jumping to a different point in the scrollback."
+details = '''
+A resize that drops old blank rows no longer drops a row still needed by an image placement
+anchored to it.
+'''
+prs = [625, 627]

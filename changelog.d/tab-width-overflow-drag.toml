@@ -1,0 +1,8 @@
+kind = "added"
+area = "tabs-and-panes"
+summary = "Tabs now size dynamically within a bounded width, long titles ellipsize with the full name on hover, and tabs that don't fit go into an overflow dropdown."
+details = '''
+Dragging a tab now works like a browser: the tab floats with the pointer and its neighbors
+slide aside to make room.
+'''
+prs = [625]

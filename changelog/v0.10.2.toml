@@ -1,0 +1,29 @@
+version = "0.10.2"
+date = "2026-06-29"
+highlights = '''
+v0.10.2 is a Linux packaging patch: the app icon and logo are refreshed, and the rpm, deb, and
+AppImage installers now ship a complete icon set and pull in the libraries they need to launch.
+'''
+
+[[entry]]
+kind = "changed"
+area = "packaging"
+summary = "The application icon and logo are refreshed to a new Catppuccin Mocha-themed badge."
+platforms = ["linux"]
+prs = [376]
+
+[[entry]]
+kind = "fixed"
+area = "packaging"
+summary = "Linux rpm, deb, and AppImage installs now show the correct icon at every size instead of a generic fallback."
+details = "Previous builds only bundled a single icon size; the full icon set is now included in every package."
+platforms = ["linux"]
+prs = [376]
+
+[[entry]]
+kind = "fixed"
+area = "packaging"
+summary = "A clean rpm install no longer installs successfully and then fails to launch for missing GL, EGL, xkb, or Wayland libraries."
+details = "The deb package also drops its dependency on a GL library removed from current Debian and Ubuntu releases, in favor of the libraries they actually ship."
+platforms = ["linux"]
+prs = [376]

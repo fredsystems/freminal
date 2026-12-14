@@ -1,0 +1,8 @@
+kind = "performance"
+area = "fonts"
+summary = "Changing the font size no longer stalls a frame for about 230 ms."
+details = '''
+The menu bar and tab bar fonts are now reused across a size change instead of rescanning every
+installed font file.
+'''
+prs = [622]

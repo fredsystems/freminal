@@ -1,0 +1,17 @@
+version = "0.4.1"
+date = "2026-04-09"
+roadmap = ["v0.5.0"]
+highlights = '''
+A performance-focused release: moving the mouse over the terminal no longer triggers
+unnecessary redraw work, cutting idle CPU usage during ordinary use.
+'''
+
+[[entry]]
+kind = "performance"
+area = "rendering"
+summary = "Mouse movement over the terminal no longer triggers unnecessary redraw work."
+details = """
+URL-hover detection and other per-frame work are skipped when there is nothing for them to do,
+and rendering uses a faster hash internally, so wasted frames cost close to nothing.
+"""
+prs = [288]

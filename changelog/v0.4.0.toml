@@ -1,0 +1,64 @@
+version = "0.4.0"
+date = "2026-04-09"
+roadmap = ["v0.4.0"]
+highlights = '''
+This release adds search and selection tools for working with scrollback, plus several
+correctness and protocol fixes: regex search, rectangular block selection, SGR underline
+styles, background color erase, and a password-prompt indicator in the tab bar. It also
+adds adaptive light/dark theming that follows the OS preference.
+'''
+
+[[entry]]
+kind = "added"
+area = "search"
+summary = "Scrollback can now be searched with Ctrl+Shift+F, with plain text or regex matching and match navigation."
+details = """
+Matches are highlighted and the view scrolls to the current match with Enter and Shift+Enter.
+Search covers the full scrollback, not just the visible window.
+"""
+prs = [281, 284]
+
+[[entry]]
+kind = "added"
+area = "selection"
+summary = "Holding Alt while dragging now selects a rectangular block of text instead of a line range."
+details = "Copying a block selection extracts the same column range from each row, useful for tabular output."
+prs = [282]
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "The terminal now supports curly, dotted, dashed and double underline styles via SGR."
+prs = [280, 283]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Erasing or scrolling now fills cleared cells with the current background color instead of the default one."
+details = "This matches the background-color-erase behavior freminal already advertised in its terminfo entry."
+prs = [279]
+
+[[entry]]
+kind = "added"
+area = "tabs-and-panes"
+summary = "A lock icon now appears in the tab bar while a password prompt (sudo, ssh, passwd) is waiting for input."
+prs = [285]
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "The terminal now renders double-width and double-height lines (DECDWL/DECDHL)."
+prs = [286]
+
+[[entry]]
+kind = "added"
+area = "keyboard"
+summary = "The Kitty keyboard protocol now reports key event types, shifted keys and associated text."
+prs = [286]
+
+[[entry]]
+kind = "added"
+area = "themes"
+summary = "Themes can now follow the operating system's light/dark preference automatically."
+details = "Separate dark and light theme names can be configured, and applications can query the current mode."
+prs = [287]

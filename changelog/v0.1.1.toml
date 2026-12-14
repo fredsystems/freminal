@@ -1,0 +1,56 @@
+version = "0.1.1"
+date = "2026-03-17"
+highlights = '''
+A fast-follow patch to the first release, fixing a startup crash and a missed shutdown on
+Windows, plus a focus bug that let Tab jump to the menu bar instead of the terminal. Adds a
+menu bar toggle and read-only awareness for configs managed by an external tool such as Nix
+home-manager.
+'''
+
+[[entry]]
+kind = "added"
+area = "ui"
+summary = "A menu bar can now be hidden, from the settings UI or a command-line flag."
+details = '''
+The option is also available to Nix home-manager users.
+'''
+prs = [236]
+
+[[entry]]
+kind = "added"
+area = "config"
+summary = "The settings window now opens read-only when the configuration file is managed by an external tool, such as Nix home-manager, or is not writable."
+prs = [236]
+
+[[entry]]
+kind = "fixed"
+area = "packaging"
+summary = "Freminal no longer crashes on startup on Windows when preparing its temporary directory."
+platforms = ["windows"]
+prs = [236]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "On Windows, closing the shell inside the terminal now closes the window instead of leaving it open."
+platforms = ["windows"]
+prs = [236]
+
+[[entry]]
+kind = "fixed"
+area = "packaging"
+summary = "The bundled terminfo data now extracts correctly on Windows instead of failing because of a symbolic link."
+platforms = ["windows"]
+prs = [236]
+
+[[entry]]
+kind = "fixed"
+area = "keyboard"
+summary = "Pressing Tab in the terminal no longer jumps focus to the menu bar."
+prs = [236]
+
+[[entry]]
+kind = "fixed"
+area = "ui"
+summary = "Dismissing the settings window no longer lets a stray mouse click leak through to the terminal underneath."
+prs = [236]

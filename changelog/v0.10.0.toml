@@ -1,0 +1,45 @@
+version = "0.10.0"
+date = "2026-06-19"
+roadmap = ["v0.10.0"]
+highlights = '''
+freminal bundles CaskaydiaCove Nerd Font for ligatures and icon coverage out of the box, and
+restyles all chrome -- the menu bar, tabs, modals, and toast notifications -- to follow the
+active theme. This release also fixes an intermittent resize bug that could strand the live
+prompt in unreachable scrollback.
+'''
+
+[[entry]]
+kind = "changed"
+area = "fonts"
+summary = "The bundled font changes from MesloLGS to CaskaydiaCove Nerd Font, with ligatures enabled out of the box."
+prs = [361]
+
+[[entry]]
+kind = "added"
+area = "ui"
+summary = "All non-terminal chrome -- the menu bar, tabs, modals, dialogs, and toasts -- now follows the active theme."
+details = '''
+A new `[chrome] profile` setting chooses between a "modern" (rounded, roomier) and a "retro"
+(square, denser) layout; both use the colors of the active theme. Bundled icons replace
+system glyphs for chrome actions such as close, recording, and broadcast.
+'''
+prs = [363]
+
+[[entry]]
+kind = "fixed"
+area = "rendering"
+summary = "Color emoji render at the correct size and transparency instead of oversized, clipped, and fuzzy with a white fringe."
+prs = [361]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Insert mode and backspace now move the cursor correctly across double-width characters such as emoji."
+details = "Previously the cursor could drift by one column per wide character, progressively corrupting the prompt."
+prs = [361]
+
+[[entry]]
+kind = "fixed"
+area = "scrollback"
+summary = "A resize and reflow bug that could scroll the active prompt into unreachable scrollback, recoverable only with clear, is fixed."
+prs = [362]

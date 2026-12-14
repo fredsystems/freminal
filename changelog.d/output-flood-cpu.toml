@@ -1,0 +1,8 @@
+kind = "performance"
+area = "terminal"
+summary = "Freminal uses less CPU per line under a raw output flood, and now uses less CPU per line than WezTerm and Ghostty at the same paced output rate."
+details = '''
+Measured on the desktop at matched output rates, freminal used 70-94 ms less CPU per million
+lines than both peers.
+'''
+prs = [622, 625]

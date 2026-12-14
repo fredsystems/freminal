@@ -1,0 +1,10 @@
+kind = "changed"
+area = "clipboard"
+summary = "Freminal now owns copy, paste and OSC 52 clipboard access directly on every platform instead of relying on the GUI toolkit's clipboard."
+details = '''
+On Wayland this uses a single connection shared across windows instead of one worker per window,
+and serves another application's paste request even while freminal is otherwise idle. An OSC 52
+read reply is sent when the asynchronous read completes, so it can arrive after a later query's
+reply.
+'''
+prs = [622]

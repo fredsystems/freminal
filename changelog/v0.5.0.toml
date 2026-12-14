@@ -1,0 +1,54 @@
+version = "0.5.0"
+date = "2026-04-16"
+roadmap = ["v0.5.0"]
+highlights = '''
+This release adds multiple OS windows and a built-in split-pane multiplexer, so a single
+freminal process can run several independent terminal layouts side by side. It also adds
+configurable background images and a custom GLSL post-processing shader pipeline, with four
+bundled example effects.
+'''
+
+[[entry]]
+kind = "added"
+area = "windows"
+summary = "Open additional OS windows from the same freminal process, each with its own tabs and panes."
+details = '''
+Use Ctrl+Shift+N or Window > New Window. Each window keeps its own tabs, panes and shell
+sessions.
+'''
+prs = [307]
+
+[[entry]]
+kind = "added"
+area = "tabs-and-panes"
+summary = "Split a tab into multiple panes, horizontally or vertically, tmux-style."
+details = '''
+Panes support mouse or keyboard resize, directional focus navigation (Ctrl+Shift+H/J/K/L),
+closing, and a zoom toggle that expands the focused pane to fill the tab.
+'''
+prs = [295]
+
+[[entry]]
+kind = "added"
+area = "rendering"
+summary = "Display a background image behind the terminal grid."
+details = '''
+Supports fill, fit, cover and tile display modes with adjustable opacity.
+'''
+prs = [299]
+
+[[entry]]
+kind = "added"
+area = "rendering"
+summary = "Apply a custom GLSL fragment shader as a post-processing pass, with hot reload."
+details = '''
+Four example shaders are bundled: CRT scanlines, bloom, grayscale, and retro amber.
+'''
+prs = [299]
+
+[[entry]]
+kind = "changed"
+area = "tabs-and-panes"
+summary = "Ctrl+Shift+W now closes the focused pane instead of the tab."
+migration = "Rebind close_tab in the keybindings section of your config if you want a dedicated close-tab shortcut; it is unbound by default."
+prs = [295]

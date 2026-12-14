@@ -1,0 +1,18 @@
+version = "0.1.2"
+date = "2026-03-17"
+highlights = '''
+A same-day follow-up patch that stops a background console window from appearing alongside
+the terminal on Windows, and makes sure early startup warnings reach the log instead of being
+lost.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "ui"
+summary = "Freminal no longer opens an extra console window behind the main window on Windows."
+platforms = ["windows"]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Warnings produced before logging has started are no longer silently discarded; they now appear in the log once it is ready."

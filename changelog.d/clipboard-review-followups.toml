@@ -1,0 +1,9 @@
+kind = "fixed"
+area = "clipboard"
+summary = "Clipboard and PRIMARY copies are now kept per keyboard seat, and a paste into a settings text field targets the field you pasted into."
+details = '''
+A copy the compositor silently rejected is now released instead of lingering as an owned
+selection no one can read.
+'''
+platforms = ["linux"]
+prs = [625]

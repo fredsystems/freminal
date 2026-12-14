@@ -1,0 +1,98 @@
+version = "0.1.0"
+date = "2026-03-17"
+highlights = '''
+freminal's first tagged release is a complete terminal emulator: a custom GPU-accelerated renderer with font ligatures and color emoji, full ANSI/DEC/xterm escape-sequence support, and inline image display through iTerm2, Kitty graphics, and Sixel. Configuration is a layered TOML file with CLI overrides and a live-preview settings modal, and twenty-five built-in themes ship out of the box. It installs through a Nix flake with a home-manager module, or as prebuilt packages for Linux, Windows, and macOS.
+'''
+
+[[entry]]
+kind = "added"
+area = "rendering"
+summary = "Terminal text is rendered by freminal's own OpenGL pipeline: a glyph atlas, rustybuzz text shaping, and swash glyph rasterization, including color emoji."
+prs = [216]
+
+[[entry]]
+kind = "added"
+area = "fonts"
+summary = "Programming-font ligatures such as -> and => render correctly, with JetBrains Mono, Fira Code, and Cascadia Code all working out of the box."
+prs = [226]
+
+[[entry]]
+kind = "added"
+area = "config"
+summary = "A layered TOML configuration file controls font, cursor, theme, shell, logging, and scrollback, overridable by environment variables or CLI flags."
+prs = [159]
+
+[[entry]]
+kind = "added"
+area = "ui"
+summary = "A settings modal previews font family and size, cursor shape and blink, theme, ligatures, and scrollback limit live, before anything is applied."
+
+[[entry]]
+kind = "added"
+area = "packaging"
+summary = "A Nix flake provides a dev shell, an overlay, and a home-manager module that can generate config.toml declaratively."
+prs = [226]
+
+[[entry]]
+kind = "added"
+area = "packaging"
+summary = "Tagged releases publish Linux .deb packages for amd64 and arm64, a Windows executable, and a macOS app bundle, built by GitHub Actions."
+prs = [231]
+
+[[entry]]
+kind = "added"
+area = "themes"
+summary = "Twenty-five built-in color themes, including every Catppuccin flavor, Dracula, Nord, Solarized, and Gruvbox, are selectable live with a color-swatch preview."
+prs = [226]
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "The bundled terminfo entry is corrected so programs that query terminal capabilities get accurate answers."
+prs = [226]
+
+[[entry]]
+kind = "added"
+area = "graphics"
+summary = "Inline images display through the iTerm2 protocol, the Kitty graphics protocol (RGB, RGBA, PNG, chunked transmission, query and delete), and Sixel."
+prs = [226]
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "Escape-sequence handling covers SGR with 256-color and truecolor, CSI and OSC sequences, and DEC private modes, matching real-world programs and vttest."
+
+[[entry]]
+kind = "added"
+area = "scrollback"
+summary = "Primary-screen scrollback keeps up to 100,000 lines, with the scroll position tracked entirely on the GUI side so it never blocks rendering."
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "Running inside tmux works correctly, and freminal writes rotated, leveled log files instead of printing warnings over the terminal."
+prs = [218]
+
+[[entry]]
+kind = "added"
+area = "mouse"
+summary = "Mouse tracking modes 1000 through 1006, bracketed paste, and focus reporting let full-screen programs like vim and tmux handle the mouse directly."
+prs = [227]
+
+[[entry]]
+kind = "added"
+area = "selection"
+summary = "Click-and-drag selects text and hovering a URL highlights it for opening, with the selection copied to the system clipboard."
+prs = [227]
+
+[[entry]]
+kind = "added"
+area = "recording"
+summary = "Sessions can be recorded to a file with --recording-path and replayed instantly, in real time with play and pause, or one frame at a time."
+prs = [228]
+
+[[entry]]
+kind = "added"
+area = "cli"
+summary = "freminal can launch any program in place of the default shell, for example a file manager or an editor, and exits when that program exits."
+prs = [228]

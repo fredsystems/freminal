@@ -1,0 +1,296 @@
+version = "0.13.0"
+date = "2026-11-21"
+roadmap = ["v0.13.0"]
+highlights = '''
+v0.13.0 opens full kitty protocol compliance with a safety and correctness pass first: a
+configurable cursor for unfocused panes, stricter escape-sequence dispatch, consistent
+terminal replies, a proper per-screen reset lifecycle, a complete color system, and
+conformance fixes to kitty desktop notifications and pointer shapes. It also remediates
+thirteen published security advisories covering memory-exhaustion crashes, unauthorized file
+and shared-memory access, and unauthenticated clipboard, link and window manipulation, with
+new settings to control each of them. Programs run in a pane now see TERM=xterm-freminal by
+default, which is a breaking change for ssh sessions to hosts that don't have that terminfo
+entry. System notifications also move to a native backend per platform.
+'''
+
+[[entry]]
+kind = "added"
+area = "rendering"
+summary = "A pane without keyboard focus now draws a steady hollow cursor instead of hiding it, configurable to the old solid style or hidden."
+details = '''
+New `[cursor] unfocused_style` setting (`hollow`, `unchanged` or `hidden`), with a live
+preview in Settings. An unfocused cursor no longer blinks.
+'''
+prs = [535]
+issues = [531]
+
+[[entry]]
+kind = "added"
+area = "mouse"
+summary = "Full kitty pointer-shape protocol support (OSC 22): set, push, pop and query the mouse cursor shape, per screen."
+details = '''
+Covers the spec's 30 CSS pointer-shape names plus kitty's legacy aliases. `none`,
+`context-menu` and `all-scroll` are not accepted, since they are outside the spec's name table.
+'''
+prs = [586]
+
+[[entry]]
+kind = "added"
+area = "notifications"
+summary = "A new osc99_filters setting drops kitty desktop notifications (OSC 99) matching a title, body, application name or type pattern."
+prs = [555]
+
+[[entry]]
+kind = "added"
+area = "shell-integration"
+summary = "The bash, zsh and fish integrations now make sudo keep TERMINFO by default, so programs run under sudo still find freminal's terminfo entry."
+details = '''
+Disable with `sudo_preserve_terminfo = false` if your sudoers policy forbids preserving the
+environment.
+'''
+prs = [588]
+
+[[entry]]
+kind = "added"
+area = "packaging"
+summary = "Freminal's terminfo entry can now be installed system-wide via the .deb and .rpm packages, a new flake terminfo package, and a NixOS module option."
+platforms = ["linux"]
+prs = [588]
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "Color escape sequences (OSC 4/10/11/12/17/19, SGR 38/48/58) now accept named CSS/X11 colors, 12-bit color specs, and the CSS oklch() and lab() functions."
+prs = [539]
+
+[[entry]]
+kind = "changed"
+area = "terminal"
+summary = "Programs run in a pane now see TERM=xterm-freminal by default instead of xterm-256color, so they can use freminal's real terminal capabilities."
+details = '''
+Freminal bundles and installs its own terminfo entry, so this works locally with nothing extra
+to install. On Windows the default is unchanged (xterm-256color).
+'''
+migration = '''
+On a host without the xterm-freminal entry, such as a server reached over ssh, programs may
+report an unknown terminal type. Either install the entry there (every release attaches
+`freminal.ti`; from inside a pane, `infocmp -x xterm-freminal | ssh HOST -- tic -x -`), or set
+`[shell] term = "xterm-256color"` in config.toml.
+'''
+prs = [588]
+
+[[entry]]
+kind = "changed"
+area = "terminal"
+summary = "CSI escape sequences are now dispatched by their exact prefix and intermediate bytes, so unimplemented ones are ignored instead of running the wrong command."
+details = '''
+For example, kitty's unscroll and DECSTBM written with a `$` intermediate used to run as other
+commands; they are now recognized and ignored. Bare `CSI Ps q` (DECLL) no longer changes the
+cursor style; DECSCUSR requires its space intermediate, matching xterm.
+'''
+prs = [535]
+
+[[entry]]
+kind = "changed"
+area = "terminal"
+summary = "Colors set by escape sequences now apply live: a palette or theme change recolors text already on screen instead of only new output."
+prs = [539]
+
+[[entry]]
+kind = "changed"
+area = "terminal"
+summary = "Switching to and from the alternate screen (used by full-screen programs such as vim and less) now preserves per-screen cursor and keyboard state correctly."
+prs = [537]
+
+[[entry]]
+kind = "changed"
+area = "terminal"
+summary = "SGR 21 is now double underline instead of turning off bold, matching xterm and kitty; SGR 221 and 222 reset bold or faint independently."
+prs = [587]
+
+[[entry]]
+kind = "changed"
+area = "terminal"
+summary = "Clearing or erasing cells no longer carries over the foreground color, bold, underline or a hyperlink onto the blanked cells, matching xterm."
+prs = [587]
+
+[[entry]]
+kind = "changed"
+area = "notifications"
+summary = "System notifications (OSC 9/777, command-finished alerts, the Settings test button) now go through one native backend per platform."
+details = '''
+On Linux/BSD they share the same D-Bus connection as kitty notifications, now capped at 16
+in flight; the icon is sent through a smaller image path and text is escaped only when the
+desktop supports it. On Windows an error notification is now an ordinary toast instead of a
+persistent one.
+'''
+prs = [575, 576]
+
+[[entry]]
+kind = "changed"
+area = "windows"
+summary = "On Wayland compositors that require client-side window decorations, such as GNOME, the window titlebar no longer shows the title text."
+details = "Buttons and the drag area are unaffected; KDE and X11 are unaffected."
+platforms = ["linux"]
+prs = [574]
+
+[[entry]]
+kind = "performance"
+area = "terminal"
+summary = "Parsing escape sequences uses much less memory per sequence and is noticeably faster, especially for color-heavy output."
+details = "Roughly 25% faster SGR-heavy parsing and roughly 15% faster plain-text parsing in isolated measurements."
+prs = [535]
+
+[[entry]]
+kind = "performance"
+area = "terminal"
+summary = "Parsing and building a frame are 10-18% faster after the color-handling rework."
+prs = [539]
+
+[[entry]]
+kind = "performance"
+area = "fonts"
+summary = "Text shaping is faster, by as much as 40% on cached, previously-shaped text."
+prs = [574]
+
+[[entry]]
+kind = "fixed"
+area = "fonts"
+summary = "Toast notification text no longer sometimes inherits the terminal's ligature setting; it always renders without ligatures."
+prs = [574]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Character-set switching (G0-G3, locking and single shifts) is now modeled correctly end to end, including save/restore and reset."
+prs = [589]
+
+[[entry]]
+kind = "fixed"
+area = "keyboard"
+summary = "Alt-modified keys now send a consistent escape sequence, and mouse reports are no longer occasionally mistaken for key presses."
+prs = [589]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "The cursor's pending line-wrap state and position now survive save/restore, resize, and switching to and from the alternate screen correctly."
+prs = [589]
+
+[[entry]]
+kind = "fixed"
+area = "graphics"
+summary = "Sixel images drawn with origin mode set now draw at the correct position instead of scrolling the screen unexpectedly."
+prs = [589]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Terminal replies to cursor, mode and capability queries are now always sent in the correct order and framing, including when forwarded through tmux."
+prs = [537]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Querying certain terminal modes (line feed/new line, insert mode, and others) no longer silently changes the mode it asked about."
+prs = [537]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "An incomplete SGR color sequence (a bare 38, 48 or 58) is now ignored instead of resetting the color, matching other terminals."
+prs = [539]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "The default 256-color palette's extended index 16 is now pure black, matching xterm, instead of a different shade."
+prs = [539]
+
+[[entry]]
+kind = "fixed"
+area = "rendering"
+summary = "Toggling reverse-video mode now redraws the pane immediately instead of waiting for further output."
+prs = [539]
+
+[[entry]]
+kind = "fixed"
+area = "rendering"
+summary = "Dotted, dashed and curly underlines now keep a consistent pattern across a run of characters and scale correctly with double-width or double-height text."
+prs = [587]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Inserting or deleting an extremely large number of characters in one sequence no longer corrupts the display."
+prs = [587]
+
+[[entry]]
+kind = "fixed"
+area = "notifications"
+summary = "Kitty desktop notifications (OSC 99) now follow the spec for focusing, closing, expiry and chunked updates, and report only what freminal actually supports."
+prs = [555]
+
+[[entry]]
+kind = "security"
+area = "terminal"
+summary = "Several escape sequences that allocated memory or indexed a buffer from attacker-controlled numbers could crash or exhaust memory; all are now bounded."
+details = '''
+Covers the repeat-character sequence, sixel images, the window-title stack, a cursor placed
+past the right margin before a following tab-clear, and the terminal's own reply queue when
+the foreground program stops reading.
+'''
+advisories = [
+  "GHSA-2746-x3cj-58c7",
+  "GHSA-8f32-mj37-fw6v",
+  "GHSA-w475-m9wf-775r",
+  "GHSA-jh4m-7w5g-j4qg",
+  "GHSA-6cxq-f7hx-92v2",
+]
+prs = [572]
+
+[[entry]]
+kind = "security"
+area = "terminal"
+summary = "Kitty graphics file and shared-memory transmission, and the shell-history feature, could read or delete files chosen by terminal output without consent."
+details = '''
+On Windows, file transmission also accepted network (UNC) paths, which could leak credentials.
+'''
+migration = '''
+Kitty's direct file and shared-memory transmission (t=f, t=t, t=s) is now refused by default.
+To re-enable it, set `[security] allow_kitty_file_transfer = true` in config.toml.
+'''
+advisories = [
+  "GHSA-4whv-2cx6-772h",
+  "GHSA-8prj-mhmf-xpjg",
+  "GHSA-j533-jhh2-ff2x",
+  "GHSA-3g79-vfp3-q57g",
+]
+prs = [572]
+
+[[entry]]
+kind = "security"
+area = "terminal"
+summary = "Background panes or terminal output could silently replace your clipboard, open arbitrary links, resize your window, or set a new tab's starting directory."
+migration = '''
+OSC 52 clipboard writes are now limited to the active pane of the focused window and capped at
+1 MiB, and window operations are refused by default. To restore the old behavior, set
+`[security] allow_clipboard_write = "all"` and/or `allow_window_ops = true` in config.toml.
+'''
+advisories = [
+  "GHSA-8836-pm5j-jcp4",
+  "GHSA-jhw2-xjg6-mwhq",
+  "GHSA-v2hw-gcg8-2rfr",
+  "GHSA-67hw-cw29-r66f",
+]
+prs = [572]
+
+[[entry]]
+kind = "security"
+area = "terminal"
+summary = "Malformed color escape sequences could crash the terminal, and kitty file transfers could probe paths such as /proc that were never meant to be reachable."
+details = '''
+A crafted sequence could also force an unsolicited terminal-version reply into the running
+program's input.
+'''
+prs = [534]

@@ -1,0 +1,56 @@
+version = "0.1.3"
+date = "2026-03-26"
+highlights = '''
+Fixes a terminfo lookup that broke programs other than freminal's own entry, a settings
+Apply click that could blank the terminal, and several tmux and Kitty graphics protocol
+issues. Escape-sequence problems are now logged more visibly to help diagnose compatibility
+issues.
+'''
+
+[[entry]]
+kind = "changed"
+area = "terminal"
+summary = "Unrecognized or invalid escape sequences are now logged as warnings instead of being hidden at debug level, and the default log verbosity is higher."
+prs = [242]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Programs that look up the standard xterm terminfo entry inside freminal now find it, instead of failing because only freminal's own entry was visible."
+prs = [242]
+
+[[entry]]
+kind = "fixed"
+area = "ui"
+summary = "Clicking Apply in the settings window no longer blanks the terminal."
+prs = [242]
+
+[[entry]]
+kind = "fixed"
+area = "fonts"
+summary = "A font that fails to load no longer gets silently treated as a successful font change."
+prs = [242]
+
+[[entry]]
+kind = "fixed"
+area = "config"
+summary = "Passing --config now fully isolates the configuration to that file instead of still merging in the system, user, and environment layers."
+prs = [242]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "tmux's DCS passthrough sequences are now interpreted and forwarded correctly instead of being handled incorrectly."
+prs = [242]
+
+[[entry]]
+kind = "fixed"
+area = "graphics"
+summary = "Several Kitty graphics protocol issues are fixed, including file-based image transmission, image deletion, and image sizing in cell-pixel calculations."
+prs = [242]
+
+[[entry]]
+kind = "fixed"
+area = "ui"
+summary = "The application icon is trimmed and its background is transparent instead of showing a visible box around it."
+prs = [242]
