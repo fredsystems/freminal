@@ -31,7 +31,7 @@ area = "layouts"
 summary = "Saved Layouts: TOML templates that describe a whole workspace of windows, tabs and panes."
 details = '''
 A layout can set each pane's working directory, startup command, shell override and
-environment variables. Load one with --layout <name> or the new Layouts menu, and save the
+environment variables. Load one with `--layout <name>` or the new Layouts menu, and save the
 current session as a layout from the running terminal.
 '''
 prs = [321]
