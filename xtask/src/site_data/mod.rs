@@ -23,6 +23,7 @@
 
 mod changelog;
 mod cli;
+mod config;
 mod docs;
 mod keybindings;
 pub mod output;
@@ -288,12 +289,10 @@ fn build_bundle(root: &Path, options: &Options) -> Result<Bundle> {
             commit_date: options.commit_date.clone(),
         },
     )?;
-    let config = output::ConfigFile {
-        sections: Vec::new(),
-    };
+    let config = config::config()?;
     let cli = cli::cli();
     let themes = themes::themes();
-    let keybindings = keybindings::keybindings();
+    let keybindings = keybindings::keybindings()?;
     let docs = docs::docs(root)?;
     let vt = vt::vt(root)?;
 
@@ -648,8 +647,9 @@ mod tests {
     }
 
     #[test]
-    fn every_listed_file_is_written_and_unfilled_ones_are_empty() {
-        // The temporary root has no `docs/vt/`, so the reference is empty.
+    fn every_listed_file_is_written_and_the_unfilled_ones_are_empty() {
+        // The temporary root has no `docs/vt/` and no changelog, so those are
+        // empty.
         let root = root_with_version("1.0.0");
         let bundle = build_bundle(root.path(), &options()).unwrap();
 
@@ -666,10 +666,10 @@ mod tests {
                 "vt/sources.json"
             ]
         );
-        assert_eq!(
-            json(&bundle, "config.json"),
-            serde_json::json!({ "sections": [] })
-        );
+        let config = json(&bundle, "config.json");
+        let sections = config["sections"].as_array().unwrap();
+        assert!(sections.len() > 20, "{}", sections.len());
+        assert_eq!(sections[0]["key"], "font");
         let cli = json(&bundle, "cli.json");
         assert_eq!(cli["name"], "freminal");
         assert!(cli["args"].as_array().is_some_and(|args| !args.is_empty()));
@@ -932,7 +932,7 @@ mod tests {
         let option = output::ConfigOption {
             key: "size".to_owned(),
             kind: "float".to_owned(),
-            default: "12.0".to_owned(),
+            default: Some("12.0".to_owned()),
             description: String::new(),
             values: Vec::new(),
             deprecated: false,

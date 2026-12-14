@@ -13,11 +13,15 @@ clap-verbosity-flag.workspace = true
 color-eyre.workspace = true
 duct.workspace = true
 flate2.workspace = true
-freminal-common = { path = "../freminal-common" }
+freminal-common = { path = "../freminal-common", features = ["schema"] }
 regex.workspace = true
+schemars.workspace = true
 semver.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# `preserve_order` keeps the declaration order of the configuration schema's
+# properties, which the website's reference lists in; the exported JSON itself is
+# written with sorted keys either way.
+serde_json = { workspace = true, features = ["preserve_order"] }
 sha2.workspace = true
 tar.workspace = true
 tempfile.workspace = true

@@ -89,7 +89,7 @@ pub struct Config {
     #[serde(default)]
     pub startup: StartupConfig,
 
-    /// First-run onboarding state.
+    /// **Deprecated.** Ignored; kept so older configuration files still load.
     #[serde(default)]
     pub onboarding: OnboardingConfig,
 }
@@ -279,11 +279,9 @@ pub struct ThemeConfig {
     /// Supported for backward compatibility: a config file that only sets `name`
     /// will continue to work, with `name` used as the dark theme name.
     ///
-    /// With the current deserialization model, explicit field presence is not
-    /// tracked separately from default values. As a result, `name` is only
-    /// ignored when `dark_name` differs from its default value
-    /// (`"catppuccin-mocha"`). If `dark_name` is omitted or explicitly set to
-    /// that default value, `name` will still take effect.
+    /// `name` is ignored once `dark_name` is set to anything other than its
+    /// default (`"catppuccin-mocha"`); while `dark_name` is unset or set to that
+    /// default, `name` still takes effect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
@@ -342,14 +340,13 @@ impl ThemeConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShellConfig {
-    /// Default shell path. When `None`, the system default shell is used.
+    /// Default shell path. When unset, the system default shell is used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 
-    /// The `TERM` value advertised to programs run in a pane. When `None`, the platform default
-    /// applies (`xterm-freminal`; `xterm-256color` on Windows). A value that fails
-    /// [`validate_term_name`] is discarded at load time with a warning. Use
-    /// [`ShellConfig::effective_term`] to read the resolved value.
+    /// The `TERM` value advertised to programs run in a pane. When unset, the platform default
+    /// applies (`xterm-freminal`; `xterm-256color` on Windows). A value that is not a valid
+    /// terminal name is ignored, with a warning in the log, and the default applies.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub term: Option<String>,
 }
@@ -390,8 +387,8 @@ impl ShellConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LoggingConfig {
-    /// **Deprecated.** File logging is now always on. This field is retained for
-    /// backwards-compatible deserialisation but is ignored at runtime.
+    /// **Deprecated.** File logging is now always on. The key is still accepted,
+    /// so older configuration files load, but it has no effect.
     #[serde(default)]
     pub write_to_file: bool,
 
@@ -460,7 +457,7 @@ pub struct UiConfig {
     /// remain fully opaque.
     pub background_opacity: f32,
     /// Path to a background image displayed behind the terminal grid.
-    /// Supports PNG, JPEG, and WebP. `None` disables the background image.
+    /// Supports PNG, JPEG, and WebP. Leave it unset for no background image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_image: Option<PathBuf>,
     /// How to fit the background image within the terminal viewport.
@@ -510,7 +507,7 @@ pub struct ShaderConfig {
     /// - `uniform vec2 u_resolution` — viewport size in pixels
     /// - `uniform float u_time` — elapsed time in seconds
     ///
-    /// `None` disables the post-processing pass (default — no FBO overhead).
+    /// Leave it unset for no post-processing (the default), which costs nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
 
@@ -662,7 +659,7 @@ pub struct BellConfig {
     /// Bell mode: `"visual"` (default) or `"none"`.
     pub mode: BellMode,
 
-    /// When `true`, ring the bell (using the configured [`Self::mode`]) on an
+    /// When `true`, ring the bell (using the configured `mode`) on an
     /// OSC 133 `D` (command finished) event.  Lets long-running commands beep
     /// even when no `\x07` was emitted by the program.
     ///
@@ -1293,34 +1290,33 @@ pub struct NotificationsConfig {
     pub command_finished_threshold_secs: f32,
 
     /// Routing for error-category notifications.  Default:
-    /// [`NotificationRouting::Both`].
+    /// `"both"`.
     pub routing_error: NotificationRouting,
 
     /// Routing for OSC 9 (iTerm2/WezTerm) and OSC 777 (`notify;TITLE;BODY`,
-    /// urxvt) text notifications.  Default: [`NotificationRouting::Toast`].
+    /// urxvt) text notifications.  Default: `"toast"`.
     ///
     /// Accepts the deprecated key name `routing_info` as an alias for
     /// backwards compatibility (it has since been renamed); a config still using
-    /// `routing_info` loads correctly and triggers a one-time deprecation
-    /// warning at load time (see `load_partial`).
+    /// `routing_info` loads correctly and logs a one-time deprecation warning.
     #[serde(alias = "routing_info")]
     pub routing_osc_text: NotificationRouting,
 
     /// Routing for OSC 99 (kitty stateful) notifications.  Default:
-    /// [`NotificationRouting::Both`].
+    /// `"both"`.
     pub routing_osc99: NotificationRouting,
 
     /// Routing for command-finished notifications.  Default:
-    /// [`NotificationRouting::SystemWhenUnfocused`].
+    /// `"system_when_unfocused"`.
     pub routing_command_finished: NotificationRouting,
 
     /// Routing for the 'copied to clipboard' toast (local Ctrl+C / menu
-    /// Copy). Default: [`FreminalToastRouting::Toast`].
+    /// Copy). Default: `"toast"`.
     pub routing_clipboard_copy: FreminalToastRouting,
 
     /// Routing for the OSC 52 remote-clipboard toast (an application wrote
     /// to, or was blocked from reading, the clipboard). Default:
-    /// [`FreminalToastRouting::Toast`].
+    /// `"toast"`.
     pub routing_clipboard_remote: FreminalToastRouting,
 
     /// When `true`, a transient overlay showing the terminal's new size
@@ -1330,19 +1326,19 @@ pub struct NotificationsConfig {
     pub show_resize_overlay: bool,
 
     /// Routing for the layout saved/loaded toast. Default:
-    /// [`FreminalToastRouting::Toast`].
+    /// `"toast"`.
     pub routing_layout: FreminalToastRouting,
 
     /// Routing for the recording started/stopped toast. Default:
-    /// [`FreminalToastRouting::Toast`].
+    /// `"toast"`.
     pub routing_recording: FreminalToastRouting,
 
     /// Routing for the 'paste blocked' toast (smart-paste guard). Default:
-    /// [`FreminalToastRouting::Toast`].
+    /// `"toast"`.
     pub routing_paste_blocked: FreminalToastRouting,
 
     /// Routing for the 'config reloaded' toast. Default:
-    /// [`FreminalToastRouting::Toast`].
+    /// `"toast"`.
     pub routing_config_reload: FreminalToastRouting,
 
     /// Template for the body of command-finished notifications.
@@ -1444,8 +1440,7 @@ impl NotificationsConfig {
 pub struct ChromeConfig {
     /// The chrome style profile: Modern (rounded/soft) or Retro (sharp/dense).
     ///
-    /// Defaults to [`StyleProfile::Modern`](crate::gui_theme::StyleProfile),
-    /// which is the `Default` for `StyleProfile`.
+    /// Default: `"modern"`.
     pub profile: crate::gui_theme::StyleProfile,
 }
 
@@ -1555,10 +1550,9 @@ const fn default_restore_last_session() -> bool {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OnboardingConfig {
-    /// **Deprecated** — see struct docs.  `true` once the user has seen
-    /// and dismissed the first-run welcome overlay.  Defaults to `false`.
-    /// New code reads/writes `AppState::first_run_complete` instead;
-    /// this field is migrated forward on first launch.
+    /// **Deprecated.** Ignored: whether the welcome overlay was dismissed is
+    /// now kept in freminal's state file, not in `config.toml`. A `true` value
+    /// here is moved to the state file on first launch.
     pub first_run_complete: bool,
 }
 

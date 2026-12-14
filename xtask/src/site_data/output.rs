@@ -60,11 +60,13 @@ pub struct ConfigSection {
 pub struct ConfigOption {
     /// The key name, shown as the option's name.
     pub key: String,
-    /// The value type, shown beside the name (for example `float` or `enum`).
+    /// The value type, shown beside the name: `boolean`, `integer`, `number`,
+    /// `string`, `array of <type>` or `table of <type>`.
     #[serde(rename = "type")]
     pub kind: String,
-    /// The default as a TOML literal, shown verbatim.
-    pub default: String,
+    /// The default as a TOML literal, shown verbatim, or `null` for an option
+    /// that is unset unless the user sets it.
+    pub default: Option<String>,
     /// Prose describing the option.
     pub description: String,
     /// The accepted values of an enumerated option; empty for any other type.

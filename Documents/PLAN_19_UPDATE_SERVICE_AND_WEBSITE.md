@@ -284,6 +284,9 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   description links to the keybindings page, with no options.
 - **Tests:** every leaf field appears once; `font.size` has default `12.0`; an enum option
   lists all its values; the output contains no option without a description.
+- **Done:** 24 sections, 81 options; `version` and `managed_by` excluded by a named list;
+  rustdoc links flattened; xtask's `serde_json` gets `preserve_order` for field order;
+  developer-only wording in a dozen config doc comments rewritten for users.
 
 ### 19.5 — Command line and changelog
 

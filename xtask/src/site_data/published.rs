@@ -110,7 +110,7 @@ mod tests {
                 options: vec![output::ConfigOption {
                     key: "size".to_owned(),
                     kind: "float".to_owned(),
-                    default: "12.0".to_owned(),
+                    default: Some("12.0".to_owned()),
                     description: description.to_owned(),
                     values: vec![output::ConfigValue {
                         value: "big".to_owned(),
