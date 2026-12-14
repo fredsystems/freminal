@@ -1,0 +1,37 @@
+family = "dcs"
+mnemonic = "XTGETTCAP"
+name = "Request Termcap/Terminfo String"
+syntax = "DCS + q Pt ST"
+status = "done"
+summary = "Answers termcap/terminfo capability queries by hex-encoded name."
+description = """
+Each `;`-separated name is hex-decoded and looked up; a known capability answers
+`DCS 1 + r name = value ST`, an unknown one `DCS 0 + r name ST`. A name that is not well-formed
+hex gets a bare `DCS 0 + r ST` with no echo, so a malformed request cannot inject bytes into its
+own reply. At most 64 names are answered per request, and a name over 128 hex characters is
+answered `DCS 0 + r ST` without being echoed.
+
+`TN` answers the pane's actual `TERM`; `u` answers the kitty keyboard protocol's current flags;
+`query-os-name` (and `query-os_name`) answers the host's `uname -s` equivalent, but kitty's own
+`kitty-query-os_name` is deliberately not answered.
+"""
+internal_notes = """
+COVERAGE: "Responds to common capability queries; unknown → error response. Answers `indn` / `SF`
+and `rin` / `SR` (`CSI %p1%d S` / `CSI %p1%d T`) and `query-os-name` (also spelled
+`query-os_name`: the host's `uname -s`; `kitty-query-os_name` is not answered), `Se` is
+`CSI 0 SP q`, and `TN` is the pane's actual `TERM` (Task 151); a test keeps every answer identical
+to the `res/freminal.ti` entry. A name that is not well-formed hex gets a bare `DCS 0 + r ST` with
+no echo, so a request cannot inject control bytes into the reply (Task 130.C5). At most 64 names
+are answered per request, and a name longer than 128 hex characters is answered `0+r` without
+being echoed (a freminal limit; xterm answers every name) (Task 148.11)."
+
+Note: the COVERAGE table cell carried an HTML comment (`<!-- codespell:ignore rin -->`) right
+after `rin`; it is excluded from every published field in this entry, per the no-stray-HTML rule.
+
+See freminal-terminal-emulator/src/terminal_handler/dcs.rs (`handle_xtgettcap`,
+`lookup_termcap`, `MAX_XTGETTCAP_NAMES` = 64, `MAX_XTGETTCAP_NAME_HEX_LEN` = 128).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Device-Control-functions:DCS-plus-q-Pt-ST.F95"

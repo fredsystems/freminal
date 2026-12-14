@@ -1,0 +1,25 @@
+family = "dcs"
+name = "General DCS Handling"
+syntax = "DCS … ST"
+status = "done"
+summary = "Dispatches a DCS string to its matching sub-command handler within a size cap."
+description = """
+A DCS whose body is not one of the known sub-commands (`$q`, `+q`, a Sixel payload, `tmux;` or
+`@kitty-`) gets no reply and is logged. A sequence whose stored body exceeds 64 MiB is dropped
+before dispatch: it is consumed through its terminator, produces no output, and is logged once
+with its introducer, cap and length only, never its payload.
+"""
+internal_notes = """
+COVERAGE: "Sub-command dispatch via handle_device_control_string() Parser cap 64 MiB per
+sequence; an over-cap sequence is consumed through its terminator, produces no output, and is
+warn-logged with its introducer, cap and length only (Task 129.9). Warn logs never contain
+payload bytes (129.14)."
+
+See freminal-terminal-emulator/src/ansi_components/dcs.rs (MAX_DCS_BYTES, DcsParser) and
+freminal-terminal-emulator/src/terminal_handler/dcs.rs (handle_device_control_string: the final
+`else` arm warn-logs an unrecognized sub-command with no reply and no payload bytes).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h3-Device-Control-functions"

@@ -1,0 +1,28 @@
+family = "apc"
+name = "Other APC Sub-command"
+syntax = "APC Pt ST"
+status = "stub"
+summary = "Logs and ignores any APC command other than kitty graphics."
+description = """
+A non-kitty-graphics APC is consumed through its terminator and produces no output. A sequence
+whose stored body exceeds 1 MiB is dropped before dispatch, with one bounded log line carrying
+the length only, never the payload.
+"""
+internal_notes = """
+COVERAGE: "Non-Kitty APCs logged and ignored APC cap 1 MiB; an over-cap sequence is consumed and
+dropped (Task 129.9). The warn log carries no payload (129.14)."
+SUPPORTED_CONTROL_CODES: "Logged and ignored."
+
+See freminal-terminal-emulator/src/ansi_components/apc.rs (`MAX_APC_BYTES` = 1 MiB,
+`ApcParser::overflow_if_over_cap`, `report_dropped`) and
+freminal-terminal-emulator/src/terminal_handler/osc.rs (`handle_application_program_command`: the
+`Err(KittyParseError::NotKittyGraphics)` arm warn-logs "APC received (not Kitty graphics,
+ignored)" with the byte length only).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h3-Application-Program-Command-functions"
+
+[gap]
+importance = "low"

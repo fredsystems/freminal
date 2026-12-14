@@ -1,0 +1,42 @@
+# Text and width
+
+Ordinary printable text — as opposed to controls and escape sequences — is
+split into cells using the cell-splitting algorithm from kitty's [text
+sizing protocol](https://sw.kovidgoyal.net/kitty/text-sizing-protocol/),
+specifically its section "The algorithm for splitting text into cells".
+Freminal follows that algorithm for all text it prints, not only for text
+sent through OSC 66 itself. The full write-up, including freminal's
+deliberate differences from kitty's reference behavior, is in [freminal's
+kitty protocol
+reference](https://github.com/fredsystems/freminal/blob/main/Documents/KITTY_PROTOCOL_REFERENCE.md),
+under "Splitting text into cells".
+
+## Decoding
+
+Invalid UTF-8 is replaced one U+FFFD per maximal ill-formed subpart, with the
+valid text on either side kept rather than the whole read being discarded. A
+multi-byte sequence cut off at the end of a read is held back until the rest
+arrives. NUL, every other control character (including the UTF-8 encodings
+of `U+0080`–`U+009F`) and the Unicode noncharacters never become cells.
+
+## Width
+
+Each code point is checked against the previous cell — the one to its left
+on the same row, or the last cell of the row above when it continues a soft
+wrap — so a combining mark, a variation selector, a zero-width joiner or a
+width-changing spacing mark continues the same cluster across separate
+reads and across an SGR change in between. A cell is at most two columns
+wide. Width comes from tables generated from Unicode 17.0.0, with three
+exceptions applied afterward: the variation selector `U+FE0F` widens a
+one-column cell to two, `U+FE0E` narrows a two-column cell to one, and the
+spacing marks `U+0E33` and `U+0EB3` widen a one-column cell to two. A cell
+holds at most 256 bytes of text; a code point that would grow it past that
+is dropped.
+
+## Explicit width
+
+The kitty text-sizing protocol lets a client tell the terminal exactly how
+many cells a run of text should occupy, overriding the width rules above,
+using the `w=` key on an OSC 66 sequence. Freminal's cell storage already
+tracks whether a cell's width is natural or explicit, but nothing currently
+sets an explicit width: freminal does not yet implement OSC 66 itself.

@@ -1,0 +1,32 @@
+family = "dcs"
+mnemonic = "DECRQSS"
+name = "Request Selection or Setting"
+syntax = "DCS $ q Pt ST"
+status = "done"
+summary = "Reports the terminal's current SGR attributes, scroll margins, cursor style or conformance level for a setting the host names."
+description = """
+Supports `m` (SGR), `r` (DECSTBM), `SP q` (DECSCUSR) and `" p` (DECSCL); an unrecognized setting
+gets `DCS 0 $ r ST`. The SGR reply reports an indexed colour as `38;5;n` / `48;5;n` / `58;5;n`
+rather than converting it to RGB.
+"""
+internal_notes = """
+COVERAGE: "Supports `m` (SGR), `r` (DECSTBM), `SP q` (DECSCUSR); unknown → error response. The
+`m` reply reports palette-index colours as `38;5;n` / `48;5;n` / `58;5;n` rather than as their
+RGB value (Task 132)."
+
+Finding (183.6g): COVERAGE's row does not mention `" p` (DECSCL); the code
+(freminal-terminal-emulator/src/terminal_handler/dcs.rs:178-184, `handle_decrqss`) also answers
+it with `DCS 1 $ r 65 ; <c1_mode> " p ST` (VT525 conformance level; `c1_mode` from
+`s8c1t_mode`). Added to this entry's description since it is real, working behaviour.
+
+See freminal-terminal-emulator/src/terminal_handler/dcs.rs (`handle_decrqss`,
+`build_sgr_response`).
+"""
+
+[[reference]]
+source = "vt510"
+anchor = "DECRQSS.html"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Device-Control-functions:DCS-$-q-Pt-ST.DF5"

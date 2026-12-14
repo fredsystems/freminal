@@ -1,0 +1,35 @@
+family = "dcs"
+name = "tmux Passthrough"
+syntax = "DCS tmux ; … ST"
+status = "done"
+summary = "Runs the inner escape sequence of a tmux passthrough wrapper through a fresh parser, in stream order."
+description = """
+Un-doubles the escaped `ESC` bytes in the wrapped payload and queues the whole inner sequence —
+CSI, OSC, APC or another DCS — to be parsed and processed immediately after the wrapper's own
+position in the stream, nested up to 4 levels deep (a deeper payload is dropped). Replies to a
+wrapped query are sent directly, not wrapped back in `DCS tmux ; … ST`, since tmux does not
+unwrap terminal replies either.
+"""
+internal_notes = """
+COVERAGE: "Un-doubles ESC and runs every inner sequence (CSI, OSC, APC, DCS) through a fresh real
+parser, in stream order, immediately after the wrapper's position on the wire; nesting is
+processed up to 4 levels and deeper payloads are dropped. Replies are never tmux-wrapped, because
+tmux does not unwrap terminal replies (Task 130.2; before it, only plain CSI was direct-dispatched
+and kitty graphics replies were wrapped)."
+
+Unsourced (183.6g): no source in docs/vt/sources.toml documents the `DCS tmux ; … ST` wrapper
+convention itself. It is tmux's own informal escaping convention, not published by tmux as a
+spec; neither xterm-ctlseqs nor the mintty CtrlSeqs wiki page (both checked, no "tmux" hits for
+this convention) mention it. The reference below (freminal-kitty-reference) only confirms that a
+kitty graphics reply is never tmux-wrapped, even when the command arrived inside `DCS tmux;` — it
+does not source the general un-doubling/replay mechanism. Reported to the orchestrator as a gap
+in the source registry rather than invented.
+
+See freminal-terminal-emulator/src/ansi_components/dcs.rs (`undouble_esc`, `DcsKind`,
+`passthrough_payload_is_kitty_graphics`) and
+freminal-terminal-emulator/src/terminal_handler/dcs.rs (`handle_tmux_passthrough`).
+"""
+
+[[reference]]
+source = "freminal-kitty-reference"
+anchor = "Responses and error codes"
