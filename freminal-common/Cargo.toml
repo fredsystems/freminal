@@ -19,6 +19,7 @@ clap.workspace = true
 conv2.workspace = true
 directories.workspace = true
 regex.workspace = true
+schemars = { workspace = true, optional = true }
 serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true
@@ -41,6 +42,11 @@ default = []
 # constructors that segment by pure UAX #29 (`from_vec`, `from_str_lossy`,
 # `new_from_many_chars`); production builds never enable it.
 test-utils = []
+# `schema` derives `schemars::JsonSchema` for the configuration types
+# (`Config` and everything it contains) and for `KeyAction`, so the website's
+# configuration reference can be generated from the types themselves. Only
+# `xtask` enables it (to publish that reference); no application build does.
+schema = ["dep:schemars"]
 
 [lints]
 workspace = true

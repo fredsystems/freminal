@@ -638,7 +638,7 @@ mod tests {
         // Just "P" + ESC '\' — inner content is empty
         let dcs = b"P\x1b\\";
         let inner = TerminalHandler::strip_dcs_envelope(dcs);
-        assert_eq!(inner, []);
+        assert_eq!(inner.len(), 0);
     }
 
     #[test]

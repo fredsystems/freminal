@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 /// Each variant provides a [`defaults`](StyleProfile::defaults) method that
 /// returns a [`GuiTheme`] populated with sensible baseline values for that
 /// visual style.  These are the tuned baselines.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StyleProfile {

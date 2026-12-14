@@ -655,6 +655,7 @@ impl FromStr for KeyCombo {
 ///
 /// Variants are grouped by feature area. Future features add new variants
 /// here and register default bindings in [`BindingMap::default()`].
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyAction {
@@ -2613,5 +2614,50 @@ mod tests {
         // CloseTab has no default binding.
         let combo = map.combo_for(KeyAction::CloseTab);
         assert!(combo.is_none(), "CloseTab should have no default binding");
+    }
+}
+
+/// Tests of the generated JSON Schema of [`KeyAction`], which the website's
+/// keybindings reference is built from. They run only with the `schema`
+/// feature: `cargo test -p freminal-common --features schema`.
+#[cfg(all(test, feature = "schema"))]
+mod schema_tests {
+    use schemars::Schema;
+
+    use super::KeyAction;
+
+    #[test]
+    fn every_key_action_has_a_description_in_the_schema() {
+        let root = schemars::schema_for!(KeyAction);
+        let alternatives = root
+            .get("oneOf")
+            .and_then(|alts| alts.as_array())
+            .expect("every variant is documented, so the schema lists each one");
+
+        // The schema names a variant as serde writes it, which is not always
+        // `name()`: serde spells `SwitchToTab1` `switch_to_tab1`.
+        let mut described: Vec<&str> = Vec::new();
+        for alternative in alternatives {
+            let alternative = <&Schema>::try_from(alternative).unwrap();
+            let name = alternative.get("const").and_then(|c| c.as_str()).unwrap();
+            let text = alternative.get("description").and_then(|d| d.as_str());
+            assert!(
+                text.is_some_and(|text| !text.trim().is_empty()),
+                "{name} has no description"
+            );
+            described.push(name);
+        }
+
+        let serialised: Vec<String> = KeyAction::ALL
+            .iter()
+            .map(|action| match toml::Value::try_from(action).unwrap() {
+                toml::Value::String(name) => name,
+                other => panic!("{action:?} serialises as {other}, not a string"),
+            })
+            .collect();
+        let mut declared: Vec<&str> = serialised.iter().map(String::as_str).collect();
+        described.sort_unstable();
+        declared.sort_unstable();
+        assert_eq!(described, declared);
     }
 }

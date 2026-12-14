@@ -265,6 +265,13 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   `every_config_enum_value_has_a_description` (with the feature on), walking the generated
   schema. `cargo xtask check-windows` and `cargo machete` stay green (the feature is off in
   every non-xtask build).
+- **Note:** `--all-features` (used by `cargo xtask test`, clippy and `check-windows`) turns
+  `schema` on in every workspace build, and `schemars` brings `serde_json`'s
+  `PartialEq<Value>` impls with it. That made twelve `assert_eq!(x, [])` test asserts in nine
+  files ambiguous; they now compare `x.len()` with 0 (`assert!(x.is_empty())` trips
+  `clippy::assert_is_empty`, which suggests the ambiguous form). The scope was widened to
+  those test files, `gui_theme.rs` (`StyleProfile`) and a doc comment on every `Config` field.
+- **Done:** schema derives, banners made plain comments, docs added, three schema tests.
 
 ### 19.4 — Configuration export
 

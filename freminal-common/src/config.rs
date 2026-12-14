@@ -18,34 +18,58 @@ use crate::term_name::{TermPlatform, validate_term_name};
 use crate::themes;
 use directories::BaseDirs;
 
-/// ---------------------------------------------------------------------------------------------
-///  Top-level Config Structure
-/// ---------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------
+//  Top-level Config Structure
+// ---------------------------------------------------------------------------------------------
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Version of the configuration file format. It is raised only when a breaking change is made to the format; leave it at its default.
     pub version: u32,
+    /// The terminal font: family, size, ligatures and line spacing.
     pub font: FontConfig,
+    /// The cursor: its shape, blinking, trail animation and how it looks when a pane or window is not focused.
     pub cursor: CursorConfig,
+    /// The colour theme: which built-in palette to use, separately for dark and light, and whether to follow the operating system's light or dark preference.
     pub theme: ThemeConfig,
+    /// The program started in each new pane and the `TERM` value programs are told about.
     pub shell: ShellConfig,
+    /// The log file written by freminal: how much detail it records.
     pub logging: LoggingConfig,
+    /// How much scrollback history each pane keeps.
     pub scrollback: ScrollbackConfig,
+    /// The window: menu bar visibility, background opacity, background image and link detection.
     pub ui: UiConfig,
+    /// An optional custom GLSL post-processing shader applied to the whole terminal.
     pub shader: ShaderConfig,
+    /// The tab bar and how tabs and split panes behave.
     pub tabs: TabsConfig,
+    /// How tab titles are chosen when a program sets a title and the tab also has a name you gave it.
     pub tab_title: TabTitleConfig,
+    /// What happens when a program rings the terminal bell.
     pub bell: BellConfig,
+    /// What programs running in the terminal are allowed to ask freminal to do, such as reading the clipboard or resizing the window.
     pub security: SecurityConfig,
+    /// The confirmation shown before pasting text that could be dangerous, such as several lines or control characters.
     pub paste_guard: PasteGuardConfig,
+    /// The confirmation shown before closing a pane, tab or window that is still running a command.
     pub close_guard: CloseGuardConfig,
+    /// The bundled shell scripts that let freminal see where each command starts and ends.
     pub shell_integration: ShellIntegrationConfig,
+    /// Command blocks: grouping each command with its output, the gutter beside them, and the duration shown for slow commands.
     pub command_blocks: CommandBlocksConfig,
+    /// Notifications: which programs and events may notify you, and whether each one appears as an in-app toast, a desktop notification or both.
     pub notifications: NotificationsConfig,
+    /// The look of the interface around the terminal: menus, tabs, dialogs and toasts.
     pub chrome: ChromeConfig,
+    /// The progress indicator that programs can show for a pane.
     pub progress: ProgressConfig,
+    /// How keyboard input is handled.
     pub keyboard: KeyboardConfig,
+    /// Text selection and the middle-click paste of the PRIMARY selection (Linux and BSD).
     pub selection: SelectionConfig,
+    /// Keyboard shortcut overrides. Each key is an action name and each value is a key combination; only the shortcuts you list change.
     #[serde(default, skip_serializing_if = "KeybindingsConfig::is_empty")]
     pub keybindings: KeybindingsConfig,
 
@@ -103,14 +127,18 @@ impl Default for Config {
     }
 }
 
-/// ---------------------------------------------------------------------------------------------
-///  Font
-/// ---------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------
+//  Font
+// ---------------------------------------------------------------------------------------------
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FontConfig {
+    /// The primary font family, for example `"CaskaydiaCove Nerd Font"`. Leave
+    /// it unset to use the font bundled with freminal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub family: Option<String>,
+    /// The font size in points. Default: `12.0`.
     pub size: f32,
     /// Enable OpenType ligatures (`liga`, `clig`).  Default: `true`.
     pub ligatures: bool,
@@ -133,13 +161,17 @@ impl Default for FontConfig {
     }
 }
 
-/// ---------------------------------------------------------------------------------------------
-///  Cursor
-/// ---------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------
+//  Cursor
+// ---------------------------------------------------------------------------------------------
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CursorConfig {
+    /// The cursor shape used until a program asks for another one: `"block"`,
+    /// `"underline"` or `"bar"`. Default: `"block"`.
     pub shape: CursorShapeConfig,
+    /// Whether the cursor blinks. Default: `true`.
     pub blink: bool,
     /// Enable smooth cursor trail animation (cursor glides to new position).
     pub trail: bool,
@@ -165,6 +197,7 @@ impl Default for CursorConfig {
 ///
 /// Serialized as a `snake_case` string in TOML: `"hollow"`, `"unchanged"`,
 /// `"hidden"`.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum UnfocusedCursorStyle {
@@ -178,21 +211,29 @@ pub enum UnfocusedCursorStyle {
     Hidden,
 }
 
+/// The shape of the cursor.
+///
+/// Serialized as a kebab-case string in TOML: `"block"`, `"underline"`, `"bar"`.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum CursorShapeConfig {
+    /// A filled block covering the whole cell. Default.
     #[default]
     Block,
+    /// A thin line along the bottom of the cell.
     Underline,
+    /// A thin vertical line at the left edge of the cell.
     Bar,
 }
 
-/// ---------------------------------------------------------------------------------------------
-///  Theme
-/// ---------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------
+//  Theme
+// ---------------------------------------------------------------------------------------------
 /// Controls how the terminal selects between a dark and light theme.
 ///
 /// Serialized as a kebab-case string in TOML: `"dark"`, `"light"`, `"auto"`.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum ThemeMode {
@@ -220,6 +261,7 @@ impl ThemeMode {
 }
 
 /// Theme configuration: which palette(s) to use and how to select between them.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeConfig {
@@ -293,9 +335,10 @@ impl ThemeConfig {
     }
 }
 
-/// ---------------------------------------------------------------------------------------------
-///  Shell
-/// ---------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------
+//  Shell
+// ---------------------------------------------------------------------------------------------
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShellConfig {
@@ -340,9 +383,10 @@ impl ShellConfig {
     }
 }
 
-/// ---------------------------------------------------------------------------------------------
-///  Logging
-/// ---------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------
+//  Logging
+// ---------------------------------------------------------------------------------------------
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LoggingConfig {
@@ -358,9 +402,10 @@ pub struct LoggingConfig {
     pub level: Option<String>,
 }
 
-/// ---------------------------------------------------------------------------------------------
-///  Scrollback
-/// ---------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------
+//  Scrollback
+// ---------------------------------------------------------------------------------------------
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScrollbackConfig {
@@ -387,6 +432,7 @@ impl Default for ScrollbackConfig {
 // ── UI ────────────────────────────────────────────────────────────────────────
 
 /// How to fit the background image within the terminal viewport.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum BackgroundImageMode {
@@ -403,6 +449,7 @@ pub enum BackgroundImageMode {
     Tile,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
@@ -452,6 +499,7 @@ impl Default for UiConfig {
 /// and the user's fragment shader is applied as a fullscreen post-processing
 /// pass.  When `path` is `None`, the terminal renders directly to the screen
 /// with no overhead.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShaderConfig {
@@ -485,6 +533,7 @@ impl Default for ShaderConfig {
 // ----------------------------------------------------------------------------------------------
 
 /// Position of the tab bar relative to the terminal area.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum TabBarPosition {
@@ -496,6 +545,7 @@ pub enum TabBarPosition {
 }
 
 /// Configuration for tab behaviour and appearance.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TabsConfig {
@@ -535,6 +585,7 @@ impl Default for TabsConfig {
 /// Precedence policy that decides what is shown in a tab label (and the
 /// window title) when a tab has both a user-assigned custom name and a
 /// shell-asserted OSC 0/2 title.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TabTitlePolicy {
@@ -556,6 +607,7 @@ pub enum TabTitlePolicy {
 /// policy = "prefix"
 /// separator = ": "
 /// ```
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TabTitleConfig {
@@ -585,6 +637,7 @@ impl Default for TabTitleConfig {
 // ------------------------------------------------------------------------------------------------
 
 /// How the terminal should respond to a bell character (`\x07`).
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum BellMode {
@@ -602,6 +655,7 @@ pub enum BellMode {
 }
 
 /// Configuration for the terminal bell.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BellConfig {
@@ -637,6 +691,7 @@ impl Default for BellConfig {
 /// writes to the pane the user is looking at.
 /// Independent of this policy, a write whose decoded payload exceeds 1 MiB is
 /// dropped by the emulator.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ClipboardWritePolicy {
@@ -651,6 +706,7 @@ pub enum ClipboardWritePolicy {
 }
 
 /// Security-related configuration.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 // Independent TOML toggles (clipboard read, kitty file transfer, window
@@ -750,6 +806,7 @@ fn default_paste_guard_patterns() -> Vec<String> {
 /// matches a dangerous pattern) the GUI shows a confirmation dialog before
 /// sending the payload to the PTY. Each trigger can be toggled independently;
 /// the master [`enabled`](Self::enabled) switch disables the guard entirely.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 // Four independent TOML config toggles (master switch + three per-trigger
@@ -839,6 +896,7 @@ impl PasteGuardConfig {
 /// close. A pane that has never received an OSC 133 prompt marker is treated
 /// as "unknown" and only blocks close when [`unknown_blocks`](Self::unknown_blocks)
 /// is `true`.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 // Three independent TOML toggles, each mapping directly to a documented
@@ -898,6 +956,7 @@ impl Default for CloseGuardConfig {
 /// sudo_preserve_terminfo = true
 /// reset_input_modes_on_command_end = true
 /// ```
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShellIntegrationConfig {
@@ -967,6 +1026,7 @@ pub const COMMAND_BLOCK_GUTTER_PADDING_PX: f32 = 4.0;
 
 /// Where the command-block status gutter is drawn relative to the terminal
 /// cell grid.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum GutterPosition {
@@ -1026,6 +1086,7 @@ impl GutterPosition {
 /// duration_threshold_secs = 2.0
 /// gutter = "left"
 /// ```
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CommandBlocksConfig {
@@ -1074,6 +1135,7 @@ impl Default for CommandBlocksConfig {
 /// the system notification daemon, both, neither (suppressed entirely), or —
 /// for the command-finished category — a desktop notification only when
 /// freminal is unfocused (falling back to a toast when focused).
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationRouting {
@@ -1126,6 +1188,7 @@ impl NotificationRouting {
 /// Routing for freminal's own toast-only notifications (e.g. "Copied to
 /// clipboard", "Layout saved"). These never have a desktop-notification leg,
 /// so the only choices are an in-app toast or nothing.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum FreminalToastRouting {
@@ -1194,6 +1257,7 @@ pub enum FreminalToastCategory {
 /// command_finished_template = "{command} finished in {duration} (exit {exit_code})"
 /// osc99_filters = ["app:^slack$", "type:^im\\.", "title:(?i)spam"]
 /// ```
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 // Four independent TOML config toggles (master switch + per-source enables).
@@ -1374,6 +1438,7 @@ impl NotificationsConfig {
 /// # "modern" (rounded, soft, roomy) or "retro" (square, crisp, dense).
 /// profile = "modern"
 /// ```
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChromeConfig {
@@ -1393,6 +1458,7 @@ pub struct ChromeConfig {
 /// This gates **display only**. Recognition and parsing of OSC 9;4 progress
 /// reports happen unconditionally regardless of this setting; disabling it
 /// only suppresses the rendered progress bar.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProgressConfig {
@@ -1425,6 +1491,7 @@ impl Default for ProgressConfig {
 /// # Defaults to true.
 /// restore_last_session = true
 /// ```
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StartupConfig {
@@ -1484,6 +1551,7 @@ const fn default_restore_last_session() -> bool {
 /// the new state file and then ignored.
 ///
 /// Users can re-open the overlay at any time via Help → Show Welcome.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OnboardingConfig {
@@ -1735,6 +1803,7 @@ pub fn shell_integration_dir() -> Option<ShellIntegrationDir> {
 /// through that key is unavailable.
 ///
 /// Only meaningful on macOS; every other platform ignores it.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MacosOptionAsAlt {
@@ -1757,6 +1826,7 @@ pub enum MacosOptionAsAlt {
 /// [keyboard]
 /// macos_option_as_alt = "none"
 /// ```
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KeyboardConfig {
@@ -1789,6 +1859,7 @@ impl Default for KeyboardConfig {
 /// primary_on_select = true
 /// middle_click_paste = true
 /// ```
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SelectionConfig {
@@ -1829,6 +1900,7 @@ impl Default for SelectionConfig {
 /// paste = "Ctrl+V"
 /// new_tab = "none"
 /// ```
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KeybindingsConfig {
@@ -1848,9 +1920,9 @@ impl KeybindingsConfig {
     }
 }
 
-/// ---------------------------------------------------------------------------------------------
-///  Partial config (for layered merging)
-/// ---------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------
+//  Partial config (for layered merging)
+// ---------------------------------------------------------------------------------------------
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ConfigPartial {
@@ -2130,9 +2202,9 @@ impl Config {
     }
 }
 
-/// ---------------------------------------------------------------------------------------------
-///  Errors
-/// ---------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------
+//  Errors
+// ---------------------------------------------------------------------------------------------
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("I/O error reading {path}: {source}")]
@@ -2169,9 +2241,9 @@ pub enum ConfigError {
     },
 }
 
-/// ---------------------------------------------------------------------------------------------
-///  Public loader
-/// ---------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------
+//  Public loader
+// ---------------------------------------------------------------------------------------------
 /// Loads the configuration by applying layers in the following order (later layers override
 /// earlier ones):
 ///
@@ -2348,9 +2420,9 @@ fn is_dir_writable(dir: &Path) -> bool {
     }
 }
 
-/// ---------------------------------------------------------------------------------------------
-///  Helpers
-/// ---------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------
+//  Helpers
+// ---------------------------------------------------------------------------------------------
 fn load_partial(path: &Path, warnings: &mut Vec<String>) -> Result<ConfigPartial, ConfigError> {
     let contents = fs::read_to_string(path).map_err(|source| ConfigError::Io {
         path: path.to_path_buf(),
@@ -2417,9 +2489,9 @@ fn config_uses_deprecated_routing_info(value: &toml::Value) -> bool {
         .is_some_and(|table| table.contains_key("routing_info"))
 }
 
-/// ---------------------------------------------------------------------------------------------
-///  Platform-specific config paths
-/// ---------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------
+//  Platform-specific config paths
+// ---------------------------------------------------------------------------------------------
 // `missing_const_for_fn`: `PathBuf::from()` is not `const`, so the Linux branch prevents
 // making this `const` even though the non-Linux branch would qualify.
 // `unnecessary_wraps`: the `Option` is necessary for the shared return type across cfg branches;
@@ -5830,5 +5902,126 @@ path = "/tmp/my.frag"
                 );
             }
         }
+    }
+}
+
+/// Tests of the generated JSON Schema, which the website's configuration
+/// reference is built from. They run only with the `schema` feature:
+/// `cargo test -p freminal-common --features schema`.
+///
+/// The schema is walked through `schemars::Schema` alone: depending on
+/// `serde_json` directly would make integer literals in unrelated tests
+/// ambiguous (`u8: PartialEq<serde_json::Value>`).
+#[cfg(all(test, feature = "schema"))]
+mod schema_tests {
+    use schemars::Schema;
+
+    use super::Config;
+
+    /// The non-empty `description` of a schema node, if it has one.
+    fn description(node: &Schema) -> Option<&str> {
+        node.get("description")?
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+    }
+
+    /// Every struct in the schema (the root and each definition) with its
+    /// name.
+    fn structs(root: &Schema) -> Vec<(String, &Schema)> {
+        let mut found = vec![("Config".to_owned(), root)];
+        if let Some(definitions) = root.get("$defs").and_then(|defs| defs.as_object()) {
+            for (name, node) in definitions {
+                if let Ok(node) = <&Schema>::try_from(node) {
+                    found.push((name.clone(), node));
+                }
+            }
+        }
+        found
+            .into_iter()
+            .filter(|(_, node)| node.get("properties").is_some())
+            .collect()
+    }
+
+    #[test]
+    fn every_config_option_has_a_description() {
+        let root = schemars::schema_for!(Config);
+        let mut missing = Vec::new();
+        let mut checked = 0_usize;
+
+        for (name, node) in structs(&root) {
+            let Some(properties) = node.get("properties").and_then(|p| p.as_object()) else {
+                continue;
+            };
+            for (property, property_node) in properties {
+                checked += 1;
+                let described = <&Schema>::try_from(property_node)
+                    .ok()
+                    .and_then(description)
+                    .is_some();
+                if !described {
+                    missing.push(format!("{name}.{property}"));
+                }
+            }
+        }
+
+        assert!(
+            missing.is_empty(),
+            "options with no doc comment (no description in the schema): {missing:#?}"
+        );
+        assert!(checked > 100, "the walk found only {checked} options");
+    }
+
+    #[test]
+    fn every_config_enum_value_has_a_description() {
+        let root = schemars::schema_for!(Config);
+        let mut problems = Vec::new();
+        let mut enums = 0_usize;
+        let mut values = 0_usize;
+
+        // Every node of the schema, with its path, visited depth first.
+        let mut pending = vec![(String::new(), &root)];
+        while let Some((path, node)) = pending.pop() {
+            if node.get("enum").is_some() {
+                problems.push(format!(
+                    "{path}: a bare `enum` list carries no per-value descriptions \
+                     (document every variant)"
+                ));
+            }
+            if let Some(alternatives) = node.get("oneOf").and_then(|alts| alts.as_array()) {
+                let alternatives: Vec<&Schema> = alternatives
+                    .iter()
+                    .filter_map(|alt| <&Schema>::try_from(alt).ok())
+                    .collect();
+                if alternatives.iter().all(|alt| alt.get("const").is_some()) {
+                    enums += 1;
+                    for alternative in alternatives {
+                        values += 1;
+                        if description(alternative).is_none() {
+                            problems.push(format!(
+                                "{path}: value {:?} has no description",
+                                alternative.get("const")
+                            ));
+                        }
+                    }
+                }
+            }
+            if let Some(map) = node.as_value().as_object() {
+                for (key, value) in map {
+                    if let Ok(next) = <&Schema>::try_from(value) {
+                        pending.push((format!("{path}/{key}"), next));
+                    }
+                }
+            } else if let Some(items) = node.as_value().as_array() {
+                for (index, value) in items.iter().enumerate() {
+                    if let Ok(next) = <&Schema>::try_from(value) {
+                        pending.push((format!("{path}/{index}"), next));
+                    }
+                }
+            }
+        }
+
+        assert!(problems.is_empty(), "{problems:#?}");
+        assert!(enums >= 13, "the walk found only {enums} enums");
+        assert!(values >= 40, "the walk found only {values} enum values");
     }
 }

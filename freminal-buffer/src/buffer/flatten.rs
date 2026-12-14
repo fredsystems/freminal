@@ -4036,7 +4036,7 @@ mod incremental_merge_tests {
         }
 
         let (_chars, tags, _row_offsets, url_indices) = &first;
-        assert_ne!(url_indices.as_slice(), []);
+        assert_ne!(url_indices.len(), 0);
         assert!(
             url_indices
                 .iter()

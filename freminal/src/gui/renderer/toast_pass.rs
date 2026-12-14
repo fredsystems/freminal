@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn empty_input_produces_empty_output() {
-        assert_eq!(build_toast_verts(&[]), []);
+        assert_eq!(build_toast_verts(&[]).len(), 0);
     }
 
     #[test]

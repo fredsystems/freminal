@@ -1166,7 +1166,7 @@ mod tests {
         assert_eq!(cmd.control.src_height, Some(100));
         assert_eq!(cmd.control.image_id, Some(42));
         // Payload is base64-decoded
-        assert_ne!(cmd.payload, []);
+        assert_ne!(cmd.payload.len(), 0);
     }
 
     #[test]
@@ -1188,7 +1188,7 @@ mod tests {
         assert_eq!(cmd.control.action, Some(KittyAction::Delete));
         assert_eq!(cmd.control.delete_target, Some(KittyDeleteTarget::All));
         assert!(!cmd.control.delete_free_data, "lowercase 'a' keeps data");
-        assert_eq!(cmd.payload, []);
+        assert_eq!(cmd.payload.len(), 0);
     }
 
     #[test]
@@ -1235,7 +1235,7 @@ mod tests {
         let apc = make_apc("a=d,d=i,i=5", "");
         let cmd = parse_kitty_graphics(&apc).unwrap();
 
-        assert_eq!(cmd.payload, []);
+        assert_eq!(cmd.payload.len(), 0);
     }
 
     #[test]
