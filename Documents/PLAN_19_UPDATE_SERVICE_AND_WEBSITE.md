@@ -382,6 +382,19 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   website's sync committed the new data; a failed dispatch is caught by the daily sync.
 - **Done:** `freminal-release` amended; `freminal-config-options` amended after 19.3 landed.
 
+### Cleanup
+
+- **19.C1 — The documented clippy command misses xtask.** Found during 19.2: `agents.md`'s
+  verification command `cargo clippy --all-targets --all-features -- -D warnings` lints only
+  the `default-members`, which leave out `xtask` (and `freminal-windowing`).
+  - **Impact:** an agent following `agents.md` could commit xtask code that fails clippy
+    locally unnoticed. CI is not affected: `cargo xtask check` (the `check` matrix) and
+    `cargo xtask lint` lint `--workspace --exclude portable-pty`, and the pre-commit
+    `cargo-clippy` hook runs `--workspace`.
+  - **Fix:** `agents.md` (the command table and the verification suite) now says
+    `cargo clippy --workspace --all-targets --all-features -- -D warnings`. No CI change.
+  - **Resolved** in the `docs: 19.C1` commit.
+
 ## Phase C — freminal: user docs
 
 Shared rules: one new file per subtask unless named; front matter per 19.7; no task numbers,

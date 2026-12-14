@@ -251,26 +251,26 @@ Hardcoded shortcuts outside `BindingMap` are forbidden.
 
 ### Build & test commands
 
-| Command                                                        | Purpose                                                                                |
-| -------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `cargo xtask ci`                                               | Full CI: lint + rustdoc (`check-docs`) + deny + machete + build + test + bench compile |
-| `cargo xtask test`                                             | Full test suite: nextest (lib/bin/integration) + doctests                              |
-| `cargo nextest run --all`                                      | Quick test run while iterating (does NOT run doctests)                                 |
-| `cargo clippy --all-targets --all-features -- -D warnings`     | Lint with strict warnings                                                              |
-| `cargo machete`                                                | Detect unused dependencies                                                             |
-| `cargo bench --all`                                            | Run all benchmarks (Criterion)                                                         |
-| `cargo bench --no-run --all`                                   | Compile benchmarks without running                                                     |
-| `cargo xtask coverage`                                         | Generate coverage report (lcov)                                                        |
-| `cargo fmt --all -- --check`                                   | Check formatting                                                                       |
-| `cargo xtask check-windows`                                    | Clippy for windows-gnu (Windows cross-check; `default` shell)                          |
-| `cargo xtask check-gl-pixel`                                   | Clippy on `freminal` with only the `gl-pixel` feature                                  |
-| `cargo xtask check-docs`                                       | Rustdoc for the workspace with `-D warnings`                                           |
-| `cargo xtask terminfo`                                         | Regenerate `res/terminfo/` + `.tar` from `res/freminal.ti`                             |
-| `cargo xtask changelog check`                                  | Validate `changelog/` + `changelog.d/`; fail if `CHANGELOG.md` is stale                |
-| `cargo deny check`                                             | Advisories, licences, bans, sources (also a required CI job)                           |
-| `nix develop .#fuzz --command cargo xtask fuzz-replay`         | Replay fuzz seeds + regressions (required CI gate)                                     |
-| `nix develop .#fuzz --command cargo xtask fuzz <t> --time 300` | Fuzz one target for 5 minutes (see `fuzz-list`)                                        |
-| `nix develop .#fuzz --command cargo xtask fuzz-corpus pull`    | Fetch the persistent fuzz corpus (`push` publishes it)                                 |
+| Command                                                                | Purpose                                                                                |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `cargo xtask ci`                                                       | Full CI: lint + rustdoc (`check-docs`) + deny + machete + build + test + bench compile |
+| `cargo xtask test`                                                     | Full test suite: nextest (lib/bin/integration) + doctests                              |
+| `cargo nextest run --all`                                              | Quick test run while iterating (does NOT run doctests)                                 |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | Lint with strict warnings                                                              |
+| `cargo machete`                                                        | Detect unused dependencies                                                             |
+| `cargo bench --all`                                                    | Run all benchmarks (Criterion)                                                         |
+| `cargo bench --no-run --all`                                           | Compile benchmarks without running                                                     |
+| `cargo xtask coverage`                                                 | Generate coverage report (lcov)                                                        |
+| `cargo fmt --all -- --check`                                           | Check formatting                                                                       |
+| `cargo xtask check-windows`                                            | Clippy for windows-gnu (Windows cross-check; `default` shell)                          |
+| `cargo xtask check-gl-pixel`                                           | Clippy on `freminal` with only the `gl-pixel` feature                                  |
+| `cargo xtask check-docs`                                               | Rustdoc for the workspace with `-D warnings`                                           |
+| `cargo xtask terminfo`                                                 | Regenerate `res/terminfo/` + `.tar` from `res/freminal.ti`                             |
+| `cargo xtask changelog check`                                          | Validate `changelog/` + `changelog.d/`; fail if `CHANGELOG.md` is stale                |
+| `cargo deny check`                                                     | Advisories, licences, bans, sources (also a required CI job)                           |
+| `nix develop .#fuzz --command cargo xtask fuzz-replay`                 | Replay fuzz seeds + regressions (required CI gate)                                     |
+| `nix develop .#fuzz --command cargo xtask fuzz <t> --time 300`         | Fuzz one target for 5 minutes (see `fuzz-list`)                                        |
+| `nix develop .#fuzz --command cargo xtask fuzz-corpus pull`            | Fetch the persistent fuzz corpus (`push` publishes it)                                 |
 
 Fuzzing procedures (targets, corpus policy, sandbox, triage) are in
 `fuzz/README.md`.
@@ -283,7 +283,7 @@ pass both.
 ### Verification suite (mandatory before "done")
 
 1. `cargo xtask test`
-2. `cargo clippy --all-targets --all-features -- -D warnings`
+2. `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 3. `cargo machete`
 
 Additionally, **before opening a PR** — especially for changes touching
