@@ -36,8 +36,8 @@
 //! - an open APC, DCS or CSI keeps at most its cap (plus one pending ESC) in
 //!   the parser's accumulated sequence;
 //! - a title reaches the window commands truncated to `MAX_TITLE_BYTES`;
-//! - a clipboard write reaches them no larger than `MAX_OSC52_WRITE_BYTES`
-//!   decoded;
+//! - a clipboard write reaches them no larger than `MAX_OSC52_WRITE_BYTES`,
+//!   as decoded bytes and as text after UTF-8 conversion;
 //! - after an ST or BEL terminator the parser is back in the ground state,
 //!   provided the block holds no ESC, CAN, SUB or C1 byte (`0x80..=0x9F`).
 //!   Such a block can end the opened string early and leave another sequence
