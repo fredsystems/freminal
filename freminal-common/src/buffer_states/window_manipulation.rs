@@ -3,6 +3,8 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+use std::num::NonZeroUsize;
+
 use thiserror::Error;
 
 use super::osc99_notification::{Notification99Data, Osc99ControlKind};
@@ -47,6 +49,39 @@ impl TitleStackTarget {
     #[must_use]
     pub const fn includes_window_title(self) -> bool {
         matches!(self, Self::Both | Self::WindowTitle)
+    }
+}
+
+/// One dimension of an XTWINOPS resize request: the height or width of
+/// `CSI 4 ; height ; width t` (pixels), or the rows or columns of
+/// `CSI 8 ; rows ; columns t` and DECSLPP `CSI Ps t` (character cells).
+///
+/// xterm (charproc.c `window_ops` and `RequestResize`) reads an omitted size
+/// with `optional_param`, which keeps the current size on that axis, and an
+/// explicit 0 as the display's size on that axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeExtent {
+    /// The parameter was omitted or empty: keep the window's current size on
+    /// this axis.
+    KeepCurrent,
+    /// The parameter was 0: use the display's size on this axis.
+    Display,
+    /// An explicit size, in pixels for `CSI 4` and in cells otherwise.
+    Exact(NonZeroUsize),
+}
+
+impl ResizeExtent {
+    /// The extent an XTWINOPS size parameter names: `None` (omitted or empty)
+    /// keeps the current size, 0 is the display's size, anything else exact.
+    #[must_use]
+    pub const fn from_param(param: Option<usize>) -> Self {
+        match param {
+            None => Self::KeepCurrent,
+            Some(value) => match NonZeroUsize::new(value) {
+                None => Self::Display,
+                Some(exact) => Self::Exact(exact),
+            },
+        }
     }
 }
 
@@ -115,17 +150,26 @@ pub enum WindowManipulation {
     DeIconifyWindow,
     MinimizeWindow,
     MoveWindow(usize, usize),
-    ResizeWindow(usize, usize),
+    /// `CSI 4 ; height ; width t`: resize the window, in pixels.
+    ResizeWindow {
+        /// The requested height.
+        height: ResizeExtent,
+        /// The requested width.
+        width: ResizeExtent,
+    },
     RaiseWindowToTopOfStackingOrder,
     LowerWindowToBottomOfStackingOrder,
     RefreshWindow,
-    ResizeWindowToLinesAndColumns(usize, usize),
-    /// `CSI Ps t` with Ps >= 24 (DECSLPP): resize to Ps lines, keeping the
-    /// current number of columns (xterm `window_ops`: `RequestResize(xw, code,
-    /// -1, True)`). The PTY thread, which knows the column count, turns it
-    /// into [`Self::ResizeWindowToLinesAndColumns`], so the GUI applies it
-    /// through the same path and the same window-ops policy as `CSI 8 t`.
-    ResizeWindowToLines(usize),
+    /// `CSI 8 ; rows ; columns t`, and DECSLPP `CSI Ps t` with Ps >= 24
+    /// (Ps rows, current columns: xterm `window_ops` calls
+    /// `RequestResize(xw, code, -1, True)`): resize the window to a number of
+    /// character cells.
+    ResizeWindowToLinesAndColumns {
+        /// The requested number of rows.
+        rows: ResizeExtent,
+        /// The requested number of columns.
+        columns: ResizeExtent,
+    },
     MaximizeWindow,
     RestoreNonMaximizedWindow,
     NotFullScreen,
@@ -245,11 +289,18 @@ impl TryFrom<(usize, usize, usize)> for WindowManipulation {
             (1, _, _) => Ok(Self::DeIconifyWindow),
             (2, _, _) => Ok(Self::MinimizeWindow),
             (3, x, y) => Ok(Self::MoveWindow(x, y)),
-            (4, x, y) => Ok(Self::ResizeWindow(x, y)),
+            // xterm ctlseqs: `CSI 4 ; height ; width t`.
+            (4, height, width) => Ok(Self::ResizeWindow {
+                height: ResizeExtent::from_param(Some(height)),
+                width: ResizeExtent::from_param(Some(width)),
+            }),
             (5, _, _) => Ok(Self::RaiseWindowToTopOfStackingOrder),
             (6, _, _) => Ok(Self::LowerWindowToBottomOfStackingOrder),
             (7, _, _) => Ok(Self::RefreshWindow),
-            (8, x, y) => Ok(Self::ResizeWindowToLinesAndColumns(x, y)),
+            (8, rows, columns) => Ok(Self::ResizeWindowToLinesAndColumns {
+                rows: ResizeExtent::from_param(Some(rows)),
+                columns: ResizeExtent::from_param(Some(columns)),
+            }),
             (9, 1, _) => Ok(Self::MaximizeWindow),
             (9, 0, _) => Ok(Self::RestoreNonMaximizedWindow),
             (10, 0, _) => Ok(Self::NotFullScreen),
@@ -279,12 +330,43 @@ impl TryFrom<(usize, usize, usize)> for WindowManipulation {
                 TitleStackTarget::WindowTitle,
             )),
             // xterm ctlseqs: `Ps >= 24` resizes to Ps lines (DECSLPP).
-            (lines @ 24.., _, _) => Ok(Self::ResizeWindowToLines(lines)),
+            (lines @ 24.., _, _) => Ok(Self::ResizeWindowToLinesAndColumns {
+                rows: ResizeExtent::from_param(Some(lines)),
+                columns: ResizeExtent::KeepCurrent,
+            }),
             _ => Err(WindowManipulationError::UnrecognizedCommand {
                 command,
                 param_ps2,
                 param_ps3,
             }),
+        }
+    }
+}
+
+impl WindowManipulation {
+    /// Parse the parameters of `CSI Ps ; Ps ; Ps t`, where `None` is an
+    /// omitted or empty parameter.
+    ///
+    /// xterm reads an omitted parameter as 0 (`zero_if_default`), except the
+    /// sizes of `CSI 4 t` and `CSI 8 t`, where it keeps the current size
+    /// (`optional_param`); see [`ResizeExtent`].
+    ///
+    /// # Errors
+    ///
+    /// [`WindowManipulationError::UnrecognizedCommand`] if the parameters name
+    /// no XTWINOPS operation.
+    pub fn from_params(params: &[Option<usize>]) -> Result<Self, WindowManipulationError> {
+        let param = |index: usize| params.get(index).copied().flatten();
+        match param(0).unwrap_or(0) {
+            4 => Ok(Self::ResizeWindow {
+                height: ResizeExtent::from_param(param(1)),
+                width: ResizeExtent::from_param(param(2)),
+            }),
+            8 => Ok(Self::ResizeWindowToLinesAndColumns {
+                rows: ResizeExtent::from_param(param(1)),
+                columns: ResizeExtent::from_param(param(2)),
+            }),
+            command => Self::try_from((command, param(1).unwrap_or(0), param(2).unwrap_or(0))),
         }
     }
 }
@@ -371,14 +453,84 @@ mod tests {
         assert!(WindowManipulation::try_from((23, 3, 0)).is_err());
     }
 
+    fn exact(value: usize) -> ResizeExtent {
+        ResizeExtent::Exact(NonZeroUsize::new(value).unwrap())
+    }
+
     #[test]
-    fn ps_24_and_above_is_a_lines_resize() {
+    fn ps_24_and_above_is_a_lines_resize_keeping_the_columns() {
         for lines in [24, 25, 36, 48, 72, 144, usize::MAX] {
             assert_eq!(
                 WindowManipulation::try_from((lines, 1, 0)),
-                Ok(WindowManipulation::ResizeWindowToLines(lines))
+                Ok(WindowManipulation::ResizeWindowToLinesAndColumns {
+                    rows: exact(lines),
+                    columns: ResizeExtent::KeepCurrent,
+                })
             );
         }
+    }
+
+    #[test]
+    fn resize_extent_from_param_follows_xterm() {
+        assert_eq!(ResizeExtent::from_param(None), ResizeExtent::KeepCurrent);
+        assert_eq!(ResizeExtent::from_param(Some(0)), ResizeExtent::Display);
+        assert_eq!(ResizeExtent::from_param(Some(7)), exact(7));
+    }
+
+    /// xterm `optional_param`: an omitted or empty size keeps the current
+    /// size; an explicit 0 is the display's size.
+    #[test]
+    fn omitted_resize_sizes_keep_the_current_size() {
+        let keep = ResizeExtent::KeepCurrent;
+        let lines =
+            |rows, columns| Ok(WindowManipulation::ResizeWindowToLinesAndColumns { rows, columns });
+        let pixels = |height, width| Ok(WindowManipulation::ResizeWindow { height, width });
+        // `CSI 8 ; ; 80 t`, `CSI 8 ; 24 t`, `CSI 8 t`, `CSI 8 ; 0 ; 0 t`.
+        assert_eq!(
+            WindowManipulation::from_params(&[Some(8), None, Some(80)]),
+            lines(keep, exact(80))
+        );
+        assert_eq!(
+            WindowManipulation::from_params(&[Some(8), Some(24)]),
+            lines(exact(24), keep)
+        );
+        assert_eq!(
+            WindowManipulation::from_params(&[Some(8)]),
+            lines(keep, keep)
+        );
+        assert_eq!(
+            WindowManipulation::from_params(&[Some(8), Some(0), Some(0)]),
+            lines(ResizeExtent::Display, ResizeExtent::Display)
+        );
+        // The same for `CSI 4 t`, in pixels.
+        assert_eq!(
+            WindowManipulation::from_params(&[Some(4), None, Some(800)]),
+            pixels(keep, exact(800))
+        );
+        assert_eq!(
+            WindowManipulation::from_params(&[Some(4), Some(600)]),
+            pixels(exact(600), keep)
+        );
+        assert_eq!(
+            WindowManipulation::from_params(&[Some(4)]),
+            pixels(keep, keep)
+        );
+        assert_eq!(
+            WindowManipulation::from_params(&[Some(4), Some(0), Some(0)]),
+            pixels(ResizeExtent::Display, ResizeExtent::Display)
+        );
+    }
+
+    /// Every other omitted parameter reads as 0 (`zero_if_default`).
+    #[test]
+    fn other_omitted_parameters_read_as_zero() {
+        assert_eq!(
+            WindowManipulation::from_params(&[Some(22), None]),
+            Ok(WindowManipulation::SaveWindowTitleToStack(
+                TitleStackTarget::Both
+            ))
+        );
+        assert!(WindowManipulation::from_params(&[None]).is_err());
     }
 
     #[test]

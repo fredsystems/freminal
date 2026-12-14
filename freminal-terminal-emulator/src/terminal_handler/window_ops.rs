@@ -57,16 +57,6 @@ impl TerminalHandler {
                 let (width, height) = self.win_size();
                 self.write_csi_response(&format!("9;{height};{width}t"));
             }
-            WindowManipulation::ResizeWindowToLines(lines) => {
-                // DECSLPP keeps the width, which the GUI cannot know per pane;
-                // send it on as a lines-and-columns resize with the current
-                // column count.
-                let (cols, _) = self.win_size();
-                self.window_commands
-                    .push(WindowManipulation::ResizeWindowToLinesAndColumns(
-                        *lines, cols,
-                    ));
-            }
             other => {
                 self.window_commands.push(other.clone());
             }
@@ -78,7 +68,7 @@ impl TerminalHandler {
 mod tests {
     use crate::state::internal::TerminalState;
     use freminal_common::buffer_states::window_manipulation::{
-        TitleStackTarget, WindowManipulation,
+        ResizeExtent, TitleStackTarget, WindowManipulation,
     };
     use freminal_common::pty_write::PtyWrite;
 
@@ -133,7 +123,10 @@ mod tests {
             assert_eq!(rig.feed(request), Vec::<u8>::new(), "{request:?}");
             assert_eq!(
                 std::mem::take(&mut rig.state.window_commands),
-                vec![WindowManipulation::ResizeWindowToLinesAndColumns(lines, 80)],
+                vec![WindowManipulation::ResizeWindowToLinesAndColumns {
+                    rows: ResizeExtent::from_param(Some(lines)),
+                    columns: ResizeExtent::KeepCurrent,
+                }],
                 "{request:?}"
             );
         }

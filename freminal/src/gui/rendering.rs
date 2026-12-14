@@ -10,7 +10,7 @@ use std::time::Instant;
 use conv2::ConvUtil;
 use crossbeam_channel::{Receiver, Sender};
 use egui::{self, Pos2, Vec2, ViewportCommand};
-use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+use freminal_common::buffer_states::window_manipulation::{ResizeExtent, WindowManipulation};
 use freminal_common::config::{BellMode, ClipboardWritePolicy, SecurityConfig};
 use freminal_common::gui_theme::GuiTheme;
 use freminal_common::send_or_log;
@@ -190,9 +190,8 @@ const fn is_mutating_window_op(op: &WindowManipulation) -> bool {
         WindowManipulation::DeIconifyWindow
         | WindowManipulation::MinimizeWindow
         | WindowManipulation::MoveWindow(_, _)
-        | WindowManipulation::ResizeWindow(_, _)
-        | WindowManipulation::ResizeWindowToLinesAndColumns(_, _)
-        | WindowManipulation::ResizeWindowToLines(_)
+        | WindowManipulation::ResizeWindow { .. }
+        | WindowManipulation::ResizeWindowToLinesAndColumns { .. }
         | WindowManipulation::MaximizeWindow
         | WindowManipulation::RestoreNonMaximizedWindow
         | WindowManipulation::NotFullScreen
@@ -342,22 +341,35 @@ const fn clamp_move_target(x: f32, y: f32, bounds: Vec2) -> Pos2 {
     )
 }
 
-/// The window size in logical pixels requested by `CSI 8 ; rows ; cols t`:
-/// `rows`/`cols` character cells at `font_height`/`font_width` pixels each,
-/// plus the chrome (`width_difference`, `height_difference`) around the
-/// terminal area.  The cell arithmetic saturates, so a hostile row or column
-/// count produces a huge-but-finite size for [`clamp_resize_target`] to cap
-/// instead of overflowing.
-fn cells_to_window_size(
-    rows: usize,
-    cols: usize,
-    font_width: usize,
-    font_height: usize,
-    chrome: Vec2,
-) -> Vec2 {
-    let width = count_to_f32(cols.saturating_mul(font_width)) + chrome.x;
-    let height = count_to_f32(rows.saturating_mul(font_height)) + chrome.y;
-    Vec2::new(width, height)
+/// One axis of the window size in logical pixels requested by
+/// `CSI 8 ; rows ; cols t`: `count` character cells of `cell` pixels plus the
+/// `chrome` around the terminal area on that axis.  The cell arithmetic
+/// saturates, so a hostile row or column count produces a huge-but-finite
+/// size for [`clamp_resize_target`] to cap instead of overflowing.
+fn cells_to_points(count: usize, cell: usize, chrome: f32) -> f32 {
+    count_to_f32(count.saturating_mul(cell)) + chrome
+}
+
+/// The window's current inner size in points, the size a resize keeps on an
+/// axis whose size was omitted.
+fn current_inner_size(facts: &ViewportFacts) -> Vec2 {
+    facts.inner_rect.unwrap_or(facts.viewport_rect).size()
+}
+
+/// One axis of a resize request, in points (xterm `RequestResize`): an
+/// omitted size keeps `current`, 0 is the display's extent `display`, and an
+/// exact size is converted by `exact`.
+fn resolve_extent(
+    extent: ResizeExtent,
+    current: f32,
+    display: f32,
+    exact: impl FnOnce(usize) -> f32,
+) -> f32 {
+    match extent {
+        ResizeExtent::KeepCurrent => current,
+        ResizeExtent::Display => display,
+        ResizeExtent::Exact(size) => exact(size.get()),
+    }
 }
 
 /// Whether an OSC 52 clipboard write from a pane is honoured under the
@@ -577,10 +589,10 @@ pub(super) fn handle_window_manipulation(
             WindowManipulation::DeIconifyWindow
             | WindowManipulation::MinimizeWindow
             | WindowManipulation::MoveWindow(_, _)
-            | WindowManipulation::ResizeWindow(_, _)
+            | WindowManipulation::ResizeWindow { .. }
             | WindowManipulation::MaximizeWindow
             | WindowManipulation::RestoreNonMaximizedWindow
-            | WindowManipulation::ResizeWindowToLinesAndColumns(_, _)
+            | WindowManipulation::ResizeWindowToLinesAndColumns { .. }
             | WindowManipulation::NotFullScreen
             | WindowManipulation::FullScreen
             | WindowManipulation::ToggleFullScreen
@@ -590,8 +602,8 @@ pub(super) fn handle_window_manipulation(
             // A pane sharing space in a split must not resize the OS
             // window to its own dimensions — that would shrink the
             // window to a fraction of its intended size.
-            WindowManipulation::ResizeWindow(_, _)
-            | WindowManipulation::ResizeWindowToLinesAndColumns(_, _)
+            WindowManipulation::ResizeWindow { .. }
+            | WindowManipulation::ResizeWindowToLinesAndColumns { .. }
                 if !flags.is_only_pane => {}
 
             // ── Title: inactive tabs update their own title only ─────
@@ -630,9 +642,14 @@ pub(super) fn handle_window_manipulation(
                     target,
                 )));
             }
-            WindowManipulation::ResizeWindow(width, height) => {
+            WindowManipulation::ResizeWindow { height, width } => {
                 let bounds = monitor_bounds(facts.monitor_size);
-                let target = clamp_resize_target(count_to_f32(width), count_to_f32(height), bounds);
+                let current = current_inner_size(facts);
+                let requested = Vec2::new(
+                    resolve_extent(width, current.x, bounds.x, count_to_f32),
+                    resolve_extent(height, current.y, bounds.y, count_to_f32),
+                );
+                let target = clamp_resize_target(requested.x, requested.y, bounds);
 
                 effects.push(ViewportEffect::Command(ViewportCommand::InnerSize(target)));
             }
@@ -642,18 +659,20 @@ pub(super) fn handle_window_manipulation(
             WindowManipulation::RestoreNonMaximizedWindow => {
                 effects.push(ViewportEffect::Command(ViewportCommand::Maximized(false)));
             }
-            WindowManipulation::ResizeWindowToLinesAndColumns(input_height, input_width) => {
+            WindowManipulation::ResizeWindowToLinesAndColumns { rows, columns } => {
                 let chrome = Vec2::new(
                     facts.content_rect.width() - facts.available_size.x,
                     facts.content_rect.height() - facts.available_size.y,
                 );
                 let bounds = monitor_bounds(facts.monitor_size);
-                let requested = cells_to_window_size(
-                    input_height,
-                    input_width,
-                    font_width,
-                    font_height,
-                    chrome,
+                let current = current_inner_size(facts);
+                let requested = Vec2::new(
+                    resolve_extent(columns, current.x, bounds.x, |cols| {
+                        cells_to_points(cols, font_width, chrome.x)
+                    }),
+                    resolve_extent(rows, current.y, bounds.y, |rows| {
+                        cells_to_points(rows, font_height, chrome.y)
+                    }),
                 );
                 let target = clamp_resize_target(requested.x, requested.y, bounds);
 
@@ -739,14 +758,10 @@ pub(super) fn handle_window_manipulation(
             // ReportRootWindowSizeInCharacters are handled synchronously by the
             // PTY thread (TerminalHandler::handle_window_manipulation) so that
             // responses arrive in the same batch as DA1.  They never reach here.
-            // `ResizeWindowToLines` is likewise turned into
-            // `ResizeWindowToLinesAndColumns` on the PTY thread, which knows
-            // the column count.
             WindowManipulation::ReportWindowTextAreaSizeInPixels
             | WindowManipulation::ReportCharacterSizeInPixels
             | WindowManipulation::ReportTerminalSizeInCharacters
-            | WindowManipulation::ReportRootWindowSizeInCharacters
-            | WindowManipulation::ResizeWindowToLines(_) => {}
+            | WindowManipulation::ReportRootWindowSizeInCharacters => {}
             WindowManipulation::ReportIconLabel => {
                 send_gui_reply(reply_tx, GuiReply::IconLabel(icon_name.clone()));
             }
@@ -962,7 +977,7 @@ mod osc52_toast_text_tests {
 mod window_manipulation_reply_tests {
     use super::{
         FALLBACK_MONITOR_EXTENT, Osc52Events, Osc52Query, Osc52ToastEvent, WindowManipFlags,
-        WindowOpsPolicy, cells_to_window_size, clamp_move_target, clamp_resize_target,
+        WindowOpsPolicy, cells_to_points, clamp_move_target, clamp_resize_target,
         clipboard_write_permitted, handle_window_manipulation, is_mutating_window_op,
         monitor_bounds, screen_physical_size, window_inner_physical_size,
     };
@@ -976,10 +991,15 @@ mod window_manipulation_reply_tests {
     use crate::gui::pty::WindowCommandBudget;
     use crate::gui::title_stack::{DEFAULT_WINDOW_LABEL, MAX_TITLE_STACK_DEPTH, TitleStack};
     use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts};
-    use freminal_common::buffer_states::window_manipulation::TitleStackTarget;
+    use freminal_common::buffer_states::window_manipulation::{ResizeExtent, TitleStackTarget};
     use freminal_windowing::WindowId;
+    use std::num::NonZeroUsize;
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Weak};
+
+    fn exact(value: usize) -> ResizeExtent {
+        ResizeExtent::Exact(NonZeroUsize::new(value).unwrap())
+    }
 
     use crossbeam_channel::{Receiver, Sender, unbounded};
     use freminal_common::buffer_states::osc99_notification::{
@@ -1952,7 +1972,13 @@ mod window_manipulation_reply_tests {
             (WindowManipulation::DeIconifyWindow, true),
             (WindowManipulation::MinimizeWindow, true),
             (WindowManipulation::MoveWindow(1, 2), true),
-            (WindowManipulation::ResizeWindow(1, 2), true),
+            (
+                WindowManipulation::ResizeWindow {
+                    height: exact(1),
+                    width: exact(2),
+                },
+                true,
+            ),
             (WindowManipulation::RaiseWindowToTopOfStackingOrder, false),
             (
                 WindowManipulation::LowerWindowToBottomOfStackingOrder,
@@ -1960,10 +1986,12 @@ mod window_manipulation_reply_tests {
             ),
             (WindowManipulation::RefreshWindow, false),
             (
-                WindowManipulation::ResizeWindowToLinesAndColumns(1, 2),
+                WindowManipulation::ResizeWindowToLinesAndColumns {
+                    rows: exact(1),
+                    columns: exact(2),
+                },
                 true,
             ),
-            (WindowManipulation::ResizeWindowToLines(24), true),
             (WindowManipulation::MaximizeWindow, true),
             (WindowManipulation::RestoreNonMaximizedWindow, true),
             (WindowManipulation::NotFullScreen, true),
@@ -2045,6 +2073,9 @@ mod window_manipulation_reply_tests {
 
     /// Run `commands` for a pane through one headless frame under `policy` and
     /// return every viewport command egui was asked to send, plus the replies.
+    /// The window's inner size in the frames [`run_window_op_frame`] runs.
+    const TEST_INNER_SIZE: egui::Vec2 = egui::Vec2::new(800.0, 600.0);
+
     fn run_window_op_frame(
         commands: Vec<WindowManipulation>,
         policy: WindowOpsPolicy,
@@ -2077,10 +2108,9 @@ mod window_manipulation_reply_tests {
         let mut osc52_events = Osc52Events::default();
 
         let mut raw = egui::RawInput::default();
-        raw.viewports
-            .entry(egui::ViewportId::ROOT)
-            .or_default()
-            .monitor_size = monitor_size;
+        let viewport = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+        viewport.monitor_size = monitor_size;
+        viewport.inner_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, TEST_INNER_SIZE));
         let ctx = egui::Context::default();
         // No painter here: defuse the `TexturesDelta` drop-bomb (A2 in
         // EGUI_UPGRADE_ASSUMPTIONS.md).
@@ -2163,11 +2193,25 @@ mod window_manipulation_reply_tests {
             (WindowManipulation::MoveWindow(10, 20), |c| {
                 matches!(c, egui::ViewportCommand::OuterPosition(_))
             }),
-            (WindowManipulation::ResizeWindow(800, 600), |c| {
-                matches!(c, egui::ViewportCommand::InnerSize(_))
-            }),
             (
-                WindowManipulation::ResizeWindowToLinesAndColumns(24, 80),
+                WindowManipulation::ResizeWindow {
+                    height: exact(600),
+                    width: exact(800),
+                },
+                |c| matches!(c, egui::ViewportCommand::InnerSize(_)),
+            ),
+            (
+                WindowManipulation::ResizeWindowToLinesAndColumns {
+                    rows: exact(24),
+                    columns: ResizeExtent::KeepCurrent,
+                },
+                |c| matches!(c, egui::ViewportCommand::InnerSize(_)),
+            ),
+            (
+                WindowManipulation::ResizeWindowToLinesAndColumns {
+                    rows: exact(24),
+                    columns: exact(80),
+                },
                 |c| matches!(c, egui::ViewportCommand::InnerSize(_)),
             ),
             (WindowManipulation::MaximizeWindow, |c| {
@@ -2255,8 +2299,14 @@ mod window_manipulation_reply_tests {
         let monitor = egui::Vec2::new(1920.0, 1080.0);
         let (commands, _) = run_window_op_frame(
             vec![
-                WindowManipulation::ResizeWindowToLinesAndColumns(usize::MAX, usize::MAX),
-                WindowManipulation::ResizeWindow(usize::MAX, usize::MAX),
+                WindowManipulation::ResizeWindowToLinesAndColumns {
+                    rows: exact(usize::MAX),
+                    columns: exact(usize::MAX),
+                },
+                WindowManipulation::ResizeWindow {
+                    height: exact(usize::MAX),
+                    width: exact(usize::MAX),
+                },
             ],
             WindowOpsPolicy::Allowed,
             Some(monitor),
@@ -2269,6 +2319,71 @@ mod window_manipulation_reply_tests {
             })
             .collect();
         assert_eq!(sizes, vec![monitor, monitor]);
+    }
+
+    /// The `InnerSize` requests `commands` produce under an allowed policy on
+    /// a 1920x1080 monitor, with the window at [`TEST_INNER_SIZE`].
+    fn allowed_resize_sizes(commands: Vec<WindowManipulation>) -> Vec<egui::Vec2> {
+        let (commands, _) = run_window_op_frame(
+            commands,
+            WindowOpsPolicy::Allowed,
+            Some(egui::Vec2::new(1920.0, 1080.0)),
+        );
+        commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::ViewportCommand::InnerSize(size) => Some(*size),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// xterm `RequestResize`: an omitted size keeps the window's current size
+    /// on that axis and 0 uses the display's; `CSI 4 t` is in pixels.
+    #[test]
+    fn pixel_resize_keeps_omitted_sizes_and_fills_zero_ones() {
+        let keep = ResizeExtent::KeepCurrent;
+        let display = ResizeExtent::Display;
+        let resize = |height, width| WindowManipulation::ResizeWindow { height, width };
+        assert_eq!(
+            allowed_resize_sizes(vec![
+                resize(keep, exact(1000)),
+                resize(exact(500), keep),
+                resize(keep, keep),
+                resize(display, display),
+                resize(display, exact(700)),
+            ]),
+            vec![
+                egui::Vec2::new(1000.0, 600.0),
+                egui::Vec2::new(800.0, 500.0),
+                TEST_INNER_SIZE,
+                egui::Vec2::new(1920.0, 1080.0),
+                egui::Vec2::new(700.0, 1080.0),
+            ]
+        );
+    }
+
+    /// The same rule for `CSI 8 t` and DECSLPP, in cells: the kept axis is the
+    /// current window size, a zero axis the display's.
+    #[test]
+    fn cell_resize_keeps_omitted_sizes_and_fills_zero_ones() {
+        let keep = ResizeExtent::KeepCurrent;
+        let display = ResizeExtent::Display;
+        let resize =
+            |rows, columns| WindowManipulation::ResizeWindowToLinesAndColumns { rows, columns };
+        let sizes = allowed_resize_sizes(vec![
+            resize(keep, exact(80)),
+            resize(exact(24), keep),
+            resize(keep, keep),
+            resize(display, display),
+        ]);
+        assert_eq!(sizes.len(), 4, "{sizes:?}");
+        assert_eq!(sizes[0].y, TEST_INNER_SIZE.y, "rows kept: {sizes:?}");
+        assert!(sizes[0].x >= 80.0 * 8.0, "80 columns of 8 px: {sizes:?}");
+        assert_eq!(sizes[1].x, TEST_INNER_SIZE.x, "columns kept: {sizes:?}");
+        assert!(sizes[1].y >= 24.0 * 16.0, "24 rows of 16 px: {sizes:?}");
+        assert_eq!(sizes[2], TEST_INNER_SIZE);
+        assert_eq!(sizes[3], egui::Vec2::new(1920.0, 1080.0));
     }
 
     #[test]
@@ -2291,19 +2406,22 @@ mod window_manipulation_reply_tests {
     // ── Pure clamping helpers ────────────────────────────────────────
 
     #[test]
-    fn cells_to_window_size_saturates_instead_of_overflowing() {
-        let size = cells_to_window_size(usize::MAX, usize::MAX, 8, 16, egui::Vec2::ZERO);
+    fn cells_to_points_saturates_instead_of_overflowing() {
+        let size = egui::Vec2::new(
+            cells_to_points(usize::MAX, 8, 0.0),
+            cells_to_points(usize::MAX, 16, 0.0),
+        );
         assert!(size.x.is_finite() && size.y.is_finite());
         let clamped = clamp_resize_target(size.x, size.y, egui::Vec2::new(1920.0, 1080.0));
         assert_eq!(clamped, egui::Vec2::new(1920.0, 1080.0));
         // A zero font size is not a divide or a panic either.
-        let zero = cells_to_window_size(usize::MAX, usize::MAX, 0, 0, egui::Vec2::ZERO);
-        assert_eq!(zero, egui::Vec2::ZERO);
+        let zero = cells_to_points(usize::MAX, 0, 0.0);
+        assert_eq!(zero, 0.0);
     }
 
     #[test]
-    fn cells_to_window_size_adds_chrome_and_leaves_normal_values_alone() {
-        let size = cells_to_window_size(24, 80, 8, 16, egui::Vec2::new(10.0, 30.0));
+    fn cells_to_points_adds_chrome_and_leaves_normal_values_alone() {
+        let size = egui::Vec2::new(cells_to_points(80, 8, 10.0), cells_to_points(24, 16, 30.0));
         assert_eq!(size, egui::Vec2::new(650.0, 414.0));
         let bounds = monitor_bounds(Some(egui::Vec2::new(1920.0, 1080.0)));
         assert_eq!(clamp_resize_target(size.x, size.y, bounds), size);

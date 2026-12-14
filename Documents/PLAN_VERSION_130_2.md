@@ -1637,6 +1637,20 @@ own PR, with tests, after which its entry's status in the data is updated.
   name and window title are unchanged and no shell-set title is reported, for every `Ps` and
   for active and background panes.
 
+#### 183.C10 — Omitted sizes in `CSI 4 t` / `CSI 8 t` do not keep the current size
+
+- **Surfaced:** 183.C8. **Impact:** an explicitly empty size reads as the maximum (clamped to
+  the monitor) and a missing trailing one as 0, where xterm keeps the current size.
+- **Fix:** model "keep current" explicitly and resolve it in the GUI, under the window-ops
+  policy.
+- **Resolved (2026-12-14):** sizes are `ResizeExtent::{KeepCurrent, Display, Exact}` on named
+  `ResizeWindow { height, width }` / `ResizeWindowToLinesAndColumns { rows, columns }` fields,
+  parsed by `WindowManipulation::from_params` (omitted keeps, 0 is the display, per xterm
+  `optional_param` / `RequestResize`) and resolved in the GUI against the current inner size
+  and the monitor. DECSLPP now parses straight to `rows: Exact, columns: KeepCurrent` (the
+  PTY-side translation and `ResizeWindowToLines` are gone). The named fields also fixed
+  `CSI 4 ; height ; width t`, whose height had been applied as the width.
+
 ---
 
 ## Activation 2 — Tasks 97, 170, 174–179 (2026-12-13)

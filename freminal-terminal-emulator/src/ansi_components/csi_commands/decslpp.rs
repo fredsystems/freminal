@@ -4,7 +4,6 @@
 // https://opensource.org/licenses/MIT.
 
 use crate::ansi::{ParserOutcome, split_params_into_semicolon_delimited_usize};
-use crate::ansi_components::csi_commands::util::param_or;
 use crate::ansi_components::tracer::escape_sequence_for_log;
 use crate::error::ParserFailures;
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
@@ -92,35 +91,7 @@ pub fn ansi_parser_inner_csi_finished_decslpp(
         ));
     };
 
-    // xterm reads an omitted parameter as 0 (`zero_if_default` in
-    // charproc.c `window_ops`). The size parameters of the two resize
-    // operations (`CSI 4` and `CSI 8`) are the exception: xterm reads them with
-    // `optional_param`, where an omitted size keeps the current one. freminal
-    // does not keep the current size there; an explicitly empty size
-    // parameter (`CSI 8 ; ; 80 t`) is `usize::MAX`, which the GUI clamps to
-    // the monitor, and a missing trailing one is 0.
-    let ps1 = param_or(&params, 0, 0);
-    let empty_size_default = if matches!(ps1, 4 | 8) { usize::MAX } else { 0 };
-    let ps2 = param_or(
-        &params,
-        1,
-        if params.len() > 1 {
-            empty_size_default
-        } else {
-            0
-        },
-    );
-    let ps3 = param_or(
-        &params,
-        2,
-        if params.len() > 2 {
-            empty_size_default
-        } else {
-            0
-        },
-    );
-
-    let parsed = match WindowManipulation::try_from((ps1, ps2, ps3)) {
+    let parsed = match WindowManipulation::from_params(&params) {
         Ok(parsed) => parsed,
         Err(e) => {
             warn!(
@@ -143,6 +114,8 @@ pub fn ansi_parser_inner_csi_finished_decslpp(
 mod tests {
     use super::*;
     use freminal_common::buffer_states::terminal_output::TerminalOutput;
+    use freminal_common::buffer_states::window_manipulation::ResizeExtent;
+    use std::num::NonZeroUsize;
 
     #[test]
     fn decslpp_non_numeric_params_is_invalid() {
@@ -167,22 +140,43 @@ mod tests {
         assert!(matches!(result, ParserOutcome::InvalidParserFailure(_)));
     }
 
+    fn exact(value: usize) -> ResizeExtent {
+        ResizeExtent::Exact(NonZeroUsize::new(value).unwrap())
+    }
+
+    /// xterm `optional_param`: an omitted or empty size of `CSI 8 t` / `CSI 4 t`
+    /// keeps the current size, and an explicit 0 is the display's size.
     #[test]
-    fn empty_resize_size_keeps_its_previous_default() {
-        let mut output = Vec::new();
-        ansi_parser_inner_csi_finished_decslpp(b"8;;80", &mut output);
-        ansi_parser_inner_csi_finished_decslpp(b"8;30", &mut output);
-        assert_eq!(
-            output,
-            vec![
-                TerminalOutput::WindowManipulation(
-                    WindowManipulation::ResizeWindowToLinesAndColumns(usize::MAX, 80)
-                ),
-                TerminalOutput::WindowManipulation(
-                    WindowManipulation::ResizeWindowToLinesAndColumns(30, 0)
-                ),
-            ]
-        );
+    fn omitted_resize_sizes_keep_the_current_size() {
+        let keep = ResizeExtent::KeepCurrent;
+        let display = ResizeExtent::Display;
+        let lines = |rows, columns| {
+            TerminalOutput::WindowManipulation(WindowManipulation::ResizeWindowToLinesAndColumns {
+                rows,
+                columns,
+            })
+        };
+        let pixels = |height, width| {
+            TerminalOutput::WindowManipulation(WindowManipulation::ResizeWindow { height, width })
+        };
+        let cases: [(&[u8], TerminalOutput); 10] = [
+            (b"8;;80", lines(keep, exact(80))),
+            (b"8;24", lines(exact(24), keep)),
+            (b"8", lines(keep, keep)),
+            (b"8;;", lines(keep, keep)),
+            (b"8;0;0", lines(display, display)),
+            (b"4;;800", pixels(keep, exact(800))),
+            (b"4;600", pixels(exact(600), keep)),
+            (b"4", pixels(keep, keep)),
+            (b"4;0;800", pixels(display, exact(800))),
+            (b"24", lines(exact(24), keep)),
+        ];
+        for (params, expected) in cases {
+            let mut output = Vec::new();
+            let result = ansi_parser_inner_csi_finished_decslpp(params, &mut output);
+            assert_eq!(result, ParserOutcome::Finished, "{params:?}");
+            assert_eq!(output, vec![expected], "{params:?}");
+        }
     }
 
     #[test]

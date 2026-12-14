@@ -3,9 +3,12 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use freminal_common::buffer_states::window_manipulation::{TitleStackTarget, WindowManipulation};
+use freminal_common::buffer_states::window_manipulation::{
+    ResizeExtent, TitleStackTarget, WindowManipulation,
+};
 use proptest::{prop_assert, prop_assert_eq, proptest};
 use std::convert::TryFrom;
+use std::num::NonZeroUsize;
 
 /// ---------- Deterministic Unit Tests ----------
 
@@ -126,7 +129,10 @@ fn save_restore_and_title_bar_text_variants() {
     // xterm ctlseqs: Ps >= 24 is DECSLPP, a lines resize, never a title change.
     assert_eq!(
         WindowManipulation::try_from((24, 1, 0)).unwrap(),
-        WindowManipulation::ResizeWindowToLines(24)
+        WindowManipulation::ResizeWindowToLinesAndColumns {
+            rows: ResizeExtent::Exact(NonZeroUsize::new(24).unwrap()),
+            columns: ResizeExtent::KeepCurrent,
+        }
     );
 }
 
@@ -137,10 +143,20 @@ fn payload_variants_are_correct() {
     let resize_lines_cols = WindowManipulation::try_from((8, 50, 100)).unwrap();
 
     assert_eq!(move_cmd, WindowManipulation::MoveWindow(10, 20));
-    assert_eq!(resize_cmd, WindowManipulation::ResizeWindow(80, 24));
+    let exact = |value| ResizeExtent::Exact(NonZeroUsize::new(value).unwrap());
+    assert_eq!(
+        resize_cmd,
+        WindowManipulation::ResizeWindow {
+            height: exact(80),
+            width: exact(24),
+        }
+    );
     assert_eq!(
         resize_lines_cols,
-        WindowManipulation::ResizeWindowToLinesAndColumns(50, 100)
+        WindowManipulation::ResizeWindowToLinesAndColumns {
+            rows: exact(50),
+            columns: exact(100),
+        }
     );
 }
 
@@ -165,12 +181,18 @@ proptest! {
     #[test]
     fn codes_from_24_are_lines_resizes(cmd in 24usize..=1000usize, p2 in 0usize..10usize, p3 in 0usize..10usize) {
         let result = WindowManipulation::try_from((cmd, p2, p3));
-        prop_assert_eq!(result, Ok(WindowManipulation::ResizeWindowToLines(cmd)));
+        prop_assert_eq!(
+            result,
+            Ok(WindowManipulation::ResizeWindowToLinesAndColumns {
+                rows: ResizeExtent::from_param(Some(cmd)),
+                columns: ResizeExtent::KeepCurrent,
+            })
+        );
     }
 
     /// Move and resize preserve coordinates.
     #[test]
-    fn payload_values_preserved(x in 0usize..500, y in 0usize..500) {
+    fn payload_values_preserved(x in 1usize..500, y in 1usize..500) {
         let move_cmd = WindowManipulation::try_from((3, x, y)).unwrap();
         let resize_cmd = WindowManipulation::try_from((4, x, y)).unwrap();
         let resize_lines = WindowManipulation::try_from((8, x, y)).unwrap();
@@ -180,11 +202,17 @@ proptest! {
             _ => prop_assert!(false, "Expected MoveWindow"),
         }
         match resize_cmd {
-            WindowManipulation::ResizeWindow(a, b) => prop_assert_eq!((a,b), (x,y)),
+            WindowManipulation::ResizeWindow { height, width } => prop_assert_eq!(
+                (height, width),
+                (ResizeExtent::from_param(Some(x)), ResizeExtent::from_param(Some(y)))
+            ),
             _ => prop_assert!(false, "Expected ResizeWindow"),
         }
         match resize_lines {
-            WindowManipulation::ResizeWindowToLinesAndColumns(a, b) => prop_assert_eq!((a,b), (x,y)),
+            WindowManipulation::ResizeWindowToLinesAndColumns { rows, columns } => prop_assert_eq!(
+                (rows, columns),
+                (ResizeExtent::from_param(Some(x)), ResizeExtent::from_param(Some(y)))
+            ),
             _ => prop_assert!(false, "Expected ResizeWindowToLinesAndColumns"),
         }
     }
