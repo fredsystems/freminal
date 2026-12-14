@@ -1,0 +1,845 @@
+// Copyright (C) 2024-2026 Fred Clausen and the ratatui project contributors
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! `cargo xtask site-data`: the bundle of facts the website renders.
+//!
+//! The website lives in another repository and is built from a `site-data`
+//! bundle that freminal publishes with every release and nightly, so its
+//! pages cannot drift from the code. This module builds that bundle: a
+//! directory `site-data/` of JSON and markdown files, and the same directory
+//! as `site-data.tar.gz`.
+//!
+//! The output is byte-for-byte reproducible. Object keys are sorted, every
+//! file ends in a newline, the tarball's entries are sorted and carry fixed
+//! timestamps and ownership, and the only date anywhere is the commit's.
+//!
+//! The shapes of the files are in [`output`]. Building is split from writing:
+//! [`build_bundle`] produces the files in memory (a [`Bundle`]), and
+//! [`write_bundle`] puts them on disk. Each kind of content is one
+//! `insert_json` or `bundle.insert` call in [`build_bundle`], fed by its own
+//! module.
+
+pub mod output;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+use clap::{Args, ValueEnum};
+use color_eyre::{
+    eyre::{bail, eyre, Context},
+    Result,
+};
+use flate2::{Compression, GzBuilder};
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+/// The version of the bundle format. A change a reader of the bundle would
+/// break on bumps this.
+const SCHEMA_VERSION: u32 = 1;
+
+/// The directory inside the output directory, and the top-level directory of
+/// the tarball.
+const BUNDLE_DIRECTORY: &str = "site-data";
+
+/// The tarball's file name.
+const TARBALL_NAME: &str = "site-data.tar.gz";
+
+/// The file in an assets directory that lists every checksum; it is not a
+/// download of its own.
+const CHECKSUMS_NAME: &str = "SHA256SUMS";
+
+/// Where a release's assets are served from, up to the tag.
+const RELEASE_DOWNLOAD_BASE: &str = "https://github.com/fredsystems/freminal/releases/download";
+
+/// The digits of a lowercase hexadecimal number.
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+/// The gzip level of the tarball, fixed so the bytes do not follow a library
+/// default.
+const GZIP_LEVEL: u32 = 6;
+
+/// The gzip header's operating-system byte: 3 is Unix, whatever host builds.
+const GZIP_OS_UNIX: u8 = 3;
+
+/// Variables that point git at a repository other than the one in its working
+/// directory. Git exports them to hooks, so a command run from a hook that
+/// inherits them reads the hook's repository instead of the one it was given.
+const GIT_REPOSITORY_VARIABLES: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_WORK_TREE",
+];
+
+/// The release channel a bundle is built for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum Channel {
+    /// A tagged release.
+    Stable,
+    /// A build of the development branch.
+    Nightly,
+}
+
+impl Channel {
+    /// The name the manifest records for this channel.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Nightly => "nightly",
+        }
+    }
+}
+
+/// The arguments of `cargo xtask site-data`.
+#[derive(Clone, Debug, Args)]
+pub struct SiteDataArgs {
+    /// The directory to write `site-data/` and `site-data.tar.gz` into
+    #[arg(long)]
+    pub out: PathBuf,
+
+    /// The release channel the bundle is built for
+    #[arg(long, value_enum, default_value_t = Channel::Nightly)]
+    pub channel: Channel,
+
+    /// The git tag the bundle is built for; recorded in the manifest
+    #[arg(long)]
+    pub tag: Option<String>,
+
+    /// A directory of release files to list, with sizes and checksums, in
+    /// `assets.json`; needs `--tag`
+    #[arg(long)]
+    pub assets: Option<PathBuf>,
+
+    /// The commit hash to record, instead of asking git for `HEAD`
+    #[arg(long)]
+    pub commit: Option<String>,
+
+    /// The commit date to record (strict ISO 8601), instead of asking git for
+    /// the date of `HEAD`
+    #[arg(long)]
+    pub commit_date: Option<String>,
+}
+
+/// What a bundle is built from, with every default resolved.
+#[derive(Clone, Debug)]
+struct Options {
+    /// The release channel.
+    channel: Channel,
+    /// The git tag, if the build is for one.
+    tag: Option<String>,
+    /// The commit hash the bundle describes.
+    commit: String,
+    /// The commit's date in strict ISO 8601.
+    commit_date: String,
+    /// The directory of release files to list in `assets.json`, if any.
+    assets: Option<PathBuf>,
+}
+
+/// The files of a bundle: the path of each relative to `site-data/`, in
+/// order, mapped to its bytes.
+type Bundle = BTreeMap<String, Vec<u8>>;
+
+/// `cargo xtask site-data`.
+pub fn run(args: &SiteDataArgs) -> Result<()> {
+    let root = workspace_root()?;
+    let options = resolve_options(args, root)?;
+    let bundle = build_bundle(root, &options)?;
+    write_bundle(&args.out, &bundle)?;
+    tracing::info!(
+        "site-data: wrote {} files to {} and {}",
+        bundle.len(),
+        args.out.join(BUNDLE_DIRECTORY).display(),
+        args.out.join(TARBALL_NAME).display()
+    );
+    Ok(())
+}
+
+/// The workspace root, found from this crate's manifest directory.
+fn workspace_root() -> Result<&'static Path> {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or_else(|| eyre!("could not determine workspace root"))
+}
+
+/// Turn the command-line arguments into [`Options`], asking git for whatever
+/// the arguments leave out.
+fn resolve_options(args: &SiteDataArgs, root: &Path) -> Result<Options> {
+    if args.assets.is_some() && args.tag.is_none() {
+        bail!("--assets needs --tag: the download URLs in assets.json contain the tag");
+    }
+    let commit = match &args.commit {
+        Some(commit) => commit.clone(),
+        None => git_output(root, &["rev-parse", "HEAD"])?,
+    };
+    let commit_date = match &args.commit_date {
+        Some(date) => date.clone(),
+        None => git_output(root, &["show", "-s", "--format=%cI", "HEAD"])?,
+    };
+    Ok(Options {
+        channel: args.channel,
+        tag: args.tag.clone(),
+        commit,
+        commit_date,
+        assets: args.assets.clone(),
+    })
+}
+
+/// Run `git` with `args` in `directory` and return its trimmed standard
+/// output, acting on the repository in `directory` whatever git was started
+/// from.
+fn git_output(directory: &Path, args: &[&str]) -> Result<String> {
+    let mut command = std::process::Command::new("git");
+    command.args(args).current_dir(directory);
+    for variable in GIT_REPOSITORY_VARIABLES {
+        command.env_remove(variable);
+    }
+    let output = command
+        .output()
+        .wrap_err_with(|| format!("failed to run `git {}`", args.join(" ")))?;
+    if !output.status.success() {
+        bail!(
+            "`git {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let text = String::from_utf8(output.stdout)
+        .wrap_err_with(|| format!("`git {}` printed text that is not UTF-8", args.join(" ")))?;
+    Ok(text.trim().to_owned())
+}
+
+/// The workspace version, read from `[workspace.package]` in the root
+/// `Cargo.toml`.
+fn workspace_version(root: &Path) -> Result<String> {
+    let path = root.join("Cargo.toml");
+    let text =
+        fs::read_to_string(&path).wrap_err_with(|| format!("failed to read {}", path.display()))?;
+    let manifest: toml::Table =
+        toml::from_str(&text).wrap_err_with(|| format!("failed to parse {}", path.display()))?;
+    manifest
+        .get("workspace")
+        .and_then(toml::Value::as_table)
+        .and_then(|workspace| workspace.get("package"))
+        .and_then(toml::Value::as_table)
+        .and_then(|package| package.get("version"))
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| eyre!("{} has no [workspace.package] version", path.display()))
+}
+
+/// Build every file of the bundle in memory.
+///
+/// Each kind of content is added here by one call, from the module that knows
+/// how to produce it. Files not produced yet are written empty, in their final
+/// shape, so the layout of the bundle is stable from the start.
+fn build_bundle(root: &Path, options: &Options) -> Result<Bundle> {
+    let mut bundle = Bundle::new();
+
+    insert_json(
+        &mut bundle,
+        "manifest.json",
+        &output::Manifest {
+            schema_version: SCHEMA_VERSION,
+            channel: options.channel.as_str().to_owned(),
+            version: workspace_version(root)?,
+            tag: options.tag.clone(),
+            commit: options.commit.clone(),
+            commit_date: options.commit_date.clone(),
+        },
+    )?;
+    insert_json(
+        &mut bundle,
+        "config.json",
+        &output::ConfigFile {
+            sections: Vec::new(),
+        },
+    )?;
+    insert_json(
+        &mut bundle,
+        "cli.json",
+        &output::Cli {
+            name: "freminal".to_owned(),
+            about: String::new(),
+            args: Vec::new(),
+        },
+    )?;
+    insert_json(&mut bundle, "themes.json", &Vec::<output::Theme>::new())?;
+    insert_json(
+        &mut bundle,
+        "keybindings.json",
+        &Vec::<output::Keybinding>::new(),
+    )?;
+    insert_json(
+        &mut bundle,
+        "changelog.json",
+        &output::Changelog {
+            released: Vec::new(),
+            unreleased: Vec::new(),
+        },
+    )?;
+
+    if let Some(directory) = &options.assets {
+        // `resolve_options` guarantees a tag whenever there is an assets
+        // directory, but the bundle builder stands on its own.
+        let tag = options
+            .tag
+            .as_deref()
+            .ok_or_else(|| eyre!("assets.json needs a tag for its download URLs"))?;
+        insert_json(&mut bundle, "assets.json", &read_assets(directory, tag)?)?;
+    }
+
+    Ok(bundle)
+}
+
+/// Add `value` to `bundle` as the JSON file `path`.
+fn insert_json<T: Serialize>(bundle: &mut Bundle, path: &str, value: &T) -> Result<()> {
+    let bytes = json_bytes(value).wrap_err_with(|| format!("failed to serialise {path}"))?;
+    bundle.insert(path.to_owned(), bytes);
+    Ok(())
+}
+
+/// `value` as pretty-printed JSON with every object's keys sorted and a
+/// trailing newline.
+fn json_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    let value = sort_keys(serde_json::to_value(value)?);
+    let mut text = serde_json::to_string_pretty(&value)?;
+    text.push('\n');
+    Ok(text.into_bytes())
+}
+
+/// `value` with the keys of every object in sorted order.
+///
+/// The order is built explicitly instead of trusted to the map type, which
+/// keeps insertion order when any crate in the build enables `serde_json`'s
+/// `preserve_order`.
+fn sort_keys(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key, sort_keys(value)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sort_keys).collect()),
+        other => other,
+    }
+}
+
+/// The downloadable files of release `tag` found directly in `directory`,
+/// sorted by name, with their sizes and checksums.
+///
+/// The checksum list and the bundle's own tarball are not downloads of their
+/// own and are left out, as are subdirectories.
+fn read_assets(directory: &Path, tag: &str) -> Result<Vec<output::Asset>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(directory)
+        .wrap_err_with(|| format!("failed to read assets directory {}", directory.display()))?
+    {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|name| eyre!("asset file name is not UTF-8: {name:?}"))?;
+        if name != TARBALL_NAME && name != CHECKSUMS_NAME {
+            names.push(name);
+        }
+    }
+    names.sort();
+
+    names
+        .into_iter()
+        .map(|name| {
+            let path = directory.join(&name);
+            let (size, sha256) = size_and_sha256(&path)
+                .wrap_err_with(|| format!("failed to read {}", path.display()))?;
+            Ok(output::Asset {
+                url: format!("{RELEASE_DOWNLOAD_BASE}/{tag}/{name}"),
+                sha256,
+                size,
+                name,
+            })
+        })
+        .collect()
+}
+
+/// The size in bytes and the lowercase-hex SHA-256 of the file at `path`,
+/// read in chunks so a large release file is never held in memory.
+fn size_and_sha256(path: &Path) -> Result<(u64, String)> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 8 * 1024];
+    let mut size = 0_u64;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        size += u64::try_from(read)?;
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        hex.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
+        hex.push(char::from(HEX_DIGITS[usize::from(byte & 0x0f)]));
+    }
+    Ok((size, hex))
+}
+
+/// Write `bundle` to `<out>/site-data/` and `<out>/site-data.tar.gz`,
+/// replacing a `site-data/` left by an earlier run.
+fn write_bundle(out: &Path, bundle: &Bundle) -> Result<()> {
+    let directory = out.join(BUNDLE_DIRECTORY);
+    if directory.exists() {
+        fs::remove_dir_all(&directory)
+            .wrap_err_with(|| format!("failed to remove {}", directory.display()))?;
+    }
+    fs::create_dir_all(&directory)
+        .wrap_err_with(|| format!("failed to create {}", directory.display()))?;
+
+    for (relative, bytes) in bundle {
+        let path = directory.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .wrap_err_with(|| format!("failed to create {}", parent.display()))?;
+        }
+        fs::write(&path, bytes).wrap_err_with(|| format!("failed to write {}", path.display()))?;
+    }
+
+    let tarball = out.join(TARBALL_NAME);
+    fs::write(&tarball, tarball_bytes(bundle)?)
+        .wrap_err_with(|| format!("failed to write {}", tarball.display()))
+}
+
+/// The bundle as a gzip-compressed tar archive whose bytes depend on nothing
+/// but the bundle: entries sorted by path under a top-level `site-data/`
+/// directory (directories included), every timestamp zero, no owner names, a
+/// fixed mode per kind of entry, and a gzip header with no name or time.
+fn tarball_bytes(bundle: &Bundle) -> Result<Vec<u8>> {
+    // Every directory above a file, so extracting needs no implied ones.
+    let mut directories = BTreeSet::from([BUNDLE_DIRECTORY.to_owned()]);
+    for relative in bundle.keys() {
+        let mut path = BUNDLE_DIRECTORY.to_owned();
+        let mut parts: Vec<&str> = relative.split('/').collect();
+        parts.pop();
+        for part in parts {
+            path.push('/');
+            path.push_str(part);
+            directories.insert(path.clone());
+        }
+    }
+
+    let mut entries: Vec<(String, Option<&[u8]>)> = directories
+        .into_iter()
+        .map(|directory| (directory, None))
+        .collect();
+    entries.extend(bundle.iter().map(|(relative, bytes)| {
+        (
+            format!("{BUNDLE_DIRECTORY}/{relative}"),
+            Some(bytes.as_slice()),
+        )
+    }));
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut builder = tar::Builder::new(Vec::new());
+    for (path, contents) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_mtime(0);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_username("")?;
+        header.set_groupname("")?;
+        if let Some(bytes) = contents {
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_mode(0o644);
+            header.set_size(u64::try_from(bytes.len())?);
+            header.set_cksum();
+            builder.append_data(&mut header, &path, bytes)?;
+        } else {
+            header.set_entry_type(tar::EntryType::Directory);
+            header.set_mode(0o755);
+            header.set_size(0);
+            header.set_cksum();
+            builder.append_data(&mut header, format!("{path}/"), io::empty())?;
+        }
+    }
+    let archive = builder.into_inner()?;
+
+    let mut encoder = GzBuilder::new()
+        .mtime(0)
+        .operating_system(GZIP_OS_UNIX)
+        .write(Vec::new(), Compression::new(GZIP_LEVEL));
+    encoder.write_all(&archive)?;
+    Ok(encoder.finish()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use flate2::read::GzDecoder;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// Options that never ask git for anything: tests must not run git, which
+    /// under a commit hook can act on the wrong repository.
+    fn options() -> Options {
+        Options {
+            channel: Channel::Nightly,
+            tag: Some("nightly-20261214".to_owned()),
+            commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            commit_date: "2026-12-14T10:11:12+00:00".to_owned(),
+            assets: None,
+        }
+    }
+
+    /// Arguments that name the commit and its date, so no git is run.
+    fn args(out: &Path) -> SiteDataArgs {
+        SiteDataArgs {
+            out: out.to_path_buf(),
+            channel: Channel::Stable,
+            tag: Some("v1.2.3".to_owned()),
+            assets: None,
+            commit: Some("c0ffee".to_owned()),
+            commit_date: Some("2026-01-02T03:04:05+00:00".to_owned()),
+        }
+    }
+
+    /// A directory holding a `Cargo.toml` with a known workspace version.
+    fn root_with_version(version: &str) -> TempDir {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("Cargo.toml"),
+            format!("[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"{version}\"\n"),
+        )
+        .unwrap();
+        root
+    }
+
+    /// Every file under `directory`, as relative path to bytes.
+    fn read_tree(directory: &Path) -> BTreeMap<String, Vec<u8>> {
+        fn walk(base: &Path, directory: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
+            for entry in fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(base, &path, files);
+                } else {
+                    let relative = path
+                        .strip_prefix(base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned();
+                    files.insert(relative, fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut files = BTreeMap::new();
+        walk(directory, directory, &mut files);
+        files
+    }
+
+    fn json(bundle: &Bundle, path: &str) -> Value {
+        serde_json::from_slice(&bundle[path]).unwrap()
+    }
+
+    #[test]
+    fn manifest_records_the_build() {
+        let root = root_with_version("9.8.7-beta.1");
+        let bundle = build_bundle(root.path(), &options()).unwrap();
+
+        let manifest = json(&bundle, "manifest.json");
+        assert_eq!(manifest["schema_version"], 1);
+        assert_eq!(manifest["channel"], "nightly");
+        assert_eq!(manifest["version"], "9.8.7-beta.1");
+        assert_eq!(manifest["tag"], "nightly-20261214");
+        assert_eq!(
+            manifest["commit"],
+            "0123456789abcdef0123456789abcdef01234567"
+        );
+        assert_eq!(manifest["commit_date"], "2026-12-14T10:11:12+00:00");
+        assert_eq!(manifest.as_object().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn manifest_tag_is_null_without_a_tag_and_channel_follows_the_option() {
+        let root = root_with_version("1.0.0");
+        let options = Options {
+            channel: Channel::Stable,
+            tag: None,
+            ..options()
+        };
+        let bundle = build_bundle(root.path(), &options).unwrap();
+
+        let manifest = json(&bundle, "manifest.json");
+        assert_eq!(manifest["channel"], "stable");
+        assert_eq!(manifest["tag"], Value::Null);
+    }
+
+    #[test]
+    fn the_real_workspace_version_is_semver() {
+        let version = workspace_version(workspace_root().unwrap()).unwrap();
+        semver::Version::parse(&version).unwrap();
+    }
+
+    #[test]
+    fn every_listed_file_is_written_in_its_empty_shape() {
+        let root = root_with_version("1.0.0");
+        let bundle = build_bundle(root.path(), &options()).unwrap();
+
+        assert_eq!(
+            bundle.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "changelog.json",
+                "cli.json",
+                "config.json",
+                "keybindings.json",
+                "manifest.json",
+                "themes.json"
+            ]
+        );
+        assert_eq!(
+            json(&bundle, "config.json"),
+            serde_json::json!({ "sections": [] })
+        );
+        assert_eq!(
+            json(&bundle, "cli.json"),
+            serde_json::json!({ "name": "freminal", "about": "", "args": [] })
+        );
+        assert_eq!(json(&bundle, "themes.json"), serde_json::json!([]));
+        assert_eq!(json(&bundle, "keybindings.json"), serde_json::json!([]));
+        assert_eq!(
+            json(&bundle, "changelog.json"),
+            serde_json::json!({ "released": [], "unreleased": [] })
+        );
+    }
+
+    #[test]
+    fn no_assets_json_without_an_assets_directory() {
+        let root = root_with_version("1.0.0");
+        let out = tempfile::tempdir().unwrap();
+        let bundle = build_bundle(root.path(), &options()).unwrap();
+        write_bundle(out.path(), &bundle).unwrap();
+
+        assert!(!bundle.contains_key("assets.json"));
+        assert!(!out.path().join("site-data/assets.json").exists());
+        assert!(out.path().join("site-data/manifest.json").is_file());
+    }
+
+    #[test]
+    fn assets_json_lists_the_release_files_sorted_with_checksums() {
+        let root = root_with_version("1.0.0");
+        let assets = tempfile::tempdir().unwrap();
+        fs::write(assets.path().join("b.txt"), b"").unwrap();
+        fs::write(assets.path().join("a.bin"), b"abc").unwrap();
+        fs::write(assets.path().join("SHA256SUMS"), b"ignored").unwrap();
+        fs::write(assets.path().join("site-data.tar.gz"), b"ignored").unwrap();
+        fs::create_dir(assets.path().join("subdirectory")).unwrap();
+        let options = Options {
+            assets: Some(assets.path().to_path_buf()),
+            tag: Some("v1.2.3".to_owned()),
+            ..options()
+        };
+
+        let bundle = build_bundle(root.path(), &options).unwrap();
+
+        // The SHA-256 test vectors for "abc" and the empty message (FIPS 180-4).
+        assert_eq!(
+            json(&bundle, "assets.json"),
+            serde_json::json!([
+                {
+                    "name": "a.bin",
+                    "size": 3,
+                    "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                    "url": "https://github.com/fredsystems/freminal/releases/download/v1.2.3/a.bin"
+                },
+                {
+                    "name": "b.txt",
+                    "size": 0,
+                    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    "url": "https://github.com/fredsystems/freminal/releases/download/v1.2.3/b.txt"
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn assets_without_a_tag_is_an_error() {
+        let assets = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let args = SiteDataArgs {
+            tag: None,
+            assets: Some(assets.path().to_path_buf()),
+            ..args(out.path())
+        };
+
+        let error = run(&args).unwrap_err();
+
+        assert!(
+            error.to_string().contains("--assets needs --tag"),
+            "{error}"
+        );
+        assert!(
+            !out.path().join("site-data").exists(),
+            "nothing is written when the arguments are rejected"
+        );
+    }
+
+    #[test]
+    fn json_has_sorted_keys_two_space_indent_and_a_trailing_newline() {
+        let manifest = output::Manifest {
+            schema_version: 1,
+            channel: "stable".to_owned(),
+            version: "1.0.0".to_owned(),
+            tag: None,
+            commit: "abc".to_owned(),
+            commit_date: "2026-01-01T00:00:00+00:00".to_owned(),
+        };
+
+        let text = String::from_utf8(json_bytes(&manifest).unwrap()).unwrap();
+
+        assert_eq!(
+            text,
+            "{\n  \"channel\": \"stable\",\n  \"commit\": \"abc\",\n  \
+             \"commit_date\": \"2026-01-01T00:00:00+00:00\",\n  \"schema_version\": 1,\n  \
+             \"tag\": null,\n  \"version\": \"1.0.0\"\n}\n"
+        );
+    }
+
+    #[test]
+    fn nested_objects_are_sorted_too() {
+        let value: Value =
+            serde_json::from_str(r#"{"b":[{"z":1,"a":2}],"a":{"y":1,"x":2}}"#).unwrap();
+
+        let text = serde_json::to_string(&sort_keys(value)).unwrap();
+
+        assert_eq!(text, r#"{"a":{"x":2,"y":1},"b":[{"a":2,"z":1}]}"#);
+    }
+
+    #[test]
+    fn config_option_type_field_is_named_type() {
+        let option = output::ConfigOption {
+            key: "size".to_owned(),
+            kind: "float".to_owned(),
+            default: "12.0".to_owned(),
+            description: String::new(),
+            values: Vec::new(),
+            deprecated: false,
+        };
+
+        let value = serde_json::to_value(&option).unwrap();
+
+        assert_eq!(value["type"], "float");
+        assert!(value.get("kind").is_none());
+    }
+
+    #[test]
+    fn two_runs_give_identical_files_and_tarball() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+
+        // `run` against the real workspace root, with the commit named so
+        // that git is never asked.
+        run(&args(first.path())).unwrap();
+        run(&args(second.path())).unwrap();
+
+        assert_eq!(
+            fs::read(first.path().join("site-data.tar.gz")).unwrap(),
+            fs::read(second.path().join("site-data.tar.gz")).unwrap()
+        );
+        let tree = read_tree(&first.path().join("site-data"));
+        assert!(tree.contains_key("manifest.json"));
+        assert_eq!(tree, read_tree(&second.path().join("site-data")));
+    }
+
+    #[test]
+    fn a_second_run_replaces_stale_files() {
+        let out = tempfile::tempdir().unwrap();
+        run(&args(out.path())).unwrap();
+        fs::write(out.path().join("site-data/stale.json"), b"old").unwrap();
+
+        run(&args(out.path())).unwrap();
+
+        assert!(!out.path().join("site-data/stale.json").exists());
+        assert!(out.path().join("site-data/manifest.json").is_file());
+    }
+
+    #[test]
+    fn the_tarball_is_sorted_and_has_fixed_metadata() {
+        let mut bundle = Bundle::new();
+        bundle.insert("manifest.json".to_owned(), b"{}\n".to_vec());
+        bundle.insert("vt/concepts/b.md".to_owned(), b"b".to_vec());
+        bundle.insert("vt/concepts/a.md".to_owned(), b"a".to_vec());
+        bundle.insert("assets.json".to_owned(), b"[]\n".to_vec());
+
+        let bytes = tarball_bytes(&bundle).unwrap();
+
+        // Gzip header: magic, deflate, no flags (so no file name), zero mtime,
+        // then the extra-flags byte and the fixed OS byte.
+        assert_eq!(&bytes[..4], [0x1f, 0x8b, 0x08, 0x00]);
+        assert_eq!(&bytes[4..8], [0, 0, 0, 0], "gzip mtime");
+        assert_eq!(bytes[9], GZIP_OS_UNIX);
+
+        let mut archive = tar::Archive::new(GzDecoder::new(bytes.as_slice()));
+        let mut seen = Vec::new();
+        for entry in archive.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let header = entry.header();
+            let is_directory = header.entry_type() == tar::EntryType::Directory;
+            assert_eq!(header.mtime().unwrap(), 0);
+            assert_eq!(header.uid().unwrap(), 0);
+            assert_eq!(header.gid().unwrap(), 0);
+            assert_eq!(header.username().unwrap(), Some(""));
+            assert_eq!(header.groupname().unwrap(), Some(""));
+            assert_eq!(
+                header.mode().unwrap(),
+                if is_directory { 0o755 } else { 0o644 }
+            );
+            let path = entry.path().unwrap().to_string_lossy().into_owned();
+            let mut contents = Vec::new();
+            entry.read_to_end(&mut contents).unwrap();
+            seen.push((path, contents));
+        }
+
+        assert_eq!(
+            seen,
+            [
+                ("site-data/".to_owned(), vec![]),
+                ("site-data/assets.json".to_owned(), b"[]\n".to_vec()),
+                ("site-data/manifest.json".to_owned(), b"{}\n".to_vec()),
+                ("site-data/vt/".to_owned(), vec![]),
+                ("site-data/vt/concepts/".to_owned(), vec![]),
+                ("site-data/vt/concepts/a.md".to_owned(), b"a".to_vec()),
+                ("site-data/vt/concepts/b.md".to_owned(), b"b".to_vec()),
+            ]
+        );
+    }
+
+    #[test]
+    fn channel_names_match_the_command_line_values() {
+        for channel in Channel::value_variants() {
+            let possible = channel.to_possible_value().unwrap();
+            assert_eq!(possible.get_name(), channel.as_str());
+        }
+        assert_eq!(Channel::Stable.as_str(), "stable");
+        assert_eq!(Channel::Nightly.as_str(), "nightly");
+    }
+}

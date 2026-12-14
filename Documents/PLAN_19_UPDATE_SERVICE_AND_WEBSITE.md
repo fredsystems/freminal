@@ -232,6 +232,8 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   ordering so the same input gives the same bytes.
 - **Tests:** manifest fields; two runs give byte-identical output; `--assets` absent means no
   `assets.json`.
+- **Done:** `site_data/{mod,output}.rs`, `--commit`/`--commit-date` overrides keep tests off
+  git; `sha2` added for the checksums.
 
 ### 19.2 — Themes and keybindings
 
