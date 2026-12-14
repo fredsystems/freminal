@@ -8642,6 +8642,23 @@ mod press_origin_tests {
         }
     }
 
+    /// The mouse reports among `sent`, as bytes. Anything else sent is a
+    /// failure: this fixture's pane is only ever sent mouse reports.
+    fn mouse_reports(sent: &[InputEvent]) -> Vec<&[u8]> {
+        sent.iter()
+            .map(|event| match event {
+                InputEvent::Key(bytes) => bytes.as_slice(),
+                other => panic!("expected only mouse reports, got {other:?}"),
+            })
+            .collect()
+    }
+
+    /// Whether `report` is the SGR motion report of a drag with the primary
+    /// button held: `ESC [ < 32 ; col ; row M`.
+    fn is_primary_drag_report(report: &[u8]) -> bool {
+        report.starts_with(b"\x1b[<32;") && report.ends_with(b"M")
+    }
+
     #[test]
     fn motion_into_the_terminal_after_a_press_on_chrome_is_not_reported() {
         let mut f = fixture();
@@ -8660,9 +8677,10 @@ mod press_origin_tests {
         f.button(PointerButtonAction::Pressed);
         f.move_to(OTHER_TERMINAL_POS);
         let sent = f.reports();
+        let reports = mouse_reports(&sent);
         assert!(
-            sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
-            "the drag is reported: {sent:?}"
+            reports.last().is_some_and(|r| is_primary_drag_report(r)),
+            "the primary-held drag is reported as an SGR drag report: {reports:?}"
         );
     }
 
@@ -8672,9 +8690,10 @@ mod press_origin_tests {
         f.button(PointerButtonAction::Pressed);
         f.move_to(TERMINAL_POS);
         let sent = f.reports();
+        let reports = mouse_reports(&sent);
         assert!(
-            sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
-            "the drag is reported: {sent:?}"
+            reports.last().is_some_and(|r| is_primary_drag_report(r)),
+            "the primary-held drag is reported as an SGR drag report: {reports:?}"
         );
     }
 
@@ -8688,9 +8707,15 @@ mod press_origin_tests {
         assert!(f.reports().is_empty());
         f.move_to(OTHER_TERMINAL_POS);
         let sent = f.reports();
+        let reports = mouse_reports(&sent);
+        // What matters here is that a motion report is sent again; the exact
+        // button code of a hover with no button held is the encoder's own
+        // business and is not pinned by this test.
         assert!(
-            sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
-            "hover is reported again: {sent:?}"
+            reports
+                .last()
+                .is_some_and(|r| r.starts_with(b"\x1b[<32;") && r.ends_with(b"m")),
+            "hover is reported again as an SGR motion report: {reports:?}"
         );
     }
 
@@ -8706,9 +8731,10 @@ mod press_origin_tests {
         f.button(PointerButtonAction::Pressed);
         f.move_to(TERMINAL_POS);
         let sent = f.reports();
+        let reports = mouse_reports(&sent);
         assert!(
-            sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
-            "the drag is reported: {sent:?}"
+            reports.last().is_some_and(|r| is_primary_drag_report(r)),
+            "the primary-held drag is reported as an SGR drag report: {reports:?}"
         );
     }
 }

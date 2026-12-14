@@ -110,6 +110,10 @@ impl PressShift {
 /// and never revised: a gesture that begins on window chrome (a tab, the menu
 /// bar, a split border, a toast) belongs to that chrome for its whole length,
 /// even once the pointer has moved over the terminal.
+///
+/// A chrome origin takes precedence over the Shift override: a Shift+primary
+/// (or Shift+middle) press that begins on chrome is the chrome's, so it is
+/// never reported and never treated as an override press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PressOrigin {
     /// The press began over the terminal, or where the pointer was is not

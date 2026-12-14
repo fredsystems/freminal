@@ -470,6 +470,26 @@ mod tests {
     }
 
     #[test]
+    fn a_shift_press_that_began_over_chrome_is_never_reported() {
+        // Chrome takes precedence over the Shift override: the press is the
+        // chrome's, not an override press, and either way nothing is sent,
+        // whether or not Shift is still down for the motion.
+        for tracking in [MouseTrack::XtMseBtn, MouseTrack::XtMseAny] {
+            for button in [egui::PointerButton::Primary, egui::PointerButton::Middle] {
+                for now in [SHIFT, egui::Modifiers::NONE] {
+                    let mut f = fixture(tracking.clone(), MouseEncoding::Sgr);
+                    let press = HeldPress::at_press(button, SHIFT, PressOrigin::Chrome);
+                    assert!(
+                        !motion_sends_bytes(&mut f, Some(press), now),
+                        "{tracking:?} {button:?} with shift now {}",
+                        now.shift
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_chrome_press_leaves_the_report_baseline_alone() {
         // Nothing was reported, so the next motion after the gesture is judged
         // against the baseline from before it, not against a position the

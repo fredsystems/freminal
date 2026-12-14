@@ -337,6 +337,15 @@ pub(super) struct PerWindowState {
     /// can be classified as over chrome or over the terminal at the moment it
     /// happens, rather than by a frame that has not yet run. A press with no
     /// known position is treated as a terminal press.
+    ///
+    /// Cleared on both pointer-presence-loss reasons (the pointer left the
+    /// window, and the window lost focus), whereas the windowing layer's own
+    /// pointer history is cleared only when the cursor leaves. After a focus
+    /// loss with no motion since, the windowing layer's chrome-drag latch can
+    /// therefore still know a position (and classify by it) where
+    /// [`PressOrigin`] knows none and calls the press a terminal press. That
+    /// is harmless: an unknown position counts as the terminal, which is the
+    /// ordinary handling.
     pub(super) last_pointer_pos: Option<egui::Pos2>,
 
     /// Published frame state: cached rects, staged chrome signals, and the
