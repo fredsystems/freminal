@@ -38,6 +38,9 @@ bug in the documentation itself.
    it encodes), the terminfo entry and XTGETTCAP must change with it:
    follow `freminal-terminfo` (edit `res/freminal.ti`, mirror
    `lookup_termcap`, run `cargo xtask terminfo`).
+7. **Add a changelog fragment** for the user-visible effect of the
+   change, per `freminal-changelog`. The "Last updated" log above is
+   kept as well, for now.
 
 ## What counts as "an escape sequence change"
 

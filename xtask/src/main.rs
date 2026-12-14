@@ -12,6 +12,7 @@
 //! This crate is **not** production code. `anyhow`/`color-eyre` are
 //! acceptable here.
 
+mod changelog;
 mod fuzz;
 mod terminfo;
 mod unicode_tables;
@@ -30,9 +31,12 @@ use tracing_log::AsTrace;
 fn main() -> Result<()> {
     color_eyre::install()?;
     let args = Args::parse();
+    // Logs go to stderr so that commands whose stdout is data (such as
+    // `changelog notes`, redirected into release notes) never carry them.
     tracing_subscriber::fmt()
         .with_max_level(args.log_level())
         .without_time()
+        .with_writer(std::io::stderr)
         .init();
 
     match args.run() {
@@ -340,6 +344,16 @@ enum Command {
     /// left to you; nothing here touches the network.
     #[command(visible_alias = "frp")]
     FuzzReport(fuzz::FuzzReportArgs),
+
+    /// Work with the structured changelog (`changelog/` and `changelog.d/`)
+    ///
+    /// Released versions are one TOML file each in `changelog/`; unreleased
+    /// changes are one fragment each in `changelog.d/`.
+    Changelog {
+        /// What to do with the changelog.
+        #[command(subcommand)]
+        action: changelog::ChangelogAction,
+    },
 }
 
 /// Linux package formats that [`package_local`] can produce.
@@ -397,6 +411,7 @@ impl Command {
             Self::FuzzCmin(args) => fuzz::fuzz_cmin(&args),
             Self::FuzzCorpus(args) => fuzz::fuzz_corpus(&args),
             Self::FuzzReport(args) => fuzz::fuzz_report(&args),
+            Self::Changelog { action } => changelog::run(action),
         }
     }
 }
@@ -883,8 +898,9 @@ fn test_default_features() -> Result<()> {
 /// markdownlint, and prettier.  This subcommand runs only the checks that
 /// those hooks do NOT cover:
 ///
-/// 1. `test` — lib + doc tests with all features.
-/// 2. `machete` — unused dependency detection (fast).
+/// 1. `changelog check` — the changelog sources and `CHANGELOG.md` (fast).
+/// 2. `test` — lib + doc tests with all features.
+/// 3. `machete` — unused dependency detection (fast).
 ///
 /// Skipped (handled by other hooks or too slow for pre-commit):
 /// - clippy (separate hook)
@@ -897,6 +913,9 @@ fn test_default_features() -> Result<()> {
 /// - `bench_compile` (slow, CI-only)
 /// - `test_default_features` (slow, CI-only — catches feature gating errors)
 fn precommit() -> Result<()> {
+    // First, because it is fast and a stale `CHANGELOG.md` is the likeliest
+    // reason a commit is rejected.
+    changelog::check()?;
     test()?;
     machete()?;
     Ok(())

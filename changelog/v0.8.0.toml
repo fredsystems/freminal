@@ -1,0 +1,100 @@
+version = "0.8.0"
+date = "2026-05-17"
+highlights = '''
+A polish release: failures that used to be silent now show as toasts, new Edit and Help menus,
+clickable plain URLs, audible bells, and a first-run welcome.
+'''
+
+[[entry]]
+kind = "added"
+area = "ui"
+summary = "Failed PTY spawns, broken layouts, and shader compile errors now appear as toast notifications instead of failing silently."
+details = '''
+A startup toast also aggregates every malformed layout found in the layout menu.
+'''
+prs = [325]
+
+[[entry]]
+kind = "added"
+area = "tabs-and-panes"
+summary = "Tabs can be renamed inline by double-clicking, and dragged to reorder them."
+prs = [325]
+
+[[entry]]
+kind = "added"
+area = "ui"
+summary = "An Edit menu (Copy, Paste, Select All, Find) and a Help menu (About, Report Issue, Keybindings) are now available from the menu bar."
+prs = [325]
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "Plain URLs (http, https, file, ftp, mailto) in terminal output are now auto-detected and clickable, with a hover tooltip showing the target."
+details = '''
+Controlled by the new `auto_detect_urls` setting (default on). When an OSC 8 hyperlink covers
+the same cells, the OSC 8 link takes precedence.
+'''
+prs = [325]
+
+[[entry]]
+kind = "added"
+area = "search"
+summary = "Scrollback search gained a case-sensitivity toggle, tooltips on the prev/next/close buttons, and a red tint on the input when there are no matches."
+prs = [325]
+
+[[entry]]
+kind = "added"
+area = "scrollback"
+summary = "A new Clear Scrollback action erases scrollback history while leaving the visible screen untouched."
+details = '''
+Bound to Ctrl+Shift+Backspace by default.
+'''
+prs = [325]
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "The bell can now beep through the system (Audio mode) or both flash and beep (Both mode), alongside the existing visual and silent modes."
+prs = [325]
+
+[[entry]]
+kind = "added"
+area = "recording"
+summary = "Session recording can now be started and stopped interactively with Ctrl+Shift+R instead of only at launch."
+prs = [325]
+
+[[entry]]
+kind = "added"
+area = "layouts"
+summary = "Saving a layout now captures the working directory of each pane on macOS and Windows, not only Linux."
+prs = [325]
+
+[[entry]]
+kind = "added"
+area = "config"
+summary = "A Reload Config menu action re-reads config.toml from disk and applies every change live, without restarting."
+prs = [325]
+
+[[entry]]
+kind = "added"
+area = "ui"
+summary = "The Settings window now warns before closing if there are unsaved changes, and lets you choose a startup layout from a dropdown."
+prs = [325]
+
+[[entry]]
+kind = "added"
+area = "ui"
+summary = "New users now see a first-run welcome overlay, which can be reopened later from Help, Show Welcome."
+prs = [325]
+
+[[entry]]
+kind = "fixed"
+area = "cli"
+summary = "Launching freminal with a program argument no longer gets overridden by session restore."
+prs = [325]
+
+[[entry]]
+kind = "fixed"
+area = "rendering"
+summary = "Shader compile errors are now surfaced on every open window, not only on a window created after the error."
+prs = [325]

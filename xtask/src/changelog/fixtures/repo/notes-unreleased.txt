@@ -1,0 +1,19 @@
+### Breaking changes
+
+- **Interface:** The tab bar moves to the bottom of the window by default. ([#626](https://github.com/fredsystems/freminal/pull/626))
+
+  Set `tab_bar_position = "top"` in `[ui]` to keep the old position.
+
+### Added
+
+- **Graphics:** Images can be placed behind text. ([#625](https://github.com/fredsystems/freminal/pull/625))
+
+  Pass a negative z-index to put an image under the text layer.
+
+### Changed
+
+- **Interface:** The tab bar moves to the bottom of the window by default. ([#626](https://github.com/fredsystems/freminal/pull/626))
+
+### Fixed
+
+- **Terminal emulation:** Backspace at the left margin with reverse wraparound now matches xterm. (Linux and Windows) ([#617](https://github.com/fredsystems/freminal/issues/617))

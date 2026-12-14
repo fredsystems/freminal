@@ -1,0 +1,123 @@
+version = "0.2.0"
+date = "2026-04-06"
+highlights = '''
+This release rounds out core terminal protocol compliance: a dozen new DEC private modes, VT52
+support, correct tab-stop handling, and a batch of cursor-movement fixes found by a new
+vttest-driven test suite. It also brings the kitty keyboard protocol, modifyOtherKeys support for
+tmux, OSC 12 cursor color control, blinking text, a font picker with live preview, and background
+opacity backed by cheaper per-frame drawing. Recording and playback move behind an explicit
+build feature and are no longer part of default builds.
+'''
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "VT52 compatibility mode and left/right margins (DECLRMM/DECSLRM) are supported."
+details = '''
+Also adds reverse wraparound, sixel private color registers, hilite mouse tracking, alternate
+scroll mode, sixel display mode, national replacement character sets, and numeric keypad and
+backarrow key modes, and promotes grapheme-clustering mode from a generic fallback to its own
+properly routed mode.
+'''
+prs = [248]
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "Insert/Replace Mode (IRM), Line Feed/New Line Mode (LNM), 8-bit control sequences, and an ENQ answerback response are supported."
+prs = [266]
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "Blinking text (SGR 5 and 6) now renders with independent slow and fast blink timing."
+prs = [258]
+
+[[entry]]
+kind = "added"
+area = "keyboard"
+summary = "The kitty keyboard protocol and tmux's modifyOtherKeys level 2 key encoding are supported."
+details = '''
+Ctrl+letter shortcuts, including tmux's default Ctrl+A prefix, now work correctly when
+modifyOtherKeys is enabled.
+'''
+prs = [246, 267]
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "OSC 12 cursor color set, query, and reset are supported."
+prs = [247]
+
+[[entry]]
+kind = "added"
+area = "fonts"
+summary = "The settings font field is now a dropdown of installed monospace fonts with a live preview, and the ligatures toggle is shown."
+prs = [245]
+
+[[entry]]
+kind = "added"
+area = "rendering"
+summary = "A background opacity setting makes the terminal background semi-transparent."
+details = "Text, images, the cursor, selection highlights, underlines, and strikethrough stay fully opaque."
+prs = [261]
+
+[[entry]]
+kind = "added"
+area = "themes"
+summary = "WezTerm Default and Ghostty Default color themes are available."
+
+[[entry]]
+kind = "performance"
+area = "rendering"
+summary = "Drawing is cheaper per frame, which also makes background opacity possible."
+prs = [261]
+
+[[entry]]
+kind = "performance"
+area = "rendering"
+summary = "Several hot paths found by profiling are faster, including text shaping on a cache hit and preparing a frame with a large scrollback."
+details = "Measured improvements include a 73% drop in cached shaping time and an 82% drop in frame-preparation time with 10,000 lines of scrollback."
+prs = [268]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Tab stops now survive a resize, and clearing tab stops (TBC) handles every parameter xterm accepts."
+prs = [249]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Several cursor-movement edge cases now match real terminal behavior, found by a new compliance test suite."
+details = '''
+Covers pending line-wrap state after a line feed or reverse index, out-of-bounds cursor
+addressing in VT52 mode, and the VT52-to-ANSI mode switch.
+'''
+prs = [266]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "tmux now recognizes freminal as xterm-compatible and enables its extended key handling."
+prs = [267]
+
+[[entry]]
+kind = "fixed"
+area = "fonts"
+summary = "Font size is now converted from points to pixels correctly, fixing text that rendered at the wrong size."
+prs = [244]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Underline color survives reverse video, a stuck synchronized-output freeze now recovers automatically, and the DEC special graphics charset activates correctly."
+prs = [263]
+
+[[entry]]
+kind = "removed"
+area = "recording"
+summary = "Session recording and playback are no longer included in default builds."
+details = "They still work, behind an opt-in build feature."
+migration = "Build with `--features playback` (or `--all-features`) to keep recording and playback support. Prebuilt release packages no longer include it."
+prs = [270]

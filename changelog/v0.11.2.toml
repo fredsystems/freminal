@@ -1,0 +1,61 @@
+version = "0.11.2"
+date = "2026-07-13"
+roadmap = ["v0.11.0", "v0.11.1"]
+highlights = '''
+v0.11.2 brings kitty's stateful desktop notifications (OSC 99), a much more complete kitty
+graphics protocol and expanded keyboard encoding, plus fixes for per-pane reverse video, stuck
+text selection, double-width and double-height lines, and a tab-renaming bug. These milestones
+never shipped as v0.11.0 or v0.11.1 on their own.
+'''
+
+[[entry]]
+kind = "added"
+area = "notifications"
+summary = "Desktop notifications now follow kitty's stateful OSC 99 spec, including buttons, icons, sounds, and click-to-activate."
+details = '''
+Notifications can be updated or closed by id, assembled from multi-chunk payloads, set to
+auto-expire, and clicking one reports back to the program that sent it. Works once
+notifications are enabled (`[notifications] enabled = true`); `osc_99` turns off OSC 99 on its
+own.
+'''
+prs = [382]
+
+[[entry]]
+kind = "added"
+area = "graphics"
+summary = "The kitty graphics protocol gains animation, relative parent/child placements, shared-memory and compressed transmission, and correct stacking order."
+details = '''
+Also adds source-rectangle cropping, sub-cell pixel offsets, and storage quotas with eviction,
+closing most of the gap with kitty's own graphics implementation.
+'''
+prs = [382]
+
+[[entry]]
+kind = "added"
+area = "keyboard"
+summary = "The kitty keyboard protocol now covers the super modifier, F13-F35, modifier keys as keys, and keypad, media, and Print Screen/Pause/Menu keys."
+prs = [382]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Reverse video (DECSCNM) now applies per pane and per cell instead of to the whole window, so it no longer affects panes that did not request it."
+prs = [383]
+
+[[entry]]
+kind = "fixed"
+area = "selection"
+summary = "Text selection no longer gets stuck or silently releases, including drags that cross a pane boundary or are interrupted mid-drag."
+prs = [383]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Double-width and double-height line handling and scroll-margin confinement are now applied consistently across wrapping, scrolling, and line feeds."
+prs = [383]
+
+[[entry]]
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "Restoring a saved layout no longer leaves two tabs sharing the same id, which made renaming one tab affect another at the same time."
+prs = [384]

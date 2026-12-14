@@ -21,7 +21,8 @@ All of these must hold:
 1. **Every task in it is `Complete`** in both `MASTER_PLAN.md` tables (Task Summary and
    Completion Tracking). Cleanup entries (`NN.Cn`) are resolved or have moved elsewhere.
 2. **The release that contains the work is tagged** (`git tag` shows the final `vX.Y.Z`, not
-   only a beta). Until then a beta bug may still need the plan's context.
+   only a beta). Until then a beta bug may still need the plan's context. Retirement is the
+   last step of `freminal-release`.
 3. **Nothing not yet done lives only in it.** Enriched stubs for later point releases, open
    questions, deferred subtasks and routed findings are moved out first (step 2 below).
 

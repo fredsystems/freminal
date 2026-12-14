@@ -8,8 +8,8 @@ notification in the menu bar when an update is available. The user can open a di
 the new release to `~/Downloads` and see platform-specific installation instructions.
 
 This plan covers the **client-side** implementation only (the `freminal` and `freminal-common`
-crates, plus the deploy workflow). The update service itself is a separate repo and is described
-in `PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`.
+crates, plus the deploy workflow). The update feed is a static file served by the project
+website, a separate repo described in `PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`.
 
 ## Current State
 
@@ -118,7 +118,7 @@ The check function:
 
 ```rust
 fn check_for_update(current_version: &str) -> Result<Option<UpdateInfo>, UpdateCheckError> {
-    let response = ureq::get("https://updates.freminal.dev/v1/latest.json")
+    let response = ureq::get("https://freminal.com/v1/latest.json")
         .timeout(std::time::Duration::from_secs(5))
         .call()?;
 
@@ -141,7 +141,7 @@ fn check_for_update(current_version: &str) -> Result<Option<UpdateInfo>, UpdateC
 
 ### Service API Contract
 
-The update check hits `GET https://updates.freminal.dev/v1/latest.json` which returns:
+The update check hits `GET https://freminal.com/v1/latest.json` which returns:
 
 ```json
 {
@@ -248,18 +248,11 @@ Add a step after all artifacts are downloaded in the `release` job:
 
 The `SHA256SUMS` file is included in the release assets.
 
-#### Webhook to Update Service
+#### Update Feed Refresh
 
-After the release is created, send a cache invalidation webhook to the update service:
-
-```yaml
-- name: Invalidate update service cache
-  run: |
-    curl -X POST https://updates.freminal.dev/v1/invalidate \
-      -H "Authorization: Bearer ${{ secrets.UPDATE_SERVICE_TOKEN }}" \
-      -H "Content-Type: application/json" \
-      -d '{"tag": "${{ github.ref_name }}"}'
-```
+There is no invalidation webhook. The feed is a static file built with the website
+(`PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`, R19.9): the release workflow's dispatch to the
+website repository rebuilds the site, and with it `/v1/latest.json`.
 
 ### Fix flake.nix Version Sync
 
@@ -286,7 +279,7 @@ version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package
 | `freminal/src/gui/update_modal.rs`      | Update dialog modal UI                                                             |
 | `freminal/src/gui/mod.rs`               | Add update indicator to menu bar, wire update_rx, add update_modal                 |
 | `freminal/src/main.rs`                  | Spawn background check thread, create update channel, pass to GUI                  |
-| `.github/workflows/deploy.yaml`         | Compress binaries, SHA256SUMS, webhook                                             |
+| `.github/workflows/deploy.yaml`         | Compress binaries, SHA256SUMS                                                      |
 | `flake.nix`                             | Fix hardcoded version                                                              |
 | `Cargo.toml` (workspace)                | Add `ureq`, `semver`, `serde_json` to workspace deps                               |
 
@@ -331,7 +324,7 @@ version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package
 - [ ] **18.5** Add update check HTTP client
   - Create `freminal/src/update/check.rs` with `check_for_update()` function.
   - Add `ureq` and `semver` to workspace deps and `freminal/Cargo.toml`.
-  - Function hits `GET https://updates.freminal.dev/v1/latest.json` with 5-second timeout.
+  - Function hits `GET https://freminal.com/v1/latest.json` with 5-second timeout.
   - Parses response JSON, compares versions with `semver`, returns `Option<UpdateInfo>`.
   - Add unit tests with mock responses (test version comparison logic, not actual HTTP).
   - **Verify:** `cargo test --all` passes.
@@ -372,13 +365,11 @@ version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package
   - Remove the raw uncompressed binary copy from each job.
   - **Verify:** Workflow YAML is valid. Manual: push a test tag and verify artifacts.
 
-- [ ] **18.10** Deploy workflow: SHA256SUMS and webhook
+- [ ] **18.10** Deploy workflow: SHA256SUMS
   - In the `release` job, after downloading artifacts:
     - Generate `SHA256SUMS` file: `cd artifacts && sha256sum * > SHA256SUMS`
     - Add `SHA256SUMS` to the release assets (already picked up by `files: artifacts/*`).
-  - After release creation, add a step to POST to
-    `https://updates.freminal.dev/v1/invalidate` with the tag name and a bearer token from
-    `secrets.UPDATE_SERVICE_TOKEN`.
+  - No webhook: the website's rebuild refreshes the feed (Task 19, R19.9).
   - **Verify:** Workflow YAML is valid.
 
 - [ ] **18.11** Fix flake.nix version sync

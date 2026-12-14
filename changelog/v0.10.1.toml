@@ -1,0 +1,17 @@
+version = "0.10.1"
+date = "2026-06-28"
+highlights = '''
+v0.10.1 is a reliability patch: a blank or corrupted saved session no longer blocks startup,
+and session state now saves atomically and on a periodic timer so it stays intact and fresh.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "layouts"
+summary = "A blank or corrupted saved session no longer prevents freminal from starting; it falls back to a default shell with a warning instead."
+details = '''
+Session saves are now atomic (written to a temporary file and renamed into place), so a crash
+or an aggressive reboot mid-write can no longer leave a truncated file. The session also saves
+periodically in the background, not only on exit.
+'''
+prs = [365]

@@ -1,0 +1,7 @@
+kind = "added"
+area = "graphics"
+summary = "Images can be placed behind text."
+details = """
+Pass a negative z-index to put an image under the text layer.
+"""
+prs = [625]

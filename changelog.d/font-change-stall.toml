@@ -1,0 +1,8 @@
+kind = "performance"
+area = "fonts"
+summary = "Changing the font size no longer pauses for about 230 ms while the menu and tab bar fonts reload."
+details = '''
+The menu bar and tab bar fonts are now reused across a size change instead of rescanning every
+installed font file.
+'''
+prs = [622]
