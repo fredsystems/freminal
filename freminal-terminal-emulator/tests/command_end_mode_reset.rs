@@ -27,6 +27,12 @@ use freminal_terminal_emulator::state::internal::TerminalState;
 /// The `fid` of the block the shell integration opens.
 const FID: &str = "blk1";
 
+/// A scrollback small enough that [`FLOOD_LINES`] lines evict the whole of it.
+const SMALL_SCROLLBACK: usize = 10;
+
+/// Lines of output that scroll past the screen and the small scrollback.
+const FLOOD_LINES: usize = 100;
+
 /// Every mode of the reset set, then two outside it.
 const SET_MODES: &[u8] =
     b"\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[>1u\x1b[>4;2m\x1b[?2048h\x1b[?7727h\x1b[?2004h\x1b[?1h";
@@ -66,8 +72,14 @@ struct Rig {
 
 impl Rig {
     fn new(capability: CommandEndModeReset) -> Self {
+        Self::with_scrollback(capability, None)
+    }
+
+    /// A rig whose scrollback holds at most `limit` rows, so a modest amount
+    /// of output evicts the oldest rows and the command blocks anchored there.
+    fn with_scrollback(capability: CommandEndModeReset, limit: Option<usize>) -> Self {
         let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
-        let mut state = TerminalState::new(tx, None);
+        let mut state = TerminalState::new(tx, limit);
         state.set_win_size(80, 24, 8, 16);
         state.handler.set_host_capabilities(HostCapabilities {
             command_end_mode_reset: capability,
@@ -94,6 +106,17 @@ impl Rig {
         for letter in ["A", "B", "C"] {
             self.feed(&marker(letter, FID));
         }
+    }
+
+    /// Print enough lines to push everything written so far out of a
+    /// [`SMALL_SCROLLBACK`]-row scrollback.
+    fn flood(&mut self) {
+        self.feed(&b"output\r\n".repeat(FLOOD_LINES));
+    }
+
+    /// Whether the buffer still holds any command block.
+    fn has_command_blocks(&self) -> bool {
+        !self.state.handler.buffer().command_blocks().is_empty()
     }
 
     /// Turn the reset set on, on both screens' kitty stacks, then drain the
@@ -320,5 +343,92 @@ fn a_mode_set_before_the_d_in_the_same_read_is_reset() {
 
     assert_eq!(rig.state.modes.mouse_tracking, MouseTrack::NoTracking);
     assert_eq!(rig.state.handler.modify_other_keys_level(), 0);
+    assert!(rig.outside_modes_survive());
+}
+
+/// A rig with a small scrollback, the reset enabled and the modes set, whose
+/// command (`C` under [`FID`]) has produced enough output that eviction
+/// pruned its block.
+fn a_running_command_whose_block_was_evicted() -> Rig {
+    let mut rig = Rig::with_scrollback(CommandEndModeReset::Enabled, Some(SMALL_SCROLLBACK));
+    rig.open_block();
+    rig.set_modes();
+    rig.flood();
+    assert!(
+        !rig.has_command_blocks(),
+        "the output must have evicted the open block"
+    );
+    rig
+}
+
+#[test]
+fn a_d_for_a_running_command_whose_block_was_evicted_still_resets() {
+    let mut rig = a_running_command_whose_block_was_evicted();
+
+    rig.feed(&trusted_d(FID));
+
+    assert!(rig.all_reset(), "the command ended: its modes are stale");
+    assert!(rig.outside_modes_survive());
+}
+
+#[test]
+fn a_d_with_another_fid_after_an_evicted_block_resets_nothing() {
+    let mut rig = a_running_command_whose_block_was_evicted();
+
+    rig.feed(&trusted_d("someone-else"));
+    assert!(rig.all_set(), "a D for a command that is not running");
+
+    rig.feed(&trusted_d(FID));
+    assert!(
+        rig.all_reset(),
+        "the running command's own D still resets afterwards"
+    );
+}
+
+#[test]
+fn a_second_d_for_an_evicted_command_resets_nothing() {
+    let mut rig = a_running_command_whose_block_was_evicted();
+    rig.feed(&trusted_d(FID));
+    assert!(rig.all_reset());
+
+    rig.set_modes();
+    rig.feed(&trusted_d(FID));
+
+    assert!(rig.all_set(), "the command already ended");
+}
+
+#[test]
+fn a_new_prompt_forgets_the_running_command() {
+    let mut rig = a_running_command_whose_block_was_evicted();
+
+    // The next prompt starts without a command having run under it.
+    rig.feed(&marker("A", "blk2"));
+    rig.feed(&trusted_d(FID));
+
+    assert!(rig.all_set(), "the prompt ended the old command's claim");
+}
+
+#[test]
+fn ris_forgets_the_running_command() {
+    let mut rig = a_running_command_whose_block_was_evicted();
+
+    rig.feed(b"\x1bc");
+    rig.set_modes();
+    rig.feed(&trusted_d(FID));
+
+    assert!(rig.all_set(), "a full reset leaves no command running");
+}
+
+#[test]
+fn with_the_capability_disabled_an_evicted_command_resets_nothing() {
+    let mut rig = Rig::with_scrollback(CommandEndModeReset::Disabled, Some(SMALL_SCROLLBACK));
+    rig.open_block();
+    rig.set_modes();
+    rig.flood();
+    assert!(!rig.has_command_blocks());
+
+    rig.feed(&trusted_d(FID));
+
+    assert!(rig.all_set());
     assert!(rig.outside_modes_survive());
 }

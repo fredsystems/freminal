@@ -263,6 +263,15 @@ pub struct TerminalHandler {
     /// Written by every `D`, read by `TerminalState` right after the handler
     /// applied that same `D`.
     last_command_block_closure: CommandBlockClosure,
+    /// The `fid` of the command the shell has started running, from its
+    /// trusted OSC 133 `C` until the matching `D`, the next prompt (`A`) or a
+    /// full reset; `None` while no command is known to be running.
+    ///
+    /// Kept apart from the buffer's command blocks because scrollback
+    /// eviction prunes a block whose prompt row left the scrollback even while
+    /// it is open, so a command whose output outgrew the scrollback has no
+    /// block when its `D` arrives.  The `D` still ends that command.
+    running_command_fid: Option<String>,
     /// Last graphic character written (for REP — CSI b).
     ///
     /// Stored with its width so REP repeats the cell as it was drawn.
@@ -483,6 +492,7 @@ impl TerminalHandler {
             window_commands: Vec::new(),
             pending_command_events: Vec::new(),
             last_command_block_closure: CommandBlockClosure::NotClosed,
+            running_command_fid: None,
             last_graphic_char: None,
             ascii_cell_scratch: Vec::new(),
             current_working_directory: None,

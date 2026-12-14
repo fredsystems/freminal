@@ -59,6 +59,18 @@ fn reset_parser_modes(
     *s8c1t_mode = S8c1t::SevenBit;
 }
 
+/// RIS forgets what the shell's OSC 133 markers told the handler: the prompt
+/// phase, the last exit code and the command that was running.
+fn reset_shell_integration_state(
+    ftcs_state: &mut FtcsState,
+    last_exit_code: &mut Option<i32>,
+    running_command_fid: &mut Option<String>,
+) {
+    *ftcs_state = FtcsState::default();
+    *last_exit_code = None;
+    *running_command_fid = None;
+}
+
 /// The buffer half of DECSTR.  Resets origin mode, the scroll region and the
 /// left/right margins, and records "home, default charset" as the DECSC state
 /// of the **active** screen only, all without moving the live cursor.
@@ -118,6 +130,7 @@ impl TerminalHandler {
             window_commands: _,            // already-emitted events in transit: survives both
             pending_command_events: _,     // already-emitted events in transit: survives both
             last_command_block_closure: _, // one-shot, read in the same output: survives both
+            running_command_fid,
             last_graphic_char,
             ascii_cell_scratch: _, // reusable buffer, holds no state between chunks: survives both
             current_working_directory: _, // describes the process, not the screen: survives both
@@ -185,8 +198,7 @@ impl TerminalHandler {
                     *slot = None;
                 }
                 *last_graphic_char = None;
-                *ftcs_state = FtcsState::default();
-                *last_exit_code = None;
+                reset_shell_integration_state(ftcs_state, last_exit_code, running_command_fid);
                 *allow_column_mode_switch = AllowColumnModeSwitch::AllowColumnModeSwitch;
                 *pre_deccolm_width = None;
                 // Foreground, background, cursor and selection overrides.
@@ -209,7 +221,8 @@ impl TerminalHandler {
                 buffer.set_wrap(Decawm::AutoWrap);
                 soft_reset_buffer(buffer, saved_decsc);
                 // Soft keeps (today's behaviour, no table row): the REP
-                // character, FTCS state, the colour overrides, ?40, the
+                // character, FTCS state, the running command's `fid` (the
+                // shell's command is still running), the colour overrides, ?40, the
                 // sixel and S8C1T/DECANM state (and with it the pre-VT52
                 // charset and modes, which leaving VT52 mode restores; DECSTR
                 // is a CSI sequence, which VT52 mode never dispatches, so no

@@ -1174,6 +1174,11 @@ therefore goes beyond the peers, which is why it is a toggle.
   `bench_handle_incoming_data` −3.2%..+0.5%, `bench_parse_bursty` −0.9%/−0.6%,
   `bench_parse_cup_writes` −1.9%/−0.5%, `render_terminal_text` −5.0%..+3.7% (single pass),
   `render_terminal_text_bursty` −0.5%/+0.8% (direct runs).
+- **R170.3 refined (2026-12-13, PR #625 review):** scrollback eviction prunes an open block
+  whose prompt row left the scrollback, so a command whose output outgrew the scrollback had
+  no block for its D and skipped the reset. A D now also counts as closing when its `fid` is
+  the running command's (remembered from its trusted C, cleared by A, by that D and by RIS).
+  The first-prompt D and a D with any other `fid` still reset nothing.
 
 #### 170.4 — "Reset terminal" action
 
