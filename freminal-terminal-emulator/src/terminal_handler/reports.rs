@@ -170,12 +170,15 @@ impl TerminalHandler {
 
     /// Handle a DEC private status request (`CSI ? Ps n`, DECDSR).
     ///
-    /// The values are xterm's (`charproc.c`, `CASE_DSR`) at VT420 level and
+    /// The values are xterm's (`charproc.c`, `CASE_DSR`, except where noted) at VT420 level and
     /// above, which freminal's DA1 claims, with the truthful answer for a
     /// terminal that has no printer, no DEC locator, no macro storage and no
     /// second session (VT510 Programmer Reference, DECDSR):
     ///
     /// - printer: `CSI ? 13 n` (no printer);
+    /// - user-defined keys: `CSI ? 21 n` (locked). freminal does not implement
+    ///   DECUDK, so the keys cannot be defined. xterm answers `CSI ? 20 n`
+    ///   (unlocked) because it implements them; this difference is deliberate;
     /// - keyboard: `CSI ? 27 ; 1 ; 0 ; 0 n` (North American, ready, LK201); this
     ///   is xterm's fixed answer, not something freminal knows about the
     ///   keyboard layout or state;
@@ -192,6 +195,7 @@ impl TerminalHandler {
 
         match query {
             DecStatusQuery::Printer => self.write_csi_response("?13n"),
+            DecStatusQuery::UserDefinedKeys => self.write_csi_response("?21n"),
             DecStatusQuery::Keyboard => self.write_csi_response("?27;1;0;0n"),
             DecStatusQuery::LocatorStatus => self.write_csi_response("?53n"),
             DecStatusQuery::LocatorType => self.write_csi_response("?57;0n"),
@@ -343,6 +347,17 @@ mod tests {
     }
 
     #[test]
+    fn udk_status_reports_locked_unlike_xterm() {
+        // freminal has no DECUDK, so its keys are locked (`?21`); xterm answers
+        // `?20` because it implements them.
+        let mut handler = TerminalHandler::new(80, 24);
+        assert_eq!(
+            dec_status_reply(&mut handler, DecStatusQuery::UserDefinedKeys),
+            "\x1b[?21n"
+        );
+    }
+
+    #[test]
     fn dec_status_reports_use_xterms_values() {
         let cases = [
             (DecStatusQuery::Printer, "\x1b[?13n"),
@@ -370,6 +385,7 @@ mod tests {
     #[test]
     fn dec_status_reports_use_8bit_framing_under_s8c1t() {
         let cases = [
+            (DecStatusQuery::UserDefinedKeys, "\u{9b}?21n"),
             (DecStatusQuery::Keyboard, "\u{9b}?27;1;0;0n"),
             (DecStatusQuery::MacroSpace, "\u{9b}0000*{"),
             (

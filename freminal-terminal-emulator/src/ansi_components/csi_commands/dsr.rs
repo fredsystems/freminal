@@ -56,7 +56,7 @@ fn parse_private_params(params: &[u8]) -> Option<Vec<Option<usize>>> {
 /// - Ps = 5 → DEC device status: respond with `CSI ? 0 n`
 /// - Ps = 6 → DEC cursor position report (DECXCPR): respond with
 ///   `CSI ? row ; col ; 1 R`
-/// - Ps = 15, 26, 55, 56, 62, 75, 85 → fixed status reports
+/// - Ps = 15, 25, 26, 55, 56, 62, 75, 85 → fixed status reports
 ///   ([`DecStatusQuery`])
 /// - Ps = 63 ; Pid → memory checksum (DECCKSR); an absent Pid is `0`, an
 ///   empty one (`CSI ? 63 ; n`) is `65535`, as in xterm
@@ -104,6 +104,7 @@ pub fn ansi_parser_inner_csi_finished_dsr(
         (true, Some(6)) => TerminalOutput::CursorReport(CursorReportForm::Decxcpr),
         (false, Some(6)) => TerminalOutput::CursorReport(CursorReportForm::Cpr),
         (true, Some(15)) => TerminalOutput::DecStatusReport(DecStatusQuery::Printer),
+        (true, Some(25)) => TerminalOutput::DecStatusReport(DecStatusQuery::UserDefinedKeys),
         (true, Some(26)) => TerminalOutput::DecStatusReport(DecStatusQuery::Keyboard),
         (true, Some(55)) => TerminalOutput::DecStatusReport(DecStatusQuery::LocatorStatus),
         (true, Some(56)) => TerminalOutput::DecStatusReport(DecStatusQuery::LocatorType),
@@ -218,8 +219,9 @@ mod tests {
 
     #[test]
     fn dsr_private_status_queries() {
-        let cases: [(&[u8], DecStatusQuery); 8] = [
+        let cases: [(&[u8], DecStatusQuery); 9] = [
             (b"?15", DecStatusQuery::Printer),
+            (b"?25", DecStatusQuery::UserDefinedKeys),
             (b"?26", DecStatusQuery::Keyboard),
             (b"?55", DecStatusQuery::LocatorStatus),
             (b"?56", DecStatusQuery::LocatorType),
@@ -346,8 +348,8 @@ mod tests {
 
     #[test]
     fn dsr_private_unanswered_queries_are_invalid() {
-        // 25 (UDK status) awaits a ruling; 53 has no case in xterm.
-        for params in [&b"?25"[..], b"?53", b"?99"] {
+        // 53 has no case in xterm.
+        for params in [&b"?53"[..], b"?99"] {
             let (_, output) = parse(params);
             assert_eq!(output, vec![TerminalOutput::Invalid], "{params:?}");
         }

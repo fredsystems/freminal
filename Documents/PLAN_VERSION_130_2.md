@@ -1075,6 +1075,10 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
   - **Open, needs a ruling:** `?25` (UDK status). xterm answers `CSI ? 20 n` ("unlocked")
     because it implements DECUDK; freminal does not implement DECUDK and does not claim it in
     DA1. DEC defines only 20 (unlocked) and 21 (locked). Left unanswered until ruled.
+  - **Ruling and done (2026-12-13):** `?25` answers `CSI ? 21 n` (UDKs locked), truthful
+    because freminal does not implement DECUDK; a deliberate difference from xterm's 20,
+    recorded in the coverage row and the handler's doc. New `DecStatusQuery::UserDefinedKeys`;
+    parser, handler (with S8C1T) and end-to-end tests; the plain `CSI 25 n` still gets no reply.
 - **Review of 175.C5–C8 (2026-12-13, over `6775668f..8463f46f`):**
   - **R1 (blocking, needs a ruling):** xterm's VT52 entry clears the `REVERSE_VIDEO` flag
     without calling `ReverseVideo()`, so its screen stays visibly reversed in VT52 mode;

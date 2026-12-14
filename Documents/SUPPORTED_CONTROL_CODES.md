@@ -7,7 +7,7 @@ Also 2026-12-13 — Task 175.C7: `ESC 8` / DECRC under DECOM caps the restored r
 
 Also 2026-12-13 — Task 175.C6: `?2` row updated (VT52 entry also saves and clears IRM, LNM and the SGR rendition; reverse video is left as it is).
 
-Also 2026-12-13 — Task 175.C5: DSR row notes the private forms (`CSI ? 5 n` replies `CSI ? 0 n`; the DECDSR queries xterm answers are answered; only the first two parameters are read, capped at 65535, and `CSI ? n` with no Ps gets no reply).
+Also 2026-12-13 — Task 175.C5: DSR row notes the private forms (`CSI ? 5 n` replies `CSI ? 0 n`; the DECDSR queries xterm answers are answered, and UDK status `CSI ? 25 n` replies `CSI ? 21 n` (locked, as freminal has no DECUDK; xterm says unlocked); only the first two parameters are read, capped at 65535, and `CSI ? n` with no Ps gets no reply).
 
 Also 2026-12-13 — Task 175.C2: `?2` row updated (entering VT52 saves and clears DECAWM, `?45`, `?1045`, DECLRMM and DECOM; `ESC <` restores them).
 
@@ -143,7 +143,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | CSI Ps h      | SM       | Set Mode — LNM (20) and IRM (4) implemented; KAM (2) and SRM (12) recognised, not implemented                                | partial |
 | CSI Ps l      | RM       | Reset Mode — same as SM                                                                                                      | partial |
 | CSI Ps m      | SGR      | Select Graphic Rendition ([SGR.md](./SGR.md))                                                                                | done    |
-| CSI Ps n      | DSR      | Device Status Report — Ps=5 status, Ps=6 CPR; `CSI ? Ps n`: 5, 6 (DECXCPR), 15, 26, 55, 56, 62, 63, 75, 85, 996              | done    |
+| CSI Ps n      | DSR      | Device Status Report — Ps=5 status, Ps=6 CPR; `CSI ? Ps n`: 5, 6 (DECXCPR), 15, 25, 26, 55, 56, 62, 63, 75, 85, 996          | done    |
 | CSI Ps > q    | XTVER    | XTVERSION query                                                                                                              | done    |
 | CSI Ps SP q   | DECSCUSR | Set Cursor Style                                                                                                             | done    |
 | CSI Ps ; Ps r | DECSTBM  | Set Scrolling Margins (top;bottom)                                                                                           | done    |

@@ -88,6 +88,8 @@ pub enum DeviceStatusForm {
 pub enum DecStatusQuery {
     /// `Ps = 15`: printer status.
     Printer,
+    /// `Ps = 25`: user-defined key (DECUDK) status.
+    UserDefinedKeys,
     /// `Ps = 26`: keyboard status.
     Keyboard,
     /// `Ps = 55`: locator status.

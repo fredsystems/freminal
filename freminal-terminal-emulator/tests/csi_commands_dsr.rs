@@ -65,6 +65,7 @@ fn dec_private_dsr_ps6_produces_cursor_report() {
 fn dec_private_dsr_status_queries_produce_dec_status_reports() {
     let cases = [
         ("\x1b[?15n", DecStatusQuery::Printer),
+        ("\x1b[?25n", DecStatusQuery::UserDefinedKeys),
         ("\x1b[?26n", DecStatusQuery::Keyboard),
         ("\x1b[?55n", DecStatusQuery::LocatorStatus),
         ("\x1b[?56n", DecStatusQuery::LocatorType),
@@ -92,8 +93,8 @@ fn dsr_dec_private_only_queries_without_the_question_mark_are_invalid() {
 
 #[test]
 fn dec_private_dsr_unanswered_queries_are_invalid() {
-    // 25 (UDK status) is awaiting a ruling and 53 has no case in xterm.
-    for seq in ["\x1b[?25n", "\x1b[?53n", "\x1b[?54n"] {
+    // 53 has no case in xterm.
+    for seq in ["\x1b[?53n", "\x1b[?54n"] {
         assert_eq!(push_seq(seq), vec![TerminalOutput::Invalid], "{seq:?}");
     }
 }

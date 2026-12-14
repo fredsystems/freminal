@@ -20,7 +20,7 @@ Also 2026-12-13 — Task 175.C4 (DECXCPR reply form). `CSI ? 6 n` now replies `C
 no gap row for it.
 
 Also 2026-12-13 — Task 175.C5 (the other private DSR replies). `CSI ? 5 n` now replies `CSI ? 0 n` and the DECDSR queries xterm answers (printer,
-keyboard, locator, DECMSR, DECCKSR, data integrity, multiple sessions) are answered. No gap changed: there was no gap row for them.
+keyboard, locator, DECMSR, DECCKSR, data integrity, multiple sessions) are answered, and UDK status `CSI ? 25 n` replies `CSI ? 21 n` (locked, because freminal does not implement DECUDK; xterm replies unlocked). No gap changed: there was no gap row for them.
 
 Also 2026-12-12 — Task 168.9 (extended reverse-wraparound `?1045`). Behaviour change only:
 the mode wraps within the screen and scroll region as xterm does and no longer enters scrollback.

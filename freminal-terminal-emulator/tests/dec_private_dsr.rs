@@ -66,6 +66,14 @@ fn keyboard_status_is_north_american_ready_lk201() {
 }
 
 #[test]
+fn udk_status_is_locked() {
+    // freminal does not implement DECUDK, so the user-defined keys are
+    // reported locked (`?21`). xterm answers `?20` (unlocked) because it does
+    // implement them; the difference is deliberate.
+    assert_reply(b"\x1b[?25n", b"\x1b[?21n");
+}
+
+#[test]
 fn locator_status_is_no_locator() {
     assert_reply(b"\x1b[?55n", b"\x1b[?53n");
 }
@@ -159,6 +167,7 @@ fn s8c1t_frames_the_csi_replies_and_the_dcs_reply() {
     state.handle_incoming_data(b"\x1b G");
     assert_eq!(reply_to(&mut state, &rx, b"\x1b[?5n"), b"\x9b?0n");
     assert_eq!(reply_to(&mut state, &rx, b"\x1b[?26n"), b"\x9b?27;1;0;0n");
+    assert_eq!(reply_to(&mut state, &rx, b"\x1b[?25n"), b"\x9b?21n");
     assert_eq!(reply_to(&mut state, &rx, b"\x1b[?62n"), b"\x9b0000*{");
     assert_eq!(
         reply_to(&mut state, &rx, b"\x1b[?63;3n"),
@@ -181,9 +190,8 @@ fn plain_forms_of_the_private_only_queries_get_no_reply() {
 
 #[test]
 fn queries_xterm_does_not_answer_get_no_reply() {
-    // 25 (UDK status) is left unanswered, 53 has no case in xterm, and the
-    // rest are not DECDSR queries at all.
-    for ps in [25, 53, 54, 57, 99, 1000] {
+    // 53 has no case in xterm, and the rest are not DECDSR queries at all.
+    for ps in [53, 54, 57, 99, 1000] {
         let (mut state, rx) = make_state();
         let request = format!("\x1b[?{ps}n");
         assert_eq!(
@@ -203,9 +211,10 @@ fn other_private_reports_are_unchanged() {
 #[test]
 fn every_reply_precedes_a_following_da1_in_the_same_read() {
     let da1: &[u8] = b"\x1b[?65;";
-    let cases: [(&[u8], &[u8]); 9] = [
+    let cases: [(&[u8], &[u8]); 10] = [
         (b"\x1b[?5n\x1b[c", b"\x1b[?0n"),
         (b"\x1b[?15n\x1b[c", b"\x1b[?13n"),
+        (b"\x1b[?25n\x1b[c", b"\x1b[?21n"),
         (b"\x1b[?26n\x1b[c", b"\x1b[?27;1;0;0n"),
         (b"\x1b[?55n\x1b[c", b"\x1b[?53n"),
         (b"\x1b[?56n\x1b[c", b"\x1b[?57;0n"),
