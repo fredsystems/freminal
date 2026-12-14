@@ -1,6 +1,5 @@
 version = "0.6.0"
 date = "2026-04-19"
-roadmap = ["v0.6.0"]
 highlights = '''
 freminal replaces its windowing engine (eframe) with its own winit, glutin and egui
 integration. The change is almost entirely internal, but it fixes several multi-window bugs

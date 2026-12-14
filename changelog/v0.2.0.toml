@@ -1,6 +1,5 @@
 version = "0.2.0"
 date = "2026-04-06"
-roadmap = ["v0.2.0"]
 highlights = '''
 This release rounds out core terminal protocol compliance: a dozen new DEC private modes, VT52
 support, correct tab-stop handling, and a batch of cursor-movement fixes found by a new

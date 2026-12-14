@@ -1,6 +1,5 @@
 version = "0.5.0"
 date = "2026-04-16"
-roadmap = ["v0.5.0"]
 highlights = '''
 This release adds multiple OS windows and a built-in split-pane multiplexer, so a single
 freminal process can run several independent terminal layouts side by side. It also adds

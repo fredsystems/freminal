@@ -1,6 +1,5 @@
 version = "0.10.0"
 date = "2026-06-19"
-roadmap = ["v0.10.0"]
 highlights = '''
 freminal bundles CaskaydiaCove Nerd Font for ligatures and icon coverage out of the box, and
 restyles all chrome -- the menu bar, tabs, modals, and toast notifications -- to follow the

@@ -1,6 +1,5 @@
 version = "0.3.0"
 date = "2026-04-08"
-roadmap = ["v0.3.0"]
 highlights = '''
 This release turns freminal into a daily-driver terminal. It adds tabbed sessions,
 fully configurable keybindings, double- and triple-click selection, and a right-click

@@ -1,6 +1,5 @@
 version = "0.4.0"
 date = "2026-04-09"
-roadmap = ["v0.4.0"]
 highlights = '''
 This release adds search and selection tools for working with scrollback, plus several
 correctness and protocol fixes: regex search, rectangular block selection, SGR underline

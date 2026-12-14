@@ -1,6 +1,5 @@
 version = "0.13.0"
 date = "2026-11-21"
-roadmap = ["v0.13.0"]
 highlights = '''
 v0.13.0 opens full kitty protocol compliance with a safety and correctness pass first: a
 configurable cursor for unfocused panes, stricter escape-sequence dispatch, consistent
