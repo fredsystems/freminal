@@ -1,0 +1,22 @@
+family = "esc"
+mnemonic = "SCS"
+name = "G2 Character Set Designation"
+syntax = "ESC * C"
+status = "done"
+summary = "Designates a 94-character set into G2: US ASCII, the UK set or DEC Special Graphics."
+description = '''
+`C` is `B` (ASCII), `A` (UK) or `0` (DEC Special Graphics), with the same
+unknown-final and multi-byte-designator handling as `ESC ( C`.
+'''
+internal_notes = '''
+`standard.rs:247-269` dispatches `ESC * C` through `designated_slot(b'*')`
+= `CharsetSlot::G2` (Task 147.20).
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Controls-beginning-with-ESC:ESC-*-C.CC8"
+
+[[reference]]
+source = "vt510"
+anchor = "SCS.html"

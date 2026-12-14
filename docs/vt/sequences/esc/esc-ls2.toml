@@ -1,0 +1,19 @@
+family = "esc"
+mnemonic = "LS2"
+name = "Locking Shift Two"
+syntax = "ESC n"
+status = "done"
+summary = "Invokes the G2 character set into GL, the left half of the code table."
+internal_notes = '''
+`standard.rs:295` dispatches to `TerminalOutput::InvokeGl(CharsetSlot::G2)`;
+`terminal_handler/mod.rs:2071` applies it via `CharsetState::invoke_gl`
+(`freminal-common/src/buffer_states/charset.rs:178`) (Task 147.20).
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.78"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Controls-beginning-with-ESC:ESC-n.C9C"

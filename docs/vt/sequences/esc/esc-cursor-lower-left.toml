@@ -1,0 +1,25 @@
+family = "esc"
+name = "Cursor to Lower-Left Corner"
+syntax = "ESC F"
+status = "stub"
+summary = "Recognised for HP compatibility and ignored; freminal never moves the cursor to the screen's lower-left corner."
+description = '''
+xterm itself only acts on this when its `hpLowerleftBugCompat` resource is
+set, which defaults to off; kitty, Ghostty and WezTerm ignore it too. This
+is the 7-bit-ANSI-mode form; the unrelated VT52 `ESC F` (graphics mode) is a
+separate, working path.
+'''
+internal_notes = '''
+`standard.rs:289` dispatches to `TerminalOutput::CursorToLowerLeftCorner`;
+`terminal_handler/mod.rs:2131` debug-logs "HP ESC F (cursor to lower-left)
+intentionally ignored" and does nothing further (Task 147.23). Status
+corrected from COVERAGE's `missing` to `stub` (R183.6): the sequence is
+recognised, not unrecognised.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Controls-beginning-with-ESC:ESC-F.C74"
+
+[gap]
+importance = "not-planned"
