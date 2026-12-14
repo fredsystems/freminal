@@ -419,8 +419,14 @@ record_metadata() {
 	{
 		printf 'captured_at=%s\n' "$(date --iso-8601=seconds)"
 		printf 'git_commit=%s\n' "$(git rev-parse HEAD)"
-		printf 'freminal_bin=%s\n' "$(realpath -m "${freminal_bin}")"
-		printf 'freminal_bin_sha256=%s\n' "$(sha256sum "${freminal_bin}" | cut -d' ' -f1)"
+		# The binary is read only when it is measured (or the Freminal-only
+		# scope runs), as in the preflight, so a subset without it needs none.
+		if parity_terminal_selected freminal || parity_freminal_only; then
+			printf 'freminal_bin=%s\n' "$(realpath -m "${freminal_bin}")"
+			printf 'freminal_bin_sha256=%s\n' "$(sha256sum "${freminal_bin}" | cut -d' ' -f1)"
+		else
+			printf 'freminal_bin=not-selected\n'
+		fi
 		parity_record_base
 		printf 'freminal_rust_log=%s\n' "${PARITY_FREMINAL_RUST_LOG}"
 		printf 'expected_renderer=%s\n' "${PARITY_EXPECTED_RENDERER}"

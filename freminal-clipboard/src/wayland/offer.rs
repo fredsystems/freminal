@@ -746,7 +746,10 @@ mod tests {
         // data. The stall clock is far longer than the whole test, so only the
         // total deadline can end this read, and the host's speed cannot change
         // the outcome: the deadline is reached after a fixed number of reads
-        // that each took data.
+        // that each took data. The cap is `usize::MAX` so the byte cap cannot
+        // end the read either: a descheduled test thread lets the trickle
+        // accumulate in the pipe, and a single read can then return more than
+        // any small cap.
         let total = Duration::from_millis(150);
         let base = Instant::now();
         let offset = Arc::new(Mutex::new(Duration::ZERO));
@@ -767,7 +770,7 @@ mod tests {
             offset: Arc::clone(&offset),
             step: Duration::from_millis(60),
         };
-        let result = read_limited_clocked(&mut reader, 1024, LONG, total, &clock);
+        let result = read_limited_clocked(&mut reader, usize::MAX, LONG, total, &clock);
         drop(reader);
         handle.join().expect("writer");
         assert_eq!(result.end, ReadEnd::TimedOut);
