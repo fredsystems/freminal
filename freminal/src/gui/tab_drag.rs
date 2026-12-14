@@ -92,6 +92,21 @@ pub(super) struct TabDrag {
     pub(super) pointer_x: f32,
 }
 
+/// Whether the press of a cancelled drag is still down.
+///
+/// A drag cancelled while the primary button is held (Escape, or a strip that
+/// changed under it) leaves the rest of the press behind: the motion and the
+/// release that follow are not the terminal's. The bar owns the pointer until
+/// the button comes up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum CancelledPress {
+    /// A drag was cancelled and the button is still down.
+    Held,
+    /// No cancelled press is down.
+    #[default]
+    Clear,
+}
+
 impl TabDrag {
     /// The slot the dragged tab started in: its position in the run.
     pub(super) const fn start_slot(&self) -> usize {
@@ -314,7 +329,7 @@ mod tests {
             from: 5,
             grab_offset: 10.0,
             run: 3..8,
-            run_ids: Vec::new(),
+            run_ids: (3..8).map(TabId::offset).collect(),
             slots: SLOTS,
             height: 30.0,
             pointer_x: 0.0,

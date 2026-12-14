@@ -18,7 +18,9 @@ use super::chrome_damage::{
 };
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
-use super::tab_drag::{Slots, TAB_SLIDE_SECONDS, TabDrag, floating_left, gap_slot, slot_of};
+use super::tab_drag::{
+    CancelledPress, Slots, TAB_SLIDE_SECONDS, TabDrag, floating_left, gap_slot, slot_of,
+};
 use super::tab_strip_layout::{
     OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStripLayout, layout_tab_strip,
 };
@@ -845,6 +847,9 @@ impl super::FreminalGui {
                     }
                     Some(drag) => win.dragging_tab = Some(drag),
                     None => {
+                        // A pickup and a release never share a frame: egui
+                        // does not start a drag on a release frame. A later
+                        // egui upgrade should re-check this.
                         if let Some((from, rect)) = pickup {
                             win.dragging_tab = Some(Self::begin_drag(
                                 ui, &win.tabs, row_id, &plan, &visible, from, rect,
@@ -858,14 +863,24 @@ impl super::FreminalGui {
                 // still draws the floating tab) or that picked a tab up. The
                 // frame after the drop then reports `Idle`, the change that
                 // makes it present the tabs back in their slots. A frame that
-                // cancelled the drag before drawing drew the tabs in place, so
-                // it is `Idle` itself.
+                // cancelled the drag before drawing drew the tabs in place,
+                // but while its press is still down it reports the drag too,
+                // so the terminal stays out of the rest of the press.
                 let drew_drag = mid_drag || win.dragging_tab.is_some();
+                if drew_drag {
+                    // The one writer of the drag's cursor, on every frame of
+                    // it: the pickup, the frames in between, and the drop
+                    // (egui no longer calls the label dragged on the frame of
+                    // the release). The pane abstains while the drag is
+                    // reported, and a cancelled drag writes nothing.
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+                let owns_pointer = drew_drag || win.cancelled_press == CancelledPress::Held;
                 TabBarOutput {
                     action,
                     popup,
                     tooltip,
-                    drag: if drew_drag {
+                    drag: if owns_pointer {
                         TabBarDragState::Dragging
                     } else {
                         TabBarDragState::Idle
@@ -1131,28 +1146,34 @@ impl super::FreminalGui {
         }
     }
 
-    /// End a drag that cannot continue: Escape was pressed, the strip no longer
-    /// shows the run the drag began with, the same tabs in it, at the width it
-    /// began with (a tab was added, closed or moved, the window was resized;
-    /// the drag follows tab ids, not indices), or the primary button is
-    /// no longer held. A drag whose release was missed (the button was let go
-    /// outside the window) would otherwise leave a tab floating after the
-    /// pointer.
+    /// End a drag that cannot continue: Escape was pressed, the primary button
+    /// is no longer held, or the strip changed under the drag. What cancels it
+    /// is a change to the run's tabs (their ids: a tab was added, closed or
+    /// moved; the drag follows ids, not indices), to the shown range, or to the
+    /// tab width (the window was resized). A drag whose release was missed (the
+    /// button was let go outside the window) would otherwise leave a tab
+    /// floating after the pointer.
     ///
     /// The frame in which the button is released still counts as held: that
-    /// frame resolves the drop. A cancelled drag reorders nothing: the next
-    /// frame draws the tabs in their own slots.
+    /// frame resolves the drop. A cancelled drag reorders nothing: the tabs are
+    /// drawn in their own slots from this frame on. When the button is still
+    /// down at the cancel, the press is remembered in `win.cancelled_press`
+    /// until it comes up.
     fn cancel_stale_drag(
         ui: &egui::Ui,
         win: &mut PerWindowState,
         visible: &std::ops::Range<usize>,
         tab_width: f32,
     ) {
+        let down = ui.input(|i| i.pointer.primary_down());
+        if !down {
+            win.cancelled_press = CancelledPress::Clear;
+        }
         let Some(drag) = &win.dragging_tab else {
             return;
         };
         let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        let held = ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released());
+        let held = down || ui.input(|i| i.pointer.primary_released());
         let same_tabs = win
             .tabs
             .iter()
@@ -1166,6 +1187,9 @@ impl super::FreminalGui {
             && visible.contains(&drag.from);
         if escaped || !held || !same_strip {
             win.dragging_tab = None;
+            if down {
+                win.cancelled_press = CancelledPress::Held;
+            }
         }
     }
 
@@ -1362,7 +1386,10 @@ impl super::FreminalGui {
             |button| (button.top() - screen.top()).max(screen.bottom() - button.bottom()),
         );
         let frame_height = ui.spacing().menu_margin.sum().y + stroke + stroke;
-        let max_height = (room - frame_height).max(ui.spacing().interact_size.y);
+        // A pixel is kept back, so that rounding the menu to whole pixels
+        // cannot push it past the edge of the screen.
+        let pixel = 1.0 / ui.ctx().pixels_per_point();
+        let max_height = (room - frame_height - pixel).max(ui.spacing().interact_size.y);
         egui::ScrollArea::vertical()
             .max_height(max_height)
             .auto_shrink([false, true])
@@ -1654,9 +1681,8 @@ impl super::FreminalGui {
     ///
     /// A drag that starts on the label is reported as
     /// [`TabPickup::PickedUp`]; the caller (`show_tab_bar`) owns the drag from
-    /// there, and resolves the drop. While the label is being dragged the
-    /// cursor is the closed hand, wherever the pointer is. Hovering it, with
-    /// nothing dragged, keeps the pointing hand every button has.
+    /// there, and resolves the drop and sets the drag's cursor. Hovering the
+    /// label, with nothing dragged, keeps the pointing hand every button has.
     ///
     /// Returns what the user did, and the button's response, for the caller's
     /// tooltip and hover state.
@@ -1691,15 +1717,6 @@ impl super::FreminalGui {
         if response.drag_started() {
             interaction.pickup = TabPickup::PickedUp;
         }
-        // The closed hand for as long as the drag lasts. `draggable` writes it
-        // only while the label is dragged, and the drag goes on outside the
-        // label, so the pointer need not stay over it.
-        let response = if response.dragged() {
-            response.draggable()
-        } else {
-            response
-        };
-
         // Right-click context menu. "Clear Custom Name" is only offered when
         // the tab has a user-assigned custom name.
         //
@@ -2230,7 +2247,7 @@ mod tests {
 
     thread_local! {
         /// The edge the bar is drawn at on this thread; a test sets it with
-        /// [`draw_bar_at_bottom`]. Every helper that draws a frame follows it.
+        /// [`draw_bar_at_bottom`], whose guard resets it. Every helper that draws a frame follows it.
         static BAR_SIDE: std::cell::Cell<BarSide> = const { std::cell::Cell::new(BarSide::Top) };
 
         /// The tab frames of the last frame drawn on this thread.
@@ -2342,9 +2359,21 @@ mod tests {
         frame
     }
 
-    /// Draw the bar at the bottom of the screen for the rest of this test.
-    fn draw_bar_at_bottom() {
+    /// Draws the bar at the bottom of the screen while it lives, and puts it
+    /// back at the top when dropped, so no test leaves the side behind.
+    #[must_use = "the bar goes back to the top when this is dropped"]
+    struct BottomBar;
+
+    impl Drop for BottomBar {
+        fn drop(&mut self) {
+            BAR_SIDE.with(|side| side.set(BarSide::Top));
+        }
+    }
+
+    /// Draw the bar at the bottom of the screen until the guard is dropped.
+    fn draw_bar_at_bottom() -> BottomBar {
         BAR_SIDE.with(|side| side.set(BarSide::Bottom));
+        BottomBar
     }
 
     /// Draw a first frame on a `width` wide screen, so tab rects are known.
@@ -3546,7 +3575,7 @@ mod tests {
 
     #[test]
     fn with_a_bottom_bar_the_overflow_menu_opens_above_it_fits_and_stays_stable() {
-        draw_bar_at_bottom();
+        let _bottom = draw_bar_at_bottom();
         let (gui, mut win) = numbered_window(30);
         win.tabs.switch_to(0).expect("switch");
         let screen = egui::vec2(NARROW, SHORT_SCREEN_HEIGHT);
@@ -4002,25 +4031,40 @@ mod tests {
         settle_drag(&ctx, &gui, &mut win, 1400.0);
 
         // The frame of the Escape already draws every tab in its own slot: no
-        // slide plays back.
+        // slide plays back. The button is still down, so the bar goes on
+        // reporting the drag: the rest of the press is not the terminal's.
         let escape = bar_frame(&ctx, &gui, &mut win, 1400.0, vec![key(egui::Key::Escape)]);
         assert!(matches!(escape.action, TabBarAction::None));
-        assert_eq!(escape.drag, TabBarDragState::Idle);
+        assert_eq!(escape.drag, TabBarDragState::Dragging, "the press is held");
+        assert_ne!(escape.cursor, egui::CursorIcon::Grabbing);
         assert!(win.dragging_tab.is_none());
         let lefts = lefts_of(&escape);
         for (got, want) in lefts.iter().zip(&natural) {
             assert!(same_x(*got, want.left()), "{lefts:?}");
         }
 
-        // The release that follows reorders nothing.
+        // The pointer travels over the pane area with the button down: still
+        // the bar's, no floating tab, no reorder, and the closed hand is not
+        // shown for a drag that is over.
+        let over_pane = egui::pos2(past.x, press.y + 300.0);
+        let moved = drag_to(&ctx, &gui, &mut win, 1400.0, over_pane);
+        assert_eq!(moved.drag, TabBarDragState::Dragging);
+        assert!(matches!(moved.action, TabBarAction::None));
+        assert_ne!(moved.cursor, egui::CursorIcon::Grabbing);
+        assert_eq!(moved.tab_frames.len(), natural.len(), "no floating tab");
+
+        // The release reorders nothing and ends the bar's hold on the press.
         let release = bar_frame(
             &ctx,
             &gui,
             &mut win,
             1400.0,
-            vec![pointer_button(past, false)],
+            vec![pointer_button(over_pane, false)],
         );
         assert!(matches!(release.action, TabBarAction::None));
+        assert_eq!(release.drag, TabBarDragState::Idle, "the button is up");
+        let after = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(after.drag, TabBarDragState::Idle);
     }
 
     #[test]
@@ -4118,18 +4162,29 @@ mod tests {
         let frame = drag_to(&ctx, &gui, &mut win, NARROW, past);
         assert_eq!(drawn_indices(&win), vec![3, 4, 5], "the run is the same");
         assert!(win.dragging_tab.is_none(), "the drag was cancelled");
-        assert_eq!(frame.drag, TabBarDragState::Idle);
         assert!(matches!(frame.action, TabBarAction::None));
+        // The button is still down: the bar keeps the press, and egui still
+        // calls the label dragged, but the closed hand is not written for it.
+        assert_eq!(frame.drag, TabBarDragState::Dragging, "the press is held");
+        assert_ne!(frame.cursor, egui::CursorIcon::Grabbing);
 
-        // The release that follows reorders nothing.
+        // Over the pane area, the press is still the bar's, with no reorder.
+        let over_pane = egui::pos2(past.x, press.y + 300.0);
+        let moved = drag_to(&ctx, &gui, &mut win, NARROW, over_pane);
+        assert_eq!(moved.drag, TabBarDragState::Dragging);
+        assert!(matches!(moved.action, TabBarAction::None));
+        assert_ne!(moved.cursor, egui::CursorIcon::Grabbing);
+
+        // The release reorders nothing, and the bar lets go of the press.
         let release = bar_frame(
             &ctx,
             &gui,
             &mut win,
             NARROW,
-            vec![pointer_button(past, false)],
+            vec![pointer_button(over_pane, false)],
         );
         assert!(matches!(release.action, TabBarAction::None));
+        assert_eq!(release.drag, TabBarDragState::Idle, "the button is up");
     }
 
     #[test]
@@ -4189,14 +4244,18 @@ mod tests {
         let off_bar = drag_to(&ctx, &gui, &mut win, 1400.0, below);
         assert_eq!(off_bar.cursor, egui::CursorIcon::Grabbing, "off the bar");
 
-        // And not after the drop.
-        bar_frame(
+        // The frame that drops it still draws the drag, with the closed hand;
+        // egui no longer calls the label dragged on that frame.
+        let release = bar_frame(
             &ctx,
             &gui,
             &mut win,
             1400.0,
             vec![pointer_button(below, false)],
         );
+        assert_eq!(release.cursor, egui::CursorIcon::Grabbing, "the drop frame");
+
+        // And not after the drop.
         let after = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
         assert_ne!(after.cursor, egui::CursorIcon::Grabbing);
     }

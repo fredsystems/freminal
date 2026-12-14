@@ -703,6 +703,20 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `97.CN
     `TabBarTooltip::MayShow`.
   - Tests: 5 new `ctx.run_ui` tests and the guard test. Suite: 13827 passed.
 
+#### 97.8 — Tab bar per-frame cost (maintainer ruling, 2026-12-13)
+
+- **Why:** first-review finding R14. `show_tab_bar` now runs 1–3 hidden sizing passes every
+  frame, and nobody has measured what that costs. The chrome benches draw a synthetic tab bar
+  because the real one was out of their reach.
+- **Scope:** a benchmark that drives the real `show_tab_bar`, through the smallest seam that
+  keeps production visibility unchanged (the `#[doc(hidden)]` `window_bench` fixture). Also
+  its registration in the `freminal-bench-table` skill.
+- **Rows:** few tabs; many tabs overflowing; long titles; a frame mid-drag. Drag inputs are
+  synthetic pointer events, so the same bench also drives the drag that predates this task.
+- **Gate:** the orchestrator captures in a quiet slot, against base `4fb68b9b` with only the
+  seam applied if the bench cannot compile on the base itself. The task lead stops at "ready
+  for gate".
+
 #### Task 97 final review (2026-12-13)
 
 A second `reviewer` pass over `4fb68b9b..HEAD`, after 97.6 and 97.7. Every finding is fixed:
@@ -722,6 +736,24 @@ A second `reviewer` pass over `4fb68b9b..HEAD`, after 97.6 and 97.7. Every findi
 - **R10.** The module doc is in the past tense.
 - **R11.** This plan's 97.C4 note marks R6 as superseded.
 - **R12.** The `TabBarTooltip` doc states the cost of the whole hover.
+
+Suite: 13857 passed; `check-windows` clean.
+
+#### Task 97 third review (2026-12-13)
+
+A third `reviewer` pass over `93ce998a` and how it interacts with `c68a22d7` found nothing
+blocking. Every finding is fixed:
+
+- **R1.** A cancelled drag now keeps the pointer until the button comes up
+  (`CancelledPress::Held`). The bar keeps reporting `Dragging`, so the rest of the press never
+  reaches the terminal.
+- **R2.** `Grabbing` is written in one place, on every frame that drew a live drag, the drop
+  frame included.
+- **R3.** The overflow menu's height leaves a one-pixel margin.
+- **R4.** The cancel wording is corrected in the code and in `DESIGN_DECISIONS.md`.
+- **R5.** A comment pins egui's rule that a drag never starts on a release frame.
+- **R6.** The test fixture is consistent.
+- **R7.** The bottom-bar test state resets through a guard.
 
 Suite: 13857 passed; `check-windows` clean.
 
@@ -840,6 +872,26 @@ Suite: 13857 passed; `check-windows` clean.
       - R12: `fits` is clamped below the tab count.
     - Scope deviation: a one-line field initialiser in `app_impl.rs` (accepted).
     - Suite: 13815 passed.
+
+- **97.C5 — the first tab's close button is not vertically centred.**
+  - _Found:_ the maintainer, testing the `93ce998a` preview.
+  - _Impact:_ on the first tab in the row, the close "x" sits near the top-right of the tab.
+    On every other tab it is centred.
+  - _Fix:_ find why the first tab's layout differs: row height or vertical alignment not yet
+    known when it is laid out, or a different inner rect. Lay every tab out the same way.
+  - _Verification:_ a `ctx.run_ui` test, written failing first, that the close button's rect is
+    vertically centred in the tab rect, for the first tab and a later one, over at least two
+    frames.
+  - _Scheduled:_ this task, after the third review's fixes and before 97.8.
+- **97.C6 — the floating tab's look (maintainer ruling, 2026-12-13).**
+  - _Found:_ the maintainer, testing the `93ce998a` preview.
+  - _Impact:_ the dragged tab is drawn translucent, so an inactive tab dragged over the bar has
+    the wrong contrast. Its hover fill also changes or disappears once the drag starts.
+  - _Fix:_ the floating tab is drawn fully opaque. An inactive tab keeps the hovered-inactive
+    fill for the whole drag. The active tab keeps its active look.
+  - _Verification:_ across the drag frames, the floating tab's fill is opaque. For an inactive
+    tab it equals the hovered-inactive fill, and for the active tab the active fill.
+  - _Scheduled:_ this task, with 97.C5, before the next preview stop.
 
 ---
 

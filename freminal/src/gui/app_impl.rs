@@ -5560,6 +5560,7 @@ impl FreminalGui {
             renaming_tab: None,
             rename_buffer: String::new(),
             dragging_tab: None,
+            cancelled_press: super::tab_drag::CancelledPress::default(),
             tab_strip_start: 0,
             pending_menu_actions: Vec::new(),
             paste_dialog: super::paste_guard::PasteDialog::default(),
@@ -7599,24 +7600,33 @@ mod popup_and_geometry_damage_tests {
     }
 
     /// A cancelled drag draws the tabs in their slots on the frame of the
-    /// cancel itself, which reports `Idle`: the change from the last drag frame
-    /// presents it.
+    /// cancel, but the button is still down, so the bar goes on reporting the
+    /// drag (the overlay level holds, and the terminal stays out of the rest of
+    /// the press). Those frames present as overlay frames; the frame on which
+    /// the button comes up reports `Idle`, and presents through the popup set.
     #[test]
-    fn a_cancelled_tab_drag_presents_on_the_frame_that_cancels_it() {
+    fn a_cancelled_tab_drag_presents_while_its_press_is_held_and_when_it_ends() {
         let (gui, mut win) = settled();
 
         let drag = drag_frame(&win);
         assert_presents(&composed(&gui, &mut win, &drag), "the pickup frame");
         assert_presents(&composed(&gui, &mut win, &drag), "a drag frame");
+        // The Escape frame, and the frames of the press that follow.
+        for step in 0..3 {
+            assert_presents(
+                &composed(&gui, &mut win, &drag),
+                &format!("frame {step} of the held press after the cancel"),
+            );
+        }
 
-        let cancelled = quiet_frame(&win);
+        let released = quiet_frame(&win);
         assert_presents(
-            &composed(&gui, &mut win, &cancelled),
-            "the frame that cancels the drag",
+            &composed(&gui, &mut win, &released),
+            "the frame on which the button comes up",
         );
         assert_nothing_presented(
-            &composed(&gui, &mut win, &cancelled),
-            "the idle frame after the cancel",
+            &composed(&gui, &mut win, &released),
+            "the idle frame after the press ended",
         );
     }
 

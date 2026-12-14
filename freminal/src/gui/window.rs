@@ -423,6 +423,11 @@ pub(super) struct PerWindowState {
     /// cancels it.
     pub(super) dragging_tab: Option<super::tab_drag::TabDrag>,
 
+    /// Whether a drag of a tab was cancelled with the primary button still
+    /// down. The tab bar keeps reporting a drag, so the terminal stays out of
+    /// the rest of the press, until the button comes up.
+    pub(super) cancelled_press: super::tab_drag::CancelledPress,
+
     /// Index of the first tab the tab strip showed on the last frame that was
     /// not mid-drag.
     ///

@@ -2855,9 +2855,11 @@ The drag behaves like a browser's:
   slides into the gap. The floating tab's position decides this, not the raw pointer, so a
   tab never moves while the pointer is still over it.
 - A release anywhere drops the tab into the gap with one reorder. Escape cancels.
-- The run and the slot geometry are frozen at pickup. A strip that changes under the drag (a
-  tab added or closed, a resize) cancels it. The drag remembers which tab it carries, not only
-  its index.
+- The run and the slot geometry are frozen at pickup. A change to the run's tabs, the shown
+  range or the tab width cancels the drag; changes outside the run do not. The drag remembers
+  which tabs it carries, not only their indices.
+- After a cancel, the bar keeps the pointer until the button comes up, so the rest of the
+  press never reaches the terminal.
 
 While a tab is being dragged, the drag counts as an overlay (`ui_overlay_open`). Every frame
 then presents in full and the terminal under the pointer takes no input. The terminal pane
