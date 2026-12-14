@@ -1048,6 +1048,23 @@ Suite: 13857 passed; `check-windows` clean.
       dragged strip, and while a cancelled press is held. The floating tab keeps its 97.C6
       look.
     - Tests: three `ctx.run_ui` tests, two of which failed first. Suite: 13871 passed.
+- **97.C9 — a release is reported without its press (found in the PR #625 review round).**
+  - _Where:_ `freminal/src/gui/terminal/input.rs` (about 1781–1841) and the encoder in
+    `freminal/src/gui/mouse.rs` (about 277–318).
+  - _Impact:_ a press on chrome that opens no overlay (a toast, an empty part of the menu
+    bar), released inside the terminal, sends the application a mouse release with no press
+    before it. This predates Task 97; tab drags are covered because they open an overlay.
+  - _Fix (candidate):_ track, per pane, which presses were reported, and report a release only
+    for one of them.
+  - _Scheduled:_ next session, maintainer to rule.
+- **97.C10 — SGR encoding of motion with no button held (unverified).**
+  - _Where:_ `encode_x11_mouse_button` in `freminal/src/gui/mouse.rs` (about 588–623).
+  - _Impact:_ under all-motion tracking with SGR encoding, motion with no button held may be
+    sent as `CSI < 32 ; x ; y m`, where xterm sends `CSI < 35 ; x ; y M` (button 3 plus the
+    motion bit, final `M`). Not yet checked against xterm's source or ctlseqs, and no test
+    pins the bytes. Predates this work.
+  - _Fix:_ check xterm first, then a failing test and the fix if it differs.
+  - _Scheduled:_ next session.
 
 ---
 
