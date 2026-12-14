@@ -31,7 +31,8 @@ Instead:
   VT510 manual. These are stable and openable.
 - **Point at a durable reference document** for long rationale: `DESIGN_DECISIONS.md` (quote
   the section title without its "(Task NN)" suffix), `PROFILING.md`, `FREC_FORMAT.md`,
-  `LAYOUT_FORMAT.md`, `KITTY_PROTOCOL_REFERENCE.md`, `ESCAPE_SEQUENCE_COVERAGE.md`.
+  `LAYOUT_FORMAT.md`, `KITTY_PROTOCOL_REFERENCE.md`, the escape-sequence reference data under
+  `docs/vt/` and its concept pages.
 - **Name tests by behaviour**: `grow_reclaims_trailing_blank_rows`, not `task_113_smoke`; a
   regression test's doc says what the bug was in behaviour terms, not which task fixed it.
 - **Log and error strings** say what happened, never which task added them.

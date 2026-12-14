@@ -1,6 +1,6 @@
 ---
 name: freminal-version-activation
-description: Use ONLY in the freminal repository when activating a version from MASTER_PLAN.md whose plan document is a stub (no per-subtask breakdown), or when fleshing out / decomposing any version's tasks into implementable subtasks. Names the freminal-specific reading list for activation recon, the decomposition heuristics peculiar to this codebase (types-before-behaviour-before-render, reverse-PTY-write paths, config-option wiring, escape-sequence dual-doc, benchmark capture), and which skill owns each downstream step. The generic just-in-time planning policy and subtask contract live in the shared plan-decomposition skill.
+description: Use ONLY in the freminal repository when activating a version from MASTER_PLAN.md whose plan document is a stub (no per-subtask breakdown), or when fleshing out / decomposing any version's tasks into implementable subtasks. Names the freminal-specific reading list for activation recon, the decomposition heuristics peculiar to this codebase (types-before-behaviour-before-render, reverse-PTY-write paths, config-option wiring, escape-sequence data updates, benchmark capture), and which skill owns each downstream step. The generic just-in-time planning policy and subtask contract live in the shared plan-decomposition skill.
 ---
 
 # Freminal: version activation specifics
@@ -20,10 +20,9 @@ touch. In freminal that means:
   and the version's own stub document.
 - The `freminal-architecture` skill, for the lock-free PTY/GUI split
   and the crate dependency direction the version must not violate.
-- For escape-sequence work: `Documents/ESCAPE_SEQUENCE_COVERAGE.md`,
-  `Documents/ESCAPE_SEQUENCE_GAPS.md`, **and the authoritative external
-  spec**. Do not scope escape-sequence work from memory of what a
-  sequence does.
+- For escape-sequence work: the reference data under
+  `docs/vt/sequences/`, **and the authoritative external spec**. Do
+  not scope escape-sequence work from memory of what a sequence does.
 - For anything in the egui rendering stack:
   `Documents/EGUI_UPGRADE_ASSUMPTIONS.md`, because the chrome-caching
   work depends on undocumented egui 0.35.0 behaviour.
@@ -63,7 +62,7 @@ These are the seams this codebase actually splits along:
   The `ConfigPartial` / `apply_partial` omission is a known
   silent-failure class in this repo.
 - **Escape-sequence changes** carry a final subtask for the mandatory
-  dual-doc update (`freminal-escape-sequence-docs`).
+  reference-data update (`freminal-escape-sequence-docs`).
 - **Benchmarked hot paths** carry a before/after capture subtask
   (`performance-benchmarks` for the procedure,
   `freminal-bench-table` for which bench file covers what).

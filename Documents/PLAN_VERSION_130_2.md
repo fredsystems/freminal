@@ -1470,11 +1470,27 @@ document; an entry for which none can be found is reported, not guessed.
 | 183.6g | `dcs`, `apc`            | 8                                            |
 | 183.6h | `dec-mode`, `ansi-mode` | 35 + SCC extras, 4                           |
 
+**Done (2026-12-14).** 284 entries: C0 16, C1 16, ESC 32, CSI 69, SGR 49, OSC 46, DCS 6, APC 2,
+DEC modes 44, ANSI modes 4. The first run of the lanes stopped part-way when the API balance
+ran out; the 91 files it left had top-level keys after a table (TOML scoping) and were repaired
+mechanically, then the lanes resumed. Statuses the lanes corrected against the code include
+the HP escapes, the 96-character designators, KAM, SRM, `?1001`, `?1034`, SGR 51–55 and 73–75
+(all `stub`), SOS, SPA and EPA (split from one merged row, `missing`), DECID (`partial`), and a
+DECRQSS query (`" p`) the documents omitted. A fix-up pass added `page` to references (the
+VT510 manual is one page per function), repaired 55 anchors that did not exist on their page
+(every anchor and page now resolves on a live check), added nine sources the lanes needed
+(contour's synchronized output, palette notifications and Unicode core, the in-band resize
+proposal, mintty's control sequences and tips, tmux's manual and FAQ, iTerm2's images page),
+and linked entries to their concept pages. `rin` (a terminfo capability) joined the codespell
+dictionary.
+
 #### 183.7 — Concept pages
 
 - **Scope:** `docs/vt/concepts/*.md` (new): `osc-parsing`, `osc-99`, `osc-133-freminal`,
   `dcs-apc-limits`, `c0-in-sequences`, `text-and-width`; from COVERAGE's prose (R183.2),
   written for users, internal references removed, sources cited inline.
+
+**Done (2026-12-14).** Six pages; claims checked against the code and `config_example.toml`.
 
 #### 183.8 — Cut-over
 
@@ -1485,6 +1501,12 @@ document; an entry for which none can be found is reported, not guessed.
   `DESIGN_DECISIONS.md`, `KITTY_PROTOCOL_REFERENCE.md`, and `.coderabbit.yaml`'s two rules (now:
   a change to a sequence edits its data file).
 
+**Done (2026-12-14).** COVERAGE (364 lines) and GAPS (105 lines) are generated; the
+summary is 189 done, 16 partial, 56 stub, 23 missing of 284. `SUPPORTED_CONTROL_CODES.md` and
+`SGR.md` are deleted; `.coderabbit.yaml`'s two rules and the `res/freminal.ti` comment point at
+the data (`cargo xtask terminfo` leaves the compiled entry unchanged). `DESIGN_DECISIONS.md`,
+`KITTY_PROTOCOL_REFERENCE.md` and the README needed no change.
+
 #### 183.9 — Skills
 
 - **Scope:** `.opencode/skills/freminal-escape-sequence-docs/SKILL.md` (rewritten: edit or add
@@ -1493,6 +1515,11 @@ document; an entry for which none can be found is reported, not guessed.
   `freminal-shell-integration`, `freminal-source-comments`, `freminal-terminfo`,
   `freminal-version-activation`, `freminal-trust-boundary`, `freminal-retire-plan`, and
   `agents.md`.
+
+**Done (2026-12-14).** `freminal-escape-sequence-docs` is rewritten around the data;
+`freminal-kitty-protocol-work`, `freminal-source-comments`, `freminal-terminfo`,
+`freminal-version-activation` and `agents.md` point at it. The other named skills already
+spoke of "the escape-sequence docs" generically and needed no change.
 
 #### 183.10 — Review
 
