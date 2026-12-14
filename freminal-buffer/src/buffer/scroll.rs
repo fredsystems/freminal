@@ -299,6 +299,23 @@ impl Buffer {
             && !(self.scroll_region_left == 0 && self.scroll_region_right + 1 >= self.width)
     }
 
+    /// Whether an autowrap at the bottom margin shifts whole rows up (the
+    /// region has more than one row and the scroll is not confined to
+    /// DECSLRM columns), as opposed to moving cells within columns or not
+    /// scrolling at all for a one-row region.
+    ///
+    /// The confinement rule differs by screen: the primary screen confines
+    /// the scroll whenever DECLRMM is on, the alternate screen only when the
+    /// margins are narrower than the screen (xterm `xtermScroll`). The
+    /// landing-row prediction and the wrap itself both ask this one question.
+    pub(in crate::buffer) fn region_wrap_scrolls_whole_rows(&self) -> bool {
+        let confined_to_columns = match self.kind {
+            BufferType::Primary => self.declrmm_enabled == Declrmm::Enabled,
+            BufferType::Alternate => self.declrmm_margins_are_partial(),
+        };
+        !confined_to_columns && self.scroll_region_top < self.scroll_region_bottom
+    }
+
     /// Scroll the DECSTBM region up by one line during an autowrap at the
     /// bottom margin.  Handles both Primary (with scrollback) and Alternate
     /// (fixed grid) buffer types.

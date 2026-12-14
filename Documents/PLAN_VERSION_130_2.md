@@ -1595,9 +1595,47 @@ Scheduled into this task by the orchestrator (2026-12-13).
 - **Gate:** `buffer_insert_large_line`, `buffer_insert_chunks`, `softwrap_heavy`,
   `bench_lf_heavy`, `bench_flood_pipeline` (both IDs), 5%, quiet slot.
 
+**Done (2026-12-13).** `Buffer::region_wrap_scrolls_whole_rows` (`scroll.rs`) holds the one rule
+`wrap_landing_row` and `advance_row_for_wrap` share; after a region-bottom wrap scroll that
+shifts whole rows, `advance_row_for_wrap` marks the exposed row with `reuse_row_as_softwrap`
+(no row scan). Any region on the alternate screen, the full screen included, is covered too:
+it scrolls whole rows and did not mark either. Reflow works only from `join`, so a widen joins
+the two rows and a narrow splits them back. 15 buffer tests in `region_wrap_join_tests.rs`
+(7 failed before) and 4 parser-driven tests in `tests/region_bottom_wrap.rs` (2 failed before);
+the confined, one-row, LF, SU and below-the-region cases are guards. The `?7` and `?45`
+coverage rows and both document headers are updated. vttest goldens unchanged. Found: 177.C1.
+
+- **Gate (passed, maranello 9950X, two interleaved passes, base `7dc5e49d`):**
+  `buffer_insert_large_line` −7.6%/−1.6%; `insert_chunks_1000` −1.6%/+5.4% (single pass);
+  `insert_chunks_1000_cjk` +43.8%/+31.5% in the gate but bimodal on this machine (base alone
+  4.58–7.47 ms), so re-run as five alternated pairs: −4.3%, +1.1%, +4.0%, −4.3%, +0.3% (noise);
+  combining +1.0%/−1.5%; emoji_zwj_flags −1.8%/−1.2%; mixed −0.8%/+4.5%; `softwrap_heavy`
+  +0.3%/+1.7%; `bench_lf_heavy` −4.2%/−4.8%; `bench_lf_heavy_bce` −5.1%/−6.3%;
+  `flood_pipeline/seq_batch64` +0.3%/−0.3%, `seq_batch1` +1.3%/+0.9%.
+
 #### 177.3 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `177.CN` entry.
+
+#### Task 177 cleanup entries
+
+- **177.C1 — with DECLRMM on and full-width margins, the primary screen's region scroll is
+  treated as column-confined.**
+  - **Surface:** found in 177.4. `region_wrap_scrolls_whole_rows` (and the primary region
+    scroll it describes) confines the primary screen's scroll whenever DECLRMM is enabled;
+    the alternate screen confines only when the margins are narrower than the screen.
+    Pre-existing.
+  - **Impact:** xterm's `xtermScroll` scrolls whole lines whenever the margins are the full
+    width (`scroll_full_line`), whatever DECLRMM is. With DECLRMM on and full margins, a
+    region-bottom autowrap on the primary screen does not mark the continuation, and row
+    metadata (line width, join) stays on its row instead of moving with the line.
+  - **Fix and approach:** use the partial-margins test on the primary screen as on the
+    alternate one, for the wrap and for the region scroll it predicts; check IND/LF/SU use
+    the same predicate and that DECDWL rows move with their line as in xterm.
+  - **Verification:** failing tests first (DECLRMM on, full margins, region-bottom wrap marks
+    the continuation; a DECDWL row moves with its line); vttest goldens unchanged; the 177.4
+    gate rows.
+  - **Scheduling:** this task, after 177.4, as its own commit with its own gate.
 
 ---
 
