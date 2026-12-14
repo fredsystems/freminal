@@ -401,6 +401,16 @@ pass).
 
 ---
 
+### B.22 — Escape-Sequence Examples Rendered by the Emulator
+
+Deferred from Task 19 (R19.19). Feed each escape-sequence entry's example to a headless
+`TerminalEmulator`, turn the resulting snapshot into HTML, and export it in the `site-data`
+bundle, so each example on freminal.com shows exactly what freminal draws. **Trigger:** the
+website is live and the text examples prove insufficient. **Scope:** Medium (a snapshot-to-HTML
+renderer in xtask, colours from the theme data, one new bundle file).
+
+---
+
 ### A.2 — Split Panes
 
 **Status: Subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.**
@@ -467,9 +477,9 @@ and modal dialog for downloading updates.
 
 The project website at `freminal.com` (separate repository, self-hosted container), rendering
 data freminal publishes with each release and nightly, plus the static update feed
-`https://freminal.com/v1/latest.json`. Re-planned on 2026-12-14.
+`https://freminal.com/v1/latest.json`. Re-planned and activated on 2026-12-14.
 
-**Status:** Pending. Depends on Task 182 (the changelog).
+**Status:** Planned (activated 2026-12-14); its freminal-side phases ship in v0.13.2.
 
 ---
 
