@@ -1,4 +1,4 @@
-# PLAN_VERSION_130_2.md — v0.13.2 "New Protocols: Small & Medium"
+# PLAN_VERSION_130_2.md — v0.13.2 "Clipboard, Changelog & Website"
 
 Part of v0.13.x "Kitty: Full Protocol Compliance". The compliance audit, common-work
 analysis, reference specs and cross-milestone design decisions live in the overview,
@@ -10,228 +10,50 @@ follow-ons 166–169 and 171–173 came out of the work. Activation 1 merged int
 2026-12-13 via PR #622 (`49698003`), after the R12 manual pass and the PR review.
 Activation 2 (Tasks 97, 170 and 174–179) was activated on 2026-12-13 and merged into `main`
 on 2026-12-14 via PR #625 (`7b512164`); Task 177 followed in PR #627 (`a5373afd`). See
-"Activation 2". Tasks 103 and 141–145 remain
-enriched stubs, and so does Task 180 (tab groups, added 2026-12-13), which is not part of
-Activation 2. Task 182 (the changelog) was activated on its own on 2026-12-14, on branch
-`task-182/changelog`, and goes to `main` in its own PR; see "Task 182".
+"Activation 2". Tasks 182 (the changelog) and 183 (the escape-sequence data) were activated
+and merged on 2026-12-14. Task 19 (the website, planned in
+`PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`) ships its freminal-side phases A and C here.
 
-New kitty protocols of small and medium size: the misc-protocol extensions, unscroll,
-DECCARA, colour control and the colour stack, kitty shell-integration compatibility, and
-multiple cursors. Those tasks are enriched stubs, decomposed at activation. Tasks 160–164
-(clipboard, PRIMARY, and three performance items carried over from Task 156) are decomposed
-below, under "Activation 1".
+**Re-scoped on 2026-12-14 (maintainer).** v0.13.2 is what `main` holds now, plus Task 19's
+phases A and C; it is released once those merge, and the release is the end-to-end test of
+the website pipeline. Every task here that was not complete moved out: Tasks 141 and 103 to
+v0.13.3 (Task 104 there needs 103, and 103 needs 141's `CSI 22 J`), and Tasks 142–145, 180
+and 181 to v0.13.4. Their stubs moved with them. The codename changed from "New Protocols:
+Small & Medium" to "Clipboard, Changelog & Website", which names what the release contains:
+the freminal-owned clipboard and PRIMARY selection, the performance work, browser-style tab
+dragging, the reflow and reverse-wraparound fixes, the changelog, the escape-sequence
+reference data and the website bundle.
 
 ## Tasks
 
-| #   | Task                                  | Milestone | Scope | Status   | Depends on               |
-| --- | ------------------------------------- | --------- | ----- | -------- | ------------------------ |
-| 97  | Dynamic Tab Width & Overflow          | v0.13.2   | S     | Complete | v0.8.0 (71.1)            |
-| 103 | Multiple Cursors                      | v0.13.2   | L     | Planned  | 127, 128, 131, 132, 141  |
-| 141 | Misc Protocol Extensions              | v0.13.2   | M     | Planned  | 128, 131                 |
-| 142 | Unscroll (`CSI Ps + T`)               | v0.13.2   | M     | Planned  | 128                      |
-| 143 | DECCARA / DECSACE                     | v0.13.2   | M     | Planned  | 128, 140                 |
-| 144 | Color Control (OSC 21) & Colour Stack | v0.13.2   | L     | Planned  | 128, 129, 130, 132       |
-| 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned  | 129; maintainer decision |
-| 160 | Freminal-Owned Clipboard              | v0.13.2   | L     | Complete | 156 (hybrid clipboard)   |
-| 161 | PRIMARY Selection                     | v0.13.2   | M     | Complete | 160                      |
-| 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Complete | 156                      |
-| 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Complete | 156                      |
-| 164 | System Fallback Coverage Index        | v0.13.2   | M     | Complete | None                     |
-| 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Complete | None                     |
-| 166 | Full Present After a Font Change      | v0.13.2   | S     | Complete | 164                      |
-| 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Complete | 164                      |
-| 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Complete | None                     |
-| 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Complete | 160, 165                 |
-| 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Complete | None                     |
-| 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Complete | None                     |
-| 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Complete | None                     |
-| 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Complete | None                     |
-| 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Complete | 163                      |
-| 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Complete | 168                      |
-| 176 | Clipboard Review Follow-Ups           | v0.13.2   | M     | Complete | 160, 161                 |
-| 177 | Reflow and Image Review Follow-Ups    | v0.13.2   | S     | Complete | 168                      |
-| 178 | Settings Picker: Non-Mono Nerd Fonts  | v0.13.2   | S     | Complete | 161                      |
-| 179 | Coverage From the Live Wayland Test   | v0.13.2   | S     | Complete | 160                      |
-| 180 | Tab Groups and Tab Bar Revamp         | v0.13.2   | L     | Stub     | 97                       |
-| 181 | Shell Prompt After Reset Terminal     | v0.13.2   | S     | Stub     | 170                      |
-| 182 | Changelog: Fragments and History      | v0.13.2   | M     | Complete | None                     |
-| 183 | Escape-Sequence Reference as Data     | v0.13.2   | L     | Complete | 182                      |
+| #   | Task                                 | Milestone | Scope | Status      | Depends on             |
+| --- | ------------------------------------ | --------- | ----- | ----------- | ---------------------- |
+| 19  | Website & Update Feed (freminal.com) | v0.13.2   | XL    | In progress | 182, 183               |
+| 97  | Dynamic Tab Width & Overflow         | v0.13.2   | S     | Complete    | v0.8.0 (71.1)          |
+| 160 | Freminal-Owned Clipboard             | v0.13.2   | L     | Complete    | 156 (hybrid clipboard) |
+| 161 | PRIMARY Selection                    | v0.13.2   | M     | Complete    | 160                    |
+| 162 | Full-Redraw Shaping Cost             | v0.13.2   | M     | Complete    | 156                    |
+| 163 | Output-Flood CPU Against Peers       | v0.13.2   | M     | Complete    | 156                    |
+| 164 | System Fallback Coverage Index       | v0.13.2   | M     | Complete    | None                   |
+| 165 | Fuzzing Review: Time, Load, Coverage | v0.13.2   | M     | Complete    | None                   |
+| 166 | Full Present After a Font Change     | v0.13.2   | S     | Complete    | 164                    |
+| 167 | Font-Change Stall: Chrome Font Reuse | v0.13.2   | S     | Complete    | 164                    |
+| 168 | Cursor in Scrollback After Reflow    | v0.13.2   | S     | Complete    | None                   |
+| 169 | CI Action Pins: Exact Tag Comments   | v0.13.2   | S     | Complete    | 160, 165               |
+| 170 | Stale Input-Reporting Modes (#617)   | v0.13.2   | M     | Complete    | None                   |
+| 171 | Superlinear ESC-Dense String Parsing | v0.13.2   | S     | Complete    | None                   |
+| 172 | Nix Package Rebuilds on Every Commit | v0.13.2   | S     | Complete    | None                   |
+| 173 | Cheap Debug Buffer Consistency Check | v0.13.2   | S     | Complete    | None                   |
+| 174 | Flood Comparison: CPU per Line       | v0.13.2   | S     | Complete    | 163                    |
+| 175 | Reverse-Wraparound Parity with xterm | v0.13.2   | S     | Complete    | 168                    |
+| 176 | Clipboard Review Follow-Ups          | v0.13.2   | M     | Complete    | 160, 161               |
+| 177 | Reflow and Image Review Follow-Ups   | v0.13.2   | S     | Complete    | 168                    |
+| 178 | Settings Picker: Non-Mono Nerd Fonts | v0.13.2   | S     | Complete    | 161                    |
+| 179 | Coverage From the Live Wayland Test  | v0.13.2   | S     | Complete    | 160                    |
+| 182 | Changelog: Fragments and History     | v0.13.2   | M     | Complete    | None                   |
+| 183 | Escape-Sequence Reference as Data    | v0.13.2   | L     | Complete    | 182                    |
 
 ---
-
-## Task 141 — Misc Protocol Extensions (stub, v0.13.2)
-
-**Goal.** Implement every item on the misc-protocol page.
-
-**Audit findings.** All of the following are missing:
-
-- **Bare XTSAVE/XTRESTORE (`CSI ? s`/`CSI ? r`)**, plus the explicit `CSI ? Pm s/r` xterm
-  form. Kitty's side-effect-free set: LNM, IRM, DECARM, 2004, 1004, 2031, 2048, 5522,
-  DECCKM, DECTCEM, DECAWM, mouse tracking and encoding, DECSCNM. There is one global slot.
-- **`CSI 22 J`** (move screen to scrollback, then ED 2; main screen with full margins only).
-  `EraseDisplayMode` has no variant for it. **Task 103 needs it**, because ED 22 clears extra
-  cursors.
-- **Mouse-leave report.** `CSI < 288;x;y M` is sent when the encoding is SGR-pixel, on window
-  leave and pane-to-pane transitions. Bit `1<<8 | MOTION` per kitty `mouse.c`; the docs'
-  "eighth bit" wording is ambiguous.
-- (SGR 221/222 belong to Task 140.)
-
-**Seams.**
-
-- Mode state is split three ways: `TerminalModes`, handler-owned modes and buffer-owned
-  modes. XTSAVE must snapshot all three consistently.
-
-**Open questions.**
-
-- Whether mouse-leave also requires a tracking mode other than none (kitty doesn't check).
-- How the explicit-list XTSAVE form handles DECOM and DECCOLM side effects.
-
-## Task 142 — Unscroll `CSI Ps + T` (stub, v0.13.2)
-
-**Goal.** Pull `Ps` lines back from scrollback into the top of the screen, filling with blank
-lines when scrollback is empty or on the alternate screen.
-
-**Seams.**
-
-- `RowStore::pop` is documented as popping blank padding only.
-- Stable-`RowNumber` anchors (selection, search, command blocks, placements) shift.
-- Scrollback rows may be compressed.
-- Cursor buffer-row accounting changes.
-- `row_epochs` damage over the shifted rows.
-
-**Open questions.** Behaviour with DECSTBM/DECLRMM margins: the spec is silent, and kitty's
-behaviour looks like a quirk. This is a maintainer decision; do not guess terminal semantics.
-
-## Task 143 — DECCARA / DECSACE (stub, v0.13.2)
-
-**Goal.** Kitty's extended DECCARA.
-
-- `CSI Pt;Pl;Pb;Pr;<SGR…> $ r` applies **any** SGR (colours, underline styles, colon forms) to
-  a rectangle or stream extent.
-- `CSI Ps * x` (DECSACE) selects the extent: 2 = rectangle, 0/1 = stream.
-- DECOM-relative; visible screen only.
-- Parameterless `CSI $ r` is a full-screen SGR reset (kitty).
-
-**Seams.**
-
-- A `Buffer` method taking a rectangle, an extent and a `FnMut(&mut FormatTag)`.
-- `Cell::set_tag`.
-- Reuse `apply_sgr` (`terminal_handler/sgr.rs:178`).
-- Compact-row storage (Task 118).
-- `row_epochs` bumps: region-bounded damage.
-- Advertise DA1 feature 28 once implemented.
-
-DECRARA is out of scope; kitty does not implement it.
-
-## Task 144 — Color Control (OSC 21) & Colour Stack (stub, v0.13.2)
-
-**Goal.** Full OSC 21 and the colour stack.
-
-- **OSC 21 keys:** foreground, background, selection_background/foreground, cursor,
-  cursor_text, visual_bell, transparent_background_colorN, and palette indices 0–255. Each
-  supports `?` queries and the three-state set/empty/bare value. `unknown=` replies are
-  unpadded base64.
-- **Colour stack:** `CSI Ps # P` / `# Q` / `# R` (XTPUSHCOLORS/XTPOPCOLORS/XTREPORTCOLORS)
-  and kitty's `OSC 30001`/`30101`. Depth 10, per window (not per screen). The reply is
-  `CSI idx;count # Q`.
-- **Saved state** covers dynamic colours, `cursor_text`, `visual_bell`, transparent-bg
-  overrides and the 256-colour palette.
-- **Owned here, not by Task 132 (maintainer decision 2026-10-11):** the `cursor_text` and
-  `visual_bell` colours (fields, rendering and setters; their only setter is OSC 21; today
-  `ThemePalette::cursor_text` has no reader and the bell colour is hard-coded) and kitty's
-  `@alpha` colour suffix (meaningful only for `transparent_background_colorN`; the shared
-  colour-spec parser rejects `@`).
-- **Builds on Task 132:** add the new slots to `DynamicColorOverrides` /
-  `DynamicColorSlot` and, where they are content colours, to `ResolvedColors`; parse OSC 21
-  values with the shared `parse_color_spec` (which already accepts names, `rgbi:`,
-  `oklch()` and `lab()`); push/pop must go through `ColorState`'s mutators so the resolved
-  `Arc` and the GUI's damage trigger follow.
-
-**Depends on.**
-
-- Task 132: rendered dynamic colours and render-time palette lookup. Without them a pop does
-  not recolour existing text.
-- Task 128: `#` routing.
-
-**Open questions.**
-
-- `transparent_background_color1..7` (spec table) versus `1..8` (kitty code).
-- Whether per-colour background opacity is in scope or split out.
-- From Task 132 review R18: with `background_opacity` < 1, the OSC 11 base fill is drawn at
-  that opacity over the theme panel fill, so a `(1 − opacity)` share of the theme background
-  shows through. A replace blend for the fill would fix it but needs `blend_func` in the
-  frozen GL facade; decide here alongside per-colour opacity.
-
-**Absorbs 136 D4 follow-up (user ruling 2026-12-06).** Task 136.16 makes freminal follow
-kitty's `background_opacity` rule: below full opacity only default-background cells are
-translucent and every other background is opaque, with the base fill drawn only under
-default-background cells and outside the grid. kitty's exception list,
-`transparent_background_colors` (each colour translucent at its own `@alpha`, settable through
-OSC 21 `transparent_background_colorN`), is added here, on top of 136.16's per-cell base fill.
-Re-check the R18 note above against 136.16's per-cell fill before deciding on `blend_func`.
-
-## Task 145 — Kitty Shell-Integration Compatibility (stub, v0.13.2; decision-gated)
-
-**Goal.** Accept the shell-integration escape codes that kitty's own scripts, fish 3.8+ and
-nushell emit.
-
-**Audit findings.**
-
-- **`kitty-shell-cwd://host/path` OSC 7 is rejected**, with a warn on every prompt
-  (`shell_integration.rs:25`). Kitty accepts both schemes.
-- **`OSC 133;k;…`** (bash-kitty integration, six per prompt) warns on every prompt.
-- **Untagged OSC 133 A/C/D is dropped by design.** The same goes for `k=s` secondary
-  prompts, `cmdline=`/`cmdline_url=`, `redraw=`, `special_key=` and `click_events=`. The
-  `freminal=1; fid=` gate is recorded in `DESIGN_DECISIONS.md:837-848`.
-- **Click-to-move-cursor-at-prompt is missing.**
-
-**Gate.** Accepting untagged OSC 133 reverses a recorded design decision and rewrites tests
-that pin the drop, so it needs maintainer approval before decomposition. The OSC 7 scheme fix
-and the silent consumption of `133;k;…` are independent and decision-free; they may be pulled
-forward into v0.13.0 as cleanup.
-
-## Task 103 — Multiple Cursors (stub, v0.13.2; previous breakdown superseded)
-
-**Goal.** Implement the multiple-cursors protocol: `CSI > SHAPE ; (TYPE:COORDS)* SP q`.
-
-**Spec surface.**
-
-- Shapes: 0 clear, 1 block, 2 beam, 3 underline, 29 follow-main.
-- Coordinate types: 0 main, 2 `y:x` points, 4 `top:left:bottom:right` rectangles (no numbers
-  means the full screen).
-- Colours: 40 cursor, 30 text-under-cursor. Colour spaces: 0 unset, 1 special
-  (reverse-video), 2 sRGB, 5 indexed.
-- Queries and replies:
-  - support: `CSI > SP q` → `CSI > 1;2;3;29;30;40;100;101 SP q`;
-  - cursors: `CSI > 100 SP q`;
-  - colours: `CSI > 101 SP q`.
-- Extras share the main cursor's blink and opacity, are **not** hidden by DECTCEM (kitty
-  0.49 fix), do not scroll, and clear on ED 2/3/22, reset and alternate-screen switch.
-- Stable since the warning was removed on 2026-01-08.
-
-**Corrections to the previous breakdown.**
-
-- The `q` dispatch collision is handled by 126.3 and 128.
-- **103.3 is much larger than "iterate in `build_cursor_verts_only`".** It needs:
-  - a variable-length cursor region (**delivered by 127.3/127.4**);
-  - a text-under-cursor colour capability in the foreground pass;
-  - change detection: an extras epoch;
-  - BOUNDABLE-NOW damage via `PaneDamageRect::from_cursor_cells`;
-  - its own visibility, scroll and fold gating.
-- No reusable `2:r:g:b`/`5:i` colour parser exists (Task 132).
-- `CSI 22 J` is a prerequisite (Task 141).
-- The state lives in a new handler module, not inline in `terminal_handler/mod.rs`.
-- Indexed colours are resolved at snapshot-build time.
-- Query-100 replies are emitted in row-major order, for determinism.
-
-**Open questions.**
-
-- Type-4 rect with 1–3 numbers: the spec says ignore; kitty treats it as the full screen.
-- Colour component outside 0–255: clamp or reject (kitty masks).
-- DECSTR clears extras (kitty does).
-- Extras while scrolled back: hide, or draw at screen coordinates.
-- Extras in inactive panes: follow Task 127's hollow rule, or hide.
-- Resize: clip out-of-range extras.
 
 ## Task 97 — Dynamic Tab Width & Overflow (v0.13.2; moved from v0.14.0)
 
@@ -443,80 +265,6 @@ as 0%: `cargo xtask test-wayland` uploads no coverage.
 - Check that the instrumented binary still passes the live test's timeouts.
 
 Not part of Activation 1 (R10).
-
----
-
-## Task 180 — Tab groups and tab bar visual revamp (stub, v0.13.2; not in Activation 2)
-
-**Goal.** Chromium-style tab groups, and a complete visual revamp of the tab bar. Added on
-2026-12-13 (maintainer request) while testing Task 97. It builds on Task 97's bounded
-widths, overflow dropdown and browser-style drag (97.6), so it starts after Task 97 is
-merged. It is assigned to v0.13.2 but is **not** part of Activation 2's integration
-branch: it is activated in its own session, against the code as it then exists.
-
-**Scope (maintainer request).**
-
-- **Tab groups, as in Chromium and Brave.** Create a group from a tab; add tabs to and
-  remove tabs from a group (context menu and drag); a named, coloured group chip in the
-  strip ahead of its tabs; collapse and expand a group (as Chromium does; confirm at
-  activation); groups move as a unit when dragged.
-- **Group colours, probably anchored to the terminal theme.** The likely source is the
-  theme's palette (`ThemePalette` in `freminal-common/src/themes.rs`), so groups follow a
-  theme change; the exact mapping is decided at activation.
-- **Tab groups in saved layouts.** Groups, their names, colours, membership and collapsed
-  state are saved and restored (`Documents/LAYOUT_FORMAT.md`, "Tab Properties"; today a tab
-  has `title`, `custom_name`, `active` and `panes`). Layouts written before groups existed
-  must still load unchanged.
-- **Visual revamp of the tab bar.** At least for a "modern" look, Chromium or Brave's
-  floating pill tabs, and a slightly shorter tab bar: today there is a lot of empty space
-  above and below the tab text. The chrome styling rules in `DESIGN_DECISIONS.md` ("UI
-  Chrome Styling and Bundled Assets") apply.
-
-**Seams known now.**
-
-- The tab bar is `show_tab_bar` / `show_single_tab` in `freminal/src/gui/menu.rs`, with
-  Task 97's pure layout in `freminal/src/gui/tab_strip_layout.rs`; tab state is `Tab` in
-  `freminal/src/gui/tabs.rs`.
-- `ChromeDamage`'s `TabBarSample` samples tab ids, titles and badges; groups, colours and
-  collapsed state must be sampled too, or changes will not repaint
-  (`freminal-damage-model`).
-- Saved layouts round-trip through the layout module and its fuzz target (`layout_toml`,
-  with the deterministic key order from 165.6); the new fields need both.
-- A theme or style option that changes appearance needs a `VisualPreview` field
-  (`freminal-pending-visual-preview`) and the config wiring checklist
-  (`freminal-config-options`).
-
-**Open questions (decide at activation).**
-
-- Is "modern" a selectable style next to the current look (a config option), or does it
-  replace the current look?
-- How group colours map to the theme: fixed palette slots (for example the ANSI colours),
-  derived tints of the background, or a per-theme list; and whether users can pick a
-  custom colour.
-- Collapse behaviour, and how a collapsed group interacts with Task 97's overflow dropdown.
-- Whether groups are per window only, and what happens when a grouped tab moves to another
-  window (if tab moving between windows exists by then).
-- Keyboard bindings for group actions (`BindingMap` ritual).
-- The new tab bar height and pill geometry, in chrome points (R97.1).
-
----
-
-## Task 181 — Shell prompt after Reset Terminal (stub, v0.13.2; not in Activation 2)
-
-**Goal.** After "Reset Terminal" (Task 170.4), the shell redraws its prompt at once. Added on
-2026-12-13 (maintainer request) from the manual check of Task 170: today the action is a
-plain RIS, so the screen is cleared with the cursor at the top left and the shell does not
-know; the prompt only reappears after the next command finishes. WezTerm's
-`ResetTerminal` behaves the same way.
-
-**Scope (decide details at activation).**
-
-- Research how kitty and Ghostty bring the prompt back after their reset actions (for
-  example a window-size notification to the child after the reset, or a shell-integration
-  hook), describing behaviour only (clean room).
-- Choose the mechanism; it must not inject input the user did not type, and must keep the
-  reset itself a plain RIS in stream order.
-- Tests for whatever the PTY or shell-integration side does, and the docs.
 
 ---
 

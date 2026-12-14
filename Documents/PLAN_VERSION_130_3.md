@@ -7,17 +7,93 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 **Status:** Planned.
 
 The shared consent prompt and the three large new protocols that need it or the width work:
-text sizing (OSC 66), file transfer (OSC 5113) and the kitty clipboard (OSC 5522). Every task
+text sizing (OSC 66), file transfer (OSC 5113) and the kitty clipboard (OSC 5522). Tasks 141
+(misc protocol extensions) and 103 (multiple cursors) moved here from v0.13.2 on 2026-12-14,
+when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`. Every task
 is an enriched stub, decomposed at activation.
 
 ## Tasks
 
-| #   | Task                           | Milestone | Scope | Status  | Depends on    |
-| --- | ------------------------------ | --------- | ----- | ------- | ------------- |
-| 133 | Shared Consent Prompt          | v0.13.3   | M     | Planned | None          |
-| 104 | Kitty Text Sizing (OSC 66)     | v0.13.3   | XL    | Planned | 129, 134, 103 |
-| 102 | Kitty File Transfer (OSC 5113) | v0.13.3   | XL    | Planned | 129, 130, 133 |
-| 146 | Kitty Clipboard (OSC 5522)     | v0.13.3   | XL    | Planned | 129, 130, 133 |
+| #   | Task                           | Milestone | Scope | Status  | Depends on              |
+| --- | ------------------------------ | --------- | ----- | ------- | ----------------------- |
+| 141 | Misc Protocol Extensions       | v0.13.3   | M     | Planned | 128, 131                |
+| 103 | Multiple Cursors               | v0.13.3   | L     | Planned | 127, 128, 131, 132, 141 |
+| 133 | Shared Consent Prompt          | v0.13.3   | M     | Planned | None                    |
+| 104 | Kitty Text Sizing (OSC 66)     | v0.13.3   | XL    | Planned | 129, 134, 103           |
+| 102 | Kitty File Transfer (OSC 5113) | v0.13.3   | XL    | Planned | 129, 130, 133           |
+| 146 | Kitty Clipboard (OSC 5522)     | v0.13.3   | XL    | Planned | 129, 130, 133           |
+
+---
+
+## Task 141 — Misc Protocol Extensions (stub, v0.13.3)
+
+**Goal.** Implement every item on the misc-protocol page.
+
+**Audit findings.** All of the following are missing:
+
+- **Bare XTSAVE/XTRESTORE (`CSI ? s`/`CSI ? r`)**, plus the explicit `CSI ? Pm s/r` xterm
+  form. Kitty's side-effect-free set: LNM, IRM, DECARM, 2004, 1004, 2031, 2048, 5522,
+  DECCKM, DECTCEM, DECAWM, mouse tracking and encoding, DECSCNM. There is one global slot.
+- **`CSI 22 J`** (move screen to scrollback, then ED 2; main screen with full margins only).
+  `EraseDisplayMode` has no variant for it. **Task 103 needs it**, because ED 22 clears extra
+  cursors.
+- **Mouse-leave report.** `CSI < 288;x;y M` is sent when the encoding is SGR-pixel, on window
+  leave and pane-to-pane transitions. Bit `1<<8 | MOTION` per kitty `mouse.c`; the docs'
+  "eighth bit" wording is ambiguous.
+- (SGR 221/222 belong to Task 140.)
+
+**Seams.**
+
+- Mode state is split three ways: `TerminalModes`, handler-owned modes and buffer-owned
+  modes. XTSAVE must snapshot all three consistently.
+
+**Open questions.**
+
+- Whether mouse-leave also requires a tracking mode other than none (kitty doesn't check).
+- How the explicit-list XTSAVE form handles DECOM and DECCOLM side effects.
+
+## Task 103 — Multiple Cursors (stub, v0.13.3; previous breakdown superseded)
+
+**Goal.** Implement the multiple-cursors protocol: `CSI > SHAPE ; (TYPE:COORDS)* SP q`.
+
+**Spec surface.**
+
+- Shapes: 0 clear, 1 block, 2 beam, 3 underline, 29 follow-main.
+- Coordinate types: 0 main, 2 `y:x` points, 4 `top:left:bottom:right` rectangles (no numbers
+  means the full screen).
+- Colours: 40 cursor, 30 text-under-cursor. Colour spaces: 0 unset, 1 special
+  (reverse-video), 2 sRGB, 5 indexed.
+- Queries and replies:
+  - support: `CSI > SP q` → `CSI > 1;2;3;29;30;40;100;101 SP q`;
+  - cursors: `CSI > 100 SP q`;
+  - colours: `CSI > 101 SP q`.
+- Extras share the main cursor's blink and opacity, are **not** hidden by DECTCEM (kitty
+  0.49 fix), do not scroll, and clear on ED 2/3/22, reset and alternate-screen switch.
+- Stable since the warning was removed on 2026-01-08.
+
+**Corrections to the previous breakdown.**
+
+- The `q` dispatch collision is handled by 126.3 and 128.
+- **103.3 is much larger than "iterate in `build_cursor_verts_only`".** It needs:
+  - a variable-length cursor region (**delivered by 127.3/127.4**);
+  - a text-under-cursor colour capability in the foreground pass;
+  - change detection: an extras epoch;
+  - BOUNDABLE-NOW damage via `PaneDamageRect::from_cursor_cells`;
+  - its own visibility, scroll and fold gating.
+- No reusable `2:r:g:b`/`5:i` colour parser exists (Task 132).
+- `CSI 22 J` is a prerequisite (Task 141).
+- The state lives in a new handler module, not inline in `terminal_handler/mod.rs`.
+- Indexed colours are resolved at snapshot-build time.
+- Query-100 replies are emitted in row-major order, for determinism.
+
+**Open questions.**
+
+- Type-4 rect with 1–3 numbers: the spec says ignore; kitty treats it as the full screen.
+- Colour component outside 0–255: clamp or reject (kitty masks).
+- DECSTR clears extras (kitty does).
+- Extras while scrolled back: hide, or draw at screen coordinates.
+- Extras in inactive panes: follow Task 127's hollow rule, or hide.
+- Resize: clip out-of-range extras.
 
 ---
 
