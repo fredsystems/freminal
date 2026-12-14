@@ -51,6 +51,7 @@ below, under "Activation 1".
 | 178 | Settings Picker: Non-Mono Nerd Fonts  | v0.13.2   | S     | Planned  | 161                      |
 | 179 | Coverage From the Live Wayland Test   | v0.13.2   | S     | Planned  | 160                      |
 | 180 | Tab Groups and Tab Bar Revamp         | v0.13.2   | L     | Stub     | 97                       |
+| 181 | Shell Prompt After Reset Terminal     | v0.13.2   | S     | Stub     | 170                      |
 
 ---
 
@@ -493,6 +494,25 @@ branch: it is activated in its own session, against the code as it then exists.
   window (if tab moving between windows exists by then).
 - Keyboard bindings for group actions (`BindingMap` ritual).
 - The new tab bar height and pill geometry, in chrome points (R97.1).
+
+---
+
+## Task 181 — Shell prompt after Reset Terminal (stub, v0.13.2; not in Activation 2)
+
+**Goal.** After "Reset Terminal" (Task 170.4), the shell redraws its prompt at once. Added on
+2026-12-13 (maintainer request) from the manual check of Task 170: today the action is a
+plain RIS, so the screen is cleared with the cursor at the top left and the shell does not
+know; the prompt only reappears after the next command finishes. WezTerm's
+`ResetTerminal` behaves the same way.
+
+**Scope (decide details at activation).**
+
+- Research how kitty and Ghostty bring the prompt back after their reset actions (for
+  example a window-size notification to the child after the reset, or a shell-integration
+  hook), describing behaviour only (clean room).
+- Choose the mechanism; it must not inject input the user did not type, and must keep the
+  reset itself a plain RIS in stream order.
+- Tests for whatever the PTY or shell-integration side does, and the docs.
 
 ---
 
