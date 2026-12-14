@@ -10,7 +10,7 @@ use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{debug, error};
 
-use super::effective_theme::{EffectiveTheme, os_color_scheme};
+use super::effective_theme::EffectiveTheme;
 use super::pane_spawn_site::PaneSpawnSite;
 use super::settings_dispatch::option_as_alt_for;
 use super::window::PerWindowState;
@@ -760,7 +760,11 @@ impl FreminalGui {
     ) -> Option<Vec<(panes::PaneId, String)>> {
         let resolved_window = self.pending_layout_windows.pop_front()?;
 
-        let effective = self.layout_theme(os_color_scheme(os_dark_mode));
+        let effective = self.layout_theme(if os_dark_mode {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        });
         rendering::set_egui_options(
             ctx,
             effective.palette,
@@ -1039,7 +1043,7 @@ mod tests {
 #[cfg(unix)]
 mod spawn_site_tests {
     use super::{FreminalGui, LayoutPaneSpawn, NewTabSpec};
-    use crate::gui::effective_theme::{EffectiveTheme, os_color_scheme};
+    use crate::gui::effective_theme::EffectiveTheme;
     use crate::gui::pane_exit::PaneExitPolicy;
     use crate::gui::pane_spawn_site::PaneSpawnSite;
     use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
@@ -1525,7 +1529,14 @@ mod spawn_site_tests {
             let running_window = win.os_color_scheme();
 
             for (path, os_preference) in [
-                ("pending layout window", os_color_scheme(os_dark_mode)),
+                (
+                    "pending layout window",
+                    if os_dark_mode {
+                        ColorScheme::Dark
+                    } else {
+                        ColorScheme::Light
+                    },
+                ),
                 ("layout loaded at runtime", running_window),
             ] {
                 let seed = gui.layout_pane_initial_state(gui.layout_theme(os_preference));

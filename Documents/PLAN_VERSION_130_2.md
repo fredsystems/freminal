@@ -1625,6 +1625,18 @@ own PR, with tests, after which its entry's status in the data is updated.
   pane's first published snapshot already has the right palette; `send_effective_theme` stays
   as the correction for a running window.
 
+#### 183.C13 — The OS dark-mode preference is a bool across the GUI and config
+
+- **Surfaced:** PR #635 review (183.C7). **Impact:** `ThemeConfig::active_slug(os_is_dark: bool)`
+  (31 uses), `PerWindowState.os_dark_mode`, `SettingsModal.os_dark_mode` and its public
+  methods, and `VisualPreview::from_config` carry the OS preference as a bool, contrary to
+  `freminal-state-representation`; 183.C4/C7 code converts to and from `ColorScheme` at the
+  seams.
+- **Fix when taken up:** read the preference once as `ColorScheme` from `ctx.theme()` in
+  `app_impl.rs`, and change every stored or passed value and `active_slug` to take it (about
+  110 lines in 10 GUI files plus `freminal-common/src/config.rs` and its tests).
+- **Scheduling:** not scheduled; a self-contained refactor.
+
 ---
 
 ## Activation 2 — Tasks 97, 170, 174–179 (2026-12-13)
