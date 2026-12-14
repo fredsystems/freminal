@@ -117,7 +117,7 @@ impl TerminalHandler {
             pending_resize: _,             // transport: survives both
             window_commands: _,            // already-emitted events in transit: survives both
             pending_command_events: _,     // already-emitted events in transit: survives both
-            last_command_block_closure: _, // one-shot signal for the D just applied, read in the same output: survives both
+            last_command_block_closure: _, // one-shot, read in the same output: survives both
             last_graphic_char,
             ascii_cell_scratch: _, // reusable buffer, holds no state between chunks: survives both
             current_working_directory: _, // describes the process, not the screen: survives both
