@@ -12,7 +12,8 @@ Activation 2 (Tasks 97, 170 and 174–179) was activated on 2026-12-13 and merge
 on 2026-12-14 via PR #625 (`7b512164`); Task 177 followed in PR #627 (`a5373afd`). See
 "Activation 2". Tasks 103 and 141–145 remain
 enriched stubs, and so does Task 180 (tab groups, added 2026-12-13), which is not part of
-Activation 2.
+Activation 2. Task 182 (the changelog) was activated on its own on 2026-12-14, on branch
+`task-182/changelog`, and goes to `main` in its own PR; see "Task 182".
 
 New kitty protocols of small and medium size: the misc-protocol extensions, unscroll,
 DECCARA, colour control and the colour stack, kitty shell-integration compatibility, and
@@ -53,6 +54,7 @@ below, under "Activation 1".
 | 179 | Coverage From the Live Wayland Test   | v0.13.2   | S     | Complete | 160                      |
 | 180 | Tab Groups and Tab Bar Revamp         | v0.13.2   | L     | Stub     | 97                       |
 | 181 | Shell Prompt After Reset Terminal     | v0.13.2   | S     | Stub     | 170                      |
+| 182 | Changelog: Fragments and History      | v0.13.2   | M     | Planned  | None                     |
 
 ---
 
@@ -514,6 +516,424 @@ know; the prompt only reappears after the next command finishes. WezTerm's
 - Choose the mechanism; it must not inject input the user did not type, and must keep the
   reset itself a plain RIS in stream order.
 - Tests for whatever the PTY or shell-integration side does, and the docs.
+
+---
+
+## Task 182 — Changelog: fragments and a retroactive history (v0.13.2)
+
+**Goal.** freminal has a changelog: one entry per user-visible change, grouped by released
+version, kept in sync by the same PRs that change the code, and used as the release notes.
+The 20 stable releases to date (v0.1.0–v0.13.1) get a retroactive history in the same
+format. Added on 2026-12-14 (maintainer request) from the website discussion: the website
+(Task 19, `PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`) shows the changelog, so this task comes
+first. Activated the same day, on its own, against `main` at `1716eb70`.
+
+**Why the release notes are not enough today.** Every GitHub release uses GitHub's generated
+"What's Changed" list. It is mostly Renovate, flake and CI PRs, and the feature PRs are named
+after plan tasks. With 4,077 commits and about 520 merged PRs, many of them fixing work that
+never shipped in a tag, the commit history is not a changelog and cannot be turned into one
+mechanically.
+
+### Rulings (maintainer, 2026-12-13 and 2026-12-14)
+
+- **R182.1 — One structured source, the same for past and future.** Unreleased changes are
+  fragments, `changelog.d/<slug>.toml`, one per change, so parallel worktrees never conflict
+  on a shared file. At release time the fragments are folded into one file per version,
+  `changelog/vX.Y.Z.toml`, and deleted. The retroactive history is written directly as
+  per-version files in that format; it does not create fragments for released versions.
+- **R182.2 — Versions are the real tags.** The history covers the 20 stable GitHub releases,
+  not the plan versions. Nightlies are not versions. A version file's `roadmap` field records
+  the plan versions it delivered where they differ: v0.11.0 and v0.11.1 were never tagged,
+  and v0.11.2 delivered both.
+- **R182.3 — The filter is the user's view between two tags.** An entry describes a
+  difference a user of the previous tag would notice in this one. Included: features,
+  behaviour changes, fixes to behaviour that shipped in an earlier tag, performance a user can
+  notice (with the measured figure when the PR has one), security fixes (with their
+  advisories), removals, and breaking changes with what to do about them. Excluded: dependency,
+  flake, CI and tooling changes; plan, skill and internal-document changes; refactors with no
+  observable effect; and anything that fixes work that never shipped in a tag (it is part of
+  the feature's own entry, not a separate fix).
+- **R182.4 — No internal references in published text.** No task or subtask numbers, no plan
+  document names. PR, issue and advisory links are allowed; they are public. The checker
+  enforces the patterns it can (182.1).
+- **R182.5 — `CHANGELOG.md` is generated and committed.** It sits at the repository root, is
+  rendered from `changelog/` and `changelog.d/`, and the checker fails when the committed file
+  differs from a fresh render.
+- **R182.6 — The changelog is the release notes.** A tagged release's GitHub body is that
+  version's section; a nightly's body is the Unreleased section. GitHub's generated notes are
+  turned off.
+- **R182.7 — PRs that change the product carry a fragment.** A PR that changes a product path
+  (182.4) adds at least one fragment, or carries the `no-changelog` label. The check is a job
+  inside the required `CI Success` check. It reads the PR's labels from the API when it runs,
+  so after adding the label the failed job is re-run; label events do not re-run the whole CI.
+- **R182.8 — Tooling lives in `xtask`.** No git-cliff, changie or towncrier: those work from
+  commit messages, which are exactly the noise this task filters out, or add a tool to the
+  dev shell for something a few hundred lines of Rust does.
+- **R182.9 — Outward-facing steps need the maintainer's go-ahead at the time.** Deleting
+  remote branches and tags (182.9), creating the GitHub label (182.4) and rewriting the bodies
+  of published releases (182.13).
+- **R182.10 — The escape-sequence "Last updated" log stays for now.** The 570-line log at the
+  top of `ESCAPE_SEQUENCE_COVERAGE.md` is changelog history in the wrong place, but it moves
+  out when that file becomes generated from structured data (Task 19, phase B). Until then
+  `freminal-escape-sequence-docs` is unchanged and an escape-sequence change also adds a
+  fragment.
+
+### Data format
+
+Every file is TOML. Unknown keys are errors. Lists default to empty.
+
+**An entry** (a fragment file is one entry at the top level; a version file holds them as
+`[[entry]]` tables):
+
+| Key          | Type             | Required | Meaning                                                    |
+| ------------ | ---------------- | -------- | ---------------------------------------------------------- |
+| `kind`       | string (enum)    | yes      | One of the kinds below                                     |
+| `area`       | string (enum)    | yes      | One of the areas below                                     |
+| `summary`    | string           | yes      | One line, a sentence ending in `.`, at most 160 characters |
+| `details`    | string           | no       | Markdown, shown under the summary                          |
+| `migration`  | string           | no       | Markdown. Present only on a breaking change: what to do    |
+| `platforms`  | list of strings  | no       | `linux`, `macos`, `windows`. Empty means every platform    |
+| `prs`        | list of integers | no       | PR numbers in `fredsystems/freminal`                       |
+| `issues`     | list of integers | no       | Issue numbers                                              |
+| `advisories` | list of strings  | no       | GHSA ids                                                   |
+
+**Kinds**, in the order they render: `added`, `changed`, `performance`, `fixed`,
+`security`, `deprecated`, `removed`.
+
+**Areas** (slug: display name): `terminal`: Terminal emulation, `graphics`: Graphics,
+`keyboard`: Keyboard, `mouse`: Mouse, `clipboard`: Clipboard, `selection`: Selection,
+`search`: Search, `scrollback`: Scrollback, `rendering`: Rendering, `fonts`: Fonts,
+`themes`: Themes, `ui`: Interface, `tabs-and-panes`: Tabs and panes, `windows`: Windows,
+`layouts`: Layouts, `recording`: Recording, `shell-integration`: Shell integration,
+`notifications`: Notifications, `config`: Configuration, `cli`: Command line,
+`packaging`: Packaging. Adding an area is a deliberate change to the enum, not an escape
+hatch.
+
+**A version file** `changelog/vX.Y.Z.toml`:
+
+| Key          | Type            | Required | Meaning                                                      |
+| ------------ | --------------- | -------- | ------------------------------------------------------------ |
+| `version`    | string          | yes      | SemVer without the `v`; must match the file name             |
+| `date`       | string          | yes      | `YYYY-MM-DD`, the GitHub release's publication date (UTC)    |
+| `roadmap`    | list of strings | no       | Plan versions delivered, when they differ from `version`     |
+| `highlights` | string          | yes      | Markdown, two to four sentences on what the release is about |
+| `entry`      | array of tables | yes      | At least one entry                                           |
+
+Example fragment, `changelog.d/reverse-wrap-xterm.toml`:
+
+```toml
+kind = "fixed"
+area = "terminal"
+summary = "Backspace at the left margin with reverse wraparound now matches xterm."
+details = """
+With `?45` set, a backspace in column 1 moves to the last column of the row above, as xterm
+does, and never into scrollback.
+"""
+prs = [625]
+```
+
+### Rendered layout
+
+`CHANGELOG.md`, newest first:
+
+```markdown
+# Changelog
+
+<!-- markdownlint-configure-file { "MD024": { "siblings_only": true } } -->
+
+All notable changes to freminal, by release. This file is generated by
+`cargo xtask changelog render` from `changelog/` and `changelog.d/`. Edit those, not this file.
+
+## Unreleased
+
+### Added
+
+- **Graphics:** Summary text. ([#625](https://github.com/fredsystems/freminal/pull/625))
+
+## 0.13.1 — 2026-12-10
+
+Highlights paragraph.
+
+### Breaking changes
+
+- **Configuration:** Summary text.
+
+  Migration text.
+
+### Added
+
+- **Keyboard:** Summary text. (macOS only) ([#604](https://github.com/fredsystems/freminal/pull/604))
+
+  Details text.
+```
+
+- Section order: Breaking changes (every entry with `migration`, which also appears under
+  its kind), then Added, Changed, Performance, Fixed, Security, Deprecated, Removed. Empty
+  sections are omitted; the Unreleased section is omitted when there are no fragments.
+- Within a section, entries keep file order (version files) or sorted file-name order
+  (fragments).
+- Platforms render as `(macOS only)` for one, `(Linux and Windows)` for two.
+- Links: `pull/N`, `issues/N` and `security/advisories/GHSA-…` under
+  `https://github.com/fredsystems/freminal/`.
+- The `markdownlint-configure-file` comment is how repeated `### Added` headings pass MD024
+  under the repo's stricter `.markdownlint-cli2.yaml`; it sits after the H1 so MD041 still
+  sees the heading first.
+
+### Recon
+
+- `xtask` (`xtask/src/main.rs`, clap `Command` enum) has no serde, toml or regex dependency
+  yet; all three are workspace dependencies (`serde` 1.0.230, `toml` 1.2.3, `regex` 1.13.2).
+  xtask's tests run in `cargo xtask test` (`LINT_PACKAGE_SCOPE` includes it).
+- The pre-commit configuration runs `cargo xtask precommit` (`rust_options.xtaskCheck = "pc"`
+  in `flake.nix`), which today is `test()` and `machete()`. CI's `build-and-check` job runs
+  the hooks, so a check added to `precommit()` runs locally and in CI.
+- `deploy.yaml`'s `release` job (tags `v*`) and `nightly.yml`'s release step both use
+  `softprops/action-gh-release` with `generate_release_notes: true`. Neither job installs a
+  Rust toolchain today; the build jobs use `dtolnay/rust-toolchain` and `Swatinem/rust-cache`.
+- `ci.yml`'s `CI Success` job aggregates `skip-if-clean`, `build-and-check`, `coverage`,
+  `check`, `test`, `deny` and `fuzz-replay`, with a merge-queue fast path.
+- Tags: `v0.1.0` (2026-03-17) to `v0.13.1` (2026-12-10), 20 stable releases. There is no
+  `v0.11.0` or `v0.11.1`. `v0.11.2` is both a lightweight tag and a branch, so
+  `git log v0.10.2..v0.11.2` warns and scripts must use `refs/tags/v0.11.2`. The branches
+  `v0.11.0-kitty`, `v0.11.1` and `v0.11.2` are fully merged into `main`, and so is a stray tag
+  named `push` (`5628d227`).
+- `v0.1.0` has 1,164 commits of history behind it, back to 2024-06-23; its entry is a
+  baseline, not a history of that period.
+- Range sizes (merged PRs): v0.1.x 8, v0.2.0 26, v0.3.0 7, v0.4.x 10, v0.5.0 19, v0.6.0 9,
+  v0.7.0 7, v0.8.0 2 (70 commits), v0.9.0 33, v0.10.x 16, v0.11.2 6 (128 commits), v0.12.0
+  105, v0.13.0 37, v0.13.1 15, and 17 since v0.13.1.
+
+### Branch and verification
+
+- **Branch:** `task-182/changelog`, worktree `/home/fred/GitHub/freminal-182`, cut from `main`
+  at `1716eb70`. It reaches `main` in its own PR; it is not part of an integration branch.
+- **Verification (every tooling subtask),** from inside the worktree through its dev shell:
+
+  ```text
+  cargo xtask test
+  cargo clippy --all-targets --all-features -- -D warnings
+  cargo machete
+  cargo xtask lint-markdown
+  ```
+
+  Workflow subtasks also run `actionlint` (through the pre-commit hooks). Drafting subtasks
+  run `cargo xtask changelog check`.
+- Standing prohibitions: touch only the files in scope; do not commit (the task lead
+  commits); do not start the next subtask; a problem found outside scope is reported and
+  becomes a `182.CN` entry. Source comments follow `freminal-source-comments`.
+
+### Execution model
+
+- **Tooling, in order:** 182.1 → 182.2 → 182.3 (one module, one editor), then 182.4 and
+  182.5 (disjoint files; either order), then 182.6, then the 182.7 review.
+- **History, in parallel with the tooling:** 182.8 can start at once. The drafting subtasks
+  (182.10a–k) need only 182.1's checker, then run concurrently in the same worktree: each
+  writes only its own version files, and none commits. 182.11 waits for all of them and
+  for 182.2.
+- 182.9 and 182.13 are outward-facing and wait for the maintainer's go-ahead (R182.9).
+- 182.12 is the stop point before the PR: the maintainer reads the rendered history.
+
+#### 182.1 — Schema and `cargo xtask changelog check`
+
+- **Scope:** `xtask/Cargo.toml` (add `serde`, `toml`, `regex` from the workspace),
+  `xtask/src/changelog/mod.rs`, `xtask/src/changelog/schema.rs`, `xtask/src/main.rs` (a
+  `Changelog` subcommand with a `check` action).
+- **What:** the types `Entry`, `Fragment` (an `Entry` read from `changelog.d/`),
+  `ReleasedVersion` (a version file), and the enums `Kind`, `Area` and `Platform`, exactly
+  as in "Data format", deserialised with `#[serde(deny_unknown_fields)]` and kebab-case enum
+  values. `changelog check` loads every file in `changelog/` and `changelog.d/` (a missing
+  directory is empty, not an error), validates, and prints every error with its file path
+  before exiting non-zero. Rules:
+  - File names: fragments match `^[a-z0-9][a-z0-9-]*\.toml$`; version files are
+    `v<version>.toml` and the name matches `version`, which parses as SemVer.
+  - `summary`: non-empty, one line, at most 160 characters, ends with `.`.
+  - `date`: `YYYY-MM-DD` and a real calendar date (validated by hand; no date crate).
+  - `highlights` non-empty; at least one entry; versions unique; sorting by version also
+    sorts by date (non-decreasing).
+  - `prs` and `issues` are positive; `advisories` match
+    `^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$`.
+  - Internal references (R182.4), checked in `summary`, `details`, `migration` and
+    `highlights`: the patterns `\bTask\s+\d`, `\b[1-9]\d{1,2}\.C?\d+[a-z]?\b` (subtask and
+    cleanup numbers such as `148.4` or `126.C1`), `PLAN_` and `MASTER_PLAN`, as named
+    constants in `schema.rs`.
+- **Deliverable:** the command, and unit tests for each rule from inline TOML (one passing
+  and one failing case per rule), plus a test that the repository's own directories pass.
+- **Prohibitions:** no rendering (182.2), no release folding (182.3), no gate wiring (182.4).
+
+#### 182.2 — Render `CHANGELOG.md`; `changelog render` and `changelog notes`
+
+- **Scope:** `xtask/src/changelog/render.rs`, `xtask/src/changelog/mod.rs`,
+  `xtask/src/main.rs`, `CHANGELOG.md` (new, generated), test fixtures under
+  `xtask/src/changelog/fixtures/`.
+- **What:** a pure `render_changelog(&[ReleasedVersion], &[Fragment]) -> String` producing
+  exactly the "Rendered layout". `changelog render` writes `CHANGELOG.md`; `changelog check`
+  also fails when the committed file differs from a fresh render, naming
+  `cargo xtask changelog render` as the fix. `changelog notes <version|unreleased>` prints one
+  section's body (no `##` heading) to stdout, for the release workflows, and fails when the
+  version has no file.
+- **Deliverable:** golden tests against the fixtures (a version with every section, a
+  breaking entry, each platform form, an empty Unreleased); the rendered `CHANGELOG.md` for
+  the empty repository state passes `cargo xtask lint-markdown`.
+- **Prohibitions:** no change to the schema or rules from 182.1 without the lead.
+
+#### 182.3 — `changelog release`: fold fragments into a version
+
+- **Scope:** `xtask/src/changelog/release.rs`, `xtask/src/changelog/mod.rs`,
+  `xtask/src/main.rs`.
+- **What:** `cargo xtask changelog release <version> --date <YYYY-MM-DD> [--roadmap <v>]…`
+  writes `changelog/v<version>.toml` with the fragments as `[[entry]]` tables (kind order,
+  then file-name order), `highlights = ""`, deletes the fragments and re-renders
+  `CHANGELOG.md`. It refuses when the version file exists, when there are no fragments, or
+  when the version is not greater than every released version. The empty `highlights` makes
+  `check` fail on purpose until a person writes them. The file is emitted by a small
+  hand-written TOML writer so multi-line strings stay readable (`'''` literal strings, or
+  `"""` with escapes when the text contains `'''`), not by the `toml` serializer.
+- **Deliverable:** tests in a temporary directory: the happy path, each refusal, and a
+  round trip (write, parse, compare) with text containing quotes, backslashes and `'''`.
+
+#### 182.4 — Gates: pre-commit and the PR fragment check
+
+- **Scope:** `xtask/src/main.rs` (`precommit()` calls the changelog check),
+  `xtask/src/changelog/require.rs`, `xtask/src/changelog/mod.rs`,
+  `.github/workflows/ci.yml`.
+- **What:**
+  - `precommit()` runs `changelog check` first (it is fast).
+  - `cargo xtask changelog require-fragment --base <rev>` lists
+    `git diff --name-status --no-renames <rev>...HEAD` and fails when a product path changed
+    and no file under `changelog.d/` was added. Product paths are a named constant:
+    `freminal/src/`, `freminal-buffer/src/`, `freminal-clipboard/src/`,
+    `freminal-common/src/`, `freminal-notify/src/`, `freminal-terminal-emulator/src/`,
+    `freminal-windowing/src/`, `portable-pty/src/`, `res/`, `shell-integration/`,
+    `config_example.toml`, `nix/home-manager-module.nix`, `nix/nixos-module.nix`. The
+    decision is a pure function over the `(status, path)` list.
+  - A `changelog` job in `ci.yml`, `if: github.event_name == 'pull_request'`: checkout with
+    `fetch-depth: 0`; read the labels with `gh pr view` (PR number passed through `env:`) and
+    pass when `no-changelog` is present; otherwise install the toolchain as the `test` job
+    does and run `require-fragment --base` with the PR's base SHA. The job joins `CI Success`'s
+    `needs`, and `CI Success` accepts `success` or `skipped` for it (merge-group runs skip it).
+  - Create the `no-changelog` label (`gh label create`), after the maintainer's go-ahead.
+- **Deliverable:** unit tests for the decision function (product change with and without a
+  fragment, non-product change, a fragment that was only modified or deleted, renames);
+  `actionlint` clean.
+
+#### 182.5 — Release workflows use the changelog
+
+- **Scope:** `.github/workflows/deploy.yaml`, `.github/workflows/nightly.yml`.
+- **What:** `deploy.yaml`'s `release` job installs the toolchain (the pins the build jobs
+  use), runs `cargo xtask changelog notes "${GITHUB_REF_NAME#v}" > release-notes.md` (a tag
+  with no version file fails the release, on purpose), and passes `body_path:
+  release-notes.md` with `generate_release_notes` removed. `nightly.yml` keeps its two
+  existing lines and appends a "Changes since the last release" heading and the output of
+  `changelog notes unreleased`, also without generated notes.
+- **Deliverable:** `actionlint` clean; both commands run locally against the real data with
+  their output inspected. A real tag or nightly run is not part of this subtask.
+
+#### 182.6 — Skill, `agents.md` and README
+
+- **Scope:** `.opencode/skills/freminal-changelog/SKILL.md` (new), `agents.md`, `README.md`.
+- **What:**
+  - The skill fires on any user-visible change, on writing or reviewing a fragment, and on
+    cutting a release. It carries the R182.3 filter with worked examples (an included fix, an
+    excluded fix to unreleased work, a breaking change with migration), the schema summary,
+    the no-internal-references rule, and the release procedure: `cargo xtask bump-version`,
+    `cargo xtask changelog release`, write the highlights, commit, tag.
+  - `agents.md`: a row in the skills table, and a "Branch & Commit Workflow" bullet saying a
+    user-visible change adds a fragment.
+  - `README.md`: a one-line pointer to `CHANGELOG.md` near "Roadmap".
+- **Deliverable:** `cargo xtask lint-markdown` and the pre-commit hooks clean.
+
+#### 182.7 — Tooling review
+
+A `reviewer` pass over 182.1–182.6 against this section. Every finding is fixed or becomes a
+`182.CN` entry.
+
+#### 182.8 — Audit: tags, dates and roadmap versions (read-only)
+
+- **What:** for each of the 20 tags, confirm the release date (`gh release list`), the plan
+  tasks whose merges fall in the tag's range (Completion Tracking in `MASTER_PLAN.md`, checked
+  against `git log --merges`), and the `roadmap` value. Expected, to be confirmed:
+
+  | Tag     | Roadmap / tasks                          |
+  | ------- | ---------------------------------------- |
+  | v0.1.0  | Tasks 1–17 (baseline)                    |
+  | v0.2.0  | Tasks 20–35                              |
+  | v0.3.0  | v0.3.0 (36–44)                           |
+  | v0.4.x  | v0.4.0 (45–52)                           |
+  | v0.5.0  | v0.5.0 (53–58)                           |
+  | v0.6.0  | v0.6.0 (62–67)                           |
+  | v0.7.0  | v0.7.0 (59, 61, 68, 69)                  |
+  | v0.8.0  | v0.8.0 (70, 71)                          |
+  | v0.9.0  | v0.9.0 (72–77, 94, 95, 98, 106–110)      |
+  | v0.10.x | v0.10.0 (111–113); .1 and .2 are patches |
+  | v0.11.2 | v0.11.0 (99–101, 114), v0.11.1 (115–117) |
+  | v0.12.0 | v0.12.0 (118–125)                        |
+  | v0.13.0 | v0.13.0 (126–132, 138–140, 147–151)      |
+  | v0.13.1 | v0.13.1 (134–137, 152–159)               |
+
+- **Deliverable:** the confirmed table replaces the one above, with corrections noted. It
+  is the brief for 182.10.
+
+#### 182.9 — Remove the stale release branches and the stray tag
+
+After the maintainer's go-ahead (R182.9): delete the branches `v0.11.0-kitty`, `v0.11.1` and
+`v0.11.2`, and the tag `push`, locally and on `origin`. All four are merged into `main`
+(checked with `git branch -r --merged origin/main` and `git merge-base --is-ancestor`). After
+this `v0.11.2` names only the tag.
+
+#### 182.10 — Retroactive history, one subtask per tag group
+
+Each subtask writes only its own `changelog/vX.Y.Z.toml` files and runs
+`cargo xtask changelog check`. Sources, in the order to use them:
+
+1. The merged PRs in the range (`git log --merges <prev>..<tag>`, then `gh pr view N` for the
+   bodies of the feature PRs; the large ones describe their work well).
+2. What a user saw change: `git diff <prev> <tag> -- README.md config_example.toml` and
+   `git show <tag>:README.md`.
+3. Intent and detail: `Documents/DESIGN_DECISIONS.md`, the retired plan documents as of the
+   tag (`git show <tag>:Documents/<plan>.md`), `KITTY_PROTOCOL_REFERENCE.md`, and the
+   "Last updated" log in `ESCAPE_SEQUENCE_COVERAGE.md` for terminal behaviour.
+4. For security entries, the published advisories
+   (`gh api repos/fredsystems/freminal/security-advisories`).
+
+Apply R182.3 and R182.4. Every entry cites a PR when one exists. Size follows the release:
+a patch has a few entries; the large releases have as many as they need, without listing
+fixes to their own unreleased work. Highlights say what the release is about, in two to four
+sentences, for a reader deciding whether to upgrade.
+
+| Subtask | Versions                           | Notes                                                       |
+| ------- | ---------------------------------- | ----------------------------------------------------------- |
+| 182.10a | v0.1.0                             | Baseline: what the first release could do, from its README  |
+| 182.10b | v0.1.1, v0.1.2, v0.1.3             |                                                             |
+| 182.10c | v0.2.0                             | Large: Tasks 20–35                                          |
+| 182.10d | v0.3.0, v0.4.0, v0.4.1             |                                                             |
+| 182.10e | v0.5.0, v0.6.0, v0.7.0             |                                                             |
+| 182.10f | v0.8.0, v0.9.0                     |                                                             |
+| 182.10g | v0.10.0, v0.10.1, v0.10.2, v0.11.2 | v0.11.2 has `roadmap = ["v0.11.0", "v0.11.1"]`              |
+| 182.10h | v0.12.0                            | Large: 105 PRs                                              |
+| 182.10i | v0.13.0                            | Security: the published advisories; TERM change is breaking |
+| 182.10j | v0.13.1                            |                                                             |
+| 182.10k | Unreleased                         | Fragments for everything merged since v0.13.1               |
+
+182.10k is a fragment set, not a version file: v0.13.2 is folded from it at release time
+(182.3), like every later version.
+
+#### 182.11 — Consistency pass and render
+
+One pass over every version file and fragment: one voice, consistent areas, no duplicates
+across versions (a fix in version N+1 to a feature from N is listed only if N shipped the
+bug), every breaking change has a migration, no internal references. Then
+`cargo xtask changelog render`, `cargo xtask lint-markdown`, and the full verification.
+
+#### 182.12 — Maintainer review (stop)
+
+The maintainer reads the rendered `CHANGELOG.md`. Corrections are applied, then the PR is
+opened.
+
+#### 182.13 — Rewrite the published release notes (optional)
+
+After the maintainer's go-ahead (R182.9), and after the PR merges: for each of the 20
+releases, `gh release edit <tag> --notes-file` with the output of `changelog notes`. The
+old generated lists are lost, but every PR they named is still on GitHub.
 
 ---
 

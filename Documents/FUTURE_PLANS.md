@@ -454,21 +454,22 @@ Audit). May need a final verification pass.
 
 **Plan:** `Documents/PLAN_18_UPDATE_MECHANISM.md`
 
-Background HTTP check against `updates.freminal.dev`, version comparison, menu bar indicator,
+Background HTTP check against `https://freminal.com/v1/latest.json`, version comparison, menu bar indicator,
 and modal dialog for downloading updates.
 
 **Status:** Pending. Depends on Tasks 2, 3, 16 (all complete).
 
 ---
 
-### C.3 — Task 19: Update Service & Website
+### C.3 — Task 19: Website & Update Feed
 
 **Plan:** `Documents/PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`
 
-Cloudflare Worker at `updates.freminal.dev` proxying GitHub Releases API with KV cache, plus
-a project website at `freminal.dev`. Separate repository.
+The project website at `freminal.com` (separate repository, self-hosted container), rendering
+data freminal publishes with each release and nightly, plus the static update feed
+`https://freminal.com/v1/latest.json`. Re-planned on 2026-12-14.
 
-**Status:** Pending. Independent of the main repo.
+**Status:** Pending. Depends on Task 182 (the changelog).
 
 ---
 
