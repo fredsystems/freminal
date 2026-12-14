@@ -1935,15 +1935,26 @@ impl super::FreminalGui {
                         }
                         interaction.popup = interaction.popup.either(label_interaction.popup);
                         interaction.pickup = label_interaction.pickup;
+                        // A label being dragged, or whose drag ended this frame,
+                        // carries no tooltip: egui keeps a tooltip that is already
+                        // up open while the pointer is inside the widget's rect,
+                        // and the rect follows the floating tab. egui draws a
+                        // tooltip only on the frames it is asked for, so leaving
+                        // the call out closes it.
+                        let dragged = response.dragged() || response.drag_stopped();
                         if response.hovered() {
                             tab_hovered = true;
-                            // The label carries a tooltip, shown once the
-                            // pointer has rested on it.
-                            interaction.tooltip = TabBarTooltip::MayShow;
+                            if !dragged {
+                                // The label carries a tooltip, shown once the
+                                // pointer has rested on it.
+                                interaction.tooltip = TabBarTooltip::MayShow;
+                            }
                         }
-                        // The full name, for both title kinds, whether or not the
-                        // label was cut.
-                        response.on_hover_text(label);
+                        if !dragged {
+                            // The full name, for both title kinds, whether or not
+                            // the label was cut.
+                            response.on_hover_text(label);
+                        }
                     },
                 );
             });
@@ -2583,6 +2594,84 @@ mod tests {
                 hovered = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
             }
             assert_eq!(shown(&hovered), 1, "the tooltip shows {full:?}");
+        }
+    }
+
+    #[test]
+    fn a_tooltip_that_is_up_goes_when_a_drag_starts_and_stays_away_during_it() {
+        let (gui, mut win) = bar_window(&[LONG_TITLE, LONG_TITLE]);
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| {
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        let full = win
+            .tabs
+            .iter()
+            .nth(1)
+            .expect("tab 1")
+            .display_name(gui.config.tab_title.policy, &gui.config.tab_title.separator)
+            .into_owned();
+        // The tooltip may wrap a long name over several rows.
+        let shown = |frame: &BarFrame| {
+            frame
+                .texts
+                .iter()
+                .filter(|text| text.replace('\n', "") == full)
+                .count()
+        };
+
+        // Hover the label of tab 1 until its tooltip is up.
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let press = tab_rect(&win, 1).center() - egui::vec2(20.0, 0.0);
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![egui::Event::PointerMoved(press)],
+        );
+        let mut hovered = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        for _ in 0..4 {
+            hovered = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        }
+        assert_eq!(shown(&hovered), 1, "setup: the tooltip is up");
+        assert_eq!(hovered.tooltip, TabBarTooltip::MayShow);
+
+        // Press and drag past the threshold: the tooltip is gone on the
+        // frame the drag starts, and no later frame of the drag has it, on
+        // the bar or off it.
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![pointer_button(press, true)],
+        );
+        let moves = [
+            press + egui::vec2(12.0, 0.0),
+            press + egui::vec2(12.0, 0.0),
+            press + egui::vec2(30.0, 0.0),
+            egui::pos2(press.x + 30.0, press.y + 300.0),
+            egui::pos2(press.x + 31.0, press.y + 300.0),
+        ];
+        for (step, to) in moves.into_iter().enumerate() {
+            let frame = drag_to(&ctx, &gui, &mut win, 1400.0, to);
+            if step > 0 {
+                assert_eq!(frame.drag, TabBarDragState::Dragging, "frame {step}");
+            }
+            assert_eq!(shown(&frame), 0, "frame {step}: no tooltip while dragging");
+            assert_eq!(
+                frame.tooltip,
+                TabBarTooltip::Idle,
+                "frame {step}: none may show"
+            );
+        }
+        // Resting in the drag for a while does not bring it back.
+        for step in 0..6 {
+            let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            assert_eq!(shown(&frame), 0, "rest frame {step}");
+            assert_eq!(frame.tooltip, TabBarTooltip::Idle, "rest frame {step}");
         }
     }
 

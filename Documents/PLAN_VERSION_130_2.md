@@ -930,6 +930,32 @@ Suite: 13857 passed; `check-windows` clean.
       before the fix.
     - Suite: 13862 passed.
 
+- **97.C7 — the tooltip stays up during a drag.**
+  - _Found:_ the maintainer, testing the `38a10fc9` preview.
+  - _Impact:_ if you hover a tab until its full-name tooltip appears and then start dragging
+    it, the tooltip stays on screen for the whole drag.
+  - _Fix:_ the tooltip goes as soon as a drag starts and does not come back while dragging.
+    The frame on which it disappears still presents (the 97.C3 path).
+  - _Verification:_ a `ctx.run_ui` test, failing first: the tooltip is shown, then the drag
+    starts, and no drag frame paints a tooltip.
+  - _Scheduled:_ this task, before the next preview stop.
+  - _Done (2026-12-13):_
+    - Cause: egui keeps an open tooltip while the pointer stays inside the widget's rect,
+      and during a drag that rect follows the floating tab.
+    - Fix: the label attaches no tooltip, and reports no `MayShow`, while it is dragged or on
+      the frame its drag stops. egui then closes the tooltip.
+    - The frame it disappears on is a `Dragging` frame, so it presents in full.
+    - Test: one `ctx.run_ui` test, which failed first. Suite: 13868 passed.
+- **97.C8 — a neighbour takes the hover look during a drag.**
+  - _Found:_ the maintainer, testing the `38a10fc9` preview.
+  - _Impact:_ while dragging, the tab under the floating tab (the neighbour about to slide)
+    takes the hovered fill.
+  - _Fix:_ during a drag, no tab other than the floating one shows a hover look. Neighbours
+    keep their inactive or active look while they slide.
+  - _Verification:_ a `ctx.run_ui` test, failing first: during a drag, the fill of the tab
+    under the pointer equals its non-hovered fill.
+  - _Scheduled:_ this task, before the next preview stop.
+
 ---
 
 ### Task 170 — decomposition
