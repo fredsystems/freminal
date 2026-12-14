@@ -2147,8 +2147,11 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `177.C
   with an empty cluster table, so with the primary parked a placeholder stored as a cluster
   (text past the inline limit) was invisible to the placement floor and the drop could remove
   rows its virtual child covers. The parked resize now borrows the buffer's own table (moved
-  in and back, no copy); the live-screen path is unchanged, so no gate. One test, failing
-  before; `cargo xtask ci`, `check-windows` and fuzz-replay clean.
+  in and back, no copy). No gate: the live-screen path is unchanged, and the parked-screen
+  path has no benchmark in `freminal-bench-table` (it runs once per resize while the
+  alternate screen is up), while the change itself adds only two moves of an owned table and
+  no work per row. One test, failing before; `cargo xtask ci`, `check-windows` and
+  fuzz-replay clean.
 
 #### Task 177 cleanup entries
 
