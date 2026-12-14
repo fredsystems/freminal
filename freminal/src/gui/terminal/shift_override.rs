@@ -24,7 +24,8 @@
 //!
 //! The out-of-frame motion path decides before the frame has recorded the
 //! press, so the window-owned held-button state also remembers whether Shift was
-//! down when the press began ([`HeldPress`]).
+//! down when the press began, and whether the press began over the terminal or
+//! over window chrome ([`HeldPress`], [`PressOrigin`]).
 
 use egui::{Modifiers, PointerButton};
 use freminal_common::buffer_states::modes::mouse::MouseTrack;
@@ -105,6 +106,20 @@ impl PressShift {
     }
 }
 
+/// What was under the pointer when a button went down. Decided at the press
+/// and never revised: a gesture that begins on window chrome (a tab, the menu
+/// bar, a split border, a toast) belongs to that chrome for its whole length,
+/// even once the pointer has moved over the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PressOrigin {
+    /// The press began over the terminal, or where the pointer was is not
+    /// known. An unknown position counts as the terminal so that a press the
+    /// window never saw a motion for keeps the terminal's ordinary handling.
+    Terminal,
+    /// The press began over window chrome.
+    Chrome,
+}
+
 /// A button that is physically down, and how its press began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldPress {
@@ -112,15 +127,22 @@ pub struct HeldPress {
     pub button: PointerButton,
     /// Whether Shift was down when it went down.
     pub shift: PressShift,
+    /// What was under the pointer when it went down.
+    pub origin: PressOrigin,
 }
 
 impl HeldPress {
-    /// A press of `button` made with `modifiers`.
+    /// A press of `button` made with `modifiers` that began over `origin`.
     #[must_use]
-    pub const fn at_press(button: PointerButton, modifiers: Modifiers) -> Self {
+    pub const fn at_press(
+        button: PointerButton,
+        modifiers: Modifiers,
+        origin: PressOrigin,
+    ) -> Self {
         Self {
             button,
             shift: PressShift::from_modifiers(modifiers),
+            origin,
         }
     }
 
@@ -581,16 +603,20 @@ mod tests {
     #[test]
     fn a_held_press_remembers_shift_at_the_press_only() {
         let tracking = MouseTrack::XtMseBtn;
-        let shifted = HeldPress::at_press(PointerButton::Primary, SHIFT);
+        let shifted = HeldPress::at_press(PointerButton::Primary, SHIFT, PressOrigin::Terminal);
         assert_eq!(shifted.shift, PressShift::Held);
         assert!(shifted.is_override_press(&tracking));
         assert!(!shifted.is_override_press(&MouseTrack::NoTracking));
 
-        let plain = HeldPress::at_press(PointerButton::Primary, Modifiers::NONE);
+        let plain = HeldPress::at_press(
+            PointerButton::Primary,
+            Modifiers::NONE,
+            PressOrigin::Terminal,
+        );
         assert_eq!(plain.shift, PressShift::NotHeld);
         assert!(!plain.is_override_press(&tracking));
 
-        let right = HeldPress::at_press(PointerButton::Secondary, SHIFT);
+        let right = HeldPress::at_press(PointerButton::Secondary, SHIFT, PressOrigin::Terminal);
         assert!(!right.is_override_press(&tracking));
     }
 

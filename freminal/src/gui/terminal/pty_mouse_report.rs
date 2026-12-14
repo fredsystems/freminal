@@ -37,7 +37,7 @@ use crate::gui::view_state::ViewState;
 
 use super::coords::encode_egui_mouse_pos;
 use super::input::send_mouse_report;
-use super::shift_override::HeldPress;
+use super::shift_override::{HeldPress, PressOrigin};
 
 /// Whether `inputs`' cell dimensions
 /// and pixels-per-point are safe to feed into [`encode_egui_mouse_pos`].
@@ -73,12 +73,16 @@ fn has_valid_report_geometry(inputs: &PanePointerReportInputs) -> bool {
 /// terminal-rect containment check, `MouseTrack::NoTracking`, and invalid published geometry.
 /// It also sends nothing while the Shift override owns the pointer
 /// gesture (`ViewState::override_presses` for the held button, or a held press that began with
-/// Shift and that the frame has not yet recorded).
+/// Shift and that the frame has not yet recorded), and nothing while the held
+/// press began over window chrome: the previous frame's `report_inputs` cannot
+/// yet say so, so a motion that carries a tab or menu press into the terminal
+/// before the next frame would otherwise be reported.
 ///
 /// `held_press` is the WINDOW-owned physical button state
 /// (`PerWindowState::held_pointer_button`) — see that field's doc for why
 /// button identity is not tracked per-pane. It also records whether Shift was
-/// down when the press began. `None` means no button is
+/// down when the press began and whether it began over chrome or the
+/// terminal. `None` means no button is
 /// currently held, which `PreviousMouseState::new`'s `button` field
 /// defaults to `Primary` for (matching its own `Default` impl) since the
 /// identity is meaningless when nothing is held.
@@ -115,6 +119,15 @@ pub(in crate::gui) fn maybe_send_immediate_motion_report(
     }
 
     if !has_valid_report_geometry(&report_inputs) {
+        return;
+    }
+
+    // A press that began over window chrome (a tab label, the menu bar, a
+    // split border, a toast) is the chrome's gesture, and stays so when the
+    // pointer crosses into the terminal. The previous frame's published
+    // suppressors cannot know it yet (they are set by a frame that has seen
+    // the press), so the press's own recorded origin gates it here.
+    if held_press.is_some_and(|held| held.origin == PressOrigin::Chrome) {
         return;
     }
 
@@ -329,9 +342,10 @@ mod tests {
         ..egui::Modifiers::NONE
     };
 
-    /// A held press of `button` that began with `at_press` modifiers.
+    /// A held press of `button` that began with `at_press` modifiers over the
+    /// terminal.
     fn held(button: egui::PointerButton, at_press: egui::Modifiers) -> HeldPress {
-        HeldPress::at_press(button, at_press)
+        HeldPress::at_press(button, at_press, PressOrigin::Terminal)
     }
 
     /// Feed one motion at a fixed position and say whether it sent a report.
@@ -430,6 +444,63 @@ mod tests {
                 );
             }
         }
+    }
+
+    // ── Press origin ───────────────────────────────────────────────
+
+    #[test]
+    fn a_press_that_began_over_chrome_is_never_reported() {
+        // The chrome's gesture (a tab drag, a menu press) continues into the
+        // terminal; the application must not see its motion, whatever the
+        // button, tracking level or Shift.
+        for tracking in [MouseTrack::XtMseBtn, MouseTrack::XtMseAny] {
+            for button in [
+                egui::PointerButton::Primary,
+                egui::PointerButton::Secondary,
+                egui::PointerButton::Middle,
+            ] {
+                let mut f = fixture(tracking.clone(), MouseEncoding::Sgr);
+                let press = HeldPress::at_press(button, egui::Modifiers::NONE, PressOrigin::Chrome);
+                assert!(
+                    !motion_sends_bytes(&mut f, Some(press), egui::Modifiers::NONE),
+                    "{tracking:?} {button:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_chrome_press_leaves_the_report_baseline_alone() {
+        // Nothing was reported, so the next motion after the gesture is judged
+        // against the baseline from before it, not against a position the
+        // application never saw.
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        let press = HeldPress::at_press(
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+            PressOrigin::Chrome,
+        );
+        assert!(!motion_sends_bytes(
+            &mut f,
+            Some(press),
+            egui::Modifiers::NONE
+        ));
+        assert_eq!(f.view_state.immediate_mouse_report.position, None);
+    }
+
+    #[test]
+    fn a_press_that_began_over_the_terminal_is_reported() {
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        let press = HeldPress::at_press(
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+            PressOrigin::Terminal,
+        );
+        assert!(motion_sends_bytes(
+            &mut f,
+            Some(press),
+            egui::Modifiers::NONE
+        ));
     }
 
     #[test]
