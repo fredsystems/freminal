@@ -1141,6 +1141,7 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
     for a region-bottom wrap; vttest goldens unchanged; the text-insert benchmarks.
   - **Scheduling:** Task 177 (reflow and image review follow-ups, same lane, runs after this
     task merges), because the fix changes the join that reflow consumes.
+  - **Resolved:** 177.4 (2026-12-13), with the region-edge join fix from the 177.3 review (R1).
 - **175.C2 — freminal keeps the ANSI-mode wrap and margin modes in VT52 mode; xterm clears
   them.**
   - **Surface:** found tracing xterm's VT52 handling for 175.2. On DECANM reset xterm saves
@@ -1617,6 +1618,35 @@ coverage rows and both document headers are updated. vttest goldens unchanged. F
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `177.CN` entry.
 
+**Review (2026-12-14), over `1ac7f008..4de1684d`:**
+
+- **R1 (blocking, fixed):** a whole-row region scroll moved a row's `join` into the region's
+  top slot, so a continuation pushed there claimed to continue the row above the region; 177.4
+  made that common. The scroll paths now keep the top slot's own join (xterm keeps the wrap
+  flag on the line that wraps), and a row pushed down below an inserted blank starts a new
+  line. IL/DL share those primitives and are fixed with them (177.C2).
+- **R2 (should-fix, fixed):** the extended placeholder read skipped compressed scrollback rows;
+  the drop now restores that range first when a virtual-placement child exists.
+- **R3 (should-fix):** the translated offset is reset by the shell's SIGWINCH redraw: 177.C3.
+- **R4 (should-fix, fixed):** a dropped top row or a log gap (both unreachable) now goes to the
+  live bottom; only an evicted top row goes to the oldest retained row. This settles the
+  question left open in 177.2.
+- **R5, R6, R10 (nits, fixed):** doc wording. **R7 (nit):** visibility of the two new handler
+  methods. **R8 (nit, fixed):** the 168.C16, 168.C17 and 175.C1 entries name their fix.
+  **R9 (nit, fixed):** IND, compressed-row and region-top tests added.
+- **New benchmark:** `bench_region_scroll` (`buffer_row_bench.rs`; scrolls inside a partial
+  DECSTBM region), added to the `freminal-bench-table` skill.
+- **Gate (passed, maranello 9950X, two interleaved passes, base `4de1684d` plus the new bench):**
+  no row over 5% in both passes after re-runs. `bench_region_scroll`: `lf_at_region_bottom`
+  +2.0/+2.5%, `alt_lf_at_region_bottom` −0.9/−0.0%, `wrap_at_region_bottom` +1.9/+1.6%, `su`
+  +1.1/+3.2%, `sd` +2.4/+3.5%, `il` +1.1/+1.4%, `dl` +2.9/+0.2%. `bench_lf_heavy` −0.9/+3.4%,
+  `bench_lf_heavy_bce` −1.7/+1.4%, `softwrap_heavy` +1.8/+1.4%. `buffer_resize`: `reflow_width`
+  −0.3/+0.9, cjk −4.9/−2.7, combining −8.6/−8.2, emoji_zwj_flags +1.1/+8.5 (single pass), mixed
+  +2.9/+4.2, `shrink_height` +9.6/+16.2 in the gate but −1.9/−1.8/−4.1 on three alternated
+  re-runs (noise), `grow_height` −10.9/−10.9 (re-run −7.1/−6.8/−2.3). `reflow_full_depth`
+  −3.0..+4.6 except `compressed/widen` +7.5/+0.0 (single pass). `flood_pipeline` `seq_batch64`
+  +1.2/−3.2, `seq_batch1` +1.5/−3.8. Suite 14123/14123; clippy, fmt, machete, fuzz-replay clean.
+
 #### Task 177 cleanup entries
 
 - **177.C1 — with DECLRMM on and full-width margins, the primary screen's region scroll is
@@ -1658,6 +1688,33 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `177.C
     - Once done, the coverage rows that state the confinement rule (SU, SD, IL, DL, DECSLRM,
       `?69`, the SU/SD and DECSLRM summary rows, BCE if it changes, and `?7` / `?45`) say
       "margins narrower than the screen".
+- **177.C2 — IL and DL leave a stale join at the region edges.**
+  - **Surface:** 177.3 review (R1). IL/DL (`lines.rs`) shift whole rows with their `join`, so
+    the row that lands next to an unchanged neighbour, or next to an inserted blank, can claim
+    to continue a row it does not follow. Pre-existing; the same defect in the scroll paths
+    (SU, SD, LF/IND/RI, the wrap scroll) is fixed in the 177.3 review fixes.
+  - **Impact:** reflow, `?45` and wrapped-URL grouping can join across an IL/DL boundary.
+  - **Fix and approach:** the rule the scroll paths use (xterm keeps the wrap flag on the
+    line that wraps): the first slot keeps its pre-shift join, a row that now follows an
+    inserted blank becomes a new logical line, rows that move together keep their joins.
+  - **Verification:** failing tests first for IL and DL inside a region with a wrapped pair
+    and a line straddling the region top; vttest goldens unchanged; `bench_cursor_ops`.
+  - **Scheduling:** with 177.C1, in the later session after PR #625 merges (`lines.rs`).
+  - **Resolved (2026-12-14) by the R1 fix:** IL and DL scroll through the same
+    `scroll_slice_up` / `scroll_slice_down` primitives, so the top-slot rule reaches them
+    without a `lines.rs` change; IL and DL tests are in `region_edge_join_tests.rs`.
+- **177.C3 — a scrolled-back view does not survive the shell's redraw after a resize.**
+  - **Surface:** 177.3 review (R3). `handle_incoming_data` resets the scroll offset to 0 on any
+    output, and bash (readline) and zsh (zle) redraw the prompt on SIGWINCH, so at an
+    interactive prompt 177.2's translated offset lasts one PTY read.
+  - **Impact:** the 168.C17 symptom is fixed only while the foreground program prints nothing
+    after the resize.
+  - **Fix and approach:** a maintainer decision about auto-scroll on output (for example,
+    keep a scrolled-back view while output arrives, as some terminals do); then the
+    implementation and a manual check in a real shell.
+  - **Verification:** per the decision; a manual check needs the desktop.
+  - **Scheduling:** with 177.C1 and 177.C2, in the later session after PR #625 merges; the
+    maintainer rules first.
 
 ---
 
@@ -8330,12 +8387,15 @@ backspace at the top-left wraps to the bottom row of the scroll region, at the r
     seen, a limitation stated in the function's doc comment.
   - _Impact:_ a row holding only a virtual-placement child could be dropped as blank.
   - _Scheduling:_ Task 177 (v0.13.2, second PR).
+  - _Resolved:_ 177.1 (2026-12-13), with ruling R177.2 and the 177.3 review fix R2.
 - **168.C17 — A scrolled-back view drifts when a reflow drops rows (PR #622 review).**
   - _Where:_ the GUI-owned scroll offset; `reflow_anchors.rs` translates selection and
     other anchors through a reflow but never the offset.
   - _Impact:_ a view scrolled into history moves by the number of dropped rows. This
     predates Task 168, which only made the drop possible on more resizes.
   - _Scheduling:_ Task 177 (v0.13.2, second PR).
+  - _Resolved:_ 177.2 (2026-12-13), translated on the emulator side (R177.1); the shell's
+    redraw after a resize still resets it (177.C3).
 
 ---
 

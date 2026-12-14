@@ -327,3 +327,51 @@ fn a_child_of_a_placeholder_on_a_wrapped_line_above_the_window_is_protected() {
     assert_eq!(buf.rows().len(), HEIGHT + 1, "the child's row is kept");
     assert_eq!(resolved_index(&buf, child), Some(HEIGHT));
 }
+
+/// A twelve-cell line that starts with the placeholder and wraps onto a second
+/// row, pushed so its first row is scrollback and the cursor sits on the
+/// continuation row at the top of the window. The idle tick then compresses the
+/// scrollback row.
+///
+/// The cursor's line starts on that compressed row, so a shrink may drop as
+/// many blank rows as the window start lies below it, reading the placeholder
+/// from the compressed row.
+fn placeholder_on_a_compressed_scrollback_row() -> Buffer {
+    let mut buf = screen();
+    put_placeholder(&mut buf, (0, 0));
+    buf.set_cursor_pos(Some(1), Some(0));
+    buf.insert_text(&text("123456789AB"));
+    buf.insert_text(&text("CD"));
+    assert_eq!(buf.cursor_screen_pos().y, 1, "setup: the line wrapped");
+    // One line feed at the bottom pushes a row: the line's first row becomes
+    // scrollback and its continuation the window's top row.
+    buf.set_cursor_pos(Some(0), Some(HEIGHT - 1));
+    buf.handle_lf();
+    buf.set_cursor_pos(Some(2), Some(0));
+    assert_eq!(buf.visible_window_start(0), 1, "setup: one scrollback row");
+    assert!(buf.compact_idle_scrollback(usize::MAX) > 0, "setup");
+    assert_eq!(buf.compress_idle_scrollback(usize::MAX), 1, "setup");
+    assert!(
+        buf.rows()[0].is_evicted(),
+        "setup: the placeholder's row is compressed"
+    );
+    buf
+}
+
+#[test]
+fn a_child_of_a_placeholder_on_a_compressed_scrollback_row_survives_a_height_shrink() {
+    let mut buf = placeholder_on_a_compressed_scrollback_row();
+    let parent = register_parent(&mut buf);
+    // Four rows below the placeholder on row 0: row 4, which holds no cells.
+    let child = child_of_virtual(&mut buf, parent, 4);
+
+    let _ = buf.set_size(WIDTH, 3, 0);
+
+    assert_eq!(
+        resolved_index(&buf, child),
+        Some(4),
+        "the child's row is kept"
+    );
+    assert_eq!(buf.rows().len(), 5, "only the rows below it go");
+    buf.debug_assert_invariants();
+}

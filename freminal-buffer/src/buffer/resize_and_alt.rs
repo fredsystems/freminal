@@ -1019,6 +1019,10 @@ impl Buffer {
     /// it leaves nothing behind: the wrap is recorded on the continuation row
     /// itself, so the row above simply becomes the end of its line.
     fn reclaim_trailing_blank_padding(&mut self, limit: usize) -> usize {
+        // The lookup reads the rows the drop could bring on screen, some of
+        // which may be compressed scrollback; restore them so a placeholder
+        // there is seen.
+        self.restore_rows_above_window_for_resolution(limit);
         // Looked up once: a placement's rows are not blank, and the lookup
         // costs nothing when there is no placement.
         let placement_floor = self.last_row_touched_by_a_placement(limit);

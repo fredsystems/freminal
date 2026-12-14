@@ -302,6 +302,12 @@ pub struct TerminalEmulator {
     ///
     /// Updated when an `InputEvent::ScrollOffset(n)` is received.  Reset to 0
     /// when new PTY output arrives (auto-scroll to bottom).
+    ///
+    /// A resize translates a nonzero offset instead of keeping it: the offset
+    /// counts rows from the live bottom, which a resize moves, so
+    /// [`TerminalEmulator::handle_resize_event`] notes the row at the top of
+    /// the view before the resize and recomputes the offset from where that
+    /// text lands afterwards.
     requested_scroll_offset: usize,
     /// Number of extra rows the GUI wants flattened **above** the normal
     /// visible window (command-block fold support).

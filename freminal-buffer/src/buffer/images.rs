@@ -639,17 +639,19 @@ impl Buffer {
     /// is also positioned by a placeholder in those rows.
     ///
     /// For a caller that must judge placements against rows about to come on
-    /// screen, not only the ones already there. A delete never uses it.
+    /// screen, not only the ones already there. A delete never uses it, which
+    /// is why it may read rows above the window: those rows can sit in a
+    /// compressed block, which a read through `&self` cannot restore and
+    /// [`Self::placeholders_of_row`] reports as holding no placeholder. The
+    /// caller restores them first
+    /// ([`Self::restore_rows_above_window_for_resolution`]).
     fn resolve_placements_on_live_screen_extended(
         &self,
         rows_above_window: usize,
     ) -> Vec<ResolvedPlacement> {
         // Without a child of a virtual placement no run is needed, so no row
         // is read.
-        let needs_runs = self
-            .placements
-            .iter()
-            .any(|p| matches!(p.anchor, PlacementAnchor::RelativeToVirtual { .. }));
+        let needs_runs = self.has_child_of_virtual_placement();
         let runs = if needs_runs {
             let (start, end) = self.visible_window_bounds(0, rows_above_window);
             self.placeholder_runs_for(start..end)
@@ -665,8 +667,14 @@ impl Buffer {
     /// row is clean and has an entry), and computed from the row's cells
     /// otherwise, so the answer is right whether or not a flatten has run since
     /// the row changed. A compact row is read in place, so the call leaves it
-    /// compact. A row evicted to a compressed block has none: it lies outside
-    /// every flatten window, which decompresses what it reads.
+    /// compact.
+    ///
+    /// A row evicted to a compressed block reports none, because reading it
+    /// needs `&mut self` to restore the block. The rows of the live window are
+    /// never compressed, so a read of the window alone is complete; a read
+    /// that reaches above it must restore those rows first, as the flatten
+    /// path does for the window it reads
+    /// ([`Self::restore_rows_above_window_for_resolution`]).
     fn placeholders_of_row(&self, index: usize) -> Cow<'_, [ResolvedPlaceholder]> {
         let row = &self.rows[index];
         if let Some(entry) = self.rows.cache().get(index).and_then(Option::as_ref)
@@ -1013,6 +1021,33 @@ impl Buffer {
         self.settle_removed_images(&removed);
     }
 
+    /// Whether any placement of the active screen is a child of a virtual
+    /// placement, so that positioning it reads placeholder cells.
+    fn has_child_of_virtual_placement(&self) -> bool {
+        self.placements
+            .iter()
+            .any(|p| matches!(p.anchor, PlacementAnchor::RelativeToVirtual { .. }))
+    }
+
+    /// Restore the compressed rows [`Self::last_row_touched_by_a_placement`]
+    /// is about to read above the live window: the `max_rows_dropped` rows
+    /// before it, where a placeholder can sit on scrollback the idle tick has
+    /// compressed. A height-only shrink does not reflow, so nothing else has
+    /// restored them.
+    ///
+    /// A no-op unless some placement is a child of a virtual placement, the
+    /// only kind positioned from placeholder cells.
+    pub(in crate::buffer) fn restore_rows_above_window_for_resolution(
+        &mut self,
+        max_rows_dropped: usize,
+    ) {
+        if !self.has_child_of_virtual_placement() {
+            return;
+        }
+        let (start, end) = self.visible_window_bounds(0, max_rows_dropped);
+        self.ensure_decompressed(start..end);
+    }
+
     /// The lowest row of the active screen any placement still touches, or
     /// `None` when there is no placement.
     ///
@@ -1038,6 +1073,11 @@ impl Buffer {
     /// a delete would not see it. The read is bounded by one window plus
     /// `max_rows_dropped` rows. With no placement this costs nothing, and no
     /// row is read unless a placement is a child of a virtual placement.
+    ///
+    /// The rows above the window may be compressed, and a compressed row
+    /// reports no placeholder: call
+    /// [`Self::restore_rows_above_window_for_resolution`] with the same
+    /// `max_rows_dropped` first.
     pub(in crate::buffer) fn last_row_touched_by_a_placement(
         &self,
         max_rows_dropped: usize,
