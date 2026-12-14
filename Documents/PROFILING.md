@@ -1069,10 +1069,12 @@ and a loop that is behind does not sleep at all. A terminal that cannot keep the
 pace therefore shows up as a low achieved rate, not as a stretched one.
 
 The target rates are `PARITY_PACED_LIGHT_LINES_PER_SECOND` and
-`PARITY_PACED_HEAVY_LINES_PER_SECOND` in `workloads.sh`. **They are
-placeholders** (100,000 and 250,000 lines/s) until they are replaced by rates
-measured against the slowest terminal's unpaced `throughput` ceiling: about 25%
-of it for light and about 60% for heavy. A rate must be a whole multiple of the
+`PARITY_PACED_HEAVY_LINES_PER_SECOND` in `workloads.sh`: 800,000 and
+1,900,000 lines/s, about 25% and 60% of the slowest terminal's unpaced
+`throughput` ceiling. That ceiling was Ghostty's, about 3.16 million lines/s,
+measured on the maintainer's desktop (Ryzen 9 9950X) on 2026-12-13; WezTerm
+reached about 3.53 million and Freminal about 3.70 million. Re-measure and reset
+the rates if the slowest terminal's ceiling moves well away from that. A rate must be a whole multiple of the
 tick rate, and the tick rate must divide 1,000,000; `parity_paced_block_lines`
 fails loudly otherwise.
 

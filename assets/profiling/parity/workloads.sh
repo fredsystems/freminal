@@ -750,12 +750,14 @@ parity_workload_counter_bytes() {
 
 # Paced flood workloads. Each tick writes one fixed block of incrementing lines,
 # PARITY_PACED_TICK_HZ ticks a second, so the rate is the target lines per second
-# below. The two rates are placeholders: they are to be replaced by rates
-# measured against the slowest terminal's unpaced `throughput` ceiling, about 25%
-# of it for light and about 60% for heavy.
+# below. The rates are about 25% (light) and 60% (heavy) of the slowest
+# terminal's unpaced `throughput` ceiling, measured on the maintainer's desktop
+# (Ryzen 9 9950X) on 2026-12-13: Ghostty at about 3.16 million lines/s, against
+# 3.53 million for WezTerm and 3.70 million for Freminal. Re-measure and reset
+# them if the slowest terminal's ceiling moves well away from that.
 readonly PARITY_PACED_TICK_HZ=100
-readonly PARITY_PACED_LIGHT_LINES_PER_SECOND=100000
-readonly PARITY_PACED_HEAVY_LINES_PER_SECOND=250000
+readonly PARITY_PACED_LIGHT_LINES_PER_SECOND=800000
+readonly PARITY_PACED_HEAVY_LINES_PER_SECOND=1900000
 # A paced sample whose achieved line rate is further than this from the target is
 # invalid: the terminal could not keep the pace, or the pace slipped.
 readonly PARITY_PACED_RATE_TOLERANCE_PERCENT=2

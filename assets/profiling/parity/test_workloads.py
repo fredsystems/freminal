@@ -342,8 +342,8 @@ class LineCounterHelperTests(unittest.TestCase):
 
 
 PACED = {
-    "throughput-paced-light": ("PARITY_PACED_LIGHT_LINES_PER_SECOND", 100_000),
-    "throughput-paced-heavy": ("PARITY_PACED_HEAVY_LINES_PER_SECOND", 250_000),
+    "throughput-paced-light": ("PARITY_PACED_LIGHT_LINES_PER_SECOND", 800_000),
+    "throughput-paced-heavy": ("PARITY_PACED_HEAVY_LINES_PER_SECOND", 1_900_000),
 }
 TICK_HZ = 100
 
@@ -373,7 +373,7 @@ class PacedHelperTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         return result.stdout.decode()
 
-    def test_the_placeholder_rates_and_tick_are_the_documented_constants(self) -> None:
+    def test_the_rates_and_tick_are_the_documented_constants(self) -> None:
         self.assertEqual(self.out('printf "%s" "${PARITY_PACED_TICK_HZ}"'), str(TICK_HZ))
         self.assertEqual(self.out('printf "%s" "${PARITY_PACED_RATE_TOLERANCE_PERCENT}"'), "2")
         for workload, (_, rate) in PACED.items():
@@ -456,7 +456,7 @@ class PacedHelperTests(unittest.TestCase):
                 capture_output=True,
                 check=False,
             )
-        self.assertEqual(result.stdout, b"2000\n")
+        self.assertEqual(result.stdout, b"16000\n")
 
     def test_the_rate_check_accepts_the_target_and_the_edges_of_the_tolerance(self) -> None:
         for lines in (1_000_000, 1_020_000, 980_000):
@@ -495,14 +495,14 @@ class PacedScriptTests(unittest.TestCase):
     def test_the_script_has_the_started_marker_then_a_once_built_block(self) -> None:
         lines = self.script("throughput-paced-light").splitlines()
         self.assertEqual(lines[0], ': >"${HOME}/workload-started"')
-        self.assertEqual(lines[1], "pace_block=$(seq 1 1000; printf x)")
+        self.assertEqual(lines[1], "pace_block=$(seq 1 8000; printf x)")
         self.assertEqual(lines[2], "pace_block=${pace_block%x}")
         self.assertEqual(lines[3], "exec {pace_fd}<> <(:)")
         self.assertEqual(lines[4], "LC_NUMERIC=C")
         self.assertEqual(lines[5], "pace_next=$((${EPOCHREALTIME/[.,]/} + 10000))")
 
     def test_the_heavy_script_has_the_heavy_block(self) -> None:
-        self.assertIn("seq 1 2500; printf x", self.script("throughput-paced-heavy"))
+        self.assertIn("seq 1 19000; printf x", self.script("throughput-paced-heavy"))
 
     def test_nothing_in_the_loop_forks(self) -> None:
         for workload in PACED:

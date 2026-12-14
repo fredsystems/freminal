@@ -717,7 +717,7 @@ class PacedRateCheckTests(CaptureHarness):
 
     def captured(self, workload: str, figures: str) -> subprocess.CompletedProcess:
         # The line figures are replaced by exact ones, so the achieved rate is
-        # exact: 1,000,000 lines over 10 s is 100,000 lines/s, the light target.
+        # exact: 8,000,000 lines over 10 s is 800,000 lines/s, the light target.
         for leftover in ("proc", "run"):
             shutil.rmtree(self.root / leftover, ignore_errors=True)
         self.make_threads({FAKE_PID: ("wezterm", 1_000_000_000)})
@@ -726,28 +726,28 @@ class PacedRateCheckTests(CaptureHarness):
         )
 
     def test_the_target_rate_is_accepted(self) -> None:
-        result = self.captured("throughput-paced-light", "1000000 10.000000")
+        result = self.captured("throughput-paced-light", "8000000 10.000000")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / "run" / "collector-stage").read_text(), "complete\n")
 
     def test_the_edges_of_the_tolerance_are_accepted(self) -> None:
-        for figures in ("1020000 10.000000", "980000 10.000000"):
+        for figures in ("8160000 10.000000", "7840000 10.000000"):
             with self.subTest(figures=figures):
                 result = self.captured("throughput-paced-light", figures)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_rate_too_high_or_too_low_invalidates_the_sample(self) -> None:
         for figures, achieved in (
-            ("1200000 10.000000", "120000.0"),
-            ("800000 10.000000", "80000.0"),
-            ("1020001 10.000000", "102000.1"),
-            ("979999 10.000000", "97999.9"),
+            ("9600000 10.000000", "960000.0"),
+            ("6400000 10.000000", "640000.0"),
+            ("8160001 10.000000", "816000.1"),
+            ("7839999 10.000000", "783999.9"),
         ):
             with self.subTest(figures=figures):
                 result = self.captured("throughput-paced-light", figures)
                 self.assertEqual(result.returncode, 7)
                 self.assertIn(
-                    "throughput-paced-light missed its rate: target 100000 lines/s, "
+                    "throughput-paced-light missed its rate: target 800000 lines/s, "
                     f"achieved {achieved} lines/s (tolerance 2%); sample is invalid",
                     result.stderr,
                 )
@@ -756,10 +756,10 @@ class PacedRateCheckTests(CaptureHarness):
                 )
 
     def test_the_heavy_target_is_its_own(self) -> None:
-        self.assertEqual(self.captured("throughput-paced-heavy", "2500000 10.000000").returncode, 0)
+        self.assertEqual(self.captured("throughput-paced-heavy", "19000000 10.000000").returncode, 0)
         result = self.captured("throughput-paced-heavy", "1000000 10.000000")
         self.assertEqual(result.returncode, 7)
-        self.assertIn("target 250000 lines/s", result.stderr)
+        self.assertIn("target 1900000 lines/s", result.stderr)
 
     def test_an_unpaced_workload_is_never_rate_checked(self) -> None:
         result = self.captured("throughput", "10 10.000000")
