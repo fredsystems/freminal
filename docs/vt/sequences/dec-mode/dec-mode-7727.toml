@@ -1,0 +1,17 @@
+family = "dec-mode"
+number = 7727
+name = "Application Escape Key"
+syntax = "CSI ? 7727 h"
+status = "done"
+summary = "Makes the Escape key send an unambiguous CSI sequence instead of a bare ESC byte."
+internal_notes = """
+Added per the 183.5 audit: present in the code (`ApplicationEscapeKey`) but missing from COVERAGE and
+SUPPORTED_CONTROL_CODES. A tmux-invented private mode: while set, pressing Escape sends `CSI 27 ; 1 ; 27 ~`
+instead of bare `ESC` (`0x1b`), so tmux (and other multiplexers) can instantly distinguish a user-typed
+Escape from the start of an escape sequence, eliminating the ~300 ms ambiguity timeout. DECRQM query
+answers `Ps` 1 or 2.
+"""
+
+[[reference]]
+source = "mintty-ctrlseqs"
+anchor = "user-content-escape-keycode"

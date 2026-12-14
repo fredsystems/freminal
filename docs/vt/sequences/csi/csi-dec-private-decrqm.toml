@@ -1,0 +1,33 @@
+family = "csi"
+mnemonic = "DECRQM"
+name = "Request Mode (DEC private)"
+syntax = "CSI ? Pm $p"
+status = "done"
+summary = "Reports whether a DEC private mode is set, reset, or not recognised."
+description = """
+Requires exactly one `$` intermediate and a mode number; a malformed form
+(`CSI ? 1 $ $ p`, `CSI ? 1 SP $ p`) or a query naming no mode (`CSI ? $ p`)
+is ignored rather than answered. The reply is `CSI ? Pd ; Ps $ y`, where
+`Ps` is 0 for a mode freminal does not recognise, 1/2 for set/reset, or 3/4
+for a permanently set/reset mode.
+"""
+internal_notes = """
+See freminal-terminal-emulator/src/ansi_components/csi_commands/decrqm.rs
+(shared with the ANSI-mode form, csi-decrqm.toml; the handler strips a
+leading `?` and rejects an empty mode number via
+`ParserFailures::MissingDECRQMMode`) and dec_modes.rs's
+`push_split_mode_params`. Includes DECRPM `?2031` (adaptive theme, Task 52).
+Every reply (handler- and `TerminalState`-owned) is framed by the handler and
+honours S8C1T, and replies are produced in byte-stream order: a DECRQM before
+DA1 in one write is answered first (Task 130.1, 130.3). `CSI ? 4 $ p`
+(DECSCLM) answers `CSI ? 4 ; 4 $ y`, permanently reset (130.C2; it was
+previously unanswered).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Ps-$-p.1D6D"
+
+[[reference]]
+source = "vt510"
+anchor = "DECRQM.html"

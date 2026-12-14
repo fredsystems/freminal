@@ -3,12 +3,13 @@ mnemonic = "KAM"
 number = 2
 name = "Keyboard Action Mode"
 syntax = "CSI 2 h"
-status = "missing"
+status = "stub"
 summary = "Locks the keyboard so a program can refuse further input."
 internal_notes = """
-Recognised and not implemented: set and reset log at `debug!` and change nothing. Because the mode is
-not implemented, DECRQM answers `Ps = 0` (not recognised), in the ANSI form (no `?`). kitty and WezTerm
-do not implement it; Ghostty enforces it only behind `vt-kam-allowed`, off by default, because letting any
+Recognised and not implemented: `Mode::Kam` is matched explicitly in `terminal_handler/mod.rs`
+(~2016-2033); set and reset log at `debug!` and change nothing. Because the mode is recognised but not
+implemented, DECRQM answers `Ps = 0` (not recognised), in the ANSI form (no `?`). kitty and WezTerm do
+not implement it; Ghostty enforces it only behind `vt-kam-allowed`, off by default, because letting any
 program lock the keyboard is hostile; xterm alone enforces it (Task 147.21).
 """
 

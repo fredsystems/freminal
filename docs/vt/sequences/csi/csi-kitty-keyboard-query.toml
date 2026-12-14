@@ -1,0 +1,28 @@
+family = "csi"
+name = "Kitty Keyboard: Query Flags"
+syntax = "CSI ? u"
+status = "partial"
+summary = "Reports the active screen's current keyboard-encoding flags."
+description = """
+Replies `CSI ? flags u` with the top-of-stack value for the active screen
+(`0` when its stack is empty); see `csi-kitty-keyboard-push.toml` for the
+per-screen stack and the flags it carries.
+"""
+internal_notes = """
+Shares the `u` final byte with plain `CSI u` (SCORC, see `csi-scorc.toml`),
+disambiguated by the leading parameter byte (`?` for this query form).
+Carries the same gap as the push entry (lock-state bits,
+ISO_LEVEL5_SHIFT, MEDIA_REVERSE, IME commits): the reported flags can only
+describe what the encoder itself tracks. The reply is framed by the handler
+and honours S8C1T (Task 130.3). See
+freminal-terminal-emulator/src/ansi_components/csi_commands/scorc.rs
+(`Some(b'?')` arm, `TerminalOutput::KittyKeyboardQuery`) and
+terminal_handler/kitty_keyboard_stack.rs (`KittyKeyboardStack::current`).
+"""
+
+[[reference]]
+source = "kitty-keyboard"
+anchor = "progressive-enhancement"
+
+[gap]
+importance = "low"

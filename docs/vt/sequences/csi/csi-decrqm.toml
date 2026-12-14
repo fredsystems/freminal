@@ -1,0 +1,29 @@
+family = "csi"
+mnemonic = "DECRQM"
+name = "Request Mode (ANSI)"
+syntax = "CSI Pa $p"
+status = "done"
+summary = "Reports whether a standard ANSI mode is set, reset, or not recognised."
+description = """
+Requires exactly one `$` intermediate and a mode number; a malformed form or
+a query naming no mode (`CSI $ p`) is ignored rather than answered. The reply
+is `CSI Pa ; Ps $ y`, without the `?` of the DEC-private form (see
+`csi-dec-private-decrqm.toml`).
+"""
+internal_notes = """
+See freminal-terminal-emulator/src/ansi_components/csi_commands/decrqm.rs
+and dec_modes.rs's `push_split_mode_params`. LNM (`CSI 20 $ p`) and IRM
+(`CSI 4 $ p`) report their actual state (Task 130.C1, 130 review; a query
+never overwrites the stored mode, 130.C6). KAM (2) and SRM (12) are
+recognised and answer `Ps = 0`. A query for an unknown ANSI mode answers
+`CSI Pa ; 0 $ y`, with the namespace kept, framed per S8C1T (Task 147.1;
+closes issue #528).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-$-p.1D01"
+
+[[reference]]
+source = "vt510"
+anchor = "DECRQM.html"

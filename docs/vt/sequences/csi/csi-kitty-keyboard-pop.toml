@@ -1,0 +1,28 @@
+family = "csi"
+name = "Kitty Keyboard: Pop Flags"
+syntax = "CSI < number u"
+status = "partial"
+summary = "Pops the given number of entries from the active screen's keyboard flag stack."
+description = """
+Pops `number` entries (default 1, 0 also treated as 1) from the active
+screen's stack; see `csi-kitty-keyboard-push.toml` for the per-screen stack
+and the flags it carries. Popping every entry leaves the active flags at 0.
+"""
+internal_notes = """
+Shares the `u` final byte with plain `CSI u` (SCORC, see `csi-scorc.toml`),
+disambiguated by the leading parameter byte (`<` for this pop form). Carries
+the same gap as the push entry (lock-state bits, ISO_LEVEL5_SHIFT,
+MEDIA_REVERSE, IME commits): there is nothing pop-specific left undone, but
+the family is only as complete as what was pushed. See
+freminal-terminal-emulator/src/ansi_components/csi_commands/scorc.rs
+(`Some(b'<')` arm, `n.max(1)`) and
+terminal_handler/kitty_keyboard_stack.rs (`KittyKeyboardStack::pop`, which
+saturates at the stack's depth).
+"""
+
+[[reference]]
+source = "kitty-keyboard"
+anchor = "progressive-enhancement"
+
+[gap]
+importance = "low"

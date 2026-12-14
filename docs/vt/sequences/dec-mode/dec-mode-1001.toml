@@ -2,10 +2,11 @@ family = "dec-mode"
 number = 1001
 name = "Hilite Mouse Tracking"
 syntax = "CSI ? 1001 h"
-status = "missing"
+status = "stub"
 summary = "Highlights the region between a mouse press and release."
 internal_notes = """
-Recognised and not implemented: set and reset log at `debug!` and change nothing, and DECRQM
+Recognised and not implemented: `Mode::HiliteMouseTracking` is matched explicitly in
+`terminal_handler/mod.rs` (~2016-2033); set and reset log at `debug!` and change nothing, and DECRQM
 answers `Ps = 0`, as kitty, Ghostty and WezTerm do for modes they lack. kitty, Ghostty and
 WezTerm do not implement it, and WezTerm's documentation warns it can hang the terminal. It used
 to alias `?1000`, sending normal button reports the application never asked for and claiming

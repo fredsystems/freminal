@@ -2,10 +2,11 @@ family = "dec-mode"
 number = 1034
 name = "Meta Sets the Eighth Bit"
 syntax = "CSI ? 1034 h"
-status = "missing"
+status = "stub"
 summary = "Makes the Meta key set the eighth bit of the character it sends."
 internal_notes = """
-Recognised and not implemented: set and reset log at `debug!`, and DECRQM answers `Ps = 0`.
+Recognised and not implemented: `Mode::MetaSendsEighthBit` is matched explicitly in
+`terminal_handler/mod.rs` (~2016-2033); set and reset log at `debug!`, and DECRQM answers `Ps = 0`.
 Ghostty, WezTerm and kitty do not implement it, and it conflicts with UTF-8 input. (The
 ESC-prefix behaviour this row's earlier description gave belongs to `?1036`.) (Task 147.21)
 """
