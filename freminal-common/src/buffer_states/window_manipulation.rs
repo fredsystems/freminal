@@ -21,6 +21,35 @@ pub enum NotificationKind {
     Error,
 }
 
+/// Which window labels a title-stack save or restore (`CSI 22 ; Ps t` /
+/// `CSI 23 ; Ps t`) acts on.
+///
+/// xterm ctlseqs: Ps = 0 saves or restores the icon name and the window title,
+/// Ps = 1 the icon name only, Ps = 2 the window title only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleStackTarget {
+    /// Ps = 0: the icon name and the window title.
+    Both,
+    /// Ps = 1: the icon name only.
+    IconName,
+    /// Ps = 2: the window title only.
+    WindowTitle,
+}
+
+impl TitleStackTarget {
+    /// Whether this target includes the icon name.
+    #[must_use]
+    pub const fn includes_icon_name(self) -> bool {
+        matches!(self, Self::Both | Self::IconName)
+    }
+
+    /// Whether this target includes the window title.
+    #[must_use]
+    pub const fn includes_window_title(self) -> bool {
+        matches!(self, Self::Both | Self::WindowTitle)
+    }
+}
+
 /// Errors produced when converting a raw `(Ps1, Ps2, Ps3)` XTWINOPS parameter
 /// triple into a [`WindowManipulation`].
 #[derive(Debug, Error, Eq, PartialEq, Clone)]
@@ -112,11 +141,20 @@ pub enum WindowManipulation {
     ReportCharacterSizeInPixels,
     ReportTerminalSizeInCharacters,
     ReportRootWindowSizeInCharacters,
+    /// `CSI 20 t`: report the icon name (`OSC L <label> ST`).
     ReportIconLabel,
+    /// `CSI 21 t`: report the window title (`OSC l <label> ST`).
     ReportTitle,
+    /// OSC 2 (and OSC 0, after [`Self::SetIconName`]): set the window title.
     SetTitleBarText(String),
-    SaveWindowTitleToStack,
-    RestoreWindowTitleFromStack,
+    /// OSC 1 (and OSC 0, before [`Self::SetTitleBarText`]): set the icon name.
+    /// The icon name is not displayed; it is stored for `CSI 20 t` and the
+    /// title stack.
+    SetIconName(String),
+    /// `CSI 22 ; Ps t`: push the labels `Ps` names onto the title stack.
+    SaveWindowTitleToStack(TitleStackTarget),
+    /// `CSI 23 ; Ps t`: pop the title stack and restore the labels `Ps` names.
+    RestoreWindowTitleFromStack(TitleStackTarget),
     /// OSC 52 clipboard set: selection name + decoded content.
     SetClipboard(String, String),
     /// OSC 52 clipboard query that policy permits: selection name.  The GUI
@@ -224,8 +262,16 @@ impl TryFrom<(usize, usize, usize)> for WindowManipulation {
             (19, _, _) => Ok(Self::ReportRootWindowSizeInCharacters),
             (20, _, _) => Ok(Self::ReportIconLabel),
             (21, _, _) => Ok(Self::ReportTitle),
-            (22, 0..=2, _) => Ok(Self::SaveWindowTitleToStack),
-            (23, 0..=2, _) => Ok(Self::RestoreWindowTitleFromStack),
+            (22, 0, _) => Ok(Self::SaveWindowTitleToStack(TitleStackTarget::Both)),
+            (22, 1, _) => Ok(Self::SaveWindowTitleToStack(TitleStackTarget::IconName)),
+            (22, 2, _) => Ok(Self::SaveWindowTitleToStack(TitleStackTarget::WindowTitle)),
+            (23, 0, _) => Ok(Self::RestoreWindowTitleFromStack(TitleStackTarget::Both)),
+            (23, 1, _) => Ok(Self::RestoreWindowTitleFromStack(
+                TitleStackTarget::IconName,
+            )),
+            (23, 2, _) => Ok(Self::RestoreWindowTitleFromStack(
+                TitleStackTarget::WindowTitle,
+            )),
             (24, 0..=2, _) => Ok(Self::SetTitleBarText(String::new())),
             _ => Err(WindowManipulationError::UnrecognizedCommand {
                 command,
@@ -295,5 +341,36 @@ mod tests {
 
         // Confirm the variant equals the original.
         assert_eq!(original, cloned);
+    }
+
+    #[test]
+    fn title_stack_ps_selects_the_labels() {
+        let cases = [
+            (0, TitleStackTarget::Both),
+            (1, TitleStackTarget::IconName),
+            (2, TitleStackTarget::WindowTitle),
+        ];
+        for (ps, target) in cases {
+            assert_eq!(
+                WindowManipulation::try_from((22, ps, 0)),
+                Ok(WindowManipulation::SaveWindowTitleToStack(target))
+            );
+            assert_eq!(
+                WindowManipulation::try_from((23, ps, 0)),
+                Ok(WindowManipulation::RestoreWindowTitleFromStack(target))
+            );
+        }
+        assert!(WindowManipulation::try_from((22, 3, 0)).is_err());
+        assert!(WindowManipulation::try_from((23, 3, 0)).is_err());
+    }
+
+    #[test]
+    fn title_stack_target_label_membership() {
+        assert!(TitleStackTarget::Both.includes_icon_name());
+        assert!(TitleStackTarget::Both.includes_window_title());
+        assert!(TitleStackTarget::IconName.includes_icon_name());
+        assert!(!TitleStackTarget::IconName.includes_window_title());
+        assert!(!TitleStackTarget::WindowTitle.includes_icon_name());
+        assert!(TitleStackTarget::WindowTitle.includes_window_title());
     }
 }

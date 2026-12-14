@@ -520,7 +520,7 @@ impl Default for TabsConfig {
 
 /// Precedence policy that decides what is shown in a tab label (and the
 /// window title) when a tab has both a user-assigned custom name and a
-/// shell-asserted OSC 0/1/2 title.
+/// shell-asserted OSC 0/2 title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TabTitlePolicy {

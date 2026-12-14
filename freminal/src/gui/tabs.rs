@@ -79,7 +79,7 @@ pub struct Tab {
     /// according to the configured [`TabTitlePolicy`] (see
     /// [`Tab::display_name`]).  Set via `KeyAction::RenameTab` or a
     /// double-click on the tab label, and persisted in layouts.  Under the
-    /// `OscWins` policy a shell-asserted OSC 0/1/2 title clears this field
+    /// `OscWins` policy a shell-asserted OSC 0/2 title clears this field
     /// so shell-driven titles become authoritative; under every other
     /// policy it persists until the user clears it (empty rename or the
     /// "Clear Custom Name" context-menu entry).
@@ -197,7 +197,7 @@ impl Tab {
         self.pane_tree.find_mut(id)
     }
 
-    /// React to a shell-asserted OSC 0/1/2 title under the given policy.
+    /// React to a shell-asserted OSC 0/2 title under the given policy.
     ///
     /// Under [`TabTitlePolicy::OscWins`] a freshly-asserted shell title
     /// clears any user-pinned `custom_name` so shell-driven titles become

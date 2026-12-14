@@ -5048,6 +5048,29 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn osc_set_icon_name_does_not_touch_the_title() {
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_osc(&AnsiOscType::SetIconName("icon".to_string()));
+        assert_eq!(
+            handler.take_window_commands(),
+            vec![WindowManipulation::SetIconName("icon".to_owned())]
+        );
+    }
+
+    #[test]
+    fn osc_set_icon_name_and_title_sets_both() {
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_osc(&AnsiOscType::SetIconNameAndTitle("both".to_string()));
+        assert_eq!(
+            handler.take_window_commands(),
+            vec![
+                WindowManipulation::SetIconName("both".to_owned()),
+                WindowManipulation::SetTitleBarText("both".to_owned()),
+            ]
+        );
+    }
+
     // ------------------------------------------------------------------
     // OSC URL hyperlinks
     // ------------------------------------------------------------------

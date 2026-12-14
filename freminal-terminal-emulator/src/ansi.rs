@@ -2797,7 +2797,7 @@ mod tests {
         let result = p.push(b"\x9D0;MyTitle\x07");
         let has_set_title = result
             .iter()
-            .any(|o| matches!(o, TerminalOutput::OscResponse(AnsiOscType::SetTitleBar(t)) if t == "MyTitle"));
+            .any(|o| matches!(o, TerminalOutput::OscResponse(AnsiOscType::SetIconNameAndTitle(t)) if t == "MyTitle"));
         assert!(has_set_title, "8-bit C1 OSC should be parsed: {result:?}");
     }
 
@@ -3247,7 +3247,7 @@ mod tests {
         assert_eq!(p.inner, ParserInner::Empty);
         let has_title = result
             .iter()
-            .any(|o| matches!(o, TerminalOutput::OscResponse(AnsiOscType::SetTitleBar(t)) if t == "Hello"));
+            .any(|o| matches!(o, TerminalOutput::OscResponse(AnsiOscType::SetIconNameAndTitle(t)) if t == "Hello"));
         assert!(
             has_title,
             "After ESC aborts CSI, new OSC should complete: {result:?}"
@@ -3655,8 +3655,9 @@ mod tests {
         TerminalOutput::Data(text.as_bytes().to_vec())
     }
 
+    /// The output of an OSC 0 (icon name and window title) carrying `text`.
     fn title(text: &str) -> TerminalOutput {
-        TerminalOutput::OscResponse(AnsiOscType::SetTitleBar(text.to_string()))
+        TerminalOutput::OscResponse(AnsiOscType::SetIconNameAndTitle(text.to_string()))
     }
 
     #[test]

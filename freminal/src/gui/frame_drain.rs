@@ -518,6 +518,7 @@ pub(super) fn drain_window_manipulation_commands(
                     cell.height,
                     &mut pane.title_stack,
                     &mut pane.title,
+                    &mut pane.icon_name,
                     &mut pane.bell_active,
                     &mut pane.view_state.bell_since,
                     config.bell.mode,
@@ -539,7 +540,7 @@ pub(super) fn drain_window_manipulation_commands(
                 }
             }
             // The title policy decides whether a shell-asserted OSC
-            // 0/1/2 title clears the user-pinned custom name (only
+            // 0/2 title clears the user-pinned custom name (only
             // under `OscWins`); see `Tab::apply_osc_title_policy`.
             tab.apply_osc_title_policy(config.tab_title.policy, tab_shell_set_title);
         }
@@ -1337,7 +1338,9 @@ mod tests {
         for _ in 0..5000 {
             for tx in [&active_tx, &bg_tx] {
                 if let Err(e) = tx.send(WindowCommand::Viewport(
-                    WindowManipulation::SaveWindowTitleToStack,
+                    WindowManipulation::SaveWindowTitleToStack(
+                        freminal_common::buffer_states::window_manipulation::TitleStackTarget::Both,
+                    ),
                 )) {
                     panic!("send save-title: {e}");
                 }

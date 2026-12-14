@@ -1582,6 +1582,13 @@ own PR, with tests, after which its entry's status in the data is updated.
   never stored, so OSC 1 (icon name only, in xterm) replaces the window title.
 - **Fix:** decide with the maintainer: store the icon name separately, or ignore OSC 1;
   OSC 0 sets both.
+- **Done (2026-12-14, branch `fix/183-c2-osc1-icon-name`).** Maintainer chose to store the
+  icon name on the GUI side next to the title (per-pane `icon_name`, no snapshot field, no new
+  reply path or policy). OSC 1 sets the icon name only, OSC 2 the title only, OSC 0 both;
+  `CSI 20 t` answers the icon name; `CSI 22/23 ; Ps t` carry `TitleStackTarget` and the stack
+  entry holds both labels, popping per xterm's `xtermPopTitle` (missing label from the nearest
+  older entry). RIS changes neither label, as xterm's `ReallyReset` does not. Surfaced 183.C5
+  and 183.C6.
 
 #### 183.C3 — `?1005` encodes mouse reports as SGR
 
@@ -1596,6 +1603,31 @@ own PR, with tests, after which its entry's status in the data is updated.
   `CSI ? 997 ; Ps n`; none is sent, and `CSI ? 996 n` answers `?997;2n` (dark) regardless of
   the theme (`terminal_handler/reports.rs`, `state/internal.rs`).
 - **Fix:** report the actual light/dark state and push on change (`freminal-reply-path`).
+
+#### 183.C5 — `CSI 24 t` clears the title; an empty `CSI t` parameter is rejected
+
+- **Surfaced:** 183.C2. **Impact:** `WindowManipulation::try_from` maps `(24, 0..=2, _)` to
+  `SetTitleBarText("")`, so `CSI 24 t` (xterm: resize to 24 lines, DECSLPP, under
+  `allowWindowOps`) blanks the window title. And `decslpp.rs` defaults an empty parameter to
+  `usize::MAX`, so `CSI 22 ; t` is rejected where xterm (`zero_if_default`) reads it as 0.
+- **Scope:** `freminal-common/src/buffer_states/window_manipulation.rs`,
+  `freminal-terminal-emulator/src/ansi_components/csi_commands/decslpp.rs`.
+- **Fix:** make `CSI Ps t` with Ps ≥ 24 a lines resize (or an accepted no-op, maintainer's
+  call) behind the window-ops policy, never a title change; default empty parameters as xterm
+  does. **Verification:** parser tests for `CSI 24 t` and `CSI 22 ; t`; data entry
+  `csi-window-manipulation.toml` updated.
+- **Scheduling:** its own small PR, like 183.C1–183.C4.
+
+#### 183.C6 — Restoring the title from an empty title stack resets it
+
+- **Surfaced:** 183.C2. **Impact:** `CSI 23 ; 0 t` or `CSI 23 ; 2 t` on an empty stack clears
+  the tab title (and, for the active pane, sets the window title to "Freminal"); xterm's
+  `xtermPopTitle` returns false and changes nothing. Kept as-is in 183.C2 to stay in scope.
+- **Scope:** `freminal/src/gui/rendering.rs` (`handle_window_manipulation`, the `None` arms of
+  the restore match).
+- **Fix:** leave both labels unchanged on an empty-stack pop. **Verification:** update
+  `background_pane_title_stack_is_bounded_and_restores_newest_first` and add an active-pane
+  case. **Scheduling:** its own small PR, like 183.C1–183.C4.
 
 ---
 

@@ -867,7 +867,7 @@ in
           default = null;
           description = ''
             How a user-assigned custom tab name combines with a shell-set
-            (OSC 0/1/2) title.
+            (OSC 0/2) title.
             "prefix"      shows "{custom}{separator}{osc}";
             "suffix"      shows "{osc}{separator}{custom}";
             "custom_wins" shows only the custom name when set;

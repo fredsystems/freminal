@@ -3,7 +3,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+use freminal_common::buffer_states::window_manipulation::{TitleStackTarget, WindowManipulation};
 use proptest::{prop_assert, prop_assert_eq, proptest};
 use std::convert::TryFrom;
 
@@ -116,11 +116,11 @@ fn position_and_size_reports() {
 fn save_restore_and_title_bar_text_variants() {
     assert_eq!(
         WindowManipulation::try_from((22, 0, 0)).unwrap(),
-        WindowManipulation::SaveWindowTitleToStack
+        WindowManipulation::SaveWindowTitleToStack(TitleStackTarget::Both)
     );
     assert_eq!(
         WindowManipulation::try_from((23, 2, 0)).unwrap(),
-        WindowManipulation::RestoreWindowTitleFromStack
+        WindowManipulation::RestoreWindowTitleFromStack(TitleStackTarget::WindowTitle)
     );
 
     // Title bar text should produce a variant with an empty string

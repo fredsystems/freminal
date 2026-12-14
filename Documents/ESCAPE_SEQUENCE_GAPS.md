@@ -41,8 +41,6 @@ Every sequence freminal does not fully support, most important first, then in th
 | `CSI 53 m`                                    | Overlined                                                   | sgr       | stub    | low         | —       |
 | `CSI 54 m`                                    | Neither Framed Nor Encircled                                | sgr       | stub    | low         | —       |
 | `CSI 55 m`                                    | Not Overlined                                               | sgr       | stub    | low         | —       |
-| `OSC 0 ; Pt ST`                               | Change Icon Name and Window Title                           | osc       | partial | low         | —       |
-| `OSC 1 ; Pt ST`                               | Change Icon Name                                            | osc       | partial | low         | —       |
 | `OSC 113 ST`                                  | Reset the Pointer Foreground Color                          | osc       | stub    | low         | —       |
 | `OSC 114 ST`                                  | Reset the Pointer Background Color                          | osc       | stub    | low         | —       |
 | `OSC 115 ST`                                  | Reset the Tektronix Foreground Color                        | osc       | stub    | low         | —       |

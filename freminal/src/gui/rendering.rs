@@ -26,7 +26,7 @@ use crate::gui::osc99::{
     WindowMinimized,
 };
 use crate::gui::pty::WindowCommandBudget;
-use crate::gui::title_stack::TitleStack;
+use crate::gui::title_stack::{DEFAULT_WINDOW_LABEL, TitleStack};
 use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts};
 
 /// Apply the full palette-derived chrome [`Visuals`](egui::Visuals) and
@@ -214,8 +214,9 @@ const fn is_mutating_window_op(op: &WindowManipulation) -> bool {
         | WindowManipulation::ReportIconLabel
         | WindowManipulation::ReportTitle
         | WindowManipulation::SetTitleBarText(_)
-        | WindowManipulation::SaveWindowTitleToStack
-        | WindowManipulation::RestoreWindowTitleFromStack
+        | WindowManipulation::SetIconName(_)
+        | WindowManipulation::SaveWindowTitleToStack(_)
+        | WindowManipulation::RestoreWindowTitleFromStack(_)
         | WindowManipulation::SetClipboard(_, _)
         | WindowManipulation::QueryClipboard(_)
         | WindowManipulation::ClipboardReadDenied
@@ -442,8 +443,8 @@ fn viewport_outer_position(facts: &ViewportFacts) -> Pos2 {
 /// The window title egui was given, or `Freminal` when it was given none.
 fn viewport_title(facts: &ViewportFacts) -> String {
     facts.title.clone().unwrap_or_else(|| {
-        error!("Failed to get viewport title. Using Freminal");
-        "Freminal".to_string()
+        error!("Failed to get viewport title. Using {DEFAULT_WINDOW_LABEL}");
+        DEFAULT_WINDOW_LABEL.to_owned()
     })
 }
 
@@ -488,7 +489,8 @@ fn viewport_title(facts: &ViewportFacts) -> String {
 ///    - `ReportRootWindowSizeInPixels` → `GuiReply::ScreenSizePixels`
 ///      (`CSI 5 ; h ; w t`, the monitor's physical size, or the window's
 ///      when the monitor is unknown)
-///    - `ReportIconLabel` → `GuiReply::IconLabel` (`OSC L <label> ST`)
+///    - `ReportIconLabel` → `GuiReply::IconLabel` (`OSC L <label> ST`), the
+///      pane's icon name
 ///    - `ReportTitle` → `GuiReply::WindowTitle` (`OSC l <title> ST`)
 ///
 ///    **Not handled here** (no-ops in this function):
@@ -499,9 +501,12 @@ fn viewport_title(facts: &ViewportFacts) -> String {
 ///      that responses arrive in the same batch as DA1.  They never reach the
 ///      GUI's `window_cmd_rx` stream.
 ///
-/// 5. **Title stack** — `SaveWindowTitleToStack` and
-///    `RestoreWindowTitleFromStack` push/pop from `title_stack`; `SetTitleBarText`
-///    queues `ViewportCommand::Title`.
+/// 5. **Window labels** — `SaveWindowTitleToStack` and
+///    `RestoreWindowTitleFromStack` push/pop the labels their `Ps` selects
+///    from `title_stack`; `SetTitleBarText` queues `ViewportCommand::Title`;
+///    `SetIconName` stores the pane's `icon_name`, which nothing displays
+///    (xterm's icon name is for a window manager's iconified window; it is
+///    kept for `CSI 20 t` and the title stack).
 ///
 /// 6. **OSC 52 clipboard** — `SetClipboard` copies decoded text to the system
 ///    clipboard via [`ViewportEffect::CopyText`].  `QueryClipboard` queues a query
@@ -525,6 +530,7 @@ pub(super) fn handle_window_manipulation(
     font_height: usize,
     title_stack: &mut TitleStack,
     tab_title: &mut String,
+    icon_name: &mut String,
     bell_active: &mut bool,
     bell_since: &mut Option<Instant>,
     bell_mode: BellMode,
@@ -594,16 +600,26 @@ pub(super) fn handle_window_manipulation(
             }
 
             // ── Title stack: inactive tabs save their own tab title ──
-            WindowManipulation::SaveWindowTitleToStack if !flags.is_active => {
-                title_stack.push(tab_title.clone());
+            WindowManipulation::SaveWindowTitleToStack(target) if !flags.is_active => {
+                title_stack.push(target, icon_name, tab_title);
             }
-            WindowManipulation::RestoreWindowTitleFromStack if !flags.is_active => {
-                if let Some(title) = title_stack.pop() {
-                    tab_title.clone_from(&title);
-                } else {
-                    tab_title.clear();
+            WindowManipulation::RestoreWindowTitleFromStack(target) if !flags.is_active => {
+                match title_stack.pop(target) {
+                    Some(labels) => {
+                        if let Some(name) = labels.icon_name {
+                            *icon_name = name;
+                        }
+                        if let Some(title) = labels.window_title {
+                            *tab_title = title;
+                            shell_set_title = true;
+                        }
+                    }
+                    None if target.includes_window_title() => {
+                        tab_title.clear();
+                        shell_set_title = true;
+                    }
+                    None => {}
                 }
-                shell_set_title = true;
             }
             WindowManipulation::DeIconifyWindow => {
                 effects.push(ViewportEffect::Command(ViewportCommand::Minimized(false)));
@@ -733,8 +749,7 @@ pub(super) fn handle_window_manipulation(
             | WindowManipulation::ReportTerminalSizeInCharacters
             | WindowManipulation::ReportRootWindowSizeInCharacters => {}
             WindowManipulation::ReportIconLabel => {
-                let title = viewport_title(facts);
-                send_gui_reply(reply_tx, GuiReply::IconLabel(title));
+                send_gui_reply(reply_tx, GuiReply::IconLabel(icon_name.clone()));
             }
             WindowManipulation::ReportTitle => {
                 let title = viewport_title(facts);
@@ -747,21 +762,36 @@ pub(super) fn handle_window_manipulation(
                 // Set the window title bar to the active tab's title.
                 effects.push(ViewportEffect::Command(ViewportCommand::Title(title)));
             }
-            WindowManipulation::SaveWindowTitleToStack => {
-                let title = viewport_title(facts);
-                title_stack.push(title);
+            // The icon name is per pane and never displayed, so an inactive
+            // pane stores it exactly as the active one does.
+            WindowManipulation::SetIconName(name) => {
+                *icon_name = name;
             }
-            WindowManipulation::RestoreWindowTitleFromStack => {
-                if let Some(title) = title_stack.pop() {
-                    tab_title.clone_from(&title);
-                    effects.push(ViewportEffect::Command(ViewportCommand::Title(title)));
-                } else {
-                    tab_title.clear();
-                    effects.push(ViewportEffect::Command(ViewportCommand::Title(
-                        "Freminal".to_string(),
-                    )));
+            WindowManipulation::SaveWindowTitleToStack(target) => {
+                let title = viewport_title(facts);
+                title_stack.push(target, icon_name, &title);
+            }
+            WindowManipulation::RestoreWindowTitleFromStack(target) => {
+                match title_stack.pop(target) {
+                    Some(labels) => {
+                        if let Some(name) = labels.icon_name {
+                            *icon_name = name;
+                        }
+                        if let Some(title) = labels.window_title {
+                            tab_title.clone_from(&title);
+                            effects.push(ViewportEffect::Command(ViewportCommand::Title(title)));
+                            shell_set_title = true;
+                        }
+                    }
+                    None if target.includes_window_title() => {
+                        tab_title.clear();
+                        effects.push(ViewportEffect::Command(ViewportCommand::Title(
+                            DEFAULT_WINDOW_LABEL.to_owned(),
+                        )));
+                        shell_set_title = true;
+                    }
+                    None => {}
                 }
-                shell_set_title = true;
             }
             // These are ignored. eGui doesn't give us a stacking order thing (that I can tell).
             // Refresh window is already happening because we ended up here.
@@ -954,8 +984,9 @@ mod window_manipulation_reply_tests {
     };
     use crate::gui::panes::PaneIdGenerator;
     use crate::gui::pty::WindowCommandBudget;
-    use crate::gui::title_stack::{MAX_TITLE_STACK_DEPTH, TitleStack};
+    use crate::gui::title_stack::{DEFAULT_WINDOW_LABEL, MAX_TITLE_STACK_DEPTH, TitleStack};
     use crate::gui::viewport_effects::ViewportFacts;
+    use freminal_common::buffer_states::window_manipulation::TitleStackTarget;
     use freminal_windowing::WindowId;
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Weak};
@@ -1073,6 +1104,7 @@ mod window_manipulation_reply_tests {
 
         let mut title_stack = TitleStack::new();
         let mut tab_title = String::new();
+        let mut icon_name = DEFAULT_WINDOW_LABEL.to_owned();
         let mut bell_active = false;
         let mut bell_since = None;
         let mut notifications = Vec::new();
@@ -1094,6 +1126,7 @@ mod window_manipulation_reply_tests {
                 16,
                 &mut title_stack,
                 &mut tab_title,
+                &mut icon_name,
                 &mut bell_active,
                 &mut bell_since,
                 BellMode::None,
@@ -1133,13 +1166,14 @@ mod window_manipulation_reply_tests {
     }
 
     /// Run one frame of `commands` through `handle_window_manipulation` for a
-    /// pane of the given `role`, mutating the caller's `title_stack` and
-    /// `tab_title` so state persists across frames.
+    /// pane of the given `role`, mutating the caller's `title_stack`,
+    /// `tab_title` and `icon_name` so state persists across frames.
     fn run_title_frame(
         commands: Vec<WindowManipulation>,
         role: PaneRole,
         title_stack: &mut TitleStack,
         tab_title: &mut String,
+        icon_name: &mut String,
     ) {
         let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
         let (reply_tx, _reply_rx): (_, Receiver<InputEvent>) = unbounded();
@@ -1179,6 +1213,7 @@ mod window_manipulation_reply_tests {
                 16,
                 title_stack,
                 tab_title,
+                icon_name,
                 &mut bell_active,
                 &mut bell_since,
                 BellMode::None,
@@ -1222,6 +1257,7 @@ mod window_manipulation_reply_tests {
         };
         let mut title_stack = TitleStack::new();
         let mut tab_title = String::new();
+        let mut icon_name = DEFAULT_WINDOW_LABEL.to_owned();
         let mut bell_active = false;
         let mut bell_since = None;
         let mut notifications = Vec::new();
@@ -1241,6 +1277,7 @@ mod window_manipulation_reply_tests {
                 16,
                 &mut title_stack,
                 &mut tab_title,
+                &mut icon_name,
                 &mut bell_active,
                 &mut bell_since,
                 BellMode::None,
@@ -1306,6 +1343,7 @@ mod window_manipulation_reply_tests {
         };
         let mut title_stack = TitleStack::new();
         let mut tab_title = String::new();
+        let mut icon_name = DEFAULT_WINDOW_LABEL.to_owned();
         let mut bell_active = false;
         let mut bell_since = None;
         let mut notifications = Vec::new();
@@ -1325,6 +1363,7 @@ mod window_manipulation_reply_tests {
                 16,
                 &mut title_stack,
                 &mut tab_title,
+                &mut icon_name,
                 &mut bell_active,
                 &mut bell_since,
                 BellMode::None,
@@ -1433,69 +1472,158 @@ mod window_manipulation_reply_tests {
         }
     }
 
+    /// The labels one pane carries across frames in these tests.
+    struct PaneLabels {
+        title_stack: TitleStack,
+        tab_title: String,
+        icon_name: String,
+    }
+
+    impl PaneLabels {
+        fn new() -> Self {
+            Self {
+                title_stack: TitleStack::new(),
+                tab_title: String::new(),
+                icon_name: DEFAULT_WINDOW_LABEL.to_owned(),
+            }
+        }
+
+        fn run(&mut self, commands: Vec<WindowManipulation>, role: PaneRole) {
+            run_title_frame(
+                commands,
+                role,
+                &mut self.title_stack,
+                &mut self.tab_title,
+                &mut self.icon_name,
+            );
+        }
+    }
+
+    const SAVE_BOTH: WindowManipulation =
+        WindowManipulation::SaveWindowTitleToStack(TitleStackTarget::Both);
+    const RESTORE_BOTH: WindowManipulation =
+        WindowManipulation::RestoreWindowTitleFromStack(TitleStackTarget::Both);
+
     #[test]
     fn background_pane_title_stack_is_bounded_and_restores_newest_first() {
-        let mut title_stack = TitleStack::new();
-        let mut tab_title = String::new();
+        let mut labels = PaneLabels::new();
         // A background pane saves its own tab title; vary it per push so the
         // eviction order is observable.
         let mut commands = Vec::new();
         for i in 0..5000 {
             commands.push(WindowManipulation::SetTitleBarText(format!("t{i}")));
-            commands.push(WindowManipulation::SaveWindowTitleToStack);
+            commands.push(SAVE_BOTH);
         }
-        run_title_frame(
-            commands,
-            PaneRole::Background,
-            &mut title_stack,
-            &mut tab_title,
-        );
-        assert_eq!(title_stack.len(), MAX_TITLE_STACK_DEPTH);
+        labels.run(commands, PaneRole::Background);
+        assert_eq!(labels.title_stack.len(), MAX_TITLE_STACK_DEPTH);
 
         for i in (4990..5000).rev() {
-            run_title_frame(
-                vec![WindowManipulation::RestoreWindowTitleFromStack],
-                PaneRole::Background,
-                &mut title_stack,
-                &mut tab_title,
-            );
-            assert_eq!(tab_title, format!("t{i}"));
+            labels.run(vec![RESTORE_BOTH], PaneRole::Background);
+            assert_eq!(labels.tab_title, format!("t{i}"));
         }
-        assert!(title_stack.is_empty());
-        run_title_frame(
-            vec![WindowManipulation::RestoreWindowTitleFromStack],
-            PaneRole::Background,
-            &mut title_stack,
-            &mut tab_title,
-        );
-        assert_eq!(tab_title, "", "an empty stack clears the title");
+        assert!(labels.title_stack.is_empty());
+        labels.run(vec![RESTORE_BOTH], PaneRole::Background);
+        assert_eq!(labels.tab_title, "", "an empty stack clears the title");
     }
 
     #[test]
     fn active_pane_title_stack_is_bounded_and_restores_newest_first() {
-        let mut title_stack = TitleStack::new();
-        let mut tab_title = String::new();
+        let mut labels = PaneLabels::new();
         // The active pane saves the viewport title, which cannot change within
         // a frame; seed 10 distinct, observable entries first via the
         // pre-populated stack, then overflow it.
         for i in 0..MAX_TITLE_STACK_DEPTH {
-            title_stack.push(format!("old{i}"));
+            labels
+                .title_stack
+                .push(TitleStackTarget::Both, "icon", &format!("old{i}"));
         }
-        let commands = vec![WindowManipulation::SaveWindowTitleToStack; 5000];
-        run_title_frame(commands, PaneRole::Active, &mut title_stack, &mut tab_title);
-        assert_eq!(title_stack.len(), MAX_TITLE_STACK_DEPTH);
+        labels.run(vec![SAVE_BOTH; 5000], PaneRole::Active);
+        assert_eq!(labels.title_stack.len(), MAX_TITLE_STACK_DEPTH);
 
         // Every pre-seeded entry was evicted by the newer saves.
         for _ in 0..MAX_TITLE_STACK_DEPTH {
-            run_title_frame(
-                vec![WindowManipulation::RestoreWindowTitleFromStack],
-                PaneRole::Active,
-                &mut title_stack,
-                &mut tab_title,
-            );
-            assert_eq!(tab_title, "Freminal");
+            labels.run(vec![RESTORE_BOTH], PaneRole::Active);
+            assert_eq!(labels.tab_title, "Freminal");
         }
-        assert!(title_stack.is_empty());
+        assert!(labels.title_stack.is_empty());
+    }
+
+    /// xterm ctlseqs: OSC 1 changes the icon name only. It must leave the tab
+    /// title alone and not count as a shell-set title, for the active pane
+    /// and for a background one.
+    #[test]
+    fn set_icon_name_leaves_the_tab_title_alone() {
+        for role in [PaneRole::Active, PaneRole::Background] {
+            let mut labels = PaneLabels::new();
+            labels.tab_title = "shell".to_owned();
+            labels.run(
+                vec![WindowManipulation::SetIconName("icon".to_owned())],
+                role,
+            );
+            assert_eq!(labels.tab_title, "shell");
+            assert_eq!(labels.icon_name, "icon");
+        }
+    }
+
+    /// `CSI 22 ; 1 t` saves the icon name only and `CSI 22 ; 2 t` the title
+    /// only; each restore puts back only the label it names.
+    #[test]
+    fn title_stack_saves_and_restores_icon_name_and_title_independently() {
+        for role in [PaneRole::Active, PaneRole::Background] {
+            let mut labels = PaneLabels::new();
+            labels.tab_title = "title-0".to_owned();
+            labels.run(
+                vec![
+                    WindowManipulation::SetIconName("icon-0".to_owned()),
+                    WindowManipulation::SaveWindowTitleToStack(TitleStackTarget::IconName),
+                    WindowManipulation::SetIconName("icon-1".to_owned()),
+                    WindowManipulation::SetTitleBarText("title-1".to_owned()),
+                ],
+                role,
+            );
+            labels.run(
+                vec![WindowManipulation::RestoreWindowTitleFromStack(
+                    TitleStackTarget::WindowTitle,
+                )],
+                role,
+            );
+            assert_eq!(
+                labels.tab_title, "title-1",
+                "the entry saved no title and no older one did: title unchanged"
+            );
+            assert_eq!(labels.icon_name, "icon-1", "Ps 2 restores no icon name");
+            assert!(labels.title_stack.is_empty(), "the pop consumed the entry");
+
+            labels.run(
+                vec![
+                    WindowManipulation::SaveWindowTitleToStack(TitleStackTarget::IconName),
+                    WindowManipulation::SetIconName("icon-2".to_owned()),
+                    WindowManipulation::RestoreWindowTitleFromStack(TitleStackTarget::IconName),
+                ],
+                role,
+            );
+            assert_eq!(labels.icon_name, "icon-1");
+            assert_eq!(labels.tab_title, "title-1");
+        }
+    }
+
+    /// Popping an empty stack for the icon name only changes nothing; the
+    /// title's empty-stack fallback does not apply.
+    #[test]
+    fn icon_name_restore_from_an_empty_stack_changes_nothing() {
+        for role in [PaneRole::Active, PaneRole::Background] {
+            let mut labels = PaneLabels::new();
+            labels.tab_title = "shell".to_owned();
+            labels.icon_name = "icon".to_owned();
+            labels.run(
+                vec![WindowManipulation::RestoreWindowTitleFromStack(
+                    TitleStackTarget::IconName,
+                )],
+                role,
+            );
+            assert_eq!(labels.tab_title, "shell");
+            assert_eq!(labels.icon_name, "icon");
+        }
     }
 
     /// The replies and OSC 52 toast events from one frame.
@@ -1682,7 +1810,27 @@ mod window_manipulation_reply_tests {
     #[test]
     fn report_icon_label_replies_through_input_channel() {
         let (replies, _) = run_commands(vec![WindowManipulation::ReportIconLabel]);
+        // Before any OSC 0 / 1 the icon name is the window's initial title.
         assert_eq!(replies, vec![GuiReply::IconLabel("Freminal".to_owned())]);
+    }
+
+    /// `CSI 20 t` reports the icon name, not the window title: a title set by
+    /// OSC 2 does not change it, and one set by OSC 1 does.
+    #[test]
+    fn report_icon_label_answers_the_icon_name() {
+        let (replies, _) = run_commands(vec![
+            WindowManipulation::SetTitleBarText("title".to_owned()),
+            WindowManipulation::ReportIconLabel,
+            WindowManipulation::SetIconName("icon".to_owned()),
+            WindowManipulation::ReportIconLabel,
+        ]);
+        assert_eq!(
+            replies,
+            vec![
+                GuiReply::IconLabel("Freminal".to_owned()),
+                GuiReply::IconLabel("icon".to_owned()),
+            ]
+        );
     }
 
     #[test]
@@ -1818,8 +1966,9 @@ mod window_manipulation_reply_tests {
             (WindowManipulation::ReportIconLabel, false),
             (WindowManipulation::ReportTitle, false),
             (WindowManipulation::SetTitleBarText("t".to_owned()), false),
-            (WindowManipulation::SaveWindowTitleToStack, false),
-            (WindowManipulation::RestoreWindowTitleFromStack, false),
+            (SAVE_BOTH, false),
+            (WindowManipulation::SetIconName("i".to_owned()), false),
+            (RESTORE_BOTH, false),
             (
                 WindowManipulation::SetClipboard("c".to_owned(), "x".to_owned()),
                 false,
@@ -1905,6 +2054,7 @@ mod window_manipulation_reply_tests {
         };
         let mut title_stack = TitleStack::new();
         let mut tab_title = String::new();
+        let mut icon_name = DEFAULT_WINDOW_LABEL.to_owned();
         let mut bell_active = false;
         let mut bell_since = None;
         let mut notifications = Vec::new();
@@ -1931,6 +2081,7 @@ mod window_manipulation_reply_tests {
                 16,
                 &mut title_stack,
                 &mut tab_title,
+                &mut icon_name,
                 &mut bell_active,
                 &mut bell_since,
                 BellMode::None,
@@ -2365,7 +2516,7 @@ mod empty_channel_tests {
     };
     use crate::gui::panes::PaneIdGenerator;
     use crate::gui::pty::WindowCommandBudget;
-    use crate::gui::title_stack::TitleStack;
+    use crate::gui::title_stack::{DEFAULT_WINDOW_LABEL, TitleStack};
     use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts};
 
     /// A pass that finds the channel empty does nothing, and a command that
@@ -2401,6 +2552,7 @@ mod empty_channel_tests {
         };
         let mut title_stack = TitleStack::new();
         let mut tab_title = String::new();
+        let mut icon_name = DEFAULT_WINDOW_LABEL.to_owned();
         let mut bell_active = false;
         let mut bell_since = None;
         let mut effects: Vec<ViewportEffect> = Vec::new();
@@ -2417,6 +2569,7 @@ mod empty_channel_tests {
                 16,
                 title_stack,
                 tab_title,
+                &mut icon_name,
                 &mut bell_active,
                 &mut bell_since,
                 BellMode::None,

@@ -155,7 +155,7 @@ Each `[[windows.tabs]]` (or top-level `[[tabs]]`) entry describes one tab.
 | `panes`       | Array  | No       | Pane tree entries (see Pane Node Properties)                  |
 
 `title` and `custom_name` serve different roles. `title` is an author seed
-for the shell-asserted (OSC 0/1/2) title; it is consumed once at load time
+for the shell-asserted (OSC 0/2) title; it is consumed once at load time
 and is **not** written back when Freminal saves a running session.
 `custom_name` is the explicit name the user pinned via "Rename Tab" or a
 double-click; Freminal saves it on every session save and restores it on

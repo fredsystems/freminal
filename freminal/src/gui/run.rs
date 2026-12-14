@@ -14,6 +14,7 @@ use renderer::WindowPostRenderer;
 
 use super::app_icon::FREMINAL_ICON_PNG;
 use super::settings_dispatch::option_as_alt_for;
+use super::title_stack::DEFAULT_WINDOW_LABEL;
 use super::{FreminalGui, renderer};
 
 /// Launch the Freminal GUI application.
@@ -57,7 +58,7 @@ pub fn run(
         });
 
     let window_config = freminal_windowing::WindowConfig {
-        title: "Freminal".to_owned(),
+        title: DEFAULT_WINDOW_LABEL.to_owned(),
         inner_size: initial_size,
         position: initial_position,
         transparent: true,
