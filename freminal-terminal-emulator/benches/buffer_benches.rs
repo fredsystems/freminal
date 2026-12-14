@@ -783,13 +783,13 @@ fn bench_parse_cursor_back(c: &mut Criterion) {
 
     group.throughput(Throughput::Bytes(payload.len() as u64));
     group.bench_function("default_modes_80x24", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || {
                 let mut state = TerminalState::default();
                 state.set_win_size(80, 24, 8, 16);
                 state
             },
-            |mut state| {
+            |state| {
                 state.handle_incoming_data(&payload);
             },
             BatchSize::SmallInput,
@@ -798,7 +798,7 @@ fn bench_parse_cursor_back(c: &mut Criterion) {
 
     group.throughput(Throughput::Bytes(wrap_payload.len() as u64));
     group.bench_function("reverse_wrap_45_soft_wrapped_80x24", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || {
                 let mut state = TerminalState::default();
                 state.set_win_size(80, 24, 8, 16);
@@ -808,7 +808,7 @@ fn bench_parse_cursor_back(c: &mut Criterion) {
                 state.handle_incoming_data(&vec![b'x'; 80 * 24]);
                 state
             },
-            |mut state| {
+            |state| {
                 state.handle_incoming_data(&wrap_payload);
             },
             BatchSize::SmallInput,
