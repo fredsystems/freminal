@@ -5,6 +5,7 @@ syntax = "BEL"
 status = "done"
 summary = "Rings the terminal bell."
 example = 'printf "\a"'
+concepts = ["c0-in-sequences"]
 
 [[reference]]
 source = "ecma-48"

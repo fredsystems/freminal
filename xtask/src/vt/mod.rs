@@ -20,15 +20,15 @@
 //! touches the disk. A directory that does not exist is empty.
 //!
 //! [`render`] turns the data into `ESCAPE_SEQUENCE_COVERAGE.md` and
-//! `ESCAPE_SEQUENCE_GAPS.md`. `vt check` also compares those files, when they
-//! are generated ones, with a fresh render, so a change to the data that was
-//! not rendered is caught.
+//! `ESCAPE_SEQUENCE_GAPS.md`. Once there is any entry, `vt check` also
+//! requires those files to exist, to be generated ones, and to equal a fresh
+//! render, so a change to the data that was not rendered is caught.
 
 mod render;
 mod schema;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt, fs, io,
     path::{Path, PathBuf},
 };
@@ -39,8 +39,11 @@ use color_eyre::{
     Result,
 };
 
-use render::{render_coverage, render_gaps, Record, GENERATED_MARKER};
-use schema::{entry_problems, source_problems, Entry, Family, Patterns, SourceRegistry};
+use render::{render_coverage, render_gaps, Concept, Record, GENERATED_MARKER};
+use schema::{
+    codes_range, entry_problems, identity_problems, source_problems, Entry, Family, Patterns,
+    SourceRegistry,
+};
 
 /// The source registry, relative to the workspace root.
 const SOURCES_FILE: &str = "docs/vt/sources.toml";
@@ -68,8 +71,9 @@ pub enum VtAction {
     ///
     /// Prints each problem as `<path>: <message>` and exits non-zero when
     /// there is one. A missing directory counts as empty. When the data is
-    /// valid and `Documents/` holds generated documents, also fails if one
-    /// is out of date with the data.
+    /// valid and has at least one entry, also fails if a generated document
+    /// in `Documents/` is missing, is not a generated one, or is out of date
+    /// with the data.
     Check,
 
     /// Write `ESCAPE_SEQUENCE_COVERAGE.md` and `ESCAPE_SEQUENCE_GAPS.md`
@@ -141,8 +145,8 @@ struct Tree {
     sources: Option<SourceFile>,
     /// Every regular file one level below `sequences/<directory>/`.
     entries: Vec<EntryFile>,
-    /// The slugs of the pages in `concepts/`.
-    concepts: BTreeSet<String>,
+    /// The pages in `concepts/`, by slug.
+    concepts: BTreeMap<String, SourceFile>,
     /// Problems found while reading: entries that are not regular files and
     /// files that are not UTF-8.
     unreadable: Vec<Problem>,
@@ -231,7 +235,28 @@ fn render_tree(tree: &Tree) -> Result<(String, String)> {
             entry,
         });
     }
-    Ok((render_coverage(&records, &sources), render_gaps(&records)))
+    let concepts: Vec<Concept> = tree
+        .concepts
+        .iter()
+        .map(|(slug, file)| Concept {
+            slug: slug.clone(),
+            title: concept_title(&file.text),
+        })
+        .collect();
+    Ok((
+        render_coverage(&records, &sources, &concepts),
+        render_gaps(&records),
+    ))
+}
+
+/// The text of the first level-one heading of a concept page. A page without
+/// one is a problem `vt check` reports, so the empty string here is never
+/// rendered from valid data.
+fn concept_title(text: &str) -> String {
+    text.lines()
+        .find_map(|line| line.strip_prefix("# "))
+        .map(|title| title.trim().to_owned())
+        .unwrap_or_default()
 }
 
 /// Read `docs/vt/` under `root` and validate everything in it, then, when the
@@ -255,30 +280,37 @@ fn read_and_check(root: &Path) -> Result<(Tree, Vec<Problem>)> {
     Ok((tree, problems))
 }
 
-/// A problem for each generated document in `Documents/` that differs from a
-/// fresh render of `tree`.
+/// A problem for each generated document in `Documents/` that is missing, is
+/// not a generated one (no [`GENERATED_MARKER`] on its third line), or differs
+/// from a fresh render of `tree`.
 ///
-/// A document that is not there, or that does not carry
-/// [`GENERATED_MARKER`] on its third line (the hand-written one it will
-/// replace), is not compared.
+/// A tree with no entries has nothing to render, so nothing is required of it.
 fn stale_documents(root: &Path, tree: &Tree) -> Result<Vec<Problem>> {
+    if tree.entries.is_empty() {
+        return Ok(Vec::new());
+    }
     let (coverage, gaps) = render_tree(tree)?;
     let mut problems = Vec::new();
     for (name, fresh) in [(COVERAGE_FILE, coverage), (GAPS_FILE, gaps)] {
         let relative = format!("{DOCUMENTS_DIR}/{name}");
         let path = root.join(DOCUMENTS_DIR).join(name);
-        if !path.is_file() {
-            continue;
-        }
-        match read_text(&path, &relative)? {
-            Ok(existing) if is_generated(&existing) && existing != fresh => {
-                problems.push(Problem::new(
-                    &relative,
-                    "is out of date with docs/vt/; run `cargo xtask vt render`",
-                ));
+        let existing = if path.is_file() {
+            match read_text(&path, &relative)? {
+                Ok(existing) => Some(existing),
+                Err(problem) => {
+                    problems.push(problem);
+                    continue;
+                }
             }
-            Ok(_) => {}
-            Err(problem) => problems.push(problem),
+        } else {
+            None
+        };
+        if !existing.is_some_and(|existing| is_generated(&existing) && existing == fresh) {
+            problems.push(Problem::new(
+                &relative,
+                "is missing, not generated, or out of date with docs/vt/; \
+                 run `cargo xtask vt render`",
+            ));
         }
     }
     Ok(problems)
@@ -407,11 +439,26 @@ fn read_tree(root: &Path) -> Result<Tree> {
         if !path.is_file() {
             continue;
         }
-        match file_name(&path, CONCEPTS_DIR) {
-            Ok(name) => {
-                if let Some(slug) = name.strip_suffix(".md") {
-                    tree.concepts.insert(slug.to_owned());
-                }
+        let name = match file_name(&path, CONCEPTS_DIR) {
+            Ok(name) => name,
+            Err(problem) => {
+                tree.unreadable.push(problem);
+                continue;
+            }
+        };
+        let Some(slug) = name.strip_suffix(".md") else {
+            continue;
+        };
+        let relative = format!("{CONCEPTS_DIR}/{name}");
+        match read_text(&path, &relative)? {
+            Ok(text) => {
+                tree.concepts.insert(
+                    slug.to_owned(),
+                    SourceFile {
+                        path: relative,
+                        text,
+                    },
+                );
             }
             Err(problem) => tree.unreadable.push(problem),
         }
@@ -422,9 +469,12 @@ fn read_tree(root: &Path) -> Result<Tree> {
 /// Every problem with the data in `tree`.
 fn check_tree(tree: &Tree, patterns: &Patterns) -> Vec<Problem> {
     let mut problems = tree.unreadable.clone();
-    let known_sources = tree.sources.as_ref().map_or_else(BTreeSet::new, |file| {
+    let known_sources = tree.sources.as_ref().map_or_else(BTreeMap::new, |file| {
         check_sources_file(file, patterns, &mut problems)
     });
+    for (slug, file) in &tree.concepts {
+        problems.extend(concept_problems(slug, file, patterns));
+    }
     let mut seen_ids: BTreeMap<&str, &str> = BTreeMap::new();
     for entry_file in &tree.entries {
         problems.extend(check_entry_file(
@@ -442,35 +492,92 @@ fn check_tree(tree: &Tree, patterns: &Patterns) -> Vec<Problem> {
             }
         }
     }
+    problems.extend(sgr_overlap_problems(tree));
+    problems
+}
+
+/// The rules for a concept page: a slug name, a title, and published text.
+fn concept_problems(slug: &str, file: &SourceFile, patterns: &Patterns) -> Vec<Problem> {
+    let mut messages = Vec::new();
+    if !patterns.is_slug(slug) {
+        messages.push(format!(
+            "concept slug {slug:?} must match {}",
+            schema::SLUG_PATTERN
+        ));
+    }
+    if concept_title(&file.text).is_empty() {
+        messages.push("has no title; start the page with a `# ` heading".to_owned());
+    }
+    messages.extend(patterns.published_text_problems("concept page", &file.text));
+    messages
+        .into_iter()
+        .map(|message| Problem::new(&file.path, message))
+        .collect()
+}
+
+/// A problem for each pair of SGR entries whose `codes` overlap, naming both
+/// files. An entry whose family or codes are not valid is left to the
+/// single-entry rules.
+fn sgr_overlap_problems(tree: &Tree) -> Vec<Problem> {
+    let mut seen: Vec<((u32, u32), &str)> = Vec::new();
+    let mut problems = Vec::new();
+    for entry_file in &tree.entries {
+        let Ok(entry) = Entry::parse(&entry_file.file.text) else {
+            continue;
+        };
+        let Some(range) = entry
+            .codes
+            .as_deref()
+            .filter(|_| entry.family == Family::Sgr)
+            .and_then(codes_range)
+        else {
+            continue;
+        };
+        let path = entry_file.file.path.as_str();
+        for &((start, end), other) in &seen {
+            if range.0 <= end && start <= range.1 {
+                problems.push(Problem::new(
+                    path,
+                    format!(
+                        "`codes` {}-{} overlaps {start}-{end} in {other}",
+                        range.0, range.1
+                    ),
+                ));
+            }
+        }
+        seen.push((range, path));
+    }
     problems
 }
 
 /// Validate `sources.toml`, adding what is wrong with it to `problems`, and
-/// return the ids of the sources that are usable.
+/// return the usable sources' URLs by id.
 fn check_sources_file(
     file: &SourceFile,
     patterns: &Patterns,
     problems: &mut Vec<Problem>,
-) -> BTreeSet<String> {
+) -> BTreeMap<String, String> {
     let registry = match SourceRegistry::parse(&file.text) {
         Ok(registry) => registry,
         Err(error) => {
             problems.push(Problem::new(&file.path, error.to_string()));
-            return BTreeSet::new();
+            return BTreeMap::new();
         }
     };
-    let mut ids = BTreeSet::new();
+    let mut ids = BTreeMap::new();
     for source in &registry.source {
         problems.extend(
             source_problems(source, patterns)
                 .into_iter()
                 .map(|message| Problem::new(&file.path, message)),
         );
-        if !ids.insert(source.id.clone()) {
+        if ids.contains_key(&source.id) {
             problems.push(Problem::new(
                 &file.path,
                 format!("source id {:?} is declared more than once", source.id),
             ));
+        } else {
+            ids.insert(source.id.clone(), source.url.clone());
         }
     }
     ids
@@ -480,8 +587,8 @@ fn check_sources_file(
 fn check_entry_file(
     entry_file: &EntryFile,
     patterns: &Patterns,
-    known_sources: &BTreeSet<String>,
-    concepts: &BTreeSet<String>,
+    known_sources: &BTreeMap<String, String>,
+    concepts: &BTreeMap<String, SourceFile>,
 ) -> Vec<Problem> {
     let path = entry_file.file.path.as_str();
     let mut messages = Vec::new();
@@ -527,6 +634,7 @@ fn check_entry_file(
         patterns,
     ));
     if let Some(entry) = &entry {
+        messages.extend(identity_problems(id, entry));
         messages.extend(entry_problems(entry, patterns));
         messages.extend(cross_reference_problems(entry, known_sources, concepts));
     }
@@ -552,24 +660,34 @@ fn id_problems(id: &str, family: Option<Family>, patterns: &Patterns) -> Vec<Str
 }
 
 /// The rules that need to know the other files: every reference names a
-/// registered source, and every concept has a page.
+/// registered source (whose URL ends in `/` when the reference has a `page`,
+/// since the page is appended to it), and every concept has a page.
 fn cross_reference_problems(
     entry: &Entry,
-    known_sources: &BTreeSet<String>,
-    concepts: &BTreeSet<String>,
+    known_sources: &BTreeMap<String, String>,
+    concepts: &BTreeMap<String, SourceFile>,
 ) -> Vec<String> {
     let mut problems = Vec::new();
     for (index, reference) in entry.reference.iter().enumerate() {
-        if !known_sources.contains(&reference.source) {
-            problems.push(format!(
+        match known_sources.get(&reference.source) {
+            None => problems.push(format!(
                 "reference {} names source {:?}, which is not in sources.toml",
                 index + 1,
                 reference.source
-            ));
+            )),
+            Some(url) if reference.page.is_some() && !url.ends_with('/') => {
+                problems.push(format!(
+                    "reference {} has a `page`, but source {:?} has url {url:?}, which does \
+                     not end in `/`",
+                    index + 1,
+                    reference.source
+                ));
+            }
+            Some(_) => {}
         }
     }
     for concept in &entry.concepts {
-        if !concepts.contains(concept) {
+        if !concepts.contains_key(concept) {
             problems.push(format!(
                 "concept {concept:?} has no page; expected {CONCEPTS_DIR}/{concept}.md"
             ));
@@ -616,9 +734,20 @@ mod tests {
                 text: SOURCES.to_owned(),
             }),
             entries,
-            concepts: BTreeSet::from(["c0-in-sequences".to_owned()]),
+            concepts: BTreeMap::from([concept_file("c0-in-sequences", "# Page\n\nText.\n")]),
             unreadable: Vec::new(),
         }
+    }
+
+    /// A concept page as `Tree::concepts` holds it.
+    fn concept_file(slug: &str, text: &str) -> (String, SourceFile) {
+        (
+            slug.to_owned(),
+            SourceFile {
+                path: format!("{CONCEPTS_DIR}/{slug}.md"),
+                text: text.to_owned(),
+            },
+        )
     }
 
     fn messages(tree: &Tree) -> Vec<String> {
@@ -796,6 +925,122 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_id_is_its_family_and_number_so_numbers_are_unique() {
+        let mode = |number: u32| {
+            ENTRY.replace("\"csi\"", "\"dec-mode\"").replacen(
+                "\n[[",
+                &format!("\nnumber = {number}\n[["),
+                1,
+            )
+        };
+        let found = messages(&tree(vec![entry_file(
+            "dec-mode",
+            "dec-mode-25.toml",
+            &mode(1049),
+        )]));
+        assert_one_problem(&found, "must be \"dec-mode-1049\"");
+        let found = messages(&tree(vec![
+            entry_file("dec-mode", "dec-mode-25.toml", &mode(25)),
+            entry_file("dec-mode", "dec-mode-cursor.toml", &mode(25)),
+        ]));
+        assert_one_problem(&found, "must be \"dec-mode-25\"");
+    }
+
+    fn sgr(codes: Option<&str>) -> String {
+        let codes = codes.map_or_else(String::new, |codes| format!("codes = \"{codes}\"\n"));
+        ENTRY
+            .replace("\"csi\"", "\"sgr\"")
+            .replacen("\n[[", &format!("\n{codes}[["), 1)
+    }
+
+    #[test]
+    fn an_sgr_entry_needs_codes_and_an_id_that_matches_them() {
+        let found = messages(&tree(vec![entry_file("sgr", "sgr-1.toml", &sgr(None))]));
+        assert_one_problem(&found, "needs `codes`");
+        let found = messages(&tree(vec![entry_file(
+            "sgr",
+            "sgr-bold.toml",
+            &sgr(Some("1")),
+        )]));
+        assert_one_problem(&found, "must be \"sgr-1\"");
+        assert_empty(&messages(&tree(vec![entry_file(
+            "sgr",
+            "sgr-30-37.toml",
+            &sgr(Some("30-37")),
+        )])));
+    }
+
+    #[test]
+    fn overlapping_sgr_code_ranges_are_reported_with_both_files() {
+        let found = messages(&tree(vec![
+            entry_file("sgr", "sgr-30-37.toml", &sgr(Some("30-37"))),
+            entry_file("sgr", "sgr-37.toml", &sgr(Some("37"))),
+        ]));
+        assert_one_problem(&found, "docs/vt/sequences/sgr/sgr-30-37.toml");
+        assert!(
+            found[0].starts_with("docs/vt/sequences/sgr/sgr-37.toml: "),
+            "{found:?}"
+        );
+        let found = messages(&tree(vec![
+            entry_file("sgr", "sgr-30-37.toml", &sgr(Some("30-37"))),
+            entry_file("sgr", "sgr-35-40.toml", &sgr(Some("35-40"))),
+        ]));
+        assert_one_problem(&found, "overlaps 30-37");
+        let adjacent = messages(&tree(vec![
+            entry_file("sgr", "sgr-30-37.toml", &sgr(Some("30-37"))),
+            entry_file("sgr", "sgr-38.toml", &sgr(Some("38"))),
+            entry_file("sgr", "sgr-39.toml", &sgr(Some("39"))),
+        ]));
+        assert_eq!(adjacent, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_page_reference_needs_a_source_url_that_ends_in_a_slash() {
+        let with_page = entry_file(
+            "csi",
+            "csi-cup.toml",
+            &ENTRY.replace("section = \"8.3.21\"", "page = \"CUP.html\""),
+        );
+        let found = messages(&tree(vec![with_page.clone()]));
+        assert_one_problem(&found, "does not end in `/`");
+        let mut slash = tree(vec![with_page]);
+        slash.sources.as_mut().unwrap().text =
+            SOURCES.replace("example.org/ecma-48", "example.org/ecma-48/");
+        assert_empty(&check_tree(&slash, &patterns()));
+        // A section reference does not append anything to the URL.
+        assert_empty(&messages(&tree(vec![entry_file(
+            "csi",
+            "csi-cup.toml",
+            ENTRY,
+        )])));
+    }
+
+    #[test]
+    fn a_concept_page_is_checked_as_published_text() {
+        let found = |text: &str| {
+            let mut tree = tree(Vec::new());
+            tree.concepts = BTreeMap::from([concept_file("page", text)]);
+            messages(&tree)
+        };
+        assert_empty(&found("# Title\n\nSee `<kbd>` and 0.13.2.\n"));
+        let found_internal = found("# Title\n\nThis was Task 5.\n");
+        assert_one_problem(&found_internal, "docs/vt/concepts/page.md: ");
+        assert!(found_internal[0].contains("internal"), "{found_internal:?}");
+        assert_one_problem(&found("# Title\n\nUse <kbd>x</kbd>.\n"), "HTML");
+        assert_one_problem(&found("Text without a heading.\n"), "no title");
+        let mut tree = tree(Vec::new());
+        tree.concepts = BTreeMap::from([concept_file("Bad_Slug", "# T\n")]);
+        assert_one_problem(&messages(&tree), "concept slug");
+    }
+
+    #[test]
+    fn a_concept_title_is_the_first_level_one_heading() {
+        assert_eq!(concept_title("intro\n# One\n## Two\n# Three\n"), "One");
+        assert_eq!(concept_title("## Two\n"), "");
+        assert_eq!(concept_title("#  Spaced  \n"), "Spaced");
+    }
+
+    #[test]
     fn read_problems_are_reported() {
         let mut tree = tree(Vec::new());
         tree.unreadable
@@ -833,7 +1078,13 @@ mod tests {
             tree.entries[0].file.path,
             "docs/vt/sequences/csi/csi-cup.toml"
         );
-        assert!(tree.concepts.contains("c0-in-sequences"));
+        assert!(tree.concepts.contains_key("c0-in-sequences"));
+        assert_eq!(
+            tree.concepts["c0-in-sequences"].path,
+            "docs/vt/concepts/c0-in-sequences.md"
+        );
+        assert_empty(&check_tree(&tree, &patterns()));
+        render_root(dir.path(), &dir.path().join(DOCUMENTS_DIR)).unwrap();
         assert_empty(&check_root(dir.path()).unwrap());
     }
 
@@ -880,13 +1131,15 @@ mod tests {
         assert!(found[0].message.contains("UTF-8"), "{found:?}");
     }
 
-    /// The fixture tree: a small `docs/vt/` with entries in several families.
+    /// The fixture tree: a small `docs/vt/` with entries in several families, and
+    /// the documents it renders to under `Documents/`.
     fn fixture_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/vt/fixtures/repo")
     }
 
-    const COVERAGE_GOLDEN: &str = include_str!("fixtures/golden/ESCAPE_SEQUENCE_COVERAGE.md");
-    const GAPS_GOLDEN: &str = include_str!("fixtures/golden/ESCAPE_SEQUENCE_GAPS.md");
+    const COVERAGE_GOLDEN: &str =
+        include_str!("fixtures/repo/Documents/ESCAPE_SEQUENCE_COVERAGE.md");
+    const GAPS_GOLDEN: &str = include_str!("fixtures/repo/Documents/ESCAPE_SEQUENCE_GAPS.md");
 
     /// Copy the fixture's `docs/vt/` into `target`.
     fn copy_fixture(target: &Path) {
@@ -911,7 +1164,9 @@ mod tests {
 
     #[test]
     fn the_fixture_data_is_valid() {
-        assert_empty(&check_root(&fixture_root()).unwrap());
+        let tree = read_tree(&fixture_root()).unwrap();
+        assert!(!tree.concepts.is_empty());
+        assert_empty(&check_tree(&tree, &patterns()));
     }
 
     #[test]
@@ -1032,14 +1287,23 @@ mod tests {
     }
 
     #[test]
-    fn missing_documents_are_not_reported() {
+    fn missing_documents_are_reported_once_there_is_an_entry() {
         let root = tempfile::tempdir().unwrap();
         copy_fixture(root.path());
-        assert_empty(&check_root(root.path()).unwrap());
+        let found = check_root(root.path()).unwrap();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].path.ends_with(COVERAGE_FILE), "{found:?}");
+        assert!(found[1].path.ends_with(GAPS_FILE), "{found:?}");
+        for problem in &found {
+            assert!(
+                problem.message.contains("cargo xtask vt render"),
+                "{found:?}"
+            );
+        }
     }
 
     #[test]
-    fn hand_written_documents_without_the_marker_are_not_reported() {
+    fn hand_written_documents_without_the_marker_are_reported() {
         let root = tempfile::tempdir().unwrap();
         copy_fixture(root.path());
         for name in [COVERAGE_FILE, GAPS_FILE] {
@@ -1049,7 +1313,31 @@ mod tests {
                 "# Escape Sequence Coverage\n\n## Last updated\n\nby hand\n",
             );
         }
-        assert_empty(&check_root(root.path()).unwrap());
+        let found = check_root(root.path()).unwrap();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].message.contains("not generated"), "{found:?}");
+    }
+
+    #[test]
+    fn a_new_concept_page_makes_the_coverage_document_stale() {
+        let root = rendered_repository();
+        write(root.path(), "docs/vt/concepts/new-page.md", "# New page\n");
+        let found = check_root(root.path()).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].path.ends_with(COVERAGE_FILE), "{found:?}");
+    }
+
+    #[test]
+    fn the_coverage_document_links_the_concept_pages_by_their_titles() {
+        let out = tempfile::tempdir().unwrap();
+        render_root(&fixture_root(), out.path()).unwrap();
+        let coverage = read(&out.path().join(COVERAGE_FILE));
+        assert!(
+            coverage.contains(
+                "- [C0 controls inside escape sequences](../docs/vt/concepts/c0-in-sequences.md)"
+            ),
+            "{coverage}"
+        );
     }
 
     #[test]
@@ -1075,12 +1363,7 @@ mod tests {
     }
 
     #[test]
-    fn the_repository_reference_loads() {
-        let root = workspace_root().unwrap();
-        let tree = read_tree(root).unwrap();
-        // Whatever is there parses and is checked without panicking; whether it
-        // is free of problems is what `vt check` reports.
-        let _ = check_tree(&tree, &patterns());
-        let _ = check_root(root).unwrap();
+    fn the_repository_reference_is_free_of_problems() {
+        assert_empty(&check_root(workspace_root().unwrap()).unwrap());
     }
 }

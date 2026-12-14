@@ -6,6 +6,10 @@ Every escape sequence, control code, mode and SGR code freminal handles, and the
 not to. The data lives in `docs/vt/`, one file per sequence, and the longer explanations in
 `docs/vt/concepts/`; edit those and run `cargo xtask vt render`, not this file.
 
+Concept pages:
+
+- [C0 controls inside escape sequences](../docs/vt/concepts/c0-in-sequences.md)
+
 Status:
 
 - **done** — supported.

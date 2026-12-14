@@ -6,6 +6,15 @@ Every escape sequence, control code, mode and SGR code freminal handles, and the
 not to. The data lives in `docs/vt/`, one file per sequence, and the longer explanations in
 `docs/vt/concepts/`; edit those and run `cargo xtask vt render`, not this file.
 
+Concept pages:
+
+- [C0 controls inside escape sequences](../docs/vt/concepts/c0-in-sequences.md)
+- [DCS and APC string limits](../docs/vt/concepts/dcs-apc-limits.md)
+- [Semantic prompts (OSC 133) in freminal](../docs/vt/concepts/osc-133-freminal.md)
+- [Desktop notifications (OSC 99)](../docs/vt/concepts/osc-99.md)
+- [OSC string parsing](../docs/vt/concepts/osc-parsing.md)
+- [Text and width](../docs/vt/concepts/text-and-width.md)
+
 Status:
 
 - **done** — supported.
@@ -284,7 +293,7 @@ Status:
 | `OSC 72 ; … ST`                                        | Kitty Drag and Drop                         | missing | Not implemented: dragging files into or out of the terminal has no effect.                      | [kitty-dnd #the-drag-and-drop-protocol](https://sw.kovidgoyal.net/kitty/dnd-protocol/#the-drag-and-drop-protocol)                                                                                                                                                                                                                                                              |
 | `OSC 8 ; params ; URI ST`                              | Hyperlink                                   | done    | Marks the following text as a clickable hyperlink until the next OSC 8.                         | [osc8-hyperlinks #user-content-the-escape-sequence](https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda#user-content-the-escape-sequence)                                                                                                                                                                                                                       |
 | `OSC 9 ; body ST`                                      | Desktop Notification                        | done    | Shows the given text as a desktop notification.                                                 | [iterm2-escape-codes §Post a notification](https://iterm2.com/documentation-escape-codes.html)                                                                                                                                                                                                                                                                                 |
-| `OSC 9 ; 4 ; state ; progress ST`                      | Progress State (ConEmu)                     | done    | Shows a progress bar across the top of the pane.                                                | [conemu #change-progress-state-(osc-94)](https://ghostty.org/docs/vt/osc/conemu#change-progress-state-(osc-94))                                                                                                                                                                                                                                                                |
+| `OSC 9 ; 4 ; state ; progress ST`                      | Progress State (ConEmu)                     | done    | Shows a progress bar across the top of the pane.                                                | [conemu #change-progress-state-(osc-94)](https://ghostty.org/docs/vt/osc/conemu#change-progress-state-%28osc-94%29)                                                                                                                                                                                                                                                            |
 | `OSC 99 ; metadata ; payload ST`                       | Kitty Desktop Notification                  | done    | Shows a stateful desktop notification with a title, body, icon and buttons.                     | [kitty-desktop-notifications #desktop-notifications](https://sw.kovidgoyal.net/kitty/desktop-notifications/#desktop-notifications), [freminal-kitty-reference §Desktop notifications (OSC 99)](https://github.com/fredsystems/freminal/blob/main/Documents/KITTY_PROTOCOL_REFERENCE.md)                                                                                        |
 
 ## DCS Sequences

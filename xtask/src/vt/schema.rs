@@ -23,6 +23,14 @@ use crate::published_text::{text_problems, PublishedText};
 /// The longest permitted `summary`, in characters.
 pub const MAX_SUMMARY_CHARS: usize = 200;
 
+/// The characters an `anchor` may not contain, besides whitespace: each ends
+/// or confuses a Markdown link. Parentheses are allowed, since real anchors
+/// have them; the renderer percent-encodes them in a link target.
+const ANCHOR_FORBIDDEN: &str = "[]<>";
+
+/// The characters a `section` may not contain: they end a Markdown link's text.
+const SECTION_FORBIDDEN: [char; 2] = ['[', ']'];
+
 /// What a source id, an entry id and a concept slug must match.
 pub const SLUG_PATTERN: &str = r"^[a-z0-9][a-z0-9-]*$";
 
@@ -284,6 +292,13 @@ impl Patterns {
     pub fn is_slug(&self, text: &str) -> bool {
         self.slug.is_match(text)
     }
+
+    /// The published-text problems of `text`, the value of the field called
+    /// `field`.
+    #[must_use]
+    pub fn published_text_problems(&self, field: &str, text: &str) -> Vec<String> {
+        text_problems(field, text, &self.published)
+    }
 }
 
 /// Every rule that applies to one source, as human-readable messages.
@@ -320,6 +335,39 @@ pub fn entry_problems(entry: &Entry, patterns: &Patterns) -> Vec<String> {
     problems
 }
 
+/// The rules that tie an entry's id (its file stem) to what is inside it: a
+/// mode's id is `<family>-<number>` and an SGR entry's id is `sgr-<codes>`, so
+/// the number or the range is unique per family because the id is.
+#[must_use]
+pub fn identity_problems(id: &str, entry: &Entry) -> Vec<String> {
+    let slug = entry.family.slug();
+    let expected = match (entry.family, entry.number, entry.codes.as_deref()) {
+        (family, Some(number), _) if family.is_mode() => format!("{slug}-{number}"),
+        (Family::Sgr, _, Some(codes)) => format!("{slug}-{codes}"),
+        _ => return Vec::new(),
+    };
+    if id == expected {
+        Vec::new()
+    } else {
+        vec![format!(
+            "id {id:?} must be {expected:?} to match its content"
+        )]
+    }
+}
+
+/// The first and last code of an SGR `codes` value (`30-37`, or `1`), or
+/// `None` when it is not a well-formed number or rising range.
+#[must_use]
+pub fn codes_range(codes: &str) -> Option<(u32, u32)> {
+    match codes.split_once('-') {
+        None => codes.parse().ok().map(|code| (code, code)),
+        Some((start, end)) => {
+            let (start, end) = (start.parse().ok()?, end.parse().ok()?);
+            (start < end).then_some((start, end))
+        }
+    }
+}
+
 /// The rules for the fields that are published: the published-text checks,
 /// and one line each for the fields that are not prose. `internal_notes` is
 /// not looked at, since it may say anything.
@@ -328,6 +376,15 @@ fn published_field_problems(entry: &Entry, patterns: &Patterns) -> Vec<String> {
     for (field, text) in [("name", &entry.name), ("syntax", &entry.syntax)] {
         if text.trim().is_empty() {
             problems.push(format!("`{field}` is empty"));
+        }
+    }
+    for (field, text) in [
+        ("mnemonic", entry.mnemonic.as_deref()),
+        ("example", entry.example.as_deref()),
+        ("description", entry.description.as_deref()),
+    ] {
+        if text.is_some_and(|text| text.trim().is_empty()) {
+            problems.push(format!("`{field}` is empty; leave it out instead"));
         }
     }
     for (field, text) in [
@@ -408,6 +465,22 @@ fn reference_shape_problems(references: &[Reference]) -> Vec<String> {
                 problems.push(format!("reference {number} has page {page:?}, {why}"));
             }
         }
+        if let Some(anchor) = &reference.anchor {
+            if anchor.contains(|c: char| c.is_whitespace() || ANCHOR_FORBIDDEN.contains(c)) {
+                problems.push(format!(
+                    "reference {number} has anchor {anchor:?}, which contains whitespace or \
+                     one of {ANCHOR_FORBIDDEN}; they would break the link"
+                ));
+            }
+        }
+        if let Some(section) = &reference.section {
+            if section.contains(SECTION_FORBIDDEN) {
+                problems.push(format!(
+                    "reference {number} has section {section:?}, which contains `[` or `]`; \
+                     they would break the link"
+                ));
+            }
+        }
     }
     problems
 }
@@ -442,6 +515,14 @@ fn gap_problems(entry: &Entry) -> Vec<String> {
         (Status::Done, None) | (_, Some(_)) => {}
         (_, None) => problems.push("status is not `done`, so it needs a `[gap]`".to_owned()),
     }
+    if let Some(gap) = &entry.gap {
+        if gap.importance == Importance::NotPlanned && gap.planned.is_some() {
+            problems.push(
+                "gap importance is `not-planned`, so it must not have a `planned` release"
+                    .to_owned(),
+            );
+        }
+    }
     if let Some(planned) = entry.gap.as_ref().and_then(|gap| gap.planned.as_deref()) {
         let release = planned.strip_prefix('v').unwrap_or("");
         if semver::Version::parse(release).is_err() {
@@ -463,19 +544,21 @@ fn number_and_codes_problems(entry: &Entry, patterns: &Patterns) -> Vec<String> 
         (false, Some(_)) => problems.push(format!("a {slug} entry must not have a `number`")),
         _ => {}
     }
-    if let Some(codes) = &entry.codes {
-        if entry.family != Family::Sgr {
+    match (&entry.codes, entry.family) {
+        (None, Family::Sgr) => problems.push("an sgr entry needs `codes`".to_owned()),
+        (Some(_), family) if family != Family::Sgr => {
             problems.push(format!("a {slug} entry must not have `codes`"));
-        } else if !patterns.codes.is_match(codes) {
-            problems.push(format!(
-                "`codes` {codes:?} must be a number or a range such as 30-37"
-            ));
-        } else if let Some((start, end)) = codes.split_once('-') {
-            match (start.parse::<u32>(), end.parse::<u32>()) {
-                (Ok(start), Ok(end)) if start < end => {}
-                _ => problems.push(format!("`codes` {codes:?} must start below where it ends")),
+        }
+        (Some(codes), _) => {
+            if !patterns.codes.is_match(codes) {
+                problems.push(format!(
+                    "`codes` {codes:?} must be a number or a range such as 30-37"
+                ));
+            } else if codes_range(codes).is_none() {
+                problems.push(format!("`codes` {codes:?} must start below where it ends"));
             }
         }
+        (None, _) => {}
     }
     problems
 }
@@ -534,11 +617,11 @@ mod tests {
             description = \"More.\"\nexample = 'printf x'\nconcepts = [\"a\"]\nnumber = 1\n\
             internal_notes = \"Task 5.\"\n\
             [[reference]]\nsource = \"xterm\"\nanchor = \"h\"\n\
-            [gap]\nimportance = \"not-planned\"\nplanned = \"v0.13.3\"\n";
+            [gap]\nimportance = \"medium\"\nplanned = \"v0.13.3\"\n";
         let entry = Entry::parse(text).unwrap();
         assert_eq!(entry.family, Family::DecMode);
         assert_eq!(entry.number, Some(1));
-        assert_eq!(entry.gap.unwrap().importance, Importance::NotPlanned);
+        assert_eq!(entry.gap.unwrap().importance, Importance::Medium);
         assert_empty(&problems_of(text));
     }
 
@@ -809,5 +892,95 @@ mod tests {
             &problems_of(&valid_with("codes = \"30-37\"")),
             "must not have `codes`",
         );
+    }
+
+    #[test]
+    fn an_sgr_entry_needs_codes() {
+        assert_one_problem(&problems_of(&in_family(VALID, "sgr")), "needs `codes`");
+    }
+
+    #[test]
+    fn a_mode_id_is_its_family_and_number() {
+        let entry = Entry::parse(&in_family(&valid_with("number = 25"), "dec-mode")).unwrap();
+        assert_empty(&identity_problems("dec-mode-25", &entry));
+        let found = identity_problems("dec-mode-1049", &entry);
+        assert_one_problem(&found, "\"dec-mode-25\"");
+        let entry = Entry::parse(&in_family(&valid_with("number = 4"), "ansi-mode")).unwrap();
+        assert_empty(&identity_problems("ansi-mode-4", &entry));
+        assert_one_problem(
+            &identity_problems("ansi-mode-04", &entry),
+            "\"ansi-mode-4\"",
+        );
+    }
+
+    #[test]
+    fn an_sgr_id_is_sgr_and_its_codes() {
+        let entry = Entry::parse(&in_family(&valid_with("codes = \"30-37\""), "sgr")).unwrap();
+        assert_empty(&identity_problems("sgr-30-37", &entry));
+        assert_one_problem(&identity_problems("sgr-30", &entry), "\"sgr-30-37\"");
+        let single = Entry::parse(&in_family(&valid_with("codes = \"1\""), "sgr")).unwrap();
+        assert_empty(&identity_problems("sgr-1", &single));
+    }
+
+    #[test]
+    fn an_id_is_not_tied_to_content_for_the_other_families() {
+        let entry = Entry::parse(VALID).unwrap();
+        assert_empty(&identity_problems("csi-anything", &entry));
+    }
+
+    #[test]
+    fn codes_ranges_parse_as_a_number_or_a_rising_range() {
+        assert_eq!(codes_range("1"), Some((1, 1)));
+        assert_eq!(codes_range("30-37"), Some((30, 37)));
+        for bad in ["37-30", "30-30", "a", "30-", "-37", ""] {
+            assert_eq!(codes_range(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_anchor_may_not_hold_characters_that_break_a_link() {
+        let with_anchor =
+            |anchor: &str| VALID.replace("section = \"8.3.21\"", &format!("anchor = {anchor:?}"));
+        for good in ["h3-Functions", "NDECCKM", "a_b.c:d", "progress-(osc-94)"] {
+            assert_empty(&problems_of(&with_anchor(good)));
+        }
+        for bad in ["a b", "a\tb", "a[b", "a]b", "a<b", "a>b"] {
+            assert_one_problem(&problems_of(&with_anchor(bad)), "anchor");
+        }
+    }
+
+    #[test]
+    fn a_section_may_not_hold_square_brackets() {
+        let with_section = |section: &str| VALID.replace("8.3.21", section);
+        assert_empty(&problems_of(&with_section("Functions using CSI (a, b)")));
+        for bad in ["a[b", "a]b"] {
+            assert_one_problem(&problems_of(&with_section(bad)), "section");
+        }
+    }
+
+    #[test]
+    fn a_not_planned_gap_has_no_planned_release() {
+        let base = VALID.replace("\"done\"", "\"stub\"");
+        let text = format!("{base}[gap]\nimportance = \"not-planned\"\nplanned = \"v0.13.3\"\n");
+        assert_one_problem(&problems_of(&text), "not-planned");
+        let text = format!("{base}[gap]\nimportance = \"not-planned\"\n");
+        assert_empty(&problems_of(&text));
+    }
+
+    #[test]
+    fn mnemonic_example_and_description_are_left_out_rather_than_empty() {
+        for field in ["mnemonic", "example", "description"] {
+            for empty in ["", "  "] {
+                let found = problems_of(&valid_with(&format!("{field} = \"{empty}\"")));
+                assert_one_problem(&found, &format!("`{field}` is empty"));
+            }
+        }
+    }
+
+    #[test]
+    fn published_text_problems_name_the_field() {
+        let found = patterns().published_text_problems("concept page", "See Task 5.");
+        assert_one_problem(&found, "concept page");
+        assert_empty(&patterns().published_text_problems("concept page", "Plain text."));
     }
 }

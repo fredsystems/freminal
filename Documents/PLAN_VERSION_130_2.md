@@ -1308,6 +1308,7 @@ summary = "Moves the cursor to row Pl, column Pc."
 description = """Optional user-facing markdown."""
 example = 'printf "\e[5;10H"'   # optional
 concepts = ["c0-in-sequences"]  # optional, concept page slugs
+internal_notes = """Implementation detail, code paths, task history. Never published."""
 
 [[reference]]
 source = "ecma-48"
@@ -1316,8 +1317,6 @@ section = "8.3.21"              # or anchor = "…" for a web page; one of the t
 [gap]                           # only when status is not done
 importance = "low"              # low | medium | not-planned
 planned = "v0.13.3"             # optional release; no task numbers
-
-internal_notes = """Implementation detail, code paths, task history. Never published."""
 ```
 
 Modes add `number` and use `syntax` for the set form; SGR ranges add `codes = "30-37"`. Unknown
@@ -1532,6 +1531,27 @@ is fixed or becomes a `183.CN` entry.
 The maintainer reads the generated documents and a sample of entries before the PR.
 
 ---
+
+#### 183.10 — Review: findings and rulings (2026-12-14)
+
+Two reviewers. **Tooling and skills:** nothing blocking; 15 findings, all fixed: the stale
+check no longer exempts missing or unmarked generated documents; a mode's id is its family
+and number; SGR entries need `codes`, the id matches it, and ranges may not overlap; a `page`
+reference needs a source URL ending in `/`; anchors reject whitespace and brackets and
+percent-encode parentheses when rendered; COVERAGE links each concept page and `vt check`
+runs the published-text rules over the concept pages; CodeRabbit loads the skill for
+`docs/vt/**`; skill corrections (importance wording, triggers, concept pages, a real anchor
+example). **Data audit:** every ECMA-48 citation (113) checked mechanically and every anchor
+resolves; six families clean in the sample. Findings: three SGR entries cite an ECMA-48
+clause that does not define them; inconsistent CSI statuses; partial DEC modes and kitty
+keyboard entries whose user text hides the gap; stub/missing summaries written as spec
+descriptions in some lanes; two concept pages with claims the code contradicts.
+
+- **R183.10 (maintainer) — Unrouted CSI is `missing`.** `stub` only when freminal has code
+  for that specific sequence that ignores it (XTSMTITLE, the HP escapes); a CSI the dispatcher
+  logs as unhandled is `missing`, as unknown ESC and OSC already are.
+- **R183.11 (maintainer) — DECSCLM (`?4`) is `stub`, gap `not-planned`:** it can never be set
+  and DECRQM reports it permanently reset; smooth scroll is deliberately not implemented.
 
 ### Task 183 cleanup entries
 

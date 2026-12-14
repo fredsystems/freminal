@@ -1,6 +1,6 @@
 ---
 name: freminal-escape-sequence-docs
-description: Use ONLY when working in the freminal repository AND adding, removing, or changing how freminal handles an escape sequence, control code, mode or SGR code, AND adding a source to the escape-sequence reference data, or when `cargo xtask vt check` fails. Codifies the data-is-the-source-of-truth model under `docs/vt/`, entry status and gap rules, the source-citation preference order, TOML field ordering, and the render/check/changelog steps.
+description: Use ONLY when working in the freminal repository AND adding, removing, or changing how freminal handles an escape sequence, control code, mode or SGR code, or adding a source or a concept page to the escape-sequence reference data, or when `cargo xtask vt check` fails. Codifies the data-is-the-source-of-truth model under `docs/vt/`, entry status and gap rules, the source-citation preference order, TOML field ordering, and the render/check/changelog steps.
 ---
 
 # Freminal: the escape-sequence reference is structured data
@@ -27,17 +27,20 @@ generated file or a document this data replaced.
    `ansi-mode`. The file stem is the entry's id, unique across all
    families (`csi-cup`, `dec-mode-1049`, `sgr-30-37`). A row that
    covers several sequences is split into one entry each; an SGR range
-   of identical meaning may stay one entry with a `codes` range. Modes
-   are keyed by their `number`.
+   of identical meaning may stay one entry with a `codes` range, and
+   its id is `sgr-<codes>`. A mode entry carries its `number` and its id
+   is `<family>-<number>` (`dec-mode-25`).
 2. **Set `status` for what the code actually does**, never what was
    intended: `done` (fully handled), `partial` (handled in part),
    `stub` (recognised, no effect) or `missing` (not recognised). A
    sequence freminal deliberately ignores is `stub` with gap
    `importance = "not-planned"`, not `missing`.
 3. **Add a `[gap]` exactly when `status` is not `done`**: `importance`
-   (`low`, `medium`, or `not-planned` when any source says the gap is
-   deliberate), and an optional `planned` release such as `v0.13.3` --
-   never a task number.
+   (`not-planned` when freminal deliberately does not implement it, a
+   maintainer decision; otherwise `low` -- raise to `medium` only on the
+   maintainer's say-so), and an optional `planned` release such as
+   `v0.13.3` -- never a task number. `not-planned` and `planned` are
+   mutually exclusive.
 4. **Cite at least one `[[reference]]`**, in this order of preference:
    a published specification with its section (ECMA-48, DEC STD 070 /
    the VT510 manual, an RFC); else the de-facto reference the
@@ -75,6 +78,17 @@ generated file or a document this data replaced.
     encodes), the terminfo entry and XTGETTCAP must change with it:
     follow `freminal-terminfo`.
 
+## Concept pages
+
+Prose that does not fit a table lives in `docs/vt/concepts/<slug>.md`,
+one concept per page, with the title as its H1. An entry links to a page
+by listing its slug in `concepts`; every slug needs a page, and the
+generated `ESCAPE_SEQUENCE_COVERAGE.md` links every page. Concept pages
+are published text: no task or plan numbers, no stray HTML, and
+`cargo xtask vt check` enforces it. To add one, write the page, link it
+from the entries it explains, then run `cargo xtask vt render` and
+`cargo xtask vt check`.
+
 ## When to stop and ask
 
 - A change needs a status this schema does not have a word for, or a
@@ -91,29 +105,20 @@ generated file or a document this data replaced.
 ## A complete example entry
 
 ```toml
-family = "csi"
-mnemonic = "CUP"
-name = "Cursor Position"
-syntax = "CSI Pl ; Pc H"
+family = "dec-mode"
+number = 1
+mnemonic = "DECCKM"
+name = "Cursor Keys Mode"
+syntax = "CSI ? 1 h"
 status = "done"
-summary = "Moves the cursor to row Pl, column Pc."
-description = '''
-With DECOM set, row Pl is relative to the top margin; with DECLRMM also on,
-column Pc is relative to the left margin and clamped to the right margin.
-'''
-example = 'printf "\e[5;10H"'
-internal_notes = '''
-COVERAGE: "Move cursor to row;col; with DECOM set, row is relative to the
-top margin and, with DECLRMM on, col to the left margin (clamped to the
-right margin)". Shares a handler with HVP (`CSI Pl ; Pc f`); see that entry.
-`csi_commands/cup.rs`.
-'''
+summary = "Switches the arrow keys between ANSI cursor sequences and application sequences."
+internal_notes = """
+Wired to `TerminalModes.cursor_key` (`Decckm`); the GUI reads it to translate arrow-key
+presses between the application and normal (ANSI) encodings.
+"""
 
 [[reference]]
-source = "ecma-48"
-section = "8.3.21"
-
-[[reference]]
-source = "xterm-ctlseqs"
-section = "Functions using CSI, ordered by the final character(s)"
+source = "vt510"
+page = "DECCKM.html"
+anchor = "NDECCKM"
 ```

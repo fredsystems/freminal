@@ -274,7 +274,7 @@ knowledge_base:
       - files: ".opencode/skills/freminal-config-options/SKILL.md"
         applyTo: "**/*.rs,config_example.toml"
       - files: ".opencode/skills/freminal-escape-sequence-docs/SKILL.md"
-        applyTo: "freminal-terminal-emulator/**/*.rs,Documents/ESCAPE_SEQUENCE_*.md"
+        applyTo: "freminal-terminal-emulator/**/*.rs,Documents/ESCAPE_SEQUENCE_*.md,docs/vt/**"
       - files: ".opencode/skills/freminal-egui-upgrade/SKILL.md"
         applyTo: "Cargo.toml,Cargo.lock,renovate.json"
       - files: ".opencode/skills/freminal-plan-status-lifecycle/SKILL.md"
