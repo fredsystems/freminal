@@ -12,7 +12,6 @@ Every sequence freminal does not fully support, most important first, then in th
 | `CSI Ps * x`                                  | DECSACE — Select Attribute Change Extent                    | csi       | missing | medium      | v0.13.2 |
 | `CSI > Ps ; Pt : Pc ... SP q`                 | Multiple Cursors                                            | csi       | missing | medium      | v0.13.2 |
 | `CSI Ps + T`                                  | Unscroll                                                    | csi       | missing | medium      | v0.13.2 |
-| `ESC Z (0x9A)`                                | DECID — Return Terminal ID                                  | c1        | partial | low         | —       |
 | `ESC W (0x97)`                                | EPA — End of Guarded Area                                   | c1        | missing | low         | —       |
 | `ESC ^ (0x9E)`                                | PM — Privacy Message                                        | c1        | missing | low         | —       |
 | `ESC X (0x98)`                                | SOS — Start of String                                       | c1        | missing | low         | —       |

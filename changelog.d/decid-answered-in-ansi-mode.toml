@@ -1,0 +1,3 @@
+kind = "fixed"
+area = "terminal"
+summary = "DECID (`ESC Z`, or `0x9A` with 8-bit controls on) is answered like Primary Device Attributes in ANSI mode, as in xterm."
