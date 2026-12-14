@@ -1266,6 +1266,15 @@ impl super::FreminalGui {
         }
     }
 
+    /// Cancel any rename when the tab bar is not drawn this frame (one tab and
+    /// `show_single_tab` off). The inline editor lives in the bar, so with the
+    /// bar hidden a rename could be neither finished nor cancelled, while it
+    /// keeps keyboard input away from the terminal. No tab is drawn, so this
+    /// is [`Self::cancel_rename_of_undrawn_tab`] with an empty run.
+    pub(super) fn cancel_rename_of_hidden_tab_bar(win: &mut PerWindowState) {
+        Self::cancel_rename_of_undrawn_tab(win, &(0..0));
+    }
+
     /// The gap between one shown tab and the next, and between the last tab
     /// and the "+" button: the item spacing after the tab, the separator, and
     /// the item spacing after the separator.
@@ -3074,6 +3083,51 @@ mod tests {
             );
             assert_eq!(win.renaming_tab, id, "kept at {width}");
             assert_eq!(win.rename_buffer, "kept", "buffer kept at {width}");
+        }
+    }
+
+    #[test]
+    fn a_rename_is_cancelled_when_the_tab_bar_is_hidden() {
+        // One tab with `show_single_tab` off: the bar is not drawn, so the
+        // editor never is. Also: a rename of tab A while tab B closes leaves a
+        // single tab and a hidden bar.
+        let (_gui, mut win) = numbered_window(2);
+        begin_rename(&mut win, 0, "stuck");
+        win.tabs.close_tab(1).expect("close the other tab");
+        assert!(win.renaming_tab.is_some(), "setup: the rename is live");
+
+        FreminalGui::cancel_rename_of_hidden_tab_bar(&mut win);
+        assert_eq!(win.renaming_tab, None, "no editor can be drawn");
+        assert!(win.rename_buffer.is_empty(), "the buffer is cleared");
+    }
+
+    #[test]
+    fn hiding_the_tab_bar_with_no_rename_changes_nothing() {
+        let (_gui, mut win) = numbered_window(1);
+        win.rename_buffer = "scratch".to_owned();
+        FreminalGui::cancel_rename_of_hidden_tab_bar(&mut win);
+        assert_eq!(win.renaming_tab, None);
+        assert_eq!(win.rename_buffer, "scratch", "no rename, nothing to clear");
+    }
+
+    #[test]
+    fn a_rename_survives_a_live_tab_drag_whose_run_still_draws_it() {
+        // The drag is cancelled (or not) before the rename is judged, so a
+        // drag that goes on over an unchanged strip leaves a rename of a tab
+        // in its frozen run alone.
+        let (gui, mut win, ctx, natural) = drag_setup(4, 1400.0);
+        let (press, pickup) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
+        assert_eq!(pickup.drag, TabBarDragState::Dragging, "setup: dragging");
+
+        begin_rename(&mut win, 2, "renamed");
+        let id = win.renaming_tab;
+        for step in 1..=3_u8 {
+            let to = press + egui::vec2(10.0_f32.mul_add(f32::from(step), 12.0), 0.0);
+            let frame = drag_to(&ctx, &gui, &mut win, 1400.0, to);
+            assert_eq!(frame.drag, TabBarDragState::Dragging, "drag frame {step}");
+            assert!(win.dragging_tab.is_some(), "the drag goes on at {step}");
+            assert_eq!(win.renaming_tab, id, "the rename is kept at {step}");
+            assert_eq!(win.rename_buffer, "renamed", "buffer kept at {step}");
         }
     }
 

@@ -2458,6 +2458,14 @@ impl freminal_windowing::App for FreminalGui {
             drawn_tab_bar_tooltip = tab_bar.tooltip;
             drawn_tab_bar_drag = tab_bar.drag;
             self.dispatch_tab_bar_action(tab_bar.action, &mut win);
+        } else {
+            // The inline rename editor lives in the tab bar. With the bar
+            // hidden (a single tab and `show_single_tab` off) a rename could
+            // be neither finished nor cancelled, yet it would keep keyboard
+            // input from the terminal through `ui_overlay_open` below. It is
+            // reached by the rename key, and by closing the other tabs while
+            // one is being renamed.
+            Self::cancel_rename_of_hidden_tab_bar(&mut win);
         }
 
         win.published.publish_chrome_head_rects(head_rects);
