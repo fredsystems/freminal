@@ -1177,6 +1177,15 @@ old generated lists are lost, but every PR they named is still on GitHub.
 - **Verification:** `actionlint`; a CI run whose log shows a single toolchain install.
 - **Scheduling:** independent; not part of Task 182's scope.
 
+**Resolved (2026-12-14), in PR #629 at the maintainer's request.** The cause was two copies
+of the version: Renovate updates `dtolnay/rust-toolchain`'s `toolchain:` input (it moved all
+three to `1.100.1` in `00163f68`) but not the job-level `RUSTUP_TOOLCHAIN`. `security-audit.yml`
+had the same split. Each affected job (`test`, `deny`, `changelog`, and `security-audit.yml`'s
+`audit`) now gives the install step `id: toolchain` and exports
+`RUSTUP_TOOLCHAIN=${{ steps.toolchain.outputs.name }}` to `$GITHUB_ENV` right after it, so the
+version exists only in `toolchain:`. Safe because the action's own `rustc` calls use
+`+toolchain` and `rustup toolchain install` / `rustup default` ignore directory overrides.
+
 #### 182.C2 — OSC 52 write cap is checked before lossy UTF-8 conversion
 
 - **Surfaced:** PR #629's `Fuzz smoke (advisory)` job (run 49318865391), `string_caps`:
