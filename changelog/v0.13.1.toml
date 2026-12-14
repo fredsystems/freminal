@@ -1,0 +1,186 @@
+version = "0.13.1"
+date = "2026-12-10"
+highlights = '''
+This release brings kitty protocol conformance across the board: Unicode width and grapheme
+segmentation, the graphics protocol's responses and limits, a full placement model with
+z-layers and relative placements, and a native keyboard encoder. macOS gains a configurable
+Option-as-Alt setting, command-line launcher support grows `-e`, `--working-directory`,
+`--app-id` and `--hold`, and a steady-load CPU and repaint pass cuts idle and background cost
+across every platform.
+'''
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "Text width and grapheme clustering now follow kitty's text-sizing specification for emoji, ZWJ sequences and combining marks."
+prs = [604]
+
+[[entry]]
+kind = "added"
+area = "graphics"
+summary = "Graphics commands now return the typed success and error responses the kitty protocol specifies instead of being silently accepted or ignored."
+prs = [604]
+
+[[entry]]
+kind = "added"
+area = "graphics"
+summary = "Graphics image ids, data transmission and animation frames are now tracked and limited as the kitty protocol specifies, including the full delete (`d=`) family."
+prs = [604]
+
+[[entry]]
+kind = "added"
+area = "graphics"
+summary = "Image placements now follow kitty's placement model: anchored to a row, layered below or above text, with Unicode placeholder support."
+details = '''
+Relative placements follow their parent and are deleted along with it. Placements survive text
+edits, scrolling and most erase sequences; only a full erase, a terminal reset or leaving the
+alternate screen removes them.
+'''
+prs = [604]
+
+[[entry]]
+kind = "added"
+area = "keyboard"
+summary = "Key encoding was rewritten to match the kitty keyboard specification, covering every progressive-enhancement flag, legacy mode, modifyOtherKeys and VT52."
+details = '''
+With NumLock on, the keypad types digits even while an application has enabled the application
+keypad, matching xterm. Alt combined with a non-ASCII key on a non-US layout now matches kitty
+(for example Alt+c on a Russian layout sends ESC c).
+'''
+prs = [604]
+
+[[entry]]
+kind = "changed"
+area = "keyboard"
+summary = "A lone Ctrl+V is no longer a paste shortcut and now reaches the running program; paste with Ctrl+Shift+V instead."
+details = '''
+This matches applications such as vim's visual-block mode and readline's quoted-insert, which
+use Ctrl+V themselves. It applies on Linux and Windows; the keyboard's dedicated Paste key and,
+on macOS, Cmd+V still paste directly.
+'''
+migration = '''
+If you relied on Ctrl+V to paste, use Ctrl+Shift+V (configurable as `paste` under
+`[keybindings]`), or rebind `paste` back to Ctrl+V in `config.toml`.
+'''
+prs = [604]
+
+[[entry]]
+kind = "added"
+area = "keyboard"
+summary = "macOS gains a configurable Option-as-Alt setting that lets either or both Option keys send Alt-prefixed sequences instead of composing characters."
+details = '''
+Set `macos_option_as_alt` under `[keyboard]` to `"none"` (default), `"left"`, `"right"` or
+`"both"`. Shift still applies, and Ctrl+Option and Cmd+Option are unaffected. An Option key
+acting as Alt can no longer compose characters or dead keys.
+'''
+platforms = ["macos"]
+prs = [604]
+
+[[entry]]
+kind = "added"
+area = "cli"
+summary = "A new `-e COMMAND...` form, the one application launchers and desktop entries use, is now accepted as an alternative to passing the command directly."
+prs = [594]
+
+[[entry]]
+kind = "added"
+area = "cli"
+summary = "A new `--working-directory <DIR>` flag sets the directory the first tab starts in, and the desktop entry advertises it to launchers that pass a start directory."
+details = '''
+Without the flag, a command still starts in the directory freminal was launched from, and a
+plain shell starts in your home directory as before.
+'''
+prs = [595]
+
+[[entry]]
+kind = "added"
+area = "cli"
+summary = "A new `--app-id <ID>` flag sets the Wayland app id and X11 WM_CLASS of every window, for compositor rules and taskbar grouping."
+prs = [604]
+
+[[entry]]
+kind = "added"
+area = "cli"
+summary = "A new `--hold` flag keeps the first pane open after its program exits, showing a dim exit-status line until any key or paste closes it."
+prs = [604]
+
+[[entry]]
+kind = "changed"
+area = "cli"
+summary = "A command given on the command line now runs only in the first pane, and also skips a configured startup layout."
+prs = [604]
+
+[[entry]]
+kind = "performance"
+area = "rendering"
+summary = "Steady-load CPU use drops 4-20% with 31-68% fewer wakeups across common workloads: idle, system monitors, paging and sustained output."
+prs = [604]
+
+[[entry]]
+kind = "performance"
+area = "rendering"
+summary = "On a 144 Hz monitor, an output flood now presents about 144 frames per second instead of about 60, at the same CPU."
+prs = [604]
+
+[[entry]]
+kind = "performance"
+area = "rendering"
+summary = "A hidden pane producing plain output no longer triggers a repaint, cutting background-tab cost."
+details = '''
+The idle scrollback-compaction tick now also only runs when scrollback actually changed.
+'''
+prs = [604]
+
+[[entry]]
+kind = "performance"
+area = "rendering"
+summary = "Text shaping now reuses unchanged lines instead of re-shaping every frame, and the glyph cache has a size cap."
+prs = [604]
+
+[[entry]]
+kind = "fixed"
+area = "rendering"
+summary = "With the smooth cursor trail on, a fast cursor glide no longer leaves stale cursor blocks behind."
+issues = [592]
+prs = [604]
+
+[[entry]]
+kind = "fixed"
+area = "rendering"
+summary = "A number of display changes that previously required an extra interaction to repaint now redraw promptly, including the zoom menu and Ctrl+scroll wheel zoom."
+issues = [570]
+prs = [604]
+
+[[entry]]
+kind = "fixed"
+area = "rendering"
+summary = "Terminal replies and other output are no longer delayed while a window is minimized, unmapped or otherwise hidden."
+prs = [604]
+
+[[entry]]
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "Switching to a tab for the first time no longer shows a brief flash at the wrong size; hidden tabs are now kept at their real size continuously."
+prs = [604]
+
+[[entry]]
+kind = "fixed"
+area = "selection"
+summary = "A text selection, the last click target and a pending context menu now stay on the correct text after a width-changing reflow, including in hidden tabs."
+prs = [604]
+
+[[entry]]
+kind = "fixed"
+area = "selection"
+summary = "Copying a selection that spans a soft-wrapped line now produces one line instead of an extra line break; only hard line ends become newlines."
+prs = [604]
+
+[[entry]]
+kind = "fixed"
+area = "fonts"
+summary = "Zooming the font size or changing the display's DPI no longer causes a multi-hundred-millisecond stall on the next frame."
+details = '''
+Discovered fallback fonts and their glyph cache are now kept across a size or DPI change instead
+of being rediscovered from disk on the next uncovered character.
+'''
+prs = [608]

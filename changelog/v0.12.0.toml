@@ -1,0 +1,256 @@
+version = "0.12.0"
+date = "2026-10-08"
+highlights = '''
+A memory and performance release, not a protocol release. Scrollback rows are stored compactly
+and compressed in the background, so the default history grows from 4,000 to 10,000 lines at
+about the same memory cost, and dropping old lines under heavy output no longer gets slower as
+history fills up. Rendering only redraws what actually changed, resizing by dragging no longer
+backs up, and a batch of UI bugs (fonts, selection, notifications, settings) are fixed along the
+way. On matched workloads freminal now uses as much or less CPU and GPU than WezTerm and Ghostty.
+'''
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "A per-pane progress bar shows OSC 9;4 progress reports, as used by package managers and build tools."
+details = '''
+A soft terminal reset (`CSI ! p`) is also implemented, which clears an in-progress bar. Display
+can be turned off in config while the reports are still recognized.
+'''
+prs = [508, 527]
+issues = [502, 507]
+
+[[entry]]
+kind = "added"
+area = "windows"
+summary = "A Quit All command (default Ctrl+Shift+Q) closes every open window and quits, saving the full session first."
+prs = [511, 527]
+issues = [509, 512]
+
+[[entry]]
+kind = "added"
+area = "ui"
+summary = "A transient overlay shows the new column x row size while you drag-resize a window."
+details = "It does not appear for pane-divider drags, only whole-window resizes, and can be turned off in config."
+prs = [450]
+
+[[entry]]
+kind = "added"
+area = "notifications"
+summary = "In-app toasts now cover freminal's own actions: clipboard copy, layout save/load, recording start/stop, a blocked paste, and a reloaded config."
+details = "Each of these is routed independently and can be silenced on its own without affecting error or command-finished notifications."
+prs = [449, 450, 451, 454]
+
+[[entry]]
+kind = "changed"
+area = "fonts"
+summary = "Color emoji always render using a bundled font, so emoji look the same regardless of what fonts are installed."
+prs = [412, 456]
+issues = [402, 431]
+
+[[entry]]
+kind = "added"
+area = "fonts"
+summary = "A new `[font] line_height` setting controls row spacing; the default, 1.05, adds a little space between rows (set 1.0 for tighter rows)."
+prs = [414]
+
+[[entry]]
+kind = "changed"
+area = "scrollback"
+summary = "The default scrollback limit rises from 4,000 to 10,000 lines."
+details = "Scrollback rows are now stored compactly and compressed in the background, so the larger default costs roughly the same memory."
+prs = [389, 419]
+
+[[entry]]
+kind = "deprecated"
+area = "config"
+summary = "The routing_info config key is renamed to routing_osc_text."
+details = "The old key still works but logs a startup warning; rename routing_info to routing_osc_text in config.toml when convenient."
+prs = [449]
+
+[[entry]]
+kind = "changed"
+area = "notifications"
+summary = "Toast notifications are redesigned: an opaque, window-matching fill and accent bar replace the previous glowing, saturated bubbles."
+prs = [448, 454]
+
+[[entry]]
+kind = "performance"
+area = "scrollback"
+summary = "Scrollback uses far less memory, especially with the larger default history."
+details = '''
+Rows scrolled out of view are stored compactly and compressed in the background. Measured at
+roughly 8-12x smaller than before compaction, and up to about 30-40x smaller once compression
+settles on typical shell and source output.
+'''
+prs = [389, 419]
+
+[[entry]]
+kind = "performance"
+area = "scrollback"
+summary = "Dropping old scrollback lines under heavy, sustained output no longer slows down as history fills up."
+details = '''
+A sustained-output workload dropped from about 429 ms of CPU time per second to about 9 ms per
+second, putting freminal at or below WezTerm and Ghostty on the same workload.
+'''
+prs = [526]
+
+[[entry]]
+kind = "performance"
+area = "rendering"
+summary = "Resizing a window by dragging no longer backs up behind a queue of intermediate sizes."
+details = "Reflowing the full default-sized scrollback on a resize now takes about 26-67 ms, down from roughly 100-190 ms."
+prs = [532]
+
+[[entry]]
+kind = "performance"
+area = "rendering"
+summary = "CPU use drops sharply while a full-screen program (btop, htop, vim, less) is redrawing its own screen."
+details = "A workload that previously forced 40-60 full redraws per second now settles to about 2 redraws per second and near-zero CPU, matching the program's own pace."
+issues = [439]
+prs = [442]
+
+[[entry]]
+kind = "performance"
+area = "rendering"
+summary = "Rendering repaints only the rows that changed instead of the whole pane."
+prs = [503]
+
+[[entry]]
+kind = "performance"
+area = "rendering"
+summary = "A blinking cursor alone no longer triggers a full-screen redraw; only the changed region is repainted."
+platforms = ["linux"]
+issues = [435]
+prs = [438]
+
+[[entry]]
+kind = "performance"
+area = "fonts"
+summary = "Text shaping is faster by caching font and shaping data instead of recomputing it on every call."
+details = "Measured at about 54% faster per shaping call."
+issues = [430]
+prs = [434]
+
+[[entry]]
+kind = "fixed"
+area = "fonts"
+summary = "Non-default fonts now render at the correct size and vertical position, and align correctly with fallback fonts."
+details = "Box-drawing and block characters also tile cleanly regardless of which font is active."
+prs = [412]
+
+[[entry]]
+kind = "fixed"
+area = "ui"
+summary = "The Settings dialog's cursor shape and cursor blink controls now actually change the terminal's cursor."
+issues = [406]
+prs = [408]
+
+[[entry]]
+kind = "fixed"
+area = "ui"
+summary = "Closing the window that opened Settings no longer leaves the Settings window frozen and unclosable, sometimes blocking quit."
+issues = [401]
+prs = [407]
+
+[[entry]]
+kind = "fixed"
+area = "selection"
+summary = "Selection highlighting no longer intermittently loses its background color on the bottom row, and no longer shows a phantom highlight near a pane divider."
+issues = [432, 453]
+prs = [444, 456]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "A visual bell flash on a newly created pane or tab no longer gets stuck instead of fading out."
+prs = [443]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Narrowing a window no longer inserts an extra blank line between rows that were reflowed."
+prs = [421]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "A plain-text URL that soft-wraps across two or more rows is now detected and clickable as one complete link."
+issues = [418]
+prs = [426]
+
+[[entry]]
+kind = "fixed"
+area = "mouse"
+summary = "A URL at the very top of a split pane no longer leaves a stuck tooltip that follows the pointer into a neighboring pane."
+issues = [510]
+prs = [511]
+
+[[entry]]
+kind = "added"
+area = "ui"
+summary = "Every visual setting in Settings now previews live, and Cancel reverts the preview."
+issues = [452]
+prs = [496, 527]
+
+[[entry]]
+kind = "changed"
+area = "ui"
+summary = "Settings now has Cancel, Apply and OK: Apply saves and keeps the dialog open, OK saves and closes."
+issues = [452]
+prs = [496, 527]
+
+[[entry]]
+kind = "fixed"
+area = "search"
+summary = "Scrollback search no longer under-highlights matches at the seam between history and the visible screen, and no longer blocks scrolling while open."
+issues = [463, 492]
+prs = [496]
+
+[[entry]]
+kind = "fixed"
+area = "ui"
+summary = "The mouse cursor now shows the correct icon over the command-block gutter, a URL, and a pane divider, and hovers correctly over other chrome."
+issues = [462, 493]
+prs = [496]
+
+[[entry]]
+kind = "fixed"
+area = "keyboard"
+summary = "Keypad keys no longer report duplicate key events under the kitty keyboard protocol."
+issues = [494]
+prs = [496]
+
+[[entry]]
+kind = "fixed"
+area = "selection"
+summary = "A text selection is no longer unexpectedly lost right after a full-screen program exits."
+issues = [470]
+prs = [496]
+
+[[entry]]
+kind = "fixed"
+area = "mouse"
+summary = "Focus-follows-mouse no longer lags roughly half a second before switching the active pane."
+issues = [495]
+prs = [496]
+
+[[entry]]
+kind = "fixed"
+area = "rendering"
+summary = "A synchronized-update sequence that skips a frame no longer leaves a stale screen, and very long wrapped lines no longer render one character per row."
+issues = [490, 491]
+prs = [496]
+
+[[entry]]
+kind = "fixed"
+area = "packaging"
+summary = "The AppImage build no longer fails when files have root ownership, so the desktop entry patches correctly."
+platforms = ["linux"]
+prs = [525]
+
+[[entry]]
+kind = "fixed"
+area = "scrollback"
+summary = "Selection, search, command-block, and image-placement positions no longer drift when old scrollback lines are evicted."
+prs = [526]

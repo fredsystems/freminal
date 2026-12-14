@@ -1,0 +1,10 @@
+kind = "fixed"
+area = "shell-integration"
+summary = "A program that dies, crashes or disconnects while mouse, focus or kitty-keyboard reporting is on no longer leaves the shell printing garbage at the prompt."
+details = '''
+When shell integration marks a command as finished, freminal now turns off the input-reporting
+modes a dead program may have left on. Controlled by the new `reset_input_modes_on_command_end`
+setting under `[shell_integration]`, on by default.
+'''
+prs = [625]
+issues = [617]

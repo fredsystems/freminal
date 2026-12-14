@@ -1,0 +1,112 @@
+version = "0.7.0"
+date = "2026-04-21"
+highlights = '''
+This release adds session recording and saved layouts: a new recording format captures every
+window, tab and pane in one file, and TOML layout files can describe, save and restore a
+whole multi-window workspace. Settings open in their own window with remembered geometry, and
+macOS idle CPU and GPU usage drops by roughly half.
+'''
+
+[[entry]]
+kind = "removed"
+area = "recording"
+summary = "Recording playback (`--with-playback-file`) and the old recording format are removed; recordings now use a new format."
+details = "Playback had only been available in builds with the optional `playback` feature since 0.2.0."
+migration = "Recordings made before this release can no longer be played back; there is no playback feature to open them with."
+prs = [319]
+
+[[entry]]
+kind = "changed"
+area = "recording"
+summary = "Session recording is built in again and now captures every window, tab and pane in a new format."
+details = '''
+The recording includes keyboard and mouse input and window and pane topology, for later
+inspection or playback tooling.
+'''
+prs = [319]
+
+[[entry]]
+kind = "added"
+area = "layouts"
+summary = "Saved Layouts: TOML templates that describe a whole workspace of windows, tabs and panes."
+details = '''
+A layout can set each pane's working directory, startup command, shell override and
+environment variables. Load one with --layout <name> or the new Layouts menu, and save the
+current session as a layout from the running terminal.
+'''
+prs = [321]
+
+[[entry]]
+kind = "added"
+area = "scrollback"
+summary = "Ctrl+Shift+Up and Ctrl+Shift+Down jump to the previous or next shell prompt in the scrollback."
+prs = [320]
+
+[[entry]]
+kind = "added"
+area = "ui"
+summary = "Settings now open as their own window, remembering its size and position across launches."
+prs = [317, 323]
+
+[[entry]]
+kind = "changed"
+area = "layouts"
+summary = "The current layout is now saved on exit and restored automatically on the next launch."
+details = '''
+Set restore_last_session = false in the startup section of your config to disable this.
+'''
+prs = [323]
+
+[[entry]]
+kind = "changed"
+area = "ui"
+summary = "Menu keyboard-shortcut labels now show platform-appropriate symbols, such as the macOS modifier glyphs."
+platforms = ["macos"]
+prs = [317]
+
+[[entry]]
+kind = "performance"
+area = "rendering"
+summary = "Idle CPU and GPU usage on macOS is roughly halved by fixing an unbounded render loop."
+platforms = ["macos"]
+prs = [318]
+
+[[entry]]
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "Splitting a pane no longer shrinks the whole window to half size."
+platforms = ["windows"]
+prs = [318]
+
+[[entry]]
+kind = "fixed"
+area = "rendering"
+summary = "Shrinking a terminal running a full-screen program no longer leaves stale text and colors along the right edge."
+prs = [322]
+
+[[entry]]
+kind = "fixed"
+area = "search"
+summary = "The scrollback search box now opens in the pane that was searched, correctly positioned."
+details = '''
+Previously it could appear in the wrong pane of a split tab.
+'''
+prs = [317]
+
+[[entry]]
+kind = "changed"
+area = "tabs-and-panes"
+summary = "Splitting a pane or opening a new tab now inherits the focused pane's working directory."
+prs = [320]
+
+[[entry]]
+kind = "fixed"
+area = "scrollback"
+summary = "The scrollbar can now be clicked and dragged to scroll, not just used as a visual indicator."
+prs = [320]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Rows created by scrolling no longer carry over a stale background color fill."
+prs = [320]

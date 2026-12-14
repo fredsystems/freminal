@@ -1,0 +1,61 @@
+version = "0.6.0"
+date = "2026-04-19"
+highlights = '''
+This release replaces freminal's windowing engine with a leaner, directly-integrated one. The
+change is almost entirely internal, but it fixes several multi-window bugs along the way. Linux
+releases gain an RPM package, and macOS releases are now properly signed and notarized.
+'''
+
+[[entry]]
+kind = "added"
+area = "packaging"
+summary = "Linux releases now include an RPM package alongside the existing .deb and binary archive."
+prs = [310]
+
+[[entry]]
+kind = "changed"
+area = "packaging"
+summary = "macOS releases are now signed and notarized."
+details = '''
+Installing through Nix places the bundle in ~/Applications automatically.
+'''
+platforms = ["macos"]
+prs = [310]
+
+[[entry]]
+kind = "changed"
+area = "packaging"
+summary = "Building freminal from source now requires Rust 1.95.0 or newer."
+prs = [308]
+
+[[entry]]
+kind = "changed"
+area = "packaging"
+summary = "The version reported to programs via TERM_PROGRAM_VERSION now reflects the real build."
+details = '''
+It previously used a build timestamp that reproducible Nix builds always set to the same
+placeholder value.
+'''
+prs = [310]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "The cursor no longer jumps to the wrong place when the window is resized and lines rewrap."
+prs = [308]
+
+[[entry]]
+kind = "fixed"
+area = "windows"
+summary = "Newly opened windows now receive their real size immediately instead of a placeholder size."
+details = '''
+Programs that query the terminal size at startup, such as fastfetch, no longer render at the
+wrong width on tiling window managers.
+'''
+prs = [309]
+
+[[entry]]
+kind = "fixed"
+area = "windows"
+summary = "Resizing under a tiling window manager no longer stretches window content."
+prs = [308]

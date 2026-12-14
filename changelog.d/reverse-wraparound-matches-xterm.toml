@@ -1,0 +1,4 @@
+kind = "fixed"
+area = "terminal"
+summary = "Backspace, cursor-back and reverse wraparound (DEC modes 45 and 1045) now match xterm's behavior, including VT52 mode and left/right margins."
+prs = [625]

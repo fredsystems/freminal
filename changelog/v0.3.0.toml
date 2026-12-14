@@ -1,0 +1,79 @@
+version = "0.3.0"
+date = "2026-04-08"
+highlights = '''
+This release turns freminal into a daily-driver terminal. It adds tabbed sessions,
+fully configurable keybindings, double- and triple-click selection, and a right-click
+context menu. Also included: per-tab font zoom, drag-and-drop file paths, a visual
+bell, OSC 52 clipboard reads, and an optional smooth cursor trail.
+'''
+
+[[entry]]
+kind = "added"
+area = "tabs-and-panes"
+summary = "The terminal can now open multiple tabs, each running its own independent session."
+details = """
+Each tab keeps its own scrollback, selection, cursor and view offset. A configurable tab bar
+supports new/close/cycle/switch/reorder shortcuts and takes its title from OSC window-title
+sequences.
+"""
+prs = [273]
+
+[[entry]]
+kind = "added"
+area = "keyboard"
+summary = "Keyboard shortcuts are now configurable from the config file or a new Settings tab."
+details = """
+The Settings tab supports press-to-record binding with conflict detection, and bound keys no
+longer leak their escape sequences to the running program.
+"""
+prs = [272]
+
+[[entry]]
+kind = "added"
+area = "selection"
+summary = "Double-clicking now selects a word and triple-clicking selects a whole line."
+prs = [274]
+
+[[entry]]
+kind = "added"
+area = "ui"
+summary = "Right-clicking the terminal opens a context menu with copy, paste, select all, and URL actions."
+details = """
+An "Open URL" entry appears automatically when the click lands on a detected link.
+"""
+prs = [276]
+
+[[entry]]
+kind = "added"
+area = "fonts"
+summary = "Font size can now be zoomed per tab with Ctrl+Plus, Ctrl+Minus and Ctrl+0."
+details = "Zoom is session-only and is not written back to the config file."
+prs = [275]
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "The terminal bell now flashes the window and marks the tab, instead of being silent."
+details = """
+A persistent flash and a taskbar attention request fire when the bell rings in an unfocused
+window. Behavior is configurable through a new bell setting, including turning it off.
+"""
+prs = [277]
+
+[[entry]]
+kind = "added"
+area = "ui"
+summary = "Dragging files onto the terminal window now inserts their shell-escaped paths at the cursor."
+prs = [277]
+
+[[entry]]
+kind = "added"
+area = "clipboard"
+summary = "Programs can read the system clipboard through OSC 52, behind a security setting that is off by default."
+prs = [277]
+
+[[entry]]
+kind = "added"
+area = "ui"
+summary = "The cursor can now glide smoothly to its new position instead of jumping, with a configurable duration."
+prs = [278]
