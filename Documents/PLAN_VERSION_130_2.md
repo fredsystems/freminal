@@ -999,6 +999,35 @@ checklist, and one pointer each in the status-lifecycle and retire-plan skills.
 A `reviewer` pass over 182.1–182.6e against this section. Every finding is fixed or becomes a
 `182.CN` entry.
 
+**Done (2026-12-14).** 2 blocking, 7 should-fix, 7 nits; all fixed, none deferred:
+
+- **R182.18 (orchestrator ruling, replaces part of R182.5):** the committed `CHANGELOG.md`
+  lists released versions only. With an Unreleased section, every two PRs that each add a
+  fragment conflicted on it, which defeated R182.1. Unreleased fragments are published through
+  `changelog notes unreleased` (nightly release notes) and, later, the website.
+- Line endings forced to LF for the changelog data, `CHANGELOG.md` and the test fixtures (the
+  Windows CI checkout would otherwise break the golden tests and the staleness check).
+- The internal-reference check also catches "Tasks NNN", and no longer rejects figures such
+  as "Unicode 15.1" or "18.4 ms" (subtask numbers are three digits, cleanup ids `NN.CM`).
+- `require-fragment` reads `git diff -z`, so paths with quotes or tabs cannot slip past.
+- Text fields reject an HTML-tag start outside code; a present `details` or `migration` must
+  not be blank.
+- `release` checks the fragments can be deleted before writing, and names any left behind.
+- The new CI job runs the toolchain it installs (the other jobs stay 182.C1).
+- Skills: `bump-version` refreshes `fuzz/Cargo.lock`; the schema lives in `schema.rs`; the
+  performance example is a real entry.
+- **Incident while committing these fixes (2026-12-14).** The new `require-fragment` tests ran
+  `git init` in a temporary directory. Under the commit hook git exports `GIT_DIR` and
+  `GIT_INDEX_FILE`, so `git init` re-initialised the shared repository as bare
+  (`core.bare = true` in `.git/config`); the dev shell's hook installer then rewrote
+  `core.hooksPath` as `home/fred/GitHub/freminal/.git/hooks`. Every checkout and worktree was
+  unusable for a few minutes. Restored by hand (`core.bare = false`,
+  `core.hooksPath = .git/hooks`; no refs, index or objects of the real repository were
+  changed). Fix: the test helper drops every inherited `GIT_*` variable, and
+  `require_fragment` drops the repository-selecting ones (`git_environment`, tested), since it
+  is given its repository root explicitly. Verified by running the tests with `GIT_DIR` and
+  `GIT_INDEX_FILE` pointing at a decoy repository, which stayed untouched.
+
 #### 182.8 — Audit: tags, dates and roadmap versions (read-only)
 
 - **What:** for each of the 20 tags, confirm the release date (`gh release list`), the plan

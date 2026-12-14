@@ -27,3 +27,13 @@ freminal-common/src/buffer_states/unicode_cells/tables.rs text eol=lf
 # no line-ending normalisation, and the fonts are never diffed as text.
 freminal/tests/data/fonts/** -text
 freminal/tests/data/fonts/**/*.ttf binary
+
+# The changelog sources and the generated `CHANGELOG.md` are written with LF by
+# `cargo xtask changelog`, which compares the committed file with a fresh render
+# byte for byte. Force LF on checkout regardless of a client's `core.autocrlf`,
+# or the check reports a CRLF working copy on Windows as stale. The fixtures are
+# the render tests' expected output and need the same.
+/CHANGELOG.md text eol=lf
+changelog/** text eol=lf
+changelog.d/** text eol=lf
+xtask/src/changelog/fixtures/** text eol=lf

@@ -9,10 +9,11 @@ freminal's changelog is structured data, not prose bolted onto commit
 messages. Unreleased changes are fragments under `changelog.d/`, one TOML file
 per change. At release time `cargo xtask changelog release` folds them into
 `changelog/vX.Y.Z.toml` and deletes them. `cargo xtask changelog render`
-produces `CHANGELOG.md` from both directories, and that rendered file is
-published three ways: committed at the repository root, used verbatim as each
-tagged release's and nightly's GitHub release body (`changelog notes`), and —
-once the project website ships — as the changelog there too. A fragment you write today is read by a user deciding
+produces `CHANGELOG.md` from the released versions; it changes only at release
+time, so fragments never conflict on it. Unreleased fragments are published in
+each nightly's release notes (`cargo xtask changelog notes unreleased`), a
+tagged release's body is its version's section, and once the project website
+ships it shows the changelog too. A fragment you write today is read by a user deciding
 whether to upgrade, long after the PR that added it is forgotten. Write for
 that reader, not for the diff.
 
@@ -55,7 +56,10 @@ no underscores, no leading hyphen. Name it after what changed
 *change*, not per commit: if a change took three commits to land correctly
 (including fixups from review), it is still one fragment.
 
-**Fields** (see `cargo xtask changelog check` for the authoritative schema):
+**Fields** (the authoritative schema is `xtask/src/changelog/schema.rs`;
+`cargo xtask changelog check` enforces it). Every text field is Markdown: wrap
+anything that looks like a tag, such as `<key>`, in backticks, or the check
+rejects it.
 
 - `kind` — one of `added`, `changed`, `performance`, `fixed`, `security`,
   `deprecated`, `removed`. Pick the one a user would reach for first: a fix to
@@ -74,10 +78,10 @@ no underscores, no leading hyphen. Name it after what changed
   summary alone would leave a reader wondering *how* to use the feature, what
   the limits are, or which exact scenario a fix covers. Skip it when the
   summary already says everything a user needs.
-- `migration` — Markdown, present **only** on a breaking change (and then
-  always paired with `kind = "changed"` or `kind = "removed"`, whichever
-  fits): what to do about it. A breaking change without a `migration` is
-  incomplete.
+- `migration` — Markdown, present **only** on a breaking change: exactly what
+  the user must do. It is normally on a `changed` or `removed` entry. A
+  breaking change without a `migration` is incomplete, and a present but
+  blank one is an error.
 - `platforms` — list of `linux`, `macos`, `windows`; omit (or leave empty) when
   the change applies everywhere. Set it only when the change is genuinely
   limited to those platforms, not merely verified on them.
@@ -114,9 +118,9 @@ set.
   changelog check` enforces the patterns it can detect, but review for the
   spirit of the rule too: anything a reader outside the project could not
   look up does not belong.
-- **Never hand-edit `CHANGELOG.md`.** It is generated. Edit the fragment or
-  version file and run `cargo xtask changelog render`, or let CI's check tell
-  you it is stale.
+- **Never hand-edit `CHANGELOG.md`.** It is generated from the version files.
+  Adding a fragment does not change it; editing a released version file does,
+  so run `cargo xtask changelog render` after that.
 - **Never edit a released version file** (`changelog/vX.Y.Z.toml`) except to
   correct an error in what it already says. New user-visible work always gets
   a new fragment, never an addition to history that already shipped.
@@ -200,10 +204,10 @@ A performance entry with a measured figure:
 ```toml
 kind = "performance"
 area = "scrollback"
-summary = "Scrolling past a large scrollback no longer grows CPU use with its size."
+summary = "Dropping old scrollback lines under heavy, sustained output no longer slows down as history fills up."
 details = """
-Eviction under sustained output dropped from roughly 429 ms of CPU per second at the default
-depth to under 40 ms, matching peer terminals on the same workload.
+A sustained-output workload dropped from about 429 ms of CPU time per second to about 9 ms per
+second, putting freminal at or below WezTerm and Ghostty on the same workload.
 """
 prs = [526]
 ```

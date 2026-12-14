@@ -28,12 +28,16 @@ pub const FRAGMENT_FILE_NAME_PATTERN: &str = r"^[a-z0-9][a-z0-9-]*\.toml$";
 pub const ADVISORY_PATTERN: &str = r"^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$";
 
 /// Patterns that mark text as referring to the project's own planning
-/// documents, which readers of a changelog cannot see: a task number, a
-/// subtask or cleanup number such as `148.4` or `126.C1`, a plan document name
-/// and the master plan.
-pub const INTERNAL_REFERENCE_PATTERNS: [&str; 4] = [
-    r"\bTask\s+\d",
-    r"\b[1-9]\d{1,2}\.C?\d+[a-z]?\b",
+/// documents, which readers of a changelog cannot see: a task number (`Task 5`
+/// or `Tasks 118`), a subtask number such as `148.4` or `137.26b`, a cleanup
+/// number such as `126.C1`, a plan document name and the master plan.
+///
+/// A subtask number has three digits before the dot, which is what keeps
+/// `Ubuntu 24.04` and `18.4 ms` out; a cleanup number may have two.
+pub const INTERNAL_REFERENCE_PATTERNS: [&str; 5] = [
+    r"\bTasks?\s+\d",
+    r"\b[1-9]\d{2}\.\d+[a-z]?\b",
+    r"\b\d{2,3}\.C\d+\b",
     r"PLAN_",
     r"MASTER_PLAN",
 ];
@@ -336,6 +340,7 @@ impl Patterns {
 #[must_use]
 pub fn entry_problems(entry: &Entry, patterns: &Patterns) -> Vec<String> {
     let mut problems = summary_problems(&entry.summary);
+    problems.extend(text_problems("summary", &entry.summary, patterns));
     for (name, numbers) in [("prs", &entry.prs), ("issues", &entry.issues)] {
         if numbers.contains(&0) {
             problems.push(format!("`{name}` must be positive numbers, found 0"));
@@ -348,19 +353,29 @@ pub fn entry_problems(entry: &Entry, patterns: &Patterns) -> Vec<String> {
             ));
         }
     }
-    problems.extend(internal_reference_problems(
-        "summary",
-        &entry.summary,
-        patterns,
-    ));
     for (name, text) in [
         ("details", entry.details.as_deref()),
         ("migration", entry.migration.as_deref()),
     ] {
         if let Some(text) = text {
-            problems.extend(internal_reference_problems(name, text, patterns));
+            if text.trim().is_empty() {
+                problems.push(format!(
+                    "`{name}` is blank; remove the key or write something"
+                ));
+            }
+            problems.extend(text_problems(name, text, patterns));
         }
     }
+    problems
+}
+
+/// The rules for every free-text field (`summary`, `details`, `migration` and a
+/// version's `highlights`): no reference to an internal planning document and
+/// no HTML tag. `field` is the field's name, for the messages.
+#[must_use]
+pub fn text_problems(field: &str, text: &str, patterns: &Patterns) -> Vec<String> {
+    let mut problems = internal_reference_problems(field, text, patterns);
+    problems.extend(html_tag_problem(field, text));
     problems
 }
 
@@ -407,6 +422,96 @@ pub fn internal_reference_problems(field: &str, text: &str, patterns: &Patterns)
             )
         })
         .collect()
+}
+
+/// A message when `text`, the value of the field called `field`, holds
+/// something an HTML parser would read as a tag, or `None` when it does not.
+///
+/// A tag starts with a `<` followed by an ASCII letter, `/` or `!`. Text inside
+/// a fenced code block or an inline code span is not looked at, since Markdown
+/// shows it as it is; a `<` followed by anything else, as in `a < b` or `->`,
+/// is plain text.
+#[must_use]
+pub fn html_tag_problem(field: &str, text: &str) -> Option<String> {
+    let prose = without_fenced_code(text);
+    let found = tag_start_outside_code_spans(&prose)?;
+    let shown: String = prose[found..].chars().take(12).collect();
+    Some(format!(
+        "`{field}` contains what looks like an HTML tag ({shown:?}); \
+         wrap it in backticks"
+    ))
+}
+
+/// `text` without the lines of its fenced code blocks. A fence is a line
+/// opening with three or more backticks or tildes, closed by a line of the same
+/// character at least as long; an unclosed fence runs to the end of the text.
+fn without_fenced_code(text: &str) -> String {
+    let mut kept = Vec::new();
+    let mut open: Option<(char, usize)> = None;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let fence = trimmed
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '`' | '~'))
+            .map(|c| (c, trimmed.chars().take_while(|&d| d == c).count()))
+            .filter(|&(_, length)| length >= 3);
+        match (open, fence) {
+            (None, Some(opener)) => open = Some(opener),
+            (Some((mark, length)), Some((found, run)))
+                if found == mark && run >= length && trimmed.trim_end().len() == run =>
+            {
+                open = None;
+            }
+            (None, None) => kept.push(line),
+            (Some(_), _) => {}
+        }
+    }
+    kept.join("\n")
+}
+
+/// The byte offset of the first `<` that starts an HTML tag in `text` and is
+/// not inside an inline code span. A code span opens with a run of backticks
+/// and closes at the next run of exactly the same length; a run with no
+/// partner is literal text.
+fn tag_start_outside_code_spans(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'`' => {
+                let length = bytes[index..].iter().take_while(|&&b| b == b'`').count();
+                index = closing_backticks(bytes, index + length, length).unwrap_or(index + length);
+            }
+            b'<' => {
+                let next = bytes.get(index + 1)?;
+                if next.is_ascii_alphabetic() || matches!(next, b'/' | b'!') {
+                    return Some(index);
+                }
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+/// The offset just past the next run of exactly `length` backticks at or after
+/// `from`, or `None` when there is none.
+fn closing_backticks(bytes: &[u8], from: usize, length: usize) -> Option<usize> {
+    let mut index = from;
+    while index < bytes.len() {
+        if bytes[index] == b'`' {
+            let run = bytes[index..].iter().take_while(|&&b| b == b'`').count();
+            if run == length {
+                return Some(index + run);
+            }
+            index += run;
+        } else {
+            index += 1;
+        }
+    }
+    None
 }
 
 /// Whether `text[start..end]` is part of a dotted version number such as
@@ -749,8 +854,10 @@ mod tests {
         for bad in [
             "Task 148 did it",
             "task is not matched but Task\t7 is",
+            "Tasks 118–125 landed",
             "subtask 148.4 landed",
             "see 126.C1",
+            "see 75.C3",
             "cleanup 137.26b",
             "in 0.13.2, from 148.4",
             "listed in PLAN_VERSION_130_2.md",
@@ -778,9 +885,111 @@ mod tests {
             "Fixes #148.",
             "New in 0.13.2.",
             "Since v0.13.1, and again in 10.2.1.",
+            "Unicode 15.1 widths.",
+            "Tested on macOS 14.4 and Ubuntu 24.04.",
+            "Drops from 18.4 ms to 6.1 ms.",
+            "Needs version 1.100.1 or newer.",
         ] {
             let problems = internal_reference_problems("summary", good, &patterns);
             assert!(problems.is_empty(), "{good}: {problems:?}");
+        }
+    }
+
+    #[test]
+    fn a_tag_in_prose_is_a_problem_in_every_text_field() {
+        let head = "kind = \"fixed\"\narea = \"cli\"\n";
+        for (field, body) in [
+            ("summary", "summary = \"Shows <b>bold</b> text.\"\n"),
+            (
+                "details",
+                "summary = \"Done.\"\ndetails = \"Use <kbd>Ctrl</kbd>.\"\n",
+            ),
+            (
+                "migration",
+                "summary = \"Done.\"\nmigration = \"Replace </div> here.\"\n",
+            ),
+        ] {
+            let parsed: Entry = toml::from_str(&format!("{head}{body}")).unwrap();
+            let problems = entry_problems(&parsed, &patterns());
+            assert_eq!(problems.len(), 1, "{field}: {problems:?}");
+            assert!(problems[0].contains(field), "{field}: {problems:?}");
+            assert!(problems[0].contains("backticks"), "{field}: {problems:?}");
+        }
+    }
+
+    #[test]
+    fn a_tag_start_is_a_letter_a_slash_or_a_bang() {
+        for bad in ["a <b> c", "a </b> c", "a <!-- c --> d", "<p>"] {
+            assert!(html_tag_problem("details", bad).is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_less_than_sign_that_is_not_a_tag_is_text() {
+        for good in [
+            "The arrow -> and => are fine.",
+            "When a < b the value is clamped.",
+            "a <= b, 1<2, and a trailing <",
+            "A pipe <| is not a tag.",
+            "Done <3",
+        ] {
+            assert_eq!(html_tag_problem("details", good), None, "{good}");
+        }
+    }
+
+    #[test]
+    fn a_tag_inside_code_is_not_a_problem() {
+        for good in [
+            "Type `<b>` to see it.",
+            "Use ``a <b> with ` inside`` here.",
+            "Text\n\n```html\n<div>\n</div>\n```\n\nmore text",
+            "~~~\n<div>\n~~~\nafter",
+            "  ```text\n  <kbd>\n  ```",
+            "An unclosed fence hides the rest:\n```\n<div>",
+            "`one` and `<two>` and `three`",
+            // A closing fence has no text after it, so this one stays open.
+            "```\ncode\n``` not a close fence\n<div>",
+        ] {
+            assert_eq!(html_tag_problem("details", good), None, "{good}");
+        }
+    }
+
+    #[test]
+    fn a_tag_next_to_code_is_still_a_problem() {
+        for bad in [
+            "`code` then <b>",
+            "<b> then `code`",
+            "```\ncode\n```\n<div>",
+            "An unpaired ` backtick and <b>",
+            "A `` pair is not closed by ` one and <b>",
+        ] {
+            assert!(html_tag_problem("details", bad).is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_tag_message_names_the_field_and_the_text() {
+        let message = html_tag_problem("highlights", "See <details> for more.").unwrap();
+        assert!(message.contains("`highlights`"), "{message}");
+        assert!(message.contains("<details>"), "{message}");
+    }
+
+    #[test]
+    fn text_problems_combine_both_rules() {
+        let problems = text_problems("highlights", "Task 5 and <b>.", &patterns());
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert_empty(&text_problems("highlights", "Plain text.", &patterns()));
+    }
+
+    #[test]
+    fn present_details_and_migration_must_not_be_blank() {
+        for field in ["details", "migration"] {
+            for blank in ["", "   ", "\\n\\n", " \\t\\n "] {
+                let problems = problems_of(&format!("{field} = \"{blank}\"\n"));
+                assert_eq!(problems.len(), 1, "{field} {blank:?}: {problems:?}");
+                assert!(problems[0].contains(field) && problems[0].contains("blank"));
+            }
+            assert_empty(&problems_of(&format!("{field} = \"Something.\"\n")));
         }
     }
 

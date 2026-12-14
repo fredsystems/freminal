@@ -233,7 +233,8 @@ jobs:
       # with no matching changelog version file makes this step fail, and that
       # is deliberate: it stops a release from being published without notes.
       # The file is written outside artifacts/ so it is not attached as an
-      # asset.
+      # asset. A failed `notes` leaves an empty file and fails the job, so the
+      # release is never created without its notes.
       - name: Generate release notes from the changelog
         run: cargo xtask changelog notes "${GITHUB_REF_NAME#v}" > release-notes.md
 

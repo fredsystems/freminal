@@ -385,7 +385,7 @@ jobs:
     # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
     # outranks it.
     env:
-      RUSTUP_TOOLCHAIN: "1.100.0"
+      RUSTUP_TOOLCHAIN: "1.100.1"
     steps:
       # The full history, so the diff against the base commit has a merge base.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

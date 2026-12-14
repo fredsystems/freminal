@@ -11,10 +11,14 @@
 //!
 //! The decision is a pure function, [`fragment_requirement`], over the
 //! `(status, path)` pairs [`parse_name_status`] reads from
-//! `git diff --name-status`. [`require_fragment`] is the thin layer that runs
+//! `git diff -z --name-status`. [`require_fragment`] is the thin layer that runs
 //! git and reports the result.
 
-use std::path::Path;
+use std::{
+    collections::HashMap,
+    ffi::{OsStr, OsString},
+    path::Path,
+};
 
 use color_eyre::{
     eyre::{bail, eyre, Context},
@@ -44,6 +48,35 @@ const PRODUCT_FILES: &[&str] = &[
     "nix/home-manager-module.nix",
     "nix/nixos-module.nix",
 ];
+
+/// Variables that point git at a repository other than the one in its
+/// working directory. Git exports them to hooks, so a command run from a hook
+/// (or a test run by one) that inherits them reads or writes the hook's
+/// repository instead of the one it was given.
+const GIT_REPOSITORY_VARIABLES: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_WORK_TREE",
+];
+
+/// The environment for a git command that must act on the repository in its
+/// working directory: `vars` without [`GIT_REPOSITORY_VARIABLES`].
+fn git_environment(
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+) -> HashMap<OsString, OsString> {
+    vars.into_iter()
+        .filter(|(name, _)| {
+            !GIT_REPOSITORY_VARIABLES
+                .iter()
+                .any(|variable| name.as_os_str() == OsStr::new(variable))
+        })
+        .collect()
+}
 
 /// The most product paths a failure message lists.
 const MAX_LISTED_PATHS: usize = 10;
@@ -121,22 +154,32 @@ pub fn fragment_requirement(changes: &[(ChangeStatus, &str)]) -> Requirement {
         })
 }
 
-/// Parse the output of `git diff --name-status --no-renames`: one
-/// `<status>\t<path>` per line.
+/// Parse the output of `git diff -z --name-status --no-renames`: a status, a
+/// NUL, a path and a NUL for each changed file.
 ///
+/// With `-z` git writes a path as it is, with no quoting or escaping, so a path
+/// holding a tab, a quote, a backslash or a space reaches this parser intact.
 /// With renames off, git reports a rename as a deletion and an addition, so
-/// there is never a second path on a line.
+/// there is never a second path in a record.
 pub fn parse_name_status(output: &str) -> Result<Vec<(ChangeStatus, String)>> {
+    let records = output.strip_suffix('\0').unwrap_or(output);
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut changes = Vec::new();
-    for line in output.lines().filter(|line| !line.is_empty()) {
-        let (status, path) = line
-            .split_once('\t')
-            .ok_or_else(|| eyre!("unexpected line in the git diff output: {line:?}"))?;
+    let mut fields = records.split('\0');
+    while let Some(status) = fields.next() {
+        let path = fields
+            .next()
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| eyre!("the git diff output ends after the status {status:?}"))?;
         let status = match status {
             "A" => ChangeStatus::Added,
             "M" | "T" => ChangeStatus::Modified,
             "D" => ChangeStatus::Deleted,
-            other => bail!("unexpected change status {other:?} in the git diff output: {line:?}"),
+            other => {
+                bail!("unexpected change status {other:?} for {path:?} in the git diff output")
+            }
         };
         changes.push((status, path.to_owned()));
     }
@@ -175,18 +218,19 @@ pub fn require_fragment(root: &Path, base: &str) -> Result<()> {
     let range = format!("{base}...HEAD");
     let output = cmd!(
         "git",
-        "-c",
-        "core.quotepath=off",
         "diff",
+        "-z",
         "--name-status",
         "--no-renames",
         range.as_str()
     )
     .dir(root)
-    .read()
+    .full_env(git_environment(std::env::vars_os()))
+    .stdout_capture()
+    .run()
     .wrap_err_with(|| format!("`git diff {range}` failed"))?;
 
-    let changes = parse_name_status(&output)?;
+    let changes = parse_name_status(&String::from_utf8_lossy(&output.stdout))?;
     let borrowed: Vec<(ChangeStatus, &str)> = changes
         .iter()
         .map(|(status, path)| (*status, path.as_str()))
@@ -376,9 +420,9 @@ mod tests {
     }
 
     #[test]
-    fn parses_every_status_with_a_tab_separator() {
+    fn parses_every_status_from_nul_separated_records() {
         let output =
-            "A\tchangelog.d/new.toml\nM\tfreminal/src/main.rs\nD\tres/old.ti\nT\tres/link\n";
+            "A\0changelog.d/new.toml\0M\0freminal/src/main.rs\0D\0res/old.ti\0T\0res/link\0";
         assert_eq!(
             parse_name_status(output).unwrap(),
             vec![
@@ -393,26 +437,46 @@ mod tests {
     #[test]
     fn parsing_empty_output_gives_no_changes() {
         assert_eq!(parse_name_status("").unwrap(), Vec::new());
-        assert_eq!(parse_name_status("\n").unwrap(), Vec::new());
     }
 
     #[test]
-    fn parsing_keeps_spaces_in_a_path() {
+    fn parsing_keeps_a_tab_a_quote_a_backslash_and_a_space_in_a_path() {
+        for path in [
+            "res/tab\there.txt",
+            "res/say \"hi\".txt",
+            "res/back\\slash.txt",
+            "res/a file.txt",
+            "res/all \t\" \\ of them.txt",
+            "res/newline\nname.txt",
+        ] {
+            assert_eq!(
+                parse_name_status(&format!("M\0{path}\0")).unwrap(),
+                vec![(Modified, path.to_owned())],
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parsing_does_not_need_the_final_terminator() {
         assert_eq!(
-            parse_name_status("M\tres/a file.txt").unwrap(),
-            vec![(Modified, "res/a file.txt".to_owned())]
+            parse_name_status("M\0res/a").unwrap(),
+            vec![(Modified, "res/a".to_owned())]
         );
     }
 
     #[test]
-    fn parsing_rejects_a_line_without_a_tab() {
-        assert!(parse_name_status("M freminal/src/main.rs").is_err());
+    fn parsing_rejects_a_status_without_a_path() {
+        assert!(parse_name_status("M\0").is_err());
+        assert!(parse_name_status("M\0res/a\0A\0").is_err());
+        assert!(parse_name_status("M").is_err());
     }
 
     #[test]
     fn parsing_rejects_a_status_it_does_not_know() {
-        assert!(parse_name_status("R100\told.rs\tnew.rs").is_err());
-        assert!(parse_name_status("U\tfile.rs").is_err());
+        assert!(parse_name_status("R100\0old.rs\0").is_err());
+        assert!(parse_name_status("U\0file.rs\0").is_err());
+        assert!(parse_name_status("\0file.rs\0").is_err());
     }
 
     #[test]
@@ -435,8 +499,101 @@ mod tests {
     }
 
     #[test]
+    fn the_git_environment_drops_every_repository_variable_and_keeps_the_rest() {
+        let mut vars: Vec<(OsString, OsString)> = GIT_REPOSITORY_VARIABLES
+            .iter()
+            .map(|name| (OsString::from(name), OsString::from("/elsewhere")))
+            .collect();
+        vars.push((OsString::from("PATH"), OsString::from("/bin")));
+        vars.push((
+            OsString::from("GIT_CONFIG_GLOBAL"),
+            OsString::from("/dev/null"),
+        ));
+        let environment = git_environment(vars);
+        for name in GIT_REPOSITORY_VARIABLES {
+            assert!(!environment.contains_key(OsStr::new(name)), "{name}");
+        }
+        assert_eq!(
+            environment.get(OsStr::new("PATH")),
+            Some(&OsString::from("/bin"))
+        );
+        assert!(environment.contains_key(OsStr::new("GIT_CONFIG_GLOBAL")));
+    }
+
+    #[test]
     fn a_base_that_looks_like_an_option_is_refused() {
         let error = require_fragment(Path::new("."), "--output=x").unwrap_err();
         assert!(error.to_string().contains("--base"), "{error}");
+    }
+
+    /// Run git in `dir` with no user configuration, so the test needs neither
+    /// an identity nor the machine's hooks and signing settings. Every
+    /// inherited `GIT_*` variable is dropped: under a commit hook git exports
+    /// `GIT_DIR` and `GIT_INDEX_FILE`, and a `git init` that inherits them
+    /// re-initialises the hook's repository instead of `dir`.
+    #[cfg(unix)]
+    fn git(dir: &Path, args: &[&str]) {
+        let environment: HashMap<OsString, OsString> = std::env::vars_os()
+            .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_"))
+            .collect();
+        cmd("git", args)
+            .dir(dir)
+            .full_env(environment)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .stdout_null()
+            .run()
+            .unwrap_or_else(|error| panic!("git {args:?} failed: {error}"));
+    }
+
+    /// A repository with one commit, tagged `base`, then a commit that adds
+    /// `files` (each written with the text `x`).
+    #[cfg(unix)]
+    fn repository_with_added(files: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q"]);
+        std::fs::write(dir.path().join("README.md"), "x").unwrap();
+        git(dir.path(), &["add", "-A"]);
+        git(dir.path(), &["commit", "-q", "-m", "base"]);
+        git(dir.path(), &["tag", "base"]);
+        for file in files {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        }
+        git(dir.path(), &["add", "-A"]);
+        git(dir.path(), &["commit", "-q", "-m", "change"]);
+        dir
+    }
+
+    /// The names are legal on Unix only: Windows forbids a tab and a quote.
+    #[cfg(unix)]
+    const ODD_NAME: &str = "res/odd \t\"name\" \\ here.ti";
+
+    #[cfg(unix)]
+    #[test]
+    fn real_git_reports_a_product_path_with_an_odd_name_exactly() {
+        let dir = repository_with_added(&[ODD_NAME]);
+        let error = require_fragment(dir.path(), "base").unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains(ODD_NAME), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn real_git_accepts_an_added_fragment_next_to_an_odd_product_name() {
+        let dir = repository_with_added(&[ODD_NAME, "changelog.d/fix.toml"]);
+        require_fragment(dir.path(), "base").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn real_git_needs_no_fragment_for_a_change_outside_the_product() {
+        let dir = repository_with_added(&["docs/odd \"name\".md"]);
+        require_fragment(dir.path(), "base").unwrap();
     }
 }

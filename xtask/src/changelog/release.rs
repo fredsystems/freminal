@@ -12,7 +12,10 @@
 //! The decisions are pure functions: [`plan_release`] decides whether a release
 //! may happen and what the version file says, and [`version_file_text`] writes
 //! that file. [`release`] is the thin layer that reads the directories, writes
-//! the file and removes the fragments.
+//! the file and removes the fragments. Deleting is the step that cannot be
+//! undone and that can fail partway, so [`release`] first proves the fragment
+//! directory can be changed, and if a deletion still fails it names the
+//! fragments that remain ([`delete_fragments`]).
 //!
 //! The version file is written by hand rather than by the `toml` serializer,
 //! so that multi-line Markdown stays readable: a literal `'''` string where
@@ -292,9 +295,11 @@ fn escape_basic(text: &str) -> String {
 /// `cargo xtask changelog release`: fold the fragments under `root` into a
 /// version file.
 ///
-/// Nothing is changed when the release is refused. Otherwise the version file
-/// is written and read back before any fragment is deleted, and `CHANGELOG.md`
-/// is rendered last.
+/// Nothing is changed when the release is refused, and that includes a fragment
+/// directory that cannot be written to: the version file is written only once
+/// the fragments are known to be deletable. The version file is then written
+/// and read back before any fragment is deleted, and `CHANGELOG.md` is rendered
+/// last.
 ///
 /// # Errors
 ///
@@ -330,6 +335,7 @@ pub fn release(root: &Path, request: &ReleaseRequest) -> Result<()> {
         bail!("changelog release refused:\n{relative} already exists");
     }
 
+    ensure_fragments_deletable(root)?;
     fs::create_dir_all(root.join(VERSIONS_DIR))
         .wrap_err_with(|| format!("failed to create {VERSIONS_DIR}/"))?;
     write_new_file(&path, &plan.text).wrap_err_with(|| format!("failed to write {relative}"))?;
@@ -339,16 +345,58 @@ pub fn release(root: &Path, request: &ReleaseRequest) -> Result<()> {
         return Err(error.wrap_err(format!("{relative} was removed; no fragment was deleted")));
     }
 
-    for name in &plan.fragment_names {
-        let fragment = root.join(FRAGMENTS_DIR).join(name);
-        fs::remove_file(&fragment)
-            .wrap_err_with(|| format!("failed to delete {FRAGMENTS_DIR}/{name}"))?;
-    }
+    delete_fragments(&relative, &plan.fragment_names, |name| {
+        fs::remove_file(root.join(FRAGMENTS_DIR).join(name))
+    })?;
     write_changelog(root)?;
     tracing::info!(
         "changelog: wrote {relative} from {} fragment(s); write its `highlights` before committing",
         plan.fragment_names.len()
     );
+    Ok(())
+}
+
+/// Check that files can be created and deleted in `changelog.d/` by doing it
+/// to a scratch file, so a read-only directory is found before the version file
+/// is written rather than after.
+fn ensure_fragments_deletable(root: &Path) -> Result<()> {
+    let probe = root
+        .join(FRAGMENTS_DIR)
+        .join(format!(".release-probe-{}", std::process::id()));
+    write_new_file(&probe, "")
+        .and_then(|()| fs::remove_file(&probe))
+        .wrap_err_with(|| {
+            format!(
+                "{FRAGMENTS_DIR}/ cannot be changed, so its fragments could not be deleted; \
+                 nothing was written"
+            )
+        })
+}
+
+/// Delete each fragment in `names` with `delete`, stopping at the first failure.
+///
+/// The version file already holds every fragment by then, so a failure leaves
+/// the fragments that were not deleted to be removed by hand; the error names
+/// them, and `version_file` as the file that contains them.
+fn delete_fragments(
+    version_file: &str,
+    names: &[String],
+    mut delete: impl FnMut(&str) -> io::Result<()>,
+) -> Result<()> {
+    for (index, name) in names.iter().enumerate() {
+        if let Err(error) = delete(name) {
+            let remaining = names[index..]
+                .iter()
+                .map(|name| format!("  {FRAGMENTS_DIR}/{name}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(error).wrap_err(format!(
+                "failed to delete {FRAGMENTS_DIR}/{name}.\n{version_file} already contains \
+                 every fragment, so delete these by hand (a second release would record them \
+                 again), then run `cargo xtask changelog render`:\n{remaining}"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -504,6 +552,86 @@ mod tests {
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert_eq!(problems[0].path, "changelog/v0.13.2.toml");
         assert!(problems[0].message.contains("`highlights` is empty"));
+    }
+
+    #[test]
+    fn a_failed_deletion_names_the_fragments_that_remain() {
+        let names: Vec<String> = ["a.toml", "b.toml", "c.toml"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let mut deleted = Vec::new();
+        let error = delete_fragments("changelog/v1.0.0.toml", &names, |name| {
+            if name == "b.toml" {
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"))
+            } else {
+                deleted.push(name.to_owned());
+                Ok(())
+            }
+        })
+        .unwrap_err();
+
+        assert_eq!(deleted, ["a.toml"], "deletion stops at the first failure");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("failed to delete changelog.d/b.toml"),
+            "{message}"
+        );
+        assert!(message.contains("denied"), "{message}");
+        assert!(message.contains("by hand"), "{message}");
+        assert!(
+            message.contains("changelog/v1.0.0.toml already contains"),
+            "{message}"
+        );
+        assert!(
+            message.contains("  changelog.d/b.toml\n  changelog.d/c.toml"),
+            "{message}"
+        );
+        assert!(!message.contains("  changelog.d/a.toml"), "{message}");
+    }
+
+    #[test]
+    fn deleting_every_fragment_succeeds_in_order() {
+        let names = vec!["a.toml".to_owned(), "b.toml".to_owned()];
+        let mut seen = Vec::new();
+        delete_fragments("changelog/v1.0.0.toml", &names, |name| {
+            seen.push(name.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen, ["a.toml", "b.toml"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fragment_directory_that_cannot_be_changed_is_refused_before_anything_is_written() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = repository(&[("new.toml", fragment_text("added", "Adds a thing."))]);
+        let fragments = dir.path().join(FRAGMENTS_DIR);
+        fs::set_permissions(&fragments, fs::Permissions::from_mode(0o555)).unwrap();
+        // A superuser ignores the mode, so there is nothing to test.
+        let superuser = fs::write(fragments.join(".probe"), "").is_ok();
+        let before = snapshot(dir.path());
+        let result = release(dir.path(), &request("0.13.2"));
+        let after = snapshot(dir.path());
+        fs::set_permissions(&fragments, fs::Permissions::from_mode(0o755)).unwrap();
+        if superuser {
+            return;
+        }
+
+        let message = format!("{:#}", result.unwrap_err());
+        assert!(message.contains("cannot be changed"), "{message}");
+        assert!(message.contains("nothing was written"), "{message}");
+        assert_eq!(after, before, "a refusal changes nothing");
+        assert!(!dir.path().join("changelog/v0.13.2.toml").exists());
+    }
+
+    #[test]
+    fn a_release_leaves_no_probe_file_behind() {
+        let dir = repository(&[("new.toml", fragment_text("added", "Adds a thing."))]);
+        release(dir.path(), &request("0.13.2")).unwrap();
+        assert_eq!(snapshot(&dir.path().join(FRAGMENTS_DIR)), BTreeMap::new());
     }
 
     #[test]

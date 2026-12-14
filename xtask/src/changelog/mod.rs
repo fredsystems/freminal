@@ -41,9 +41,7 @@ use color_eyre::{
 use release::{release, ReleaseRequest};
 use render::{render_changelog, unreleased_notes, version_notes};
 use require::require_fragment;
-use schema::{
-    date_problem, entry_problems, internal_reference_problems, Fragment, Patterns, ReleasedVersion,
-};
+use schema::{date_problem, entry_problems, text_problems, Fragment, Patterns, ReleasedVersion};
 
 /// The directory of released versions, relative to the workspace root.
 const VERSIONS_DIR: &str = "changelog";
@@ -68,10 +66,11 @@ pub enum ChangelogAction {
     /// `render` would write.
     Check,
 
-    /// Write `CHANGELOG.md` from `changelog/` and `changelog.d/`
+    /// Write `CHANGELOG.md` from `changelog/`
     ///
-    /// Overwrites the file at the workspace root. It is generated: edit the
-    /// source files and run this again.
+    /// Overwrites the file at the workspace root. It lists released versions
+    /// only; the unreleased fragments are in `notes unreleased`. It is
+    /// generated: edit the source files and run this again.
     Render,
 
     /// Print the release notes of one version, or of the unreleased changes
@@ -113,7 +112,7 @@ pub enum ChangelogAction {
 
     /// Fail when the product changed and no fragment was added
     ///
-    /// Lists `git diff --name-status --no-renames <BASE>...HEAD`. Fails when a
+    /// Lists `git diff -z --name-status --no-renames <BASE>...HEAD`. Fails when a
     /// product path changed (a crate's `src/`, `res/`, `shell-integration/`,
     /// `config_example.toml` or a Nix module) and no `changelog.d/*.toml` file
     /// was added. A fragment that was only modified or deleted does not count.
@@ -297,10 +296,11 @@ fn load_data(root: &Path) -> Result<Data> {
     })
 }
 
-/// The text `CHANGELOG.md` should have for the data under `root`.
+/// The text `CHANGELOG.md` should have for the released versions under `root`.
+/// The fragments are not part of it: they change with every pull request.
 fn render_repository(root: &Path) -> Result<String> {
     let data = load_data(root)?;
-    Ok(render_changelog(&data.versions, &data.fragments))
+    Ok(render_changelog(&data.versions))
 }
 
 /// Write `CHANGELOG.md` at `root`.
@@ -475,11 +475,7 @@ fn check_version_file(
     if released.highlights.trim().is_empty() {
         messages.push("`highlights` is empty".to_owned());
     }
-    messages.extend(internal_reference_problems(
-        "highlights",
-        &released.highlights,
-        patterns,
-    ));
+    messages.extend(text_problems("highlights", &released.highlights, patterns));
     if released.entry.is_empty() {
         messages.push("has no `[[entry]]` tables; a version needs at least one".to_owned());
     }
@@ -644,6 +640,17 @@ mod tests {
         let problems = version_problems("v1.0.0.toml", &text);
         assert_eq!(problems.len(), 1);
         assert!(problems[0].contains("highlights"));
+    }
+
+    #[test]
+    fn highlights_must_not_hold_html_tags() {
+        let text = format!(
+            "version = \"1.0.0\"\ndate = \"2026-01-01\"\nhighlights = \"Adds <b>bold</b>.\"\n{ENTRY}"
+        );
+        let problems = version_problems("v1.0.0.toml", &text);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("highlights"));
+        assert!(problems[0].contains("backticks"));
     }
 
     #[test]
@@ -929,8 +936,12 @@ mod tests {
     fn notes_are_the_body_of_their_section_in_the_golden_file() {
         let body = notes(&fixture_root(), "0.2.0").unwrap();
         assert!(FIXTURE_GOLDEN.contains(&format!("## 0.2.0 — 2026-04-01\n\n{body}\n\n## 0.1.0")));
-        let unreleased = notes(&fixture_root(), UNRELEASED).unwrap();
-        assert!(FIXTURE_GOLDEN.contains(&format!("## Unreleased\n\n{unreleased}\n\n## 0.2.0")));
+    }
+
+    #[test]
+    fn the_committed_file_has_no_unreleased_section_though_fragments_exist() {
+        assert!(!FIXTURE_GOLDEN.contains("Unreleased"));
+        assert_ne!(notes(&fixture_root(), UNRELEASED).unwrap(), "");
     }
 
     #[test]
@@ -983,8 +994,8 @@ mod tests {
         copy_fixture_sources(dir.path());
         write_changelog(dir.path()).unwrap();
         fs::write(
-            dir.path().join(FRAGMENTS_DIR).join("d-new.toml"),
-            "kind = \"added\"\narea = \"cli\"\nsummary = \"Adds a flag.\"\n",
+            dir.path().join(VERSIONS_DIR).join("v0.3.0.toml"),
+            version_text("0.3.0", "2026-05-01"),
         )
         .unwrap();
         let problems = check_all(dir.path()).unwrap();
@@ -994,6 +1005,19 @@ mod tests {
         assert!(problems[0].message.contains("cargo xtask changelog render"));
 
         write_changelog(dir.path()).unwrap();
+        assert_empty(&check_all(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn a_new_fragment_does_not_make_the_committed_changelog_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        copy_fixture_sources(dir.path());
+        write_changelog(dir.path()).unwrap();
+        fs::write(
+            dir.path().join(FRAGMENTS_DIR).join("d-new.toml"),
+            "kind = \"added\"\narea = \"cli\"\nsummary = \"Adds a flag.\"\n",
+        )
+        .unwrap();
         assert_empty(&check_all(dir.path()).unwrap());
     }
 

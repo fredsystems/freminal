@@ -34,10 +34,11 @@ that session even when everything else is ready.
 1. Branch from `main` (or from the integration branch the maintainer
    asked for, if the bump rides along with one).
 2. `cargo xtask bump-version X.Y.Z-beta.N`.
-3. `cargo check` -- **mandatory**. The command only rewrites
-   `Cargo.toml`, every version string in `flake.nix`, and the RPM
-   `Version` override in `freminal/Cargo.toml`; it reminds you that
-   `Cargo.lock` needs a manual refresh and does not do it for you.
+3. `cargo check` -- **mandatory**. The command rewrites `Cargo.toml`,
+   every version string in `flake.nix` and the RPM `Version` override in
+   `freminal/Cargo.toml`, and refreshes `fuzz/Cargo.lock`; it only
+   reminds you that the workspace `Cargo.lock` needs a refresh and does
+   not do it for you.
 4. Verify the diff touches exactly these five files: `Cargo.toml`,
    `flake.nix`, `freminal/Cargo.toml`, `Cargo.lock`, `fuzz/Cargo.lock`.
    Anything else changing is a sign the bump landed on the wrong branch
