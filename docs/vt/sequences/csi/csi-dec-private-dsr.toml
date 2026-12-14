@@ -5,8 +5,10 @@ status = "done"
 summary = "Reports a DEC-specific device, cursor, keyboard, locator or colour-theme status."
 description = """
 `Ps = 5` reports device status, `Ps = 6` reports the cursor position in the
-DECXCPR form (`CSI ? row ; col ; 1 R`), and `Ps = 996` reports the active
-colour theme. The DEC status queries (printer, user-defined keys, keyboard,
+DECXCPR form (`CSI ? row ; col ; 1 R`), and `Ps = 996` reports the
+terminal's colour scheme: `CSI ? 997 ; 1 n` for dark, `CSI ? 997 ; 2 n` for
+light (the `[theme] mode` setting, or the operating system's preference when it
+is `auto`). The DEC status queries (printer, user-defined keys, keyboard,
 locator, macro space, memory checksum, data integrity, multiple sessions) get
 fixed answers describing a terminal with none of those features. Every other
 value, and a bare `CSI ? n`, get no reply.
@@ -20,7 +22,9 @@ CSI ? 27 ; 1 ; 0 ; 0 n; Ps=55 locator -> CSI ? 53 n (none); Ps=56 locator type
 -> DCS Pid ! ~ 0000 ST; Ps=75 data integrity -> CSI ? 70 n; Ps=85 multiple
 sessions -> CSI ? 83 n. Only the first two parameters are read, capped at
 65535. See
-freminal-terminal-emulator/src/ansi_components/csi_commands/dsr.rs.
+freminal-terminal-emulator/src/ansi_components/csi_commands/dsr.rs. Ps=996 is
+answered by TerminalState from the GUI-pushed ColorScheme (183.C4; it used to
+answer a hard-coded `?997;2n`, which is light, not dark).
 """
 
 [[reference]]
@@ -30,3 +34,7 @@ anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rpare
 [[reference]]
 source = "vt510"
 page = "DSR.html"
+
+[[reference]]
+source = "contour-palette-notifications"
+anchor = "query-the-current-theme-mode"

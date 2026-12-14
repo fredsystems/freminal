@@ -10,7 +10,7 @@ use std::time::Instant;
 use conv2::ConvUtil;
 use crossbeam_channel::{Receiver, Sender};
 use egui::{self, Pos2, Vec2, ViewportCommand};
-use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+use freminal_common::buffer_states::window_manipulation::{ResizeExtent, WindowManipulation};
 use freminal_common::config::{BellMode, ClipboardWritePolicy, SecurityConfig};
 use freminal_common::gui_theme::GuiTheme;
 use freminal_common::send_or_log;
@@ -26,7 +26,7 @@ use crate::gui::osc99::{
     WindowMinimized,
 };
 use crate::gui::pty::WindowCommandBudget;
-use crate::gui::title_stack::TitleStack;
+use crate::gui::title_stack::{DEFAULT_WINDOW_LABEL, TitleStack};
 use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts};
 
 /// Apply the full palette-derived chrome [`Visuals`](egui::Visuals) and
@@ -190,8 +190,8 @@ const fn is_mutating_window_op(op: &WindowManipulation) -> bool {
         WindowManipulation::DeIconifyWindow
         | WindowManipulation::MinimizeWindow
         | WindowManipulation::MoveWindow(_, _)
-        | WindowManipulation::ResizeWindow(_, _)
-        | WindowManipulation::ResizeWindowToLinesAndColumns(_, _)
+        | WindowManipulation::ResizeWindow { .. }
+        | WindowManipulation::ResizeWindowToLinesAndColumns { .. }
         | WindowManipulation::MaximizeWindow
         | WindowManipulation::RestoreNonMaximizedWindow
         | WindowManipulation::NotFullScreen
@@ -214,8 +214,9 @@ const fn is_mutating_window_op(op: &WindowManipulation) -> bool {
         | WindowManipulation::ReportIconLabel
         | WindowManipulation::ReportTitle
         | WindowManipulation::SetTitleBarText(_)
-        | WindowManipulation::SaveWindowTitleToStack
-        | WindowManipulation::RestoreWindowTitleFromStack
+        | WindowManipulation::SetIconName(_)
+        | WindowManipulation::SaveWindowTitleToStack(_)
+        | WindowManipulation::RestoreWindowTitleFromStack(_)
         | WindowManipulation::SetClipboard(_, _)
         | WindowManipulation::QueryClipboard(_)
         | WindowManipulation::ClipboardReadDenied
@@ -283,6 +284,18 @@ fn points_to_physical(size_points: Vec2, pixels_per_point: f32) -> (usize, usize
     (axis(size_points.x), axis(size_points.y))
 }
 
+/// `pixels` physical pixels in points at `pixels_per_point`, the inverse of
+/// [`points_to_physical`]. A scale factor that is not a positive finite
+/// number is treated as 1.
+fn physical_to_points(pixels: usize, pixels_per_point: f32) -> f32 {
+    let scale = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+        pixels_per_point
+    } else {
+        1.0
+    };
+    count_to_f32(pixels) / scale
+}
+
 /// The OS window's inner size in physical pixels, as `(width, height)`.
 ///
 /// Uses the viewport's inner rectangle when the windowing layer has reported
@@ -340,22 +353,46 @@ const fn clamp_move_target(x: f32, y: f32, bounds: Vec2) -> Pos2 {
     )
 }
 
-/// The window size in logical pixels requested by `CSI 8 ; rows ; cols t`:
-/// `rows`/`cols` character cells at `font_height`/`font_width` pixels each,
-/// plus the chrome (`width_difference`, `height_difference`) around the
-/// terminal area.  The cell arithmetic saturates, so a hostile row or column
-/// count produces a huge-but-finite size for [`clamp_resize_target`] to cap
-/// instead of overflowing.
-fn cells_to_window_size(
-    rows: usize,
-    cols: usize,
-    font_width: usize,
-    font_height: usize,
-    chrome: Vec2,
-) -> Vec2 {
-    let width = count_to_f32(cols.saturating_mul(font_width)) + chrome.x;
-    let height = count_to_f32(rows.saturating_mul(font_height)) + chrome.y;
-    Vec2::new(width, height)
+/// One axis of the window size in logical pixels requested by
+/// `CSI 8 ; rows ; cols t`: `count` character cells of `cell` pixels plus the
+/// `chrome` around the terminal area on that axis.  The cell arithmetic
+/// saturates, so a hostile row or column count produces a huge-but-finite
+/// size for [`clamp_resize_target`] to cap instead of overflowing.
+fn cells_to_points(count: usize, cell: usize, chrome: f32) -> f32 {
+    count_to_f32(count.saturating_mul(cell)) + chrome
+}
+
+/// The window's inner size in points as of the next effect: the size a
+/// resize keeps on an axis whose size was omitted.
+///
+/// xterm resolves an omitted axis from the geometry the previous resize left
+/// (charproc.c `RequestResize`), so the latest `InnerSize` already queued in
+/// `effects` wins over the frame's `facts`, which predate it.
+fn effective_inner_size(facts: &ViewportFacts, effects: &[ViewportEffect]) -> Vec2 {
+    effects
+        .iter()
+        .rev()
+        .find_map(|effect| match effect {
+            ViewportEffect::Command(ViewportCommand::InnerSize(size)) => Some(*size),
+            _ => None,
+        })
+        .unwrap_or_else(|| facts.inner_rect.unwrap_or(facts.viewport_rect).size())
+}
+
+/// One axis of a resize request, in points (xterm `RequestResize`): an
+/// omitted size keeps `current`, 0 is the display's extent `display`, and an
+/// exact size is converted by `exact`.
+fn resolve_extent(
+    extent: ResizeExtent,
+    current: f32,
+    display: f32,
+    exact: impl FnOnce(usize) -> f32,
+) -> f32 {
+    match extent {
+        ResizeExtent::KeepCurrent => current,
+        ResizeExtent::Display => display,
+        ResizeExtent::Exact(size) => exact(size.get()),
+    }
 }
 
 /// Whether an OSC 52 clipboard write from a pane is honoured under the
@@ -442,8 +479,8 @@ fn viewport_outer_position(facts: &ViewportFacts) -> Pos2 {
 /// The window title egui was given, or `Freminal` when it was given none.
 fn viewport_title(facts: &ViewportFacts) -> String {
     facts.title.clone().unwrap_or_else(|| {
-        error!("Failed to get viewport title. Using Freminal");
-        "Freminal".to_string()
+        error!("Failed to get viewport title. Using {DEFAULT_WINDOW_LABEL}");
+        DEFAULT_WINDOW_LABEL.to_owned()
     })
 }
 
@@ -488,7 +525,8 @@ fn viewport_title(facts: &ViewportFacts) -> String {
 ///    - `ReportRootWindowSizeInPixels` → `GuiReply::ScreenSizePixels`
 ///      (`CSI 5 ; h ; w t`, the monitor's physical size, or the window's
 ///      when the monitor is unknown)
-///    - `ReportIconLabel` → `GuiReply::IconLabel` (`OSC L <label> ST`)
+///    - `ReportIconLabel` → `GuiReply::IconLabel` (`OSC L <label> ST`), the
+///      pane's icon name
 ///    - `ReportTitle` → `GuiReply::WindowTitle` (`OSC l <title> ST`)
 ///
 ///    **Not handled here** (no-ops in this function):
@@ -499,9 +537,12 @@ fn viewport_title(facts: &ViewportFacts) -> String {
 ///      that responses arrive in the same batch as DA1.  They never reach the
 ///      GUI's `window_cmd_rx` stream.
 ///
-/// 5. **Title stack** — `SaveWindowTitleToStack` and
-///    `RestoreWindowTitleFromStack` push/pop from `title_stack`; `SetTitleBarText`
-///    queues `ViewportCommand::Title`.
+/// 5. **Window labels** — `SaveWindowTitleToStack` and
+///    `RestoreWindowTitleFromStack` push/pop the labels their `Ps` selects
+///    from `title_stack`; `SetTitleBarText` queues `ViewportCommand::Title`;
+///    `SetIconName` stores the pane's `icon_name`, which nothing displays
+///    (xterm's icon name is for a window manager's iconified window; it is
+///    kept for `CSI 20 t` and the title stack).
 ///
 /// 6. **OSC 52 clipboard** — `SetClipboard` copies decoded text to the system
 ///    clipboard via [`ViewportEffect::CopyText`].  `QueryClipboard` queues a query
@@ -525,6 +566,7 @@ pub(super) fn handle_window_manipulation(
     font_height: usize,
     title_stack: &mut TitleStack,
     tab_title: &mut String,
+    icon_name: &mut String,
     bell_active: &mut bool,
     bell_since: &mut Option<Instant>,
     bell_mode: BellMode,
@@ -570,10 +612,10 @@ pub(super) fn handle_window_manipulation(
             WindowManipulation::DeIconifyWindow
             | WindowManipulation::MinimizeWindow
             | WindowManipulation::MoveWindow(_, _)
-            | WindowManipulation::ResizeWindow(_, _)
+            | WindowManipulation::ResizeWindow { .. }
             | WindowManipulation::MaximizeWindow
             | WindowManipulation::RestoreNonMaximizedWindow
-            | WindowManipulation::ResizeWindowToLinesAndColumns(_, _)
+            | WindowManipulation::ResizeWindowToLinesAndColumns { .. }
             | WindowManipulation::NotFullScreen
             | WindowManipulation::FullScreen
             | WindowManipulation::ToggleFullScreen
@@ -583,8 +625,8 @@ pub(super) fn handle_window_manipulation(
             // A pane sharing space in a split must not resize the OS
             // window to its own dimensions — that would shrink the
             // window to a fraction of its intended size.
-            WindowManipulation::ResizeWindow(_, _)
-            | WindowManipulation::ResizeWindowToLinesAndColumns(_, _)
+            WindowManipulation::ResizeWindow { .. }
+            | WindowManipulation::ResizeWindowToLinesAndColumns { .. }
                 if !flags.is_only_pane => {}
 
             // ── Title: inactive tabs update their own title only ─────
@@ -594,16 +636,20 @@ pub(super) fn handle_window_manipulation(
             }
 
             // ── Title stack: inactive tabs save their own tab title ──
-            WindowManipulation::SaveWindowTitleToStack if !flags.is_active => {
-                title_stack.push(tab_title.clone());
+            WindowManipulation::SaveWindowTitleToStack(target) if !flags.is_active => {
+                title_stack.push(target, icon_name, tab_title);
             }
-            WindowManipulation::RestoreWindowTitleFromStack if !flags.is_active => {
-                if let Some(title) = title_stack.pop() {
-                    tab_title.clone_from(&title);
-                } else {
-                    tab_title.clear();
+            // An empty stack restores nothing (xterm `xtermPopTitle`).
+            WindowManipulation::RestoreWindowTitleFromStack(target) if !flags.is_active => {
+                if let Some(labels) = title_stack.pop(target) {
+                    if let Some(name) = labels.icon_name {
+                        *icon_name = name;
+                    }
+                    if let Some(title) = labels.window_title {
+                        *tab_title = title;
+                        shell_set_title = true;
+                    }
                 }
-                shell_set_title = true;
             }
             WindowManipulation::DeIconifyWindow => {
                 effects.push(ViewportEffect::Command(ViewportCommand::Minimized(false)));
@@ -619,9 +665,18 @@ pub(super) fn handle_window_manipulation(
                     target,
                 )));
             }
-            WindowManipulation::ResizeWindow(width, height) => {
+            WindowManipulation::ResizeWindow { height, width } => {
+                // xterm ctlseqs: the sizes are pixels, the physical pixels
+                // `CSI 14 ; 2 t` reports; the windowing layer takes points.
+                // The kept and display sizes are already in points.
                 let bounds = monitor_bounds(facts.monitor_size);
-                let target = clamp_resize_target(count_to_f32(width), count_to_f32(height), bounds);
+                let current = effective_inner_size(facts, effects);
+                let to_points = |pixels| physical_to_points(pixels, facts.pixels_per_point);
+                let requested = Vec2::new(
+                    resolve_extent(width, current.x, bounds.x, to_points),
+                    resolve_extent(height, current.y, bounds.y, to_points),
+                );
+                let target = clamp_resize_target(requested.x, requested.y, bounds);
 
                 effects.push(ViewportEffect::Command(ViewportCommand::InnerSize(target)));
             }
@@ -631,18 +686,20 @@ pub(super) fn handle_window_manipulation(
             WindowManipulation::RestoreNonMaximizedWindow => {
                 effects.push(ViewportEffect::Command(ViewportCommand::Maximized(false)));
             }
-            WindowManipulation::ResizeWindowToLinesAndColumns(input_height, input_width) => {
+            WindowManipulation::ResizeWindowToLinesAndColumns { rows, columns } => {
                 let chrome = Vec2::new(
                     facts.content_rect.width() - facts.available_size.x,
                     facts.content_rect.height() - facts.available_size.y,
                 );
                 let bounds = monitor_bounds(facts.monitor_size);
-                let requested = cells_to_window_size(
-                    input_height,
-                    input_width,
-                    font_width,
-                    font_height,
-                    chrome,
+                let current = effective_inner_size(facts, effects);
+                let requested = Vec2::new(
+                    resolve_extent(columns, current.x, bounds.x, |cols| {
+                        cells_to_points(cols, font_width, chrome.x)
+                    }),
+                    resolve_extent(rows, current.y, bounds.y, |rows| {
+                        cells_to_points(rows, font_height, chrome.y)
+                    }),
                 );
                 let target = clamp_resize_target(requested.x, requested.y, bounds);
 
@@ -733,8 +790,7 @@ pub(super) fn handle_window_manipulation(
             | WindowManipulation::ReportTerminalSizeInCharacters
             | WindowManipulation::ReportRootWindowSizeInCharacters => {}
             WindowManipulation::ReportIconLabel => {
-                let title = viewport_title(facts);
-                send_gui_reply(reply_tx, GuiReply::IconLabel(title));
+                send_gui_reply(reply_tx, GuiReply::IconLabel(icon_name.clone()));
             }
             WindowManipulation::ReportTitle => {
                 let title = viewport_title(facts);
@@ -747,21 +803,27 @@ pub(super) fn handle_window_manipulation(
                 // Set the window title bar to the active tab's title.
                 effects.push(ViewportEffect::Command(ViewportCommand::Title(title)));
             }
-            WindowManipulation::SaveWindowTitleToStack => {
-                let title = viewport_title(facts);
-                title_stack.push(title);
+            // The icon name is per pane and never displayed, so an inactive
+            // pane stores it exactly as the active one does.
+            WindowManipulation::SetIconName(name) => {
+                *icon_name = name;
             }
-            WindowManipulation::RestoreWindowTitleFromStack => {
-                if let Some(title) = title_stack.pop() {
-                    tab_title.clone_from(&title);
-                    effects.push(ViewportEffect::Command(ViewportCommand::Title(title)));
-                } else {
-                    tab_title.clear();
-                    effects.push(ViewportEffect::Command(ViewportCommand::Title(
-                        "Freminal".to_string(),
-                    )));
+            WindowManipulation::SaveWindowTitleToStack(target) => {
+                let title = viewport_title(facts);
+                title_stack.push(target, icon_name, &title);
+            }
+            // An empty stack restores nothing (xterm `xtermPopTitle`).
+            WindowManipulation::RestoreWindowTitleFromStack(target) => {
+                if let Some(labels) = title_stack.pop(target) {
+                    if let Some(name) = labels.icon_name {
+                        *icon_name = name;
+                    }
+                    if let Some(title) = labels.window_title {
+                        tab_title.clone_from(&title);
+                        effects.push(ViewportEffect::Command(ViewportCommand::Title(title)));
+                        shell_set_title = true;
+                    }
                 }
-                shell_set_title = true;
             }
             // These are ignored. eGui doesn't give us a stacking order thing (that I can tell).
             // Refresh window is already happening because we ended up here.
@@ -942,9 +1004,9 @@ mod osc52_toast_text_tests {
 mod window_manipulation_reply_tests {
     use super::{
         FALLBACK_MONITOR_EXTENT, Osc52Events, Osc52Query, Osc52ToastEvent, WindowManipFlags,
-        WindowOpsPolicy, cells_to_window_size, clamp_move_target, clamp_resize_target,
+        WindowOpsPolicy, cells_to_points, clamp_move_target, clamp_resize_target,
         clipboard_write_permitted, handle_window_manipulation, is_mutating_window_op,
-        monitor_bounds, screen_physical_size, window_inner_physical_size,
+        monitor_bounds, physical_to_points, screen_physical_size, window_inner_physical_size,
     };
     use crate::gui::frame_drain::WindowFocus;
     use crate::gui::osc99::{
@@ -954,11 +1016,17 @@ mod window_manipulation_reply_tests {
     };
     use crate::gui::panes::PaneIdGenerator;
     use crate::gui::pty::WindowCommandBudget;
-    use crate::gui::title_stack::{MAX_TITLE_STACK_DEPTH, TitleStack};
-    use crate::gui::viewport_effects::ViewportFacts;
+    use crate::gui::title_stack::{DEFAULT_WINDOW_LABEL, MAX_TITLE_STACK_DEPTH, TitleStack};
+    use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts};
+    use freminal_common::buffer_states::window_manipulation::{ResizeExtent, TitleStackTarget};
     use freminal_windowing::WindowId;
+    use std::num::NonZeroUsize;
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Weak};
+
+    fn exact(value: usize) -> ResizeExtent {
+        ResizeExtent::Exact(NonZeroUsize::new(value).unwrap())
+    }
 
     use crossbeam_channel::{Receiver, Sender, unbounded};
     use freminal_common::buffer_states::osc99_notification::{
@@ -1073,6 +1141,7 @@ mod window_manipulation_reply_tests {
 
         let mut title_stack = TitleStack::new();
         let mut tab_title = String::new();
+        let mut icon_name = DEFAULT_WINDOW_LABEL.to_owned();
         let mut bell_active = false;
         let mut bell_since = None;
         let mut notifications = Vec::new();
@@ -1094,6 +1163,7 @@ mod window_manipulation_reply_tests {
                 16,
                 &mut title_stack,
                 &mut tab_title,
+                &mut icon_name,
                 &mut bell_active,
                 &mut bell_since,
                 BellMode::None,
@@ -1132,15 +1202,23 @@ mod window_manipulation_reply_tests {
         Background,
     }
 
+    /// What one title frame produced: the viewport effects it applied and
+    /// whether it reported a shell-set title.
+    struct TitleFrame {
+        effects: Vec<ViewportEffect>,
+        shell_set_title: bool,
+    }
+
     /// Run one frame of `commands` through `handle_window_manipulation` for a
-    /// pane of the given `role`, mutating the caller's `title_stack` and
-    /// `tab_title` so state persists across frames.
+    /// pane of the given `role`, mutating the caller's `title_stack`,
+    /// `tab_title` and `icon_name` so state persists across frames.
     fn run_title_frame(
         commands: Vec<WindowManipulation>,
         role: PaneRole,
         title_stack: &mut TitleStack,
         tab_title: &mut String,
-    ) {
+        icon_name: &mut String,
+    ) -> TitleFrame {
         let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
         let (reply_tx, _reply_rx): (_, Receiver<InputEvent>) = unbounded();
         let reply_tx = Arc::new(reply_tx);
@@ -1167,9 +1245,13 @@ mod window_manipulation_reply_tests {
         let ctx = egui::Context::default();
         // No painter here: defuse the `TexturesDelta` drop-bomb (A2 in
         // EGUI_UPGRADE_ASSUMPTIONS.md).
+        let mut frame = TitleFrame {
+            effects: Vec::new(),
+            shell_set_title: false,
+        };
         let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let mut effects = Vec::new();
-            handle_window_manipulation(
+            frame.shell_set_title = handle_window_manipulation(
                 &ViewportFacts::from_ui(ui),
                 &mut effects,
                 &window_cmd_rx,
@@ -1179,6 +1261,7 @@ mod window_manipulation_reply_tests {
                 16,
                 title_stack,
                 tab_title,
+                icon_name,
                 &mut bell_active,
                 &mut bell_since,
                 BellMode::None,
@@ -1189,10 +1272,12 @@ mod window_manipulation_reply_tests {
             );
             // A frame applies the effects it drained, so the egui output shows them.
             for effect in effects {
+                frame.effects.push(effect.clone());
                 effect.apply(ui.ctx());
             }
         });
         full_output.textures_delta.clear();
+        frame
     }
 
     /// Run one frame in which a pane of `role`, under `policy`, receives an
@@ -1222,6 +1307,7 @@ mod window_manipulation_reply_tests {
         };
         let mut title_stack = TitleStack::new();
         let mut tab_title = String::new();
+        let mut icon_name = DEFAULT_WINDOW_LABEL.to_owned();
         let mut bell_active = false;
         let mut bell_since = None;
         let mut notifications = Vec::new();
@@ -1241,6 +1327,7 @@ mod window_manipulation_reply_tests {
                 16,
                 &mut title_stack,
                 &mut tab_title,
+                &mut icon_name,
                 &mut bell_active,
                 &mut bell_since,
                 BellMode::None,
@@ -1306,6 +1393,7 @@ mod window_manipulation_reply_tests {
         };
         let mut title_stack = TitleStack::new();
         let mut tab_title = String::new();
+        let mut icon_name = DEFAULT_WINDOW_LABEL.to_owned();
         let mut bell_active = false;
         let mut bell_since = None;
         let mut notifications = Vec::new();
@@ -1325,6 +1413,7 @@ mod window_manipulation_reply_tests {
                 16,
                 &mut title_stack,
                 &mut tab_title,
+                &mut icon_name,
                 &mut bell_active,
                 &mut bell_since,
                 BellMode::None,
@@ -1433,69 +1522,169 @@ mod window_manipulation_reply_tests {
         }
     }
 
+    /// The labels one pane carries across frames in these tests.
+    struct PaneLabels {
+        title_stack: TitleStack,
+        tab_title: String,
+        icon_name: String,
+    }
+
+    impl PaneLabels {
+        fn new() -> Self {
+            Self {
+                title_stack: TitleStack::new(),
+                tab_title: String::new(),
+                icon_name: DEFAULT_WINDOW_LABEL.to_owned(),
+            }
+        }
+
+        fn run(&mut self, commands: Vec<WindowManipulation>, role: PaneRole) -> TitleFrame {
+            run_title_frame(
+                commands,
+                role,
+                &mut self.title_stack,
+                &mut self.tab_title,
+                &mut self.icon_name,
+            )
+        }
+    }
+
+    const SAVE_BOTH: WindowManipulation =
+        WindowManipulation::SaveWindowTitleToStack(TitleStackTarget::Both);
+    const RESTORE_BOTH: WindowManipulation =
+        WindowManipulation::RestoreWindowTitleFromStack(TitleStackTarget::Both);
+
     #[test]
     fn background_pane_title_stack_is_bounded_and_restores_newest_first() {
-        let mut title_stack = TitleStack::new();
-        let mut tab_title = String::new();
+        let mut labels = PaneLabels::new();
         // A background pane saves its own tab title; vary it per push so the
         // eviction order is observable.
         let mut commands = Vec::new();
         for i in 0..5000 {
             commands.push(WindowManipulation::SetTitleBarText(format!("t{i}")));
-            commands.push(WindowManipulation::SaveWindowTitleToStack);
+            commands.push(SAVE_BOTH);
         }
-        run_title_frame(
-            commands,
-            PaneRole::Background,
-            &mut title_stack,
-            &mut tab_title,
-        );
-        assert_eq!(title_stack.len(), MAX_TITLE_STACK_DEPTH);
+        labels.run(commands, PaneRole::Background);
+        assert_eq!(labels.title_stack.len(), MAX_TITLE_STACK_DEPTH);
 
         for i in (4990..5000).rev() {
-            run_title_frame(
-                vec![WindowManipulation::RestoreWindowTitleFromStack],
-                PaneRole::Background,
-                &mut title_stack,
-                &mut tab_title,
-            );
-            assert_eq!(tab_title, format!("t{i}"));
+            labels.run(vec![RESTORE_BOTH], PaneRole::Background);
+            assert_eq!(labels.tab_title, format!("t{i}"));
         }
-        assert!(title_stack.is_empty());
-        run_title_frame(
-            vec![WindowManipulation::RestoreWindowTitleFromStack],
-            PaneRole::Background,
-            &mut title_stack,
-            &mut tab_title,
+        assert!(labels.title_stack.is_empty());
+        let frame = labels.run(vec![RESTORE_BOTH], PaneRole::Background);
+        assert_eq!(
+            labels.tab_title, "t4990",
+            "xterm's xtermPopTitle: an empty stack restores nothing"
         );
-        assert_eq!(tab_title, "", "an empty stack clears the title");
+        assert!(!frame.shell_set_title);
     }
 
     #[test]
     fn active_pane_title_stack_is_bounded_and_restores_newest_first() {
-        let mut title_stack = TitleStack::new();
-        let mut tab_title = String::new();
+        let mut labels = PaneLabels::new();
         // The active pane saves the viewport title, which cannot change within
         // a frame; seed 10 distinct, observable entries first via the
         // pre-populated stack, then overflow it.
         for i in 0..MAX_TITLE_STACK_DEPTH {
-            title_stack.push(format!("old{i}"));
+            labels
+                .title_stack
+                .push(TitleStackTarget::Both, "icon", &format!("old{i}"));
         }
-        let commands = vec![WindowManipulation::SaveWindowTitleToStack; 5000];
-        run_title_frame(commands, PaneRole::Active, &mut title_stack, &mut tab_title);
-        assert_eq!(title_stack.len(), MAX_TITLE_STACK_DEPTH);
+        labels.run(vec![SAVE_BOTH; 5000], PaneRole::Active);
+        assert_eq!(labels.title_stack.len(), MAX_TITLE_STACK_DEPTH);
 
         // Every pre-seeded entry was evicted by the newer saves.
         for _ in 0..MAX_TITLE_STACK_DEPTH {
-            run_title_frame(
-                vec![WindowManipulation::RestoreWindowTitleFromStack],
-                PaneRole::Active,
-                &mut title_stack,
-                &mut tab_title,
-            );
-            assert_eq!(tab_title, "Freminal");
+            labels.run(vec![RESTORE_BOTH], PaneRole::Active);
+            assert_eq!(labels.tab_title, "Freminal");
         }
-        assert!(title_stack.is_empty());
+        assert!(labels.title_stack.is_empty());
+    }
+
+    /// xterm ctlseqs: OSC 1 changes the icon name only. It must leave the tab
+    /// title alone and not count as a shell-set title, for the active pane
+    /// and for a background one.
+    #[test]
+    fn set_icon_name_leaves_the_tab_title_alone() {
+        for role in [PaneRole::Active, PaneRole::Background] {
+            let mut labels = PaneLabels::new();
+            labels.tab_title = "shell".to_owned();
+            labels.run(
+                vec![WindowManipulation::SetIconName("icon".to_owned())],
+                role,
+            );
+            assert_eq!(labels.tab_title, "shell");
+            assert_eq!(labels.icon_name, "icon");
+        }
+    }
+
+    /// `CSI 22 ; 1 t` saves the icon name only and `CSI 22 ; 2 t` the title
+    /// only; each restore puts back only the label it names.
+    #[test]
+    fn title_stack_saves_and_restores_icon_name_and_title_independently() {
+        for role in [PaneRole::Active, PaneRole::Background] {
+            let mut labels = PaneLabels::new();
+            labels.tab_title = "title-0".to_owned();
+            labels.run(
+                vec![
+                    WindowManipulation::SetIconName("icon-0".to_owned()),
+                    WindowManipulation::SaveWindowTitleToStack(TitleStackTarget::IconName),
+                    WindowManipulation::SetIconName("icon-1".to_owned()),
+                    WindowManipulation::SetTitleBarText("title-1".to_owned()),
+                ],
+                role,
+            );
+            labels.run(
+                vec![WindowManipulation::RestoreWindowTitleFromStack(
+                    TitleStackTarget::WindowTitle,
+                )],
+                role,
+            );
+            assert_eq!(
+                labels.tab_title, "title-1",
+                "the entry saved no title and no older one did: title unchanged"
+            );
+            assert_eq!(labels.icon_name, "icon-1", "Ps 2 restores no icon name");
+            assert!(labels.title_stack.is_empty(), "the pop consumed the entry");
+
+            labels.run(
+                vec![
+                    WindowManipulation::SaveWindowTitleToStack(TitleStackTarget::IconName),
+                    WindowManipulation::SetIconName("icon-2".to_owned()),
+                    WindowManipulation::RestoreWindowTitleFromStack(TitleStackTarget::IconName),
+                ],
+                role,
+            );
+            assert_eq!(labels.icon_name, "icon-1");
+            assert_eq!(labels.tab_title, "title-1");
+        }
+    }
+
+    /// Restoring from an empty stack changes neither label, sets no window
+    /// title and reports no shell-set title, whatever `Ps` names: xterm's
+    /// `xtermPopTitle` returns false and the restore does nothing.
+    #[test]
+    fn restore_from_an_empty_stack_changes_nothing() {
+        for role in [PaneRole::Active, PaneRole::Background] {
+            for target in [
+                TitleStackTarget::Both,
+                TitleStackTarget::IconName,
+                TitleStackTarget::WindowTitle,
+            ] {
+                let mut labels = PaneLabels::new();
+                labels.tab_title = "shell".to_owned();
+                labels.icon_name = "icon".to_owned();
+                let frame = labels.run(
+                    vec![WindowManipulation::RestoreWindowTitleFromStack(target)],
+                    role,
+                );
+                assert_eq!(labels.tab_title, "shell", "{target:?}");
+                assert_eq!(labels.icon_name, "icon", "{target:?}");
+                assert!(frame.effects.is_empty(), "{target:?}: {:?}", frame.effects);
+                assert!(!frame.shell_set_title, "{target:?}");
+            }
+        }
     }
 
     /// The replies and OSC 52 toast events from one frame.
@@ -1682,7 +1871,27 @@ mod window_manipulation_reply_tests {
     #[test]
     fn report_icon_label_replies_through_input_channel() {
         let (replies, _) = run_commands(vec![WindowManipulation::ReportIconLabel]);
+        // Before any OSC 0 / 1 the icon name is the window's initial title.
         assert_eq!(replies, vec![GuiReply::IconLabel("Freminal".to_owned())]);
+    }
+
+    /// `CSI 20 t` reports the icon name, not the window title: a title set by
+    /// OSC 2 does not change it, and one set by OSC 1 does.
+    #[test]
+    fn report_icon_label_answers_the_icon_name() {
+        let (replies, _) = run_commands(vec![
+            WindowManipulation::SetTitleBarText("title".to_owned()),
+            WindowManipulation::ReportIconLabel,
+            WindowManipulation::SetIconName("icon".to_owned()),
+            WindowManipulation::ReportIconLabel,
+        ]);
+        assert_eq!(
+            replies,
+            vec![
+                GuiReply::IconLabel("Freminal".to_owned()),
+                GuiReply::IconLabel("icon".to_owned()),
+            ]
+        );
     }
 
     #[test]
@@ -1790,7 +1999,13 @@ mod window_manipulation_reply_tests {
             (WindowManipulation::DeIconifyWindow, true),
             (WindowManipulation::MinimizeWindow, true),
             (WindowManipulation::MoveWindow(1, 2), true),
-            (WindowManipulation::ResizeWindow(1, 2), true),
+            (
+                WindowManipulation::ResizeWindow {
+                    height: exact(1),
+                    width: exact(2),
+                },
+                true,
+            ),
             (WindowManipulation::RaiseWindowToTopOfStackingOrder, false),
             (
                 WindowManipulation::LowerWindowToBottomOfStackingOrder,
@@ -1798,7 +2013,10 @@ mod window_manipulation_reply_tests {
             ),
             (WindowManipulation::RefreshWindow, false),
             (
-                WindowManipulation::ResizeWindowToLinesAndColumns(1, 2),
+                WindowManipulation::ResizeWindowToLinesAndColumns {
+                    rows: exact(1),
+                    columns: exact(2),
+                },
                 true,
             ),
             (WindowManipulation::MaximizeWindow, true),
@@ -1818,8 +2036,9 @@ mod window_manipulation_reply_tests {
             (WindowManipulation::ReportIconLabel, false),
             (WindowManipulation::ReportTitle, false),
             (WindowManipulation::SetTitleBarText("t".to_owned()), false),
-            (WindowManipulation::SaveWindowTitleToStack, false),
-            (WindowManipulation::RestoreWindowTitleFromStack, false),
+            (SAVE_BOTH, false),
+            (WindowManipulation::SetIconName("i".to_owned()), false),
+            (RESTORE_BOTH, false),
             (
                 WindowManipulation::SetClipboard("c".to_owned(), "x".to_owned()),
                 false,
@@ -1881,10 +2100,24 @@ mod window_manipulation_reply_tests {
 
     /// Run `commands` for a pane through one headless frame under `policy` and
     /// return every viewport command egui was asked to send, plus the replies.
+    /// The window's inner size in the frames [`run_window_op_frame`] runs.
+    const TEST_INNER_SIZE: egui::Vec2 = egui::Vec2::new(800.0, 600.0);
+
     fn run_window_op_frame(
         commands: Vec<WindowManipulation>,
         policy: WindowOpsPolicy,
         monitor_size: Option<egui::Vec2>,
+    ) -> (Vec<egui::ViewportCommand>, Vec<GuiReply>) {
+        run_scaled_window_op_frame(commands, policy, monitor_size, None)
+    }
+
+    /// [`run_window_op_frame`] on a window whose monitor scale factor is
+    /// `native_pixels_per_point` (egui's default, 1, when `None`).
+    fn run_scaled_window_op_frame(
+        commands: Vec<WindowManipulation>,
+        policy: WindowOpsPolicy,
+        monitor_size: Option<egui::Vec2>,
+        native_pixels_per_point: Option<f32>,
     ) -> (Vec<egui::ViewportCommand>, Vec<GuiReply>) {
         let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
         let (reply_tx, reply_rx): (_, Receiver<InputEvent>) = unbounded();
@@ -1905,6 +2138,7 @@ mod window_manipulation_reply_tests {
         };
         let mut title_stack = TitleStack::new();
         let mut tab_title = String::new();
+        let mut icon_name = DEFAULT_WINDOW_LABEL.to_owned();
         let mut bell_active = false;
         let mut bell_since = None;
         let mut notifications = Vec::new();
@@ -1912,10 +2146,10 @@ mod window_manipulation_reply_tests {
         let mut osc52_events = Osc52Events::default();
 
         let mut raw = egui::RawInput::default();
-        raw.viewports
-            .entry(egui::ViewportId::ROOT)
-            .or_default()
-            .monitor_size = monitor_size;
+        let viewport = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+        viewport.monitor_size = monitor_size;
+        viewport.native_pixels_per_point = native_pixels_per_point;
+        viewport.inner_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, TEST_INNER_SIZE));
         let ctx = egui::Context::default();
         // No painter here: defuse the `TexturesDelta` drop-bomb (A2 in
         // EGUI_UPGRADE_ASSUMPTIONS.md).
@@ -1931,6 +2165,7 @@ mod window_manipulation_reply_tests {
                 16,
                 &mut title_stack,
                 &mut tab_title,
+                &mut icon_name,
                 &mut bell_active,
                 &mut bell_since,
                 BellMode::None,
@@ -1997,11 +2232,25 @@ mod window_manipulation_reply_tests {
             (WindowManipulation::MoveWindow(10, 20), |c| {
                 matches!(c, egui::ViewportCommand::OuterPosition(_))
             }),
-            (WindowManipulation::ResizeWindow(800, 600), |c| {
-                matches!(c, egui::ViewportCommand::InnerSize(_))
-            }),
             (
-                WindowManipulation::ResizeWindowToLinesAndColumns(24, 80),
+                WindowManipulation::ResizeWindow {
+                    height: exact(600),
+                    width: exact(800),
+                },
+                |c| matches!(c, egui::ViewportCommand::InnerSize(_)),
+            ),
+            (
+                WindowManipulation::ResizeWindowToLinesAndColumns {
+                    rows: exact(24),
+                    columns: ResizeExtent::KeepCurrent,
+                },
+                |c| matches!(c, egui::ViewportCommand::InnerSize(_)),
+            ),
+            (
+                WindowManipulation::ResizeWindowToLinesAndColumns {
+                    rows: exact(24),
+                    columns: exact(80),
+                },
                 |c| matches!(c, egui::ViewportCommand::InnerSize(_)),
             ),
             (WindowManipulation::MaximizeWindow, |c| {
@@ -2089,8 +2338,14 @@ mod window_manipulation_reply_tests {
         let monitor = egui::Vec2::new(1920.0, 1080.0);
         let (commands, _) = run_window_op_frame(
             vec![
-                WindowManipulation::ResizeWindowToLinesAndColumns(usize::MAX, usize::MAX),
-                WindowManipulation::ResizeWindow(usize::MAX, usize::MAX),
+                WindowManipulation::ResizeWindowToLinesAndColumns {
+                    rows: exact(usize::MAX),
+                    columns: exact(usize::MAX),
+                },
+                WindowManipulation::ResizeWindow {
+                    height: exact(usize::MAX),
+                    width: exact(usize::MAX),
+                },
             ],
             WindowOpsPolicy::Allowed,
             Some(monitor),
@@ -2103,6 +2358,172 @@ mod window_manipulation_reply_tests {
             })
             .collect();
         assert_eq!(sizes, vec![monitor, monitor]);
+    }
+
+    /// The `InnerSize` requests `commands` produce under an allowed policy on
+    /// a 1920x1080 monitor, with the window at [`TEST_INNER_SIZE`].
+    fn allowed_resize_sizes(commands: Vec<WindowManipulation>) -> Vec<egui::Vec2> {
+        let (commands, _) = run_window_op_frame(
+            commands,
+            WindowOpsPolicy::Allowed,
+            Some(egui::Vec2::new(1920.0, 1080.0)),
+        );
+        commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::ViewportCommand::InnerSize(size) => Some(*size),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The `InnerSize` request of each command run alone, in its own frame.
+    fn sizes_one_frame_each(commands: Vec<WindowManipulation>) -> Vec<egui::Vec2> {
+        commands
+            .into_iter()
+            .flat_map(|command| allowed_resize_sizes(vec![command]))
+            .collect()
+    }
+
+    /// xterm `RequestResize`: an omitted size keeps the window's current size
+    /// on that axis and 0 uses the display's; `CSI 4 t` is in pixels.
+    #[test]
+    fn pixel_resize_keeps_omitted_sizes_and_fills_zero_ones() {
+        let keep = ResizeExtent::KeepCurrent;
+        let display = ResizeExtent::Display;
+        let resize = |height, width| WindowManipulation::ResizeWindow { height, width };
+        assert_eq!(
+            sizes_one_frame_each(vec![
+                resize(keep, exact(1000)),
+                resize(exact(500), keep),
+                resize(keep, keep),
+                resize(display, display),
+                resize(display, exact(700)),
+            ]),
+            vec![
+                egui::Vec2::new(1000.0, 600.0),
+                egui::Vec2::new(800.0, 500.0),
+                TEST_INNER_SIZE,
+                egui::Vec2::new(1920.0, 1080.0),
+                egui::Vec2::new(700.0, 1080.0),
+            ]
+        );
+    }
+
+    /// The same rule for `CSI 8 t` and DECSLPP, in cells: the kept axis is the
+    /// current window size, a zero axis the display's.
+    #[test]
+    fn cell_resize_keeps_omitted_sizes_and_fills_zero_ones() {
+        let keep = ResizeExtent::KeepCurrent;
+        let display = ResizeExtent::Display;
+        let resize =
+            |rows, columns| WindowManipulation::ResizeWindowToLinesAndColumns { rows, columns };
+        let sizes = sizes_one_frame_each(vec![
+            resize(keep, exact(80)),
+            resize(exact(24), keep),
+            resize(keep, keep),
+            resize(display, display),
+        ]);
+        assert_eq!(sizes.len(), 4, "{sizes:?}");
+        assert_eq!(sizes[0].y, TEST_INNER_SIZE.y, "rows kept: {sizes:?}");
+        assert!(sizes[0].x >= 80.0 * 8.0, "80 columns of 8 px: {sizes:?}");
+        assert_eq!(sizes[1].x, TEST_INNER_SIZE.x, "columns kept: {sizes:?}");
+        assert!(sizes[1].y >= 24.0 * 16.0, "24 rows of 16 px: {sizes:?}");
+        assert_eq!(sizes[2], TEST_INNER_SIZE);
+        assert_eq!(sizes[3], egui::Vec2::new(1920.0, 1080.0));
+    }
+
+    /// xterm resolves an omitted axis from the geometry the previous resize
+    /// left: a width-only resize then a height-only one, queued together,
+    /// keep each other's axis instead of the second undoing the first.
+    #[test]
+    fn queued_pixel_resizes_keep_the_previous_resize() {
+        let keep = ResizeExtent::KeepCurrent;
+        let resize = |height, width| WindowManipulation::ResizeWindow { height, width };
+        assert_eq!(
+            allowed_resize_sizes(vec![resize(keep, exact(1000)), resize(exact(500), keep)]),
+            vec![
+                egui::Vec2::new(1000.0, 600.0),
+                egui::Vec2::new(1000.0, 500.0),
+            ]
+        );
+    }
+
+    /// The same for queued cell resizes, and across the two kinds.
+    #[test]
+    fn queued_cell_resizes_keep_the_previous_resize() {
+        let keep = ResizeExtent::KeepCurrent;
+        let cells =
+            |rows, columns| WindowManipulation::ResizeWindowToLinesAndColumns { rows, columns };
+        let pixels = |height, width| WindowManipulation::ResizeWindow { height, width };
+        let alone = sizes_one_frame_each(vec![cells(keep, exact(120)), cells(exact(20), keep)]);
+        let sizes = allowed_resize_sizes(vec![
+            cells(keep, exact(120)),
+            cells(exact(20), keep),
+            pixels(exact(450), keep),
+        ]);
+        assert_eq!(
+            sizes,
+            vec![
+                egui::Vec2::new(alone[0].x, TEST_INNER_SIZE.y),
+                egui::Vec2::new(alone[0].x, alone[1].y),
+                egui::Vec2::new(alone[0].x, 450.0),
+            ]
+        );
+    }
+
+    /// The `InnerSize` requests and replies of one allowed frame on a window
+    /// with scale factor 2.
+    fn scale_2_frame(commands: Vec<WindowManipulation>) -> (Vec<egui::Vec2>, Vec<GuiReply>) {
+        let (commands, replies) = run_scaled_window_op_frame(
+            commands,
+            WindowOpsPolicy::Allowed,
+            Some(egui::Vec2::new(1920.0, 1080.0)),
+            Some(2.0),
+        );
+        let sizes = commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::ViewportCommand::InnerSize(size) => Some(*size),
+                _ => None,
+            })
+            .collect();
+        (sizes, replies)
+    }
+
+    /// xterm ctlseqs: `CSI 4 ; height ; width t` is in pixels, the unit
+    /// `CSI 14 ; 2 t` reports (physical). The windowing layer takes a logical
+    /// size, so at scale factor 2 a 600x400 pixel request is 300x200 points.
+    #[test]
+    fn pixel_resize_is_in_physical_pixels() {
+        let (sizes, _) = scale_2_frame(vec![WindowManipulation::ResizeWindow {
+            height: exact(400),
+            width: exact(600),
+        }]);
+        assert_eq!(sizes, vec![egui::Vec2::new(300.0, 200.0)]);
+    }
+
+    #[test]
+    fn physical_to_points_divides_by_a_usable_scale_factor_only() {
+        assert_eq!(physical_to_points(600, 2.0), 300.0);
+        for unusable in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(physical_to_points(600, unusable), 600.0, "{unusable}");
+        }
+    }
+
+    /// Feeding the `CSI 14 ; 2 t` report back into `CSI 4 t` requests the size
+    /// the window already has.
+    #[test]
+    fn window_size_report_round_trips_through_pixel_resize() {
+        let (_, replies) = scale_2_frame(vec![WindowManipulation::ReportWindowSizeInPixels]);
+        let [GuiReply::WindowSizePixels { height, width }] = replies.as_slice() else {
+            panic!("expected one window size report, got {replies:?}");
+        };
+        let (sizes, _) = scale_2_frame(vec![WindowManipulation::ResizeWindow {
+            height: exact(*height),
+            width: exact(*width),
+        }]);
+        assert_eq!(sizes, vec![TEST_INNER_SIZE]);
     }
 
     #[test]
@@ -2125,19 +2546,22 @@ mod window_manipulation_reply_tests {
     // ── Pure clamping helpers ────────────────────────────────────────
 
     #[test]
-    fn cells_to_window_size_saturates_instead_of_overflowing() {
-        let size = cells_to_window_size(usize::MAX, usize::MAX, 8, 16, egui::Vec2::ZERO);
+    fn cells_to_points_saturates_instead_of_overflowing() {
+        let size = egui::Vec2::new(
+            cells_to_points(usize::MAX, 8, 0.0),
+            cells_to_points(usize::MAX, 16, 0.0),
+        );
         assert!(size.x.is_finite() && size.y.is_finite());
         let clamped = clamp_resize_target(size.x, size.y, egui::Vec2::new(1920.0, 1080.0));
         assert_eq!(clamped, egui::Vec2::new(1920.0, 1080.0));
         // A zero font size is not a divide or a panic either.
-        let zero = cells_to_window_size(usize::MAX, usize::MAX, 0, 0, egui::Vec2::ZERO);
-        assert_eq!(zero, egui::Vec2::ZERO);
+        let zero = cells_to_points(usize::MAX, 0, 0.0);
+        assert_eq!(zero, 0.0);
     }
 
     #[test]
-    fn cells_to_window_size_adds_chrome_and_leaves_normal_values_alone() {
-        let size = cells_to_window_size(24, 80, 8, 16, egui::Vec2::new(10.0, 30.0));
+    fn cells_to_points_adds_chrome_and_leaves_normal_values_alone() {
+        let size = egui::Vec2::new(cells_to_points(80, 8, 10.0), cells_to_points(24, 16, 30.0));
         assert_eq!(size, egui::Vec2::new(650.0, 414.0));
         let bounds = monitor_bounds(Some(egui::Vec2::new(1920.0, 1080.0)));
         assert_eq!(clamp_resize_target(size.x, size.y, bounds), size);
@@ -2365,7 +2789,7 @@ mod empty_channel_tests {
     };
     use crate::gui::panes::PaneIdGenerator;
     use crate::gui::pty::WindowCommandBudget;
-    use crate::gui::title_stack::TitleStack;
+    use crate::gui::title_stack::{DEFAULT_WINDOW_LABEL, TitleStack};
     use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts};
 
     /// A pass that finds the channel empty does nothing, and a command that
@@ -2401,6 +2825,7 @@ mod empty_channel_tests {
         };
         let mut title_stack = TitleStack::new();
         let mut tab_title = String::new();
+        let mut icon_name = DEFAULT_WINDOW_LABEL.to_owned();
         let mut bell_active = false;
         let mut bell_since = None;
         let mut effects: Vec<ViewportEffect> = Vec::new();
@@ -2417,6 +2842,7 @@ mod empty_channel_tests {
                 16,
                 title_stack,
                 tab_title,
+                &mut icon_name,
                 &mut bell_active,
                 &mut bell_since,
                 BellMode::None,

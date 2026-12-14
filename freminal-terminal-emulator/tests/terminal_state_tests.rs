@@ -22,11 +22,11 @@ use freminal_common::{
         keypad::KeypadMode,
         s8c1t::S8c1t,
         sync_updates::SynchronizedUpdates,
+        theme::{ColorScheme, ColorSchemeReporting},
         xtmsewin::XtMseWin,
     },
     buffer_states::{tchar::TChar, window_manipulation::WindowManipulation},
     colors::TerminalColor,
-    config::ThemeMode,
     pty_write::PtyWrite,
 };
 use freminal_terminal_emulator::state::internal::TerminalState;
@@ -836,20 +836,25 @@ fn split_utf8_after_ris_survives_the_state_reset() {
     );
 }
 
-/// `theme_mode` and `theming` are config / OS-pushed state: RIS must not reset
-/// them, and DECRQM `?2031` keeps reporting the configured mode.
+/// The colour scheme is GUI-pushed state: RIS must not reset it, so
+/// `CSI ? 996 n` still answers it. `?2031` reporting returns to reset.
 #[test]
-fn ris_preserves_theme_mode_and_theming() {
+fn ris_preserves_color_scheme_and_resets_its_reporting() {
     let (mut state, rx) = make_state();
-    state.modes.theme_mode = ThemeMode::Light;
+    state.set_color_scheme(ColorScheme::Light);
+    state.handle_incoming_data(b"\x1b[?2031h");
     state.handle_incoming_data(b"\x1bc");
 
-    assert_eq!(state.modes.theme_mode, ThemeMode::Light);
+    assert_eq!(state.modes.color_scheme, ColorScheme::Light);
+    assert_eq!(
+        state.modes.color_scheme_reporting,
+        ColorSchemeReporting::Disabled
+    );
 
     drain(&rx);
-    state.handle_incoming_data(b"\x1b[?2031$p");
+    state.handle_incoming_data(b"\x1b[?996n");
     let resp = String::from_utf8(unwrap_write(rx.try_recv().unwrap())).unwrap();
-    assert_eq!(resp, "\x1b[?2031;1$y", "?2031 must still report Light");
+    assert_eq!(resp, "\x1b[?997;2n", "?996 must still report light");
 }
 
 /// RIS resets the parser's S8C1T mode: after `ESC SP G` then `ESC c`, a DA1

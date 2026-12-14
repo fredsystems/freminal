@@ -8,11 +8,23 @@ description = """
 Only the plain (no prefix, no intermediate) form is routed. Size reports are
 in physical pixels: `CSI 14 t` is the pane's text area, `CSI 14 ; 2 t` the OS
 window's inner size, `CSI 15 t` the monitor, and `CSI 16 t` the cell size.
+`CSI Ps t` with Ps of 24 or more (DECSLPP) resizes the window to Ps lines,
+keeping the current number of columns, like `CSI 8 ; Ps t`.
+`CSI 4 ; height ; width t` sizes the window in physical pixels, the unit
+`CSI 14 ; 2 t` reports. In `CSI 4 ; height ; width t` and
+`CSI 8 ; rows ; columns t` an omitted size keeps the window's
+current size on that axis and 0 uses the display's, as in xterm. Any other
+omitted parameter reads as 0, so `CSI 22 ; t` is `CSI 22 ; 0 t`.
 The operations that move or resize the window (de-iconify, iconify, move,
-resize, maximise, fullscreen) are off by default, matching xterm's
+resize, DECSLPP, maximise, fullscreen) are off by default, matching xterm's
 `allowWindowOps`, and must be enabled in `[security]`; the reports, title set,
-and title push/pop (`CSI 22/23 t`) stay available either way. The title stack
-holds at most 10 entries.
+and title push/pop (`CSI 22/23 t`) stay available either way. `CSI 20 t`
+reports the icon name (set by OSC 0 or 1) and `CSI 21 t` the window title.
+`CSI 22 ; Ps t` and `CSI 23 ; Ps t` save and restore the icon name and title
+(`Ps` 0), the icon name only (1), or the title only (2); a restore that names a
+label the popped entry did not save takes it from the nearest older entry that
+did, as xterm does, and a restore from an empty stack changes nothing. The
+title stack holds at most 10 entries.
 """
 internal_notes = """
 `CSI … $ t` (DECRARA) and `CSI Ps SP t` are recognised and ignored, not routed
@@ -22,7 +34,28 @@ precisely. Until the first resize carries a cell size, `CSI 14 t` answers
 precede a following DA1 reply; GUI-originated reports (position, state,
 title/icon) are framed by the handler and honour S8C1T. The echoed icon label
 and title strip every control character so an application cannot inject input
-through its own title. See
+through its own title. The icon name and the title stack are per pane on the
+GUI side (`Pane::icon_name`, `freminal/src/gui/title_stack.rs`); before cleanup
+entry 183.C2, `CSI 20 t` answered the window title and `Ps` on `CSI 22/23 t`
+was ignored. Before cleanup entry 183.C9 a title restore from an empty stack
+cleared the tab title and set the window title to "Freminal"; xterm's
+`xtermPopTitle` returns false and changes nothing. The third parameter of `CSI 22/23 t` (xterm's stack index) is
+ignored. Resize sizes are `ResizeExtent` (`KeepCurrent`, `Display`,
+`Exact`), parsed by `WindowManipulation::from_params` and resolved in the GUI
+against the window's current inner size (or the size an earlier resize in the
+same drain requested, as xterm resolves from the previous `RequestResize`) and
+the monitor
+(`resolve_extent` in freminal/src/gui/rendering.rs), following xterm's
+`optional_param` and `RequestResize` (charproc.c). DECSLPP parses to
+`ResizeWindowToLinesAndColumns { rows: Exact(Ps), columns: KeepCurrent }`, as
+xterm's `window_ops` calls `RequestResize(xw, code, -1, True)`, so it shares
+the GUI's resize path, the split-pane suppression and the `allow_window_ops`
+gate. Before cleanup entry 183.C8 DECSLPP set an empty title; before 183.C10 an
+empty size read as the maximum and a missing one as 0, and `CSI 4 t` used its
+height parameter as the width; before 183.C11 `CSI 4 t` sizes were applied as
+logical points. They are now physical pixels divided by the window's scale
+factor (`physical_to_points`), so a `CSI 14 ; 2 t` report fed back is a no-op.
+See
 freminal-terminal-emulator/src/ansi_components/csi_commands/decslpp.rs.
 """
 

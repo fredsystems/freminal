@@ -487,15 +487,17 @@ fn push_osc_text(
     ParserOutcome::Finished
 }
 
-/// Handle OSC 0 / 1 / 2 (title) from the raw body, truncating the text to
+/// Handle OSC 0 / 1 / 2 (icon name and window title) from the raw body, truncating the text to
 /// [`MAX_TITLE_BYTES`] at a UTF-8 character boundary.
-fn push_osc_title(raw_params: &[u8], output: &mut Vec<TerminalOutput>) -> ParserOutcome {
+fn push_osc_title(
+    raw_params: &[u8],
+    output: &mut Vec<TerminalOutput>,
+    make: fn(String) -> AnsiOscType,
+) -> ParserOutcome {
     if let Some(text) = osc_text_remainder(raw_params) {
         let end = text.floor_char_boundary(MAX_TITLE_BYTES);
         let text = text.get(..end).unwrap_or(text);
-        output.push(TerminalOutput::OscResponse(AnsiOscType::SetTitleBar(
-            text.to_owned(),
-        )));
+        output.push(TerminalOutput::OscResponse(make(text.to_owned())));
     }
     ParserOutcome::Finished
 }
@@ -581,7 +583,11 @@ fn dispatch_osc_target(
             handle_osc_reset_dynamic_color(reset_code, output);
             ParserOutcome::Finished
         }
-        OscTarget::TitleBar | OscTarget::IconName => push_osc_title(raw_params, output),
+        OscTarget::IconNameAndTitle => {
+            push_osc_title(raw_params, output, AnsiOscType::SetIconNameAndTitle)
+        }
+        OscTarget::TitleBar => push_osc_title(raw_params, output, AnsiOscType::SetTitleBar),
+        OscTarget::IconName => push_osc_title(raw_params, output, AnsiOscType::SetIconName),
         OscTarget::Ftcs => {
             handle_osc_ftcs(raw_params, output);
             ParserOutcome::Finished
@@ -1162,32 +1168,46 @@ mod tests {
 
     // ── OSC title sequences ─────────────────────────────────────────────────
     #[test]
-    fn osc0_set_title_bar() {
-        // OSC 0 ; My Title BEL — set window title
+    fn osc0_sets_icon_name_and_title() {
+        // OSC 0 ; My Title BEL — set the icon name and the window title
         let output = feed_osc(b"0;My Title\x07");
-        assert_eq!(output.len(), 1);
-        assert!(matches!(
-            &output[0],
-            TerminalOutput::OscResponse(AnsiOscType::SetTitleBar(_))
-        ));
+        assert_eq!(
+            output,
+            vec![TerminalOutput::OscResponse(
+                AnsiOscType::SetIconNameAndTitle("My Title".to_owned())
+            )]
+        );
     }
 
     #[test]
-    fn osc2_set_title_bar() {
-        // OSC 2 ; Another Title BEL — set window title (same as 0)
+    fn osc1_sets_icon_name_only() {
+        // OSC 1 ; Icon BEL — set the icon name only
+        let output = feed_osc(b"1;Icon\x07");
+        assert_eq!(
+            output,
+            vec![TerminalOutput::OscResponse(AnsiOscType::SetIconName(
+                "Icon".to_owned()
+            ))]
+        );
+    }
+
+    #[test]
+    fn osc2_sets_window_title_only() {
+        // OSC 2 ; Another Title BEL — set the window title only
         let output = feed_osc(b"2;Another Title\x07");
-        assert_eq!(output.len(), 1);
-        assert!(matches!(
-            &output[0],
-            TerminalOutput::OscResponse(AnsiOscType::SetTitleBar(_))
-        ));
+        assert_eq!(
+            output,
+            vec![TerminalOutput::OscResponse(AnsiOscType::SetTitleBar(
+                "Another Title".to_owned()
+            ))]
+        );
     }
 
     // ── Terminator stripping removes exactly the terminator ─────────────────
     fn title_of(output: &[TerminalOutput]) -> &str {
         match output {
-            [TerminalOutput::OscResponse(AnsiOscType::SetTitleBar(t))] => t.as_str(),
-            other => panic!("expected a single SetTitleBar, got {other:?}"),
+            [TerminalOutput::OscResponse(AnsiOscType::SetIconNameAndTitle(t))] => t.as_str(),
+            other => panic!("expected a single SetIconNameAndTitle, got {other:?}"),
         }
     }
 
@@ -1258,7 +1278,7 @@ mod tests {
         assert_eq!(output.len(), 1);
         assert!(matches!(
             &output[0],
-            TerminalOutput::OscResponse(AnsiOscType::SetTitleBar(_))
+            TerminalOutput::OscResponse(AnsiOscType::SetIconNameAndTitle(_))
         ));
     }
 
@@ -1502,12 +1522,22 @@ mod tests {
 
     #[test]
     fn osc0_numeric_title_is_text() {
-        assert_eq!(feed_text_osc(b"0;123\x07"), [set_title("123")]);
+        assert_eq!(
+            feed_text_osc(b"0;123\x07"),
+            [TerminalOutput::OscResponse(
+                AnsiOscType::SetIconNameAndTitle("123".to_owned())
+            )]
+        );
     }
 
     #[test]
     fn osc0_question_mark_title_is_text() {
-        assert_eq!(feed_text_osc(b"0;?\x07"), [set_title("?")]);
+        assert_eq!(
+            feed_text_osc(b"0;?\x07"),
+            [TerminalOutput::OscResponse(
+                AnsiOscType::SetIconNameAndTitle("?".to_owned())
+            )]
+        );
     }
 
     #[test]
@@ -1528,8 +1558,13 @@ mod tests {
     }
 
     #[test]
-    fn osc1_icon_name_maps_to_set_title_bar() {
-        assert_eq!(feed_text_osc(b"1;icon\x07"), [set_title("icon")]);
+    fn osc1_icon_name_maps_to_set_icon_name() {
+        assert_eq!(
+            feed_text_osc(b"1;icon\x07"),
+            [TerminalOutput::OscResponse(AnsiOscType::SetIconName(
+                "icon".to_owned()
+            ))]
+        );
     }
 
     #[test]
@@ -1752,8 +1787,8 @@ mod tests {
     fn icon_name_title_is_truncated_too() {
         let payload = format!("1;{}\x07", "i".repeat(MAX_TITLE_BYTES + 100));
         let output = feed_osc(payload.as_bytes());
-        let [TerminalOutput::OscResponse(AnsiOscType::SetTitleBar(t))] = output.as_slice() else {
-            panic!("expected a single SetTitleBar, got {output:?}");
+        let [TerminalOutput::OscResponse(AnsiOscType::SetIconName(t))] = output.as_slice() else {
+            panic!("expected a single SetIconName, got {output:?}");
         };
         assert_eq!(t.len(), MAX_TITLE_BYTES);
     }

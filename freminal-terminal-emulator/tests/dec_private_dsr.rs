@@ -241,7 +241,8 @@ fn queries_xterm_does_not_answer_get_no_reply() {
 #[test]
 fn other_private_reports_are_unchanged() {
     assert_reply(b"\x1b[?6n", b"\x1b[?1;1;1R");
-    assert_reply(b"\x1b[?996n", b"\x1b[?997;2n");
+    // A fresh terminal's colour scheme is dark (contour: Ps = 1).
+    assert_reply(b"\x1b[?996n", b"\x1b[?997;1n");
 }
 
 #[test]

@@ -27,14 +27,13 @@ use freminal_common::{
             mouse::{MouseEncoding, MouseTrack},
             s8c1t::S8c1t,
             sync_updates::SynchronizedUpdates,
-            theme::Theming,
+            theme::{ColorScheme, ColorSchemeReporting},
             xtmsewin::XtMseWin,
         },
         osc::AnsiOscType,
         terminal_output::TerminalOutput,
         window_manipulation::WindowManipulation,
     },
-    config::ThemeMode,
     cursor::CursorVisualStyle,
     host_capabilities::CommandEndModeReset,
     terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH},
@@ -284,6 +283,27 @@ impl TerminalState {
         self.modes.cursor_key
     }
 
+    /// Record the terminal's effective colour scheme, pushed by the GUI.
+    ///
+    /// When the scheme actually changes and the application has enabled
+    /// `?2031`, the change is reported unprompted with `CSI ? 997 ; Ps n`.
+    /// A push that repeats the current scheme sends nothing.
+    pub fn set_color_scheme(&mut self, scheme: ColorScheme) {
+        if self.modes.color_scheme == scheme {
+            return;
+        }
+        self.modes.color_scheme = scheme;
+        if self.modes.color_scheme_reporting == ColorSchemeReporting::Enabled {
+            self.write_color_scheme_report();
+        }
+    }
+
+    /// Send `CSI ? 997 ; Ps n` describing the current colour scheme.
+    fn write_color_scheme_report(&self) {
+        self.handler
+            .write_csi_response(self.modes.color_scheme.report_body());
+    }
+
     /// Send the focus-change escape sequence to the PTY if focus reporting is enabled.
     ///
     /// This is purely a PTY-facing side effect; the GUI tracks the window's
@@ -330,8 +350,9 @@ impl TerminalState {
     ///   `invert_screen` (DECSCNM), `synchronized_updates`, `line_feed_mode`,
     ///   `backarrow_key_mode` (DECBKM), `alternate_scroll`,
     ///   `meta_sends_escape` (`?1036`), `alt_sends_escape` (`?1039`), and the
-    ///   theme state (`theming`, `theme_mode`).  `?45` reverse wrap and the cursor
-    ///   blink state are owned by the handler alone.
+    ///   colour-scheme state (`color_scheme_reporting`, `color_scheme`).
+    ///   `?45` reverse wrap and the cursor blink state are owned by the
+    ///   handler alone.
     ///
     /// - **`FreminalAnsiParser.vt52_mode` / `s8c1t_mode` (parser layer)** —
     ///   DECANM, S8C1T/S7C1T and RIS also change how the parser reads the
@@ -344,6 +365,9 @@ impl TerminalState {
     fn sync_mode_flags(&mut self, output: &TerminalOutput) {
         match output {
             TerminalOutput::Mode(mode) => self.sync_mode(mode),
+            // DSR `?996` — answered here, in stream order, because the
+            // effective colour scheme is `TerminalState`-owned.
+            TerminalOutput::ColorThemeReport => self.write_color_scheme_report(),
             // DECPAM (ESC =) / DECPNM (ESC >)
             TerminalOutput::ApplicationKeypadMode => {
                 self.modes.keypad_mode = KeypadMode::Application;
@@ -462,7 +486,7 @@ impl TerminalState {
             | Mode::MetaSendsEscape(MetaSendsEscape::Query)
             | Mode::AltSendsEscape(AltSendsEscape::Query)
             | Mode::AlternateScroll(AlternateScroll::Query)
-            | Mode::Theming(Theming::Query) => {
+            | Mode::ColorSchemeReporting(ColorSchemeReporting::Query) => {
                 self.handle_mode_query(mode);
             }
             // ── Set/Reset variants — sync into self.modes ─────
@@ -538,22 +562,8 @@ impl TerminalState {
                     self.modes.line_feed_mode = saved.line_feed_mode;
                 }
             }
-            // ── ?2031 Theming Set/Reset — only honoured when mode is Auto ──
-            //
-            // When `theme_mode` is `Dark` or `Light`, the mode is locked and
-            // application DECSET/DECRST requests are silently ignored.  When
-            // `theme_mode` is `Auto`, the Theming state is updated to reflect
-            // the application's requested preference.
-            Mode::Theming(v) => {
-                if self.modes.theme_mode == ThemeMode::Auto {
-                    self.modes.theming = v.clone();
-                } else {
-                    debug!(
-                        "?2031 Theming mode change ignored: theme_mode={:?} is locked",
-                        self.modes.theme_mode
-                    );
-                }
-            }
+            // ── ?2031 colour-scheme reporting Set/Reset ─────────
+            Mode::ColorSchemeReporting(v) => self.modes.color_scheme_reporting = *v,
             // ── Modes parsed but not yet acted on ─────────────
             Mode::NoOp | Mode::Decsclm(_) | Mode::Unknown(_) => {
                 debug!("Mode not acted on by either layer: {mode}");
@@ -640,28 +650,8 @@ impl TerminalState {
                 let resp = self.modes.alternate_scroll.report(None);
                 self.handler.write_csi_response(&resp);
             }
-            // ── ?2031 Theming query ─────────────────────────────────────────
-            //
-            // Response codes defined in the xterm spec:
-            //   Ps=1 → permanently set (light mode active, locked)
-            //   Ps=2 → permanently reset (dark mode active, locked)
-            //   Ps=3 → temporarily set (was: light mode, but can be changed)
-            //   Ps=4 → temporarily reset (was: dark mode, but can be changed)
-            //
-            // Freminal usage:
-            //   `ThemeMode::Light` → Ps=1 (light locked — permanently set)
-            //   `ThemeMode::Dark`  → Ps=2 (dark locked — permanently reset)
-            //   `ThemeMode::Auto`  → Ps=3 or Ps=4 based on current Theming state
-            //                        (dynamically follows OS preference; app can override)
-            Mode::Theming(Theming::Query) => {
-                let resp = match self.modes.theme_mode {
-                    ThemeMode::Light => String::from("?2031;1$y"),
-                    ThemeMode::Dark => String::from("?2031;2$y"),
-                    ThemeMode::Auto => match self.modes.theming {
-                        Theming::Light => String::from("?2031;3$y"),
-                        Theming::Dark | Theming::Query => String::from("?2031;4$y"),
-                    },
-                };
+            Mode::ColorSchemeReporting(ColorSchemeReporting::Query) => {
+                let resp = self.modes.color_scheme_reporting.report(None);
                 self.handler.write_csi_response(&resp);
             }
             _ => {}
@@ -782,9 +772,9 @@ impl TerminalState {
     /// `ResetDevice`.  This resets only what `TerminalState` itself owns, and
     /// only the part of it that RIS reaches:
     ///
-    /// - `modes` return to their defaults, **except** `theme_mode` and
-    ///   `theming`, which are config / OS-pushed state that is re-pushed only
-    ///   on the next `ThemeModeUpdate`;
+    /// - `modes` return to their defaults, **except** `color_scheme`, which
+    ///   is GUI-pushed state that is re-pushed only when it next changes
+    ///   (`?2031` reporting itself returns to disabled);
     /// - the parser is **not** touched: it reset its own `vt52_mode` and
     ///   `s8c1t_mode` when it emitted `ResetDevice`, and its in-flight sequence
     ///   and pending data belong to bytes that follow the RIS;
@@ -795,11 +785,9 @@ impl TerminalState {
     ///
     /// `write_tx` is preserved (user configuration).
     fn apply_state_reset(&mut self) {
-        let theme_mode = self.modes.theme_mode;
-        let theming = self.modes.theming.clone();
+        let color_scheme = self.modes.color_scheme;
         self.modes = TerminalModes {
-            theme_mode,
-            theming,
+            color_scheme,
             ..TerminalModes::default()
         };
         self.vt52_saved_input_modes = None;
@@ -988,6 +976,7 @@ impl TerminalState {
 mod tests {
     use super::*;
     use freminal_common::buffer_states::modes::decscnm::Decscnm;
+    use freminal_common::buffer_states::window_manipulation::TitleStackTarget;
 
     // ── Starting size ──────────────────────────────────────────────
 
@@ -1843,6 +1832,58 @@ mod tests {
             })
             .collect();
         assert_eq!(replies, vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
+    }
+
+    /// xterm ctlseqs: OSC 1 changes the icon name only, so it must not reach
+    /// the GUI as a window-title change.
+    #[test]
+    fn osc_1_does_not_set_the_window_title() {
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(b"\x1b]1;icon\x07");
+        assert!(
+            !state
+                .window_commands
+                .iter()
+                .any(|c| matches!(c, WindowManipulation::SetTitleBarText(_))),
+            "got {:?}",
+            state.window_commands
+        );
+    }
+
+    /// xterm ctlseqs: OSC 0 sets the icon name and the window title, OSC 1 the
+    /// icon name only, OSC 2 the window title only.
+    #[test]
+    fn osc_0_1_2_set_the_labels_xterm_names() {
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(b"\x1b]0;both\x07\x1b]1;icon\x07\x1b]2;title\x07");
+        assert_eq!(
+            state.window_commands,
+            vec![
+                WindowManipulation::SetIconName("both".to_owned()),
+                WindowManipulation::SetTitleBarText("both".to_owned()),
+                WindowManipulation::SetIconName("icon".to_owned()),
+                WindowManipulation::SetTitleBarText("title".to_owned()),
+            ]
+        );
+    }
+
+    /// `CSI 22 ; Ps t` / `CSI 23 ; Ps t` keep Ps: which labels to save or
+    /// restore.
+    #[test]
+    fn title_stack_sequences_carry_their_target() {
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(b"\x1b[22;1t\x1b[22;2t\x1b[22t\x1b[23;1t\x1b[23;2t\x1b[23;0t");
+        assert_eq!(
+            state.window_commands,
+            vec![
+                WindowManipulation::SaveWindowTitleToStack(TitleStackTarget::IconName),
+                WindowManipulation::SaveWindowTitleToStack(TitleStackTarget::WindowTitle),
+                WindowManipulation::SaveWindowTitleToStack(TitleStackTarget::Both),
+                WindowManipulation::RestoreWindowTitleFromStack(TitleStackTarget::IconName),
+                WindowManipulation::RestoreWindowTitleFromStack(TitleStackTarget::WindowTitle),
+                WindowManipulation::RestoreWindowTitleFromStack(TitleStackTarget::Both),
+            ]
+        );
     }
 
     #[test]

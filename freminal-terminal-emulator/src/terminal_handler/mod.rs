@@ -1941,7 +1941,7 @@ impl TerminalHandler {
                 | Mode::MetaSendsEscape(_)
                 | Mode::AltSendsEscape(_)
                 | Mode::AlternateScroll(_)
-                | Mode::Theming(_)
+                | Mode::ColorSchemeReporting(_)
                 | Mode::GraphemeClustering(
                     GraphemeClustering::Unicode | GraphemeClustering::Legacy,
                 ) => {}
@@ -2055,9 +2055,6 @@ impl TerminalHandler {
             }
             TerminalOutput::CursorReport(form) => {
                 self.handle_cursor_report(*form);
-            }
-            TerminalOutput::ColorThemeReport => {
-                self.handle_color_theme_report();
             }
             TerminalOutput::DeviceStatusReport(form) => {
                 self.handle_device_status_report(*form);
@@ -2204,6 +2201,10 @@ impl TerminalHandler {
             // `Skipped` — a sequence the parser intentionally dropped (e.g.
             //   an OSC that was too long or a DCS string with an unknown
             //   introducer).  Ignored for the same reason.
+            //
+            // `ColorThemeReport` (DSR `?996`) — falls through to the catch-all:
+            //   the colour scheme is `TerminalState`-owned, which answers it in
+            //   stream order.
             //
             // `_` (catch-all) — forward compatibility: new `TerminalOutput`
             //   variants added in future will not cause a compile error or
@@ -4030,17 +4031,6 @@ mod tests {
         assert_eq!(recv_pty_string(&rx), "\x1bP2!~0000\x1b\\");
     }
 
-    #[test]
-    fn color_theme_report() {
-        let (mut handler, rx) = handler_with_pty();
-        handler.handle_color_theme_report();
-        let resp = recv_pty_string(&rx);
-        assert!(
-            resp.contains("?997;2n"),
-            "Color theme report should indicate dark (2)"
-        );
-    }
-
     // ------------------------------------------------------------------
     // Window manipulation
     // ------------------------------------------------------------------
@@ -4907,7 +4897,7 @@ mod tests {
             mouse::{MouseEncoding, MouseTrack},
             rl_bracket::RlBracket,
             sync_updates::SynchronizedUpdates,
-            theme::Theming,
+            theme::ColorSchemeReporting,
             xtmsewin::XtMseWin,
         };
         let mut handler = TerminalHandler::new(80, 24);
@@ -4923,7 +4913,7 @@ mod tests {
             Mode::Decnkm(Decnkm::Application),
             Mode::Decbkm(Decbkm::BackarrowSendsBs),
             Mode::AlternateScroll(AlternateScroll::Enabled),
-            Mode::Theming(Theming::Dark),
+            Mode::ColorSchemeReporting(ColorSchemeReporting::Enabled),
             Mode::GraphemeClustering(GraphemeClustering::Unicode),
             Mode::GraphemeClustering(GraphemeClustering::Legacy),
         ];
@@ -5046,6 +5036,29 @@ mod tests {
             &cmds[0],
             WindowManipulation::SetTitleBarText(t) if t == "My Terminal"
         ));
+    }
+
+    #[test]
+    fn osc_set_icon_name_does_not_touch_the_title() {
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_osc(&AnsiOscType::SetIconName("icon".to_string()));
+        assert_eq!(
+            handler.take_window_commands(),
+            vec![WindowManipulation::SetIconName("icon".to_owned())]
+        );
+    }
+
+    #[test]
+    fn osc_set_icon_name_and_title_sets_both() {
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_osc(&AnsiOscType::SetIconNameAndTitle("both".to_string()));
+        assert_eq!(
+            handler.take_window_commands(),
+            vec![
+                WindowManipulation::SetIconName("both".to_owned()),
+                WindowManipulation::SetTitleBarText("both".to_owned()),
+            ]
+        );
     }
 
     // ------------------------------------------------------------------

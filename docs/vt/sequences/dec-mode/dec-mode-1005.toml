@@ -2,22 +2,22 @@ family = "dec-mode"
 number = 1005
 name = "UTF-8 Mouse Mode"
 syntax = "CSI ? 1005 h"
-status = "partial"
-summary = "Reports mouse events using the SGR coordinate encoding instead of xterm's UTF-8 extension."
+status = "done"
+summary = "Reports mouse events in the default `CSI M` format with UTF-8 encoded coordinates, up to column and row 2015."
 description = """
-With `?1005` set, freminal reports mouse events using the same SGR-style text coordinates as
-`?1006`, not the UTF-8 byte encoding this mode defines. Coordinates past column or row 223 are
-still reported correctly, just in the SGR format rather than UTF-8.
+With `?1005` set, mouse reports keep the `CSI M Cb Cx Cy` framing of the default encoding, but the
+button byte and both coordinates are each written as a UTF-8 encoded character. Positions below 95
+are identical to the default encoding. A position at or past 2015 is reported as a single zero
+byte, as xterm does. Setting `?1006` or `?1016` afterwards selects that encoding instead, and
+setting `?1005` after them selects UTF-8 again.
 """
 internal_notes = """
-Added per the 183.5 audit: present in the code (`MouseEncoding::Utf8`) but missing from COVERAGE
-and SUPPORTED_CONTROL_CODES (`freminal/src/gui/mouse.rs:559,617`). Cleanup 183.C3: implement the
-UTF-8 encoding, or document the choice with the maintainer.
+Mode stored in `TerminalModes.mouse_encoding` (one value; the last encoding set wins). Encoder:
+`csi_utf8_report` in `freminal/src/gui/mouse.rs`. Fixed in cleanup 183.C3; before it, `?1005`
+sent SGR reports. Semantics follow xterm `button.c` (`EmitButtonCode`, `EmitMousePosition`,
+`EXT_MOUSE_LIMIT`): positions clamp to 2015 and the limit is written as 0x00, release is button 3.
 """
 
 [[reference]]
 source = "xterm-ctlseqs"
 anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-1-0-0-5.1F7D"
-
-[gap]
-importance = "low"

@@ -1,30 +1,29 @@
 family = "osc"
 name = "Change Icon Name"
 syntax = "OSC 1 ; Pt ST"
-status = "partial"
-summary = "Overwrites the window title; the icon name it is meant to set has no effect."
+status = "done"
+summary = "Sets the icon name; the window title and tab title are unchanged."
 concepts = ["osc-parsing"]
 description = '''
-Freminal has nowhere to put an icon name, so an `OSC 1` is handled exactly
-like `OSC 0`: it replaces the window title. A shell or application that sends
-`OSC 1` expecting only the icon (taskbar/dock) label to change will instead
-see its window title overwritten.
+The icon name is not shown anywhere: `CSI 20 t` reports it and `CSI 22/23 t`
+save and restore it. Each pane keeps its own, starting as the window's initial
+title.
 
 The text is everything after the first `;`, kept exactly even if it ends in
 `\`, cut to 4096 bytes on a UTF-8 boundary; text that is not valid UTF-8 is
 dropped.
 '''
 internal_notes = '''
-Same handler as OSC 0 (`OscTarget::IconName => push_osc_title`,
-freminal-terminal-emulator/src/ansi_components/osc.rs:584; only
-`SetTitleBar` reaches the GUI, terminal_handler/osc.rs:114-116). Cleanup
-entry 183.C2: decide with the maintainer whether to store the icon name
-separately or to make OSC 1 a no-op and have OSC 0 set both.
+`OscTarget::IconName` -> `AnsiOscType::SetIconName`
+(freminal-terminal-emulator/src/ansi_components/osc.rs) ->
+`WindowManipulation::SetIconName` -> `Pane::icon_name` in the GUI's
+`handle_window_manipulation` (freminal/src/gui/rendering.rs), for active and
+background panes alike; it does not count as a shell-set title, so it never
+clears a pinned tab name. Fixed by cleanup entry 183.C2; before it, OSC 1
+replaced the window title. RIS leaves the icon name alone, as xterm's
+`ReallyReset` (charproc.c) does.
 '''
 
 [[reference]]
 source = "xterm-ctlseqs"
 anchor = "h4-Operating-System-Commands:OSC-Ps;Pt-ST:Ps-=-1.FB8"
-
-[gap]
-importance = "low"

@@ -143,7 +143,7 @@ use crate::gui::published_frame_state::PanePointerReportInputs;
 use crate::gui::renderer::{PaneFrameDamage, WindowPostRenderer};
 use crate::gui::tabs::{Tab, TabId, TabManager};
 use crate::gui::terminal::{FreminalTerminalWidget, PaneRenderCache, new_render_state};
-use crate::gui::title_stack::TitleStack;
+use crate::gui::title_stack::{DEFAULT_WINDOW_LABEL, TitleStack};
 use crate::gui::view_state::ViewState;
 use crate::gui::viewport_effects::{PendingViewportEffects, ViewportFacts};
 use crate::gui::window::PerWindowState;
@@ -545,6 +545,7 @@ pub fn detached_pane(id: PaneId) -> (Pane, Receiver<InputEvent>) {
         title: format!("pane-{id}"),
         bell_active: false,
         title_stack: TitleStack::new(),
+        icon_name: DEFAULT_WINDOW_LABEL.to_owned(),
         view_state: ViewState::new(),
         echo_off: Arc::new(AtomicBool::new(false)),
         window_cmd_budget: WindowCommandBudget::default(),

@@ -36,7 +36,7 @@ use freminal_common::buffer_states::modes::{
     rl_bracket::RlBracket,
     srm::Srm,
     sync_updates::SynchronizedUpdates,
-    theme::Theming,
+    theme::ColorSchemeReporting,
     unknown::{ModeNamespace, UnknownMode},
     xt_rev_wrap2::XtRevWrap2,
     xtcblink::XtCBlink,
@@ -321,10 +321,10 @@ fn decset_q2027_returns_grapheme_clustering_legacy() {
 }
 
 #[test]
-fn decset_q2031_returns_theming_light() {
+fn decset_q2031_returns_color_scheme_reporting_enabled() {
     assert_eq!(
         dispatch(b"?2031", SetMode::DecSet),
-        Mode::Theming(Theming::Light)
+        Mode::ColorSchemeReporting(ColorSchemeReporting::Enabled)
     );
 }
 

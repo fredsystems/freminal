@@ -67,6 +67,9 @@ impl TerminalHandler {
 #[cfg(test)]
 mod tests {
     use crate::state::internal::TerminalState;
+    use freminal_common::buffer_states::window_manipulation::{
+        ResizeExtent, TitleStackTarget, WindowManipulation,
+    };
     use freminal_common::pty_write::PtyWrite;
 
     /// A full terminal state and the receiver of everything it writes to the PTY.
@@ -103,6 +106,46 @@ mod tests {
         let mut rig = Rig::new();
         rig.state.set_win_size(80, 24, 9, 17);
         rig
+    }
+
+    /// xterm ctlseqs: `CSI Ps t` with Ps >= 24 resizes to Ps lines (DECSLPP),
+    /// keeping the width (`window_ops` in xterm's charproc.c calls
+    /// `RequestResize(xw, code, -1, True)`). It is a window resize, so it goes
+    /// to the GUI as one, and never touches the title.
+    #[test]
+    fn decslpp_requests_a_lines_resize_keeping_the_columns() {
+        let mut rig = rig_with_cell_size();
+        for (request, lines) in [
+            (&b"\x1b[24t"[..], 24),
+            (b"\x1b[25t", 25),
+            (b"\x1b[72;5;6t", 72),
+        ] {
+            assert_eq!(rig.feed(request), Vec::<u8>::new(), "{request:?}");
+            assert_eq!(
+                std::mem::take(&mut rig.state.window_commands),
+                vec![WindowManipulation::ResizeWindowToLinesAndColumns {
+                    rows: ResizeExtent::from_param(Some(lines)),
+                    columns: ResizeExtent::KeepCurrent,
+                }],
+                "{request:?}"
+            );
+        }
+    }
+
+    /// xterm reads an omitted XTWINOPS parameter as 0 (`zero_if_default`), so
+    /// `CSI 22 ; t` is `CSI 22 ; 0 t`.
+    #[test]
+    fn omitted_parameter_reads_as_zero() {
+        let mut rig = Rig::new();
+        rig.feed(b"\x1b[22;t\x1b[23;t\x1b[22;;t");
+        assert_eq!(
+            std::mem::take(&mut rig.state.window_commands),
+            vec![
+                WindowManipulation::SaveWindowTitleToStack(TitleStackTarget::Both),
+                WindowManipulation::RestoreWindowTitleFromStack(TitleStackTarget::Both),
+                WindowManipulation::SaveWindowTitleToStack(TitleStackTarget::Both),
+            ]
+        );
     }
 
     #[test]

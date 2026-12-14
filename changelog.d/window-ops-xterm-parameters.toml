@@ -1,0 +1,12 @@
+kind = "fixed"
+area = "terminal"
+summary = "`CSI 24 t` and above resize the window to that many lines, as in xterm, instead of clearing the window title."
+details = """
+The resize is a window operation, so it is refused unless `allow_window_ops` is on under
+`[security]`, like the other resize requests. An omitted window-operation parameter now reads as
+0, as in xterm, so `CSI 22 ; t` saves both the icon name and the title. Restoring from an empty
+title stack (`CSI 23 t`) now leaves the title unchanged instead of clearing it. In `CSI 4 t` and
+`CSI 8 t` an omitted height or width keeps the current size and 0 uses the display's, and
+`CSI 4 ; height ; width t` no longer swaps the two. `CSI 4 t` sizes are physical pixels, matching
+the `CSI 14 ; 2 t` report, so the window is no longer off by the scale factor on scaled displays.
+"""

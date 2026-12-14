@@ -453,30 +453,10 @@ impl FreminalGui {
             }
         }
 
-        // Notify all panes of theme mode update.
+        // A changed theme mode can change the effective colour scheme; each
+        // pane reports an actual change if its application asked (`?2031`).
         for win in with_current(self.windows.values(), current.as_deref()) {
-            for tab in &win.tabs {
-                match tab.pane_tree.iter_panes() {
-                    Ok(panes) => {
-                        for pane in panes {
-                            send_or_log!(
-                                pane.input_tx,
-                                InputEvent::ThemeModeUpdate(
-                                    self.config.theme.mode,
-                                    win.os_dark_mode,
-                                ),
-                                "Failed to send ThemeModeUpdate after config apply"
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        error!(
-                            "iter_panes() failed on tab during theme-mode \
-                             broadcast: {e}; skipping this tab"
-                        );
-                    }
-                }
-            }
+            win.send_color_scheme(self.config.theme.mode);
         }
     }
 

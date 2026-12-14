@@ -1616,7 +1616,7 @@ impl SettingsModal {
     }
 
     /// Tab-title policy controls: how a tab combines the user's custom name
-    /// with the title the shell sets via OSC 0/1/2, plus the separator and a
+    /// with the title the shell sets via OSC 0/2, plus the separator and a
     /// live preview.
     ///
     /// Split out of [`Self::show_tabs_tab`], which covers three unrelated
@@ -1628,7 +1628,7 @@ impl SettingsModal {
         ui.colored_label(
             ui.visuals().weak_text_color(),
             "How a tab combines a custom name (your rename) with the title the \
-             shell sets via OSC 0/1/2.",
+             shell sets via OSC 0/2.",
         );
         ui.add_space(4.0);
 

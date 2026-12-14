@@ -40,8 +40,6 @@ Every sequence freminal does not fully support, most important first, then in th
 | `CSI 53 m`                                    | Overlined                                                   | sgr       | stub    | low         | —       |
 | `CSI 54 m`                                    | Neither Framed Nor Encircled                                | sgr       | stub    | low         | —       |
 | `CSI 55 m`                                    | Not Overlined                                               | sgr       | stub    | low         | —       |
-| `OSC 0 ; Pt ST`                               | Change Icon Name and Window Title                           | osc       | partial | low         | —       |
-| `OSC 1 ; Pt ST`                               | Change Icon Name                                            | osc       | partial | low         | —       |
 | `OSC 113 ST`                                  | Reset the Pointer Foreground Color                          | osc       | stub    | low         | —       |
 | `OSC 114 ST`                                  | Reset the Pointer Background Color                          | osc       | stub    | low         | —       |
 | `OSC 115 ST`                                  | Reset the Tektronix Foreground Color                        | osc       | stub    | low         | —       |
@@ -60,9 +58,7 @@ Every sequence freminal does not fully support, most important first, then in th
 | `OSC 66 ; meta ; text ST`                     | Kitty Text Sizing                                           | osc       | stub    | low         | v0.13.3 |
 | `OSC 72 ; … ST`                               | Kitty Drag and Drop                                         | osc       | missing | low         | v0.13.4 |
 | `APC Pt ST`                                   | Other APC Sub-command                                       | apc       | stub    | low         | —       |
-| `CSI ? 1005 h`                                | UTF-8 Mouse Mode                                            | dec-mode  | partial | low         | —       |
 | `CSI ? 1039 h`                                | Alt Sends Escape                                            | dec-mode  | stub    | low         | —       |
-| `CSI ? 2031 h`                                | Adaptive Theme Notification                                 | dec-mode  | partial | low         | —       |
 | `CSI ? 42 h`                                  | DECNRCM — National Replacement Character Set Mode           | dec-mode  | stub    | low         | —       |
 | `0x01-0x04, 0x06, 0x10-0x17, 0x19, 0x1C-0x1F` | Unassigned C0 (ground state)                                | c0        | stub    | not-planned | —       |
 | `ESC % @`                                     | Select Default Character Set                                | esc       | stub    | not-planned | —       |
