@@ -883,6 +883,15 @@ Suite: 13857 passed; `check-windows` clean.
     vertically centred in the tab rect, for the first tab and a later one, over at least two
     frames.
   - _Scheduled:_ this task, after the third review's fixes and before 97.8.
+  - _Done (2026-12-13):_
+    - Cause: in the horizontal row the first tab is laid out before the row has grown to a
+      tab's height. Its right-to-left, centre-aligned content row therefore centred the close
+      button in a shorter area, 2.5 pt above where it sits on the other tabs.
+    - Fix: `set_min_height(interact_size.y)` on the tab's content area. Tab geometry is
+      unchanged.
+    - Tests: two `ctx.run_ui` tests over three frames, both chrome profiles and top, top-panel
+      and bottom bars. The cross-tab test failed before the fix; the drag-frame test is a guard.
+    - Suite: 13859 passed.
 - **97.C6 — the floating tab's look (maintainer ruling, 2026-12-13).**
   - _Found:_ the maintainer, testing the `93ce998a` preview.
   - _Impact:_ the dragged tab is drawn translucent, so an inactive tab dragged over the bar has

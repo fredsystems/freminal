@@ -1846,6 +1846,14 @@ impl super::FreminalGui {
         {
             let ui = &mut prepared.content_ui;
             ui.set_width(content_width);
+            // The row's height is known up front. In the horizontal layout the
+            // first tab is laid out before the row has grown to the height of a
+            // tab, so without this its content area is shorter than every
+            // later tab's, and the row below centres the close button in the
+            // shorter area. The tallest thing in a tab is a button at least
+            // `interact_size.y` high, so this is the height the content comes
+            // to anyway.
+            ui.set_min_height(ui.spacing().interact_size.y);
             // The close button is placed first, at the right edge; the rest of
             // the row is laid out in the room it leaves. The row is centered
             // vertically within the constant-height frame so the label sits
@@ -2240,6 +2248,9 @@ mod tests {
     enum BarSide {
         /// Drawn straight into the root ui, from the top of the screen.
         Top,
+        /// Drawn in a top panel, as the window does with `tabs.position` at
+        /// its default.
+        TopPanel,
         /// Drawn in a bottom panel, as the window does with `tabs.position`
         /// set to the bottom.
         Bottom,
@@ -2316,6 +2327,9 @@ mod tests {
             };
             match side {
                 BarSide::Top => draw(ui),
+                BarSide::TopPanel => {
+                    egui::Panel::top("tab_bar").show(ui, |ui| draw(ui));
+                }
                 BarSide::Bottom => {
                     egui::Panel::bottom("tab_bar").show(ui, |ui| draw(ui));
                 }
@@ -2359,21 +2373,26 @@ mod tests {
         frame
     }
 
-    /// Draws the bar at the bottom of the screen while it lives, and puts it
+    /// Draws the bar at one edge of the screen while it lives, and puts it
     /// back at the top when dropped, so no test leaves the side behind.
     #[must_use = "the bar goes back to the top when this is dropped"]
-    struct BottomBar;
+    struct BarSideGuard;
 
-    impl Drop for BottomBar {
+    impl Drop for BarSideGuard {
         fn drop(&mut self) {
             BAR_SIDE.with(|side| side.set(BarSide::Top));
         }
     }
 
+    /// Draw the bar at `side` until the guard is dropped.
+    fn draw_bar_at(side: BarSide) -> BarSideGuard {
+        BAR_SIDE.with(|current| current.set(side));
+        BarSideGuard
+    }
+
     /// Draw the bar at the bottom of the screen until the guard is dropped.
-    fn draw_bar_at_bottom() -> BottomBar {
-        BAR_SIDE.with(|side| side.set(BarSide::Bottom));
-        BottomBar
+    fn draw_bar_at_bottom() -> BarSideGuard {
+        draw_bar_at(BarSide::Bottom)
     }
 
     /// Draw a first frame on a `width` wide screen, so tab rects are known.
@@ -3640,6 +3659,88 @@ mod tests {
         assert!(last.top() >= 0.0, "on the screen");
         let action = click_on(&ctx, &gui, &mut win, screen, last.center());
         assert!(matches!(action, TabBarAction::SwitchTo(29)));
+    }
+
+    /// How far from the middle of its tab the close glyph's centre may be, in
+    /// points: the glyph's own bearings, and rounding to whole pixels.
+    const CLOSE_CENTRE_TOLERANCE: f32 = 1.5;
+
+    /// For each tab frame of `frame`, how far the centre of the close glyph
+    /// inside it lies below the middle of the frame (negative: above).
+    fn close_glyph_offsets(frame: &BarFrame) -> Vec<f32> {
+        let glyph = ChromeIcon::Close.glyph();
+        frame
+            .tab_frames
+            .iter()
+            .map(|tab| {
+                let close = frame
+                    .text_rects
+                    .iter()
+                    .find(|(text, rect)| *text == glyph && tab.contains_rect(*rect))
+                    .map(|(_, rect)| *rect)
+                    .expect("the tab has a close glyph");
+                close.center().y - tab.center().y
+            })
+            .collect()
+    }
+
+    /// How far one tab's close glyph may sit from another's, in points. Every
+    /// tab lays out the same way, so only rounding to whole pixels is left.
+    const CLOSE_ALIGNMENT_TOLERANCE: f32 = 0.5;
+
+    #[test]
+    fn the_close_button_is_vertically_centred_in_every_tab_on_every_frame() {
+        use crate::gui::chrome_style::apply_chrome_spacing;
+        use freminal_common::gui_theme::StyleProfile;
+
+        // The default style, and both chrome profiles; the bar drawn straight
+        // into the ui, in a top panel as the window does, and in a bottom one.
+        for profile in [None, Some(StyleProfile::Modern), Some(StyleProfile::Retro)] {
+            for side in [BarSide::Top, BarSide::TopPanel, BarSide::Bottom] {
+                let _side = draw_bar_at(side);
+                let (gui, mut win) = numbered_window(3);
+                let ctx = egui::Context::default();
+                if let Some(profile) = profile {
+                    ctx.global_style_mut(|style| apply_chrome_spacing(style, &profile.defaults()));
+                }
+                for step in 0..3 {
+                    let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+                    assert_close_buttons_centred(
+                        &frame,
+                        &format!("{profile:?} {side:?} frame {step}"),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every tab of `frame` has its close glyph in the same place, near the
+    /// middle of the tab.
+    fn assert_close_buttons_centred(frame: &BarFrame, what: &str) {
+        let offsets = close_glyph_offsets(frame);
+        assert_eq!(offsets.len(), 3, "{what}");
+        let last = offsets[offsets.len() - 1];
+        for (index, offset) in offsets.iter().enumerate() {
+            assert!(
+                offset.abs() <= CLOSE_CENTRE_TOLERANCE,
+                "{what}, tab {index}: the close glyph is {offset} below the middle"
+            );
+            assert!(
+                (offset - last).abs() <= CLOSE_ALIGNMENT_TOLERANCE,
+                "{what}, tab {index}: the close glyph is {offset} below the middle, \
+                 the last tab's is {last}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_close_button_stays_centred_in_every_tab_during_a_drag() {
+        let (gui, mut win, ctx, _) = drag_setup(3, 1400.0);
+        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        for (step, shift) in [30.0_f32, 40.0, 50.0].into_iter().enumerate() {
+            let frame = drag_to(&ctx, &gui, &mut win, 1400.0, press + egui::vec2(shift, 0.0));
+            assert_close_buttons_centred(&frame, &format!("drag frame {step}"));
+        }
     }
 
     #[test]
