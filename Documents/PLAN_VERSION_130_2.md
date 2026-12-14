@@ -55,6 +55,7 @@ below, under "Activation 1".
 | 180 | Tab Groups and Tab Bar Revamp         | v0.13.2   | L     | Stub     | 97                       |
 | 181 | Shell Prompt After Reset Terminal     | v0.13.2   | S     | Stub     | 170                      |
 | 182 | Changelog: Fragments and History      | v0.13.2   | M     | Complete | None                     |
+| 183 | Escape-Sequence Reference as Data     | v0.13.2   | L     | Planned  | 182                      |
 
 ---
 
@@ -1207,6 +1208,245 @@ version exists only in `toolchain:`. Safe because the action's own `rustc` calls
 **Resolved (2026-12-14)** by PR #630 (`9c16af1a`): the converted text is held to the same cap
 and an oversized write is dropped like an oversized payload; two tests that failed on the old
 code, boundary tests, and the reproducer under `fuzz/regressions/string_caps/`.
+
+---
+
+## Task 183 — Escape-sequence reference as structured data (v0.13.2)
+
+**Status:** Planned, decomposed 2026-12-14; awaiting the maintainer's sign-off before
+implementation.
+
+**Goal.** One structured data set describes every escape sequence, control code, mode and SGR
+code freminal handles or knows it does not: what it is, whether freminal supports it, what a
+user should know, internal notes, and where the behaviour is defined. The four hand-written
+documents that describe this today are generated from the data or retired. Every entry cites
+its source. The data is what the website's terminal reference (Task 19) renders, so this task
+comes first. Moved out of Task 19's Phase B on 2026-12-14 (maintainer); it runs after Task 182
+and before the remaining v0.13.2 protocol tasks (103, 141–145), so every protocol task after
+it writes data instead of markdown.
+
+### Rulings (maintainer, 2026-12-14)
+
+- **R183.1 — One source for all four documents.** The data replaces
+  `ESCAPE_SEQUENCE_COVERAGE.md`, `ESCAPE_SEQUENCE_GAPS.md`, `SUPPORTED_CONTROL_CODES.md` and
+  `SGR.md`. Each entry also carries the gap fields (importance, planned). COVERAGE and GAPS
+  are generated; `SUPPORTED_CONTROL_CODES.md` (a drifted duplicate) is retired; SGR codes
+  become entries. Where the documents disagree, the code decides.
+- **R183.2 — Prose becomes concept pages.** The non-tabular sections (OSC parsing rules, OSC
+  99 behaviour, the OSC 133 freminal extension, DCS/APC caps, C0 mid-sequence handling, text
+  and width) move to hand-written `docs/vt/concepts/*.md` pages, linked from the entries,
+  with internal references removed.
+- **R183.3 — The "Last updated" logs are retired** to git history; the changelog records
+  user-visible behaviour changes from now on.
+- **R183.4 — Every entry cites at least one source,** in this order of preference: a
+  published specification with its section (ECMA-48, DEC STD 070 / the VT510 manual, an RFC);
+  else the de-facto reference (xterm's control sequences, the kitty protocol pages, the iTerm2
+  documentation, the OSC 8 hyperlink specification); else, for freminal's own extensions, a
+  freminal document. Sources live in one registry with canonical URLs; entries cite a source
+  and a section or anchor. Only what was verified in the source is cited; a section number is
+  never guessed. `Documents/reference/` holds ECMA-48 and xterm's control sequences.
+- **R183.5 — One file per sequence.** Rows that cover several sequences are split; a range of
+  identical meaning (SGR 30–37) may stay one entry with a range key. Modes are keyed by their
+  number.
+
+### Recon (2026-12-14)
+
+- **COVERAGE:** 251 table rows in 12 tables, 205 of them per-sequence (C0/C1 14, text and
+  width 4, ESC 29, C1 6, CSI 66, OSC 34, DCS/APC 8, DEC modes 35, standard modes 4, OSC 133 5),
+  plus a Known Bugs table (8) and a Specification Coverage Summary (38 category rows with a
+  second "common in VT/xterm" axis). Status words: `done` 162, `missing` 29, `partial` 9,
+  `stub` 5. A 50-entry "Last updated" log (lines 3–637) and long prose sections (OSC parsing,
+  OSC 99, OSC 133 extension, DCS/APC caps, C0 mid-sequence).
+- **GAPS:** 34 rows in 9 tables with differing columns (Importance `low`/`medium`/`not
+  planned`, Type, Planned), two roadmap tables, a 42-entry log. No shared key with COVERAGE;
+  several non-done COVERAGE rows have no GAPS row and several GAPS rows have no COVERAGE row.
+- **SUPPORTED_CONTROL_CODES:** 179 rows largely duplicating COVERAGE, with drift (DEC modes
+  `?42 ?80 ?1046 ?1070 ?2027 ?2048 ?7727` only here, `?2031` only in COVERAGE; APC `_G`
+  `partial` here and `done` there). **SGR.md:** 49 codes, keys include ranges.
+- **Sources today:** no table row cites ECMA-48 or DEC STD 070; 13 cite xterm source lines, 1
+  xterm's ctlseqs, 1 the VT510 manual, 1 a URL. About 138 of 205 rows cite nothing external;
+  134 cite internal task numbers. Most references are new research.
+- **Identity:** rows have no stable key; the first column is free text (raw syntax, `?N` for
+  modes); about 20 rows cover several sequences; OSC 133 appears twice.
+- **Consumers:** `freminal-escape-sequence-docs` (the dual-doc checklist), five other skills,
+  `agents.md`, `.coderabbit.yaml` (two review rules), a comment in `res/freminal.ti`, and plan
+  documents. No code, xtask or CI reads the files.
+- **Code seams for a cross-check:** DEC and ANSI modes are enumerated in
+  `freminal-common/src/buffer_states/mode.rs` and `modes/`.
+
+### Data layout
+
+```text
+docs/vt/
+  sources.toml                  # the source registry
+  sequences/<family>/<id>.toml  # one entry per sequence
+  concepts/<slug>.md            # hand-written concept pages (R183.2)
+```
+
+Families: `c0`, `c1`, `esc`, `csi`, `sgr`, `osc`, `dcs`, `apc`, `dec-mode`, `ansi-mode`. The
+file stem is the entry's id (`csi-cup`, `dec-mode-1049`, `sgr-30-37`), unique across families.
+
+**A source** in `sources.toml`:
+
+```toml
+[[source]]
+id = "ecma-48"
+title = "ECMA-48, 5th edition (June 1991)"
+kind = "specification"          # specification | de-facto | freminal
+url = "https://ecma-international.org/publications-and-standards/standards/ecma-48/"
+```
+
+**An entry:**
+
+```toml
+family = "csi"
+mnemonic = "CUP"                # optional
+name = "Cursor Position"
+syntax = "CSI Pl ; Pc H"
+status = "done"                 # done | partial | stub | missing
+summary = "Moves the cursor to row Pl, column Pc."
+description = """Optional user-facing markdown."""
+example = 'printf "\e[5;10H"'   # optional
+concepts = ["c0-in-sequences"]  # optional, concept page slugs
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.21"              # or anchor = "…" for a web page; one of the two
+
+[gap]                           # only when status is not done
+importance = "low"              # low | medium | not-planned
+planned = "v0.13.3"             # optional release; no task numbers
+
+internal_notes = """Implementation detail, code paths, task history. Never published."""
+```
+
+Modes add `number` and use `syntax` for the set form; SGR ranges add `codes = "30-37"`. Unknown
+keys are errors. Published fields (`name`, `summary`, `description`, `syntax`, `example`) obey
+the changelog's published-text rules (no internal references, no stray HTML).
+
+### Execution model
+
+- **Branch:** `task-183/escape-sequence-data`, worktree `/home/fred/GitHub/freminal-183`.
+  One PR to `main`.
+- **No other lane edits the four documents while this runs.** A protocol task that would
+  change one waits, or records its change in the new data once 183.1 has landed.
+- **Order:** 183.1 → 183.2 → 183.3 (tooling, one editor), with 183.4 (sources, read-mostly)
+  and 183.5 (conflict audit, read-only) in parallel from the start. The conversion lanes
+  183.6a–h run in parallel after 183.1 and 183.4, each writing only its own family directory.
+  Then 183.7 (concepts), 183.8 (cut-over), 183.9 (skills), 183.10 (review), 183.11 (sign-off).
+- **Verification (tooling subtasks):** `cargo xtask test`, clippy `-D warnings`,
+  `cargo machete`, `cargo xtask check-docs`, `cargo xtask lint-markdown`, and the pre-commit
+  hooks on the changed files. **Data subtasks:** `cargo xtask vt check`.
+- Standing prohibitions as in Activation 2. Any test that runs git builds its environment
+  through one `full_env` map (182.7 incident).
+
+#### 183.1 — Shared published-text checks; schema and `cargo xtask vt check`
+
+- **Scope:** `xtask/src/published_text.rs` (new, moved from `changelog/schema.rs`: the
+  internal-reference patterns, the version-number exemption, the HTML-tag check);
+  `xtask/src/changelog/schema.rs` (uses it); `xtask/src/vt/{mod,schema}.rs` (new);
+  `xtask/src/main.rs`.
+- **What:** the types for a source and an entry exactly as in "Data layout", with
+  `deny_unknown_fields`. `cargo xtask vt check` validates: file location matches `family`, id
+  unique, every entry has at least one reference, every reference names a known source and
+  exactly one of `section` / `anchor`, every concept slug has a page, `gap` present if and
+  only if status is not `done`, published fields pass the published-text checks, `example`
+  and `syntax` are one line. Missing directories are empty.
+- **Tests:** a passing and failing case per rule; the changelog tests still pass unchanged.
+
+#### 183.2 — Generate `ESCAPE_SEQUENCE_COVERAGE.md` and `ESCAPE_SEQUENCE_GAPS.md`
+
+- **Scope:** `xtask/src/vt/render.rs` (new), `xtask/src/vt/mod.rs`, fixtures.
+- **What:** `cargo xtask vt render` writes both documents from the data: COVERAGE has one
+  table per family (columns Sequence, Name, Status, Notes, Sources; Notes is the summary,
+  Sources the reference links); GAPS has one table of every entry with a `gap`, sorted by
+  importance then family (columns Sequence, Name, Status, Importance, Planned). Both start
+  with a generated-from note and link the concept pages. `vt check` fails when either file
+  is stale. Column padding as the repo's markdown lint requires.
+- **Tests:** golden fixtures; the output passes `cargo xtask lint-markdown`.
+
+#### 183.3 — Gates
+
+- **Scope:** `xtask/src/main.rs` (`precommit()` runs `vt check`).
+- **What:** `cargo xtask precommit` runs the check, so pre-commit and CI's `build-and-check`
+  enforce it. No new CI job.
+
+#### 183.4 — The source registry
+
+- **Scope:** `docs/vt/sources.toml`.
+- **What:** one entry per source the conversion cites, each URL opened and confirmed:
+  ECMA-48, DEC STD 070 and the VT510 manual (vt100.net), xterm's control sequences
+  (invisible-island), the xterm source where cited by file, the kitty protocol pages (one
+  per protocol), the iTerm2 escape codes, the OSC 8 hyperlink specification, the ConEmu
+  documentation, and the freminal documents (`KITTY_PROTOCOL_REFERENCE.md` and the concept
+  pages). Each with `kind` per R183.4.
+- **Deliverable:** the file passes `vt check`; a list of sources that could not be confirmed
+  goes to the orchestrator, not into the file.
+
+#### 183.5 — Audit: conflicts between the four documents (read-only)
+
+- **What:** every sequence on which the documents disagree (status, presence, naming), each
+  resolved against the code (parser and handler), with the file and function that decides it.
+  Includes the SCC-only DEC modes, `?2031`, APC `_G`, OSC 21/72, and the non-done COVERAGE
+  rows with no GAPS row.
+- **Deliverable:** a findings table recorded in this section; it is the conversion lanes'
+  ruling list. A conflict the code cannot settle is a maintainer question.
+
+#### 183.6 — Conversion, one lane per family
+
+Each lane writes only `docs/vt/sequences/<family>/`, converts every row of its family from
+all four documents, and follows 183.5's rulings. Per entry: split multi-sequence rows (R183.5);
+write `summary` (and `description` when needed) for a user, moving implementation detail,
+code paths and task history to `internal_notes`; set `gap` from GAPS (`Planned` becomes a
+release, never a task number); add references per R183.4, verified in the source (the PDFs in
+`Documents/reference/` for ECMA-48 and xterm, the registry URLs otherwise). An entry whose
+behaviour no source defines cites the de-facto implementation it matches, or a freminal
+document; an entry for which none can be found is reported, not guessed.
+
+| Lane   | Family                  | Rows today (approx.)                         |
+| ------ | ----------------------- | -------------------------------------------- |
+| 183.6a | `c0`, `c1`              | 14 + 6                                       |
+| 183.6b | `esc`                   | 29 (several split)                           |
+| 183.6c | `csi` (cursor, editing) | first half of 66                             |
+| 183.6d | `csi` (reports, other)  | second half of 66; the halves split in 183.5 |
+| 183.6e | `sgr`                   | 49 in SGR.md plus the CSI SGR rows           |
+| 183.6f | `osc` (with OSC 133)    | 34 + 5                                       |
+| 183.6g | `dcs`, `apc`            | 8                                            |
+| 183.6h | `dec-mode`, `ansi-mode` | 35 + SCC extras, 4                           |
+
+#### 183.7 — Concept pages
+
+- **Scope:** `docs/vt/concepts/*.md` (new): `osc-parsing`, `osc-99`, `osc-133-freminal`,
+  `dcs-apc-limits`, `c0-in-sequences`, `text-and-width`; from COVERAGE's prose (R183.2),
+  written for users, internal references removed, sources cited inline.
+
+#### 183.8 — Cut-over
+
+- **What:** render the two documents; delete `SUPPORTED_CONTROL_CODES.md` and `SGR.md`; drop
+  the Known Bugs table and the "Last updated" logs (R183.3); the coverage summary's category
+  table becomes a per-family count in the generated COVERAGE (the "common in VT/xterm" axis is
+  dropped). Repoint every inbound reference found in recon: the `res/freminal.ti` comment,
+  `DESIGN_DECISIONS.md`, `KITTY_PROTOCOL_REFERENCE.md`, and `.coderabbit.yaml`'s two rules (now:
+  a change to a sequence edits its data file).
+
+#### 183.9 — Skills
+
+- **Scope:** `.opencode/skills/freminal-escape-sequence-docs/SKILL.md` (rewritten: edit or add
+  the entry, cite a source, `cargo xtask vt render`, a changelog fragment; the dual-doc and
+  "Last updated" steps are gone), and the pointers in `freminal-kitty-protocol-work`,
+  `freminal-shell-integration`, `freminal-source-comments`, `freminal-terminfo`,
+  `freminal-version-activation`, `freminal-trust-boundary`, `freminal-retire-plan`, and
+  `agents.md`.
+
+#### 183.10 — Review
+
+A `reviewer` pass over the tooling and a sampled audit of the data: for at least 10% of
+entries per family, the cited section is opened and checked against the claim. Every finding
+is fixed or becomes a `183.CN` entry.
+
+#### 183.11 — Maintainer review (stop)
+
+The maintainer reads the generated documents and a sample of entries before the PR.
 
 ---
 

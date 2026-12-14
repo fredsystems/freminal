@@ -26,7 +26,7 @@ and plan document maintenance rules.
 | v0.12.0 | Scrollback Memory & Performance          | (retired — see DESIGN_DECISIONS.md)                                   | 118–125                   | Complete    |
 | v0.13.0 | Kitty: Foundations & Safety              | `PLAN_VERSION_130_0.md`, `PLAN_VERSION_130_0_b.md`                    | 126–132, 138–140, 147–151 | Complete    |
 | v0.13.1 | Kitty: Shipped-Protocol Conformance      | `PLAN_VERSION_130_1.md`                                               | 134–137, 152–159          | Complete    |
-| v0.13.2 | Kitty: Small & Medium New Protocols      | `PLAN_VERSION_130_2.md`                                               | 97, 103, 141–145, 160–182 | In progress |
+| v0.13.2 | Kitty: Small & Medium New Protocols      | `PLAN_VERSION_130_2.md`                                               | 97, 103, 141–145, 160–183 | In progress |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | `PLAN_VERSION_130_3.md`                                               | 102, 104, 133, 146        | Planned     |
 | v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105                       | Planned     |
 | v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96                 | Stub        |
@@ -51,7 +51,7 @@ stub, and the full text stays in git history. v0.3.0–v0.12.0 have been retired
 in two tiers. An activated version carries a **full per-subtask breakdown**, written against the
 current code (v0.13.1 is the latest, partly: its Phase 2 tasks are decomposed when Phase 2
 starts). v0.13.2 is partly activated: Tasks 160–169 and 171–173 were decomposed between 2026-12-10 and
-2026-12-12, Tasks 97, 170 and 174–179 on 2026-12-13 (Activation 2), Task 182 on 2026-12-14, and Tasks
+2026-12-12, Tasks 97, 170 and 174–179 on 2026-12-13 (Activation 2), Tasks 182 and 183 on 2026-12-14, and Tasks
 103, 141–145, 180 and 181 remain stubs. Every version not yet activated (v0.14.0 onward) is an
 **enriched stub**: goal, task summary, and every durable design decision captured, but **no subtask
 decomposition** — that happens in a dedicated session when the version is activated, against
@@ -148,7 +148,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 16  | Github Action for building and releasing    | `PLAN_16_GITHUB_ACTIONS.md`                   | Complete  | None                          |
 | 17  | Update readme                               | `PLAN_17_UPDATE_README.md`                    | Complete  | None                          |
 | 18  | Client-Side Update Mechanism                | `PLAN_18_UPDATE_MECHANISM.md`                 | Pending   | Tasks 2, 3, 16                |
-| 19  | Website & Update Feed (freminal.com)        | `PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`       | Pending   | Task 182; separate repo       |
+| 19  | Website & Update Feed (freminal.com)        | `PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`       | Pending   | Tasks 182, 183; separate repo |
 | 20  | DEC Private Mode Coverage                   | `PLAN_20_DEC_MODE_COVERAGE.md`                | Complete  | None                          |
 | 21  | Tab Stop Correctness                        | `PLAN_21_TAB_STOPS.md`                        | Complete  | None                          |
 | 22  | vttest Integration Test Suite               | `PLAN_22_VTTEST_INTEGRATION.md`               | Complete  | None                          |
@@ -278,6 +278,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 180 | Tab Groups and Tab Bar Revamp               | `PLAN_VERSION_130_2.md` (Task 180)            | Stub      | Task 97                       |
 | 181 | Shell Prompt After Reset Terminal           | `PLAN_VERSION_130_2.md` (Task 181)            | Stub      | Task 170                      |
 | 182 | Changelog: Fragments and History            | `PLAN_VERSION_130_2.md` (Task 182)            | Complete  | None                          |
+| 183 | Escape-Sequence Reference as Data           | `PLAN_VERSION_130_2.md` (Task 183)            | Planned   | Task 182                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | Planned   | Tasks 129, 130, 133           |
 | 147 | v0.13.0 Correctness Cleanup                 | `PLAN_VERSION_130_0_b.md` (Task 147)          | Complete  | Tasks 130, 131                |
 | 148 | Security & Fuzz Findings Remediation        | `PLAN_VERSION_130_0_b.md` (Task 148)          | Complete  | None                          |
@@ -320,7 +321,7 @@ Task 1 (Custom Terminal Renderer) ──► Task 13 (Image Protocol Support)
 
 Tasks 2, 3, 16 ──► Task 18 (Client-Side Update Mechanism)
 
-Task 182 (Changelog) ──► Task 19 (Website & Update Feed; separate repo, shares API contract with Task 18)
+Task 182 (Changelog), Task 183 (Escape-sequence data) ──► Task 19 (Website & Update Feed; separate repo, shares API contract with Task 18)
 
 Task 20 (DEC Private Mode Coverage) ── independent, complete
 
@@ -952,7 +953,7 @@ Update this section as tasks complete:
 - `Documents/PLAN_VERSION_130_0.md` — v0.13.0 foundation tasks (126–132; complete)
 - `Documents/PLAN_VERSION_130_0_b.md` — v0.13.0 tasks 138–140, 147–151 (complete)
 - `Documents/PLAN_VERSION_130_1.md` — v0.13.1 tasks (134–137, 152–159)
-- `Documents/PLAN_VERSION_130_2.md` — v0.13.2 tasks (103, 141–145, 180, 181 stubs; 97, 160–179, 182 decomposed)
+- `Documents/PLAN_VERSION_130_2.md` — v0.13.2 tasks (103, 141–145, 180, 181 stubs; 97, 160–179, 182, 183 decomposed)
 - `Documents/PLAN_VERSION_130_3.md` — v0.13.3 stubs (102, 104, 133, 146)
 - `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stub (105)
 - `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (stubs, Tasks 78–83, 96)
