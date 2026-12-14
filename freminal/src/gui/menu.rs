@@ -18,9 +18,7 @@ use super::chrome_damage::{
 };
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
-use super::tab_drag::{
-    CancelledPress, Slots, TAB_SLIDE_SECONDS, TabDrag, floating_left, gap_slot, slot_of,
-};
+use super::tab_drag::{CancelledPress, DragPlacement, Slots, TAB_SLIDE_SECONDS, TabDrag, slot_of};
 use super::tab_strip_layout::{
     OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStripLayout, layout_tab_strip,
 };
@@ -1031,14 +1029,10 @@ impl super::FreminalGui {
         if let Some(pos) = ui.input(|i| i.pointer.latest_pos()) {
             drag.pointer_x = pos.x;
         }
-        let floating = floating_left(
-            drag.pointer_x,
-            drag.grab_offset,
-            slots.left,
-            strip.right(),
-            slots.width,
-        );
-        let gap = gap_slot(floating + slots.width / 2.0, slots, run_len);
+        let DragPlacement {
+            floating_left: floating,
+            gap,
+        } = drag.placement(strip.left());
         let from_pos = drag.start_slot();
         let size = egui::vec2(slots.width, drag.height);
 

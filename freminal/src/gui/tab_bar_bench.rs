@@ -232,6 +232,27 @@ impl TabBarFixture {
     pub const fn is_dragging(&self) -> bool {
         self.win.dragging_tab.is_some()
     }
+
+    /// The distance between the left edges of neighbouring tab slots of the
+    /// live drag, in logical points: a pointer that moves this far moves the
+    /// floating tab's centre one slot. `None` when no tab is dragged.
+    #[must_use]
+    pub fn drag_slot_pitch(&self) -> Option<f32> {
+        self.win.dragging_tab.as_ref().map(|drag| drag.slots.pitch)
+    }
+
+    /// The slot the live drag's insertion gap is in, as of the last frame's
+    /// pointer position, counted from the first tab the strip shows. `None`
+    /// when no tab is dragged.
+    ///
+    /// It is the placement the strip draws with, `TabDrag::placement`, at
+    /// the left edge the drag froze at pickup, which is where the strip sits
+    /// in the bar's layout.
+    #[must_use]
+    pub fn drag_gap_slot(&self) -> Option<usize> {
+        let drag = self.win.dragging_tab.as_ref()?;
+        Some(drag.placement(drag.slots.left).gap)
+    }
 }
 
 #[cfg(test)]
@@ -360,6 +381,33 @@ mod tests {
 
         fixture.frame(&ctx, vec![pointer_released(70.0, y)]);
         assert!(!fixture.is_dragging(), "a release ends the drag");
+    }
+
+    #[test]
+    fn moving_the_pointer_a_slot_pitch_moves_the_drags_gap_to_another_slot() {
+        let mut fixture = fixture(8, titled);
+        let ctx = egui::Context::default();
+        assert_eq!(fixture.drag_gap_slot(), None, "no drag, no gap");
+        assert_eq!(fixture.drag_slot_pitch(), None, "no drag, no pitch");
+
+        let y = begin_drag(&mut fixture, &ctx);
+        let pitch = fixture.drag_slot_pitch().expect("a drag is live");
+        assert!(pitch > 0.0, "slots are a positive pitch apart: {pitch}");
+        let near = 40.0 + 30.0;
+        let far = near + pitch;
+
+        fixture.frame(&ctx, vec![pointer_moved(near, y)]);
+        let gap_near = fixture.drag_gap_slot().expect("a drag is live");
+        fixture.frame(&ctx, vec![pointer_moved(far, y)]);
+        let gap_far = fixture.drag_gap_slot().expect("a drag is live");
+        assert_ne!(gap_near, gap_far, "one pitch moves the gap to another slot");
+        assert!(fixture.is_dragging(), "the drag stays live");
+
+        fixture.frame(&ctx, vec![pointer_moved(near, y)]);
+        assert_eq!(fixture.drag_gap_slot(), Some(gap_near), "and back again");
+
+        fixture.frame(&ctx, vec![pointer_released(near, y)]);
+        assert_eq!(fixture.drag_gap_slot(), None, "a release ends the drag");
     }
 
     #[test]
