@@ -21,11 +21,15 @@
 //! nothing else: it is keyed by an opaque seat id and fed plain values, so it
 //! holds no Wayland object and is tested without a display.
 //!
-//! One case is not decidable. The compositor sends no selection to a client
-//! whose keyboard has left, so a keyboard leave before the confirming sync
-//! makes the missing event mean nothing, and the copy is kept.
+//! Two cases are not decidable, and in both the copy is kept. The compositor
+//! sends no selection to a client whose keyboard has left, so a keyboard leave
+//! before the confirming sync makes the missing event mean nothing. And a
+//! missing event is evidence only from a data device that has been seen to
+//! receive selection events at all: on a compositor that never announced one
+//! to this device (the ordering above is verified on sway only), every copy
+//! would otherwise be judged rejected and the clipboard would stop working.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 use crate::SelectionKind;
@@ -78,6 +82,10 @@ pub struct PendingConfirmations<Seat> {
     next: u64,
     clipboard: HashMap<Seat, Pending>,
     primary: HashMap<Seat, Pending>,
+    /// Seats whose clipboard data device has received a `selection` event.
+    clipboard_heard: HashSet<Seat>,
+    /// Seats whose primary-selection device has received a `selection` event.
+    primary_heard: HashSet<Seat>,
 }
 
 impl<Seat> Default for PendingConfirmations<Seat> {
@@ -86,6 +94,8 @@ impl<Seat> Default for PendingConfirmations<Seat> {
             next: 0,
             clipboard: HashMap::new(),
             primary: HashMap::new(),
+            clipboard_heard: HashSet::new(),
+            primary_heard: HashSet::new(),
         }
     }
 }
@@ -96,6 +106,20 @@ impl<Seat: Copy + Eq + Hash> PendingConfirmations<Seat> {
             SelectionKind::Clipboard => &mut self.clipboard,
             SelectionKind::Primary => &mut self.primary,
         }
+    }
+
+    const fn heard_mut(&mut self, kind: SelectionKind) -> &mut HashSet<Seat> {
+        match kind {
+            SelectionKind::Clipboard => &mut self.clipboard_heard,
+            SelectionKind::Primary => &mut self.primary_heard,
+        }
+    }
+
+    /// The data device of `kind` on `seat` received a `selection` event, with
+    /// or without an offer. From then on a missing answer to a copy on that
+    /// device is evidence of a rejection.
+    pub fn selection_heard(&mut self, seat: Seat, kind: SelectionKind) {
+        self.heard_mut(kind).insert(seat);
     }
 
     /// A copy of `kind` is about to be requested on `seat`. Starts its
@@ -132,6 +156,7 @@ impl<Seat: Copy + Eq + Hash> PendingConfirmations<Seat> {
     /// that seat and kind that is listening is accepted; before its barrier
     /// the event predates the request and is ignored.
     pub fn selection_seen(&mut self, seat: Seat, kind: SelectionKind) {
+        self.selection_heard(seat, kind);
         if let Some(pending) = self.slot_mut(kind).get_mut(&seat)
             && pending.state == PendingState::Listening
         {
@@ -158,13 +183,16 @@ impl<Seat: Copy + Eq + Hash> PendingConfirmations<Seat> {
     /// confirmation and says what it concluded; a generation that is not the
     /// one pending (or none pending) is [`Verdict::Stale`] and changes
     /// nothing. A sync completing before its own barrier cannot happen when
-    /// requests are answered in order; if it does, nothing is concluded.
+    /// requests are answered in order; if it does, nothing is concluded. A
+    /// missing answer rejects only on a device that has received a selection
+    /// event before; otherwise it is [`Verdict::Inconclusive`].
     pub fn sync_done(
         &mut self,
         seat: Seat,
         kind: SelectionKind,
         generation: Generation,
     ) -> Verdict {
+        let heard = self.heard_mut(kind).contains(&seat);
         let slot = self.slot_mut(kind);
         match slot.get(&seat) {
             Some(pending) if pending.generation == generation => {}
@@ -172,8 +200,12 @@ impl<Seat: Copy + Eq + Hash> PendingConfirmations<Seat> {
         }
         match slot.remove(&seat).map(|pending| pending.state) {
             Some(PendingState::Accepted) => Verdict::Accepted,
-            Some(PendingState::Listening) => Verdict::Rejected,
-            Some(PendingState::BeforeBarrier | PendingState::Inconclusive) => Verdict::Inconclusive,
+            Some(PendingState::Listening) if heard => Verdict::Rejected,
+            // Without a selection event ever heard on this device, a missing
+            // answer while listening proves nothing either.
+            Some(
+                PendingState::Listening | PendingState::BeforeBarrier | PendingState::Inconclusive,
+            ) => Verdict::Inconclusive,
             None => Verdict::Stale,
         }
     }
@@ -183,6 +215,8 @@ impl<Seat: Copy + Eq + Hash> PendingConfirmations<Seat> {
     pub fn forget_seat(&mut self, seat: Seat) {
         self.clipboard.remove(&seat);
         self.primary.remove(&seat);
+        self.clipboard_heard.remove(&seat);
+        self.primary_heard.remove(&seat);
     }
 }
 
@@ -196,8 +230,11 @@ mod tests {
     /// Seat ids are opaque to the machine; plain integers stand in for them.
     type Confirmations = PendingConfirmations<u8>;
 
-    /// A copy whose barrier has completed, so it is listening.
+    /// A copy whose barrier has completed, so it is listening, on a device
+    /// that has already received a selection event (an empty one, as a
+    /// compositor sends on keyboard focus), so a missing answer is evidence.
     fn listening(pending: &mut Confirmations, seat: u8, kind: SelectionKind) -> Generation {
+        pending.selection_heard(seat, kind);
         let generation = pending.copied(seat, kind);
         pending.barrier_done(seat, kind, generation);
         generation
@@ -216,6 +253,42 @@ mod tests {
         let mut pending = Confirmations::default();
         let generation = listening(&mut pending, 1, CLIP);
         assert_eq!(pending.sync_done(1, CLIP, generation), Verdict::Rejected);
+    }
+
+    #[test]
+    fn a_device_that_never_heard_a_selection_keeps_the_copy() {
+        let mut pending = Confirmations::default();
+        let generation = pending.copied(1, CLIP);
+        pending.barrier_done(1, CLIP, generation);
+        assert_eq!(
+            pending.sync_done(1, CLIP, generation),
+            Verdict::Inconclusive
+        );
+    }
+
+    #[test]
+    fn hearing_one_kind_is_not_evidence_for_the_other() {
+        let mut pending = Confirmations::default();
+        pending.selection_heard(1, PRIM);
+        let generation = pending.copied(1, CLIP);
+        pending.barrier_done(1, CLIP, generation);
+        assert_eq!(
+            pending.sync_done(1, CLIP, generation),
+            Verdict::Inconclusive
+        );
+    }
+
+    #[test]
+    fn forgetting_a_seat_forgets_that_it_heard_selections() {
+        let mut pending = Confirmations::default();
+        pending.selection_heard(1, CLIP);
+        pending.forget_seat(1);
+        let generation = pending.copied(1, CLIP);
+        pending.barrier_done(1, CLIP, generation);
+        assert_eq!(
+            pending.sync_done(1, CLIP, generation),
+            Verdict::Inconclusive
+        );
     }
 
     #[test]

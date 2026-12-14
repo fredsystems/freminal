@@ -389,7 +389,10 @@ impl TerminalState {
             // keeps the cost off every other output.  The handler has already
             // applied this `D`, so its answer is current, and it is read only
             // here, so it cannot leak to a later one.  The reset also runs for
-            // a `D` reparsed from a tmux passthrough payload, at that depth.
+            // a `D` reparsed from a tmux passthrough payload, at that depth,
+            // and for a shell nested directly in the PTY (an inner `bash`
+            // with its own `fid`) closing one of its own blocks: that shell is
+            // at its own prompt then, so the reset is just as correct.
             //
             // Trust: the `fid` filters foreign emitters but does not
             // authenticate, so any program can forge a `D` for an open block.

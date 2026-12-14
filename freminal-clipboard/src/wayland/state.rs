@@ -677,13 +677,18 @@ impl PrimarySelectionDeviceHandler for GuestState {
         device: &ZwpPrimarySelectionDeviceV1,
     ) {
         // The toolkit also calls this when the selection was cleared (no
-        // offer); only an announced selection is an answer to a copy, as for
-        // the clipboard handler.
-        if let Some(data) = device.data::<PrimarySelectionDeviceData>()
-            && data.selection_offer().is_some()
-        {
-            self.confirmations
-                .selection_seen(SeatKey::of(data.seat()), SelectionKind::Primary);
+        // offer). That still shows the device receives selection events, but
+        // only an announced selection is an answer to a copy, as for the
+        // clipboard handler.
+        if let Some(data) = device.data::<PrimarySelectionDeviceData>() {
+            let seat = SeatKey::of(data.seat());
+            if data.selection_offer().is_some() {
+                self.confirmations
+                    .selection_seen(seat, SelectionKind::Primary);
+            } else {
+                self.confirmations
+                    .selection_heard(seat, SelectionKind::Primary);
+            }
         }
     }
 }
