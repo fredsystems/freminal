@@ -50,9 +50,10 @@
 //!
 //! The drag accessors, [`TabBarFixture::drag_slot_pitch`] and
 //! [`TabBarFixture::drag_gap_slot`], need more of the drag than the frame
-//! itself does, and are only used by the `mid_drag` benchmark's setup, which
-//! asserts that its two pointer positions put the gap in different slots.
-//! They need:
+//! itself does. The `mid_drag` benchmark uses them: `drag_slot_pitch` sets the
+//! distance between the two pointer positions its timed frames alternate
+//! between, and both feed the setup's assertion that those positions put the
+//! gap in different slots. They need:
 //!
 //! * `PerWindowState::dragging_tab` to be an `Option` of a drag that has a
 //!   `slots` field with a `pitch` (the distance between neighbouring tab
@@ -62,9 +63,11 @@
 //!   is the one computation the strip draws with.
 //!
 //! A mirror on a version without those (an older drag that has no slots or
-//! no gap computation) must provide equivalents for the accessors, or drop
-//! them together with the benchmark setup assertions that use them. A mirror
-//! that drops them still compiles from the rest of this text.
+//! no gap computation) must provide equivalents for the accessors. Dropping
+//! them instead means dropping the setup assertions and also replacing the
+//! pitch in the benchmark's pointer trajectory with a fixed distance of at
+//! least one tab width, so the timed frames still move the gap; with those two
+//! changes the benchmark compiles from the rest of this text.
 //!
 //! Not part of the supported API: the module is `#[doc(hidden)]` and its
 //! contents may change whenever a benchmark needs them to.

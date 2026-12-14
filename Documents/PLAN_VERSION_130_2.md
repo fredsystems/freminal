@@ -1817,10 +1817,10 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
     an xterm off-by-one). Recorded in the CUB row of `ESCAPE_SEQUENCE_COVERAGE.md` and its
     header; the tests that pin `n − 1` stay. Docs only.
 
-The next five entries came from the PR #625 review fixes (2026-12-13). That work separated a
-cursor placed on its row's wrap column by addressing from a real pending wrap
-(`Buffer::settled_at_wrap_column`). These are the remaining xterm differences next to it.
-All predate that work except where stated.
+The next five entries came from the PR #625 review round (2026-12-13). That round tried to
+separate a cursor placed on its row's wrap column by addressing from a real pending wrap; the
+attempt was not merged (its benchmark gate failed) and the fix stays deferred as 175.C14.
+175.C10–C13 are xterm differences found next to it, and all predate this work.
 
 - **175.C10 — printing with the cursor right of the DECSLRM right margin wraps.**
   - **Where:** `Buffer::insert_clusters` (`freminal-buffer/src/buffer/mod.rs`), the pre-wrap
