@@ -895,6 +895,10 @@ stdout, where a log line from `notes` would land in the release body; they now g
   fragment in the skill passes `changelog check` (paste each into `changelog.d/`, check,
   remove).
 
+**Done (2026-12-14).** Review fixes: plan ruling and subtask numbers removed (they go stale
+when the plan retires), "when in doubt" now says ask first, and two invented examples (with
+made-up PR numbers) replaced by real entries (PRIMARY selection, the Ctrl+V change).
+
 #### 182.6b — Audit: how releases are cut today (read-only)
 
 - **What:** reconstruct the current release flow from git history and the workflows: the
@@ -960,6 +964,10 @@ stdout, where a log line from `notes` would land in the release body; they now g
   each step rather than restating it.
 - **Deliverable:** `cargo xtask lint-markdown` and the pre-commit hooks clean.
 
+**Done (2026-12-14).** Review fixes: a "Deploy failed: no version file" recovery that could
+not work (Deploy builds from the tag's tree) now stops and asks the maintainer to move the tag
+or release the next patch; a plan ruling reference replaced by `autonomy-boundaries`.
+
 #### 182.6d — Existing checklists point at the changelog
 
 - **Scope:** `.opencode/skills/freminal-escape-sequence-docs/SKILL.md`,
@@ -972,6 +980,9 @@ stdout, where a log line from `notes` would land in the release body; they now g
   point at `freminal-release` where they mention tagging a release.
 - **Deliverable:** `cargo xtask lint-markdown` and the pre-commit hooks clean.
 
+**Done (2026-12-14).** Step 7 in the escape-sequence checklist, step 7 in the config-option
+checklist, and one pointer each in the status-lifecycle and retire-plan skills.
+
 #### 182.6e — `agents.md` and README
 
 - **Scope:** `agents.md`, `README.md`.
@@ -980,6 +991,8 @@ stdout, where a log line from `notes` would land in the release body; they now g
   fragment, and `cargo xtask changelog check` in the build and test command table. The
   README gains a one-line pointer to `CHANGELOG.md` near "Roadmap".
 - **Deliverable:** `cargo xtask lint-markdown` and the pre-commit hooks clean.
+
+**Done (2026-12-14).**
 
 #### 182.7 — Tooling review
 

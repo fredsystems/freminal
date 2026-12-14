@@ -51,6 +51,9 @@ When adding a **new field to an existing section struct** (e.g. a new key in
    edits this requires.)
 6. **Test it**: a round-trip test (`toml::to_string_pretty` → `toml::from_str`
    → assert the field survived) in the section's test group.
+7. **Add a changelog fragment** naming the new key and its default, per
+   `freminal-changelog` (a renamed or removed key is a breaking change with a
+   `migration`).
 
 No `ConfigPartial` / `apply_partial` change is needed here, because the whole
 section sub-struct deserializes as a unit.

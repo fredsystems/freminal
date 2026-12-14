@@ -1,0 +1,158 @@
+---
+name: freminal-release
+description: Use ONLY when working in the freminal repository AND bumping `main` to a new beta, preparing or cutting a stable release, tagging a release, a release workflow failing because the tag has no changelog version file, checking that a release published correctly, or doing the post-release beta bump. Codifies the ordered procedure for both kinds of release event with the changelog steps wired in -- `cargo xtask bump-version`, `cargo xtask changelog release`, the `release/vX.Y.Z` branch, the maintainer-only tag, and confirming Deploy published the right body and assets.
+---
+
+# Freminal: cutting a beta or a stable release
+
+This skill is the procedure; it does not restate rules that live
+elsewhere. Writing a changelog entry is `freminal-changelog`. Flipping
+task and version status in `MASTER_PLAN.md` is
+`freminal-plan-status-lifecycle`. Deleting a plan document once its
+release is tagged is `freminal-retire-plan`. The pre-PR Windows
+cross-check is `freminal-windows-crosscheck`. Commit and PR mechanics
+are the shared `commit-discipline` skill; tagging and pushing a tag are
+irreversible, outward-facing operations under the shared
+`autonomy-boundaries` skill, so they need the maintainer's go-ahead in
+that session even when everything else is ready.
+
+## Versions on `main`
+
+- `main` carries `X.Y.Z-beta.N` between releases. Betas are bumped only
+  on the maintainer's request -- typically when an integration branch
+  merges into `main` -- never on a fixed cadence and never tagged. They
+  reach users only through nightlies.
+- **Nightlies** are built by `nightly.yml` whenever `main` has moved
+  since the last nightly tag. The workflow is `workflow_dispatch` only;
+  the daily trigger is a scheduler in the maintainer's `nixos` repo and
+  cannot be changed from this repo. A nightly's release body is the
+  changelog's `Unreleased` section (`cargo xtask changelog notes
+  unreleased`), with a fallback line when there are no fragments.
+
+## 1. Beta bump
+
+1. Branch from `main` (or from the integration branch the maintainer
+   asked for, if the bump rides along with one).
+2. `cargo xtask bump-version X.Y.Z-beta.N`.
+3. `cargo check` -- **mandatory**. The command only rewrites
+   `Cargo.toml`, every version string in `flake.nix`, and the RPM
+   `Version` override in `freminal/Cargo.toml`; it reminds you that
+   `Cargo.lock` needs a manual refresh and does not do it for you.
+4. Verify the diff touches exactly these five files: `Cargo.toml`,
+   `flake.nix`, `freminal/Cargo.toml`, `Cargo.lock`, `fuzz/Cargo.lock`.
+   Anything else changing is a sign the bump landed on the wrong branch
+   state.
+5. Commit: `chore: bump version to X.Y.Z-beta.N`.
+6. Open the PR.
+
+A beta bump does not touch `changelog/` or `changelog.d/`: nothing is
+released yet, so there is nothing to fold.
+
+## 2. Stable release
+
+Cut a `release/vX.Y.Z` branch from `main` once every task for the
+version has merged and its status is `Complete` in every place
+`freminal-plan-status-lifecycle` tracks it (the Task Summary and
+Completion Tracking tables in `MASTER_PLAN.md`, and for an
+integration-branch version, its own plan documents).
+
+1. **Fold the changelog:**
+   `cargo xtask changelog release X.Y.Z --date <YYYY-MM-DD> [--roadmap v…]`,
+   where the date is the release's expected publication date in UTC.
+   Repeat `--roadmap` for each plan version the release delivers, only
+   when it differs from `X.Y.Z` itself. This writes
+   `changelog/vX.Y.Z.toml` from every current fragment, deletes the
+   fragments, and re-renders `CHANGELOG.md` -- with `highlights` left
+   empty on purpose.
+2. **Write the highlights:** two to four sentences in
+   `changelog/vX.Y.Z.toml`, for a reader deciding whether to upgrade.
+   `cargo xtask changelog check` fails until this is done; that failure
+   is the reminder, not a bug.
+3. **Dependency refresh**, if the version needs one (for example so
+   `cargo deny check` passes against newly-published advisories).
+4. **Bump the version:** `cargo xtask bump-version X.Y.Z`, then
+   `cargo check` to refresh `Cargo.lock` (see "Beta bump" step 3 for
+   why this is manual).
+5. **Full verification**, from inside the branch's dev shell:
+   `cargo xtask test`, `cargo clippy --all-targets --all-features -- -D
+   warnings`, `cargo machete`, `cargo xtask changelog check`, and
+   `cargo deny check`. Before opening the PR, also run
+   `cargo xtask check-windows` per `freminal-windows-crosscheck`.
+6. **Open the PR** on `release/vX.Y.Z`. It carries the changelog fold,
+   the highlights, any dependency refresh, and the version bump. **It
+   merges last** -- after every task PR the release depends on is
+   already on `main`.
+7. **Tag, only on the maintainer's instruction in that session:** once
+   the release PR has merged, tag the final merge commit on `main` --
+   not the bump commit if a later fix PR landed after it:
+
+   ```sh
+   git tag -a vX.Y.Z -m "freminal X.Y.Z" <sha>
+   git push origin vX.Y.Z
+   ```
+
+   The tag is annotated, and it goes on `main`'s tip for the release,
+   whichever commit that turns out to be. Pushing it is irreversible
+   and outward-facing (`autonomy-boundaries`): prepare everything up to
+   this point and stop if the maintainer has not said to tag in this
+   session.
+
+   If the expected publication date has slipped since step 1, correct
+   `date` in `changelog/vX.Y.Z.toml` on `main` (a small follow-up PR)
+   before tagging, so the published date matches reality.
+8. **Confirm the release published correctly:** the tag push triggers
+   `deploy.yaml`'s `release` job. Check that:
+   - The Deploy run succeeded (all four build jobs plus `release`).
+   - The GitHub release is marked the latest release.
+   - Its body is exactly `cargo xtask changelog notes X.Y.Z` -- the
+     `release` job writes this to `release-notes.md` and passes it as
+     `body_path`, with `generate_release_notes` off.
+   - Every expected asset is attached: per platform-arch combination a
+     binary plus, where the build job produces it, a packaged form --
+     `freminal-X.Y.Z-linux-amd64`, `.deb`, `.AppImage`, `.rpm`;
+     `freminal-X.Y.Z-linux-arm64` with the same three;
+     `freminal-X.Y.Z-windows-amd64.exe`; `freminal-X.Y.Z-macos-arm64`
+     and `freminal-X.Y.Z-macos-arm64.app.zip`; plus `freminal.ti` (the
+     terminfo source, attached by the release job itself, not built by
+     the matrix).
+9. **The next version's beta bump**, in its own small PR right after
+   the tag: see "Beta bump" above.
+10. **Plan retirement**: once the release that contains a plan's work
+    is tagged, follow `freminal-retire-plan` for that plan document.
+
+## Failure handling
+
+- **Deploy failed because the tag has no changelog version file.**
+  `cargo xtask changelog notes "${GITHUB_REF_NAME#v}"` fails on
+  purpose when `changelog/vX.Y.Z.toml` does not exist -- this means the
+  tag was pushed on a commit that does not contain the fold from step 1.
+  Deploy builds from the tag's own tree, so adding the file on `main`
+  and re-running cannot fix it. Stop and tell the maintainer; the
+  options are theirs: move the tag to a commit that has the file (only
+  if nothing was published from it), or release `X.Y.(Z+1)` instead.
+  Never retag on your own.
+- **A tag was pushed by mistake** (wrong commit, wrong version, or
+  before the maintainer said to tag). Stop and tell the maintainer
+  rather than deleting or moving it yourself -- `deploy.yaml` may
+  already be running or have published a release from it, and changing
+  remote tags and releases needs the maintainer's go-ahead
+  (`autonomy-boundaries`).
+
+## When to stop and ask
+
+- The maintainer has not said, in this session, to create and push the
+  release tag. Prepare everything else and stop there.
+- The task/version status does not read `Complete` everywhere
+  `freminal-plan-status-lifecycle` tracks it. Reconcile that first, or
+  ask, rather than cutting the release branch against a plan that
+  still looks open.
+- `cargo xtask changelog check` fails for a reason other than empty
+  `highlights` (a bad date, an internal reference, a validation error).
+  That is a real defect in the fold or a fragment; fix the content, not
+  the check.
+- The expected release date is unknown or disputed. Don't guess; ask
+  before running `changelog release`, since the date is also what step
+  7 corrects later if it slips.
+- Anything in "Failure handling" above happens and the fix is not a
+  simple follow-up PR on `main` (for example, the published assets are
+  wrong, or the tagged commit is not what was intended).

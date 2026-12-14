@@ -284,6 +284,8 @@ and a plain shell starts in your home directory.
 
 ## Roadmap
 
+What each release changed is in [CHANGELOG.md](CHANGELOG.md).
+
 Freminal is under active development with a public, versioned roadmap. Every version below has a written plan; far-out versions are captured as design-intent stubs and only get a full subtask breakdown once their turn comes.
 
 | Version | Theme                           | Status      | Highlights                                                                                                                                                                                                                             |
