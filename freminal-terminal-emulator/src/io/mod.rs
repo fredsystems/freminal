@@ -20,8 +20,8 @@ pub use term_program_env::TermProgramEnv;
 // can use the same definitions without creating a circular dependency.
 pub use freminal_common::pty_write::{FreminalTerminalSize, PtyWrite};
 
+use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
-use freminal_common::config::ThemeMode;
 use freminal_common::themes::ThemePalette;
 
 use crate::reflow_log::ReflowGeneration;
@@ -82,15 +82,13 @@ pub enum InputEvent {
     /// carry the new palette. All embedded themes are `'static` so this is
     /// a zero-cost pointer update.
     ThemeChange(&'static ThemePalette),
-    /// Update the GUI-configured theme selection mode in the PTY thread.
+    /// The terminal's effective colour scheme (the configured `[theme] mode`,
+    /// or the OS preference when that mode is `auto`).
     ///
-    /// Sent at startup and whenever `ThemeConfig::mode` or the OS dark-mode
-    /// preference changes.  The PTY thread stores this in `TerminalModes` so
-    /// that DECRPM `?2031` responses reflect the correct locked/dynamic state.
-    ///
-    /// `os_is_dark` is the current OS dark/light preference; it is used to
-    /// initialise `theming` when `mode` is `Auto`.
-    ThemeModeUpdate(ThemeMode, bool),
+    /// Sent when a pane starts and whenever the effective scheme may have
+    /// changed.  The PTY thread answers `CSI ? 996 n` from it and, when the
+    /// application has set `?2031`, reports an actual change unprompted.
+    ColorSchemeUpdate(ColorScheme),
     /// Request the full buffer content (scrollback + visible) for search.
     ///
     /// The PTY thread concatenates `scrollback_chars` and `visible_chars`

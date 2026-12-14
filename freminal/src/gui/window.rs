@@ -6,6 +6,10 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use egui;
+use freminal_common::buffer_states::modes::theme::ColorScheme;
+use freminal_common::config::ThemeMode;
+use freminal_common::send_or_log;
+use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{PointerButtonAction, RepaintProxy, WindowId};
 
 use super::{
@@ -725,6 +729,39 @@ pub(super) struct PerWindowState {
 }
 
 impl PerWindowState {
+    /// The effective colour scheme of this window under `mode`: the mode's
+    /// own scheme, or this window's last-seen OS preference for `auto`.
+    pub(super) const fn color_scheme(&self, mode: ThemeMode) -> ColorScheme {
+        let os_preference = if self.os_dark_mode {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        };
+        mode.color_scheme(os_preference)
+    }
+
+    /// Push this window's effective colour scheme under `mode` to every pane
+    /// in every tab. A pane whose scheme is unchanged ignores the push.
+    pub(super) fn send_color_scheme(&self, mode: ThemeMode) {
+        let scheme = self.color_scheme(mode);
+        for tab in &self.tabs {
+            match tab.pane_tree.iter_panes() {
+                Ok(panes) => {
+                    for pane in panes {
+                        send_or_log!(
+                            pane.input_tx,
+                            InputEvent::ColorSchemeUpdate(scheme),
+                            "Failed to send ColorSchemeUpdate to pane"
+                        );
+                    }
+                }
+                Err(e) => {
+                    tracing::error!("iter_panes() failed while sending the colour scheme: {e}");
+                }
+            }
+        }
+    }
+
     /// Resolve this window's queued key records against the egui events of
     /// the current pass and install the resulting table on the window's
     /// terminal widget, for every pane shown during the pass.
@@ -2227,5 +2264,56 @@ mod key_pass_tests {
             window.key_side_modifiers.super_key.is_held(),
             "an empty pass carries the held state forward"
         );
+    }
+}
+
+#[cfg(test)]
+mod color_scheme_tests {
+    //! [`PerWindowState::color_scheme`] resolves the effective colour scheme,
+    //! and [`PerWindowState::send_color_scheme`] pushes it to every pane.
+
+    use freminal_common::buffer_states::modes::theme::ColorScheme;
+    use freminal_common::config::{Config, ThemeMode};
+    use freminal_terminal_emulator::io::InputEvent;
+    use freminal_windowing::WindowId;
+
+    use crate::gui::test_support::gui_with_windows;
+
+    #[test]
+    fn the_effective_scheme_is_the_mode_or_the_os_preference_in_auto() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let win = gui
+            .windows
+            .get_mut(&WindowId::for_test(1))
+            .unwrap_or_else(|| panic!("the fixture has window 1"));
+
+        for (os_dark_mode, os_scheme) in [(true, ColorScheme::Dark), (false, ColorScheme::Light)] {
+            win.os_dark_mode = os_dark_mode;
+            assert_eq!(win.color_scheme(ThemeMode::Dark), ColorScheme::Dark);
+            assert_eq!(win.color_scheme(ThemeMode::Light), ColorScheme::Light);
+            assert_eq!(win.color_scheme(ThemeMode::Auto), os_scheme);
+        }
+    }
+
+    #[test]
+    fn every_pane_of_every_tab_receives_the_scheme() {
+        let (gui, panes) = gui_with_windows(&Config::default(), &[3]);
+        let win = gui
+            .windows
+            .get(&WindowId::for_test(1))
+            .unwrap_or_else(|| panic!("the fixture has window 1"));
+
+        win.send_color_scheme(ThemeMode::Light);
+
+        for (id, rx) in &panes[0] {
+            let events: Vec<InputEvent> = rx.try_iter().collect();
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [InputEvent::ColorSchemeUpdate(ColorScheme::Light)]
+                ),
+                "pane {id} got {events:?}"
+            );
+        }
     }
 }

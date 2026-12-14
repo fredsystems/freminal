@@ -12,6 +12,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::buffer_states::modes::theme::ColorScheme;
 use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
 use crate::term_name::{TermPlatform, validate_term_name};
 use crate::themes;
@@ -203,6 +204,19 @@ pub enum ThemeMode {
     /// Automatically follow the OS light/dark preference.
     /// Uses `dark_name` when the OS is in dark mode, `light_name` in light mode.
     Auto,
+}
+
+impl ThemeMode {
+    /// The effective colour scheme under this mode: the mode itself when it
+    /// is `Dark` or `Light`, and `os_preference` when it is `Auto`.
+    #[must_use]
+    pub const fn color_scheme(self, os_preference: ColorScheme) -> ColorScheme {
+        match self {
+            Self::Dark => ColorScheme::Dark,
+            Self::Light => ColorScheme::Light,
+            Self::Auto => os_preference,
+        }
+    }
 }
 
 /// Theme configuration: which palette(s) to use and how to select between them.
@@ -5168,6 +5182,15 @@ unfocused_style = "dotted"
     #[test]
     fn theme_mode_default_is_dark() {
         assert_eq!(ThemeMode::default(), ThemeMode::Dark);
+    }
+
+    #[test]
+    fn theme_mode_color_scheme_locks_or_follows_the_os() {
+        for os in [ColorScheme::Dark, ColorScheme::Light] {
+            assert_eq!(ThemeMode::Dark.color_scheme(os), ColorScheme::Dark);
+            assert_eq!(ThemeMode::Light.color_scheme(os), ColorScheme::Light);
+            assert_eq!(ThemeMode::Auto.color_scheme(os), os);
+        }
     }
 
     #[test]

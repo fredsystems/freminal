@@ -6,8 +6,8 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use conv2::ConvUtil as _;
+use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::pty_write::FreminalTerminalSize;
-use freminal_common::send_or_log;
 use freminal_common::term_name::{TermName, TermPlatform};
 use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
 use freminal_terminal_emulator::io::InputEvent;
@@ -115,6 +115,7 @@ impl FreminalGui {
                     &self.config,
                     self.osc99_daemon.get(),
                 ),
+                color_scheme: win.color_scheme(self.config.theme.mode),
             },
             &win.repaint_handle,
             initial_size,
@@ -139,18 +140,6 @@ impl FreminalGui {
                     "Terminal".to_owned(),
                 );
                 let tab = tabs::Tab::new(id, pane);
-                // Inform the new tab of the current theme mode so DECRPM
-                // ?2031 queries return the correct locked/dynamic status.
-                if let Some(active) = tab.active_pane() {
-                    if let Err(e) = active.input_tx.send(InputEvent::ThemeModeUpdate(
-                        self.config.theme.mode,
-                        win.os_dark_mode,
-                    )) {
-                        error!("Failed to send ThemeModeUpdate to new tab: {e}");
-                    }
-                } else {
-                    warn!("new tab has no active pane when sending ThemeModeUpdate");
-                }
                 win.tabs.add_tab(tab);
             }
             Err(e) => {
@@ -246,6 +235,7 @@ impl FreminalGui {
                     &self.config,
                     self.osc99_daemon.get(),
                 ),
+                color_scheme: win.color_scheme(self.config.theme.mode),
             },
             &win.repaint_handle,
             initial_size,
@@ -309,14 +299,6 @@ impl FreminalGui {
             if let Err(e) = new_pane.input_tx.send(InputEvent::FocusChange(true)) {
                 error!("Failed to send FocusChange(true) to new pane {new_pane_id}: {e}");
             }
-
-            // Notify the new pane of the current theme mode so DECRPM ?2031
-            // responses are correct from the start.
-            send_or_log!(
-                new_pane.input_tx,
-                InputEvent::ThemeModeUpdate(self.config.theme.mode, win.os_dark_mode,),
-                "Failed to send ThemeModeUpdate to split pane"
-            );
 
             // Propagate any active background image to the new pane.
             let new_bg_path = self.config.ui.background_image.clone();
@@ -412,6 +394,10 @@ impl FreminalGui {
                     &self.config,
                     self.osc99_daemon.get(),
                 ),
+                // The window's OS preference is not known here (the palette
+                // above makes the same light assumption); the window pushes
+                // its real scheme to every pane once it holds them.
+                color_scheme: self.config.theme.mode.color_scheme(ColorScheme::Light),
             },
             repaint_handle,
             initial_size,

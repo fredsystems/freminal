@@ -63,7 +63,6 @@ Every sequence freminal does not fully support, most important first, then in th
 | `APC Pt ST`                                   | Other APC Sub-command                                       | apc       | stub    | low         | —       |
 | `CSI ? 1005 h`                                | UTF-8 Mouse Mode                                            | dec-mode  | partial | low         | —       |
 | `CSI ? 1039 h`                                | Alt Sends Escape                                            | dec-mode  | stub    | low         | —       |
-| `CSI ? 2031 h`                                | Adaptive Theme Notification                                 | dec-mode  | partial | low         | —       |
 | `CSI ? 42 h`                                  | DECNRCM — National Replacement Character Set Mode           | dec-mode  | stub    | low         | —       |
 | `0x01-0x04, 0x06, 0x10-0x17, 0x19, 0x1C-0x1F` | Unassigned C0 (ground state)                                | c0        | stub    | not-planned | —       |
 | `ESC % @`                                     | Select Default Character Set                                | esc       | stub    | not-planned | —       |

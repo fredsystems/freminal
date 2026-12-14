@@ -5,8 +5,6 @@
 
 use std::fmt;
 
-use crate::config::ThemeMode;
-
 use crate::buffer_states::modes::{
     ReportMode,
     allow_alt_screen::AllowAltScreen,
@@ -44,7 +42,7 @@ use crate::buffer_states::modes::{
     rl_bracket::RlBracket,
     srm::Srm,
     sync_updates::SynchronizedUpdates,
-    theme::Theming,
+    theme::{ColorScheme, ColorSchemeReporting},
     unknown::{ModeNamespace, UnknownMode},
     xt_rev_wrap2::XtRevWrap2,
     xtcblink::XtCBlink,
@@ -93,21 +91,14 @@ pub struct TerminalModes {
     /// `?1039`: stored and reported, read by nothing else.
     pub alt_sends_escape: AltSendsEscape,
     pub alternate_scroll: AlternateScroll,
-    /// DEC private mode `?2031` — the current dark/light theming state.
-    ///
-    /// Updated by `DECSET ?2031` (light) / `DECRST ?2031` (dark) only when
-    /// `theme_mode` is `Auto`.  When `Dark` or `Light`, application requests
-    /// to change this mode are silently ignored.
-    pub theming: Theming,
-    /// The GUI-configured theme selection mode (`Dark`, `Light`, or `Auto`).
-    ///
-    /// Pushed to the PTY thread via `InputEvent::ThemeModeUpdate` at startup
-    /// and whenever the config or OS dark-mode preference changes.
-    /// Controls the DECRPM ?2031 response code:
-    /// - `Light` → Ps=1 (permanently set / locked)
-    /// - `Dark`  → Ps=2 (permanently reset / locked)
-    /// - `Auto`  → Ps=3 (light active) or Ps=4 (dark active) — temporary / changeable
-    pub theme_mode: ThemeMode,
+    /// `?2031`: whether a change of `color_scheme` is reported to the
+    /// application unprompted (`CSI ? 997 ; Ps n`).
+    pub color_scheme_reporting: ColorSchemeReporting,
+    /// The terminal's effective colour scheme, pushed by the GUI through
+    /// `InputEvent::ColorSchemeUpdate` when the pane starts and whenever the
+    /// configured theme mode or the operating-system preference changes it.
+    /// Answers `CSI ? 996 n`.
+    pub color_scheme: ColorScheme,
 }
 
 #[derive(Eq, PartialEq, Debug, Default, Clone)]
@@ -149,7 +140,7 @@ pub enum Mode {
     XtRevWrap2(XtRevWrap2),
     SynchronizedUpdates(SynchronizedUpdates),
     GraphemeClustering(GraphemeClustering),
-    Theming(Theming),
+    ColorSchemeReporting(ColorSchemeReporting),
     ApplicationEscapeKey(ApplicationEscapeKey),
     InBandResizeMode(InBandResizeMode),
     PrivateColorRegisters(PrivateColorRegisters),
@@ -250,7 +241,7 @@ impl Mode {
             b"?2004" => Self::BracketedPaste(RlBracket::new(&mode)),
             b"?2026" => Self::SynchronizedUpdates(SynchronizedUpdates::new(&mode)),
             b"?2027" => Self::GraphemeClustering(GraphemeClustering::new(&mode)),
-            b"?2031" => Self::Theming(Theming::new(&mode)),
+            b"?2031" => Self::ColorSchemeReporting(ColorSchemeReporting::new(&mode)),
             b"?7727" => Self::ApplicationEscapeKey(ApplicationEscapeKey::new(&mode)),
             b"?2048" => Self::InBandResizeMode(InBandResizeMode::new(&mode)),
             _ => {
@@ -323,7 +314,7 @@ impl ReportMode for Mode {
             Self::GraphemeClustering(grapheme_clustering) => {
                 grapheme_clustering.report(override_mode)
             }
-            Self::Theming(theming) => theming.report(override_mode),
+            Self::ColorSchemeReporting(reporting) => reporting.report(override_mode),
             Self::ApplicationEscapeKey(aek) => aek.report(override_mode),
             Self::InBandResizeMode(mok) => mok.report(override_mode),
             Self::PrivateColorRegisters(pcr) => pcr.report(override_mode),
@@ -386,7 +377,7 @@ impl fmt::Display for Mode {
             Self::XtRevWrap2(xt_rev_wrap2) => write!(f, "{xt_rev_wrap2}"),
             Self::SynchronizedUpdates(sync_updates) => write!(f, "{sync_updates}"),
             Self::GraphemeClustering(grapheme_clustering) => write!(f, "{grapheme_clustering}"),
-            Self::Theming(theming) => write!(f, "{theming}"),
+            Self::ColorSchemeReporting(reporting) => write!(f, "{reporting}"),
             Self::ApplicationEscapeKey(aek) => write!(f, "{aek}"),
             Self::InBandResizeMode(mok) => write!(f, "{mok}"),
             Self::PrivateColorRegisters(pcr) => write!(f, "{pcr}"),
@@ -534,63 +525,48 @@ mod tests {
         assert_ne!(s, "");
     }
 
-    // ── ?2031 Theming parse ──────────────────────────────────────────
+    // ── ?2031 colour-scheme reporting parse ──────────────────────────
 
     #[test]
     fn parse_2031_dec_set() {
         let mode = Mode::terminal_mode_from_params(b"?2031", SetMode::DecSet);
-        assert_eq!(mode, Mode::Theming(Theming::Light));
+        assert_eq!(
+            mode,
+            Mode::ColorSchemeReporting(ColorSchemeReporting::Enabled)
+        );
     }
 
     #[test]
     fn parse_2031_dec_rst() {
         let mode = Mode::terminal_mode_from_params(b"?2031", SetMode::DecRst);
-        assert_eq!(mode, Mode::Theming(Theming::Dark));
+        assert_eq!(
+            mode,
+            Mode::ColorSchemeReporting(ColorSchemeReporting::Disabled)
+        );
     }
 
     #[test]
     fn parse_2031_dec_query() {
         let mode = Mode::terminal_mode_from_params(b"?2031", SetMode::DecQuery);
-        assert_eq!(mode, Mode::Theming(Theming::Query));
+        assert_eq!(
+            mode,
+            Mode::ColorSchemeReporting(ColorSchemeReporting::Query)
+        );
     }
 
-    // ── ?2031 Theming report (Theming::report) ───────────────────────
-
     #[test]
-    fn report_theming_dark_ps2() {
-        // Theming::Dark → currently dark → Ps=2
-        let mode = Mode::Theming(Theming::Dark);
+    fn report_2031_enabled_ps1_disabled_ps2() {
+        let mode = Mode::ColorSchemeReporting(ColorSchemeReporting::Enabled);
+        assert_eq!(mode.report(None), "?2031;1$y");
+        let mode = Mode::ColorSchemeReporting(ColorSchemeReporting::Disabled);
         assert_eq!(mode.report(None), "?2031;2$y");
     }
 
     #[test]
-    fn report_theming_light_ps1() {
-        // Theming::Light → currently light → Ps=1
-        let mode = Mode::Theming(Theming::Light);
-        assert_eq!(mode.report(None), "?2031;1$y");
-    }
-
-    // ── TerminalModes theming/theme_mode defaults ─────────────────────
-
-    #[test]
-    fn terminal_modes_default_theme_mode_is_dark() {
-        use crate::config::ThemeMode;
+    fn terminal_modes_default_colour_scheme_state() {
         let modes = TerminalModes::default();
-        assert_eq!(
-            modes.theme_mode,
-            ThemeMode::Dark,
-            "default theme_mode should be Dark (locked)"
-        );
-    }
-
-    #[test]
-    fn terminal_modes_default_theming_is_light() {
-        let modes = TerminalModes::default();
-        assert_eq!(
-            modes.theming,
-            Theming::Light,
-            "default Theming state is Light (per enum #[default])"
-        );
+        assert_eq!(modes.color_scheme, ColorScheme::Dark);
+        assert_eq!(modes.color_scheme_reporting, ColorSchemeReporting::Disabled);
     }
 
     // ── Mode::NoOp ──────────────────────────────────────────────────
@@ -1212,8 +1188,11 @@ mod tests {
     }
 
     #[test]
-    fn display_theming() {
-        let s = format!("{}", Mode::Theming(Theming::Dark));
+    fn display_color_scheme_reporting() {
+        let s = format!(
+            "{}",
+            Mode::ColorSchemeReporting(ColorSchemeReporting::Enabled)
+        );
         assert_ne!(s, "");
     }
 }

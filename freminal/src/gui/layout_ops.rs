@@ -5,7 +5,6 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use freminal_common::send_or_log;
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{debug, error};
@@ -135,11 +134,6 @@ impl FreminalGui {
                 if let Some(ref cmd) = leaf.command {
                     commands.push((id, cmd.clone()));
                 }
-                send_or_log!(
-                    pane.input_tx,
-                    InputEvent::ThemeModeUpdate(self.config.theme.mode, false),
-                    "layout: failed to send ThemeModeUpdate"
-                );
                 if let Err(e) = tab.pane_tree.split_with_id(target_id, direction, pane) {
                     error!("layout: failed to split pane: {e}");
                     return None;
@@ -223,12 +217,6 @@ impl FreminalGui {
         if let Some(ref cmd) = root_leaf.command {
             commands.push((root_id, cmd.clone()));
         }
-        send_or_log!(
-            root_spawned.input_tx,
-            InputEvent::ThemeModeUpdate(self.config.theme.mode, false),
-            "layout: failed to send ThemeModeUpdate"
-        );
-
         // Build the tab with the root pane.
         let mut tab = tabs::Tab::new(spec.id, root_spawned);
         if let Some(title) = resolved_tab.title.as_deref() {
@@ -659,6 +647,9 @@ impl FreminalGui {
                 && let Some(win) = self.windows.get_mut(&window_id)
             {
                 win.tabs = new_tabs;
+                // Layout panes are spawned before the window's OS preference
+                // is consulted; give them the window's effective scheme.
+                win.send_color_scheme(self.config.theme.mode);
                 // The old tabs' recency, targets and in-flight resizes name
                 // panes that no longer exist; the new tabs are sized afresh,
                 // like a new window's.

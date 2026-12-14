@@ -1596,6 +1596,25 @@ own PR, with tests, after which its entry's status in the data is updated.
   `CSI ? 997 ; Ps n`; none is sent, and `CSI ? 996 n` answers `?997;2n` (dark) regardless of
   the theme (`terminal_handler/reports.rs`, `state/internal.rs`).
 - **Fix:** report the actual light/dark state and push on change (`freminal-reply-path`).
+- **Done** (branch `fix/183-c4-theme-report`). Per contour, `Ps = 1` is dark and `Ps = 2`
+  light, so the old `?997;2n` actually said light. `?2031` became a plain set/reset reporting
+  flag (the old DECSET-picks-the-scheme model and its 1-4 DECRQM answers were removed); the GUI
+  pushes the effective `ColorScheme` over the input channel (`InputEvent::ColorSchemeUpdate`,
+  seeded at spawn); the PTY thread answers `?996` from it and reports an actual change once.
+
+#### 183.C5 — Layout panes start with the light palette in `auto` mode
+
+- **Surfaced:** 183.C4. **Impact:** `spawn_pane_from_leaf` (`freminal/src/gui/tab_spawning.rs`)
+  picks the pane palette with `active_slug(false)`, so with `[theme] mode = "auto"` and a dark
+  OS, panes built from a saved layout get the light theme, and nothing corrects them: the
+  window's OS-change check sees no change. (Their colour scheme is corrected by the window's
+  push since 183.C4; the palette is not.)
+- **Scope:** the layout spawn path only (`spawn_pane_from_leaf` and its callers in
+  `layout_ops.rs`). **Approach:** pass the window's OS preference into the layout spawn (or
+  send `ThemeChange` with the window's active palette once the window holds the panes, as
+  183.C4 does for the scheme). **Verification:** a GUI test that a layout window in `auto` mode
+  with a dark OS gives every pane the dark palette.
+- **Scheduling:** its own small PR in the Task 183 cleanup series, like C1-C4.
 
 ---
 

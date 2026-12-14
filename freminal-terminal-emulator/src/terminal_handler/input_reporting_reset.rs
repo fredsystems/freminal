@@ -144,11 +144,10 @@ mod tests {
             rl_bracket::RlBracket,
             s8c1t::S8c1t,
             sync_updates::SynchronizedUpdates,
-            theme::Theming,
+            theme::{ColorScheme, ColorSchemeReporting},
             xtmsewin::XtMseWin,
         },
     };
-    use freminal_common::config::ThemeMode;
 
     /// `TerminalModes` with every field away from its default, the
     /// input-reporting fields included.
@@ -168,8 +167,8 @@ mod tests {
             meta_sends_escape: MetaSendsEscape::Reset,
             alt_sends_escape: AltSendsEscape::Set,
             alternate_scroll: AlternateScroll::Enabled,
-            theming: Theming::Dark,
-            theme_mode: ThemeMode::Light,
+            color_scheme_reporting: ColorSchemeReporting::Enabled,
+            color_scheme: ColorScheme::Light,
         }
     }
 
