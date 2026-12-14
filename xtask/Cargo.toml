@@ -13,6 +13,7 @@ clap-verbosity-flag.workspace = true
 color-eyre.workspace = true
 duct.workspace = true
 flate2.workspace = true
+freminal-common = { path = "../freminal-common" }
 regex.workspace = true
 semver.workspace = true
 serde.workspace = true

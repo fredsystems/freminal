@@ -21,7 +21,9 @@
 //! `insert_json` or `bundle.insert` call in [`build_bundle`], fed by its own
 //! module.
 
+mod keybindings;
 pub mod output;
+mod themes;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -274,12 +276,8 @@ fn build_bundle(root: &Path, options: &Options) -> Result<Bundle> {
             args: Vec::new(),
         },
     )?;
-    insert_json(&mut bundle, "themes.json", &Vec::<output::Theme>::new())?;
-    insert_json(
-        &mut bundle,
-        "keybindings.json",
-        &Vec::<output::Keybinding>::new(),
-    )?;
+    insert_json(&mut bundle, "themes.json", &themes::themes())?;
+    insert_json(&mut bundle, "keybindings.json", &keybindings::keybindings())?;
     insert_json(
         &mut bundle,
         "changelog.json",
@@ -601,7 +599,7 @@ mod tests {
     }
 
     #[test]
-    fn every_listed_file_is_written_in_its_empty_shape() {
+    fn every_listed_file_is_written_and_unfilled_ones_are_empty() {
         let root = root_with_version("1.0.0");
         let bundle = build_bundle(root.path(), &options()).unwrap();
 
@@ -624,8 +622,14 @@ mod tests {
             json(&bundle, "cli.json"),
             serde_json::json!({ "name": "freminal", "about": "", "args": [] })
         );
-        assert_eq!(json(&bundle, "themes.json"), serde_json::json!([]));
-        assert_eq!(json(&bundle, "keybindings.json"), serde_json::json!([]));
+        assert_eq!(
+            json(&bundle, "themes.json").as_array().map(Vec::len),
+            Some(27)
+        );
+        assert_eq!(
+            json(&bundle, "keybindings.json").as_array().map(Vec::len),
+            Some(freminal_common::keybindings::KeyAction::ALL.len())
+        );
         assert_eq!(
             json(&bundle, "changelog.json"),
             serde_json::json!({ "released": [], "unreleased": [] })

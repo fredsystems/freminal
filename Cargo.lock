@@ -5242,6 +5242,7 @@ dependencies = [
  "color-eyre",
  "duct",
  "flate2",
+ "freminal-common",
  "regex",
  "semver",
  "serde",

@@ -247,6 +247,8 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   forms.
 - **Tests:** 27 themes with 16 ANSI colours each; every `KeyAction` appears once; the
   New Tab default is exported as its structured combo.
+- **Done:** `site_data/{themes,keybindings}.rs`; 27 themes, 64 actions, descriptions empty
+  until 19.4.
 
 ### 19.3 — The `schema` feature in `freminal-common`
 
