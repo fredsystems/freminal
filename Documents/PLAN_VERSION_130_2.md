@@ -609,7 +609,7 @@ Every file is TOML. Unknown keys are errors. Lists default to empty.
 **Areas** (slug: display name): `terminal`: Terminal emulation, `graphics`: Graphics,
 `keyboard`: Keyboard, `mouse`: Mouse, `clipboard`: Clipboard, `selection`: Selection,
 `search`: Search, `scrollback`: Scrollback, `rendering`: Rendering, `fonts`: Fonts,
-`themes`: Themes, `ui`: Interface, `tabs-and-panes`: Tabs and panes, `windows`: Windows,
+`themes`: Themes, `ui`: Interface, `tabs-and-panes`: Tabs and panes, `windows`: Window management,
 `layouts`: Layouts, `recording`: Recording, `shell-integration`: Shell integration,
 `notifications`: Notifications, `config`: Configuration, `cli`: Command line,
 `packaging`: Packaging. Adding an area is a deliberate change to the enum, not an escape
@@ -1122,6 +1122,18 @@ One pass over every version file and fragment: one voice, consistent areas, no d
 across versions (a fix in version N+1 to a feature from N is listed only if N shipped the
 bug), every breaking change has a migration, no internal references. Then
 `cargo xtask changelog render`, `cargo xtask lint-markdown`, and the full verification.
+
+**Done (2026-12-14).** 182.10a–k drafted 20 version files and 15 fragments on
+`task-182/history` (worktree `/home/fred/GitHub/freminal-182-history`). Every cited PR was
+checked mechanically: merged, and its merge commit inside the version's tag range. A
+`reviewer` pass found 35 problems (six factual: an optimisation that never shipped, a missing
+playback removal, a setting that never existed, fixes to features new in the same release, a
+security fix misnamed, an unsupported performance claim); all were applied. Redundant
+`roadmap` values (equal to the version) were dropped. Two fragments were deleted (fixes to
+unreleased work, a build-system change), leaving 13. The history merged into
+`task-182/changelog`; the stricter rules from 182.7 found one more problem (a `<name>`
+placeholder outside backticks), fixed. The `windows` area now renders as "Window management",
+since "Windows" read as the operating system. `CHANGELOG.md`: 20 releases, lint-clean.
 
 #### 182.12 — Maintainer review (stop)
 

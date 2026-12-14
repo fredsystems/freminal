@@ -175,7 +175,7 @@ impl Area {
             Self::Themes => "Themes",
             Self::Ui => "Interface",
             Self::TabsAndPanes => "Tabs and panes",
-            Self::Windows => "Windows",
+            Self::Windows => "Window management",
             Self::Layouts => "Layouts",
             Self::Recording => "Recording",
             Self::ShellIntegration => "Shell integration",

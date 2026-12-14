@@ -184,7 +184,7 @@ entry. System notifications also move to a native backend per platform.
   desktop supports it. On Windows an error notification is now an ordinary toast instead of a
   persistent one.
 
-- **Windows:** On Wayland compositors that require client-side window decorations, such as GNOME, the window titlebar no longer shows the title text. (Linux only) ([#574](https://github.com/fredsystems/freminal/pull/574))
+- **Window management:** On Wayland compositors that require client-side window decorations, such as GNOME, the window titlebar no longer shows the title text. (Linux only) ([#574](https://github.com/fredsystems/freminal/pull/574))
 
   Buttons and the drag area are unaffected; KDE and X11 are unaffected.
 
@@ -262,7 +262,7 @@ way. On matched workloads freminal now uses as much or less CPU and GPU than Wez
   A soft terminal reset (`CSI ! p`) is also implemented, which clears an in-progress bar. Display
   can be turned off in config while the reports are still recognized.
 
-- **Windows:** A Quit All command (default Ctrl+Shift+Q) closes every open window and quits, saving the full session first. ([#511](https://github.com/fredsystems/freminal/pull/511), [#527](https://github.com/fredsystems/freminal/pull/527), [#509](https://github.com/fredsystems/freminal/issues/509), [#512](https://github.com/fredsystems/freminal/issues/512))
+- **Window management:** A Quit All command (default Ctrl+Shift+Q) closes every open window and quits, saving the full session first. ([#511](https://github.com/fredsystems/freminal/pull/511), [#527](https://github.com/fredsystems/freminal/pull/527), [#509](https://github.com/fredsystems/freminal/issues/509), [#512](https://github.com/fredsystems/freminal/issues/512))
 
 - **Interface:** A transient overlay shows the new column x row size while you drag-resize a window. ([#450](https://github.com/fredsystems/freminal/pull/450))
 
@@ -522,7 +522,7 @@ guarded, before they reach the shell.
 
 - **Tabs and panes:** Closing a pane or tab now restores keyboard focus to the correct remaining tab. ([#356](https://github.com/fredsystems/freminal/pull/356))
 
-- **Windows:** If every pane in a session fails to start, freminal now shows an error screen with an Exit button instead of an unresponsive blank window. ([#359](https://github.com/fredsystems/freminal/pull/359))
+- **Window management:** If every pane in a session fails to start, freminal now shows an error screen with an Exit button instead of an unresponsive blank window. ([#359](https://github.com/fredsystems/freminal/pull/359))
 
 - **Keyboard:** The kitty keyboard protocol now encodes key-release and key-repeat events for functional keys with the correct event-type field. ([#348](https://github.com/fredsystems/freminal/pull/348))
 
@@ -667,12 +667,12 @@ releases gain an RPM package, and macOS releases are now properly signed and not
 
 - **Terminal emulation:** The cursor no longer jumps to the wrong place when the window is resized and lines rewrap. ([#308](https://github.com/fredsystems/freminal/pull/308))
 
-- **Windows:** Newly opened windows now receive their real size immediately instead of a placeholder size. ([#309](https://github.com/fredsystems/freminal/pull/309))
+- **Window management:** Newly opened windows now receive their real size immediately instead of a placeholder size. ([#309](https://github.com/fredsystems/freminal/pull/309))
 
   Programs that query the terminal size at startup, such as fastfetch, no longer render at the
   wrong width on tiling window managers.
 
-- **Windows:** Resizing under a tiling window manager no longer stretches window content. ([#308](https://github.com/fredsystems/freminal/pull/308))
+- **Window management:** Resizing under a tiling window manager no longer stretches window content. ([#308](https://github.com/fredsystems/freminal/pull/308))
 
 ## 0.5.0 — 2026-04-16
 
@@ -689,7 +689,7 @@ bundled example effects.
 
 ### Added
 
-- **Windows:** Additional OS windows can be opened from the same freminal process, each with its own tabs and panes. ([#307](https://github.com/fredsystems/freminal/pull/307))
+- **Window management:** Additional OS windows can be opened from the same freminal process, each with its own tabs and panes. ([#307](https://github.com/fredsystems/freminal/pull/307))
 
   Use Ctrl+Shift+N or Window > New Window. Each window keeps its own tabs, panes and shell
   sessions.
