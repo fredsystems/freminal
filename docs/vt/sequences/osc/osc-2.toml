@@ -1,0 +1,15 @@
+family = "osc"
+name = "Change Window Title"
+syntax = "OSC 2 ; Pt ST"
+status = "done"
+summary = "Sets the window title to the given text."
+description = '''
+The text is everything after the first `;`, so it may itself contain `;`,
+and is kept exactly even if it ends in `\`. It is cut to 4096 bytes on a
+UTF-8 boundary; text that is not valid UTF-8 is dropped and leaves the
+title unchanged.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "Operating System Commands"

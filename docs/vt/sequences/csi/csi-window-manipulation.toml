@@ -1,0 +1,31 @@
+family = "csi"
+mnemonic = "XTWINOPS"
+name = "Window Manipulation"
+syntax = "CSI Ps ; Ps ; Ps t"
+status = "done"
+summary = "Reports or changes terminal window geometry, title stack and state."
+description = """
+Only the plain (no prefix, no intermediate) form is routed. Size reports are
+in physical pixels: `CSI 14 t` is the pane's text area, `CSI 14 ; 2 t` the OS
+window's inner size, `CSI 15 t` the monitor, and `CSI 16 t` the cell size.
+The operations that move or resize the window (de-iconify, iconify, move,
+resize, maximise, fullscreen) are off by default, matching xterm's
+`allowWindowOps`, and must be enabled in `[security]`; the reports, title set,
+and title push/pop (`CSI 22/23 t`) stay available either way. The title stack
+holds at most 10 entries.
+"""
+internal_notes = """
+`CSI … $ t` (DECRARA) and `CSI Ps SP t` are recognised and ignored, not routed
+here, since the CSI dispatch table split prefix/intermediate/final combos
+precisely. Until the first resize carries a cell size, `CSI 14 t` answers
+`4;0;0` and `CSI 16 t` answers `6;0;0`. Size reports from the PTY thread
+precede a following DA1 reply; GUI-originated reports (position, state,
+title/icon) are framed by the handler and honour S8C1T. The echoed icon label
+and title strip every control character so an application cannot inject input
+through its own title. See
+freminal-terminal-emulator/src/ansi_components/csi_commands/decslpp.rs.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps;Ps;Ps-t.1EB0"

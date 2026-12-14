@@ -1,0 +1,33 @@
+family = "csi"
+mnemonic = "SCORC"
+name = "Restore Cursor Position"
+syntax = "CSI u"
+status = "done"
+summary = "Restores the cursor from the position previously saved with SCOSC, only when no parameter is given."
+description = '''
+Restores from the shared DECSC slot used by `ESC 8`. `CSI Ps u` with any
+parameter, `0` included, is recognised and ignored: xterm, kitty and
+WezTerm do the same; Ghostty alone restores. This final byte is shared
+with the kitty keyboard protocol's `CSI > u` (push), `CSI < u` (pop),
+`CSI = u` (set) and `CSI ? u` (query) forms, which are separate entries.
+'''
+example = 'printf "\e[u"'
+internal_notes = '''
+COVERAGE: "Restores from the shared DECSC slot (see `ESC 8`). Kitty
+protocol uses `CSI > u` (different prefix). `CSI Ps u` with any parameter,
+`0` included, is ignored (recognised, `debug!`-logged, nothing restored):
+xterm (`charproc.c:4912-4925`), kitty (`vt-parser.c:1370-1374`) and WezTerm
+(`csi.rs` `noparams!`) do the same; Ghostty alone restores (Task 147.7)".
+`csi_commands/scorc.rs` disambiguates on the first param byte: none ->
+SCORC; `?`/`>`/`<`/`=` -> the kitty keyboard query/push/pop/set entries
+(`None` leading byte with a numeric param also reaches this function via
+the plain dispatch and is the "any parameter ignored" case).
+'''
+
+[[reference]]
+source = "vt510"
+anchor = "SCORC"
+
+[[reference]]
+source = "xterm-ctlseqs"
+section = "Functions using CSI, ordered by the final character(s)"

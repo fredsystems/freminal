@@ -1,0 +1,25 @@
+family = "csi"
+mnemonic = "DECCARA"
+name = "Change Attributes in Rectangular Area"
+syntax = "CSI Pt ; Pl ; Pb ; Pr ; Pm $ r"
+status = "missing"
+summary = "Changes SGR attributes of every cell in a rectangular area."
+internal_notes = """
+Recognised and ignored, with no effect, since the CSI dispatch table gave it
+no route (it used to be misrouted to DECSTBM, changing the scroll region).
+Pairs with DECSACE, which selects stream versus rectangle extent for this and
+DECRARA. See freminal-terminal-emulator/src/ansi_components/csi_commands/
+mod.rs (no `$ r` row). Kitty's own deccara page documents the same control.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Pt;Pl;Pb;Pr;Pm-$-r.20DD"
+
+[[reference]]
+source = "vt510"
+anchor = "DECCARA.html"
+
+[gap]
+importance = "medium"
+planned = "v0.13.2"

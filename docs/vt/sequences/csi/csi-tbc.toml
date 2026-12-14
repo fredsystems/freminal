@@ -1,0 +1,30 @@
+family = "csi"
+mnemonic = "TBC"
+name = "Tab Clear"
+syntax = "CSI Ps g"
+status = "done"
+summary = "Clears tab stops: Ps 0 clears the stop at the cursor column, Ps 3 or 5 clears every stop."
+description = '''
+`Ps` 1, 2 and 4 (ECMA-48's line-tabulation variants) are recognised and
+accepted as no-ops, since freminal has no line tabulation, matching the
+practice of VT100-family terminals and xterm.
+'''
+example = 'printf "\e[3g"'
+internal_notes = '''
+COVERAGE (post-183.5 audit): TBC notes gain Ps 5 and the accepted no-op Ps
+1, 2, 4. Confirmed against `freminal-common/src/buffer_states/terminal_output.rs`
+(`TabClearMode::try_from`: 0 -> CurrentColumn, 1 -> CurrentLine, 2 ->
+CurrentLineAlt, 3 -> AllCharacter, 4 -> AllLine, 5 -> All) and
+`terminal_handler/mod.rs` (`CurrentColumn` clears the stop at the cursor;
+`AllCharacter` and `All` clear every stop; `CurrentLine`, `CurrentLineAlt`
+and `AllLine` are explicit no-ops with a comment noting no modern terminal
+implements line tabulation).
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.154"
+
+[[reference]]
+source = "xterm-ctlseqs"
+section = "Functions using CSI, ordered by the final character(s)"

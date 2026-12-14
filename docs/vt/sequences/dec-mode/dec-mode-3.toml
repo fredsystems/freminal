@@ -1,0 +1,18 @@
+family = "dec-mode"
+number = 3
+mnemonic = "DECCOLM"
+name = "Select 80 or 132 Columns per Page"
+syntax = "CSI ? 3 h"
+status = "done"
+summary = "Switches the screen between 80 and 132 columns."
+description = """
+Only takes effect while `?40` (allow column-mode switching) is also set; otherwise the request
+is ignored, as xterm does.
+"""
+internal_notes = """
+Column switching is active only when `AllowColumnModeSwitch` (`?40`) is enabled.
+"""
+
+[[reference]]
+source = "vt510"
+anchor = "NDECCOLM"

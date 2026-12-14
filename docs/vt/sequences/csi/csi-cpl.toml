@@ -1,0 +1,19 @@
+family = "csi"
+mnemonic = "CPL"
+name = "Cursor Previous Line"
+syntax = "CSI Ps F"
+status = "done"
+summary = "Moves the cursor up Ps lines, then to column 1."
+example = 'printf "\e[2F"'
+internal_notes = '''
+COVERAGE: "Moves up Ps lines, then to column 1". Ps defaults to 1 when
+omitted or 0 (`csi_commands/cpl.rs`).
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.13"
+
+[[reference]]
+source = "xterm-ctlseqs"
+section = "Functions using CSI, ordered by the final character(s)"

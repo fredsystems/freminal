@@ -1,0 +1,19 @@
+family = "csi"
+mnemonic = "VPA"
+name = "Vertical Position Absolute"
+syntax = "CSI Ps d"
+status = "done"
+summary = "Moves the cursor to row Ps in the current column."
+example = 'printf "\e[5d"'
+internal_notes = '''
+COVERAGE: "Move cursor to row n". `csi_commands/vpa.rs`: Ps is 1-based;
+default (omitted or 0) means row 1.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.158"
+
+[[reference]]
+source = "xterm-ctlseqs"
+section = "Functions using CSI, ordered by the final character(s)"

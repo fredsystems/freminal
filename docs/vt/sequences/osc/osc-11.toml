@@ -1,0 +1,15 @@
+family = "osc"
+name = "Set or Query the Default Background Color"
+syntax = "OSC 11 ; spec ST"
+status = "done"
+summary = "Sets or queries the default background color."
+description = '''
+A set overrides the theme's background, drawn as a pane-wide fill underneath
+the cells (so window background opacity still applies); `?` replies
+`OSC 11 ; rgb:RRRR/GGGG/BBBB ST` from the override, or the theme color when
+none is set. Further values chain onward into OSC 12 and later codes.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "Operating System Commands"

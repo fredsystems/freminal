@@ -1,0 +1,21 @@
+family = "osc"
+name = "Progress State (ConEmu)"
+syntax = "OSC 9 ; 4 ; state ; progress ST"
+status = "done"
+summary = "Shows a progress bar across the top of the pane."
+description = '''
+`state` is `0` (clear), `1` (in progress), `2` (error), `3` (indeterminate) or
+`4` (paused); `progress` is a percentage. States `2`-`4` keep the previous
+percentage when it is omitted. The indeterminate state is shown as a static
+band rather than an animation. A bar that goes 15 seconds without an update
+is hidden automatically, and it is cleared on a full reset.
+'''
+internal_notes = '''
+Typed five-state parsing with the ConEmu value-retention rule; display is
+gated by `[progress] enabled`, recognition and parsing stay unconditional;
+hardcoded 15s staleness timeout; cleared on `s=0`, RIS and DECSTR.
+'''
+
+[[reference]]
+source = "conemu"
+anchor = "change-progress-state-(osc-94)"

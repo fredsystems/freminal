@@ -1,0 +1,23 @@
+family = "csi"
+mnemonic = "SL"
+name = "Scroll Left"
+syntax = "CSI Ps SP @"
+status = "stub"
+summary = "Shifts the screen's content left by the given number of columns."
+internal_notes = """
+No row in the CSI dispatch table for none/SP/`@` (csi_commands/mod.rs), so
+the sequence is recognised but has no effect. Before the dispatch table
+existed, this final byte (without the SP check) was misrouted to ICH and
+inserted blank characters instead.
+"""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.121"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-SP-@.1D50"
+
+[gap]
+importance = "low"

@@ -1,0 +1,29 @@
+family = "csi"
+mnemonic = "DSR"
+name = "Device Status Report"
+syntax = "CSI Ps n"
+status = "done"
+summary = "Reports device status, or the cursor position, depending on the parameter."
+description = """
+`Ps = 5` asks for a device status report; the terminal always answers ready.
+`Ps = 6` asks for the cursor position (CPR); under origin mode the row (and,
+with left/right margins enabled, the column) is reported relative to the
+margins rather than the screen. A bare `CSI n` or `CSI ; n` gets no reply.
+"""
+internal_notes = """
+Only the first two parameters are read, each capped at 65535 (an oversized Ps
+matches nothing and gets no reply). Difference from xterm: a cursor left of
+the left margin under DECOM + DECLRMM reports column 1; xterm reports
+`col + 1 - left margin` (0 or less). See
+freminal-terminal-emulator/src/ansi_components/csi_commands/dsr.rs. Closes the
+"DSR ignores Ps value" row in the Known Bugs table (fixed: Ps=5 device status,
+Ps=6 CPR).
+"""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.35"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-n.1CAE"

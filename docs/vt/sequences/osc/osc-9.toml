@@ -1,0 +1,14 @@
+family = "osc"
+name = "Desktop Notification"
+syntax = "OSC 9 ; body ST"
+status = "done"
+summary = "Shows the given text as a desktop notification."
+description = '''
+The whole body is the notification text; there is no separate title. Routed
+through the `[notifications]` config (the `osc_9` toggle) to the same
+per-platform backend as OSC 777 and OSC 99.
+'''
+
+[[reference]]
+source = "iterm2-escape-codes"
+anchor = "Post a notification"

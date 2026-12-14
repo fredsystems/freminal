@@ -1,0 +1,27 @@
+family = "csi"
+mnemonic = "DCH"
+name = "Delete Characters"
+syntax = "CSI Ps P"
+status = "done"
+summary = "Deletes Ps characters at the cursor, shifting the rest of the line left."
+description = '''
+Vacated cells, including the right edge the shift leaves behind, take only
+the current background colour (BCE); with DECLRMM on, the shift is
+confined to the right margin.
+'''
+example = 'printf "\e[2P"'
+internal_notes = '''
+COVERAGE: "Vacated cells, including the right edge the shift leaves
+behind, take only the current background colour (BCE, Task 140.2; plain
+DCH fills the edge too, as xterm and kitty do, and with a default
+background the row stays sparse); with DECLRMM on, the shift is confined
+to the right margin".
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.26"
+
+[[reference]]
+source = "xterm-ctlseqs"
+section = "Functions using CSI, ordered by the final character(s)"

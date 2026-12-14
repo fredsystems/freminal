@@ -1,0 +1,17 @@
+family = "osc"
+name = "Set or Query the Tektronix Cursor Color"
+syntax = "OSC 18 ; spec ST"
+status = "stub"
+summary = "Recognised and ignored; freminal has no Tektronix emulation mode."
+description = '''
+Nothing is stored or answered, but the value still occupies its place in an
+OSC 10-19 chain, so a later code in the same sequence is not misaligned by
+it.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "Operating System Commands"
+
+[gap]
+importance = "low"

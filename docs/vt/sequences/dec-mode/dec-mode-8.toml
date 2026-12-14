@@ -1,0 +1,14 @@
+family = "dec-mode"
+number = 8
+mnemonic = "DECARM"
+name = "Autorepeat Mode"
+syntax = "CSI ? 8 h"
+status = "done"
+summary = "Controls whether held-down keys repeat."
+internal_notes = """
+Mode stored in `TerminalModes.repeat_keys`; the GUI reads it.
+"""
+
+[[reference]]
+source = "vt510"
+anchor = "NDECARM"

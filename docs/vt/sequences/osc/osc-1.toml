@@ -1,0 +1,29 @@
+family = "osc"
+name = "Change Icon Name"
+syntax = "OSC 1 ; Pt ST"
+status = "partial"
+summary = "Overwrites the window title; the icon name it is meant to set has no effect."
+description = '''
+Freminal has nowhere to put an icon name, so an `OSC 1` is handled exactly
+like `OSC 0`: it replaces the window title. A shell or application that sends
+`OSC 1` expecting only the icon (taskbar/dock) label to change will instead
+see its window title overwritten.
+
+The text is everything after the first `;`, kept exactly even if it ends in
+`\`, cut to 4096 bytes on a UTF-8 boundary; text that is not valid UTF-8 is
+dropped.
+'''
+internal_notes = '''
+Same handler as OSC 0 (`OscTarget::IconName => push_osc_title`,
+freminal-terminal-emulator/src/ansi_components/osc.rs:584; only
+`SetTitleBar` reaches the GUI, terminal_handler/osc.rs:114-116). Cleanup
+entry 183.C2: decide with the maintainer whether to store the icon name
+separately or to make OSC 1 a no-op and have OSC 0 set both.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "Operating System Commands"
+
+[gap]
+importance = "low"

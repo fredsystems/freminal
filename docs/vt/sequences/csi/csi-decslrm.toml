@@ -1,0 +1,33 @@
+family = "csi"
+mnemonic = "DECSLRM"
+name = "Set Left/Right Margins"
+syntax = "CSI Pl ; Pr s"
+status = "done"
+summary = "Sets the left and right scroll margins to columns Pl and Pr."
+description = '''
+Gated by DECLRMM (`?69`); parameters are 1-based. Confines ECH, ICH, DCH,
+IL, DL, SU, SD, margin-triggered IND/RI/LF/NEL, wrap, and cursor motion to
+the margins. A resize revalidates the margins: full-width margins follow
+the new width, margins that no longer fit reset to full width, and a
+still-valid pair is kept. The plain `CSI s` form is ambiguous with SCOSC
+(Save Cursor Position) and is disambiguated by parameter count and by
+whether DECLRMM is enabled; see `csi-scosc.toml`.
+'''
+example = 'printf "\e[?69h\e[5;75s"'
+internal_notes = '''
+COVERAGE: "Gated by DECLRMM (?69); 1-based params (Task 20). Confines
+ECH/ICH/DCH/IL/DL, SU/SD, margin-triggered IND/RI/LF/NEL, wrap, and cursor
+motion (Task 117, v0.11.1). A resize revalidates the margins: full-width
+margins follow the new width, margins that no longer fit reset to full
+width, a still-valid pair is kept (Task 148.3). An auto-wrap scroll at the
+region bottom stays inside the margins on both screens (xterm
+`xtermScroll`, Task 148.C12)".
+'''
+
+[[reference]]
+source = "vt510"
+anchor = "DECSLRM"
+
+[[reference]]
+source = "xterm-ctlseqs"
+section = "Functions using CSI, ordered by the final character(s)"

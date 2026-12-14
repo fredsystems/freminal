@@ -1,0 +1,25 @@
+family = "csi"
+mnemonic = "CHA"
+name = "Cursor Horizontal Absolute"
+syntax = "CSI Ps G"
+status = "done"
+summary = "Moves the cursor to column Ps in the current row."
+description = '''
+With DECOM and DECLRMM both set, column Ps is relative to the left margin
+and is clamped to the right margin.
+'''
+example = 'printf "\e[10G"'
+internal_notes = '''
+COVERAGE: "Move cursor to column n; with DECOM and DECLRMM on, column n is
+relative to the left margin and clamps to the right margin (xterm
+`CursorSet`)". Shares a handler with HPA (`CSI Ps` backtick`); see that
+entry. `csi_commands/cha.rs`.
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.9"
+
+[[reference]]
+source = "xterm-ctlseqs"
+section = "Functions using CSI, ordered by the final character(s)"

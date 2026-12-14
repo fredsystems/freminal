@@ -1,0 +1,28 @@
+family = "csi"
+name = "Multiple Cursors"
+syntax = "CSI > Ps ; Pt : Pc ... SP q"
+status = "missing"
+summary = "Draws kitty's extra cursors at the given screen positions, in addition to the main cursor."
+description = '''
+A kitty extension (the `>` private-marker prefix with an SP intermediate
+and the `q` final byte) that lets a terminal program ask the terminal to
+display multiple cursors at specific cell or rectangle locations, for
+editors that support multi-cursor editing.
+'''
+internal_notes = '''
+COVERAGE / GAPS: "Not implemented. Recognised and ignored (126.3 for the
+XTVERSION misroute; Task 128 makes it a routing rule: `>` prefix plus SP
+intermediate has no route). Task 103 (v0.13.2)". Confirmed against
+`csi_dispatch.rs`'s routed-set table comment: only `(Greater, None)` is
+routed (to `c q m u t T`); there is no `(Greater, Space)` arm, so this
+falls through to `warn_unhandled`. Before Task 128 the `>` prefix was
+dropped and the sequence misrouted to XTVERSION (126.3).
+'''
+
+[[reference]]
+source = "kitty-multiple-cursors"
+anchor = "Quickstart"
+
+[gap]
+importance = "medium"
+planned = "v0.13.2"

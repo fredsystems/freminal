@@ -1,0 +1,19 @@
+family = "dec-mode"
+number = 4
+mnemonic = "DECSCLM"
+name = "Scrolling Mode"
+syntax = "CSI ? 4 h"
+status = "partial"
+summary = "Selects smooth (slow) scrolling instead of jump (fast) scrolling."
+internal_notes = """
+Recognised but never settable: freminal does not implement smooth scrolling, so set and reset
+are not acted on. DECRQM (`CSI ? 4 $ p`) answers `CSI ? 4 ; 4 $ y`, permanently reset
+(Task 130.C2).
+"""
+
+[[reference]]
+source = "vt510"
+anchor = "NDECSCLM"
+
+[gap]
+importance = "low"

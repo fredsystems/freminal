@@ -1,0 +1,22 @@
+family = "csi"
+mnemonic = "DA1"
+name = "Primary Device Attributes"
+syntax = "CSI Ps c"
+status = "done"
+summary = "Reports the terminal's primary device-attributes string."
+description = """
+A bare `CSI c` or `CSI 0 c` requests the report; any other parameter is
+ignored. The reply identifies the terminal and the feature set it claims.
+"""
+internal_notes = """
+See freminal-terminal-emulator/src/ansi_components/csi_commands/da.rs; routed
+at none/none/c in the CSI dispatch table (csi_commands/mod.rs).
+"""
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.24"
+
+[[reference]]
+source = "vt510"
+anchor = "DA1.html"

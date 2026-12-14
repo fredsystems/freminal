@@ -1,0 +1,26 @@
+family = "csi"
+name = "Move Screen to Scrollback"
+syntax = "CSI 22 J"
+status = "missing"
+summary = "Moves the whole screen, text and images, into the scrollback, then erases the screen as `CSI 2 J` would."
+description = '''
+A kitty extension of ED (Erase in Display, `CSI Ps J`) that preserves the
+screen's prior content in scrollback instead of discarding it.
+'''
+internal_notes = '''
+COVERAGE / GAPS: "Not implemented; `EraseDisplayMode` has no variant for
+it. Task 141 (v0.13.2)". Confirmed against `csi_commands/ed.rs`:
+`EraseDisplayMode::try_from` only accepts 0-3; Ps=22 falls through to
+`Err(UnknownEraseDisplayMode(22))`, so `CSI 22 J` is `Invalid`, not a no-op.
+GAPS also notes it as a prerequisite for the multiple-cursors protocol
+(`csi-multiple-cursors.toml`), since kitty's spec lists Ps=22 alongside
+Ps=2 and Ps=3 as the ED values that must clear extra cursors.
+'''
+
+[[reference]]
+source = "kitty-misc-protocol"
+anchor = "An escape code to move the contents of the screen into the scrollback"
+
+[gap]
+importance = "low"
+planned = "v0.13.2"

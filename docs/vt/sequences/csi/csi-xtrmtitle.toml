@@ -1,0 +1,19 @@
+family = "csi"
+mnemonic = "XTRMTITLE"
+name = "Reset Title Mode Features"
+syntax = "CSI > Pm T"
+status = "stub"
+summary = "Resets title get/set features to their default value."
+description = "Recognised and ignored, with no warning, matching kitty, Ghostty and WezTerm."
+internal_notes = """
+Routed to the ignored-sequence path in the CSI dispatch table
+(csi_commands/mod.rs: `> none t/T -> (ignored, in router)`), alongside its
+companion XTSMTITLE.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-gt-Pm-T.1D96"
+
+[gap]
+importance = "not-planned"

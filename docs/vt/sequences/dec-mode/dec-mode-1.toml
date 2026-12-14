@@ -1,0 +1,15 @@
+family = "dec-mode"
+number = 1
+mnemonic = "DECCKM"
+name = "Cursor Keys Mode"
+syntax = "CSI ? 1 h"
+status = "done"
+summary = "Switches the arrow keys between ANSI cursor sequences and application sequences."
+internal_notes = """
+Wired to `TerminalModes.cursor_key` (`Decckm`); the GUI reads it to translate arrow-key
+presses between the application and normal (ANSI) encodings.
+"""
+
+[[reference]]
+source = "vt510"
+anchor = "NDECCKM"

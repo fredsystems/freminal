@@ -1,0 +1,25 @@
+family = "csi"
+mnemonic = "DL"
+name = "Delete Lines"
+syntax = "CSI Ps M"
+status = "done"
+summary = "Deletes Ps lines at the cursor, shifting the rows below up."
+description = '''
+New whole-row blanks use default attributes (not BCE, matching kitty).
+With DECLRMM on, the column-confined fill takes only the current
+background.
+'''
+example = 'printf "\e[2M"'
+internal_notes = '''
+COVERAGE: "Deletes n lines at cursor position. New whole-row blanks use
+default attributes (not BCE: deliberate, kitty parity). With DECLRMM on,
+the column-confined fill takes the current background only".
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.32"
+
+[[reference]]
+source = "xterm-ctlseqs"
+section = "Functions using CSI, ordered by the final character(s)"

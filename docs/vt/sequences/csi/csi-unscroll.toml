@@ -1,0 +1,26 @@
+family = "csi"
+name = "Unscroll"
+syntax = "CSI Ps + T"
+status = "missing"
+summary = "Scrolls the screen down Ps lines, filling the newly exposed rows from scrollback instead of leaving them blank."
+description = '''
+A kitty extension to SD (Scroll Down, `CSI Ps T`): the same escape with a
+trailing `+` intermediate. If scrollback is empty, or there is none (the
+alternate screen), the newly inserted lines are blank, exactly as plain SD.
+'''
+internal_notes = '''
+COVERAGE / GAPS: "Not implemented. Recognised and ignored since Task 128
+(before, it executed as SD because the `+` intermediate was dropped). Task
+142 (v0.13.2)". Confirmed against `csi_dispatch.rs`: the routing table has
+no `(prefix, CsiIntermediate::Plus)` arm, so a `+` intermediate falls
+through to `warn_unhandled` and the sequence is logged and dropped, not
+executed as SD.
+'''
+
+[[reference]]
+source = "kitty-unscroll"
+anchor = "Unscrolling the screen"
+
+[gap]
+importance = "medium"
+planned = "v0.13.2"

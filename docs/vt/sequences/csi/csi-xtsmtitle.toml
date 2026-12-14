@@ -1,0 +1,22 @@
+family = "csi"
+mnemonic = "XTSMTITLE"
+name = "Set Title Mode Features"
+syntax = "CSI > Pm t"
+status = "stub"
+summary = "Enables hexadecimal or UTF-8 title get/set features."
+description = "Recognised and ignored, with no warning, matching kitty, Ghostty and WezTerm."
+internal_notes = """
+Routed to the ignored-sequence path in the CSI dispatch table
+(csi_commands/mod.rs: `> none t/T -> (ignored, in router)`); before that
+routing rule existed it collided with `CSI Ps ; Ps ; Ps t` window
+manipulation. freminal's window titles are always UTF-8 and freminal has no
+hexadecimal title mode to toggle, so there is nothing for these features to
+change.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-gt-Pm-t.1DB6"
+
+[gap]
+importance = "not-planned"

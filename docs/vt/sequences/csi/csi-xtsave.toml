@@ -1,0 +1,20 @@
+family = "csi"
+mnemonic = "XTSAVE"
+name = "Save DEC Private Mode Values"
+syntax = "CSI ? Pm s"
+status = "missing"
+summary = "Saves the listed DEC private modes' current values for later restoring."
+description = "The bare `CSI ? s` form, with no parameters, is included; neither is implemented."
+internal_notes = """
+No row in the CSI dispatch table for prefix `?` / none / `s`
+(csi_commands/mod.rs); before the dispatch table existed, it was misrouted to
+DECSLRM and failed as Invalid.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-s.1D19"
+
+[gap]
+importance = "low"
+planned = "v0.13.2"

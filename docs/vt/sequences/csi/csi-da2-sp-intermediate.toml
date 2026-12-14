@@ -1,0 +1,22 @@
+family = "csi"
+name = "Unassigned (private-marker and SP-intermediate combination)"
+syntax = "CSI > SP c"
+status = "stub"
+summary = "Recognised but carries no assigned meaning in any specification freminal follows."
+internal_notes = """
+No row in the CSI dispatch table for prefix `>` / intermediate SP / final `c`
+(csi_commands/mod.rs), so the sequence is recognised but has no effect. Before
+the dispatch table existed, the `c` final byte alone (ignoring the SP
+intermediate) was misrouted to DA2, so this combination produced an
+unsolicited secondary-device-attributes reply. No source (xterm, kitty,
+Ghostty, WezTerm) assigns a meaning to `>` plus an SP intermediate plus `c`;
+the reference cites ECMA-48's general control-sequence grammar, which is what
+makes the byte sequence syntactically a CSI sequence at all.
+"""
+
+[[reference]]
+source = "ecma-48"
+section = "5.4"
+
+[gap]
+importance = "low"

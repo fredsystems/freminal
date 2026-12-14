@@ -1,0 +1,19 @@
+family = "osc"
+name = "Kitty Drag and Drop"
+syntax = "OSC 72 ; … ST"
+status = "missing"
+summary = "Not implemented: dragging files into or out of the terminal has no effect."
+description = '''
+Kitty's protocol lets a program accept files, text and other data dropped
+onto the terminal, and lets it start a drag that another application can
+accept. The upstream spec is stable; freminal is blocked locally by winit
+0.30's drag-and-drop API.
+'''
+
+[[reference]]
+source = "kitty-dnd"
+anchor = "the-drag-and-drop-protocol"
+
+[gap]
+importance = "low"
+planned = "v0.13.4"

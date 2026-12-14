@@ -1,0 +1,32 @@
+family = "csi"
+mnemonic = "SD"
+name = "Scroll Down"
+syntax = "CSI Ps T"
+status = "done"
+summary = "Scrolls the content within the scroll region down Ps lines."
+description = '''
+Confined to the DECSTBM top/bottom scroll region, and to the DECSLRM
+left/right margins when DECLRMM is active (mirroring IL/DL). Vacated whole
+rows take default attributes (no BCE, matching kitty); the DECLRMM
+column-confined fill takes only the current background.
+'''
+example = 'printf "\e[2T"'
+internal_notes = '''
+COVERAGE: "Scrolls content down n lines within the DECSTBM top/bottom
+scroll region. Confined to DECSLRM left/right margins when DECLRMM is
+active, mirroring IL/DL (`scroll_region_down_n`, `scroll.rs:359-379`, Task
+117 v0.11.1). Vacated whole rows take default attributes (no BCE, kitty
+parity); the DECLRMM column-confined fill takes the current background
+only (Task 140.2)". kitty's unscroll extension (`CSI Ps + T`, a trailing
+`+` intermediate on this same final byte) is a separate entry
+(`csi-unscroll.toml`); it is currently recognised and ignored
+(`csi_dispatch.rs` has no `(prefix, Plus)` route).
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.113"
+
+[[reference]]
+source = "xterm-ctlseqs"
+section = "Functions using CSI, ordered by the final character(s)"

@@ -1,0 +1,23 @@
+family = "csi"
+mnemonic = "DECSMBV"
+name = "Set Margin Bell Volume"
+syntax = "CSI Ps SP u"
+status = "stub"
+summary = "Sets the volume of the margin bell."
+internal_notes = """
+No row in the CSI dispatch table for none/SP/`u` (csi_commands/mod.rs), so
+the sequence is recognised but has no effect: freminal has no margin bell to
+set a volume for. Before the dispatch table existed, this final byte (without
+the SP check) collided with plain `CSI u` and was treated as SCORC.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-SP-u.1D85"
+
+[[reference]]
+source = "vt510"
+anchor = "DECSMBV.html"
+
+[gap]
+importance = "low"

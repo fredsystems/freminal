@@ -1,0 +1,30 @@
+family = "csi"
+mnemonic = "XTMODKEYS"
+name = "Set Key Modifier Options"
+syntax = "CSI > Ps ; Pv m"
+status = "partial"
+summary = "Changes how modified keys are encoded (modifyOtherKeys)."
+description = """
+Only `Ps = 4` (modifyOtherKeys) is implemented, with `Pv` clamped to 0-2;
+`CSI > 4 m` resets it to 0. Level 1 keeps the legacy key table. Level 2
+reports any key held with Ctrl or Alt, and modified Enter, Tab, Backspace and
+Escape, as `CSI 27 ; modifier ; code ~`. The other resources
+(modifyCursorKeys, modifyFunctionKeys, modifyKeyboard) are accepted but
+skipped, and none of this applies while a kitty keyboard flag is active.
+"""
+internal_notes = """
+Covers resources other than modifyOtherKeys (modifyCursorKeys,
+modifyFunctionKeys, modifyKeyboard, modifyModifierKeys, modifySpecialKeys):
+Pp values accepted and the parameter string parsed, but the resources
+themselves have no effect. See
+freminal-terminal-emulator/src/ansi_components/csi_commands/modify_other_keys.rs.
+The GAPS importance for the kitty keyboard work (which supersedes this on
+level-aware terminals) is tracked separately in the kitty keyboard entries.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-gt-Pp;Pv-m.1EB3"
+
+[gap]
+importance = "low"

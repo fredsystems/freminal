@@ -1,0 +1,18 @@
+family = "csi"
+mnemonic = "CHT"
+name = "Cursor Horizontal Forward Tab"
+syntax = "CSI Ps I"
+status = "done"
+summary = "Advances the cursor by Ps tab stops."
+example = 'printf "\e[2I"'
+internal_notes = '''
+COVERAGE: "Advances cursor by Ps tab stops".
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.10"
+
+[[reference]]
+source = "xterm-ctlseqs"
+section = "Functions using CSI, ordered by the final character(s)"

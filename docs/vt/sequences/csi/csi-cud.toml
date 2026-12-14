@@ -1,0 +1,19 @@
+family = "csi"
+mnemonic = "CUD"
+name = "Cursor Down"
+syntax = "CSI Ps B"
+status = "done"
+summary = "Moves the cursor down Ps rows without changing the column."
+example = 'printf "\e[5B"'
+internal_notes = '''
+COVERAGE: "Relative cursor motion". SUPPORTED_CONTROL_CODES: "Cursor Down [Ps]
+(default = 1)". Ps defaults to 1 when omitted or 0 (`csi_commands/cud.rs`).
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.19"
+
+[[reference]]
+source = "xterm-ctlseqs"
+section = "Functions using CSI, ordered by the final character(s)"

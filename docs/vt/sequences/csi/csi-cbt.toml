@@ -1,0 +1,18 @@
+family = "csi"
+mnemonic = "CBT"
+name = "Cursor Backward Tab"
+syntax = "CSI Ps Z"
+status = "done"
+summary = "Moves the cursor back by Ps tab stops."
+example = 'printf "\e[2Z"'
+internal_notes = '''
+COVERAGE: "Moves cursor back by Ps tab stops".
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.7"
+
+[[reference]]
+source = "xterm-ctlseqs"
+section = "Functions using CSI, ordered by the final character(s)"

@@ -1,0 +1,23 @@
+family = "csi"
+mnemonic = "EL"
+name = "Erase in Line"
+syntax = "CSI Ps K"
+status = "done"
+summary = "Erases part of the current line: 0 to the end, 1 from the start, or 2 the whole line."
+description = '''
+Erased cells take only the current background colour (BCE).
+'''
+example = 'printf "\e[2K"'
+internal_notes = '''
+COVERAGE: "0 -> end, 1 -> begin, 2 -> all; erased cells take only the
+current background colour (BCE, Task 48; background-only since Task
+140.2)".
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.41"
+
+[[reference]]
+source = "xterm-ctlseqs"
+section = "Functions using CSI, ordered by the final character(s)"

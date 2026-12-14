@@ -1,0 +1,24 @@
+family = "csi"
+mnemonic = "DECSACE"
+name = "Select Attribute Change Extent"
+syntax = "CSI Ps * x"
+status = "missing"
+summary = "Selects stream or rectangle extent for DECCARA and DECRARA."
+internal_notes = """
+Recognised and ignored, with no effect, since the CSI dispatch table gave it
+no route (it used to write an unsolicited DECREQTPARM reply, a stray
+collision with the `x` final byte). See freminal-terminal-emulator/src/
+ansi_components/csi_commands/mod.rs (no `* x` row).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-*-x.1D0F"
+
+[[reference]]
+source = "vt510"
+anchor = "DECSACE.html"
+
+[gap]
+importance = "medium"
+planned = "v0.13.2"

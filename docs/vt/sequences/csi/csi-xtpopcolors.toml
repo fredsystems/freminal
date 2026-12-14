@@ -1,0 +1,22 @@
+family = "csi"
+mnemonic = "XTPOPCOLORS"
+name = "Pop Colours From Stack"
+syntax = "CSI Ps # Q"
+status = "missing"
+summary = "Pops the top of the colour stack and restores the dynamic and ANSI palette colours."
+internal_notes = """
+Not recognised at all: the CSI dispatch table has no entry for a `#`
+intermediate on a CSI sequence (csi_commands/mod.rs).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-pound-Q.1DF4"
+
+[[reference]]
+source = "kitty-color-stack"
+anchor = "querying-the-color-stack"
+
+[gap]
+importance = "low"
+planned = "v0.13.2"

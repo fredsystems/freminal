@@ -1,0 +1,19 @@
+family = "osc"
+name = "Hyperlink"
+syntax = "OSC 8 ; params ; URI ST"
+status = "done"
+summary = "Marks the following text as a clickable hyperlink until the next OSC 8."
+description = '''
+`params` is a `:`-separated list; only an `id=` item is read, which groups
+adjacent links so they highlight together on hover. An empty URI, or no `;`
+at all, ends the current link.
+
+Only a few schemes actually open on click: `http`, `https`, `ftp` (with
+`//`), `mailto`, and a local `file` URI (an absolute path, no UNC form, and
+no launcher such as `.desktop`, `.exe`, `.sh` or an executable file on
+Unix). Every other scheme is refused, and there is no confirmation prompt.
+'''
+
+[[reference]]
+source = "osc8-hyperlinks"
+anchor = "user-content-the-escape-sequence"

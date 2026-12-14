@@ -1,0 +1,21 @@
+family = "csi"
+mnemonic = "DECREQTPARM"
+name = "Request Terminal Parameters"
+syntax = "CSI Ps x"
+status = "done"
+summary = "Reports fixed terminal communication parameters."
+description = """
+`Ps = 0` replies `CSI 2;1;1;120;120;1;0 x`, `Ps = 1` replies `CSI 3;…` with
+the same fixed values; the terminal has no serial line to report real ones.
+Any other `Ps` is rejected. The private-marker-prefixed form (`CSI > Ps x`) is
+recognised and ignored.
+"""
+internal_notes = """
+See
+freminal-terminal-emulator/src/ansi_components/csi_commands/decreqtparm.rs;
+routed at none/none/x in the CSI dispatch table (csi_commands/mod.rs).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps-x.1CB8"

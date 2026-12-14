@@ -1,0 +1,20 @@
+family = "csi"
+mnemonic = "DECLL"
+name = "Load LEDs"
+syntax = "CSI Ps q"
+status = "stub"
+summary = "Lights or extinguishes the keyboard's Num Lock, Caps Lock or Scroll Lock LED."
+internal_notes = """
+No row in the CSI dispatch table for none/none/`q` (csi_commands/mod.rs), so
+the sequence is recognised but has no effect: a modern keyboard has no
+terminal-addressable LEDs. Before the dispatch table existed, this final byte
+was misrouted to DECSCUSR and changed the cursor style instead. Distinct from
+`CSI Ps SP q` (DECSCUSR, done) and `CSI Ps " q` (DECSCA, see its own entry).
+"""
+
+[[reference]]
+source = "vt510"
+anchor = "DECLL.html"
+
+[gap]
+importance = "low"

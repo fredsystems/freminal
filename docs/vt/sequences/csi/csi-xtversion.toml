@@ -1,0 +1,17 @@
+family = "csi"
+mnemonic = "XTVERSION"
+name = "Report Terminal Name and Version"
+syntax = "CSI > Ps q"
+status = "done"
+summary = "Reports the terminal's name and version string."
+description = "Only `CSI > q` and `CSI > 0 q` are answered; the `>` is a private-marker prefix, not an intermediate byte."
+internal_notes = """
+See freminal-terminal-emulator/src/ansi_components/csi_commands/xtversion.rs.
+Before the 126.3 fix, a prefix-plus-intermediate form of this sequence could
+emit an unsolicited reply into the application's input; that is now routed
+correctly through the CSI dispatch table (csi_commands/mod.rs).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-gt-Ps-q.1DB9"

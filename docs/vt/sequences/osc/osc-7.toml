@@ -1,0 +1,19 @@
+family = "osc"
+name = "Report Current Working Directory"
+syntax = "OSC 7 ; URI ST"
+status = "done"
+summary = "Tells freminal the shell's current working directory."
+description = '''
+The URI is everything after the first `;`, so it may itself contain `;`. The
+host part must be empty, `localhost`, or the local hostname, and the decoded
+path must be absolute, valid UTF-8 and free of control characters; a URI that
+fails these checks clears the stored directory instead of setting it.
+
+New tabs, splits and saved layouts use this directory only when it still
+exists on disk, falling back to the child process's own working directory
+otherwise.
+'''
+
+[[reference]]
+source = "wezterm-shell-integration"
+anchor = "osc-7-escape-sequence-to-set-the-working-directory"

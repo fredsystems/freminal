@@ -1,0 +1,17 @@
+family = "osc"
+name = "Set or Query the Pointer Background Color"
+syntax = "OSC 14 ; spec ST"
+status = "stub"
+summary = "Recognised and ignored; the mouse pointer's color is not customizable."
+description = '''
+Nothing is stored or answered, but the value still occupies its place in an
+OSC 10-19 chain, so a later code in the same sequence is not misaligned by
+it.
+'''
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "Operating System Commands"
+
+[gap]
+importance = "low"

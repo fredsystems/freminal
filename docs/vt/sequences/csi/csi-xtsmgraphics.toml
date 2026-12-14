@@ -1,0 +1,25 @@
+family = "csi"
+mnemonic = "XTSMGRAPHICS"
+name = "Set or Request Graphics Attribute"
+syntax = "CSI ? Pi ; Pa ; Pv S"
+status = "done"
+summary = "Reports or sets a sixel or colour-register graphics attribute."
+description = """
+Follows xterm's behaviour when built without ReGIS support. The reply is
+`CSI ? Pi ; Ps [; Pv…] S`, with value fields present only on success.
+Colour-register queries (`Pi = 1`) answer a fixed count of 256; sixel
+geometry queries (`Pi = 2`) answer the text area's pixel size, clamped to
+4096, once the cell size is known. ReGIS (`Pi = 3`) and any other `Pi` answer
+failure. A parameter count other than three, or a non-numeric `Pi` or `Pa`,
+gets no reply.
+"""
+internal_notes = """
+See freminal-terminal-emulator/src/ansi_components/csi_commands/xtsmgraphics.rs.
+Pa=1 (read): Pa 1/2/4 answer status 0 with 256 colour registers or the
+geometry; Pa=3 (set) always answers status 3 since the count is fixed; other
+Pa answer status 2 (error in Pa).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pi;Pa;Pv-S.1EE2"

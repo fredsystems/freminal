@@ -1,0 +1,19 @@
+family = "csi"
+mnemonic = "CUF"
+name = "Cursor Forward"
+syntax = "CSI Ps C"
+status = "done"
+summary = "Moves the cursor right Ps columns without changing the row."
+example = 'printf "\e[5C"'
+internal_notes = '''
+COVERAGE: "Relative cursor motion". SUPPORTED_CONTROL_CODES: "Cursor Forward
+[Ps] (default = 1)". Ps defaults to 1 when omitted or 0 (`csi_commands/cuf.rs`).
+'''
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.20"
+
+[[reference]]
+source = "xterm-ctlseqs"
+section = "Functions using CSI, ordered by the final character(s)"

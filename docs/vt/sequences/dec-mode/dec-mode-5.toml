@@ -1,0 +1,20 @@
+family = "dec-mode"
+number = 5
+mnemonic = "DECSCNM"
+name = "Screen Mode: Light or Dark Screen"
+syntax = "CSI ? 5 h"
+status = "done"
+summary = "Swaps the default foreground and background colours for the whole screen."
+internal_notes = """
+Per-pane, per-cell fg/bg swap performed at render time in the vertex builders, XOR-composed
+with per-cell SGR-7 (Task 115, v0.11.1). A toggle repaints immediately; before Task 132.C1 it
+showed only once other output arrived. The pane's base fill reverses too, so the strip right of
+and below the last cell is reversed as xterm does for the whole window area; a cell skips its
+background quad only when its effective background equals that base, so SGR 7 under DECSCNM
+shows the default background. A background image is now visible under DECSCNM: plain cells no
+longer paint opaque foreground quads over it (Task 147.27).
+"""
+
+[[reference]]
+source = "vt510"
+anchor = "NDECSCNM"
