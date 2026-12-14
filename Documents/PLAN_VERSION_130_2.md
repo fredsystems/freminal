@@ -1615,6 +1615,12 @@ own PR, with tests, after which its entry's status in the data is updated.
   183.C4 does for the scheme). **Verification:** a GUI test that a layout window in `auto` mode
   with a dark OS gives every pane the dark palette.
 - **Scheduling:** its own small PR in the Task 183 cleanup series, like C1-C4.
+- **Resolved (2026-12-14)** on `fix/183-c4-theme-report`: once a window holds a layout's
+  panes (a window built from a pending layout, or a layout loaded into a running window), it
+  sends every pane its effective palette and then its colour scheme
+  (`PerWindowState::send_effective_theme`), the same `ThemeChange` the OS-change path sends.
+  Tests build layout windows in every mode/OS combination and wait for each pane's published
+  palette.
 
 ---
 

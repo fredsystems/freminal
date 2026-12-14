@@ -647,9 +647,9 @@ impl FreminalGui {
                 && let Some(win) = self.windows.get_mut(&window_id)
             {
                 win.tabs = new_tabs;
-                // Layout panes are spawned before the window's OS preference
-                // is consulted; give them the window's effective scheme.
-                win.send_color_scheme(self.config.theme.mode);
+                // Layout panes are spawned without the window's OS preference;
+                // give them the window's effective palette and scheme.
+                win.send_effective_theme(&self.config.theme);
                 // The old tabs' recency, targets and in-flight resizes name
                 // panes that no longer exist; the new tabs are sized afresh,
                 // like a new window's.
@@ -833,6 +833,9 @@ impl FreminalGui {
             repaint_handle,
         );
         win.pending_geometry = pending_geometry;
+        // Layout panes are spawned without the window's OS preference; give
+        // them the window's effective palette and scheme.
+        win.send_effective_theme(&self.config.theme);
         self.insert_terminal_window(window_id, win);
 
         self.emit_window_create_recording(window_id, inner_size);
@@ -1050,11 +1053,12 @@ mod spawn_site_tests {
     use crate::gui::tabs::TabId;
     use crate::gui::test_support::gui_with_windows;
     use freminal_common::args::Args;
-    use freminal_common::config::{Config, GutterPosition};
+    use freminal_common::config::{Config, GutterPosition, ThemeMode};
     use freminal_common::layout::{
         LayoutSplitDirection, ResolvedLeaf, ResolvedNode, ResolvedTab, ResolvedWindow,
     };
     use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
+    use freminal_common::themes::{CATPPUCCIN_LATTE, CATPPUCCIN_MOCHA};
     use freminal_windowing::WindowId;
     use std::sync::{Arc, Mutex, OnceLock};
 
@@ -1450,5 +1454,107 @@ mod spawn_site_tests {
 
         let default = (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT));
         assert_eq!(grids, vec![default; 3]);
+    }
+
+    /// Every pane of window `window_id`, waited on until a snapshot published
+    /// by its PTY thread carries `palette` (the thread applies a palette
+    /// change asynchronously; the placeholder snapshot a pane starts with has
+    /// a zero width and does not count). Panics if a pane never gets there.
+    fn wait_for_every_pane_palette(
+        gui: &FreminalGui,
+        window_id: WindowId,
+        palette: &'static freminal_common::themes::ThemePalette,
+    ) {
+        let win = gui
+            .windows
+            .get(&window_id)
+            .unwrap_or_else(|| panic!("window {window_id:?} exists"));
+        let mut count = 0;
+        for tab in &win.tabs {
+            let panes = tab
+                .pane_tree
+                .iter_panes()
+                .unwrap_or_else(|e| panic!("iter_panes: {e}"));
+            for pane in panes {
+                count += 1;
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                loop {
+                    let snap = pane.arc_swap.load();
+                    let theme = snap.theme;
+                    if snap.term_width > 0 && theme.name == palette.name {
+                        break;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "pane {} has {} rather than {}",
+                        pane.id,
+                        theme.name,
+                        palette.name
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        }
+        assert!(count > 1, "the layout built several panes");
+    }
+
+    fn config_with_mode(mode: ThemeMode) -> Config {
+        let mut config = Config::default();
+        config.theme.mode = mode;
+        config
+    }
+
+    /// `(mode, OS prefers dark, expected palette)` for the default theme pair
+    /// (Catppuccin Mocha dark, Catppuccin Latte light).
+    const THEME_CASES: [(ThemeMode, bool, &freminal_common::themes::ThemePalette); 6] = [
+        (ThemeMode::Auto, true, &CATPPUCCIN_MOCHA),
+        (ThemeMode::Auto, false, &CATPPUCCIN_LATTE),
+        (ThemeMode::Dark, true, &CATPPUCCIN_MOCHA),
+        (ThemeMode::Dark, false, &CATPPUCCIN_MOCHA),
+        (ThemeMode::Light, true, &CATPPUCCIN_LATTE),
+        (ThemeMode::Light, false, &CATPPUCCIN_LATTE),
+    ];
+
+    /// A window built from a pending layout gives every pane the window's
+    /// effective palette: in `auto` mode the OS preference decides.
+    #[test]
+    fn a_layout_window_gives_every_pane_the_effective_palette() {
+        for (mode, os_dark_mode, palette) in THEME_CASES {
+            let (mut gui, _) = gui_with_windows(&config_with_mode(mode), &[1]);
+            gui.pending_layout_windows
+                .push_back(window_of(vec![split_tab(), single_tab("other")]));
+            let ctx = egui::Context::default();
+
+            let built = gui.build_window_from_pending_layout(
+                WindowId::for_test(2),
+                &ctx,
+                None,
+                (800, 600),
+                os_dark_mode,
+                None,
+            );
+
+            assert!(built.is_some(), "{mode:?}/{os_dark_mode}: window built");
+            wait_for_every_pane_palette(&gui, WindowId::for_test(2), palette);
+        }
+    }
+
+    /// A layout loaded into a running window gives every pane the window's
+    /// effective palette.
+    #[test]
+    fn a_layout_loaded_at_runtime_gives_every_pane_the_effective_palette() {
+        for (mode, os_dark_mode, palette) in THEME_CASES {
+            let (mut gui, _) = gui_with_windows(&config_with_mode(mode), &[1]);
+            if let Some(win) = gui.windows.get_mut(&WindowId::for_test(1)) {
+                win.os_dark_mode = os_dark_mode;
+            }
+
+            let _commands = gui.apply_layout_to_window(
+                &window_of(vec![split_tab(), single_tab("other")]),
+                WindowId::for_test(1),
+            );
+
+            wait_for_every_pane_palette(&gui, WindowId::for_test(1), palette);
+        }
     }
 }

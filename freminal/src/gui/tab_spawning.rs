@@ -342,6 +342,9 @@ impl FreminalGui {
         initial_size: pty::SpawnSize,
         site: PaneSpawnSite,
     ) -> Option<panes::Pane> {
+        // The window's OS preference is not known here, so `auto` mode starts
+        // on the light theme; the window sends its effective palette and
+        // scheme to every pane once it holds them.
         let theme = freminal_common::themes::by_slug(self.config.theme.active_slug(false))
             .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
 
@@ -394,9 +397,7 @@ impl FreminalGui {
                     &self.config,
                     self.osc99_daemon.get(),
                 ),
-                // The window's OS preference is not known here (the palette
-                // above makes the same light assumption); the window pushes
-                // its real scheme to every pane once it holds them.
+                // Same light assumption as the palette above.
                 color_scheme: self.config.theme.mode.color_scheme(ColorScheme::Light),
             },
             repaint_handle,

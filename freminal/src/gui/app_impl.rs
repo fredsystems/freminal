@@ -12,7 +12,6 @@ use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::{CommandBlocksConfig, ThemeMode};
 use freminal_common::geometry::Rect;
-use freminal_common::send_or_log;
 use freminal_common::term_name::{TermName, TermPlatform};
 use freminal_notify::PlainSink;
 use freminal_terminal_emulator::recording::RecordingSwap;
@@ -2138,17 +2137,7 @@ impl freminal_windowing::App for FreminalGui {
                 let slug = self.config.theme.active_slug(win.os_dark_mode);
                 if let Some(theme) = freminal_common::themes::by_slug(slug) {
                     // Notify every pane in every tab so all PTY threads get the new palette.
-                    for tab in &win.tabs {
-                        if let Ok(panes) = tab.pane_tree.iter_panes() {
-                            for pane in panes {
-                                send_or_log!(
-                                    pane.input_tx,
-                                    freminal_terminal_emulator::io::InputEvent::ThemeChange(theme),
-                                    "Failed to send auto ThemeChange to pane"
-                                );
-                            }
-                        }
-                    }
+                    win.send_palette(theme);
                     rendering::update_egui_theme(
                         ctx,
                         theme,

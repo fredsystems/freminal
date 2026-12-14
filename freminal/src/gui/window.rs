@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use egui;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
-use freminal_common::config::ThemeMode;
+use freminal_common::config::{ThemeConfig, ThemeMode};
 use freminal_common::send_or_log;
+use freminal_common::themes::ThemePalette;
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{PointerButtonAction, RepaintProxy, WindowId};
 
@@ -740,26 +741,43 @@ impl PerWindowState {
         mode.color_scheme(os_preference)
     }
 
-    /// Push this window's effective colour scheme under `mode` to every pane
-    /// in every tab. A pane whose scheme is unchanged ignores the push.
-    pub(super) fn send_color_scheme(&self, mode: ThemeMode) {
-        let scheme = self.color_scheme(mode);
+    /// Send `event` (built per pane) to every pane in every tab.
+    fn send_to_every_pane(&self, event: impl Fn() -> InputEvent) {
         for tab in &self.tabs {
             match tab.pane_tree.iter_panes() {
                 Ok(panes) => {
                     for pane in panes {
-                        send_or_log!(
-                            pane.input_tx,
-                            InputEvent::ColorSchemeUpdate(scheme),
-                            "Failed to send ColorSchemeUpdate to pane"
-                        );
+                        send_or_log!(pane.input_tx, event(), "Failed to send to pane");
                     }
                 }
                 Err(e) => {
-                    tracing::error!("iter_panes() failed while sending the colour scheme: {e}");
+                    tracing::error!("iter_panes() failed while sending to every pane: {e}");
                 }
             }
         }
+    }
+
+    /// Push this window's effective colour scheme under `mode` to every pane
+    /// in every tab. A pane whose scheme is unchanged ignores the push.
+    pub(super) fn send_color_scheme(&self, mode: ThemeMode) {
+        let scheme = self.color_scheme(mode);
+        self.send_to_every_pane(|| InputEvent::ColorSchemeUpdate(scheme));
+    }
+
+    /// Push `palette` to every pane in every tab.
+    pub(super) fn send_palette(&self, palette: &'static ThemePalette) {
+        self.send_to_every_pane(|| InputEvent::ThemeChange(palette));
+    }
+
+    /// Push this window's effective theme under `theme` to every pane: the
+    /// active palette (the OS preference decides in `auto` mode), then the
+    /// colour scheme, so an application told of a scheme change already
+    /// reads the new colours.
+    pub(super) fn send_effective_theme(&self, theme: &ThemeConfig) {
+        let palette = freminal_common::themes::by_slug(theme.active_slug(self.os_dark_mode))
+            .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
+        self.send_palette(palette);
+        self.send_color_scheme(theme.mode);
     }
 
     /// Resolve this window's queued key records against the egui events of
