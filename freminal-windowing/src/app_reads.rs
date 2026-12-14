@@ -258,6 +258,14 @@ mod tests {
         }
 
         fn schedule_input_repaint(&mut self) {}
+
+        fn focused_text_edit(&self) -> Option<egui::Id> {
+            None
+        }
+
+        fn text_edit_under_pointer(&self) -> Option<egui::Id> {
+            None
+        }
     }
 
     fn text(s: &str) -> ReadOutcome {

@@ -7,10 +7,11 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 **Status:** In progress. Activation 1 (this document's first PR) is Tasks 160–169 and 171–173:
 160–164 were activated and decomposed on 2026-12-10, 165 was added the same day, and
 follow-ons 166–169 and 171–173 came out of the work. Activation 1 merged into `main` on
-2026-12-13 via PR #622 (`49698003`), after the R12 manual pass and the PR review. Tasks 103 and 141–145, plus
-Task 97 (moved from v0.14.0), Task 170 (issue #617), Task 174 (flood comparison per line),
-Task 175 (reverse-wraparound parity) and Tasks 176–179 (PR #622 review follow-ups), remain enriched stubs for v0.13.2's second PR
-(R10).
+2026-12-13 via PR #622 (`49698003`), after the R12 manual pass and the PR review.
+Activation 2 (Tasks 97, 170 and 174–179) was activated on 2026-12-13 and runs on the
+integration branch `v0.13.2-followups`; see "Activation 2". Tasks 103 and 141–145 remain
+enriched stubs, and so does Task 180 (tab groups, added 2026-12-13), which is not part of
+Activation 2.
 
 New kitty protocols of small and medium size: the misc-protocol extensions, unscroll,
 DECCARA, colour control and the colour stack, kitty shell-integration compatibility, and
@@ -20,35 +21,37 @@ below, under "Activation 1".
 
 ## Tasks
 
-| #   | Task                                  | Milestone | Scope | Status   | Depends on               |
-| --- | ------------------------------------- | --------- | ----- | -------- | ------------------------ |
-| 97  | Dynamic Tab Width & Overflow          | v0.13.2   | S     | Planned  | v0.8.0 (71.1)            |
-| 103 | Multiple Cursors                      | v0.13.2   | L     | Planned  | 127, 128, 131, 132, 141  |
-| 141 | Misc Protocol Extensions              | v0.13.2   | M     | Planned  | 128, 131                 |
-| 142 | Unscroll (`CSI Ps + T`)               | v0.13.2   | M     | Planned  | 128                      |
-| 143 | DECCARA / DECSACE                     | v0.13.2   | M     | Planned  | 128, 140                 |
-| 144 | Color Control (OSC 21) & Colour Stack | v0.13.2   | L     | Planned  | 128, 129, 130, 132       |
-| 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned  | 129; maintainer decision |
-| 160 | Freminal-Owned Clipboard              | v0.13.2   | L     | Complete | 156 (hybrid clipboard)   |
-| 161 | PRIMARY Selection                     | v0.13.2   | M     | Complete | 160                      |
-| 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Complete | 156                      |
-| 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Complete | 156                      |
-| 164 | System Fallback Coverage Index        | v0.13.2   | M     | Complete | None                     |
-| 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Complete | None                     |
-| 166 | Full Present After a Font Change      | v0.13.2   | S     | Complete | 164                      |
-| 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Complete | 164                      |
-| 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Complete | None                     |
-| 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Complete | 160, 165                 |
-| 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Planned  | None                     |
-| 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Complete | None                     |
-| 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Complete | None                     |
-| 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Complete | None                     |
-| 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Planned  | 163                      |
-| 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Planned  | 168                      |
-| 176 | Clipboard Review Follow-Ups           | v0.13.2   | M     | Planned  | 160, 161                 |
-| 177 | Reflow and Image Review Follow-Ups    | v0.13.2   | S     | Planned  | 168                      |
-| 178 | Settings Picker: Non-Mono Nerd Fonts  | v0.13.2   | S     | Planned  | 161                      |
-| 179 | Coverage From the Live Wayland Test   | v0.13.2   | S     | Planned  | 160                      |
+| #   | Task                                  | Milestone | Scope | Status      | Depends on               |
+| --- | ------------------------------------- | --------- | ----- | ----------- | ------------------------ |
+| 97  | Dynamic Tab Width & Overflow          | v0.13.2   | S     | Complete    | v0.8.0 (71.1)            |
+| 103 | Multiple Cursors                      | v0.13.2   | L     | Planned     | 127, 128, 131, 132, 141  |
+| 141 | Misc Protocol Extensions              | v0.13.2   | M     | Planned     | 128, 131                 |
+| 142 | Unscroll (`CSI Ps + T`)               | v0.13.2   | M     | Planned     | 128                      |
+| 143 | DECCARA / DECSACE                     | v0.13.2   | M     | Planned     | 128, 140                 |
+| 144 | Color Control (OSC 21) & Colour Stack | v0.13.2   | L     | Planned     | 128, 129, 130, 132       |
+| 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned     | 129; maintainer decision |
+| 160 | Freminal-Owned Clipboard              | v0.13.2   | L     | Complete    | 156 (hybrid clipboard)   |
+| 161 | PRIMARY Selection                     | v0.13.2   | M     | Complete    | 160                      |
+| 162 | Full-Redraw Shaping Cost              | v0.13.2   | M     | Complete    | 156                      |
+| 163 | Output-Flood CPU Against Peers        | v0.13.2   | M     | Complete    | 156                      |
+| 164 | System Fallback Coverage Index        | v0.13.2   | M     | Complete    | None                     |
+| 165 | Fuzzing Review: Time, Load, Coverage  | v0.13.2   | M     | Complete    | None                     |
+| 166 | Full Present After a Font Change      | v0.13.2   | S     | Complete    | 164                      |
+| 167 | Font-Change Stall: Chrome Font Reuse  | v0.13.2   | S     | Complete    | 164                      |
+| 168 | Cursor in Scrollback After Reflow     | v0.13.2   | S     | Complete    | None                     |
+| 169 | CI Action Pins: Exact Tag Comments    | v0.13.2   | S     | Complete    | 160, 165                 |
+| 170 | Stale Input-Reporting Modes (#617)    | v0.13.2   | M     | Complete    | None                     |
+| 171 | Superlinear ESC-Dense String Parsing  | v0.13.2   | S     | Complete    | None                     |
+| 172 | Nix Package Rebuilds on Every Commit  | v0.13.2   | S     | Complete    | None                     |
+| 173 | Cheap Debug Buffer Consistency Check  | v0.13.2   | S     | Complete    | None                     |
+| 174 | Flood Comparison: CPU per Line        | v0.13.2   | S     | Complete    | 163                      |
+| 175 | Reverse-Wraparound Parity with xterm  | v0.13.2   | S     | Complete    | 168                      |
+| 176 | Clipboard Review Follow-Ups           | v0.13.2   | M     | Complete    | 160, 161                 |
+| 177 | Reflow and Image Review Follow-Ups    | v0.13.2   | S     | In progress | 168                      |
+| 178 | Settings Picker: Non-Mono Nerd Fonts  | v0.13.2   | S     | Complete    | 161                      |
+| 179 | Coverage From the Live Wayland Test   | v0.13.2   | S     | Complete    | 160                      |
+| 180 | Tab Groups and Tab Bar Revamp         | v0.13.2   | L     | Stub        | 97                       |
+| 181 | Shell Prompt After Reset Terminal     | v0.13.2   | S     | Stub        | 170                      |
 
 ---
 
@@ -226,7 +229,10 @@ forward into v0.13.0 as cleanup.
 - Extras in inactive panes: follow Task 127's hollow rule, or hide.
 - Resize: clip out-of-range extras.
 
-## Task 97 — Dynamic Tab Width & Overflow (stub, v0.13.2; moved from v0.14.0)
+## Task 97 — Dynamic Tab Width & Overflow (v0.13.2; moved from v0.14.0)
+
+**Activated on 2026-12-13.** The rulings and subtasks are under "Activation 2" below; this
+section keeps the original stub text.
 
 Today's tab bar uses fixed-width tabs; OSC-driven titles truncate while user-set names
 render full-width (an inconsistency to fix), and there is no defined overflow behaviour.
@@ -246,7 +252,10 @@ consistency first). Triaged from `bugs.txt` Idea 4 (2026-05-17).
 daily irritant. It is not part of Activation 1 (R10): it is activated with the rest of
 v0.13.2's second PR.
 
-## Task 170 — Stale input-reporting modes after a program dies (stub, v0.13.2; issue #617)
+## Task 170 — Stale input-reporting modes after a program dies (v0.13.2; issue #617)
+
+**Activated on 2026-12-13.** The rulings and subtasks are under "Activation 2" below; this
+section keeps the original stub text.
 
 **Goal.** When a program that turned on input-reporting modes dies without turning them off
 (an `ssh` drop under a TUI, a `SIGKILL`ed or crashed TUI, a vanished `docker`/`kubectl`
@@ -305,7 +314,10 @@ Not part of Activation 1 (R10): it is activated with the rest of v0.13.2's secon
 
 ---
 
-## Task 174 — Flood comparison: CPU per line (stub, v0.13.2; second PR)
+## Task 174 — Flood comparison: CPU per line (v0.13.2; second PR)
+
+**Activated on 2026-12-13.** The rulings and subtasks are under "Activation 2" below; this
+section keeps the original stub text.
 
 **Goal.** Measure freminal against WezTerm and Ghostty under an output flood in CPU per unit
 of work, not CPU per second. Added on 2026-12-12 from 163.7, which found that the
@@ -328,7 +340,10 @@ Not part of Activation 1 (R10).
 
 ---
 
-## Task 175 — Reverse-wraparound parity with xterm (stub, v0.13.2; second PR)
+## Task 175 — Reverse-wraparound parity with xterm (v0.13.2; second PR)
+
+**Activated on 2026-12-13.** The rulings and subtasks are under "Activation 2" below; this
+section keeps the original stub text.
 
 **Goal.** Reverse-wraparound (modes 45 and 1045) and cursor-back behave as xterm's
 `CursorBack` does. Added on 2026-12-12 (maintainer decision: defer) from 168.9's review;
@@ -349,7 +364,10 @@ docs, and vttest goldens. Not part of Activation 1 (R10).
 
 ---
 
-## Task 176 — Clipboard review follow-ups (stub, v0.13.2; second PR)
+## Task 176 — Clipboard review follow-ups (v0.13.2; second PR)
+
+**Activated on 2026-12-13.** The rulings and subtasks are under "Activation 2" below; this
+section keeps the original stub text.
 
 **Goal.** Close the clipboard findings from the PR #622 review that were too large for a
 review fix. Added on 2026-12-13 (maintainer ruling: schedule as tasks).
@@ -367,7 +385,10 @@ of Activation 1 (R10).
 
 ---
 
-## Task 177 — Reflow and image review follow-ups (stub, v0.13.2; second PR)
+## Task 177 — Reflow and image review follow-ups (v0.13.2; second PR)
+
+**Activated on 2026-12-13.** The rulings and subtasks are under "Activation 2" below; this
+section keeps the original stub text.
 
 **Goal.** Close the buffer and view findings from the PR #622 review that predate Task 168
 or extend past it. Added on 2026-12-13 (maintainer ruling: schedule as tasks).
@@ -382,7 +403,10 @@ Failing tests first. Not part of Activation 1 (R10).
 
 ---
 
-## Task 178 — Settings family picker omits non-Mono Nerd Fonts (stub, v0.13.2; second PR)
+## Task 178 — Settings family picker omits non-Mono Nerd Fonts (v0.13.2; second PR)
+
+**Activated on 2026-12-13.** The rulings and subtasks are under "Activation 2" below; this
+section keeps the original stub text.
 
 **Goal.** The Settings font-family picker lists every family a user can usefully select as
 the terminal font. Added on 2026-12-13 (maintainer ruling) from 161.C13.
@@ -398,7 +422,10 @@ Failing tests first. Not part of Activation 1 (R10).
 
 ---
 
-## Task 179 — Coverage from the live Wayland test (stub, v0.13.2; second PR)
+## Task 179 — Coverage from the live Wayland test (v0.13.2; second PR)
+
+**Activated on 2026-12-13.** The rulings and subtasks are under "Activation 2" below; this
+section keeps the original stub text.
 
 **Goal.** Code that only the live headless-sway test can reach counts toward coverage.
 Added on 2026-12-13 (maintainer ruling) from PR #622, whose advisory `codecov/patch` check
@@ -412,6 +439,1779 @@ as 0%: `cargo xtask test-wayland` uploads no coverage.
 - Check that the instrumented binary still passes the live test's timeouts.
 
 Not part of Activation 1 (R10).
+
+---
+
+## Task 180 — Tab groups and tab bar visual revamp (stub, v0.13.2; not in Activation 2)
+
+**Goal.** Chromium-style tab groups, and a complete visual revamp of the tab bar. Added on
+2026-12-13 (maintainer request) while testing Task 97. It builds on Task 97's bounded
+widths, overflow dropdown and browser-style drag (97.6), so it starts after Task 97 is
+merged. It is assigned to v0.13.2 but is **not** part of Activation 2's integration
+branch: it is activated in its own session, against the code as it then exists.
+
+**Scope (maintainer request).**
+
+- **Tab groups, as in Chromium and Brave.** Create a group from a tab; add tabs to and
+  remove tabs from a group (context menu and drag); a named, coloured group chip in the
+  strip ahead of its tabs; collapse and expand a group (as Chromium does; confirm at
+  activation); groups move as a unit when dragged.
+- **Group colours, probably anchored to the terminal theme.** The likely source is the
+  theme's palette (`ThemePalette` in `freminal-common/src/themes.rs`), so groups follow a
+  theme change; the exact mapping is decided at activation.
+- **Tab groups in saved layouts.** Groups, their names, colours, membership and collapsed
+  state are saved and restored (`Documents/LAYOUT_FORMAT.md`, "Tab Properties"; today a tab
+  has `title`, `custom_name`, `active` and `panes`). Layouts written before groups existed
+  must still load unchanged.
+- **Visual revamp of the tab bar.** At least for a "modern" look, Chromium or Brave's
+  floating pill tabs, and a slightly shorter tab bar: today there is a lot of empty space
+  above and below the tab text. The chrome styling rules in `DESIGN_DECISIONS.md` ("UI
+  Chrome Styling and Bundled Assets") apply.
+
+**Seams known now.**
+
+- The tab bar is `show_tab_bar` / `show_single_tab` in `freminal/src/gui/menu.rs`, with
+  Task 97's pure layout in `freminal/src/gui/tab_strip_layout.rs`; tab state is `Tab` in
+  `freminal/src/gui/tabs.rs`.
+- `ChromeDamage`'s `TabBarSample` samples tab ids, titles and badges; groups, colours and
+  collapsed state must be sampled too, or changes will not repaint
+  (`freminal-damage-model`).
+- Saved layouts round-trip through the layout module and its fuzz target (`layout_toml`,
+  with the deterministic key order from 165.6); the new fields need both.
+- A theme or style option that changes appearance needs a `VisualPreview` field
+  (`freminal-pending-visual-preview`) and the config wiring checklist
+  (`freminal-config-options`).
+
+**Open questions (decide at activation).**
+
+- Is "modern" a selectable style next to the current look (a config option), or does it
+  replace the current look?
+- How group colours map to the theme: fixed palette slots (for example the ANSI colours),
+  derived tints of the background, or a per-theme list; and whether users can pick a
+  custom colour.
+- Collapse behaviour, and how a collapsed group interacts with Task 97's overflow dropdown.
+- Whether groups are per window only, and what happens when a grouped tab moves to another
+  window (if tab moving between windows exists by then).
+- Keyboard bindings for group actions (`BindingMap` ritual).
+- The new tab bar height and pill geometry, in chrome points (R97.1).
+
+---
+
+## Task 181 — Shell prompt after Reset Terminal (stub, v0.13.2; not in Activation 2)
+
+**Goal.** After "Reset Terminal" (Task 170.4), the shell redraws its prompt at once. Added on
+2026-12-13 (maintainer request) from the manual check of Task 170: today the action is a
+plain RIS, so the screen is cleared with the cursor at the top left and the shell does not
+know; the prompt only reappears after the next command finishes. WezTerm's
+`ResetTerminal` behaves the same way.
+
+**Scope (decide details at activation).**
+
+- Research how kitty and Ghostty bring the prompt back after their reset actions (for
+  example a window-size notification to the child after the reset, or a shell-integration
+  hook), describing behaviour only (clean room).
+- Choose the mechanism; it must not inject input the user did not type, and must keep the
+  reset itself a plain RIS in stream order.
+- Tests for whatever the PTY or shell-integration side does, and the docs.
+
+---
+
+## Activation 2 — Tasks 97, 170, 174–179 (2026-12-13)
+
+Tasks 97, 170 and 174–179 were activated together on 2026-12-13, after Activation 1 merged
+(PR #622). Tasks 103 and 141–145 stay enriched stubs; they are not part of this activation.
+Recon was seven read-only passes over the code at `8fff5199` (six per-task passes and one
+peer survey for Task 170). The seams below come from those passes.
+
+### Branch topology
+
+- **Integration branch:** `v0.13.2-followups`, in worktree
+  `/home/fred/GitHub/freminal-v0132b`. It starts at `8fff5199`, "chore: bump version to
+  0.13.2-beta.2", on top of `main` at `3bb82186`.
+- **Task branches** are cut from the integration branch, each in its own worktree
+  (`agents.md`, "Worktrees"), and merge back with `--no-ff` after review. The integration
+  branch reaches `main` by one PR.
+- **PR scope (maintainer ruling, 2026-12-13):** the PR does not wait for Task 177. Tasks
+  97, 170, 174, 175, 176, 178 and 179 go to `main` in the `v0.13.2-followups` PR; Task 177
+  continues on `task-177/reflow-image-review` and reaches `main` in a small follow-up PR.
+  Tasks 180 and 181 (added during this activation) are stubs and in neither PR.
+- Activation 1's rulings R8 (wins must pay for their complexity), R9 (disk stewardship),
+  R11 (fuzz findings are fixed in the PR) and R12 (manual testing comes last) carry over
+  unchanged.
+- **R6 is replaced for Activation 2 (maintainer, 2026-12-13): measurements are taken on the
+  desktop.** All baselines come from `maranello`, a Ryzen 9 9950X (32 threads). Each gate
+  takes its base and head on this machine in the same session; figures from the laptop
+  (Activation 1) must not be compared with them. Every capture records the power profile,
+  governor and any frequency cap.
+
+| Lane | Branch                         | Worktree                         | Runs                    |
+| ---- | ------------------------------ | -------------------------------- | ----------------------- |
+| A    | `task-97/tab-width-overflow`   | `/home/fred/GitHub/freminal-97`  | Now                     |
+| B    | `task-170/stale-input-modes`   | `/home/fred/GitHub/freminal-170` | Now                     |
+| C    | `task-174/flood-cpu-per-line`  | `/home/fred/GitHub/freminal-174` | Now                     |
+| D    | `task-175/reverse-wrap-parity` | `/home/fred/GitHub/freminal-175` | Now                     |
+| D    | `task-177/reflow-image-review` | `/home/fred/GitHub/freminal-177` | After 175 merges        |
+| E    | `task-176/clipboard-review`    | `/home/fred/GitHub/freminal-176` | Now                     |
+| F    | `task-178/nerd-font-picker`    | `/home/fred/GitHub/freminal-178` | Now                     |
+| G    | `task-179/wayland-coverage`    | `/home/fred/GitHub/freminal-179` | After 176 merges        |
+
+How the lanes avoid each other:
+
+- **Tasks 175 and 177 share lane D**: both edit `freminal-buffer` and the emulator's
+  resize and handler paths. Task 170 also edits `terminal_handler/` (`reset.rs`, `osc.rs`)
+  and `state/internal.rs`; Task 175 edits the parser's CUB path and `terminal_handler/mod.rs`
+  dispatch. Whichever lands second rebases; the hunks are in different functions.
+- **Tasks 97 and 170 both touch `freminal/src/gui/menu.rs`**: 97 owns `show_tab_bar`,
+  `show_single_tab`, `tab_frame` and `show_tab_rename_editor`; 170 adds one Edit-menu entry
+  only.
+- **Task 179 runs after 176**: both may touch `freminal-windowing/tests/wayland_clipboard.rs`.
+- **Task 178** owns `font_fallback_index.rs` and `enumerate_monospace_families`; nothing
+  else in this activation touches them.
+
+### Verification (every implementation subtask)
+
+Run from inside the task's worktree, through its dev shell (`nix develop . --command …`):
+
+```text
+cargo xtask test
+cargo clippy --all-targets --all-features -- -D warnings
+cargo machete
+```
+
+Also, when they apply: `cargo xtask check-windows` (windowing, clipboard, threads, paths),
+`cargo xtask lint-markdown` (any `.md`), `cargo deny check` (any dependency change),
+`nix develop .#fuzz --command cargo xtask fuzz-replay` (parser, handler or buffer changes).
+
+Standing prohibitions for every implementation subtask: touch only the files in scope; do
+not commit (the task lead commits); do not start the next subtask; a bug found outside
+scope is reported, not fixed, and becomes a `NNN.CM` entry. Source comments follow
+`freminal-source-comments` (no task numbers).
+
+---
+
+### Task 97 — decomposition
+
+**Recon corrections to the stub.**
+
+- Tabs are not fixed width: each tab is as wide as its label, icons, close button and 8 px
+  margins (`menu.rs:909` `show_single_tab`, inside `ui.horizontal` at `menu.rs:671`). The
+  label is the 13 pt proportional chrome font, not the terminal font.
+- Neither OSC titles nor custom names are truncated. Both reach the label through
+  `Tab::display_name_for` (`tabs.rs:153`) and egui never elides text in a horizontal layout.
+  The bug report's "truncation" is most likely a long title pushing later tabs, their close
+  buttons and the `+` button past the panel edge, where they are clipped and unreachable.
+- Nothing defines overflow: the row is clipped, and keyboard tab switching does not bring
+  the active tab into view.
+- Drag-reorder uses `win.last_tab_rects` and assumes every tab is on screen
+  (`menu.rs:645`).
+- No test renders the real tab bar; the chrome benches use a synthetic one.
+
+**Maintainer rulings (2026-12-13).**
+
+- **R97.1:** widths are in chrome points, scaled by DPI as egui scales everything; terminal
+  zoom does not change them.
+- **R97.2:** overflow uses a dropdown: tabs that do not fit at the minimum width are listed
+  in an "all tabs" menu.
+- **R97.3:** the bounds and the overflow behaviour are fixed constants, not config options.
+- **R97.4:** long titles are cut at the end with an ellipsis, the same for both title
+  kinds, and hovering the tab shows the full title.
+
+**Design (decided at activation).**
+
+- Named constants: `TAB_MIN_WIDTH` and `TAB_MAX_WIDTH`, in points, chosen so the minimum
+  shows about 12 and the maximum about 32 average characters of the 13 pt chrome font (the
+  exact values are measured from the font in 97.1 and recorded with the constants).
+- `available = bar width − "+" button − overflow button (when shown) − separators`.
+  Each visible tab gets `clamp(available / n, min, max)`. When `n × min > available`, as
+  many tabs as fit at the minimum are shown, always including the active tab, and the rest
+  go into the dropdown.
+- The tab's icons, close button and margins are reserved inside its width; the label gets
+  what is left and is truncated with an ellipsis.
+- The `+` button and the overflow button stay outside the tab strip, so they are always
+  reachable.
+- The rename editor uses the tab's width (never below the minimum).
+- Drag-reorder considers only the visible tabs; a tab in the dropdown is reordered by
+  dragging after it is selected (it then becomes visible).
+
+#### 97.1 — Pure tab-strip layout
+
+- **Scope:** a new module `freminal/src/gui/tab_strip_layout.rs` (declared in
+  `freminal/src/gui/mod.rs`) and its tests.
+- **What:** a pure function, for example
+  `fn layout_tab_strip(available: f32, tab_count: usize, active: usize, min: f32, max: f32)
+  -> TabStripLayout`, returning the per-tab width, which tab indices are visible (a
+  contiguous run that contains the active tab), and which are overflowed. Measure the
+  constants from the chrome font (the average advance of the 13 pt proportional font) and
+  record the measurement in the constants' doc comments.
+- **Tests:** equal share between the bounds; clamped at max with few tabs; overflow starts
+  exactly when `n × min > available`; the active tab is always visible, at either end and in
+  the middle; zero and one tab; a width smaller than one minimum tab.
+- **Done (2026-12-13).** `tab_strip_layout.rs` with `layout_tab_strip` and `TabStripLayout`.
+  The constants are whole-tab widths: `TAB_MIN_WIDTH` 125 pt and `TAB_MAX_WIDTH` 245 pt.
+  They were measured from egui's Ubuntu-Light at 13 pt (5.97 pt average advance), with
+  53.6 pt reserved for the frame, the spacing and the close button. That leaves room for
+  about 12 and 32 characters. A guard test re-measures the font under both chrome profiles.
+  An overflowing strip shows `max(1, floor(available / min))` tabs. The run starts at the
+  first tab, or ends at the active tab when the active tab lies past that run.
+  18 tests; suite 13770 passed.
+
+#### 97.2 — Render with bounded widths, truncation and tooltip
+
+- **Scope:** `freminal/src/gui/menu.rs` (`show_tab_bar`, `show_single_tab`,
+  `show_tab_rename_editor`), `freminal/src/gui/window.rs` if the tab-rect state needs a
+  field for overflow, and tests.
+- **What:** use 97.1's layout. Each visible tab is allocated its width; the label is a
+  truncating label with an end ellipsis; hovering the tab shows the full display name; the
+  close button stays visible inside the width. The rename editor takes the tab's width.
+  Drag-reorder uses only the visible tabs' rects.
+- **Tests:** `ctx.run_ui`-driven tests of the real `show_tab_bar` (the `menu.rs` test
+  pattern): a very long OSC title and a very long custom name both produce a tab of the
+  same bounded width; the `+` button rect stays inside the panel with many tabs; the close
+  button is clickable on a truncated tab.
+- **Done (2026-12-13).** The strip is drawn from `tab_strip_plan`, which measures the `+`
+  button and the gaps from the live `ui`. The `+` width comes from a hidden sizing pass, and
+  each gap is three item spacings because the separator is now drawn one item-spacing wide.
+  The layout bounds include the gap. Every tab's outer width equals the layout width in every
+  state. The close button is pinned at the right of the tab. The label is a frameless,
+  truncating `Button` that fills the room left, and its tooltip always shows the full name.
+  The rename editor takes the tab's content width. `last_tab_rects` now pairs each rect with
+  its whole-list index. The pure `preview_tab_order` reorders only the visible run.
+  Overflowed tabs are not drawn until 97.3. Every input the layout reads is already sampled
+  by `TabBarSample` and chrome `size_changed`. 13 new `ctx.run_ui` tests; suite 13784
+  passed. One pre-existing drag quirk was found: 97.C1.
+
+#### 97.3 — Overflow dropdown
+
+- **Scope:** `freminal/src/gui/menu.rs` (a new overflow button and its menu, modelled on
+  `show_tab_menu`), `freminal/src/gui/actions.rs` if a new `TabBarAction` is needed, and
+  tests.
+- **What:** when 97.1 reports overflowed tabs, show a button (a chrome icon) at the end of
+  the strip, before `+`. Its menu lists every tab with its display name (truncated), the
+  active and bell markers, and selecting one switches to it. Keyboard tab switching to an
+  overflowed tab makes it visible (97.1 always includes the active tab). Check that opening
+  and using the menu requests a frame (`TabBarAction` already does; a new path must too) and
+  that `ChromeDamage` sees the change (overflow depends only on tab count and window size,
+  which are already sampled).
+- **Tests:** the button appears exactly when tabs overflow; selecting an entry switches tab;
+  the switched-to tab becomes visible; no overflow button with few tabs.
+- **Done (2026-12-13).** Built on 97.C2.
+  - The strip is planned with no reserve first. When tabs overflow it is planned again,
+    reserving the overflow button (measured in a sizing pass) and one gap. Draw order: tabs,
+    overflow button, `+`.
+  - The overflow button is a `menu_button` with a new `ChromeIcon::ChevronDown` (`U+F078`)
+    and the hover text "All tabs".
+  - The menu lists every tab in tab order. Names are truncated at `TAB_MAX_WIDTH`. The active
+    entry is drawn selected (`Button::selectable`), and a belled background tab shows the
+    bell icon.
+  - Choosing a background tab returns `SwitchTo`, which requests a follow-up frame.
+  - An open menu ORs into `TabBarPopup`.
+  - In review, `TabStripLayout::is_visible` and `overflowed` were removed: they were left
+    test-only once the menu lists every tab.
+  - Tests: 9 new `ctx.run_ui` tests. Suite: 13798 passed. Commit `1c6a10d6`.
+
+#### 97.4 — Documentation and manual checklist
+
+- **Scope:** `Documents/DESIGN_DECISIONS.md` (a short "Tab Width and Overflow (Task 97)"
+  entry: points not cells, the bounds, the dropdown, why constants), and the checklist
+  below in this section.
+- **Checklist (maintainer, R12):** long OSC title and long custom name truncate alike with
+  a tooltip; many tabs overflow into the dropdown; the active tab is always visible; drag
+  reorder still works; `+` and close are always clickable; tab bar at the bottom.
+- **Done (2026-12-13).** "Tab Width and Overflow (Task 97)" added to `DESIGN_DECISIONS.md`.
+  The checklist above is for the maintainer's manual run (R12); it has not been run.
+
+#### 97.5 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `97.CN` entry.
+
+#### 97.6 — Browser-style tab drag (maintainer feedback, 2026-12-13)
+
+- **Why:** on a preview build (`c4009d24`), a drag gave no feedback: you click, drag, and at
+  some point two tabs swap. That felt "more right" on `main` before 97.C1, but the maintainer
+  ruled that neither is right. The drag should behave like a modern browser's.
+- **Scope:** the drag parts of `show_tab_bar`, `show_single_tab` and `show_tab_label`, plus
+  new pure helpers (a small module if it carries the gap/slot model); `window.rs` drag state;
+  tests.
+- **What:**
+  - When a drag starts, the dragged tab floats and follows the pointer horizontally. It is
+    drawn above the strip and clamped to it.
+  - Its original slot is shown as an empty gap.
+  - When the pointer crosses into a neighbouring slot, that neighbour moves into the gap,
+    with a short slide (`animate_value`), so the gap is always under the pointer.
+  - Releasing drops the tab into the gap with one `Reorder`.
+  - The behaviour for Escape and for a release outside the strip is decided in the
+    implementation, recorded here and tested.
+  - Overflow, the dropdown, close and `+` stay reachable. Every frame of a drag repaints
+    (`freminal-damage-model`). The cursor is the grabbing hand while dragging
+    (`freminal-cursor-affordances`). The 97.C2 popup tracking is kept.
+  - Check again whether 97.C1's crossing rule still applies and record the answer here.
+- **Tests:** pure functions for the gap position and the slot offsets, given the pointer x and
+  the slot rects; `ctx.run_ui` tests for start, cross, release and cancel. The existing
+  reorder tests stay green.
+- **Done (2026-12-13).**
+  - The pure model lives in `tab_drag.rs`: `Slots`, `floating_left`, `gap_slot` and
+    `slot_of`. `TabDrag` freezes the run and the slot geometry at pickup.
+  - The floating tab's centre decides the gap, which moves at the midpoint between two slot
+    centres. 97.C1's pointer-versus-centre rule is superseded, and `preview_tab_order` and
+    `last_tab_rects` are gone.
+  - Neighbours slide into place with `animate_value_with_time` (0.1 s), snapped at pickup.
+  - A release anywhere drops the tab into the gap: one `Reorder` with whole-list indices.
+    Escape cancels. A stale drag cancels when the button is no longer held or the strip
+    changed.
+  - Damage: `TabBarDragState::Dragging` is ORed into `ui_overlay_open`. That forces `Full`
+    and suppresses terminal input during the drag. It also takes part in `PopupPresence`
+    (`OpenPopup::TabBarDrag`), so the frame after the drag is presented.
+  - Cursor: `Grabbing` through `HoverAffordance::draggable()`. The terminal pane's cursor
+    write now abstains while `ui_overlay_open`, in `terminal/widget.rs`, a one-condition
+    scope extension that was accepted. The pane suppresses its input then, so its own icon
+    would be untruthful.
+  - Tests: 15 pure, 14 `ctx.run_ui`, and damage tests. The five `preview_order_*` tests were
+    removed together with the function. Suite: 13854 passed; `check-windows` clean.
+
+#### 97.7 — Dropdown entries truncate too early (maintainer feedback, 2026-12-13)
+
+- **Why:** the overflow dropdown cuts names off even when there is plenty of room to their
+  right.
+- **Scope:** `show_overflow_menu` / `show_overflow_entries` in `menu.rs`, a named constant, and
+  tests.
+- **What:** entries use the menu's full width and truncate only at the menu's maximum width.
+  That maximum is a named constant wider than `TAB_MAX_WIDTH`, bounded by the window width.
+  The full name shows on hover when an entry is truncated.
+- **Tests:** a name narrower than the menu is not truncated; a name wider than the maximum is
+  truncated, and hovering it shows the full name.
+- **Done (2026-12-13).**
+  - Cause: the menu content was fixed at `TAB_MAX_WIDTH`, which is a whole-tab width, so names
+    were cut at about 35 characters.
+  - The menu is now as wide as its widest uncut entry, measured in a sizing pass. The width is
+    held between `TAB_MAX_WIDTH` and `OVERFLOW_MENU_MAX_WIDTH` (415 pt, re-measured to 400 pt in the final review; about 64 characters,
+    with a guard test that measures it again), and limited by the screen.
+  - Entries fill the menu. Only a cut entry gets the full-name tooltip, which reports
+    `TabBarTooltip::MayShow`.
+  - Tests: 5 new `ctx.run_ui` tests and the guard test. Suite: 13827 passed.
+
+#### 97.8 — Tab bar per-frame cost (maintainer ruling, 2026-12-13)
+
+- **Why:** first-review finding R14. `show_tab_bar` now runs 1–3 hidden sizing passes every
+  frame, and nobody has measured what that costs. The chrome benches draw a synthetic tab bar
+  because the real one was out of their reach.
+- **Scope:** a benchmark that drives the real `show_tab_bar`, through the smallest seam that
+  keeps production visibility unchanged (the `#[doc(hidden)]` `window_bench` fixture). Also
+  its registration in the `freminal-bench-table` skill.
+- **Rows:** few tabs; many tabs overflowing; long titles; a frame mid-drag. Drag inputs are
+  synthetic pointer events, so the same bench also drives the drag that predates this task.
+- **Gate:** the orchestrator captures in a quiet slot, against base `4fb68b9b` with only the
+  seam applied if the bench cannot compile on the base itself. The task lead stops at "ready
+  for gate".
+- **Done (2026-12-13).**
+  - Seam: a new `#[doc(hidden)] pub mod tab_bar_bench` (`TabBarFixture`) under `gui`. It
+    drives the real `show_tab_bar` in a top panel and drops its return value, so the same
+    bench text compiles on the base with only the seam applied.
+  - Bench: `freminal/benches/tab_bar_bench.rs`, group `tab_bar`, registered in
+    `freminal-bench-table`. One iteration is `run_ui` plus `tessellate`.
+  - Gate: run by the orchestrator on maranello (9950X, performance profile, quiet checks,
+    two interleaved passes). Base was `4fb68b9b` plus the seam and bench only; head was
+    `38a10fc9` plus 97.8. The head runs varied between passes, so the numbers are ranges:
+
+    | Bench ID                | Base (µs)   | Head (µs)   | Change           |
+    | ----------------------- | ----------- | ----------- | ---------------- |
+    | `tab_bar/few_tabs/4`    | 18.1–18.3   | 24.2–24.3   | +32.4% / +33.7%  |
+    | `tab_bar/overflow/40`   | 105.0–106.1 | 45.8–67.8   | −36.1% / −56.4%  |
+    | `tab_bar/long_titles/8` | 24.0–24.6   | 43.4–63.1   | +80.5% / +156.5% |
+    | `tab_bar/mid_drag/8`    | 32.3–33.3   | 42.2–62.0   | +30.6% / +86.3%  |
+
+  - The increase is over the gate. The maintainer accepted it (2026-12-13): the worst case is
+    about 60 µs per drawn chrome frame, under 1% of a 144 Hz frame. Overflow got faster
+    because only the shown tabs are drawn.
+
+#### Task 97 final review (2026-12-13)
+
+A second `reviewer` pass over `4fb68b9b..HEAD`, after 97.6 and 97.7. Every finding is fixed:
+
+- **R1, blocking.** The drop frame reported `Idle` although it still drew the drag. Any frame
+  that drew the drag now reports `Dragging`, so the frame after a release presents.
+- **R2.** `TabDrag` records the run's `TabId`s, and the drag cancels when they change.
+- **R3.** The overflow menu's scroll room is measured from the button's rect, so it also works
+  with a bottom bar.
+- **R4.** `DESIGN_DECISIONS.md` now covers the sticky run, the menu width, tooltip damage and
+  the drop frame.
+- **R5.** The damage tests model the real release sequence.
+- **R6.** The cut tolerance is a named constant.
+- **R7.** The menu-max guard measures the production entry. The constant was re-picked as
+  400 pt (63.7 characters).
+- **R8 and R9.** The test helpers and the menu-width test are exact.
+- **R10.** The module doc is in the past tense.
+- **R11.** This plan's 97.C4 note marks R6 as superseded.
+- **R12.** The `TabBarTooltip` doc states the cost of the whole hover.
+
+Suite: 13857 passed; `check-windows` clean.
+
+#### Task 97 third review (2026-12-13)
+
+A third `reviewer` pass over `93ce998a` and how it interacts with `c68a22d7` found nothing
+blocking. Every finding is fixed:
+
+- **R1.** A cancelled drag now keeps the pointer until the button comes up
+  (`CancelledPress::Held`). The bar keeps reporting `Dragging`, so the rest of the press never
+  reaches the terminal.
+- **R2.** `Grabbing` is written in one place, on every frame that drew a live drag, the drop
+  frame included.
+- **R3.** The overflow menu's height leaves a one-pixel margin.
+- **R4.** The cancel wording is corrected in the code and in `DESIGN_DECISIONS.md`.
+- **R5.** A comment pins egui's rule that a drag never starts on a release frame.
+- **R6.** The test fixture is consistent.
+- **R7.** The bottom-bar test state resets through a guard.
+
+Suite: 13857 passed; `check-windows` clean.
+
+#### Task 97 cleanup entries
+
+- **97.C1 — a drag moves the tab before the pointer leaves it.**
+  - _Found:_ during 97.2. The behaviour is older than this task.
+  - _Impact:_ the drop-slot rule in `preview_tab_order`, inherited from the old
+    `show_tab_bar`, counts the dragged tab's own rect. Dragging a tab right past its own
+    centre already previews it one slot to the right, while the pointer is still over the
+    tab itself.
+  - _Fix:_ leave the dragged tab's rect out of the slot hit-test, so that crossing a
+    neighbour's centre decides the slot.
+  - _Verification:_ a `preview_tab_order` unit test in which the pointer is on the right half
+    of the dragged tab and the order does not change, plus the existing drag tests.
+  - _Scheduled:_ this task, after 97.3 and before 97.5.
+  - _Done (2026-12-13):_ `preview_tab_order` leaves the dragged tab's rect out; the slot is the
+    number of other shown tabs whose centre is left of the pointer. Two new unit tests; suite
+    13800 passed.
+- **97.C2 — popups opened from the tab bar are not tracked as chrome popups.**
+  - _Found:_ during 97.3 recon, while checking the "a new path must request a frame and be
+    seen by `ChromeDamage`" requirement. The behaviour is older than this task: the tab
+    label's right-click `context_menu` already has it.
+  - _Impact:_
+    - Menu-bar dropdowns report `any_menu_open`. That feeds `MenuDropdown` /
+      `PopupPresence`, which makes the closing frame present in full. It also feeds
+      `ui_overlay_open`, which forces a `Full` present and suppresses terminal input under
+      the popup.
+    - `show_tab_bar` reports nothing. A popup from the tab bar (the context menu today, the
+      overflow menu in 97.3) can therefore present only partially while hovered. It can stay
+      on screen after it closes, and the terminal under it stays interactive.
+  - _Fix:_ `show_tab_bar` reports whether one of its popups is open, alongside its
+    `TabBarAction`. A new `OpenPopup` variant for the tab bar's popup is fed into
+    `PopupPresence`, and the same signal is ORed into `ui_overlay_open`, following the
+    `MenuDropdown` pattern. Scope: `menu.rs` (the tab-bar functions), `chrome_damage.rs`,
+    `app_impl.rs` (the tab-bar call site, the popup and overlay inputs) and `mod.rs`.
+  - _Verification:_
+    - `show_tab_bar` reports the context menu as open while it is open.
+    - The popup-presence change is seen on the frames that open and close it.
+    - The existing chrome-damage tests still pass.
+  - _Scheduled:_ this task, before 97.3, which builds on it.
+  - _Done (2026-12-13):_
+    - `show_tab_bar` returns `TabBarOutput { action, popup }`, with
+      `TabBarPopup::{Open, Closed}` and an `either` fold.
+    - `OpenPopup::TabBarMenu` feeds `PopupPresence` (`refill` / `still_open` / `sample`), and
+      the same value is ORed into `ui_overlay_open`.
+    - `window_bench.rs` gained the new field in its `ChromeSignalInputs` literal. It had to:
+      the literal would not compile without it.
+    - Tests:
+      - a real `show_tab_bar` secondary-click test;
+      - three `chrome_damage` tests;
+      - the close-frame-presents test in `app_impl`;
+      - the extended shortcut and agreement tests.
+    - Suite: 13789 passed.
+- **97.C3 — tab-bar tooltips are not classified for damage.**
+  - _Found:_ in the 97.5 review (R1).
+  - _Impact:_
+    - 97.2 added the tab label's full-name tooltip and 97.3 added the overflow button's "All
+      tabs" tooltip. Both paint outside the tab bar's rect, over the terminal band.
+    - egui shows a tooltip only once the pointer has been still for a moment. At that point
+      nothing in `ChromeSignals` or `FrameDamageInputs` has changed, so the tooltip can fail
+      to reach the screen, or leave a stale fragment behind when it goes.
+    - The pane URL tooltip (`hover_tooltip_active`) and the search overlay
+      (`SearchOverlaySafety::TooltipMayEscape`) already handle this hazard.
+  - _Fix:_
+    - The tab bar reports a hover that can raise a tooltip as a named state alongside
+      `TabBarPopup`.
+    - That state forces a `Full` present while the tooltip may be up (classification
+      BOUNDABLE-WITH-WORK: the tooltip's rect is not recorded). It also takes part in
+      `PopupPresence`, so the frame that removes the tooltip is presented.
+    - Scope: the tab-bar functions in `menu.rs`, `chrome_damage.rs`, `app_impl.rs` (the
+      tab-bar call site and the chrome inputs), and `mod.rs` for `TabBarOutput`.
+  - _Verification:_ a test in `chrome_damage` / `app_impl` that the hover state forces a
+    present, plus the closing frame; a `ctx.run_ui` test that hovering a tab label reports
+    it.
+  - _Scheduled:_ this task, as a fix of the 97.5 review.
+  - _Done (2026-12-13):_ added `TabBarTooltip::{MayShow, Idle}`, reported by `show_tab_bar`
+    while a label or the overflow button is hovered.
+    - Like the pane URL tooltip, it ORs into `foreground_overlay_open`, which forces `Full`.
+    - Its end is presented through `PopupPresence` (`OpenPopup::TabBarTooltip`).
+    - It is left out of `ui_overlay_open`: a tooltip takes no input.
+    - `window_bench.rs` gained the field in its literal; it had to.
+    - 6 new or extended tests. Suite: 13821 passed.
+- **97.C4 — clicking within an offset run moves the strip.**
+  - _Found:_ in the 97.5 review (R2).
+  - _Impact:_
+    - `layout_tab_strip` keeps no memory of the previous run: when the active tab lies past
+      the first run, the run ends at it. So clicking a shown tab inside an offset run moves
+      the strip under the pointer.
+    - A double-click on a background tab in such a run renames a different tab, because the
+      second click lands on whichever tab took the slot.
+  - _Fix:_ the run is sticky. `layout_tab_strip` takes the previous run's start as a hint,
+    kept in `PerWindowState`. It keeps the hint while the run still contains the active tab
+    and fits. Otherwise it scrolls the run by the smallest amount that brings the active tab
+    in. This stays within R97.2 and the Design ("a contiguous run that always contains the
+    active tab").
+  - _Verification:_ pure tests that the run stays put when the active tab moves inside it, and
+    scrolls minimally when the active tab leaves it; a `ctx.run_ui` double-click test on a
+    background tab in an offset run returning `BeginRename` for that tab.
+  - _Scheduled:_ this task, as a fix of the 97.5 review.
+  - _Done (2026-12-13):_ committed with the other review fixes (R2–R12).
+    - The layout takes `start_hint`, with `PerWindowState::tab_strip_start` as the hint. The
+      start is frozen during a drag.
+    - Six pure tests and three `ctx.run_ui` tests. The double-click test alone cannot tell the
+      old behaviour from the new: tab widget ids are now stable, so egui sends the second click
+      to the same tab either way. The single-click and least-move tests catch a regression.
+    - The same commit carries the other review fixes:
+      - R3: the overflow menu scrolls.
+      - R4: the icon and label rows are clipped to the tab, which fixes a real overgrowth.
+      - R5: a stale drag is cancelled.
+      - R6: `TabDragEnd` replaces the drag bool (superseded by 97.6, which removed the type).
+      - R7: `TabFacts`, `TabEditState` and `TabLabelStyle`, so the `#[allow]` is gone.
+      - R8, R9: the docs.
+      - R10: each tab draws under a stable scope id.
+      - R11: no panicking slices.
+      - R12: `fits` is clamped below the tab count.
+    - Scope deviation: a one-line field initialiser in `app_impl.rs` (accepted).
+    - Suite: 13815 passed.
+
+- **97.C5 — the first tab's close button is not vertically centred.**
+  - _Found:_ the maintainer, testing the `93ce998a` preview.
+  - _Impact:_ on the first tab in the row, the close "x" sits near the top-right of the tab.
+    On every other tab it is centred.
+  - _Fix:_ find why the first tab's layout differs: row height or vertical alignment not yet
+    known when it is laid out, or a different inner rect. Lay every tab out the same way.
+  - _Verification:_ a `ctx.run_ui` test, written failing first, that the close button's rect is
+    vertically centred in the tab rect, for the first tab and a later one, over at least two
+    frames.
+  - _Scheduled:_ this task, after the third review's fixes and before 97.8.
+  - _Done (2026-12-13):_
+    - Cause: in the horizontal row the first tab is laid out before the row has grown to a
+      tab's height. Its right-to-left, centre-aligned content row therefore centred the close
+      button in a shorter area, 2.5 pt above where it sits on the other tabs.
+    - Fix: `set_min_height(interact_size.y)` on the tab's content area. Tab geometry is
+      unchanged.
+    - Tests: two `ctx.run_ui` tests over three frames, both chrome profiles and top, top-panel
+      and bottom bars. The cross-tab test failed before the fix; the drag-frame test is a guard.
+    - Suite: 13859 passed.
+- **97.C6 — the floating tab's look (maintainer ruling, 2026-12-13).**
+  - _Found:_ the maintainer, testing the `93ce998a` preview.
+  - _Impact:_ the dragged tab is drawn translucent, so an inactive tab dragged over the bar has
+    the wrong contrast. Its hover fill also changes or disappears once the drag starts.
+  - _Fix:_ the floating tab is drawn fully opaque. An inactive tab keeps the hovered-inactive
+    fill for the whole drag. The active tab keeps its active look.
+  - _Verification:_ across the drag frames, the floating tab's fill is opaque. For an inactive
+    tab it equals the hovered-inactive fill, and for the active tab the active fill.
+  - _Scheduled:_ this task, with 97.C5, before the next preview stop.
+  - _Done (2026-12-13):_
+    - The translucent ghost is gone. `tab_frame` takes a named `TabLook::{Active, Hovered,
+      Idle}` and a `TabBellDot`, and its bool allow is removed.
+    - The floating tab is `Hovered` for a background tab and `Active` for the active one, on
+      every drag frame, with no bell tint.
+    - Tests: three `ctx.run_ui` tests over four drag frames, on and off the bar. They failed
+      before the fix.
+    - Suite: 13862 passed.
+
+- **97.C7 — the tooltip stays up during a drag.**
+  - _Found:_ the maintainer, testing the `38a10fc9` preview.
+  - _Impact:_ if you hover a tab until its full-name tooltip appears and then start dragging
+    it, the tooltip stays on screen for the whole drag.
+  - _Fix:_ the tooltip goes as soon as a drag starts and does not come back while dragging.
+    The frame on which it disappears still presents (the 97.C3 path).
+  - _Verification:_ a `ctx.run_ui` test, failing first: the tooltip is shown, then the drag
+    starts, and no drag frame paints a tooltip.
+  - _Scheduled:_ this task, before the next preview stop.
+  - _Done (2026-12-13):_
+    - Cause: egui keeps an open tooltip while the pointer stays inside the widget's rect,
+      and during a drag that rect follows the floating tab.
+    - Fix: the label attaches no tooltip, and reports no `MayShow`, while it is dragged or on
+      the frame its drag stops. egui then closes the tooltip.
+    - The frame it disappears on is a `Dragging` frame, so it presents in full.
+    - Test: one `ctx.run_ui` test, which failed first. Suite: 13868 passed.
+- **97.C8 — a neighbour takes the hover look during a drag.**
+  - _Found:_ the maintainer, testing the `38a10fc9` preview.
+  - _Impact:_ while dragging, the tab under the floating tab (the neighbour about to slide)
+    takes the hovered fill.
+  - _Fix:_ during a drag, no tab other than the floating one shows a hover look. Neighbours
+    keep their inactive or active look while they slide.
+  - _Verification:_ a `ctx.run_ui` test, failing first: during a drag, the fill of the tab
+    under the pointer equals its non-hovered fill.
+  - _Scheduled:_ this task, before the next preview stop.
+  - _Done (2026-12-13):_
+    - Cause: each tab took its hover look from `rect_contains_pointer`, which also holds for
+      the neighbour under the floating tab.
+    - Fix: `TabEditState` carries `TabHover::{Allowed, Withheld}`. It is `Withheld` in the
+      dragged strip, and while a cancelled press is held. The floating tab keeps its 97.C6
+      look.
+    - Tests: three `ctx.run_ui` tests, two of which failed first. Suite: 13871 passed.
+- **97.C9 — a release is reported without its press (found in the PR #625 review round).**
+  - _Where:_ `freminal/src/gui/terminal/input.rs` (about 1781–1841) and the encoder in
+    `freminal/src/gui/mouse.rs` (about 277–318).
+  - _Impact:_ a press on chrome that opens no overlay (a toast, an empty part of the menu
+    bar), released inside the terminal, sends the application a mouse release with no press
+    before it. This predates Task 97; tab drags are covered because they open an overlay.
+  - _Fix (candidate):_ track, per pane, which presses were reported, and report a release only
+    for one of them.
+  - _Scheduled:_ next session, maintainer to rule.
+- **97.C10 — SGR encoding of motion with no button held (unverified).**
+  - _Where:_ `encode_x11_mouse_button` in `freminal/src/gui/mouse.rs` (about 588–623).
+  - _Impact:_ under all-motion tracking with SGR encoding, motion with no button held may be
+    sent as `CSI < 32 ; x ; y m`, where xterm sends `CSI < 35 ; x ; y M` (button 3 plus the
+    motion bit, final `M`). Not yet checked against xterm's source or ctlseqs, and no test
+    pins the bytes. Predates this work.
+  - _Fix:_ check xterm first, then a failing test and the fix if it differs.
+  - _Scheduled:_ next session.
+
+---
+
+### Task 170 — decomposition
+
+**Recon (current code).**
+
+- Input-reporting state is split: `TerminalModes` (`freminal-common/src/buffer_states/mode.rs`,
+  owned by `TerminalState`) holds mouse tracking and encoding, focus reporting, bracketed
+  paste, DECCKM, keypad and DECBKM; `TerminalHandler` holds `modify_other_keys_level`,
+  `application_escape_key` (`?7727`), `in_band_resize_enabled` (`?2048`) and the per-screen
+  `kitty_keyboard_stack`.
+- RIS resets both halves (`reset.rs`, `state/internal.rs` `apply_state_reset`). DECSTR
+  leaves mouse, focus and bracketed paste alone, per VT510.
+- The held-pane gate (`encode_modes_for_pane`, `effective_mouse_tracking`) covers only the
+  kitty flags and mouse tracking. No shared "input-reporting mode set" exists.
+- Trusted OSC 133 D is parsed only with `freminal=1;fid=` and handled in
+  `handle_osc_ftcs`; `buffer.finish_command_block(code, fid)` returns `None` when no open
+  block has that fid. Nothing replies to the application on D or on RIS.
+- There is no "Reset terminal" `KeyAction`.
+
+**Peer survey (2026-12-13).** WezTerm, Ghostty and kitty reset no modes on any shell
+marker, and their bundled shell integrations emit no reset at the prompt. Ghostty and kitty
+closed the same bug as expected behaviour and point to a reset keybind (kitty's default is
+`ctrl+shift+delete`); kitty's `kitten ssh` saves and restores modes around `ssh`. None of
+them resets bracketed paste, DECBKM or alternate scroll short of a full reset. Fix B
+therefore goes beyond the peers, which is why it is a toggle.
+
+**Maintainer rulings (2026-12-13).**
+
+- **R170.1:** take B (emulator-side reset on a trusted OSC 133 D) and D (a "Reset terminal"
+  action). A (prompt-hook reset in the scripts) and C (foreground process group tracking)
+  are not taken; E stays with Task 86.
+- **R170.2:** the reset set is the core six only: mouse tracking and mouse encoding, focus
+  reporting `?1004`, both kitty keyboard stacks, modifyOtherKeys, in-band resize `?2048`,
+  and application escape key `?7727`. Not bracketed paste, DECCKM, keypad, DECBKM or
+  alternate scroll.
+- **R170.3:** B fires only on a trusted D that closes an open command block
+  (`finish_command_block` returned `Some`).
+- **R170.4:** the same named set drives the held-pane GUI gate, so the two cannot drift.
+- **R170.5:** B is a user option, on by default; off keeps today's behaviour.
+- **R170.6:** "Reset terminal" defaults to `Ctrl+Shift+Delete` and also gets a menu entry.
+
+**Design (decided at activation).**
+
+- The option: `[shell_integration] reset_input_modes_on_command_end = true` (a TOML bool,
+  which `freminal-state-representation` allows). It reaches the PTY thread as a named enum,
+  `CommandEndModeReset::{Enabled, Disabled}`, on `HostCapabilities`, exactly as
+  `ClipboardRead` does, so hot-apply reuses the existing capabilities path.
+- One named operation, `InputReportingReset`, with two halves that are always called
+  together: a handler half (modifyOtherKeys, `?7727`, `?2048`, both kitty stacks) and a
+  `TerminalState` half (mouse tracking, mouse encoding, `?1004`). B calls it from
+  `TerminalState::sync_mode_flags` on the `Ftcs(CommandFinished)` output, after the handler
+  reported that the D closed a block, and only when the capability is `Enabled`. The hook
+  runs at every tmux passthrough depth, as `sync_mode_flags` already does.
+- The reset writes nothing back to the application (`freminal-reply-path` is not engaged).
+  Trust (`freminal-trust-boundary`): the `fid` filters foreign emitters but does not
+  authenticate; a spoofed D can only move modes toward their defaults, which any program can
+  already do with `?1000l`. That reasoning goes in the code comment.
+- D: `KeyAction::ResetTerminal`, which sends a new `InputEvent::ResetTerminal`; the PTY
+  consumer feeds `ESC c` through `handle_incoming_data`, so it is exactly RIS (both halves,
+  in stream order) with no new reset entry point.
+
+#### 170.1 — The shared input-reporting reset set
+
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/reset.rs` (or a new sibling
+  module if `reset.rs` would mix concepts; `freminal-module-cohesion`),
+  `freminal-terminal-emulator/src/state/internal.rs`, `freminal/src/gui/terminal/key_input.rs`
+  (`encode_modes_for_pane`), `freminal/src/gui/terminal/input.rs`
+  (`effective_mouse_tracking`), and tests.
+- **What:** the two halves of `InputReportingReset`, each covering exactly the R170.2 set,
+  plus one public description of the set the GUI gate uses, so a held pane encodes with
+  modifyOtherKeys 0, `?7727` off, no kitty flags and no mouse tracking or encoding. No
+  caller of the emulator halves yet (170.3 adds it); the GUI gate change lands here.
+- **Tests:** each half resets exactly its fields and nothing else (bracketed paste, DECCKM,
+  keypad, DECBKM and alternate scroll survive); both kitty stacks are cleared; the held-pane
+  encoder now zeroes modifyOtherKeys and `?7727`; the existing held-pane tests stay green.
+- **Done (2026-12-13), committed together with 170.3** (deviation, accepted: alone, the
+  emulator halves would have no caller and fail `-D warnings`). The set lives in
+  `terminal_handler/input_reporting_reset.rs`: the public `InputReportingReset` description
+  (mouse consts, `neutralise_encode_modes`) that the held-pane gate in
+  `encode_modes_for_pane` and `effective_mouse_tracking` now reads, the `TerminalModes` half
+  and the handler half. `TerminalState::reset_input_reporting` is the only caller of both.
+  The held-pane mouse branch has no direct unit test (a local in a very long function); it
+  reads the same tested constant.
+
+#### 170.2 — Config option and capability
+
+- **Scope:** `freminal-common/src/config.rs` (`ShellIntegrationConfig`, `ConfigPartial`,
+  `apply_partial`, the partial-merge guard test), `freminal-common/src/host_capabilities.rs`
+  (`CommandEndModeReset`), the code that builds `HostCapabilities` from the config,
+  `config_example.toml`, `nix/home-manager-module.nix`, `freminal/src/gui/settings.rs` (a
+  checkbox on the shell-integration settings), and tests.
+- **What:** follow `freminal-config-options` item by item. The option is not visual, so no
+  `VisualPreview` field.
+- **Tests:** round trip, defaults (on), partial merge, and the config-to-capability wiring
+  including hot-apply.
+- **Done (2026-12-13).** `reset_input_modes_on_command_end` (default on) on
+  `ShellIntegrationConfig`, `CommandEndModeReset` (default `Disabled`, the conservative
+  `HostCapabilities` answer) resolved in `gui/host_capabilities.rs`, the example config, the
+  Nix module and a Settings checkbox. Hot-apply reuses `broadcast_config_host_capabilities`.
+  Two test-only `HostCapabilities` literals (`tests/osc99_query.rs`, the `terminal_state` fuzz
+  target) gained the field. Landed before 170.1 (no dependency). 13760 tests pass.
+
+#### 170.3 — Reset on a trusted D that closes a block
+
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/osc.rs` (`handle_osc_ftcs`
+  reports whether the D closed a block), `freminal-terminal-emulator/src/state/internal.rs`
+  (`sync_mode_flags`), and tests (`freminal-terminal-emulator/tests/reset_table.rs` is the
+  natural home for the end-to-end cases).
+- **What:** the B hook described above.
+- **Tests:** after `?1003h ?1006h ?1004h CSI > 1 u CSI > 4;2 m ?2048h ?7727h`, a trusted D
+  that closes an open block resets all six; bracketed paste and DECCKM survive; an untagged
+  D, a D with an unknown fid and the first-prompt D (no open block) reset nothing; with the
+  capability `Disabled` nothing resets; the same through tmux passthrough; no bytes are
+  written to the PTY.
+- **Done (2026-12-13), with 170.1.** `handle_osc_ftcs` records a `CommandBlockClosure` on
+  every D; the new `Ftcs(CommandFinished)` arm of `sync_mode_flags` takes it and resets the
+  set when it is `Closed` and the capability is `Enabled`, at every tmux depth, writing
+  nothing. 12 end-to-end tests in `tests/command_end_mode_reset.rs` (7 failed before the
+  hook). 13788 tests pass; fuzz-replay ok. Benchmark gate passed (9950X, two interleaved
+  passes, base `146ad14a`, no row over 5% in both): `seq_200_burst` +3.2%/+3.8%,
+  `flood_pipeline/seq_batch64` +1.0%/+0.9%, `seq_batch1` +1.6%/−0.0%,
+  `bench_handle_incoming_data` −3.2%..+0.5%, `bench_parse_bursty` −0.9%/−0.6%,
+  `bench_parse_cup_writes` −1.9%/−0.5%, `render_terminal_text` −5.0%..+3.7% (single pass),
+  `render_terminal_text_bursty` −0.5%/+0.8% (direct runs).
+- **R170.3 refined (2026-12-13, PR #625 review):** scrollback eviction prunes an open block
+  whose prompt row left the scrollback, so a command whose output outgrew the scrollback had
+  no block for its D and skipped the reset. A D now also counts as closing when its `fid` is
+  the running command's (remembered from its trusted C, cleared by A, by that D and by RIS).
+  The first-prompt D and a D with any other `fid` still reset nothing.
+
+#### 170.4 — "Reset terminal" action
+
+- **Scope:** `freminal-common/src/keybindings.rs` (variant, name, label, `ALL`, `FromStr`,
+  default `Ctrl+Shift+Delete`, the binding-count test), the `InputEvent` definition,
+  `freminal/src/gui/terminal/input.rs` (`dispatch_binding_action`), `freminal/src/gui/pty.rs`
+  (consumer handling and `input_event_needs_repaint`), `freminal/src/gui/actions.rs` (the
+  deferred-action lists and their test), `freminal/src/gui/menu.rs` (one Edit-menu entry
+  only), `config_example.toml`, and tests.
+- **What:** the BindingMap ritual (`freminal-architecture`). First check that
+  `Ctrl+Shift+Delete` collides with no existing default; stop and report if it does.
+- **Tests:** the binding parses and dispatches; the consumer resets every mode RIS resets
+  (both halves); the menu entry sends the same event; the count test updated.
+- **Done (2026-12-13).** `KeyAction::ResetTerminal` (`reset_terminal`, `Ctrl+Shift+Delete`,
+  no collision), `InputEvent::ResetTerminal`, one sender `request_terminal_reset` shared by
+  the key and the Edit-menu entry, and the consumer feeding `ESC c` through
+  `handle_incoming_data`. Review addition: a held pane (child ended) ignores the request,
+  because RIS would erase its exit notice and its modes are already gated off. The request
+  arms the idle tick (RIS can discard scrollback). Found in review: 170.C1, 170.C2.
+  13768 tests pass.
+
+#### 170.5 — Documentation
+
+- **Scope:** `Documents/ESCAPE_SEQUENCE_COVERAGE.md` and `ESCAPE_SEQUENCE_GAPS.md` (the
+  OSC 133 D row and headers; `freminal-escape-sequence-docs`),
+  `Documents/SUPPORTED_CONTROL_CODES.md` (OSC 133 rows), `Documents/DESIGN_DECISIONS.md`
+  (the "Shell Integration Architecture" entry: the reset on D, why the set, the peer survey,
+  the toggle), `shell-integration/README.md` (one line on the emulator-side reset), and
+  `cargo xtask lint-markdown`.
+- **Done (2026-12-13).** OSC 133 D rows and a reset paragraph in the coverage and supported
+  docs, header bumps in both escape-sequence docs (no gap row changed), a "Input-reporting
+  reset on command end" subsection under "Shell Integration Architecture", and a short
+  README paragraph. The shell-integration version marker is not bumped: no script behaviour
+  changed (the README is documentation only).
+
+#### 170.6 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `170.CN` entry.
+
+- **Done (2026-12-13).** No blocking findings; dispositions:
+  - R1 (should-fix): Reset Terminal did nothing in VT52 mode and dispatched a truncated
+    OSC/DCS/APC (a cut-off OSC 52 wrote the clipboard). Fixed: the consumer now feeds
+    `CAN CAN ESC < ESC c` (still one RIS path through the stream; a deviation from the design's
+    bare `ESC c`, documented in `DESIGN_DECISIONS.md`), with tests per parser state that fail
+    on the old bytes. Found while fixing: 170.C3.
+  - R2 (should-fix): the `terminal_state` fuzz target ran with the reset `Disabled`. Fixed:
+    `Enabled`, as the default config has it.
+  - R3 (nit): comment on why an ignored request still repaints. Fixed.
+  - R4 (nit): no visible feedback when a held pane ignores the request. 170.C4.
+  - R5 (nit): `InputReportingReset` is now `struct InputReportingReset(Infallible)` (an empty
+    enum fails `clippy::empty_enums`).
+  - R6 (nit): the held-pane mouse branch has no direct test. The mouse-encoding half is
+    unobservable (no tracking means no report); the tracking half is covered by the existing
+    held-pane input tests and the shared, tested constant. No change.
+  - R7 (nit): stale "command-block UI not yet implemented" in `ESCAPE_SEQUENCE_COVERAGE.md`:
+    fixed there, and in its summary row and "Remaining Gaps" list.
+  13792 tests pass; fuzz-replay ok.
+- **170.C3 — CSI does not cancel on CAN/SUB.** Surface: 170.6 R1 fix. freminal's CSI state
+  executes CAN/SUB as C0 controls and continues the sequence; the DEC VT100/VT500 behaviour
+  (and xterm's) is that CAN/SUB abort a control sequence in progress. Impact: a CAN inside a
+  CSI does not cancel it (the reset is unaffected: its next ESC aborts the CSI). Scope: the CSI
+  states of the ANSI parser, tests, escape-sequence docs. Approach: confirm the exact semantics
+  in the VT510 / DEC STD 070 text (including whether SUB displays the error character), then
+  abort and return to ground. Verification: parser tests, fuzz-replay, the parser benchmark
+  gate. Scheduling: a later version (v0.13.3 activation), as a parser-conformance change that
+  needs its own spec check and benchmark gate.
+- **170.C4 — no feedback when a held pane ignores Reset Terminal.** Surface: 170.6 R4. Only a
+  debug log. Approach: a freminal toast (`freminal-toast-options`), if wanted. Scheduling:
+  v0.14.0 activation, with the other UX polish.
+
+#### Task 170 cleanup entries
+
+- **170.C1 — GUI-originated emulator changes are not in FREC recordings.** Surface: 170.4
+  review. `InputEvent::ResetTerminal` (new) and `InputEvent::ClearScrollback` (existing)
+  change emulator state on the PTY thread without any FREC event, so a recording that spans
+  either no longer explains the screen that follows. Scope of fix: a FREC event for each (or
+  one "user action" event), `Documents/FREC_FORMAT.md`, `sequence_decoder.py`. Approach: emit
+  at the consumer arms in `freminal/src/gui/pty.rs`, as `PaneResize` is emitted. Verification:
+  a recording test that the event appears, and the decoder prints it. Scheduling: a later
+  version (v0.14.0 activation), because it is a recording-format change that needs its own
+  decision and is pre-existing for `ClearScrollback`, not part of the stale-modes fix.
+- **170.C2 — the config fuzz dictionary lacks `reset_terminal`.** Surface: 170.4.
+  `fuzz/dict/config_toml.dict` lists keybinding action names; the new one is missing. Scope:
+  that file only. Verification: `fuzz-replay`. Scheduling: this task, after 170.4.
+  **Done (2026-12-13):** `reset_terminal` and the 170.2 key `reset_input_modes_on_command_end`
+  (also missing) added.
+
+---
+
+### Task 174 — decomposition
+
+**Recon.** The runner (`assets/profiling/parity/`) starts the workload before warm-up and
+measures exactly `capture_collectors` (`run-matrix.sh:453`). The sample CSV
+(`SAMPLE_CSV_HEADER`) has a nominal `wall_seconds`; `summarize.py` reduces every sample to
+task-clock ms/s with a 0.5 ms/s materiality floor. Thread names are `freminal-pty-re…`,
+`freminal-pty-co…` and the GUI main thread (15-character `comm`). Nothing reports read
+sizes today; the reader reads at most 4096 bytes and the consumer drains up to 65 chunks.
+
+**Maintainer rulings (2026-12-13).**
+
+- **R174.1:** the count advances once per `seq 1 100000` chunk, so the `throughput`
+  workload's write pattern stays comparable with earlier runs.
+- **R174.2:** no source change in freminal: the reader's average read size comes from a
+  `sudo perf stat` read-syscall count on the reader thread and the bytes counted; the
+  consumer batch size is not measured.
+- **R174.3:** two paced rates, light and heavy, at about 25% and 60% of the slowest
+  terminal's ceiling measured by a first unpaced run, then fixed in the workload.
+- **R174.4:** per-thread CPU (unprivileged, `/proc/<pid>/task/<tid>/schedstat`) for all
+  three terminals, in a separate threads CSV.
+- **R174.5:** the measured interval is recorded only for the new per-line figures;
+  `wall_seconds` and every existing ms/s figure stay as they are.
+
+#### 174.1 — Line counter and per-line figures
+
+- **Scope:** `assets/profiling/parity/workloads.sh`, `run-matrix.sh`, `summarize.py`, their
+  tests (`test_workloads.py`, `test_series.py`, `test_terminals.py`, `test_unattended.py`,
+  `test_summarize.py`), and `Documents/PROFILING.md`.
+- **What:** the `throughput` script appends one byte to `${HOME}/lines` after each
+  `seq 1 100000` with a builtin (no fork, no pipe on `seq`). `capture_collectors` reads the
+  file size and `EPOCHREALTIME` just before and just after the measured interval. Two new
+  trailing CSV columns, `lines` and `lines_wall_seconds`, blank for workloads without a
+  counter. `summarize.py` derives lines/s and CPU ms per million lines, pairs them like
+  ms/s but reports the CI without the ms/s floor, and adds both to the steady table.
+- **Tests:** counter growth under the real script; columns written and blank when absent;
+  old CSVs without the columns still read; the per-line paired delta and its formatting.
+- **Done (2026-12-13):** `throughput` appends one byte to `~/lines` per chunk;
+  `parity_workload_counter_unit` holds the lines per byte and `parity_seq_bytes` the
+  bytes of `seq 1 N`. The sample CSV ends `lines,lines_wall_seconds`. `summarize.py`
+  prints a "per-line paired deltas" section (CPU ms per million lines and lines/s, per
+  `pair_order` pair, no floor) after the ms/s report, and the steady table gains
+  `lines/s` and `ms/Mlines` only when line data exists; output without line data is
+  unchanged. Parity suite 626 -> 672 tests.
+
+#### 174.2 — Per-thread CPU and reader read size
+
+- **Scope:** as 174.1.
+- **What:** `schedstat` read for every thread of the terminal's process before and after
+  the interval, written to `LABEL-threads.csv` (`workload, terminal, repeat, tid, comm,
+  cpu_ms`); a `sudo perf stat -e syscalls:sys_enter_read -t <reader tid>` collector for
+  freminal only (the reader thread is identified by its `comm` prefix), giving reads per
+  second and, with the line counter, the average read size. Add a per-thread summary to
+  the report.
+- **Tests:** schedstat parsing and the threads CSV (stubbed `/proc`); reader-thread lookup;
+  the read-size derivation.
+- **Done (2026-12-13):** `parity_thread_snapshot` reads every thread's `schedstat` and
+  `comm` next to the line counter; `LABEL-threads.csv` gets a row per thread present at
+  both ends. Freminal builds need exactly one `freminal-pty-re*` thread, which gets a
+  `sudo perf stat -t` read-syscall collector (probed in `collector_preflight`). The
+  sample CSV adds `bytes` (688,895 per throughput chunk, assuming ONLCR) and
+  `reader_reads`. `summarize.py --threads` prints a per-thread table (ms/s against
+  `wall_seconds`, ms per million lines), and a reader table (reads/s, bytes/read)
+  appears whenever reader data exists. Parity suite 672 -> 723 tests.
+
+#### 174.3 — Paced flood workloads
+
+- **Scope:** as 174.1.
+- **What:** `throughput-paced-light` and `throughput-paced-heavy`: a fixed block of
+  incrementing lines emitted on absolute `EPOCHREALTIME` deadlines with no fork per tick,
+  writing the same line counter so the runner can check the achieved rate. The two rate
+  constants are placeholders until 174.4 sets them.
+- **Tests:** the script emits at the target rate within tolerance over a short real run;
+  the workloads are wired into every list the runner checks.
+- **Done (2026-12-13):** both workloads write a `seq 1 BLOCK` block at 100 Hz on absolute
+  `EPOCHREALTIME` deadlines (the wait is `read -t` on an idle descriptor, no fork per
+  tick) and append to `~/lines`. Placeholder rates 100,000 and 250,000 lines/s. A paced
+  sample outside ±5% of its target is invalid (`paced-rate-missed`). Parity suite
+  723 -> 753 tests.
+
+#### 174.4 — Comparison run (needs go-ahead, R12)
+
+- **Scope:** no source change except the two rate constants.
+- **What:** one unpaced `throughput` confirm run (HEAD, v0.13.1, WezTerm, Ghostty) to
+  measure each terminal's ceiling; set the rates (R174.3); then the paced and unpaced
+  comparison with the new metrics. Report CPU per million lines per terminal and per
+  thread, and revisit the 163.6e candidates if freminal's consumer saturates.
+- **Done (2026-12-13, desktop `maranello`, Ryzen 9 9950X, power profile `performance`,
+  Hyprland, 124×31 grid, 7 paired repeats per workload).** HEAD `7e135ec3`
+  (`v0.13.2-followups` with Task 97 merged) against `v0.13.1`, WezTerm and Ghostty.
+  Artifacts were in `/tmp/opencode/p174/` (scratch). The rates are committed in
+  `f90e7bbe`.
+  - **Run conditions.** lan-mouse was stopped and 1Password quit for each stage and both
+    were restored afterwards: an idle 1Password stops reading its X11 socket, and twice
+    pushed Xwayland's queue for it past the desktop guard's 65,536 bytes, aborting the
+    run. The guard was not overridden.
+  - **Unpaced ceilings (`throughput`).** Median lines per second: freminal HEAD 3.70 M,
+    v0.13.1 3.71 M, WezTerm 3.53 M, Ghostty 3.16 M. Every terminal is saturated
+    (1.58–1.82 cores), so CPU per second is occupancy. CPU per million lines: HEAD −1.1
+    against v0.13.1 (CI [−5.4, 1.0]), +20.4 against WezTerm (CI [13.7, 22.0]), −8.3
+    against Ghostty (CI [−16.3, −4.9]). The consumer (946 ms/s) and the reader
+    (749 ms/s) are each close to a core; the reader makes about 841,000 reads a second
+    at about 30 bytes each.
+  - **Rates set (R174.3):** light 800,000 lines/s and heavy 1,900,000 lines/s, about 25%
+    and 60% of Ghostty's ceiling.
+  - **Paced, CPU per million lines (paired deltas, 95% CI):**
+
+    | Workload | HEAD − v0.13.1       | HEAD − WezTerm       | HEAD − Ghostty       |
+    | -------- | -------------------- | -------------------- | -------------------- |
+    | light    | −16.0 [−18.2, −11.3] | −93.9 [−95.3, −92.8] | −76.1 [−78.4, −74.2] |
+    | heavy    | −5.0 [−7.4, −3.6]    | −69.7 [−73.5, −68.6] | −75.8 [−78.9, −72.6] |
+
+    Every terminal held the target rate (achieved-rate deltas within ±250 lines/s).
+  - **Conclusion.** At equal work freminal uses the least CPU per line of the four,
+    and HEAD improves on v0.13.1; the flood gap seen in 163.3 and 163.7 was saturation,
+    not inefficiency. The consumer does not saturate at either paced rate (444 ms/s at
+    heavy), so the 163.6e candidates are not revisited. One small observation, not
+    acted on: HEAD's GUI thread uses more than v0.13.1's under flood (31–62 ms/s
+    against 22–43 ms/s); a later profiling pass can attribute it.
+
+#### 174.5 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `174.CN` entry.
+
+**Done (2026-12-13):** one blocking, three should-fix and seven nits, all fixed in the
+review-fix commit; no cleanup entries.
+
+- R1 (blocking), R4: the paced loops have no child process, so `assert_workload_live`
+  rejected every paced sample; their liveness is now counter growth, tested with the
+  real script.
+- R2: CPU per million lines and bytes per read are ratios of rates (task clock and reads
+  over perf's window, lines and bytes over the measured one).
+- R3: per-thread ms/s keeps `wall_seconds`; the doc states the snapshots include
+  collector start-up, and ms/Mlines divides by lines over the same bracket.
+- R5: paced tolerance 5% -> 2%, timing tests over 3 s. R6: thread snapshot, counter
+  and clock read in the same order at both ends. R7: a zero-line sample prints a
+  "skipped" line instead of vanishing. R8: `LC_NUMERIC=C` in the paced script. R9: the
+  append test polls. R10: the subset notice names the threads CSV. R11: the threads
+  join no longer uses `NR == FNR`.
+
+Parity suite 753 -> 767 tests. 174.4 (the desktop comparison run) is not done: it needs
+the maintainer's go-ahead.
+
+---
+
+### Task 175 — decomposition
+
+**Recon.** `handle_backspace` (`freminal-buffer/src/buffer/lines.rs:70`) has three paths:
+mode 1045 with DECAWM (`backspace_extended_reverse_wrap`, already xterm-shaped), mode 45
+(`reverse_wrap_up`, which ignores DECAWM, margins, soft wrap and double width), and a plain
+step. CUB never reaches any of it: it is `SetCursorPosRel { x: Some(-n) }` to
+`move_cursor_relative` (`cursor.rs:400`). Soft-wrap state is the row's `join`
+(`RowJoin::ContinueLogicalLine`).
+
+xterm's `CursorBack` (`cursor.c`, described not copied) is shared by BS (count 1) and CUB
+(count n): modes 45 and 1045 count only with DECAWM; a pending wrap only consumes the flag;
+margins are the DECLRMM margins or the full width (never the double-width wrap column);
+with 1045 the top margin row wraps to the bottom margin row; with 45 alone the cursor wraps
+only into a row above that is soft-wrapped, otherwise it stops at the left margin; with
+neither it clamps at the left margin.
+
+**Maintainer rulings (2026-12-13).**
+
+- **R175.1:** on a double-width target row, match xterm (the full right margin). The PR
+  #622 review item is closed as "matches xterm".
+- **R175.2:** fold in the three further deltas recon found: BS at the DECLRMM left margin
+  stops at the margin; CUB from a pending wrap lands on `width − 1 − n` (a default-mode
+  change); CUB from right of the right margin clamps to the left margin, not column 0.
+- **R175.3:** VT52 `ESC D` follows xterm; trace xterm's VT52 handling first and stop if it
+  is unclear.
+- Carried over from 168.C12: the cursor never enters scrollback; mode 45 alone on the top
+  screen row stays put.
+
+#### 175.1 — `Buffer::cursor_back` (failing tests first)
+
+- **Scope:** `freminal-buffer/src/buffer/lines.rs`, `cursor.rs`, and tests
+  (`reverse_wrap_tests.rs`, `backspace_tests`, buffer `mod.rs` tests).
+- **What:** one routine, `cursor_back(n, ReverseWrapAround, XtRevWrap2)`, implementing the
+  xterm rules above for any count, with a closed form or modulo for large counts (no
+  per-step loop over a sender-supplied count; `freminal-trust-boundary`). BS calls it with
+  1. Tests for each rule, written first and shown failing: DECAWM off disables both modes;
+  45 alone into a hard-wrapped row stops at the left margin; 45 with DECLRMM; pending wrap;
+  double-width target row at the full margin; BS at the DECLRMM left margin; a huge count.
+  Update the tests that pinned the old mode-45 behaviour (`reverse_wrap_tests.rs:378`,
+  `decrpm_integration.rs:167`) with the reason.
+
+**Done (2026-12-13).** `Buffer::cursor_back` (`lines.rs`) replaces `reverse_wrap_up` and
+`backspace_extended_reverse_wrap`; BS calls it with 1. The column is closed-form and the 1045
+cycle through the scroll region is reduced modulo its height, so the row walk is bounded by the
+screen height (a count of `usize::MAX` is instant). `save_cursor` and `cursor_back` share a new
+`is_pending_wrap_at` predicate (`cursor.rs`). Soft wrap is the continuation row's
+`RowJoin::ContinueLogicalLine`.
+
+- **Deviation:** on a failed mode-45 wrap below a DECSTBM region, xterm skips restoring the
+  row and leaves the cursor one row up; freminal keeps it on the last row reached, as the
+  recon above states the rule.
+- **Tests:** 38 new tests in `reverse_wrap_tests.rs`, 15 of which failed on the old behaviour;
+  the old mode-45 test and the two `decrpm_integration.rs` tests now write a soft-wrapped row
+  (xterm's mode 45 wraps only into one).
+- **Found:** 175.C1.
+- **Verification:** `cargo xtask test` 13787/13787 (vttest goldens unchanged); clippy, fmt,
+  machete and fuzz-replay clean. BS is not on a benchmarked path.
+
+#### 175.2 — CUB (and VT52 `ESC D`) through `cursor_back`
+
+- **Scope:** the CUB parser output (`csi_commands/cub.rs`) and VT52 `ESC D` (`ansi.rs`),
+  `TerminalOutput` (a named `CursorBackward(usize)` variant), the handler dispatch in
+  `terminal_handler/mod.rs`, and tests.
+- **What:** CUB and, per R175.3, VT52 `ESC D` go through `cursor_back` with the handler's
+  modes. The modes-off path stays cheap.
+- **Tests:** CUB wraps with 45 and with 1045; CUB from a pending wrap; CUB right of the
+  right margin; VT52 per the trace; the vttest suites (`vttest_cursor`,
+  `vttest_insert_delete`, `vttest_vt52`) and `tests/golden/` unchanged. A golden that
+  changes is a stop, not an update.
+- **Gate:** `bench_move_cursor_relative` and the parser rows touched, 5%, quiet slot.
+
+**Done (2026-12-13).** CUB emits a new `TerminalOutput::CursorBackward(usize)` (the accepted
+parameters are unchanged; a negative count, unreachable in practice, now counts as 1), and the
+handler's `handle_cursor_backward` runs it through `Buffer::cursor_back` with its `?45` and
+`?1045` state. VT52 `ESC D` emits `CursorBackward(1)` (xterm maps it to `CASE_CUB`, which is
+`CursorBack(1)`), with the handler's modes, as ruled (option C); xterm also clears those modes
+on VT52 entry, which is 175.C2.
+
+- **Tests:** 16 end-to-end tests in `tests/cub_reverse_wrap.rs` (4 for VT52), 9 of which failed
+  on the old code; parser and dispatch tests updated for the new variant. vttest goldens
+  (`vttest_vt52` included) unchanged.
+- **Benchmark:** a new group `bench_parse_cursor_back` (`buffer_benches.rs`), added to the
+  `freminal-bench-table` skill.
+- **Gate (passed, maranello 9950X, two interleaved passes, base `3c53a47c` plus the new bench):**
+  `bench_parse_cursor_back/default_modes_80x24` −11.3% / −12.5%;
+  `reverse_wrap_45_soft_wrapped_80x24` −1.4% / +0.0% (cost only: the base never wrapped);
+  `bench_move_cursor_relative/alternating_dx_dy_80x24` −1.2% / −0.3%; `bench_parse_cup_writes`
+  −0.7% / −1.6%.
+- **Verification:** `cargo xtask test` 13808/13808; clippy, fmt, machete, fuzz-replay and
+  `cargo bench --no-run` clean.
+
+#### 175.3 — Documentation
+
+- **Scope:** `ESCAPE_SEQUENCE_COVERAGE.md`, `ESCAPE_SEQUENCE_GAPS.md` header,
+  `SUPPORTED_CONTROL_CODES.md` (the CUB, BS, `?45` and `?1045` rows), `lint-markdown`.
+
+**Done (2026-12-13).** The BS, CUB, `?45` and `?1045` rows in `ESCAPE_SEQUENCE_COVERAGE.md` and
+`SUPPORTED_CONTROL_CODES.md` describe the shared routine; the coverage rows record both
+deviations from xterm (the failed `?45` wrap below a region, and VT52 entry not yet clearing the
+modes, 175.C2) and 175.C1. The C0 table's last column was widened to fit the BS row. No gap row
+existed for these differences, so `ESCAPE_SEQUENCE_GAPS.md` changes only in its header.
+`lint-markdown` clean.
+
+#### 175.4 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.CN` entry.
+
+**Review (2026-12-13), over `4fb68b9b..926d2543`:** nothing blocking.
+
+- **R1 (should-fix, fixed):** after a wrap onto a double-width row at the full right margin,
+  the next BS saw a pending wrap (the row's halved edge) and jumped to mid-row. The pending
+  predicate is now `pending_wrap_column`: only `x == wrap column`, or `x >= width`. Shared with
+  `save_cursor`; 6 tests, 5 failed before.
+- **R2 (should-fix):** a count from a pending wrap with a reverse-wrap mode moves `n − 1` where
+  xterm moves `n − 2`. Became 175.C8 (ruling needed).
+- **R3 (should-fix):** two notes understated xterm. Corrected; the gaps became 175.C6 (the
+  other flags xterm clears on VT52 entry) and 175.C7 (DECRC under origin mode does not clamp).
+- **R4 (nit, fixed):** `walk_rows_up` takes a private `RowsAbove` enum instead of a bool.
+- **R5 (nit, fixed):** the coverage CPR row notes the column clamp for a cursor left of the
+  margin (xterm reports 0 or less).
+- **R6 (nit, fixed):** `vt52_saved_modes.rs` docs corrected (margins at entry; xterm clears
+  all of `xw->flags`).
+- **R7 (nit, fixed):** the non-wrapping return in `cursor_back` asserts the invariants.
+- **R8 (nit, fixed):** `SUPPORTED_CONTROL_CODES.md` `?6` and DSR rows updated.
+- **R9 (nit, fixed):** a pending wrap at the screen edge right of the DECLRMM margins is
+  reachable after a VT52 round trip; `x >= width` now counts as pending (2 tests, 1 failed
+  before). Its DECRC half is folded into 175.C7.
+- **Verification:** `cargo xtask test` 13867/13867, goldens unchanged; clippy, fmt, machete,
+  fuzz-replay and `lint-markdown` clean. The CUB path does the same work as before (one
+  `wrap_column_for_row` lookup), so no new gate.
+
+#### Task 175 cleanup entries
+
+- **175.C1 — an autowrap at the bottom of a DECSTBM region does not mark the row as
+  soft-wrapped.**
+  - **Surface:** found in 175.1. When autowrap rotates a partial scroll region
+    (`advance_row_for_wrap`, `at_region_bottom`; `scroll_region_up_for_wrap` and
+    `scroll_slice_up`/`scroll_slice_up_confined` in `scroll.rs`), the exposed bottom row keeps
+    `RowJoin::NewLogicalLine`. Pre-existing.
+  - **Impact:** mode 45 alone does not reverse-wrap into a row that autowrap continued at a
+    region bottom (xterm marks that line wrapped). Other join consumers (reflow, URL and
+    selection grouping) may also treat the line as two; not yet checked.
+  - **Fix and approach:** mark the exposed row as a continuation (`ContinueLogicalLine`,
+    origin `SoftWrap`) on that path, after checking what reflow does with a soft-wrapped row
+    inside a region.
+  - **Verification:** a DECSTBM region, text that autowraps at its bottom row, then mode-45 BS
+    from the continuation row's left margin wraps to the row above's last column; reflow tests
+    for a region-bottom wrap; vttest goldens unchanged; the text-insert benchmarks.
+  - **Scheduling:** Task 177 (reflow and image review follow-ups, same lane, runs after this
+    task merges), because the fix changes the join that reflow consumes.
+- **175.C2 — freminal keeps the ANSI-mode wrap and margin modes in VT52 mode; xterm clears
+  them.**
+  - **Surface:** found tracing xterm's VT52 handling for 175.2. On DECANM reset xterm saves
+    `xw->flags` and sets it to 0 (`charproc.c`, `srm_DECANM`), restoring it when VT52 mode is
+    left. Among others that clears DECAWM, `?45`, `?1045`, DECLRMM and DECOM (it clears every
+    flag in `xw->flags`; the rest is 175.C6). freminal's DECANM handler keeps them all.
+    Pre-existing.
+  - **Impact:** in VT52 mode BS and `ESC D` can reverse-wrap, text can autowrap, and the
+    DECSLRM margins and origin mode still apply, where xterm would do none of these.
+  - **Fix and approach (maintainer ruling, 2026-12-13):** on entering VT52 save and clear
+    DECAWM, `?45`, `?1045`, DECLRMM and DECOM, and restore them on leaving, as xterm does. This
+    fixes BS and `ESC D` together.
+  - **Verification:** failing tests first (BS and `ESC D` with `?45` or `?1045` set before
+    entry, autowrap in VT52, the margins, the restore on exit); `vttest_vt52` goldens
+    unchanged (a change is a stop).
+  - **Scheduling:** this task, after 175.3, as its own commit.
+  - **Done (2026-12-13).** A new `terminal_handler/vt52_saved_modes.rs` holds the saved
+    state (DECAWM, `?45`, `?1045`, DECLRMM with the margin values, DECOM). Entering VT52 from
+    ANSI saves and clears them; `ESC <` restores them; neither moves the cursor. DECLRMM is
+    turned off through `set_declrmm` (margins go to full width) and the margins come back
+    through a new non-homing `Buffer::restore_left_right_margins`; DECOM uses a new
+    `Buffer::set_decom_without_homing`. RIS drops the save; DECSTR keeps it (a CSI never
+    reaches the handler in VT52 mode). 13 end-to-end tests in `tests/vt52_mode_save.rs` (9
+    failed before), 5 handler and 5 buffer tests; the 175.2 VT52 `?45` test now pins no wrap.
+    `vttest_vt52` and the goldens unchanged; `cargo xtask test` 13831/13831, clippy, fmt,
+    machete, fuzz-replay and `lint-markdown` clean. Not on a benchmarked path. The `?2` row
+    in `ESCAPE_SEQUENCE_COVERAGE.md` has no room in its column; the detail is in the `?45`,
+    `?1045` and VT52 summary rows. Found: 175.C3.
+- **175.C3 — under DECOM, cursor addressing ignores the DECSLRM left margin.**
+  - **Surface:** noticed in 175.C2. `Buffer::set_cursor_pos` (`cursor.rs`) makes the row
+    relative to the scroll region under DECOM but leaves the column absolute, and `set_decom`
+    homes to column 0. xterm's `CursorSet` (`cursor.c`) adds the left margin to the column
+    and clamps to the right margin when origin mode is on (DEC STD 070 defines origin mode
+    against both margins). Pre-existing.
+  - **Impact:** with DECLRMM margins and DECOM, CUP, HVP, CHA, HPA and the DECOM home land
+    outside the margins. Applications that use DECSLRM with origin mode (rare; vttest's
+    DECLRMM screens) are affected.
+  - **Fix and approach:** investigate first with a test (DECSLRM 3..6, DECOM on, CUP 1;1
+    lands on column 2; CUP 1;9 clamps to the right margin); if it reproduces, make the column
+    margin-relative in `set_cursor_pos` under DECOM with DECLRMM on, and check the DECOM home
+    and the cursor-position report (CPR under DECOM reports margin-relative columns in xterm).
+  - **Verification:** those tests; the vttest goldens unchanged (a change is a stop);
+    `bench_cursor_ops` and `bench_parse_cup_writes` gate it (CUP is a hot path).
+  - **Scheduling:** this task, after 175.C2, as its own commit, with its own benchmark gate.
+  - **Done (2026-12-13).** Reproduced (11 of 14 new end-to-end tests in
+    `tests/decom_left_right_margins.rs` failed). `Buffer::set_cursor_pos` takes the column
+    relative to the left margin and clamps it to the right margin when DECOM and DECLRMM are
+    both on (the DECOM, DECSLRM and DECSTBM homes follow); CPR (`handle_cursor_report`)
+    subtracts the left margin under the same condition. 4 buffer tests; one 175.C2 test that
+    pinned the old column updated. DECSC/DECRC store absolute positions, as xterm, but
+    xterm's restore clamps them into the origin-mode margins (175.C7).
+    Found: 175.C4. Gate passed (maranello 9950X, two interleaved passes, base `7993e77e`):
+    `bench_cursor_ops/cup_then_data_24x80` +1.8% / +1.1%;
+    `bench_move_cursor_relative/alternating_dx_dy_80x24` +0.7% / +0.6%;
+    `bench_parse_cup_writes/parse_and_handle_80x24` −7.4% / +1.3% (the first base run was
+    slow). `cargo xtask test` 13849/13849, goldens unchanged; clippy, fmt, machete,
+    fuzz-replay and `lint-markdown` clean.
+- **175.C4 — DECXCPR (`CSI ? 6 n`) replies in the CPR form.**
+  - **Surface:** found in 175.C3. `dsr.rs` maps both `CSI 6 n` and `CSI ? 6 n` to
+    `TerminalOutput::CursorReport`, so the reply is always `CSI r ; c R`. xterm (`charproc.c`,
+    the `6` case of the DSR handling) answers the private form as DECXCPR,
+    `CSI ? r ; c ; 1 R` (page 1). Pre-existing; `ESCAPE_SEQUENCE_COVERAGE.md` claims DECXCPR.
+  - **Impact:** an application that sends DECXCPR and parses the `?`/page form (to tell it
+    apart from a key report such as F3 with modifiers, `CSI 1 ; 2 R`) misreads or ignores the
+    reply.
+  - **Fix and approach:** carry the request form from the parser to the handler (a named
+    enum on the report output, not a bool) and frame the DECXCPR reply with `?` and the page
+    parameter through the existing reply path (`freminal-reply-path`). Check the other private
+    DSR replies the same `case` covers while there, and record any further gap as its own entry.
+  - **Verification:** parser and handler tests for both forms, with and without DECOM; the
+    reply-path tests; the escape-sequence docs.
+  - **Scheduling:** this task, after 175.C3, as its own commit.
+  - **Done (2026-12-13).** `TerminalOutput::CursorReport` carries a `CursorReportForm`
+    (`Cpr` / `Decxcpr`, next to `TabClearMode` in `terminal_output.rs`); `dsr.rs` sets it from
+    the `?`, and `handle_cursor_report` answers DECXCPR with `?{row};{col};1R` through
+    `write_csi_response` (S8C1T framing applies). Values are the CPR values, origin-relative as
+    in 175.C3. Tests: a new `tests/decxcpr_reply.rs` (both forms, DECOM with margins, S8C1T,
+    ordering before a following DA1) and parser/handler tests; 6 failed before the fix.
+    `vttest_reports::cpr_dec_private_variant` pinned the old reply and now expects
+    `ESC[?3;7;1R` (a test assertion, not a golden file; the goldens are unchanged). Found:
+    175.C5. `cargo xtask test` 13858/13858; clippy, fmt, machete, fuzz-replay and
+    `lint-markdown` clean. A reply, not a benchmarked path.
+- **175.C5 — the other private DSR replies.**
+  - **Surface:** found in 175.C4 (`dsr.rs`, `reports.rs` `handle_device_status_report`).
+    `CSI ? 5 n` replies `CSI 0 n`; xterm puts the `?` introducer on every private DSR reply
+    (`CSI ? 0 n`). Every other private Ps (15 printer, 25 UDK, 26 keyboard, 53/55/56 locator,
+    62, 63, 75, 85 and so on) gets `TerminalOutput::Invalid` and no reply, where xterm answers
+    them at its VT level. `CSI ? 996 n` is already correct.
+    `vttest_reports::dsr_status_dec_private_variant` pins the current `?5n` reply.
+  - **Impact:** an application that waits for a DECDSR answer (printer, UDK or keyboard status)
+    gets none; one that parses the `?0n` form misreads the `?5n` reply.
+  - **Fix and approach:** carry the request form on `DeviceStatusReport` as 175.C4 did for the
+    cursor report and add `?` to the private reply; for the unanswered queries a ruling is
+    needed on which ones freminal answers (xterm's VT-level answers, per `charproc.c`) before
+    adding them through the reply path.
+  - **Verification:** parser and reply tests per Ps; `vttest_reports` updated with the reason;
+    the escape-sequence docs.
+  - **Scheduling:** proposed for this task as one more cleanup commit (the `?5n` form is the
+    same change as 175.C4), with the set of DECDSR queries to answer left to the
+    orchestrator's ruling; reported 2026-12-13.
+  - **Ruling (2026-12-13):** fix `?5n` and answer the other DEC private status queries exactly
+    as xterm does, with truthful values for freminal; never answer a query xterm does not.
+  - **Done (2026-12-13), except `?25`:** `DeviceStatusReport` carries a `DeviceStatusForm`
+    (`?5n` → `CSI ? 0 n`), and a new `DecStatusReport(DecStatusQuery)` answers, through the
+    reply helpers, `?15` → `CSI ? 13 n` (no printer), `?26` → `CSI ? 27 ; 1 ; 0 ; 0 n`, `?55` →
+    `CSI ? 53 n` and `?56` → `CSI ? 57 ; 0 n` (xterm's answers without a DEC locator; freminal
+    has none), `?62` → `CSI 0000 * {` (no macro space), `?63 ; Pid` → `DCS Pid ! ~ 0000 ST`
+    (an omitted Pid echoes 0, ECMA-48's default; a Pid too large for `usize` rejects the
+    sequence like any oversized parameter), `?75` → `CSI ? 70 n`, `?85` → `CSI ? 83 n`. `?53`,
+    plain forms of these Ps and unknown private Ps get no reply, as in xterm. A private DSR now
+    ignores extra parameters, as xterm does (`?6;1n` used to fail to parse). No terminfo
+    capability or XTGETTCAP arm describes these. 17 end-to-end tests in
+    `tests/dec_private_dsr.rs` (13 failed before) plus parser and handler tests;
+    `vttest_reports::dsr_status_dec_private_variant` now expects `ESC[?0n` (a test assertion,
+    not a golden). `cargo xtask test` 13928/13928; clippy, fmt, machete, fuzz-replay and
+    `lint-markdown` clean. Replies are not a benchmarked path.
+  - **Open, needs a ruling:** `?25` (UDK status). xterm answers `CSI ? 20 n` ("unlocked")
+    because it implements DECUDK; freminal does not implement DECUDK and does not claim it in
+    DA1. DEC defines only 20 (unlocked) and 21 (locked). Left unanswered until ruled.
+  - **Ruling and done (2026-12-13):** `?25` answers `CSI ? 21 n` (UDKs locked), truthful
+    because freminal does not implement DECUDK; a deliberate difference from xterm's 20,
+    recorded in the coverage row and the handler's doc. New `DecStatusQuery::UserDefinedKeys`;
+    parser, handler (with S8C1T) and end-to-end tests; the plain `CSI 25 n` still gets no reply.
+- **Review of 175.C5–C8 (2026-12-13, over `6775668f..8463f46f`):**
+  - **R1 (blocking, needs a ruling):** xterm's VT52 entry clears the `REVERSE_VIDEO` flag
+    without calling `ReverseVideo()`, so its screen stays visibly reversed in VT52 mode;
+    freminal's 175.C6 clears `invert_screen`, which the snapshot and renderer read, so the
+    screen visibly switches to normal video until `ESC <`. The ruling ("clear DECSCNM") and
+    xterm's visible behaviour disagree. **Ruling (2026-12-13): option (a).** VT52 entry and
+    exit leave DECSCNM as it is, matching what xterm shows; IRM, LNM and SGR stay in the
+    save. `Vt52SavedInputModes` keeps only the input-side LNM copy; the reverse-video test now
+    pins that it stays on through the round trip (it failed before).
+  - **R2 (fixed):** `CSI ? n` (no Ps) no longer answers; xterm's Ps is DEFAULT and falls to
+    no reply.
+  - **R3, R8 (fixed):** the private DSR reads only its first two parameters, each capped at
+    65535 like xterm's `MAX_I_PARAM`, and never rejects the query for a large later
+    parameter. DECCKSR echoes the Pid as xterm does: `?63n` → 0, `?63;n` → 65535 (xterm's
+    DEFAULT printed as an unsigned 16-bit value), oversized → 65535.
+  - **R4, R5 (fixed):** `SUPPORTED_CONTROL_CODES.md` `?2` row and header; IRM and LNM
+    coverage rows cross-reference the VT52 save (the coverage `?2` row has no room).
+  - **R6 (fixed):** a misnamed VT52 test renamed.
+  - **R7 (fixed, deviation recorded):** DECRC restores a pending wrap only where a pending
+    cursor can sit; xterm restores the flag at any column (doc comment and `ESC 8` row).
+  - **R9 (fixed):** this note.
+  - **R10 (fixed):** the keyboard answer is documented as xterm's fixed answer; the hex
+    constant renamed.
+  - **Found:** 175.C9.
+- **175.C9 — the plain DSR (`CSI n`) parameter handling differs from xterm.**
+  - **Surface:** found by the review of 175.C5. `CSI n` with no Ps answers `CSI 0 n`, where
+    xterm's Ps is DEFAULT and gets no reply; an oversized plain Ps is rejected where xterm
+    caps it at 65535. Pre-existing. Also, `DecStatusQuery::MemoryChecksum { pid: usize }` can
+    now be `u16`, since the Pid is capped at 65535.
+  - **Impact:** small: an application sending a bare `CSI n` gets a reply xterm would not
+    send.
+  - **Fix and approach:** route the plain form through the same capped two-parameter reading
+    and give no reply without a Ps; narrow the Pid to `u16`.
+  - **Verification:** parser and end-to-end tests; `vttest_reports` unchanged or updated with
+    the reason.
+  - **Scheduling:** reported 2026-12-13; proposed for this task with the R1 ruling round (a
+    change to an existing ANSI reply, so it waits for the orchestrator's go-ahead).
+  - **Ruling and done (2026-12-13):** do it here. The plain and private forms share one
+    parameter reader (first two fields, each saturating at 65535 in `u16`, the rest ignored);
+    `CSI n` and `CSI ; n` get no reply, an oversized Ps is capped and gets none; `CSI 5 n` and
+    `CSI 6 n` are unchanged. The DECCKSR Pid is `u16`. Tests in `dsr.rs`,
+    `tests/csi_commands_dsr.rs`, `tests/dec_private_dsr.rs`; the `vttest_reports` test that
+    pinned `CSI n` → `CSI 0 n` now expects no reply (a test assertion; goldens unchanged).
+- **Final review of the ruled changes (2026-12-13, `ba521866..6f58748c`):** no blocking or
+  should-fix findings. Three wording nits fixed in a docs commit: the `vt52_mode_save.rs`
+  module doc no longer lists DECSCNM among the saved flags, a long doc line in `reports.rs`
+  re-wrapped, and the UDK sentences in the coverage and gaps changelogs re-wrapped.
+- **175.C6 — xterm's VT52 entry clears more than the five modes freminal now saves.**
+  - **Surface:** found by the 175.4 review (R3). `srm_DECANM` sets all of `xw->flags` to 0,
+    which besides the five 175.C2 modes clears IRM (`INSERT`), LNM (`LINEFEED`), DECSCNM
+    (`REVERSE_VIDEO`) and the current SGR attributes (`BOLD`, `INVERSE`, and so on), all
+    restored on `ESC <`. freminal keeps them in VT52 mode.
+  - **Impact:** in VT52 mode insert mode still inserts, LF still acts as CR LF under LNM, and
+    the SGR rendition from ANSI mode still colours text, where xterm does none of these.
+  - **Fix and approach:** a ruling is needed on which further flags to save and clear (the
+    175.C2 ruling named five); then extend `Vt52SavedModes` and its tests.
+  - **Verification:** a test per flag through `handle_incoming_data`; `vttest_vt52` goldens
+    unchanged.
+  - **Scheduling:** reported 2026-12-13 for a ruling; proposed for this task as one cleanup
+    commit once ruled.
+  - **Ruling and done (2026-12-13): match xterm.** (DECSCNM was later dropped from the set by
+    the review's R1 ruling: xterm's display stays reversed.) `Vt52SavedModes` also saves and
+    clears insert mode (to replace), LNM and the SGR rendition (to the default; the OSC 8 hyperlink
+    is kept, as xterm keeps it outside its flags), restored by `ESC <`. DECSCNM and the input
+    side's LNM copy live in `TerminalModes`, so `state/internal.rs` gains a small
+    `Vt52SavedInputModes` save in its DECANM arm, dropped on RIS (one self-contained hunk;
+    Task 170 also edits that file). Clearing the input-side LNM copy is a step beyond the
+    literal ruling: it makes Enter send CR, not CR LF, in VT52 mode, as in xterm. 9 end-to-end
+    tests in `tests/vt52_mode_save.rs` and handler/state unit tests; 5 failed before.
+    `vttest_vt52` and the goldens unchanged; `cargo xtask test`, clippy, fmt, machete,
+    fuzz-replay and `lint-markdown` clean. Not on a benchmarked path.
+- **175.C7 — DECRC under origin mode does not clamp into the margins.**
+  - **Surface:** found by the 175.4 review (R3). xterm's `CursorRestoreFlags` (`cursor.c`)
+    restores through `CursorSet` with the restored `ORIGIN` flag, which clamps the cursor into
+    the scroll region and, with DECLRMM, the left/right margins. `Buffer::restore_cursor`
+    (`cursor.rs`) restores the saved screen position unclamped. The row half predates this
+    task; the column half matters since 175.C3.
+  - **Impact:** DECSC outside the margins, then DECOM and DECRC, leaves the cursor outside the
+    region or margins, where xterm puts it inside.
+  - **Fix and approach:** when the restored DECOM is on, clamp the restored row into the
+    scroll region and (DECLRMM on) the column into the margins, as `CursorSet` does with
+    origin-relative coordinates; keep the pending-wrap restore intact. Also key the restored
+    pending wrap on the same predicate as `save_cursor` (`pending_wrap_column`): today
+    `restore_cursor` keys it on `x + 1 == edge`, so a pending wrap saved at the screen edge
+    right of the DECLRMM margins (reachable after a VT52 round trip) comes back settled.
+  - **Verification:** tests for the row and the column, with and without DECLRMM; the vttest
+    goldens unchanged. DECRC is not on a benchmarked path.
+  - **Scheduling:** reported 2026-12-13; proposed for this task as one cleanup commit.
+  - **Done (2026-12-13).** With the restored DECOM on, `Buffer::restore_cursor` caps the row
+    at the scroll region's bottom and, with DECLRMM on, the column at the right margin. These
+    are upper bounds only: xterm makes the saved position origin-relative and `CursorSet` adds
+    the margins back before flooring at 0, so a position above or left of the margins comes
+    back unchanged. A saved pending wrap restores when the column is the one before the row's
+    wrap column or the last screen column. 10 buffer tests (`screen_switch_tests.rs`) and
+    end-to-end tests in `tests/decom_left_right_margins.rs`; 7 failed on the old body.
+    `cargo xtask test` 13882/13882, goldens unchanged; clippy, fmt, machete, fuzz-replay and
+    `lint-markdown` clean. DECRC is not on a benchmarked path.
+- **175.C8 — a count from a pending wrap with a reverse-wrap mode moves one column less in
+  xterm.**
+  - **Surface:** found by the 175.4 review (R2). In xterm's `CursorBack` a pending wrap with
+    `?45` or `?1045` takes one off the count before the loop, and the loop's first decrement
+    also passes without moving, so `n = 1` only clears the wrap and `n >= 2` moves `n − 2`
+    columns. `Buffer::cursor_back` moves `n − 1` (the tests in `reverse_wrap_tests.rs` and
+    `cub_reverse_wrap.rs` pin that). BS (`n = 1`) is the same in both.
+  - **Impact:** CUB with a count from a pending wrap, with a reverse-wrap mode set, lands one
+    column further left than in xterm. Probably an xterm off-by-one, but parity is the goal.
+  - **Fix and approach:** a ruling: match xterm (`n − 2` moves for `n >= 2`) or record the
+    difference as a deviation in the coverage rows.
+  - **Verification:** the pinned tests updated with the reason, or the deviation documented.
+  - **Scheduling:** reported 2026-12-13 for a ruling; either outcome is one small commit in
+    this task.
+  - **Ruling and done (2026-12-13):** keep `n − 1`, a deliberate deviation from xterm (likely
+    an xterm off-by-one). Recorded in the CUB row of `ESCAPE_SEQUENCE_COVERAGE.md` and its
+    header; the tests that pin `n − 1` stay. Docs only.
+
+The next five entries came from the PR #625 review round (2026-12-13). That round tried to
+separate a cursor placed on its row's wrap column by addressing from a real pending wrap; the
+attempt was not merged (its benchmark gate failed) and the fix stays deferred as 175.C14.
+175.C10–C13 are xterm differences found next to it, and all predate this work.
+
+- **175.C10 — printing with the cursor right of the DECSLRM right margin wraps.**
+  - **Where:** `Buffer::insert_clusters` (`freminal-buffer/src/buffer/mod.rs`), the pre-wrap
+    `col >= wrap_col` check, with `wrap_col` set to the right margin + 1 under DECLRMM.
+  - **xterm (verified in `charproc.c`, `dotext`):** when the cursor is right of the right
+    margin, the right limit for the print is the line's last column (`LineMaxCol`), not the
+    margin. Text prints up to the screen edge there and only wraps at the edge.
+  - **Impact:** with DECLRMM margins, a print right of the right margin wraps at once to the
+    next row's left margin, where xterm writes in place.
+  - **Scheduled:** next session, maintainer to rule.
+- **175.C11 — HT goes past the right margin under DECLRMM.**
+  - **Where:** `Buffer::advance_to_next_tab_stop` (`freminal-buffer/src/buffer/tabs.rs`)
+    clamps the next stop to the last screen column.
+  - **xterm (`tabs.c`, `TabToNextStop`):** with left/right mode on, the limit is always the
+    right margin. From right of it, HT moves the cursor back to the margin. HT also leaves
+    the wrap flag alone.
+  - **Impact:** HT and CHT inside or right of the margins can land right of the right margin.
+    The end-to-end test reaches the wrap column with CBT so that this behaviour is not pinned.
+  - **Scheduled:** next session, maintainer to rule.
+- **175.C12 — CUF from a real pending wrap at a margin moves past the margin.**
+  - **Where:** `Buffer::move_cursor_relative` (`freminal-buffer/src/buffer/cursor.rs`). A
+    pending cursor sits at the right margin + 1, which the margin-zone check treats as outside
+    the margins, so it gets the full-width clamp.
+  - **xterm (`cursor.c`, `CursorForward`):** the pending cursor is on the margin column (inside
+    the margins), so CUF clamps at the right margin.
+  - **Impact:** CUF after printing up to a DECSLRM right margin leaves the margins.
+  - **Scheduled:** next session, maintainer to rule.
+- **175.C13 — a vertical move from a real pending wrap keeps it pending.**
+  - **Where:** `set_cursor_pos` with only a row (VPA) and `move_cursor_relative` with `dx == 0`
+    (`cursor.rs`), plus LF/IND/RI (`lines.rs`) where a margin keeps the column.
+  - **xterm (`cursor.c`, `CursorUp`/`CursorDown`/`CursorSet`):** all of these reset the wrap
+    flag, which leaves the cursor on the last column of the margin, not pending.
+  - **Impact:** after printing up to a margin and moving vertically, the next print wraps
+    where xterm would overwrite the margin column. BS/CUB end up the same.
+  - **Scheduled:** next session, maintainer to rule; the pinning test changes with the fix.
+- **175.C14 — an addressed cursor on the wrap column reads as a pending wrap (PR #625
+  review, CodeRabbit comment 4908624360).**
+  - **Where:** `Buffer::pending_wrap_column` (`cursor.rs`) infers a pending wrap from the
+    cursor's column alone (`x` at the row's wrap column). With DECLRMM margins (2,5), CUP to
+    column 6 then CUB 1 lands on column 4; xterm lands on 5, because `CursorSet` resets its
+    wrap flag. DECSC there also saves a pending wrap.
+  - **Attempted fix, not merged:** a "placed cursor" mark recorded by every non-printing mover
+    and checked where a pending wrap is consumed (local branch `wip/pr625-settled-cursor`,
+    head `dc29073d`, with about 40 tests). Its benchmark gate (desktop `maranello`, quiet,
+    three interleaved passes against `736b9d71`) showed
+    `bench_move_cursor_relative/alternating_dx_dy_80x24` at +25.1% / +25.2% / +25.3%
+    (28.9 → 36.2 µs), from the per-move check and store; every other row was within ±3%
+    (`bench_parse_cursor_back` noise: +20.6% / +4.9% / −1.2%). Over the 5% gate, so it was
+    left out of the PR rather than optimised around.
+  - **Candidate design:** an explicit pending-wrap flag set only by a print that leaves the
+    cursor on the wrap column and cleared by every mover, as xterm's wrap flag is, which
+    makes the movers a single store and removes the inference. That also covers 175.C13.
+  - **Scheduled:** next session, maintainer to rule.
+
+---
+
+### Task 176 — decomposition
+
+**Recon.** The guest keeps one owned copy per selection kind (`OwnedSelections`,
+`source.rs`), read in `request_text` before any seat is resolved. A copy on seat B also
+destroys seat A's source. Text-field pastes are delivered to whatever egui widget has focus
+when the read completes (`paste.rs` `deliver`), including the terminal. The guest ignores
+incoming `selection` events. Mutter drops a `set_selection` with a stale serial silently,
+with no `cancelled`, so the guest would keep answering from a copy it no longer owns.
+
+**Maintainer rulings (2026-12-13).**
+
+- **R176.1:** implement the C26 fix: after `set_selection`, a non-blocking `wl_display.sync`
+  on the guest queue; if it completes with no `selection` event for that seat and kind, the
+  set was rejected and the copy is released. A keyboard `Leave` in that window is
+  inconclusive and keeps the copy.
+- **R176.2:** a text-field paste whose target is no longer focused is dropped silently, with
+  a payload-free `debug` log.
+- **R176.3:** a middle-click paste's target is the text field under the pointer at the
+  press, taken from egui's interaction snapshot (one frame old).
+- **R176.4:** after an arboard fallback copy, that selection kind's copy is released on
+  every seat.
+
+#### 176.1 — Owned copies per seat (160.C24)
+
+- **Scope:** `freminal-clipboard/src/wayland/` (`source.rs`, `state.rs`, `fallback.rs`,
+  `mod.rs`) and tests.
+- **What:** key owned copies by `(seat, kind)`; a pure `reading_seat` (the authority seat,
+  else the lowest seat with an owned copy or an offer) used by both the own-copy short cut
+  and `current_offer`; `cancel` and `text_if_current` search all seats; a seat's copies are
+  dropped when the seat or its keyboard goes; R176.4 in `resolve_copy`.
+- **Tests:** cross-seat isolation; a copy on B leaves A's source alive; reading-seat
+  resolution; the fallback release on all seats.
+- **Done (2026-12-13):** `OwnedSelections<Seat, S>` holds one copy per seat and kind;
+  `reading_seat` (pure, in `seat.rs`) picks the read's seat for both the own copy and the
+  offer; seat or keyboard removal drops that seat's copies; a successful arboard fallback
+  releases the kind on every seat. 17 new unit tests (ported tests kept); suite 13767 passed.
+
+#### 176.2 — Text-field paste bound to its target (160.C25)
+
+- **Scope:** `freminal-windowing/src/paste.rs`, `event_loop.rs`, `egui_integration.rs`, and
+  tests.
+- **What:** `PasteWindow` gains the focused text-edit id; each pending paste carries a
+  named guard (`Unbound` for terminal pastes, unchanged per 160.C13; `TextField(Id)` for
+  keyboard text-field pastes; `UnderPointer(Id)` for middle-click pastes, R176.3). Delivery
+  drops on a mismatch (R176.2).
+- **Tests (the `FakeWindow` seam):** same field delivers; another field drops; focus moved
+  to the terminal drops; a terminal paste still defers; the middle-click variant.
+- **Done (2026-12-13):** `PasteGuard { Unbound, TextField, UnderPointer }` in `paste.rs`,
+  checked at delivery; `PasteWindow` gains `focused_text_edit` and `text_edit_under_pointer`
+  (the latter from egui's interaction snapshot, `None` when zero or several fields contain
+  the pointer). A new `request_text_field` carries the text-field guard; `request` stays the
+  unbound terminal path (also `RequestPaste`). The middle-click read still needs a focused
+  text field (the PRIMARY-selection decision in `DESIGN_DECISIONS.md`) and now also a field
+  under the pointer, to which it is bound; a first version dropped the focus gate and was
+  corrected in a follow-up commit. 12 new tests; suite 13779 passed. The routing bench covers
+  copies only and is untouched.
+
+#### 176.3 — Rejected selection confirmation (160.C26)
+
+- **Scope:** `freminal-clipboard/src/wayland/` (`state.rs` and a pure confirmation state
+  machine beside the owned copies), and tests; `freminal-windowing/tests/wayland_clipboard.rs`
+  only to assert the confirmation does not misfire.
+- **What:** R176.1. Check first that the primary-selection device exposes its seat; stop and
+  report if the seat of a primary `selection` event cannot be determined.
+- **Tests:** accepted (selection event before `done`), rejected (no event; copy released),
+  `Leave` inconclusive, a stale callback after a newer copy; `cargo xtask test-wayland`
+  passes three runs in a row.
+- **Done (2026-12-13):** both devices expose their seat (sctk 0.19.2 `DataDeviceData::seat`,
+  `PrimarySelectionDeviceData::seat`). New pure `confirm.rs` (`PendingConfirmations`,
+  `Verdict { Accepted, Rejected, Inconclusive, Stale }`); `copy_text` follows each
+  `set_selection` with a non-blocking `wl_display.sync` on the guest queue, and a `Rejected`
+  verdict releases that seat's copy of that kind. The live test now also pastes in freminal
+  after each focused copy, so a misfire fails it; with `selection_seen` disabled it failed on
+  sway, so the confirmation runs live. 14 new unit tests; suite 13793 passed; `test-wayland`
+  passed three runs in a row, plus one by the lead.
+
+#### 176.4 — Documentation and review
+
+- **Scope:** the `DESIGN_DECISIONS.md` "Freminal-Owned Clipboard" entry (per-seat copies,
+  target-bound text-field pastes, the confirmation), the 160.C24–C26 entries closed here,
+  `lint-markdown`. Then a `reviewer` pass; findings fixed or `176.CN` entries. The GNOME and
+  KDE manual check stays deferred (R7 of Activation 1).
+- **Done (2026-12-13):** `DESIGN_DECISIONS.md` gains "Copies per seat, bound text-field pastes,
+  confirmed selections"; 160.C24–C26 marked fixed. The reviewer found nothing blocking; all
+  seven findings were fixed, none needed a cleanup entry:
+  - R1 (should-fix): a `selection` event sent before the copy but still queued counted as
+    acceptance. A barrier sync now goes before `set_selection`, only events between the
+    barrier and the confirming sync count, and `set_text` drains the guest queue first.
+  - R2 (should-fix): the ordering is documented as observed compositor behaviour, not a
+    protocol guarantee, and a release is logged at `info` only when a copy was released.
+  - R3: the middle-click lookups run only for a middle press.
+  - R4: the `PasteGuard` doc and `DESIGN_DECISIONS.md` say the guard narrows the window to
+    one frame.
+  - R5: a `DESIGN_DECISIONS.md` paragraph re-wrapped.
+  - R6: a primary `selection` with no offer no longer counts as acceptance.
+  - R7: the live test's comment says what each check catches.
+  Suite 13799 passed; `test-wayland` passed three runs in a row (implementer) plus one by the
+  lead.
+
+---
+
+### Task 177 — decomposition
+
+**Recon.** The blank-row drop's placement floor (`last_row_touched_by_a_placement`,
+`images.rs:1013`) resolves placements with no placeholder lookup, so a `RelativeToVirtual`
+child is unresolved and its rows are unprotected; `resolve_placements_on_live_screen`
+(`images.rs:632`) already resolves them for draw and delete. The GUI's scroll offset is a
+mirror of the emulator's `requested_scroll_offset`; no resize shifts the real offset today
+(the 168.2 R5 adjustment inside `set_size` is discarded by the handler).
+
+**Maintainer ruling (2026-12-13).** **R177.1:** the scrolled-back view is translated on the
+emulator side, when the resize is applied on the PTY thread.
+
+#### 177.1 — Virtual-placement children protect their rows (168.C16)
+
+- **Scope:** `freminal-buffer/src/buffer/images.rs`, `resize_and_alt.rs` if needed, tests
+  (model on `resize_blank_row_tests.rs`).
+- **What:** the placement floor uses the live-screen resolution, so children resolved
+  through placeholder cells count. A child whose parent has no placeholder on the live
+  screen stays unprotected, matching delete semantics.
+- **Tests (failing first):** a child below the placeholder survives a shrink and a
+  narrowing; a chained child survives; an unresolvable parent still allows the drop.
+- **Gate:** the resize rows in `freminal-bench-table`, 5%, quiet slot.
+
+#### 177.2 — The scrolled-back view keeps its place (168.C17)
+
+- **Scope:** `freminal-terminal-emulator` (`interface.rs` `handle_resize_event`, the
+  handler's resize path and remap access), the stale comment at `scroll_ops.rs:290`, and
+  tests.
+- **What:** before the resize, take the row number of the view's top row; after the remap is
+  recorded, map it with `follow_cell` and set `requested_scroll_offset` so that row is again
+  at the top, clamped to the maximum; an evicted or dropped top row clamps. Not scrolled
+  back: nothing changes.
+- **Tests:** scrolled to a known line, narrow and widen, the same text is at the top; a
+  cut-only drop; the evicted case; offset 0 stays 0.
+- **Gate:** as 177.1.
+
+#### 177.3 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `177.CN` entry.
+
+---
+
+### Task 178 — decomposition
+
+**Recon.** `enumerate_monospace_families` (`font_manager.rs:1304`) keeps faces whose fontdb
+`monospaced` flag (the `post` table's `isFixedPitch`) is set. The bundled CaskaydiaCove
+faces have `isFixedPitch` 0, so an installed non-Mono Nerd Font is missing from the
+picker; loading it by name already works. The list comes from the system database only;
+the bundled font is always the first entry. The picker is built on the GUI thread when
+Settings opens.
+
+**Maintainer rulings (2026-12-13).**
+
+- **R178.1:** a family is listed if fontdb flags it monospaced, or if a face maps at least
+  90 printable ASCII characters (U+0020–U+007E) that all have the same non-zero advance.
+- **R178.2:** the check runs on the existing per-process fallback-index build thread; the
+  picker uses fontdb's flag until the index is ready.
+- **R178.3:** the test uses a small OFL proportional subset font added to
+  `freminal/tests/data/fonts`.
+
+#### 178.1 — Uniform-ASCII detection in the fallback index
+
+- **Scope:** `freminal/src/gui/font_fallback_index.rs` and tests; the new fixture font and
+  its licence note.
+- **What:** a pure function over a face's data deciding R178.1 (early exit on the first
+  differing advance), and a per-family "uniform ASCII" set recorded while the index is
+  built, exposed by the index.
+- **Tests:** the bundled CaskaydiaCove Regular counts; the proportional subset does not; a
+  face with fewer than 90 mapped ASCII characters does not; the index exposes the family.
+- **Gate:** `fallback_index/build/200_faces`, 5%, quiet slot.
+- **Done (2026-12-13):** `has_uniform_ascii_advances` (unscaled advances, exact compare,
+  stops at the first difference) runs on the parsed face inside the index build; the index
+  records indexed faces' family names and exposes `FallbackIndex::has_uniform_ascii`. Seven
+  new tests (25 in the module). Fixtures: a Noto Sans `NotoSans-v2.015` printable-ASCII
+  subset (proportional), plus two subsets of the bundled CaskaydiaCove Regular mapping 89 and
+  90 ASCII characters, which pin the threshold exactly (added beyond R178.3's one fixture);
+  provenance and regeneration commands in `ATTRIBUTIONS.md`.
+- **Gate (2026-12-13, 9950X, two interleaved quiet passes, base `4fb68b9b`):**
+  `build/200_faces` 0.699 → 0.897 ms (+28.3%) and 0.670 → 0.926 ms (+38.1%);
+  `lookup/hit` −1.0% / +0.0%; `lookup/miss` −4.9% / +0.4%. Over the 5% gate; **accepted by
+  the maintainer** (2026-12-13): about 1 µs per face, roughly +5 ms on ~4,770 system faces,
+  paid once per session on the background index thread, never on the GUI thread.
+
+#### 178.2 — The picker uses it
+
+- **Scope:** `freminal/src/gui/font_manager.rs` (`enumerate_monospace_families`) and its
+  test (161.C8).
+- **What:** union of fontdb's flag and the index's set once the index is ready.
+- **Tests:** with a ready index the non-Mono family is listed; before it is ready, today's
+  list; the sort, dedup and filter guards from 161.C8 still fail when removed.
+- **Done (2026-12-13):** a face of the manager's own database is listed if fontdb flags it
+  monospaced or, once the index is ready, one of its family names is in the index's set
+  (so only families the manager can load appear). A qualifying face lists all its names, as
+  before, so CaskaydiaCove appears as both `CaskaydiaCove NF` and `CaskaydiaCove Nerd Font`.
+  Two new tests (ready index lists it once and keeps a proportional family out; a ready
+  index without the family adds nothing) beside the unchanged not-ready test; removing the
+  index branch, the sort, the dedup or the flag filter each fails a test.
+
+#### 178.3 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `178.CN` entry.
+Manual check (R12): Settings lists `Caskaydia Cove Nerd Font` on a machine with it
+installed.
+
+- **Done (2026-12-13):** one reviewer pass, no blocking findings. Fixed: R1 (stop as soon
+  as more than five printable ASCII characters are unmapped; same result, cheaper for the
+  many faces with little ASCII), R3 (the index test checks every family name of the face),
+  R4 (`ATTRIBUTIONS.md` says "no layout features": the subsets keep empty GSUB/GPOS/GDEF),
+  R5 (module doc), R6 (doc comments of the picker callers in `terminal/widget.rs` and
+  `settings.rs`, outside the subtask scopes, doc-only), R7 (test import), R8 (the list grows
+  the next time Settings opens). R2 became 178.C1. The manual check is the maintainer's.
+
+#### 178.C1 — Symbol-encoded fonts can count as uniform ASCII
+
+- **Where:** `has_uniform_ascii_advances` in `freminal/src/gui/font_fallback_index.rs`
+  (found by the 178.3 review).
+- **Impact:** for a symbol (platform 3, encoding 0) cmap, swash's `Charmap::map` falls back
+  from U+0020–U+007E to U+F020–U+F07E, so a symbol or dingbat font whose glyphs share one
+  advance would count as mapping printable ASCII and be offered in the picker, though it
+  draws no text. Rare (symbol fonts are almost always proportional), and harmless beyond a
+  useless picker entry.
+- **Decision needed:** whether R178.1's "maps" includes swash's symbol aliasing.
+  (a) Keep it: the index's coverage lookup already treats those faces as covering ASCII,
+  and the rule stays exactly `map`-based. (b) Exclude it: pass `false` for a face whose
+  build recorded any symbol aliases; test with a hand-patched symbol cmap of the Ascii90
+  fixture (the existing `with_symbol_cmap` helper's pattern).
+- **Scheduling:** Task 178, before its merge, once the orchestrator or maintainer picks
+  (a) or (b); (a) closes it with no code change.
+- **Ruling (2026-12-13):** (b), exclude them.
+- **Done (2026-12-13):** a printable-ASCII character counts as mapped only if the cmap's
+  `enumerate` lists it directly (swash's symbol alias never appears there); the index build
+  records those code points in a 128-bit set during its existing enumeration, and the check
+  skips the `map` call for any character not in it. Coverage lookups keep the alias. Two
+  tests, failing first: a copy of the Ascii90 fixture with its cmap replaced by a symbol
+  subtable over U+F020–U+F079 (built in the test, no new fixture) no longer qualifies, and
+  an index over it records no family while `lookup('A')` still finds it.
+
+#### 178.C2 — Lookup miss slower after the final Task 178 commits (record measurement)
+
+- **Where:** `fallback_index/lookup/miss` in `freminal/benches/font_fallback_bench.rs`.
+- **Measured (2026-12-13, desktop `maranello`, power profile `performance`, quiet checks
+  before every run, two interleaved passes; base `4fb68b9b`, head `f90e7bbe`):**
+  `build/200_faces` +9.2% / +8.5% (down from the +28.3% / +38.1% accepted at the 178.1
+  gate, as R1 and 178.C1 predicted); `lookup/hit` +0.5% / +0.3%; `lookup/miss`
+  +12.1% / +8.2% (about 185 → 205 ns), against −4.9% / +0.4% at the 178.1 gate.
+- **Likely cause (not confirmed):** the lookup code and `IndexedFace` are unchanged since
+  the gate; the later commits add only build-time state (the family set and the direct
+  ASCII bitmap). A miss binary-searches every face's ranges, so a different allocation
+  layout of those ranges after a busier build would show up there. Confirm with
+  instruction counts (equal counts mean layout) before changing anything.
+- **Impact:** about 20 ns per lookup of a codepoint no font covers, which is paid once:
+  the result is cached (`system_fallback_cache`).
+- **Scheduling:** reported to the maintainer (over the 5% gate, so not optimised around);
+  disposition at the next session.
+
+---
+
+### Task 179 — decomposition
+
+**Recon.** CI coverage is one job (`ci.yml`, `cargo xtask coverage`, uploaded with no
+flags; `codecov.yml` has only an ignore list). `cargo-llvm-cov` is in every dev shell
+through `ciRustTools`, including `wayland-test` (confirm when the task starts; if missing,
+`flake-dev-shell-discipline` applies). `cargo xtask test-wayland` builds then runs the
+`harness = false` test under sway; the focus-thief client is the same binary and inherits
+`LLVM_PROFILE_FILE`. The workflow is dispatch-only.
+
+**Maintainer ruling (2026-12-13).** **R179.1:** a `--coverage` switch on
+`cargo xtask test-wayland` (off by default), a Codecov `wayland` flag with carryforward, and
+a job timeout raised above 30 minutes for the cold instrumented build.
+
+#### 179.1 — `test-wayland --coverage`
+
+- **Scope:** `xtask/src/wayland_test.rs`, `xtask/src/main.rs` (the switch), tests.
+- **What:** with the switch, the build and run steps go through `cargo llvm-cov --no-report`
+  (with `--no-clean` on the run step if the build step's artifacts would otherwise be
+  cleaned; verify by experiment), then a bounded `cargo llvm-cov report --lcov` to
+  `target/lcov-wayland.info`. Without the switch nothing changes.
+- **Tests:** the command lines built with and without the switch; a local run with the
+  switch passes three times in a row within the existing test timeouts (no timeout is
+  widened; `flaky-tests-are-bugs`) and the report covers the Wayland guest files.
+
+**Done (2026-12-13).** `--coverage` maps to `CoverageMode::On`. Experiment findings:
+
+- `cargo llvm-cov test` rejects `--no-run`, so the coverage build step runs the binary
+  without the gate (it skips and exits 0). The build step now strips the gate and every
+  foreign session variable in both modes, so it can never reach a session.
+- `--no-report` implies `--no-clean` (and rejects it), so no rebuild happens. Profiles
+  accumulate across runs, so `cargo llvm-cov clean --profraw-only` runs after the build.
+- The bounded report (`REPORT_TIMEOUT`, 5 min) runs after sway is stopped.
+
+No timeout was changed. Three consecutive `--coverage` runs passed (6–7 s warm; pastes
+10–31 ms). Lines hit / found: `wayland/state.rs` 321/428, `wayland/mod.rs` 90/127,
+`freminal-windowing/src/clipboard.rs` 178/213, `freminal-windowing/src/app_reads.rs` 50/63.
+13805 tests pass.
+
+#### 179.2 — Workflow and Codecov flag
+
+- **Scope:** `.github/workflows/wayland-test.yml`, `codecov.yml`.
+- **What:** run with `--coverage`, upload `target/lcov-wayland.info` with the pinned
+  `codecov/codecov-action` (exact-tag comment, `ci-workflow-setup`) and `flags: wayland`;
+  `flag_management` with carryforward for `wayland`; job timeout raised.
+- **Verification:** `actionlint` and the pre-commit hooks. A dispatch needs the
+  maintainer's go-ahead.
+
+**Done (2026-12-13).** The workflow runs `cargo xtask test-wayland --coverage` and uploads
+`target/lcov-wayland.info`. The upload uses the pin from `ci.yml` (`v7.1.1`) with
+`flags: wayland`, `disable_search: true` and `fail_ci_if_error: false`. The job timeout is
+now 75 minutes: the xtask's 45-minute build bound plus Nix setup and the run.
+`codecov.yml` gains `flag_management` with `wayland` set to carryforward. Codecov's
+validate endpoint accepts it. `actionlint` and the pre-commit hooks pass. Nothing was
+dispatched; the first flagged upload needs a dispatch with the maintainer's go-ahead.
+Carried-forward hits are reused as uploaded, not moved to follow edits. A PR that changes the
+Wayland guest files should therefore have the workflow dispatched on its head before
+`codecov/patch` is read. The workflow and `codecov.yml` comments say so.
+
+#### 179.3 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `179.CN` entry.
+
+**Done (2026-12-13).** No blocking findings. All six were fixed, so no `179.CN` entries:
+
+- **R1:** carryforward reuses hits as uploaded. The workflow, `codecov.yml` and the 179.2
+  note now say to dispatch on the head of a PR that changes the guest files.
+- **R2:** a previous `target/lcov-wayland.info` is deleted before a `--coverage` build.
+- **R3:** the report path is anchored at the workspace root. The lead's own check then found
+  that `--coverage` run from `xtask/` wrote an empty report: `cargo llvm-cov report` picks
+  its package from the working directory. Every spawned cargo command now starts in the
+  workspace root, and an empty report or one with no `SF:` record fails the run.
+- **R4:** the unused `Default` on `CoverageMode` is gone; a clap-parse test replaces it.
+- **R5:** the step order is a pure `phases()` function, and a test pins it.
+- **R6:** the note paths are fixed.
+
+13812 tests pass. `--coverage` passes from the root and from `xtask/`, each with 27 `SF:`
+records.
 
 ---
 
@@ -1817,6 +3617,7 @@ Fixed on `task-160/pr-review-clipboard` (merge `422572e9`), each with tests unle
   made on another. Single-seat systems (virtually all) are unaffected.
 - **Fix:** key the owned copies by seat and kind, and resolve the reading seat first.
 - **Scheduling:** Task 176 (v0.13.2, second PR).
+- **Fixed (2026-12-13)** in 176.1 (`22af3272`).
 
 #### 160.C25 (PR #622 review #18, #19) — A text-field paste lands where focus is on arrival
 
@@ -1826,6 +3627,7 @@ Fixed on `task-160/pr-review-clipboard` (merge `422572e9`), each with tests unle
 - **Fix:** record egui's focused (or targeted) widget id with the request and drop the
   paste if it has changed, as the terminal path does for panes (160.C13).
 - **Scheduling:** Task 176 (v0.13.2, second PR).
+- **Fixed (2026-12-13)** in 176.2 (`4941619d`, plus the focus-gate follow-up).
 
 #### 160.C26 (PR #622 review #12) — Own-copy answers after a silently rejected selection
 
@@ -1835,6 +3637,8 @@ Fixed on `task-160/pr-review-clipboard` (merge `422572e9`), each with tests unle
   rejected source, which sends `cancelled` and clears the copy; other compositors are
   unverified.
 - **Scheduling:** Task 176 (v0.13.2, second PR).
+- **Fixed (2026-12-13)** in 176.3 (`b017c320`): a sync-confirmed copy (R176.1). The GNOME and KDE
+  manual check stays deferred (R7 of Activation 1).
 
 ---
 

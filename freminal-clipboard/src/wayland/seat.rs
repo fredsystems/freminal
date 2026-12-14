@@ -4,7 +4,8 @@
 //! recent input event and the client holds keyboard focus. This module keeps
 //! that bookkeeping and nothing else. It is keyed by an opaque seat id and
 //! fed plain values, so it holds no Wayland object and is tested without a
-//! display.
+//! display. It also decides which seat a read goes to, since that is the same
+//! question of which seat counts right now.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -28,6 +29,9 @@ struct SeatRecord {
     /// The serial of the latest keyboard enter, key, modifiers or button
     /// event, or `None` before the first such event.
     serial: Option<u32>,
+    /// When the seat last entered or produced input, as a stamp from the
+    /// tracker's activity counter; `0` before any such event.
+    activity: u64,
 }
 
 /// Per-seat focus and serial records, plus which seat saw input last.
@@ -36,6 +40,8 @@ pub struct SeatTracker<Id> {
     seats: HashMap<Id, SeatRecord>,
     /// The seat that most recently produced a serial-carrying event.
     latest: Option<Id>,
+    /// The stamp last handed out to a seat's `activity`; it only grows.
+    activity_clock: u64,
 }
 
 impl<Id> Default for SeatTracker<Id> {
@@ -43,6 +49,7 @@ impl<Id> Default for SeatTracker<Id> {
         Self {
             seats: HashMap::new(),
             latest: None,
+            activity_clock: 0,
         }
     }
 }
@@ -69,8 +76,10 @@ impl<Id: Clone + Eq + Hash> SeatTracker<Id> {
         let Some(record) = self.seats.get_mut(seat) else {
             return;
         };
+        self.activity_clock = self.activity_clock.saturating_add(1);
         record.focus = FocusState::Focused;
         record.serial = Some(serial);
+        record.activity = self.activity_clock;
         self.latest = Some(seat.clone());
     }
 
@@ -86,8 +95,25 @@ impl<Id: Clone + Eq + Hash> SeatTracker<Id> {
         let Some(record) = self.seats.get_mut(seat) else {
             return;
         };
+        self.activity_clock = self.activity_clock.saturating_add(1);
         record.serial = Some(serial);
+        record.activity = self.activity_clock;
         self.latest = Some(seat.clone());
+    }
+
+    /// The seat a read should go to: the focused seat that most recently
+    /// entered or produced input, or `None` when no seat is focused.
+    ///
+    /// Unlike [`SeatTracker::copy_authority`] this does not need the latest
+    /// seat overall to be focused, nor a serial: a read needs no serial, and
+    /// another seat's keyboard leaving does not change which seat the user
+    /// is working on while one still holds focus.
+    pub fn reading_authority(&self) -> Option<Id> {
+        self.seats
+            .iter()
+            .filter(|(_, record)| record.focus == FocusState::Focused)
+            .max_by_key(|(_, record)| record.activity)
+            .map(|(seat, _)| seat.clone())
     }
 
     /// Decides whether a copy may be made now, and with what.
@@ -108,6 +134,25 @@ impl<Id: Clone + Eq + Hash> SeatTracker<Id> {
             _ => Err(ClipboardError::NoSerial),
         }
     }
+}
+
+/// The seat a read of one selection kind goes to.
+///
+/// `focused` is the seat whose keyboard holds the application's focus, if any
+/// (see [`SeatTracker::reading_authority`]); it is the one the user is working
+/// on, chosen from keyboard focus and not from copy authority. It is the
+/// reading seat even when it has no selection of the kind, because a focused
+/// seat's empty selection is the real state of the clipboard and must not be
+/// answered from a seat the user is not using. `holders` are the seats that
+/// have something for the kind (an owned copy or an offer). With no focused
+/// seat (no window is focused) the lowest-numbered holder is read, which is
+/// the only seat on virtually every system, and `None` when there is no
+/// holder at all.
+pub fn reading_seat<Id: Ord>(
+    focused: Option<Id>,
+    holders: impl IntoIterator<Item = Id>,
+) -> Option<Id> {
+    focused.or_else(|| holders.into_iter().min())
 }
 
 #[cfg(test)]
@@ -232,5 +277,127 @@ mod tests {
         tracker.keyboard_entered(&1, 10);
         tracker.add_seat(1);
         assert_eq!(tracker.copy_authority(), Ok((1, 10)));
+    }
+
+    // -- the seat a read goes to -------------------------------------------
+
+    #[test]
+    fn the_authority_seat_is_read_even_when_it_holds_nothing() {
+        // Seat 2 is focused and empty; seat 1 has a selection, but it is not
+        // the one the user is working on.
+        assert_eq!(reading_seat(Some(2_u8), [1]), Some(2));
+        assert_eq!(reading_seat(Some(2_u8), []), Some(2));
+    }
+
+    #[test]
+    fn the_authority_seat_wins_over_a_lower_holder() {
+        assert_eq!(reading_seat(Some(3_u8), [1, 2, 3]), Some(3));
+    }
+
+    #[test]
+    fn without_an_authority_the_lowest_holder_is_read() {
+        assert_eq!(reading_seat(None, [5_u8, 2, 9]), Some(2));
+        assert_eq!(reading_seat(None, [4_u8]), Some(4));
+    }
+
+    #[test]
+    fn without_an_authority_or_a_holder_no_seat_is_read() {
+        assert_eq!(reading_seat(None::<u8>, []), None);
+    }
+
+    // -- the focused seat a read goes to -----------------------------------
+
+    /// Seat 2 holds focus; seat 3 produced the latest event and then lost
+    /// its keyboard, so the latest seat is not focused.
+    fn seat_two_focused_seat_three_latest_and_left() -> Tracker {
+        let mut tracker = tracker_with(&[1, 2, 3]);
+        tracker.keyboard_entered(&2, 10);
+        tracker.keyboard_entered(&3, 11);
+        tracker.input(&3, 12);
+        tracker.keyboard_left(&3);
+        tracker
+    }
+
+    #[test]
+    fn a_focused_seat_is_read_when_the_latest_seat_lost_focus() {
+        let tracker = seat_two_focused_seat_three_latest_and_left();
+        // The copy rule refuses, because the latest seat is not focused...
+        assert_eq!(tracker.copy_authority(), Err(ClipboardError::NoSerial));
+        // ...and choosing the reading seat from it would fall through to
+        // seat 1's older selection, though seat 2 is the focused one.
+        let from_copy_authority = tracker.copy_authority().ok().map(|(seat, _)| seat);
+        assert_eq!(reading_seat(from_copy_authority, [1_u8]), Some(1));
+        // The reading selector still finds seat 2, which stays empty.
+        assert_eq!(tracker.reading_authority(), Some(2));
+        assert_eq!(reading_seat(tracker.reading_authority(), [1_u8]), Some(2));
+    }
+
+    #[test]
+    fn a_single_focused_latest_seat_is_the_reading_authority() {
+        let mut tracker = tracker_with(&[1, 2]);
+        tracker.keyboard_entered(&1, 10);
+        assert_eq!(tracker.reading_authority(), Some(1));
+        tracker.input(&1, 11);
+        assert_eq!(tracker.reading_authority(), Some(1));
+    }
+
+    #[test]
+    fn the_most_recently_active_focused_seat_is_the_reading_authority() {
+        let mut tracker = tracker_with(&[1, 2]);
+        tracker.keyboard_entered(&1, 10);
+        tracker.keyboard_entered(&2, 11);
+        assert_eq!(tracker.reading_authority(), Some(2));
+        tracker.input(&1, 12);
+        assert_eq!(tracker.reading_authority(), Some(1));
+        tracker.input(&2, 13);
+        assert_eq!(tracker.reading_authority(), Some(2));
+    }
+
+    #[test]
+    fn an_unfocused_seats_input_does_not_take_the_reading_authority() {
+        let mut tracker = tracker_with(&[1, 2]);
+        tracker.keyboard_entered(&1, 10);
+        tracker.input(&2, 11);
+        assert_eq!(tracker.reading_authority(), Some(1));
+    }
+
+    #[test]
+    fn with_no_focused_seat_the_lowest_holder_is_read() {
+        let mut tracker = tracker_with(&[1, 2]);
+        assert_eq!(tracker.reading_authority(), None);
+        tracker.keyboard_entered(&2, 10);
+        tracker.keyboard_left(&2);
+        assert_eq!(tracker.reading_authority(), None);
+        assert_eq!(
+            reading_seat(tracker.reading_authority(), [2_u8, 1]),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn a_removed_seat_is_no_longer_the_reading_authority() {
+        let mut tracker = tracker_with(&[1, 2]);
+        tracker.keyboard_entered(&1, 10);
+        tracker.keyboard_entered(&2, 11);
+        tracker.remove_seat(&2);
+        assert_eq!(tracker.reading_authority(), Some(1));
+        tracker.remove_seat(&1);
+        assert_eq!(tracker.reading_authority(), None);
+    }
+
+    #[test]
+    fn a_seat_refocused_after_another_is_the_reading_authority() {
+        let mut tracker = tracker_with(&[1, 2]);
+        tracker.keyboard_entered(&1, 10);
+        tracker.keyboard_entered(&2, 11);
+        tracker.keyboard_left(&1);
+        tracker.keyboard_entered(&1, 12);
+        assert_eq!(tracker.reading_authority(), Some(1));
+    }
+
+    #[test]
+    fn a_repeated_holder_does_not_change_the_choice() {
+        // A seat with both a copy and an offer is listed twice.
+        assert_eq!(reading_seat(None, [3_u8, 1, 1, 3]), Some(1));
     }
 }

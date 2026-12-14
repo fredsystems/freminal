@@ -467,8 +467,8 @@ impl SettingsModal {
 
     /// Open the modal, cloning the live config into the draft for editing.
     ///
-    /// `monospace_families` is the sorted, deduplicated list of monospaced font
-    /// family names available on the system (from `FontManager::enumerate_monospace_families`).
+    /// `monospace_families` is the sorted, deduplicated list of the family names
+    /// the font picker offers, as decided by `FontManager::enumerate_monospace_families`.
     ///
     /// `os_dark_mode` reflects the current OS light/dark preference and is used to
     /// resolve `ThemeMode::Auto` to the correct active slug for the committed
@@ -1844,6 +1844,28 @@ impl SettingsModal {
              default.  If a sudoers policy forbids preserving the environment, \
              sudo refuses the command: turn this off.  Applies to newly opened \
              panes.",
+        );
+        ui.add_space(8.0);
+
+        // Not gated on `set_term_program`: it acts on command-end markers the
+        // shell emits whether or not freminal injected the scripts.
+        ui.checkbox(
+            &mut self
+                .draft
+                .shell_integration
+                .reset_input_modes_on_command_end,
+            "Reset input modes when a command ends",
+        )
+        .clickable();
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "When a command finishes, turn off the input-reporting modes a \
+             crashed or killed program can leave on (mouse tracking, focus \
+             reporting, kitty keyboard flags, modifyOtherKeys, in-band resize, \
+             application escape key), so they do not print garbage at the \
+             prompt.  Bracketed paste and the cursor and keypad modes are left \
+             alone.  On by default.  Applies to open panes immediately.",
         );
 
         ui.add_space(16.0);

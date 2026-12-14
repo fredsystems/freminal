@@ -1030,6 +1030,71 @@ no-op.
 shell injection, because the two are coupled: a user who opts out of one
 is opting out of freminal's shell hooks.
 
+### Input-reporting reset on command end (Task 170)
+
+A program that turned on mouse tracking, focus reporting or an extended
+keyboard protocol and then died without cleaning up (an `ssh` drop under a
+TUI, a crash, `cat` of a file containing the sequences) leaves the terminal
+reporting mouse, focus, resize and key events into whatever reads the PTY
+next, usually the shell prompt. freminal fixes this in two places, and
+only those two.
+
+**Reset on a trusted OSC 133 D.** A `D` that carries `freminal=1;fid=`
+and closes an open command block (`finish_command_block` returned a block)
+means the shell is at its prompt again, so whatever ran under it is over.
+`TerminalState::sync_mode_flags` then runs one named operation,
+`InputReportingReset`, when the capability
+`HostCapabilities::command_end_mode_reset` is `Enabled`. The operation has
+two halves that always run together, because the state lives in two owners:
+the handler (modifyOtherKeys, `?7727`, `?2048`, both kitty stacks) and
+`TerminalState`'s `TerminalModes` (mouse tracking and encoding, `?1004`).
+An untagged `D`, a `D` with an unknown `fid` and a `D` with no open block
+(the first prompt) reset nothing. The hook runs at every tmux passthrough
+depth, as the rest of `sync_mode_flags` does, and writes nothing back to
+the application. Trust: the `fid` filters foreign emitters but does not
+authenticate, and a forged `D` can only move modes toward their defaults,
+which any program can already do with `?1000l`.
+
+**A "Reset Terminal" action.** `KeyAction::ResetTerminal` (default
+`Ctrl+Shift+Delete`, also in the Edit menu) sends `InputEvent::ResetTerminal`;
+the PTY consumer feeds `CAN CAN ESC < ESC c` through `handle_incoming_data`,
+so it is exactly RIS, with no second reset path. The prefix leaves whatever
+state the dead program left the parser in without acting on it: CAN cancels
+an open OSC, DCS or APC with nothing dispatched (a bare ESC would dispatch a
+truncated OSC 52 or DECRQSS), the second CAN finishes a VT52 `ESC Y` cursor
+address, and `ESC <` leaves VT52 mode, where `ESC c` is not a reset. It is ignored for a pane whose child
+has ended, because RIS would erase the notice saying how the child ended and
+that pane's modes are already treated as off.
+
+**Why this set.** The set is mouse tracking and encoding, focus reporting
+`?1004`, both kitty keyboard stacks, modifyOtherKeys, in-band resize
+`?2048` and the application escape key `?7727`: the modes whose stale state
+produces unsolicited input or changes how every key is encoded. Bracketed
+paste, DECCKM, keypad mode, DECBKM and alternate scroll are left alone: a
+shell sets bracketed paste and DECCKM itself and its line editor expects
+them on (zsh emits `smkx` after its prompt hook), and none of the five
+produces unsolicited input. The same named set drives the held-pane gate in
+the GUI (a pane whose child has ended encodes with no kitty flags,
+modifyOtherKeys 0, `?7727` off and no mouse tracking), so what the reset
+turns off and what a held pane ignores cannot drift apart.
+
+**Peer survey (2026-12-13).** WezTerm, Ghostty and kitty reset no modes on
+any shell marker, and their bundled shell integrations emit no reset at the
+prompt. Ghostty and kitty closed the same bug as expected behaviour and
+point to a reset keybind (kitty's default is `ctrl+shift+delete`); kitty's
+`ssh` kitten saves and restores modes around `ssh`. None of them resets
+bracketed paste, DECBKM or alternate scroll short of a full reset. The
+reset on `D` therefore goes beyond the peers, which is why it is a user option,
+`[shell_integration] reset_input_modes_on_command_end` (default on; off
+keeps every mode until the program that set it clears it). It is separate
+from `set_term_program` and applies to running panes immediately.
+
+**Not taken.** The maintainer chose these two over a prompt-hook reset
+emitted by the shell scripts and over tracking the PTY's foreground process
+group (the reset keys on the block closure the emulator already tracks, so neither
+adds a new signal). Saving and restoring modes around `ssh` belongs to the
+SSH integration task (Task 86).
+
 ### Why freminal owns the on-disk script files
 
 The scripts live on disk at runtime (see "File layout" below). They are
@@ -2636,10 +2701,10 @@ When the guest answers `NoSerial` (an OSC 52 write while no freminal window is f
 made through a lazily opened arboard clipboard instead; any other guest error is returned as it is.
 arboard needs no focus where the compositor offers data-control (Hyprland, Sway, KWin); on GNOME,
 which has none, it goes through XWayland's X11 clipboard or fails, and the failure is returned, which
-is accepted. After a successful fallback the guest drops its own source and local copy for that
-selection at once, so a self-paste never serves stale text. arboard's Wayland path serves from a
-thread that outlives the clipboard value, but its X11 path needs the value alive, so the instance is
-kept after first use rather than made per write.
+is accepted. After a successful fallback the guest drops its own sources and local copies for that
+selection on every seat at once, so a self-paste never serves stale text. arboard's Wayland path
+serves from a thread that outlives the clipboard value, but its X11 path needs the value alive, so
+the instance is kept after first use rather than made per write.
 
 ### Asynchronous reads
 
@@ -2673,6 +2738,44 @@ waker is called after the lock is released.
   protocol the compositor sends a client a selection only while one of its surfaces has keyboard
   focus, so an unfocused client has no newer offer to read; a copy made in another application
   meanwhile becomes visible on the next focus. Nothing fresher exists, so no code was added for it.
+
+### Copies per seat, bound text-field pastes, confirmed selections
+
+- **One copy per seat and kind.** A copy is announced on one seat's data device, so the guest keeps
+  its source and local copy per seat and selection kind (`OwnedSelections`). A copy on one seat
+  leaves the other seats' sources alive. A read goes to one seat (`reading_seat`): the focused seat,
+  even when it has nothing for the kind, else the lowest-numbered seat with a copy or an offer. Both
+  the local-copy answer and the offer come from that seat, so a read is never answered from another
+  seat's copy. A seat's copies go with the seat or its keyboard.
+- **Text-field pastes are bound to their field.** Each windowing-layer paste carries a guard
+  (`PasteGuard`), checked when its read completes. A keyboard paste into an egui text field is bound
+  to the focused field; a middle-click paste is bound to the field under the pointer at the press,
+  taken from egui's interaction snapshot (one frame old), which is the field egui's text edit inserts
+  into. If that field no longer has focus (or is no longer under the pointer) the text is dropped,
+  with a payload-free `debug` log, rather than inserted into whatever widget holds focus by then.
+  The check reads egui's state as of its last pass, so focus that moves during the pass that
+  handles the paste is not seen: the guard narrows the window to one frame rather than closing
+  it, which egui 0.38 offers no way to do. Terminal pastes stay unbound: the deferred, pane-bound delivery in the GUI is unchanged.
+- **A silently rejected copy is released.** Mutter drops a `set_selection` with a stale serial and
+  sends nothing, not even `cancelled`, so the guest would keep answering from a copy it does not
+  own. Every guest copy is therefore bracketed by two non-blocking `wl_display.sync` requests on the
+  guest's queue: a barrier before `set_selection` and a confirming sync after it. Compositors handle
+  a client's requests in order and announce an accepted selection to the setter before they answer
+  a later sync. That is observed behaviour (verified live on sway), not a guarantee written in the
+  protocol. So only a `selection` event for that seat and kind that arrives between the barrier and
+  the confirming sync counts; one the compositor sent before it handled the copy, still queued,
+  does not. A confirming sync with no such event means the copy was rejected, and it is released
+  (`PendingConfirmations`), with a payload-free `info` log. A keyboard leave in that window is
+  inconclusive, because an unfocused client is sent no selection, and the copy is kept; a
+  `selection` event that is not ours (another client copying inside the window) counts as accepted,
+  and the `cancelled` that follows clears the copy. A sync for a copy that a newer copy replaced
+  changes nothing. wlroots destroys a rejected source, which sends `cancelled`, so there the
+  confirmation agrees with it. A compositor that announced the selection only after answering the
+  sync would make the guest release, and so destroy, a live selection; the `info` log makes that
+  visible. The live `test-wayland` run reads every focused copy from another client and from
+  freminal, so a confirmation that misfired on sway would fail it. The behaviour on GNOME and KDE
+  has not been checked by hand yet; that manual check is deferred with the other compositor checks
+  of the v0.13.2 clipboard work.
 
 ### The caps
 
@@ -2788,10 +2891,11 @@ user moves on before the read completes.
 egui-winit's clipboard is compiled out (see "Freminal-Owned Clipboard"), so it no longer turns a
 middle press into `egui::Event::MiddleClickPaste` for chrome text fields. The windowing layer does
 it instead, through its own paste reads (so the in-flight paste cap applies), and only when the
-focused egui widget is a text field and PRIMARY is supported. egui-winit used to read PRIMARY on
-every middle press and paste into whichever field was under the pointer; reading it only for a
-focused field avoids a read per middle press, at the cost that the first middle click on an
-unfocused field pastes nothing.
+focused egui widget is a text field, a text field is under the pointer, and PRIMARY is supported.
+egui-winit used to read PRIMARY on every middle press and paste into whichever field was under the
+pointer; reading it only while a field is focused avoids a read per middle press, at the cost that
+the first middle click on an unfocused field pastes nothing. The paste is bound to the field under
+the pointer at the press (see "Copies per seat, bound text-field pastes, confirmed selections").
 
 ### The Shift override
 
@@ -2807,6 +2911,103 @@ context menu), and wheel events and unshifted buttons are reported as before. Sh
 terminal's even with `middle_click_paste = false`: the press then does nothing rather than reaching
 the application, so the Shift rule does not depend on a paste setting. "Reporting on" means
 one of the four tracking levels; a mode query is not one.
+
+## Tab Width and Overflow (Task 97)
+
+Before this change a tab was as wide as its label. A long title pushed later tabs, their close
+buttons and the `+` button past the edge of the bar, where they were clipped and could not be
+reached. Nothing set an overflow behaviour. Now every tab in the strip has one bounded width, and
+tabs that do not fit are reached through a dropdown.
+
+### Widths are chrome points, fixed constants
+
+`TAB_MIN_WIDTH` (125) and `TAB_MAX_WIDTH` (245) in `freminal/src/gui/tab_strip_layout.rs` are egui
+points for the whole tab: the frame, the status icons, the label and the close button. They scale
+with the display, as all chrome does. Terminal zoom does not change them, because the tab bar is
+chrome and its label is the 13 pt proportional chrome font, not the terminal font. The values were
+measured from that font so that, with no status icons, the label holds about 12 and about 32
+average characters. A unit test measures the font again under both chrome profiles, so a change
+to the font or to the spacing that invalidates them fails.
+
+The bounds and the overflow behaviour are constants, not config options. Each option would have
+to be wired, documented and tested, and no one has asked to tune them.
+
+### Layout
+
+`layout_tab_strip` is the whole policy, and it is a pure function. The strip is what is left of
+the bar after the `+` button and, when tabs overflow, the overflow button. Each shown tab gets an
+equal share of the strip, held between the bounds.
+
+When `count × min` does not fit, the strip shows as many tabs as fit at the minimum width: one
+contiguous run that always contains the active tab. So switching to a tab from the keyboard or the
+dropdown always brings it into view. The run is sticky: it stays where it was as long as it still
+holds the active tab, so choosing a shown tab never moves the strip under the pointer. When the
+active tab leaves the run, the run moves by the least that brings it back in, and slides back
+inside the tabs when tabs close.
+
+The `+` button and the overflow button sit outside the strip, so they can always be reached.
+Drag-reorder works only within the shown run. A tab that is not shown is first chosen from the
+dropdown, which makes it shown, and is then dragged.
+
+### Dragging a tab
+
+The drag behaves like a browser's:
+
+- The picked-up tab floats with the pointer, held inside the strip, and the slot it left
+  stays empty.
+- The floating tab is fully opaque. A background tab keeps its hovered look for the whole
+  drag, with no bell tint, and the active tab keeps its active look.
+- When the floating tab's centre crosses the midpoint between two slots, the neighbour
+  slides into the gap. The floating tab's position decides this, not the raw pointer, so a
+  tab never moves while the pointer is still over it.
+- A release anywhere drops the tab into the gap with one reorder. Escape cancels.
+- The run and the slot geometry are frozen at pickup. A change to the run's tabs, the shown
+  range or the tab width cancels the drag; changes outside the run do not. The drag remembers
+  which tabs it carries, not only their indices.
+- After a cancel, the bar keeps the pointer until the button comes up, so the rest of the
+  press never reaches the terminal.
+
+While a tab is being dragged, the drag counts as an overlay (`ui_overlay_open`). Every frame
+then presents in full and the terminal under the pointer takes no input. The terminal pane
+leaves the cursor to the overlay, so the grabbing hand holds over the terminal too. The frame
+that resolves a drop still draws the drag, so it counts as a drag frame. The frame after it,
+which puts the tabs back in their slots, is the one the end of the drag is presented on.
+
+### Truncation and the tooltip
+
+OSC titles and custom names are cut the same way: at the end, with an ellipsis, within the room
+the tab leaves for its label. Hovering a tab always shows the full name, whether or not it was
+cut. The rename editor takes the tab's content width, so a tab never changes width while it is
+being renamed.
+
+A tooltip paints outside the tab bar, over the terminal band, and egui shows it only once the
+pointer has rested a moment, a frame on which nothing else changes. `show_tab_bar` therefore
+reports `TabBarTooltip::MayShow` for the whole hover over a widget that carries a tooltip. That
+value joins `foreground_overlay_open`, as the pane URL tooltip does, and forces a full present.
+It also takes part in `PopupPresence`, so the frame on which the hover ends is presented. The
+tooltip's rect is not recorded, so its damage is classed BOUNDABLE-WITH-WORK: a pointer resting
+on a label presents every frame in full. It is kept out of `ui_overlay_open`, because a tooltip
+takes no input.
+
+### The overflow dropdown
+
+Scroll chevrons were rejected in favour of a dropdown, because a dropdown reaches any tab in one
+click. The dropdown is a chevron menu button placed before `+`, drawn only when tabs overflow. It
+lists every tab, not only the hidden ones, so its order matches the tab order. Each entry carries
+the tab's name, the selected state for the active tab, and the bell icon for a background tab with
+an unacknowledged bell.
+
+The menu is as wide as its widest entry. It is never narrower than a tab (`TAB_MAX_WIDTH`) and
+never wider than `OVERFLOW_MENU_MAX_WIDTH`, about 64 average characters, measured from the font
+like the tab bounds. It is also never wider than the screen. Every entry fills that width. A name
+is cut at the end only when it does not fit, and only a cut entry shows the full name on hover.
+The entries scroll when they do not fit between the button and the edge of the screen.
+
+Popups opened from the tab bar are chrome overlays. This covers the overflow menu and a tab's
+right-click menu. `show_tab_bar` reports them as `TabBarPopup`, and that value feeds both
+`PopupPresence` (`OpenPopup::TabBarMenu`) and `ui_overlay_open`, the same paths a menu-bar dropdown
+takes. While one is open the frame presents in full and the terminal under it takes no input. The
+frame that closes it is presented as well.
 
 ---
 

@@ -7,12 +7,14 @@ use crate::error::InternalStateError;
 use freminal_common::{
     buffer_states::{
         cursor::CursorPos,
+        ftcs::FtcsMarker,
         mode::SetMode,
         mode::{Mode, TerminalModes},
         modes::{
             MouseModeNumber, ReportMode,
             alt_sends_escape::AltSendsEscape,
             alternate_scroll::AlternateScroll,
+            decanm::Decanm,
             decarm::Decarm,
             decbkm::Decbkm,
             decckm::Decckm,
@@ -28,11 +30,13 @@ use freminal_common::{
             theme::Theming,
             xtmsewin::XtMseWin,
         },
+        osc::AnsiOscType,
         terminal_output::TerminalOutput,
         window_manipulation::WindowManipulation,
     },
     config::ThemeMode,
     cursor::CursorVisualStyle,
+    host_capabilities::CommandEndModeReset,
     terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH},
 };
 
@@ -50,7 +54,9 @@ use crate::{
 
 use conv2::ValueFrom;
 
-use crate::terminal_handler::TerminalHandler as NewHandler;
+use crate::terminal_handler::{
+    CommandBlockClosure, InputReportingReset, TerminalHandler as NewHandler,
+};
 
 /// Deepest tmux DCS passthrough nesting `TerminalState` will process.
 ///
@@ -85,6 +91,20 @@ fn hex_preview(data: &[u8], max_bytes: usize) -> String {
     out
 }
 
+/// The input-side modes VT52 mode takes away, as they were at entry.
+///
+/// The handler saves and clears the modes it owns when DECANM is reset (see
+/// `TerminalHandler::save_and_clear_modes_for_vt52`); the copy of LNM that
+/// input encoding reads lives in [`TerminalModes`], so this is its half of
+/// the same save. VT52 mode has no line feed mode, and `ESC <` puts it back.
+/// DECSCNM is deliberately not saved: xterm clears its reverse-video bit on
+/// entry without redrawing, so the screen stays reversed, and freminal leaves
+/// reverse video as it is to match what xterm shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Vt52SavedInputModes {
+    line_feed_mode: Lnm,
+}
+
 #[derive(Debug)]
 pub struct TerminalState {
     pub parser: FreminalAnsiParser,
@@ -92,6 +112,10 @@ pub struct TerminalState {
     pub write_tx: crossbeam_channel::Sender<PtyWrite>,
     pub leftover_data: Option<Vec<u8>>,
     pub window_commands: Vec<WindowManipulation>,
+
+    /// LNM as it was when VT52 mode was entered; `None` in ANSI mode. RIS
+    /// drops it.
+    vt52_saved_input_modes: Option<Vt52SavedInputModes>,
 
     /// The `freminal-buffer` implementation — the sole source of truth for
     /// terminal content, cursor position, and format state.
@@ -204,6 +228,7 @@ impl TerminalState {
             write_tx,
             leftover_data: None,
             window_commands: Vec::new(),
+            vt52_saved_input_modes: None,
             handler,
         }
     }
@@ -356,8 +381,68 @@ impl TerminalState {
                 self.modes.meta_sends_escape = MetaSendsEscape::default();
                 self.modes.alt_sends_escape = AltSendsEscape::default();
             }
+            // OSC 133 D that closed an open command block: the shell is at
+            // its prompt again, so whatever program ran under it is over.
+            // `TerminalState` runs this, not the handler, because the reset
+            // spans both owners and must run in event order; it sits here
+            // beside the other cross-owner mode work, and the `Ftcs` match
+            // keeps the cost off every other output.  The handler has already
+            // applied this `D`, so its answer is current, and it is read only
+            // here, so it cannot leak to a later one.  The reset also runs for
+            // a `D` reparsed from a tmux passthrough payload, at that depth,
+            // and for a shell nested directly in the PTY (an inner `bash`
+            // with its own `fid`) closing one of its own blocks: that shell is
+            // at its own prompt then, so the reset is just as correct.  A `D`
+            // that ends the command the shell started running counts even if
+            // scrollback eviction pruned that command's block.
+            //
+            // Limitation: if an outer full-screen program that uses input
+            // reporting forwards a nested shell's OSC 133 markers to the
+            // terminal, that shell's `D` resets modes the outer program still
+            // owns.  freminal's own shell integration does not wrap its
+            // markers for passthrough, so this needs an outer program that
+            // forwards them; a user who hits it turns the reset off with
+            // `[shell_integration] reset_input_modes_on_command_end = false`.
+            //
+            // Trust: the `fid` filters foreign emitters but does not
+            // authenticate, so any program can forge a `D` for an open block.
+            // The effect is bounded: the reset only moves modes toward their
+            // defaults, which a program can already do with `?1000l` and the
+            // like, and it writes nothing back to the application.
+            TerminalOutput::OscResponse(AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
+                ..
+            })) => self.reset_input_reporting_on_command_end(),
             _ => {}
         }
+    }
+
+    /// The hook for a command-end marker: run the input-reporting reset when
+    /// the `D` the handler just applied closed an open block and the host
+    /// capability asks for it.
+    ///
+    /// The closure answer is taken first whatever the capability is, so it is
+    /// consumed by the `D` it belongs to.
+    fn reset_input_reporting_on_command_end(&mut self) {
+        let closure = self.handler.take_command_block_closure();
+        if closure == CommandBlockClosure::Closed
+            && self.handler.host_capabilities().command_end_mode_reset
+                == CommandEndModeReset::Enabled
+        {
+            self.reset_input_reporting();
+        }
+    }
+
+    /// The input-reporting reset: both halves, together.  This is the only
+    /// way to run either.
+    ///
+    /// The handler half turns off modifyOtherKeys, `?7727`, `?2048` and both
+    /// screens' kitty keyboard stacks; the half on `self.modes` returns mouse
+    /// tracking, mouse encoding and focus reporting (`?1004`) to their
+    /// defaults.  See [`InputReportingReset`] for the set and why it is that
+    /// set.  Nothing is written to the application.
+    fn reset_input_reporting(&mut self) {
+        self.handler.reset_input_reporting();
+        InputReportingReset::reset_modes(&mut self.modes);
     }
 
     fn sync_mode(&mut self, mode: &Mode) {
@@ -434,10 +519,25 @@ impl TerminalState {
             | Mode::ReverseWrapAround(_)
             | Mode::XtRevWrap2(_)
             | Mode::LineFeedMode(Lnm::Query)
-            // DECANM: the handler owns the authoritative `vt52_mode` flag and
-            // the parser applied its own copy when it emitted the output.
-            | Mode::Decanm(_)
+            | Mode::Decanm(Decanm::Query)
             | Mode::Decsclm(Decsclm::Query) => {}
+            // DECANM: the handler owns the authoritative `vt52_mode` flag and
+            // the parser applied its own copy when it emitted the output. Only
+            // the LNM copy here changes: VT52 mode has no line feed mode, and
+            // `ESC <` brings it back. DECSCNM is left alone in both directions.
+            Mode::Decanm(Decanm::Vt52) => {
+                if self.vt52_saved_input_modes.is_none() {
+                    self.vt52_saved_input_modes = Some(Vt52SavedInputModes {
+                        line_feed_mode: self.modes.line_feed_mode,
+                    });
+                }
+                self.modes.line_feed_mode = Lnm::LineFeed;
+            }
+            Mode::Decanm(Decanm::Ansi) => {
+                if let Some(saved) = self.vt52_saved_input_modes.take() {
+                    self.modes.line_feed_mode = saved.line_feed_mode;
+                }
+            }
             // ── ?2031 Theming Set/Reset — only honoured when mode is Auto ──
             //
             // When `theme_mode` is `Dark` or `Light`, the mode is locked and
@@ -702,6 +802,7 @@ impl TerminalState {
             theming,
             ..TerminalModes::default()
         };
+        self.vt52_saved_input_modes = None;
     }
 
     /// Process one chunk of raw PTY bytes through the full terminal pipeline.
@@ -886,6 +987,7 @@ impl TerminalState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::buffer_states::modes::decscnm::Decscnm;
 
     // ── Starting size ──────────────────────────────────────────────
 
@@ -1121,6 +1223,59 @@ mod tests {
         let b = TerminalState::default();
         a.leftover_data = Some(vec![0xC3]); // incomplete UTF-8
         assert_ne!(a, b);
+    }
+
+    // ── VT52 entry and the input-side modes ─────────────────────────────────
+
+    #[test]
+    fn ris_in_vt52_drops_the_saved_input_modes() {
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(b"\x1b[?5h\x1b[20h\x1b[?2l");
+        assert!(state.vt52_saved_input_modes.is_some());
+        assert_eq!(state.modes.invert_screen, Decscnm::ReverseDisplay);
+
+        // `ESC c` is ignored by the parser in VT52 mode, so RIS there is
+        // reachable only as a parsed output.
+        state.process_parsed_outputs(
+            &[TerminalOutput::ResetDevice],
+            ReplayModes {
+                vt52_mode: Decanm::Vt52,
+                s8c1t_mode: S8c1t::SevenBit,
+            },
+        );
+
+        assert!(state.vt52_saved_input_modes.is_none());
+        assert_eq!(state.modes.invert_screen, Decscnm::NormalDisplay);
+        assert_eq!(state.modes.line_feed_mode, Lnm::LineFeed);
+        // With the save gone, a later DECANM set restores nothing.
+        state.sync_mode_flags(&TerminalOutput::Mode(Mode::Decanm(Decanm::Ansi)));
+        assert_eq!(state.modes.invert_screen, Decscnm::NormalDisplay);
+        assert_eq!(state.modes.line_feed_mode, Lnm::LineFeed);
+    }
+
+    #[test]
+    fn vt52_entry_and_exit_leave_reverse_video_alone() {
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(b"\x1b[?5h");
+
+        state.sync_mode_flags(&TerminalOutput::Mode(Mode::Decanm(Decanm::Vt52)));
+        assert_eq!(state.modes.invert_screen, Decscnm::ReverseDisplay);
+
+        state.sync_mode_flags(&TerminalOutput::Mode(Mode::Decanm(Decanm::Ansi)));
+        assert_eq!(state.modes.invert_screen, Decscnm::ReverseDisplay);
+    }
+
+    #[test]
+    fn entering_vt52_twice_keeps_the_first_saved_input_modes() {
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(b"\x1b[?5h\x1b[20h");
+        let vt52 = TerminalOutput::Mode(Mode::Decanm(Decanm::Vt52));
+        state.sync_mode_flags(&vt52);
+        state.sync_mode_flags(&vt52);
+
+        state.sync_mode_flags(&TerminalOutput::Mode(Mode::Decanm(Decanm::Ansi)));
+
+        assert_eq!(state.modes.line_feed_mode, Lnm::NewLine);
     }
 
     // ── sync_mode_flags with NoOp/Unknown ───────────────────────────────────

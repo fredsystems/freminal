@@ -25,6 +25,20 @@
 # `freminal-windowing/tests/wayland_clipboard.rs` and always tears sway down.
 # Outside that command the test skips itself, so `cargo xtask test` stays green
 # on every platform.
+#
+# COVERAGE
+#
+# The workflow passes `--coverage`, which builds the test instrumented and
+# writes `target/lcov-wayland.info`. That file is uploaded to Codecov with the
+# `wayland` flag. The flag exists because `ci.yml`'s coverage job cannot reach
+# the code this test exercises (it needs a live compositor), so that code would
+# otherwise show as uncovered. `codecov.yml` marks the flag `carryforward` so
+# commits that do not run this workflow keep the last uploaded result. That
+# result is reused as uploaded, not moved to follow later edits: on a commit
+# that changes the code this test reaches, the carried-forward hits land on the
+# wrong lines and new lines show as uncovered. Such a change should have this
+# workflow dispatched on its head before `codecov/patch` is read. The upload is
+# advisory, like the one in `ci.yml`.
 name: Wayland Clipboard Test
 
 on:
@@ -47,8 +61,10 @@ jobs:
     # socket, the same `stdenv.isLinux` precedent as `gl-pixel.yml`.
     runs-on: ubuntu-latest
     # A compositor that wedges would otherwise hold a runner for six hours.
-    # The xtask also bounds every process it starts.
-    timeout-minutes: 30
+    # The xtask also bounds every process it starts. The bound has to cover a
+    # cold instrumented build: the xtask allows that build 45 minutes, and the
+    # Nix setup, the dev shell realisation and the test run come on top of it.
+    timeout-minutes: 75
 
     steps:
       - name: Checkout
@@ -75,5 +91,18 @@ jobs:
         run: |
           nix develop --impure .#wayland-test --command bash -e -c '
             set -euxo pipefail
-            cargo xtask test-wayland
+            cargo xtask test-wayland --coverage
           '
+
+      # Runs outside the dev shell: the action needs only bash, git, curl and
+      # gpg, which ubuntu-latest provides. `disable_search` keeps the upload to
+      # the one named file, so a stray coverage artefact elsewhere in the
+      # workspace is never swept into the `wayland` flag.
+      - name: Upload Wayland coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/lcov-wayland.info
+          disable_search: true
+          flags: wayland
+          fail_ci_if_error: false

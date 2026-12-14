@@ -98,6 +98,7 @@ mismatches here).
 | ANSI parser — Sixel decode (`parse_sixel`, 400x300)                                                                                                                                  | `bench_parse_sixel`                                                                                                                                             |
 | ANSI parser + handler — CUP writes (TUI redraw)                                                                                                                                      | `bench_parse_cup_writes`                                                                                                                                        |
 | ANSI parser + handler — bursty PTY chunking                                                                                                                                          | `bench_parse_bursty`                                                                                                                                            |
+| ANSI parser + handler — CUB (default modes; `?45` on a soft-wrapped screen)                                                                                                          | `bench_parse_cursor_back` (IDs `default_modes_80x24`, `reverse_wrap_45_soft_wrapped_80x24`)                                                                     |
 | `handle_incoming_data` (UTF-8 reassembly + parse)                                                                                                                                    | `bench_handle_incoming_data`                                                                                                                                    |
 | Key input encoding (`KeyEvent::encode`, legacy and kitty keyboard)                                                                                                                   | `bench_encode_key` (IDs `legacy_mix`, `kkp_mix`, `kkp_full_mix`)                                                                                                |
 | Data flatten for GUI (`data_and_format_data_for_gui`)                                                                                                                                | `bench_data_and_format_for_gui`                                                                                                                                 |
@@ -260,6 +261,32 @@ Read `steady/16x4` as a share of a 16.7 ms frame, and `drag/16x4` as the total
 work of one drag (spread over the drag and the following settle, not a
 per-frame cost). Neither is comparable across machines with a different core
 count without noting the batch size.
+
+## freminal/benches/tab_bar_bench.rs
+
+Run this for any change to the tab bar: `show_tab_bar`, `tab_strip_layout`, `tab_drag`, the
+overflow menu, or a tab's frame, label or close button. The chrome benches above draw a
+synthetic row of buttons and cannot see any of it. This bench drives the real `show_tab_bar`
+through the hidden `gui::tab_bar_bench` seam (`TabBarFixture`): a `PerWindowState` of PTY-less
+tabs, with the bar in a top panel as `App::update` builds it and its action dropped. Pointer
+presses and moves are synthetic egui events, so a drag is driven the same way on any version of
+the bar.
+
+One iteration is one frame: `ctx.run_ui` with the bar in it, then `ctx.tessellate` of the
+shapes (the construct and tessellate rows of `chrome_cost_bench` taken together). The context
+is warmed outside the timed region, the screen is 1280 pt wide at 1.0 pixels per point, and the
+configuration is the default. Group and IDs:
+
+| Group ID  | ID              | What it isolates                                                                                                                                                                                  |
+| --------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tab_bar` | `few_tabs/4`    | Four tabs with short titles, no input: the usual bar                                                                                                                                              |
+| `tab_bar` | `overflow/40`   | Forty tabs on 1280 pt, so the strip shows a window of them and the overflow button, no input                                                                                                      |
+| `tab_bar` | `long_titles/8` | Eight tabs with 200-character titles, each truncated to fit, no input                                                                                                                             |
+| `tab_bar` | `mid_drag/8`    | Eight tabs and a live drag (set up outside the timing by a press and a move past the threshold); each iteration moves the pointer a few points, alternating, so the floating tab and the gap move |
+
+A base that predates a feature needs only the seam applied to compile this bench: the seam
+documents exactly what it calls (`show_tab_bar`'s signature, `dragging_tab`, and the window
+construction calls), and drops the bar's return value.
 
 ## freminal-windowing/benches/clipboard_routing_bench.rs
 

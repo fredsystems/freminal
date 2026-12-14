@@ -59,7 +59,11 @@ readonly PARITY_EXPECTED_RENDERER="${PARITY_EXPECTED_RENDERER:-AMD Radeon RX 790
 # Set PARITY_ALLOW_GPU_UNAVAILABLE=1 to record (rather than reject) a sample
 # whose process exposes no DRM fdinfo; gpu_gfx_ns is then blank, never zero.
 readonly PARITY_ALLOW_GPU_UNAVAILABLE="${PARITY_ALLOW_GPU_UNAVAILABLE:-0}"
-readonly SAMPLE_CSV_HEADER='repeat,workload,terminal,wall_seconds,task_clock_ms,user_task_clock_ms,kernel_task_clock_ms,cycles,instructions,context_switches,wakeups,gpu_gfx_ns,grid_rows,grid_cols,gpu_status,exited_tids'
+readonly SAMPLE_CSV_HEADER='repeat,workload,terminal,wall_seconds,task_clock_ms,user_task_clock_ms,kernel_task_clock_ms,cycles,instructions,context_switches,wakeups,gpu_gfx_ns,grid_rows,grid_cols,gpu_status,exited_tids,lines,lines_wall_seconds,bytes,reader_reads'
+readonly THREADS_CSV_HEADER='workload,terminal,repeat,tid,comm,cpu_ms'
+# The Freminal PTY reader thread is named `freminal-pty-read-<pane>`; a thread's
+# comm is cut to 15 characters, so only this prefix is reliable.
+readonly PARITY_READER_COMM_PREFIX='freminal-pty-re'
 readonly PARITY_FREMINAL_RUST_LOG='none,freminal::frame_profiling=debug,freminal::live_render_profile=debug,freminal_windowing::frame_profiling=debug,freminal_windowing::gl_context=info,freminal::gpu_timing=debug,freminal_windowing::gpu_timing=debug'
 # The frame-times pass adds the per-frame target (it needs a frame-profiling build).
 readonly PARITY_FRAMETIMES_RUST_LOG="${PARITY_FREMINAL_RUST_LOG},freminal::frame_times=debug"
@@ -246,6 +250,73 @@ parity_tree_tids() {
 	for task in "/proc/${root}"/task/*; do
 		[[ -d ${task} ]] && printf '%s\n' "${task##*/}"
 	done
+}
+
+# One record per thread of process ROOT, `TID<TAB>COMM<TAB>RUN_NS`: the thread's
+# comm and the nanoseconds it has spent on a CPU (the first schedstat field).
+# Both come from /proc/PID/task/TID, readable without privilege. PARITY_PROC_ROOT
+# replaces /proc, for tests. A thread that exits between the listing and the
+# reads is skipped.
+parity_thread_snapshot() {
+	local root=$1 proc=${PARITY_PROC_ROOT:-/proc} task tid comm run_ns
+	for task in "${proc}/${root}"/task/*; do
+		[[ -d ${task} ]] || continue
+		tid=${task##*/}
+		comm='' run_ns=''
+		{
+			IFS= read -r comm <"${task}/comm" &&
+				read -r run_ns _ <"${task}/schedstat"
+		} 2>/dev/null || continue
+		[[ ${run_ns} =~ ^[0-9]+$ ]] || continue
+		# A tab in a comm would break the record; a comm may be set by the process.
+		printf '%s\t%s\t%s\n' "${tid}" "${comm//$'\t'/ }" "${run_ns}"
+	done
+}
+
+# The TID of the one thread in the snapshot FILE whose comm starts with the
+# Freminal reader prefix. Fails, saying what it found, unless exactly one does.
+parity_reader_tid() {
+	local file=$1 tid comm run_ns count=0 found=''
+	while IFS=$'\t' read -r tid comm run_ns; do
+		if [[ ${comm} == "${PARITY_READER_COMM_PREFIX}"* ]]; then
+			count=$((count + 1))
+			found=${tid}
+		fi
+	done <"${file}"
+	if ((count != 1)); then
+		printf 'expected exactly one thread named %s*, found %s\n' \
+			"${PARITY_READER_COMM_PREFIX}" "${count}" >&2
+		return 1
+	fi
+	printf '%s\n' "${found}"
+}
+
+# The path of the per-thread CPU CSV that goes with a samples CSV.
+parity_threads_csv_path() {
+	printf '%s-threads.csv\n' "${1%-samples.csv}"
+}
+
+# Write the header of a samples CSV and of its threads CSV.
+parity_write_csv_headers() {
+	local csv=$1
+	printf '%s\n' "${SAMPLE_CSV_HEADER}" >"${csv}"
+	printf '%s\n' "${THREADS_CSV_HEADER}" >"$(parity_threads_csv_path "${csv}")"
+}
+
+# threads.csv rows for one sample: a row for every thread in both the BEFORE and
+# AFTER snapshots (a thread that exited is already counted in exited_tids, and a
+# new one invalidates the sample), ordered by TID, CPU in ms with six decimals.
+# The comm is always quoted, with an embedded quote doubled.
+parity_threads_rows() {
+	local repeat=$1 workload=$2 terminal=$3 before=$4 after=$5
+	awk -F'\t' -v before="${before}" -v repeat="${repeat}" -v workload="${workload}" -v terminal="${terminal}" '
+		FILENAME == before { start[$1] = $3; next }
+		$1 in start {
+			comm = $2
+			gsub(/"/, "\"\"", comm)
+			printf "%s,%s,%s,%s,\"%s\",%.6f\n", workload, terminal, repeat, $1, comm, ($3 - start[$1]) / 1000000
+		}
+	' "${before}" <(sort -t $'\t' -k1,1n "${after}")
 }
 
 parity_pid_csv() {
@@ -446,6 +517,11 @@ collector_preflight() {
 	sudo perf stat -x, -p $$ -e context-switches --timeout 100 2>/dev/null
 	perf stat -x, -e task-clock,cycles,instructions -- true \
 		>/dev/null 2>&1
+	# The reader's read-syscall count is collected for Freminal builds only.
+	if parity_terminal_selected freminal || parity_terminal_selected freminal-base; then
+		sudo perf stat -x, -t $$ -e syscalls:sys_enter_read \
+			--timeout 100 2>/dev/null
+	fi
 }
 
 collector_overhead_control() {
@@ -457,9 +533,12 @@ collector_overhead_control() {
 }
 
 capture_collectors() {
-	local root=$1 duration=$2 run_dir=$3 workload=$4
-	local pids filter gpu_before='' gpu_after='' gpu_status cpu_before cpu_after perf_pid wake_pid context_pid
+	local root=$1 duration=$2 run_dir=$3 workload=$4 terminal=$5
+	local pids filter gpu_before='' gpu_after='' gpu_status cpu_before cpu_after perf_pid wake_pid context_pid reader_pid='' reader_tid=''
 	local user_before system_before user_after system_after
+	local counter_unit counter_bytes lines_figures paced_target paced_achieved paced_lines paced_seconds lines_bytes_before='' lines_time_before='' lines_bytes_after='' lines_time_after=''
+	counter_unit=$(parity_workload_counter_unit "${workload}")
+	counter_bytes=$(parity_workload_counter_bytes "${workload}")
 	printf 'process-tree\n' >"${run_dir}/collector-stage"
 	pids=$(parity_pid_csv "${root}")
 	parity_tree_tids "${root}" >"${run_dir}/tids-before"
@@ -483,6 +562,28 @@ capture_collectors() {
 	cpu_before=$(parity_tree_cpu_ticks "${root}")
 	printf 'counters\n' >"${run_dir}/collector-stage"
 
+	# The reader thread is looked up first, in a snapshot of its own, so the
+	# lookup is not part of the interval below.
+	if parity_is_freminal_build "${terminal}"; then
+		parity_thread_snapshot "${root}" >"${run_dir}/threads-reader"
+		reader_tid=$(parity_reader_tid "${run_dir}/threads-reader") || {
+			printf 'invalid-reader-thread\n' >"${run_dir}/collector-stage"
+			return 1
+		}
+	fi
+	# Each thread's CPU time, the line counter and the clock are read, in this
+	# order, immediately before the collectors start and, in the same order,
+	# immediately after they return. The same three reads at both ends means the
+	# time each takes shifts both ends alike, so the per-thread CPU deltas, the
+	# counter's line delta and the measured interval all bracket the same span.
+	# That span is slightly wider than perf's own window: it includes the
+	# collectors' start-up and teardown.
+	parity_thread_snapshot "${root}" >"${run_dir}/threads-before"
+	if [[ -n ${counter_unit} ]]; then
+		lines_bytes_before=$(parity_line_counter_bytes "${run_dir}/home")
+		lines_time_before=${EPOCHREALTIME}
+	fi
+
 	perf stat -x, -o "${run_dir}/perf.csv" \
 		-e task-clock,cycles,instructions \
 		-p "${pids}" --timeout "$((duration * 1000))" &
@@ -496,6 +597,12 @@ capture_collectors() {
 		--timeout "$((duration * 1000))" 2>"${run_dir}/wakeups.csv" &
 	wake_pid=$!
 	parity_register_collector "${wake_pid}"
+	if [[ -n ${reader_tid} ]]; then
+		sudo perf stat -x, -t "${reader_tid}" -e syscalls:sys_enter_read \
+			--timeout "$((duration * 1000))" 2>"${run_dir}/reader-reads.csv" &
+		reader_pid=$!
+		parity_register_collector "${reader_pid}"
+	fi
 
 	# Synthetic input starts only now that every counter is armed and every
 	# discovery call has finished, so the interval contains the whole workload
@@ -504,6 +611,14 @@ capture_collectors() {
 	wait "${perf_pid}"
 	wait "${context_pid}"
 	wait "${wake_pid}"
+	if [[ -n ${reader_pid} ]]; then
+		wait "${reader_pid}"
+	fi
+	parity_thread_snapshot "${root}" >"${run_dir}/threads-after"
+	if [[ -n ${counter_unit} ]]; then
+		lines_bytes_after=$(parity_line_counter_bytes "${run_dir}/home")
+		lines_time_after=${EPOCHREALTIME}
+	fi
 	COLLECTOR_PIDS=()
 	COLLECTOR_START_TIMES=()
 	finish_input_loop
@@ -538,13 +653,37 @@ capture_collectors() {
 	read -r user_after system_after <<<"${cpu_after}"
 	printf '%s %s\n' "$((user_after - user_before))" "$((system_after - system_before))" \
 		>"${run_dir}/cpu-ticks"
+	if [[ -n ${counter_unit} ]]; then
+		lines_figures=$(parity_line_figures "${counter_unit}" "${lines_bytes_before}" \
+			"${lines_bytes_after}" "${lines_time_before}" "${lines_time_after}") || return 1
+		printf '%s %s\n' "${lines_figures}" \
+			"$(((lines_bytes_after - lines_bytes_before) * counter_bytes))" >"${run_dir}/lines"
+		# A paced workload promises a rate; a sample that missed it measured a
+		# terminal that could not keep the pace (or a pace that slipped), not the
+		# paced load, so it is invalid like any other sample that failed a check.
+		paced_target=$(parity_paced_target_rate "${workload}")
+		if [[ -n ${paced_target} ]]; then
+			read -r paced_lines paced_seconds <<<"${lines_figures}"
+			if ! paced_achieved=$(parity_paced_rate_check "${paced_target}" \
+				"${paced_lines}" "${paced_seconds}"); then
+				printf '%s missed its rate: target %s lines/s, achieved %s lines/s (tolerance %s%%); sample is invalid\n' \
+					"${workload}" "${paced_target}" "${paced_achieved}" \
+					"${PARITY_PACED_RATE_TOLERANCE_PERCENT}" >&2
+				printf 'paced-rate-missed\n' >"${run_dir}/collector-stage"
+				return 1
+			fi
+		fi
+	else
+		# A workload with no counter has blank line figures, never zero.
+		: >"${run_dir}/lines"
+	fi
 	printf 'complete\n' >"${run_dir}/collector-stage"
 }
 
 append_sample_csv() {
 	local csv=$1 repeat=$2 workload=$3 terminal=$4 run_dir=$5
 	local task_clock user_ticks system_ticks user_clock kernel_clock cycles instructions switches wakeups gpu clock_tick
-	local grid_rows grid_cols gpu_status exited_tids
+	local grid_rows grid_cols gpu_status exited_tids lines='' lines_seconds='' bytes='' reader_reads=''
 	task_clock=$(parity_perf_value "${run_dir}/perf.csv" task-clock)
 	read -r user_ticks system_ticks <"${run_dir}/cpu-ticks"
 	clock_tick=$(getconf CLK_TCK)
@@ -558,11 +697,21 @@ append_sample_csv() {
 	read -r grid_rows grid_cols <"${run_dir}/grid"
 	gpu_status=$(<"${run_dir}/gpu-process-status")
 	exited_tids=$(tr -d '[:space:]' <"${run_dir}/exited-tids")
-	printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+	# Empty for a workload with no line counter, which leaves both cells blank.
+	read -r lines lines_seconds bytes <"${run_dir}/lines" || true
+	# Only a Freminal build has a reader-thread collector.
+	if parity_is_freminal_build "${terminal}"; then
+		reader_reads=$(parity_perf_value "${run_dir}/reader-reads.csv" syscalls:sys_enter_read)
+	fi
+	printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
 		"${repeat}" "${workload}" "${terminal}" "${SAMPLE_DURATION}" \
 		"${task_clock}" "${user_clock}" "${kernel_clock}" "${cycles}" \
 		"${instructions}" "${switches}" "${wakeups}" "${gpu}" \
-		"${grid_rows}" "${grid_cols}" "${gpu_status}" "${exited_tids}" >>"${csv}"
+		"${grid_rows}" "${grid_cols}" "${gpu_status}" "${exited_tids}" \
+		"${lines}" "${lines_seconds}" "${bytes}" "${reader_reads}" >>"${csv}"
+	parity_threads_rows "${repeat}" "${workload}" "${terminal}" \
+		"${run_dir}/threads-before" "${run_dir}/threads-after" \
+		>>"$(parity_threads_csv_path "${csv}")"
 }
 
 parity_register_collector() {
@@ -1047,6 +1196,23 @@ parity_shell_has_child() {
 	return 1
 }
 
+# True when the workload's line counter under the isolated HOME directory
+# HOME_DIR grows within the same two-second budget parity_shell_has_child gets. A
+# paced workload is made of builtins only, so it never has a child process to
+# look for; its counter, which it appends to every tick, is the sign of life.
+parity_counter_grows() {
+	local home_dir=$1 before now i
+	before=$(parity_line_counter_bytes "${home_dir}")
+	for ((i = 0; i < 40; i++)); do
+		now=$(parity_line_counter_bytes "${home_dir}")
+		if ((now > before)); then
+			return 0
+		fi
+		sleep 0.05
+	done
+	return 1
+}
+
 # Fail the sample when a shell-driven workload is not actually running. A
 # window left at an idle prompt would otherwise be recorded as a "result" for
 # the workload (typing into a not-yet-ready shell, a crashed btop, a loop that
@@ -1055,6 +1221,22 @@ assert_workload_live() {
 	local workload=$1 shell_pid=$2 phase=$3 run_dir=${4:-}
 	local detail=''
 	case "${workload}" in
+	throughput-paced-light | throughput-paced-heavy)
+		if [[ -z ${run_dir} ]]; then
+			printf 'workload %s needs its run directory to be checked for liveness\n' "${workload}" >&2
+			return 1
+		fi
+		parity_counter_grows "${run_dir}/home" || {
+			if [[ -e "${run_dir}/home/${PARITY_WORKLOAD_STARTED_MARKER}" ]]; then
+				detail='; loop started, then stopped'
+			else
+				detail='; loop never started'
+			fi
+			printf 'workload %s is not running %s (its line counter did not grow%s); sample is invalid\n' \
+				"${workload}" "${phase}" "${detail}" >&2
+			return 1
+		}
+		;;
 	sparse-row | btop | btop-default | htop | watch | spinner | status-line | throughput | \
 		sustained-output | sustained-output-varying | sustained-output-marked | streaming-output)
 		parity_shell_has_child "${shell_pid}" || {
@@ -1132,7 +1314,7 @@ cursor_for_workload() {
 	# frame at the blink rate in every terminal, which would confound frames per
 	# application update. btop and htop hide the cursor anyway.
 	idle-steady | chrome-steady | btop-default | htop | watch | spinner | status-line | key-latency | \
-		throughput | page-scroll-fast)
+		throughput | throughput-paced-light | throughput-paced-heavy | page-scroll-fast)
 		printf 'steady\n'
 		;;
 	*) printf 'blink\n' ;;
@@ -1154,6 +1336,7 @@ prepare_workload_before_warmup() {
 		parity_setup_chrome_topology
 		;;
 	btop | btop-default | htop | watch | spinner | status-line | throughput | sparse-row | \
+		throughput-paced-light | throughput-paced-heavy | \
 		sustained-output | sustained-output-varying | sustained-output-marked | streaming-output)
 		parity_start_workload "${workload}" "${SAMPLE_DURATION}" "${run_dir}" >/dev/null
 		;;
@@ -1226,7 +1409,7 @@ capture_one() {
 	fi
 	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "before the capture interval" "${run_dir}"
 	start_workload_after_warmup "${workload}" "${run_dir}"
-	capture_collectors "${pid}" "${SAMPLE_DURATION}" "${run_dir}" "${workload}"
+	capture_collectors "${pid}" "${SAMPLE_DURATION}" "${run_dir}" "${workload}" "${terminal}"
 	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "at the end of the capture interval" "${run_dir}"
 	append_sample_csv "${csv}" "${repeat}" "${workload}" "${terminal}" "${run_dir}"
 	parity_terminate_tree "${pid}" "${OWNED_START_TIMES[${pid}]}"
@@ -1273,7 +1456,7 @@ run_series_capture() {
 	GEOMETRY_BASELINE_FILE="${output_dir}/${label}-hyprland-geometry.tsv"
 	GEOMETRY_BASELINE_SEEN=()
 	csv="${output_dir}/${label}-samples.csv"
-	printf '%s\n' "${SAMPLE_CSV_HEADER}" >"${csv}"
+	parity_write_csv_headers "${csv}"
 
 	window_count=$((SAMPLE_REPEATS * ${#workloads[@]} * ${#EFFECTIVE_TERMINALS[@]}))
 	seconds=$((window_count * (SAMPLE_WARMUP + SAMPLE_DURATION)))
@@ -1298,21 +1481,35 @@ run_series_capture() {
 	done
 }
 
+# Sets threads_args (declared by the caller) to the summarize.py option that
+# reads the threads CSV beside the samples CSV, or leaves it empty when there is
+# none.
+parity_threads_summary_args() {
+	local threads_csv
+	threads_csv=$(parity_threads_csv_path "$1")
+	if [[ -f ${threads_csv} ]]; then
+		threads_args=(--threads "${threads_csv}")
+	fi
+}
+
 # A set summarize.py cannot pair (a single terminal, or peers alone) gets no
 # summary; say so and name the raw CSV(s) the numbers are in.
 parity_subset_notice() {
-	printf 'PARITY_TERMINALS=%s has no paired summary (summarize.py needs two or more terminals, one of them a Freminal build). Raw results: %s\n' \
-		"${EFFECTIVE_TERMINALS[*]}" "$*"
+	printf 'PARITY_TERMINALS=%s has no paired summary (summarize.py needs two or more terminals, one of them a Freminal build). Raw results: %s %s\n' \
+		"${EFFECTIVE_TERMINALS[*]}" "$*" "$(parity_threads_csv_path "$1")"
 }
 
 run_series() {
 	local label=$1 output_dir=$2
 	shift 2
+	local -a threads_args=()
 	parity_resolve_terminals || return
 	run_series_capture "${label}" "${output_dir}" "$@"
+	parity_threads_summary_args "${output_dir}/${label}-samples.csv"
 	if parity_can_summarise; then
 		python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" \
 			--terminals "${EFFECTIVE_TERMINALS[*]}" \
+			"${threads_args[@]}" \
 			"${output_dir}/${label}-samples.csv" |
 			tee "${output_dir}/${label}-summary.txt"
 	else
@@ -1429,6 +1626,7 @@ run_measured_series() {
 	local label=$1 output_dir=$2 duration=$3 repeats=$4
 	shift 4
 	local frames_csv window_count seconds
+	local -a threads_args=()
 	parity_resolve_terminals || return
 	SAMPLE_WARMUP=${STEADY_WARMUP}
 	SAMPLE_DURATION=${duration}
@@ -1441,9 +1639,11 @@ run_measured_series() {
 		"Together they spawn ${window_count} sequential windows and take about $((seconds / 60)) minutes."
 	run_series_capture "${label}" "${output_dir}" "$@"
 	run_steady_frames "${output_dir}" "${frames_csv}" "$@"
+	parity_threads_summary_args "${output_dir}/${label}-samples.csv"
 	if parity_can_summarise; then
 		python3 "${SCRIPT_DIR}/summarize.py" --expected-repeats "${SAMPLE_REPEATS}" \
 			--terminals "${EFFECTIVE_TERMINALS[*]}" \
+			"${threads_args[@]}" \
 			--frames "${frames_csv}" "${output_dir}/${label}-samples.csv" |
 			tee "${output_dir}/${label}-summary.txt"
 	else
@@ -1761,7 +1961,7 @@ run_collector_smoke_one() {
 	GEOMETRY_BASELINE_FILE="${output_dir}/collector-smoke-one-hyprland-geometry.tsv"
 	GEOMETRY_BASELINE_SEEN=()
 	csv="${output_dir}/collector-smoke-one-samples.csv"
-	printf '%s\n' "${SAMPLE_CSV_HEADER}" >"${csv}"
+	parity_write_csv_headers "${csv}"
 	SAMPLE_WARMUP=5
 	SAMPLE_DURATION=10
 	SAMPLE_REPEATS=1

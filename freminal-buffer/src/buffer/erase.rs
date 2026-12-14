@@ -135,6 +135,28 @@ impl Buffer {
         self.set_cursor_pos(Some(0), Some(0));
     }
 
+    /// Put back left/right margins that were in force earlier, as 0-based
+    /// inclusive `(left, right)`, **without** moving the cursor.
+    ///
+    /// [`Self::set_left_right_margins`] (DECSLRM) homes the cursor, which a
+    /// restore must not do. Margins that no longer fit the width (a resize
+    /// since they were captured) or are not a valid pair fall back to the full
+    /// width, as DECSLRM does for invalid parameters.
+    ///
+    /// Does nothing unless DECLRMM (`?69`) is enabled: with it off the margins
+    /// are full width by construction ([`Self::set_declrmm`]).
+    pub const fn restore_left_right_margins(&mut self, left: usize, right: usize) {
+        if !matches!(self.declrmm_enabled, Declrmm::Enabled) {
+            return;
+        }
+        if left >= right || right >= self.width {
+            self.reset_scroll_region_left_right();
+            return;
+        }
+        self.scroll_region_left = left;
+        self.scroll_region_right = right;
+    }
+
     /// Return the current left/right margins as 0-based inclusive `(left, right)`.
     #[must_use]
     pub const fn left_right_margins(&self) -> (usize, usize) {

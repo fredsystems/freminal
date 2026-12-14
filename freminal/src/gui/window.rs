@@ -17,7 +17,7 @@ use super::{
     tabs::TabManager,
     terminal::FreminalTerminalWidget,
     terminal::key_identity::KeyIdentityTable,
-    terminal::shift_override::HeldPress,
+    terminal::shift_override::{HeldPress, PressOrigin},
     viewport_effects::{PendingViewportEffects, ViewportFacts},
     window_lifecycle::WindowLifecycleRequests,
 };
@@ -209,6 +209,12 @@ pub(super) const fn egui_button_from_windowing(
 ///   never armed must not blank out an unrelated button that IS
 ///   genuinely held (e.g. the user is chording left+shift-right).
 ///
+/// `origin` is what was under the pointer at this event, classified by the
+/// caller (this function does not know where the pointer is). It is recorded
+/// on a press that arms the state and ignored on a release, so a press keeps
+/// the origin it began with until its matching release (or a loss of pointer
+/// presence) ends it.
+///
 /// Pure, so directly unit-testable without any GUI/window construction.
 /// `button` is the raw `freminal_windowing::PointerButton` from the
 /// observed event; this converts it via
@@ -218,6 +224,7 @@ pub(super) fn next_held_pointer_button(
     button: freminal_windowing::PointerButton,
     action: PointerButtonAction,
     modifiers: egui::Modifiers,
+    origin: PressOrigin,
 ) -> Option<HeldPress> {
     let button = egui_button_from_windowing(button);
     match action {
@@ -227,7 +234,7 @@ pub(super) fn next_held_pointer_button(
             if is_shift_secondary_escape_hatch {
                 current
             } else {
-                Some(HeldPress::at_press(button, modifiers))
+                Some(HeldPress::at_press(button, modifiers, origin))
             }
         }
         PointerButtonAction::Released => {
@@ -315,8 +322,31 @@ pub(super) struct PerWindowState {
     /// It also records whether Shift was down when the press began
     /// ([`HeldPress`]). The out-of-frame motion path uses that, not the Shift
     /// state of the moment, to tell a press the Shift override will take from
-    /// an ordinary drag that Shift joined later.
+    /// an ordinary drag that Shift joined later. And it records whether the
+    /// press began over window chrome: a press that begins on a tab label or
+    /// the menu bar is the chrome's gesture, so its motion is not reported to
+    /// the application even once the pointer crosses into the terminal.
     pub(super) held_pointer_button: Option<HeldPress>,
+
+    /// The last pointer position `App::on_pointer_moved` observed, in egui
+    /// logical points, or `None` when the pointer has not moved in this window
+    /// since it was created or since it last left (or the window lost focus).
+    ///
+    /// Out-of-frame and window-owned like [`Self::held_pointer_button`]. It
+    /// exists so a press (`App::on_pointer_button`, which carries no position)
+    /// can be classified as over chrome or over the terminal at the moment it
+    /// happens, rather than by a frame that has not yet run. A press with no
+    /// known position is treated as a terminal press.
+    ///
+    /// Cleared on both pointer-presence-loss reasons (the pointer left the
+    /// window, and the window lost focus), whereas the windowing layer's own
+    /// pointer history is cleared only when the cursor leaves. After a focus
+    /// loss with no motion since, the windowing layer's chrome-drag latch can
+    /// therefore still know a position (and classify by it) where
+    /// [`PressOrigin`] knows none and calls the press a terminal press. That
+    /// is harmless: an unknown position counts as the terminal, which is the
+    /// ordinary handling.
+    pub(super) last_pointer_pos: Option<egui::Pos2>,
 
     /// Published frame state: cached rects, staged chrome signals, and the
     /// resize-overlay HUD — everything written once per completing
@@ -403,7 +433,11 @@ pub(super) struct PerWindowState {
     /// a `TextEdit` widget in place of the label for this tab.
     ///
     /// Cleared when the user commits (Enter) or cancels (Escape) the
-    /// rename, or when the target tab is closed.
+    /// rename, when the target tab is closed, when the tab bar does not
+    /// draw the target tab (it moved into the overflow menu), or when the
+    /// tab bar is not drawn at all (a single tab with `show_single_tab` off).
+    /// The editor exists only in the bar, so a rename the bar cannot show
+    /// is cancelled rather than left holding keyboard input.
     pub(super) renaming_tab: Option<TabId>,
 
     /// Scratch buffer for the in-progress rename.
@@ -413,26 +447,30 @@ pub(super) struct PerWindowState {
     /// commit.  Cleared when rename ends.
     pub(super) rename_buffer: String,
 
-    /// Index of the tab currently being dragged, if any.
+    /// The tab currently being dragged along the tab bar, if any.
     ///
-    /// Set when a mouse drag starts on a tab label, cleared when the drag
-    /// ends (at which point a `TabBarAction::Reorder` is emitted if the
-    /// pointer was released over a different tab).
-    pub(super) dragging_tab: Option<usize>,
+    /// Set when a mouse drag starts on a tab label, with the strip's run and
+    /// slot geometry frozen at that moment so the slots do not move under the
+    /// pointer. Cleared when the drag ends: a release drops the tab into the
+    /// gap (one `TabBarAction::Reorder` when the gap is not where the tab
+    /// started), and Escape or a strip that no longer matches the frozen one
+    /// cancels it.
+    pub(super) dragging_tab: Option<super::tab_drag::TabDrag>,
 
-    /// Tab rects indexed by original tab position, used to compute the
-    /// drop slot during a drag.
+    /// Whether a drag of a tab was cancelled with the primary button still
+    /// down. The tab bar keeps reporting a drag, so the terminal stays out of
+    /// the rest of the press, until the button comes up.
+    pub(super) cancelled_press: super::tab_drag::CancelledPress,
+
+    /// Index of the first tab the tab strip showed on the last frame that was
+    /// not mid-drag.
     ///
-    /// Captured at the end of each frame's `show_tab_bar`, but **frozen**
-    /// for the duration of a drag: once `dragging_tab` is set, rects are
-    /// NOT refreshed until the drag ends. Freezing is essential because
-    /// the rendered (preview) rects shift as the ghost moves between
-    /// slots — if we used those shifted rects to decide the next frame's
-    /// slot, differently-sized tabs would oscillate between orderings
-    /// (pointer crosses center → swap → new rect moves under pointer →
-    /// swap back). Freezing rects to the natural pre-drag layout gives
-    /// stable decision boundaries for the entire drag.
-    pub(super) last_tab_rects: Vec<egui::Rect>,
+    /// When the tabs overflow, the strip shows a run of them. The layout takes
+    /// this as the run's previous start and keeps it while the run still
+    /// holds the active tab, so choosing another shown tab does not move the
+    /// strip under the pointer. Frozen during a drag, like the run the drag
+    /// began with.
+    pub(super) tab_strip_start: usize,
 
     /// `KeyAction`s triggered from menu items (Edit, Help, etc.) that must
     /// run against the active pane's `ViewState` + PTY `input_tx`.
@@ -1763,12 +1801,12 @@ mod held_pointer_button_tests {
     //! the press/release bookkeeping itself is still correct now that it
     //! has exactly one (window-scoped) home instead of N per-pane ones.
 
-    use super::{HeldPress, egui_button_from_windowing, next_held_pointer_button};
+    use super::{HeldPress, PressOrigin, egui_button_from_windowing, next_held_pointer_button};
     use freminal_windowing::{PointerButton, PointerButtonAction};
 
     /// A press of `button` that began without Shift.
     fn plain_held(button: egui::PointerButton) -> HeldPress {
-        HeldPress::at_press(button, egui::Modifiers::default())
+        HeldPress::at_press(button, egui::Modifiers::default(), PressOrigin::Terminal)
     }
 
     /// No modifiers held — the ordinary case.
@@ -1823,6 +1861,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Pressed,
             plain_modifiers(),
+            PressOrigin::Terminal,
         );
         assert_eq!(held, Some(plain_held(egui::PointerButton::Primary)));
 
@@ -1831,6 +1870,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Released,
             plain_modifiers(),
+            PressOrigin::Terminal,
         );
         assert_eq!(
             held, None,
@@ -1851,6 +1891,7 @@ mod held_pointer_button_tests {
             PointerButton::Right,
             PointerButtonAction::Pressed,
             plain_modifiers(),
+            PressOrigin::Terminal,
         );
         assert_eq!(held, Some(plain_held(egui::PointerButton::Secondary)));
     }
@@ -1863,6 +1904,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Released,
             plain_modifiers(),
+            PressOrigin::Terminal,
         );
         assert_eq!(
             next, held,
@@ -1878,6 +1920,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Released,
             plain_modifiers(),
+            PressOrigin::Terminal,
         );
         assert_eq!(next, None);
     }
@@ -1892,6 +1935,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Pressed,
             shift_modifiers(),
+            PressOrigin::Terminal,
         );
         assert_eq!(shifted.map(|h| h.shift), Some(PressShift::Held));
 
@@ -1900,6 +1944,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Pressed,
             plain_modifiers(),
+            PressOrigin::Terminal,
         );
         assert_eq!(plain.map(|h| h.shift), Some(PressShift::NotHeld));
     }
@@ -1912,6 +1957,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Pressed,
             plain_modifiers(),
+            PressOrigin::Terminal,
         );
         // A release of another button, with Shift down, leaves the left press
         // exactly as it began.
@@ -1920,6 +1966,7 @@ mod held_pointer_button_tests {
             PointerButton::Middle,
             PointerButtonAction::Released,
             shift_modifiers(),
+            PressOrigin::Terminal,
         );
         assert_eq!(held.map(|h| h.shift), Some(PressShift::NotHeld));
     }
@@ -1933,6 +1980,7 @@ mod held_pointer_button_tests {
             PointerButton::Right,
             PointerButtonAction::Pressed,
             shift_modifiers(),
+            PressOrigin::Terminal,
         );
         assert_eq!(
             held, None,
@@ -1951,6 +1999,7 @@ mod held_pointer_button_tests {
             PointerButton::Right,
             PointerButtonAction::Pressed,
             plain_modifiers(),
+            PressOrigin::Terminal,
         );
         assert_eq!(held, Some(plain_held(egui::PointerButton::Secondary)));
     }
@@ -1966,6 +2015,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Pressed,
             plain_modifiers(),
+            PressOrigin::Terminal,
         );
         assert_eq!(
             held_after_left_press,
@@ -1977,6 +2027,7 @@ mod held_pointer_button_tests {
             PointerButton::Right,
             PointerButtonAction::Pressed,
             shift_modifiers(),
+            PressOrigin::Terminal,
         );
         assert_eq!(
             held_after_shift_right_press,
@@ -1989,6 +2040,7 @@ mod held_pointer_button_tests {
             PointerButton::Right,
             PointerButtonAction::Released,
             plain_modifiers(), // modifiers may have changed by release time
+            PressOrigin::Terminal,
         );
         assert_eq!(
             held_after_shift_right_release,
@@ -2005,6 +2057,7 @@ mod held_pointer_button_tests {
             PointerButton::Right,
             PointerButtonAction::Pressed,
             shift_modifiers(),
+            PressOrigin::Terminal,
         );
         assert_eq!(held, None);
 
@@ -2013,12 +2066,69 @@ mod held_pointer_button_tests {
             PointerButton::Right,
             PointerButtonAction::Released,
             plain_modifiers(),
+            PressOrigin::Terminal,
         );
         assert_eq!(
             held, None,
             "releasing a button that the escape hatch declined to arm \
               must leave the (already-None) state untouched"
         );
+    }
+
+    // ── Where the press began ─
+
+    #[test]
+    fn a_press_keeps_the_origin_it_was_given_until_its_release() {
+        for origin in [PressOrigin::Terminal, PressOrigin::Chrome] {
+            let held = next_held_pointer_button(
+                None,
+                PointerButton::Left,
+                PointerButtonAction::Pressed,
+                plain_modifiers(),
+                origin,
+            );
+            assert_eq!(held.map(|h| h.origin), Some(origin));
+
+            // The release carries whatever is under the pointer at release
+            // time; it must neither rewrite the origin of another button's
+            // press nor outlive its own.
+            let other_released = next_held_pointer_button(
+                held,
+                PointerButton::Middle,
+                PointerButtonAction::Released,
+                plain_modifiers(),
+                PressOrigin::Terminal,
+            );
+            assert_eq!(other_released.map(|h| h.origin), Some(origin));
+
+            let released = next_held_pointer_button(
+                held,
+                PointerButton::Left,
+                PointerButtonAction::Released,
+                plain_modifiers(),
+                PressOrigin::Terminal,
+            );
+            assert_eq!(released, None, "the matching release clears the press");
+        }
+    }
+
+    #[test]
+    fn a_new_press_takes_the_origin_of_its_own_press() {
+        let chrome = next_held_pointer_button(
+            None,
+            PointerButton::Left,
+            PointerButtonAction::Pressed,
+            plain_modifiers(),
+            PressOrigin::Chrome,
+        );
+        let terminal = next_held_pointer_button(
+            chrome,
+            PointerButton::Middle,
+            PointerButtonAction::Pressed,
+            plain_modifiers(),
+            PressOrigin::Terminal,
+        );
+        assert_eq!(terminal.map(|h| h.origin), Some(PressOrigin::Terminal));
     }
 }
 

@@ -1,6 +1,22 @@
 # Supported Control Codes
 
-Last updated: 2026-12-12 — Task 168.9: `?1045` row updated (independent of `?45`, never into scrollback).
+Last updated: 2026-12-13 — Task 175: BS, CUB, `?45` and `?1045` rows updated (shared routine, both modes need DECAWM, CUB wraps); `?6`
+row updated (with DECLRMM on, columns are relative to the DECSLRM left margin); DSR row notes the DECXCPR reply form `CSI ? row ; col ; 1 R`.
+
+Also 2026-12-13 — Task 175.C7: `ESC 8` / DECRC under DECOM caps the restored row and column at the scroll region and right margin (upper bounds only).
+
+Also 2026-12-13 — Task 175.C6: `?2` row updated (VT52 entry also saves and clears IRM, LNM and the SGR rendition; reverse video is left as it is).
+
+Also 2026-12-13 — Task 175.C5: DSR row notes the private forms (`CSI ? 5 n` replies `CSI ? 0 n`; the DECDSR queries xterm answers are answered, and UDK status `CSI ? 25 n` replies `CSI ? 21 n` (locked, as freminal has no DECUDK; xterm says unlocked); only the first two parameters are read, capped at 65535, and `CSI ? n` with no Ps gets no reply).
+
+Also 2026-12-13 — Task 175.C9: DSR (`CSI Ps n`) with no Ps gets no reply (it is not read as Ps=5), and a plain DSR reads only its first two parameters, capped at 65535. The DSR row is unchanged: it never named a default Ps.
+
+Also 2026-12-13 — Task 175.C2: `?2` row updated (entering VT52 saves and clears DECAWM, `?45`, `?1045`, DECLRMM and DECOM; `ESC <` restores them).
+
+Also 2026-12-13 — Task 170: the OSC 133 rows note that a trusted `D` that closes an open
+command block resets the input-reporting modes.
+
+Also 2026-12-12 — Task 168.9: `?1045` row updated (independent of `?45`, never into scrollback).
 
 Also 2026-11-20 — Task 147: statuses re-checked against
 `ESCAPE_SEQUENCE_COVERAGE.md` (character sets and SO/SI, SS2/SS3, the modes
@@ -30,7 +46,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | ---------- | --------------- | ------ | -------------------------------------------------------------------------- |
 | NUL (0x00) | Null            | done   | Silently ignored                                                           |
 | BEL (0x07) | Bell            | done   | Emits `TerminalOutput::Bell`; visual tab-bar flash + optional audible beep |
-| BS (0x08)  | Backspace       | done   | Moves cursor left one cell                                                 |
+| BS (0x08)  | Backspace       | done   | Moves cursor left one cell; wraps to the row above with ?45 or ?1045       |
 | HT (0x09)  | Horizontal Tab  | done   | Advances to next 8-column tab stop; full tab stop infrastructure           |
 | LF (0x0A)  | Line Feed       | done   | Moves cursor down one line                                                 |
 | VT (0x0B)  | Vertical Tab    | done   | Treated as LF per VT spec                                                  |
@@ -106,7 +122,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | CSI Ps A      | CUU      | Cursor Up [Ps] (default = 1)                                                                                                 | done    |
 | CSI Ps B      | CUD      | Cursor Down [Ps] (default = 1)                                                                                               | done    |
 | CSI Ps C      | CUF      | Cursor Forward [Ps] (default = 1)                                                                                            | done    |
-| CSI Ps D      | CUB      | Cursor Backward [Ps] (default = 1)                                                                                           | done    |
+| CSI Ps D      | CUB      | Cursor Backward [Ps] (default = 1); same routine as BS, wraps with ?45 / ?1045                                               | done    |
 | CSI Ps E      | CNL      | Cursor Next Line [Ps] (default = 1)                                                                                          | done    |
 | CSI Ps F      | CPL      | Cursor Previous Line [Ps] (default = 1)                                                                                      | done    |
 | CSI Ps G      | CHA      | Cursor Horizontal Absolute [column] (default = 1)                                                                            | done    |
@@ -132,7 +148,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | CSI Ps h      | SM       | Set Mode — LNM (20) and IRM (4) implemented; KAM (2) and SRM (12) recognised, not implemented                                | partial |
 | CSI Ps l      | RM       | Reset Mode — same as SM                                                                                                      | partial |
 | CSI Ps m      | SGR      | Select Graphic Rendition ([SGR.md](./SGR.md))                                                                                | done    |
-| CSI Ps n      | DSR      | Device Status Report — Ps=5 status, Ps=6 cursor position                                                                     | done    |
+| CSI Ps n      | DSR      | Device Status Report — Ps=5 status, Ps=6 CPR; `CSI ? Ps n`: 5, 6 (DECXCPR), 15, 25, 26, 55, 56, 62, 63, 75, 85, 996          | done    |
 | CSI Ps > q    | XTVER    | XTVERSION query                                                                                                              | done    |
 | CSI Ps SP q   | DECSCUSR | Set Cursor Style                                                                                                             | done    |
 | CSI Ps ; Ps r | DECSTBM  | Set Scrolling Margins (top;bottom)                                                                                           | done    |
@@ -148,18 +164,18 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | Mode  | Name                                     | Status      | Notes                                                                                                                                                                                     |
 | ----- | ---------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | ?1    | DECCKM — Cursor Keys Mode                | done        | `TerminalModes.cursor_key`; GUI translates arrow keys when set                                                                                                                            |
-| ?2    | DECANM — VT52 Mode                       | done        | Full VT52 parser with 15 commands; `ESC <` returns to ANSI mode (Task 20.8)                                                                                                               |
+| ?2    | DECANM — VT52 Mode                       | done        | Full VT52 parser, 15 commands; `ESC <` returns to ANSI (Task 20.8); VT52 saves, clears and restores ?7, ?45, ?1045, ?69, ?6, IRM, LNM and SGR; reverse video is left as it is             |
 | ?3    | DECCOLM — 80/132 Column Mode             | done        | Column switching active when AllowColumnModeSwitch (?40) is enabled                                                                                                                       |
 | ?4    | DECSCLM — Scrolling Mode                 | partial     | Recognised but never settable (no smooth scrolling); DECRQM answers permanently reset                                                                                                     |
 | ?5    | DECSCNM — Reverse Video                  | done        | Per-pane, per-cell foreground/background swap at render time; a toggle repaints immediately                                                                                               |
-| ?6    | DECOM — Origin Mode                      | done        | CUP row 1 → top of scroll region when set                                                                                                                                                 |
+| ?6    | DECOM — Origin Mode                      | done        | CUP/HVP/CHA/HPA relative to the top margin and, with DECLRMM on, the left margin                                                                                                          |
 | ?7    | DECAWM — Auto Wrap Mode                  | done        | Implemented (`Decawm` enum)                                                                                                                                                               |
 | ?8    | DECARM — Auto Repeat Keys                | done        | `TerminalModes.repeat_keys`; GUI reads                                                                                                                                                    |
 | ?12   | XtCBlink — Cursor Blink                  | done        | Implemented                                                                                                                                                                               |
 | ?25   | DECTCEM — Show/Hide Cursor               | done        | Implemented                                                                                                                                                                               |
 | ?40   | AllowColumnModeSwitch                    | done        | Gates DECCOLM behavior                                                                                                                                                                    |
 | ?42   | DECNRCM — National Replacement           | partial     | Stored and reported by DECRQM; the UK set maps `#` to `£` regardless of this mode                                                                                                         |
-| ?45   | ReverseWrapAround                        | done        | `TerminalModes.reverse_wrap_around`                                                                                                                                                       |
+| ?45   | ReverseWrapAround                        | done        | Reverse-wrap at the left margin for BS, CUB and VT52 ESC D; needs DECAWM; only into a soft-wrapped row above; never into scrollback                                                       |
 | ?47   | Alt Screen Buffer (legacy)               | done        | Switches screens and nothing else: no cursor save, no clear                                                                                                                               |
 | ?66   | DECNKM — Numeric Keypad Mode             | done        | DECSET alias for DECKPAM/DECKPNM; maps to `modes.keypad_mode` (Task 20.2)                                                                                                                 |
 | ?67   | DECBKM — Backarrow Key Mode              | done        | Set: BS sends 0x08; Reset: BS sends 0x7F (Task 20.3)                                                                                                                                      |
@@ -177,7 +193,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | ?1035 | NumLock Overrides the Application Keypad | not planned | Recognised and not implemented: `debug!` log, DECRQM `Ps = 0`; winit exposes no NumLock state                                                                                             |
 | ?1036 | Meta Sends Escape (Alt Sends ESC)        | done        | Default set: legacy Alt+text sends `ESC` then the text (Task 147.24). On macOS only for the Option side set by `macos_option_as_alt` (default none, where Option composes text; Task 152) |
 | ?1039 | Alt Sends Escape                         | partial     | Stored and reported by DECRQM, with no further effect                                                                                                                                     |
-| ?1045 | XTREVWRAP2 — Extended Rev-Wrap           | done        | Reverse-wrap at the left margin, independent of ?45; wraps within the scroll region, never into scrollback. Needs DECAWM, except that ?45 also set ignores it (xterm needs it for both)   |
+| ?1045 | XTREVWRAP2 — Extended Rev-Wrap           | done        | Reverse-wrap at the left margin, independent of ?45; any row above, region top to bottom; needs DECAWM; never into scrollback                                                             |
 | ?1046 | AllowAltScreen                           | done        | Gates ?47/?1047/?1049 alternate screen switching (Task 20.6)                                                                                                                              |
 | ?1047 | Alt Screen Buffer (legacy)               | done        | Enter is the same as ?47; leaving clears the alternate screen, then switches                                                                                                              |
 | ?1048 | Save/Restore Cursor (legacy)             | done        | Save/restore through the DECSC slot of the active screen                                                                                                                                  |
@@ -223,7 +239,7 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 | OSC 110 BEL                | Reset foreground color                  | done    | Clears the dynamic foreground override                                                                               |
 | OSC 111 BEL                | Reset background color                  | done    | Clears the dynamic background override                                                                               |
 | OSC 112 BEL                | Reset cursor color                      | done    | Clears the cursor colour override                                                                                    |
-| OSC 133 ; … BEL            | FTCS / Shell Integration                | done    | All four markers (A/B/C/D) parsed and stored                                                                         |
+| OSC 133 ; … BEL            | FTCS / Shell Integration                | done    | All four markers (A/B/C/D) parsed and stored; `D` also resets input-reporting modes (FTCS table below)               |
 | OSC 777                    | System notification (urxvt)             | done    | `notify;TITLE;BODY`, routed per `[notifications]` config                                                             |
 | OSC 1337                   | iTerm2 inline images                    | done    | `File=` and multipart `MultipartFile=` / `FilePart=` / `FileEnd`                                                     |
 
@@ -241,9 +257,9 @@ is the authoritative status table; where the two disagree, COVERAGE is right.
 
 ## FTCS — FinalTerm Control Sequences (OSC 133)
 
-| Sequence  | Name                  | Status | Notes                                        |
-| --------- | --------------------- | ------ | -------------------------------------------- |
-| OSC 133 A | Prompt Start          | done   | Parsed and stored in `FtcsState`             |
-| OSC 133 B | Prompt End            | done   | Parsed and stored in `FtcsState`             |
-| OSC 133 C | Pre-execution (input) | done   | Parsed and stored in `FtcsState`             |
-| OSC 133 D | Command Finished      | done   | Parsed; exit code stored in `last_exit_code` |
+| Sequence  | Name                  | Status | Notes                                                                                                                                                                               |
+| --------- | --------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OSC 133 A | Prompt Start          | done   | Parsed and stored in `FtcsState`                                                                                                                                                    |
+| OSC 133 B | Prompt End            | done   | Parsed and stored in `FtcsState`                                                                                                                                                    |
+| OSC 133 C | Pre-execution (input) | done   | Parsed and stored in `FtcsState`                                                                                                                                                    |
+| OSC 133 D | Command Finished      | done   | Parsed; exit code stored in `last_exit_code`; a trusted `D` that closes an open block also resets mouse, focus, kitty keyboard, modifyOtherKeys, `?2048` and `?7727` (see COVERAGE) |

@@ -3305,8 +3305,8 @@ impl FreminalTerminalWidget {
         }
     }
 
-    /// Return a sorted, deduplicated list of all monospaced font family names
-    /// installed on the system.  Delegates to [`FontManager::enumerate_monospace_families`].
+    /// Return a sorted, deduplicated list of the family names the font picker
+    /// offers, as decided by [`FontManager::enumerate_monospace_families`].
     #[must_use]
     pub fn monospace_families(&self) -> Vec<String> {
         self.font_manager.enumerate_monospace_families()
@@ -5642,7 +5642,17 @@ impl FreminalTerminalWidget {
         // drawn above the pane correctly keeps its own cursor. Split-border
         // sensors are not a separate layer -- they overlap the pane
         // geometrically -- so they are excluded explicitly.
-        if ui.rect_contains_pointer(pane_rect) && split_border_hover == SplitBorderHover::Clear {
+        //
+        // While an overlay is open (a modal, a menu, a tab drag) the pane
+        // suppresses its own input, so a hand or I-beam from it would
+        // advertise an action that cannot happen; and an overlay with no
+        // layer of its own (a tab being dragged over the pane) would have its
+        // cursor overwritten here. The pane abstains and the overlay's owner
+        // keeps the icon it set.
+        if !ui_overlay_open
+            && ui.rect_contains_pointer(pane_rect)
+            && split_border_hover == SplitBorderHover::Clear
+        {
             let resolved_icon = cursor_icon_for(pointer_hover.resolve(), snap.pointer_shape);
             ui.ctx().output_mut(|output| {
                 output.cursor_icon = resolved_icon;

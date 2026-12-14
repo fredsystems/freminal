@@ -6,7 +6,7 @@
 use freminal_common::buffer_states::charset::{CharacterSet, CharsetSlot};
 use freminal_common::buffer_states::mode::Mode;
 use freminal_common::buffer_states::osc::AnsiOscType;
-use freminal_common::buffer_states::terminal_output::TerminalOutput;
+use freminal_common::buffer_states::terminal_output::{CursorReportForm, TerminalOutput};
 use freminal_common::sgr::SelectGraphicRendition;
 use freminal_common::{
     buffer_states::window_manipulation::WindowManipulation, cursor::CursorVisualStyle,
@@ -67,7 +67,10 @@ fn display_basic_variants() {
         "OscResponse(NoOp)"
     );
     assert_eq!(TerminalOutput::Invalid.to_string(), "Invalid");
-    assert_eq!(TerminalOutput::CursorReport.to_string(), "CursorReport");
+    assert_eq!(
+        TerminalOutput::CursorReport(CursorReportForm::Cpr).to_string(),
+        "CursorReport"
+    );
     assert_eq!(TerminalOutput::Skipped.to_string(), "Skipped");
     assert_eq!(
         TerminalOutput::ApplicationKeypadMode.to_string(),

@@ -172,8 +172,18 @@ enum Command {
     /// `freminal-windowing/tests/wayland_clipboard.rs` against it, and always
     /// kills sway and removes the directory. Not part of `test`: that test
     /// skips itself outside this command.
+    ///
+    /// With `--coverage` the build and the run go through `cargo llvm-cov`
+    /// and a passing run is followed by an lcov report of the live test in
+    /// `target/lcov-wayland.info` under the workspace root, wherever the
+    /// command is started. A report from an earlier run is deleted first.
     #[command(visible_alias = "tw")]
-    TestWayland,
+    TestWayland {
+        /// Measure the live test with `cargo llvm-cov` and write
+        /// `target/lcov-wayland.info`
+        #[arg(long)]
+        coverage: bool,
+    },
 
     /// Run lib tests
     #[command(visible_alias = "tl")]
@@ -368,7 +378,11 @@ impl Command {
             Self::FixTypos => fix_typos(),
             Self::Test => test(),
             Self::TestDocs => test_docs(),
-            Self::TestWayland => wayland_test::test_wayland(),
+            Self::TestWayland { coverage } => wayland_test::test_wayland(if coverage {
+                wayland_test::CoverageMode::On
+            } else {
+                wayland_test::CoverageMode::Off
+            }),
             Self::TestLibs => test_libs(),
             Self::BenchCompile => bench_compile(),
             Self::Precommit => precommit(),
@@ -1433,6 +1447,20 @@ mod tests {
     fn cli_definition_is_consistent() {
         // Catches duplicate subcommand aliases and malformed arg definitions.
         Args::command().debug_assert();
+    }
+
+    #[test]
+    fn test_wayland_measures_coverage_only_when_asked() {
+        let plain = Args::try_parse_from(["cargo xtask", "test-wayland"]).unwrap();
+        assert!(matches!(
+            plain.command,
+            Command::TestWayland { coverage: false }
+        ));
+        let measured = Args::try_parse_from(["cargo xtask", "test-wayland", "--coverage"]).unwrap();
+        assert!(matches!(
+            measured.command,
+            Command::TestWayland { coverage: true }
+        ));
     }
 
     #[test]

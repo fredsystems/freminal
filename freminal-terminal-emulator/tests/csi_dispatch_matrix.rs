@@ -29,7 +29,9 @@
 use freminal_common::buffer_states::mode::Mode;
 use freminal_common::buffer_states::modes::dectcem::Dectcem;
 use freminal_common::buffer_states::modes::irm::Irm;
-use freminal_common::buffer_states::terminal_output::{TabClearMode, TerminalOutput};
+use freminal_common::buffer_states::terminal_output::{
+    DeviceStatusForm, TabClearMode, TerminalOutput,
+};
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 use freminal_common::buffer_states::xtsmgraphics::{
     GraphicsAttributeAction, GraphicsAttributeItem,
@@ -106,7 +108,13 @@ fn cursor_and_edit_routes() -> Vec<Route> {
         route(None, b"", b'A', b"3", vec![rel(None, Some(-3))]),
         route(None, b"", b'B', b"3", vec![rel(None, Some(3))]),
         route(None, b"", b'C', b"3", vec![rel(Some(3), None)]),
-        route(None, b"", b'D', b"3", vec![rel(Some(-3), None)]),
+        route(
+            None,
+            b"",
+            b'D',
+            b"3",
+            vec![TerminalOutput::CursorBackward(3)],
+        ),
         route(
             None,
             b"",
@@ -200,7 +208,7 @@ fn mode_and_report_routes() -> Vec<Route> {
             b"",
             b'n',
             b"5",
-            vec![TerminalOutput::DeviceStatusReport],
+            vec![TerminalOutput::DeviceStatusReport(DeviceStatusForm::Ansi)],
         ),
         route(
             None,

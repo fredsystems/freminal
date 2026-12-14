@@ -748,6 +748,77 @@ fn bench_parse_cup_writes(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// bench_parse_cursor_back — CUB through the parser and the handler
+// ---------------------------------------------------------------
+
+/// A CUB-heavy stream for default modes: 10 000 `CUF`/`CUB` pairs, then 1 000
+/// pairs of `ESC[5D` / `ESC[5C`. Every cursor-back is on the common path,
+/// reverse-wrap off.
+fn cursor_back_payload() -> Vec<u8> {
+    let mut out = Vec::new();
+    for _ in 0..10_000 {
+        out.extend_from_slice(b"\x1b[C\x1b[D");
+    }
+    for _ in 0..1_000 {
+        out.extend_from_slice(b"\x1b[5D\x1b[5C");
+    }
+    out
+}
+
+/// A CUB stream that walks up a soft-wrapped screen: 2 000 repetitions of a
+/// jump to the bottom-right cell and a 500-column cursor back.
+fn cursor_back_reverse_wrap_payload() -> Vec<u8> {
+    let mut out = Vec::new();
+    for _ in 0..2_000 {
+        out.extend_from_slice(b"\x1b[24;80H\x1b[500D");
+    }
+    out
+}
+
+fn bench_parse_cursor_back(c: &mut Criterion) {
+    let payload = cursor_back_payload();
+    let wrap_payload = cursor_back_reverse_wrap_payload();
+
+    let mut group = c.benchmark_group("bench_parse_cursor_back");
+
+    group.throughput(Throughput::Bytes(payload.len() as u64));
+    group.bench_function("default_modes_80x24", |b| {
+        b.iter_batched_ref(
+            || {
+                let mut state = TerminalState::default();
+                state.set_win_size(80, 24, 8, 16);
+                state
+            },
+            |state| {
+                state.handle_incoming_data(&payload);
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    group.throughput(Throughput::Bytes(wrap_payload.len() as u64));
+    group.bench_function("reverse_wrap_45_soft_wrapped_80x24", |b| {
+        b.iter_batched_ref(
+            || {
+                let mut state = TerminalState::default();
+                state.set_win_size(80, 24, 8, 16);
+                // `?45` on, then one soft-wrapped logical line that fills the
+                // screen (80 x 24 characters, no newline).
+                state.handle_incoming_data(b"\x1b[?45h");
+                state.handle_incoming_data(&vec![b'x'; 80 * 24]);
+                state
+            },
+            |state| {
+                state.handle_incoming_data(&wrap_payload);
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // bench_parse_bursty — bursty PTY output pattern
 // ---------------------------------------------------------------
 fn bench_parse_bursty(c: &mut Criterion) {
@@ -2040,6 +2111,7 @@ criterion_group!(
         bench_encode_key,
         bench_parse_cup_writes,
         bench_parse_bursty,
+        bench_parse_cursor_back,
         bench_handle_incoming_data,
         bench_handle_sgr_indexed,
         bench_data_and_format_for_gui,

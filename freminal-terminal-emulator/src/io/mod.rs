@@ -135,6 +135,13 @@ pub enum InputEvent {
     /// (the GUI must also reset its local `ViewState::scroll_offset` so the
     /// next frame renders from the live view).
     ClearScrollback,
+    /// Reset the terminal to its power-on state.
+    ///
+    /// Triggered by the `ResetTerminal` `KeyAction` and its menu entry. The
+    /// PTY thread handles it exactly as if the child had sent `ESC c` (RIS),
+    /// so every mode and screen is reset the way an in-band reset resets it.
+    /// Nothing is written back to the child.
+    ResetTerminal,
     /// The user changed the cursor shape/blink Settings while a pane was
     /// already running.
     ///

@@ -26,6 +26,22 @@ use freminal_common::host_capabilities::ClipboardRead;
 use super::{TerminalHandler, shell_integration};
 use crate::io::GuiReply;
 
+/// Whether an OSC 133 `D` ended a command.
+///
+/// A `D` ends a command when a block with its `fid` is open, or when it names
+/// the command the shell started running (its `C`), even if scrollback
+/// eviction pruned that command's block meanwhile.  A `D` for an unknown `fid`
+/// and the first prompt's `D` (no block, no command) are [`Self::NotClosed`].
+/// `TerminalState` reads it to decide on the input-reporting reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandBlockClosure {
+    /// The `D` ended a command: it finished an open block or named the
+    /// running command.
+    Closed,
+    /// The `D` matched no open block and no running command.
+    NotClosed,
+}
+
 /// A payload-free, static description of a Kitty graphics parse failure, safe
 /// for a warn-level log line. The `Display` of [`KittyParseError`] embeds
 /// strings and bytes copied from the sequence, so it must not be logged at
@@ -247,6 +263,20 @@ impl TerminalHandler {
         }
     }
 
+    /// Whether the `D` the handler applied last closed an open block, and
+    /// forget the answer.
+    ///
+    /// Every `D` writes the answer, and `TerminalState` reads it right after
+    /// the handler applied that `D`, so the value is the answer for that `D`.
+    /// Reading it resets it to [`CommandBlockClosure::NotClosed`], so an answer
+    /// can never be read a second time.
+    pub(crate) const fn take_command_block_closure(&mut self) -> CommandBlockClosure {
+        std::mem::replace(
+            &mut self.last_command_block_closure,
+            CommandBlockClosure::NotClosed,
+        )
+    }
+
     /// Handle an OSC 133 (FTCS) shell integration marker.
     ///
     /// The `A`/`B`/`C`/`D` markers reach this function only when they carry
@@ -265,6 +295,8 @@ impl TerminalHandler {
         match marker {
             FtcsMarker::PromptStart { fid } => {
                 self.ftcs_state = FtcsState::InPrompt;
+                // A new prompt means whatever ran before has ended.
+                self.running_command_fid = None;
                 // mark_prompt_row() powers PrevCommand/NextCommand navigation
                 // and must stay. start_command_block() is a sibling that
                 // opens the new CommandBlock storage.
@@ -279,11 +311,29 @@ impl TerminalHandler {
             FtcsMarker::OutputStart { fid } => {
                 self.ftcs_state = FtcsState::InOutput;
                 self.buffer.mark_output_start_row(fid);
+                // `C` means the command was executed; remember which one,
+                // since its block may be pruned before its `D` arrives.
+                self.running_command_fid = Some(fid.clone());
             }
             FtcsMarker::CommandFinished { exit_code, fid } => {
                 self.last_exit_code = *exit_code;
                 self.ftcs_state = FtcsState::None;
-                if let Some(block) = self.buffer.finish_command_block(*exit_code, fid) {
+                // A `D` closes the command it names even when scrollback
+                // eviction pruned that command's block, so a command whose
+                // output outgrew the scrollback still counts as ended.  A `D`
+                // for another `fid` leaves the running command alone.
+                let ends_running_command =
+                    self.running_command_fid.as_deref() == Some(fid.as_str());
+                if ends_running_command {
+                    self.running_command_fid = None;
+                }
+                let finished = self.buffer.finish_command_block(*exit_code, fid);
+                self.last_command_block_closure = if finished.is_some() || ends_running_command {
+                    CommandBlockClosure::Closed
+                } else {
+                    CommandBlockClosure::NotClosed
+                };
+                if let Some(block) = finished {
                     self.pending_command_events.push(block);
                 }
             }
@@ -298,9 +348,10 @@ impl TerminalHandler {
 
 #[cfg(test)]
 mod tests {
-    use super::TerminalHandler;
+    use super::{CommandBlockClosure, TerminalHandler};
     use crate::log_capture::{Captured, capture, warnings};
     use crate::state::internal::TerminalState;
+    use freminal_common::buffer_states::ftcs::FtcsMarker;
     use freminal_common::buffer_states::osc::{AnsiOscType, OscNotifySource};
     use freminal_common::buffer_states::osc_notify_99::{
         Osc99Action, Osc99ActionEdit, Osc99ChunkState, Osc99Command, Osc99PayloadEncoding,
@@ -320,6 +371,62 @@ mod tests {
         Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
     };
     use freminal_common::pty_write::PtyWrite;
+
+    // ── Command block closure signal ──────────────────────────────────────────
+
+    fn ftcs(marker: FtcsMarker) -> AnsiOscType {
+        AnsiOscType::Ftcs(marker)
+    }
+
+    fn finished(fid: &str) -> AnsiOscType {
+        ftcs(FtcsMarker::CommandFinished {
+            exit_code: Some(0),
+            fid: fid.to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_d_for_an_open_block_reports_closed_once() {
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_osc(&ftcs(FtcsMarker::PromptStart {
+            fid: "a".to_owned(),
+        }));
+
+        handler.handle_osc(&finished("a"));
+
+        assert_eq!(
+            handler.take_command_block_closure(),
+            CommandBlockClosure::Closed
+        );
+        assert_eq!(
+            handler.take_command_block_closure(),
+            CommandBlockClosure::NotClosed,
+            "reading the answer forgets it"
+        );
+    }
+
+    #[test]
+    fn a_d_matching_no_open_block_reports_not_closed_and_replaces_an_older_answer() {
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_osc(&ftcs(FtcsMarker::PromptStart {
+            fid: "a".to_owned(),
+        }));
+        handler.handle_osc(&finished("a"));
+        // The first answer is never read; the next `D` must overwrite it.
+
+        handler.handle_osc(&finished("a"));
+        assert_eq!(
+            handler.take_command_block_closure(),
+            CommandBlockClosure::NotClosed,
+            "a D for a block that is already closed does not close one"
+        );
+
+        handler.handle_osc(&finished("never-opened"));
+        assert_eq!(
+            handler.take_command_block_closure(),
+            CommandBlockClosure::NotClosed
+        );
+    }
 
     // ── Existing OSC 9/777 tests ──────────────────────────────────────────────
 

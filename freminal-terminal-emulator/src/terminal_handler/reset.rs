@@ -31,7 +31,9 @@ use freminal_common::buffer_states::{
     progress::ProgressReport,
 };
 
-use super::{KittyTransfer, ScreenScoped, TerminalHandler, cursor_ops::SavedDecscState};
+use super::{
+    KittyTransfer, ScreenScoped, TerminalHandler, Vt52SavedModes, cursor_ops::SavedDecscState,
+};
 
 /// Which reset [`TerminalHandler::reset`] performs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,15 +46,29 @@ pub enum ResetKind {
 }
 
 /// RIS returns the parser-facing modes to their defaults: ANSI mode (dropping
-/// the charset state saved on entering VT52) and 7-bit controls.
-const fn reset_parser_modes(
+/// the charset and modes saved on entering VT52) and 7-bit controls.
+fn reset_parser_modes(
     vt52_mode: &mut Decanm,
     vt52_saved_charset: &mut Option<CharsetState>,
+    vt52_saved_modes: &mut Option<Vt52SavedModes>,
     s8c1t_mode: &mut S8c1t,
 ) {
     *vt52_mode = Decanm::Ansi;
     *vt52_saved_charset = None;
+    *vt52_saved_modes = None;
     *s8c1t_mode = S8c1t::SevenBit;
+}
+
+/// RIS forgets what the shell's OSC 133 markers told the handler: the prompt
+/// phase, the last exit code and the command that was running.
+fn reset_shell_integration_state(
+    ftcs_state: &mut FtcsState,
+    last_exit_code: &mut Option<i32>,
+    running_command_fid: &mut Option<String>,
+) {
+    *ftcs_state = FtcsState::default();
+    *last_exit_code = None;
+    *running_command_fid = None;
 }
 
 /// The buffer half of DECSTR.  Resets origin mode, the scroll region and the
@@ -104,14 +120,17 @@ impl TerminalHandler {
             configured_cursor_visual_style,
             charset,
             vt52_saved_charset,
+            vt52_saved_modes,
             saved_decsc,
-            write_tx: _,               // transport: survives both
-            dropped_replies: _,        // diagnostic counter: survives both
-            reply_budget: _,           // transport: survives both
-            control_tx: _,             // transport: survives both
-            pending_resize: _,         // transport: survives both
-            window_commands: _,        // already-emitted events in transit: survives both
-            pending_command_events: _, // already-emitted events in transit: survives both
+            write_tx: _,                   // transport: survives both
+            dropped_replies: _,            // diagnostic counter: survives both
+            reply_budget: _,               // transport: survives both
+            control_tx: _,                 // transport: survives both
+            pending_resize: _,             // transport: survives both
+            window_commands: _,            // already-emitted events in transit: survives both
+            pending_command_events: _,     // already-emitted events in transit: survives both
+            last_command_block_closure: _, // one-shot, read in the same output: survives both
+            running_command_fid,
             last_graphic_char,
             ascii_cell_scratch: _, // reusable buffer, holds no state between chunks: survives both
             current_working_directory: _, // describes the process, not the screen: survives both
@@ -179,8 +198,7 @@ impl TerminalHandler {
                     *slot = None;
                 }
                 *last_graphic_char = None;
-                *ftcs_state = FtcsState::default();
-                *last_exit_code = None;
+                reset_shell_integration_state(ftcs_state, last_exit_code, running_command_fid);
                 *allow_column_mode_switch = AllowColumnModeSwitch::AllowColumnModeSwitch;
                 *pre_deccolm_width = None;
                 // Foreground, background, cursor and selection overrides.
@@ -194,7 +212,7 @@ impl TerminalHandler {
                 *sixel_display_mode = Decsdm::ScrollingMode;
                 *private_color_registers = PrivateColorRegisters::Private;
                 *sixel_shared_palette = None;
-                reset_parser_modes(vt52_mode, vt52_saved_charset, s8c1t_mode);
+                reset_parser_modes(vt52_mode, vt52_saved_charset, vt52_saved_modes, s8c1t_mode);
                 pending_osc99.clear();
             }
             ResetKind::Soft => {
@@ -203,9 +221,12 @@ impl TerminalHandler {
                 buffer.set_wrap(Decawm::AutoWrap);
                 soft_reset_buffer(buffer, saved_decsc);
                 // Soft keeps (today's behaviour, no table row): the REP
-                // character, FTCS state, the colour overrides, ?40, the
+                // character, FTCS state, the running command's `fid` (the
+                // shell's command is still running), the colour overrides, ?40, the
                 // sixel and S8C1T/DECANM state (and with it the pre-VT52
-                // charset, which leaving VT52 mode restores), ?7727, ?2048, OSC 99
+                // charset and modes, which leaving VT52 mode restores; DECSTR
+                // is a CSI sequence, which VT52 mode never dispatches, so no
+                // save is held when it arrives), ?7727, ?2048, OSC 99
                 // accumulators, in-flight image transfers and placements.
             }
         }

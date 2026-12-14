@@ -150,7 +150,11 @@ let
       };
 
       shellIntegrationSection = lib.filterAttrs (_: v: v != null) {
-        inherit (s.shell_integration) set_term_program sudo_preserve_terminfo;
+        inherit (s.shell_integration)
+          set_term_program
+          sudo_preserve_terminfo
+          reset_input_modes_on_command_end
+          ;
       };
 
       commandBlocksSection = lib.filterAttrs (_: v: v != null) {
@@ -904,6 +908,21 @@ in
             default, unlike Ghostty where it is opt-in: a sudoers policy that
             forbids preserving the environment makes sudo refuse the command,
             in which case set this to false. Requires set_term_program.
+            Null uses the default (true).
+          '';
+        };
+        reset_input_modes_on_command_end = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          description = ''
+            When true, a shell-integration command-end marker (OSC 133 D
+            carrying Freminal's own tag) that closes an open command block
+            turns off the input-reporting modes a crashed or killed program can
+            leave on: mouse tracking and encoding, focus reporting, the kitty
+            keyboard flags, modifyOtherKeys, in-band resize and the application
+            escape key. Bracketed paste, DECCKM, keypad mode, DECBKM and
+            alternate scroll are left alone. Does not depend on
+            set_term_program.
             Null uses the default (true).
           '';
         };

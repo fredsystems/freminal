@@ -63,6 +63,7 @@ use freminal_terminal_emulator::input::{EncodeModes, KeyEvent, KeyEventType, Key
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_terminal_emulator::recording::{EventPayload, RecordingContext};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+use freminal_terminal_emulator::terminal_handler::InputReportingReset;
 use freminal_windowing::{KeyOrigin, KeyRecord, KeyTransition, SideModifiers};
 use winit::keyboard::{Key, PhysicalKey};
 
@@ -345,19 +346,22 @@ pub(super) struct KeySender<'a> {
 
 /// The modes a pane's keys are encoded under, given its life.
 ///
-/// A held pane's program has ended, so the kitty keyboard flags it left set
-/// have no listener: its keyboard protocol counts as legacy (flags 0), as its
-/// mouse tracking counts as off. Key releases and modifier-only presses then
-/// produce no bytes, so they cannot close the pane before a shortcut such as
-/// Ctrl+Shift+C completes; only a key that would be typed in a plain terminal
-/// does.
+/// A held pane's program has ended, so the input-reporting modes it left set
+/// have no listener: its keyboard protocol counts as legacy (kitty flags 0,
+/// modifyOtherKeys 0, `?7727` off), as its mouse tracking counts as off. The
+/// set is [`InputReportingReset`]'s, so this gate and the reset a finished
+/// command triggers cannot disagree about it. Key releases and modifier-only
+/// presses then produce no bytes, so they cannot close the pane before a
+/// shortcut such as Ctrl+Shift+C completes; only a key that would be typed in
+/// a plain terminal does.
 #[must_use]
 pub(super) const fn encode_modes_for_pane(snap: &TerminalSnapshot, life: PaneLife) -> EncodeModes {
-    let mut modes = EncodeModes::from_snapshot(snap);
-    if !life.accepts_reports() {
-        modes.kitty_keyboard_flags = 0;
+    let modes = EncodeModes::from_snapshot(snap);
+    if life.accepts_reports() {
+        modes
+    } else {
+        InputReportingReset::neutralise_encode_modes(modes)
     }
-    modes
 }
 
 impl KeySender<'_> {
@@ -646,7 +650,9 @@ const fn modifiers_to_recording_u8(m: Modifiers) -> u8 {
 mod tests {
     use super::*;
     use freminal_common::buffer_states::modes::meta_sends_escape::MetaSendsEscape;
-    use freminal_common::buffer_states::modes::{decckm::Decckm, s8c1t::S8c1t};
+    use freminal_common::buffer_states::modes::{
+        application_escape_key::ApplicationEscapeKey, decckm::Decckm, s8c1t::S8c1t,
+    };
     use freminal_terminal_emulator::input::{FunctionalKey, KeyId, KeyModifiers};
     use freminal_terminal_emulator::recording;
     use freminal_windowing::{
@@ -2287,6 +2293,42 @@ mod tests {
         assert_eq!(input.handle_unemitted(0), KeyOutcome::ClosesHeldPane);
         drop(input);
         assert_eq!(life, PaneLife::CloseRequested);
+    }
+
+    /// A snapshot of a program that left every keyboard mode of the
+    /// input-reporting set on, and a few outside it.
+    fn snapshot_with_keyboard_modes_on() -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.modify_other_keys = 2;
+        snap.application_escape_key = ApplicationEscapeKey::Set;
+        snap.kitty_keyboard_flags = 0b1011;
+        snap.cursor_key_app_mode = Decckm::Application;
+        snap.s8c1t = S8c1t::EightBit;
+        snap
+    }
+
+    #[test]
+    fn a_held_pane_encodes_with_the_whole_input_reporting_set_off() {
+        let snap = snapshot_with_keyboard_modes_on();
+
+        let running = encode_modes_for_pane(&snap, PaneLife::Running);
+        assert_eq!(running.modify_other_keys, 2);
+        assert_eq!(running.application_escape_key, ApplicationEscapeKey::Set);
+        assert_eq!(running.kitty_keyboard_flags, 0b1011);
+
+        for life in [PaneLife::Held, PaneLife::CloseRequested] {
+            let held = encode_modes_for_pane(&snap, life);
+            assert_eq!(held.modify_other_keys, 0, "{life:?}");
+            assert_eq!(
+                held.application_escape_key,
+                ApplicationEscapeKey::Reset,
+                "{life:?}"
+            );
+            assert_eq!(held.kitty_keyboard_flags, 0, "{life:?}");
+            // Modes outside the set keep what the program left.
+            assert_eq!(held.cursor_key_app_mode, Decckm::Application, "{life:?}");
+            assert_eq!(held.s8c1t, S8c1t::EightBit, "{life:?}");
+        }
     }
 
     #[test]

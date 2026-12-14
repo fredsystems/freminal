@@ -12,6 +12,7 @@ use super::panes::copy_request::{CopyDestination, SelectionAfterCopy};
 use super::panes::reflow_anchors::follow_reflow;
 use super::panes::{Pane, PaneId, PaneInputGate, PaneLife};
 use super::tabs::{Tab, TabManager};
+use super::terminal::input::request_terminal_reset;
 use super::terminal::primary_selection::publish_settled_selection;
 use super::view_state::PasteGuardMode;
 use super::window::PerWindowState;
@@ -548,6 +549,16 @@ impl super::FreminalGui {
                     warn!("Menu SelectAll: active tab has no active pane");
                 }
             }
+            KeyAction::ResetTerminal => {
+                // The same request the bound key makes at the input layer, so
+                // the menu entry and the key cannot diverge. It acts on the
+                // active pane only.
+                let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() else {
+                    warn!("Menu ResetTerminal: active tab has no active pane");
+                    return;
+                };
+                request_terminal_reset(&pane.input_tx);
+            }
             // Everything else (OpenSearch, SaveLayout, etc.) needs full GUI
             // state — route through the existing deferred-action pipeline.
             other => all_deferred_actions.push(other),
@@ -660,12 +671,14 @@ impl super::FreminalGui {
                 let idx = win.tabs.active_index();
                 self.guarded_close_tab(win, idx);
             }
-            // `ClearScrollback` and the fold actions are fully handled
-            // synchronously in `dispatch_binding_action` (the former resets
-            // view scroll offset and sends `InputEvent::ClearScrollback`; the
-            // latter mutate `ViewState::folded_blocks` directly) so they need
-            // no deferred-action work.
+            // `ClearScrollback`, `ResetTerminal` and the fold actions are fully
+            // handled synchronously in `dispatch_binding_action` (the first
+            // two send `InputEvent::ClearScrollback` / `InputEvent::ResetTerminal`,
+            // the former after resetting the view scroll offset; the folds
+            // mutate `ViewState::folded_blocks` directly) so they need no
+            // deferred-action work.
             KeyAction::ClearScrollback
+            | KeyAction::ResetTerminal
             | KeyAction::FoldPreviousCommand
             | KeyAction::FoldAll
             | KeyAction::UnfoldAll
@@ -2071,6 +2084,41 @@ mod follow_up_tests {
     }
 
     #[test]
+    fn menu_reset_terminal_sends_the_same_event_to_the_active_pane_only() {
+        // One window of two tabs, one pane each.
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[2]);
+        let mut win = gui.windows.remove(&window_id()).expect("window 1 exists");
+        let active_id = win
+            .tabs
+            .active_tab()
+            .active_pane()
+            .map(|pane| pane.id)
+            .expect("the active tab has an active pane");
+        let active_rx = panes[0]
+            .iter()
+            .find_map(|(id, rx)| (*id == active_id).then_some(rx))
+            .expect("the active pane has a receiver");
+        let other_rx = panes[0]
+            .iter()
+            .find_map(|(id, rx)| (*id != active_id).then_some(rx))
+            .expect("the other pane has a receiver");
+
+        let mut deferred = Vec::new();
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::ResetTerminal, &mut deferred);
+
+        let sent: Vec<InputEvent> = active_rx.try_iter().collect();
+        assert!(
+            matches!(sent.as_slice(), [InputEvent::ResetTerminal]),
+            "the menu entry sends the reset event the bound key sends: {sent:?}"
+        );
+        assert!(
+            other_rx.try_recv().is_err(),
+            "a pane that is not active is not reset"
+        );
+        assert!(deferred.is_empty(), "the reset is applied directly");
+    }
+
+    #[test]
     fn bound_toggle_menu_bar_flips_the_session_state_and_not_the_config() {
         use crate::gui::menu_bar_visibility::MenuBarVisibility;
 
@@ -2098,6 +2146,7 @@ mod follow_up_tests {
 
         for action in [
             KeyAction::ClearScrollback,
+            KeyAction::ResetTerminal,
             KeyAction::FoldPreviousCommand,
             KeyAction::FoldAll,
             KeyAction::UnfoldAll,

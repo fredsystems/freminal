@@ -38,29 +38,30 @@ fn dsr_status_responds_terminal_ok() {
 
 #[test]
 fn dsr_status_dec_private_variant() {
-    // CSI ? 5 n is also accepted as a status query.
+    // CSI ? 5 n is also accepted as a status query. xterm answers the private
+    // form in kind, `CSI ? 0 n` (charproc.c, CASE_DSR), and a client that sent
+    // DECDSR parses the `?` introducer to tell the answer from a plain DSR.
     let mut h = VtTestHelper::new_default();
     let _ = h.drain_pty_writes();
 
     h.feed(b"\x1b[?5n");
 
     let response = h.drain_pty_writes_concatenated();
-    assert_eq!(response, b"\x1b[0n", "DSR ? Ps=5 must also respond CSI 0 n");
+    assert_eq!(response, b"\x1b[?0n", "DSR ? Ps=5 must respond CSI ? 0 n");
 }
 
 #[test]
-fn dsr_default_param_is_status() {
-    // CSI n with no parameter defaults to Ps=5.
+fn dsr_without_a_ps_gets_no_reply() {
+    // xterm's Ps is DEFAULT, which matches no case, so a bare CSI n is not
+    // answered; it is not read as Ps=5.
     let mut h = VtTestHelper::new_default();
     let _ = h.drain_pty_writes();
 
     h.feed(b"\x1b[n");
+    h.feed(b"\x1b[;n");
 
     let response = h.drain_pty_writes_concatenated();
-    assert_eq!(
-        response, b"\x1b[0n",
-        "DSR with no Ps (default=5) must respond CSI 0 n"
-    );
+    assert_eq!(response, b"", "DSR with no Ps must not be answered");
 }
 
 // ─── DSR Ps=6 — Cursor Position Report ──────────────────────────────────────
@@ -152,7 +153,8 @@ fn cpr_with_origin_mode_and_scroll_region() {
 
 #[test]
 fn cpr_dec_private_variant() {
-    // CSI ? 6 n should also produce a cursor position report.
+    // CSI ? 6 n is DECXCPR: the same position, with the private introducer and
+    // the page parameter.
     let mut h = VtTestHelper::new_default();
     let _ = h.drain_pty_writes();
 
@@ -161,8 +163,8 @@ fn cpr_dec_private_variant() {
 
     let response = h.drain_pty_writes_concatenated();
     assert_eq!(
-        response, b"\x1b[3;7R",
-        "DEC private CPR must also report cursor position"
+        response, b"\x1b[?3;7;1R",
+        "DECXCPR must report the cursor position in the private page form"
     );
 }
 

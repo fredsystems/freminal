@@ -960,11 +960,14 @@ instead of leaving the window idle; the CPU pass already did.
 Two workloads exist for continuous updates, both with a steady cursor like the
 steady set:
 
-- `throughput`: an unthrottled stream, `while :; do seq 1 100000; done`, as fast
-  as the terminal lets the shell write. It is a loop, so, like `spinner` and
-  `status-line`, it is written to a script in the run's isolated HOME and only
-  `. ~/w.bash` is typed. The output backpressure sets the pace, so it measures
-  how a terminal copes with a flood rather than a fixed update rate.
+- `throughput`: an unthrottled stream of `seq 1 100000` chunks, looped as fast
+  as the terminal lets the shell write. The loop is
+  `while :; do seq 1 100000; printf . >>"${HOME}/lines"; done`. It is a loop, so,
+  like `spinner` and `status-line`, it is written to a script in the run's
+  isolated HOME and only `. ~/w.bash` is typed. The output backpressure sets the
+  pace, so it measures how a terminal copes with a flood rather than a fixed
+  update rate. The `printf` appends one byte to a line counter after every
+  chunk; see "Per-line figures for `throughput`".
 - `page-scroll-fast`: continuous scrolling through scrollback. After
   `seq 1 20000` is typed, a loop sends Shift+PageUp / Shift+PageDown every 50 ms
   in sweeps of 40 pages up and then 40 down (`PARITY_PAGE_SCROLL_PAGES`), so the
@@ -985,6 +988,212 @@ the frame pass. It keeps its blinking cursor. For example:
 ```sh
 run-matrix.sh series flood /tmp/freminal-flood throughput sustained-output-varying page-scroll-fast
 ```
+
+### Per-line figures for `throughput`
+
+Under a flood every terminal is saturated, so task-clock ms/s measures how busy
+the terminal was, not how much it did. The `throughput` workload therefore counts
+its own output: after each `seq 1 100000` the script appends one byte to
+`lines` in the run's isolated HOME (a builtin `printf` and a plain redirection:
+no extra process, no pipe on `seq`, so the write pattern is the unthrottled
+loop's). The file's size is the number of completed chunks. One byte stands for
+100,000 lines; `parity_workload_counter_unit` in `workloads.sh` is the one place
+that says so, and prints nothing for a workload with no counter.
+
+`capture_collectors` reads the counter's size and `EPOCHREALTIME` immediately
+before it starts the perf collectors and immediately after they all return (after
+a snapshot of every thread's CPU time, in the same order at both ends; see
+"Per-thread CPU and the reader's read size"). That measured interval is what the
+line counts are divided by; `wall_seconds`, the nominal interval every ms/s
+figure uses, is unchanged. The sample CSV ends with two columns after
+`exited_tids`:
+
+- `lines`: the byte delta times the counter unit;
+- `lines_wall_seconds`: the measured interval in seconds, six decimals.
+
+Both are blank for a workload with no counter, never zero.
+
+The counter is quantised to whole chunks, so each end of the interval can be up
+to one chunk (100,000 lines) out: the error over an interval is about two chunks.
+At a million lines per second a 60-second confirm interval covers 600 chunks, so
+the error is small there, but it grows for a short interval or a slow terminal.
+
+`summarize.py` derives lines per second (`lines / lines_wall_seconds`) and CPU ms
+per million lines for every sample. The task clock covers perf's nominal window
+and the lines the measured one, so neither figure divides one window's total by
+the other's: CPU per million lines is a ratio of rates, the task-clock rate
+(`task_clock_ms / wall_seconds`) over the line rate, times a million. For every
+workload where every sample of every terminal carries a count, it prints a
+section of its own after the paired-delta lines (and before the `--frames` table)
+that starts `per-line paired deltas: first terminal minus second, paired by
+repeat (no materiality floor)`. It has one line per pair, the pairs being the
+ones the paired-delta section reports (for the default set, `freminal` against
+`wezterm` and `freminal` against `ghostty`):
+
+```text
+throughput: freminal vs wezterm n=3 cpu_ms/Mlines delta=1000.000 range=[0.000,2000.000] lines/s delta=0.0 range=[-200000.0,100000.0]
+```
+
+The deltas are medians of the paired differences, with the same seed, bootstrap
+and `range` / `ci95` rule (`ci95` from five pairs) as the ms/s rows, but with no
+`material` flag and no ms/s floor: the floor is a threshold for task-clock rates
+and means nothing for these units. With `--frames`, the steady table gains two
+columns, `lines/s` and `ms/Mlines` (medians across repeats), but only when some
+row has line data; a capture without it prints the table and the report exactly
+as before. A CSV written before the columns existed still reads, with no
+per-line figures. A workload with a counter whose sample counted no lines (a
+stalled flood) cannot be divided by; in place of its pair lines the section
+prints one line naming the first such sample, in terminal order then repeat
+order, for example `throughput: per-line figures skipped: wezterm repeat 2
+counted no lines`, so it does not vanish silently.
+
+### Paced flood workloads
+
+`throughput` saturates every terminal, so its ms/s is occupancy. The paced
+workloads write a **fixed amount of work per second** below every terminal's
+ceiling, so task-clock ms/s is CPU per unit of work directly, and a terminal
+that cannot keep up is caught instead of reported:
+
+- `throughput-paced-light` and `throughput-paced-heavy`. Both are scripted
+  workloads like `throughput`: written to `~/w.bash`, started by typing
+  `. ~/w.bash`, steady cursor, series workloads.
+
+Each tick prints one block, `seq 1 N` for N lines, `PARITY_PACED_TICK_HZ` (100)
+times a second, so the rate is N times 100 lines per second. The block is built
+once at startup; a tick is two builtins, a `printf` of the block and a `printf`
+that appends one byte to `${HOME}/lines` (the same line counter as `throughput`,
+one byte per block), and nothing forks per tick. The wait between ticks is `read -t` on a descriptor
+nothing writes to, not `sleep`. Deadlines are absolute: each is the start plus a
+whole number of 10 ms periods, so a slow tick does not push the later ones back,
+and a loop that is behind does not sleep at all. A terminal that cannot keep the
+pace therefore shows up as a low achieved rate, not as a stretched one.
+
+The target rates are `PARITY_PACED_LIGHT_LINES_PER_SECOND` and
+`PARITY_PACED_HEAVY_LINES_PER_SECOND` in `workloads.sh`: 800,000 and
+1,900,000 lines/s, about 25% and 60% of the slowest terminal's unpaced
+`throughput` ceiling. That ceiling was Ghostty's, about 3.16 million lines/s,
+measured on the maintainer's desktop (Ryzen 9 9950X) on 2026-12-13; WezTerm
+reached about 3.53 million and Freminal about 3.70 million. Re-measure and reset
+the rates if the slowest terminal's ceiling moves well away from that. A rate must be a whole multiple of the
+tick rate, and the tick rate must divide 1,000,000; `parity_paced_block_lines`
+fails loudly otherwise.
+
+**The rate check.** After `capture_collectors` computes the line figures for a
+paced workload it compares the achieved rate (`lines / lines_wall_seconds`) with
+the target. A sample outside `PARITY_PACED_RATE_TOLERANCE_PERCENT` (2) either
+side is invalid: the runner prints the target and the achieved rate, records the
+collector stage `paced-rate-missed` and fails the sample, as it does for a
+thread created during the interval. The counter's quantisation (one block, 10 ms
+of output) is far inside that tolerance over a 30-second interval.
+
+**Liveness.** A paced loop is all builtins and never has a child process, so the
+child-process liveness check cannot be used. For these two workloads
+`assert_workload_live` instead requires the started marker and that the line
+counter grows within the same two-second poll budget; a counter that does not
+grow fails the sample as `loop never started` or `loop started, then stopped`. The
+per-line summary section and the steady table's `lines/s` and `ms/Mlines`
+columns apply to these workloads unchanged. For example:
+
+```sh
+run-matrix.sh series paced /tmp/freminal-paced throughput-paced-light throughput-paced-heavy
+```
+
+### Per-thread CPU and the reader's read size
+
+Under a flood the question after "how much CPU per line" is which thread spends
+it. The runner records every thread's CPU time over the same measured interval as
+the line counter, and, for a Freminal build, the number of `read` syscalls its PTY
+reader thread makes.
+
+**Per-thread CPU.** Immediately before the perf collectors start, and immediately
+after they all return, `capture_collectors` reads
+`/proc/<pid>/task/<tid>/schedstat` and `comm` for every thread of the terminal's
+process (`parity_thread_snapshot`). The first `schedstat` field is the
+nanoseconds the thread has spent on a CPU. Both files are world-readable, so this
+needs no privilege and no `sudo`, and it runs for every selected terminal,
+`freminal-base` included. A thread that exits between the listing and the reads
+is skipped. The snapshot, the line counter and the clock are read in that order
+at both ends, so the time each read takes shifts both ends alike and all three
+bracket the same span; that span is slightly wider than perf's own window,
+because it includes the collectors' start-up and teardown.
+`append_sample_csv` writes one row per thread present in **both** snapshots to
+`LABEL-threads.csv` (beside `LABEL-samples.csv`; both files are created with
+their headers together):
+
+```text
+workload,terminal,repeat,tid,comm,cpu_ms
+```
+
+`cpu_ms` is the difference in milliseconds with six decimals, and the rows are
+ordered by TID, numerically. The `comm` is always quoted, with an embedded quote
+doubled, because a name may contain commas or spaces. A thread that exited during
+the interval is already counted in `exited_tids` and has no row; a thread created
+during it invalidates the sample.
+
+**Reader read count.** For a Freminal build, `capture_collectors` finds the PTY
+reader thread, in a snapshot of its own taken just before the interval's reads so
+that the lookup is not part of the interval, as the one thread whose `comm` starts with
+`freminal-pty-re` (the thread is `freminal-pty-read-<pane>`, and a `comm` is cut
+to 15 characters). Exactly one such thread is required; none, or several, fails
+the sample before any collector starts. It then runs
+`sudo perf stat -x, -t <tid> -e syscalls:sys_enter_read` beside the other
+collectors for the same `--timeout`, with its stderr in `reader-reads.csv`, and
+`collector_preflight` probes that tracepoint when a Freminal build is selected.
+WezTerm and Ghostty have no reader collector. The reader's count is therefore
+read syscalls, not a consumer batch size: the consumer's batching is not
+measured, and freminal's source is not touched.
+
+**New sample columns.** The sample CSV gains `bytes` and `reader_reads` after
+`lines_wall_seconds`. `reader_reads` is the read-syscall count over the nominal
+interval (blank for a peer). `bytes` is what the terminal read from the PTY over
+the measured line interval: the counter's byte delta times
+`parity_workload_counter_bytes`, which for `throughput` is 588,895 bytes of `seq
+1 100000` output plus 100,000, for 688,895 bytes per counter byte. The extra byte
+per line is an assumption about the PTY: its output processing (`ONLCR`) turns
+each `\n` into `\r\n`, so the terminal reads one more byte per line than the
+program wrote. A workload with no counter has a blank `bytes`.
+
+**Reading it.** `summarize.py --threads LABEL-threads.csv` (the runner passes it
+whenever that file exists) prints, after everything else, a per-thread section:
+the header `per-thread cpu: medians across repeats, threads grouped by name, per
+wall-second` and a fixed-width table with a row per workload, terminal and
+thread name (`comm`), busiest first within a terminal:
+
+```text
+workload    terminal  comm             threads     cpu_ms/s    ms/Mlines
+throughput  freminal  freminal-pty-co        1      250.000       2500.0
+throughput  freminal  freminal               1       20.000        200.0
+```
+
+- `threads` is the median number of threads with that name per repeat;
+- `cpu_ms/s` is the median across repeats of the sum of `cpu_ms` over those
+  threads, divided by the sample's nominal `wall_seconds` (a name absent from a
+  repeat counts as zero for it), like every other ms/s figure. The snapshots
+  bracket the collectors' start-up and teardown, so the sum over all threads can
+  exceed the process task clock slightly, by roughly the collectors' start-up time
+  over the duration;
+- `ms/Mlines` is the same sum over the sample's line count times a million, for the
+  samples that have one, and `n/a` otherwise. This one divides the thread CPU by
+  lines directly, with no interval in it, because the snapshots and the counter
+  reads bracket the same span.
+
+A name whose median is under 0.001 ms/s is left out. A threads row with no
+matching sample (workload, terminal, repeat) is an error, since the two CSVs
+come from one capture. Samples with a `reader_reads` also get a reader table,
+printed after the per-thread one, and printed even without `--threads`:
+
+```text
+reader reads: medians across repeats, read syscalls of the Freminal reader thread
+workload    terminal      reads/s   bytes/read
+throughput  freminal       1000.0        600.0
+```
+
+`reads/s` is `reader_reads / wall_seconds` (the perf counter runs over the nominal
+interval), and `bytes/read` is a ratio of rates, because the reads and the bytes
+cover different windows: `(bytes / lines_wall_seconds) / (reader_reads /
+wall_seconds)`, medians across repeats. It is `n/a` without `bytes` or the line
+interval, or with no reads. A capture with neither a threads CSV
+nor reader data prints exactly what it did before.
 
 ### Keystroke latency
 
@@ -1404,7 +1613,9 @@ what its label says:
   `btop-default`, `htop`, `watch`, `spinner`, `status-line`,
   `sustained-output*`, `streaming-output`) must have a live child of the
   fixture shell both before the interval and at its end (the scripted
-  workloads add whether their loop ever started to the failure message). The typing and
+  workloads add whether their loop ever started to the failure message). The
+  paced workloads are builtins only and have no child; their line counter must
+  grow instead (see "Paced flood workloads"). The typing and
   scrollback input loops must still be running half a second after they start
   and must reach their deadline.
 - **Window geometry and grid.** Each sample's Hyprland geometry is compared with
@@ -1433,8 +1644,10 @@ what its label says:
   terminal GUI thread created during the interval, invalidates the sample.
 
 The sample CSV therefore ends with `gpu_status` and `exited_tids` columns after
-`grid_cols`; `summarize.py` reads only the columns it needs and ignores the
-rest. `environment.txt` records the resolved path and SHA-256 of the Freminal,
+`grid_cols`, then the `lines`, `lines_wall_seconds`, `bytes` and `reader_reads`
+columns (see "Per-line figures for `throughput`" and "Per-thread CPU and the
+reader's read size"); `summarize.py` reads only the columns it needs and ignores
+the rest. `environment.txt` records the resolved path and SHA-256 of the Freminal,
 WezTerm, Ghostty, `btop`, `htop` and `watch` binaries, the nixpkgs revision, the
 GPU PCI address, the grid mode and target, the Freminal `RUST_LOG` filter, and
 the expected renderer string. WezTerm and Ghostty stderr go to `wezterm.stderr.log` and

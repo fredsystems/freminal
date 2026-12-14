@@ -20,6 +20,12 @@ Freminal falls back to the per-shell default in that case.
 The FTCS marker specification used by Freminal is documented in
 `freminal-common/src/buffer_states/ftcs.rs` in the repository.
 
+The `D` marker also has an emulator-side effect: when it closes an open command
+block, Freminal turns off the input-reporting modes (mouse, focus reporting, kitty
+keyboard, modifyOtherKeys, `?2048`, `?7727`) a crashed program may have left on.
+The scripts do nothing for this; it is controlled by
+`[shell_integration] reset_input_modes_on_command_end` (default `true`).
+
 ---
 
 ## Architecture: Spawn-Time Injection
