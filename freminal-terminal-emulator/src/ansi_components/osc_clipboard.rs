@@ -9,9 +9,9 @@ use freminal_common::buffer_states::terminal_output::TerminalOutput;
 
 /// Maximum decoded size, in bytes, of an OSC 52 clipboard write.
 ///
-/// A set whose decoded payload is larger is dropped with no `SetClipboard`
-/// emitted. The parser's accumulation cap for
-/// OSC 52 is derived from this value; see
+/// A set whose decoded payload is larger, or whose text after lossy UTF-8
+/// conversion is larger, is dropped with no `SetClipboard` emitted. The
+/// parser's accumulation cap for OSC 52 is derived from this value; see
 /// [`MAX_OSC_CLIPBOARD_BYTES`](crate::ansi_components::osc::MAX_OSC_CLIPBOARD_BYTES).
 pub const MAX_OSC52_WRITE_BYTES: usize = 1024 * 1024;
 
@@ -43,7 +43,17 @@ pub(super) fn handle_osc_clipboard(
                     );
                 }
                 Ok(decoded_bytes) => {
+                    // Each invalid byte becomes U+FFFD (three bytes), so the text
+                    // can be up to three times the decoded size; the cap applies
+                    // to what is handed on as well as to what was decoded.
                     let content = String::from_utf8_lossy(&decoded_bytes).into_owned();
+                    if content.len() > MAX_OSC52_WRITE_BYTES {
+                        tracing::debug!(
+                            "OSC 52: clipboard write dropped: {} bytes of text after UTF-8 conversion exceeds the {MAX_OSC52_WRITE_BYTES}-byte cap",
+                            content.len()
+                        );
+                        return;
+                    }
                     output.push(TerminalOutput::OscResponse(AnsiOscType::SetClipboard(
                         selection, content,
                     )));
@@ -215,6 +225,75 @@ mod tests {
     fn osc52_set_one_byte_over_the_write_cap_is_dropped() {
         let output = feed_set_of_len(MAX_OSC52_WRITE_BYTES + 1);
         assert_eq!(output, []);
+    }
+
+    fn feed_set_of_bytes(decoded: &[u8]) -> Vec<TerminalOutput> {
+        let b64 = freminal_common::base64::encode(decoded);
+        let mut payload = format!("52;c;{b64}").into_bytes();
+        payload.push(0x07);
+        feed_osc(&payload)
+    }
+
+    /// Bytes that decode under the cap but whose lossy UTF-8 text is `text_len`
+    /// bytes long: each `0xFF` becomes U+FFFD (three bytes), and the remainder
+    /// is made up with ASCII.
+    fn invalid_utf8_expanding_to(text_len: usize) -> Vec<u8> {
+        let replacement_len = char::REPLACEMENT_CHARACTER.len_utf8();
+        let mut decoded = vec![0xFF; text_len / replacement_len];
+        decoded.resize(decoded.len() + text_len % replacement_len, b'a');
+        decoded
+    }
+
+    #[test]
+    fn osc52_set_of_invalid_utf8_expanding_past_the_write_cap_is_dropped() {
+        // 1 MiB of decoded bytes is within the decoded cap, but every byte is
+        // invalid UTF-8 and the lossy text would be three times the cap.
+        let output = feed_set_of_bytes(&vec![0xFF; MAX_OSC52_WRITE_BYTES]);
+        assert!(
+            output.is_empty(),
+            "expected no output, got {} outputs",
+            output.len()
+        );
+    }
+
+    #[test]
+    fn osc52_set_of_invalid_utf8_expanding_one_byte_past_the_write_cap_is_dropped() {
+        let decoded = invalid_utf8_expanding_to(MAX_OSC52_WRITE_BYTES + 1);
+        assert!(decoded.len() <= MAX_OSC52_WRITE_BYTES);
+        let output = feed_set_of_bytes(&decoded);
+        assert!(
+            output.is_empty(),
+            "expected no output, got {} outputs",
+            output.len()
+        );
+    }
+
+    #[test]
+    fn osc52_set_of_invalid_utf8_expanding_to_exactly_the_write_cap_is_emitted() {
+        let output = feed_set_of_bytes(&invalid_utf8_expanding_to(MAX_OSC52_WRITE_BYTES));
+        let [TerminalOutput::OscResponse(AnsiOscType::SetClipboard(_, content))] =
+            output.as_slice()
+        else {
+            panic!(
+                "expected a single SetClipboard, got {} outputs",
+                output.len()
+            );
+        };
+        assert_eq!(content.len(), MAX_OSC52_WRITE_BYTES);
+    }
+
+    #[test]
+    fn osc52_set_of_invalid_utf8_expanding_to_just_under_the_write_cap_is_emitted() {
+        let output = feed_set_of_bytes(&invalid_utf8_expanding_to(MAX_OSC52_WRITE_BYTES - 1));
+        let [TerminalOutput::OscResponse(AnsiOscType::SetClipboard(_, content))] =
+            output.as_slice()
+        else {
+            panic!(
+                "expected a single SetClipboard, got {} outputs",
+                output.len()
+            );
+        };
+        assert_eq!(content.len(), MAX_OSC52_WRITE_BYTES - 1);
     }
 
     #[test]
