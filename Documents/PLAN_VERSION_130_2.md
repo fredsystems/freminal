@@ -1602,7 +1602,7 @@ own PR, with tests, after which its entry's status in the data is updated.
   pushes the effective `ColorScheme` over the input channel (`InputEvent::ColorSchemeUpdate`,
   seeded at spawn); the PTY thread answers `?996` from it and reports an actual change once.
 
-#### 183.C5 — Layout panes start with the light palette in `auto` mode
+#### 183.C7 — Layout panes start with the light palette in `auto` mode
 
 - **Surfaced:** 183.C4. **Impact:** `spawn_pane_from_leaf` (`freminal/src/gui/tab_spawning.rs`)
   picks the pane palette with `active_slug(false)`, so with `[theme] mode = "auto"` and a dark
