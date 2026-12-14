@@ -439,3 +439,37 @@ jobs:
           prerelease: true
           body_path: release-notes.md
           files: artifacts/*
+
+      # Tell the website repository that a new bundle is attached, so it syncs
+      # and redeploys. A token minted from the site-sync GitHub App is used
+      # because the default GITHUB_TOKEN cannot reach another repository. The
+      # release is already published at this point and a failure here must not
+      # fail it: the website's daily sync picks the bundle up anyway.
+      - name: Mint a token for the website repository
+        id: site-token
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.SITE_SYNC_APP_ID }}
+          private-key: ${{ secrets.SITE_SYNC_APP_PRIVATE_KEY }}
+          owner: fredsystems
+          repositories: freminal-website
+
+      - name: Notify the website of the new site-data
+        id: site-dispatch
+        if: steps.site-token.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.site-token.outputs.token }}
+          SITE_SHA256: ${{ steps.site-data.outputs.sha256 }}
+          NIGHTLY_TAG: ${{ needs.check-changes.outputs.tag }}
+        run: |
+          gh api repos/fredsystems/freminal-website/dispatches \
+            -f event_type=freminal-site-data \
+            -f 'client_payload[channel]=nightly' \
+            -f "client_payload[tag]=$NIGHTLY_TAG" \
+            -f "client_payload[sha256]=$SITE_SHA256"
+
+      - name: Warn when the website was not notified
+        if: steps.site-token.outcome == 'failure' || steps.site-dispatch.outcome == 'failure'
+        run: echo "::warning::The website was not notified of this nightly's site-data; its daily sync will pick it up."

@@ -347,6 +347,8 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   with `event_type: freminal-site-data` and `client_payload: {channel, tag, sha256}` (the
   bundle's hash). Both steps `continue-on-error: true` with a `::warning::` on failure (R19.17).
 - **Verification:** `actionlint` clean.
+- **Done:** token (`create-github-app-token` v3.4.0, `app-id` input), `gh api` dispatch and a
+  warning step, in both `release` jobs.
 
 ### 19.11 — Skill: `freminal-site-data` (new)
 
