@@ -454,6 +454,7 @@ jobs:
           private-key: ${{ secrets.SITE_SYNC_APP_PRIVATE_KEY }}
           owner: fredsystems
           repositories: freminal-website
+          permission-contents: write
 
       - name: Notify the website of the new site-data
         id: site-dispatch

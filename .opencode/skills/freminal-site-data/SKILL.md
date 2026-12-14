@@ -36,7 +36,10 @@ generation fails your pull request.
 | `assets.json`       | `[{name, size, sha256, url}]`, only with `--assets`                                                                          | the release's files                                           |
 
 Changelog entries are `{kind, area, summary, details, migration, platforms, prs, issues,
-advisories}`. Colours are `#rrggbb`; key combos are structured, never display strings, so the
+advisories}`. `assets.json` lists every release file except `site-data.tar.gz` and
+`SHA256SUMS`: the bundle cannot hold its own hash, and `SHA256SUMS` is written after it over
+every other file, bundle included. The site builds the `SHA256SUMS` URL from the tag. With
+`--channel stable` the tag must be `v` plus the workspace version. Colours are `#rrggbb`; key combos are structured, never display strings, so the
 site can write both `Ctrl+Shift+T` and `⌘⇧T`.
 
 The output is byte-for-byte reproducible: JSON keys sorted, pretty-printed with a trailing
@@ -52,7 +55,8 @@ order, no timestamps, no absolute paths in the output).
   - published text (doc titles, descriptions and bodies, config and keybinding descriptions,
     CLI help, theme names) refers to an internal planning document or contains a stray HTML
     tag -- the same rules `cargo xtask changelog check` applies;
-  - `docs/vt/` does not pass `cargo xtask vt check`;
+  - `docs/vt/` does not pass `cargo xtask vt check`, or the changelog does not pass
+    `cargo xtask changelog check`;
   - a page in `docs/` has a bad file name or front matter (the accepted subset is documented
     at the top of `xtask/src/site_data/docs.rs`).
 - **Doc comments on config types are published text.** A config option's `///` comment and
