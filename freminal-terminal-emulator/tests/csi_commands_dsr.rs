@@ -133,19 +133,32 @@ fn dec_private_dsr_reads_only_the_first_two_parameters_capped_at_65535() {
     }
 }
 
-// ── Default parameter (no Ps digit) ─────────────────────────────────
+// ── No Ps ───────────────────────────────────────────────────────────
 
 #[test]
-fn dsr_default_produces_device_status_report() {
-    // ESC[n with no parameter defaults to Ps=5 (device status)
-    let outputs = push_seq("\x1b[n");
-    assert!(
-        outputs.iter().any(|o| matches!(
-            o,
-            TerminalOutput::DeviceStatusReport(DeviceStatusForm::Ansi)
-        )),
-        "ESC[n (default) must produce DeviceStatusReport(Ansi), got: {outputs:?}"
-    );
+fn dsr_without_a_ps_is_invalid() {
+    // xterm's Ps is DEFAULT, which matches no case, so a bare `CSI n` gets no
+    // reply; it is not read as Ps=5.
+    for seq in ["\x1b[n", "\x1b[;n", "\x1b[;5n"] {
+        assert_eq!(push_seq(seq), vec![TerminalOutput::Invalid], "{seq:?}");
+    }
+}
+
+#[test]
+fn dsr_reads_only_the_first_two_parameters_capped_at_65535() {
+    let huge = "9".repeat(70);
+    let ansi = vec![TerminalOutput::DeviceStatusReport(DeviceStatusForm::Ansi)];
+    let cpr = vec![TerminalOutput::CursorReport(CursorReportForm::Cpr)];
+    let cases = [
+        ("\x1b[5;9n".to_string(), ansi.clone()),
+        (format!("\x1b[5;1;{huge}n"), ansi),
+        (format!("\x1b[6;{huge}n"), cpr),
+        ("\x1b[65536n".to_string(), vec![TerminalOutput::Invalid]),
+        (format!("\x1b[{huge}n"), vec![TerminalOutput::Invalid]),
+    ];
+    for (seq, expected) in cases {
+        assert_eq!(push_seq(&seq), expected, "{seq:?}");
+    }
 }
 
 // ── Unknown Ps value ────────────────────────────────────────────────

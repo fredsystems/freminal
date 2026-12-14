@@ -9,6 +9,8 @@ Also 2026-12-13 — Task 175.C6: `?2` row updated (VT52 entry also saves and cle
 
 Also 2026-12-13 — Task 175.C5: DSR row notes the private forms (`CSI ? 5 n` replies `CSI ? 0 n`; the DECDSR queries xterm answers are answered, and UDK status `CSI ? 25 n` replies `CSI ? 21 n` (locked, as freminal has no DECUDK; xterm says unlocked); only the first two parameters are read, capped at 65535, and `CSI ? n` with no Ps gets no reply).
 
+Also 2026-12-13 — Task 175.C9: DSR (`CSI Ps n`) with no Ps gets no reply (it is not read as Ps=5), and a plain DSR reads only its first two parameters, capped at 65535. The DSR row is unchanged: it never named a default Ps.
+
 Also 2026-12-13 — Task 175.C2: `?2` row updated (entering VT52 saves and clears DECAWM, `?45`, `?1045`, DECLRMM and DECOM; `ESC <` restores them).
 
 Also 2026-12-12 — Task 168.9: `?1045` row updated (independent of `?45`, never into scrollback).

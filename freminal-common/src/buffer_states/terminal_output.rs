@@ -99,8 +99,8 @@ pub enum DecStatusQuery {
     /// `Ps = 62`: macro space (DECMSR).
     MacroSpace,
     /// `Ps = 63`: memory checksum (DECCKSR), carrying the request id the reply
-    /// echoes (`0` when the request omitted it).
-    MemoryChecksum { pid: usize },
+    /// echoes (`0` when the request omitted it); the parser caps it at 65535.
+    MemoryChecksum { pid: u16 },
     /// `Ps = 75`: data integrity.
     DataIntegrity,
     /// `Ps = 85`: multiple-session status.

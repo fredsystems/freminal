@@ -1116,6 +1116,12 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `175.C
     the reason.
   - **Scheduling:** reported 2026-12-13; proposed for this task with the R1 ruling round (a
     change to an existing ANSI reply, so it waits for the orchestrator's go-ahead).
+  - **Ruling and done (2026-12-13):** do it here. The plain and private forms share one
+    parameter reader (first two fields, each saturating at 65535 in `u16`, the rest ignored);
+    `CSI n` and `CSI ; n` get no reply, an oversized Ps is capped and gets none; `CSI 5 n` and
+    `CSI 6 n` are unchanged. The DECCKSR Pid is `u16`. Tests in `dsr.rs`,
+    `tests/csi_commands_dsr.rs`, `tests/dec_private_dsr.rs`; the `vttest_reports` test that
+    pinned `CSI n` → `CSI 0 n` now expects no reply (a test assertion; goldens unchanged).
 - **175.C6 — xterm's VT52 entry clears more than the five modes freminal now saves.**
   - **Surface:** found by the 175.4 review (R3). `srm_DECANM` sets all of `xw->flags` to 0,
     which besides the five 175.C2 modes clears IRM (`INSERT`), LNM (`LINEFEED`), DECSCNM

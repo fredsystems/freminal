@@ -51,18 +51,17 @@ fn dsr_status_dec_private_variant() {
 }
 
 #[test]
-fn dsr_default_param_is_status() {
-    // CSI n with no parameter defaults to Ps=5.
+fn dsr_without_a_ps_gets_no_reply() {
+    // xterm's Ps is DEFAULT, which matches no case, so a bare CSI n is not
+    // answered; it is not read as Ps=5.
     let mut h = VtTestHelper::new_default();
     let _ = h.drain_pty_writes();
 
     h.feed(b"\x1b[n");
+    h.feed(b"\x1b[;n");
 
     let response = h.drain_pty_writes_concatenated();
-    assert_eq!(
-        response, b"\x1b[0n",
-        "DSR with no Ps (default=5) must respond CSI 0 n"
-    );
+    assert_eq!(response, b"", "DSR with no Ps must not be answered");
 }
 
 // ─── DSR Ps=6 — Cursor Position Report ──────────────────────────────────────

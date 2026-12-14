@@ -51,6 +51,42 @@ fn plain_status_keeps_the_ansi_form() {
 }
 
 #[test]
+fn a_plain_query_with_no_ps_gets_no_reply() {
+    for request in [&b"\x1b[n"[..], b"\x1b[;n", b"\x1b[;5n"] {
+        let (mut state, rx) = make_state();
+        assert_eq!(reply_to(&mut state, &rx, request), b"", "{request:?}");
+    }
+}
+
+#[test]
+fn a_plain_query_reads_only_the_first_two_parameters() {
+    assert_reply(b"\x1b[5;9n", b"\x1b[0n");
+    assert_reply(b"\x1b[5;1;2n", b"\x1b[0n");
+
+    // A huge later parameter never refuses the query: the first still answers.
+    let (mut state, rx) = make_state();
+    let request = format!("\x1b[5;{}n", "9".repeat(70));
+    assert_eq!(reply_to(&mut state, &rx, request.as_bytes()), b"\x1b[0n");
+
+    let (mut state, rx) = make_state();
+    let request = format!("\x1b[6;{}n", "9".repeat(70));
+    assert_eq!(reply_to(&mut state, &rx, request.as_bytes()), b"\x1b[1;1R");
+}
+
+#[test]
+fn a_plain_ps_over_65535_is_capped_and_gets_no_reply() {
+    for ps in ["65536", "99999", &"9".repeat(70)] {
+        let (mut state, rx) = make_state();
+        let request = format!("\x1b[{ps}n");
+        assert_eq!(
+            reply_to(&mut state, &rx, request.as_bytes()),
+            b"",
+            "CSI {ps} n"
+        );
+    }
+}
+
+#[test]
 fn private_status_answers_with_the_private_introducer() {
     assert_reply(b"\x1b[?5n", b"\x1b[?0n");
 }

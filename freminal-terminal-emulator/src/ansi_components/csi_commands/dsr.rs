@@ -3,30 +3,27 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use crate::ansi::{ParserOutcome, parse_param_as};
+use crate::ansi::ParserOutcome;
 use crate::ansi_components::tracer::escape_sequence_for_log;
 use crate::error::ParserFailures;
 use freminal_common::buffer_states::terminal_output::{
     CursorReportForm, DecStatusQuery, DeviceStatusForm, TerminalOutput,
 };
 
-/// The largest value xterm keeps for a numeric parameter (`MAX_I_PARAM`): a
-/// longer run of digits saturates here instead of growing or being refused.
-const MAX_PARAM: usize = 65_535;
-
 /// What xterm echoes as the DECCKSR Pid when the second parameter is present
 /// but empty (`CSI ? 63 ; n`). It stores that parameter as DEFAULT (-1) and
 /// prints it as an unsigned 16-bit value.
-const EMPTY_PID: usize = MAX_PARAM;
+const EMPTY_PID: u16 = u16::MAX;
 
-/// Parse the first two `;`-separated parameters of a private DSR the way
-/// xterm does: a run of digits saturates at [`MAX_PARAM`], an empty field is
-/// `None`, and every parameter after the second is ignored whatever it holds.
+/// Parse the first two `;`-separated parameters of a DSR the way xterm does: a
+/// run of digits saturates at 65535 (xterm's `MAX_I_PARAM`, which is
+/// `u16::MAX`) instead of growing or being refused, an empty field is `None`,
+/// and every parameter after the second is ignored whatever it holds.
 ///
 /// The result has one entry per parameter present among the first two, so a
 /// missing second parameter is distinguishable from an empty one. `None` is
 /// returned when either of those two fields holds anything but digits.
-fn parse_private_params(params: &[u8]) -> Option<Vec<Option<usize>>> {
+fn parse_params(params: &[u8]) -> Option<Vec<Option<u16>>> {
     params
         .split(|b| *b == b';')
         .take(2)
@@ -36,9 +33,12 @@ fn parse_private_params(params: &[u8]) -> Option<Vec<Option<usize>>> {
             }
             field
                 .iter()
-                .try_fold(0_usize, |value, byte| {
-                    byte.is_ascii_digit()
-                        .then(|| (value * 10 + usize::from(byte - b'0')).min(MAX_PARAM))
+                .try_fold(0_u16, |value, byte| {
+                    byte.is_ascii_digit().then(|| {
+                        value
+                            .saturating_mul(10)
+                            .saturating_add(u16::from(byte - b'0'))
+                    })
                 })
                 .map(Some)
         })
@@ -63,8 +63,8 @@ fn parse_private_params(params: &[u8]) -> Option<Vec<Option<usize>>> {
 /// - Ps = 996 → Color theme query: respond with `CSI ? 997 ; Ps n`
 ///   where Ps = 1 (light) or 2 (dark)
 ///
-/// A private query reads only its first two parameters, each capped at 65535,
-/// and ignores the rest; one with no Ps is not answered.
+/// A query reads only its first two parameters, each capped at 65535, and
+/// ignores the rest; one with no Ps, plain or private, is not answered.
 pub fn ansi_parser_inner_csi_finished_dsr(
     params: &[u8],
     output: &mut Vec<TerminalOutput>,
@@ -73,15 +73,9 @@ pub fn ansi_parser_inner_csi_finished_dsr(
     let is_private = params.first() == Some(&b'?');
     let actual_params = if is_private { &params[1..] } else { params };
 
-    // Only the private form carries more than one parameter (DECCKSR's Pid).
-    let parsed = if is_private {
-        parse_private_params(actual_params)
-    } else {
-        parse_param_as::<usize>(actual_params)
-            .ok()
-            .map(|param| vec![param])
-    };
-    let Some(parsed) = parsed else {
+    // Only the private form uses the second parameter (DECCKSR's Pid), but both
+    // read the same two and ignore the rest, as xterm does.
+    let Some(parsed) = parse_params(actual_params) else {
         warn!(
             "Invalid DSR command (CSI n); raw params: \"{}\"",
             escape_sequence_for_log(params)
@@ -94,11 +88,9 @@ pub fn ansi_parser_inner_csi_finished_dsr(
     };
     let param = parsed.first().copied().flatten();
 
-    // A private query with no Ps is not answered: xterm's Ps is then DEFAULT,
-    // which no case matches. Only the plain form treats a missing Ps as 5.
-    let ps = if is_private { param } else { param.or(Some(5)) };
-
-    let report = match (is_private, ps) {
+    // A query with no Ps is not answered: xterm's Ps is then DEFAULT, which no
+    // case matches, so it is not read as 5.
+    let report = match (is_private, param) {
         (true, Some(5)) => TerminalOutput::DeviceStatusReport(DeviceStatusForm::DecPrivate),
         (false, Some(5)) => TerminalOutput::DeviceStatusReport(DeviceStatusForm::Ansi),
         (true, Some(6)) => TerminalOutput::CursorReport(CursorReportForm::Decxcpr),
@@ -218,6 +210,59 @@ mod tests {
     }
 
     #[test]
+    fn dsr_plain_without_a_ps_is_not_answered() {
+        // xterm's Ps is DEFAULT, which matches no case; it does not read it as 5.
+        for params in [&b""[..], b";", b";5", b";6"] {
+            let (result, output) = parse(params);
+            assert_eq!(result, ParserOutcome::Finished, "{params:?}");
+            assert_eq!(output, vec![TerminalOutput::Invalid], "{params:?}");
+        }
+    }
+
+    #[test]
+    fn dsr_plain_reads_only_the_first_two_parameters() {
+        let (result, output) = parse(b"5;9");
+        assert_eq!(result, ParserOutcome::Finished);
+        assert_eq!(
+            output,
+            vec![TerminalOutput::DeviceStatusReport(DeviceStatusForm::Ansi)]
+        );
+
+        // A huge parameter after the first is never a reason to refuse.
+        let params = format!("6;{}", "9".repeat(70));
+        let (result, output) = parse(params.as_bytes());
+        assert_eq!(result, ParserOutcome::Finished);
+        assert_eq!(
+            output,
+            vec![TerminalOutput::CursorReport(CursorReportForm::Cpr)]
+        );
+
+        let params = format!("5;1;{}", "9".repeat(70));
+        let (result, output) = parse(params.as_bytes());
+        assert_eq!(result, ParserOutcome::Finished);
+        assert_eq!(
+            output,
+            vec![TerminalOutput::DeviceStatusReport(DeviceStatusForm::Ansi)]
+        );
+    }
+
+    #[test]
+    fn dsr_plain_ps_is_capped_at_65535_and_then_unknown() {
+        for ps in ["65535", "65536", "99999", &"9".repeat(70)] {
+            let (result, output) = parse(ps.as_bytes());
+            assert_eq!(result, ParserOutcome::Finished, "{ps}");
+            assert_eq!(output, vec![TerminalOutput::Invalid], "{ps}");
+        }
+    }
+
+    #[test]
+    fn dsr_plain_non_digit_second_parameter_is_still_a_failure() {
+        let (result, output) = parse(b"5;x");
+        assert!(matches!(result, ParserOutcome::InvalidParserFailure(_)));
+        assert!(output.contains(&TerminalOutput::Invalid));
+    }
+
+    #[test]
     fn dsr_private_status_queries() {
         let cases: [(&[u8], DecStatusQuery); 9] = [
             (b"?15", DecStatusQuery::Printer),
@@ -253,7 +298,7 @@ mod tests {
         );
     }
 
-    fn memory_checksum(pid: usize) -> Vec<TerminalOutput> {
+    fn memory_checksum(pid: u16) -> Vec<TerminalOutput> {
         vec![TerminalOutput::DecStatusReport(
             DecStatusQuery::MemoryChecksum { pid },
         )]
