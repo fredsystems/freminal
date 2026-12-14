@@ -1,0 +1,10 @@
+family = "esc"
+mnemonic = "DECSC"
+name = "Save Cursor"
+syntax = "ESC 7"
+status = "done"
+summary = "Saves the cursor position and rendition."
+
+[[reference]]
+source = "vt510"
+anchor = "DECSC"

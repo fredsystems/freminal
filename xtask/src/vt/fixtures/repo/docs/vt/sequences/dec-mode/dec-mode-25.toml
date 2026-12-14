@@ -1,0 +1,11 @@
+family = "dec-mode"
+mnemonic = "DECTCEM"
+number = 25
+name = "Text Cursor Enable"
+syntax = "CSI ? 25 h"
+status = "done"
+summary = "Shows the cursor."
+
+[[reference]]
+source = "vt510"
+anchor = "DECTCEM"

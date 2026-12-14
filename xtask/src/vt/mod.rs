@@ -18,7 +18,13 @@
 //! decides whether the data is valid is a pure function over a [`Tree`] of
 //! names and text, so it is tested without a filesystem; only [`read_tree`]
 //! touches the disk. A directory that does not exist is empty.
+//!
+//! [`render`] turns the data into `ESCAPE_SEQUENCE_COVERAGE.md` and
+//! `ESCAPE_SEQUENCE_GAPS.md`. `vt check` also compares those files, when they
+//! are generated ones, with a fresh render, so a change to the data that was
+//! not rendered is caught.
 
+mod render;
 mod schema;
 
 use std::{
@@ -33,6 +39,7 @@ use color_eyre::{
     Result,
 };
 
+use render::{render_coverage, render_gaps, Record, GENERATED_MARKER};
 use schema::{entry_problems, source_problems, Entry, Family, Patterns, SourceRegistry};
 
 /// The source registry, relative to the workspace root.
@@ -44,20 +51,42 @@ const SEQUENCES_DIR: &str = "docs/vt/sequences";
 /// The directory of concept pages, relative to the workspace root.
 const CONCEPTS_DIR: &str = "docs/vt/concepts";
 
+/// Where the generated documents are written when `--out` is not given,
+/// relative to the workspace root.
+const DOCUMENTS_DIR: &str = "Documents";
+
+/// The generated coverage document's file name.
+const COVERAGE_FILE: &str = "ESCAPE_SEQUENCE_COVERAGE.md";
+
+/// The generated gaps document's file name.
+const GAPS_FILE: &str = "ESCAPE_SEQUENCE_GAPS.md";
+
 /// What `cargo xtask vt` can do.
 #[derive(Clone, Debug, Subcommand)]
 pub enum VtAction {
     /// Validate every file in `docs/vt/`
     ///
     /// Prints each problem as `<path>: <message>` and exits non-zero when
-    /// there is one. A missing directory counts as empty.
+    /// there is one. A missing directory counts as empty. When the data is
+    /// valid and `Documents/` holds generated documents, also fails if one
+    /// is out of date with the data.
     Check,
+
+    /// Write `ESCAPE_SEQUENCE_COVERAGE.md` and `ESCAPE_SEQUENCE_GAPS.md`
+    ///
+    /// Refuses, and writes nothing, when `vt check` finds a problem.
+    Render {
+        /// The directory to write to; relative to the workspace root
+        #[arg(long, default_value = DOCUMENTS_DIR)]
+        out: PathBuf,
+    },
 }
 
 /// Run one `vt` action.
 pub fn run(action: &VtAction) -> Result<()> {
     match action {
         VtAction::Check => check(),
+        VtAction::Render { out } => render_command(out),
     }
 }
 
@@ -139,14 +168,125 @@ pub fn check() -> Result<()> {
     bail!("vt: {} problem(s) found", problems.len())
 }
 
-/// Read `docs/vt/` under `root` and validate everything in it.
+/// `cargo xtask vt render`.
+fn render_command(out: &Path) -> Result<()> {
+    let root = workspace_root()?;
+    let directory = root.join(out);
+    render_root(root, &directory)?;
+    tracing::info!(
+        "vt: wrote {COVERAGE_FILE} and {GAPS_FILE} to {}",
+        directory.display()
+    );
+    Ok(())
+}
+
+/// Read `docs/vt/` under `root`, check it, and write the two generated
+/// documents into `directory`.
+///
+/// Nothing is written when the data has a problem; the problems are printed
+/// and the result is an error.
+fn render_root(root: &Path, directory: &Path) -> Result<()> {
+    let (tree, problems) = read_and_check(root)?;
+    if !problems.is_empty() {
+        for problem in &problems {
+            println!("{problem}");
+        }
+        bail!(
+            "vt: {} problem(s) found; nothing was rendered",
+            problems.len()
+        );
+    }
+    let (coverage, gaps) = render_tree(&tree)?;
+    fs::create_dir_all(directory)
+        .wrap_err_with(|| format!("failed to create {}", directory.display()))?;
+    for (name, text) in [(COVERAGE_FILE, coverage), (GAPS_FILE, gaps)] {
+        let path = directory.join(name);
+        fs::write(&path, text).wrap_err_with(|| format!("failed to write {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// The text of the coverage and gaps documents for the data in `tree`, which
+/// must be free of problems.
+///
+/// # Errors
+///
+/// Fails when an entry or the source registry does not parse, which a tree
+/// that passed [`check_tree`] never does.
+fn render_tree(tree: &Tree) -> Result<(String, String)> {
+    let sources = match &tree.sources {
+        Some(file) => SourceRegistry::parse(&file.text)
+            .wrap_err_with(|| format!("{} does not parse", file.path))?,
+        None => SourceRegistry::default(),
+    };
+    let mut records = Vec::new();
+    for entry_file in &tree.entries {
+        let Some(id) = entry_file.name.strip_suffix(".toml") else {
+            bail!("{} is not an entry file", entry_file.file.path);
+        };
+        let entry = Entry::parse(&entry_file.file.text)
+            .wrap_err_with(|| format!("{} does not parse", entry_file.file.path))?;
+        records.push(Record {
+            id: id.to_owned(),
+            entry,
+        });
+    }
+    Ok((render_coverage(&records, &sources), render_gaps(&records)))
+}
+
+/// Read `docs/vt/` under `root` and validate everything in it, then, when the
+/// data is valid, report each generated document that is out of date.
 ///
 /// An `Err` means the directories could not be read; a problem with the data
 /// is a [`Problem`] in the returned list.
 fn check_root(root: &Path) -> Result<Vec<Problem>> {
+    let (tree, mut problems) = read_and_check(root)?;
+    if problems.is_empty() {
+        problems.extend(stale_documents(root, &tree)?);
+    }
+    Ok(problems)
+}
+
+/// Read `docs/vt/` under `root` and the problems with the data in it.
+fn read_and_check(root: &Path) -> Result<(Tree, Vec<Problem>)> {
     let patterns = Patterns::new().wrap_err("a vt pattern does not compile")?;
     let tree = read_tree(root)?;
-    Ok(check_tree(&tree, &patterns))
+    let problems = check_tree(&tree, &patterns);
+    Ok((tree, problems))
+}
+
+/// A problem for each generated document in `Documents/` that differs from a
+/// fresh render of `tree`.
+///
+/// A document that is not there, or that does not carry
+/// [`GENERATED_MARKER`] on its third line (the hand-written one it will
+/// replace), is not compared.
+fn stale_documents(root: &Path, tree: &Tree) -> Result<Vec<Problem>> {
+    let (coverage, gaps) = render_tree(tree)?;
+    let mut problems = Vec::new();
+    for (name, fresh) in [(COVERAGE_FILE, coverage), (GAPS_FILE, gaps)] {
+        let relative = format!("{DOCUMENTS_DIR}/{name}");
+        let path = root.join(DOCUMENTS_DIR).join(name);
+        if !path.is_file() {
+            continue;
+        }
+        match read_text(&path, &relative)? {
+            Ok(existing) if is_generated(&existing) && existing != fresh => {
+                problems.push(Problem::new(
+                    &relative,
+                    "is out of date with docs/vt/; run `cargo xtask vt render`",
+                ));
+            }
+            Ok(_) => {}
+            Err(problem) => problems.push(problem),
+        }
+    }
+    Ok(problems)
+}
+
+/// Whether `text` is a document `vt render` wrote.
+fn is_generated(text: &str) -> bool {
+    text.lines().nth(2) == Some(GENERATED_MARKER)
 }
 
 /// The paths in the directory `directory`, sorted. A directory that does not
@@ -736,6 +876,200 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, [0xff, 0xfe]).unwrap();
         let found = check_root(dir.path()).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("UTF-8"), "{found:?}");
+    }
+
+    /// The fixture tree: a small `docs/vt/` with entries in several families.
+    fn fixture_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/vt/fixtures/repo")
+    }
+
+    const COVERAGE_GOLDEN: &str = include_str!("fixtures/golden/ESCAPE_SEQUENCE_COVERAGE.md");
+    const GAPS_GOLDEN: &str = include_str!("fixtures/golden/ESCAPE_SEQUENCE_GAPS.md");
+
+    /// Copy the fixture's `docs/vt/` into `target`.
+    fn copy_fixture(target: &Path) {
+        fn copy_directory(from: &Path, to: &Path) {
+            fs::create_dir_all(to).unwrap();
+            for item in fs::read_dir(from).unwrap() {
+                let path = item.unwrap().path();
+                let destination = to.join(path.file_name().unwrap());
+                if path.is_dir() {
+                    copy_directory(&path, &destination);
+                } else {
+                    fs::copy(&path, &destination).unwrap();
+                }
+            }
+        }
+        copy_directory(&fixture_root().join("docs/vt"), &target.join("docs/vt"));
+    }
+
+    fn read(path: &Path) -> String {
+        fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn the_fixture_data_is_valid() {
+        assert_empty(&check_root(&fixture_root()).unwrap());
+    }
+
+    #[test]
+    fn the_fixture_renders_to_the_golden_files() {
+        let out = tempfile::tempdir().unwrap();
+        render_root(&fixture_root(), out.path()).unwrap();
+        assert_eq!(read(&out.path().join(COVERAGE_FILE)), COVERAGE_GOLDEN);
+        assert_eq!(read(&out.path().join(GAPS_FILE)), GAPS_GOLDEN);
+    }
+
+    #[test]
+    fn the_golden_files_carry_the_marker_on_their_third_line() {
+        assert!(is_generated(COVERAGE_GOLDEN));
+        assert!(is_generated(GAPS_GOLDEN));
+        assert!(!is_generated(
+            "# Escape Sequence Coverage\n\n## Last updated\n"
+        ));
+        assert!(!is_generated(""));
+    }
+
+    #[test]
+    fn render_creates_the_output_directory() {
+        let out = tempfile::tempdir().unwrap();
+        let nested = out.path().join("a/b");
+        render_root(&fixture_root(), &nested).unwrap();
+        assert!(nested.join(COVERAGE_FILE).is_file());
+        assert!(nested.join(GAPS_FILE).is_file());
+    }
+
+    #[test]
+    fn render_refuses_and_writes_nothing_when_the_data_has_a_problem() {
+        let root = tempfile::tempdir().unwrap();
+        copy_fixture(root.path());
+        write(
+            root.path(),
+            "docs/vt/sequences/csi/csi-bad.toml",
+            &ENTRY.replace("Moves the cursor.", "Moves the cursor"),
+        );
+        let out = root.path().join("out");
+        let error = render_root(root.path(), &out).unwrap_err().to_string();
+        assert!(error.contains("nothing was rendered"), "{error}");
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn render_of_an_empty_tree_writes_documents_with_no_tables_of_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("out");
+        render_root(root.path(), &out).unwrap();
+        assert!(read(&out.join(COVERAGE_FILE)).contains("| Total"));
+        assert!(read(&out.join(GAPS_FILE)).contains("No gaps are recorded."));
+    }
+
+    #[test]
+    fn render_tree_fails_on_data_that_does_not_parse() {
+        let mut broken = read_tree(&fixture_root()).unwrap();
+        broken.entries[0].file.text = "nonsense".to_owned();
+        let error = format!("{:#}", render_tree(&broken).unwrap_err());
+        assert!(error.contains("does not parse"), "{error}");
+        let mut unnamed = read_tree(&fixture_root()).unwrap();
+        unnamed.entries[0].name = "README.md".to_owned();
+        assert!(render_tree(&unnamed).is_err());
+    }
+
+    /// A repository with the fixture data and its documents rendered into
+    /// `Documents/`.
+    fn rendered_repository() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        copy_fixture(root.path());
+        render_root(root.path(), &root.path().join(DOCUMENTS_DIR)).unwrap();
+        root
+    }
+
+    #[test]
+    fn freshly_rendered_documents_are_not_stale() {
+        let root = rendered_repository();
+        assert_empty(&check_root(root.path()).unwrap());
+    }
+
+    #[test]
+    fn a_change_to_the_data_is_reported_for_each_document_it_changes() {
+        let root = rendered_repository();
+        let path = root.path().join("docs/vt/sequences/csi/csi-cup.toml");
+        let changed = read(&path).replace("Moves the cursor to", "Puts the cursor at");
+        fs::write(&path, changed).unwrap();
+        let found: Vec<String> = check_root(root.path())
+            .unwrap()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].starts_with("Documents/ESCAPE_SEQUENCE_COVERAGE.md: "),
+            "{found:?}"
+        );
+        assert!(found[0].contains("cargo xtask vt render"), "{found:?}");
+
+        // A new gap changes the gaps document as well.
+        fs::write(
+            root.path().join("docs/vt/sequences/csi/csi-rep.toml"),
+            read(&root.path().join("docs/vt/sequences/csi/csi-rep.toml"))
+                .replace("v0.14.0", "v0.16.0"),
+        )
+        .unwrap();
+        let found = check_root(root.path()).unwrap();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[1].path.ends_with(GAPS_FILE), "{found:?}");
+    }
+
+    #[test]
+    fn a_hand_edited_generated_document_is_stale() {
+        let root = rendered_repository();
+        let path = root.path().join(DOCUMENTS_DIR).join(GAPS_FILE);
+        fs::write(&path, format!("{}\nedited\n", read(&path))).unwrap();
+        let found = check_root(root.path()).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].path.ends_with(GAPS_FILE), "{found:?}");
+    }
+
+    #[test]
+    fn missing_documents_are_not_reported() {
+        let root = tempfile::tempdir().unwrap();
+        copy_fixture(root.path());
+        assert_empty(&check_root(root.path()).unwrap());
+    }
+
+    #[test]
+    fn hand_written_documents_without_the_marker_are_not_reported() {
+        let root = tempfile::tempdir().unwrap();
+        copy_fixture(root.path());
+        for name in [COVERAGE_FILE, GAPS_FILE] {
+            write(
+                root.path(),
+                &format!("{DOCUMENTS_DIR}/{name}"),
+                "# Escape Sequence Coverage\n\n## Last updated\n\nby hand\n",
+            );
+        }
+        assert_empty(&check_root(root.path()).unwrap());
+    }
+
+    #[test]
+    fn stale_documents_are_not_reported_while_the_data_has_a_problem() {
+        let root = rendered_repository();
+        write(
+            root.path(),
+            "docs/vt/sequences/csi/csi-bad.toml",
+            &ENTRY.replace("Moves the cursor.", "Moves the cursor"),
+        );
+        let found = check_root(root.path()).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].path.ends_with("csi-bad.toml"), "{found:?}");
+    }
+
+    #[test]
+    fn a_generated_document_that_is_not_utf8_is_a_problem() {
+        let root = rendered_repository();
+        fs::write(root.path().join(DOCUMENTS_DIR).join(COVERAGE_FILE), [0xff]).unwrap();
+        let found = check_root(root.path()).unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].message.contains("UTF-8"), "{found:?}");
     }

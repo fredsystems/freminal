@@ -1,0 +1,11 @@
+family = "c0"
+mnemonic = "BEL"
+name = "Bell"
+syntax = "BEL"
+status = "done"
+summary = "Rings the terminal bell."
+example = 'printf "\a"'
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.3"

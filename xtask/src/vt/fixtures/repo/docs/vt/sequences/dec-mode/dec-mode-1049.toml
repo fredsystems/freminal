@@ -1,0 +1,10 @@
+family = "dec-mode"
+number = 1049
+name = "Alternate Screen with Saved Cursor"
+syntax = "CSI ? 1049 h"
+status = "done"
+summary = "Switches to the alternate screen, saving the cursor first."
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h3-Functions-using-CSI-_-ordered-by-the-final-character_s_"

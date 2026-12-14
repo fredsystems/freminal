@@ -1373,11 +1373,18 @@ pre-release (`v0.14.0-beta.1`); `Problem` is duplicated in `vt` rather than shar
   is stale. Column padding as the repo's markdown lint requires.
 - **Tests:** golden fixtures; the output passes `cargo xtask lint-markdown`.
 
+**Done (2026-12-14).** `xtask/src/vt/render.rs`; `vt render [--out DIR]`; a generated file is
+recognised by a marker comment on line 3, so the hand-written documents are not reported
+stale before the cut-over. Summary table of counts per family and status; GAPS sorted by
+importance, then family, then id. Concept pages are linked from the intro only.
+
 #### 183.3 — Gates
 
 - **Scope:** `xtask/src/main.rs` (`precommit()` runs `vt check`).
 - **What:** `cargo xtask precommit` runs the check, so pre-commit and CI's `build-and-check`
   enforce it. No new CI job.
+
+**Done (2026-12-14).**
 
 #### 183.4 — The source registry
 

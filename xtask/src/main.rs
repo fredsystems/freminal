@@ -929,6 +929,8 @@ fn precommit() -> Result<()> {
     // First, because it is fast and a stale `CHANGELOG.md` is the likeliest
     // reason a commit is rejected.
     changelog::check()?;
+    // Also fast: the escape-sequence data, and the documents generated from it.
+    vt::check()?;
     test()?;
     machete()?;
     Ok(())

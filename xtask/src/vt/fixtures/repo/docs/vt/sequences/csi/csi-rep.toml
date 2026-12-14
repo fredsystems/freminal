@@ -1,0 +1,14 @@
+family = "csi"
+mnemonic = "REP"
+name = "Repeat Preceding Character"
+syntax = "CSI Pn b"
+status = "stub"
+summary = "Repeats the preceding graphic character Pn times."
+
+[[reference]]
+source = "ecma-48"
+section = "8.3.103"
+
+[gap]
+importance = "low"
+planned = "v0.14.0"
