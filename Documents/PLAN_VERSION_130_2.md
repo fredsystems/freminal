@@ -955,6 +955,13 @@ Suite: 13857 passed; `check-windows` clean.
   - _Verification:_ a `ctx.run_ui` test, failing first: during a drag, the fill of the tab
     under the pointer equals its non-hovered fill.
   - _Scheduled:_ this task, before the next preview stop.
+  - _Done (2026-12-13):_
+    - Cause: each tab took its hover look from `rect_contains_pointer`, which also holds for
+      the neighbour under the floating tab.
+    - Fix: `TabEditState` carries `TabHover::{Allowed, Withheld}`. It is `Withheld` in the
+      dragged strip, and while a cancelled press is held. The floating tab keeps its 97.C6
+      look.
+    - Tests: three `ctx.run_ui` tests, two of which failed first. Suite: 13871 passed.
 
 ---
 

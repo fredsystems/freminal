@@ -150,6 +150,19 @@ struct TabFacts {
     echo: EchoState,
 }
 
+/// Whether a tab may take the hovered look from the pointer being over it.
+///
+/// While a tab is dragged, and while the bar owns the pointer after a cancelled
+/// drag, the pointer passes over the neighbours: they keep their own look. Only
+/// the floating tab is hovered then, which it is by being the floating tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabHover {
+    /// The pointer over a background tab gives it the hovered look.
+    Allowed,
+    /// No tab takes a hovered look from the pointer.
+    Withheld,
+}
+
 /// The tab bar's editing and dragging state, which a tab reads.
 struct TabEditState<'a> {
     /// The tab being renamed, if any.
@@ -158,6 +171,8 @@ struct TabEditState<'a> {
     rename_buffer: &'a mut String,
     /// The tab drawn as the one being dragged, if any: the floating tab.
     dragged: Option<usize>,
+    /// Whether the pointer over a tab gives it the hovered look.
+    hover: TabHover,
 }
 
 /// What a tab's title and width are drawn from; the same for every tab of the
@@ -944,6 +959,12 @@ impl super::FreminalGui {
         let renaming = win.renaming_tab;
         let style = self.tab_label_style(plan);
         let mut outcome = StripOutcome::idle();
+        // After a cancelled drag the bar owns the pointer until the button
+        // comes up, and no tab is hovered by it.
+        let hover = match win.cancelled_press {
+            CancelledPress::Held => TabHover::Withheld,
+            CancelledPress::Clear => TabHover::Allowed,
+        };
 
         for (run_pos, index) in visible.clone().enumerate() {
             if run_pos > 0 {
@@ -957,6 +978,7 @@ impl super::FreminalGui {
                 renaming,
                 rename_buffer: &mut win.rename_buffer,
                 dragged: None,
+                hover,
             };
             let (interaction, rect) =
                 Self::show_strip_tab(ui, row_id, tab, facts, &mut edit, &style, None);
@@ -1042,6 +1064,7 @@ impl super::FreminalGui {
                 renaming,
                 rename_buffer: &mut win.rename_buffer,
                 dragged: (index == drag.from).then_some(index),
+                hover: TabHover::Withheld,
             };
             let place = egui::Rect::from_min_size(egui::pos2(left, strip.top()), size);
             let (interaction, rect) =
@@ -1646,6 +1669,16 @@ impl super::FreminalGui {
             .inner_margin(egui::Margin::symmetric(8, 4))
     }
 
+    /// The bell a tab's frame is tinted by. The floating tab is not tinted: it
+    /// takes the hovered look, which the tint would colour over.
+    fn frame_bell(bell: TabBellDot, edit: &TabEditState<'_>, index: usize) -> TabBellDot {
+        if edit.dragged == Some(index) {
+            TabBellDot::Hidden
+        } else {
+            bell
+        }
+    }
+
     /// Render the inline rename editor for a tab and return the resulting
     /// [`TabBarAction`].  Commit on Enter, cancel on Escape or focus loss.
     ///
@@ -1840,13 +1873,7 @@ impl super::FreminalGui {
 
         let bell = TabBellDot::of(tab, activity);
         let has_bell = bell == TabBellDot::Shown;
-        // The floating tab is not tinted by its bell: it takes the hovered
-        // look, which the bell tint would colour over.
-        let frame_bell = if is_floating {
-            TabBellDot::Hidden
-        } else {
-            bell
-        };
+        let frame_bell = Self::frame_bell(bell, edit, index);
 
         // Two-phase frame: lay the content out first (so we know the tab's
         // hover state and final size), then style + paint the frame around it.
@@ -1971,8 +1998,11 @@ impl super::FreminalGui {
         // state-dependent fill/stroke and paint the frame behind the content.
         // The floating tab keeps the hovered look for the whole drag, whether
         // or not the pointer is over it.
+        // A tab the floating tab passes over is not hovered by it (`edit.hover`).
         let look = match TabLook::resting(activity) {
-            TabLook::Idle if is_floating || tab_hovered => TabLook::Hovered,
+            TabLook::Idle if is_floating || (tab_hovered && edit.hover == TabHover::Allowed) => {
+                TabLook::Hovered
+            }
             resting => resting,
         };
         prepared.frame = Self::tab_frame(ui, look, frame_bell);
@@ -4513,6 +4543,86 @@ mod tests {
     #[test]
     fn a_dragged_belled_tab_takes_the_hovered_look_without_the_bell_tint() {
         assert_floating_tab_look(0, 1, true, |looks| looks.hovered);
+    }
+
+    /// Drag tab 1 of three rightward so the pointer and the floating tab lie
+    /// over tab 2, over several frames and then at rest, with tab `active`
+    /// active. On every frame, the tab under the pointer that is not the
+    /// floating one has its own look, not a hovered one; and at least one frame
+    /// has such a tab under the pointer.
+    fn assert_no_neighbour_is_hovered(active: usize) {
+        let (gui, mut win) = numbered_window(3);
+        win.tabs.switch_to(active).expect("switch");
+        let ctx = egui::Context::default();
+        let looks = tab_looks_of(&ctx);
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let (press, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+
+        let mut under_pointer = 0;
+        let mut check = |frame: &BarFrame, pointer: egui::Pos2, what: &str| {
+            assert_eq!(frame.cursor, egui::CursorIcon::Grabbing, "{what}: cursor");
+            assert_eq!(frame.tab_looks.len(), 3, "{what}");
+            // The other two tabs are drawn first, in strip order: tabs 0 and
+            // 2, with the slide under way or done; the floating tab is last.
+            for (rect, look) in frame.tab_frames[..2].iter().zip(&frame.tab_looks[..2]) {
+                if rect.contains(pointer) {
+                    under_pointer += 1;
+                    assert!(
+                        *look == looks.idle || *look == looks.active,
+                        "{what}: the tab under the pointer is hovered: {look:?}"
+                    );
+                }
+            }
+        };
+        for (step, shift) in [200.0_f32, 215.0, 230.0, 240.0].into_iter().enumerate() {
+            let pointer = press + egui::vec2(shift, 0.0);
+            let frame = drag_to(&ctx, &gui, &mut win, 1400.0, pointer);
+            check(&frame, pointer, &format!("move {step}"));
+        }
+        let pointer = press + egui::vec2(240.0, 0.0);
+        for step in 0..8 {
+            let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            check(&frame, pointer, &format!("rest {step}"));
+        }
+        assert!(
+            under_pointer > 0,
+            "setup: a neighbour lay under the pointer"
+        );
+    }
+
+    #[test]
+    fn a_background_tab_under_the_floating_tab_keeps_its_idle_look() {
+        assert_no_neighbour_is_hovered(0);
+    }
+
+    #[test]
+    fn the_active_tab_under_the_floating_tab_keeps_its_active_look() {
+        assert_no_neighbour_is_hovered(2);
+    }
+
+    /// After a cancel with the button still down, the bar owns the pointer: a
+    /// tab the pointer passes over shows no hover look.
+    #[test]
+    fn no_tab_shows_a_hover_look_while_the_bar_owns_the_pointer_after_a_cancel() {
+        let (gui, mut win) = numbered_window(3);
+        win.tabs.switch_to(0).expect("switch");
+        let ctx = egui::Context::default();
+        let looks = tab_looks_of(&ctx);
+        let natural = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new()).tab_frames;
+        let (_, _) = pick_up(&ctx, &gui, &mut win, 1400.0, 1);
+        bar_frame(&ctx, &gui, &mut win, 1400.0, vec![key(egui::Key::Escape)]);
+
+        // The pointer travels over tab 2 with the button down.
+        for (step, x) in [20.0_f32, 60.0, 100.0].into_iter().enumerate() {
+            let pointer = egui::pos2(natural[2].left() + x, natural[2].center().y);
+            let frame = drag_to(&ctx, &gui, &mut win, 1400.0, pointer);
+            assert_eq!(frame.drag, TabBarDragState::Dragging, "frame {step}");
+            assert_eq!(frame.tab_looks.len(), 3, "frame {step}");
+            assert_eq!(
+                frame.tab_looks[2], looks.idle,
+                "frame {step}: tab 2 is under the pointer and not hovered"
+            );
+        }
     }
 
     #[test]
