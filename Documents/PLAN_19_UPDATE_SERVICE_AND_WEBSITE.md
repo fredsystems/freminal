@@ -322,6 +322,7 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
 - **What:** a `cargo xtask site-data --out target/site-data` step in the `check` job's
   ubuntu-latest stable leg, beside `check-docs`. No new job, so `ci-success` needs no change.
 - **Verification:** the step runs on the PR.
+- **Done:** step added after `check-docs`; actionlint clean.
 
 ### 19.9 — `SHA256SUMS` and the bundle on releases
 
