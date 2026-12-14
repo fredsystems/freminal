@@ -1636,6 +1636,28 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `177.C
     the continuation; a DECDWL row moves with its line); vttest goldens unchanged; the 177.4
     gate rows.
   - **Scheduling:** this task, after 177.4, as its own commit with its own gate.
+  - **Deferred (2026-12-13, orchestrator decision with the maintainer away):** to a later
+    session after PR #625 merges, because the fix needs `lines.rs`, which that PR changes.
+    The attempt moved `scroll_slice_up_confined`, `scroll_slice_down_confined_n` and
+    `region_wrap_scrolls_whole_rows` to `declrmm_margins_are_partial()` on both screens (SU,
+    SD, LF/IND/NEL and RI at the region edges, IL/DL, the wrap scroll). 16 new tests, 9 of
+    which failed before; vttest goldens unchanged. The scratch patch is
+    `/tmp/opencode/t177-c1-wip.patch` (not durable; the description here is enough to redo
+    it). Open decisions:
+    - `freminal-buffer/tests/wide_glyph_wider_than_line.rs`,
+      `primary_declrmm_column_scroll_keeps_the_double_width_row`, asserts the old rule with
+      full-width margins; switch it to partial margins (`set_left_right_margins(1, 2)`) so it
+      guards the confined case again.
+    - `shift_placements_for_lines` (`lines.rs`) returns early whenever DECLRMM is on; it must
+      use `declrmm_margins_are_partial()`, or IL/DL with full-width margins neither move nor
+      delete sixel and iTerm2 placements.
+    - The exposed blank row's background: the confined fill uses the current background
+      (BCE, as xterm always does), the whole-row path uses default attributes (freminal's
+      documented kitty-parity rule). With DECLRMM on, full margins and a non-default
+      background, the fix changes it from BCE to default. Maintainer to rule.
+    - Once done, the coverage rows that state the confinement rule (SU, SD, IL, DL, DECSLRM,
+      `?69`, the SU/SD and DECSLRM summary rows, BCE if it changes, and `?7` / `?45`) say
+      "margins narrower than the screen".
 
 ---
 
