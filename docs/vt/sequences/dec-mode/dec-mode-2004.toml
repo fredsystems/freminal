@@ -1,0 +1,17 @@
+family = "dec-mode"
+number = 2004
+name = "Bracketed Paste Mode"
+syntax = "CSI ? 2004 h"
+status = "done"
+summary = "Wraps pasted text in markers so applications can tell it apart from typed input."
+internal_notes = """
+Mode stored in `TerminalModes.bracketed_paste`; the GUI wraps paste with bracket sequences,
+framed per S8C1T (`0x9B 200~` / `0x9B 201~`; Task 147.4). While the mode is on, `ESC [ 200~` and
+`ESC [ 201~` (7-bit and 8-bit U+009B forms) are stripped from the pasted text, including markers
+that only form after a removal, so a paste cannot end the bracket early. Other control
+characters are not stripped. Unbracketed paste is unchanged (Task 148.20).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-2-0-0-4.1F7D"

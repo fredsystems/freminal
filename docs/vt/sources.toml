@@ -168,6 +168,36 @@ kind = "de-facto"
 url = "https://wezterm.org/shell-integration.html"
 
 [[source]]
+id = "contour-synchronized-output"
+title = "Contour: synchronized output (mode 2026)"
+kind = "de-facto"
+url = "https://contour-terminal.org/vt-extensions/synchronized-output/"
+
+[[source]]
+id = "contour-palette-notifications"
+title = "Contour: color palette update notifications (mode 2031)"
+kind = "de-facto"
+url = "https://contour-terminal.org/vt-extensions/color-palette-update-notifications/"
+
+[[source]]
+id = "contour-unicode-core"
+title = "Contour: Unicode core specification for terminals (grapheme clustering, mode 2027)"
+kind = "de-facto"
+url = "https://github.com/contour-terminal/terminal-unicode-core"
+
+[[source]]
+id = "in-band-resize"
+title = "In-band resize notifications (mode 2048)"
+kind = "de-facto"
+url = "https://gist.github.com/rockorager/e695fb2924d36b2bcf1fff4a3704bd83"
+
+[[source]]
+id = "mintty-ctrlseqs"
+title = "mintty: control sequences"
+kind = "de-facto"
+url = "https://github.com/mintty/mintty/wiki/CtrlSeqs"
+
+[[source]]
 id = "freminal-kitty-reference"
 title = "Freminal: Kitty Protocol Reference (implementation notes)"
 kind = "freminal"

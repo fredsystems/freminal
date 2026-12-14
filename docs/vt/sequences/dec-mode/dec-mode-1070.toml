@@ -1,0 +1,18 @@
+family = "dec-mode"
+number = 1070
+name = "Private Color Registers for Sixel"
+syntax = "CSI ? 1070 h"
+status = "done"
+summary = "Gives each Sixel image its own color register palette instead of a palette shared across images."
+description = """
+Set (default): each image starts with the default VT340 16-color palette. Reset: palette changes
+in one image persist into subsequent images.
+"""
+internal_notes = """
+Added per the 183.5 audit: present in the code (`PrivateColorRegisters`) but missing from
+COVERAGE; default on (Task 20.11).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Sixel-Graphics:CSI-?-Pm-h:Ps-=-1-0-7-0.BA1"

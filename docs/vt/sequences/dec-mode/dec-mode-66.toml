@@ -1,0 +1,14 @@
+family = "dec-mode"
+mnemonic = "DECNKM"
+number = 66
+name = "Numeric Keypad Mode"
+syntax = "CSI ? 66 h"
+status = "done"
+summary = "Switches the numeric keypad between application and numeric encodings."
+internal_notes = """
+Alias for `ESC =` / `ESC >`; DECRQM supported (Task 20).
+"""
+
+[[reference]]
+source = "vt510"
+anchor = "NDECNKM"

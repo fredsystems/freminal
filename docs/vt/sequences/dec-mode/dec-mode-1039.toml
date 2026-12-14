@@ -1,0 +1,17 @@
+family = "dec-mode"
+number = 1039
+name = "Alt Sends Escape"
+syntax = "CSI ? 1039 h"
+status = "partial"
+summary = "Makes the Alt key prefix the character it sends with ESC, in xterm's non-Meta form."
+internal_notes = """
+Typed, stored and reported by DECRQM (`Ps` 1 or 2), with no further effect, as in Ghostty. RIS
+and DECSTR return it to its default (Task 147.24).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-1-0-3-9.1F84"
+
+[gap]
+importance = "low"

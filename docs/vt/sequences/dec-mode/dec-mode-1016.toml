@@ -1,0 +1,14 @@
+family = "dec-mode"
+number = 1016
+name = "SGR-Pixels Mouse Mode"
+syntax = "CSI ? 1016 h"
+status = "done"
+summary = "Reports mouse events with SGR-encoded coordinates in physical pixels instead of cells."
+internal_notes = """
+Same SGR framing as `?1006`, but one-based physical pixel coordinates; motion/button/wheel
+reports all fixed (Task 124.3a).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-1-0-1-6.1F7F"

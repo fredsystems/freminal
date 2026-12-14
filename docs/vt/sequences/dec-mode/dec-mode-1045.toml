@@ -1,0 +1,22 @@
+family = "dec-mode"
+mnemonic = "XTREVWRAP2"
+number = 1045
+name = "Extended Reverse-Wraparound"
+syntax = "CSI ? 1045 h"
+status = "done"
+summary = "Lets Backspace and cursor-left wrap to the end of the previous line unconditionally."
+description = """
+Independent of `?45`. Only takes effect while DECAWM (`?7`) is also set, as xterm.
+"""
+internal_notes = """
+Applies to BS, CUB and VT52 `ESC D`, which share one routine (Task 175). At the left margin the
+cursor goes to the right margin of the row above, whether or not autowrap continued it. On the
+top row of the scroll region it goes to the bottom row of the region instead, so a long run
+cycles through the region; below the region it goes up one row. Never enters scrollback. Reset
+to the default by RIS and DECSTR. Entering VT52 mode saves and clears it; `ESC <` restores it
+(Task 175.C2).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-1-0-4-5.1F81"

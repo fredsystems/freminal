@@ -1,0 +1,15 @@
+family = "dec-mode"
+mnemonic = "DECBKM"
+number = 67
+name = "Backarrow Key Mode"
+syntax = "CSI ? 67 h"
+status = "done"
+summary = "Chooses whether the Backspace key sends BS or DEL."
+internal_notes = """
+Backspace sends BS (set) or DEL (reset); wired in the keyboard input path; snapshot field
+`backarrow_key_mode` (Task 20).
+"""
+
+[[reference]]
+source = "vt510"
+anchor = "NDECBKM"

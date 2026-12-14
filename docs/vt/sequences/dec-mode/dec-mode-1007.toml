@@ -1,0 +1,13 @@
+family = "dec-mode"
+number = 1007
+name = "Alternate Scroll Mode"
+syntax = "CSI ? 1007 h"
+status = "done"
+summary = "Translates the mouse wheel to cursor keys while on the alternate screen."
+internal_notes = """
+Mouse wheel translated to scroll keys in the alternate screen.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-1-0-0-7.1F7F"

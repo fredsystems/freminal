@@ -1,0 +1,19 @@
+family = "dec-mode"
+mnemonic = "DECNRCM"
+number = 42
+name = "National Replacement Character Set Mode"
+syntax = "CSI ? 42 h"
+status = "partial"
+summary = "Maps ASCII positions to national character-set variants for G0 through G3."
+internal_notes = """
+Added per the 183.5 audit: present in the code (`Decnrcm`) but missing from COVERAGE. Stored and
+reported by DECRQM, but not applied: the UK national replacement set maps `#` to `£` regardless
+of this mode's state.
+"""
+
+[[reference]]
+source = "vt510"
+anchor = "NDECNRCM"
+
+[gap]
+importance = "low"

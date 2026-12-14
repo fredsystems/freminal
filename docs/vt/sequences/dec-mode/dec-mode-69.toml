@@ -1,0 +1,14 @@
+family = "dec-mode"
+mnemonic = "DECLRMM"
+number = 69
+name = "Left/Right Margin Mode"
+syntax = "CSI ? 69 h"
+status = "done"
+summary = "Allows DECSLRM to set independent left and right scroll margins."
+internal_notes = """
+Gates `DECSLRM` (`CSI Pl;Pr s`) (Task 20).
+"""
+
+[[reference]]
+source = "vt510"
+anchor = "NDECLRMM"

@@ -1,0 +1,19 @@
+family = "dec-mode"
+number = 1005
+name = "UTF-8 Mouse Mode"
+syntax = "CSI ? 1005 h"
+status = "partial"
+summary = "Extends mouse coordinate reporting past 223 using UTF-8 encoded bytes."
+internal_notes = """
+Added per the 183.5 audit: present in the code (`MouseEncoding::Utf8`) but missing from COVERAGE
+and SUPPORTED_CONTROL_CODES. With `?1005` set, reports use the SGR encoding (`?1006`'s framing)
+rather than xterm's UTF-8 coordinate encoding (`freminal/src/gui/mouse.rs:559,617`). Cleanup
+183.C3: implement the UTF-8 encoding, or document the choice with the maintainer.
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-1-0-0-5.1F7D"
+
+[gap]
+importance = "low"

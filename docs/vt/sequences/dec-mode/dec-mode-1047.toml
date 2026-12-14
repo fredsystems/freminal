@@ -1,0 +1,19 @@
+family = "dec-mode"
+number = 1047
+name = "Alternate Screen Buffer (legacy, own mode)"
+syntax = "CSI ? 1047 h"
+status = "done"
+summary = "Switches to the alternate screen buffer, clearing it when leaving."
+description = """
+Entering is the same as `?47`. Leaving, when on the alternate screen, clears it and switches to
+the primary; leaving on the primary is a no-op.
+"""
+internal_notes = """
+Its own mode: DECRQM `?1047` reports `?1047;Ps$y` rather than `?47` (Task 131.4, 131.6). A real
+switch ends an open OSC 8 hyperlink (kitty, Ghostty) and the clear applies the current
+background (BCE: xterm, Ghostty).
+"""
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-1-0-4-7.1F83"

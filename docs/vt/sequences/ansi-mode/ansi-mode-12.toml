@@ -1,0 +1,20 @@
+family = "ansi-mode"
+mnemonic = "SRM"
+number = 12
+name = "Send/Receive Mode"
+syntax = "CSI 12 h"
+status = "missing"
+summary = "Controls whether the terminal echoes typed input locally."
+internal_notes = """
+Recognised and not implemented: set and reset log at `debug!` and change nothing. Because the mode is
+not implemented, DECRQM answers `Ps = 0` (not recognised), in the ANSI form (no `?`). kitty and WezTerm
+do not implement it and Ghostty stores it with no consumer; on a modern tty the kernel echoes, so local
+echo would only double every character (Task 147.21).
+"""
+
+[[reference]]
+source = "ecma-48"
+section = "7.2.15"
+
+[gap]
+importance = "not-planned"
