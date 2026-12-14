@@ -367,6 +367,58 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # A pull request that changes the product carries a changelog fragment
+  # (`changelog.d/*.toml`), or the `no-changelog` label. `cargo xtask
+  # changelog require-fragment` decides from the PR's changed files. The label
+  # is read from the API each run, but adding a label does not re-trigger CI:
+  # re-run this failed job after applying it. Merge-group runs skip the job (it
+  # already passed on the pull request), and `ci-success` accepts that.
+  changelog:
+    name: Changelog fragment
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    # Job-level permissions replace the workflow's, so `contents` is repeated.
+    permissions:
+      contents: read
+      pull-requests: read
+    # The root rust-toolchain.toml (the Nix toolchain) overrides `rustup
+    # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
+    # outranks it.
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.0"
+    steps:
+      # The full history, so the diff against the base commit has a merge base.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read the pull request labels
+        id: labels
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          labels="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')"
+          if grep -qxF 'no-changelog' <<< "$labels"; then
+            echo "The no-changelog label is set; no fragment is required."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.labels.outputs.skip != 'true'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+      - if: steps.labels.outputs.skip != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Require a changelog fragment for a product change
+        if: steps.labels.outputs.skip != 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: cargo xtask changelog require-fragment --base "$BASE_SHA"
+
   ci-success:
     name: CI Success
     runs-on: ubuntu-latest
@@ -378,6 +430,7 @@ jobs:
       - test
       - deny
       - fuzz-replay
+      - changelog
     if: always()
     steps:
       - name: Verify all jobs succeeded
@@ -389,6 +442,7 @@ jobs:
           echo "test:            ${{ needs.test.result }}"
           echo "deny:            ${{ needs.deny.result }}"
           echo "fuzz-replay:     ${{ needs.fuzz-replay.result }}"
+          echo "changelog:       ${{ needs.changelog.result }}"
 
           # Fast-path: if the merge queue skipper determined no re-check
           # is needed, all downstream jobs were skipped — that is success.
@@ -424,6 +478,12 @@ jobs:
 
           if [[ "${{ needs.fuzz-replay.result }}" != "success" ]]; then
             echo "❌ fuzz-replay failed"
+            exit 1
+          fi
+
+          # Skipped on merge_group runs: the fragment was checked on the PR.
+          if [[ "${{ needs.changelog.result }}" != "success" && "${{ needs.changelog.result }}" != "skipped" ]]; then
+            echo "❌ changelog fragment check failed"
             exit 1
           fi
 

@@ -19,9 +19,12 @@
 //!
 //! [`render`] turns the data into `CHANGELOG.md` and into the release notes
 //! of one section of it. [`release`] folds the fragments into a version file.
+//! [`require`] is the pull-request gate that wants a fragment for a change to
+//! the product.
 
 mod release;
 mod render;
+mod require;
 mod schema;
 
 use std::{
@@ -37,6 +40,7 @@ use color_eyre::{
 
 use release::{release, ReleaseRequest};
 use render::{render_changelog, unreleased_notes, version_notes};
+use require::require_fragment;
 use schema::{
     date_problem, entry_problems, internal_reference_problems, Fragment, Patterns, ReleasedVersion,
 };
@@ -106,6 +110,18 @@ pub enum ChangelogAction {
         #[arg(long, value_name = "PLAN_VERSION")]
         roadmap: Vec<String>,
     },
+
+    /// Fail when the product changed and no fragment was added
+    ///
+    /// Lists `git diff --name-status --no-renames <BASE>...HEAD`. Fails when a
+    /// product path changed (a crate's `src/`, `res/`, `shell-integration/`,
+    /// `config_example.toml` or a Nix module) and no `changelog.d/*.toml` file
+    /// was added. A fragment that was only modified or deleted does not count.
+    RequireFragment {
+        /// The revision the branch is compared against, such as `origin/main`
+        #[arg(long, value_name = "REV")]
+        base: String,
+    },
 }
 
 /// Run one changelog action.
@@ -132,6 +148,7 @@ pub fn run(action: ChangelogAction) -> Result<()> {
                 roadmap,
             },
         ),
+        ChangelogAction::RequireFragment { base } => require_fragment(workspace_root()?, &base),
     }
 }
 
@@ -185,8 +202,8 @@ fn workspace_root() -> Result<&'static Path> {
         .ok_or_else(|| eyre!("could not determine workspace root"))
 }
 
-/// `cargo xtask changelog check`.
-fn check() -> Result<()> {
+/// `cargo xtask changelog check`, also run by `cargo xtask precommit`.
+pub fn check() -> Result<()> {
     let problems = check_all(workspace_root()?)?;
     if problems.is_empty() {
         tracing::info!("changelog: no problems found");

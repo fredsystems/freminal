@@ -895,8 +895,9 @@ fn test_default_features() -> Result<()> {
 /// markdownlint, and prettier.  This subcommand runs only the checks that
 /// those hooks do NOT cover:
 ///
-/// 1. `test` — lib + doc tests with all features.
-/// 2. `machete` — unused dependency detection (fast).
+/// 1. `changelog check` — the changelog sources and `CHANGELOG.md` (fast).
+/// 2. `test` — lib + doc tests with all features.
+/// 3. `machete` — unused dependency detection (fast).
 ///
 /// Skipped (handled by other hooks or too slow for pre-commit):
 /// - clippy (separate hook)
@@ -909,6 +910,9 @@ fn test_default_features() -> Result<()> {
 /// - `bench_compile` (slow, CI-only)
 /// - `test_default_features` (slow, CI-only — catches feature gating errors)
 fn precommit() -> Result<()> {
+    // First, because it is fast and a stale `CHANGELOG.md` is the likeliest
+    // reason a commit is rejected.
+    changelog::check()?;
     test()?;
     machete()?;
     Ok(())

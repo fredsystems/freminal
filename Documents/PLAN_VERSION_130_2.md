@@ -845,6 +845,14 @@ here; `check` reports it.
   fragment, non-product change, a fragment that was only modified or deleted, renames);
   `actionlint` clean.
 
+**Done (2026-12-14), except the label.** `xtask/src/changelog/require.rs`, 22 tests;
+`precommit()` runs the changelog check first. The CI job reads the labels with `gh pr view`
+(a failing call fails the step, so it never skips by accident), runs
+`require-fragment --base` on the PR's base SHA, and is in `CI Success`'s `needs`, which
+accepts `success` or `skipped` for it. The git call uses `-c core.quotepath=off` so non-ASCII
+paths still match; an unknown status or malformed line is an error. The `no-changelog` label
+is not created yet (R182.9). Pre-existing problem found: 182.C1.
+
 #### 182.5 — Release workflows use the changelog
 
 - **Scope:** `.github/workflows/deploy.yaml`, `.github/workflows/nightly.yml`.
@@ -1076,6 +1084,20 @@ opened.
 After the maintainer's go-ahead (R182.9), and after the PR merges: for each of the 20
 releases, `gh release edit <tag> --notes-file` with the output of `changelog notes`. The
 old generated lists are lost, but every PR they named is still on GitHub.
+
+### Task 182 cleanup entries
+
+#### 182.C1 — CI installs one Rust patch release and runs another
+
+- **Surfaced:** 182.4, on `task-182/changelog`.
+- **Impact:** the `test` and `deny` jobs in `ci.yml` (and now the `changelog` job, which copies
+  them) install `1.100.1` with `dtolnay/rust-toolchain` but set `RUSTUP_TOOLCHAIN: "1.100.0"`,
+  so rustup runs, and may download, a different toolchain from the one installed. Builds are
+  slower and the version tested is not the one named.
+- **Fix:** make the two values agree in every job (one value, ideally from one place), under
+  `toolchain-ownership` and `ci-workflow-setup`.
+- **Verification:** `actionlint`; a CI run whose log shows a single toolchain install.
+- **Scheduling:** independent; not part of Task 182's scope.
 
 ---
 
