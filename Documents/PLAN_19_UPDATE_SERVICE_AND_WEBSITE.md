@@ -427,6 +427,8 @@ From the README's Installation and the flake: Nix (`packages`, `overlays.default
 `homeManagerModules.default`, `nixosModules.default` with `programs.freminal.terminfo`), deb,
 rpm, AppImage, binary, macOS app, Windows exe, from source.
 
+- **Done:** `docs/install.md` (order 10); flake commands name `#freminal` (there is no default package).
+
 ### 19.15 — `docs/configuration.md`
 
 The guide: file location, `--config`, hot reload, layering, the Settings window, home-manager
