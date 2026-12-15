@@ -25,6 +25,7 @@ use crate::frame_pacing::frame_interval;
 use crate::frame_watchdog::FrameWatchdog;
 use crate::gl_context::GlState;
 use crate::input_since_frame::InputSinceFrame;
+use crate::monitor_placement::{MonitorArea, MonitorPlacement, place_on_monitor};
 use crate::monitor_size::RefreshCause;
 use crate::paste::{
     MiddleClickRead, PasteAction, PasteTarget, PasteWindow, PendingPastes, ShortcutPlatform,
@@ -607,6 +608,56 @@ impl WindowState {
     }
 }
 
+/// Move `window` onto the monitor `placement` names (see
+/// [`crate::place_on_monitor`]).
+///
+/// On Wayland the compositor decides placement, as it does for a plain
+/// position, so the request is ignored. An index with no monitor behind it
+/// logs a warning and falls back to treating `placement.position` as absolute
+/// desktop coordinates, as a window without a monitor does.
+fn place_window_on_monitor(
+    event_loop: &ActiveEventLoop,
+    window: &winit::window::Window,
+    placement: MonitorPlacement,
+) {
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::wayland::ActiveEventLoopExtWayland as _;
+        if event_loop.is_wayland() {
+            tracing::debug!(
+                "monitor {} requested for a window; ignored on Wayland, where the \
+                 compositor places windows",
+                placement.monitor
+            );
+            return;
+        }
+    }
+
+    let monitors: Vec<MonitorArea> = event_loop
+        .available_monitors()
+        .map(|monitor| MonitorArea {
+            position: monitor.position().into(),
+            size: monitor.size().into(),
+            scale_factor: monitor.scale_factor(),
+        })
+        .collect();
+    let current = window.outer_size();
+    if let Some((x, y)) = place_on_monitor(placement, (current.width, current.height), &monitors) {
+        window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+        return;
+    }
+
+    tracing::warn!(
+        "monitor {} requested for a window, but {} monitor(s) are known; placing it as if no \
+         monitor were given",
+        placement.monitor,
+        monitors.len()
+    );
+    if let Some((x, y)) = placement.position {
+        window.set_outer_position(winit::dpi::LogicalPosition::new(x, y));
+    }
+}
+
 /// Translate a [`WindowConfig`] into the winit attributes the window is
 /// created with.
 fn window_attributes(config: &WindowConfig) -> WindowAttributes {
@@ -616,7 +667,11 @@ fn window_attributes(config: &WindowConfig) -> WindowAttributes {
         attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(w, h));
     }
 
-    if let Some((x, y)) = config.position {
+    // With a monitor the position is relative to it, so it is applied once
+    // the window exists and the monitor list can be read.
+    if config.monitor.is_none()
+        && let Some((x, y)) = config.position
+    {
         attrs = attrs.with_position(winit::dpi::LogicalPosition::new(x, y));
     }
 
@@ -743,6 +798,18 @@ impl<A: App> Handler<A> {
         // Before the window is mapped, so the Wayland guest's data device
         // exists before the compositor decides what to send it.
         self.clipboard.ensure_started(&window, &self.proxy);
+
+        if let Some(monitor) = config.monitor {
+            place_window_on_monitor(
+                event_loop,
+                &window,
+                MonitorPlacement {
+                    monitor,
+                    position: config.position,
+                    size: config.inner_size,
+                },
+            );
+        }
 
         let gl = match GlState::new(event_loop, &window, config.transparent) {
             Ok(gl) => gl,
@@ -1002,6 +1069,11 @@ impl<A: App> Handler<A> {
                 WindowOp::FocusWindow(id) => {
                     if let Some(state) = self.windows.get(&id.0) {
                         state.window.focus_window();
+                    }
+                }
+                WindowOp::PlaceOnMonitor(id, placement) => {
+                    if let Some(state) = self.windows.get(&id.0) {
+                        place_window_on_monitor(event_loop, &state.window, placement);
                     }
                 }
                 WindowOp::SetClipboardText(kind, text) => {
@@ -3064,5 +3136,33 @@ mod tests {
         assert!(physical_to_logical_pos(pos, -1.0).is_none());
         assert!(physical_to_logical_pos(pos, f64::NAN).is_none());
         assert!(physical_to_logical_pos(pos, f64::INFINITY).is_none());
+    }
+
+    fn config_at(position: Option<(i32, i32)>, monitor: Option<u32>) -> crate::WindowConfig {
+        crate::WindowConfig {
+            title: "test".to_owned(),
+            inner_size: None,
+            position,
+            monitor,
+            transparent: false,
+            icon: None,
+            app_id: None,
+            option_as_alt: crate::OptionAsAlt::None,
+        }
+    }
+
+    #[test]
+    fn a_position_without_a_monitor_is_set_at_creation() {
+        let attrs = super::window_attributes(&config_at(Some((10, 20)), None));
+        assert_eq!(
+            attrs.position,
+            Some(winit::dpi::LogicalPosition::new(10, 20).into())
+        );
+    }
+
+    #[test]
+    fn a_position_relative_to_a_monitor_is_not_set_at_creation() {
+        let attrs = super::window_attributes(&config_at(Some((10, 20)), Some(1)));
+        assert_eq!(attrs.position, None);
     }
 }

@@ -321,6 +321,7 @@ impl FreminalGui {
             title: "Freminal".to_owned(),
             inner_size: None,
             position: None,
+            monitor: None,
             transparent: true,
             icon: self.icon.clone(),
             app_id: Some(self.args.window_app_id().to_owned()),

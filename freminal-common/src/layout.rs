@@ -254,14 +254,21 @@ pub struct LayoutWindow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[u32; 2]>,
 
-    /// Preferred window position in pixels (x, y).
+    /// Preferred window position in pixels (x, y): absolute desktop
+    /// coordinates, or relative to the top-left corner of `monitor` when that
+    /// is set.
     ///
     /// Ignored on Wayland; stored so that a layout saved on Wayland can be
     /// meaningfully restored on X11/macOS/Windows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<[i32; 2]>,
 
-    /// Preferred monitor index (0-based, best-effort).
+    /// Preferred monitor index (0-based, in the platform's monitor order).
+    ///
+    /// The window is placed on that monitor: at `position` relative to its
+    /// top-left corner, or centred on it when `position` is unset. An index
+    /// with no monitor behind it is logged and ignored, and so is the key on
+    /// Wayland, where the compositor places windows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<u32>,
 
@@ -736,9 +743,10 @@ pub struct ResolvedTab {
 pub struct ResolvedWindow {
     /// Preferred size (width, height) in pixels.
     pub size: Option<[u32; 2]>,
-    /// Preferred position (x, y) in pixels.
+    /// Preferred position (x, y) in pixels; relative to `monitor` when that
+    /// is set, absolute otherwise.
     pub position: Option<[i32; 2]>,
-    /// Preferred monitor index.
+    /// Preferred monitor index; see [`LayoutWindow::monitor`].
     pub monitor: Option<u32>,
     /// Tabs within this window.
     pub tabs: Vec<ResolvedTab>,

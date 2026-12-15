@@ -537,6 +537,7 @@ impl FreminalGui {
                 title: "Freminal".to_owned(),
                 inner_size: extra_window.size.map(<[u32; 2]>::into),
                 position: extra_window.position.map(<[i32; 2]>::into),
+                monitor: extra_window.monitor,
                 transparent: true,
                 icon: self.icon.clone(),
                 app_id: Some(self.args.window_app_id().to_owned()),
@@ -659,8 +660,10 @@ impl FreminalGui {
                 win.hidden_sizing = super::hidden_sizing::HiddenSizing::new();
                 // Schedule geometry restoration for this window — applied on the
                 // next frame via ctx.send_viewport_cmd in update().
-                if first_window.size.is_some() || first_window.position.is_some() {
-                    win.pending_geometry = Some((first_window.size, first_window.position));
+                if let Some(geometry) =
+                    super::window::PendingGeometry::of_layout_window(first_window)
+                {
+                    win.pending_geometry = Some(geometry);
                 }
             }
         }
@@ -819,10 +822,8 @@ impl FreminalGui {
         // frame.  Subsequent windows use the layout's size/position when
         // the OS window is created, so no pending_geometry is needed
         // there.
-        let pending_geometry = if is_first_window
-            && (resolved_window.size.is_some() || resolved_window.position.is_some())
-        {
-            Some((resolved_window.size, resolved_window.position))
+        let pending_geometry = if is_first_window {
+            super::window::PendingGeometry::of_layout_window(&resolved_window)
         } else {
             None
         };
@@ -1290,6 +1291,96 @@ mod spawn_site_tests {
         assert!(
             !win.hidden_sizing.has_laid_out(),
             "the replaced tabs are sized afresh"
+        );
+    }
+
+    /// A layout window asking for a monitor, with no size or position.
+    fn window_on_monitor(monitor: u32) -> ResolvedWindow {
+        ResolvedWindow {
+            monitor: Some(monitor),
+            ..window_of(vec![single_tab("only")])
+        }
+    }
+
+    /// The geometry a window on monitor `monitor` with nothing else set asks
+    /// for.
+    const fn monitor_only(monitor: u32) -> crate::gui::window::PendingGeometry {
+        crate::gui::window::PendingGeometry {
+            size: None,
+            position: None,
+            monitor: Some(monitor),
+        }
+    }
+
+    /// A layout loaded into a running window carries its `monitor` to the
+    /// window, so the window is moved there on its next frame.
+    #[test]
+    fn a_runtime_layout_load_carries_the_windows_monitor() {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+
+        let _commands = gui.apply_layout_to_window(&window_on_monitor(1), WindowId::for_test(1));
+
+        let pending = gui
+            .windows
+            .get(&WindowId::for_test(1))
+            .and_then(|win| win.pending_geometry);
+        assert_eq!(pending, Some(monitor_only(1)));
+    }
+
+    /// The startup layout's first window already exists when the layout
+    /// applies, so its monitor is applied on its next frame.
+    #[test]
+    fn the_startup_layout_window_carries_its_monitor() {
+        let mut gui = gui_started_with_hold_and_a_command();
+        gui.pending_layout_windows.push_back(window_on_monitor(2));
+        let ctx = egui::Context::default();
+
+        let built = gui.build_window_from_pending_layout(
+            WindowId::for_test(2),
+            &ctx,
+            None,
+            (800, 600),
+            true,
+            Some(super::tests::startup_window_handles()),
+        );
+
+        assert!(built.is_some(), "the startup window was built");
+        let pending = gui
+            .windows
+            .get(&WindowId::for_test(2))
+            .and_then(|win| win.pending_geometry);
+        assert_eq!(pending, Some(monitor_only(2)));
+    }
+
+    /// A saved layout records each window's absolute desktop position and no
+    /// monitor, so loading it asks for that same absolute position: the
+    /// window goes back where it was.
+    #[test]
+    fn a_saved_window_position_loads_back_as_the_same_absolute_position() {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        if let Some(win) = gui.windows.get_mut(&WindowId::for_test(1)) {
+            win.last_known_size = Some([900, 700]);
+            win.last_known_position = Some([2000, 150]);
+        }
+
+        let saved = gui.build_layout("saved", None);
+        let toml = saved.to_toml_string().expect("the layout serializes");
+        let loaded = freminal_common::layout::Layout::from_str_content(
+            std::path::Path::new("saved.toml"),
+            &toml,
+        )
+        .expect("the layout parses")
+        .resolve()
+        .expect("the layout resolves");
+
+        let window = loaded.windows.first().expect("one window");
+        assert_eq!(
+            crate::gui::window::PendingGeometry::of_layout_window(window),
+            Some(crate::gui::window::PendingGeometry {
+                size: Some([900, 700]),
+                position: Some([2000, 150]),
+                monitor: None,
+            })
         );
     }
 

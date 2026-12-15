@@ -61,6 +61,7 @@ pub fn run(
         title: DEFAULT_WINDOW_LABEL.to_owned(),
         inner_size: initial_size,
         position: initial_position,
+        monitor: None,
         transparent: true,
         icon: Some(icon.clone()),
         app_id: Some(args.window_app_id().to_owned()),

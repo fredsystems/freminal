@@ -1503,7 +1503,7 @@ answer like DA1 (xterm: "Obsolete form of `CSI c`"). VT52 is unchanged. The `c1-
 
 ## Task 184 — Pre-release fixes found by the user docs (v0.13.2)
 
-**Status:** In progress. Added on 2026-12-14 (maintainer): writing the user docs (Task 19,
+**Status:** Pending merge. Added on 2026-12-14 (maintainer): writing the user docs (Task 19,
 Phase C) checked every documented fact against the code and found six product bugs. The
 maintainer chose to fix all six before v0.13.2. Branch `task-184/pre-release-fixes`, one PR.
 
@@ -1595,6 +1595,16 @@ values omitted as 184.1 does; extend the module flake check to cover them.
 Found by Phase C (scope addition, maintainer, 2026-12-14). Fix: apply it when a layout window
 opens, through the windowing layer, if winit can place a window on a given monitor. If it
 cannot, or it needs a design decision, stop and report.
+
+- **Decided (2026-12-14, orchestrator):** without `monitor`, `position` stays absolute. With
+  `monitor = N`, `position` is relative to that monitor's top-left, and no `position` centres
+  the window. An index out of range warns and acts as if `monitor` were absent. The first
+  window goes through its existing pending-geometry path. Wayland ignores `monitor` (debug
+  log). Saving writes only an absolute `position`, which is left as is. The resolution is a
+  pure function.
+- **Done (2026-12-14).** `freminal_windowing::place_on_monitor` (pure, 7 tests);
+  `WindowConfig::monitor` and `WindowHandle::place_on_monitor` move the window after it
+  exists. `PendingGeometry` carries the monitor. A save/load round-trip test was added.
 
 ---
 

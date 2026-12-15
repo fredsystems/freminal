@@ -1,0 +1,9 @@
+kind = "fixed"
+area = "layouts"
+summary = "A layout window's `monitor` key now places the window on that monitor instead of being ignored."
+details = """
+With `monitor` set, `position` is relative to that monitor's top-left corner, and a window with
+no `position` is centred on it. Without `monitor`, `position` is absolute as before. An unknown
+monitor index is logged and ignored. Wayland compositors place windows themselves, so the key
+has no effect there.
+"""

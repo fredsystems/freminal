@@ -281,7 +281,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 181 | Shell Prompt After Reset Terminal           | `PLAN_VERSION_130_4.md` (Task 181)            | Stub          | Task 170                      |
 | 182 | Changelog: Fragments and History            | `PLAN_VERSION_130_2.md` (Task 182)            | Complete      | None                          |
 | 183 | Escape-Sequence Reference as Data           | `PLAN_VERSION_130_2.md` (Task 183)            | Complete      | Task 182                      |
-| 184 | Pre-Release Fixes From the User Docs        | `PLAN_VERSION_130_2.md` (Task 184)            | In progress   | Task 19 (Phase C)             |
+| 184 | Pre-Release Fixes From the User Docs        | `PLAN_VERSION_130_2.md` (Task 184)            | Pending merge | Task 19 (Phase C)             |
 | 185 | Layout Picker                               | `PLAN_VERSION_130_3.md` (Task 185)            | Planned       | Task 184                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | Planned       | Tasks 129, 130, 133           |
 | 147 | v0.13.0 Correctness Cleanup                 | `PLAN_VERSION_130_0_b.md` (Task 147)          | Complete      | Tasks 130, 131                |
@@ -943,7 +943,7 @@ Update this section as tasks complete:
 | 177  | 2026-12-13 | 2026-12-14 | 177.1-177.4, 177.3 fixes (C1, C3 deferred); PR #627 (`a5373afd`)                                   |
 | 182  | 2026-12-14 | 2026-12-14 | 182.1-182.13, C1-C2 (C2 via PR #630); merged via PR #629 (`030542da`)                              |
 | 183  | 2026-12-14 | 2026-12-14 | 183.1-183.11; 284 entries, 37 sources; C1-C10 in follow-up PRs; merged via PR #632 (`463ecdd0`)    |
-| 184  | 2026-12-14 |            | 184.1–184.3, 184.5–184.6; 184.4 → Task 185                                                         |
+| 184  | 2026-12-14 |            | 184.1–184.3, 184.5–184.9; 184.4 → Task 185                                                         |
 
 ---
 

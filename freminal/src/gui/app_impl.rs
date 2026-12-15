@@ -1955,6 +1955,7 @@ impl freminal_windowing::App for FreminalGui {
                 title: "Freminal Settings".to_owned(),
                 inner_size: Some(inner_size),
                 position,
+                monitor: None,
                 transparent: false,
                 icon: self.icon.clone(),
                 app_id: Some("freminal-settings".into()),
@@ -2070,15 +2071,26 @@ impl freminal_windowing::App for FreminalGui {
         win.drain_retired_gl(gl);
 
         // ── Apply pending window geometry from layout engine ─────────────────
-        if let Some((size_opt, pos_opt)) = win.pending_geometry.take() {
+        if let Some(geometry) = win.pending_geometry.take() {
             use conv2::ConvUtil as _;
-            if let Some([w, h]) = size_opt {
+            if let Some([w, h]) = geometry.size {
                 // u32 -> f32 via approx is always Ok for window dimensions.
                 let w_f: f32 = w.approx_as().unwrap_or(f32::MAX);
                 let h_f: f32 = h.approx_as().unwrap_or(f32::MAX);
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w_f, h_f)));
             }
-            if let Some([x, y]) = pos_opt {
+            if let Some(monitor) = geometry.monitor {
+                // Relative to the monitor, which only the windowing layer can
+                // read; it also handles a monitor that does not exist.
+                handle.place_on_monitor(
+                    window_id,
+                    freminal_windowing::MonitorPlacement {
+                        monitor,
+                        position: geometry.position.map(<[i32; 2]>::into),
+                        size: geometry.size.map(<[u32; 2]>::into),
+                    },
+                );
+            } else if let Some([x, y]) = geometry.position {
                 // i32 -> f32 via approx is always Ok for screen coordinates.
                 let x_f: f32 = x.approx_as().unwrap_or(0.0_f32);
                 let y_f: f32 = y.approx_as().unwrap_or(0.0_f32);
@@ -5664,6 +5676,7 @@ impl FreminalGui {
                 title: "Freminal".to_owned(),
                 inner_size: extra_window.size.map(<[u32; 2]>::into),
                 position: extra_window.position.map(<[i32; 2]>::into),
+                monitor: extra_window.monitor,
                 transparent: true,
                 icon: self.icon.clone(),
                 app_id: Some(self.args.window_app_id().to_owned()),
