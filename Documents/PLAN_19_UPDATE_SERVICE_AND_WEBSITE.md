@@ -467,6 +467,8 @@ Which kitty protocols freminal supports and how far, from a user's view, with li
 sequence pages; facts from `docs/vt/` and `Documents/KITTY_PROTOCOL_REFERENCE.md`, without its
 task references.
 
+- **Done:** `docs/kitty-protocols.md` (order 70): per-protocol support from the vt data, no dates or versions.
+
 ### 19.21 — Phase C review pass
 
 READ-ONLY review of 19.14–19.20 against the code (every flag, option name and path verified)
