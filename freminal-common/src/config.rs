@@ -2329,12 +2329,16 @@ pub fn load_config_layers(layers: &[PathBuf]) -> Result<(Config, Vec<String>), C
 /// The config files [`load_config_with_warnings`] reads for `explicit_path`.
 ///
 /// They are in the order it applies them (each later file overrides the
-/// earlier ones), with `FREMINAL_CONFIG` read from the process environment.
-/// See
-/// [`config_layer_paths_with`].
+/// earlier ones). Without an explicit path the candidates come from this
+/// machine: the system and user config paths and `FREMINAL_CONFIG` from the
+/// process environment. See [`config_layer_paths_with`].
 #[must_use]
 pub fn config_layer_paths(explicit_path: Option<&Path>) -> Vec<PathBuf> {
-    config_layer_paths_with(explicit_path, env::var_os(FREMINAL_CONFIG_ENV).as_deref())
+    if let Some(path) = explicit_path {
+        // Resolve nothing else: the user config path can create a directory.
+        return vec![path.to_path_buf()];
+    }
+    config_layer_paths_with(None, &ConfigLayerCandidates::of_this_machine())
 }
 
 /// The config files one run of freminal loads: the `--config` path it was
@@ -2365,34 +2369,61 @@ impl ConfigFiles {
 /// config.
 pub const FREMINAL_CONFIG_ENV: &str = "FREMINAL_CONFIG";
 
-/// The config files a load reads, in the order it applies them, given the
-/// value of `FREMINAL_CONFIG` as `freminal_config`.
+/// The files that may supply config layers when no `--config` path is
+/// given, in the order they apply.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfigLayerCandidates {
+    /// The system-wide config file (Linux only).
+    pub system: Option<PathBuf>,
+    /// The platform user config file.
+    pub user: Option<PathBuf>,
+    /// The file named by `FREMINAL_CONFIG`.
+    pub freminal_config: Option<PathBuf>,
+}
+
+impl ConfigLayerCandidates {
+    /// The candidates on this machine: the real system and user config paths
+    /// and `FREMINAL_CONFIG` from the process environment.
+    #[must_use]
+    pub fn of_this_machine() -> Self {
+        Self {
+            system: system_config_path(),
+            user: user_config_path(),
+            freminal_config: env::var_os(FREMINAL_CONFIG_ENV).map(PathBuf::from),
+        }
+    }
+}
+
+/// The config files a load reads, in the order it applies them, choosing
+/// among `candidates` when there is no explicit path.
 ///
 /// With an explicit path (`--config`) that file is the only layer, whether or
 /// not it exists: the system, user and `FREMINAL_CONFIG` layers are skipped so
 /// the file is fully isolated (no contamination from, for example, a Home
-/// Manager managed config). Without one, the layers are the system config
-/// (Linux only), the platform user config and the file named by
-/// `freminal_config`, each included only when it is a file.
+/// Manager managed config). Without one, the layers are the system config,
+/// the user config and the `FREMINAL_CONFIG` file, each included only when it
+/// is a file.
 ///
-/// An empty list means a load uses only the built-in defaults. A reload that
-/// passes the same inputs reads the same files, in the same order, as
-/// startup did.
+/// An empty list means a load uses only the built-in defaults.
 #[must_use]
 pub fn config_layer_paths_with(
     explicit_path: Option<&Path>,
-    freminal_config: Option<&std::ffi::OsStr>,
+    candidates: &ConfigLayerCandidates,
 ) -> Vec<PathBuf> {
     if let Some(path) = explicit_path {
         return vec![path.to_path_buf()];
     }
 
-    let env_path = freminal_config.map(PathBuf::from);
-    [system_config_path(), user_config_path(), env_path]
-        .into_iter()
-        .flatten()
-        .filter(|path| path.is_file())
-        .collect()
+    [
+        candidates.system.as_deref(),
+        candidates.user.as_deref(),
+        candidates.freminal_config.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|path| path.is_file())
+    .map(Path::to_path_buf)
+    .collect()
 }
 
 /// Saves the configuration to a TOML file.
@@ -5798,42 +5829,64 @@ path = "/tmp/my.frag"
     /// can safely proceed.
     static SHELL_INTEGRATION_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// Candidates whose system and user files are `system` and `user`, and
+    /// whose `FREMINAL_CONFIG` names `freminal_config`.
+    fn candidates(
+        system: Option<&Path>,
+        user: Option<&Path>,
+        freminal_config: Option<&Path>,
+    ) -> ConfigLayerCandidates {
+        ConfigLayerCandidates {
+            system: system.map(Path::to_path_buf),
+            user: user.map(Path::to_path_buf),
+            freminal_config: freminal_config.map(Path::to_path_buf),
+        }
+    }
+
     #[test]
-    fn load_config_via_freminal_config_env_var() {
-        // Exercises lines 774-779: FREMINAL_CONFIG env var path.
+    fn a_freminal_config_file_loads_as_the_last_layer() {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let path = dir.path().join("env_config.toml");
         let mut cfg_to_save = Config::default();
         cfg_to_save.font.size = 18.0;
         save_config(&cfg_to_save, Some(&path)).expect("save_config should succeed");
 
-        // Guard restores the env var even if the test panics.
-        let _guard = EnvVarGuard::set("FREMINAL_CONFIG", path.to_str().unwrap());
-        let result = load_config(None);
+        let layers = config_layer_paths_with(None, &candidates(None, None, Some(&path)));
+        let (loaded, _warnings) = load_config_layers(&layers).expect("the layer loads");
 
-        let loaded = result.expect("load_config with FREMINAL_CONFIG should succeed");
         assert!((loaded.font.size - 18.0).abs() < f32::EPSILON);
     }
 
     #[test]
-    fn config_layers_end_with_the_freminal_config_file() {
+    fn config_layers_are_system_then_user_then_freminal_config() {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
-        let path = dir.path().join("env_config.toml");
-        save_config(&Config::default(), Some(&path)).expect("save_config should succeed");
+        let [system, user, env_path] =
+            ["system.toml", "user.toml", "env.toml"].map(|name| dir.path().join(name));
+        for path in [&system, &user, &env_path] {
+            save_config(&Config::default(), Some(path)).expect("save_config should succeed");
+        }
 
-        let layers = config_layer_paths_with(None, Some(path.as_os_str()));
+        let layers = config_layer_paths_with(
+            None,
+            &candidates(Some(&system), Some(&user), Some(&env_path)),
+        );
 
-        assert_eq!(layers.last(), Some(&path), "layers: {layers:?}");
+        assert_eq!(layers, vec![system, user, env_path]);
     }
 
     #[test]
-    fn config_layers_skip_a_freminal_config_file_that_does_not_exist() {
+    fn config_layers_skip_candidates_that_do_not_exist() {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let user = dir.path().join("user.toml");
+        save_config(&Config::default(), Some(&user)).expect("save_config should succeed");
         let missing = dir.path().join("missing.toml");
 
-        let layers = config_layer_paths_with(None, Some(missing.as_os_str()));
+        let layers = config_layer_paths_with(
+            None,
+            &candidates(Some(&missing), Some(&user), Some(&missing)),
+        );
 
-        assert!(!layers.contains(&missing), "layers: {layers:?}");
+        assert_eq!(layers, vec![user]);
     }
 
     #[test]
@@ -5843,7 +5896,10 @@ path = "/tmp/my.frag"
         save_config(&Config::default(), Some(&env_path)).expect("save_config should succeed");
         let explicit = dir.path().join("explicit.toml");
 
-        let layers = config_layer_paths_with(Some(&explicit), Some(env_path.as_os_str()));
+        let layers = config_layer_paths_with(
+            Some(&explicit),
+            &candidates(Some(&env_path), Some(&env_path), Some(&env_path)),
+        );
 
         assert_eq!(layers, vec![explicit]);
     }
