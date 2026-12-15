@@ -127,14 +127,16 @@ that says why.
 ## Reload the file after editing it
 
 Freminal does not watch the config file. After you edit it, choose Session, then Reload Config
-from the menu bar. Freminal re-reads the file and applies every change to all open windows and
-panes. It shows a "Config reloaded" notice, or an error if the file would not load, in which case
+from the menu bar. Freminal re-reads the config files and applies every change to all open windows
+and panes. It shows a "Config reloaded" notice, or an error if a file would not load, in which case
 your current settings stay in place.
 
-Reload Config needs to know which file to read, and freminal only knows that when you started it
-with `--config`. Without `--config` the menu entry is greyed out, and a key bound to the action
-shows an error message instead. Then you can still close and reopen freminal, or make the change
-in the Settings window.
+Reload Config reads the same files freminal read when it started, in the same order: the
+`--config` file if you gave one, and otherwise the system file, your user `config.toml` and the
+`FREMINAL_CONFIG` file, whichever of them existed at startup. If freminal started with no config
+file at all, the menu entry is greyed out, and a key bound to the action shows an error message
+instead. A file you create after starting freminal is read the next time it starts; until then you
+can make the change in the Settings window.
 
 Reload Config has no default shortcut. Bind one with the `reload_config` action, as in the example
 above. A reload re-reads the file only, so a flag such as `--shell` or `--hide-menu-bar` that you
@@ -167,13 +169,12 @@ attribute set. Import the module from the freminal flake and enable it:
 The attribute names match the TOML sections and keys. Most options in the
 [configuration reference](/docs/config/) are available as typed attributes, but the module's list
 is fixed and a few options are missing, so a setting you cannot find there cannot be set through
-the module. For example, `bell.on_command_finished` is not available, and `bell.mode` accepts only
-`"visual"` and `"none"`. The module writes the file to
+the module. The `[bell]` options are all there: `bell.mode` takes every mode, and
+`bell.on_command_finished` is available. The module writes the file to
 `$XDG_CONFIG_HOME/freminal/config.toml` on Linux and to
 `~/Library/Application Support/Freminal/config.toml` on macOS. It only writes the settings you set,
-plus `cursor`, `theme` and `scrollback`, which are always written with the module's own defaults.
-That includes `scrollback.limit`, which the module defaults to 4000 lines, so set it yourself if
-you want more.
+plus `cursor` and `theme`, which are always written with the module's own defaults. A setting you
+leave unset, such as `scrollback.limit`, keeps freminal's built-in default.
 
 The generated file is marked as managed by home-manager. The Settings window then opens read-only
 and tells you to change your home-manager configuration instead. See [install](install.md) for

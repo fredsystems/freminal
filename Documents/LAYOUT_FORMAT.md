@@ -33,7 +33,7 @@ project_dir = "~/projects/default"  # default value, overridden by $1 if provide
 [[windows]]
 size = [1200, 800]          # width, height in pixels (optional)
 position = [100, 200]       # x, y in pixels (optional, ignored on Wayland)
-monitor = 0                 # monitor index (optional, parsed but currently ignored)
+monitor = 0                 # monitor index (optional; position becomes relative to it)
 
   # --- Tab definitions within this window ---
 
@@ -120,11 +120,27 @@ title = "Main"
 
 ## Window Properties
 
-| Field      | Type       | Required | Description                                       |
-| ---------- | ---------- | -------- | ------------------------------------------------- |
-| `size`     | [u32, u32] | No       | Width, height in pixels (default: system default) |
-| `position` | [i32, i32] | No       | X, Y in pixels (ignored on Wayland, see below)    |
-| `monitor`  | u32        | No       | Monitor index, 0-based; parsed but not applied    |
+| Field      | Type       | Required | Description                                         |
+| ---------- | ---------- | -------- | --------------------------------------------------- |
+| `size`     | [u32, u32] | No       | Width, height in pixels (default: system default)   |
+| `position` | [i32, i32] | No       | X, Y in pixels (ignored on Wayland, see below)      |
+| `monitor`  | u32        | No       | Monitor index, 0-based (ignored on Wayland, below)  |
+
+### `monitor`
+
+- **Without `monitor`:** `position` is absolute desktop coordinates.
+- **With `monitor = N`:** the window is placed on monitor `N`, counted in the
+  platform's monitor order. `position` is relative to that monitor's top-left
+  corner; with no `position` the window is centred on the monitor, using its
+  requested `size` or its current size. Centring uses the content (inner)
+  size, so a decorated window sits lower than exact centre by half its title
+  bar.
+- **An index with no monitor behind it** is logged as a warning (naming the
+  index and the monitor count) and the window is placed as if `monitor` were
+  absent.
+- **Wayland:** ignored, like `position`; the compositor places windows.
+- **Saving** a layout writes the window's absolute `position` and no
+  `monitor`, so loading it puts the window where it was.
 
 ### Platform Behavior for `position`
 
