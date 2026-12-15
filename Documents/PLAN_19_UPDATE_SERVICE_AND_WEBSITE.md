@@ -420,6 +420,18 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
     `internal_notes` mention) names its task's current version; `vt render` regenerated the
     coverage and gaps documents.
   - **Resolved** in the `docs: 19.C4` commit.
+- **19.C5 — `LAYOUT_FORMAT.md` had drifted from the code.**
+  - **Surfaced:** 19.16 (`docs/layouts.md`).
+  - **Impact:** the format reference described "Load Layout..." with a prompt and an append
+    mode ("Load Layout in New Tab..."), a Settings "Layouts" tab with a topology preview,
+    auto-save on clean exit only, Linux-only `/proc` working directories, a saved foreground
+    process comment, and `~` expansion in `directory` only. None of that matches the code.
+  - **Fix:** each passage rewritten to the code: one menu entry per layout that replaces the
+    window with no prompt and no append mode; the "Startup" tab (name, description, Delete);
+    auto-save about once a minute on change and at close, whatever `restore_last_session`
+    says; OSC 7 first, then the OS process on Linux, macOS and Windows; no `command`, `shell`,
+    `env` or process recorded; a leading `~` expanded in every substituted field.
+  - **Resolved** in the `docs: 19.C5` commit.
 - **19.C16 — `config.json` embeds a website URL.**
   - **Surfaced:** Phase E.
   - **Impact:** `config.json`'s `keybindings` section description embeds the site path

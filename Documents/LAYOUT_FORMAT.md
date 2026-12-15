@@ -5,9 +5,10 @@ multi-window, multi-tab, multi-pane workspace configurations. Layouts are
 hand-editable and designed to be checked into version control alongside
 projects.
 
-Layouts live in `~/.config/freminal/layouts/` and are discovered automatically.
-The menu bar lists them under "Layouts"; the Settings Modal's "Layouts" tab
-shows name, description, and a topology preview.
+Layouts live in the `layouts/` folder of the config directory
+(`~/.config/freminal/layouts/` on Linux) and are discovered automatically. The
+menu bar lists them under "Layouts"; the Settings Modal's "Startup" tab lists
+each one's name and description, with a Delete button.
 
 ---
 
@@ -216,7 +217,9 @@ freminal --layout dev.toml ~/projects/backend
 - **Named variables:** `${VAR_NAME}` references `[layout.variables]` defaults,
   overridable via `--var NAME=VALUE`.
 - **Environment variables:** `$ENV{HOME}`, `$ENV{USER}` for system env vars.
-- **Tilde expansion:** `~` is expanded to `$HOME` in `directory` fields.
+- **Tilde expansion:** a leading `~` is expanded to `$HOME` in every
+  substituted field (`directory`, `command`, `shell`, `title` and `env`
+  values).
 
 Without variables, layouts would be project-specific (hardcoded paths). The
 `$1` positional convention follows shell scripting.
@@ -248,41 +251,40 @@ naming the same key.
 - Tab count and order per window
 - Per-tab user rename (`custom_name`), when one was set
 - Per-tab pane tree structure (split directions, ratios)
-- Per-pane working directory (read from `/proc/<pid>/cwd` on Linux)
-- Per-pane foreground process (read from `/proc/<pid>/cmdline` on Linux —
-  best-effort, may be empty or show the shell)
+- Per-pane working directory: the shell's last OSC 7 report when it names an
+  existing directory, otherwise read from the OS process (`/proc/<pid>/cwd` on
+  Linux, `sysinfo` on macOS and Windows)
 - Per-pane title (current OSC title)
+- The active tab and its active pane
 
 The output is a valid layout TOML file. Directories are written as absolute
 paths; the user can edit the file to use variables afterward.
 
 Save captures topology + geometry + CWD but **not** running programs, because
 we cannot reliably restart an arbitrary program the user was running. Saving
-CWDs and window geometry covers 90% of the restore value. If `command` was
-specified in the original layout, the saved layout preserves it — but the
-_detected_ foreground process from `/proc` is stored as a comment, not as an
-auto-run command, to avoid surprising behavior.
+CWDs and window geometry covers 90% of the restore value. A saved pane never
+carries `command`, `shell` or `env`, even when the layout it came from set
+them, and no foreground process is recorded, as a field or as a comment.
 
-**Platform note:** CWD and process detection via `/proc` is Linux-specific. On
-other platforms these fields are omitted and the saved layout captures
-topology and geometry only.
+When neither source yields a working directory (no OSC 7 report and the
+process cannot be inspected), the pane is saved without `directory`.
 
 ---
 
 ## Layout Application Modes
 
-Layouts can be applied in three ways:
+Layouts can be applied in two ways:
 
 1. **Startup (replace):** `freminal --layout dev.toml` or
    `startup.layout = "dev"` in config. Creates the workspace from scratch on
    launch. This is the primary use case.
 
-2. **On-demand replace:** Menu bar > "Layouts" > "Load Layout..." replaces the
-   current session with the selected layout. Prompts for confirmation.
+2. **On-demand replace:** Menu bar > "Layouts" > the layout's name replaces the
+   current window's tabs and panes with the layout, with no confirmation
+   prompt. Further windows in the layout open as new windows.
 
-3. **On-demand append:** Menu bar > "Layouts" > "Load Layout in New Tab..."
-   creates the layout's tabs as additional tabs in the current session —
-   "I want my dev layout alongside my existing work."
+There is no append mode: a layout cannot be added as extra tabs next to the
+existing ones.
 
 ---
 
@@ -290,24 +292,26 @@ Layouts can be applied in three ways:
 
 ```toml
 [startup]
-# Save the current layout on exit and restore it on next launch.
+# Restore the session saved in last_session.toml on the next launch.
 # The layout is saved to ~/.config/freminal/layouts/last_session.toml
 restore_last_session = true
 ```
 
-When enabled, Freminal saves the current layout to `last_session.toml` on
-clean exit. On next launch (if no `--layout` flag is given), it restores from
-this file. Topology, geometry, and CWDs are restored; running programs are
-not (they have exited).
+Freminal saves the current layout to `last_session.toml` about once a minute
+when the session has changed, and again when it closes. It does this whether or
+not `restore_last_session` is enabled; the setting only decides whether the
+file is restored. On next launch (if no `--layout` flag or `startup.layout` is
+given), it restores from this file. Topology, geometry, and CWDs are restored;
+running programs are not (they have exited).
 
 ---
 
 ## Layout Library
 
-Layouts in `~/.config/freminal/layouts/` are discovered automatically. The
-menu bar shows them under "Layouts" with their `layout.name` field. The
-Settings Modal's "Layouts" tab lists all discovered layouts with name,
-description, and a preview of the topology.
+Layouts in the layouts folder are discovered automatically. The menu bar
+shows them under "Layouts" with their `layout.name` field. The Settings Modal's
+"Startup" tab lists all discovered layouts with name and description, and a
+Delete button for each; there is no topology preview.
 
 ---
 
