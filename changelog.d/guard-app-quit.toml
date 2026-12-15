@@ -1,0 +1,6 @@
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "Setting `[close_guard] guard_app_quit = false` now lets Quit All close every window without asking about running commands."
+details = """
+Quit, which closes only its own window, is still guarded like any other window close.
+"""

@@ -85,7 +85,8 @@ let
         inherit (s.logging) level;
       };
 
-      scrollbackSection = {
+      # Only include scrollback section keys that are set.
+      scrollbackSection = lib.filterAttrs (_: v: v != null) {
         inherit (s.scrollback) limit;
       };
 
@@ -114,7 +115,7 @@ let
       };
 
       bellSection = lib.filterAttrs (_: v: v != null) {
-        inherit (s.bell) mode;
+        inherit (s.bell) mode on_command_finished;
       };
 
       securitySection = lib.filterAttrs (_: v: v != null) {
@@ -221,9 +222,9 @@ let
         managed_by = "home-manager";
         cursor = cursorSection;
         theme = themeSection;
-        scrollback = scrollbackSection;
       }
       // lib.optionalAttrs (fontSection != { }) { font = fontSection; }
+      // lib.optionalAttrs (scrollbackSection != { }) { scrollback = scrollbackSection; }
       // lib.optionalAttrs (shellSection != { }) { shell = shellSection; }
       // lib.optionalAttrs (loggingSection != { }) { logging = loggingSection; }
       // lib.optionalAttrs (uiSection != { }) { ui = uiSection; }
@@ -511,9 +512,12 @@ in
 
       scrollback = {
         limit = mkOption {
-          type = types.ints.between 1 100000;
-          default = 4000;
-          description = "Maximum number of scrollback lines (1–100000).";
+          type = types.nullOr (types.ints.between 1 100000);
+          default = null;
+          description = ''
+            Maximum number of scrollback lines (1–100000).
+            Null uses the default (10000).
+          '';
         };
       };
 
@@ -683,13 +687,27 @@ in
             types.enum [
               "visual"
               "none"
+              "audio"
+              "both"
             ]
           );
           default = null;
           description = ''
             How the terminal responds to a bell character.
-            "visual" flashes the terminal area; "none" ignores it.
+            "visual" flashes the terminal area; "none" ignores it; "audio"
+            plays the system beep; "both" flashes and beeps.
             Null uses the default ("visual").
+          '';
+        };
+
+        on_command_finished = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          description = ''
+            When true, ring the bell (using the configured mode) when a
+            command finishes (OSC 133 D), even if the program emitted no
+            bell character.
+            Null uses the default (false).
           '';
         };
       };
@@ -847,8 +865,10 @@ in
           type = types.nullOr types.bool;
           default = null;
           description = ''
-            When true, the app-quit path runs the close guard. When false, app
-            quit bypasses it and only individual close actions are guarded.
+            When true, Quit All (which closes every window) runs the close
+            guard for each window. When false, Quit All closes every window
+            without asking. Quit closes only its own window and is always
+            guarded like any window close.
             Null uses the default (true).
           '';
         };

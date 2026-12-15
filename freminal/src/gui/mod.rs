@@ -334,6 +334,10 @@ struct FreminalGui {
     /// so the next launch restores the user's layout.
     window_state: freminal_common::window_state::WindowState,
 
+    /// Where `window_state` is saved; `None` (tests) means it is never
+    /// written.
+    window_state_path: Option<std::path::PathBuf>,
+
     /// Persisted mutable application state (currently just the first-run
     /// onboarding flag).  Lives in `$XDG_STATE_HOME/freminal/state.toml`
     /// (Linux) so read-only/managed `config.toml` installs (NixOS
@@ -371,14 +375,10 @@ struct FreminalGui {
     /// `Some` when a recording is active, `None` otherwise.
     recording_path: Option<std::path::PathBuf>,
 
-    /// Path to the `config.toml` file currently backing `self.config`, if
-    /// one was resolved at startup. `None` when running with no config
-    /// file (e.g. fresh first launch before any config exists).
-    ///
-    /// Used by "Reload Config" to re-read the file from
-    /// disk and diff it against `self.config`. Keep in sync with
-    /// `settings_modal.config_path` — both should point to the same file.
-    config_path: Option<std::path::PathBuf>,
+    /// The config files startup loaded, in order (see
+    /// [`freminal_common::config::ConfigFiles`]). "Reload Config" reads
+    /// exactly these; empty when startup used only the defaults.
+    config_layers: Vec<std::path::PathBuf>,
 
     /// Maps OS `WindowId` to recording-local u32 identifiers.
     recording_window_ids: HashMap<WindowId, u32>,
@@ -558,6 +558,8 @@ struct StartupState {
     /// Where `app_state` is saved; `None` means it is never written.
     app_state_path: Option<std::path::PathBuf>,
     window_state: freminal_common::window_state::WindowState,
+    /// Where `window_state` is saved; `None` means it is never written.
+    window_state_path: Option<std::path::PathBuf>,
     discovered_layouts: Vec<freminal_common::layout::LayoutSummary>,
     /// Layout files that failed to parse, as `(path, error)`.
     layout_errors: Vec<(std::path::PathBuf, String)>,
@@ -613,13 +615,15 @@ impl StartupState {
                 |dir| freminal_common::layout::discover_layouts_with_errors(&dir),
             );
 
+        let window_state_path = freminal_common::window_state::window_state_path();
         Self {
             app_state,
             app_state_path,
-            window_state: freminal_common::window_state::window_state_path()
+            window_state: window_state_path
                 .as_deref()
                 .map(freminal_common::window_state::WindowState::load_or_default)
                 .unwrap_or_default(),
+            window_state_path,
             discovered_layouts,
             layout_errors,
             fallback_index: font_fallback_index::FallbackIndexHandle::spawn_system_build(),
@@ -632,7 +636,7 @@ impl FreminalGui {
         config: Config,
         args: Args,
         repaint_handle: Arc<OnceLock<(RepaintProxy, WindowId)>>,
-        config_path: Option<std::path::PathBuf>,
+        config_files: freminal_common::config::ConfigFiles,
         window_post: Arc<Mutex<WindowPostRenderer>>,
         recording_swap: freminal_terminal_emulator::recording::RecordingSwap,
     ) -> Self {
@@ -641,7 +645,7 @@ impl FreminalGui {
             config,
             args,
             repaint_handle,
-            config_path,
+            config_files,
             window_post,
             recording_swap,
             startup,
@@ -654,7 +658,7 @@ impl FreminalGui {
         config: Config,
         args: Args,
         repaint_handle: Arc<OnceLock<(RepaintProxy, WindowId)>>,
-        config_path: Option<std::path::PathBuf>,
+        config_files: freminal_common::config::ConfigFiles,
         window_post: Arc<Mutex<WindowPostRenderer>>,
         recording_swap: freminal_terminal_emulator::recording::RecordingSwap,
         startup: StartupState,
@@ -663,10 +667,15 @@ impl FreminalGui {
             app_state,
             app_state_path,
             window_state,
+            window_state_path,
             discovered_layouts,
             layout_errors,
             fallback_index,
         } = startup;
+        let freminal_common::config::ConfigFiles {
+            explicit: config_path,
+            layers: config_layers,
+        } = config_files;
 
         // Push pending shader to the shared WindowPostRenderer.  The first
         // window's tab is spawned lazily in `on_window_created`, so any
@@ -741,7 +750,7 @@ impl FreminalGui {
             shader_preview_debounce,
             shader_error_route: visual_preview::ShaderErrorRoute::default(),
             args,
-            settings_modal: SettingsModal::new(config_path.clone()),
+            settings_modal: SettingsModal::new(config_path),
             pane_id_gen: Arc::new(Mutex::new(panes::PaneIdGenerator::new(1))),
             initial_state: Some(InitialWindowState {
                 window_post,
@@ -755,12 +764,13 @@ impl FreminalGui {
             quit_all_pending: std::collections::HashSet::new(),
             closing_window_gl: HashMap::new(),
             window_state,
+            window_state_path,
             app_state,
             app_state_path,
             recording_swap,
             recording_join: None,
             recording_path: None,
-            config_path,
+            config_layers,
             recording_window_ids: HashMap::new(),
             next_recording_window_id: 0,
             pending_layout_windows: std::collections::VecDeque::new(),

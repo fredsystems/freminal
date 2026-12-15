@@ -302,6 +302,7 @@ fn main() -> Result<(), freminal_windowing::Error> {
         title: "Freminal — Chrome Style Gallery".to_owned(),
         inner_size: Some((1100, 760)),
         position: None,
+        monitor: None,
         transparent: false,
         icon: None,
         app_id: Some("freminal-chrome-gallery".to_owned()),

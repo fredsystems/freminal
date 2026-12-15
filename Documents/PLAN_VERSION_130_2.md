@@ -52,6 +52,7 @@ reference data and the website bundle.
 | 179 | Coverage From the Live Wayland Test  | v0.13.2   | S     | Complete    | 160                    |
 | 182 | Changelog: Fragments and History     | v0.13.2   | M     | Complete    | None                   |
 | 183 | Escape-Sequence Reference as Data    | v0.13.2   | L     | Complete    | 182                    |
+| 184 | Pre-Release Fixes From the User Docs | v0.13.2   | S     | In progress | 19 (Phase C)           |
 
 ---
 
@@ -1497,6 +1498,140 @@ answer like DA1 (xterm: "Obsolete form of `CSI c`"). VT52 is unchanged. The `c1-
   `app_impl.rs`, and change every stored or passed value and `active_slug` to take it (about
   110 lines in 10 GUI files plus `freminal-common/src/config.rs` and its tests).
 - **Scheduling:** not scheduled; a self-contained refactor.
+
+---
+
+## Task 184 — Pre-release fixes found by the user docs (v0.13.2)
+
+**Status:** Pending merge. Added on 2026-12-14 (maintainer): writing the user docs (Task 19,
+Phase C) checked every documented fact against the code and found six product bugs. The
+maintainer chose to fix all six before v0.13.2. Branch `task-184/pre-release-fixes`, one PR.
+
+Every subtask: reproduce the bug with a failing test first (or, where no test harness reaches
+it, a recorded manual reproduction), then fix it; a user-visible fix carries a changelog
+fragment. If a fix needs a design decision beyond what is written here, stop and report.
+
+### 184.1 — Home Manager module: scrollback default
+
+Found as 19.C10. `nix/home-manager-module.nix` defaults `settings.scrollback.limit` to 4000
+(the code default is 10000) and always writes it, so every Home Manager user is pinned to 4000.
+Fix: follow the module's own convention for optional settings (an unset option is omitted from
+the generated TOML, so the code default applies); if the module has no such convention, correct
+the default to the code's value. A check or eval test that the generated TOML omits (or
+matches) the value.
+
+- **Done (2026-12-14).** `limit` is `nullOr`, default `null`, and is omitted when unset. New
+  flake check `home-manager-module` (`nix/tests/home-manager-module.nix`) failed first.
+
+### 184.2 — Reload Config is unavailable without `--config`
+
+Found as 19.C11. The Reload Config action is disabled unless freminal was started with
+`--config`. Fix: it is available whenever a configuration was loaded from any file, and reloads
+the same files, in the same order, as startup. Tests at the level the existing reload tests use.
+
+- **Done (2026-12-14).** New `config::config_layer_paths` is the loader's one list of files; the
+  menu and the reload use it. Menu click tests (the layered one failed first) and three layer tests.
+
+### 184.3 — The Settings default-layout picker saves the wrong value
+
+Found as 19.C12. The picker saves the layout's display name; startup looks the value up as a
+file name, so a default layout chosen in Settings never loads. Fix: the picker saves the value
+startup resolves (the file name or stem, whichever startup expects). Startup also accepts a
+value that matches a layout's display name, as a fallback, so configs the picker already wrote
+keep working. Tests for both.
+
+- **Done (2026-12-14).** The picker saves the file stem (`LayoutSummary::library_key`); new
+  `layout::resolve_layout_reference` falls back to the display name. Picker test failed first.
+
+### 184.4 — The `load_layout` action does nothing
+
+Found as 19.C13. `KeyAction::LoadLayout` is accepted in `[keybindings]` but its dispatch is a
+no-op, and it has no default key. Fix: dispatch it to the existing layout-loading UI, with no
+default key (as the other layout actions). If no such UI exists, stop and report.
+
+- **Deferred (2026-12-14, maintainer):** no layout picker exists; the picker and the
+  `load_layout` dispatch become Task 185 in v0.13.3.
+
+### 184.5 — `Layout::validate`'s doc promises a check it does not make
+
+Found as 19.C14. Fix the doc to describe what `validate` checks. If the promised check guards
+against a real failure (a crash or a bad spawn), report it instead of only editing the doc.
+
+- **Done (2026-12-14).** Doc-only: a split node spawns nothing and `resolve` drops its leaf
+  fields, so no failure. The doc now lists the real checks; one test pins the ignored fields.
+
+### 184.6 — `sequence_decoder.py` crashes on `--recording-path file`
+
+Found as 19.C15. Both `--recording-path=FILE` and `--recording-path FILE` forms must work in
+the recording header it parses. A test if the script has a harness; otherwise a recorded manual
+run of both forms.
+
+- **Done (2026-12-14).** No harness. Manual run on a one-frame v1 file: before, the space form
+  raised `IndexError`; after, both forms print `Total frames: 1`, and a missing value exits 1.
+
+### 184.7 — `guard_app_quit` does nothing
+
+Found by Phase C while checking the docs (scope addition, maintainer, 2026-12-14).
+`[close_guard] guard_app_quit` is presented as working by `config_example.toml`, the Home
+Manager module and a Settings checkbox, but no code reads it. Fix: implement it as its doc
+describes, consistent with `[close_guard]`: Quit All (every window) is the application quit it
+governs; Quit closes only its own window and stays guarded like any window close. A design
+decision beyond that doc is a stop.
+
+- **Done (2026-12-14).** `guard_window_close` with `WindowCloseOrigin::{QuitAll, Window}`;
+  off lets Quit All close without asking. Docs, Nix and Settings text match. Test failed first.
+
+### 184.8 — Home Manager bell options
+
+Found by Phase C (scope addition, maintainer, 2026-12-14). The module's `bell` options do not
+match the code. Fix: offer every `BellMode` variant and `bell.on_command_finished`, with unset
+values omitted as 184.1 does; extend the module flake check to cover them.
+
+- **Done (2026-12-14).** `mode` takes all four `BellMode` values; `on_command_finished` added;
+  both omitted when unset. The extended flake check failed first.
+
+### 184.9 — The layout `monitor` key is parsed but never applied
+
+Found by Phase C (scope addition, maintainer, 2026-12-14). Fix: apply it when a layout window
+opens, through the windowing layer, if winit can place a window on a given monitor. If it
+cannot, or it needs a design decision, stop and report.
+
+- **Decided (2026-12-14, orchestrator):** without `monitor`, `position` stays absolute. With
+  `monitor = N`, `position` is relative to that monitor's top-left, and no `position` centres
+  the window. An index out of range warns and acts as if `monitor` were absent. The first
+  window goes through its existing pending-geometry path. Wayland ignores `monitor` (debug
+  log). Saving writes only an absolute `position`, which is left as is. The resolution is a
+  pure function.
+- **Done (2026-12-14).** `freminal_windowing::place_on_monitor` (pure, 7 tests);
+  `WindowConfig::monitor` and `WindowHandle::place_on_monitor` move the window after it
+  exists. `PendingGeometry` carries the monitor. A save/load round-trip test was added.
+
+### Task 184 review (2026-12-14)
+
+An independent review found nothing blocking. Every finding is fixed:
+
+- **R1.** On macOS desktop coordinates are points, and winit converts a physical position with
+  the window's scale, not the target monitor's. `place_on_monitor` now returns a
+  `MonitorPlacement` (`Physical` or `Logical`), chosen by `DesktopUnits::NATIVE`; the input
+  struct is renamed `MonitorTarget`.
+- **R2.** Two tests go through `on_close_requested`. Window state is now saved through an
+  injected path, so the tests write nothing.
+- **R3.** The doc comments of `config_layers` and `reload_config_from_disk` are corrected.
+- **R4.** `ConfigFiles` is computed once in `main` and passed to the GUI; reload reads exactly
+  that list.
+- **R5.** A test with a monitor at `(-1920, 0)`; the doc says centring uses the inner size.
+- **R6.** `named_layout_index` picks one layout, preferring the file-name match, and the picker
+  selects only that entry.
+
+### Task 184 cleanup entries
+
+- **184.C1 — GUI tests can create the real layouts folder.**
+  - **Surfaced:** the PR #644 review fixes (the config-discovery tests were made hermetic).
+  - **Impact:** tests that reach `layout_library_dir()` (for example
+    `will_layout_or_restore_apply`) resolve, and may create, the user's real layouts directory.
+  - **Fix when taken up:** inject the layouts directory into the GUI as the config files now
+    are, so tests pass a temporary one.
+  - **Scheduling:** with Task 185 (v0.13.3), which rewrites the same layout-loading code.
 
 ---
 

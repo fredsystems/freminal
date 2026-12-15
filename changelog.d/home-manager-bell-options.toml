@@ -1,0 +1,3 @@
+kind = "fixed"
+area = "packaging"
+summary = "The Home Manager module accepts every bell mode, including `audio` and `both`, and the `on_command_finished` bell option."

@@ -448,16 +448,18 @@ fn explicit_config_path_that_exists_loads_successfully() {
 }
 
 #[test]
-fn no_explicit_config_path_uses_layered_defaults() {
-    // When no explicit path is given, load_config should succeed with defaults
-    // (assuming no user/system config files override anything in the test environment).
-    // We can't fully control what's on disk, but at minimum it shouldn't error.
-    let result = load_config(None);
-    assert!(
-        result.is_ok(),
-        "load_config(None) should succeed: {:?}",
-        result.err()
+fn no_config_file_on_any_layer_uses_the_defaults() {
+    // Hermetic: the candidates name no file, so nothing on this machine is
+    // read (or created, as resolving the real user config path can).
+    let layers = freminal_common::config::config_layer_paths_with(
+        None,
+        &freminal_common::config::ConfigLayerCandidates::default(),
     );
+    assert_eq!(layers, Vec::<std::path::PathBuf>::new());
+    let (cfg, warnings) =
+        freminal_common::config::load_config_layers(&layers).expect("the defaults load");
+    assert_eq!(cfg.scrollback.limit, Config::default().scrollback.limit);
+    assert_eq!(warnings, Vec::<String>::new());
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -2488,7 +2488,7 @@ impl SettingsModal {
             .clickable();
             ui.checkbox(
                 &mut self.draft.close_guard.guard_app_quit,
-                "Guard application quit",
+                "Guard Quit All (closing every window)",
             )
             .clickable();
         });
@@ -3089,7 +3089,11 @@ impl SettingsModal {
                 let selected_text = if configured_missing {
                     format!("{current}  (missing)")
                 } else {
-                    current.clone()
+                    // The configured value is the layout's file name; show
+                    // the display name the list shows.
+                    self.selected_startup_layout()
+                        .and_then(|index| self.discovered_layouts.get(index))
+                        .map_or_else(|| current.clone(), |layout| layout.name.clone())
                 };
                 ComboBox::from_id_salt("startup_layout_combo")
                     .selected_text(selected_text)
@@ -3116,7 +3120,21 @@ impl SettingsModal {
         });
     }
 
+    /// The index in `discovered_layouts` of the layout the draft's
+    /// `[startup] layout` value names, preferring a file-name match as the
+    /// startup lookup does; `None` when it names none (or is unset).
+    fn selected_startup_layout(&self) -> Option<usize> {
+        self.draft.startup.layout.as_deref().and_then(|value| {
+            freminal_common::layout::named_layout_index(&self.discovered_layouts, value)
+        })
+    }
+
     /// Populate the entries of the startup-layout `ComboBox`.
+    ///
+    /// Choosing a layout stores the value the startup lookup resolves to that
+    /// file: its file name without `.toml` (`dev` for `dev.toml`), or its full
+    /// path when that name would itself be read as a path (a file such as
+    /// `dev.toml.toml`). See `LayoutSummary::startup_reference`.
     ///
     /// Extracted from [`Self::show_startup_layout_group`] purely to keep
     /// line counts below the pedantic threshold.
@@ -3154,13 +3172,9 @@ impl SettingsModal {
                 self.draft.startup.layout = Some(current.to_string());
             }
         }
-        for layout in &self.discovered_layouts {
-            let is_selected = self
-                .draft
-                .startup
-                .layout
-                .as_deref()
-                .is_some_and(|n| n == layout.name);
+        let selected = self.selected_startup_layout();
+        for (index, layout) in self.discovered_layouts.iter().enumerate() {
+            let is_selected = selected == Some(index);
             let label = layout.description.as_deref().map_or_else(
                 || layout.name.clone(),
                 |d| format!("{}  —  {d}", layout.name),
@@ -3170,7 +3184,12 @@ impl SettingsModal {
                 .clickable()
                 .clicked()
             {
-                self.draft.startup.layout = Some(layout.name.clone());
+                // Save the reference startup resolves to this file (see
+                // `startup_reference`). A path that is not UTF-8 cannot be
+                // written to the config, so fall back to the display name,
+                // which startup also accepts.
+                let value = layout.startup_reference().unwrap_or(&layout.name);
+                self.draft.startup.layout = Some(value.to_owned());
             }
         }
     }
@@ -3349,7 +3368,8 @@ fn startup_layout_is_missing(
     configured: Option<&str>,
     discovered: &[freminal_common::layout::LayoutSummary],
 ) -> bool {
-    configured.is_some_and(|name| !discovered.iter().any(|l| l.name.as_str() == name))
+    configured
+        .is_some_and(|name| freminal_common::layout::named_layout_index(discovered, name).is_none())
 }
 
 /// Paint a small colored rectangle as an inline swatch.
@@ -4391,5 +4411,146 @@ mod tests {
         assert!(startup_layout_is_missing(Some("ghost"), &discovered));
         // Configured but discovered list is empty => missing.
         assert!(startup_layout_is_missing(Some("dev"), &[]));
+    }
+
+    #[test]
+    fn startup_layout_named_by_file_or_display_name_is_present() {
+        use freminal_common::layout::LayoutSummary;
+        use std::path::PathBuf;
+
+        let discovered = vec![LayoutSummary {
+            name: "Dev Layout".to_string(),
+            description: None,
+            path: PathBuf::from("/tmp/dev.toml"),
+        }];
+
+        assert!(!startup_layout_is_missing(Some("dev"), &discovered));
+        assert!(!startup_layout_is_missing(Some("Dev Layout"), &discovered));
+        assert!(startup_layout_is_missing(Some("Dev"), &discovered));
+    }
+
+    /// The rect of the first painted text shape reading `wanted`.
+    fn find_text(shape: &egui::epaint::Shape, wanted: &str) -> Option<egui::Rect> {
+        match shape {
+            egui::epaint::Shape::Text(text) if text.galley.text() == wanted => {
+                Some(text.visual_bounding_rect())
+            }
+            egui::epaint::Shape::Vec(shapes) => {
+                shapes.iter().find_map(|inner| find_text(inner, wanted))
+            }
+            _ => None,
+        }
+    }
+
+    /// Draw the startup-layout group for one frame under `events`, and return
+    /// the rect of the text `wanted` when it was painted.
+    fn startup_layout_frame(
+        ctx: &egui::Context,
+        modal: &mut SettingsModal,
+        events: Vec<egui::Event>,
+        wanted: &str,
+    ) -> Option<egui::Rect> {
+        let raw_input = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw_input, |ui| modal.show_startup_layout_group(ui));
+        let found = output
+            .shapes
+            .iter()
+            .find_map(|clipped| find_text(&clipped.shape, wanted));
+        output.drop_without_applying_deltas();
+        found
+    }
+
+    /// Click the painted text `label` with the pointer: move, press, release.
+    fn click_startup_layout_text(ctx: &egui::Context, modal: &mut SettingsModal, label: &str) {
+        let pos = startup_layout_frame(ctx, modal, Vec::new(), label)
+            .unwrap_or_else(|| panic!("{label:?} is drawn"))
+            .center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        startup_layout_frame(ctx, modal, vec![egui::Event::PointerMoved(pos)], label);
+        startup_layout_frame(ctx, modal, vec![button(true)], label);
+        startup_layout_frame(ctx, modal, vec![button(false)], label);
+    }
+
+    #[test]
+    fn startup_layout_picker_saves_the_layout_file_name() {
+        let mut modal = SettingsModal::new(None);
+        modal.discovered_layouts = vec![freminal_common::layout::LayoutSummary {
+            name: "Dev Layout".to_string(),
+            description: None,
+            path: std::path::PathBuf::from("/tmp/layouts/dev.toml"),
+        }];
+        let ctx = egui::Context::default();
+
+        click_startup_layout_text(&ctx, &mut modal, "(none)");
+        click_startup_layout_text(&ctx, &mut modal, "Dev Layout");
+
+        assert_eq!(modal.draft.startup.layout.as_deref(), Some("dev"));
+    }
+
+    /// When one layout's file name is another's display name, the value names
+    /// the file-name match only, as the startup lookup resolves it, so the
+    /// picker marks exactly that entry selected.
+    #[test]
+    fn startup_layout_picker_selects_only_the_file_name_match() {
+        let mut modal = SettingsModal::new(None);
+        modal.discovered_layouts = vec![
+            freminal_common::layout::LayoutSummary {
+                name: "dev".to_string(),
+                description: None,
+                path: std::path::PathBuf::from("/tmp/layouts/work.toml"),
+            },
+            freminal_common::layout::LayoutSummary {
+                name: "Zed".to_string(),
+                description: None,
+                path: std::path::PathBuf::from("/tmp/layouts/dev.toml"),
+            },
+        ];
+        modal.draft.startup.layout = Some("dev".to_string());
+
+        assert_eq!(modal.selected_startup_layout(), Some(1));
+    }
+
+    /// A library file whose name without `.toml` still ends in `.toml` would
+    /// be read back as a literal path, so the picker stores a value that
+    /// resolves to that very file, and selects it again.
+    #[test]
+    fn startup_layout_picker_value_resolves_to_a_file_named_like_a_path() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("dev.toml.toml");
+        std::fs::write(&path, "[layout]\nname = \"Dev Layout\"\n").expect("write the layout");
+        let mut modal = SettingsModal::new(None);
+        modal.discovered_layouts = vec![freminal_common::layout::LayoutSummary {
+            name: "Dev Layout".to_string(),
+            description: None,
+            path: path.clone(),
+        }];
+        let ctx = egui::Context::default();
+
+        click_startup_layout_text(&ctx, &mut modal, "(none)");
+        click_startup_layout_text(&ctx, &mut modal, "Dev Layout");
+
+        let stored = modal
+            .draft
+            .startup
+            .layout
+            .clone()
+            .expect("a value is stored");
+        assert_eq!(
+            freminal_common::layout::resolve_layout_reference(&stored, Some(dir.path())),
+            path
+        );
+        assert_eq!(modal.selected_startup_layout(), Some(0));
     }
 }

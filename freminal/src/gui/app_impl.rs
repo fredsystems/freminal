@@ -1386,25 +1386,16 @@ impl freminal_windowing::App for FreminalGui {
             }
         }
 
-        // Close-on-running-command guard.  If the user already
-        // confirmed a force-close for this window, let it through and clear
-        // the flag.  Otherwise, if any pane in the window has a running
-        // foreground command, open the confirmation dialog and veto the OS
-        // close (return false); the dialog's Force Close re-issues the close
-        // with this flag set.
-        if self.force_close_windows.remove(&window_id) {
-            // User-confirmed force close — fall through to the close logic.
-        } else if let Some(win) = self.windows.get(&window_id) {
-            let running = self.window_close_running(win);
-            if !running.is_empty()
-                && let Some(win) = self.windows.get_mut(&window_id)
-            {
-                win.close_dialog.open(super::close_guard::PendingClose {
-                    scope: super::close_guard::CloseScope::Window,
-                    running,
-                });
-                return false;
-            }
+        // Close-on-running-command guard; see `guard_window_close`.
+        let origin = if in_quit_all_batch {
+            super::close_guard::WindowCloseOrigin::QuitAll
+        } else {
+            super::close_guard::WindowCloseOrigin::Window
+        };
+        if self.guard_window_close(window_id, origin)
+            == super::close_guard::WindowCloseGuard::Vetoed
+        {
+            return false;
         }
 
         // Auto-save session before the last terminal window is removed.
@@ -1964,6 +1955,7 @@ impl freminal_windowing::App for FreminalGui {
                 title: "Freminal Settings".to_owned(),
                 inner_size: Some(inner_size),
                 position,
+                monitor: None,
                 transparent: false,
                 icon: self.icon.clone(),
                 app_id: Some("freminal-settings".into()),
@@ -2079,15 +2071,26 @@ impl freminal_windowing::App for FreminalGui {
         win.drain_retired_gl(gl);
 
         // ── Apply pending window geometry from layout engine ─────────────────
-        if let Some((size_opt, pos_opt)) = win.pending_geometry.take() {
+        if let Some(geometry) = win.pending_geometry.take() {
             use conv2::ConvUtil as _;
-            if let Some([w, h]) = size_opt {
+            if let Some([w, h]) = geometry.size {
                 // u32 -> f32 via approx is always Ok for window dimensions.
                 let w_f: f32 = w.approx_as().unwrap_or(f32::MAX);
                 let h_f: f32 = h.approx_as().unwrap_or(f32::MAX);
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w_f, h_f)));
             }
-            if let Some([x, y]) = pos_opt {
+            if let Some(monitor) = geometry.monitor {
+                // Relative to the monitor, which only the windowing layer can
+                // read; it also handles a monitor that does not exist.
+                handle.place_on_monitor(
+                    window_id,
+                    freminal_windowing::MonitorTarget {
+                        monitor,
+                        position: geometry.position.map(<[i32; 2]>::into),
+                        size: geometry.size.map(<[u32; 2]>::into),
+                    },
+                );
+            } else if let Some([x, y]) = geometry.position {
                 // i32 -> f32 via approx is always Ok for screen coordinates.
                 let x_f: f32 = x.approx_as().unwrap_or(0.0_f32);
                 let y_f: f32 = y.approx_as().unwrap_or(0.0_f32);
@@ -5673,6 +5676,7 @@ impl FreminalGui {
                 title: "Freminal".to_owned(),
                 inner_size: extra_window.size.map(<[u32; 2]>::into),
                 position: extra_window.position.map(<[i32; 2]>::into),
+                monitor: extra_window.monitor,
                 transparent: true,
                 icon: self.icon.clone(),
                 app_id: Some(self.args.window_app_id().to_owned()),

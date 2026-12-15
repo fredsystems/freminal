@@ -600,10 +600,10 @@ impl super::FreminalGui {
         }
 
         ui.separator();
-        // Re-reads `config.toml` from disk and applies every change live.
-        // See `FreminalGui::reload_config_from_disk` for behaviour, including
-        // the no-op toast when no config path is associated with the session.
-        let reload_enabled = self.config_path.is_some();
+        // Re-reads the config files startup read and applies every change
+        // live. See `FreminalGui::reload_config_from_disk` for behaviour. The
+        // file check runs only while this menu is open.
+        let reload_enabled = !self.config_layers().is_empty();
         let reload_resp = ui.add_enabled(
             reload_enabled,
             self.menu_button_for("Reload Config", KeyAction::ReloadConfig),
@@ -613,7 +613,7 @@ impl super::FreminalGui {
             ui.close();
         }
         if !reload_enabled {
-            reload_resp.on_disabled_hover_text("No config file is associated with this session.");
+            reload_resp.on_disabled_hover_text(super::settings_dispatch::NO_CONFIG_FILE);
         }
     }
 
@@ -5064,5 +5064,103 @@ mod tests {
                 .map(|pane| pane.view_state.effective_font_size(base));
             assert_eq!(effective, Some(expected_size), "{action:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod reload_config_tests {
+    use freminal_common::config::Config;
+    use freminal_common::keybindings::KeyAction;
+    use freminal_windowing::WindowId;
+
+    use crate::gui::FreminalGui;
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::window::PerWindowState;
+
+    /// An app that loaded no config file at startup, and its one window.
+    fn app_without_explicit_config() -> (FreminalGui, PerWindowState) {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        assert!(gui.config_layers.is_empty(), "the fixture loaded no file");
+        let win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        (gui, win)
+    }
+
+    /// Draw the "Session" menu contents for one frame under `events`, and
+    /// return the rect of the "Reload Config" label.
+    fn session_frame(
+        ctx: &egui::Context,
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        events: Vec<egui::Event>,
+    ) -> Option<egui::Rect> {
+        let raw_input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw_input, |ui| {
+            gui.show_session_menu(ui, win);
+        });
+        let mut found = None;
+        for clipped in &output.shapes {
+            find_text(&clipped.shape, "Reload Config", &mut found);
+        }
+        output.drop_without_applying_deltas();
+        found
+    }
+
+    fn find_text(shape: &egui::epaint::Shape, wanted: &str, found: &mut Option<egui::Rect>) {
+        match shape {
+            egui::epaint::Shape::Text(text) if text.galley.text() == wanted => {
+                *found = Some(text.visual_bounding_rect());
+            }
+            egui::epaint::Shape::Vec(shapes) => {
+                for inner in shapes {
+                    find_text(inner, wanted, found);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Click "Reload Config" with the pointer and report whether the click
+    /// queued the reload.
+    fn click_reload(gui: &mut FreminalGui, win: &mut PerWindowState) -> bool {
+        let ctx = egui::Context::default();
+        let rect = session_frame(&ctx, gui, win, Vec::new()).expect("Reload Config is drawn");
+        let pos = rect.center();
+        session_frame(&ctx, gui, win, vec![egui::Event::PointerMoved(pos)]);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        session_frame(&ctx, gui, win, vec![button(true)]);
+        session_frame(&ctx, gui, win, vec![button(false)]);
+        win.pending_menu_actions.contains(&KeyAction::ReloadConfig)
+    }
+
+    #[test]
+    fn reload_config_is_available_when_startup_loaded_a_layered_config_file() {
+        let (mut gui, mut win) = app_without_explicit_config();
+        gui.config_layers = vec![std::path::PathBuf::from("/tmp/freminal-layered.toml")];
+
+        assert!(
+            click_reload(&mut gui, &mut win),
+            "a config loaded from the normal layers can be reloaded without --config"
+        );
+    }
+
+    #[test]
+    fn reload_config_is_unavailable_when_startup_loaded_no_file() {
+        let (mut gui, mut win) = app_without_explicit_config();
+
+        assert!(
+            !click_reload(&mut gui, &mut win),
+            "with only the defaults there is nothing to reload"
+        );
     }
 }

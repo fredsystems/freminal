@@ -254,14 +254,21 @@ pub struct LayoutWindow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[u32; 2]>,
 
-    /// Preferred window position in pixels (x, y).
+    /// Preferred window position in pixels (x, y): absolute desktop
+    /// coordinates, or relative to the top-left corner of `monitor` when that
+    /// is set.
     ///
     /// Ignored on Wayland; stored so that a layout saved on Wayland can be
     /// meaningfully restored on X11/macOS/Windows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<[i32; 2]>,
 
-    /// Preferred monitor index (0-based, best-effort).
+    /// Preferred monitor index (0-based, in the platform's monitor order).
+    ///
+    /// The window is placed on that monitor: at `position` relative to its
+    /// top-left corner, or centred on it when `position` is unset. An index
+    /// with no monitor behind it is logged and ignored, and so is the key on
+    /// Wayland, where the compositor places windows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<u32>,
 
@@ -393,13 +400,19 @@ impl Layout {
 
     /// Validate the structural integrity of the layout.
     ///
-    /// Checks:
-    /// - Each tab's pane list has at most one root (node without a parent).
+    /// Checks, for each tab that has panes:
+    /// - Pane `id`s are unique within the tab.
     /// - Every non-root node's `parent` references a node that exists in the
     ///   same tab.
     /// - Every non-root node has a `position` field.
+    /// - Exactly one node is a root (has no `parent`).
     /// - No cycles exist (parent references are acyclic).
-    /// - Split nodes do not have leaf-only fields (`command`, `shell`).
+    ///
+    /// It does not check that each split node has both a `first` and a
+    /// `second` child; [`Layout::resolve`] reports that. Leaf-only fields
+    /// (`directory`, `command`, `shell`, `env`, `title`) on a split node are
+    /// not rejected: a split node spawns nothing, so [`Layout::resolve`]
+    /// ignores them.
     ///
     /// # Errors
     ///
@@ -730,9 +743,10 @@ pub struct ResolvedTab {
 pub struct ResolvedWindow {
     /// Preferred size (width, height) in pixels.
     pub size: Option<[u32; 2]>,
-    /// Preferred position (x, y) in pixels.
+    /// Preferred position (x, y) in pixels; relative to `monitor` when that
+    /// is set, absolute otherwise.
     pub position: Option<[i32; 2]>,
-    /// Preferred monitor index.
+    /// Preferred monitor index; see [`LayoutWindow::monitor`].
     pub monitor: Option<u32>,
     /// Tabs within this window.
     pub tabs: Vec<ResolvedTab>,
@@ -916,6 +930,92 @@ pub struct LayoutSummary {
     pub description: Option<String>,
     /// Path to the layout file.
     pub path: PathBuf,
+}
+
+impl LayoutSummary {
+    /// The value that names this layout in `--layout` or `[startup] layout`:
+    /// the file name without its `.toml` extension, which the startup lookup
+    /// resolves as `<layout library>/<value>.toml`.
+    ///
+    /// `None` when the file name is not valid UTF-8, since such a name cannot
+    /// be written into the config file.
+    #[must_use]
+    pub fn library_key(&self) -> Option<&str> {
+        self.path.file_stem().and_then(std::ffi::OsStr::to_str)
+    }
+
+    /// The value to store in `[startup] layout` (or pass to `--layout`) so
+    /// that [`resolve_layout_reference`] loads exactly this file.
+    ///
+    /// That is the [`library_key`](Self::library_key) when the resolver looks
+    /// it up in the library. A key it would read as a literal path instead
+    /// (one that still ends in `.toml`, from a file such as `dev.toml.toml`)
+    /// is replaced by the file's full path, which the resolver takes as given.
+    /// `None` when neither is valid UTF-8, since the config file cannot hold
+    /// such a value.
+    #[must_use]
+    pub fn startup_reference(&self) -> Option<&str> {
+        match self.library_key() {
+            Some(key) if !is_literal_layout_reference(key) => Some(key),
+            _ => self.path.to_str(),
+        }
+    }
+}
+
+/// Whether [`resolve_layout_reference`] takes `value` as a literal path rather
+/// than looking it up in the layout library: it ends in `.toml` or has more
+/// than one path component.
+fn is_literal_layout_reference(value: &str) -> bool {
+    let path = Path::new(value);
+    path.extension().is_some_and(|e| e == "toml") || path.components().count() > 1
+}
+
+/// The index of the layout in `summaries` that `value` (as written in
+/// `--layout` or `[startup] layout`) names.
+///
+/// A layout whose file name matches wins over one whose display name
+/// matches, as [`resolve_layout_reference`] prefers the file, so at most one
+/// layout is named even when one layout's file name is another's display name.
+/// A literal path (see [`LayoutSummary::startup_reference`]) names the layout
+/// stored at that path.
+#[must_use]
+pub fn named_layout_index(summaries: &[LayoutSummary], value: &str) -> Option<usize> {
+    summaries
+        .iter()
+        .position(|summary| {
+            summary.library_key() == Some(value)
+                || (is_literal_layout_reference(value) && summary.path == Path::new(value))
+        })
+        .or_else(|| summaries.iter().position(|summary| summary.name == value))
+}
+
+/// Resolve a `--layout` or `[startup] layout` value to the layout file it
+/// names.
+///
+/// A value with a `.toml` extension or a path separator is a literal path.
+/// Otherwise it is looked up in `library` (the layout library directory) as
+/// `<value>.toml`. When that file does not exist, a layout in the library
+/// whose display name is `value` is used instead, so a value naming a layout
+/// by its `[layout] name` still loads. With no match, or no library, the
+/// `<value>.toml` path (or the bare value) is returned and loading it reports
+/// the error.
+#[must_use]
+pub fn resolve_layout_reference(value: &str, library: Option<&Path>) -> PathBuf {
+    let literal = Path::new(value);
+    if is_literal_layout_reference(value) {
+        return literal.to_path_buf();
+    }
+    let Some(dir) = library else {
+        return literal.to_path_buf();
+    };
+    let by_file = dir.join(format!("{value}.toml"));
+    if by_file.is_file() {
+        return by_file;
+    }
+    discover_layouts(dir)
+        .into_iter()
+        .find(|summary| summary.name == value)
+        .map_or(by_file, |summary| summary.path)
 }
 
 /// Scan a directory for layout files and return their summaries.
@@ -1313,6 +1413,33 @@ name = "Mixed"
     }
 
     #[test]
+    fn leaf_fields_on_a_split_node_are_accepted_and_ignored() {
+        let content = SPLIT_LAYOUT.replace(
+            "split = \"vertical\"",
+            "split = \"vertical\"\n    command = \"htop\"\n    shell = \"/bin/sh\"",
+        );
+        let layout =
+            Layout::from_str_content(Path::new("test.toml"), &content).expect("parse failed");
+        layout
+            .validate()
+            .expect("validation accepts leaf fields on a split");
+
+        let resolved = layout.resolve().expect("resolve failed");
+        let Some(ResolvedNode::Split { first, second, .. }) = &resolved.windows[0].tabs[0].root
+        else {
+            panic!("the root is still a split");
+        };
+        let commands: Vec<Option<&str>> = [first.as_ref(), second.as_ref()]
+            .iter()
+            .map(|node| match node {
+                ResolvedNode::Leaf(leaf) => leaf.command.as_deref(),
+                ResolvedNode::Split { .. } => panic!("both children are leaves"),
+            })
+            .collect();
+        assert_eq!(commands, vec![Some("nvim ."), None]);
+    }
+
+    #[test]
     fn round_trip_serialization() {
         let layout =
             Layout::from_str_content(Path::new("test.toml"), SPLIT_LAYOUT).expect("parse failed");
@@ -1593,6 +1720,116 @@ size = [640, 480]
         assert_eq!(summaries[0].path, valid_path);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    /// A layout library holding `SIMPLE_LAYOUT` (display name "Simple") as
+    /// `simple-file.toml`.
+    fn library_with_simple_layout() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("simple-file.toml");
+        Layout::from_str_content(Path::new("test.toml"), SIMPLE_LAYOUT)
+            .expect("parse failed")
+            .save_to_file(&path)
+            .expect("save failed");
+        (dir, path)
+    }
+
+    #[test]
+    fn layout_reference_by_file_name_resolves_in_the_library() {
+        let (dir, path) = library_with_simple_layout();
+        assert_eq!(
+            resolve_layout_reference("simple-file", Some(dir.path())),
+            path
+        );
+    }
+
+    #[test]
+    fn layout_reference_by_display_name_falls_back_to_the_named_layout() {
+        let (dir, path) = library_with_simple_layout();
+        assert_eq!(resolve_layout_reference("Simple", Some(dir.path())), path);
+    }
+
+    #[test]
+    fn layout_reference_file_name_wins_over_another_layouts_display_name() {
+        let (dir, _simple) = library_with_simple_layout();
+        let named_file = dir.path().join("Simple.toml");
+        Layout::from_str_content(Path::new("test.toml"), TWO_PANE_ENV_LAYOUT)
+            .expect("parse failed")
+            .save_to_file(&named_file)
+            .expect("save failed");
+        assert_eq!(
+            resolve_layout_reference("Simple", Some(dir.path())),
+            named_file
+        );
+    }
+
+    #[test]
+    fn layout_reference_with_no_match_names_the_missing_library_file() {
+        let (dir, _path) = library_with_simple_layout();
+        assert_eq!(
+            resolve_layout_reference("ghost", Some(dir.path())),
+            dir.path().join("ghost.toml")
+        );
+    }
+
+    #[test]
+    fn layout_reference_with_a_path_or_extension_is_literal() {
+        let (dir, _path) = library_with_simple_layout();
+        assert_eq!(
+            resolve_layout_reference("Simple.toml", Some(dir.path())),
+            PathBuf::from("Simple.toml")
+        );
+        assert_eq!(
+            resolve_layout_reference("sub/Simple", Some(dir.path())),
+            PathBuf::from("sub/Simple")
+        );
+    }
+
+    fn summary(name: &str, file: &str) -> LayoutSummary {
+        LayoutSummary {
+            name: name.to_string(),
+            description: None,
+            path: PathBuf::from(format!("/tmp/layouts/{file}.toml")),
+        }
+    }
+
+    #[test]
+    fn a_layout_is_named_by_its_file_name_and_display_name() {
+        let layouts = [summary("Dev Layout", "dev")];
+        assert_eq!(layouts[0].library_key(), Some("dev"));
+        assert_eq!(named_layout_index(&layouts, "dev"), Some(0));
+        assert_eq!(named_layout_index(&layouts, "Dev Layout"), Some(0));
+        assert_eq!(named_layout_index(&layouts, "Dev"), None);
+    }
+
+    #[test]
+    fn a_file_name_that_reads_as_a_path_is_referenced_by_its_full_path() {
+        let plain = summary("Dev", "dev");
+        assert_eq!(plain.startup_reference(), Some("dev"));
+
+        let path_like = summary("Dev", "dev.toml");
+        assert_eq!(
+            path_like.startup_reference(),
+            Some("/tmp/layouts/dev.toml.toml")
+        );
+        assert_eq!(
+            resolve_layout_reference(
+                "/tmp/layouts/dev.toml.toml",
+                Some(Path::new("/tmp/layouts"))
+            ),
+            path_like.path
+        );
+        assert_eq!(
+            named_layout_index(&[path_like], "/tmp/layouts/dev.toml.toml"),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn a_file_name_match_wins_over_another_layouts_display_name() {
+        // Sorted by display name, so the display-name match comes first.
+        let layouts = [summary("dev", "work"), summary("Zed", "dev")];
+        assert_eq!(named_layout_index(&layouts, "dev"), Some(1));
     }
 
     // -----------------------------------------------------------------

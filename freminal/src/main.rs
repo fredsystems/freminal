@@ -46,7 +46,11 @@ use tracing_subscriber::{
 // module tree a second time into the binary and run its unit tests twice.
 use anyhow::Result;
 use freminal::{fd_passing_probe, gui, shell_integration};
-use freminal_common::{args::Args, config, config::load_config_with_warnings};
+use freminal_common::{
+    args::Args,
+    config,
+    config::{ConfigFiles, load_config_layers},
+};
 use freminal_terminal_emulator::recording::{
     RecordingMetadata, RecordingSwap, TopologySnapshot, empty_recording_swap, start_recording,
 };
@@ -57,7 +61,11 @@ use freminal_terminal_emulator::recording::{
 /// lazily in `on_window_created` so that spawn failures can surface as a
 /// user-visible toast and so that a startup layout or session restore can
 /// replace the tabs without leaving an orphaned PTY behind.
-fn normal_run(args: Args, cfg: freminal_common::config::Config) -> Result<()> {
+fn normal_run(
+    args: Args,
+    cfg: freminal_common::config::Config,
+    config_files: ConfigFiles,
+) -> Result<()> {
     // Shared recording swap. Populated below if --recording-path was given;
     // the GUI can also mutate it at runtime via the ToggleRecording action.
     let recording_swap: RecordingSwap = empty_recording_swap();
@@ -93,8 +101,6 @@ fn normal_run(args: Args, cfg: freminal_common::config::Config) -> Result<()> {
         )>,
     > = Arc::new(OnceLock::new());
 
-    let config_path = args.config.clone();
-
     let window_post = Arc::new(Mutex::new(gui::renderer::WindowPostRenderer::new()));
     // A pane retired after `update()` returned must still get a draining frame.
     window_post
@@ -105,7 +111,7 @@ fn normal_run(args: Args, cfg: freminal_common::config::Config) -> Result<()> {
     gui::run(
         cfg,
         args,
-        config_path,
+        config_files,
         repaint_handle,
         window_post,
         recording_swap,
@@ -129,7 +135,9 @@ fn main() {
     let mut early_warnings: Vec<String> = Vec::new();
 
     // ── 1. Load config and apply CLI overrides ──────────────────────────
-    let mut cfg = match load_config_with_warnings(args.config.as_deref()) {
+    // The files found now are the ones a later Reload Config reads again.
+    let config_files = ConfigFiles::discover(args.config.clone());
+    let mut cfg = match load_config_layers(&config_files.layers) {
         Ok((cfg, config_warnings)) => {
             // Config loads before the tracing subscriber is ready, so buffer
             // any deprecation warnings for replay once logging is up.
@@ -337,7 +345,7 @@ fn main() {
 
     // ── 3. Spawn PTY and start GUI ──────────────────────────────────
 
-    let res = normal_run(args, cfg);
+    let res = normal_run(args, cfg, config_files);
 
     if let Err(e) = res {
         // The probe runs only when the windowing event loop itself failed:

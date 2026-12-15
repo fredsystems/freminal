@@ -22,6 +22,7 @@ is an enriched stub, decomposed at activation.
 | 104 | Kitty Text Sizing (OSC 66)     | v0.13.3   | XL    | Planned | 129, 134, 103           |
 | 102 | Kitty File Transfer (OSC 5113) | v0.13.3   | XL    | Planned | 129, 130, 133           |
 | 146 | Kitty Clipboard (OSC 5522)     | v0.13.3   | XL    | Planned | 129, 130, 133           |
+| 185 | Layout Picker                  | v0.13.3   | S     | Planned | 184                     |
 
 ---
 
@@ -280,3 +281,24 @@ DECRQM `?5522` correctly reports 0 (unsupported).
 
 - Which clipboard backend crate(s) to use.
 - The config surface under `[security]` (prompt/allow/deny).
+
+## Task 185 — Layout Picker (stub, v0.13.3)
+
+**Goal.** A layout-picker modal that lists the saved layouts and loads the one chosen. The
+`load_layout` action opens it; it has no default key, like the other layout actions.
+
+**Background.** Added on 2026-12-14 when Task 184.4 was deferred: `KeyAction::LoadLayout` is
+accepted in `[keybindings]`, but its dispatch does nothing, because the only way to load a
+layout is the Layouts dropdown in the menu bar, and a key cannot open that.
+
+**Scope sketch.**
+
+- The modal follows `freminal-modal-input-suppression`.
+- It lists the layouts the Layouts menu lists, and loading one goes through the same path.
+- `load_layout` dispatches to it; `config_example.toml`'s "no effect" note is updated.
+- Takes 184.C1 with it: the GUI receives its layouts directory instead of resolving it, so the
+  tests stop touching the real one.
+
+**Open questions.**
+
+- What happens when the menu bar is hidden; decided at activation.

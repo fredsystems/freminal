@@ -26,7 +26,7 @@ use super::{FreminalGui, renderer};
 pub fn run(
     config: Config,
     args: Args,
-    config_path: Option<std::path::PathBuf>,
+    config_files: freminal_common::config::ConfigFiles,
     repaint_handle: Arc<OnceLock<(RepaintProxy, WindowId)>>,
     window_post: Arc<Mutex<WindowPostRenderer>>,
     recording_swap: freminal_terminal_emulator::recording::RecordingSwap,
@@ -61,6 +61,7 @@ pub fn run(
         title: DEFAULT_WINDOW_LABEL.to_owned(),
         inner_size: initial_size,
         position: initial_position,
+        monitor: None,
         transparent: true,
         icon: Some(icon.clone()),
         app_id: Some(args.window_app_id().to_owned()),
@@ -71,7 +72,7 @@ pub fn run(
         config,
         args,
         repaint_handle,
-        config_path,
+        config_files,
         window_post,
         recording_swap,
     );

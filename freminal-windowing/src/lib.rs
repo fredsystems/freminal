@@ -62,6 +62,7 @@ pub mod frame_paint_harness;
 mod input_since_frame;
 mod key_record;
 mod modifier_tracker;
+mod monitor_placement;
 mod monitor_size;
 mod paste;
 mod repaint_schedule;
@@ -97,6 +98,9 @@ pub use key_record::{
     ClipboardEvent, EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition,
 };
 pub use modifier_tracker::{ModifierSide, SideModifiers};
+pub use monitor_placement::{
+    DesktopUnits, MonitorArea, MonitorPlacement, MonitorTarget, place_on_monitor,
+};
 pub use paste::{normalize_clipboard_newlines, pasted_text};
 
 use std::time::Duration;
@@ -265,10 +269,16 @@ pub struct WindowConfig {
     pub title: String,
     /// Initial inner size in logical pixels `(width, height)`.
     pub inner_size: Option<(u32, u32)>,
-    /// Initial outer position in logical pixels `(x, y)`.
+    /// Initial outer position in logical pixels `(x, y)`: absolute desktop
+    /// coordinates, or relative to `monitor` when that is set.
     ///
     /// Silently ignored on Wayland (compositor controls placement).
     pub position: Option<(i32, i32)>,
+    /// The monitor to place the window on, as a 0-based index into the
+    /// platform's monitor list. When set, the window is moved there once it
+    /// exists, as [`WindowHandle::place_on_monitor`] does, with `position`
+    /// relative to the monitor and `inner_size` used to centre it.
+    pub monitor: Option<u32>,
     /// Whether the window background should be transparent.
     pub transparent: bool,
     /// Window icon.
@@ -922,6 +932,18 @@ impl WindowHandle<'_> {
             .push(WindowOp::CreateWindow(config));
     }
 
+    /// Move window `id` onto a monitor (see [`place_on_monitor`]).
+    ///
+    /// An index with no monitor behind it logs a warning and the window is
+    /// moved to `placement.position` as absolute desktop coordinates instead,
+    /// or left where it is when there is none. On Wayland the compositor
+    /// decides placement, so the request is ignored.
+    pub fn place_on_monitor(&self, id: WindowId, placement: MonitorTarget) {
+        self.pending_ops
+            .borrow_mut()
+            .push(WindowOp::PlaceOnMonitor(id, placement));
+    }
+
     /// Request that a window be closed.
     pub fn close_window(&self, id: WindowId) {
         self.pending_ops
@@ -1145,6 +1167,7 @@ pub(crate) enum WindowOp {
     SetVisible(WindowId, bool),
     SetMinimized(WindowId, bool),
     FocusWindow(WindowId),
+    PlaceOnMonitor(WindowId, MonitorTarget),
     SetClipboardText(SelectionKind, String),
     RequestClipboardText(WindowId, SelectionKind, ReadToken),
 }
@@ -1175,6 +1198,7 @@ mod tests {
             title: "test".to_owned(),
             inner_size: None,
             position: None,
+            monitor: None,
             transparent: false,
             icon: None,
             app_id: None,
@@ -1194,6 +1218,7 @@ mod tests {
             title: "sized".to_owned(),
             inner_size: Some((800, 600)),
             position: None,
+            monitor: None,
             transparent: true,
             icon: None,
             app_id: Some("test.app".to_owned()),

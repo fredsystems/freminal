@@ -1,0 +1,7 @@
+kind = "fixed"
+area = "config"
+summary = "Reload Config works whenever a config file was loaded, not only when freminal was started with `--config`."
+details = """
+A reload reads the same files, in the same order, as startup: the `--config` file when one was
+given, otherwise the system config, the user config and the file named by `FREMINAL_CONFIG`.
+"""

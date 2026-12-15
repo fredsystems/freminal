@@ -46,6 +46,7 @@ fn main() {
         title: "Hello freminal-windowing".to_owned(),
         inner_size: Some((800, 600)),
         position: None,
+        monitor: None,
         transparent: false,
         icon: None,
         app_id: Some("freminal-hello".to_owned()),

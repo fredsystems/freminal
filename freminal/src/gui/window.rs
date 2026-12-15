@@ -28,11 +28,36 @@ use super::{
     window_lifecycle::WindowLifecycleRequests,
 };
 
-/// Pending window geometry from layout engine: `(size_px, position_px)`.
+/// Window geometry a layout asks for, applied to a window that already
+/// exists on its next frame.
 ///
-/// Each component is independent — either or both may be `Some`.
-/// Position is typically `None` on Wayland.
-pub(super) type PendingGeometry = (Option<[u32; 2]>, Option<[i32; 2]>);
+/// Each field is independent; any may be `Some`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PendingGeometry {
+    /// Inner size in logical pixels.
+    pub(super) size: Option<[u32; 2]>,
+    /// Outer position in logical pixels: absolute desktop coordinates, or
+    /// relative to `monitor` when that is set. Typically ignored on Wayland.
+    pub(super) position: Option<[i32; 2]>,
+    /// The monitor to place the window on, as a 0-based index.
+    pub(super) monitor: Option<u32>,
+}
+
+impl PendingGeometry {
+    /// The geometry `window` asks for, or `None` when it asks for none.
+    pub(super) const fn of_layout_window(
+        window: &freminal_common::layout::ResolvedWindow,
+    ) -> Option<Self> {
+        if window.size.is_none() && window.position.is_none() && window.monitor.is_none() {
+            return None;
+        }
+        Some(Self {
+            size: window.size,
+            position: window.position,
+            monitor: window.monitor,
+        })
+    }
+}
 
 /// Transient state for the resize overlay: a passive,
 /// window-centered HUD showing the terminal's new size while the user is
@@ -420,16 +445,18 @@ pub(super) struct PerWindowState {
     /// Each component is independent — either or both may be `Some`.
     pub(super) pending_geometry: Option<PendingGeometry>,
 
-    /// Last known inner size (width, height) in physical pixels.
+    /// Last known inner size (width, height) in logical pixels, as the
+    /// windowing layer reports it.
     ///
-    /// Updated every frame from `ctx.input(|i| i.screen_rect())`.  Used by
+    /// Updated every frame from `WindowHandle::window_geometry`.  Used by
     /// `save_layout` to persist window geometry without needing `ctx`.
     pub(super) last_known_size: Option<[u32; 2]>,
 
-    /// Last known outer position in physical pixels.
+    /// Last known outer position in logical pixels, as the windowing layer
+    /// reports it.
     ///
-    /// Updated every frame from `ViewportInfo::outer_rect` when available.
-    /// `None` on Wayland (position is not reported) or before the first frame.
+    /// Updated every frame from `WindowHandle::window_geometry` when
+    /// available.  `None` on Wayland (position is not reported) or before the first frame.
     pub(super) last_known_position: Option<[i32; 2]>,
 
     /// Tab currently being renamed via an inline text editor.

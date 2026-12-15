@@ -96,9 +96,16 @@ for [variables](#use-variables-in-a-layout).
 ### Windows and tabs
 
 Each `[[windows]]` block is one window. `size` is width and height in pixels, `position` is
-`[x, y]` in pixels. Both are optional. Freminal cannot position windows on Wayland, where the
-compositor decides, so `position` is ignored there; `size` still applies. A `monitor` number is
-accepted and currently ignored.
+`[x, y]` in pixels on the desktop. Both are optional.
+
+`monitor` puts the window on a monitor, counted from 0 in the order your system lists them. With
+`monitor` set, `position` is measured from that monitor's top-left corner, and a window with no
+`position` is centred on it (by its content size, so a title bar sits it slightly low). A monitor
+number that does not exist is logged and ignored, and `position` then counts from the desktop
+origin as usual.
+
+Freminal cannot position windows on Wayland, where the compositor decides, so `position` and
+`monitor` are ignored there; `size` still applies.
 
 Each `[[windows.tabs]]` block is a tab. Mark one tab `active = true` to have it selected when the
 layout opens; otherwise the first tab is. `title` is the tab's starting title, and the shell can
@@ -129,10 +136,10 @@ two kinds:
   freminal keeps it between `0.1` and `0.9`. Every split needs exactly two children.
 - A **pane** is a terminal. It has no `split`.
 
-Every entry except the first names its `parent` (the `id` of a split) and its `position` in it,
-either `"first"` (left or top) or `"second"` (right or bottom). The one entry with no `parent` is
-the top of the tab, wherever it sits in the list. A tab with a single pane needs only that one entry. Mark one pane
-`active = true` to give it focus.
+Exactly one entry has no `parent`: it is the top of the tab, and it can sit anywhere in the list.
+Every other entry names its `parent` (the `id` of a split) and its `position` in it, either
+`"first"` (left or top) or `"second"` (right or bottom). A tab with a single pane needs only that
+one entry. Mark one pane `active = true` to give it focus.
 
 A pane can set:
 
@@ -187,9 +194,11 @@ without `.toml`, or a path:
 layout = "dev"
 ```
 
-A `--layout` on the command line wins over this setting. A layout opened this way gets no `$1`
-and no `--var` values, so rely on `[layout.variables]` defaults. The Startup tab of the Settings
-window also has a Default Layout picker.
+If no file has that name, freminal also accepts a layout's `name` from its `[layout]` header. A
+`--layout` on the command line wins over this setting. A layout opened this way gets no `$1` and no
+`--var` values, so rely on `[layout.variables]` defaults. The Startup tab of the Settings window
+also has a Default Layout picker, which lists layouts by name and saves the file name (or the
+file's full path, when its name without `.toml` would itself read as a path).
 
 To open a layout from a running window, use the **Layouts** menu and click its name. The layout
 replaces the current window's tabs and panes, with no confirmation, and any extra windows in the

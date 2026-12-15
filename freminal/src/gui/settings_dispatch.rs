@@ -41,6 +41,10 @@ pub(super) const fn option_as_alt_for(
     }
 }
 
+/// Why Reload Config has nothing to do: no config file was given with
+/// `--config`, and none of the normal config layers exists.
+pub(super) const NO_CONFIG_FILE: &str = "No config file was found.";
+
 /// Every window in `windows`, followed by `current` when there is one.
 ///
 /// `update()` removes the window it is rendering from `FreminalGui::windows`
@@ -460,12 +464,20 @@ impl FreminalGui {
         }
     }
 
-    /// Re-read `config.toml` from disk and apply every change live.
+    /// The config files startup loaded, in the order it applied them: the
+    /// `--config` file, or the system, user and `FREMINAL_CONFIG` files that
+    /// existed then. Empty when startup used only the defaults.
+    pub(super) fn config_layers(&self) -> &[std::path::PathBuf] {
+        &self.config_layers
+    }
+
+    /// Re-read the config files from disk and apply every change live.
     ///
     /// Invoked by the "Reload Config" menu entry and the `reload_config`
-    /// action.  The session has a path only when freminal was started with
-    /// `--config`; without one this is a no-op with a user-visible toast.  Parse errors are logged and a
-    /// toast is shown; `self.config` is left unchanged.
+    /// action.  The reload reads exactly the files startup loaded, in the same
+    /// order (see [`Self::config_layers`]).  When startup loaded none this is
+    /// a no-op with a user-visible toast.  Parse errors are logged and a toast
+    /// is shown; `self.config` is left unchanged.
     ///
     /// `current` is the window the reload was triggered from; see
     /// [`Self::apply_new_config`].
@@ -474,22 +486,25 @@ impl FreminalGui {
         handle: &freminal_windowing::WindowHandle<'_>,
         current: Option<&mut PerWindowState>,
     ) {
-        let Some(path) = self.config_path.clone() else {
-            self.push_error_toast(
-                "Reload Config",
-                Some("No config file is associated with this session.".to_string()),
-            );
+        let layers = self.config_layers().to_vec();
+        if layers.is_empty() {
+            self.push_error_toast("Reload Config", Some(NO_CONFIG_FILE.to_string()));
             return;
+        }
+        let sources = layers
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (new_cfg, config_warnings) = match freminal_common::config::load_config_layers(&layers)
+        {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                error!("Reload Config: failed to load {sources}: {e}");
+                self.push_error_toast("Reload Config failed", Some(e.to_string()));
+                return;
+            }
         };
-        let (new_cfg, config_warnings) =
-            match freminal_common::config::load_config_with_warnings(Some(&path)) {
-                Ok(loaded) => loaded,
-                Err(e) => {
-                    error!("Reload Config: failed to load '{}': {e}", path.display());
-                    self.push_error_toast("Reload Config failed", Some(e.to_string()));
-                    return;
-                }
-            };
         self.apply_new_config(new_cfg, handle, current);
         // Re-sync the Settings modal's draft so opening Settings after a
         // reload shows the now-live values, not a stale draft.
@@ -510,7 +525,7 @@ impl FreminalGui {
             freminal_common::config::FreminalToastCategory::ConfigReload,
             crate::gui::toast::ToastKind::Info,
             "Config reloaded",
-            Some(format!("From {}", path.display())),
+            Some(format!("From {sources}")),
             crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
         );
     }
