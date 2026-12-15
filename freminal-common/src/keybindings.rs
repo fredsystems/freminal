@@ -906,9 +906,10 @@ pub enum KeyAction {
     // -- Configuration ---------------------------------------------------
     /// Reload `config.toml` from disk and apply every change live.
     ///
-    /// If no config path is associated with the running session (i.e.
-    /// freminal was launched without `--config` and no default config
-    /// exists), a user-visible toast explains the no-op.  Parse errors
+    /// The file read is the one given with `--config`; without `--config`
+    /// no config path is associated with the running session, the menu
+    /// entry is disabled, and a key bound to this action shows an error
+    /// toast explaining the no-op.  Parse errors
     /// are logged and surfaced as error toasts; the currently-live
     /// configuration is preserved on failure.
     ReloadConfig,

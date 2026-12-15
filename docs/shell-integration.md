@@ -43,11 +43,13 @@ Freminal carries the scripts inside its program and writes them to a folder at e
 
 | Platform      | Folder                                                      |
 | ------------- | ----------------------------------------------------------- |
-| Linux and BSD | `~/.config/freminal/shell-integration/`                     |
+| Linux and BSD | `$XDG_CONFIG_HOME/freminal/shell-integration/`              |
 | macOS         | `~/Library/Application Support/Freminal/shell-integration/` |
 | Windows       | `%APPDATA%\Freminal\shell-integration\`                     |
 
-If `FREMINAL_RESOURCES_DIR` is set, or a directory in `XDG_DATA_DIRS` already contains `freminal/shell-integration/`, freminal uses the scripts there and never writes to that folder.
+On most Linux systems the first one is `~/.config/freminal/shell-integration/`.
+
+If `FREMINAL_RESOURCES_DIR` is set, freminal uses the `shell-integration` folder inside it. On Linux and BSD it does the same when a directory in `XDG_DATA_DIRS` already contains `freminal/shell-integration/`. In both cases it uses the scripts there and never writes to that folder.
 
 ## Turn it off
 
@@ -73,7 +75,7 @@ reset_input_modes_on_command_end = true
 ```
 
 - `sudo_preserve_terminfo` controls the `sudo` wrapper below. It only has an effect while `set_term_program` is `true`, and applies to panes opened afterwards.
-- `reset_input_modes_on_command_end` turns off the mouse, focus-reporting, kitty keyboard, `modifyOtherKeys`, in-band resize and application-escape modes a crashed program can leave on, as soon as the shell reports that the command ended. This is what stops stray characters appearing at the prompt after a program is killed. It acts on running panes immediately and does not need `set_term_program`.
+- `reset_input_modes_on_command_end` turns off the mouse, focus-reporting, kitty keyboard, `modifyOtherKeys`, in-band resize and application-escape modes a crashed program can leave on, as soon as the shell reports that the command ended. This is what stops stray characters appearing at the prompt after a program is killed. It acts on running panes immediately, but the report that triggers it comes from freminal's own scripts, which load only while `set_term_program` is on. With the scripts off, nothing sends it and the setting does nothing.
 
 To switch command blocks off without turning off the scripts, set `enabled = false` under `[command_blocks]`; `gutter = "off"` hides only the strip. Every option is listed on the [configuration reference](/docs/config/).
 
@@ -118,7 +120,7 @@ end
 
 Use this only for a shell that freminal started without the scripts, for example one inside a pane whose command is a wrapper script. The scripts do nothing unless `TERM_PROGRAM` is `freminal`.
 
-For zsh, add this to `~/.zshrc`, with the folder from [Where the scripts are kept](#where-the-scripts-are-kept):
+For zsh, add this to `~/.zshrc`, using the folder from [Where the scripts are kept](#where-the-scripts-are-kept) (the examples assume `~/.config`):
 
 ```zsh
 source ~/.config/freminal/shell-integration/zsh/freminal-integration
@@ -145,7 +147,7 @@ Gutters and blocks do not appear:
 Other points:
 
 - **Two tools mark the same prompt.** Freminal ignores OSC 133 markers that lack its own tag, so a Starship or terminal-wide integration cannot create duplicate blocks. Reporting your directory twice (OSC 7) is harmless.
-- **Errors in `~/.bashrc` are hidden.** Freminal's bash loader silences the output of your startup files so that a broken one cannot stop the integration from loading. Run `source ~/.bashrc` in the pane to see the messages.
+- **Errors in `~/.bashrc` are hidden.** Freminal's bash loader silences the error messages of your startup files (their normal output still shows) so that a broken one cannot stop the integration from loading. Run `source ~/.bashrc` in the pane to see the messages.
 - **`sudo` refuses to run.** Turn off `sudo_preserve_terminfo`, as above.
 - **Changes have no effect.** Settings that change how a pane is started apply to new panes only.
 

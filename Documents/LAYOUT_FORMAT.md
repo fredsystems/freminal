@@ -33,7 +33,7 @@ project_dir = "~/projects/default"  # default value, overridden by $1 if provide
 [[windows]]
 size = [1200, 800]          # width, height in pixels (optional)
 position = [100, 200]       # x, y in pixels (optional, ignored on Wayland)
-monitor = 0                 # preferred monitor index (optional, best-effort)
+monitor = 0                 # monitor index (optional, parsed but currently ignored)
 
   # --- Tab definitions within this window ---
 
@@ -124,7 +124,7 @@ title = "Main"
 | ---------- | ---------- | -------- | ------------------------------------------------- |
 | `size`     | [u32, u32] | No       | Width, height in pixels (default: system default) |
 | `position` | [i32, i32] | No       | X, Y in pixels (ignored on Wayland, see below)    |
-| `monitor`  | u32        | No       | Preferred monitor index, 0-based (best-effort)    |
+| `monitor`  | u32        | No       | Monitor index, 0-based; parsed but not applied    |
 
 ### Platform Behavior for `position`
 
@@ -179,7 +179,7 @@ terminal panes.
 | `parent`    | String | No       | ID of the parent split node (absent for root)            |
 | `position`  | String | No       | `"first"` or `"second"` within the parent split          |
 | `split`     | String | No       | `"vertical"` or `"horizontal"` — makes this a split node |
-| `ratio`     | Float  | No       | Split ratio (0.0-1.0), default 0.5                       |
+| `ratio`     | Float  | No       | Split ratio, default 0.5; clamped to 0.1-0.9             |
 | `directory` | String | No       | Working directory (supports `~` and variables)           |
 | `command`   | String | No       | Command to run after shell starts                        |
 | `shell`     | String | No       | Override the default shell for this pane                 |

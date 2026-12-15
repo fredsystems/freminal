@@ -28,7 +28,7 @@ Each section links to the generated reference for the sequence, which lists the 
 | Drag and drop (OSC 72)             | Not supported     |
 | Kitty shell integration            | Not supported     |
 
-"Works" means the protocol follows the kitty specification. "Works with limits" means the main features work and the sections below name what is missing. "Not supported" means freminal does not act on the sequence: it is consumed and ignored, and nothing is shown or replied.
+"Works" means the protocol follows the kitty specification. "Works with limits" means the main features work and the sections below name what is missing. "Not supported" means freminal does not act on the sequence: it is consumed, and nothing is shown or replied.
 
 ## Graphics
 
@@ -59,7 +59,7 @@ Some things are never reported:
 - The ISO Level 5 Shift key and the "reverse" media key.
 - Text committed through an input method (IME). Freminal does not report input-method commits through the protocol.
 
-On macOS, the `macos_option_as_alt` key in the `[keyboard]` section chooses which Option keys act as Alt (`"none"`, `"left"`, `"right"` or `"both"`; the default is `"none"`). On other platforms it has no effect. Freminal also supports xterm's `modifyOtherKeys` as a fallback for programs that do not speak the kitty protocol. See the [keybindings](/docs/keybindings/) reference for the terminal's own shortcuts.
+On macOS, the `macos_option_as_alt` key in the `[keyboard]` section chooses which Option keys act as Alt (`"none"`, `"left"`, `"right"` or `"both"`; the default is `"none"`). On other platforms it has no effect. Freminal also supports xterm's `modifyOtherKeys` as a fallback for programs that do not speak the kitty protocol. The sequence that sets it, [XTMODKEYS](/docs/vt/csi-xtmodkeys/), is only partly supported: its other resources are accepted but have no effect, and it does not apply while a kitty keyboard flag is active. See the [keybindings](/docs/keybindings/) reference for the terminal's own shortcuts.
 
 ## Desktop notifications
 
@@ -115,18 +115,18 @@ Kitty groups a few small extensions together. Freminal supports one of them:
 Freminal does not support the others:
 
 - Moving the screen into scrollback with `CSI 22 J`. The sequence is rejected as an invalid erase. See [move screen to scrollback](/docs/vt/csi-move-to-scrollback/).
-- Saving and restoring terminal modes with no mode list (`CSI ? s` and `CSI ? r`). See [XTSAVE](/docs/vt/csi-xtsave/) and [XTRESTORE](/docs/vt/csi-xtrestore/).
+- Saving and restoring DEC private modes (`CSI ? Pm s` and `CSI ? Pm r`), including the bare form kitty uses with no mode list. See [XTSAVE](/docs/vt/csi-xtsave/) and [XTRESTORE](/docs/vt/csi-xtrestore/).
 - The mouse-leave report for SGR-pixel mouse reporting. Programs are not told when the mouse pointer leaves the window, whatever mouse mode they enable. See [mouse leave](/docs/vt/csi-mouse-leave/).
 - Kitty's private DCS wrapper for remote control (`kitten @`) and related kitten plumbing such as `kitten ssh`. The wrapper is consumed silently. See [kitten transport](/docs/vt/dcs-kitty-kitten/).
-- The program-status protocol (OSC 7501). It has no reference entry; freminal's OSC handling does not recognise number 7501, so the sequence is dropped like any other unknown OSC.
+- The [program-status protocol](https://sw.kovidgoyal.net/kitty/misc-protocol/#reporting-the-status-of-a-program) (OSC 7501). It has no reference entry; freminal's OSC handling does not recognise number 7501, so the sequence is dropped like any other unknown OSC.
 
 ## Not supported
 
-For each protocol below, freminal does not act on the sequence. It is consumed and logged, and programs get no reply.
+For each protocol below, freminal does not act on the sequence: it is consumed, and nothing is shown or replied.
 
 ### Text sizing (OSC 66)
 
-Freminal does not draw text at other sizes, so scaled, sub- and superscript text and multi-cell glyphs do not appear. The text carried inside an OSC 66 sequence is dropped rather than shown at normal size. A program that probes for support gets no answer and should fall back to plain text. See [OSC 66](/docs/vt/osc-66/).
+Freminal does not draw text at other sizes, so scaled, sub- and superscript text and multi-cell glyphs do not appear. The text carried inside an OSC 66 sequence is dropped rather than shown at normal size. Kitty's way to detect support is to draw a test string and ask for the cursor position before and after; freminal answers the position request, but the cursor does not move, so a program that probes this way concludes the terminal does not support the protocol and should fall back to plain text. See [OSC 66](/docs/vt/osc-66/).
 
 Separately, freminal splits all ordinary text into cells using the algorithm from kitty's text sizing specification, so wide characters, emoji and combining marks line up the way kitty lays them out. The [text and width](vt/concepts/text-and-width.md) page has the details.
 
@@ -156,4 +156,4 @@ Freminal does not implement kitty's shell integration protocol. The prompt marke
 
 ## How the status of each protocol was decided
 
-The status in the summary table comes from the generated sequence reference, which records one status per sequence. Where kitty's protocol has no entry of its own, such as the program-status protocol, the status comes from whether freminal's parser has any handler for it: it does not, so it is listed as unsupported. Use the [escape sequence reference](/docs/vt/) to look up any single sequence, or [all sequences](/docs/vt/all/) to scan them.
+The status in the summary table comes from the generated sequence reference, which records one status per sequence, adjusted where what works depends on the platform or route. Desktop notifications are the example: the reference marks OSC 99 as complete, but the table says "Works with limits" because the system notification route on macOS and Windows cannot show buttons, report activation or closing, update in place or expire (see [Desktop notifications](#desktop-notifications)). Where kitty's protocol has no entry of its own, such as the program-status protocol, the status comes from whether freminal's parser has any handler for it: it does not, so it is listed as unsupported. Use the [escape sequence reference](/docs/vt/) to look up any single sequence, or [all sequences](/docs/vt/all/) to scan them.

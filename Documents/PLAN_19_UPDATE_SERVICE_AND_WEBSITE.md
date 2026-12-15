@@ -585,6 +585,8 @@ task references.
 READ-ONLY review of 19.14–19.20 against the code (every flag, option name and path verified)
 before the PR.
 
+- **Done:** independent review of the seven pages: 6 wrong or unverifiable claims, 11 misleading, 9 nits, all fixed (none rejected; OSC 7501 confirmed in kitty's spec and linked); `LAYOUT_FORMAT.md` `monitor` and ratio range, and the `ReloadConfig` and `reload_config_from_disk` doc comments, corrected to the code.
+
 ### 19.22 — Slim the README (after 19.G3)
 
 - **Scope:** `README.md`.

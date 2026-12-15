@@ -10,7 +10,7 @@ Prebuilt downloads come from the [releases page](https://github.com/fredsystems/
 
 ## Which download do I want?
 
-Every release carries these files. Replace `VERSION` with the release number, without the leading `v`.
+These are the files to choose from on each release. Replace `VERSION` with the release number, without the leading `v`.
 
 | System                    | File                                       |
 | ------------------------- | ------------------------------------------ |
@@ -22,6 +22,7 @@ Every release carries these files. Replace `VERSION` with the release number, wi
 | Any Linux (ARM64)         | `freminal-VERSION-linux-arm64.AppImage`    |
 | Any Linux, bare binary    | `freminal-VERSION-linux-amd64` or `-arm64` |
 | macOS (Apple Silicon)     | `freminal-VERSION-macos-arm64.app.zip`     |
+| macOS, bare binary        | `freminal-VERSION-macos-arm64`             |
 | Windows (x86_64)          | `freminal-VERSION-windows-amd64.exe`       |
 
 Releases are built for Apple Silicon Macs only. There is no Intel macOS download.
@@ -81,7 +82,7 @@ nixpkgs.overlays = [ freminal.overlays.default ];
 
 ### NixOS terminfo
 
-Programs that do not inherit freminal's environment, such as `sudo` or a long-running `tmux` server, need the `xterm-freminal` terminfo entry installed system-wide. The NixOS module does that:
+Programs that do not inherit freminal's environment, such as a long-running `tmux` server, or `sudo` when freminal's [shell integration](shell-integration.md#keep-terminfo-under-sudo) wrapper is off, need the `xterm-freminal` terminfo entry installed system-wide. The NixOS module does that:
 
 ```nix
 {

@@ -23,7 +23,7 @@ echo $TERM
 Freminal carries a copy of the entry and makes it available to every pane:
 
 - On Linux and BSD, freminal unpacks the entry into a temporary directory for each pane and sets `TERMINFO` to it. The directory goes away with the pane.
-- In the macOS app, the entry is part of the app bundle, and `TERMINFO` points there.
+- In the macOS app, the entry is part of the app bundle, and `TERMINFO` points there. A bare `freminal` binary run outside an app bundle unpacks the entry per pane, as on Linux.
 
 The system terminfo database stays reachable, so a pane that uses another `TERM`, such as `xterm-256color`, still finds its entry normally.
 
@@ -33,7 +33,7 @@ Freminal also sets `FREMINAL_TERMINFO` in each pane. It is internal: do not set 
 
 ## Install the entry system-wide
 
-The per-pane copy is only seen by programs that inherit the pane's environment. Programs that do not, such as `sudo`, a `tmux` server that outlives the pane, or another user's session, need the entry installed system-wide. These packages do it for you:
+The per-pane copy is only seen by programs that inherit the pane's environment. Programs that do not, such as a `tmux` server that outlives the pane, another user's session, or `sudo` when the [shell integration](shell-integration.md#keep-terminfo-under-sudo) wrapper that keeps `TERMINFO` is off, need the entry installed system-wide. These packages do it for you:
 
 - The `.deb` and `.rpm` packages install it under `/usr/share/terminfo`.
 - The Nix package installs it under its `share/terminfo`, so a profile or system that contains freminal also resolves `TERM=xterm-freminal`.
@@ -57,7 +57,7 @@ The flake also exposes the entry alone as `packages.<system>.terminfo`, which is
 
 ### From the source file
 
-Every release attaches the entry's source as `freminal.ti`, matching that version. You can download it from the [releases page](https://github.com/fredsystems/freminal/releases/latest/download/freminal.ti), or use the copy on the main branch:
+Every release attaches the entry's source as `freminal.ti`, matching that version. You can [download `freminal.ti` from the latest release](https://github.com/fredsystems/freminal/releases/latest/download/freminal.ti), or use the copy on the main branch:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/fredsystems/freminal/main/res/freminal.ti | tic -x -o ~/.terminfo -
@@ -106,9 +106,9 @@ term = "xterm-256color"
 
 This applies to new panes. You lose the extra capabilities that only the freminal entry declares, but nothing needs installing on remote hosts.
 
-A `TERM` is rejected, with a warning in the log, if it is empty, longer than 128 bytes, or contains whitespace, control characters or `/`. Freminal then uses the default. It does not check that an entry of that name exists, so a typo gives you the "unknown terminal type" message above.
+A `[shell] term` value is rejected, with a warning in the log, if it is empty, longer than 128 bytes, or contains whitespace, control characters or `/`. Freminal then uses the default. It does not check that an entry of that name exists, so a typo gives you the "unknown terminal type" message above.
 
-A `TERM` in a pane's or layout's `env` table overrides the setting for that pane (an empty value is ignored; on Windows the key matches in any case):
+A `TERM` in a pane's or layout's `env` table overrides the setting for that pane (an empty value is ignored; on Windows the key matches in any case). It is used exactly as written, without the checks above:
 
 ```toml
 env = { TERM = "xterm-256color" }

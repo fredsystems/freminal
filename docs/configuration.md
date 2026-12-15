@@ -57,8 +57,9 @@ Here `mode = "auto"` follows your operating system's light or dark setting. See
 you can rebind and their defaults.
 
 If the file has a syntax error, an unknown theme name or a value outside its allowed range (a
-font size outside 4 to 96, for example), freminal prints the error and exits at startup instead of
-guessing.
+font size outside 4 to 96, for example), freminal exits at startup instead of guessing. It prints
+the error to the terminal it was started from. On Windows freminal has no console, so the error is
+not shown and the window simply never opens.
 
 ## Use a different config file
 
@@ -91,9 +92,9 @@ actions it names.
 
 Passing `--config` replaces steps 2 to 4 with that one file.
 
-Two command-line flags override a config setting: `--shell` overrides `[shell] path`, and
-`--hide-menu-bar` turns on `[ui] hide_menu_bar`. `--layout` overrides `[startup] layout`. The other
-flags describe the launch, not your settings. They are listed in the [command line
+Three command-line flags override a config setting: `--shell` overrides `[shell] path`,
+`--hide-menu-bar` turns on `[ui] hide_menu_bar`, and `--layout` overrides `[startup] layout`. The
+other flags describe the launch, not your settings. They are listed in the [command line
 reference](/docs/cli/).
 
 ## Change settings in the Settings window
@@ -131,8 +132,9 @@ panes. It shows a "Config reloaded" notice, or an error if the file would not lo
 your current settings stay in place.
 
 Reload Config needs to know which file to read, and freminal only knows that when you started it
-with `--config`. Without `--config` the menu entry is greyed out. Then you can still close and
-reopen freminal, or make the change in the Settings window.
+with `--config`. Without `--config` the menu entry is greyed out, and a key bound to the action
+shows an error message instead. Then you can still close and reopen freminal, or make the change
+in the Settings window.
 
 Reload Config has no default shortcut. Bind one with the `reload_config` action, as in the example
 above. A reload re-reads the file only, so a flag such as `--shell` or `--hide-menu-bar` that you
@@ -162,8 +164,11 @@ attribute set. Import the module from the freminal flake and enable it:
 }
 ```
 
-The attribute names match the TOML sections and keys, so everything in the
-[configuration reference](/docs/config/) applies. The module writes the file to
+The attribute names match the TOML sections and keys. Most options in the
+[configuration reference](/docs/config/) are available as typed attributes, but the module's list
+is fixed and a few options are missing, so a setting you cannot find there cannot be set through
+the module. For example, `bell.on_command_finished` is not available, and `bell.mode` accepts only
+`"visual"` and `"none"`. The module writes the file to
 `$XDG_CONFIG_HOME/freminal/config.toml` on Linux and to
 `~/Library/Application Support/Freminal/config.toml` on macOS. It only writes the settings you set,
 plus `cursor`, `theme` and `scrollback`, which are always written with the module's own defaults.

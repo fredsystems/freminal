@@ -70,8 +70,9 @@ recording that you started with `--recording-path`, pressing the shortcut again 
 file in the recordings folder.
 
 To use another key, rebind the action in your config file. To silence the toasts, turn off the
-recording routing. Both are described in [configuration](configuration.md) and listed in the
-[configuration reference](/docs/config/) and the [keybindings reference](/docs/keybindings/):
+recording routing. The options are listed in the [configuration reference](/docs/config/) and the
+[keybindings reference](/docs/keybindings/); [configuration](configuration.md) explains where the
+file lives:
 
 ```toml
 [keybindings]
@@ -108,11 +109,8 @@ than slowing the terminal down.
 A recording is one binary file in the FREC format: a header, a stream of timestamped events, and
 at the end an index with the total duration and event count. If freminal stops before it can
 write the closing index, for example when it is killed, the decoder reports the file as truncated
-and still reads the events that were written.
-
-The format is documented, byte by byte, in the
-[FREC format reference](https://github.com/fredsystems/freminal/blob/main/Documents/FREC_FORMAT.md).
-You do not need it to use the decoder below.
+and still reads the events that were written. You do not need to know the byte layout to use the
+decoder below.
 
 ## Decode a recording
 
@@ -152,7 +150,7 @@ Add options to change what you see:
 | `--show-timing`     | Put the time since the start, in seconds, before each event.                  |
 | `--convert-escape`  | Show each escape character as `ESC` so control sequences are visible.         |
 | `--pane N`          | Show only the events for pane `N`.                                            |
-| `--events-only`     | Hide terminal output, typed input and mouse movement.                         |
+| `--events-only`     | Hide terminal output, bytes sent to a pane, and mouse movement.               |
 | `--raw-pty=out.bin` | Write the terminal output, in order, to a file (add `--pane N` for one pane). |
 | `--framed`          | With `--raw-pty`, put each chunk's size (a 4-byte number) before it.          |
 

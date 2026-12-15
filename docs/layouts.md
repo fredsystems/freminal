@@ -20,8 +20,9 @@ Freminal keeps its layouts in one folder and finds every `.toml` file in it:
 | Windows   | `%APPDATA%\Freminal\layouts\`                     |
 
 On most Linux systems the first one is `~/.config/freminal/layouts/`. Freminal creates the folder
-the first time it needs it. A file that is not valid TOML is left out of the Layouts menu, and
-freminal shows a message at startup naming the files it skipped.
+the first time it needs it. A file that is not valid TOML, or that has a key with the wrong kind of value (a number where a
+string belongs, say), is left out of the Layouts menu, and freminal shows a message at startup
+naming the files it skipped.
 
 ## Write a layout
 
@@ -95,8 +96,9 @@ for [variables](#use-variables-in-a-layout).
 ### Windows and tabs
 
 Each `[[windows]]` block is one window. `size` is width and height in pixels, `position` is
-`[x, y]` in pixels, and `monitor` is a zero-based monitor number. All three are optional. Freminal
-cannot position windows on Wayland, where the compositor decides, so `position` is ignored there; `size` still applies.
+`[x, y]` in pixels. Both are optional. Freminal cannot position windows on Wayland, where the
+compositor decides, so `position` is ignored there; `size` still applies. A `monitor` number is
+accepted and currently ignored.
 
 Each `[[windows.tabs]]` block is a tab. Mark one tab `active = true` to have it selected when the
 layout opens; otherwise the first tab is. `title` is the tab's starting title, and the shell can
@@ -129,19 +131,22 @@ two kinds:
 
 Every entry except the first names its `parent` (the `id` of a split) and its `position` in it,
 either `"first"` (left or top) or `"second"` (right or bottom). The one entry with no `parent` is
-the top of the tab. A tab with a single pane needs only that one entry. Mark one pane
+the top of the tab, wherever it sits in the list. A tab with a single pane needs only that one entry. Mark one pane
 `active = true` to give it focus.
 
 A pane can set:
 
 | Key         | What it does                                                             |
 | ----------- | ------------------------------------------------------------------------ |
-| `directory` | Folder to start in. `~` means your home folder.                          |
+| `directory` | Folder to start in. `~` means your home folder (see below).              |
 | `command`   | Typed into the pane's shell, followed by Enter, once the shell starts.   |
 | `shell`     | Program to run instead of your default shell, for this pane only.        |
 | `env`       | Extra environment variables: `env = { FOO = "bar" }`.                    |
 | `title`     | Starting title for the pane.                                             |
 | `active`    | Give this pane focus when the layout opens.                              |
+
+`~` is filled in from the `HOME` environment variable, which Windows usually does not set, so
+write a full path on Windows.
 
 If a `directory` does not exist, is not a folder, or cannot be checked within a fraction of a
 second, the pane starts in the default folder instead of failing.
