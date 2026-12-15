@@ -459,6 +459,8 @@ the format reference.
 
 From the README's Terminfo section: `TERM=xterm-freminal`, installing the entry, remote hosts.
 
+- **Done:** `docs/terminfo.md` (order 50): `xterm-freminal`, per-pane entry, system and remote installs, `[shell] term`, sudo.
+
 ### 19.20 — `docs/kitty-protocols.md`
 
 Which kitty protocols freminal supports and how far, from a user's view, with links to the
