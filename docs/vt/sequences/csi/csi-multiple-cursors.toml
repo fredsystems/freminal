@@ -16,7 +16,7 @@ Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
 arm (csi_dispatch.rs:87-99), so it falls to the outer `_ => None`
 (csi_dispatch.rs:99), and `warn_unhandled` logs and drops it
 (csi_dispatch.rs:102-105). No arm is specific to this sequence, so `stub`
-does not apply. Task 103 (v0.13.2). Before Task 128 the `>` prefix was
+does not apply. Task 103 (v0.13.3). Before Task 128 the `>` prefix was
 dropped and the sequence misrouted to XTVERSION (126.3).
 '''
 
@@ -26,4 +26,4 @@ anchor = "quickstart"
 
 [gap]
 importance = "medium"
-planned = "v0.13.2"
+planned = "v0.13.3"

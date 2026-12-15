@@ -411,6 +411,15 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
     epoch). A comment in `gui/recording.rs` gave a third form.
   - **Fix:** both comments state the real name and folder. Comments only; no changelog fragment.
   - **Resolved** in the `docs: 19.C3` commit.
+- **19.C4 — Published vt data was stale.**
+  - **Surfaced:** 19.20 (`docs/kitty-protocols.md`).
+  - **Impact:** the `osc-66` summary said the text is shown at normal size; the parser consumes
+    the whole sequence and drops its text. Fourteen published `planned` fields still said
+    v0.13.2 for work since moved to v0.13.3 (Tasks 103, 141) or v0.13.4 (Tasks 142–144).
+  - **Fix:** the summary states what the code does; each `planned` field (and the matching
+    `internal_notes` mention) names its task's current version; `vt render` regenerated the
+    coverage and gaps documents.
+  - **Resolved** in the `docs: 19.C4` commit.
 - **19.C16 — `config.json` embeds a website URL.**
   - **Surfaced:** Phase E.
   - **Impact:** `config.json`'s `keybindings` section description embeds the site path

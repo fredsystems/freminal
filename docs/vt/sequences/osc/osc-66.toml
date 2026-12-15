@@ -2,7 +2,7 @@ family = "osc"
 name = "Kitty Text Sizing"
 syntax = "OSC 66 ; meta ; text ST"
 status = "stub"
-summary = "Not implemented: text is shown at normal size regardless of the sizing metadata sent."
+summary = "Not implemented: the whole sequence, including the text it carries, is consumed and dropped, so nothing is shown."
 concepts = ["osc-parsing", "text-and-width"]
 description = '''
 Kitty's protocol for drawing text at a different cell size (multi-cell
