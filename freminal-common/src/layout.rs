@@ -393,13 +393,19 @@ impl Layout {
 
     /// Validate the structural integrity of the layout.
     ///
-    /// Checks:
-    /// - Each tab's pane list has at most one root (node without a parent).
+    /// Checks, for each tab that has panes:
+    /// - Pane `id`s are unique within the tab.
     /// - Every non-root node's `parent` references a node that exists in the
     ///   same tab.
     /// - Every non-root node has a `position` field.
+    /// - Exactly one node is a root (has no `parent`).
     /// - No cycles exist (parent references are acyclic).
-    /// - Split nodes do not have leaf-only fields (`command`, `shell`).
+    ///
+    /// It does not check that each split node has both a `first` and a
+    /// `second` child; [`Layout::resolve`] reports that. Leaf-only fields
+    /// (`directory`, `command`, `shell`, `env`, `title`) on a split node are
+    /// not rejected: a split node spawns nothing, so [`Layout::resolve`]
+    /// ignores them.
     ///
     /// # Errors
     ///
@@ -1360,6 +1366,33 @@ name = "Mixed"
             .as_ref()
             .expect("root should exist");
         assert!(matches!(root, ResolvedNode::Split { .. }));
+    }
+
+    #[test]
+    fn leaf_fields_on_a_split_node_are_accepted_and_ignored() {
+        let content = SPLIT_LAYOUT.replace(
+            "split = \"vertical\"",
+            "split = \"vertical\"\n    command = \"htop\"\n    shell = \"/bin/sh\"",
+        );
+        let layout =
+            Layout::from_str_content(Path::new("test.toml"), &content).expect("parse failed");
+        layout
+            .validate()
+            .expect("validation accepts leaf fields on a split");
+
+        let resolved = layout.resolve().expect("resolve failed");
+        let Some(ResolvedNode::Split { first, second, .. }) = &resolved.windows[0].tabs[0].root
+        else {
+            panic!("the root is still a split");
+        };
+        let commands: Vec<Option<&str>> = [first.as_ref(), second.as_ref()]
+            .iter()
+            .map(|node| match node {
+                ResolvedNode::Leaf(leaf) => leaf.command.as_deref(),
+                ResolvedNode::Split { .. } => panic!("both children are leaves"),
+            })
+            .collect();
+        assert_eq!(commands, vec![Some("nvim ."), None]);
     }
 
     #[test]

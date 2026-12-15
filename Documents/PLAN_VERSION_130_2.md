@@ -1554,6 +1554,9 @@ default key (as the other layout actions). If no such UI exists, stop and report
 Found as 19.C14. Fix the doc to describe what `validate` checks. If the promised check guards
 against a real failure (a crash or a bad spawn), report it instead of only editing the doc.
 
+- **Done (2026-12-14).** Doc-only: a split node spawns nothing and `resolve` drops its leaf
+  fields, so no failure. The doc now lists the real checks; one test pins the ignored fields.
+
 ### 184.6 — `sequence_decoder.py` crashes on `--recording-path file`
 
 Found as 19.C15. Both `--recording-path=FILE` and `--recording-path FILE` forms must work in
