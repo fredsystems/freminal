@@ -1529,6 +1529,9 @@ Found as 19.C11. The Reload Config action is disabled unless freminal was starte
 `--config`. Fix: it is available whenever a configuration was loaded from any file, and reloads
 the same files, in the same order, as startup. Tests at the level the existing reload tests use.
 
+- **Done (2026-12-14).** New `config::config_layer_paths` is the loader's one list of files; the
+  menu and the reload use it. Menu click tests (the layered one failed first) and three layer tests.
+
 ### 184.3 — The Settings default-layout picker saves the wrong value
 
 Found as 19.C12. The picker saves the layout's display name; startup looks the value up as a

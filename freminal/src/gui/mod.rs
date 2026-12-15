@@ -371,13 +371,13 @@ struct FreminalGui {
     /// `Some` when a recording is active, `None` otherwise.
     recording_path: Option<std::path::PathBuf>,
 
-    /// Path to the `config.toml` file currently backing `self.config`, if
-    /// one was resolved at startup. `None` when running with no config
-    /// file (e.g. fresh first launch before any config exists).
+    /// The `--config` path freminal was started with, if any. `None` means
+    /// the config was loaded from the normal layers (system, user and
+    /// `FREMINAL_CONFIG`), which may be no file at all.
     ///
-    /// Used by "Reload Config" to re-read the file from
-    /// disk and diff it against `self.config`. Keep in sync with
-    /// `settings_modal.config_path` — both should point to the same file.
+    /// "Reload Config" passes it to the loader again, so a reload reads the
+    /// same files, in the same order, as startup. Keep in sync with
+    /// `settings_modal.config_path`; both hold the same value.
     config_path: Option<std::path::PathBuf>,
 
     /// Maps OS `WindowId` to recording-local u32 identifiers.

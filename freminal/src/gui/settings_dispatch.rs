@@ -41,6 +41,10 @@ pub(super) const fn option_as_alt_for(
     }
 }
 
+/// Why Reload Config has nothing to do: no config file was given with
+/// `--config`, and none of the normal config layers exists.
+pub(super) const NO_CONFIG_FILE: &str = "No config file was found.";
+
 /// Every window in `windows`, followed by `current` when there is one.
 ///
 /// `update()` removes the window it is rendering from `FreminalGui::windows`
@@ -463,9 +467,11 @@ impl FreminalGui {
     /// Re-read `config.toml` from disk and apply every change live.
     ///
     /// Invoked by the "Reload Config" menu entry and the `reload_config`
-    /// action.  The session has a path only when freminal was started with
-    /// `--config`; without one this is a no-op with a user-visible toast.  Parse errors are logged and a
-    /// toast is shown; `self.config` is left unchanged.
+    /// action.  The reload reads the same files, in the same order, as
+    /// startup: the `--config` file when one was given, otherwise the system,
+    /// user and `FREMINAL_CONFIG` layers.  When none of those files exists
+    /// this is a no-op with a user-visible toast.  Parse errors are logged and
+    /// a toast is shown; `self.config` is left unchanged.
     ///
     /// `current` is the window the reload was triggered from; see
     /// [`Self::apply_new_config`].
@@ -474,18 +480,22 @@ impl FreminalGui {
         handle: &freminal_windowing::WindowHandle<'_>,
         current: Option<&mut PerWindowState>,
     ) {
-        let Some(path) = self.config_path.clone() else {
-            self.push_error_toast(
-                "Reload Config",
-                Some("No config file is associated with this session.".to_string()),
-            );
+        let explicit = self.config_path.as_deref();
+        let layers = freminal_common::config::config_layer_paths(explicit);
+        if layers.is_empty() {
+            self.push_error_toast("Reload Config", Some(NO_CONFIG_FILE.to_string()));
             return;
-        };
+        }
+        let sources = layers
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
         let (new_cfg, config_warnings) =
-            match freminal_common::config::load_config_with_warnings(Some(&path)) {
+            match freminal_common::config::load_config_with_warnings(explicit) {
                 Ok(loaded) => loaded,
                 Err(e) => {
-                    error!("Reload Config: failed to load '{}': {e}", path.display());
+                    error!("Reload Config: failed to load {sources}: {e}");
                     self.push_error_toast("Reload Config failed", Some(e.to_string()));
                     return;
                 }
@@ -510,7 +520,7 @@ impl FreminalGui {
             freminal_common::config::FreminalToastCategory::ConfigReload,
             crate::gui::toast::ToastKind::Info,
             "Config reloaded",
-            Some(format!("From {}", path.display())),
+            Some(format!("From {sources}")),
             crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
         );
     }

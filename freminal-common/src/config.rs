@@ -2300,44 +2300,41 @@ pub fn load_config_with_warnings(
     let mut cfg = Config::default();
     let mut warnings: Vec<String> = Vec::new();
 
-    if let Some(path) = explicit_path {
-        // Explicit --config: use ONLY this file on top of defaults.
-        // Skip system, user, and env-var layers so the file is fully
-        // isolated (no contamination from e.g. a home-manager managed config).
-        let partial = load_partial(path, &mut warnings)?;
+    for path in config_layer_paths(explicit_path) {
+        let partial = load_partial(&path, &mut warnings)?;
         cfg.apply_partial(partial);
-    } else {
-        // Normal layered loading: system → user → env var.
-
-        // 1. System config (Linux only)
-        if let Some(system_path) = system_config_path()
-            && system_path.is_file()
-        {
-            let partial = load_partial(&system_path, &mut warnings)?;
-            cfg.apply_partial(partial);
-        }
-
-        // 2. Platform-specific user config
-        if let Some(user_path) = user_config_path()
-            && user_path.is_file()
-        {
-            let partial = load_partial(&user_path, &mut warnings)?;
-            cfg.apply_partial(partial);
-        }
-
-        // 3. FREMINAL_CONFIG= override
-        if let Ok(env_path) = env::var("FREMINAL_CONFIG") {
-            let path = PathBuf::from(env_path);
-            if path.is_file() {
-                let partial = load_partial(&path, &mut warnings)?;
-                cfg.apply_partial(partial);
-            }
-        }
     }
 
     cfg.shell.sanitize_term(&mut warnings);
     cfg.validate()?;
     Ok((cfg, warnings))
+}
+
+/// The config files [`load_config_with_warnings`] reads for `explicit_path`,
+/// in the order it applies them (each later file overrides the earlier ones).
+///
+/// With an explicit path (`--config`) that file is the only layer, whether or
+/// not it exists: the system, user and `FREMINAL_CONFIG` layers are skipped so
+/// the file is fully isolated (no contamination from, for example, a Home
+/// Manager managed config). Without one, the layers are the system config
+/// (Linux only), the platform user config and the file named by
+/// `FREMINAL_CONFIG`, each included only when it is a file.
+///
+/// An empty list means a load uses only the built-in defaults. A reload reads
+/// this list again, so a reload sees the same files, in the same order, as
+/// startup did.
+#[must_use]
+pub fn config_layer_paths(explicit_path: Option<&Path>) -> Vec<PathBuf> {
+    if let Some(path) = explicit_path {
+        return vec![path.to_path_buf()];
+    }
+
+    let env_path = env::var("FREMINAL_CONFIG").ok().map(PathBuf::from);
+    [system_config_path(), user_config_path(), env_path]
+        .into_iter()
+        .flatten()
+        .filter(|path| path.is_file())
+        .collect()
 }
 
 /// Saves the configuration to a TOML file.
@@ -5758,6 +5755,42 @@ path = "/tmp/my.frag"
 
         let loaded = result.expect("load_config with FREMINAL_CONFIG should succeed");
         assert!((loaded.font.size - 18.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn config_layers_end_with_the_freminal_config_file() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("env_config.toml");
+        save_config(&Config::default(), Some(&path)).expect("save_config should succeed");
+
+        let _guard = EnvVarGuard::set("FREMINAL_CONFIG", path.to_str().unwrap());
+        let layers = config_layer_paths(None);
+
+        assert_eq!(layers.last(), Some(&path), "layers: {layers:?}");
+    }
+
+    #[test]
+    fn config_layers_skip_a_freminal_config_file_that_does_not_exist() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let missing = dir.path().join("missing.toml");
+
+        let _guard = EnvVarGuard::set("FREMINAL_CONFIG", missing.to_str().unwrap());
+        let layers = config_layer_paths(None);
+
+        assert!(!layers.contains(&missing), "layers: {layers:?}");
+    }
+
+    #[test]
+    fn an_explicit_config_path_is_the_only_layer() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let env_path = dir.path().join("env_config.toml");
+        save_config(&Config::default(), Some(&env_path)).expect("save_config should succeed");
+        let explicit = dir.path().join("explicit.toml");
+
+        let _guard = EnvVarGuard::set("FREMINAL_CONFIG", env_path.to_str().unwrap());
+        let layers = config_layer_paths(Some(&explicit));
+
+        assert_eq!(layers, vec![explicit]);
     }
 
     #[test]
