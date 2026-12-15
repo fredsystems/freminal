@@ -27,16 +27,16 @@ Each flag, config key, default value, path, environment variable, keybinding, as
 command on a page is checked against the source that defines it, not copied from an older
 document:
 
-| Fact                              | Source of truth                                                     |
-| --------------------------------- | ------------------------------------------------------------------- |
-| Command-line flags                | `freminal-common/src/args.rs`                                       |
-| Config keys, defaults, file paths | `freminal-common/src/config.rs`                                     |
-| Default keybindings               | `freminal-common/src/keybindings.rs`                                |
-| Nix packages, modules, options    | `flake.nix`, `nix/home-manager-module.nix`, `nix/nixos-module.nix`  |
-| Release asset names               | `.github/workflows/deploy.yaml`, `.github/workflows/nightly.yml`    |
+| Fact                              | Source of truth                                                                                       |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Command-line flags                | `freminal-common/src/args.rs`                                                                         |
+| Config keys, defaults, file paths | `freminal-common/src/config.rs`                                                                       |
+| Default keybindings               | `freminal-common/src/keybindings.rs`                                                                  |
+| Nix packages, modules, options    | `flake.nix`, `nix/home-manager-module.nix`, `nix/nixos-module.nix`                                    |
+| Release asset names               | `.github/workflows/deploy.yaml`, `.github/workflows/nightly.yml`                                      |
 | Shell integration                 | `shell-integration/`, `freminal/src/shell_integration.rs`, `freminal-terminal-emulator/src/io/pty.rs` |
-| Terminfo entry, `TERM`            | `res/freminal.ti`, `freminal-common/src/term_name.rs`               |
-| Escape sequence support           | `docs/vt/sequences/` (`status`), `Documents/KITTY_PROTOCOL_REFERENCE.md` |
+| Terminfo entry, `TERM`            | `res/freminal.ti`, `freminal-common/src/term_name.rs`                                                 |
+| Escape sequence support           | `docs/vt/sequences/` (`status`), `Documents/KITTY_PROTOCOL_REFERENCE.md`                              |
 
 When `README.md`, a `Documents/` file or `config_example.toml` disagrees with the code, the code
 wins; fix the page to match the code and report the disagreement so the other document gets fixed.
@@ -46,14 +46,14 @@ wins; fix the page to match the code and report the disagreement so the other do
 - **`docs/*.md`** -- guides: how to install, configure, use and troubleshoot a feature, in prose.
 - **Generated references** -- never restated by hand in a page; link to them instead:
 
-  | Reference                       | Written in                              | Site path           |
-  | ------------------------------- | --------------------------------------- | ------------------- |
-  | Every config option and default | `///` doc comments on `Config`          | `/docs/config/`     |
-  | Command line                    | clap help in `args.rs`                  | `/docs/cli/`        |
-  | Default keybindings             | `KeyAction` descriptions, `BindingMap`  | `/docs/keybindings/` |
-  | Themes                          | `freminal-common/src/themes.rs`         | `/docs/themes/`     |
+  | Reference                       | Written in                                   | Site path                                      |
+  | ------------------------------- | -------------------------------------------- | ---------------------------------------------- |
+  | Every config option and default | `///` doc comments on `Config`               | `/docs/config/`                                |
+  | Command line                    | clap help in `args.rs`                       | `/docs/cli/`                                   |
+  | Default keybindings             | `KeyAction` descriptions, `BindingMap`       | `/docs/keybindings/`                           |
+  | Themes                          | `freminal-common/src/themes.rs`              | `/docs/themes/`                                |
   | Escape sequences                | `docs/vt/` (`freminal-escape-sequence-docs`) | `/docs/vt/`, `/docs/vt/all/`, `/docs/vt/<id>/` |
-  | Changelog                       | `changelog/`, `changelog.d/`            | `/changelog`        |
+  | Changelog                       | `changelog/`, `changelog.d/`                 | `/changelog`                                   |
 
   A page may name a few options or flags while explaining a task; the full list, types and
   defaults live in the reference.
@@ -82,7 +82,9 @@ without renumbering.
 
 ## Front matter and file names
 
-A page's file name is its URL slug and must match `^[a-z0-9][a-z0-9-]*\.md$`. It starts with
+A page's file name is its URL slug and must match `^[a-z0-9][a-z0-9-]*\.md$`. The website
+reserves the slugs `cli`, `config`, `keybindings`, `themes` and `vt` for its generated pages, so
+no page may be named `cli.md`, `config.md`, `keybindings.md`, `themes.md` or `vt.md`. It starts with
 front matter holding exactly three keys, in the strict YAML subset documented at the top of
 `xtask/src/site_data/docs.rs`:
 
@@ -113,7 +115,8 @@ order: 40
   (`../README.md`, `../res/freminal.ti`). Link to the file on GitHub with a full `https://` URL if
   a reader really needs it.
 - **No images and no raw HTML.** The bundle carries no images, and HTML is refused by
-  `site-data` and shown as text by the site. Use Markdown only.
+  `site-data` and shown as text by the site. Use Markdown only. That includes angle-bracket
+  autolinks: `site-data` reads `<https://…>` as a tag, so write `[text](https://…)`.
 
 ## No internal references
 
