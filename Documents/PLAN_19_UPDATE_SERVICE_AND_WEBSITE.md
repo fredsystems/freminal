@@ -453,6 +453,8 @@ From `shell-integration/README.md`; that README becomes a pointer to this page (
 `--recording-path`, what is recorded, `sequence_decoder.py`; `Documents/FREC_FORMAT.md` stays
 the format reference.
 
+- **Done:** `docs/recording.md` (order 60): flag and runtime toggle, privacy, what is written, the decoder.
+
 ### 19.19 — `docs/terminfo.md`
 
 From the README's Terminfo section: `TERM=xterm-freminal`, installing the entry, remote hosts.
