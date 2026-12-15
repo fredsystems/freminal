@@ -4,7 +4,8 @@ Part of v0.13.x "Kitty: Full Protocol Compliance". The compliance audit, common-
 analysis, reference specs and cross-milestone design decisions live in the overview,
 `PLAN_VERSION_130.md`. This document holds the v0.13.2 tasks only.
 
-**Status:** In progress. Activation 1 (this document's first PR) is Tasks 160–169 and 171–173:
+**Status:** Complete; released as v0.13.2 on 2026-12-15 (PR #645, tag `v0.13.2`). Task 19 (the
+website) continues outside this release, per R19.23. Activation 1 (this document's first PR) is Tasks 160–169 and 171–173:
 160–164 were activated and decomposed on 2026-12-10, 165 was added the same day, and
 follow-ons 166–169 and 171–173 came out of the work. Activation 1 merged into `main` on
 2026-12-13 via PR #622 (`49698003`), after the R12 manual pass and the PR review.
