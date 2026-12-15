@@ -98,11 +98,11 @@ impl FreminalGui {
     /// logged but never fatal — the worst case is that the settings window
     /// reopens at its default size and position next time.
     pub(super) fn persist_window_state(&self) {
-        let Some(path) = freminal_common::window_state::window_state_path() else {
-            tracing::debug!("persist_window_state: cannot determine window state path");
+        let Some(path) = self.window_state_path.as_deref() else {
+            tracing::debug!("persist_window_state: no window state path");
             return;
         };
-        if let Err(e) = self.window_state.save(&path) {
+        if let Err(e) = self.window_state.save(path) {
             tracing::warn!(
                 "persist_window_state: failed to save {}: {e}",
                 path.display()

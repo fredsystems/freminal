@@ -464,24 +464,20 @@ impl FreminalGui {
         }
     }
 
-    /// Re-read `config.toml` from disk and apply every change live.
-    ///
-    /// The config files startup read, in the order it applied them: the
-    /// `--config` file, or the existing system, user and `FREMINAL_CONFIG`
-    /// files. Empty when the config came from the defaults alone.
-    pub(super) fn config_layers(&self) -> Vec<std::path::PathBuf> {
-        freminal_common::config::config_layer_paths_with(
-            self.config_path.as_deref(),
-            self.freminal_config.as_deref(),
-        )
+    /// The config files startup loaded, in the order it applied them: the
+    /// `--config` file, or the system, user and `FREMINAL_CONFIG` files that
+    /// existed then. Empty when startup used only the defaults.
+    pub(super) fn config_layers(&self) -> &[std::path::PathBuf] {
+        &self.config_layers
     }
 
+    /// Re-read the config files from disk and apply every change live.
+    ///
     /// Invoked by the "Reload Config" menu entry and the `reload_config`
-    /// action.  The reload reads the same files, in the same order, as
-    /// startup: the `--config` file when one was given, otherwise the system,
-    /// user and `FREMINAL_CONFIG` layers.  When none of those files exists
-    /// this is a no-op with a user-visible toast.  Parse errors are logged and
-    /// a toast is shown; `self.config` is left unchanged.
+    /// action.  The reload reads exactly the files startup loaded, in the same
+    /// order (see [`Self::config_layers`]).  When startup loaded none this is
+    /// a no-op with a user-visible toast.  Parse errors are logged and a toast
+    /// is shown; `self.config` is left unchanged.
     ///
     /// `current` is the window the reload was triggered from; see
     /// [`Self::apply_new_config`].
@@ -490,7 +486,7 @@ impl FreminalGui {
         handle: &freminal_windowing::WindowHandle<'_>,
         current: Option<&mut PerWindowState>,
     ) {
-        let layers = self.config_layers();
+        let layers = self.config_layers().to_vec();
         if layers.is_empty() {
             self.push_error_toast("Reload Config", Some(NO_CONFIG_FILE.to_string()));
             return;

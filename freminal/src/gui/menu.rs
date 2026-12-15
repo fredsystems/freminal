@@ -5069,7 +5069,7 @@ mod tests {
 
 #[cfg(test)]
 mod reload_config_tests {
-    use freminal_common::config::{Config, save_config};
+    use freminal_common::config::Config;
     use freminal_common::keybindings::KeyAction;
     use freminal_windowing::WindowId;
 
@@ -5077,13 +5077,10 @@ mod reload_config_tests {
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
 
-    /// An app started without `--config`, and its one window.
+    /// An app that loaded no config file at startup, and its one window.
     fn app_without_explicit_config() -> (FreminalGui, PerWindowState) {
         let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
-        assert!(
-            gui.config_path.is_none(),
-            "the fixture has no --config path"
-        );
+        assert!(gui.config_layers.is_empty(), "the fixture loaded no file");
         let win = gui
             .windows
             .remove(&WindowId::for_test(1))
@@ -5147,28 +5144,23 @@ mod reload_config_tests {
     }
 
     #[test]
-    fn reload_config_is_available_when_a_layered_config_file_exists() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let path = dir.path().join("config.toml");
-        save_config(&Config::default(), Some(&path)).expect("the config saves");
+    fn reload_config_is_available_when_startup_loaded_a_layered_config_file() {
         let (mut gui, mut win) = app_without_explicit_config();
-        gui.freminal_config = Some(path.into_os_string());
+        gui.config_layers = vec![std::path::PathBuf::from("/tmp/freminal-layered.toml")];
 
         assert!(
             click_reload(&mut gui, &mut win),
-            "a config loaded from FREMINAL_CONFIG can be reloaded without --config"
+            "a config loaded from the normal layers can be reloaded without --config"
         );
     }
 
     #[test]
-    fn reload_config_is_available_with_an_explicit_config_file() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let path = dir.path().join("config.toml");
-        save_config(&Config::default(), Some(&path)).expect("the config saves");
-
+    fn reload_config_is_unavailable_when_startup_loaded_no_file() {
         let (mut gui, mut win) = app_without_explicit_config();
-        gui.config_path = Some(path);
 
-        assert!(click_reload(&mut gui, &mut win));
+        assert!(
+            !click_reload(&mut gui, &mut win),
+            "with only the defaults there is nothing to reload"
+        );
     }
 }

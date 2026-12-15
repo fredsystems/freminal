@@ -192,7 +192,7 @@ pub(super) fn gui_with_startup(
         config.clone(),
         Args::parse_from(["freminal"]),
         Arc::clone(&repaint_handle),
-        None,
+        freminal_common::config::ConfigFiles::default(),
         Arc::clone(&window_post),
         Arc::new(arc_swap::ArcSwapOption::empty()),
         startup,

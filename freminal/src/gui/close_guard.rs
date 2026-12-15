@@ -831,4 +831,34 @@ mod tests {
             WindowCloseGuard::Vetoed
         );
     }
+
+    /// Closing the window through the windowing layer's close request, the
+    /// path Quit All and every OS close take.
+    fn close_through_on_close_requested(gui: &mut super::super::FreminalGui) -> bool {
+        use freminal_windowing::App as _;
+        gui.on_close_requested(window())
+    }
+
+    #[test]
+    fn a_quit_all_window_closes_without_asking_when_guard_app_quit_is_off() {
+        let mut gui = app_guarding_unknown_panes(GuardAppQuit::Off);
+        gui.quit_all_pending.insert(window());
+
+        assert!(
+            close_through_on_close_requested(&mut gui),
+            "the close proceeds"
+        );
+        assert!(!gui.windows.contains_key(&window()), "the window is gone");
+    }
+
+    #[test]
+    fn the_same_window_outside_quit_all_is_vetoed_when_guard_app_quit_is_off() {
+        let mut gui = app_guarding_unknown_panes(GuardAppQuit::Off);
+
+        assert!(
+            !close_through_on_close_requested(&mut gui),
+            "the close is vetoed"
+        );
+        assert!(dialog_open(&gui), "the confirmation dialog is open");
+    }
 }

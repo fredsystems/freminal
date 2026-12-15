@@ -2337,6 +2337,30 @@ pub fn config_layer_paths(explicit_path: Option<&Path>) -> Vec<PathBuf> {
     config_layer_paths_with(explicit_path, env::var_os(FREMINAL_CONFIG_ENV).as_deref())
 }
 
+/// The config files one run of freminal loads: the `--config` path it was
+/// given, if any, and the files [`config_layer_paths`] found for it at
+/// startup.
+///
+/// Computed once at startup, so a later reload reads exactly the files
+/// startup read, in the same order, without consulting the environment again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfigFiles {
+    /// The `--config` path, if one was given.
+    pub explicit: Option<PathBuf>,
+    /// The files to load, in order; empty when only the defaults apply.
+    pub layers: Vec<PathBuf>,
+}
+
+impl ConfigFiles {
+    /// The config files for this process: `explicit` and the layers found
+    /// for it now (see [`config_layer_paths`]).
+    #[must_use]
+    pub fn discover(explicit: Option<PathBuf>) -> Self {
+        let layers = config_layer_paths(explicit.as_deref());
+        Self { explicit, layers }
+    }
+}
+
 /// The environment variable naming a config file applied after the user
 /// config.
 pub const FREMINAL_CONFIG_ENV: &str = "FREMINAL_CONFIG";

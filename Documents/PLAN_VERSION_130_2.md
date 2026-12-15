@@ -1606,6 +1606,23 @@ cannot, or it needs a design decision, stop and report.
   `WindowConfig::monitor` and `WindowHandle::place_on_monitor` move the window after it
   exists. `PendingGeometry` carries the monitor. A save/load round-trip test was added.
 
+### Task 184 review (2026-12-14)
+
+An independent review found nothing blocking. Every finding is fixed:
+
+- **R1.** On macOS desktop coordinates are points, and winit converts a physical position with
+  the window's scale, not the target monitor's. `place_on_monitor` now returns a
+  `MonitorPlacement` (`Physical` or `Logical`), chosen by `DesktopUnits::NATIVE`; the input
+  struct is renamed `MonitorTarget`.
+- **R2.** Two tests go through `on_close_requested`. Window state is now saved through an
+  injected path, so the tests write nothing.
+- **R3.** The doc comments of `config_layers` and `reload_config_from_disk` are corrected.
+- **R4.** `ConfigFiles` is computed once in `main` and passed to the GUI; reload reads exactly
+  that list.
+- **R5.** A test with a monitor at `(-1920, 0)`; the doc says centring uses the inner size.
+- **R6.** `named_layout_index` picks one layout, preferring the file-name match, and the picker
+  selects only that entry.
+
 ---
 
 ## Activation 2 — Tasks 97, 170, 174–179 (2026-12-13)
