@@ -1,7 +1,10 @@
 # PLAN 19 — freminal.com: Website and Update Feed
 
 **Status:** In progress. Activated on 2026-12-14, after Task 182 (the changelog) and Task 183
-(the escape-sequence data) merged; breakdown signed off (PR #638). Phase A started 2026-12-14.
+(the escape-sequence data) merged; breakdown signed off (PR #638). Merged on 2026-12-14:
+Phase A (#640), Phase C (#641), and in `fredsystems/freminal-website` Phases D (#1), E (#3)
+and F (#4); 19.G1 is done. Remaining: 19.F3 (the first real sync, from the first nightly
+with a bundle), 19.G2–19.G4 (hosting on fredvps, launch, post-launch check) and 19.22.
 
 **Supersedes** the earlier version of this plan (a Cloudflare Worker with a KV cache at
 `updates.freminal.dev`, plus an Astro and Tailwind site on Cloudflare Pages at
@@ -517,6 +520,17 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
     `reference: "keybindings"`) instead of a URL in the text, with a `schema_version` bump and
     the website schema in step.
   - **Scheduling:** not scheduled; the site handles it today.
+- **19.C18 — The site-sync key was readable from any branch.**
+  - **Surfaced:** the Phase F security review.
+  - **Impact:** `SITE_SYNC_APP_PRIVATE_KEY` was a repository secret, so a workflow pushed to any
+    branch of freminal or the website could read it and act as the ruleset's bypass actor.
+  - **Fix:** the key is a secret of a `site-sync` environment in each repository (freminal:
+    `main` and `v*` tags; website: `main`), and the repository-level copies are deleted. In
+    freminal the website notification moves into its own `notify-website` job in `deploy.yaml`
+    and `nightly.yml`, running in that environment, with the bundle's hash passed from the
+    release job; the job never fails a release. The website's sync job runs in its environment.
+  - **Resolved (2026-12-14)** in `ci: 19.C18 -- notify the website from a site-sync environment
+    job`; the environments and secrets were set up the same day.
 
 ## Phase C — freminal: user docs
 
