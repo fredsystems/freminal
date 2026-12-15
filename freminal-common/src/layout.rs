@@ -943,14 +943,20 @@ impl LayoutSummary {
     pub fn library_key(&self) -> Option<&str> {
         self.path.file_stem().and_then(std::ffi::OsStr::to_str)
     }
+}
 
-    /// Whether `value`, as written in `--layout` or `[startup] layout`, names
-    /// this layout: it is the layout's [`library_key`](Self::library_key), or
-    /// its display name (the lookup's fallback).
-    #[must_use]
-    pub fn is_named_by(&self, value: &str) -> bool {
-        self.library_key() == Some(value) || self.name == value
-    }
+/// The index of the layout in `summaries` that `value` (as written in
+/// `--layout` or `[startup] layout`) names.
+///
+/// A layout whose file name matches wins over one whose display name
+/// matches, as [`resolve_layout_reference`] prefers the file, so at most one
+/// layout is named even when one layout's file name is another's display name.
+#[must_use]
+pub fn named_layout_index(summaries: &[LayoutSummary], value: &str) -> Option<usize> {
+    summaries
+        .iter()
+        .position(|summary| summary.library_key() == Some(value))
+        .or_else(|| summaries.iter().position(|summary| summary.name == value))
 }
 
 /// Resolve a `--layout` or `[startup] layout` value to the layout file it
@@ -1749,17 +1755,28 @@ size = [640, 480]
         );
     }
 
-    #[test]
-    fn layout_summary_is_named_by_its_file_name_and_display_name() {
-        let summary = LayoutSummary {
-            name: "Dev Layout".to_string(),
+    fn summary(name: &str, file: &str) -> LayoutSummary {
+        LayoutSummary {
+            name: name.to_string(),
             description: None,
-            path: PathBuf::from("/tmp/layouts/dev.toml"),
-        };
-        assert_eq!(summary.library_key(), Some("dev"));
-        assert!(summary.is_named_by("dev"));
-        assert!(summary.is_named_by("Dev Layout"));
-        assert!(!summary.is_named_by("Dev"));
+            path: PathBuf::from(format!("/tmp/layouts/{file}.toml")),
+        }
+    }
+
+    #[test]
+    fn a_layout_is_named_by_its_file_name_and_display_name() {
+        let layouts = [summary("Dev Layout", "dev")];
+        assert_eq!(layouts[0].library_key(), Some("dev"));
+        assert_eq!(named_layout_index(&layouts, "dev"), Some(0));
+        assert_eq!(named_layout_index(&layouts, "Dev Layout"), Some(0));
+        assert_eq!(named_layout_index(&layouts, "Dev"), None);
+    }
+
+    #[test]
+    fn a_file_name_match_wins_over_another_layouts_display_name() {
+        // Sorted by display name, so the display-name match comes first.
+        let layouts = [summary("dev", "work"), summary("Zed", "dev")];
+        assert_eq!(named_layout_index(&layouts, "dev"), Some(1));
     }
 
     // -----------------------------------------------------------------

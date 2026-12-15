@@ -3091,9 +3091,8 @@ impl SettingsModal {
                 } else {
                     // The configured value is the layout's file name; show
                     // the display name the list shows.
-                    self.discovered_layouts
-                        .iter()
-                        .find(|layout| layout.is_named_by(&current))
+                    self.selected_startup_layout()
+                        .and_then(|index| self.discovered_layouts.get(index))
                         .map_or_else(|| current.clone(), |layout| layout.name.clone())
                 };
                 ComboBox::from_id_salt("startup_layout_combo")
@@ -3119,6 +3118,15 @@ impl SettingsModal {
                 .small(),
             );
         });
+    }
+
+    /// The index in `discovered_layouts` of the layout the draft's
+    /// `[startup] layout` value names, preferring a file-name match as the
+    /// startup lookup does; `None` when it names none (or is unset).
+    fn selected_startup_layout(&self) -> Option<usize> {
+        self.draft.startup.layout.as_deref().and_then(|value| {
+            freminal_common::layout::named_layout_index(&self.discovered_layouts, value)
+        })
     }
 
     /// Populate the entries of the startup-layout `ComboBox`.
@@ -3159,13 +3167,9 @@ impl SettingsModal {
                 self.draft.startup.layout = Some(current.to_string());
             }
         }
-        for layout in &self.discovered_layouts {
-            let is_selected = self
-                .draft
-                .startup
-                .layout
-                .as_deref()
-                .is_some_and(|n| layout.is_named_by(n));
+        let selected = self.selected_startup_layout();
+        for (index, layout) in self.discovered_layouts.iter().enumerate() {
+            let is_selected = selected == Some(index);
             let label = layout.description.as_deref().map_or_else(
                 || layout.name.clone(),
                 |d| format!("{}  —  {d}", layout.name),
@@ -3358,7 +3362,8 @@ fn startup_layout_is_missing(
     configured: Option<&str>,
     discovered: &[freminal_common::layout::LayoutSummary],
 ) -> bool {
-    configured.is_some_and(|name| !discovered.iter().any(|l| l.is_named_by(name)))
+    configured
+        .is_some_and(|name| freminal_common::layout::named_layout_index(discovered, name).is_none())
 }
 
 /// Paint a small colored rectangle as an inline swatch.
@@ -4486,5 +4491,28 @@ mod tests {
         click_startup_layout_text(&ctx, &mut modal, "Dev Layout");
 
         assert_eq!(modal.draft.startup.layout.as_deref(), Some("dev"));
+    }
+
+    /// When one layout's file name is another's display name, the value names
+    /// the file-name match only, as the startup lookup resolves it, so the
+    /// picker marks exactly that entry selected.
+    #[test]
+    fn startup_layout_picker_selects_only_the_file_name_match() {
+        let mut modal = SettingsModal::new(None);
+        modal.discovered_layouts = vec![
+            freminal_common::layout::LayoutSummary {
+                name: "dev".to_string(),
+                description: None,
+                path: std::path::PathBuf::from("/tmp/layouts/work.toml"),
+            },
+            freminal_common::layout::LayoutSummary {
+                name: "Zed".to_string(),
+                description: None,
+                path: std::path::PathBuf::from("/tmp/layouts/dev.toml"),
+            },
+        ];
+        modal.draft.startup.layout = Some("dev".to_string());
+
+        assert_eq!(modal.selected_startup_layout(), Some(1));
     }
 }
