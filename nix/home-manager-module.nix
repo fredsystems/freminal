@@ -85,7 +85,8 @@ let
         inherit (s.logging) level;
       };
 
-      scrollbackSection = {
+      # Only include scrollback section keys that are set.
+      scrollbackSection = lib.filterAttrs (_: v: v != null) {
         inherit (s.scrollback) limit;
       };
 
@@ -221,9 +222,9 @@ let
         managed_by = "home-manager";
         cursor = cursorSection;
         theme = themeSection;
-        scrollback = scrollbackSection;
       }
       // lib.optionalAttrs (fontSection != { }) { font = fontSection; }
+      // lib.optionalAttrs (scrollbackSection != { }) { scrollback = scrollbackSection; }
       // lib.optionalAttrs (shellSection != { }) { shell = shellSection; }
       // lib.optionalAttrs (loggingSection != { }) { logging = loggingSection; }
       // lib.optionalAttrs (uiSection != { }) { ui = uiSection; }
@@ -511,9 +512,12 @@ in
 
       scrollback = {
         limit = mkOption {
-          type = types.ints.between 1 100000;
-          default = 4000;
-          description = "Maximum number of scrollback lines (1–100000).";
+          type = types.nullOr (types.ints.between 1 100000);
+          default = null;
+          description = ''
+            Maximum number of scrollback lines (1–100000).
+            Null uses the default (10000).
+          '';
         };
       };
 

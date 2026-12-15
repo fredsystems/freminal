@@ -1520,6 +1520,9 @@ the generated TOML, so the code default applies); if the module has no such conv
 the default to the code's value. A check or eval test that the generated TOML omits (or
 matches) the value.
 
+- **Done (2026-12-14).** `limit` is `nullOr`, default `null`, and is omitted when unset. New
+  flake check `home-manager-module` (`nix/tests/home-manager-module.nix`) failed first.
+
 ### 184.2 — Reload Config is unavailable without `--config`
 
 Found as 19.C11. The Reload Config action is disabled unless freminal was started with

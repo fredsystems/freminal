@@ -1,0 +1,7 @@
+kind = "fixed"
+area = "packaging"
+summary = "The Home Manager module no longer pins the scrollback limit to 4000 lines; an unset limit now uses freminal's default of 10000."
+details = """
+`programs.freminal.settings.scrollback.limit` now defaults to `null`, which leaves the key out of
+the generated `config.toml`. Set it to keep a specific limit.
+"""

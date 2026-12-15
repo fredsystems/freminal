@@ -369,6 +369,12 @@
             "^freminal/tests/data/fonts/"
           ];
         };
+
+        home-manager-module = import ./nix/tests/home-manager-module.nix {
+          pkgs = pkgsFor system;
+          inherit lib;
+          module = self.homeManagerModules.default;
+        };
       });
 
       ##########################################################################
