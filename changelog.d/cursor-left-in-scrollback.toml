@@ -1,4 +1,0 @@
-kind = "fixed"
-area = "scrollback"
-summary = "Resizing the terminal narrower no longer leaves the cursor in scrollback, where later output could land in history instead of on screen."
-prs = [622]

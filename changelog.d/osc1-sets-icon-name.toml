@@ -1,8 +1,0 @@
-kind = "fixed"
-area = "terminal"
-summary = "OSC 1 now sets only the icon name and no longer replaces the window and tab title; OSC 0 sets both, as in xterm."
-details = """
-`CSI 20 t` now reports the icon name rather than the window title, and `CSI 22 ; Ps t` /
-`CSI 23 ; Ps t` save and restore the icon name and the title separately according to `Ps`
-(0 both, 1 icon name, 2 title).
-"""

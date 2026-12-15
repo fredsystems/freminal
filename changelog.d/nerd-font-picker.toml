@@ -1,4 +1,0 @@
-kind = "fixed"
-area = "fonts"
-summary = "The Settings font picker now lists Nerd Fonts whose icon glyphs are wider than their letters, such as the bundled CaskaydiaCove Nerd Font variants."
-prs = [625]

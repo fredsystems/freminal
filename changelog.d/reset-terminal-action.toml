@@ -1,4 +1,0 @@
-kind = "added"
-area = "terminal"
-summary = "A new Reset Terminal action (Ctrl+Shift+Delete, or the Edit menu) resets the focused pane to power-on defaults."
-prs = [625]

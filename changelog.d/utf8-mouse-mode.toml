@@ -1,8 +1,0 @@
-kind = "fixed"
-area = "mouse"
-summary = "Programs that turn on UTF-8 mouse mode (`?1005`) now receive xterm's UTF-8 mouse reports instead of SGR-format ones."
-details = """
-Reports use the default `CSI M` format with each coordinate written as a UTF-8 character, which
-reaches column and row 2015. Positions below 95 are byte-for-byte the same as the default
-encoding.
-"""

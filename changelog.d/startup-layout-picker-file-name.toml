@@ -1,7 +1,0 @@
-kind = "fixed"
-area = "layouts"
-summary = "A default layout chosen in Settings now loads at startup."
-details = """
-The Settings picker now saves the layout's file name. A `[startup] layout` value that matches a
-layout's display name, as the picker used to save, still loads.
-"""

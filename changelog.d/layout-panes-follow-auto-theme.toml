@@ -1,3 +1,0 @@
-kind = "fixed"
-area = "themes"
-summary = "Panes opened from a saved layout use the dark theme when the theme mode is `auto` and the system is in dark mode, instead of always starting light."
