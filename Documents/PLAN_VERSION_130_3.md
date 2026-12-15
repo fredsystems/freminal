@@ -296,6 +296,8 @@ layout is the Layouts dropdown in the menu bar, and a key cannot open that.
 - The modal follows `freminal-modal-input-suppression`.
 - It lists the layouts the Layouts menu lists, and loading one goes through the same path.
 - `load_layout` dispatches to it; `config_example.toml`'s "no effect" note is updated.
+- Takes 184.C1 with it: the GUI receives its layouts directory instead of resolving it, so the
+  tests stop touching the real one.
 
 **Open questions.**
 

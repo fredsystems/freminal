@@ -1623,6 +1623,16 @@ An independent review found nothing blocking. Every finding is fixed:
 - **R6.** `named_layout_index` picks one layout, preferring the file-name match, and the picker
   selects only that entry.
 
+### Task 184 cleanup entries
+
+- **184.C1 — GUI tests can create the real layouts folder.**
+  - **Surfaced:** the PR #644 review fixes (the config-discovery tests were made hermetic).
+  - **Impact:** tests that reach `layout_library_dir()` (for example
+    `will_layout_or_restore_apply`) resolve, and may create, the user's real layouts directory.
+  - **Fix when taken up:** inject the layouts directory into the GUI as the config files now
+    are, so tests pass a temporary one.
+  - **Scheduling:** with Task 185 (v0.13.3), which rewrites the same layout-loading code.
+
 ---
 
 ## Activation 2 — Tasks 97, 170, 174–179 (2026-12-13)
