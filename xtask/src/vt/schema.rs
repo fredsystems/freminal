@@ -314,6 +314,10 @@ pub fn source_problems(source: &Source, patterns: &Patterns) -> Vec<String> {
     if source.title.trim().is_empty() {
         problems.push(format!("source {:?} has an empty title", source.id));
     }
+    // The title is published as the link text of every reference to the source.
+    problems.extend(
+        patterns.published_text_problems(&format!("source {} title", source.id), &source.title),
+    );
     if !source.url.starts_with("https://") {
         problems.push(format!(
             "source {:?} has url {:?}, which does not start with https://",
@@ -330,6 +334,7 @@ pub fn entry_problems(entry: &Entry, patterns: &Patterns) -> Vec<String> {
     let mut problems = published_field_problems(entry, patterns);
     problems.extend(summary_problems(&entry.summary));
     problems.extend(reference_shape_problems(&entry.reference));
+    problems.extend(reference_text_problems(&entry.reference, patterns));
     problems.extend(gap_problems(entry));
     problems.extend(number_and_codes_problems(entry, patterns));
     problems
@@ -432,6 +437,22 @@ fn summary_problems(summary: &str) -> Vec<String> {
         problems.push("`summary` must end with a full stop".to_owned());
     }
     problems
+}
+
+/// The published-text checks for the label of each reference's `section`,
+/// which is shown to readers beside the link.
+fn reference_text_problems(references: &[Reference], patterns: &Patterns) -> Vec<String> {
+    references
+        .iter()
+        .enumerate()
+        .filter_map(|(index, reference)| {
+            reference.section.as_deref().map(|section| {
+                patterns
+                    .published_text_problems(&format!("reference {} section", index + 1), section)
+            })
+        })
+        .flatten()
+        .collect()
 }
 
 /// At least one reference, and each names a `page` and/or one of a section
@@ -975,6 +996,43 @@ mod tests {
                 assert_one_problem(&found, &format!("`{field}` is empty"));
             }
         }
+    }
+
+    #[test]
+    fn a_source_title_is_published_text() {
+        let source = Source {
+            id: "ecma-48".to_owned(),
+            title: "ECMA-48, see Task 123".to_owned(),
+            kind: SourceKind::Specification,
+            url: "https://example.org/".to_owned(),
+        };
+
+        let found = source_problems(&source, &patterns());
+
+        assert_one_problem(&found, "source ecma-48 title");
+        assert_one_problem(&found, "internal planning document");
+        let clean = Source {
+            title: "ECMA-48: Control Functions, 5th edition".to_owned(),
+            ..source
+        };
+        assert_empty(&source_problems(&clean, &patterns()));
+    }
+
+    #[test]
+    fn a_reference_section_is_published_text() {
+        let text = VALID.replace("\"8.3.21\"", "\"8.3.21, see Task 123\"");
+
+        let found = problems_of(&text);
+
+        assert_one_problem(&found, "reference 1 section");
+        assert_one_problem(&found, "internal planning document");
+    }
+
+    #[test]
+    fn internal_notes_may_name_tasks_but_a_reference_section_may_not() {
+        let notes = valid_with("internal_notes = \"Task 123 audit; see PLAN_VERSION_130_2.\"");
+
+        assert_empty(&problems_of(&notes));
     }
 
     #[test]

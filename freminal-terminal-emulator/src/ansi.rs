@@ -1392,7 +1392,7 @@ mod tests {
         out.clear();
         data.clear();
         assert!(p.ansi_parser_inner_empty(b'A', &mut data, &mut out).is_ok());
-        assert_eq!(data, []); // correct: data is only pushed in FreminalAnsiParser::push
+        assert_eq!(data.len(), 0); // correct: data is only pushed in FreminalAnsiParser::push
     }
 
     // -------------------------------------------------------------------------

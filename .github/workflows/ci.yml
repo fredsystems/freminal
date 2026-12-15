@@ -166,6 +166,11 @@ jobs:
       # macOS-only items are not documented on this leg.
       - if: ${{ matrix.toolchain == 'stable' && matrix.os == 'ubuntu-latest' }}
         run: cargo xtask check-docs
+      # Build the website's data bundle, so a change that breaks generating it
+      # (internal references in published text, invalid docs front matter or
+      # escape-sequence data) fails here and not at release time.
+      - if: ${{ matrix.toolchain == 'stable' && matrix.os == 'ubuntu-latest' }}
+        run: cargo xtask site-data --out target/site-data
       # Clippy on `freminal` with only the `gl-pixel` feature:
       # items kept alive by `--all-features` are dead in that combination.
       # One Linux leg is enough; the harness is Linux-only and the Windows

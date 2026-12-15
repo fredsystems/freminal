@@ -25,7 +25,7 @@
 //! render, so a change to the data that was not rendered is caught.
 
 mod render;
-mod schema;
+pub mod schema;
 
 use std::{
     collections::BTreeMap,
@@ -96,7 +96,7 @@ pub fn run(action: &VtAction) -> Result<()> {
 
 /// A problem found in one file.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct Problem {
+pub struct Problem {
     /// The file, relative to the workspace root.
     path: String,
     /// What is wrong with it.
@@ -120,33 +120,33 @@ impl fmt::Display for Problem {
 
 /// A file read from one of the reference's directories.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct SourceFile {
+pub struct SourceFile {
     /// The path relative to the workspace root, with `/` separators.
-    path: String,
+    pub path: String,
     /// The contents.
-    text: String,
+    pub text: String,
 }
 
 /// An entry file, with the directory under `sequences/` it was found in.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct EntryFile {
+pub struct EntryFile {
     /// The name of the directory under `sequences/`.
-    dir: String,
+    pub dir: String,
     /// The file name, without its directory.
-    name: String,
+    pub name: String,
     /// The file.
-    file: SourceFile,
+    pub file: SourceFile,
 }
 
 /// Everything under `docs/vt/`, as names and text.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct Tree {
+pub struct Tree {
     /// `sources.toml`, when it exists.
-    sources: Option<SourceFile>,
+    pub sources: Option<SourceFile>,
     /// Every regular file one level below `sequences/<directory>/`.
-    entries: Vec<EntryFile>,
+    pub entries: Vec<EntryFile>,
     /// The pages in `concepts/`, by slug.
-    concepts: BTreeMap<String, SourceFile>,
+    pub concepts: BTreeMap<String, SourceFile>,
     /// Problems found while reading: entries that are not regular files and
     /// files that are not UTF-8.
     unreadable: Vec<Problem>,
@@ -264,12 +264,19 @@ fn concept_title(text: &str) -> String {
 ///
 /// An `Err` means the directories could not be read; a problem with the data
 /// is a [`Problem`] in the returned list.
-fn check_root(root: &Path) -> Result<Vec<Problem>> {
+pub fn check_root(root: &Path) -> Result<Vec<Problem>> {
+    let (_, problems) = check_and_read(root)?;
+    Ok(problems)
+}
+
+/// [`check_root`], and the tree it read, so a caller that wants the data after
+/// checking it does not read the directories a second time.
+pub fn check_and_read(root: &Path) -> Result<(Tree, Vec<Problem>)> {
     let (tree, mut problems) = read_and_check(root)?;
     if problems.is_empty() {
         problems.extend(stale_documents(root, &tree)?);
     }
-    Ok(problems)
+    Ok((tree, problems))
 }
 
 /// Read `docs/vt/` under `root` and the problems with the data in it.
@@ -372,7 +379,7 @@ fn read_text(path: &Path, relative: &str) -> Result<std::result::Result<String, 
 }
 
 /// Read the three parts of `docs/vt/` under `root`.
-fn read_tree(root: &Path) -> Result<Tree> {
+pub fn read_tree(root: &Path) -> Result<Tree> {
     let mut tree = Tree::default();
 
     let sources_path = root.join(SOURCES_FILE);
@@ -808,6 +815,17 @@ mod tests {
         assert_one_problem(&case(SOURCES.replace("\"ECMA-48\"", "\"\"")), "empty title");
         assert_one_problem(&case(SOURCES.replace("https://", "http://")), "https://");
         assert_one_problem(&case(format!("{SOURCES}extra = 1\n")), "extra");
+    }
+
+    #[test]
+    fn a_source_title_that_names_a_task_is_a_problem_in_the_tree() {
+        let mut tree = tree(Vec::new());
+        tree.sources.as_mut().unwrap().text =
+            SOURCES.replace("\"ECMA-48\"", "\"ECMA-48 (Task 123)\"");
+
+        let found = messages(&tree);
+
+        assert_one_problem(&found, "source ecma-48 title");
     }
 
     #[test]

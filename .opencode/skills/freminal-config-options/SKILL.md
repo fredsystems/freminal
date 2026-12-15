@@ -36,7 +36,17 @@ naive "does it serialize?" check.
 When adding a **new field to an existing section struct** (e.g. a new key in
 `NotificationsConfig`):
 
-1. **Add the field** to the section struct, with a doc comment.
+1. **Add the field** to the section struct, with a doc comment written for a
+   user. The doc comment **is the published description**: `cargo xtask
+   site-data` exports it to the configuration reference on freminal.com (see
+   `freminal-site-data`). Say what the option does, its accepted values and
+   its default; no plan or task references, no Rust intra-doc links a reader
+   cannot follow. A new enum type for the option needs the
+   `#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]` derive like
+   its neighbours, and **every variant** needs its own doc comment: it is the
+   description of that value on the site. The schema tests
+   `every_config_option_has_a_description` and
+   `every_config_enum_value_has_a_description` fail on a missing one.
 2. **Default it** in that struct's `Default` impl (the struct has
    `#[serde(default)]`, so also fine to rely on `#[serde(default)]` per-field,
    but the `Default` impl must produce the intended default).
@@ -62,7 +72,9 @@ When adding a **whole new section** to `Config` (e.g. `pub profiles:
 ProfilesConfig`), do **all of the above for the section's fields, PLUS** these
 four merge-wiring steps:
 
-1. **Add the field to `Config`** and its `Default` impl.
+1. **Add the field to `Config`** and its `Default` impl. Its doc comment is
+   the section's description on the site; the section struct gets the
+   `schemars::JsonSchema` derive (feature-gated, as above).
 2. **Add the field to `ConfigPartial`** as `Option<TheConfig>`.
 3. **Add a merge arm to `Config::apply_partial`**:
 

@@ -137,6 +137,7 @@ The `freminal-numeric-conversions` skill expands the `as`-casts /
 | `freminal-retire-plan`             | A plan's tasks are all `Complete` and its release is tagged, or auditing old plans. Move the durable "why" to `DESIGN_DECISIONS.md`, move open items, repoint references, delete.                                                                                                                                                                                     |
 | `freminal-row-addressing`          | Storing or translating a row/cell reference across time (marks, anchors, placements, saved cursor, caches). Logical `RowNumber` vs physical screen position; `ReflowRemap`.                                                                                                                                                                                           |
 | `freminal-shell-integration`       | Editing `shell-integration/`, `shell_integration.rs` or spawn-time injection. Bump the version marker, all three shells, `freminal=1;fid=` gate, clean room for GPL scripts.                                                                                                                                                                                          |
+| `freminal-site-data`               | Changing anything `cargo xtask site-data` exports (config docs, CLI help, themes, keybindings, changelog, `docs/vt/`, `docs/`) or `xtask/src/site_data/`. It must still generate; output types stay separate; no internal fields.                                                                                                                                     |
 | `freminal-source-comments`         | Writing any comment, doc comment, test name or log string. No plan, task, freminal issue/PR or GHSA references in source; state the reason, cite the spec, or point at a durable doc.                                                                                                                                                                                 |
 | `freminal-state-representation`    | About to add a `bool` field or `bool` parameter, pass a bare `true` / `false`, add a bool pair that can't both be true, transport a bool across a crate/thread/frame boundary, or lean on an `excessive_bools` allow. Named domain enums (`BlinkState::Enabled`); and the three cases where a bool is correct.                                                        |
 | `freminal-terminfo`                | Editing `res/freminal.ti`, an XTGETTCAP arm, a capability-backed sequence or key, TERM resolution, or terminfo packaging. Declare only what freminal implements; `cargo xtask terminfo` regenerates.                                                                                                                                                                  |
@@ -250,26 +251,26 @@ Hardcoded shortcuts outside `BindingMap` are forbidden.
 
 ### Build & test commands
 
-| Command                                                        | Purpose                                                                                |
-| -------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `cargo xtask ci`                                               | Full CI: lint + rustdoc (`check-docs`) + deny + machete + build + test + bench compile |
-| `cargo xtask test`                                             | Full test suite: nextest (lib/bin/integration) + doctests                              |
-| `cargo nextest run --all`                                      | Quick test run while iterating (does NOT run doctests)                                 |
-| `cargo clippy --all-targets --all-features -- -D warnings`     | Lint with strict warnings                                                              |
-| `cargo machete`                                                | Detect unused dependencies                                                             |
-| `cargo bench --all`                                            | Run all benchmarks (Criterion)                                                         |
-| `cargo bench --no-run --all`                                   | Compile benchmarks without running                                                     |
-| `cargo xtask coverage`                                         | Generate coverage report (lcov)                                                        |
-| `cargo fmt --all -- --check`                                   | Check formatting                                                                       |
-| `cargo xtask check-windows`                                    | Clippy for windows-gnu (Windows cross-check; `default` shell)                          |
-| `cargo xtask check-gl-pixel`                                   | Clippy on `freminal` with only the `gl-pixel` feature                                  |
-| `cargo xtask check-docs`                                       | Rustdoc for the workspace with `-D warnings`                                           |
-| `cargo xtask terminfo`                                         | Regenerate `res/terminfo/` + `.tar` from `res/freminal.ti`                             |
-| `cargo xtask changelog check`                                  | Validate `changelog/` + `changelog.d/`; fail if `CHANGELOG.md` is stale                |
-| `cargo deny check`                                             | Advisories, licences, bans, sources (also a required CI job)                           |
-| `nix develop .#fuzz --command cargo xtask fuzz-replay`         | Replay fuzz seeds + regressions (required CI gate)                                     |
-| `nix develop .#fuzz --command cargo xtask fuzz <t> --time 300` | Fuzz one target for 5 minutes (see `fuzz-list`)                                        |
-| `nix develop .#fuzz --command cargo xtask fuzz-corpus pull`    | Fetch the persistent fuzz corpus (`push` publishes it)                                 |
+| Command                                                                | Purpose                                                                                |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `cargo xtask ci`                                                       | Full CI: lint + rustdoc (`check-docs`) + deny + machete + build + test + bench compile |
+| `cargo xtask test`                                                     | Full test suite: nextest (lib/bin/integration) + doctests                              |
+| `cargo nextest run --all`                                              | Quick test run while iterating (does NOT run doctests)                                 |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | Lint with strict warnings                                                              |
+| `cargo machete`                                                        | Detect unused dependencies                                                             |
+| `cargo bench --all`                                                    | Run all benchmarks (Criterion)                                                         |
+| `cargo bench --no-run --all`                                           | Compile benchmarks without running                                                     |
+| `cargo xtask coverage`                                                 | Generate coverage report (lcov)                                                        |
+| `cargo fmt --all -- --check`                                           | Check formatting                                                                       |
+| `cargo xtask check-windows`                                            | Clippy for windows-gnu (Windows cross-check; `default` shell)                          |
+| `cargo xtask check-gl-pixel`                                           | Clippy on `freminal` with only the `gl-pixel` feature                                  |
+| `cargo xtask check-docs`                                               | Rustdoc for the workspace with `-D warnings`                                           |
+| `cargo xtask terminfo`                                                 | Regenerate `res/terminfo/` + `.tar` from `res/freminal.ti`                             |
+| `cargo xtask changelog check`                                          | Validate `changelog/` + `changelog.d/`; fail if `CHANGELOG.md` is stale                |
+| `cargo deny check`                                                     | Advisories, licences, bans, sources (also a required CI job)                           |
+| `nix develop .#fuzz --command cargo xtask fuzz-replay`                 | Replay fuzz seeds + regressions (required CI gate)                                     |
+| `nix develop .#fuzz --command cargo xtask fuzz <t> --time 300`         | Fuzz one target for 5 minutes (see `fuzz-list`)                                        |
+| `nix develop .#fuzz --command cargo xtask fuzz-corpus pull`            | Fetch the persistent fuzz corpus (`push` publishes it)                                 |
 
 Fuzzing procedures (targets, corpus policy, sandbox, triage) are in
 `fuzz/README.md`.
@@ -282,7 +283,7 @@ pass both.
 ### Verification suite (mandatory before "done")
 
 1. `cargo xtask test`
-2. `cargo clippy --all-targets --all-features -- -D warnings`
+2. `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 3. `cargo machete`
 
 Additionally, **before opening a PR** — especially for changes touching

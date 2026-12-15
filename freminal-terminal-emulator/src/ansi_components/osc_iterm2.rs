@@ -483,7 +483,7 @@ mod tests {
                 assert_eq!(data.size, None);
                 assert_eq!(data.width, None);
                 assert_eq!(data.height, None);
-                assert_eq!(data.data, []); // no payload for begin
+                assert_eq!(data.data.len(), 0); // no payload for begin
             }
             other => panic!("Expected ITerm2MultipartBegin, got: {other:?}"),
         }

@@ -126,13 +126,34 @@ integration-branch version, its own plan documents).
      `freminal-X.Y.Z-windows-amd64.exe`; `freminal-X.Y.Z-macos-arm64`
      and `freminal-X.Y.Z-macos-arm64.app.zip`; plus `freminal.ti` (the
      terminfo source, attached by the release job itself, not built by
-     the matrix).
+     the matrix), `site-data.tar.gz` (the website's data bundle, see
+     `freminal-site-data`) and `SHA256SUMS` (the checksum of every other
+     asset). Download `SHA256SUMS` and a couple of assets and run
+     `sha256sum --check --ignore-missing SHA256SUMS`.
+   - The website heard about it: the `release` job's "Notify the
+     website of the new site-data" step succeeded, with no "website was
+     not notified" warning, and `fredsystems/freminal-website` has a
+     sync commit for `freminal-data/stable/` whose lock file names this
+     tag. A failed dispatch does not fail the release, by design: the
+     website's daily sync picks the bundle up within a day. If the sync
+     has still not happened after that, tell the maintainer.
+
+   Every nightly does the same for the `nightly` channel: `nightly.yml`
+   attaches both files and notifies the website, which syncs
+   `freminal-data/nightly/`.
 9. **The next version's beta bump**, in its own small PR right after
    the tag: see "Beta bump" above.
 10. **Plan retirement**: once the release that contains a plan's work
     is tagged, follow `freminal-retire-plan` for that plan document.
 
 ## Failure handling
+
+- **Deploy failed at "Build the site-data bundle".** The tag's tree
+  does not generate (published text with an internal reference, invalid
+  `docs/vt/` data or `docs/` front matter). CI runs the same command on
+  every pull request, so this means a check was skipped or the tree
+  changed between them. As with a missing changelog file, a fix on
+  `main` cannot repair this tag; stop and tell the maintainer.
 
 - **Deploy failed because the tag has no changelog version file.**
   `cargo xtask changelog notes "${GITHUB_REF_NAME#v}"` fails on

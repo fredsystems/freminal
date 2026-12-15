@@ -25,7 +25,7 @@
 mod release;
 mod render;
 mod require;
-mod schema;
+pub mod schema;
 
 use std::{
     fmt, fs, io,
@@ -154,7 +154,7 @@ pub fn run(action: ChangelogAction) -> Result<()> {
 
 /// A problem found in one file.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct Problem {
+pub struct Problem {
     /// The file, relative to the workspace root.
     path: String,
     /// What is wrong with it.
@@ -218,7 +218,7 @@ pub fn check() -> Result<()> {
 /// The problems with the data and, only when the data has none, with the
 /// committed `CHANGELOG.md`. A render of data that is not valid means nothing,
 /// so the file is compared only once the data is clean.
-fn check_all(root: &Path) -> Result<Vec<Problem>> {
+pub fn check_all(root: &Path) -> Result<Vec<Problem>> {
     let mut problems = check_repository(root)?;
     if problems.is_empty() {
         let expected = render_repository(root)?;
@@ -251,9 +251,9 @@ fn committed_file_problem(committed: Option<&str>, expected: &str) -> Option<Pro
 }
 
 /// The changelog data parsed from the directories under `root`.
-struct Data {
-    versions: Vec<ReleasedVersion>,
-    fragments: Vec<Fragment>,
+pub struct Data {
+    pub versions: Vec<ReleasedVersion>,
+    pub fragments: Vec<Fragment>,
 }
 
 /// Read and parse both directories under `root`.
@@ -261,7 +261,7 @@ struct Data {
 /// This does not apply the validation rules: data that parses can be rendered,
 /// and `check` is what reports data that is wrong. An `Err` means a file could
 /// not be read or does not parse, with every such file named.
-fn load_data(root: &Path) -> Result<Data> {
+pub fn load_data(root: &Path) -> Result<Data> {
     let (version_files, mut problems) = read_directory(root, VERSIONS_DIR)?;
     let (fragment_files, unreadable) = read_directory(root, FRAGMENTS_DIR)?;
     problems.extend(unreadable);
@@ -299,7 +299,7 @@ fn load_data(root: &Path) -> Result<Data> {
 
 /// The text `CHANGELOG.md` should have for the released versions under `root`.
 /// The fragments are not part of it: they change with every pull request.
-fn render_repository(root: &Path) -> Result<String> {
+pub fn render_repository(root: &Path) -> Result<String> {
     let data = load_data(root)?;
     Ok(render_changelog(&data.versions))
 }

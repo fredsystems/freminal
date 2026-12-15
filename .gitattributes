@@ -47,3 +47,9 @@ docs/vt/** text eol=lf
 /Documents/ESCAPE_SEQUENCE_COVERAGE.md text eol=lf
 /Documents/ESCAPE_SEQUENCE_GAPS.md text eol=lf
 xtask/src/vt/fixtures/** text eol=lf
+
+# The user documentation pages are copied into the site-data bundle byte for
+# byte, and the website's front-matter reader and the exporter both expect LF.
+# Force LF on checkout regardless of a client's `core.autocrlf`, so a Windows
+# working copy produces the same bundle as a Linux one.
+/docs/*.md text eol=lf

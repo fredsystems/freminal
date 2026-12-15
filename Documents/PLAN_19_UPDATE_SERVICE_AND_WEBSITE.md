@@ -1,7 +1,7 @@
 # PLAN 19 — freminal.com: Website and Update Feed
 
-**Status:** Planned. Activated on 2026-12-14, after Task 182 (the changelog) and Task 183 (the
-escape-sequence data) merged; awaiting maintainer sign-off of this breakdown.
+**Status:** In progress. Activated on 2026-12-14, after Task 182 (the changelog) and Task 183
+(the escape-sequence data) merged; breakdown signed off (PR #638). Phase A started 2026-12-14.
 
 **Supersedes** the earlier version of this plan (a Cloudflare Worker with a KV cache at
 `updates.freminal.dev`, plus an Astro and Tailwind site on Cloudflare Pages at
@@ -103,10 +103,11 @@ recon findings):
   shows status and importance on each sequence page and in the reference table; it has no
   separate gaps or roadmap page.
 - **R19.16 — Dispatch through a GitHub App.** A fredsystems GitHub App with `contents: write`
-  on `fredsystems/freminal-website` only. freminal holds its id and private key as
-  `SITE_SYNC_APP_ID` and `SITE_SYNC_APP_PRIVATE_KEY`; the workflows mint a short-lived token
-  with `actions/create-github-app-token`. The website repository holds the same two secrets
-  and uses the same App to push the synced data, so the push triggers its deploy (a push made
+  on `fredsystems/freminal-website` only. freminal holds its Client ID as the repository
+  variable `SITE_SYNC_CLIENT_ID` (it is not secret) and its private key as the secret
+  `SITE_SYNC_APP_PRIVATE_KEY`; the workflows mint a short-lived token with
+  `actions/create-github-app-token` (`client-id` input; `app-id` is deprecated in v3). The
+  website repository holds the same variable and secret and uses the same App to push the synced data, so the push triggers its deploy (a push made
   with `GITHUB_TOKEN` would not) and the App is the ruleset's only bypass actor.
 - **R19.17 — A failed dispatch never fails a release.** The dispatch step is
   `continue-on-error: true` and emits a warning annotation; the daily sync (R19.7.4) catches
@@ -232,6 +233,8 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   ordering so the same input gives the same bytes.
 - **Tests:** manifest fields; two runs give byte-identical output; `--assets` absent means no
   `assets.json`.
+- **Done:** `site_data/{mod,output}.rs`, `--commit`/`--commit-date` overrides keep tests off
+  git; `sha2` added for the checksums.
 
 ### 19.2 — Themes and keybindings
 
@@ -245,6 +248,8 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   forms.
 - **Tests:** 27 themes with 16 ANSI colours each; every `KeyAction` appears once; the
   New Tab default is exported as its structured combo.
+- **Done:** `site_data/{themes,keybindings}.rs`; 27 themes, 64 actions, descriptions empty
+  until 19.4.
 
 ### 19.3 — The `schema` feature in `freminal-common`
 
@@ -261,6 +266,13 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   `every_config_enum_value_has_a_description` (with the feature on), walking the generated
   schema. `cargo xtask check-windows` and `cargo machete` stay green (the feature is off in
   every non-xtask build).
+- **Note:** `--all-features` (used by `cargo xtask test`, clippy and `check-windows`) turns
+  `schema` on in every workspace build, and `schemars` brings `serde_json`'s
+  `PartialEq<Value>` impls with it. That made twelve `assert_eq!(x, [])` test asserts in nine
+  files ambiguous; they now compare `x.len()` with 0 (`assert!(x.is_empty())` trips
+  `clippy::assert_is_empty`, which suggests the ambiguous form). The scope was widened to
+  those test files, `gui_theme.rs` (`StyleProfile`) and a doc comment on every `Config` field.
+- **Done:** schema derives, banners made plain comments, docs added, three schema tests.
 
 ### 19.4 — Configuration export
 
@@ -273,6 +285,9 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   description links to the keybindings page, with no options.
 - **Tests:** every leaf field appears once; `font.size` has default `12.0`; an enum option
   lists all its values; the output contains no option without a description.
+- **Done:** 24 sections, 81 options; `version` and `managed_by` excluded by a named list;
+  rustdoc links flattened; xtask's `serde_json` gets `preserve_order` for field order;
+  developer-only wording in a dozen config doc comments rewritten for users.
 
 ### 19.5 — Command line and changelog
 
@@ -284,6 +299,8 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   mapped into the output types.
 - **Tests:** `--layout` is present with its help text; the newest released version is first;
   a fragment appears under `unreleased`.
+- **Done:** `site_data/{cli,changelog}.rs`; `CliArg.long` is nullable (the positional
+  command and `-e`); `about` is the short description, not the type's developer docs.
 
 ### 19.6 — Escape-sequence data
 
@@ -294,6 +311,8 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   `cargo xtask vt check` first and fails on any problem.
 - **Tests:** 284 entries; no output contains an entry's `internal_notes` text (checked
   against a fixture entry with a unique marker); concept files are copied byte for byte.
+- **Done:** `site_data/vt.rs`, `Vt*` output types; runs `vt check` first; 284 entries, 37
+  sources, 6 concepts.
 
 ### 19.7 — `docs/` export and the published-text check
 
@@ -305,6 +324,8 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   descriptions, CLI help, theme names. Any problem fails the command with the file and field.
 - **Tests:** a doc missing `title` fails; a config description containing a task reference
   fails; the real tree passes (with an empty `docs/` until Phase C).
+- **Done:** `site_data/{docs,published}.rs`; hand-parsed front-matter subset (documented in
+  `docs.rs`); the config walk is in place for 19.4.
 
 ### 19.8 — Run `site-data` in CI
 
@@ -312,6 +333,7 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
 - **What:** a `cargo xtask site-data --out target/site-data` step in the `check` job's
   ubuntu-latest stable leg, beside `check-docs`. No new job, so `ci-success` needs no change.
 - **Verification:** the step runs on the PR.
+- **Done:** step added after `check-docs`; actionlint clean.
 
 ### 19.9 — `SHA256SUMS` and the bundle on releases
 
@@ -324,16 +346,22 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   `url` built from the tag.
 - **Verification:** `actionlint` (via pre-commit) clean; a `workflow_dispatch` dry run of the
   nightly is the maintainer's call (outward-facing).
+- **Done:** both `release` jobs build the bundle, then write `SHA256SUMS` over every other
+  file; changelog fragment `release-checksums-and-site-data.toml`.
 
 ### 19.10 — The dispatch
 
 - **Scope:** `.github/workflows/deploy.yaml`, `.github/workflows/nightly.yml`.
 - **What:** after the release step: `actions/create-github-app-token` (SHA-pinned, exact tag
-  comment) with `SITE_SYNC_APP_ID` / `SITE_SYNC_APP_PRIVATE_KEY`, `owner: fredsystems`,
+  comment) with `client-id: vars.SITE_SYNC_CLIENT_ID` and `SITE_SYNC_APP_PRIVATE_KEY`,
+  `owner: fredsystems`,
   `repositories: freminal-website`; then `gh api repos/fredsystems/freminal-website/dispatches`
   with `event_type: freminal-site-data` and `client_payload: {channel, tag, sha256}` (the
   bundle's hash). Both steps `continue-on-error: true` with a `::warning::` on failure (R19.17).
 - **Verification:** `actionlint` clean.
+- **Done:** token (`create-github-app-token` v3.4.0, `client-id` from the
+  `SITE_SYNC_CLIENT_ID` variable, `permission-contents: write`), `gh api` dispatch and a
+  warning step, in both `release` jobs.
 
 ### 19.11 — Skill: `freminal-site-data` (new)
 
@@ -342,6 +370,7 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   change to config, CLI, themes, keybindings, changelog, vt data or `docs/` must still
   generate; adding a new exported kind (output type, schema version bump, website Zod schema in
   step); never exporting internal fields.
+- **Done:** skill written; `agents.md` row added.
 
 ### 19.12 — Skill amendments
 
@@ -351,6 +380,30 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
   because it is the published description (the schema test enforces it). Release: the bundle
   and `SHA256SUMS` are part of every release and nightly; confirm the dispatch ran and the
   website's sync committed the new data; a failed dispatch is caught by the daily sync.
+- **Done:** `freminal-release` amended; `freminal-config-options` amended after 19.3 landed.
+
+### Cleanup
+
+- **19.C1 — The documented clippy command misses xtask.** Found during 19.2: `agents.md`'s
+  verification command `cargo clippy --all-targets --all-features -- -D warnings` lints only
+  the `default-members`, which leave out `xtask` (and `freminal-windowing`).
+  - **Impact:** an agent following `agents.md` could commit xtask code that fails clippy
+    locally unnoticed. CI is not affected: `cargo xtask check` (the `check` matrix) and
+    `cargo xtask lint` lint `--workspace --exclude portable-pty`, and the pre-commit
+    `cargo-clippy` hook runs `--workspace`.
+  - **Fix:** `agents.md` (the command table and the verification suite) now says
+    `cargo clippy --workspace --all-targets --all-features -- -D warnings`. No CI change.
+  - **Resolved** in the `docs: 19.C1` commit.
+- **19.C2 — `KeyAction`'s serde names disagreed with `name()`.** Found during 19.3: serde's
+  `snake_case` wrote `switch_to_tab1` while `name()` and `FromStr` (the config-file form) use
+  `switch_to_tab_1`.
+  - **Impact:** none for users: no user-visible file serialises `KeyAction` with serde
+    (`[keybindings]` keys are strings parsed by `FromStr`). The JSON schema's values and the
+    site-data lookup used the serde form.
+  - **Fix:** `rename` to the `name()` form with an `alias` for the old one on the nine numbered
+    tab variants; tests that every action round-trips as `name()` and the old forms still load.
+    No changelog fragment (nothing user-visible).
+  - **Resolved** in the `fix(common): 19.C2` commit.
 
 ## Phase C — freminal: user docs
 
@@ -494,7 +547,8 @@ tests for any transform, and e2e/axe coverage. Shared verification as Phase D.
 ## Phase G — maintainer
 
 - **19.G1 — The GitHub App** (R19.16): create it, install it on `freminal-website`, add the
-  two secrets to both repositories, add it as the ruleset bypass actor.
+  `SITE_SYNC_CLIENT_ID` variable and the `SITE_SYNC_APP_PRIVATE_KEY` secret to both
+  repositories, add it as the ruleset bypass actor.
 - **19.G2 — Container:** run the image on the maintainer's infrastructure with automatic
   `latest` updates, `--read-only --tmpfs /tmp --cap-drop ALL`.
 - **19.G3 — Launch:** DNS for `freminal.com` and the front nginx (redirects from the other

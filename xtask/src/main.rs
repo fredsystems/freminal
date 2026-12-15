@@ -15,6 +15,7 @@
 mod changelog;
 mod fuzz;
 mod published_text;
+mod site_data;
 mod terminfo;
 mod unicode_tables;
 mod vt;
@@ -366,6 +367,15 @@ enum Command {
         #[command(subcommand)]
         action: vt::VtAction,
     },
+
+    /// Build the data bundle the website renders (`site-data/` and `site-data.tar.gz`)
+    ///
+    /// Writes JSON and markdown describing the release (manifest, configuration,
+    /// command line, themes, keybindings, changelog, escape sequences, user
+    /// docs) into `--out`. The output is byte-for-byte reproducible for the
+    /// same commit. `--assets` adds `assets.json` for a release's files and
+    /// needs `--tag`.
+    SiteData(site_data::SiteDataArgs),
 }
 
 /// Linux package formats that [`package_local`] can produce.
@@ -425,6 +435,7 @@ impl Command {
             Self::FuzzReport(args) => fuzz::fuzz_report(&args),
             Self::Changelog { action } => changelog::run(action),
             Self::Vt { action } => vt::run(&action),
+            Self::SiteData(args) => site_data::run(&args),
         }
     }
 }

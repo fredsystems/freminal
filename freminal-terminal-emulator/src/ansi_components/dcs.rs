@@ -845,7 +845,7 @@ mod tests {
     #[test]
     fn undouble_esc_empty() {
         let result = undouble_esc(b"");
-        assert_eq!(result, []);
+        assert_eq!(result.len(), 0);
     }
 
     #[test]
