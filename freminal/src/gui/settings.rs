@@ -3131,6 +3131,11 @@ impl SettingsModal {
 
     /// Populate the entries of the startup-layout `ComboBox`.
     ///
+    /// Choosing a layout stores the value the startup lookup resolves to that
+    /// file: its file name without `.toml` (`dev` for `dev.toml`), or its full
+    /// path when that name would itself be read as a path (a file such as
+    /// `dev.toml.toml`). See `LayoutSummary::startup_reference`.
+    ///
     /// Extracted from [`Self::show_startup_layout_group`] purely to keep
     /// line counts below the pedantic threshold.
     fn populate_startup_layout_combo(
@@ -3179,10 +3184,11 @@ impl SettingsModal {
                 .clickable()
                 .clicked()
             {
-                // Save the file name the startup lookup resolves. A file name
-                // that is not UTF-8 cannot be written to the config, so fall
-                // back to the display name, which startup also accepts.
-                let value = layout.library_key().unwrap_or(&layout.name);
+                // Save the reference startup resolves to this file (see
+                // `startup_reference`). A path that is not UTF-8 cannot be
+                // written to the config, so fall back to the display name,
+                // which startup also accepts.
+                let value = layout.startup_reference().unwrap_or(&layout.name);
                 self.draft.startup.layout = Some(value.to_owned());
             }
         }
@@ -4514,5 +4520,37 @@ mod tests {
         modal.draft.startup.layout = Some("dev".to_string());
 
         assert_eq!(modal.selected_startup_layout(), Some(1));
+    }
+
+    /// A library file whose name without `.toml` still ends in `.toml` would
+    /// be read back as a literal path, so the picker stores a value that
+    /// resolves to that very file, and selects it again.
+    #[test]
+    fn startup_layout_picker_value_resolves_to_a_file_named_like_a_path() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("dev.toml.toml");
+        std::fs::write(&path, "[layout]\nname = \"Dev Layout\"\n").expect("write the layout");
+        let mut modal = SettingsModal::new(None);
+        modal.discovered_layouts = vec![freminal_common::layout::LayoutSummary {
+            name: "Dev Layout".to_string(),
+            description: None,
+            path: path.clone(),
+        }];
+        let ctx = egui::Context::default();
+
+        click_startup_layout_text(&ctx, &mut modal, "(none)");
+        click_startup_layout_text(&ctx, &mut modal, "Dev Layout");
+
+        let stored = modal
+            .draft
+            .startup
+            .layout
+            .clone()
+            .expect("a value is stored");
+        assert_eq!(
+            freminal_common::layout::resolve_layout_reference(&stored, Some(dir.path())),
+            path
+        );
+        assert_eq!(modal.selected_startup_layout(), Some(0));
     }
 }

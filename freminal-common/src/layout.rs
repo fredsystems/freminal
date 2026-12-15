@@ -943,6 +943,31 @@ impl LayoutSummary {
     pub fn library_key(&self) -> Option<&str> {
         self.path.file_stem().and_then(std::ffi::OsStr::to_str)
     }
+
+    /// The value to store in `[startup] layout` (or pass to `--layout`) so
+    /// that [`resolve_layout_reference`] loads exactly this file.
+    ///
+    /// That is the [`library_key`](Self::library_key) when the resolver looks
+    /// it up in the library. A key it would read as a literal path instead
+    /// (one that still ends in `.toml`, from a file such as `dev.toml.toml`)
+    /// is replaced by the file's full path, which the resolver takes as given.
+    /// `None` when neither is valid UTF-8, since the config file cannot hold
+    /// such a value.
+    #[must_use]
+    pub fn startup_reference(&self) -> Option<&str> {
+        match self.library_key() {
+            Some(key) if !is_literal_layout_reference(key) => Some(key),
+            _ => self.path.to_str(),
+        }
+    }
+}
+
+/// Whether [`resolve_layout_reference`] takes `value` as a literal path rather
+/// than looking it up in the layout library: it ends in `.toml` or has more
+/// than one path component.
+fn is_literal_layout_reference(value: &str) -> bool {
+    let path = Path::new(value);
+    path.extension().is_some_and(|e| e == "toml") || path.components().count() > 1
 }
 
 /// The index of the layout in `summaries` that `value` (as written in
@@ -951,11 +976,16 @@ impl LayoutSummary {
 /// A layout whose file name matches wins over one whose display name
 /// matches, as [`resolve_layout_reference`] prefers the file, so at most one
 /// layout is named even when one layout's file name is another's display name.
+/// A literal path (see [`LayoutSummary::startup_reference`]) names the layout
+/// stored at that path.
 #[must_use]
 pub fn named_layout_index(summaries: &[LayoutSummary], value: &str) -> Option<usize> {
     summaries
         .iter()
-        .position(|summary| summary.library_key() == Some(value))
+        .position(|summary| {
+            summary.library_key() == Some(value)
+                || (is_literal_layout_reference(value) && summary.path == Path::new(value))
+        })
         .or_else(|| summaries.iter().position(|summary| summary.name == value))
 }
 
@@ -972,7 +1002,7 @@ pub fn named_layout_index(summaries: &[LayoutSummary], value: &str) -> Option<us
 #[must_use]
 pub fn resolve_layout_reference(value: &str, library: Option<&Path>) -> PathBuf {
     let literal = Path::new(value);
-    if literal.extension().is_some_and(|e| e == "toml") || literal.components().count() > 1 {
+    if is_literal_layout_reference(value) {
         return literal.to_path_buf();
     }
     let Some(dir) = library else {
@@ -1770,6 +1800,29 @@ size = [640, 480]
         assert_eq!(named_layout_index(&layouts, "dev"), Some(0));
         assert_eq!(named_layout_index(&layouts, "Dev Layout"), Some(0));
         assert_eq!(named_layout_index(&layouts, "Dev"), None);
+    }
+
+    #[test]
+    fn a_file_name_that_reads_as_a_path_is_referenced_by_its_full_path() {
+        let plain = summary("Dev", "dev");
+        assert_eq!(plain.startup_reference(), Some("dev"));
+
+        let path_like = summary("Dev", "dev.toml");
+        assert_eq!(
+            path_like.startup_reference(),
+            Some("/tmp/layouts/dev.toml.toml")
+        );
+        assert_eq!(
+            resolve_layout_reference(
+                "/tmp/layouts/dev.toml.toml",
+                Some(Path::new("/tmp/layouts"))
+            ),
+            path_like.path
+        );
+        assert_eq!(
+            named_layout_index(&[path_like], "/tmp/layouts/dev.toml.toml"),
+            Some(0)
+        );
     }
 
     #[test]
