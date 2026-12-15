@@ -1,9 +1,0 @@
-kind = "fixed"
-area = "themes"
-summary = "Applications that ask for dark/light notifications (`?2031`) are now told when the color scheme changes, and `CSI ? 996 n` reports the real scheme."
-details = """
-The scheme is the `[theme] mode` setting, or the operating system's preference when the mode
-is `auto`. `CSI ? 996 n` previously always answered light (`CSI ? 997 ; 2 n`), whatever the
-theme. `CSI ? 2031 h` now enables a `CSI ? 997 ; Ps n` report (1 for dark, 2 for light) each
-time the scheme changes, and `CSI ? 2031 l` disables it, as in contour, kitty and Ghostty.
-"""

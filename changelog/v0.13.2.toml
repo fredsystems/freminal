@@ -1,0 +1,262 @@
+version = "0.13.2"
+date = "2026-12-15"
+highlights = '''
+freminal now handles the clipboard itself on every platform, and on Linux finishing a selection
+publishes it as the PRIMARY selection, pasted with a middle click. Tabs size dynamically with an
+overflow menu, a new Reset Terminal action recovers a pane a program left in a bad state, and
+full redraws, font changes and heavy output are all faster: at matched output rates freminal now
+uses less CPU per line than WezTerm and Ghostty. This release also fixes a long list of xterm
+compatibility, layout and Home Manager issues, and is the first to publish `SHA256SUMS` and the
+reference data behind the freminal.com website.
+'''
+
+[[entry]]
+kind = "added"
+area = "selection"
+summary = "Finishing a text selection now publishes it as the PRIMARY selection, and a middle click pastes it, as other Linux terminals do."
+details = '''
+Hold Shift while selecting or middle-clicking to use PRIMARY even when a running program has
+turned on mouse reporting. New `[selection]` config options `primary_on_select` and
+`middle_click_paste` (both on by default) control this; the feature is inert on macOS and
+Windows, where PRIMARY does not exist.
+'''
+platforms = ["linux"]
+prs = [622]
+
+[[entry]]
+kind = "added"
+area = "packaging"
+summary = "Releases and nightly builds include a `SHA256SUMS` file for verifying downloads and a `site-data.tar.gz` bundle of the reference data."
+details = '''
+`SHA256SUMS` lists the SHA-256 of every other file attached to the release; check a download
+with `sha256sum --check --ignore-missing SHA256SUMS`. `site-data.tar.gz` holds the
+configuration, command-line, keybinding, theme, changelog and escape-sequence reference as JSON,
+the data the project website is built from.
+'''
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "A new Reset Terminal action (Ctrl+Shift+Delete, or the Edit menu) resets the focused pane to power-on defaults."
+prs = [625]
+
+[[entry]]
+kind = "added"
+area = "tabs-and-panes"
+summary = "Tabs now size dynamically within a bounded width, long titles ellipsize with the full name on hover, and tabs that don't fit go into an overflow dropdown."
+details = '''
+Dragging a tab now works like a browser: the tab floats with the pointer and its neighbors
+slide aside to make room.
+'''
+prs = [625]
+
+[[entry]]
+kind = "changed"
+area = "clipboard"
+summary = "Copy, paste and OSC 52 clipboard access are now handled directly by freminal on every platform instead of relying on the GUI toolkit's clipboard."
+details = '''
+On Wayland this uses a single connection shared across windows instead of one worker per window,
+and serves another application's paste request even while freminal is otherwise idle. An OSC 52
+read reply is sent when the asynchronous read completes, so it can arrive after a later query's
+reply. On Linux, clipboard and PRIMARY copies are now kept separately per keyboard seat, and
+pasting into a Settings text field always lands in the field that was clicked, not whichever
+field last had focus.
+'''
+prs = [622]
+
+[[entry]]
+kind = "performance"
+area = "fonts"
+summary = "Changing the font size no longer pauses for about 230 ms while the menu and tab bar fonts reload."
+details = '''
+The menu bar and tab bar fonts are now reused across a size change instead of rescanning every
+installed font file.
+'''
+prs = [622]
+
+[[entry]]
+kind = "performance"
+area = "rendering"
+summary = "A frame that reshapes most of the screen is now about 2.4x faster on slow CPUs."
+details = '''
+On the measured laptop, a full-screen reshape dropped from 2.28 ms to 0.97 ms.
+'''
+prs = [622]
+
+[[entry]]
+kind = "performance"
+area = "terminal"
+summary = "At matched output rates, freminal now uses less CPU per line than 0.13.1, and less than WezTerm and Ghostty."
+details = '''
+Measured on the desktop at matched output rates, freminal used 70-94 ms less CPU per million
+lines than both peers.
+'''
+prs = [622, 625]
+
+[[entry]]
+kind = "fixed"
+area = "scrollback"
+summary = "Resizing the terminal narrower no longer leaves the cursor in scrollback, where later output could land in history instead of on screen."
+prs = [622]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "DECID (`ESC Z`, or `0x9A` with 8-bit controls on) is answered like Primary Device Attributes in ANSI mode, as in xterm."
+
+[[entry]]
+kind = "fixed"
+area = "fonts"
+summary = "Applying a font change from the Settings window no longer leaves the terminal grid blank until the mouse enters the window."
+prs = [622]
+
+[[entry]]
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "Setting `[close_guard] guard_app_quit = false` now lets Quit All close every window without asking about running commands."
+details = '''
+Quit, which closes only its own window, is still guarded like any other window close.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "packaging"
+summary = "The Home Manager module accepts every bell mode, including `audio` and `both`, and the `on_command_finished` bell option."
+
+[[entry]]
+kind = "fixed"
+area = "packaging"
+summary = "The Home Manager module no longer pins the scrollback limit to 4000 lines; an unset limit now uses freminal's default of 10000."
+details = '''
+`programs.freminal.settings.scrollback.limit` now defaults to `null`, which leaves the key out of
+the generated `config.toml`. Set it to keep a specific limit.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "themes"
+summary = "Panes opened from a saved layout use the dark theme when the theme mode is `auto` and the system is in dark mode, instead of always starting light."
+
+[[entry]]
+kind = "fixed"
+area = "layouts"
+summary = "A layout window's `monitor` key now places the window on that monitor instead of being ignored."
+details = '''
+With `monitor` set, `position` is relative to that monitor's top-left corner, and a window with
+no `position` is centred on it. Without `monitor`, `position` is absolute as before. An unknown
+monitor index is logged and ignored. Wayland compositors place windows themselves, so the key
+has no effect there.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "fonts"
+summary = "The Settings font picker now lists Nerd Fonts whose icon glyphs are wider than their letters, such as the bundled CaskaydiaCove Nerd Font variants."
+prs = [625]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "OSC 1 now sets only the icon name and no longer replaces the window and tab title; OSC 0 sets both, as in xterm."
+details = '''
+`CSI 20 t` now reports the icon name rather than the window title, and `CSI 22 ; Ps t` /
+`CSI 23 ; Ps t` save and restore the icon name and the title separately according to `Ps`
+(0 both, 1 icon name, 2 title).
+'''
+
+[[entry]]
+kind = "fixed"
+area = "scrollback"
+summary = "A view scrolled back into history now keeps its place when the window is resized, instead of jumping to a different point in the scrollback."
+details = '''
+A resize that drops old blank rows no longer drops a row still needed by an image placement
+anchored to it.
+'''
+prs = [625, 627]
+
+[[entry]]
+kind = "fixed"
+area = "config"
+summary = "Reload Config works whenever a config file was loaded, not only when freminal was started with `--config`."
+details = '''
+A reload reads the same files, in the same order, as startup: the `--config` file when one was
+given, otherwise the system config, the user config and the file named by `FREMINAL_CONFIG`.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Backspace, cursor-back and reverse wraparound (DEC modes 45 and 1045) now match xterm's behavior, including VT52 mode and left/right margins."
+prs = [625]
+
+[[entry]]
+kind = "fixed"
+area = "shell-integration"
+summary = "A program that dies, crashes or disconnects while mouse, focus or kitty-keyboard reporting is on no longer leaves the shell printing garbage at the prompt."
+details = '''
+When shell integration marks a command as finished, freminal now turns off the input-reporting
+modes a dead program may have left on. Controlled by the new `reset_input_modes_on_command_end`
+setting under `[shell_integration]`, on by default.
+'''
+prs = [625]
+issues = [617]
+
+[[entry]]
+kind = "fixed"
+area = "layouts"
+summary = "A default layout chosen in Settings now loads at startup."
+details = '''
+The Settings picker now saves the layout's file name. A `[startup] layout` value that matches a
+layout's display name, as the picker used to save, still loads.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "themes"
+summary = "Applications that ask for dark/light notifications (`?2031`) are now told when the color scheme changes, and `CSI ? 996 n` reports the real scheme."
+details = '''
+The scheme is the `[theme] mode` setting, or the operating system's preference when the mode
+is `auto`. `CSI ? 996 n` previously always answered light (`CSI ? 997 ; 2 n`), whatever the
+theme. `CSI ? 2031 h` now enables a `CSI ? 997 ; Ps n` report (1 for dark, 2 for light) each
+time the scheme changes, and `CSI ? 2031 l` disables it, as in contour, kitty and Ghostty.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "mouse"
+summary = "Programs that turn on UTF-8 mouse mode (`?1005`) now receive xterm's UTF-8 mouse reports instead of SGR-format ones."
+details = '''
+Reports use the default `CSI M` format with each coordinate written as a UTF-8 character, which
+reaches column and row 2015. Positions below 95 are byte-for-byte the same as the default
+encoding.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "`CSI 24 t` and above resize the window to that many lines, as in xterm, instead of clearing the window title."
+details = '''
+The resize is a window operation, so it is refused unless `allow_window_ops` is on under
+`[security]`, like the other resize requests. An omitted window-operation parameter now reads as
+0, as in xterm, so `CSI 22 ; t` saves both the icon name and the title. Restoring from an empty
+title stack (`CSI 23 t`) now leaves the title unchanged instead of clearing it. In `CSI 4 t` and
+`CSI 8 t` an omitted height or width keeps the current size and 0 uses the display's, and
+`CSI 4 ; height ; width t` no longer swaps the two. `CSI 4 t` sizes are physical pixels, matching
+the `CSI 14 ; 2 t` report, so the window is no longer off by the scale factor on scaled displays.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "mouse"
+summary = "Mouse clicks past column or row 223 in the default mouse reporting format now match xterm instead of being reported at a wrong position."
+details = '''
+Positions the default format cannot represent are reported with xterm's out-of-range marker,
+a zero byte, rather than being wrapped to columns near the left edge or clamped to the last
+column. Dragging across those positions sends one report, not one per cell.
+'''
+
+[[entry]]
+kind = "security"
+area = "clipboard"
+summary = "An OSC 52 clipboard write that expands past the 1 MiB cap when converted to text is now dropped, like any other oversized write."
+prs = [630]

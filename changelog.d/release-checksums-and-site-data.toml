@@ -1,9 +1,0 @@
-kind = "added"
-area = "packaging"
-summary = "Releases and nightly builds include a `SHA256SUMS` file for verifying downloads and a `site-data.tar.gz` bundle of the reference data."
-details = """
-`SHA256SUMS` lists the SHA-256 of every other file attached to the release; check a download
-with `sha256sum --check --ignore-missing SHA256SUMS`. `site-data.tar.gz` holds the
-configuration, command-line, keybinding, theme, changelog and escape-sequence reference as JSON,
-the data the project website is built from.
-"""

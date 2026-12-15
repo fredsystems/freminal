@@ -1,4 +1,0 @@
-kind = "fixed"
-area = "fonts"
-summary = "Applying a font change from the Settings window no longer leaves the terminal grid blank until the mouse enters the window."
-prs = [622]
