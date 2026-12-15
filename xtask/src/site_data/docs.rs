@@ -25,7 +25,8 @@
 //! * the keys are `title`, `description` and `order`, each exactly once, in
 //!   any order, and no others;
 //! * every value is non-empty, and a line that is not `key: value` (a blank
-//!   line, a comment, a list item) is an error;
+//!   line, a comment, a list item) is an error; the key starts the line, with
+//!   no indentation, and the colon is followed by a space or a tab;
 //! * `title` and `description` are bare text, or text wrapped in a matching
 //!   pair of double or single quotes, which are removed; there are no escapes,
 //!   so a quoted value cannot contain its own quote character, and a
@@ -41,9 +42,10 @@
 //!
 //! * contains `: ` or ` #`, or ends with `:` (YAML starts a mapping or a
 //!   comment there);
-//! * starts with one of ``[ { & * ! | > % @ ` # ``, or with `- `, `? ` or `: `
-//!   (YAML indicators); a value that starts with a quote must be a properly
-//!   quoted one;
+//! * starts with a YAML indicator: one of ``, [ ] { } # & * ! | > % @ ` ``, or
+//!   one of `-`, `?` and `:` followed by whitespace or nothing (`-x` is text,
+//!   `- x` is a list item); a value that starts with a quote must be a
+//!   properly quoted one;
 //! * is one of `true`, `false`, `yes`, `no`, `on`, `off`, `null` or `~`, in
 //!   any case, or looks like a number: YAML would read those as a boolean,
 //!   null or a number and not as text. Quote the value to keep it text.
@@ -188,6 +190,17 @@ fn front_matter(text: &str) -> Result<(FrontMatter, &str), String> {
         let Some((key, value)) = content.split_once(':') else {
             return Err(format!("front matter line {content:?} is not `key: value`"));
         };
+        if key.starts_with(char::is_whitespace) {
+            return Err(format!(
+                "front matter line {content:?} starts with whitespace; a key starts the line \
+                 (indentation makes it part of another YAML value)"
+            ));
+        }
+        if !value.is_empty() && !value.starts_with([' ', '\t']) {
+            return Err(format!(
+                "front matter line {content:?} needs a space or tab after the colon"
+            ));
+        }
         pairs.push((key.trim(), value.trim()));
     }
     if !closed {
@@ -282,8 +295,14 @@ fn unquote(key: &str, value: &str) -> Result<String, String> {
     Ok(inner.to_owned())
 }
 
-/// The characters a bare value may not start with: YAML indicators.
-const PLAIN_FORBIDDEN_STARTS: &str = "[{&*!|>%@`#";
+/// The indicators that can never start a bare value (YAML 1.2.2 7.3.3, a plain
+/// scalar's first character). The quotes are not here: a value that starts
+/// with one is read as a quoted value, and is an error when it is not closed.
+const PLAIN_FORBIDDEN_STARTS: &str = ",[]{}#&*!|>%@`";
+
+/// The indicators that start a bare value only when a character that is not
+/// whitespace follows: `-x` is text, `- x` is a list item.
+const PLAIN_CONDITIONAL_STARTS: [char; 3] = ['-', '?', ':'];
 
 /// The bare values YAML reads as a boolean or null, not as text.
 const PLAIN_NON_TEXT: [&str; 8] = ["true", "false", "yes", "no", "on", "off", "null", "~"];
@@ -310,10 +329,11 @@ fn plain_scalar_problem(key: &str, value: &str) -> Result<(), String> {
     {
         return refuse("it starts with a YAML indicator");
     }
-    if ["- ", "? ", ": "]
-        .iter()
-        .any(|start| value.starts_with(start))
-        || value == "-"
+    let mut characters = value.chars();
+    if characters
+        .next()
+        .is_some_and(|first| PLAIN_CONDITIONAL_STARTS.contains(&first))
+        && characters.next().is_none_or(char::is_whitespace)
     {
         return refuse("it starts with a YAML indicator");
     }
@@ -516,6 +536,73 @@ mod tests {
             .unwrap_err()
             .contains("is not `key: value`"));
         assert!(front_matter("").unwrap_err().contains("must start"));
+    }
+
+    #[test]
+    fn a_key_must_start_the_line_and_be_followed_by_a_space_or_tab() {
+        let with = |line: &str| {
+            let text = page(&format!("{line}\ndescription: D.\norder: 1\n"), "");
+            front_matter(&text).map(|(front, _)| front)
+        };
+
+        assert!(with("title: Install").is_ok());
+        assert!(with("title:\tInstall").is_ok());
+
+        let no_space = with("title:Install").unwrap_err();
+        assert!(
+            no_space.contains("space or tab after the colon"),
+            "{no_space}"
+        );
+        let indented = with("  title: Install").unwrap_err();
+        assert!(indented.contains("starts with whitespace"), "{indented}");
+        let tabbed = with("\ttitle: Install").unwrap_err();
+        assert!(tabbed.contains("starts with whitespace"), "{tabbed}");
+    }
+
+    #[test]
+    fn a_bare_value_may_not_start_with_any_yaml_indicator() {
+        // YAML 1.2.2 7.3.3: a plain scalar cannot start with a c-indicator.
+        for indicator in [
+            ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '%', '@', '`',
+        ] {
+            let value = format!("{indicator}text");
+
+            let error = title_error(&value).unwrap_or_else(|| panic!("{value:?} was accepted"));
+
+            assert!(
+                error.contains("starts with a YAML indicator"),
+                "{value:?}: {error}"
+            );
+        }
+        // `-`, `?` and `:` start a plain scalar only when a non-space follows.
+        for indicator in ['-', '?', ':'] {
+            for rest in ["", " text", "\ttext"] {
+                let value = format!("{indicator}{rest}");
+                // A trailing tab or space is trimmed, so only the others differ.
+                let error = title_error(&value).unwrap_or_else(|| panic!("{value:?} was accepted"));
+                assert!(error.contains("YAML"), "{value:?}: {error}");
+            }
+            let accepted = format!("{indicator}text");
+            assert_eq!(title_error(&accepted), None, "{accepted:?}");
+        }
+    }
+
+    #[test]
+    fn a_quoted_value_may_start_with_an_indicator() {
+        for value in [
+            "\"]\"",
+            "']'",
+            "\",x\"",
+            "'{a}'",
+            "\"- item\"",
+            "'#tag'",
+            "\"@home\"",
+        ] {
+            assert_eq!(title_error(value), None, "{value}");
+        }
+        // An unclosed quote is still an error, not a bare value.
+        assert!(title_error("\"]").is_some());
+        assert!(title_error("']").is_some());
     }
 
     /// The error for a page whose `title` is `title`, written as it is.
