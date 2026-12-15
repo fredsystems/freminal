@@ -258,23 +258,37 @@ fn enum_values(node: &Value) -> Vec<output::ConfigValue> {
 fn literal(value: &toml::Value, node: &Value) -> String {
     match value {
         toml::Value::Float(number) => {
-            let single = node.get("format").and_then(Value::as_str) == Some("float");
-            float_literal(*number, single)
+            let precision = if node.get("format").and_then(Value::as_str) == Some("float") {
+                FloatPrecision::Single
+            } else {
+                FloatPrecision::Double
+            };
+            float_literal(*number, precision)
         }
         other => other.to_string(),
     }
 }
 
+/// How many digits a float's text needs: those of the type the option holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FloatPrecision {
+    /// A single-precision (`f32`) option, whose default widens to a double: the
+    /// text is the shortest one that reads back as the same single.
+    Single,
+    /// A double-precision (`f64`) option: the text is the shortest one that
+    /// reads back as the same double.
+    Double,
+}
+
 /// A float as a TOML literal that keeps its fractional part (`12.0`).
-fn float_literal(number: f64, single: bool) -> String {
-    let shortest = if single {
+fn float_literal(number: f64, precision: FloatPrecision) -> String {
+    let shortest = match precision {
         // The shortest text that reads back as the same single-precision value.
-        number
+        FloatPrecision::Single => number
             .to_string()
             .parse::<f32>()
-            .map_or_else(|_| number.to_string(), |float| float.to_string())
-    } else {
-        number.to_string()
+            .map_or_else(|_| number.to_string(), |float| float.to_string()),
+        FloatPrecision::Double => number.to_string(),
     };
     if shortest.contains(['.', 'e', 'E']) || !number.is_finite() {
         shortest
@@ -287,26 +301,17 @@ fn float_literal(number: f64, single: bool) -> String {
 /// cannot follow: a link whose target is not an absolute URL (`http://`,
 /// `https://`) or a path on the site (`/`) becomes its text, and a bare
 /// `` [`Item`] `` becomes `` `Item` ``.
+///
+/// A link's target runs to the parenthesis that closes the one opening it, so
+/// `[the mode](Self::mode())` is one link. A link whose target is never closed
+/// is left as written.
 pub(super) fn plain_description(text: &str) -> String {
-    // The patterns are constants, so a failure to compile is a programming
+    // The pattern is a constant, so a failure to compile is a programming
     // error that the tests catch on their first run.
-    let (Ok(link), Ok(bare)) = (
-        Regex::new(r"\[([^\]]+)\]\(([^)]*)\)"),
-        Regex::new(r"\[(`[^`\]]+`)\]"),
-    ) else {
+    let Ok(bare) = Regex::new(r"\[(`[^`\]]+`)\]") else {
         return text.to_owned();
     };
-    let linked = link.replace_all(text, |captures: &regex::Captures<'_>| {
-        let target = &captures[2];
-        if target.starts_with("http://")
-            || target.starts_with("https://")
-            || target.starts_with('/')
-        {
-            captures[0].to_owned()
-        } else {
-            captures[1].to_owned()
-        }
-    });
+    let linked = strip_links(text);
     let mut plain = String::with_capacity(linked.len());
     let mut last = 0;
     for found in bare.find_iter(&linked) {
@@ -322,6 +327,76 @@ pub(super) fn plain_description(text: &str) -> String {
     }
     plain.push_str(&linked[last..]);
     plain
+}
+
+/// `text` with each `[label](target)` whose target is not a web URL or a site
+/// path replaced by its label.
+fn strip_links(text: &str) -> String {
+    let mut stripped = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        stripped.push_str(&rest[..open]);
+        let from_bracket = &rest[open..];
+        if let Some(link) = link_at(from_bracket) {
+            let target = link.target;
+            if target.starts_with("http://")
+                || target.starts_with("https://")
+                || target.starts_with('/')
+            {
+                stripped.push_str(&from_bracket[..link.length]);
+            } else {
+                stripped.push_str(link.label);
+            }
+            rest = &from_bracket[link.length..];
+        } else {
+            stripped.push('[');
+            rest = &from_bracket[1..];
+        }
+    }
+    stripped.push_str(rest);
+    stripped
+}
+
+/// A `[label](target)` link found at the start of a text.
+struct Link<'a> {
+    /// The text between the brackets.
+    label: &'a str,
+    /// The text between the parentheses.
+    target: &'a str,
+    /// How many bytes the whole link takes, brackets and parentheses included.
+    length: usize,
+}
+
+/// The link `text` starts with, which starts with `[`, if it holds one: a
+/// non-empty label, then a target that runs to the parenthesis closing the one
+/// that opens it.
+fn link_at(text: &str) -> Option<Link<'_>> {
+    let after_bracket = text.strip_prefix('[')?;
+    let label_end = after_bracket.find(']')?;
+    let label = &after_bracket[..label_end];
+    if label.is_empty() {
+        return None;
+    }
+    let target_start = 1 + label_end + 1;
+    let after_label = text[target_start..].strip_prefix('(')?;
+    let mut depth = 1_usize;
+    for (offset, character) in after_label.char_indices() {
+        match character {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(Link {
+                        label,
+                        target: &after_label[..offset],
+                        length: target_start + 1 + offset + 1,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -379,15 +454,67 @@ mod tests {
         assert_eq!(font, ["family", "size", "ligatures", "line_height"]);
     }
 
+    /// The node a schema property stands for: what its `$ref` points at, or
+    /// the property itself. Written here on its own, so the inventory below
+    /// does not share the exporter's reading of the schema.
+    fn target<'a>(schema: &'a Value, property: &'a Value) -> &'a Value {
+        property
+            .get("$ref")
+            .and_then(Value::as_str)
+            .map_or(property, |reference| {
+                &schema["$defs"][reference.strip_prefix("#/$defs/").unwrap()]
+            })
+    }
+
+    /// Every `section.key` path of the settings in `Config`'s schema: the leaves
+    /// of each table, nested tables joined with dots, unset optional fields
+    /// included. Also returns the top-level properties that are not tables.
+    fn schema_inventory(schema: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
+        fn leaves(schema: &Value, table: &Value, prefix: &str, found: &mut BTreeSet<String>) {
+            let Some(properties) = table.get("properties").and_then(Value::as_object) else {
+                return;
+            };
+            for (name, property) in properties {
+                let path = format!("{prefix}.{name}");
+                let node = target(schema, property);
+                if node.get("properties").is_some() {
+                    leaves(schema, node, &path, found);
+                } else {
+                    found.insert(path);
+                }
+            }
+        }
+
+        let mut paths = BTreeSet::new();
+        let mut not_tables = BTreeSet::new();
+        for (name, property) in schema["properties"].as_object().unwrap() {
+            let node = target(schema, property);
+            if node.get("type").and_then(Value::as_str) == Some("object") {
+                leaves(schema, node, name, &mut paths);
+            } else {
+                not_tables.insert(name.clone());
+            }
+        }
+        (paths, not_tables)
+    }
+
+    /// Whether `path` (`section.key`, nested keys dotted) is in `defaults`.
+    fn has_default(defaults: &toml::Value, path: &str) -> bool {
+        path.split('.')
+            .try_fold(defaults, |value, key| value.get(key))
+            .is_some()
+    }
+
     #[test]
     fn every_leaf_field_appears_exactly_once() {
         let file = real();
+        let schema = schemars::schema_for!(Config).to_value();
         let defaults = toml::Value::try_from(Config::default()).unwrap();
+        let (inventory, not_tables) = schema_inventory(&schema);
 
-        let exported: Vec<String> = file
+        let mut exported: Vec<String> = file
             .sections
             .iter()
-            .filter(|section| !section.options.is_empty())
             .flat_map(|section| {
                 section
                     .options
@@ -395,34 +522,53 @@ mod tests {
                     .map(move |option| format!("{}.{}", section.key, option.key))
             })
             .collect();
+        exported.sort();
 
-        let unique: BTreeSet<&String> = exported.iter().collect();
-        assert_eq!(unique.len(), exported.len(), "an option is listed twice");
-        // Every key of the defaults is exported ...
-        let tables = defaults.as_table().unwrap();
-        for (section, table) in tables.iter().filter(|(_, value)| value.is_table()) {
-            for key in table.as_table().unwrap().keys() {
-                let path = format!("{section}.{key}");
-                assert!(
-                    exported.contains(&path) || section == "keybindings",
-                    "{path} is not exported"
-                );
-            }
-        }
-        // ... and an exported option the defaults lack is an unset optional.
+        // Each setting in the schema is exported once, and nothing else is.
+        let missing: Vec<&String> = inventory
+            .iter()
+            .filter(|path| !exported.contains(path))
+            .collect();
+        let unknown: Vec<&String> = exported
+            .iter()
+            .filter(|path| !inventory.contains(*path))
+            .collect();
+        let mut repeated: Vec<&String> = exported
+            .windows(2)
+            .filter(|pair| pair[0] == pair[1])
+            .map(|pair| &pair[0])
+            .collect();
+        repeated.dedup();
+        assert_eq!(
+            missing,
+            Vec::<&String>::new(),
+            "settings in the schema that are not exported"
+        );
+        assert_eq!(
+            unknown,
+            Vec::<&String>::new(),
+            "exported options that are not in the schema"
+        );
+        assert_eq!(
+            repeated,
+            Vec::<&String>::new(),
+            "options exported more than once"
+        );
+        assert!(exported.len() > 70, "{}", exported.len());
+        // The settings that are not tables are the ones the exporter lists.
+        let listed: BTreeSet<String> = NOT_SECTIONS
+            .iter()
+            .map(|(name, _)| (*name).to_owned())
+            .collect();
+        assert_eq!(not_tables, listed);
+        // An option has a default exactly when `Config::default()` holds its key.
         for path in &exported {
-            let (section, key) = path.split_once('.').unwrap();
-            let in_defaults = defaults
-                .get(section)
-                .and_then(|table| table.get(key))
-                .is_some();
             assert_eq!(
                 option_of(&file, path).default.is_some(),
-                in_defaults,
+                has_default(&defaults, path),
                 "{path}"
             );
         }
-        assert!(exported.len() > 70, "{}", exported.len());
     }
 
     #[test]
@@ -668,10 +814,13 @@ mod tests {
 
     #[test]
     fn floats_keep_their_fractional_part_and_single_precision_digits() {
-        assert_eq!(float_literal(12.0, true), "12.0");
-        assert_eq!(float_literal(0.5, false), "0.5");
-        assert_eq!(float_literal(f64::from(1.05_f32), true), "1.05");
-        assert_eq!(float_literal(10.0, false), "10.0");
+        assert_eq!(float_literal(12.0, FloatPrecision::Single), "12.0");
+        assert_eq!(float_literal(0.5, FloatPrecision::Double), "0.5");
+        assert_eq!(
+            float_literal(f64::from(1.05_f32), FloatPrecision::Single),
+            "1.05"
+        );
+        assert_eq!(float_literal(10.0, FloatPrecision::Double), "10.0");
     }
 
     #[test]
@@ -709,6 +858,40 @@ mod tests {
             ),
         ] {
             assert_eq!(plain_description(input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn a_rustdoc_link_destination_may_hold_balanced_parentheses() {
+        for (input, expected) in [
+            ("See [the mode](Self::mode()).", "See the mode."),
+            ("See [`f`](crate::f(a, (b))) now.", "See `f` now."),
+            ("[a](x()) and [b](y(())) end", "a and b end"),
+        ] {
+            assert_eq!(plain_description(input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn a_web_link_keeps_balanced_parentheses_in_its_url() {
+        for input in [
+            "Read [the page](https://en.wikipedia.org/wiki/Foo_(bar)) first.",
+            "See [it](/docs/a_(b)/) here.",
+            "Two [a](https://x.example/(1)) and [b](http://y.example/(2)(3)).",
+        ] {
+            assert_eq!(plain_description(input), input, "{input}");
+        }
+    }
+
+    #[test]
+    fn an_unterminated_link_destination_is_left_as_it_is() {
+        for input in [
+            "See [the mode](Self::mode( for more.",
+            "See [x](target",
+            "See [x](https://e.example/(a) end",
+            "A dangling [bracket and (paren.",
+        ] {
+            assert_eq!(plain_description(input), input, "{input}");
         }
     }
 
