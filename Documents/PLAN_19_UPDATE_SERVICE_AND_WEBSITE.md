@@ -432,6 +432,16 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
     says; OSC 7 first, then the OS process on Linux, macOS and Windows; no `command`, `shell`,
     `env` or process recorded; a leading `~` expanded in every substituted field.
   - **Resolved** in the `docs: 19.C5` commit.
+- **19.C6 — `FREC_FORMAT.md` described behaviour the recorder does not have.**
+  - **Surfaced:** 19.18 (`docs/recording.md`).
+  - **Impact:** the format reference said mouse moves are debounced to about ten writes a
+    second (every move is written, `coalesced_count` always 1), that the initial topology is
+    the full tree (it is empty with `--recording-path`; only the runtime toggle snapshots the
+    live tree), and implied all 23 event types are written (twelve never are).
+  - **Fix:** the event table gains a "Written" column marking the twelve as "defined, not
+    currently written" (they stay in the format; decoders accept them); the MouseMove,
+    WindowMove and initial-topology text says what the code does.
+  - **Resolved** in the `docs: 19.C6` commit.
 - **19.C16 — `config.json` embeds a website URL.**
   - **Surfaced:** Phase E.
   - **Impact:** `config.json`'s `keybindings` section description embeds the site path
