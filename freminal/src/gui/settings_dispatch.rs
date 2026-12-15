@@ -466,6 +466,16 @@ impl FreminalGui {
 
     /// Re-read `config.toml` from disk and apply every change live.
     ///
+    /// The config files startup read, in the order it applied them: the
+    /// `--config` file, or the existing system, user and `FREMINAL_CONFIG`
+    /// files. Empty when the config came from the defaults alone.
+    pub(super) fn config_layers(&self) -> Vec<std::path::PathBuf> {
+        freminal_common::config::config_layer_paths_with(
+            self.config_path.as_deref(),
+            self.freminal_config.as_deref(),
+        )
+    }
+
     /// Invoked by the "Reload Config" menu entry and the `reload_config`
     /// action.  The reload reads the same files, in the same order, as
     /// startup: the `--config` file when one was given, otherwise the system,
@@ -480,8 +490,7 @@ impl FreminalGui {
         handle: &freminal_windowing::WindowHandle<'_>,
         current: Option<&mut PerWindowState>,
     ) {
-        let explicit = self.config_path.as_deref();
-        let layers = freminal_common::config::config_layer_paths(explicit);
+        let layers = self.config_layers();
         if layers.is_empty() {
             self.push_error_toast("Reload Config", Some(NO_CONFIG_FILE.to_string()));
             return;
@@ -491,15 +500,15 @@ impl FreminalGui {
             .map(|path| path.display().to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        let (new_cfg, config_warnings) =
-            match freminal_common::config::load_config_with_warnings(explicit) {
-                Ok(loaded) => loaded,
-                Err(e) => {
-                    error!("Reload Config: failed to load {sources}: {e}");
-                    self.push_error_toast("Reload Config failed", Some(e.to_string()));
-                    return;
-                }
-            };
+        let (new_cfg, config_warnings) = match freminal_common::config::load_config_layers(&layers)
+        {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                error!("Reload Config: failed to load {sources}: {e}");
+                self.push_error_toast("Reload Config failed", Some(e.to_string()));
+                return;
+            }
+        };
         self.apply_new_config(new_cfg, handle, current);
         // Re-sync the Settings modal's draft so opening Settings after a
         // reload shows the now-live values, not a stale draft.

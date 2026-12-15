@@ -380,6 +380,11 @@ struct FreminalGui {
     /// `settings_modal.config_path`; both hold the same value.
     config_path: Option<std::path::PathBuf>,
 
+    /// The value `FREMINAL_CONFIG` had when freminal started, read once so
+    /// "Reload Config" uses the same layers startup did. Ignored when
+    /// `config_path` is set.
+    freminal_config: Option<std::ffi::OsString>,
+
     /// Maps OS `WindowId` to recording-local u32 identifiers.
     recording_window_ids: HashMap<WindowId, u32>,
 
@@ -761,6 +766,7 @@ impl FreminalGui {
             recording_join: None,
             recording_path: None,
             config_path,
+            freminal_config: std::env::var_os(freminal_common::config::FREMINAL_CONFIG_ENV),
             recording_window_ids: HashMap::new(),
             next_recording_window_id: 0,
             pending_layout_windows: std::collections::VecDeque::new(),

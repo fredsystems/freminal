@@ -2298,11 +2298,25 @@ pub fn load_config(explicit_path: Option<&Path>) -> Result<Config, ConfigError> 
 pub fn load_config_with_warnings(
     explicit_path: Option<&Path>,
 ) -> Result<(Config, Vec<String>), ConfigError> {
+    load_config_layers(&config_layer_paths(explicit_path))
+}
+
+/// Load the configuration from exactly `layers`, in order, on top of the
+/// defaults.
+///
+/// Returns any non-fatal deprecation warnings as
+/// [`load_config_with_warnings`] does. `layers` is normally the list
+/// [`config_layer_paths`] or [`config_layer_paths_with`] returned.
+///
+/// # Errors
+/// Returns `ConfigError` if any config file cannot be read or parsed, or if
+/// the final config is invalid.
+pub fn load_config_layers(layers: &[PathBuf]) -> Result<(Config, Vec<String>), ConfigError> {
     let mut cfg = Config::default();
     let mut warnings: Vec<String> = Vec::new();
 
-    for path in config_layer_paths(explicit_path) {
-        let partial = load_partial(&path, &mut warnings)?;
+    for path in layers {
+        let partial = load_partial(path, &mut warnings)?;
         cfg.apply_partial(partial);
     }
 
@@ -2311,26 +2325,44 @@ pub fn load_config_with_warnings(
     Ok((cfg, warnings))
 }
 
-/// The config files [`load_config_with_warnings`] reads for `explicit_path`,
-/// in the order it applies them (each later file overrides the earlier ones).
+/// The config files [`load_config_with_warnings`] reads for `explicit_path`.
+///
+/// They are in the order it applies them (each later file overrides the
+/// earlier ones), with `FREMINAL_CONFIG` read from the process environment.
+/// See
+/// [`config_layer_paths_with`].
+#[must_use]
+pub fn config_layer_paths(explicit_path: Option<&Path>) -> Vec<PathBuf> {
+    config_layer_paths_with(explicit_path, env::var_os(FREMINAL_CONFIG_ENV).as_deref())
+}
+
+/// The environment variable naming a config file applied after the user
+/// config.
+pub const FREMINAL_CONFIG_ENV: &str = "FREMINAL_CONFIG";
+
+/// The config files a load reads, in the order it applies them, given the
+/// value of `FREMINAL_CONFIG` as `freminal_config`.
 ///
 /// With an explicit path (`--config`) that file is the only layer, whether or
 /// not it exists: the system, user and `FREMINAL_CONFIG` layers are skipped so
 /// the file is fully isolated (no contamination from, for example, a Home
 /// Manager managed config). Without one, the layers are the system config
 /// (Linux only), the platform user config and the file named by
-/// `FREMINAL_CONFIG`, each included only when it is a file.
+/// `freminal_config`, each included only when it is a file.
 ///
-/// An empty list means a load uses only the built-in defaults. A reload reads
-/// this list again, so a reload sees the same files, in the same order, as
+/// An empty list means a load uses only the built-in defaults. A reload that
+/// passes the same inputs reads the same files, in the same order, as
 /// startup did.
 #[must_use]
-pub fn config_layer_paths(explicit_path: Option<&Path>) -> Vec<PathBuf> {
+pub fn config_layer_paths_with(
+    explicit_path: Option<&Path>,
+    freminal_config: Option<&std::ffi::OsStr>,
+) -> Vec<PathBuf> {
     if let Some(path) = explicit_path {
         return vec![path.to_path_buf()];
     }
 
-    let env_path = env::var("FREMINAL_CONFIG").ok().map(PathBuf::from);
+    let env_path = freminal_config.map(PathBuf::from);
     [system_config_path(), user_config_path(), env_path]
         .into_iter()
         .flatten()
@@ -5764,8 +5796,7 @@ path = "/tmp/my.frag"
         let path = dir.path().join("env_config.toml");
         save_config(&Config::default(), Some(&path)).expect("save_config should succeed");
 
-        let _guard = EnvVarGuard::set("FREMINAL_CONFIG", path.to_str().unwrap());
-        let layers = config_layer_paths(None);
+        let layers = config_layer_paths_with(None, Some(path.as_os_str()));
 
         assert_eq!(layers.last(), Some(&path), "layers: {layers:?}");
     }
@@ -5775,8 +5806,7 @@ path = "/tmp/my.frag"
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let missing = dir.path().join("missing.toml");
 
-        let _guard = EnvVarGuard::set("FREMINAL_CONFIG", missing.to_str().unwrap());
-        let layers = config_layer_paths(None);
+        let layers = config_layer_paths_with(None, Some(missing.as_os_str()));
 
         assert!(!layers.contains(&missing), "layers: {layers:?}");
     }
@@ -5788,10 +5818,22 @@ path = "/tmp/my.frag"
         save_config(&Config::default(), Some(&env_path)).expect("save_config should succeed");
         let explicit = dir.path().join("explicit.toml");
 
-        let _guard = EnvVarGuard::set("FREMINAL_CONFIG", env_path.to_str().unwrap());
-        let layers = config_layer_paths(Some(&explicit));
+        let layers = config_layer_paths_with(Some(&explicit), Some(env_path.as_os_str()));
 
         assert_eq!(layers, vec![explicit]);
+    }
+
+    #[test]
+    fn config_layers_load_in_order_with_the_last_winning() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let first = dir.path().join("first.toml");
+        let second = dir.path().join("second.toml");
+        std::fs::write(&first, "[font]\nsize = 14.0\n").expect("write first");
+        std::fs::write(&second, "[font]\nsize = 18.0\n").expect("write second");
+
+        let (cfg, _warnings) = load_config_layers(&[first, second]).expect("both layers load");
+
+        assert!((cfg.font.size - 18.0).abs() < f32::EPSILON);
     }
 
     #[test]

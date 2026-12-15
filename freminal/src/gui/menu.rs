@@ -603,8 +603,7 @@ impl super::FreminalGui {
         // Re-reads the config files startup read and applies every change
         // live. See `FreminalGui::reload_config_from_disk` for behaviour. The
         // file check runs only while this menu is open.
-        let reload_enabled =
-            !freminal_common::config::config_layer_paths(self.config_path.as_deref()).is_empty();
+        let reload_enabled = !self.config_layers().is_empty();
         let reload_resp = ui.add_enabled(
             reload_enabled,
             self.menu_button_for("Reload Config", KeyAction::ReloadConfig),
@@ -5078,37 +5077,6 @@ mod reload_config_tests {
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
 
-    /// Sets `FREMINAL_CONFIG` for the life of the guard and restores the
-    /// previous value on drop, even if the test panics. The test runner
-    /// (nextest) runs each test in its own process, so no other test sees it.
-    struct FreminalConfigGuard {
-        prev: Option<std::ffi::OsString>,
-    }
-
-    impl FreminalConfigGuard {
-        fn set(value: &std::path::Path) -> Self {
-            let prev = std::env::var_os("FREMINAL_CONFIG");
-            // SAFETY: test code; the variable is only read by the config
-            // loader, and this process runs this one test.
-            unsafe {
-                std::env::set_var("FREMINAL_CONFIG", value);
-            }
-            Self { prev }
-        }
-    }
-
-    impl Drop for FreminalConfigGuard {
-        fn drop(&mut self) {
-            // SAFETY: as in `set`.
-            unsafe {
-                match self.prev.take() {
-                    Some(prev) => std::env::set_var("FREMINAL_CONFIG", prev),
-                    None => std::env::remove_var("FREMINAL_CONFIG"),
-                }
-            }
-        }
-    }
-
     /// An app started without `--config`, and its one window.
     fn app_without_explicit_config() -> (FreminalGui, PerWindowState) {
         let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
@@ -5183,9 +5151,8 @@ mod reload_config_tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("config.toml");
         save_config(&Config::default(), Some(&path)).expect("the config saves");
-        let _guard = FreminalConfigGuard::set(&path);
-
         let (mut gui, mut win) = app_without_explicit_config();
+        gui.freminal_config = Some(path.into_os_string());
 
         assert!(
             click_reload(&mut gui, &mut win),
