@@ -19,12 +19,15 @@ file, to each release and nightly, then notify the website, which syncs the data
 So a change here reaches users through the website within a day; a change that breaks the
 generation fails your pull request.
 
-The notification uses a token minted from the site-sync GitHub App
-(`actions/create-github-app-token` with `client-id: ${{ vars.SITE_SYNC_CLIENT_ID }}` and the
-`SITE_SYNC_APP_PRIVATE_KEY` secret, limited to `contents: write` on
-`fredsystems/freminal-website`). The Client ID is a repository variable because it is not
-secret. A failed token or dispatch never fails the release: the step warns, and the website's
-daily sync catches up.
+The notification is its own `notify-website` job, after the release job, using a token minted
+from the site-sync GitHub App (`actions/create-github-app-token` with
+`client-id: ${{ vars.SITE_SYNC_CLIENT_ID }}` and the `SITE_SYNC_APP_PRIVATE_KEY` secret,
+limited to `contents: write` on `fredsystems/freminal-website`). The Client ID is a repository
+variable because it is not secret. The private key is a secret of the `site-sync` environment,
+which only `main` (nightlies) and `v*` tags (releases) may use, so a workflow on any other
+branch cannot read it; keep the job's `environment: site-sync` and never move the key back to a
+repository secret. A failed token or dispatch never fails the release: the job warns, and the
+website's daily sync catches up.
 
 ## What the bundle holds
 
