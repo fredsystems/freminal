@@ -404,6 +404,21 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
     tab variants; tests that every action round-trips as `name()` and the old forms still load.
     No changelog fragment (nothing user-visible).
   - **Resolved** in the `fix(common): 19.C2` commit.
+- **19.C3 — `toggle_recording`'s doc comment named the wrong file.** Surfaced during 19.18.
+  - **Surfaced:** 19.18 (`docs/recording.md`).
+  - **Impact:** the `KeyAction::ToggleRecording` doc comment said recordings are named
+    `YYYY-MM-DD_HHMMSS.frec`; the code writes `freminal-<secs>.frec` (seconds since the Unix
+    epoch). A comment in `gui/recording.rs` gave a third form.
+  - **Fix:** both comments state the real name and folder. Comments only; no changelog fragment.
+  - **Resolved** in the `docs: 19.C3` commit.
+- **19.C16 — `config.json` embeds a website URL.**
+  - **Surfaced:** Phase E.
+  - **Impact:** `config.json`'s `keybindings` section description embeds the site path
+    `/docs/keybindings/`, tying freminal's data to the website's URL layout.
+  - **Fix when taken up:** export a structured cross-reference (for example
+    `reference: "keybindings"`) instead of a URL in the text, with a `schema_version` bump and
+    the website schema in step.
+  - **Scheduling:** not scheduled; the site handles it today.
 
 ## Phase C — freminal: user docs
 

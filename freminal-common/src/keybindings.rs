@@ -836,8 +836,10 @@ pub enum KeyAction {
     /// Toggle-on captures the current topology (all windows, tabs, pane
     /// trees) into the recording header, then streams events from that
     /// moment forward. Toggle-off finalises the file and releases the
-    /// writer thread. The default recording path is
-    /// `~/.config/freminal/recordings/YYYY-MM-DD_HHMMSS.frec`.
+    /// writer thread. The file is written to the `recordings` folder in the
+    /// config directory (`~/.config/freminal/recordings/` on Linux) and named
+    /// `freminal-<secs>.frec`, where `<secs>` is the start time in seconds
+    /// since the Unix epoch.
     ToggleRecording,
     /// Open the Quick Command History palette for the focused pane.
     ///
