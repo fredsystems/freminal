@@ -70,7 +70,7 @@ fn keybinding(
             return Err(eyre!(
                 "{} serialises as {other}, not a string",
                 action.name()
-            ))
+            ));
         }
     };
     let description = descriptions
