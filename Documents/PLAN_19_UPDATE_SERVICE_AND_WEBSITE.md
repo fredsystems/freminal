@@ -419,6 +419,7 @@ old documents. Verification: `cargo xtask site-data --out target/site-data`,
   `Documents/`); front matter; no internal references; stable versus nightly visibility (the
   nightly docs show unreleased behaviour); when a code change needs a docs change in the same
   PR.
+- **Done:** skill written (pages, `order` values, website link and heading rules); `agents.md` row added.
 
 ### 19.14 — `docs/install.md`
 
