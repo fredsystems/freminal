@@ -434,6 +434,8 @@ rpm, AppImage, binary, macOS app, Windows exe, from source.
 The guide: file location, `--config`, hot reload, layering, the Settings window, home-manager
 `programs.freminal.settings`; links to the generated reference for every option.
 
+- **Done:** `docs/configuration.md` (order 20): location, `--config`, layering incl. `FREMINAL_CONFIG`, Settings, reload, home-manager.
+
 ### 19.16 — `docs/layouts.md`
 
 The user view of `Documents/LAYOUT_FORMAT.md` (which stays as the format reference).
