@@ -1503,7 +1503,7 @@ answer like DA1 (xterm: "Obsolete form of `CSI c`"). VT52 is unchanged. The `c1-
 
 ## Task 184 — Pre-release fixes found by the user docs (v0.13.2)
 
-**Status:** Pending merge. Added on 2026-12-14 (maintainer): writing the user docs (Task 19,
+**Status:** In progress. Added on 2026-12-14 (maintainer): writing the user docs (Task 19,
 Phase C) checked every documented fact against the code and found six product bugs. The
 maintainer chose to fix all six before v0.13.2. Branch `task-184/pre-release-fixes`, one PR.
 
@@ -1568,6 +1568,30 @@ run of both forms.
 
 - **Done (2026-12-14).** No harness. Manual run on a one-frame v1 file: before, the space form
   raised `IndexError`; after, both forms print `Total frames: 1`, and a missing value exits 1.
+
+### 184.7 — `guard_app_quit` does nothing
+
+Found by Phase C while checking the docs (scope addition, maintainer, 2026-12-14).
+`[close_guard] guard_app_quit` is presented as working by `config_example.toml`, the Home
+Manager module and a Settings checkbox, but no code reads it. Fix: implement it as its doc
+describes, consistent with `[close_guard]`: Quit All (every window) is the application quit it
+governs; Quit closes only its own window and stays guarded like any window close. A design
+decision beyond that doc is a stop.
+
+- **Done (2026-12-14).** `guard_window_close` with `WindowCloseOrigin::{QuitAll, Window}`;
+  off lets Quit All close without asking. Docs, Nix and Settings text match. Test failed first.
+
+### 184.8 — Home Manager bell options
+
+Found by Phase C (scope addition, maintainer, 2026-12-14). The module's `bell` options do not
+match the code. Fix: offer every `BellMode` variant and `bell.on_command_finished`, with unset
+values omitted as 184.1 does; extend the module flake check to cover them.
+
+### 184.9 — The layout `monitor` key is parsed but never applied
+
+Found by Phase C (scope addition, maintainer, 2026-12-14). Fix: apply it when a layout window
+opens, through the windowing layer, if winit can place a window on a given monitor. If it
+cannot, or it needs a design decision, stop and report.
 
 ---
 

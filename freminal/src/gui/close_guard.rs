@@ -47,6 +47,26 @@ pub(in crate::gui) struct RunningCommandInfo {
     pub elapsed: Option<Duration>,
 }
 
+/// What started a window close, as far as the close guard is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gui) enum WindowCloseOrigin {
+    /// The window is closing as part of Quit All, which closes every window.
+    QuitAll,
+    /// Any other close of the window: its close button, the single-window
+    /// Quit, or the OS.
+    Window,
+}
+
+/// The close guard's answer for a window close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gui) enum WindowCloseGuard {
+    /// Nothing stops the close.
+    Proceed,
+    /// A running command was found; the confirmation dialog is open and the
+    /// close must not happen yet.
+    Vetoed,
+}
+
 /// The label used when no better command name is available.
 const UNKNOWN_COMMAND: &str = "<unknown command>";
 
@@ -463,6 +483,43 @@ impl super::FreminalGui {
         self.gather_running_for_window(win)
     }
 
+    /// Run the close-on-running-command guard for closing window `window_id`.
+    ///
+    /// A window the user already confirmed a force close for proceeds, and
+    /// the confirmation is consumed. A window closing as part of Quit All
+    /// proceeds without a check when `[close_guard] guard_app_quit` is off:
+    /// Quit All is the application quit that option governs. Every other
+    /// close, the single-window Quit included (it closes only its own
+    /// window), is a window close and stays guarded. When the guard finds a
+    /// running command it opens the window's confirmation dialog and vetoes
+    /// the close; the dialog's Force Close re-issues it.
+    pub(in crate::gui) fn guard_window_close(
+        &mut self,
+        window_id: freminal_windowing::WindowId,
+        origin: WindowCloseOrigin,
+    ) -> WindowCloseGuard {
+        if self.force_close_windows.remove(&window_id) {
+            return WindowCloseGuard::Proceed;
+        }
+        if origin == WindowCloseOrigin::QuitAll && !self.config.close_guard.guard_app_quit {
+            return WindowCloseGuard::Proceed;
+        }
+        let Some(win) = self.windows.get(&window_id) else {
+            return WindowCloseGuard::Proceed;
+        };
+        let running = self.window_close_running(win);
+        if running.is_empty() {
+            return WindowCloseGuard::Proceed;
+        }
+        if let Some(win) = self.windows.get_mut(&window_id) {
+            win.close_dialog.open(PendingClose {
+                scope: CloseScope::Window,
+                running,
+            });
+        }
+        WindowCloseGuard::Vetoed
+    }
+
     /// Handle a `QuitAll` request: close every open window,
     /// having first snapshotted the complete multi-window session topology
     /// exactly once.
@@ -702,5 +759,76 @@ mod tests {
         });
         assert!(dialog.is_open());
         assert_eq!(dialog.scope(), Some(CloseScope::Tab(2)));
+    }
+
+    /// An app with one window whose only pane has never seen an OSC 133
+    /// marker, and a close guard that counts such a pane as running.
+    fn app_guarding_unknown_panes(guard_app_quit: GuardAppQuit) -> super::super::FreminalGui {
+        let mut config = freminal_common::config::Config::default();
+        config.close_guard.unknown_blocks = true;
+        config.close_guard.guard_app_quit = guard_app_quit == GuardAppQuit::On;
+        super::super::test_support::gui_with_windows(&config, &[1]).0
+    }
+
+    /// The `[close_guard] guard_app_quit` setting a test runs with.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum GuardAppQuit {
+        On,
+        Off,
+    }
+
+    fn window() -> freminal_windowing::WindowId {
+        freminal_windowing::WindowId::for_test(1)
+    }
+
+    fn dialog_open(gui: &super::super::FreminalGui) -> bool {
+        gui.windows[&window()].close_dialog.is_open()
+    }
+
+    #[test]
+    fn quit_all_skips_the_guard_when_guard_app_quit_is_off() {
+        let mut gui = app_guarding_unknown_panes(GuardAppQuit::Off);
+        assert_eq!(
+            gui.guard_window_close(window(), WindowCloseOrigin::QuitAll),
+            WindowCloseGuard::Proceed
+        );
+        assert!(!dialog_open(&gui));
+    }
+
+    #[test]
+    fn quit_all_is_guarded_when_guard_app_quit_is_on() {
+        let mut gui = app_guarding_unknown_panes(GuardAppQuit::On);
+        assert_eq!(
+            gui.guard_window_close(window(), WindowCloseOrigin::QuitAll),
+            WindowCloseGuard::Vetoed
+        );
+        assert!(dialog_open(&gui));
+    }
+
+    #[test]
+    fn a_window_close_is_guarded_whatever_guard_app_quit_says() {
+        for setting in [GuardAppQuit::On, GuardAppQuit::Off] {
+            let mut gui = app_guarding_unknown_panes(setting);
+            assert_eq!(
+                gui.guard_window_close(window(), WindowCloseOrigin::Window),
+                WindowCloseGuard::Vetoed,
+                "{setting:?}"
+            );
+            assert!(dialog_open(&gui), "{setting:?}");
+        }
+    }
+
+    #[test]
+    fn a_confirmed_force_close_proceeds_once() {
+        let mut gui = app_guarding_unknown_panes(GuardAppQuit::On);
+        gui.force_close_windows.insert(window());
+        assert_eq!(
+            gui.guard_window_close(window(), WindowCloseOrigin::Window),
+            WindowCloseGuard::Proceed
+        );
+        assert_eq!(
+            gui.guard_window_close(window(), WindowCloseOrigin::Window),
+            WindowCloseGuard::Vetoed
+        );
     }
 }

@@ -2488,7 +2488,7 @@ impl SettingsModal {
             .clickable();
             ui.checkbox(
                 &mut self.draft.close_guard.guard_app_quit,
-                "Guard application quit",
+                "Guard Quit All (closing every window)",
             )
             .clickable();
         });

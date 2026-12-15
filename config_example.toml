@@ -590,10 +590,10 @@ limit = 10000
 # Default: false (unknown panes close freely, matching pre-v0.9.0 behavior).
 # unknown_blocks = false
 
-# When true, the app-quit path runs the guard. When false, app quit bypasses
-# it and only individual close-window / close-tab / close-pane actions are
-# guarded. Note: Freminal's "Quit" closes only the focused window, so every
-# exit already routes through the window-close guard regardless of this flag.
+# When true, Quit All (Ctrl+Shift+Q by default), which closes every window,
+# asks for confirmation for each window with a running command. When false,
+# Quit All closes every window without asking. Quit (Freminal menu) closes
+# only its own window and is guarded like any window close, whatever this says.
 # Default: true.
 # guard_app_quit = true
 

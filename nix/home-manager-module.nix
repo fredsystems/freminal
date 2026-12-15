@@ -851,8 +851,10 @@ in
           type = types.nullOr types.bool;
           default = null;
           description = ''
-            When true, the app-quit path runs the close guard. When false, app
-            quit bypasses it and only individual close actions are guarded.
+            When true, Quit All (which closes every window) runs the close
+            guard for each window. When false, Quit All closes every window
+            without asking. Quit closes only its own window and is always
+            guarded like any window close.
             Null uses the default (true).
           '';
         };

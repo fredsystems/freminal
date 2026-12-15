@@ -921,15 +921,16 @@ pub struct CloseGuardConfig {
     /// freely).
     pub unknown_blocks: bool,
 
-    /// **Currently has no effect.** The key is accepted so existing
-    /// configuration files load, but nothing reads it.
+    /// When `true`, **Quit All** (`Ctrl+Shift+Q` by default), which closes
+    /// every window, asks for confirmation for each window it closes that has
+    /// a running command. When `false`, Quit All closes every window without
+    /// asking.
     ///
-    /// Both quit actions are guarded by `enabled` and `unknown_blocks` alone:
-    /// **Quit** (Freminal menu) closes only the window it was used in, and **Quit
-    /// All** (`Ctrl+Shift+Q` by default) closes every window. Each window's
-    /// close asks for confirmation when a command is running in it, exactly as
-    /// closing that window any other way does. Set `enabled = false` to turn
-    /// all of these confirmations off.
+    /// **Quit** (Freminal menu) closes only the window it was used in, so it
+    /// is a window close: it asks for confirmation exactly as closing that
+    /// window any other way does, whatever this says. Pane, tab and window
+    /// closes are always guarded while `enabled` is `true`; set
+    /// `enabled = false` to turn all of these confirmations off.
     ///
     /// Default: `true`.
     pub guard_app_quit: bool,
