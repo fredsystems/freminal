@@ -442,6 +442,15 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
     currently written" (they stay in the format; decoders accept them); the MouseMove,
     WindowMove and initial-topology text says what the code does.
   - **Resolved** in the `docs: 19.C6` commit.
+- **19.C7 — README installation facts were wrong or incomplete.**
+  - **Surfaced:** 19.14 (`docs/install.md`).
+  - **Impact:** `nix run` / `nix profile install github:fredsystems/freminal` fail (the flake has
+    no default package); `cargo install --git` without a package name is ambiguous (the
+    workspace has the `freminal` and `xtask` binaries); the Home Manager example used the
+    deprecated `theme.name` and lacked `pkgs` and `home-manager`; the asset list missed the
+    `.rpm`, AppImage, bare binaries, `freminal.ti` and `SHA256SUMS`.
+  - **Fix:** facts only, in place; the slimming stays 19.22.
+  - **Resolved** in the `docs: 19.C7` commit.
 - **19.C16 — `config.json` embeds a website URL.**
   - **Surfaced:** Phase E.
   - **Impact:** `config.json`'s `keybindings` section description embeds the site path
