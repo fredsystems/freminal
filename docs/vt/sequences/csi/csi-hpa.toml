@@ -4,7 +4,7 @@ name = "Horizontal Position Absolute"
 syntax = "CSI Ps `"
 status = "done"
 summary = "Moves the cursor to column Ps in the current row, as an alias for CHA."
-example = 'printf "\e[10`"'
+example = "printf '\\e[10`'"
 internal_notes = '''
 COVERAGE: "Alias for CHA (CSI G)". Routed to the same handler as CHA
 (`csi_dispatch.rs`: `b'G' | b'`' => ansi_parser_inner_csi_finished_cha`), so

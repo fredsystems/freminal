@@ -478,6 +478,28 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
     and zsh scripts name `~/.local/share/freminal` where the code uses the config directory's
     `shell-integration/`). Editing a shipped script needs a version-marker bump, so these wait
     for the next change that touches the scripts for a behavioural reason.
+- **19.C17 — Published-data inaccuracies found by the website review.**
+  - **Surfaced:** Phase E (an automated review of the website PR against a fixture bundle
+    generated from `main`).
+  - **Impact:** the escape-sequence data and the config and command-line help published on
+    the site stated wrong facts: S8C1T terminator handling, OSC validation stages and the
+    bare-ESC rule (`osc-parsing`); what still resets input modes (`osc-133-freminal`); which
+    notification route has which limits (`osc-99`); which code point a variation selector
+    looks at (`text-and-width`); inverted SRM set/reset; a shell-unsafe HPA example; the OSC
+    1337 `File=` syntax; the OSC 10-19 chain example; no OSC 777 entry; `BellMode`'s values;
+    what `guard_app_quit` does; when the session is saved and restored; what
+    `--write-logs-to-file` does; command examples that ran together.
+  - **Fix:** each item verified against the code and the cited spec before changing.
+  - **Resolved (vt)** in the `docs: 19.C17 -- vt data` commit: `osc-parsing` gains the
+    UTF-8-boundary rule for C1 `OSC`/`ST`, per-target validation, and the LF and CAN/SUB
+    cases of the bare-ESC rule; `osc-133-freminal` says RIS and Reset Terminal still reset the
+    modes; `osc-99` scopes the macOS/Windows limits to the system route; `text-and-width`
+    says the selector acts on the preceding code point, with both examples; SRM (`ansi-mode-12`)
+    set/reset corrected per ECMA-48 7.2.15 and VT510; the HPA example uses a single-quoted
+    format (the only affected example); OSC 1337 shows `File=args : base64`; the OSC 13 chain
+    example starts at 13 and applies at 17; OSC 66 says the payload is discarded; a new
+    `osc-777` entry (status `partial`: a non-`notify` prefix is shown as an untitled
+    notification rather than ignored) with a new `urxvtperl` source. No item was rejected.
 - **19.C16 — `config.json` embeds a website URL.**
   - **Surfaced:** Phase E.
   - **Impact:** `config.json`'s `keybindings` section description embeds the site path

@@ -57,6 +57,7 @@ Every sequence freminal does not fully support, most important first, then in th
 | `OSC 5522 ; metadata ; payload ST`            | Kitty Clipboard                                             | osc       | missing | low         | v0.13.3 |
 | `OSC 66 ; meta ; text ST`                     | Kitty Text Sizing                                           | osc       | stub    | low         | v0.13.3 |
 | `OSC 72 ; … ST`                               | Kitty Drag and Drop                                         | osc       | missing | low         | v0.13.4 |
+| `OSC 777 ; notify ; title ; body ST`          | rxvt-unicode Extension Command (Desktop Notification)       | osc       | partial | low         | —       |
 | `APC Pt ST`                                   | Other APC Sub-command                                       | apc       | stub    | low         | —       |
 | `CSI ? 1039 h`                                | Alt Sends Escape                                            | dec-mode  | stub    | low         | —       |
 | `CSI ? 42 h`                                  | DECNRCM — National Replacement Character Set Mode           | dec-mode  | stub    | low         | —       |

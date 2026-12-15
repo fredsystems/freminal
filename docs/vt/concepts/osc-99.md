@@ -28,11 +28,13 @@ body, application name or type, using a Rust regular expression per rule.
 
 ## What freminal supports
 
-Everything in the kitty 0.49.2 specification: identity and update-in-place,
-focus and close actions, buttons, icons (standard names and transmitted
-image data), expiry, and the capability query. The differences from kitty's
-own behavior — mostly in platform limits and in exactly where text is cut
-when it is too long — are listed in [freminal's kitty protocol
+The in-window toast route supports the kitty 0.49.2 specification: identity
+and update-in-place, focus and close actions, buttons, activation reports,
+close tracking, expiry, standard icon names and the capability query. The
+system route (the operating system's own notifications) depends on the
+platform: see the limits below. The differences from kitty's own behavior —
+mostly in platform limits and in exactly where text is cut when it is too long —
+are listed in [freminal's kitty protocol
 reference](https://github.com/fredsystems/freminal/blob/main/Documents/KITTY_PROTOCOL_REFERENCE.md),
 under desktop notifications.
 
@@ -42,7 +44,9 @@ A notification is capped at 1 MiB in total; title, body and each button
 label at 64 KiB; an icon at 1 MiB; all notifications in flight together at
 8 MiB, with the least recently touched ones evicted first. A title or body
 is cut to 1024 characters and a button label to 256; control characters
-other than newline are stripped first. macOS and Windows cannot report
-activation or close events, and have no buttons, update-in-place or expiry;
-a capability query only advertises what the current platform and routing can
-actually do.
+other than newline are stripped first. On the system route, macOS and
+Windows cannot report activation or close events, and have no buttons,
+update-in-place or expiry. Those limits do not apply to the in-window toast
+route, which supports buttons, activation reports, close tracking and expiry on
+every platform. A capability query only advertises what the current platform
+and routing can actually do.

@@ -1,14 +1,17 @@
 family = "osc"
 name = "iTerm2 Inline Image"
-syntax = "OSC 1337 ; File=args ; base64 ST"
+syntax = "OSC 1337 ; File=args : base64 ST"
 status = "done"
 summary = "Displays an image inline in the terminal, in one sequence or as multipart chunks."
 concepts = ["osc-parsing"]
 description = '''
 Supports both the single-sequence `File=` form and the multipart
-`MultipartFile=` / `FilePart=` / `FileEnd` form. Arguments (name, size,
-width, height, aspect ratio, inline, cursor) use the shared bounded
-key-value tokenizer.
+`MultipartFile=` / `FilePart=` / `FileEnd` form. In the single-sequence form
+the arguments are `key=value` pairs separated by semicolons, a colon ends
+them, and the base64-encoded file contents follow the colon:
+`OSC 1337 ; File=inline=1;width=auto : base64 ST`. A `File=` sequence with no
+colon is ignored. Arguments (name, size, width, height, aspect ratio, inline,
+cursor) use the shared bounded key-value tokenizer.
 '''
 internal_notes = '''
 `freminal-common/src/buffer_states/osc.rs` (`ITerm2InlineImageData`,
