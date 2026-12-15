@@ -52,7 +52,7 @@ reference data and the website bundle.
 | 179 | Coverage From the Live Wayland Test  | v0.13.2   | S     | Complete    | 160                    |
 | 182 | Changelog: Fragments and History     | v0.13.2   | M     | Complete    | None                   |
 | 183 | Escape-Sequence Reference as Data    | v0.13.2   | L     | Complete    | 182                    |
-| 184 | Pre-Release Fixes From the User Docs | v0.13.2   | S     | In progress | 19 (Phase C)           |
+| 184 | Pre-Release Fixes From the User Docs | v0.13.2   | S     | Complete    | 19 (Phase C)           |
 
 ---
 
@@ -1503,7 +1503,8 @@ answer like DA1 (xterm: "Obsolete form of `CSI c`"). VT52 is unchanged. The `c1-
 
 ## Task 184 — Pre-release fixes found by the user docs (v0.13.2)
 
-**Status:** Pending merge. Added on 2026-12-14 (maintainer): writing the user docs (Task 19,
+**Status:** Complete; merged on 2026-12-15 via PR #644 (`189e3ddc`). Added on 2026-12-14
+(maintainer): writing the user docs (Task 19,
 Phase C) checked every documented fact against the code and found six product bugs. The
 maintainer chose to fix all six before v0.13.2. Branch `task-184/pre-release-fixes`, one PR.
 
