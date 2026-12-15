@@ -440,6 +440,8 @@ The guide: file location, `--config`, hot reload, layering, the Settings window,
 
 The user view of `Documents/LAYOUT_FORMAT.md` (which stays as the format reference).
 
+- **Done:** `docs/layouts.md` (order 30), following the code where `LAYOUT_FORMAT.md` is stale (see 19.C5).
+
 ### 19.17 — `docs/shell-integration.md`
 
 From `shell-integration/README.md`; that README becomes a pointer to this page (in scope).
