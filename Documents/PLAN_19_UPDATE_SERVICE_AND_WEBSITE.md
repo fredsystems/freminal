@@ -500,6 +500,13 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
     example starts at 13 and applies at 17; OSC 66 says the payload is discarded; a new
     `osc-777` entry (status `partial`: a non-`notify` prefix is shown as an untitled
     notification rather than ignored) with a new `urxvtperl` source. No item was rejected.
+  - **Resolved (config and CLI)** in the `docs: 19.C17 -- config and CLI` commit: `BellMode`
+    and `bell.mode` list all four values with the default; `guard_app_quit` says it currently
+    has no effect (nothing reads it; Quit and Quit All are guarded by `enabled` and
+    `unknown_blocks`) and tells Quit from Quit All; `restore_last_session` lists every case
+    that skips the restore and when the session is saved; `--write-logs-to-file` is marked
+    deprecated and ignored and says where logs go; the positional command examples are separate
+    paragraphs, so they stay separate in the exported Markdown and in `--help`.
 - **19.C16 — `config.json` embeds a website URL.**
   - **Surfaced:** Phase E.
   - **Impact:** `config.json`'s `keybindings` section description embeds the site path

@@ -638,16 +638,20 @@ impl Default for TabTitleConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum BellMode {
-    /// Flash the terminal area briefly (visual bell).
+    /// Flash the terminal area briefly (visual bell). This is the default.
     #[default]
     Visual,
-    /// Do nothing.
+    /// Ignore the bell: no flash and no sound.
     None,
-    /// Best-effort system beep via the native platform API (`\x07` to stderr
-    /// on Linux, `NSBeep` on macOS, `MessageBeep` on Windows).  See
-    /// `gui::platform::system_beep` for details.
+    /// Play the system beep, with no flash. The beep is best effort and the
+    /// mechanism differs by platform: on Linux freminal writes the bell
+    /// character to its standard error, so you hear it only when freminal was
+    /// started from a terminal (when started from a launcher or desktop entry
+    /// there may be no sound). macOS plays the system alert sound and Windows
+    /// plays the default system sound.
     Audio,
-    /// Both the visual flash and the system beep.
+    /// Flash the terminal area and play the system beep (see `audio` for how
+    /// the beep behaves on each platform).
     Both,
 }
 
@@ -656,7 +660,10 @@ pub enum BellMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BellConfig {
-    /// Bell mode: `"visual"` (default) or `"none"`.
+    /// How the terminal responds to the bell character: `"visual"`, `"audio"`,
+    /// `"both"` or `"none"`.
+    ///
+    /// Default: `"visual"`.
     pub mode: BellMode,
 
     /// When `true`, ring the bell (using the configured `mode`) on an
@@ -914,13 +921,17 @@ pub struct CloseGuardConfig {
     /// freely).
     pub unknown_blocks: bool,
 
-    /// When `true`, the app-quit path runs the guard. When `false`, app quit
-    /// bypasses the guard and only individual close-window / close-tab /
-    /// close-pane actions are guarded.
+    /// **Currently has no effect.** The key is accepted so existing
+    /// configuration files load, but nothing reads it.
     ///
-    /// Default: `true`. Note: freminal's "Quit" closes only the focused
-    /// window (there is no multi-window quit), so in practice every exit
-    /// already routes through the window-close guard regardless of this flag.
+    /// Both quit actions are guarded by `enabled` and `unknown_blocks` alone:
+    /// **Quit** (Freminal menu) closes only the window it was used in, and **Quit
+    /// All** (`Ctrl+Shift+Q` by default) closes every window. Each window's
+    /// close asks for confirmation when a command is running in it, exactly as
+    /// closing that window any other way does. Set `enabled = false` to turn
+    /// all of these confirmations off.
+    ///
+    /// Default: `true`.
     pub guard_app_quit: bool,
 }
 
@@ -1503,11 +1514,19 @@ pub struct StartupConfig {
     pub layout: Option<String>,
 
     /// When `true`, restore the last session's layout topology on the next
-    /// launch (unless `--layout` is given on the command line).
+    /// launch.
+    ///
+    /// The session is not restored when a layout is chosen (`--layout`, or
+    /// `layout` in this section), when a command is given on the command line,
+    /// or when `--working-directory` is given.
     ///
     /// The session is saved to `last_session.toml` in the layouts folder of the
     /// config directory (`~/.config/freminal/layouts/` on Linux) whether or not
-    /// this is set; this setting only decides whether it is restored.
+    /// this is set; this setting only decides whether it is restored. The
+    /// file is rewritten about once a minute while freminal runs (only when the
+    /// session changed) and when the last window closes or you Quit All, so
+    /// turning this back on picks up your actual last session. Launching with
+    /// a command does not save the session.
     ///
     /// Defaults to `true` — session restore is the expected behaviour for a
     /// daily-driver terminal. Users who prefer a clean session each launch
