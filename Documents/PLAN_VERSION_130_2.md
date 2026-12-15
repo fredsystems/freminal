@@ -1503,7 +1503,7 @@ answer like DA1 (xterm: "Obsolete form of `CSI c`"). VT52 is unchanged. The `c1-
 
 ## Task 184 — Pre-release fixes found by the user docs (v0.13.2)
 
-**Status:** In progress. Added on 2026-12-14 (maintainer): writing the user docs (Task 19,
+**Status:** Pending merge. Added on 2026-12-14 (maintainer): writing the user docs (Task 19,
 Phase C) checked every documented fact against the code and found six product bugs. The
 maintainer chose to fix all six before v0.13.2. Branch `task-184/pre-release-fixes`, one PR.
 
@@ -1548,6 +1548,9 @@ keep working. Tests for both.
 Found as 19.C13. `KeyAction::LoadLayout` is accepted in `[keybindings]` but its dispatch is a
 no-op, and it has no default key. Fix: dispatch it to the existing layout-loading UI, with no
 default key (as the other layout actions). If no such UI exists, stop and report.
+
+- **Deferred (2026-12-14, maintainer):** no layout picker exists; the picker and the
+  `load_layout` dispatch become Task 185 in v0.13.3.
 
 ### 184.5 — `Layout::validate`'s doc promises a check it does not make
 
