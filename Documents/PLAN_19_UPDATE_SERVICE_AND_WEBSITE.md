@@ -105,9 +105,11 @@ recon findings):
 - **R19.16 — Dispatch through a GitHub App.** A fredsystems GitHub App with `contents: write`
   on `fredsystems/freminal-website` only. freminal holds its Client ID as the repository
   variable `SITE_SYNC_CLIENT_ID` (it is not secret) and its private key as the secret
-  `SITE_SYNC_APP_PRIVATE_KEY`; the workflows mint a short-lived token with
+  `SITE_SYNC_APP_PRIVATE_KEY` of the `site-sync` environment, which only `main` and `v*` tags
+  may use (19.C18); the workflows mint a short-lived token with
   `actions/create-github-app-token` (`client-id` input; `app-id` is deprecated in v3). The
-  website repository holds the same variable and secret and uses the same App to push the synced data, so the push triggers its deploy (a push made
+  website repository holds the same variable, and the key in its own `site-sync` environment
+  (only `main` may use it), and uses the same App to push the synced data, so the push triggers its deploy (a push made
   with `GITHUB_TOKEN` would not) and the App is the ruleset's only bypass actor.
 - **R19.17 — A failed dispatch never fails a release.** The dispatch step is
   `continue-on-error: true` and emits a warning annotation; the daily sync (R19.7.4) catches
@@ -675,8 +677,8 @@ tests for any transform, and e2e/axe coverage. Shared verification as Phase D.
 ## Phase G — maintainer
 
 - **19.G1 — The GitHub App** (R19.16): create it, install it on `freminal-website`, add the
-  `SITE_SYNC_CLIENT_ID` variable and the `SITE_SYNC_APP_PRIVATE_KEY` secret to both
-  repositories, add it as the ruleset bypass actor.
+  `SITE_SYNC_CLIENT_ID` variable to both repositories and the `SITE_SYNC_APP_PRIVATE_KEY`
+  secret to each repository's `site-sync` environment, add it as the ruleset bypass actor.
 - **19.G2 — Container:** run the image on the maintainer's infrastructure with automatic
   `latest` updates, `--read-only --tmpfs /tmp --cap-drop ALL`.
 - **19.G3 — Launch:** DNS for `freminal.com` and the front nginx (redirects from the other
