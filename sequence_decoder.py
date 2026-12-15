@@ -16,6 +16,7 @@
 #
 # Usage:
 #   python3 sequence_decoder.py --recording-path=path/to/file
+#   python3 sequence_decoder.py --recording-path path/to/file
 #   python3 sequence_decoder.py --recording-path=path/to/file --convert-escape
 #   python3 sequence_decoder.py --recording-path=path/to/file --convert-escape --split-commands
 #   python3 sequence_decoder.py --recording-path=path/to/file --show-timing
@@ -43,9 +44,15 @@ events_only = False
 raw_pty_out = None
 raw_pty_framed = False
 
-for arg in sys.argv[1:]:
-    if arg.startswith("--recording-path"):
-        filename = arg.split("=", 1)[1]
+args = iter(sys.argv[1:])
+for arg in args:
+    if arg == "--recording-path" or arg.startswith("--recording-path="):
+        # Accept both `--recording-path=FILE` and `--recording-path FILE`,
+        # the two forms freminal's own flag takes.
+        filename = arg.split("=", 1)[1] if "=" in arg else next(args, "")
+        if not filename:
+            print("Error: --recording-path requires a value (e.g. --recording-path=FILE)")
+            sys.exit(1)
     elif arg == "--raw-pty" or arg.startswith("--raw-pty="):
         # Write concatenated PtyOutput bytes (optionally for one pane via
         # --pane) to the given file path, in event order. Used to replay a

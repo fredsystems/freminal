@@ -1563,6 +1563,9 @@ Found as 19.C15. Both `--recording-path=FILE` and `--recording-path FILE` forms 
 the recording header it parses. A test if the script has a harness; otherwise a recorded manual
 run of both forms.
 
+- **Done (2026-12-14).** No harness. Manual run on a one-frame v1 file: before, the space form
+  raised `IndexError`; after, both forms print `Total frames: 1`, and a missing value exits 1.
+
 ---
 
 ## Activation 2 — Tasks 97, 170, 174–179 (2026-12-13)
