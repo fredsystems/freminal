@@ -5,8 +5,8 @@ where a prompt starts and ends, where the typed command ends and its output
 begins, and when the command finished. The markers themselves come from the
 [semantic prompts
 proposal](https://gitlab.freedesktop.org/Per_Bothner/specifications/-/blob/master/proposals/semantic-prompts.md).
-Setup for your shell is covered in [freminal's shell-integration
-README](https://github.com/fredsystems/freminal/blob/main/shell-integration/README.md);
+Setup for your shell is covered in the [shell integration
+guide](../../shell-integration.md);
 this page covers how freminal's parser treats the markers once they arrive.
 
 ## The `freminal=1;fid=` extension

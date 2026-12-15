@@ -464,6 +464,20 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
     the per-platform config directory and the save-always behaviour. No behaviour change; no
     changelog fragment.
   - **Resolved** in the `docs: 19.C8` commit.
+- **19.C9 — Shell-feature and shell-integration pointers were stale.**
+  - **Surfaced:** 19.17 (`docs/shell-integration.md`).
+  - **Impact:** the `shell_features.rs` module doc said the scripts test
+    `FREMINAL_SHELL_FEATURES` with a substring match; they match whole comma-separated items.
+    The `osc-133-freminal` concept page sent readers to `shell-integration/README.md`, which is
+    now a pointer to the user guide.
+  - **Fix:** the module doc describes the whole-item match; the concept page links the
+    shell integration guide.
+  - **Resolved** in the `docs: 19.C9` commit.
+  - **Deferred:** the scripts' own comments are also stale (the zsh `freminal-integration`
+    header says it runs after the user's startup files, which `.zshenv` contradicts; the bash
+    and zsh scripts name `~/.local/share/freminal` where the code uses the config directory's
+    `shell-integration/`). Editing a shipped script needs a version-marker bump, so these wait
+    for the next change that touches the scripts for a behavioural reason.
 - **19.C16 — `config.json` embeds a website URL.**
   - **Surfaced:** Phase E.
   - **Impact:** `config.json`'s `keybindings` section description embeds the site path

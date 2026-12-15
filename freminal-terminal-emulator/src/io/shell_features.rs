@@ -7,8 +7,10 @@
 //!
 //! Like Ghostty's `GHOSTTY_SHELL_FEATURES`, [`SHELL_FEATURES_ENV`] holds a
 //! comma-separated list of the optional integration features that are on.  The
-//! bundled bash, zsh and fish scripts test it with a substring match, so a
-//! feature is on exactly when its name is in the list.  The variable is absent
+//! bundled bash, zsh and fish scripts match whole comma-separated items (bash
+//! and zsh look for `,name,` in the list wrapped in commas; fish splits it on
+//! commas), so a feature is on exactly when its name is one of the items; a
+//! name that only appears inside another item does not count.  The variable is absent
 //! when no feature is on.
 //!
 //! Today the only feature is `sudo`: wrap `sudo` so it keeps `TERMINFO`
