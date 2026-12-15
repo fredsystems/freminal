@@ -115,7 +115,7 @@ let
       };
 
       bellSection = lib.filterAttrs (_: v: v != null) {
-        inherit (s.bell) mode;
+        inherit (s.bell) mode on_command_finished;
       };
 
       securitySection = lib.filterAttrs (_: v: v != null) {
@@ -687,13 +687,27 @@ in
             types.enum [
               "visual"
               "none"
+              "audio"
+              "both"
             ]
           );
           default = null;
           description = ''
             How the terminal responds to a bell character.
-            "visual" flashes the terminal area; "none" ignores it.
+            "visual" flashes the terminal area; "none" ignores it; "audio"
+            plays the system beep; "both" flashes and beeps.
             Null uses the default ("visual").
+          '';
+        };
+
+        on_command_finished = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          description = ''
+            When true, ring the bell (using the configured mode) when a
+            command finishes (OSC 133 D), even if the program emitted no
+            bell character.
+            Null uses the default (false).
           '';
         };
       };

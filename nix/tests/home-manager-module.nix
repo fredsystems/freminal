@@ -63,7 +63,13 @@ let
     files.${path}.source;
 
   unset = generatedConfig { };
-  explicit = generatedConfig { scrollback.limit = 20000; };
+  explicit = generatedConfig {
+    scrollback.limit = 20000;
+    bell = {
+      mode = "both";
+      on_command_finished = true;
+    };
+  };
 in
 pkgs.runCommand "freminal-home-manager-module-check" { } ''
   if grep -q '^\[scrollback\]' ${unset}; then
@@ -71,6 +77,18 @@ pkgs.runCommand "freminal-home-manager-module-check" { } ''
     cat ${unset} >&2
     exit 1
   fi
+  if grep -q '^\[bell\]' ${unset}; then
+    echo "unset bell options must be omitted from the generated config:" >&2
+    cat ${unset} >&2
+    exit 1
+  fi
+  for line in 'mode = "both"' 'on_command_finished = true'; do
+    if ! grep -qx "$line" ${explicit}; then
+      echo "explicit bell option missing from the generated config: $line" >&2
+      cat ${explicit} >&2
+      exit 1
+    fi
+  done
   if ! grep -q '^limit = 20000$' ${explicit}; then
     echo "an explicit scrollback.limit must be written to the generated config:" >&2
     cat ${explicit} >&2

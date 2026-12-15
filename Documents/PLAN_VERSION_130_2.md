@@ -1587,6 +1587,9 @@ Found by Phase C (scope addition, maintainer, 2026-12-14). The module's `bell` o
 match the code. Fix: offer every `BellMode` variant and `bell.on_command_finished`, with unset
 values omitted as 184.1 does; extend the module flake check to cover them.
 
+- **Done (2026-12-14).** `mode` takes all four `BellMode` values; `on_command_finished` added;
+  both omitted when unset. The extended flake check failed first.
+
 ### 184.9 — The layout `monitor` key is parsed but never applied
 
 Found by Phase C (scope addition, maintainer, 2026-12-14). Fix: apply it when a layout window
