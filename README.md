@@ -140,9 +140,11 @@ Copy [`config_example.toml`](./config_example.toml) to your platform's config di
 
 | Platform | Path                                                 |
 | -------- | ---------------------------------------------------- |
-| Linux    | `~/.config/freminal/config.toml`                     |
+| Linux    | `$XDG_CONFIG_HOME/freminal/config.toml`              |
 | macOS    | `~/Library/Application Support/Freminal/config.toml` |
 | Windows  | `%APPDATA%\Freminal\config.toml`                     |
+
+On Linux `$XDG_CONFIG_HOME` is usually `~/.config`.
 
 All settings are optional and can also be edited in the Settings window from the menu bar. Layouts live in `~/.config/freminal/layouts/` (or your platform's equivalent) — see the example file for annotated samples.
 

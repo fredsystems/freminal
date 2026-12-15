@@ -1477,12 +1477,13 @@ impl Default for ProgressConfig {
 ///
 /// ```toml
 /// [startup]
-/// # Load a named layout from ~/.config/freminal/layouts/<name>.toml on
-/// # startup.  Can also be a full path.
+/// # Load a named layout from the layouts folder in the config directory
+/// # (~/.config/freminal/layouts/<name>.toml on Linux) on startup.  Can also
+/// # be a full path.
 /// layout = "dev"
 ///
-/// # When true, save the current layout on exit and restore it on next launch.
-/// # The layout is saved to ~/.config/freminal/layouts/last_session.toml.
+/// # When true, restore the last session's layout on the next launch.
+/// # The session is saved to last_session.toml in the layouts folder.
 /// # Defaults to true.
 /// restore_last_session = true
 /// ```
@@ -1493,18 +1494,20 @@ pub struct StartupConfig {
     /// Layout name or path to load on startup.
     ///
     /// If this is a bare name (no path separators, no `.toml` extension), the
-    /// layout file `~/.config/freminal/layouts/<name>.toml` is used.
+    /// layout file `<name>.toml` in the layouts folder of the config directory
+    /// (`~/.config/freminal/layouts/` on Linux) is used.
     /// Otherwise it is treated as a file path.
     ///
     /// Overridden by the `--layout` CLI flag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<String>,
 
-    /// When `true`, save the current layout topology on exit and restore it
-    /// on next launch (unless `--layout` is given on the command line).
+    /// When `true`, restore the last session's layout topology on the next
+    /// launch (unless `--layout` is given on the command line).
     ///
-    /// The saved layout is written to
-    /// `~/.config/freminal/layouts/last_session.toml`.
+    /// The session is saved to `last_session.toml` in the layouts folder of the
+    /// config directory (`~/.config/freminal/layouts/` on Linux) whether or not
+    /// this is set; this setting only decides whether it is restored.
     ///
     /// Defaults to `true` — session restore is the expected behaviour for a
     /// daily-driver terminal. Users who prefer a clean session each launch
@@ -2056,8 +2059,10 @@ impl Config {
 
     /// Apply CLI argument overrides on top of the loaded configuration.
     ///
-    /// For options that exist in both CLI and TOML, CLI takes precedence:
-    ///   CLI > TOML > env var > system config > defaults
+    /// For options that exist in both CLI and TOML, CLI takes precedence. The
+    /// full order, lowest first, is: defaults, the system config, the user
+    /// config, the `FREMINAL_CONFIG` file, then the CLI (see
+    /// `load_config_with_warnings`; `--config` replaces the three files).
     ///
     /// Only `Some` values override; `None` means the CLI flag was not specified
     /// and the TOML value (or default) is kept.

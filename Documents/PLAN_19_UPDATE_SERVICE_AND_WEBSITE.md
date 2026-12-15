@@ -451,6 +451,19 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
     `.rpm`, AppImage, bare binaries, `freminal.ti` and `SHA256SUMS`.
   - **Fix:** facts only, in place; the slimming stays 19.22.
   - **Resolved** in the `docs: 19.C7` commit.
+- **19.C8 — Config-loading comments disagreed with the loader.**
+  - **Surfaced:** 19.15 (`docs/configuration.md`).
+  - **Impact:** `apply_cli_overrides`'s comment gave the order "CLI > TOML > env var > system
+    config > defaults"; the loader applies defaults, the system file, the user file, the
+    `FREMINAL_CONFIG` file, then the CLI, and `--config` replaces the three files. The
+    `[startup]` doc comments (published in the configuration reference), `config_example.toml`
+    and the README named `~/.config/freminal/` as the only location and said the session is
+    saved only when `restore_last_session` is on. The code honours `$XDG_CONFIG_HOME` (through
+    `directories`), so this is comment-only, and it saves the session regardless of the setting.
+  - **Fix:** the comments, doc comments, example file and README table state the real order,
+    the per-platform config directory and the save-always behaviour. No behaviour change; no
+    changelog fragment.
+  - **Resolved** in the `docs: 19.C8` commit.
 - **19.C16 — `config.json` embeds a website URL.**
   - **Surfaced:** Phase E.
   - **Impact:** `config.json`'s `keybindings` section description embeds the site path
