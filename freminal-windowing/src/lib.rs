@@ -98,7 +98,9 @@ pub use key_record::{
     ClipboardEvent, EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition,
 };
 pub use modifier_tracker::{ModifierSide, SideModifiers};
-pub use monitor_placement::{MonitorArea, MonitorPlacement, place_on_monitor};
+pub use monitor_placement::{
+    DesktopUnits, MonitorArea, MonitorPlacement, MonitorTarget, place_on_monitor,
+};
 pub use paste::{normalize_clipboard_newlines, pasted_text};
 
 use std::time::Duration;
@@ -936,7 +938,7 @@ impl WindowHandle<'_> {
     /// moved to `placement.position` as absolute desktop coordinates instead,
     /// or left where it is when there is none. On Wayland the compositor
     /// decides placement, so the request is ignored.
-    pub fn place_on_monitor(&self, id: WindowId, placement: MonitorPlacement) {
+    pub fn place_on_monitor(&self, id: WindowId, placement: MonitorTarget) {
         self.pending_ops
             .borrow_mut()
             .push(WindowOp::PlaceOnMonitor(id, placement));
@@ -1165,7 +1167,7 @@ pub(crate) enum WindowOp {
     SetVisible(WindowId, bool),
     SetMinimized(WindowId, bool),
     FocusWindow(WindowId),
-    PlaceOnMonitor(WindowId, MonitorPlacement),
+    PlaceOnMonitor(WindowId, MonitorTarget),
     SetClipboardText(SelectionKind, String),
     RequestClipboardText(WindowId, SelectionKind, ReadToken),
 }

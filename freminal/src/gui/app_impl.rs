@@ -2084,7 +2084,7 @@ impl freminal_windowing::App for FreminalGui {
                 // read; it also handles a monitor that does not exist.
                 handle.place_on_monitor(
                     window_id,
-                    freminal_windowing::MonitorPlacement {
+                    freminal_windowing::MonitorTarget {
                         monitor,
                         position: geometry.position.map(<[i32; 2]>::into),
                         size: geometry.size.map(<[u32; 2]>::into),

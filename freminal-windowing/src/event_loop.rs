@@ -25,7 +25,9 @@ use crate::frame_pacing::frame_interval;
 use crate::frame_watchdog::FrameWatchdog;
 use crate::gl_context::GlState;
 use crate::input_since_frame::InputSinceFrame;
-use crate::monitor_placement::{MonitorArea, MonitorPlacement, place_on_monitor};
+use crate::monitor_placement::{
+    DesktopUnits, MonitorArea, MonitorPlacement, MonitorTarget, place_on_monitor,
+};
 use crate::monitor_size::RefreshCause;
 use crate::paste::{
     MiddleClickRead, PasteAction, PasteTarget, PasteWindow, PendingPastes, ShortcutPlatform,
@@ -618,7 +620,7 @@ impl WindowState {
 fn place_window_on_monitor(
     event_loop: &ActiveEventLoop,
     window: &winit::window::Window,
-    placement: MonitorPlacement,
+    placement: MonitorTarget,
 ) {
     #[cfg(target_os = "linux")]
     {
@@ -641,10 +643,23 @@ fn place_window_on_monitor(
             scale_factor: monitor.scale_factor(),
         })
         .collect();
-    let current = window.outer_size();
-    if let Some((x, y)) = place_on_monitor(placement, (current.width, current.height), &monitors) {
-        window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
-        return;
+    let current: winit::dpi::LogicalSize<u32> =
+        window.inner_size().to_logical(window.scale_factor());
+    match place_on_monitor(
+        placement,
+        (current.width, current.height),
+        &monitors,
+        DesktopUnits::NATIVE,
+    ) {
+        Some(MonitorPlacement::Physical(position)) => {
+            window.set_outer_position(position);
+            return;
+        }
+        Some(MonitorPlacement::Logical(position)) => {
+            window.set_outer_position(position);
+            return;
+        }
+        None => {}
     }
 
     tracing::warn!(
@@ -803,7 +818,7 @@ impl<A: App> Handler<A> {
             place_window_on_monitor(
                 event_loop,
                 &window,
-                MonitorPlacement {
+                MonitorTarget {
                     monitor,
                     position: config.position,
                     size: config.inner_size,
