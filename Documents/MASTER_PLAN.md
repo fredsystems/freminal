@@ -26,7 +26,7 @@ and plan document maintenance rules.
 | v0.12.0 | Scrollback Memory & Performance          | (retired — see DESIGN_DECISIONS.md)                                   | 118–125                   | Complete    |
 | v0.13.0 | Kitty: Foundations & Safety              | `PLAN_VERSION_130_0.md`, `PLAN_VERSION_130_0_b.md`                    | 126–132, 138–140, 147–151 | Complete    |
 | v0.13.1 | Kitty: Shipped-Protocol Conformance      | `PLAN_VERSION_130_1.md`                                               | 134–137, 152–159          | Complete    |
-| v0.13.2 | Clipboard, Changelog & Website           | `PLAN_VERSION_130_2.md`                                               | 19, 97, 160–179, 182, 183 | In progress |
+| v0.13.2 | Clipboard, Changelog & Website           | `PLAN_VERSION_130_2.md`                                               | 19, 97, 160–179, 182–184  | In progress |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | `PLAN_VERSION_130_3.md`                                               | 102–104, 133, 141, 146    | Planned     |
 | v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105, 142–145, 180, 181    | Planned     |
 | v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96                 | Stub        |
@@ -281,6 +281,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 181 | Shell Prompt After Reset Terminal           | `PLAN_VERSION_130_4.md` (Task 181)            | Stub        | Task 170                      |
 | 182 | Changelog: Fragments and History            | `PLAN_VERSION_130_2.md` (Task 182)            | Complete    | None                          |
 | 183 | Escape-Sequence Reference as Data           | `PLAN_VERSION_130_2.md` (Task 183)            | Complete    | Task 182                      |
+| 184 | Pre-Release Fixes From the User Docs        | `PLAN_VERSION_130_2.md` (Task 184)            | In progress | Task 19 (Phase C)             |
 | 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | Planned     | Tasks 129, 130, 133           |
 | 147 | v0.13.0 Correctness Cleanup                 | `PLAN_VERSION_130_0_b.md` (Task 147)          | Complete    | Tasks 130, 131                |
 | 148 | Security & Fuzz Findings Remediation        | `PLAN_VERSION_130_0_b.md` (Task 148)          | Complete    | None                          |
@@ -941,6 +942,7 @@ Update this section as tasks complete:
 | 177  | 2026-12-13 | 2026-12-14 | 177.1-177.4, 177.3 fixes (C1, C3 deferred); PR #627 (`a5373afd`)                                   |
 | 182  | 2026-12-14 | 2026-12-14 | 182.1-182.13, C1-C2 (C2 via PR #630); merged via PR #629 (`030542da`)                              |
 | 183  | 2026-12-14 | 2026-12-14 | 183.1-183.11; 284 entries, 37 sources; C1-C10 in follow-up PRs; merged via PR #632 (`463ecdd0`)    |
+| 184  | 2026-12-14 |            |                                                                                                    |
 
 ---
 
@@ -956,7 +958,7 @@ Update this section as tasks complete:
 - `Documents/PLAN_VERSION_130_0.md` — v0.13.0 foundation tasks (126–132; complete)
 - `Documents/PLAN_VERSION_130_0_b.md` — v0.13.0 tasks 138–140, 147–151 (complete)
 - `Documents/PLAN_VERSION_130_1.md` — v0.13.1 tasks (134–137, 152–159)
-- `Documents/PLAN_VERSION_130_2.md` — v0.13.2 "Clipboard, Changelog & Website" (97, 160–179, 182, 183; Task 19 phases A and C)
+- `Documents/PLAN_VERSION_130_2.md` — v0.13.2 "Clipboard, Changelog & Website" (97, 160–179, 182–184; Task 19 phases A and C)
 - `Documents/PLAN_VERSION_130_3.md` — v0.13.3 stubs (102–104, 133, 141, 146)
 - `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stubs (105, 142–145, 180, 181)
 - `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (stubs, Tasks 78–83, 96)

@@ -52,6 +52,7 @@ reference data and the website bundle.
 | 179 | Coverage From the Live Wayland Test  | v0.13.2   | S     | Complete    | 160                    |
 | 182 | Changelog: Fragments and History     | v0.13.2   | M     | Complete    | None                   |
 | 183 | Escape-Sequence Reference as Data    | v0.13.2   | L     | Complete    | 182                    |
+| 184 | Pre-Release Fixes From the User Docs | v0.13.2   | S     | In progress | 19 (Phase C)           |
 
 ---
 
@@ -1497,6 +1498,58 @@ answer like DA1 (xterm: "Obsolete form of `CSI c`"). VT52 is unchanged. The `c1-
   `app_impl.rs`, and change every stored or passed value and `active_slug` to take it (about
   110 lines in 10 GUI files plus `freminal-common/src/config.rs` and its tests).
 - **Scheduling:** not scheduled; a self-contained refactor.
+
+---
+
+## Task 184 — Pre-release fixes found by the user docs (v0.13.2)
+
+**Status:** In progress. Added on 2026-12-14 (maintainer): writing the user docs (Task 19,
+Phase C) checked every documented fact against the code and found six product bugs. The
+maintainer chose to fix all six before v0.13.2. Branch `task-184/pre-release-fixes`, one PR.
+
+Every subtask: reproduce the bug with a failing test first (or, where no test harness reaches
+it, a recorded manual reproduction), then fix it; a user-visible fix carries a changelog
+fragment. If a fix needs a design decision beyond what is written here, stop and report.
+
+### 184.1 — Home Manager module: scrollback default
+
+Found as 19.C10. `nix/home-manager-module.nix` defaults `settings.scrollback.limit` to 4000
+(the code default is 10000) and always writes it, so every Home Manager user is pinned to 4000.
+Fix: follow the module's own convention for optional settings (an unset option is omitted from
+the generated TOML, so the code default applies); if the module has no such convention, correct
+the default to the code's value. A check or eval test that the generated TOML omits (or
+matches) the value.
+
+### 184.2 — Reload Config is unavailable without `--config`
+
+Found as 19.C11. The Reload Config action is disabled unless freminal was started with
+`--config`. Fix: it is available whenever a configuration was loaded from any file, and reloads
+the same files, in the same order, as startup. Tests at the level the existing reload tests use.
+
+### 184.3 — The Settings default-layout picker saves the wrong value
+
+Found as 19.C12. The picker saves the layout's display name; startup looks the value up as a
+file name, so a default layout chosen in Settings never loads. Fix: the picker saves the value
+startup resolves (the file name or stem, whichever startup expects). Startup also accepts a
+value that matches a layout's display name, as a fallback, so configs the picker already wrote
+keep working. Tests for both.
+
+### 184.4 — The `load_layout` action does nothing
+
+Found as 19.C13. `KeyAction::LoadLayout` is accepted in `[keybindings]` but its dispatch is a
+no-op, and it has no default key. Fix: dispatch it to the existing layout-loading UI, with no
+default key (as the other layout actions). If no such UI exists, stop and report.
+
+### 184.5 — `Layout::validate`'s doc promises a check it does not make
+
+Found as 19.C14. Fix the doc to describe what `validate` checks. If the promised check guards
+against a real failure (a crash or a bad spawn), report it instead of only editing the doc.
+
+### 184.6 — `sequence_decoder.py` crashes on `--recording-path file`
+
+Found as 19.C15. Both `--recording-path=FILE` and `--recording-path FILE` forms must work in
+the recording header it parses. A test if the script has a harness; otherwise a recorded manual
+run of both forms.
 
 ---
 
