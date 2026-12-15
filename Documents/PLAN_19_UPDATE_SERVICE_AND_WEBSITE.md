@@ -446,6 +446,8 @@ The user view of `Documents/LAYOUT_FORMAT.md` (which stays as the format referen
 
 From `shell-integration/README.md`; that README becomes a pointer to this page (in scope).
 
+- **Done:** `docs/shell-integration.md` (order 40); `shell-integration/README.md` is a pointer (its version marker kept).
+
 ### 19.18 — `docs/recording.md`
 
 `--recording-path`, what is recorded, `sequence_decoder.py`; `Documents/FREC_FORMAT.md` stays
