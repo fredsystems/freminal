@@ -44,6 +44,7 @@ use color_eyre::{
     Result,
 };
 use flate2::{Compression, GzBuilder};
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -67,6 +68,31 @@ const CHECKSUMS_NAME: &str = "SHA256SUMS";
 
 /// Where a release's assets are served from, up to the tag.
 const RELEASE_DOWNLOAD_BASE: &str = "https://github.com/fredsystems/freminal/releases/download";
+
+/// The bytes of a URL path segment that are written as `%XX`: everything but
+/// the characters RFC 3986 allows in a path segment (`pchar`), which are the
+/// unreserved ones, the sub-delimiters, `:` and `@`.
+const PATH_SEGMENT_ESCAPES: &AsciiSet = &NON_ALPHANUMERIC
+    // unreserved
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~')
+    // sub-delims
+    .remove(b'!')
+    .remove(b'$')
+    .remove(b'&')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')')
+    .remove(b'*')
+    .remove(b'+')
+    .remove(b',')
+    .remove(b';')
+    .remove(b'=')
+    // the other two pchar characters
+    .remove(b':')
+    .remove(b'@');
 
 /// The digits of a lowercase hexadecimal number.
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -413,13 +439,24 @@ fn read_assets(directory: &Path, tag: &str) -> Result<Vec<output::Asset>> {
             let (size, sha256) = size_and_sha256(&path)
                 .wrap_err_with(|| format!("failed to read {}", path.display()))?;
             Ok(output::Asset {
-                url: format!("{RELEASE_DOWNLOAD_BASE}/{tag}/{name}"),
+                url: format!(
+                    "{RELEASE_DOWNLOAD_BASE}/{}/{}",
+                    path_segment(tag),
+                    path_segment(&name)
+                ),
                 sha256,
                 size,
                 name,
             })
         })
         .collect()
+}
+
+/// `text` as one segment of a URL path: the UTF-8 bytes outside RFC 3986's
+/// `pchar` set are written `%XX`, so a `/`, `#`, `?`, `%` or space in a tag or
+/// file name cannot change which resource the URL names.
+fn path_segment(text: &str) -> String {
+    utf8_percent_encode(text, PATH_SEGMENT_ESCAPES).to_string()
 }
 
 /// The size in bytes and the lowercase-hex SHA-256 of the file at `path`,
@@ -871,6 +908,52 @@ mod tests {
                     "url": "https://github.com/fredsystems/freminal/releases/download/v1.2.3/b.txt"
                 }
             ])
+        );
+    }
+
+    #[test]
+    fn an_asset_url_percent_encodes_the_tag_and_the_name_as_path_segments() {
+        let assets = tempfile::tempdir().unwrap();
+        for name in [
+            "a b#c%d.txt",
+            "é.bin",
+            "plain-1.2.3_x~y.AppImage",
+            "keep!$&'()*+,;=:@.txt",
+        ] {
+            fs::write(assets.path().join(name), b"x").unwrap();
+        }
+
+        let found = read_assets(assets.path(), "nightly 1/2").unwrap();
+
+        let urls: BTreeMap<&str, &str> = found
+            .iter()
+            .map(|asset| (asset.name.as_str(), asset.url.as_str()))
+            .collect();
+        let base = "https://github.com/fredsystems/freminal/releases/download/nightly%201%2F2";
+        assert_eq!(urls["a b#c%d.txt"], format!("{base}/a%20b%23c%25d.txt"));
+        assert_eq!(urls["é.bin"], format!("{base}/%C3%A9.bin"));
+        // Unreserved characters, sub-delimiters, `:` and `@` stay as written.
+        assert_eq!(
+            urls["plain-1.2.3_x~y.AppImage"],
+            format!("{base}/plain-1.2.3_x~y.AppImage")
+        );
+        assert_eq!(
+            urls["keep!$&'()*+,;=:@.txt"],
+            format!("{base}/keep!$&'()*+,;=:@.txt")
+        );
+    }
+
+    #[test]
+    fn ordinary_release_names_and_tags_are_unchanged() {
+        let assets = tempfile::tempdir().unwrap();
+        fs::write(assets.path().join("freminal-0.13.2-linux-amd64.deb"), b"x").unwrap();
+
+        let found = read_assets(assets.path(), "v0.13.2").unwrap();
+
+        assert_eq!(
+            found[0].url,
+            "https://github.com/fredsystems/freminal/releases/download/v0.13.2/\
+             freminal-0.13.2-linux-amd64.deb"
         );
     }
 

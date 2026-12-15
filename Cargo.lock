@@ -5308,6 +5308,7 @@ dependencies = [
  "duct",
  "flate2",
  "freminal-common",
+ "percent-encoding",
  "regex",
  "schemars",
  "semver",
