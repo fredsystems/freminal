@@ -368,6 +368,33 @@ mod tests {
     }
 
     #[test]
+    fn a_source_title_that_names_a_task_fails_vt_check_and_the_export() {
+        let copy = fixture_copy();
+        let sources_path = copy.path().join("docs/vt/sources.toml");
+        let text = fs::read_to_string(&sources_path).unwrap();
+        fs::write(
+            &sources_path,
+            text.replace(
+                "XTerm Control Sequences",
+                "XTerm Control Sequences (Task 123)",
+            ),
+        )
+        .unwrap();
+
+        let checked = crate::vt::check_root(copy.path()).unwrap();
+        let error = vt(copy.path()).err().expect("the export must fail");
+
+        assert!(
+            checked
+                .iter()
+                .any(|problem| problem.to_string().contains("source xterm-ctlseqs title")),
+            "{checked:?}"
+        );
+        let message = format!("{error:#}");
+        assert!(message.contains("source xterm-ctlseqs title"), "{message}");
+    }
+
+    #[test]
     fn stale_generated_documents_fail_the_export() {
         let copy = fixture_copy();
         fs::write(

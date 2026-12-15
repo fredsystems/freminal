@@ -818,6 +818,17 @@ mod tests {
     }
 
     #[test]
+    fn a_source_title_that_names_a_task_is_a_problem_in_the_tree() {
+        let mut tree = tree(Vec::new());
+        tree.sources.as_mut().unwrap().text =
+            SOURCES.replace("\"ECMA-48\"", "\"ECMA-48 (Task 123)\"");
+
+        let found = messages(&tree);
+
+        assert_one_problem(&found, "source ecma-48 title");
+    }
+
+    #[test]
     fn a_missing_sources_file_is_an_empty_registry() {
         let mut tree = tree(Vec::new());
         tree.sources = None;
