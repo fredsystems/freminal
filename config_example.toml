@@ -615,6 +615,8 @@ limit = 10000
 # Name of a layout file to load on startup. If the value contains a path
 # separator it is treated as a file path; otherwise Freminal looks for
 # <name>.toml in the layouts folder (~/.config/freminal/layouts/ on Linux).
+# When no such file exists, a layout in that folder whose [layout] name is the
+# value is used instead.
 # Overridden by the --layout CLI flag.
 # Layouts are trusted input: their command/shell/env entries run without
 # confirmation, so only point this at layouts you wrote or reviewed.

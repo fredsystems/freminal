@@ -1540,6 +1540,9 @@ startup resolves (the file name or stem, whichever startup expects). Startup als
 value that matches a layout's display name, as a fallback, so configs the picker already wrote
 keep working. Tests for both.
 
+- **Done (2026-12-14).** The picker saves the file stem (`LayoutSummary::library_key`); new
+  `layout::resolve_layout_reference` falls back to the display name. Picker test failed first.
+
 ### 184.4 — The `load_layout` action does nothing
 
 Found as 19.C13. `KeyAction::LoadLayout` is accepted in `[keybindings]` but its dispatch is a

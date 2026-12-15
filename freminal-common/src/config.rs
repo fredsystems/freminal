@@ -1506,8 +1506,9 @@ pub struct StartupConfig {
     ///
     /// If this is a bare name (no path separators, no `.toml` extension), the
     /// layout file `<name>.toml` in the layouts folder of the config directory
-    /// (`~/.config/freminal/layouts/` on Linux) is used.
-    /// Otherwise it is treated as a file path.
+    /// (`~/.config/freminal/layouts/` on Linux) is used; when no such file
+    /// exists, a layout in that folder whose `[layout] name` is the value is
+    /// used instead. Otherwise it is treated as a file path.
     ///
     /// Overridden by the `--layout` CLI flag.
     #[serde(default, skip_serializing_if = "Option::is_none")]

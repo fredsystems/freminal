@@ -299,21 +299,13 @@ impl FreminalGui {
     }
 
     /// Resolve the path of a `--layout` or `startup.layout` name-or-path
-    /// string against the layout library directory.
-    ///
-    /// If the value has a `.toml` extension or contains a path separator it
-    /// is treated as a literal path; otherwise it is looked up inside the
-    /// layout library as `<name>.toml`.
+    /// string against the layout library directory. See
+    /// [`freminal_common::layout::resolve_layout_reference`].
     pub(super) fn resolve_startup_layout_path(name_or_path: &str) -> std::path::PathBuf {
-        let p = std::path::Path::new(name_or_path);
-        if p.extension().is_some_and(|e| e == "toml") || p.components().count() > 1 {
-            p.to_path_buf()
-        } else {
-            freminal_common::config::layout_library_dir().map_or_else(
-                || p.to_path_buf(),
-                |d| d.join(format!("{name_or_path}.toml")),
-            )
-        }
+        freminal_common::layout::resolve_layout_reference(
+            name_or_path,
+            freminal_common::config::layout_library_dir().as_deref(),
+        )
     }
 
     /// Whether the first window will immediately have its tabs replaced by

@@ -918,6 +918,56 @@ pub struct LayoutSummary {
     pub path: PathBuf,
 }
 
+impl LayoutSummary {
+    /// The value that names this layout in `--layout` or `[startup] layout`:
+    /// the file name without its `.toml` extension, which the startup lookup
+    /// resolves as `<layout library>/<value>.toml`.
+    ///
+    /// `None` when the file name is not valid UTF-8, since such a name cannot
+    /// be written into the config file.
+    #[must_use]
+    pub fn library_key(&self) -> Option<&str> {
+        self.path.file_stem().and_then(std::ffi::OsStr::to_str)
+    }
+
+    /// Whether `value`, as written in `--layout` or `[startup] layout`, names
+    /// this layout: it is the layout's [`library_key`](Self::library_key), or
+    /// its display name (the lookup's fallback).
+    #[must_use]
+    pub fn is_named_by(&self, value: &str) -> bool {
+        self.library_key() == Some(value) || self.name == value
+    }
+}
+
+/// Resolve a `--layout` or `[startup] layout` value to the layout file it
+/// names.
+///
+/// A value with a `.toml` extension or a path separator is a literal path.
+/// Otherwise it is looked up in `library` (the layout library directory) as
+/// `<value>.toml`. When that file does not exist, a layout in the library
+/// whose display name is `value` is used instead, so a value naming a layout
+/// by its `[layout] name` still loads. With no match, or no library, the
+/// `<value>.toml` path (or the bare value) is returned and loading it reports
+/// the error.
+#[must_use]
+pub fn resolve_layout_reference(value: &str, library: Option<&Path>) -> PathBuf {
+    let literal = Path::new(value);
+    if literal.extension().is_some_and(|e| e == "toml") || literal.components().count() > 1 {
+        return literal.to_path_buf();
+    }
+    let Some(dir) = library else {
+        return literal.to_path_buf();
+    };
+    let by_file = dir.join(format!("{value}.toml"));
+    if by_file.is_file() {
+        return by_file;
+    }
+    discover_layouts(dir)
+        .into_iter()
+        .find(|summary| summary.name == value)
+        .map_or(by_file, |summary| summary.path)
+}
+
 /// Scan a directory for layout files and return their summaries.
 ///
 /// Each `.toml` file in `dir` is parsed (headers only) and returned as a
@@ -1593,6 +1643,82 @@ size = [640, 480]
         assert_eq!(summaries[0].path, valid_path);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    /// A layout library holding `SIMPLE_LAYOUT` (display name "Simple") as
+    /// `simple-file.toml`.
+    fn library_with_simple_layout() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("simple-file.toml");
+        Layout::from_str_content(Path::new("test.toml"), SIMPLE_LAYOUT)
+            .expect("parse failed")
+            .save_to_file(&path)
+            .expect("save failed");
+        (dir, path)
+    }
+
+    #[test]
+    fn layout_reference_by_file_name_resolves_in_the_library() {
+        let (dir, path) = library_with_simple_layout();
+        assert_eq!(
+            resolve_layout_reference("simple-file", Some(dir.path())),
+            path
+        );
+    }
+
+    #[test]
+    fn layout_reference_by_display_name_falls_back_to_the_named_layout() {
+        let (dir, path) = library_with_simple_layout();
+        assert_eq!(resolve_layout_reference("Simple", Some(dir.path())), path);
+    }
+
+    #[test]
+    fn layout_reference_file_name_wins_over_another_layouts_display_name() {
+        let (dir, _simple) = library_with_simple_layout();
+        let named_file = dir.path().join("Simple.toml");
+        Layout::from_str_content(Path::new("test.toml"), TWO_PANE_ENV_LAYOUT)
+            .expect("parse failed")
+            .save_to_file(&named_file)
+            .expect("save failed");
+        assert_eq!(
+            resolve_layout_reference("Simple", Some(dir.path())),
+            named_file
+        );
+    }
+
+    #[test]
+    fn layout_reference_with_no_match_names_the_missing_library_file() {
+        let (dir, _path) = library_with_simple_layout();
+        assert_eq!(
+            resolve_layout_reference("ghost", Some(dir.path())),
+            dir.path().join("ghost.toml")
+        );
+    }
+
+    #[test]
+    fn layout_reference_with_a_path_or_extension_is_literal() {
+        let (dir, _path) = library_with_simple_layout();
+        assert_eq!(
+            resolve_layout_reference("Simple.toml", Some(dir.path())),
+            PathBuf::from("Simple.toml")
+        );
+        assert_eq!(
+            resolve_layout_reference("sub/Simple", Some(dir.path())),
+            PathBuf::from("sub/Simple")
+        );
+    }
+
+    #[test]
+    fn layout_summary_is_named_by_its_file_name_and_display_name() {
+        let summary = LayoutSummary {
+            name: "Dev Layout".to_string(),
+            description: None,
+            path: PathBuf::from("/tmp/layouts/dev.toml"),
+        };
+        assert_eq!(summary.library_key(), Some("dev"));
+        assert!(summary.is_named_by("dev"));
+        assert!(summary.is_named_by("Dev Layout"));
+        assert!(!summary.is_named_by("Dev"));
     }
 
     // -----------------------------------------------------------------
