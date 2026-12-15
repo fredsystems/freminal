@@ -1,0 +1,189 @@
+---
+title: Configuration
+description: Where freminal's config file lives, how settings are layered, how to change them from the Settings window or by reloading the file, and how to manage them with home-manager.
+order: 20
+---
+
+Freminal reads one TOML file, `config.toml`. Every setting is optional: anything you leave out
+keeps its built-in default, so a config file can be as short as one line.
+
+## Find the config file
+
+The file lives in a different place on each platform:
+
+| Platform | Path                                                 |
+| -------- | ---------------------------------------------------- |
+| Linux    | `$XDG_CONFIG_HOME/freminal/config.toml`              |
+| macOS    | `~/Library/Application Support/Freminal/config.toml` |
+| Windows  | `%APPDATA%\Freminal\config.toml`                     |
+
+On Linux `$XDG_CONFIG_HOME` is usually `~/.config`, so the file is `~/.config/freminal/config.toml`.
+Freminal creates the folder, but not the file. Create the file yourself, or open the
+[Settings window](#change-settings-in-the-settings-window) and click Apply, which writes it.
+
+Linux also reads an optional system-wide file at `/etc/freminal/config.toml`.
+
+For a starting point with every option documented, copy
+[`config_example.toml`](https://github.com/fredsystems/freminal/blob/main/config_example.toml).
+The full list of options and their defaults is in the [configuration reference](/docs/config/).
+
+## Write a minimal config
+
+This file sets a font, a cursor and a theme, and leaves everything else at its default:
+
+```toml
+[font]
+family = "JetBrainsMono Nerd Font"
+size = 14.0
+
+[cursor]
+shape = "bar"
+blink = false
+
+[theme]
+dark_name = "catppuccin-mocha"
+light_name = "catppuccin-latte"
+mode = "auto"
+
+[scrollback]
+limit = 20000
+
+[keybindings]
+reload_config = "Ctrl+Alt+R"
+```
+
+Here `mode = "auto"` follows your operating system's light or dark setting. See
+[themes](/docs/themes/) for the theme names and [keybindings](/docs/keybindings/) for the actions
+you can rebind and their defaults.
+
+If the file has a syntax error, an unknown theme name or a value outside its allowed range (a
+font size outside 4 to 96, for example), freminal exits at startup instead of guessing. It prints
+the error to the terminal it was started from. On Windows freminal has no console, so the error is
+not shown and the window simply never opens.
+
+## Use a different config file
+
+Pass `--config` to read a specific file:
+
+```sh
+freminal --config ~/dotfiles/freminal-work.toml
+```
+
+With `--config`, freminal reads only that file on top of the built-in defaults. The user file, the
+system file and `FREMINAL_CONFIG` are all ignored. Settings you apply in the Settings window are
+saved to that file too.
+
+## How settings are layered
+
+Freminal builds its settings in this order, and a later step overrides an earlier one:
+
+1. The built-in defaults.
+2. `/etc/freminal/config.toml` (Linux only), if it exists.
+3. Your user `config.toml`, if it exists.
+4. The file named by the `FREMINAL_CONFIG` environment variable, if it is set and the file exists.
+5. Command-line flags.
+
+Layers are merged section by section. A file only affects the sections it contains, so a system
+file can set a default `[font]` and your user file can set only `[theme]`. When two files both
+contain the same section, the later file's section replaces the earlier one completely: keys the
+later file leaves out go back to their defaults rather than keeping the earlier file's value.
+`[keybindings]` is the exception. It merges action by action, so a later layer replaces only the
+actions it names.
+
+Passing `--config` replaces steps 2 to 4 with that one file.
+
+Three command-line flags override a config setting: `--shell` overrides `[shell] path`,
+`--hide-menu-bar` turns on `[ui] hide_menu_bar`, and `--layout` overrides `[startup] layout`. The
+other flags describe the launch, not your settings. They are listed in the [command line
+reference](/docs/cli/).
+
+## Change settings in the Settings window
+
+Open the Settings window with one of these:
+
+- Choose Settings from the Freminal menu.
+- Press `Ctrl+Shift+,` (`Cmd+Shift+,` on macOS), the default for the `open_settings` action.
+
+Appearance changes such as the theme and the font preview live as you make them, so you can see
+them before you commit. The buttons at the bottom decide what happens next:
+
+- **Apply** writes your changes to the config file and keeps the window open, so you can keep
+  adjusting.
+- **OK** does the same and closes the window.
+- **Cancel** closes the window without saving. If you have unsaved edits, freminal asks whether to
+  save them first. Cancelling puts back the appearance you had before any previews.
+- **Reset to Defaults** fills the window with the built-in defaults. Nothing is saved until you
+  click Apply or OK.
+
+Apply writes the whole configuration, not only the settings you touched, and it does not keep
+comments or formatting from a file you wrote by hand. If you hand-edit your config, make your edits
+in the file and use [Reload Config](#reload-the-file-after-editing-it) instead.
+
+The window saves to the `--config` file if you gave one, and otherwise to your user `config.toml`,
+even when a system file or `FREMINAL_CONFIG` supplied some of the settings. If that file cannot be written, or the configuration is managed
+by [home-manager](#manage-settings-with-home-manager), the window opens read-only with a banner
+that says why.
+
+## Reload the file after editing it
+
+Freminal does not watch the config file. After you edit it, choose Session, then Reload Config
+from the menu bar. Freminal re-reads the file and applies every change to all open windows and
+panes. It shows a "Config reloaded" notice, or an error if the file would not load, in which case
+your current settings stay in place.
+
+Reload Config needs to know which file to read, and freminal only knows that when you started it
+with `--config`. Without `--config` the menu entry is greyed out, and a key bound to the action
+shows an error message instead. Then you can still close and reopen freminal, or make the change
+in the Settings window.
+
+Reload Config has no default shortcut. Bind one with the `reload_config` action, as in the example
+above. A reload re-reads the file only, so a flag such as `--shell` or `--hide-menu-bar` that you
+started freminal with no longer applies afterwards.
+
+## Manage settings with home-manager
+
+If you use Nix, the home-manager module generates `config.toml` for you from a `settings`
+attribute set. Import the module from the freminal flake and enable it:
+
+```nix
+{
+  imports = [ freminal.homeManagerModules.default ];
+
+  programs.freminal = {
+    enable = true;
+    settings = {
+      font.family = "JetBrainsMono Nerd Font";
+      font.size = 14.0;
+      cursor.shape = "bar";
+      theme.dark_name = "catppuccin-mocha";
+      theme.light_name = "catppuccin-latte";
+      theme.mode = "auto";
+      keybindings.new_tab = "Ctrl+Shift+T";
+    };
+  };
+}
+```
+
+The attribute names match the TOML sections and keys. Most options in the
+[configuration reference](/docs/config/) are available as typed attributes, but the module's list
+is fixed and a few options are missing, so a setting you cannot find there cannot be set through
+the module. For example, `bell.on_command_finished` is not available, and `bell.mode` accepts only
+`"visual"` and `"none"`. The module writes the file to
+`$XDG_CONFIG_HOME/freminal/config.toml` on Linux and to
+`~/Library/Application Support/Freminal/config.toml` on macOS. It only writes the settings you set,
+plus `cursor`, `theme` and `scrollback`, which are always written with the module's own defaults.
+That includes `scrollback.limit`, which the module defaults to 4000 lines, so set it yourself if
+you want more.
+
+The generated file is marked as managed by home-manager. The Settings window then opens read-only
+and tells you to change your home-manager configuration instead. See [install](install.md) for
+getting the package itself.
+
+## Related pages
+
+- [Configuration reference](/docs/config/): every option, its type and default.
+- [Command line reference](/docs/cli/): every flag.
+- [Keybindings](/docs/keybindings/): the default shortcuts and the actions you can rebind.
+- [Themes](/docs/themes/): the bundled colour schemes.
+- [Layouts](layouts.md): saved tab and pane arrangements, loaded at startup or from the menu.
+- [Shell integration](shell-integration.md): the `[shell_integration]` settings.

@@ -333,6 +333,20 @@
           rust_options.xtaskCheck = "pc";
           # Self-hosted runner used by fuzz-nightly.yml.
           extraActionlintRunnerLabels = [ "freminal-fuzz" ];
+          # Replaces the bundle's lychee hook whole, declared as pre-commit-checks
+          # declares it, plus one exclusion: the user documentation pages in
+          # docs/ link to site routes such as /docs/cli/ that exist only on
+          # freminal.com, so lychee cannot resolve them locally. The website's
+          # end-to-end suite follows and checks every one of those links.
+          extraHooks.lychee = {
+            enable = true;
+            entry = "${precommit.packages.${system}.link-check}/bin/lychee-wrapper";
+            files = "\\.(md|mdx)$";
+            excludes = [ "^docs/[^/]+\\.md$" ];
+            pass_filenames = true;
+            require_serial = true;
+            verbose = true;
+          };
           extraExcludes = [
             "^speed_tests/"
             "^Documents/reference"

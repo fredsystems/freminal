@@ -1,0 +1,258 @@
+---
+title: Layouts
+description: Save your windows, tabs and split panes as a TOML layout, write one by hand with variables, and load it from the command line, the Layouts menu or at startup.
+order: 30
+---
+
+A layout is a TOML file that describes a workspace: which windows to open, which tabs each one
+has, how each tab is split into panes, and what each pane starts with (a directory, a command, a
+shell, environment variables, a title). Layouts are plain text, so you can edit them by hand,
+share them and keep them in version control next to a project.
+
+## Where layout files live
+
+Freminal keeps its layouts in one folder and finds every `.toml` file in it:
+
+| Platform  | Folder                                            |
+| --------- | ------------------------------------------------- |
+| Linux/BSD | `$XDG_CONFIG_HOME/freminal/layouts/`              |
+| macOS     | `~/Library/Application Support/Freminal/layouts/` |
+| Windows   | `%APPDATA%\Freminal\layouts\`                     |
+
+On most Linux systems the first one is `~/.config/freminal/layouts/`. Freminal creates the folder
+the first time it needs it. A file that is not valid TOML, or that has a key with the wrong kind of value (a number where a
+string belongs, say), is left out of the Layouts menu, and freminal shows a message at startup
+naming the files it skipped.
+
+## Write a layout
+
+This layout opens one window with two tabs. The first tab has an editor on the left and a
+terminal over a Git client on the right. Save it as `dev.toml` in the layouts folder:
+
+```toml
+[layout]
+name = "Development"
+description = "Editor, terminal and git, plus a server tab"
+
+[layout.variables]
+project_dir = "~/projects/default"
+
+[[windows]]
+size = [1200, 800]
+
+  [[windows.tabs]]
+  title = "Editor"
+  active = true
+
+    [[windows.tabs.panes]]
+    id = "root"
+    split = "vertical"
+    ratio = 0.65
+
+    [[windows.tabs.panes]]
+    id = "editor"
+    parent = "root"
+    position = "first"
+    directory = "${project_dir}"
+    command = "nvim ."
+    active = true
+
+    [[windows.tabs.panes]]
+    id = "sidebar"
+    parent = "root"
+    position = "second"
+    split = "horizontal"
+    ratio = 0.5
+
+    [[windows.tabs.panes]]
+    id = "terminal"
+    parent = "sidebar"
+    position = "first"
+    directory = "${project_dir}"
+
+    [[windows.tabs.panes]]
+    id = "git"
+    parent = "sidebar"
+    position = "second"
+    directory = "${project_dir}"
+    command = "lazygit"
+
+  [[windows.tabs]]
+  title = "Server"
+
+    [[windows.tabs.panes]]
+    id = "server"
+    directory = "${project_dir}"
+    command = "cargo watch -x run"
+    env = { RUST_LOG = "debug", PROJECT_ROOT = "${project_dir}", USER_NAME = "$ENV{USER}" }
+```
+
+### The header
+
+`[layout]` is optional. `name` is what the Layouts menu shows (a layout without one appears as
+"Unnamed Layout"), and `description` is a note for you. `[layout.variables]` holds default values
+for [variables](#use-variables-in-a-layout).
+
+### Windows and tabs
+
+Each `[[windows]]` block is one window. `size` is width and height in pixels, `position` is
+`[x, y]` in pixels. Both are optional. Freminal cannot position windows on Wayland, where the
+compositor decides, so `position` is ignored there; `size` still applies. A `monitor` number is
+accepted and currently ignored.
+
+Each `[[windows.tabs]]` block is a tab. Mark one tab `active = true` to have it selected when the
+layout opens; otherwise the first tab is. `title` is the tab's starting title, and the shell can
+replace it. `custom_name` is a name you pinned yourself (by renaming the tab), and freminal keeps it.
+
+If you only need one window, leave out `[[windows]]` and write the tabs at the top level as
+`[[tabs]]` with `[[tabs.panes]]`:
+
+```toml
+[layout]
+name = "Simple"
+
+[[tabs]]
+title = "Main"
+
+  [[tabs.panes]]
+  id = "main"
+  directory = "~/projects"
+```
+
+### Panes and splits
+
+A tab's panes are a flat list. Each entry has an `id` that is unique within the tab. There are
+two kinds:
+
+- A **split** has `split = "vertical"` (left and right) or `split = "horizontal"` (top and
+  bottom), and a `ratio` for how much room the first half gets. The ratio defaults to `0.5`, and
+  freminal keeps it between `0.1` and `0.9`. Every split needs exactly two children.
+- A **pane** is a terminal. It has no `split`.
+
+Every entry except the first names its `parent` (the `id` of a split) and its `position` in it,
+either `"first"` (left or top) or `"second"` (right or bottom). The one entry with no `parent` is
+the top of the tab, wherever it sits in the list. A tab with a single pane needs only that one entry. Mark one pane
+`active = true` to give it focus.
+
+A pane can set:
+
+| Key         | What it does                                                             |
+| ----------- | ------------------------------------------------------------------------ |
+| `directory` | Folder to start in. `~` means your home folder (see below).              |
+| `command`   | Typed into the pane's shell, followed by Enter, once the shell starts.   |
+| `shell`     | Program to run instead of your default shell, for this pane only.        |
+| `env`       | Extra environment variables: `env = { FOO = "bar" }`.                    |
+| `title`     | Starting title for the pane.                                             |
+| `active`    | Give this pane focus when the layout opens.                              |
+
+`~` is filled in from the `HOME` environment variable, which Windows usually does not set, so
+write a full path on Windows.
+
+If a `directory` does not exist, is not a folder, or cannot be checked within a fraction of a
+second, the pane starts in the default folder instead of failing.
+
+## Use variables in a layout
+
+Variables let one layout serve many projects. They work in `directory`, `command`, `shell`,
+`title` and the values of `env`:
+
+- `${name}` is a named variable. Give it a default under `[layout.variables]`.
+- `$1`, `$2`, and so on are the extra words you put after `--layout` on the command line.
+- `$ENV{NAME}` is an environment variable, such as `$ENV{HOME}`.
+
+A reference that cannot be filled in stays as written, so a missing `$1` shows up as a literal
+`$1`. Give every variable a default if you also load the layout from the menu, which passes no
+extra words.
+
+## Open a layout
+
+From the command line, pass the layout's name (the file name without `.toml`) or a path to a
+`.toml` file. Words after it become `$1`, `$2`; `--var NAME=VALUE` sets a named variable and can
+be repeated:
+
+```sh
+freminal --layout dev ~/projects/frontend
+freminal --layout dev --var project_dir=~/projects/backend
+freminal --layout ./layouts/work.toml
+```
+
+`--layout` cannot be combined with `-e`. If you also pass `--working-directory`, panes that do
+not set their own `directory` start there. See [the command-line reference](/docs/cli/).
+
+To open a layout every time freminal starts, set it in `config.toml`. The value is a file name
+without `.toml`, or a path:
+
+```toml
+[startup]
+layout = "dev"
+```
+
+A `--layout` on the command line wins over this setting. A layout opened this way gets no `$1`
+and no `--var` values, so rely on `[layout.variables]` defaults. The Startup tab of the Settings
+window also has a Default Layout picker.
+
+To open a layout from a running window, use the **Layouts** menu and click its name. The layout
+replaces the current window's tabs and panes, with no confirmation, and any extra windows in the
+layout open as new windows. There is no way to add a layout's tabs next to your existing ones.
+
+Layouts run what they contain: `command`, `shell` and `env` take effect as soon as the layout
+loads, with no prompt. Read a layout you did not write before you open it, and keep the layouts
+folder writable only by you.
+
+## Save your current session
+
+Open **Layouts**, choose **Save Layout**, type a name and press Enter. Freminal writes every open
+window to a file in the layouts folder, named after what you typed with anything other than
+letters, digits, `-` and `_` turned into `_`. Saving under a name you already used replaces that
+file. The new layout appears in the Layouts menu straight away.
+
+A saved layout records each window's size and position, the tabs and their order, the split
+structure and ratios, each pane's folder and title, the active tab and its active pane, and the
+names you gave tabs. It does not record running programs, `command`, `shell` or `env`; add those
+by hand afterwards. Folders are saved as absolute paths, and you can swap them for variables.
+
+Freminal reads a pane's folder from the shell when shell integration is on (see
+[shell integration](shell-integration.md)) and otherwise asks the operating system, so folders
+are recorded even without it.
+
+Save Layout has no default key. To bind one, add it to `config.toml`; see
+[the keybindings reference](/docs/keybindings/):
+
+```toml
+[keybindings]
+save_layout = "Ctrl+Alt+S"
+```
+
+## Restore your last session automatically
+
+Freminal keeps a layout called `last_session.toml` in the layouts folder. It rewrites it about
+once a minute when something has changed, and again when you close freminal. At the next launch
+it opens that layout, so your windows, tabs, splits and folders come back. Programs that were
+running are not restarted.
+
+Restore is on by default. To turn it off:
+
+```toml
+[startup]
+restore_last_session = false
+```
+
+Freminal still keeps `last_session.toml` up to date when the setting is off, so you can turn it
+back on later; it just does not open it. The last session is also not restored when:
+
+- you pass `--layout`, or `[startup] layout` is set, because that layout opens instead;
+- you start freminal with a command (`freminal -- vim notes.txt` or `freminal -e htop`);
+- you pass `--working-directory`.
+
+A launch that starts with a command is not saved either, since a one-off program is not worth
+restoring.
+
+If `last_session.toml` is empty or damaged, freminal shows a message and opens a normal shell.
+The file also appears in the Layouts menu as "Last Session".
+
+## Manage the library
+
+Every `.toml` file in the layouts folder shows up in the Layouts menu and in the Startup tab of
+the Settings window, which also lists each layout's description and has a Delete button. You can
+also add, rename or delete files yourself. For every option mentioned here, see
+[the configuration reference](/docs/config/).

@@ -17,7 +17,7 @@ unrouted-CSI case; the handler itself has no case for Ps=22.
 Ps=22 falls through to `other => Err(UnknownEraseDisplayMode(other))`
 (ed.rs:35), so `CSI 22 J` is `Invalid`, not a no-op; `missing` is correct
 since there is no code implementing this specific Ps value. Task 141
-(v0.13.2). Also a prerequisite for the multiple-cursors protocol
+(v0.13.3). Also a prerequisite for the multiple-cursors protocol
 (`csi-multiple-cursors.toml`), since kitty's spec lists Ps=22 alongside
 Ps=2 and Ps=3 as the ED values that must clear extra cursors.
 '''
@@ -28,4 +28,4 @@ anchor = "an-escape-code-to-move-the-contents-of-the-screen-into-the-scrollback"
 
 [gap]
 importance = "low"
-planned = "v0.13.2"
+planned = "v0.13.3"

@@ -6,8 +6,10 @@ summary = "Recognised and ignored; the mouse pointer's color is not customizable
 concepts = ["osc-parsing"]
 description = '''
 Nothing is stored or answered, but the value still occupies its place in an
-OSC 10-19 chain, so a later code in the same sequence (such as `OSC 10 ; fg ;
-bg ; mouse-fg ST`) is not misaligned by it.
+OSC 10-19 chain, so a later code in the same sequence is not misaligned by
+it. For example, in `OSC 13 ; a ; b ; c ; d ; e ST` the values `a` to `d`
+belong to OSC 13 to 16 and are ignored, and `e` is applied as OSC 17, the
+selection background.
 '''
 
 [[reference]]

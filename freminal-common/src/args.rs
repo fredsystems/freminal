@@ -22,12 +22,18 @@ pub struct Args {
     #[arg(long = "show-all-debug")]
     pub show_all_debug: bool,
 
-    /// Write logs to a file in the current directory.
+    /// **Deprecated and ignored.** Kept so existing command lines still work.
     ///
-    /// Accepts `--write-logs-to-file`, `--write-logs-to-file=true`, or
-    /// `--write-logs-to-file=false`. When the flag is present without a value,
-    /// it defaults to true. When the flag is absent, the config file value is
-    /// used (falling back to false if not configured).
+    /// Freminal always writes a log file, so this flag changes nothing (the
+    /// value, `true` or `false`, is accepted and ignored, and freminal logs a
+    /// warning when it is given). Log files go to the platform log directory:
+    /// `$XDG_STATE_HOME/freminal/` on Linux and BSD (usually
+    /// `~/.local/state/freminal/`), `~/Library/Logs/Freminal/` on macOS and
+    /// `%LOCALAPPDATA%\Freminal\logs\` on Windows. They rotate daily
+    /// (`freminal.YYYY-MM-DD.log`) and the seven most recent are kept. If no log
+    /// directory is available or the file cannot be created, logs go to the
+    /// console only. The file's log level is `level` in the `[logging]`
+    /// section of the config file (default `info`).
     #[arg(
         long = "write-logs-to-file",
         value_name = "BOOL",
@@ -128,9 +134,12 @@ pub struct Args {
     /// layout's `$1`, `$2` instead.
     ///
     /// Examples:
-    ///   freminal yazi
-    ///   freminal -- nvim -u NONE file.txt
-    ///   freminal htop
+    ///
+    /// `freminal yazi`
+    ///
+    /// `freminal -- nvim -u NONE file.txt`
+    ///
+    /// `freminal htop`
     #[arg(trailing_var_arg = true)]
     pub command: Vec<String>,
 

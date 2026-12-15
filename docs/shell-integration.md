@@ -1,0 +1,159 @@
+---
+title: Shell integration
+description: Mark prompts and commands, track the working directory, and get notified when long commands finish, with no setup for bash, zsh and fish.
+order: 40
+---
+
+Shell integration is a small script that runs inside your shell and tells freminal where each prompt, command and result begins and ends. Freminal turns that into command blocks and gutters, remembers your working directory, and can notify you when a long command finishes.
+
+For bash, zsh and fish you do not have to set anything up. Freminal loads the scripts itself when it starts your shell.
+
+## What you get
+
+- **Command blocks and gutters.** Each command, with its output, becomes a block. A thin strip on the left edge shows its status: the theme's green for success, red for failure and yellow while it runs. Commands that run for two seconds or more get a duration label. Configure this under `[command_blocks]`.
+- **Jump between commands.** `Ctrl+Shift+Up` and `Ctrl+Shift+Down` move to the previous and next prompt.
+- **Copy a command's output.** `Ctrl+Shift+Y` copies the output of the last finished command. The right-click menu has "Copy Command Output" for the block under the pointer.
+- **Fold and unfold output.** Clicking the placeholder row of a folded block unfolds it, and `Ctrl+Shift+U` unfolds every block. The fold actions `fold_previous_command` and `fold_all` have no default key; bind them under `[keybindings]` if you want them.
+- **A new tab or split opens where you were.** The shell reports its working directory at every prompt, so a new tab or split starts in the directory you `cd`'d to. Without the integration, freminal falls back to asking the operating system for the shell's directory.
+- **Quick command history.** `Ctrl+Shift+M` opens a searchable list of your shell history and this session's commands. The scripts tell freminal which history file your shell really uses. Picking an entry types it at the prompt without running it.
+- **Notifications.** See [Get notified when a command finishes](#get-notified-when-a-command-finishes).
+- **`sudo` keeps the terminfo entry.** See [Keep TERMINFO under sudo](#keep-terminfo-under-sudo).
+
+The default keys are listed on the [keybindings reference](/docs/keybindings/). The escape sequences the scripts send are documented as [OSC 133 A](/docs/vt/osc-133-a/), [OSC 133 D](/docs/vt/osc-133-d/), [OSC 7](/docs/vt/osc-7/) and [OSC 1338](/docs/vt/osc-1338/), and [how freminal treats OSC 133](vt/concepts/osc-133-freminal.md) explains why markers from other tools are ignored.
+
+## How it is turned on
+
+When freminal starts your shell in a pane, it recognises bash, zsh and fish by the name of the program and sets up the environment so the scripts load first:
+
+| Shell | What freminal does                                                                          |
+| ----- | ------------------------------------------------------------------------------------------- |
+| bash  | Starts bash with `--posix` and `ENV` pointing at the script, which then leaves posix mode   |
+| zsh   | Sets `ZDOTDIR` to the script's directory and restores your own `ZDOTDIR` afterwards         |
+| fish  | Puts the script's directory first in `XDG_DATA_DIRS` so fish loads its `vendor_conf.d` file |
+
+After that your normal startup files run: for bash `~/.bash_profile`, `~/.bash_login` or `~/.profile` in a login shell and `~/.bashrc` otherwise, for zsh `~/.zshenv` and the rest of your usual files, and for fish its usual configuration. Your prompt theme, aliases and functions keep working. Prompt frameworks such as Starship are fine: the scripts re-attach their markers around whatever prompt you have.
+
+The scripts are only loaded for a shell that freminal starts itself. They are not loaded when the pane runs a command instead of a shell (for example `freminal -- htop`), when the shell is anything other than bash, zsh or fish, or over `ssh` on a remote machine.
+
+Freminal looks at the shell the pane runs: a [layout](layouts.md) pane's own `shell`, else `--shell` or `[shell] path`, else your `$SHELL`.
+
+## Where the scripts are kept
+
+Freminal carries the scripts inside its program and writes them to a folder at every launch, replacing any file whose contents differ. Do not edit them; your changes are overwritten. Put your own customisations in your usual startup files instead.
+
+| Platform      | Folder                                                      |
+| ------------- | ----------------------------------------------------------- |
+| Linux and BSD | `$XDG_CONFIG_HOME/freminal/shell-integration/`              |
+| macOS         | `~/Library/Application Support/Freminal/shell-integration/` |
+| Windows       | `%APPDATA%\Freminal\shell-integration\`                     |
+
+On most Linux systems the first one is `~/.config/freminal/shell-integration/`.
+
+If `FREMINAL_RESOURCES_DIR` is set, freminal uses the `shell-integration` folder inside it. On Linux and BSD it does the same when a directory in `XDG_DATA_DIRS` already contains `freminal/shell-integration/`. In both cases it uses the scripts there and never writes to that folder.
+
+## Turn it off
+
+Set `set_term_program` to `false` in your [config file](configuration.md):
+
+```toml
+[shell_integration]
+set_term_program = false
+```
+
+This switches off the whole feature for panes opened afterwards. Freminal no longer sets `TERM_PROGRAM` or `TERM_PROGRAM_VERSION`, no longer loads the scripts, no longer writes them to disk, and the `sudo` wrapper goes with them. Command blocks and gutters then stay empty, because nothing sends the markers.
+
+It also shows up in the Settings window, on the Shell Integration tab.
+
+## Choose what runs
+
+Two other settings in `[shell_integration]` are independent of each other:
+
+```toml
+[shell_integration]
+sudo_preserve_terminfo = true
+reset_input_modes_on_command_end = true
+```
+
+- `sudo_preserve_terminfo` controls the `sudo` wrapper below. It only has an effect while `set_term_program` is `true`, and applies to panes opened afterwards.
+- `reset_input_modes_on_command_end` turns off the mouse, focus-reporting, kitty keyboard, `modifyOtherKeys`, in-band resize and application-escape modes a crashed program can leave on, as soon as the shell reports that the command ended. This is what stops stray characters appearing at the prompt after a program is killed. It acts on running panes immediately, but the report that triggers it comes from freminal's own scripts, which load only while `set_term_program` is on. With the scripts off, nothing sends it and the setting does nothing.
+
+To switch command blocks off without turning off the scripts, set `enabled = false` under `[command_blocks]`; `gutter = "off"` hides only the strip. Every option is listed on the [configuration reference](/docs/config/).
+
+## Keep TERMINFO under sudo
+
+`sudo` resets its environment, which drops `TERMINFO`, the variable that points programs at freminal's own terminfo entry. To prevent that, the bash, zsh and fish scripts define a `sudo` function that runs `sudo --preserve-env=TERMINFO` with your arguments. `sudo -e` and `sudo --edit` are passed through unchanged, because sudo refuses that option there. It is on by default.
+
+If your sudoers policy forbids preserving the environment, `sudo` refuses to run. Set `sudo_preserve_terminfo = false` and open a new pane. The [terminfo page](terminfo.md#keep-terminfo-under-sudo) covers the rest, including installing the entry system-wide.
+
+## Get notified when a command finishes
+
+Notifications are off until you turn them on:
+
+```toml
+[notifications]
+enabled = true
+on_command_finished = true
+command_finished_threshold_secs = 10.0
+```
+
+A command that takes at least the threshold produces a notification when it ends. By default it appears as a desktop notification if freminal is in the background and as an in-app toast if it is focused (`routing_command_finished`). A command that fails is routed by `routing_error`, which defaults to both. Commands that were never run, such as pressing Ctrl+C at an empty prompt, never notify. The options, the message template and the routing choices are on the [configuration reference](/docs/config/).
+
+## Detect freminal in your own scripts
+
+Panes set `TERM_PROGRAM` to `freminal` while `set_term_program` is on:
+
+```sh
+if [ "${TERM_PROGRAM:-}" = "freminal" ]; then
+    echo "running inside freminal"
+fi
+```
+
+In fish:
+
+```fish
+if test "$TERM_PROGRAM" = "freminal"
+    echo "running inside freminal"
+end
+```
+
+## Load the scripts by hand
+
+Use this only for a shell that freminal started without the scripts, for example one inside a pane whose command is a wrapper script. The scripts do nothing unless `TERM_PROGRAM` is `freminal`.
+
+For zsh, add this to `~/.zshrc`, using the folder from [Where the scripts are kept](#where-the-scripts-are-kept) (the examples assume `~/.config`):
+
+```zsh
+source ~/.config/freminal/shell-integration/zsh/freminal-integration
+```
+
+For fish, add this to `~/.config/fish/config.fish`:
+
+```fish
+source ~/.config/freminal/shell-integration/fish/vendor_conf.d/freminal.fish
+```
+
+Do not source the bash script from `~/.bashrc`. It loads your startup files itself, so sourcing it from them loops until bash crashes. Bash is supported only through freminal's own loading.
+
+## Troubleshooting
+
+Gutters and blocks do not appear:
+
+1. In the pane, run `echo $TERM_PROGRAM`. It should print `freminal`. If it is empty, `set_term_program` is off, or the pane was started by something other than freminal.
+2. Run `echo $0` or `ps -p $$`. Only bash, zsh and fish are supported.
+3. In bash or zsh, run `echo $__FREMINAL_SHELL_INTEGRATION_LOADED`. It prints `1` once the script has run. In fish, run `echo $__freminal_shell_integration_loaded`.
+4. Check `[command_blocks]` is not disabled and `gutter` is not `"off"`.
+5. If you run a command in the pane instead of a shell, no scripts are loaded. Start a shell from it, or load the scripts by hand as above.
+
+Other points:
+
+- **Two tools mark the same prompt.** Freminal ignores OSC 133 markers that lack its own tag, so a Starship or terminal-wide integration cannot create duplicate blocks. Reporting your directory twice (OSC 7) is harmless.
+- **Errors in `~/.bashrc` are hidden.** Freminal's bash loader silences the error messages of your startup files (their normal output still shows) so that a broken one cannot stop the integration from loading. Run `source ~/.bashrc` in the pane to see the messages.
+- **`sudo` refuses to run.** Turn off `sudo_preserve_terminfo`, as above.
+- **Changes have no effect.** Settings that change how a pane is started apply to new panes only.
+
+## Related pages
+
+- [Configuration](configuration.md): where the config file lives and how settings are loaded.
+- [Terminfo](terminfo.md): `TERM`, the terminfo entry and `sudo`.
+- [Recording](recording.md): capture a session if you need to see the markers themselves.
+- The scripts themselves are in the [shell-integration folder on GitHub](https://github.com/fredsystems/freminal/tree/main/shell-integration).

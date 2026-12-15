@@ -6,8 +6,10 @@ syntax = "CSI 12 h"
 status = "stub"
 summary = "Recognised and ignored; freminal never changes how typed input is echoed."
 description = """
-ECMA-48 defines Send/Receive Mode as a local-echo switch: set, the terminal echoes typed input
-locally instead of relying on the host to echo it back.
+ECMA-48 defines Send/Receive Mode as a local-echo switch. When reset (`CSI 12 l`, the default,
+MONITOR), locally entered data is also shown on the screen immediately, so local echo is on. When set
+(`CSI 12 h`, SIMULTANEOUS), local input is disconnected from the display and only data the host sends is
+shown, so local echo is off and the host is expected to echo typed characters.
 """
 internal_notes = """
 Recognised and not implemented: `Mode::Srm` is matched explicitly in `terminal_handler/mod.rs`

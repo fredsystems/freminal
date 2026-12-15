@@ -836,8 +836,10 @@ pub enum KeyAction {
     /// Toggle-on captures the current topology (all windows, tabs, pane
     /// trees) into the recording header, then streams events from that
     /// moment forward. Toggle-off finalises the file and releases the
-    /// writer thread. The default recording path is
-    /// `~/.config/freminal/recordings/YYYY-MM-DD_HHMMSS.frec`.
+    /// writer thread. The file is written to the `recordings` folder in the
+    /// config directory (`~/.config/freminal/recordings/` on Linux) and named
+    /// `freminal-<secs>.frec`, where `<secs>` is the start time in seconds
+    /// since the Unix epoch.
     ToggleRecording,
     /// Open the Quick Command History palette for the focused pane.
     ///
@@ -904,9 +906,10 @@ pub enum KeyAction {
     // -- Configuration ---------------------------------------------------
     /// Reload `config.toml` from disk and apply every change live.
     ///
-    /// If no config path is associated with the running session (i.e.
-    /// freminal was launched without `--config` and no default config
-    /// exists), a user-visible toast explains the no-op.  Parse errors
+    /// The file read is the one given with `--config`; without `--config`
+    /// no config path is associated with the running session, the menu
+    /// entry is disabled, and a key bound to this action shows an error
+    /// toast explaining the no-op.  Parse errors
     /// are logged and surfaced as error toasts; the currently-live
     /// configuration is preserved on failure.
     ReloadConfig,

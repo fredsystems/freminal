@@ -8,10 +8,10 @@ Every sequence freminal does not fully support, most important first, then in th
 
 | Sequence                                      | Name                                                        | Family    | Status  | Importance  | Planned |
 | --------------------------------------------- | ----------------------------------------------------------- | --------- | ------- | ----------- | ------- |
-| `CSI Pt ; Pl ; Pb ; Pr ; Pm $ r`              | DECCARA — Change Attributes in Rectangular Area             | csi       | missing | medium      | v0.13.2 |
-| `CSI Ps * x`                                  | DECSACE — Select Attribute Change Extent                    | csi       | missing | medium      | v0.13.2 |
-| `CSI > Ps ; Pt : Pc ... SP q`                 | Multiple Cursors                                            | csi       | missing | medium      | v0.13.2 |
-| `CSI Ps + T`                                  | Unscroll                                                    | csi       | missing | medium      | v0.13.2 |
+| `CSI Pt ; Pl ; Pb ; Pr ; Pm $ r`              | DECCARA — Change Attributes in Rectangular Area             | csi       | missing | medium      | v0.13.4 |
+| `CSI Ps * x`                                  | DECSACE — Select Attribute Change Extent                    | csi       | missing | medium      | v0.13.4 |
+| `CSI > Ps ; Pt : Pc ... SP q`                 | Multiple Cursors                                            | csi       | missing | medium      | v0.13.3 |
+| `CSI Ps + T`                                  | Unscroll                                                    | csi       | missing | medium      | v0.13.4 |
 | `ESC W (0x97)`                                | EPA — End of Guarded Area                                   | c1        | missing | low         | —       |
 | `ESC ^ (0x9E)`                                | PM — Privacy Message                                        | c1        | missing | low         | —       |
 | `ESC X (0x98)`                                | SOS — Start of String                                       | c1        | missing | low         | —       |
@@ -26,15 +26,15 @@ Every sequence freminal does not fully support, most important first, then in th
 | `CSI > flags u`                               | Kitty Keyboard: Push Flags                                  | csi       | partial | low         | —       |
 | `CSI ? u`                                     | Kitty Keyboard: Query Flags                                 | csi       | partial | low         | —       |
 | `CSI = flags ; mode u`                        | Kitty Keyboard: Set Flags                                   | csi       | partial | low         | —       |
-| `CSI < 288 ; x ; y M`                         | Mouse Leave Report (SGR-pixel)                              | csi       | missing | low         | v0.13.2 |
-| `CSI 22 J`                                    | Move Screen to Scrollback                                   | csi       | missing | low         | v0.13.2 |
+| `CSI < 288 ; x ; y M`                         | Mouse Leave Report (SGR-pixel)                              | csi       | missing | low         | v0.13.3 |
+| `CSI 22 J`                                    | Move Screen to Scrollback                                   | csi       | missing | low         | v0.13.3 |
 | `CSI Ps SP @`                                 | SL — Scroll Left                                            | csi       | missing | low         | —       |
 | `CSI > Ps ; Pv m`                             | XTMODKEYS — Set Key Modifier Options                        | csi       | partial | low         | —       |
-| `CSI Ps # Q`                                  | XTPOPCOLORS — Pop Colours From Stack                        | csi       | missing | low         | v0.13.2 |
-| `CSI Ps # P`                                  | XTPUSHCOLORS — Push Colours Onto Stack                      | csi       | missing | low         | v0.13.2 |
-| `CSI # R`                                     | XTREPORTCOLORS — Report Colour Stack                        | csi       | missing | low         | v0.13.2 |
-| `CSI ? Pm r`                                  | XTRESTORE — Restore DEC Private Mode Values                 | csi       | missing | low         | v0.13.2 |
-| `CSI ? Pm s`                                  | XTSAVE — Save DEC Private Mode Values                       | csi       | missing | low         | v0.13.2 |
+| `CSI Ps # Q`                                  | XTPOPCOLORS — Pop Colours From Stack                        | csi       | missing | low         | v0.13.4 |
+| `CSI Ps # P`                                  | XTPUSHCOLORS — Push Colours Onto Stack                      | csi       | missing | low         | v0.13.4 |
+| `CSI # R`                                     | XTREPORTCOLORS — Report Colour Stack                        | csi       | missing | low         | v0.13.4 |
+| `CSI ? Pm r`                                  | XTRESTORE — Restore DEC Private Mode Values                 | csi       | missing | low         | v0.13.3 |
+| `CSI ? Pm s`                                  | XTSAVE — Save DEC Private Mode Values                       | csi       | missing | low         | v0.13.3 |
 | `CSI 51 m`                                    | Framed                                                      | sgr       | stub    | low         | —       |
 | `CSI 52 m`                                    | Encircled                                                   | sgr       | stub    | low         | —       |
 | `CSI 53 m`                                    | Overlined                                                   | sgr       | stub    | low         | —       |
@@ -50,13 +50,14 @@ Every sequence freminal does not fully support, most important first, then in th
 | `OSC 15 ; spec ST`                            | Set or Query the Tektronix Foreground Color                 | osc       | stub    | low         | —       |
 | `OSC 16 ; spec ST`                            | Set or Query the Tektronix Background Color                 | osc       | stub    | low         | —       |
 | `OSC 18 ; spec ST`                            | Set or Query the Tektronix Cursor Color                     | osc       | stub    | low         | —       |
-| `OSC 21 ; key = value ; … ST`                 | Kitty Color Control                                         | osc       | missing | low         | v0.13.2 |
-| `OSC 30001 ST`                                | Kitty Push Colors Onto Stack                                | osc       | missing | low         | v0.13.2 |
-| `OSC 30101 ST`                                | Kitty Pop Colors From Stack                                 | osc       | missing | low         | v0.13.2 |
+| `OSC 21 ; key = value ; … ST`                 | Kitty Color Control                                         | osc       | missing | low         | v0.13.4 |
+| `OSC 30001 ST`                                | Kitty Push Colors Onto Stack                                | osc       | missing | low         | v0.13.4 |
+| `OSC 30101 ST`                                | Kitty Pop Colors From Stack                                 | osc       | missing | low         | v0.13.4 |
 | `OSC 5113 ; metadata ; payload ST`            | Kitty File Transfer                                         | osc       | missing | low         | v0.13.3 |
 | `OSC 5522 ; metadata ; payload ST`            | Kitty Clipboard                                             | osc       | missing | low         | v0.13.3 |
 | `OSC 66 ; meta ; text ST`                     | Kitty Text Sizing                                           | osc       | stub    | low         | v0.13.3 |
 | `OSC 72 ; … ST`                               | Kitty Drag and Drop                                         | osc       | missing | low         | v0.13.4 |
+| `OSC 777 ; notify ; title ; body ST`          | rxvt-unicode Extension Command (Desktop Notification)       | osc       | partial | low         | —       |
 | `APC Pt ST`                                   | Other APC Sub-command                                       | apc       | stub    | low         | —       |
 | `CSI ? 1039 h`                                | Alt Sends Escape                                            | dec-mode  | stub    | low         | —       |
 | `CSI ? 42 h`                                  | DECNRCM — National Replacement Character Set Mode           | dec-mode  | stub    | low         | —       |

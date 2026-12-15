@@ -3,7 +3,7 @@
 # All values are optional; missing items fall back to sensible defaults.
 #
 # To customize, copy this file to:
-#   Linux:   ~/.config/freminal/config.toml
+#   Linux:   $XDG_CONFIG_HOME/freminal/config.toml (usually ~/.config/freminal/config.toml)
 #   macOS:   ~/Library/Application Support/Freminal/config.toml
 #   Windows: %APPDATA%\Freminal\config.toml
 #
@@ -614,16 +614,17 @@ limit = 10000
 [startup]
 # Name of a layout file to load on startup. If the value contains a path
 # separator it is treated as a file path; otherwise Freminal looks for
-# ~/.config/freminal/layouts/<name>.toml.
+# <name>.toml in the layouts folder (~/.config/freminal/layouts/ on Linux).
 # Overridden by the --layout CLI flag.
 # Layouts are trusted input: their command/shell/env entries run without
 # confirmation, so only point this at layouts you wrote or reviewed.
 # Default: unset (open a single default pane).
 # layout = "dev"
 
-# When true, Freminal saves the current layout topology on exit and restores
-# it on the next launch (unless --layout is given on the command line).
-# The layout is written to ~/.config/freminal/layouts/last_session.toml.
+# When true, Freminal restores the last session's layout topology on the next
+# launch (unless --layout is given on the command line). The session is saved
+# to last_session.toml in the layouts folder (~/.config/freminal/layouts/ on
+# Linux) whether or not this is set.
 # Default: true.
 # restore_last_session = true
 

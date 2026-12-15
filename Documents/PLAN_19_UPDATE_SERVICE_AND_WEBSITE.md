@@ -404,6 +404,117 @@ sorted; tests first where behaviour is being pinned. Verification for every subt
     tab variants; tests that every action round-trips as `name()` and the old forms still load.
     No changelog fragment (nothing user-visible).
   - **Resolved** in the `fix(common): 19.C2` commit.
+- **19.C3 — `toggle_recording`'s doc comment named the wrong file.** Surfaced during 19.18.
+  - **Surfaced:** 19.18 (`docs/recording.md`).
+  - **Impact:** the `KeyAction::ToggleRecording` doc comment said recordings are named
+    `YYYY-MM-DD_HHMMSS.frec`; the code writes `freminal-<secs>.frec` (seconds since the Unix
+    epoch). A comment in `gui/recording.rs` gave a third form.
+  - **Fix:** both comments state the real name and folder. Comments only; no changelog fragment.
+  - **Resolved** in the `docs: 19.C3` commit.
+- **19.C4 — Published vt data was stale.**
+  - **Surfaced:** 19.20 (`docs/kitty-protocols.md`).
+  - **Impact:** the `osc-66` summary said the text is shown at normal size; the parser consumes
+    the whole sequence and drops its text. Fourteen published `planned` fields still said
+    v0.13.2 for work since moved to v0.13.3 (Tasks 103, 141) or v0.13.4 (Tasks 142–144).
+  - **Fix:** the summary states what the code does; each `planned` field (and the matching
+    `internal_notes` mention) names its task's current version; `vt render` regenerated the
+    coverage and gaps documents.
+  - **Resolved** in the `docs: 19.C4` commit.
+- **19.C5 — `LAYOUT_FORMAT.md` had drifted from the code.**
+  - **Surfaced:** 19.16 (`docs/layouts.md`).
+  - **Impact:** the format reference described "Load Layout..." with a prompt and an append
+    mode ("Load Layout in New Tab..."), a Settings "Layouts" tab with a topology preview,
+    auto-save on clean exit only, Linux-only `/proc` working directories, a saved foreground
+    process comment, and `~` expansion in `directory` only. None of that matches the code.
+  - **Fix:** each passage rewritten to the code: one menu entry per layout that replaces the
+    window with no prompt and no append mode; the "Startup" tab (name, description, Delete);
+    auto-save about once a minute on change and at close, whatever `restore_last_session`
+    says; OSC 7 first, then the OS process on Linux, macOS and Windows; no `command`, `shell`,
+    `env` or process recorded; a leading `~` expanded in every substituted field.
+  - **Resolved** in the `docs: 19.C5` commit.
+- **19.C6 — `FREC_FORMAT.md` described behaviour the recorder does not have.**
+  - **Surfaced:** 19.18 (`docs/recording.md`).
+  - **Impact:** the format reference said mouse moves are debounced to about ten writes a
+    second (every move is written, `coalesced_count` always 1), that the initial topology is
+    the full tree (it is empty with `--recording-path`; only the runtime toggle snapshots the
+    live tree), and implied all 23 event types are written (twelve never are).
+  - **Fix:** the event table gains a "Written" column marking the twelve as "defined, not
+    currently written" (they stay in the format; decoders accept them); the MouseMove,
+    WindowMove and initial-topology text says what the code does.
+  - **Resolved** in the `docs: 19.C6` commit.
+- **19.C7 — README installation facts were wrong or incomplete.**
+  - **Surfaced:** 19.14 (`docs/install.md`).
+  - **Impact:** `nix run` / `nix profile install github:fredsystems/freminal` fail (the flake has
+    no default package); `cargo install --git` without a package name is ambiguous (the
+    workspace has the `freminal` and `xtask` binaries); the Home Manager example used the
+    deprecated `theme.name` and lacked `pkgs` and `home-manager`; the asset list missed the
+    `.rpm`, AppImage, bare binaries, `freminal.ti` and `SHA256SUMS`.
+  - **Fix:** facts only, in place; the slimming stays 19.22.
+  - **Resolved** in the `docs: 19.C7` commit.
+- **19.C8 — Config-loading comments disagreed with the loader.**
+  - **Surfaced:** 19.15 (`docs/configuration.md`).
+  - **Impact:** `apply_cli_overrides`'s comment gave the order "CLI > TOML > env var > system
+    config > defaults"; the loader applies defaults, the system file, the user file, the
+    `FREMINAL_CONFIG` file, then the CLI, and `--config` replaces the three files. The
+    `[startup]` doc comments (published in the configuration reference), `config_example.toml`
+    and the README named `~/.config/freminal/` as the only location and said the session is
+    saved only when `restore_last_session` is on. The code honours `$XDG_CONFIG_HOME` (through
+    `directories`), so this is comment-only, and it saves the session regardless of the setting.
+  - **Fix:** the comments, doc comments, example file and README table state the real order,
+    the per-platform config directory and the save-always behaviour. No behaviour change; no
+    changelog fragment.
+  - **Resolved** in the `docs: 19.C8` commit.
+- **19.C9 — Shell-feature and shell-integration pointers were stale.**
+  - **Surfaced:** 19.17 (`docs/shell-integration.md`).
+  - **Impact:** the `shell_features.rs` module doc said the scripts test
+    `FREMINAL_SHELL_FEATURES` with a substring match; they match whole comma-separated items.
+    The `osc-133-freminal` concept page sent readers to `shell-integration/README.md`, which is
+    now a pointer to the user guide.
+  - **Fix:** the module doc describes the whole-item match; the concept page links the
+    shell integration guide.
+  - **Resolved** in the `docs: 19.C9` commit.
+  - **Deferred:** the scripts' own comments are also stale (the zsh `freminal-integration`
+    header says it runs after the user's startup files, which `.zshenv` contradicts; the bash
+    and zsh scripts name `~/.local/share/freminal` where the code uses the config directory's
+    `shell-integration/`). Editing a shipped script needs a version-marker bump, so these wait
+    for the next change that touches the scripts for a behavioural reason.
+- **19.C17 — Published-data inaccuracies found by the website review.**
+  - **Surfaced:** Phase E (an automated review of the website PR against a fixture bundle
+    generated from `main`).
+  - **Impact:** the escape-sequence data and the config and command-line help published on
+    the site stated wrong facts: S8C1T terminator handling, OSC validation stages and the
+    bare-ESC rule (`osc-parsing`); what still resets input modes (`osc-133-freminal`); which
+    notification route has which limits (`osc-99`); which code point a variation selector
+    looks at (`text-and-width`); inverted SRM set/reset; a shell-unsafe HPA example; the OSC
+    1337 `File=` syntax; the OSC 10-19 chain example; no OSC 777 entry; `BellMode`'s values;
+    what `guard_app_quit` does; when the session is saved and restored; what
+    `--write-logs-to-file` does; command examples that ran together.
+  - **Fix:** each item verified against the code and the cited spec before changing.
+  - **Resolved (vt)** in the `docs: 19.C17 -- vt data` commit: `osc-parsing` gains the
+    UTF-8-boundary rule for C1 `OSC`/`ST`, per-target validation, and the LF and CAN/SUB
+    cases of the bare-ESC rule; `osc-133-freminal` says RIS and Reset Terminal still reset the
+    modes; `osc-99` scopes the macOS/Windows limits to the system route; `text-and-width`
+    says the selector acts on the preceding code point, with both examples; SRM (`ansi-mode-12`)
+    set/reset corrected per ECMA-48 7.2.15 and VT510; the HPA example uses a single-quoted
+    format (the only affected example); OSC 1337 shows `File=args : base64`; the OSC 13 chain
+    example starts at 13 and applies at 17; OSC 66 says the payload is discarded; a new
+    `osc-777` entry (status `partial`: a non-`notify` prefix is shown as an untitled
+    notification rather than ignored) with a new `urxvtperl` source. No item was rejected.
+  - **Resolved (config and CLI)** in the `docs: 19.C17 -- config and CLI` commit: `BellMode`
+    and `bell.mode` list all four values with the default; `guard_app_quit` says it currently
+    has no effect (nothing reads it; Quit and Quit All are guarded by `enabled` and
+    `unknown_blocks`) and tells Quit from Quit All; `restore_last_session` lists every case
+    that skips the restore and when the session is saved; `--write-logs-to-file` is marked
+    deprecated and ignored and says where logs go; the positional command examples are separate
+    paragraphs, so they stay separate in the exported Markdown and in `--help`.
+- **19.C16 — `config.json` embeds a website URL.**
+  - **Surfaced:** Phase E.
+  - **Impact:** `config.json`'s `keybindings` section description embeds the site path
+    `/docs/keybindings/`, tying freminal's data to the website's URL layout.
+  - **Fix when taken up:** export a structured cross-reference (for example
+    `reference: "keybindings"`) instead of a URL in the text, with a `schema_version` bump and
+    the website schema in step.
+  - **Scheduling:** not scheduled; the site handles it today.
 
 ## Phase C — freminal: user docs
 
@@ -419,6 +530,7 @@ old documents. Verification: `cargo xtask site-data --out target/site-data`,
   `Documents/`); front matter; no internal references; stable versus nightly visibility (the
   nightly docs show unreleased behaviour); when a code change needs a docs change in the same
   PR.
+- **Done:** skill written (pages, `order` values, website link and heading rules); `agents.md` row added.
 
 ### 19.14 — `docs/install.md`
 
@@ -426,27 +538,39 @@ From the README's Installation and the flake: Nix (`packages`, `overlays.default
 `homeManagerModules.default`, `nixosModules.default` with `programs.freminal.terminfo`), deb,
 rpm, AppImage, binary, macOS app, Windows exe, from source.
 
+- **Done:** `docs/install.md` (order 10); flake commands name `#freminal` (there is no default package).
+
 ### 19.15 — `docs/configuration.md`
 
 The guide: file location, `--config`, hot reload, layering, the Settings window, home-manager
 `programs.freminal.settings`; links to the generated reference for every option.
 
+- **Done:** `docs/configuration.md` (order 20): location, `--config`, layering incl. `FREMINAL_CONFIG`, Settings, reload, home-manager.
+
 ### 19.16 — `docs/layouts.md`
 
 The user view of `Documents/LAYOUT_FORMAT.md` (which stays as the format reference).
 
+- **Done:** `docs/layouts.md` (order 30), following the code where `LAYOUT_FORMAT.md` is stale (see 19.C5).
+
 ### 19.17 — `docs/shell-integration.md`
 
 From `shell-integration/README.md`; that README becomes a pointer to this page (in scope).
+
+- **Done:** `docs/shell-integration.md` (order 40); `shell-integration/README.md` is a pointer (its version marker kept).
 
 ### 19.18 — `docs/recording.md`
 
 `--recording-path`, what is recorded, `sequence_decoder.py`; `Documents/FREC_FORMAT.md` stays
 the format reference.
 
+- **Done:** `docs/recording.md` (order 60): flag and runtime toggle, privacy, what is written, the decoder.
+
 ### 19.19 — `docs/terminfo.md`
 
 From the README's Terminfo section: `TERM=xterm-freminal`, installing the entry, remote hosts.
+
+- **Done:** `docs/terminfo.md` (order 50): `xterm-freminal`, per-pane entry, system and remote installs, `[shell] term`, sudo.
 
 ### 19.20 — `docs/kitty-protocols.md`
 
@@ -454,10 +578,14 @@ Which kitty protocols freminal supports and how far, from a user's view, with li
 sequence pages; facts from `docs/vt/` and `Documents/KITTY_PROTOCOL_REFERENCE.md`, without its
 task references.
 
+- **Done:** `docs/kitty-protocols.md` (order 70): per-protocol support from the vt data, no dates or versions.
+
 ### 19.21 — Phase C review pass
 
 READ-ONLY review of 19.14–19.20 against the code (every flag, option name and path verified)
 before the PR.
+
+- **Done:** independent review of the seven pages: 6 wrong or unverifiable claims, 11 misleading, 9 nits, all fixed (none rejected; OSC 7501 confirmed in kitty's spec and linked); `LAYOUT_FORMAT.md` `monitor` and ratio range, and the `ReloadConfig` and `reload_config_from_disk` doc comments, corrected to the code.
 
 ### 19.22 — Slim the README (after 19.G3)
 

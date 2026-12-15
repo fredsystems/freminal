@@ -14,14 +14,24 @@ themselves are removed from the payload: a payload that legitimately ends in
 a backslash keeps it, so `OSC 0;C:\` followed by BEL sets the title to
 `C:\`.
 
+Under S8C1T the C1 bytes `0x9D` (OSC) and `0x9C` (ST) are recognised only at a
+UTF-8 character boundary, because both are also continuation bytes of
+multi-byte characters. A `0x9C` that completes a character, such as the one in
+`Ü` (`C3 9C`), stays part of the title, while a standalone `0x9C` ends the
+string. Under the default S7C1T mode `0x9D` and `0x9C` are ordinary bytes.
+
 ## Dispatch
 
 The OSC number is read from the bytes before the first `;`, and most targets
-receive the rest of the payload as raw bytes rather than pre-validated text,
-so a non-UTF-8 byte in, for example, a window title or a hyperlink URI does
-not invalidate the whole sequence. The clipboard sequence (OSC 52) is the
-exception: its argument is tokenized on `;` and rejected if it is not valid
-UTF-8.
+receive the rest of the payload as raw bytes rather than pre-validated text.
+What happens to a payload that is not valid UTF-8 depends on the target:
+
+- The clipboard sequence (OSC 52) is tokenized on `;` before it is handled, so
+  invalid UTF-8 makes the whole sequence invalid at that point and nothing is
+  applied.
+- The title sequences (OSC 0/1/2), the remote-host sequence (OSC 7) and the
+  hyperlink sequence (OSC 8) are handled after dispatch: the handler finds the
+  text is not valid UTF-8 and drops the sequence without applying it.
 
 ## Size limits
 
@@ -38,7 +48,10 @@ An ESC byte followed by anything other than `\` ends the OSC string
 immediately, as if the terminator had arrived: the payload collected so far
 is dispatched, and the ESC starts a new escape sequence using the next byte.
 For example, an OSC title sequence with no terminator, followed by an SGR
-sequence, still sets the title and still applies the SGR. This matches
+sequence, still sets the title and still applies the SGR. Ignored control
+bytes (see below) are dropped before this check, so `ESC LF \` is still the
+string terminator. CAN and SUB are the exception: they cancel the string with
+no dispatch even when an ESC is pending. This matches
 [Ghostty](https://ghostty.org/docs/vt/osc/conemu) and WezTerm; xterm instead
 discards the whole string, and kitty keeps the ESC as part of the payload. The
 same rule applies to [DCS and APC strings](dcs-apc-limits.md).

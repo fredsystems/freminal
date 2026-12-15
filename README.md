@@ -65,10 +65,10 @@ Nix flake (with home-manager module), Debian and Ubuntu packages for amd64 and a
 
 ```bash
 # Run directly
-nix run github:fredsystems/freminal
+nix run github:fredsystems/freminal#freminal
 
 # Or install into your profile
-nix profile install github:fredsystems/freminal
+nix profile install github:fredsystems/freminal#freminal
 ```
 
 ### Nix home-manager
@@ -77,8 +77,9 @@ nix profile install github:fredsystems/freminal
 {
   inputs.freminal.url = "github:fredsystems/freminal";
 
-  outputs = { nixpkgs, freminal, ... }: {
+  outputs = { nixpkgs, home-manager, freminal, ... }: {
     homeConfigurations."user" = home-manager.lib.homeManagerConfiguration {
+      pkgs = nixpkgs.legacyPackages.x86_64-linux;
       modules = [
         freminal.homeManagerModules.default
         {
@@ -87,7 +88,7 @@ nix profile install github:fredsystems/freminal
             settings = {
               font.family = "JetBrainsMono Nerd Font";
               font.size  = 14.0;
-              theme.name = "catppuccin-mocha";
+              theme.dark_name = "catppuccin-mocha";
             };
           };
         }
@@ -107,6 +108,13 @@ sudo dpkg -i freminal-<version>-linux-amd64.deb
 
 ARM64 `.deb` packages are also available.
 
+### Other Linux
+
+Each release also has `.rpm` packages, an `.AppImage` and a bare binary, for
+both amd64 and arm64: `freminal-<version>-linux-{amd64,arm64}.rpm`,
+`freminal-<version>-linux-{amd64,arm64}.AppImage` and
+`freminal-<version>-linux-{amd64,arm64}`.
+
 ### Windows
 
 Download `freminal-<version>-windows-amd64.exe` from the [latest release](https://github.com/fredsystems/freminal/releases).
@@ -114,11 +122,14 @@ Download `freminal-<version>-windows-amd64.exe` from the [latest release](https:
 ### macOS
 
 Download `freminal-<version>-macos-arm64.app.zip` from the [latest release](https://github.com/fredsystems/freminal/releases).
+A bare binary, `freminal-<version>-macos-arm64`, is attached too.
+
+Every release also carries `freminal.ti` (the terminfo source) and `SHA256SUMS`.
 
 ### From source
 
 ```bash
-cargo install --git https://github.com/fredsystems/freminal.git
+cargo install --git https://github.com/fredsystems/freminal.git freminal
 ```
 
 ---
@@ -129,9 +140,11 @@ Copy [`config_example.toml`](./config_example.toml) to your platform's config di
 
 | Platform | Path                                                 |
 | -------- | ---------------------------------------------------- |
-| Linux    | `~/.config/freminal/config.toml`                     |
+| Linux    | `$XDG_CONFIG_HOME/freminal/config.toml`              |
 | macOS    | `~/Library/Application Support/Freminal/config.toml` |
 | Windows  | `%APPDATA%\Freminal\config.toml`                     |
+
+On Linux `$XDG_CONFIG_HOME` is usually `~/.config`.
 
 All settings are optional and can also be edited in the Settings window from the menu bar. Layouts live in `~/.config/freminal/layouts/` (or your platform's equivalent) — see the example file for annotated samples.
 

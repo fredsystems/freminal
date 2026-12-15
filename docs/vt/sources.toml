@@ -219,6 +219,12 @@ title = "mintty: control sequences"
 kind = "de-facto"
 url = "https://github.com/mintty/mintty/wiki/CtrlSeqs"
 
+[[source]]
+id = "urxvtperl"
+title = "rxvt-unicode: urxvtperl(3), the on_osc_seq_perl hook (OSC 777)"
+kind = "de-facto"
+url = "https://manpages.debian.org/testing/rxvt-unicode/urxvtperl.3.en.html"
+
 # --- Freminal documents ---
 
 [[source]]

@@ -1,0 +1,217 @@
+---
+title: Installing freminal
+description: Install freminal from Nix, a .deb or .rpm package, an AppImage, a standalone binary, the macOS app or the Windows executable, or build it from source.
+order: 10
+---
+
+Freminal runs on Linux, macOS and Windows. Pick the route below that fits your system, then start `freminal` and see [configuration](configuration.md) to make it yours.
+
+Prebuilt downloads come from the [releases page](https://github.com/fredsystems/freminal/releases). Stable releases are tagged `vX.Y.Z`. Each night that `main` has new commits, a pre-release named `Nightly …` is published there too; see [Nightly builds](#nightly-builds).
+
+## Which download do I want?
+
+These are the files to choose from on each release. Replace `VERSION` with the release number, without the leading `v`.
+
+| System                    | File                                       |
+| ------------------------- | ------------------------------------------ |
+| Debian, Ubuntu (x86_64)   | `freminal-VERSION-linux-amd64.deb`         |
+| Debian, Ubuntu (ARM64)    | `freminal-VERSION-linux-arm64.deb`         |
+| Fedora, openSUSE (x86_64) | `freminal-VERSION-linux-amd64.rpm`         |
+| Fedora, openSUSE (ARM64)  | `freminal-VERSION-linux-arm64.rpm`         |
+| Any Linux (x86_64)        | `freminal-VERSION-linux-amd64.AppImage`    |
+| Any Linux (ARM64)         | `freminal-VERSION-linux-arm64.AppImage`    |
+| Any Linux, bare binary    | `freminal-VERSION-linux-amd64` or `-arm64` |
+| macOS (Apple Silicon)     | `freminal-VERSION-macos-arm64.app.zip`     |
+| macOS, bare binary        | `freminal-VERSION-macos-arm64`             |
+| Windows (x86_64)          | `freminal-VERSION-windows-amd64.exe`       |
+
+Releases are built for Apple Silicon Macs only. There is no Intel macOS download.
+
+Each release also has `freminal.ti` (the terminal's terminfo source, see [terminfo](terminfo.md)) and `SHA256SUMS`.
+
+## Install with Nix
+
+The flake provides a `freminal` package for `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`. Name the package in the flake reference:
+
+```bash
+# Try it without installing
+nix run github:fredsystems/freminal#freminal
+
+# Install it into your profile
+nix profile install github:fredsystems/freminal#freminal
+```
+
+### Home Manager
+
+The Home Manager module installs freminal and writes `config.toml` from your Nix settings:
+
+```nix
+{
+  inputs.freminal.url = "github:fredsystems/freminal";
+
+  outputs = { nixpkgs, home-manager, freminal, ... }: {
+    homeConfigurations."user" = home-manager.lib.homeManagerConfiguration {
+      pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      modules = [
+        freminal.homeManagerModules.default
+        {
+          programs.freminal = {
+            enable = true;
+            settings = {
+              font.family = "JetBrainsMono Nerd Font";
+              font.size = 14.0;
+              theme.dark_name = "catppuccin-mocha";
+            };
+          };
+        }
+      ];
+    };
+  };
+}
+```
+
+The settings mirror the config file's sections and keys; see the [config reference](/docs/config/) for what each one does. Because Nix generates the file, change settings in your Nix configuration rather than in `config.toml`.
+
+### Overlay
+
+To get `pkgs.freminal` in your own configuration, add the overlay:
+
+```nix
+nixpkgs.overlays = [ freminal.overlays.default ];
+```
+
+### NixOS terminfo
+
+Programs that do not inherit freminal's environment, such as a long-running `tmux` server, or `sudo` when freminal's [shell integration](shell-integration.md#keep-terminfo-under-sudo) wrapper is off, need the `xterm-freminal` terminfo entry installed system-wide. The NixOS module does that:
+
+```nix
+{
+  imports = [ freminal.nixosModules.default ];
+
+  programs.freminal.terminfo.enable = true;
+}
+```
+
+This installs only the terminfo entry, not the terminal. [Terminfo](terminfo.md) explains when you need it.
+
+## Debian and Ubuntu
+
+Install the `.deb` with `apt`, which also pulls in the libraries freminal needs (`libgl1`, `libegl1`, `libxkbcommon0` and `libwayland-client0`):
+
+```bash
+sudo apt install ./freminal-VERSION-linux-amd64.deb
+```
+
+The package installs a desktop entry and icons, so freminal appears in your application launcher, and the terminfo entry under `/usr/share/terminfo`.
+
+## Fedora and openSUSE
+
+Install the `.rpm` with your package manager:
+
+```bash
+sudo dnf install ./freminal-VERSION-linux-amd64.rpm
+```
+
+On openSUSE, use `sudo zypper install ./freminal-VERSION-linux-amd64.rpm`. The package needs the system's `libGL`, `libEGL`, `libxkbcommon` and `libwayland-client` libraries and also installs the desktop entry, icons and terminfo entry.
+
+## AppImage
+
+The AppImage runs on most Linux distributions without installing anything. Make it executable and start it:
+
+```bash
+chmod +x freminal-VERSION-linux-amd64.AppImage
+./freminal-VERSION-linux-amd64.AppImage
+```
+
+## Standalone binary
+
+The `freminal-VERSION-linux-amd64` and `freminal-VERSION-linux-arm64` downloads are the bare executable. The macOS release has one too, `freminal-VERSION-macos-arm64`. Make it executable and put it somewhere on your `PATH`:
+
+```bash
+chmod +x freminal-VERSION-linux-amd64
+sudo install -m 755 freminal-VERSION-linux-amd64 /usr/local/bin/freminal
+```
+
+On Linux it needs the system's OpenGL (`libGL`/`libEGL`), `libxkbcommon` and Wayland client libraries, which any desktop distribution already has.
+
+## macOS
+
+Download `freminal-VERSION-macos-arm64.app.zip`, unzip it, and move `Freminal.app` into `/Applications`. The app carries its own copy of the terminfo entry.
+
+The app in both stable and nightly releases is signed with a Developer ID certificate, with the hardened runtime, and notarized by Apple, with the notarization ticket stapled to the app. Gatekeeper opens it without a warning, even offline.
+
+The bare `freminal-VERSION-macos-arm64` binary is not signed or notarized. If you downloaded it with a browser, macOS quarantines it and refuses to run it. Clear the quarantine flag first:
+
+```bash
+xattr -d com.apple.quarantine freminal-VERSION-macos-arm64
+chmod +x freminal-VERSION-macos-arm64
+```
+
+## Windows
+
+Download `freminal-VERSION-windows-amd64.exe` and run it. It is a single executable with no installer; keep it wherever you like, or add its folder to your `PATH` to start it from a shell.
+
+On Windows freminal uses `TERM=xterm-256color` by default, as described in [terminfo](terminfo.md).
+
+## Verify a download
+
+Every release includes a `SHA256SUMS` file listing the SHA-256 checksum of each file. Download it next to the file you want, then check it. On Linux:
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+On macOS, use `shasum -a 256 freminal-VERSION-macos-arm64.app.zip` and compare the result with the matching line in `SHA256SUMS`. On Windows, `Get-FileHash freminal-VERSION-windows-amd64.exe` in PowerShell does the same.
+
+## Nightly builds
+
+When `main` has new commits, a nightly build is published as a pre-release. Its tag is `nightly-YYYYMMDD` (a second build on the same day adds `.1`, `.2` and so on), and its files are named after that tag:
+
+```text
+freminal-nightly-YYYYMMDD-linux-amd64.deb
+freminal-nightly-YYYYMMDD-macos-arm64.app.zip
+freminal-nightly-YYYYMMDD-windows-amd64.exe
+```
+
+The same set of files as a stable release is attached, including `SHA256SUMS`. Nightlies may be unstable; use a stable release if you want fewer surprises.
+
+## Build from source
+
+You need:
+
+- a Rust toolchain, version 1.96.0 or newer (the repository's `rust-toolchain.toml` selects the current stable toolchain)
+- `git`
+- on Linux, `pkg-config` and the development packages for XCB, xkbcommon, Wayland and OpenGL
+
+On Debian and Ubuntu, install those with:
+
+```bash
+sudo apt-get install -y pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+  libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+```
+
+Then build and install the `freminal` binary:
+
+```bash
+cargo install --git https://github.com/fredsystems/freminal.git freminal
+```
+
+Or clone the repository and build it in place:
+
+```bash
+git clone https://github.com/fredsystems/freminal.git
+cd freminal
+cargo build --release -p freminal
+```
+
+The binary is `target/release/freminal`. If you use Nix, `nix build github:fredsystems/freminal#freminal` builds it with every dependency supplied.
+
+## Check the install
+
+Run freminal with `--version` to see which build you have:
+
+```bash
+freminal --version
+```
+
+The full list of command-line options is in the [command-line reference](/docs/cli/).

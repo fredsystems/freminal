@@ -1,0 +1,159 @@
+---
+title: Kitty protocols
+description: Which of kitty's terminal protocol extensions freminal supports, how far each one goes, and the settings that affect them.
+order: 70
+---
+
+Kitty defines a family of terminal protocol extensions: inline graphics, a richer keyboard protocol, desktop notifications, styled underlines and more. Many programs use them when they detect a terminal that speaks them. This page says which ones freminal supports and where the gaps are, so you know what to expect from a tool that relies on them.
+
+Each section links to the generated reference for the sequence, which lists the exact status and what is covered. The kitty specification for each protocol is listed on [kitty's protocol extensions](https://sw.kovidgoyal.net/kitty/protocol-extensions/) page.
+
+## Summary
+
+| Protocol                           | Status            |
+| ---------------------------------- | ----------------- |
+| Graphics                           | Works             |
+| Keyboard (progressive enhancement) | Works with limits |
+| Desktop notifications (OSC 99)     | Works with limits |
+| Underline styles and colours       | Works             |
+| Pointer shapes (OSC 22)            | Works             |
+| Miscellaneous extensions           | Works with limits |
+| Text sizing (OSC 66)               | Not supported     |
+| File transfer (OSC 5113)           | Not supported     |
+| Clipboard (OSC 5522)               | Not supported     |
+| Colour control (OSC 21)            | Not supported     |
+| Multiple cursors                   | Not supported     |
+| Unscroll                           | Not supported     |
+| DECCARA                            | Not supported     |
+| Drag and drop (OSC 72)             | Not supported     |
+| Kitty shell integration            | Not supported     |
+
+"Works" means the protocol follows the kitty specification. "Works with limits" means the main features work and the sections below name what is missing. "Not supported" means freminal does not act on the sequence: it is consumed, and nothing is shown or replied.
+
+## Graphics
+
+Inline images work. Programs such as `kitten icat` can transmit, place, delete, animate and query images:
+
+```sh
+kitten icat picture.png
+```
+
+Freminal supports the PNG format and raw 24-bit and 32-bit pixel data, relative placements, Unicode placeholders, layering above and below text, and images that scroll with their text. A placement follows its text through scrolling and window resizes. Details are on the [kitty graphics](/docs/vt/apc-kitty-graphics/) reference page, and the [APC string limits](vt/concepts/dcs-apc-limits.md) apply.
+
+Reading an image from a file or shared memory on your machine is off by default, because a program, including one on a remote host, could otherwise make the terminal read paths of its choosing. Images sent directly through the terminal always work, so `kitten icat --transfer-mode=stream` is unaffected. To let programs ask the terminal to read local files, set this in your config:
+
+```toml
+[security]
+allow_kitty_file_transfer = true
+```
+
+While it is off, a program that asks for a file read gets a generic failure reply and nothing is read, deleted or probed. See [configuration](configuration.md) for how config files work, and the [config reference](/docs/config/) for the option.
+
+## Keyboard
+
+Freminal implements kitty's keyboard protocol: programs can push, pop, set and query the encoding flags, and all five enhancement levels work (disambiguate escape codes, report event types, report alternate keys, report all keys as escape codes, and report associated text). Each screen (main and alternate) keeps its own flag stack. The sequences are [push](/docs/vt/csi-kitty-keyboard-push/), [pop](/docs/vt/csi-kitty-keyboard-pop/), [set](/docs/vt/csi-kitty-keyboard-set/) and [query](/docs/vt/csi-kitty-keyboard-query/).
+
+Some things are never reported:
+
+- The Caps Lock and Num Lock states. The lock keys themselves are reported, but the lock bits in the modifier field are never set.
+- The ISO Level 5 Shift key and the "reverse" media key.
+- Text committed through an input method (IME). Freminal does not report input-method commits through the protocol.
+
+On macOS, the `macos_option_as_alt` key in the `[keyboard]` section chooses which Option keys act as Alt (`"none"`, `"left"`, `"right"` or `"both"`; the default is `"none"`). On other platforms it has no effect. Freminal also supports xterm's `modifyOtherKeys` as a fallback for programs that do not speak the kitty protocol. The sequence that sets it, [XTMODKEYS](/docs/vt/csi-xtmodkeys/), is only partly supported: its other resources are accepted but have no effect, and it does not apply while a kitty keyboard flag is active. See the [keybindings](/docs/keybindings/) reference for the terminal's own shortcuts.
+
+## Desktop notifications
+
+OSC 99 follows the kitty specification: titles, bodies, buttons, icons, update-in-place, close and activation reports, expiry, urgency and the capability query. Programs such as `kitten notify` use it:
+
+```sh
+kitten notify "Build finished" "All tests passed"
+```
+
+Notifications are off until you turn them on:
+
+```toml
+[notifications]
+enabled = true
+```
+
+With the master switch off, or `osc_99 = false`, freminal does not answer the capability query, so programs detect that notifications are unavailable instead of getting a partial answer. `routing_osc99` chooses where notifications show: `"toast"` (inside the freminal window), `"system"` (the desktop's notification service), `"both"` (the default), `"system_when_unfocused"` or `"disabled"`. `osc99_filters` drops notifications that match a pattern. See the [config reference](/docs/config/) and the [OSC 99 notes](vt/concepts/osc-99.md).
+
+The limits depend on where the notification is shown:
+
+- The in-window toast supports buttons, activation, close and expiry, but plays no sounds and does not show transmitted icon images.
+- On Linux and BSD the system notification follows what your notification daemon offers.
+- On macOS and Windows the system notification shows the title, body and icon only. It has no buttons, activation or close reports, update-in-place or expiry, and the capability query only advertises what the current routing can do.
+
+Notifications are limited to 1 MiB each and 8 MiB in flight at once. See the [OSC 99 sequence](/docs/vt/osc-99/) page.
+
+## Underline styles and colours
+
+Styled underlines work. `CSI 4:N m` selects the style: `4:1` single, `4:2` double, `4:3` curly, `4:4` dotted and `4:5` dashed. `CSI 58 ... m` sets the underline colour and `CSI 59 m` returns it to the text colour. For example:
+
+```sh
+printf '\e[4:3m\e[58;2;255;0;0mcurly red underline\e[0m\n'
+```
+
+Editors use these for spell-check and diagnostics. The reference pages are [underline](/docs/vt/sgr-4/), [underline colour](/docs/vt/sgr-58/), [default underline colour](/docs/vt/sgr-59/) and [double underline](/docs/vt/sgr-21/). The terminfo entry advertises them; see [terminfo](terminfo.md).
+
+## Pointer shapes
+
+Programs can change the mouse pointer over the terminal with OSC 22. Setting, pushing, popping and querying the shape all work, with the standard CSS cursor names and kitty's older aliases:
+
+```sh
+printf '\e]22;pointer\e\\'
+```
+
+Each screen keeps a stack of up to 16 shapes. The shape applies only over terminal content: hovering a link, a command-block gutter or a fold marker shows freminal's own pointer instead. See [OSC 22](/docs/vt/osc-22/).
+
+## Miscellaneous extensions
+
+Kitty groups a few small extensions together. Freminal supports one of them:
+
+- Independent bold-off and faint-off (`CSI 221 m` and `CSI 222 m`) work. See [bold off](/docs/vt/sgr-221/) and [faint off](/docs/vt/sgr-222/).
+
+Freminal does not support the others:
+
+- Moving the screen into scrollback with `CSI 22 J`. The sequence is rejected as an invalid erase. See [move screen to scrollback](/docs/vt/csi-move-to-scrollback/).
+- Saving and restoring DEC private modes (`CSI ? Pm s` and `CSI ? Pm r`), including the bare form kitty uses with no mode list. See [XTSAVE](/docs/vt/csi-xtsave/) and [XTRESTORE](/docs/vt/csi-xtrestore/).
+- The mouse-leave report for SGR-pixel mouse reporting. Programs are not told when the mouse pointer leaves the window, whatever mouse mode they enable. See [mouse leave](/docs/vt/csi-mouse-leave/).
+- Kitty's private DCS wrapper for remote control (`kitten @`) and related kitten plumbing such as `kitten ssh`. The wrapper is consumed silently. See [kitten transport](/docs/vt/dcs-kitty-kitten/).
+- The [program-status protocol](https://sw.kovidgoyal.net/kitty/misc-protocol/#reporting-the-status-of-a-program) (OSC 7501). It has no reference entry; freminal's OSC handling does not recognise number 7501, so the sequence is dropped like any other unknown OSC.
+
+## Not supported
+
+For each protocol below, freminal does not act on the sequence: it is consumed, and nothing is shown or replied.
+
+### Text sizing (OSC 66)
+
+Freminal does not draw text at other sizes, so scaled, sub- and superscript text and multi-cell glyphs do not appear. The text carried inside an OSC 66 sequence is dropped rather than shown at normal size. Kitty's way to detect support is to draw a test string and ask for the cursor position before and after; freminal answers the position request, but the cursor does not move, so a program that probes this way concludes the terminal does not support the protocol and should fall back to plain text. See [OSC 66](/docs/vt/osc-66/).
+
+Separately, freminal splits all ordinary text into cells using the algorithm from kitty's text sizing specification, so wide characters, emoji and combining marks line up the way kitty lays them out. The [text and width](vt/concepts/text-and-width.md) page has the details.
+
+### File transfer (OSC 5113)
+
+Sending files to or from the machine freminal runs on over the terminal connection has no effect. See [OSC 5113](/docs/vt/osc-5113/).
+
+### Clipboard (OSC 5522)
+
+Kitty's clipboard protocol for several data types at once has no effect. Plain-text copy and paste through OSC 52 does work, controlled by the `allow_clipboard_read` and `allow_clipboard_write` options in `[security]`. See [OSC 5522](/docs/vt/osc-5522/) and [OSC 52](/docs/vt/osc-52/).
+
+### Colour control (OSC 21) and the colour stack
+
+Setting or querying named colours with OSC 21 has no effect, and neither does kitty's colour stack ([OSC 30001](/docs/vt/osc-30001/), [OSC 30101](/docs/vt/osc-30101/) and [XTPUSHCOLORS](/docs/vt/csi-xtpushcolors/)). The ordinary xterm colour sequences, such as [OSC 4](/docs/vt/osc-4/) and [OSC 10](/docs/vt/osc-10/), work. See [OSC 21](/docs/vt/osc-21/).
+
+### Multiple cursors, unscroll and DECCARA
+
+None of these is recognised, so only the main cursor is drawn, scrolling down does not bring back lines from scrollback, and rectangular attribute changes do nothing. See [multiple cursors](/docs/vt/csi-multiple-cursors/), [unscroll](/docs/vt/csi-unscroll/) and [DECCARA](/docs/vt/csi-deccara/).
+
+### Drag and drop (OSC 72)
+
+Programs cannot accept files dropped on the terminal or start a drag. See [OSC 72](/docs/vt/osc-72/).
+
+### Kitty shell integration
+
+Freminal does not implement kitty's shell integration protocol. The prompt markers that kitty's shell scripts emit are deliberately ignored, so they cannot create duplicate command blocks next to freminal's own. Freminal has its own shell integration, which provides command blocks and more. See [OSC 133](/docs/vt/osc-133-a/) and the shell integration guide at [shell integration](shell-integration.md).
+
+## How the status of each protocol was decided
+
+The status in the summary table comes from the generated sequence reference, which records one status per sequence, adjusted where what works depends on the platform or route. Desktop notifications are the example: the reference marks OSC 99 as complete, but the table says "Works with limits" because the system notification route on macOS and Windows cannot show buttons, report activation or closing, update in place or expire (see [Desktop notifications](#desktop-notifications)). Where kitty's protocol has no entry of its own, such as the program-status protocol, the status comes from whether freminal's parser has any handler for it: it does not, so it is listed as unsupported. Use the [escape sequence reference](/docs/vt/) to look up any single sequence, or [all sequences](/docs/vt/all/) to scan them.

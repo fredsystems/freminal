@@ -64,7 +64,7 @@ struct RecordingMetadata {
     freminal_version: String,           // e.g. "0.7.0"
     created_at: u64,                    // Unix epoch seconds
     term: String,                       // e.g. "xterm-freminal"
-    initial_topology: TopologySnapshot, // full window/tab/pane tree at recording start
+    initial_topology: TopologySnapshot, // window/tab/pane tree at recording start (empty with --recording-path)
     scrollback_limit: u32,
 }
 
@@ -115,9 +115,13 @@ default, `xterm-freminal` or `xterm-256color` on Windows, when it is unset), the
 value XTGETTCAP `TN` reports. There is one header per recording, so a `TERM` set in an
 individual pane's or layout's `env` table is not reflected there.
 
-The initial topology captures the full window/tab/pane tree at recording start.
-All subsequent topology changes are captured as events (see `WindowCreate`,
-`TabCreate`, `PaneSplit`, etc.).
+The initial topology captures the window/tab/pane tree at recording start. A
+recording toggled on from a running session (the `toggle_recording` action)
+snapshots the live tree. A recording started with `--recording-path` begins
+before any window exists, so its initial topology is empty and the windows
+arrive as `WindowCreate` events. Later topology changes are meant to be
+captured as events, but only `WindowCreate`, `WindowClose`, `PaneClose` and
+`PaneResize` are currently written (see the table below).
 
 ---
 
@@ -135,33 +139,37 @@ variable-length payload:
 
 ### Event Types
 
-| Type ID | Name           | Payload                                                                                          |
-| ------- | -------------- | ------------------------------------------------------------------------------------------------ |
-| 0x01    | PtyOutput      | pane_id: u32, data: [u8]                                                                         |
-| 0x02    | PtyInput       | pane_id: u32, data: [u8]                                                                         |
-| 0x03    | PaneResize     | pane_id: u32, cols: u32, rows: u32                                                               |
-| 0x04    | WindowResize   | window_id: u32, width_px: u32, height_px: u32                                                    |
-| 0x05    | TabCreate      | window_id: u32, tab_id: u32, pane_id: u32, cols: u32, rows: u32                                  |
-| 0x06    | TabClose       | window_id: u32, tab_id: u32                                                                      |
-| 0x07    | PaneSplit      | window_id: u32, parent_pane: u32, new_pane: u32, direction: u8, ratio: f32, cols: u32, rows: u32 |
-| 0x08    | PaneClose      | pane_id: u32                                                                                     |
-| 0x09    | FocusChange    | window_id: u32, tab_id: u32, pane_id: u32                                                        |
-| 0x0A    | ZoomToggle     | window_id: u32, tab_id: u32, pane_id: u32, zoomed: u8                                            |
-| 0x0B    | TabSwitch      | window_id: u32, tab_id: u32                                                                      |
-| 0x0C    | ThemeChange    | theme_name: String (length-prefixed)                                                             |
-| 0x0D    | KeyboardInput  | window_id: u32, pane_id: u32, key_name_len: u16, key_name: [u8], modifiers: u8, encoded: [u8]    |
-| 0x0E    | MouseMove      | window_id: u32, pane_id: u32, x: u32, y: u32, coalesced_count: u32                               |
-| 0x0F    | MouseButton    | window_id: u32, pane_id: u32, button: u8, pressed: u8, x: u32, y: u32                            |
-| 0x10    | MouseScroll    | window_id: u32, pane_id: u32, delta_x: f32, delta_y: f32                                         |
-| 0x11    | WindowCreate   | window_id: u32, width_px: u32, height_px: u32, x: i32, y: i32                                    |
-| 0x12    | WindowClose    | window_id: u32                                                                                   |
-| 0x13    | WindowFocus    | window_id: u32, focused: u8                                                                      |
-| 0x14    | ClipboardPaste | pane_id: u32, data_len: u32, data: [u8]                                                          |
-| 0x15    | BellEvent      | pane_id: u32, bell_type: u8                                                                      |
-| 0x16    | SelectionEvent | pane_id: u32, start_row: u32, start_col: u32, end_row: u32, end_col: u32, is_block: u8           |
-| 0x17    | WindowMove     | window_id: u32, x: i32, y: i32                                                                   |
+| Type ID | Name           | Payload                                                                                          | Written                        |
+| ------- | -------------- | ------------------------------------------------------------------------------------------------ | ------------------------------ |
+| 0x01    | PtyOutput      | pane_id: u32, data: [u8]                                                                         | yes                            |
+| 0x02    | PtyInput       | pane_id: u32, data: [u8]                                                                         | yes                            |
+| 0x03    | PaneResize     | pane_id: u32, cols: u32, rows: u32                                                               | yes                            |
+| 0x04    | WindowResize   | window_id: u32, width_px: u32, height_px: u32                                                    | defined, not currently written |
+| 0x05    | TabCreate      | window_id: u32, tab_id: u32, pane_id: u32, cols: u32, rows: u32                                  | defined, not currently written |
+| 0x06    | TabClose       | window_id: u32, tab_id: u32                                                                      | defined, not currently written |
+| 0x07    | PaneSplit      | window_id: u32, parent_pane: u32, new_pane: u32, direction: u8, ratio: f32, cols: u32, rows: u32 | defined, not currently written |
+| 0x08    | PaneClose      | pane_id: u32                                                                                     | yes                            |
+| 0x09    | FocusChange    | window_id: u32, tab_id: u32, pane_id: u32                                                        | defined, not currently written |
+| 0x0A    | ZoomToggle     | window_id: u32, tab_id: u32, pane_id: u32, zoomed: u8                                            | defined, not currently written |
+| 0x0B    | TabSwitch      | window_id: u32, tab_id: u32                                                                      | defined, not currently written |
+| 0x0C    | ThemeChange    | theme_name: String (length-prefixed)                                                             | defined, not currently written |
+| 0x0D    | KeyboardInput  | window_id: u32, pane_id: u32, key_name_len: u16, key_name: [u8], modifiers: u8, encoded: [u8]    | yes                            |
+| 0x0E    | MouseMove      | window_id: u32, pane_id: u32, x: u32, y: u32, coalesced_count: u32                               | yes                            |
+| 0x0F    | MouseButton    | window_id: u32, pane_id: u32, button: u8, pressed: u8, x: u32, y: u32                            | yes                            |
+| 0x10    | MouseScroll    | window_id: u32, pane_id: u32, delta_x: f32, delta_y: f32                                         | yes                            |
+| 0x11    | WindowCreate   | window_id: u32, width_px: u32, height_px: u32, x: i32, y: i32                                    | yes                            |
+| 0x12    | WindowClose    | window_id: u32                                                                                   | yes                            |
+| 0x13    | WindowFocus    | window_id: u32, focused: u8                                                                      | defined, not currently written |
+| 0x14    | ClipboardPaste | pane_id: u32, data_len: u32, data: [u8]                                                          | defined, not currently written |
+| 0x15    | BellEvent      | pane_id: u32, bell_type: u8                                                                      | defined, not currently written |
+| 0x16    | SelectionEvent | pane_id: u32, start_row: u32, start_col: u32, end_row: u32, end_col: u32, is_block: u8           | yes                            |
+| 0x17    | WindowMove     | window_id: u32, x: i32, y: i32                                                                   | defined, not currently written |
 
 ### Event Design Notes
+
+The types marked "defined, not currently written" are part of the format, and
+decoders must accept them, but the application does not emit them today. A
+paste reaches the recording as `PtyInput`, not `ClipboardPaste`.
 
 - **PtyOutput (0x01)** is the primary data event — PTY read data tagged with a
   pane ID. All other events are metadata/context around the PTY byte stream.
@@ -172,16 +180,15 @@ variable-length payload:
   correlating a `PtyInput` event with the keypress that generated it — the
   `key_name` field is the human-readable form, `encoded` is the raw bytes (which
   will also appear as a `PtyInput` event for the target pane).
-- **MouseMove (0x0E)** is debounced to ~10 writes/second. The `coalesced_count`
-  field records how many raw mouse-move events occurred since the last
-  `MouseMove` write, preserving the information that the mouse was actively
-  moving without flooding the recording. Recording every raw mouse move wastes
-  space and provides no diagnostic value.
+- **MouseMove (0x0E)** is written for every mouse move; it is not debounced.
+  `coalesced_count` is reserved for counting the raw moves folded into one
+  write by a future debounce, and is currently always `1`.
 - **WindowCreate/WindowClose (0x11/0x12)** track window lifecycle. Tab and pane
   events include `window_id` to scope them to the correct window.
 - **SelectionEvent (0x16)** records text selection for clipboard copy.
-- **WindowMove (0x17)** records window position changes (no-op on Wayland where
-  position is compositor-managed, but recorded on X11/macOS/Windows).
+- **WindowMove (0x17)** is defined for window position changes (which would be
+  a no-op on Wayland, where position is compositor-managed) but is not
+  currently written.
 
 ---
 

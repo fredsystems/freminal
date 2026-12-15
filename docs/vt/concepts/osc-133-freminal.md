@@ -5,8 +5,8 @@ where a prompt starts and ends, where the typed command ends and its output
 begins, and when the command finished. The markers themselves come from the
 [semantic prompts
 proposal](https://gitlab.freedesktop.org/Per_Bothner/specifications/-/blob/master/proposals/semantic-prompts.md).
-Setup for your shell is covered in [freminal's shell-integration
-README](https://github.com/fredsystems/freminal/blob/main/shell-integration/README.md);
+Setup for your shell is covered in the [shell integration
+guide](../../shell-integration.md);
 this page covers how freminal's parser treats the markers once they arrive.
 
 ## The `freminal=1;fid=` extension
@@ -35,6 +35,8 @@ application escape key mode. Bracketed paste, cursor-key mode, keypad mode,
 backarrow-key mode and alternate-scroll mode are left untouched, since
 programs do not normally forget to restore those. This reset is controlled by
 `[shell_integration] reset_input_modes_on_command_end` in the configuration
-(on by default); turning it off keeps every mode set until the program that
-set it clears it itself. A `D` with no `freminal=1` tag, an unrecognized
+(on by default); turning it off means a matching `D` leaves every input mode
+unchanged, so a mode stays set until the program that set it clears it or the
+terminal is fully reset (RIS, `ESC c`, or the Reset Terminal action), which
+still returns them all to their defaults. A `D` with no `freminal=1` tag, an unrecognized
 `fid`, or no matching open block resets nothing.

@@ -462,10 +462,9 @@ impl FreminalGui {
 
     /// Re-read `config.toml` from disk and apply every change live.
     ///
-    /// Invoked by the "Reload Config" menu entry.  If the
-    /// current session has no configured path (i.e. freminal was launched
-    /// before any config existed and no `--config` was supplied) this is a
-    /// no-op with a user-visible toast.  Parse errors are logged and a
+    /// Invoked by the "Reload Config" menu entry and the `reload_config`
+    /// action.  The session has a path only when freminal was started with
+    /// `--config`; without one this is a no-op with a user-visible toast.  Parse errors are logged and a
     /// toast is shown; `self.config` is left unchanged.
     ///
     /// `current` is the window the reload was triggered from; see

@@ -27,9 +27,15 @@ wrap — so a combining mark, a variation selector, a zero-width joiner or a
 width-changing spacing mark continues the same cluster across separate
 reads and across an SGR change in between. A cell is at most two columns
 wide. Width comes from tables generated from Unicode 17.0.0, with three
-exceptions applied afterward: the variation selector `U+FE0F` widens a
-one-column cell to two, `U+FE0E` narrows a two-column cell to one, and the
-spacing marks `U+0E33` and `U+0EB3` widen a one-column cell to two. A cell
+exceptions applied afterward: the variation selector `U+FE0F` (VS16) widens a
+one-column cell to two, `U+FE0E` (VS15) narrows a two-column cell to one, and
+the spacing marks `U+0E33` and `U+0EB3` widen a one-column cell to two. The
+variation selectors act according to the code point immediately before them,
+not the cell's first code point, and only when that code point has the matching
+emoji variation sequence in Unicode's data. So `A` followed by `U+FE0F` stays
+one column, because `A` has no emoji presentation, and `U+1F600` followed by
+`U+0301` and then `U+FE0E` stays two columns, because the combining mark, not
+the emoji, precedes the selector. A cell
 holds at most 256 bytes of text; a code point that would grow it past that
 is dropped.
 
