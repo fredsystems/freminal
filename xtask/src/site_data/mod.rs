@@ -914,11 +914,14 @@ mod tests {
     #[test]
     fn an_asset_url_percent_encodes_the_tag_and_the_name_as_path_segments() {
         let assets = tempfile::tempdir().unwrap();
+        // Only names every platform can create: Windows refuses `*` and `:` in
+        // a file name, so the rest of the reserved set is covered by
+        // `path_segment_keeps_pchar_and_escapes_everything_else`.
         for name in [
             "a b#c%d.txt",
             "é.bin",
             "plain-1.2.3_x~y.AppImage",
-            "keep!$&'()*+,;=:@.txt",
+            "keep!$&'()+,;=@.txt",
         ] {
             fs::write(assets.path().join(name), b"x").unwrap();
         }
@@ -938,9 +941,19 @@ mod tests {
             format!("{base}/plain-1.2.3_x~y.AppImage")
         );
         assert_eq!(
-            urls["keep!$&'()*+,;=:@.txt"],
-            format!("{base}/keep!$&'()*+,;=:@.txt")
+            urls["keep!$&'()+,;=@.txt"],
+            format!("{base}/keep!$&'()+,;=@.txt")
         );
+    }
+
+    #[test]
+    fn path_segment_keeps_pchar_and_escapes_everything_else() {
+        assert_eq!(
+            path_segment("keep!$&'()*+,;=:@-._~"),
+            "keep!$&'()*+,;=:@-._~"
+        );
+        assert_eq!(path_segment("a/b?c#d e%f"), "a%2Fb%3Fc%23d%20e%25f");
+        assert_eq!(path_segment("é"), "%C3%A9");
     }
 
     #[test]
