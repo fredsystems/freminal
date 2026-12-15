@@ -155,13 +155,19 @@ On Windows freminal uses `TERM=xterm-256color` by default, as described in [term
 
 ## Verify a download
 
-Every release includes a `SHA256SUMS` file listing the SHA-256 checksum of each file. Download it next to the file you want, then check it. On Linux:
+Every release includes a `SHA256SUMS` file listing the SHA-256 checksum of each file. Download it next to the file you want, then check that file's line. On Linux:
 
 ```bash
-sha256sum --check --ignore-missing SHA256SUMS
+grep '  freminal-VERSION-linux-amd64.deb$' SHA256SUMS | sha256sum --check -
 ```
 
-On macOS, use `shasum -a 256 freminal-VERSION-macos-arm64.app.zip` and compare the result with the matching line in `SHA256SUMS`. On Windows, `Get-FileHash freminal-VERSION-windows-amd64.exe` in PowerShell does the same.
+On macOS:
+
+```bash
+grep '  freminal-VERSION-macos-arm64.app.zip$' SHA256SUMS | shasum -a 256 --check -
+```
+
+Either command prints `OK` for the file. It fails if the file does not match, and also if `SHA256SUMS` has no line for that name, so a typo in the name cannot pass. On Windows, run `Get-FileHash freminal-VERSION-windows-amd64.exe` in PowerShell and compare the hash with that file's line in `SHA256SUMS`.
 
 ## Nightly builds
 

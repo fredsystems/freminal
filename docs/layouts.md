@@ -136,10 +136,10 @@ two kinds:
   freminal keeps it between `0.1` and `0.9`. Every split needs exactly two children.
 - A **pane** is a terminal. It has no `split`.
 
-Every entry except the first names its `parent` (the `id` of a split) and its `position` in it,
-either `"first"` (left or top) or `"second"` (right or bottom). The one entry with no `parent` is
-the top of the tab, wherever it sits in the list. A tab with a single pane needs only that one entry. Mark one pane
-`active = true` to give it focus.
+Exactly one entry has no `parent`: it is the top of the tab, and it can sit anywhere in the list.
+Every other entry names its `parent` (the `id` of a split) and its `position` in it, either
+`"first"` (left or top) or `"second"` (right or bottom). A tab with a single pane needs only that
+one entry. Mark one pane `active = true` to give it focus.
 
 A pane can set:
 
@@ -197,7 +197,8 @@ layout = "dev"
 If no file has that name, freminal also accepts a layout's `name` from its `[layout]` header. A
 `--layout` on the command line wins over this setting. A layout opened this way gets no `$1` and no
 `--var` values, so rely on `[layout.variables]` defaults. The Startup tab of the Settings window
-also has a Default Layout picker, which lists layouts by name and saves the file name.
+also has a Default Layout picker, which lists layouts by name and saves the file name (or the
+file's full path, when its name without `.toml` would itself read as a path).
 
 To open a layout from a running window, use the **Layouts** menu and click its name. The layout
 replaces the current window's tabs and panes, with no confirmation, and any extra windows in the
