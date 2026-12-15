@@ -226,16 +226,12 @@ pub enum DeadlineResult<T> {
 /// [`DeadlineResult::Skipped`] without spawning or waiting. If the thread
 /// cannot be spawned the closure is deliberately *not* run inline, since that
 /// would reintroduce the stall; the caller gets [`DeadlineResult::Unavailable`].
-pub fn with_deadline<T: Send + 'static>(
-    deadline: Duration,
-    f: impl FnOnce() -> T + Send + 'static,
-) -> DeadlineResult<T> {
-    with_deadline_counting(&STUCK_PROBES, deadline, f)
-}
-
-/// [`with_deadline`] over an explicit stuck-probe counter, so tests can drive
-/// the cap without touching the process-wide one.
-fn with_deadline_counting<T: Send + 'static>(
+///
+/// `stuck` counts the helper threads still running after their caller gave
+/// up. Production callers pass the process-wide count; tests pass their own,
+/// so they can drive the cap and are not affected by probes other tests left
+/// stuck.
+fn with_deadline<T: Send + 'static>(
     stuck: &'static AtomicUsize,
     deadline: Duration,
     f: impl FnOnce() -> T + Send + 'static,
@@ -307,15 +303,27 @@ fn with_deadline_counting<T: Send + 'static>(
 /// Call it only in response to user actions (new tab, split, layout save),
 /// never per frame.
 pub fn resolve_spawn_cwd(osc7_cwd: Option<&str>, child_pid: Option<u32>) -> Option<String> {
+    resolve_spawn_cwd_within(osc7_cwd, child_pid, &STUCK_PROBES, SPAWN_CWD_DEADLINE)
+}
+
+/// [`resolve_spawn_cwd`] over an explicit stuck-probe counter and deadline, so
+/// tests of what it resolves do not depend on how quickly a loaded machine
+/// schedules the probe, nor on probes other tests left stuck.
+fn resolve_spawn_cwd_within(
+    osc7_cwd: Option<&str>,
+    child_pid: Option<u32>,
+    stuck: &'static AtomicUsize,
+    deadline: Duration,
+) -> Option<String> {
     let osc7 = osc7_cwd.map(str::to_owned);
-    match with_deadline(SPAWN_CWD_DEADLINE, move || {
+    match with_deadline(stuck, deadline, move || {
         resolve_spawn_cwd_blocking(osc7.as_deref(), child_pid)
     }) {
         DeadlineResult::Done(cwd) => cwd,
         DeadlineResult::TimedOut => {
             tracing::warn!(
                 "resolve_spawn_cwd: directory check exceeded {} ms; using the default directory",
-                SPAWN_CWD_DEADLINE.as_millis()
+                deadline.as_millis()
             );
             None
         }
@@ -372,11 +380,22 @@ pub enum SpawnDirectoryRejection {
 /// Returns the [`SpawnDirectoryRejection`] describing why the directory must
 /// not be used.
 pub fn check_spawn_directory(dir: &str) -> Result<(), SpawnDirectoryRejection> {
+    check_spawn_directory_within(dir, &STUCK_PROBES, SPAWN_CWD_DEADLINE)
+}
+
+/// [`check_spawn_directory`] over an explicit stuck-probe counter and deadline,
+/// so tests of how it classifies a directory do not depend on how quickly a
+/// loaded machine schedules the probe, nor on probes other tests left stuck.
+fn check_spawn_directory_within(
+    dir: &str,
+    stuck: &'static AtomicUsize,
+    deadline: Duration,
+) -> Result<(), SpawnDirectoryRejection> {
     if dir.chars().any(char::is_control) {
         return Err(SpawnDirectoryRejection::ControlCharacters);
     }
     let owned = dir.to_owned();
-    match with_deadline(SPAWN_CWD_DEADLINE, move || {
+    match with_deadline(stuck, deadline, move || {
         std::path::Path::new(&owned).is_dir()
     }) {
         DeadlineResult::Done(true) => Ok(()),
@@ -391,12 +410,27 @@ pub fn check_spawn_directory(dir: &str) -> Result<(), SpawnDirectoryRejection> {
 mod tests {
     use super::*;
 
+    /// A deadline no healthy filesystem check misses, for tests about what a
+    /// check decides rather than about the deadline itself.
+    const GENEROUS_DEADLINE: Duration = Duration::from_secs(30);
+
+    /// A stuck-probe count of these tests' own, which never reaches the cap.
+    static NEVER_STUCK: AtomicUsize = AtomicUsize::new(0);
+
+    fn resolve_within(osc7_cwd: Option<&str>, child_pid: Option<u32>) -> Option<String> {
+        resolve_spawn_cwd_within(osc7_cwd, child_pid, &NEVER_STUCK, GENEROUS_DEADLINE)
+    }
+
+    fn check_within(dir: &str) -> Result<(), SpawnDirectoryRejection> {
+        check_spawn_directory_within(dir, &NEVER_STUCK, GENEROUS_DEADLINE)
+    }
+
     #[test]
     fn existing_osc7_dir_is_used() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_str().unwrap().to_owned();
         assert_eq!(
-            resolve_spawn_cwd(Some(&path), None).as_deref(),
+            resolve_within(Some(&path), None).as_deref(),
             Some(path.as_str())
         );
     }
@@ -406,21 +440,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_str().unwrap().to_owned();
         assert_eq!(
-            resolve_spawn_cwd(Some(&path), Some(std::process::id())).as_deref(),
+            resolve_within(Some(&path), Some(std::process::id())).as_deref(),
             Some(path.as_str())
         );
     }
 
     #[test]
     fn none_and_none_is_none() {
-        assert_eq!(resolve_spawn_cwd(None, None), None);
+        assert_eq!(resolve_within(None, None), None);
     }
 
     #[test]
     fn nonexistent_osc7_without_pid_is_none() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("does-not-exist");
-        assert_eq!(resolve_spawn_cwd(missing.to_str(), None), None);
+        assert_eq!(resolve_within(missing.to_str(), None), None);
     }
 
     #[cfg(target_os = "linux")]
@@ -431,7 +465,7 @@ mod tests {
         assert!(expected.is_some());
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("does-not-exist");
-        assert_eq!(resolve_spawn_cwd(missing.to_str(), Some(pid)), expected);
+        assert_eq!(resolve_within(missing.to_str(), Some(pid)), expected);
     }
 
     #[cfg(target_os = "linux")]
@@ -443,13 +477,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a-file");
         std::fs::write(&file, b"x").unwrap();
-        assert_eq!(resolve_spawn_cwd(file.to_str(), Some(pid)), expected);
+        assert_eq!(resolve_within(file.to_str(), Some(pid)), expected);
     }
 
     #[test]
     fn with_deadline_fast_closure_is_done() {
         assert_eq!(
-            with_deadline(Duration::from_secs(30), || 7_u32),
+            with_deadline(&NEVER_STUCK, Duration::from_secs(30), || 7_u32),
             DeadlineResult::Done(7)
         );
     }
@@ -459,7 +493,7 @@ mod tests {
         static STUCK: AtomicUsize = AtomicUsize::new(0);
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let (exited_tx, exited_rx) = mpsc::channel::<()>();
-        let result = with_deadline_counting(&STUCK, Duration::from_millis(20), move || {
+        let result = with_deadline(&STUCK, Duration::from_millis(20), move || {
             // Blocks until the test releases it, so it cannot finish in time.
             let _ = release_rx.recv();
             let _ = exited_tx.send(());
@@ -495,7 +529,7 @@ mod tests {
             let (release_tx, release_rx) = mpsc::channel::<()>();
             release_txs.push(release_tx);
             let exited_tx = exited_tx.clone();
-            let result = with_deadline_counting(&STUCK, Duration::from_millis(10), move || {
+            let result = with_deadline(&STUCK, Duration::from_millis(10), move || {
                 let _ = release_rx.recv();
                 let _ = exited_tx.send(());
             });
@@ -507,7 +541,7 @@ mod tests {
         let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let ran_in_probe = Arc::clone(&ran);
         let started = std::time::Instant::now();
-        let result = with_deadline_counting(&STUCK, Duration::from_secs(30), move || {
+        let result = with_deadline(&STUCK, Duration::from_secs(30), move || {
             ran_in_probe.store(true, Ordering::Relaxed);
         });
         assert_eq!(result, DeadlineResult::Skipped);
@@ -525,7 +559,7 @@ mod tests {
         }
         wait_for_stuck_count(&STUCK, 0);
         assert_eq!(
-            with_deadline_counting(&STUCK, Duration::from_secs(30), || 1_u8),
+            with_deadline(&STUCK, Duration::from_secs(30), || 1_u8),
             DeadlineResult::Done(1)
         );
     }
@@ -535,7 +569,7 @@ mod tests {
         static STUCK: AtomicUsize = AtomicUsize::new(0);
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let result: DeadlineResult<()> =
-            with_deadline_counting(&STUCK, Duration::from_millis(10), move || {
+            with_deadline(&STUCK, Duration::from_millis(10), move || {
                 let _ = release_rx.recv();
                 panic!("intentional test panic after the caller timed out");
             });
@@ -550,7 +584,7 @@ mod tests {
         static STUCK: AtomicUsize = AtomicUsize::new(0);
         for n in 0..16_u32 {
             assert_eq!(
-                with_deadline_counting(&STUCK, Duration::from_secs(30), move || n),
+                with_deadline(&STUCK, Duration::from_secs(30), move || n),
                 DeadlineResult::Done(n)
             );
         }
@@ -560,14 +594,16 @@ mod tests {
     #[test]
     fn with_deadline_panicking_closure_is_unavailable() {
         let result: DeadlineResult<()> =
-            with_deadline(Duration::from_secs(30), || panic!("intentional test panic"));
+            with_deadline(&NEVER_STUCK, Duration::from_secs(30), || {
+                panic!("intentional test panic")
+            });
         assert_eq!(result, DeadlineResult::Unavailable);
     }
 
     #[test]
     fn check_spawn_directory_accepts_existing_dir() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(check_spawn_directory(dir.path().to_str().unwrap()), Ok(()));
+        assert_eq!(check_within(dir.path().to_str().unwrap()), Ok(()));
     }
 
     #[test]
@@ -575,13 +611,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("nope");
         assert_eq!(
-            check_spawn_directory(missing.to_str().unwrap()),
+            check_within(missing.to_str().unwrap()),
             Err(SpawnDirectoryRejection::NotADirectory)
         );
         let file = dir.path().join("f");
         std::fs::write(&file, b"x").unwrap();
         assert_eq!(
-            check_spawn_directory(file.to_str().unwrap()),
+            check_within(file.to_str().unwrap()),
             Err(SpawnDirectoryRejection::NotADirectory)
         );
     }
@@ -589,11 +625,11 @@ mod tests {
     #[test]
     fn check_spawn_directory_rejects_control_characters() {
         assert_eq!(
-            check_spawn_directory("/tmp/a\u{1b}[31mb"),
+            check_within("/tmp/a\u{1b}[31mb"),
             Err(SpawnDirectoryRejection::ControlCharacters)
         );
         assert_eq!(
-            check_spawn_directory("/tmp/a\nb"),
+            check_within("/tmp/a\nb"),
             Err(SpawnDirectoryRejection::ControlCharacters)
         );
     }

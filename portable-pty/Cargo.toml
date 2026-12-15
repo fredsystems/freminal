@@ -25,6 +25,7 @@ shell-words.workspace = true
 [dev-dependencies]
 futures.workspace = true
 smol.workspace = true
+tempfile.workspace = true
 
 [target."cfg(windows)".dependencies]
 bitflags.workspace = true

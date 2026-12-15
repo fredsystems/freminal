@@ -557,11 +557,17 @@ impl CommandBuilder {
         use std::os::unix::process::CommandExt;
 
         let home = self.get_home_dir()?;
+        // A child whose working directory does not exist fails to start at
+        // all, so a missing home directory falls back to the root directory.
         let dir: &OsStr = self
             .cwd
             .as_deref()
             .filter(|dir| std::path::Path::new(dir).is_dir())
-            .unwrap_or_else(|| home.as_ref());
+            .or_else(|| {
+                let home: &OsStr = home.as_ref();
+                std::path::Path::new(home).is_dir().then_some(home)
+            })
+            .unwrap_or_else(|| OsStr::new("/"));
         let shell = self.get_shell();
 
         let mut cmd = if self.is_default_prog() {
@@ -870,6 +876,58 @@ mod tests {
             println!("iterated_envs: {iterated_envs:?}");
             assert_eq!(iterated_envs, Vec::<(&str, &str)>::new());
         }
+    }
+
+    /// The working directory `as_command` gives a builder that starts `/bin/sh`
+    /// with the given `HOME` and requested directory.
+    #[cfg(unix)]
+    fn spawn_dir(home: &Path, cwd: Option<&Path>) -> Option<std::path::PathBuf> {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.env("HOME", home);
+        if let Some(cwd) = cwd {
+            cmd.cwd(cwd);
+        }
+        cmd.as_command()
+            .unwrap()
+            .get_current_dir()
+            .map(Path::to_path_buf)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_existing_cwd_is_used() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        assert_eq!(
+            spawn_dir(home.path(), Some(cwd.path())).as_deref(),
+            Some(cwd.path())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_cwd_falls_back_to_home() {
+        let home = tempfile::tempdir().unwrap();
+        let missing = home.path().join("missing");
+        assert_eq!(
+            spawn_dir(home.path(), Some(&missing)).as_deref(),
+            Some(home.path())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_home_falls_back_to_the_root_directory() {
+        let parent = tempfile::tempdir().unwrap();
+        let missing_home = parent.path().join("homeless");
+        assert_eq!(
+            spawn_dir(&missing_home, None).as_deref(),
+            Some(Path::new("/"))
+        );
+        assert_eq!(
+            spawn_dir(&missing_home, Some(&parent.path().join("gone"))).as_deref(),
+            Some(Path::new("/"))
+        );
     }
 
     #[cfg(windows)]
