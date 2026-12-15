@@ -445,16 +445,18 @@ pub(super) struct PerWindowState {
     /// Each component is independent — either or both may be `Some`.
     pub(super) pending_geometry: Option<PendingGeometry>,
 
-    /// Last known inner size (width, height) in physical pixels.
+    /// Last known inner size (width, height) in logical pixels, as the
+    /// windowing layer reports it.
     ///
-    /// Updated every frame from `ctx.input(|i| i.screen_rect())`.  Used by
+    /// Updated every frame from `WindowHandle::window_geometry`.  Used by
     /// `save_layout` to persist window geometry without needing `ctx`.
     pub(super) last_known_size: Option<[u32; 2]>,
 
-    /// Last known outer position in physical pixels.
+    /// Last known outer position in logical pixels, as the windowing layer
+    /// reports it.
     ///
-    /// Updated every frame from `ViewportInfo::outer_rect` when available.
-    /// `None` on Wayland (position is not reported) or before the first frame.
+    /// Updated every frame from `WindowHandle::window_geometry` when
+    /// available.  `None` on Wayland (position is not reported) or before the first frame.
     pub(super) last_known_position: Option<[i32; 2]>,
 
     /// Tab currently being renamed via an inline text editor.

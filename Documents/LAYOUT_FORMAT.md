@@ -31,8 +31,8 @@ project_dir = "~/projects/default"  # default value, overridden by $1 if provide
 # A layout with no [[windows]] section uses a single default window.
 
 [[windows]]
-size = [1200, 800]          # width, height in pixels (optional)
-position = [100, 200]       # x, y in pixels (optional, ignored on Wayland)
+size = [1200, 800]          # width, height in logical pixels (optional)
+position = [100, 200]       # x, y in logical pixels (optional, ignored on Wayland)
 monitor = 0                 # monitor index (optional; position becomes relative to it)
 
   # --- Tab definitions within this window ---
@@ -120,18 +120,22 @@ title = "Main"
 
 ## Window Properties
 
-| Field      | Type       | Required | Description                                         |
-| ---------- | ---------- | -------- | --------------------------------------------------- |
-| `size`     | [u32, u32] | No       | Width, height in pixels (default: system default)   |
-| `position` | [i32, i32] | No       | X, Y in pixels (ignored on Wayland, see below)      |
-| `monitor`  | u32        | No       | Monitor index, 0-based (ignored on Wayland, below)  |
+| Field      | Type       | Required | Description                                                   |
+| ---------- | ---------- | -------- | ------------------------------------------------------------- |
+| `size`     | [u32, u32] | No       | Inner width, height in logical pixels (default: system size)  |
+| `position` | [i32, i32] | No       | Outer X, Y in logical pixels (ignored on Wayland, see below)  |
+| `monitor`  | u32        | No       | Monitor index, 0-based (ignored on Wayland, see below)        |
+
+`size` and `position` are logical pixels whether or not `monitor` is set: on a
+display scaled by 2, `position = [100, 0]` is 200 physical pixels.
 
 ### `monitor`
 
-- **Without `monitor`:** `position` is absolute desktop coordinates.
+- **Without `monitor`:** `position` is absolute desktop coordinates, in
+  logical pixels.
 - **With `monitor = N`:** the window is placed on monitor `N`, counted in the
   platform's monitor order. `position` is relative to that monitor's top-left
-  corner; with no `position` the window is centred on the monitor, using its
+  corner, in logical pixels of that monitor; with no `position` the window is centred on the monitor, using its
   requested `size` or its current size. Centring uses the content (inner)
   size, so a decorated window sits lower than exact centre by half its title
   bar.
