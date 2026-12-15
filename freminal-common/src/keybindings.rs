@@ -904,12 +904,13 @@ pub enum KeyAction {
     SaveLayout,
 
     // -- Configuration ---------------------------------------------------
-    /// Reload `config.toml` from disk and apply every change live.
+    /// Reload the config files startup read and apply every change live.
     ///
-    /// The file read is the one given with `--config`; without `--config`
-    /// no config path is associated with the running session, the menu
-    /// entry is disabled, and a key bound to this action shows an error
-    /// toast explaining the no-op.  Parse errors
+    /// The reload reads the files startup loaded, in the same order: the
+    /// `--config` file when one was given, otherwise the system, user and
+    /// `FREMINAL_CONFIG` files that existed then.  When startup loaded no
+    /// file, the menu entry is disabled and a key bound to this action shows
+    /// an error toast explaining the no-op.  Parse errors
     /// are logged and surfaced as error toasts; the currently-live
     /// configuration is preserved on failure.
     ReloadConfig,
