@@ -27,6 +27,7 @@ pub fn run(
     config: Config,
     args: Args,
     config_files: freminal_common::config::ConfigFiles,
+    layout_library_dir: Option<std::path::PathBuf>,
     repaint_handle: Arc<OnceLock<(RepaintProxy, WindowId)>>,
     window_post: Arc<Mutex<WindowPostRenderer>>,
     recording_swap: freminal_terminal_emulator::recording::RecordingSwap,
@@ -73,6 +74,7 @@ pub fn run(
         args,
         repaint_handle,
         config_files,
+        layout_library_dir,
         window_post,
         recording_swap,
     );

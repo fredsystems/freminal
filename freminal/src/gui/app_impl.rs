@@ -5722,7 +5722,7 @@ impl FreminalGui {
     /// fails.  On failure, pushes an error toast so the caller can fall
     /// back to a default PTY.
     fn resolve_startup_layout_or_session(&self) -> Option<freminal_common::layout::ResolvedLayout> {
-        let saved_session = Self::saved_session_path();
+        let saved_session = self.saved_session_path();
         match startup_source(&self.args, &self.config.startup, saved_session.as_deref()) {
             StartupSource::ExplicitLayout { name, positionals } => {
                 self.resolve_startup_layout(name, positionals)
@@ -5744,7 +5744,7 @@ impl FreminalGui {
         name_or_path: &str,
         positionals: &[String],
     ) -> Option<freminal_common::layout::ResolvedLayout> {
-        let path = Self::resolve_startup_layout_path(name_or_path);
+        let path = self.resolve_startup_layout_path(name_or_path);
         let var_map = self.args.layout_var_map();
         match freminal_common::layout::Layout::from_file(&path) {
             Ok(layout) => match layout.apply_variables(positionals, &var_map).resolve() {

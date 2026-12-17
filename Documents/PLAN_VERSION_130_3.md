@@ -723,6 +723,9 @@ from five GUI sites and creates the directory as a side effect, which is how
 - **Tests:** the `session.rs` tests run against a temporary directory and the real one is
   never resolved under `cfg(test)` (assert through the injected path); save and discovery
   use the injected directory.
+- **Done (2026-12-17).** `main` resolves the directory once; `FreminalGui::layout_library_dir`
+  replaces every GUI call; `gui_with_layout_library` gives tests a temporary one. The
+  `DeleteLayout` arm became `delete_layout` so its refresh is testable. Eight new tests.
 
 ### 185.2 — One load function
 

@@ -1374,17 +1374,23 @@ impl FreminalGui {
                 }
             }
             SettingsAction::None => {}
-            SettingsAction::DeleteLayout(path) => {
-                if let Err(e) = std::fs::remove_file(path) {
-                    error!("Failed to delete layout file '{}': {e}", path.display());
-                }
-                // Refresh the layout list regardless (file may already be gone).
-                self.discovered_layouts = freminal_common::config::layout_library_dir()
-                    .map(|dir| freminal_common::layout::discover_layouts(&dir))
-                    .unwrap_or_default();
-                self.settings_modal.discovered_layouts = self.discovered_layouts.clone();
-            }
+            SettingsAction::DeleteLayout(path) => self.delete_layout(path),
         }
+    }
+
+    /// Delete the layout file at `path` and re-discover the layout library,
+    /// so the Layouts menu and the Settings picker stop listing it.
+    fn delete_layout(&mut self, path: &std::path::Path) {
+        if let Err(e) = std::fs::remove_file(path) {
+            error!("Failed to delete layout file '{}': {e}", path.display());
+        }
+        // Refresh the layout list regardless (file may already be gone).
+        self.discovered_layouts = self
+            .layout_library_dir
+            .as_deref()
+            .map(freminal_common::layout::discover_layouts)
+            .unwrap_or_default();
+        self.settings_modal.discovered_layouts = self.discovered_layouts.clone();
     }
 }
 
@@ -1829,5 +1835,32 @@ mod tests {
             gui.menu_bar_override,
             MenuBarSessionOverride::Set(MenuBarVisibility::Hidden)
         );
+    }
+}
+
+#[cfg(test)]
+mod delete_layout_tests {
+    use freminal_common::config::Config;
+
+    use crate::gui::test_support::gui_with_layout_library;
+
+    #[test]
+    fn deleting_a_layout_rediscovers_the_injected_library() {
+        let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[]);
+        let keep = dir.path().join("keep.toml");
+        let gone = dir.path().join("gone.toml");
+        std::fs::write(&keep, "[layout]\nname = \"Keep\"\n").expect("write keep");
+        std::fs::write(&gone, "[layout]\nname = \"Gone\"\n").expect("write gone");
+
+        gui.delete_layout(&gone);
+
+        assert!(!gone.exists());
+        let names: Vec<&str> = gui
+            .discovered_layouts
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect();
+        assert_eq!(names, ["Keep"]);
+        assert_eq!(gui.settings_modal.discovered_layouts.len(), 1);
     }
 }

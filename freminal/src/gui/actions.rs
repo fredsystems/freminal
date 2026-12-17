@@ -962,7 +962,7 @@ impl super::FreminalGui {
                 let name = self.pending_save_layout.take().unwrap_or_default();
 
                 // Determine where to write the layout file.
-                let Some(layout_dir) = freminal_common::config::layout_library_dir() else {
+                let Some(layout_dir) = self.layout_library_dir.clone() else {
                     error!("SaveLayout: cannot determine layout library directory");
                     self.push_error_toast(
                         "Failed to save layout",
@@ -2824,5 +2824,46 @@ mod menu_copy_tests {
             crate::gui::panes::PaneLife::Held,
             "a bound action does not close the pane"
         );
+    }
+}
+
+#[cfg(test)]
+mod save_layout_tests {
+    use freminal_common::config::Config;
+    use freminal_common::keybindings::KeyAction;
+    use freminal_windowing::WindowId;
+
+    use crate::gui::test_support::{gui_with_layout_library, gui_with_windows};
+
+    #[test]
+    fn save_layout_writes_into_the_injected_library_and_rediscovers_it() {
+        let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        gui.pending_save_layout = Some("my work".to_owned());
+
+        gui.apply_deferred_action(KeyAction::SaveLayout, &mut win, WindowId::for_test(1));
+
+        let saved = dir.path().join("my_work.toml");
+        assert!(saved.is_file(), "the layout is saved in the library");
+        let paths: Vec<_> = gui.discovered_layouts.iter().map(|l| &l.path).collect();
+        assert_eq!(paths, [&saved]);
+    }
+
+    #[test]
+    fn save_layout_without_a_library_saves_nothing_and_says_so() {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        gui.pending_save_layout = Some("mine".to_owned());
+
+        gui.apply_deferred_action(KeyAction::SaveLayout, &mut win, WindowId::for_test(1));
+
+        assert!(gui.discovered_layouts.is_empty());
+        assert_eq!(gui.toasts.borrow().len(), 1, "an error toast explains why");
     }
 }
