@@ -104,6 +104,39 @@ as unhandled), `EraseDisplayMode` stops at 3, and no leave report exists
   framing, never tmux-wrapped), sent as `InputEvent::Key` to the pane left. Pane-to-pane
   needs a per-window "pane under the pointer" record, which does not exist today.
 
+### 141.0 — Upstream spec recheck (read-only)
+
+Added 2026-12-17 (maintainer): the goal is complete conformance with the kitty misc-protocol
+page, so every normative requirement of the three sections in scope is listed and mapped.
+
+**Done (2026-12-17).** Read kitty master `docs/misc-protocol.rst` (raw.githubusercontent.com)
+and the published page. The three sections in scope are word for word the same in both.
+
+| Req  | Section       | Requirement                                                                   | Covered by    |
+| ---- | ------------- | ----------------------------------------------------------------------------- | ------------- |
+| S1   | Save/restore  | `CSI ? s` / `CSI ? r` with no modes save / restore all side-effect-free modes | 141.2, 141.3  |
+| S2   | Save/restore  | Modes with side effects (DECOM, DECCOLM) are not in the bare form             | R141.1, 141.3 |
+| S3   | Save/restore  | With a list, xterm's XTSAVE / XTRESTORE apply unchanged                       | R141.2, 141.3 |
+| M1   | Mouse leave   | Reported when the mouse leaves the window, as an SGR-pixel (`?1016`) event    | R141.4, 141.5 |
+| M2   | Mouse leave   | Bit 8 (256) set on the first number                                           | 141.5         |
+| M3   | Mouse leave   | Bit 5 (32, motion) set                                                        | 141.5         |
+| M4   | Mouse leave   | Remaining bits carry button and modifier information                          | R141.4, 141.5 |
+| M5   | Mouse leave   | Receivers ignore the other bits and the position (no sender requirement)      | R141.4        |
+| J1   | `CSI 22 J`    | Moves all screen text into the scrollback                                     | 141.4         |
+| J2   | `CSI 22 J`    | Moves images into the scrollback too                                          | 141.4         |
+| J3   | `CSI 22 J`    | Leaves the screen exactly as `CSI 2 J` would                                  | 141.4         |
+
+Every requirement maps to an existing subtask; none contradicts R141.1–R141.4. M4: the leave
+report is sent only with no button held (R141.4), so its button bits are zero and the first
+number is `288` plus the modifier bits, as R141.4 and the design say. SGR 221/222 (Task 140)
+were checked in passing and are implemented (`freminal-common/src/sgr.rs`).
+
+Upstream master also carries sections that are not on the published page yet and are not in
+this task's scope: "Requesting XDG activation tokens" (OSC 5524), "Detailed reporting of
+mouse events" (`?5523`, which says it is saved and restored like the mouse tracking modes),
+"Bidirectional text" and "Glyphs registered by programs". Reported to the orchestrator for
+its audit; nothing here implements them.
+
 ### 141.1 — xterm lookup (read-only)
 
 - **Scope:** no code. xterm's `charproc.c` (XTSAVE/XTRESTORE, `DoSM`/`DoRM` or their
@@ -113,6 +146,50 @@ as unhandled), `EraseDisplayMode` stops at 3, and no leave report exists
   mode does; whether RIS or DECSTR clear the slot; what an empty list does in xterm (kitty
   defines it). Record the answers as R141.2a–e in this section.
 - **Stop:** if xterm contradicts R141.1 or R141.3, or the behaviour cannot be determined.
+
+**Done (2026-12-17).** Read xterm-414 (`charproc.c`, `ptyx.h`, `ctlseqs.txt`, "Save DEC
+Private Mode Values" / "Restore DEC Private Mode Values"). Nothing contradicts R141.1 or
+R141.3: xterm has no `ED 22`, and kitty's bare form is a separate extension of an empty list.
+
+- **R141.2a — what xterm saves.** `savemodes()` / `restoremodes()` (`charproc.c`) switch on
+  each listed DEC private code and store one value per code in `screen->save_modes[]`
+  (`DoSM` / `DoRM`, `ptyx.h`). Of the modes freminal implements it saves `?1` `?3` `?5` `?6`
+  `?7` `?9` `?12` `?25` `?40` `?42` `?45` `?47`/`?1047`/`?1049` `?66` `?67` `?69` `?80`
+  `?1000`/`?1002`/`?1003` `?1004` `?1005`/`?1006`/`?1016` `?1007` `?1036` `?1039` `?1045`
+  `?1046` `?1048` `?1070` `?2004`. Several codes share one value: `?1000`/`?1002`/`?1003`
+  store the whole tracking level (`DP_X_MOUSE`), so restoring any of them restores whatever
+  level was saved; `?9` has its own slot holding the same variable; the encodings share
+  `DP_X_EXT_MOUSE`; the three alternate-screen codes share `DP_X_ALTBUF`, and restoring
+  switches screens with `ToAlternate` / `FromAlternate` without clearing (freminal's `?47`
+  switch). `?1048` saves and restores the cursor (`CursorSave` / `CursorRestore`) instead of a
+  value, and only when alternate-screen switching is allowed. `?3` is saved only when column
+  switching is allowed (`?40`). `?2` and `?8` are deliberately ignored ("ignore autorepeat");
+  unknown codes are ignored. `?2004` is a per-save bit stack (`SCREEN_FLAG_save` shifts),
+  not one level. Restoring runs each mode's update hook, so side effects re-run.
+- **R141.2b — `?3` and `?6`.** Restoring `?3` (when `c132`) clears the screen unless DECNCSM,
+  homes the cursor, requests a resize to 132 or 80 columns if that differs from the current
+  width, then sets the flag. Restoring `?6` sets the flag and homes the cursor
+  (`CursorSet(screen, 0, 0, flags)`), under the restored origin mode.
+- **R141.2c — restoring a never-saved mode.** `VTInitialize` zeroes the whole `TScreen`
+  (`memset`), `save_modes[]` included, and nothing else writes it. A never-saved mode is
+  restored to its reset value, with the usual side effects (`?25` hides the cursor, `?7`
+  turns autowrap off, `?1049` leaves the alternate screen).
+- **R141.2d — RIS and DECSTR.** `ReallyReset` (both `full` and soft) never touches
+  `save_modes[]`: the slot survives RIS and DECSTR.
+- **R141.2e — empty list.** CSI entry seeds one `DEFAULT` parameter (`CASE_CSI_STATE`), which
+  matches no case, so in xterm `CSI ? s` and `CSI ? r` do nothing. kitty defines the empty
+  list as the side-effect-free set (R141.1).
+
+**Consequences for 141.2–141.3 (within the rulings).** The explicit form honours the codes in
+R141.2a, plus `?2031` and `?2048` (R141.1 modes xterm does not know); `?2`, `?8`, codes freminal
+does not implement and freminal-only modes outside R141.1 (`?2026`, `?2027`, `?7727`) are
+ignored, as xterm ignores codes it does not handle. LNM and IRM are ANSI modes with no DEC
+private number, so only the bare form reaches them; DECARM too (xterm ignores `?8`). The slot
+starts at every mode's reset value and survives RIS and DECSTR. A restore replays the saved
+value through the mode's normal set/reset path, so side effects match setting the mode (the
+`?2048` report included); the alternate-screen codes replay as `?47` and `?1048` saves and
+restores the cursor. `?2004` keeps one level, not xterm's stack (one global slot, as the
+design says) (differs from xterm).
 
 ### 141.2 — Parse XTSAVE and XTRESTORE
 
