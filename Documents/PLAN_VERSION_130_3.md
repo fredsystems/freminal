@@ -4,25 +4,28 @@ Part of v0.13.x "Kitty: Full Protocol Compliance". The compliance audit, common-
 analysis, reference specs and cross-milestone design decisions live in the overview,
 `PLAN_VERSION_130.md`. This document holds the v0.13.3 tasks only.
 
-**Status:** Planned.
+**Status:** In progress. Activated on 2026-12-17 for Tasks 141, 103, 133 and 185, each its
+own branch and pull request against `main` (maintainer, 2026-12-17; no integration
+branch). Task 103 follows Task 141, whose `CSI 22 J` it hooks. Tasks 104, 102 and 146 stay enriched
+stubs until activated.
 
 The shared consent prompt and the three large new protocols that need it or the width work:
 text sizing (OSC 66), file transfer (OSC 5113) and the kitty clipboard (OSC 5522). Tasks 141
 (misc protocol extensions) and 103 (multiple cursors) moved here from v0.13.2 on 2026-12-14,
-when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`. Every task
-is an enriched stub, decomposed at activation.
+when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`. Task 185
+(the layout picker) was added on 2026-12-14 from 184.4.
 
 ## Tasks
 
-| #   | Task                           | Milestone | Scope | Status  | Depends on              |
-| --- | ------------------------------ | --------- | ----- | ------- | ----------------------- |
-| 141 | Misc Protocol Extensions       | v0.13.3   | M     | Planned | 128, 131                |
-| 103 | Multiple Cursors               | v0.13.3   | L     | Planned | 127, 128, 131, 132, 141 |
-| 133 | Shared Consent Prompt          | v0.13.3   | M     | Planned | None                    |
-| 104 | Kitty Text Sizing (OSC 66)     | v0.13.3   | XL    | Planned | 129, 134, 103           |
-| 102 | Kitty File Transfer (OSC 5113) | v0.13.3   | XL    | Planned | 129, 130, 133           |
-| 146 | Kitty Clipboard (OSC 5522)     | v0.13.3   | XL    | Planned | 129, 130, 133           |
-| 185 | Layout Picker                  | v0.13.3   | S     | Planned | 184                     |
+| #   | Task                           | Milestone | Scope | Status      | Depends on              |
+| --- | ------------------------------ | --------- | ----- | ----------- | ----------------------- |
+| 141 | Misc Protocol Extensions       | v0.13.3   | M     | In progress | 128, 131                |
+| 103 | Multiple Cursors               | v0.13.3   | L     | In progress | 127, 128, 131, 132, 141 |
+| 133 | Shared Consent Prompt          | v0.13.3   | M     | In progress | None                    |
+| 104 | Kitty Text Sizing (OSC 66)     | v0.13.3   | XL    | Planned     | 129, 134, 103           |
+| 102 | Kitty File Transfer (OSC 5113) | v0.13.3   | XL    | Planned     | 129, 130, 133           |
+| 146 | Kitty Clipboard (OSC 5522)     | v0.13.3   | XL    | Planned     | 129, 130, 133           |
+| 185 | Layout Picker                  | v0.13.3   | S     | In progress | 184                     |
 
 ---
 
@@ -52,6 +55,123 @@ is an enriched stub, decomposed at activation.
 
 - Whether mouse-leave also requires a tracking mode other than none (kitty doesn't check).
 - How the explicit-list XTSAVE form handles DECOM and DECCOLM side effects.
+
+**Activated on 2026-12-17.** Branch `task-141/misc-protocol`, one PR against `main`. Recon
+(2026-12-17) confirmed the audit: nothing of XTSAVE/XTRESTORE is parsed (`question()` in
+`csi_dispatch.rs` routes only `h l n u S`, and `tests/csi_dispatch_matrix.rs` pins `?s`/`?r`
+as unhandled), `EraseDisplayMode` stops at 3, and no leave report exists
+(`on_pointer_presence_lost` in `gui/app_impl.rs` only resets pointer state).
+
+**Rulings (maintainer, 2026-12-17).**
+
+- **R141.1 — The bare XTSAVE set** is the stub list minus `?5522` (not implemented; DECRQM
+  reports 0): LNM, IRM, DECARM, `?2004`, `?1004`, `?2031`, `?2048`, DECCKM, DECTCEM, DECAWM,
+  mouse tracking (`?9`/`?1000`/`?1002`/`?1003`) and mouse encoding (`?1005`/`?1006`/`?1016`),
+  DECSCNM.
+- **R141.2 — The explicit-list form follows xterm.** How `?3` (DECCOLM) and `?6` (DECOM)
+  behave in `CSI ? Pm s/r`, and what restoring a never-saved mode does, are looked up in
+  xterm's source (141.1), cited, and implemented as found. If the source is unclear, stop.
+- **R141.3 — `CSI 22 J` on the primary screen** pushes the whole visible screen (text and
+  images) into the scrollback and leaves the screen as ED 2 would, whatever the margins. On
+  the alternate screen (no scrollback) it is exactly ED 2. The stub's "full margins only"
+  rule had no source and is dropped.
+- **R141.4 — The mouse-leave report matches kitty:** sent whenever the encoding is
+  SGR-pixel (`?1016`), with no tracking-mode check; on leaving the OS window and on a
+  pane-to-pane move (to the pane left, including to chrome such as the tab bar); not on
+  focus loss and not while a drag or grab holds a button; Shift/Alt/Ctrl bits included; the
+  pane's last pointer position; final byte `M`. Entering a pane sends nothing.
+
+**Design (orchestrator, within the rulings).**
+
+- One global save slot (xterm's "one-level cache"), held on `TerminalState` beside
+  `vt52_saved_input_modes`, because the saved modes span all three owners (`TerminalModes`,
+  handler fields, `Buffer`). `Vt52SavedModes` and `InputReportingReset` are the structural
+  precedents: one named operation whose halves are always called together.
+- The slot stores per-mode values, so the explicit form saves and restores only what it
+  lists and the bare form is "the R141.1 list". Modes freminal does not implement are
+  ignored in a list. Whether RIS and DECSTR clear the slot is part of 141.1's lookup.
+- `CSI 22 J` gets its own `EraseDisplayMode` and `TerminalOutput` variants. The buffer
+  primitive slides the screen up by pushing `height` blank rows, as LF at the bottom does,
+  so content, placements and command blocks move into the scrollback and `RowStore`
+  eviction applies; then the ED 2 tail (image freeing, BCE fill). Task 103 hooks it to clear
+  extra cursors.
+- The leave report is a generated mouse sequence (`freminal-reply-path`: S8C1T-aware
+  framing, never tmux-wrapped), sent as `InputEvent::Key` to the pane left. Pane-to-pane
+  needs a per-window "pane under the pointer" record, which does not exist today.
+
+### 141.1 — xterm lookup (read-only)
+
+- **Scope:** no code. xterm's `charproc.c` (XTSAVE/XTRESTORE, `DoSM`/`DoRM` or their
+  current names), `ctlseqs`, and kitty's misc-protocol page. Describe, never copy.
+- **What:** answer, with file and function citations: which modes xterm saves; what
+  restoring `?3` and `?6` does (resize, clear, cursor home); what restoring a never-saved
+  mode does; whether RIS or DECSTR clear the slot; what an empty list does in xterm (kitty
+  defines it). Record the answers as R141.2a–e in this section.
+- **Stop:** if xterm contradicts R141.1 or R141.3, or the behaviour cannot be determined.
+
+### 141.2 — Parse XTSAVE and XTRESTORE
+
+- **Scope:** `freminal-common/src/buffer_states/terminal_output.rs` (variants and
+  `Display`), `freminal-terminal-emulator/src/ansi_components/csi_dispatch.rs` (`question()`
+  arms and the module table), a parser in `csi_commands/` reusing
+  `push_split_mode_params`, `tests/csi_dispatch_matrix.rs`.
+- **What:** `CSI ? s` / `CSI ? r` produce the bare form; `CSI ? Pm s/r` the listed modes.
+  The outputs reach the handler but do nothing yet only if that passes `-D warnings`;
+  otherwise commit with 141.3.
+- **Tests:** dispatch matrix rows replacing the "unhandled" pins; parse of bare, single,
+  multiple, unknown and duplicate modes.
+
+### 141.3 — Save and restore across the three owners
+
+- **Scope:** `freminal-terminal-emulator/src/state/internal.rs`, a new
+  `terminal_handler/saved_modes.rs` (or the name `freminal-module-cohesion` suggests),
+  `terminal_handler/reset.rs` (classify any new handler field), the `Buffer` accessors in
+  `freminal-buffer` as needed, and tests (`tests/` integration file).
+- **What:** the slot and both halves per the design and 141.1. DECAWM and LNM restore
+  through their existing setters so the duplicated LNM copies stay in sync; `?2048`
+  restored on sends the resize report exactly as setting it does today (state the reason in
+  a comment, or skip the report if 141.1 shows xterm does not re-run side effects).
+- **Tests:** a round trip for every R141.1 mode, both forms; explicit list saves only what
+  it lists; restore without save per R141.2c; `?3`/`?6` per 141.1; RIS/DECSTR per 141.1;
+  the saved value survives an alternate-screen switch (one global slot).
+
+### 141.4 — `CSI 22 J`
+
+- **Scope:** `csi_commands/ed.rs`, `terminal_output.rs`, `terminal_handler/edit_ops.rs`,
+  `freminal-buffer/src/buffer/` (new primitive beside `erase_display`), and tests.
+- **What:** per R141.3 and the design. Cursor ends where ED 2 leaves it. The GUI's scroll
+  offset is untouched (the user's view stays put, as with any output).
+- **Tests:** the old screen's text and images are in the scrollback, in order; the screen
+  is blank with BCE; with DECSTBM/DECLRMM set the whole screen still moves; at the
+  scrollback cap the oldest rows evict; alternate screen behaves as ED 2; `22` previously
+  produced `Invalid` and now does not.
+- **Benchmark:** the buffer and parser rows `freminal-bench-table` names for ED, before
+  and after (`performance-benchmarks`).
+
+### 141.5 — Mouse-leave report
+
+- **Scope:** `freminal/src/gui/app_impl.rs` (`on_pointer_presence_lost`),
+  `freminal/src/gui/mouse.rs` (the encoder), the pane-hover record (where
+  `freminal-extend-or-extract` places it; `gui/panes/` is the natural home), the per-frame
+  pointer path that sees a pane-to-pane change, and tests.
+- **What:** R141.4. Track the pane under the pointer per window; when it changes, or the
+  pointer leaves the window, send `CSI < 288+mods ; x ; y M` to the pane left if that pane's
+  snapshot has `?1016` on. No send while a button is held.
+- **Tests:** the encoded bytes (with and without S8C1T, each modifier); window leave sends
+  to the hovered pane only; pane A to pane B sends to A only; to the tab bar sends; focus
+  loss sends nothing; held button sends nothing; any other encoding sends nothing.
+
+### 141.6 — Documentation
+
+- **Scope:** `docs/vt/sequences/csi/` (`csi-xtsave`, `csi-xtrestore`,
+  `csi-move-to-scrollback`, `csi-mouse-leave`, `csi-ed`), `docs/vt/sources.toml` if a
+  source is new, `docs/kitty-protocols.md`, `Documents/KITTY_PROTOCOL_REFERENCE.md`, a
+  `changelog.d/` fragment, then `cargo xtask vt check` and `cargo xtask lint-markdown`.
+- **What:** `freminal-escape-sequence-docs`, `freminal-user-docs`, `freminal-changelog`.
+
+### 141.7 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `141.CN` entry.
 
 ## Task 103 — Multiple Cursors (stub, v0.13.3; previous breakdown superseded)
 
@@ -96,6 +216,147 @@ is an enriched stub, decomposed at activation.
 - Extras in inactive panes: follow Task 127's hollow rule, or hide.
 - Resize: clip out-of-range extras.
 
+**Activated on 2026-12-17.** Branch `task-103/multiple-cursors`, one PR against `main`,
+**sequenced after Task 141** (maintainer, 2026-12-17): the branch is cut from `main` and
+does everything except the `CSI 22 J` hook, which lands in 103.7 after 141 merges and the
+branch is rebased. Recon (2026-12-17): `CSI > … SP q` falls through `dispatch_csi` to
+`warn_unhandled` (no `(Greater, Space)` arm); `split_params_into_colon_delimited_usize`
+and `parse_sgr_color` (`csi_commands/sgr_color.rs`) were written with this task in mind;
+the cursor tail region (`patch_cursor_only_deco_verts`, `CursorVertRange`) is already
+variable-length; no text-under-cursor colour exists in the foreground pass.
+
+**Rulings (maintainer, 2026-12-17).**
+
+- **R103.1 — A type-4 rectangle with 1–3 numbers is the full screen:** the spec ignores the
+  trailing numbers "as if they were not specified", and kitty agrees.
+- **R103.2 — Colour components above 255 are masked to 8 bits** (kitty; freminal's SGR
+  parser does the same).
+- **R103.3 — DECSTR clears the extras**, as RIS does.
+- **R103.4 — Extras are hidden while the pane is scrolled back**, as the main cursor is.
+- **R103.5 — In an inactive pane or unfocused window the extras take the main cursor's
+  appearance** (Task 127's hollow, steady or hidden rule), per "the same color and opacity
+  and blink state as the main cursor".
+- **R103.6 — On resize, extras outside the new screen are dropped.**
+- **R103.7 — Shape 29 follows the main cursor's shape live** (DECSCUSR after the set
+  changes the extras).
+- **R103.8 — The query-100 reply coalesces** each shape's cells into one-row type-4
+  rectangles (horizontal runs), listed row-major; shape 29 is reported as 29. Deterministic,
+  and bounded by rows × runs rather than cells.
+
+**Design (orchestrator, within the rulings).**
+
+- Spec first; kitty's behaviour is a tie-breaker only, described never copied
+  (`freminal-kitty-protocol-work`, clean room).
+- Types in `freminal-common/src/buffer_states/multi_cursor.rs`; parser in
+  `ansi_components/csi_commands/multi_cursor.rs` with a new `(Greater, Space)` dispatch
+  group; state and replies in `terminal_handler/multi_cursor.rs` (`mod.rs` is not grown),
+  following the OSC 22 split (`pointer_shape.rs` / `osc_pointer_shape.rs` /
+  `osc_pointer.rs`).
+- State: a per-cell shape map bounded by the screen (cells outside are ignored at set time,
+  so size is capped at width × height), the shared colour pair, and a generation counter
+  bumped on every change. Not `ScreenScoped`: a screen switch clears it.
+- Colours: `0` unset, `1` special, `2`/`5` delegated to `parse_sgr_color` with semicolon
+  semantics on the sub-parameter slice; indexed colours resolve at snapshot-build time.
+- Replies through `write_csi_response` (S8C1T-aware, bounded queue, FIFO with DA1).
+- Snapshot: an `Arc` of the extras, cached by generation (the `command_blocks` pattern), and
+  gated on `scroll_offset == 0` separately from `show_cursor` (DECTCEM must not hide them).
+- Render: the extras extend the cursor tail region; change detection joins
+  `cursor_state_changed`; damage is BOUNDABLE-NOW, one rect per run through
+  `PaneDamageRect::from_cursor_cells` (classify per `freminal-damage-model`). Rows mapping to
+  `None` through the fold/row map are dropped, as the main cursor is hidden. DECDWL rows use
+  that row's x scale. The trail animation applies to the main cursor only.
+
+### 103.1 — Tie-breaker lookup (read-only)
+
+- **Scope:** no code. The kitty spec (`docs/multiple-cursors-protocol.rst`) and kitty's
+  behaviour where the spec is silent.
+- **What:** answer, citing spec text or describing kitty's behaviour: is a type-0 position
+  captured at set time; may `30` and `40` share one sequence, and may several groups follow
+  `WHICH`; what a malformed sequence does (ignored whole, or partially applied); whether
+  any reply form other than the documented ones exists (a `-1` form was seen in a kitty
+  commit); whether indexed extras colours follow later OSC 4 changes. Record as R103.9+.
+- **Stop:** if an answer contradicts R103.1–R103.8.
+
+### 103.2 — Types and parser
+
+- **Scope:** `freminal-common/src/buffer_states/multi_cursor.rs` (new) and its `mod`
+  entry, `terminal_output.rs` (variants and `Display`), `csi_commands/multi_cursor.rs`
+  (new), `csi_dispatch.rs` (`(Greater, Space)` arm and module table),
+  `tests/csi_dispatch_matrix.rs`.
+- **What:** typed shapes, coordinate groups (types 0/2/4), colour specs and the three
+  queries. Every bound from `freminal-trust-boundary` named and tested (the 64 KiB CSI cap
+  already bounds the input; the parser must not allocate per coordinate beyond it).
+- **Tests:** each spec example; odd trailing type-2 number ignored; R103.1; R103.2;
+  unknown shape or type; empty and malformed groups per 103.1; `CSI > SP q`, `> 100 SP q`
+  and `> 101 SP q` parse as queries; `CSI > 0;4 SP q` no longer reaches XTVERSION.
+
+### 103.3 — Handler state, clears and replies
+
+- **Scope:** `terminal_handler/multi_cursor.rs` (new), `terminal_handler/mod.rs` (one
+  dispatch arm and the field), `reset.rs` (classify the field: both kinds per R103.3),
+  `edit_ops.rs` (ED 2 and 3), `scroll_ops.rs` (`handle_alternate_screen` on an actual
+  switch; `handle_resize` per R103.6), and tests (`tests/` integration file).
+- **What:** set/clear semantics, the colour pair, the generation, and the support, 100 and
+  101 replies (R103.8).
+- **Tests:** set and clear by point, rect and full screen; out-of-screen cells ignored;
+  ED 2, ED 3, RIS, DECSTR and an alternate-screen switch clear; re-entering the same screen
+  does not; resize drops out-of-range cells and keeps the rest; IND/RI and LF scrolling
+  leave them in place; replies byte-exact, with S8C1T, and ordered before a following DA1;
+  the support reply lists `1;2;3;29;30;40;100;101`.
+
+### 103.4 — Snapshot transport
+
+- **Scope:** `freminal-terminal-emulator/src/snapshot.rs` (field, `empty()`),
+  `interface.rs` (`build_snapshot` and a generation cache), and tests.
+- **What:** per the design; resolved colours (indexed through the current palette, special
+  kept as a typed variant).
+- **Tests:** unchanged generation reuses the `Arc` (`Arc::ptr_eq`); DECTCEM off still
+  carries the extras; scrolled back carries none; indexed colour resolves through OSC 4.
+
+### 103.5 — Draw the extras
+
+- **Scope:** `freminal/src/gui/renderer/vertex.rs` (cursor quads),
+  `freminal/src/gui/terminal/widget.rs` (cursor-only and full paths, the tail region),
+  `freminal/src/gui/terminal/frame_dirty.rs` (change detection, fold mapping, blink),
+  `cursor_appearance.rs` (R103.5), the headless and pixel harnesses, and tests.
+- **What:** each extra drawn with its shape (29 resolved live, R103.7), the cursor colour
+  (`40`, or the main cursor's when unset), blink and appearance shared with the main
+  cursor; damage per the design.
+- **Tests:** vertex counts and positions per shape; hollow and hidden in an inactive pane;
+  blink phase off hides solid blinking extras; folded rows drop their extras; a cursor-only
+  change damages only the old and new runs; recording-harness byte counts for an
+  extras-only change are bounded.
+- **Benchmark:** the render rows `freminal-bench-table` names (cursor-only frame and full
+  frame), before and after, with zero and with many extras.
+
+### 103.6 — Text under the extras
+
+- **Scope:** `freminal/src/gui/renderer/vertex.rs` (`build_foreground_instances`,
+  `FgRenderOptions`), the colour plumbing from 103.4, and tests.
+- **What:** `30` recolours text under extras; `40` special draws a block extra in reverse
+  video and ignores `30`; `30` special with a non-special `40` sets the cell foreground to
+  its background; unset uses exactly the main cursor's colours.
+- **Tests:** each of the four cases per spec, on the pixel harness where it runs (Linux,
+  `gl-pixel` shell) and as instance-colour assertions elsewhere.
+- **Benchmark:** the foreground-pass row, before and after.
+
+### 103.7 — `CSI 22 J` clears the extras (after Task 141 merges)
+
+- **Scope:** `terminal_handler/edit_ops.rs` (the variant 141.4 adds), and a test.
+- **What:** rebase onto `main` once Task 141 has merged, then hook the clear.
+- **Tests:** ED 22 clears the extras on both screens.
+
+### 103.8 — Documentation
+
+- **Scope:** `docs/vt/sequences/csi/csi-multiple-cursors.toml` (status, notes), the
+  `csi-decscusr` notes if shape 29 is mentioned, `docs/kitty-protocols.md`,
+  `Documents/KITTY_PROTOCOL_REFERENCE.md`, a `changelog.d/` fragment, `cargo xtask vt check`,
+  `cargo xtask lint-markdown`.
+
+### 103.9 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `103.CN` entry.
+
 ---
 
 ## Task 133 — Shared Consent Prompt (stub, v0.13.3)
@@ -121,6 +382,110 @@ drag and drop (105). Without it, each of those would build its own modal.
 - The decision travels back over a typed `InputEvent`, so the PTY-side state machine stays
   authoritative.
 - Toast categories follow `freminal-toast-options`.
+
+**Activated on 2026-12-17.** Branch `task-133/consent-prompt`, one PR against `main`. Recon
+(2026-12-17): the three guards share one shape (`struct XDialog { Option<State> }`, `open`,
+`is_open`, `show(ctx) -> Outcome`, applied by the caller in `app_impl.rs`), are per window
+(`PerWindowState`), and each adds a line to `ui_overlay_open` and a bool to
+`chrome_damage::DismissiblePresence`. PTY-originated requests already reach the owning
+window's drain with `(WindowId, PaneId)` (`frame_drain::drain_window_manipulation_commands`,
+the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
+
+**Rulings (maintainer, 2026-12-17).**
+
+- **R133.1 — The component is built and the three existing guards move onto it**: paste
+  (`paste_guard.rs`), close (`close_guard.rs`) and broadcast (`broadcast_guard.rs`). Their
+  user-visible behaviour, keys and toasts stay exactly as they are.
+- **R133.2 — A request from a background tab or an unfocused window prompts at once** in
+  the owning window, over whatever tab is active. The prompt names the tab and pane it is
+  for; an unfocused window requests OS attention. One prompt at a time, the rest queued
+  FIFO. When a pane closes, its pending requests are dropped and answered as denied.
+
+**Design (orchestrator, within the rulings).**
+
+- A `gui/consent/` module: the queue, the one overlay shell (centred `egui::Window`, keys,
+  focus, button order), and a typed request enum whose variants are the three guards plus
+  protocol consent. Each variant supplies its body and its key policy (Escape always
+  cancels; the confirm chord is the variant's: Ctrl+Enter for paste and close, Enter for
+  broadcast). `freminal-modal-input-suppression` applies once, to the shell, including the
+  paste editor's `TextEdit`.
+- One registration: a single `ui_overlay_open` term and a single `DismissiblePresence`
+  field replace the three guard terms and bools (and the duplicated expression in the
+  `chrome_damage.rs` doc comment).
+- Protocol consent wire, so Tasks 102, 146 and 105 only add a variant:
+  - PTY → GUI: a new `WindowManipulation` variant carrying a `ConsentId` and a typed
+    `ConsentProtocol` (file transfer, kitty clipboard, drag and drop: the stub's three
+    consumers), admitted by `WindowCommandBudget` (counted in `payload_bytes` and
+    `is_mutating_window_op`), drained into a new `WindowManipulationEvents` field, and
+    queued in the owning window with its `(TabId, PaneId)`.
+  - GUI → PTY: a typed `InputEvent` decision (`Allowed` / `Denied`) keyed by `ConsentId`,
+    sent on the pane's channel; a closed pane means no send (R133.2). The PTY consumer
+    routes it to the emulator, which ignores an id it is not waiting for (logged).
+  - Nothing in the emulator emits a request until Task 102 does; the wire is public and
+    tested end to end through `test_support` (`feed_window_commands`,
+    `gui_with_windows`). Prompt text per `ConsentProtocol` is GUI-side.
+- Windows that get no frames (`drain_window_commands_without_frame`, Task 157): requests
+  stay queued and the window requests attention; nothing is answered until shown.
+
+### 133.1 — The component
+
+- **Scope:** `freminal/src/gui/consent/` (new), `freminal/src/gui/window.rs`
+  (`PerWindowState` field), `freminal/src/gui/app_impl.rs` (`ui_overlay_open`,
+  `sample_dismissible_presence`, applying outcomes), `freminal/src/gui/chrome_damage.rs`
+  (`DismissiblePresence`, its doc comment and table test), and tests.
+- **What:** the queue, the shell, the registration, with no variant migrated yet if that
+  passes `-D warnings`; otherwise land with 133.2.
+- **Tests:** FIFO order; one shown at a time; outcome per key and button (button wins in the
+  same frame, as today); presence transitions in the table test.
+
+### 133.2 — Broadcast guard onto the component
+
+- **Scope:** `broadcast_guard.rs` (removed or reduced to its variant), `actions.rs`
+  (`ToggleBroadcastInput`), `app_impl.rs`, tests.
+- **Tests:** the existing broadcast tests, moved; Enter confirms, Escape cancels; the tab is
+  found by `TabId` as today.
+
+### 133.3 — Close guard onto the component
+
+- **Scope:** `close_guard.rs`, `actions.rs` (`guarded_close_*`, `guard_window_close`),
+  `app_impl.rs` (`pending_force_close`, the `ForceClose` key action,
+  `force_close_windows`), tests.
+- **Tests:** the existing close-guard tests (`close_guard.rs` window-level tests), moved;
+  every `CloseScope`; the `ForceClose` key path.
+
+### 133.4 — Paste guard onto the component
+
+- **Scope:** `paste_guard.rs`, `actions.rs` (`guarded_paste_text`, `take_pending_paste`,
+  `send_paste_to_target`), `settings_dispatch.rs` (the sample paste), `app_impl.rs`, tests.
+- **Tests:** the existing paste-guard tests, moved; edit mode keeps focus; queued pastes
+  wait behind the prompt; Cancel raises the `PasteBlocked` toast.
+
+### 133.5 — Protocol consent wire
+
+- **Scope:** `freminal-common/src/buffer_states/window_manipulation.rs` (variant and
+  types), `freminal-terminal-emulator/src/io/mod.rs` (`InputEvent` variant),
+  `freminal-terminal-emulator/src/io/pty.rs` (budget class), `gui/rendering.rs`
+  (`payload_bytes`, `is_mutating_window_op`, the drain arm), `gui/frame_drain.rs`
+  (`WindowManipulationEvents`), `gui/pty.rs` (consumer routing and
+  `input_event_needs_repaint`), the emulator entry point that receives a decision, the
+  `consent/` prompt body per protocol, and tests.
+- **What:** the design's wire and R133.2 (names, attention, pane-closed denial).
+- **Tests:** a request from a background tab prompts in the owning window naming that tab
+  and pane; from a second window prompts there; an unfocused window requests attention;
+  the decision reaches only the requesting pane's channel; closing the pane drops its
+  queued requests; budget rejection over the cap; an unknown id is ignored.
+
+### 133.6 — Documentation
+
+- **Scope:** `Documents/DESIGN_DECISIONS.md` (a "Shared Consent Prompt" entry: one shell,
+  the wire, R133.2), `.opencode/skills/freminal-modal-input-suppression/SKILL.md` if it
+  names the three guards as the registration examples, and `cargo xtask lint-markdown`.
+- **Changelog:** none if behaviour is unchanged (`no-changelog` label); a fragment if the
+  review finds a visible difference that is kept.
+
+### 133.7 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `133.CN` entry.
 
 ## Task 104 — Kitty Text Sizing (OSC 66) (stub, v0.13.3; previous breakdown superseded)
 
@@ -302,3 +667,67 @@ layout is the Layouts dropdown in the menu bar, and a key cannot open that.
 **Open questions.**
 
 - What happens when the menu bar is hidden; decided at activation.
+
+**Activated on 2026-12-17.** Branch `task-185/layout-picker`, one PR against `main`. Recon
+(2026-12-17): the menu's load path is inline in the `show_layouts_menu` closure
+(`menu.rs`), reading the `discovered_layouts` cache; the apply happens at
+`app_impl.rs` after the window is reinserted (`pending_load_layout`, `apply_layout`,
+`inject_layout_commands`); `KeyAction::LoadLayout`'s dispatch is a `trace!` no-op in
+`actions.rs`, with a test asserting it requests no frame; `layout_library_dir()` is called
+from five GUI sites and creates the directory as a side effect, which is how
+`session.rs`'s tests reach the real one (184.C1).
+
+**Rulings.**
+
+- **R185.1 — A hidden menu bar changes nothing** (orchestrator, answering the stub's open
+  question from recon): the picker is a floating overlay rendered in `update()`, like the
+  Save Layout prompt, so it works whether or not the menu bar is shown.
+- **R185.2 — The picker loads into the window that dispatched the action**, replacing its
+  tabs exactly as the menu does (no confirmation, the same toasts).
+- **R185.3 — The picker is a filterable list** in the `command_history` palette's pattern
+  (single-line filter, Up/Down, Enter loads, Escape closes), centred in the window, its
+  state on `PerWindowState`. It lists the `discovered_layouts` cache, as the menu does.
+
+### 185.1 — Inject the layouts directory (184.C1)
+
+- **Scope:** `freminal/src/gui/mod.rs` (`StartupState` gains the directory; `FreminalGui`
+  keeps it), the five call sites (`mod.rs`, `actions.rs` SaveLayout, `session.rs` twice,
+  `settings_dispatch.rs`), `freminal/src/main.rs` (resolves it once, as for the config
+  files), `test_support.rs` (a temporary directory), and tests.
+- **Tests:** the `session.rs` tests run against a temporary directory and the real one is
+  never resolved under `cfg(test)` (assert through the injected path); save and discovery
+  use the injected directory.
+
+### 185.2 — One load function
+
+- **Scope:** `freminal/src/gui/menu.rs` (the closure), the new function's home
+  (`layout_ops.rs` or where `freminal-module-cohesion` puts it), tests.
+- **What:** extract "read, resolve, queue, toast" from the menu closure; the menu calls it.
+- **Tests:** success queues the resolved layout and toasts; a bad file raises the error
+  toast and queues nothing.
+
+### 185.3 — The picker
+
+- **Scope:** a new `freminal/src/gui/layout_picker.rs` (or as cohesion suggests),
+  `window.rs` (state), `app_impl.rs` (render, `ui_overlay_open`,
+  `sample_dismissible_presence`), `chrome_damage.rs` (`DismissiblePresence` field, doc
+  comment, table test), `actions.rs` (`LoadLayout` in `apply_deferred_action`; the
+  `follow_up` test now expects a frame), tests.
+- **What:** R185.1–R185.3 under `freminal-modal-input-suppression`; an empty library shows
+  a one-line hint naming the layouts directory. No new bool (`freminal-state-representation`).
+- **Tests:** pure filter and selection logic; `LoadLayout` opens the picker in the
+  dispatching window; choosing an entry goes through 185.2; Escape closes without loading;
+  presence transitions.
+- **Coordination:** Task 133 also changes `ui_overlay_open` and `DismissiblePresence`;
+  whichever merges second rebases and resolves.
+
+### 185.4 — Documentation
+
+- **Scope:** `config_example.toml` (replace the "no effect" note),
+  `freminal-common/src/keybindings.rs` (the `LoadLayout` doc comment, exported by
+  `site-data`), `docs/layouts.md`, a `changelog.d/` fragment, `cargo xtask site-data` still
+  generating, `cargo xtask lint-markdown`.
+
+### 185.5 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `185.CN` entry.
