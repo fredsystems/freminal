@@ -734,6 +734,8 @@ from five GUI sites and creates the directory as a side effect, which is how
 - **What:** extract "read, resolve, queue, toast" from the menu closure; the menu calls it.
 - **Tests:** success queues the resolved layout and toasts; a bad file raises the error
   toast and queues nothing.
+- **Done (2026-12-17).** `FreminalGui::queue_layout_load` in `layout_ops.rs` (where the
+  layout apply already lives); the menu closure calls it. Two tests.
 
 ### 185.3 — The picker
 
