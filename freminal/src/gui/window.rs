@@ -526,11 +526,13 @@ pub(super) struct PerWindowState {
     /// guard mode each was requested under.
     pub(super) clipboard_reads: super::clipboard_reads::ClipboardReads,
 
-    /// Broadcast-input confirmation dialog for this window.
+    /// The consent prompts for this window, one shown at a time, first in
+    /// first out.
     ///
-    /// Opened by the `ToggleBroadcastInput` dispatch when
-    /// `[tabs] confirm_broadcast` is set and broadcast is being turned on.
-    pub(super) broadcast_dialog: super::broadcast_guard::BroadcastConfirmDialog,
+    /// The broadcast prompt is opened by the `ToggleBroadcastInput` dispatch
+    /// when `[tabs] confirm_broadcast` is set and broadcast is being turned
+    /// on.
+    pub(super) consent: super::consent::ConsentQueue,
 
     /// Close-on-running-command confirmation dialog for this window.
     ///

@@ -46,13 +46,13 @@ mod app_icon;
 mod app_impl;
 #[doc(hidden)]
 pub use app_impl::window_bench;
-mod broadcast_guard;
 mod chrome_damage;
 pub mod chrome_style;
 mod clipboard_reads;
 mod close_guard;
 mod command_blocks;
 mod command_history;
+mod consent;
 mod effective_theme;
 mod follow_up_frame;
 mod frame_damage;

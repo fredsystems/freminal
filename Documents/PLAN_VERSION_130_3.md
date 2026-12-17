@@ -437,6 +437,12 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   passes `-D warnings`; otherwise land with 133.2.
 - **Tests:** FIFO order; one shown at a time; outcome per key and button (button wins in the
   same frame, as today); presence transitions in the table test.
+- **Done (2026-12-17), with 133.2.** `gui/consent/`: `ConsentQueue` (FIFO, head-only shell,
+  ids never reused), `ConsentRequest` / `ConsentOutcome`, the pure key/button `resolve`. A
+  guard kind is single-slot: reopening it replaces its entry in place under a new id, as the
+  old dialogs' `open` overwrote. `DismissiblePresence::consent_prompt` holds the shown id, so
+  a successor replacing a resolved prompt in one frame is a transition. Button clicks are
+  covered through `resolve` only (no stable widget handle headless).
 
 ### 133.2 — Broadcast guard onto the component
 
@@ -444,6 +450,9 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   (`ToggleBroadcastInput`), `app_impl.rs`, tests.
 - **Tests:** the existing broadcast tests, moved; Enter confirms, Escape cancels; the tab is
   found by `TabId` as today.
+- **Done (2026-12-17), with 133.1.** `broadcast_guard.rs` removed; `consent/broadcast.rs`
+  holds the prompt (texts unchanged), `consent/outcome.rs` applies it. Headless egui tests
+  for Enter and Escape; the outcome test finds the tab by `TabId` with another tab active.
 
 ### 133.3 — Close guard onto the component
 
@@ -474,6 +483,71 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   and pane; from a second window prompts there; an unfocused window requests attention;
   the decision reaches only the requesting pane's channel; closing the pane drops its
   queued requests; budget rejection over the cap; an unknown id is ignored.
+- **Recon corrections (2026-12-17).** `WindowCommandBudget`, `payload_bytes` and the
+  Report/Viewport classifier in `post_event` live in `freminal/src/gui/pty.rs`, not in
+  `freminal-terminal-emulator/src/io/pty.rs`; a consent request is reply-producing, so it
+  is classed `Report`. `payload_bytes` has a `_ => 0` wildcard, so the new variant must be
+  added to it explicitly. A closed pane's PTY consumer exits with its input channel, so
+  "answered as denied" on pane close means the emulator that asked no longer exists; the
+  GUI side drops the queued prompt (liveness through the request's `Weak` reply sender, as
+  `prune_osc99_dead_panes` does) and sends nothing.
+- **Consumer spec requirements (kitty `master` docs, checked 2026-12-17).** Every consent
+  or permission rule in the three consumer specs, and how the wire covers it:
+
+  - **FT1.** File transfer: every send and receive session is approved by the user before
+    data moves; refusal is `status=EPERM:User refused the transfer`. *Coverage:* One request
+    per session; `Allowed` / `Denied` maps to `OK` / `EPERM`. The emulator writes the reply.
+  - **FT2.** Send sessions: the prompt opens on `action=send` before any `file` command, so
+    no file names exist yet. *Coverage:* The file-transfer request carries a direction; a
+    send request carries no names, and the prompt says so ("wants to send files to this
+    computer").
+  - **FT3.** Receive sessions: the client lists the requested paths before waiting for `OK`.
+    *Coverage:* A receive request carries the requested paths, capped in count and bytes
+    (named caps, counted in `payload_bytes`), so the prompt can show what will be read.
+  - **FT4.** Bypass: a pre-shared password (`pw=`, hashed with the session id) skips the
+    prompt; kitty fixed a bypass that worked with no password configured. *Coverage:*
+    PTY-side only: the emulator checks the configured password before emitting a request and
+    emits none on a match. No password configured means no bypass (Task 102 owns the
+    option). Nothing crosses the wire.
+  - **FT5.** A client may `cancel` a session at any time, and the terminal drops a session
+    that sends commands before `OK`, both possibly while the prompt is up. *Coverage:* Needs
+    a PTY to GUI withdrawal of a queued request (see the open decision below). Without it,
+    the emulator ignores the late decision as an id it is not waiting for, and a stale
+    prompt stays on screen.
+  - **FT6.** `quiet=1` / `quiet=2` suppress the permission acknowledgement. *Coverage:*
+    PTY-side only (reply framing).
+  - **CB1.** Clipboard: terminals should ask before a read; denial is `status=EPERM`. A read
+    of only the MIME list (payload `.`) is allowed without a prompt. *Coverage:* One request
+    per read, with its location (clipboard or primary). The MIME-list exemption is decided
+    PTY-side; no request is emitted.
+  - **CB2.** Writes may also be refused by "the system or the user" (`EPERM`); a write
+    prompt is permitted, not required. *Coverage:* The clipboard request carries the
+    operation (read or write), so Task 146 can prompt for writes if its policy says so.
+  - **CB3.** `pw` plus `name`: the terminal may offer to allow all future requests with that
+    password on the same tty; `pw` without `name` counts as no password. *Coverage:* Needs a
+    third decision, allow for this session, and a third prompt button shown only when a name
+    came with the password (see below). The password never crosses the wire: the emulator
+    keeps the per-pane allow-list. The `name` is untrusted: capped, sanitised, shown as the
+    program's claim.
+  - **CB4.** A new `type=write` while a previous write waits for permission silently
+    replaces it; no response for the discarded one. *Coverage:* Emulator-side, the old id is
+    forgotten, so its decision is ignored. Removing the stale prompt needs the same
+    withdrawal as FT5.
+  - **CB5.** Paste events (mode 5522, a tentative ancillary spec) hand out a one-time
+    password; a read with it needs no prompt. *Coverage:* PTY-side only; no request is
+    emitted.
+  - **DD1.** Drag and drop: the spec has no user consent prompt. Its safety rules (`EPERM`
+    for data requested before a drop, or for a drag dropped back into its own window,
+    `EMFILE` past a request cap) are protocol logic, not consent. *Coverage:* Nothing in the
+    spec needs the wire. Task 105 may still want a prompt by freminal policy (for example
+    before serving local files to a remote client), so the variant's use is a Task 105
+    decision.
+
+  **Open decisions (raised 2026-12-17, needed before 133.5 is implemented):** (a) a
+  three-valued decision, `Allowed` / `AllowedForSession` / `Denied`, with the session
+  choice offered only by requests that permit it (CB3); (b) a PTY to GUI withdrawal of a
+  queued request (FT5, CB4); (c) whether the drag-and-drop `ConsentProtocol` value is kept
+  with no spec-mandated use (DD1).
 
 ### 133.6 — Documentation
 

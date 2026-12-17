@@ -912,7 +912,8 @@ impl super::FreminalGui {
                 // prompts.
                 if !currently_on && confirm {
                     let tab_id = tab.id;
-                    win.broadcast_dialog.open(tab_id, pane_count);
+                    win.consent
+                        .open_broadcast(super::consent::BroadcastPrompt { tab_id, pane_count });
                 } else {
                     let now_on = tab.toggle_broadcast();
                     if now_on {

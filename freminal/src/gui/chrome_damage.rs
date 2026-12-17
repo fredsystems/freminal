@@ -38,6 +38,7 @@
 //! Like [`super::frame_damage`], every function here is pure — no `self`,
 //! no `egui` context, no window state — so it is directly unit-testable.
 
+use crate::gui::consent::ConsentPromptId;
 use crate::gui::panes::{Pane, PaneId, TabBarPointer};
 use crate::gui::tabs::{Tab, TabId, TabManager};
 use crate::gui::terminal::cursor_appearance::EchoState;
@@ -76,7 +77,7 @@ pub struct ChromeSignals {
     /// (`ui_overlay_open` in `app_impl.rs`, itself `any_menu_open ||
     /// pending_save_layout.is_some() || about_window_open ||
     /// welcome.is_open() || renaming_tab.is_some() || paste_dialog.is_open()
-    /// || broadcast_dialog.is_open() || close_dialog.is_open()`).
+    /// || consent.is_open() || close_dialog.is_open()`).
     pub any_overlay_open: bool,
     /// Theme, profile, or background-opacity change (`style_cache` miss).
     pub style_changed: bool,
@@ -279,8 +280,10 @@ pub struct DismissiblePresence {
     pub welcome: bool,
     /// The smart-paste-guard confirmation dialog (`PerWindowState::paste_dialog`).
     pub paste_dialog: bool,
-    /// The broadcast-input confirmation dialog (`PerWindowState::broadcast_dialog`).
-    pub broadcast_dialog: bool,
+    /// The consent prompt on screen, if any (`PerWindowState::consent`). It
+    /// carries the prompt's id so a prompt replaced by its successor in one
+    /// frame still counts as a presence transition.
+    pub consent_prompt: Option<ConsentPromptId>,
     /// The close-on-running-command guard dialog (`PerWindowState::close_dialog`).
     pub close_dialog: bool,
     /// The floating "Save Layout" name-entry prompt (`FreminalGui::pending_save_layout`).
@@ -1115,6 +1118,8 @@ pub fn pane_forces_foreground_overlay_open(inputs: PaneForegroundOverlayInputs) 
 
 #[cfg(test)]
 mod tests {
+    use crate::gui::consent::ConsentPromptId;
+
     use super::{
         BellFlash, ChromeLayoutSample, ChromeSignals, ChromeTabSnapshot, DismissiblePresence,
         MenuDropdown, OpenPopup, PaneForegroundOverlayInputs, PasswordIndicator, PopupPresence,
@@ -1374,9 +1379,9 @@ mod tests {
                 },
             ),
             (
-                "broadcast_dialog",
+                "consent_prompt",
                 DismissiblePresence {
-                    broadcast_dialog: true,
+                    consent_prompt: Some(ConsentPromptId::for_test(0)),
                     ..base
                 },
             ),
@@ -1409,6 +1414,18 @@ mod tests {
                 "expected field `{name}` differing alone to be a transition"
             );
         }
+    }
+
+    /// A prompt replaced by its successor between two samples is a
+    /// transition (different ids); the same prompt staying up is not.
+    #[test]
+    fn consent_prompt_presence_transitions_on_a_different_id_only() {
+        let with = |id: u64| DismissiblePresence {
+            consent_prompt: Some(ConsentPromptId::for_test(id)),
+            ..DismissiblePresence::default()
+        };
+        assert!(dismissible_presence_transitioned(with(1), with(2)));
+        assert!(!dismissible_presence_transitioned(with(1), with(1)));
     }
 
     /// Models the app-side state machine described in
